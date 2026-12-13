@@ -14,7 +14,7 @@ function parseState(query: URLSearchParams): MyTasksState {
     due: TASK_DUE_QUICK_FILTERS.find(value => value === query.get("myDue")) ?? "",
     completion: completion === "completed" || completion === "all" ? completion : "incomplete",
     group: group === "project" || group === "none" ? group : "due",
-    sort: sort === "title" || sort === "priority" ? sort : "due",
+    sort: sort === "manual" || sort === "title" || sort === "priority" ? sort : "due",
   };
 }
 
@@ -36,7 +36,7 @@ export class PersonalViews {
     this.key = storageKey(user, workspace);
     const inbox = query.get("inboxFilter");
     this.inbox = shortcut === "unread" ? "unread"
-      : inbox === "unread" || inbox === "approvals" || inbox === "archived" ? inbox : "all";
+      : inbox === "saved" || inbox === "unread" || inbox === "approvals" || inbox === "archived" ? inbox : "all";
     if (params.some(name => query.has(name))) {
       this.myTasks = parseState(query);
       return;

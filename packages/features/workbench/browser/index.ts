@@ -1,6 +1,7 @@
 import { compareNullableDate, el, request, type ApiResult } from "./shared.js";
 import { MyTasksList, type MyTaskActions } from "./my-tasks.js";
 export type { MyTasksState } from "./my-tasks.js";
+import { personalIds } from "./personal.js";
 import type {
   AnswerApprovalRequestResponse,
   ApprovalRequestDetailDto,
@@ -42,6 +43,8 @@ export type WorkbenchMode = "home" | "my-tasks" | "inbox" | "trash";
 export type WorkbenchNavigateTarget = "inbox" | "my-tasks";
 
 export interface WorkbenchViewOptions extends MyTaskActions {
+  userId?: string | null;
+  onFollowUp?: (item: InboxItemDto) => void;
   mode: WorkbenchMode;
   workspaceId: WorkspaceId;
   workspaceRole?: WorkspaceRole | null;
@@ -88,8 +91,8 @@ const MODE_TITLE_KEYS: Record<WorkbenchMode, string> = {
   trash: "workbench.trash.title",
 };
 
-export type InboxFilter = "all" | "unread" | "approvals" | "archived";
-type InboxScope = "active" | "approvals" | "archived";
+export type InboxFilter = "saved" | "all" | "unread" | "approvals" | "archived";
+type InboxScope = "saved" | "active" | "approvals" | "archived";
 function inboxScope(filter: InboxFilter): InboxScope {
   return filter === "all" || filter === "unread" ? "active" : filter;
 }
@@ -268,6 +271,11 @@ class WorkbenchController implements WorkbenchViewController {
           `${base}/inbox${scope === "archived" ? "?archived=true" : ""}`,
         );
         if (!res.ok) return res;
+        if (scope === "saved") {
+          const archived = await request<InboxListResponse>(`${base}/inbox?archived=true`);
+          if (!archived.ok) return archived;
+          res.data.items = [...res.data.items, ...archived.data.items];
+        }
         return {
           ok: true,
           data: {
@@ -393,6 +401,8 @@ class WorkbenchController implements WorkbenchViewController {
       "data-reassign-reason",
       "data-reassign-submit",
       "data-reassign-cancel",
+      "data-inbox-save",
+      "data-inbox-follow",
       "data-inbox-read",
       "data-inbox-mark-unread",
       "data-inbox-archive",
@@ -519,6 +529,10 @@ class WorkbenchController implements WorkbenchViewController {
       notice: this.notice,
     };
     this.element.replaceChildren(...nodes.filter((node): node is Node => node !== null));
+    if (this.opts.mode === "inbox" && typeof location !== "undefined" && location.hash.startsWith("#notice-")) {
+      const source = document.getElementById(location.hash.slice(1));
+      if (source && this.element.contains(source)) source.scrollIntoView?.({ block: "nearest" });
+    }
     if (this.pendingFocus !== null) {
       this.applyPendingFocus();
     } else if (preservedFocusSelector !== null) {
@@ -902,12 +916,16 @@ class WorkbenchController implements WorkbenchViewController {
     const { t } = this.opts;
     const archived = this.inboxFilter === "archived";
     const approvals = this.inboxFilter === "approvals";
-    const items = this.inboxFilter === "unread"
+    const bookmarks = new Set(personalIds(this.opts, "inbox-saved").read());
+    const items = this.inboxFilter === "saved"
+      ? data.items.filter(item => bookmarks.has(item.id))
+      : this.inboxFilter === "unread"
       ? data.items.filter(item => item.readAt === null)
       : data.items;
     const labels = {
       all: t("workbench.inbox.filterAll"),
       unread: t("workbench.inbox.filterUnread"),
+      saved: t("personal.bookmarks"),
       approvals: t("workbench.inbox.filterApprovals"),
       archived: t("workbench.inbox.filterArchived"),
     };
@@ -917,7 +935,7 @@ class WorkbenchController implements WorkbenchViewController {
       el(
         "div",
         { cls: "prood-workbench-filters", attrs: { role: "group", "aria-label": t("workbench.inbox.title") } },
-        ...(["all", "unread", "approvals", "archived"] as const).map(filter =>
+        ...(["all", "unread", "saved", "approvals", "archived"] as const).filter(filter => filter !== "saved" || this.opts.userId).map(filter =>
           el(
             "button",
             {
@@ -940,7 +958,7 @@ class WorkbenchController implements WorkbenchViewController {
           ),
         ),
       ),
-      !archived && !approvals && el("button", {
+      !archived && !approvals && this.inboxFilter !== "saved" && el("button", {
         cls: "prood-btn-secondary prood-btn-compact",
         text: t("workbench.inbox.markAllRead"),
         attrs: { "data-inbox-read-all": true },
@@ -966,8 +984,8 @@ class WorkbenchController implements WorkbenchViewController {
         toolbar,
         this.section(
           archived ? labels.archived : t("workbench.inbox.notifications"),
-          items.map(item => this.inboxRow(item)),
-          t(archived ? "workbench.inbox.emptyArchived"
+          items.map(item => this.inboxRow(item, bookmarks.has(item.id))),
+          t(this.inboxFilter === "saved" ? "personal.empty" : archived ? "workbench.inbox.emptyArchived"
             : this.inboxFilter === "unread" ? "workbench.inbox.emptyUnread" : "workbench.inbox.empty"),
           "prood-inbox-notifications",
         ),
@@ -2031,9 +2049,9 @@ class WorkbenchController implements WorkbenchViewController {
     return { badge, title: title || item.title, preview };
   }
 
-  private inboxRow(item: InboxItemDto): HTMLElement {
+  private inboxRow(item: InboxItemDto, saved: boolean): HTMLElement {
     const unread = item.readAt === null;
-    const archived = this.inboxFilter === "archived";
+    const archived = !!item.archivedAt || this.inboxFilter === "archived";
     const { t } = this.opts;
     const { badge, title, preview } = this.inboxText(item);
     return el(
@@ -2042,6 +2060,7 @@ class WorkbenchController implements WorkbenchViewController {
         cls: unread ? "prood-inbox-item is-unread" : "prood-inbox-item",
         attrs: {
           "data-inbox-item": item.id,
+          id: "notice-" + item.id,
           "data-inbox-unread": String(unread),
           "data-inbox-archived": String(archived),
           "aria-labelledby": `inbox-title-${item.id}`,
@@ -2074,6 +2093,24 @@ class WorkbenchController implements WorkbenchViewController {
       el(
         "div",
         { cls: "prood-inbox-actions" },
+        !!this.opts.userId && el("button", {
+          cls: "prood-btn-secondary prood-btn-compact",
+          text: t(saved ? "personal.unbookmark" : "personal.bookmark"),
+          attrs: { "data-inbox-save": item.id, "aria-pressed": String(saved) },
+          disabled: this.busy,
+          on: { click: () => {
+            const store = personalIds(this.opts, "inbox-saved");
+            const ids = new Set(store.read());
+            if (saved) ids.delete(item.id); else ids.add(item.id);
+            if (!store.write([...ids])) { this.error = t("personal.failed"); }
+            this.render();
+          } },
+        }),
+        !!this.opts.onFollowUp && el("button", {
+          cls: "prood-btn-secondary prood-btn-compact", text: t("personal.follow"),
+          attrs: { "data-inbox-follow": item.id }, disabled: this.busy,
+          on: { click: () => this.opts.onFollowUp?.(item) },
+        }),
         (item.taskId || item.kind === "approval_requested") && el("button", {
           cls: "prood-btn-secondary prood-btn-compact",
           text: t(item.taskId ? "workbench.inbox.openTask" : "workbench.inbox.openApprovals"),
@@ -2130,7 +2167,7 @@ class WorkbenchController implements WorkbenchViewController {
     this.busy = false;
     const { item: updated, unreadCount } = result.data;
     const { inbox, scope } = this.data;
-    const moved = Boolean(updated.archivedAt) !== (scope === "archived");
+    const moved = scope !== "saved" && Boolean(updated.archivedAt) !== (scope === "archived");
     inbox.items = moved
       ? inbox.items.filter(row => row.id !== item.id)
       : inbox.items.map(row => row.id === item.id ? updated : row);

@@ -157,9 +157,9 @@ interface Harness {
   viewer: { userId: UserId; jar: CookieJar };
   privateMember: { userId: UserId; jar: CookieJar };
   workspaceId: WorkspaceId;
-  publicProjectId: string;
-  privateProjectId: string;
-  devProjectId: string;
+  publicProjectId: ProjectId;
+  privateProjectId: ProjectId;
+  devProjectId: ProjectId;
   sourcePath: string | null;
   pgSchema: string | null;
   ids: ReturnType<typeof createSystemIdGenerator>;
@@ -893,6 +893,41 @@ describe(`Stage 3 PR 22 search / FTS contracts (${targetDb})`, () => {
     expect(notesOnly.ok).toBe(true);
     if (!notesOnly.ok) throw new Error("expected ok");
     expect(notesOnly.data.notes[0]?.id).toBe(oldNoteId);
+  });
+
+  it("paginates authorized project hits and rechecks access and relative dates on every search", async () => {
+    const h = await createHarness();
+    const url = `/api/v1/workspaces/${h.workspaceId}/search`;
+    const member = h.privateMember.jar;
+    const projects = url + "?q=Search&types=project&limit=2";
+    const first = await (await h.requestAs(member, projects)).json() as WorkspaceSearchResponse;
+    expect(first.items).toHaveLength(2);
+    expect(first.nextOffset).toBe(2);
+    const second = await (await h.requestAs(member, projects + "&offset=2")).json() as WorkspaceSearchResponse;
+    expect(second.nextOffset).toBeUndefined();
+    expect(new Set([...first.items, ...second.items].map(item => item.id))).toEqual(
+      new Set([h.publicProjectId, h.privateProjectId, h.devProjectId]),
+    );
+    await h.db.uow.run(repos => repos.projects.deleteMembership(h.privateProjectId, h.privateMember.userId));
+    const restricted = await (await h.requestAs(member, projects)).json() as WorkspaceSearchResponse;
+    expect(restricted.items.map(item => item.id)).not.toContain(h.privateProjectId);
+    expect(restricted.nextOffset).toBeUndefined();
+    expect((await h.requestAs(member, projects + "&offset=-1")).status).toBe(400);
+    expect((await h.requestAs(member, url + "?due=invalid")).status).toBe(400);
+
+    const ids = [];
+    for (const dueOn of ["2026-12-03", "2026-12-10"]) {
+      const { task } = unwrap(await h.work.createTask(h.actor, h.publicProjectId, {
+        title: "Weekly", dueOn, assigneeId: h.admin.userId,
+      }));
+      ids.push(task.id);
+    }
+    const saved = url + "?assignee=me&due=this_week&completion=incomplete";
+    const hits = async () => ((await (await h.requestAs(h.admin.jar, saved)).json()) as WorkspaceSearchResponse)
+      .items.map(item => item.id);
+    expect(await hits()).toEqual([ids[0]]);
+    h.clock.now = () => new Date("2026-12-10T09:00:00Z");
+    expect(await hits()).toEqual([ids[1]]);
   });
 
   it("isolates private/deleted data, restores Trash rows, and records denied project audit", async () => {

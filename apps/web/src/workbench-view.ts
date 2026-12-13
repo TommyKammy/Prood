@@ -28,6 +28,7 @@ export interface WorkbenchViewOptions {
   onOpenProject?: (projectId: ProjectId) => void;
   projects?: readonly ProjectDto[];
   favoriteProjectIds?: readonly ProjectId[];
+  onFollowUp?: (item: import("@prood/contracts").InboxItemDto) => void;
   onCreateTask?: (date: string) => void;
   onAddMyTask?: (date?: string) => void;
   hasUnsavedTask?: (id: TaskPublicId) => boolean;
@@ -75,6 +76,8 @@ export function renderWorkbenchView(options: WorkbenchViewOptions): HTMLElement 
   }
   const featureOptions: FeatureOptions = {
     mode: options.mode,
+    userId: options.userId,
+    onFollowUp: options.onFollowUp,
     workspaceId: options.workspaceId,
     ...(options.workspaceRole !== undefined
       ? { workspaceRole: options.workspaceRole }

@@ -15,6 +15,7 @@ import {
 import { createTask, type TaskFilterState } from "./api.js";
 import { createCopyControl } from "./clipboard.js";
 import { el } from "./dom.js";
+import { appendInlineAssigneeSelectOptions } from "./assignee-options.js";
 import type { I18nInstance, MessageKey } from "./i18n/messages.js";
 import { canWriteProject } from "./project-permissions.js";
 import { isImeComposing } from "./ime.js";
@@ -22,6 +23,7 @@ import {
   createProjectSection,
   deleteProjectSection,
   getTask,
+  loadProjectMembersCached,
   reorderTask,
   updateProjectSection,
   updateTask,
@@ -45,6 +47,7 @@ export interface BoardViewOptions {
   project: ProjectDto;
   tasks: TaskDto[];
   parents?: TaskDto[];
+  hasUnsavedTask?: (id: TaskPublicId) => boolean;
   customFields?: CustomFieldDefinitionDto[];
   filters?: TaskFilterState;
   onFiltersChange?: (filters: TaskFilterState) => void;
@@ -817,6 +820,65 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
         : null,
     );
 
+    if (canWrite) {
+      const meta = cardEl.querySelector<HTMLElement>(".prood-board-card-meta")!;
+      const label = t("board.editMeta");
+      const edit = el("button", { cls: "prood-board-edit",
+        attrs: { "data-board-edit": task.id, title: label, "aria-label": label + " · " + task.title },
+      }, makeSvgIcon("M3 10 11.5 1.5l3 3L6 13l-4 1zM10 3l3 3"));
+      meta.prepend(edit);
+      edit.onclick = () => {
+        if (boardState.busy) return;
+        if (opts.hasUnsavedTask?.(task.id)) return showError(t("taskPane.unsavedBlocked"));
+        const assignee = el("select", { cls: "prood-select", disabled: true,
+          attrs: { "aria-label": t("filter.assignee"), "data-board-assignee": task.id } });
+        appendInlineAssigneeSelectOptions(assignee, [], task.assigneeId ?? "", t);
+        const due = el("input", { type: "date", cls: "prood-input", val: task.dueOn ?? "",
+          attrs: { "aria-label": t("taskPane.dueOn"), "data-board-due": task.id, min: task.startOn } });
+        const save = el("button", { type: "submit", cls: "prood-btn-primary prood-btn-compact",
+          text: t("action.save"), attrs: { "data-board-save": true } });
+        const cancel = el("button", { cls: "prood-btn-secondary prood-btn-compact", text: t("action.cancel") });
+        const form = el("form", { cls: "prood-board-editor" },
+          el("label", {}, t("filter.assignee"), assignee), el("label", {}, t("taskPane.dueOn"), due),
+          el("div", { cls: "prood-actions" }, cancel, save));
+        const draggable = cardEl.draggable;
+        cardEl.draggable = false;
+        meta.hidden = true;
+        meta.after(form);
+        const close = () => {
+          form.remove();
+          meta.hidden = false;
+          cardEl.draggable = draggable;
+          edit.focus();
+        };
+        cancel.onclick = close;
+        form.onclick = e => e.stopPropagation();
+        form.onkeydown = e => {
+          e.stopPropagation();
+          if (e.key === "Escape" && !save.disabled && !isImeComposing(e)) { e.preventDefault(); close(); }
+        };
+        due.focus();
+        void loadProjectMembersCached(project.id).then(members => {
+          if (!form.isConnected || save.disabled) return;
+          appendInlineAssigneeSelectOptions(assignee, members, task.assigneeId ?? "", t);
+          assignee.disabled = false;
+        });
+        form.onsubmit = event => {
+          event.preventDefault();
+          if (boardState.busy || save.disabled) return;
+          if (opts.hasUnsavedTask?.(task.id)) return showError(t("taskPane.unsavedBlocked"));
+          const assigneeId = (assignee.value || null) as TaskDto["assigneeId"];
+          const dueOn = due.value || null;
+          if (dueOn === task.dueOn && assigneeId === task.assigneeId) return close();
+          save.disabled = cancel.disabled = due.disabled = assignee.disabled = true;
+          void runMutation(task.id, () => updateTask(task.id, {
+            expectedVersion: task.version,
+            ...(dueOn !== task.dueOn && { dueOn }),
+            ...(assigneeId !== task.assigneeId && { assigneeId }),
+          })).finally(() => { save.disabled = cancel.disabled = due.disabled = assignee.disabled = false; });
+        };
+      };
+    }
     cardEl.addEventListener("click", (event) => {
       const target = event.target as Element | null;
       if (target?.closest("button, select, input, a")) return;

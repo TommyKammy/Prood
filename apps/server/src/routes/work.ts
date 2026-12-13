@@ -537,6 +537,10 @@ export function registerWorkRoutes(
         workspaceId,
         {
           query: c.req.query("q") ?? "",
+          offset: Number(c.req.query("offset") ?? 0),
+          assignee: c.req.query("assignee"),
+          completion: c.req.query("completion"),
+          due: c.req.query("due"),
           ...(types !== undefined ? { types } : {}),
           ...(projectFilter !== undefined ? { projectId: projectFilter } : {}),
           ...(parsedLimit !== undefined ? { limit: parsedLimit } : {}),

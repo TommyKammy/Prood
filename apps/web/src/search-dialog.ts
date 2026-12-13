@@ -5,6 +5,8 @@ import type {
   WorkspaceSearchItemDto,
   WorkspaceSearchMatchField,
 } from "@prood/contracts";
+import { TASK_DUE_FILTERS } from "@prood/domain";
+import { loadProjectMembersCached } from "./task-api.js";
 import type { ProjectId, WorkspaceId } from "@prood/domain";
 import { searchTasks, searchWorkspace } from "./api.js";
 import { createCopyControl } from "./clipboard.js";
@@ -17,6 +19,7 @@ export interface SearchPaletteCallbacks {
     workspaceId: WorkspaceId | null;
     activeProjectId: ProjectId | null;
     projects: ProjectDto[];
+    userId?: string | null;
     i18n: I18nInstance;
   };
   onSelectItem: (item: WorkspaceSearchItemDto) => void;
@@ -50,7 +53,7 @@ export function sortSearchItems(
 
 /**
  * Native modal cross-entity search palette triggered via button click or
- * Cmd/Ctrl+K. Searches tasks and knowledge notes through
+ * Cmd/Ctrl+K. Searches projects, tasks and knowledge notes through
  * `/api/v1/workspaces/:workspaceId/search` while keeping results DOM isolated
  * from parent re-renders so focus stays in the search box.
  */
@@ -71,6 +74,137 @@ export class SearchPaletteController {
   private filter: SearchEntityFilter = "all";
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private callbacks: SearchPaletteCallbacks;
+
+  private project = el("select", { cls: "prood-select", attrs: { "data-search-project": true } });
+  private assignee = el("select", { cls: "prood-select", attrs: { "data-search-assignee": true } });
+  private completion = el("select", { cls: "prood-select", attrs: { "data-search-completion": true } });
+  private due = el("select", { cls: "prood-select", attrs: { "data-search-due": true } });
+  private details = el("details", { cls: "prood-search-details" });
+  private more = el("button", { cls: "prood-btn-secondary", attrs: { "data-search-more": true, hidden: true } });
+  private nextOffset?: number;
+  private restoreOpener?: () => void;
+  private memberSeq = 0;
+
+  private get taskOnly() {
+    return !!(this.due.value || this.completion.value || this.assignee.value);
+  }
+
+  // The palette can open before workspace projects arrive. Preserve the scoped
+  // ID until the API authorizes it, never broaden a saved search to all projects.
+  private syncProjects(selected = this.project.value) {
+    const { projects, i18n: { t } } = this.callbacks.getContext();
+    this.project.replaceChildren(el("option", { val: "", text: t("search.projects") }),
+      ...projects.map(p => el("option", { val: p.id, text: p.name })));
+    if (selected && !projects.some(p => p.id === selected)) {
+      this.project.append(el("option", { val: selected, text: t("quick.project") }));
+    }
+    this.project.value = selected;
+  }
+
+  private setupDetails() {
+    const { userId, workspaceId, i18n: { t } } = this.callbacks.getContext();
+    const key = "prood:search:" + userId + ":" + workspaceId;
+    const option = (val: string, text: string) => el("option", { val, text });
+    const choose = (input: HTMLSelectElement, label: MessageKey, ...items: HTMLOptionElement[]) => {
+      input.setAttribute("aria-label", t(label));
+      input.replaceChildren(...items);
+      input.onchange = () => {
+        if (input === this.project) {
+          this.scopeCheckbox.checked = false;
+          members(commonAssignee());
+        }
+        if (this.taskOnly) this.filter = "task";
+        this.syncLabels();
+        void this.executeSearch();
+      };
+      return el("label", {}, t(label), input);
+    };
+    const commonAssignee = () => ["me", "none"].includes(this.assignee.value) ? this.assignee.value : "";
+    const members = (selected = "") => {
+      const seq = ++this.memberSeq;
+      const id = this.project.value;
+      this.assignee.replaceChildren(option("", t("filter.assigneeAll")), option("me", t("filter.assigneeMe")),
+        option("none", t("filter.assigneeUnassigned")));
+      const pending = selected && !["me", "none"].includes(selected) ? option(selected, selected) : null;
+      if (pending) this.assignee.append(pending);
+      this.assignee.value = selected;
+      if (id) void loadProjectMembersCached(id as ProjectId).then(rows => {
+        if (seq !== this.memberSeq) return;
+        for (const row of rows) {
+          if (row.userId === selected && pending) pending.textContent = row.displayName;
+          else if (row.userId !== userId) this.assignee.append(option(row.userId, row.displayName));
+        }
+      }).catch(() => {});
+    };
+    const fields = el("div", { cls: "prood-search-fields" },
+      choose(this.project, "quick.project"),
+      choose(this.assignee, "filter.assignee"),
+      choose(this.due, "filter.dueBucket", option("", t("filter.dueAll")),
+        ...TASK_DUE_FILTERS.map(d => option(d, t(`filter.due.${d}`)))),
+      choose(this.completion, "filter.completion", option("", t("filter.completionAll")),
+        option("incomplete", t("filter.completionIncomplete")), option("completed", t("filter.completionCompleted"))));
+    this.syncProjects("");
+    members();
+    this.scopeCheckbox.onchange = () => {
+      this.project.value = this.scopeCheckbox.checked ? this.callbacks.getContext().activeProjectId ?? "" : "";
+      members(commonAssignee());
+      void this.executeSearch();
+    };
+    const snapshot = () => ({
+      query: this.searchInput.value.trim(), filter: this.filter, project: this.project.value,
+      assignee: this.assignee.value, due: this.due.value, completion: this.completion.value,
+    });
+    const name = el("input", { cls: "prood-input", placeholder: t("search.saveName"),
+      attrs: { "data-search-name": true, maxlength: 60, "aria-label": t("search.saveName") } });
+    const saved = el("div", { cls: "prood-saved-tabs", attrs: { "aria-label": t("search.saved") } });
+    const read = (): Array<{name: string} & ReturnType<typeof snapshot>> => {
+      try {
+        const items = JSON.parse(localStorage.getItem(key) ?? "[]");
+        return Array.isArray(items) ? items.filter(x => x && typeof x.name === "string" &&
+          this.filterButtons.has(x.filter) && ["query", "project", "assignee", "due", "completion"]
+            .every(field => typeof x[field] === "string")) : [];
+      } catch { return []; }
+    };
+    const write = (items: ReturnType<typeof read>) => {
+      try { localStorage.setItem(key, JSON.stringify(items)); renderSaved(); }
+      catch { this.statusEl.textContent = t("personal.failed"); }
+    };
+    const renderSaved = () => {
+      saved.replaceChildren(...read().map(s => el("span", {},
+        el("button", { text: s.name, attrs: { "data-search-saved": true }, on: { click: () => {
+          this.searchInput.value = s.query;
+          this.filter = s.filter;
+          this.scopeCheckbox.checked = false;
+          this.syncProjects(s.project);
+          members(s.assignee);
+          this.due.value = s.due;
+          this.completion.value = s.completion;
+          this.details.open = true;
+          this.syncLabels();
+          void this.executeSearch();
+          this.searchInput.focus();
+        } } }),
+        el("button", { text: "×", attrs: { "aria-label": t("personal.remove") + " " + s.name },
+          on: { click: () => write(read().filter(x => x.name !== s.name)) } }))));
+    };
+    renderSaved();
+    const save = () => {
+      const label = name.value.trim();
+      if (!label) return name.focus();
+      write([...read().filter(x => x.name !== label), { name: label, ...snapshot() }]);
+      name.value = "";
+    };
+    name.onkeydown = event => {
+      if (event.key === "Enter" && !isImeComposing(event)) { event.preventDefault(); save(); }
+    };
+    this.details.replaceChildren(el("summary", { text: t("search.details") }), fields,
+      el("div", { cls: "prood-save-line" }, name, el("button", { cls: "prood-btn-secondary",
+        text: t("action.save"), attrs: { title: t("personal.save"), "data-save-search": true }, on: { click: save } })),
+      saved);
+    this.details.open = saved.childElementCount > 0;
+    this.more.onclick = () => void this.executeSearch(this.nextOffset);
+  }
+
 
   constructor(callbacks: SearchPaletteCallbacks) {
     this.callbacks = callbacks;
@@ -125,7 +259,6 @@ export class SearchPaletteController {
     this.scopeCheckbox = el("input", {
       type: "checkbox",
       attrs: { "data-search-scope-project": true },
-      on: { change: () => void this.executeSearch() },
     });
     this.scopeLabel = el("span");
 
@@ -139,6 +272,7 @@ export class SearchPaletteController {
     const filterChoices: Array<{ value: SearchEntityFilter; labelKey: string }> = [
       { value: "all", labelKey: "search.filter.all" },
       { value: "task", labelKey: "search.filter.task" },
+      { value: "project", labelKey: "search.filter.project" },
       { value: "note", labelKey: "search.filter.note" },
     ];
     for (const choice of filterChoices) {
@@ -154,6 +288,9 @@ export class SearchPaletteController {
           click: () => {
             if (this.filter === choice.value) return;
             this.filter = choice.value;
+            if (choice.value !== "task") {
+              this.assignee.value = this.due.value = this.completion.value = "";
+            }
             this.syncLabels();
             void this.executeSearch();
           },
@@ -183,6 +320,9 @@ export class SearchPaletteController {
           close: () => {
             dialog.returnValue = "";
             if (dialog.open) return;
+            const restore = this.restoreOpener;
+            this.restoreOpener = undefined;
+            if (document.activeElement === document.body || dialog.contains(document.activeElement)) restore?.();
             this.clearDebounce();
             this.searchSeq += 1;
           },
@@ -208,10 +348,12 @@ export class SearchPaletteController {
         },
         this.searchInput,
         this.filterBar,
+        this.details,
         el("label", { cls: "prood-checkbox-row" }, this.scopeCheckbox, this.scopeLabel),
       ),
       this.statusEl,
       this.resultsList,
+      this.more,
     );
 
     if (
@@ -257,6 +399,7 @@ export class SearchPaletteController {
     this.searchInput.placeholder = t("search.placeholder");
     this.searchInput.setAttribute("aria-label", t("aria.searchTasks"));
     this.scopeLabel.textContent = t("search.scopeCurrentProject");
+    if (this.element.open) this.syncProjects();
     this.scopeCheckbox.disabled = !activeProjectId;
     if (!activeProjectId) this.scopeCheckbox.checked = false;
     this.filterBar.setAttribute("aria-label", t("search.filterLabel"));
@@ -273,8 +416,12 @@ export class SearchPaletteController {
     }
   }
 
-  open(): void {
+  open(restoreOpener?: () => void): void {
+    if (!this.element.open) this.restoreOpener = restoreOpener;
     this.filter = "all";
+    this.scopeCheckbox.checked = false;
+    this.more.hidden = true;
+    this.setupDetails();
     this.syncLabels();
     if (!this.element.open) {
       if (typeof this.element.showModal === "function") {
@@ -311,8 +458,11 @@ export class SearchPaletteController {
   }
 
   reset(): void {
+    this.restoreOpener = undefined;
     this.clearDebounce();
     this.searchSeq += 1;
+    this.details.replaceChildren();
+    this.memberSeq++;
     this.searchInput.value = "";
     this.scopeCheckbox.checked = false;
     this.filter = "all";
@@ -332,6 +482,7 @@ export class SearchPaletteController {
   }
 
   private scheduleSearch(): void {
+    this.more.hidden = true;
     this.clearDebounce();
     this.searchSeq += 1;
     this.items = [];
@@ -366,43 +517,48 @@ export class SearchPaletteController {
     };
   }
 
-  async executeSearch(): Promise<void> {
+  async executeSearch(offset = 0): Promise<void> {
     this.clearDebounce();
     const seq = ++this.searchSeq;
     const { workspaceId, activeProjectId, i18n } = this.callbacks.getContext();
     const { t } = i18n;
     const query = this.searchInput.value.trim();
-    this.items = [];
-    this.activeIndex = -1;
-    this.renderResults();
-    if (!workspaceId || !query) {
+    this.more.hidden = true;
+    if (!offset) {
+      this.items = [];
+      this.activeIndex = -1;
+      this.renderResults();
+    }
+    if (!workspaceId || (!query && !this.taskOnly)) {
       this.statusEl.textContent = t("search.emptyPrompt");
       return;
     }
-
     this.statusEl.textContent = t("search.loading");
-    const types: WorkspaceSearchEntityType[] | undefined =
-      this.filter === "all" ? undefined : [this.filter];
-    const projectId =
-      this.scopeCheckbox.checked && activeProjectId ? activeProjectId : undefined;
-
+    const types: WorkspaceSearchEntityType[] = this.filter === "all" ? ["task", "note", "project"] : [this.filter];
+    const scoped = this.scopeCheckbox.checked;
+    const projectId = ((scoped ? activeProjectId : this.project.value) || undefined) as ProjectId | undefined;
     const res = await searchWorkspace(workspaceId, {
-      query,
-      ...(types ? { types } : {}),
-      ...(projectId ? { projectId } : {}),
-      limit: 20,
+      query, types, projectId: projectId || undefined,
+      limit: offset ? 100 : 20, offset,
+      assignee: this.assignee.value, due: this.due.value, completion: this.completion.value,
     });
     const latestCtx = this.callbacks.getContext();
     if (
       seq !== this.searchSeq ||
       latestCtx.workspaceId !== workspaceId ||
-      (projectId !== undefined && latestCtx.activeProjectId !== projectId)
+      (scoped && latestCtx.activeProjectId !== projectId)
     ) {
       return;
     }
     if (res.ok) {
-      this.items = sortSearchItems(res.data.items);
-      this.activeIndex = this.items.length > 0 ? 0 : -1;
+      const seen = new Set(this.items.map(item => item.id));
+      const start = this.items.length;
+      this.items.push(...sortSearchItems(res.data.items).filter(item => !seen.has(item.id)));
+      this.nextOffset = res.data.nextOffset;
+      this.more.hidden = this.nextOffset === undefined;
+      this.more.textContent = t(offset ? "search.next" : "search.more");
+      this.activeIndex = Math.min(start, this.items.length - 1);
+      if (offset) this.searchInput.focus();
       this.statusEl.textContent =
         this.items.length === 0 ? t("search.noResults") : "";
       this.renderResults();
@@ -414,7 +570,7 @@ export class SearchPaletteController {
     // endpoint above.
     if (
       (res.status === 0 || res.status === 404 || res.status === 405) &&
-      this.filter !== "note"
+      this.filter !== "note" && this.filter !== "project" && !this.taskOnly && !offset && !projectId
     ) {
       const legacy = await searchTasks(workspaceId, {
         query,
@@ -444,11 +600,13 @@ export class SearchPaletteController {
 
     this.items = [];
     this.activeIndex = -1;
-    this.statusEl.textContent = translateApiError(i18n, res.messageKey);
+    this.statusEl.textContent = res.status === 404 && projectId
+      ? t("search.unavailable") : translateApiError(i18n, res.messageKey);
     this.renderResults();
   }
 
   private selectItem(item: WorkspaceSearchItemDto): void {
+    this.restoreOpener = undefined;
     this.close();
     this.callbacks.onSelectItem(item);
   }
@@ -487,10 +645,6 @@ export class SearchPaletteController {
             "div",
             { cls: "prood-search-item-main" },
             el("span", {
-              cls: "prood-badge",
-              text: t(`search.match.${entry.matchField}`),
-            }),
-            el("span", {
               cls: "prood-count prood-search-entity",
               text: t(`search.entity.${entry.entityType}`),
             }),
@@ -507,19 +661,20 @@ export class SearchPaletteController {
               text: entry.title,
               on: { click: () => this.selectItem(entry) },
             }),
-            entry.snippet
+            entry.snippet && entry.snippet.trim() !== entry.title.trim()
               ? el("span", {
                   cls: "prood-count prood-search-snippet",
                   text: entry.snippet,
                 })
               : null,
-            projectName
+            projectName && entry.entityType !== "project"
               ? el("span", { cls: "prood-count", text: projectName })
               : null,
           ),
           el(
-            "div",
+            "details",
             { cls: "prood-search-item-meta" },
+            el("summary", { text: "•••", attrs: { "aria-label": t("search.actions"), title: t("search.actions") } }),
             entry.entityType === "task" && entry.issueKey
               ? createCopyControl({
                   targetId: `search-key-${entry.id}`,
@@ -539,5 +694,6 @@ export class SearchPaletteController {
         ),
       );
     });
+    this.resultsList.children[this.activeIndex]?.scrollIntoView?.({ block: "nearest" });
   }
 }

@@ -53,7 +53,9 @@ interface QuickCreateOptions {
   activeProjectId: ProjectId | null;
   assignToMe: boolean;
   dueOn?: string;
-  origin?: "home" | "my-tasks";
+  origin?: "home" | "my-tasks" | "inbox" | "calendar";
+  sourceHref?: string;
+  noticeId?: string;
   myTasks?: Pick<MyTasksState, "due" | "completion"> & { asOfDate: string };
   onReveal?: (id: string) => void;
   onCreated: (projectId: ProjectId | null, id: string) => void;
@@ -139,6 +141,8 @@ export class QuickCreate {
     const close = el("button", { cls: "prood-icon-btn", text: "×", attrs: { "aria-label": t("action.close") } });
     const form = el("form", {},
       fieldGroup(title.id, t(task ? "task.titleLabel" : "quick.noteTitle"), title),
+      opts.sourceHref && el("a", { text: t("personal.source"),
+        attrs: { href: opts.sourceHref, target: "_blank", rel: "noopener noreferrer", "data-quick-source": true } }),
       fieldGroup(destination.id, t("quick.destination"), destination),
       task && el("div", { cls: "prood-quick-details" },
         fieldGroup(due.id, t("taskPane.dueOn"), due),
@@ -163,7 +167,9 @@ export class QuickCreate {
       dialog.remove();
       this.dialog = undefined;
       // Realtime updates can replace the original opener while this modal stays mounted.
-      const opener = opts.origin === "home" ? "[data-home-create-task]"
+      const opener = opts.origin === "calendar" ? `[data-calendar-add="${opts.dueOn}"]`
+        : opts.origin === "inbox" ? `[data-inbox-follow="${opts.noticeId}"]`
+        : opts.origin === "home" ? "[data-home-create-task]"
         : opts.origin === "my-tasks" ? "[data-my-add]" : "[data-quick-create]";
       host.querySelector<HTMLElement>(opener)?.focus({ preventScroll: true });
     };
@@ -203,6 +209,7 @@ export class QuickCreate {
       const result = task && projectId
         ? await createTask(projectId, {
             title: name, idempotencyKey: key,
+          ...(opts.sourceHref && { description: opts.sourceHref }),
             ...(due.value && { dueOn: due.value }),
             ...(self.checked && { assigneeId: userId }),
           })

@@ -1,7 +1,7 @@
 import type { NoteId, ProjectId, TaskPublicId } from "@prood/domain";
 import type { CONTRACT_VERSION } from "./index.js";
 
-export type WorkspaceSearchEntityType = "task" | "note";
+export type WorkspaceSearchEntityType = "task" | "note" | "project";
 
 /**
  * Deterministic cross-entity ranking emitted by both SQLite and PostgreSQL.
@@ -18,7 +18,7 @@ export type WorkspaceSearchMatchField =
 
 export interface WorkspaceSearchItemDto {
   entityType: WorkspaceSearchEntityType;
-  id: TaskPublicId | NoteId;
+  id: TaskPublicId | NoteId | ProjectId;
   /** Effective project for inherited subtasks; `null` for workspace-level notes. */
   projectId: ProjectId | null;
   title: string;
@@ -33,6 +33,7 @@ export interface WorkspaceSearchResponse {
   contractVersion: typeof CONTRACT_VERSION;
   query: string;
   items: WorkspaceSearchItemDto[];
+  nextOffset?: number;
 }
 
 export interface WorkspaceSearchQuery {
@@ -40,4 +41,8 @@ export interface WorkspaceSearchQuery {
   types?: WorkspaceSearchEntityType[];
   projectId?: ProjectId | null;
   limit?: number;
+  offset?: number;
+  assignee?: string;
+  completion?: string;
+  due?: string;
 }

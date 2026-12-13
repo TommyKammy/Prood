@@ -15,6 +15,7 @@ import type {
   UserFavoriteItemDto,
   UserUiPreferencesDto,
   WorkspaceSearchItemDto,
+  InboxItemDto,
   WorkspaceSettingsDto,
 } from "@prood/contracts";
 import {
@@ -1185,6 +1186,7 @@ export class ShellWorkspaceRuntime {
               favoriteProjectIds: this.favoriteProjectIds(),
               ...(this.projects.some(canWriteProject) ? {
                 onCreateTask: (today: string) => this.openQuickCreate("task", today, "home"),
+                onFollowUp: item => this.openQuickCreate("task", undefined, "inbox", item),
                 onAddMyTask: (dueOn?: string) => this.openQuickCreate("task", dueOn, "my-tasks"),
               } : {}),
               hasUnsavedTask: id => this.activeTaskId === id && !!this.taskPane?.hasUnsavedChanges(),
@@ -1377,6 +1379,7 @@ export class ShellWorkspaceRuntime {
               projectHeader,
               tasks: this.tasks,
               parents: this.boardParents,
+              hasUnsavedTask: id => this.activeTaskId === id && !!this.taskPane?.hasUnsavedChanges(),
               customFields: this.customFields,
               filters: this.taskFilters,
               onFiltersChange: (filters) => this.setTaskFilters(filters),
@@ -1420,6 +1423,7 @@ export class ShellWorkspaceRuntime {
           content.appendChild(
             this.renderTimelineFn({
               mode: this.activeView,
+              onCalendarCreate: date => this.openQuickCreate("task", date, "calendar"),
               timelinePreferenceKey: `prood:timeline:${user.id}:${activeProject.id}`,
               selectedTaskId: this.activeTaskId,
               customFields: this.customFields,
@@ -2153,7 +2157,8 @@ export class ShellWorkspaceRuntime {
     }
     const workspaceId = this.activeWorkspaceId;
     const token = this.guard.capture("workspaceData", "workspaceAuthority");
-    this.host.ensureMountNodes();
+    const root = this.host.ensureMountNodes();
+    const focus = root && this.realtimeBridge.captureFocusState(root);
     const palette = await this.ensureSearchPalette();
     if (
       !palette ||
@@ -2164,7 +2169,12 @@ export class ShellWorkspaceRuntime {
     ) {
       return;
     }
-    palette.open();
+    // The native opener may have been replaced by a workspace or sidebar refresh.
+    palette.open(() => {
+      if (root?.isConnected && focus && this.activeWorkspaceId === workspaceId) {
+        this.realtimeBridge.restoreFocusState(root, focus);
+      }
+    });
   }
 
   private syncRealtime(beforeSnapshot = false) {
@@ -3034,12 +3044,17 @@ export class ShellWorkspaceRuntime {
           if (typeof document === "undefined") return null;
           const palette = new mod.SearchPaletteController({
             getContext: () => ({
+              userId: this.activeUserId,
               workspaceId: this.activeWorkspaceId,
               activeProjectId: this.activeProjectId,
               projects: this.projects,
               i18n: this.host.i18n,
             }),
             onSelectItem: (item) => {
+              if (item.entityType === "project" && item.projectId) {
+                void this.selectProject(item.projectId, true);
+                return;
+              }
               if (item.entityType === "note") {
                 void this.selectSearchNote(item);
                 return;
@@ -3580,6 +3595,7 @@ export class ShellWorkspaceRuntime {
     }
 
     this.projects = projRes.data.projects;
+    this.searchPalette?.syncLabels();
     this.sidebarOrders.load("projects", projRes.data.sidebarProjectIds ?? [], orderRevision);
     if (wsSettingsRes.ok) {
       this.workspaceSettings = wsSettingsRes.data.settings;
@@ -4664,7 +4680,7 @@ export class ShellWorkspaceRuntime {
     await this.loadWorkspaceData(workspaceId);
   }
 
-  private openQuickCreate(kind: QuickKind, dueOn?: string, origin?: "home" | "my-tasks"): void {
+  private openQuickCreate(kind: QuickKind, dueOn?: string, origin?: "home" | "my-tasks" | "inbox" | "calendar", source?: InboxItemDto): void {
     const workspaceId = this.activeWorkspaceId;
     const userId = this.activeUserId;
     if (!workspaceId || !userId || this.isSpecialRoute()) return;
@@ -4672,12 +4688,26 @@ export class ShellWorkspaceRuntime {
     const myTasks = this.activeView === "my-tasks" && kind === "task"
       ? this.wbMod?.myTaskCreationContext() : undefined;
     const initialDue = dueOn ?? (myTasks?.due === "today" ? myTasks.asOfDate : undefined);
+    const sourceUrl = new URL("/", location.origin);
+    if (source) {
+      sourceUrl.searchParams.set("workspace", workspaceId);
+      if (source.taskId && source.projectId) {
+        sourceUrl.searchParams.set("project", source.projectId);
+        sourceUrl.searchParams.set("view", "list");
+        sourceUrl.searchParams.set("task", source.taskId);
+      } else {
+        sourceUrl.searchParams.set("view", "inbox");
+        if (source.archivedAt) sourceUrl.searchParams.set("inboxFilter", "archived");
+        sourceUrl.hash = "notice-" + source.id;
+      }
+    }
     this.quickCreate.open({
       host: this.host, i18n: this.host.i18n, workspaceId, userId, kind,
       projects: this.sidebarProjects(),
       workspaceWrite: role === "admin" || role === "member",
-      activeProjectId: this.activeProjectId,
-      assignToMe: this.activeView === "my-tasks" || !!dueOn,
+      activeProjectId: source?.projectId ?? this.activeProjectId,
+      assignToMe: !!source || this.activeView === "my-tasks" || (!!dueOn && origin !== "calendar"),
+      ...(source && { sourceHref: sourceUrl.href, noticeId: source.id }),
       ...(origin && { origin }),
       ...(initialDue && { dueOn: initialDue }),
       ...(myTasks && { myTasks }),

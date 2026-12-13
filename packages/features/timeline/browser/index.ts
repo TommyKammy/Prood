@@ -62,6 +62,7 @@ export interface TimelineTools {
 }
 
 export interface ScheduleViewOptions extends TimelineActions {
+  onCalendarCreate?: (iso: string) => void;
   mode: ScheduleViewMode;
   project: ProjectDto;
   tasks: readonly TaskDto[];
@@ -1926,6 +1927,15 @@ export function createScheduleView(
       if (isToday) cell.setAttribute("data-is-today", "true");
 
       const dayNumEl = el("div", "prood-calendar-day-num", String(Number(iso.slice(8, 10))));
+      if (opts.canWrite && opts.onCalendarCreate) {
+        const add = el("button", "prood-icon-btn", "+");
+        add.type = "button";
+        add.setAttribute("data-calendar-add", iso);
+        add.setAttribute("aria-label", opts.t("calendar.addDate", { date: iso }));
+        add.title = add.getAttribute("aria-label")!;
+        add.onclick = () => opts.onCalendarCreate?.(iso);
+        cell.append(add);
+      }
       cell.append(dayNumEl);
 
       if (opts.canWrite) {

@@ -34,7 +34,7 @@
 
 .prood-inbox-notifications .prood-inbox-item {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(13rem, 1fr) minmax(0, auto);
   gap: 0.6rem 1rem;
   align-items: center;
   border: 0;

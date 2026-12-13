@@ -8,6 +8,11 @@ import {
 } from "@prood/contracts";
 import {
   buildNoteSearchSnippet,
+  DEFAULT_WORKSPACE_TIMEZONE,
+  formatDateInTimezone,
+  isTaskCompleted,
+  isTaskDueFilter,
+  matchesTaskDueFilter,
   canReadProject,
   formatIssueKey,
   isValidEntityId,
@@ -47,7 +52,7 @@ const MAX_SEARCH_LIMIT = 100;
 const DEFAULT_SEARCH_LIMIT = 20;
 
 function isSearchEntityType(value: unknown): value is WorkspaceSearchEntityType {
-  return value === "task" || value === "note";
+  return value === "task" || value === "note" || value === "project";
 }
 
 function computeTitleMatchRank(title: string, queryNorm: string): number {
@@ -80,7 +85,8 @@ export function compareWorkspaceSearchItems(
     return a.updatedAt > b.updatedAt ? -1 : 1;
   }
   if (a.entityType !== b.entityType) {
-    return a.entityType === "task" ? -1 : 1;
+    const order = { task: 0, note: 1, project: 2 };
+    return order[a.entityType] - order[b.entityType];
   }
   if (a.id !== b.id) {
     return a.id > b.id ? -1 : 1;
@@ -200,6 +206,10 @@ export function createSearchUseCases(runtime: WorkRuntime) {
         types?: readonly string[];
         projectId?: string | null;
         limit?: number;
+        offset?: number;
+        assignee?: string;
+        completion?: string;
+        due?: string;
       },
     ): Promise<WorkUseCaseResult<WorkspaceSearchResponse>> {
       if (!actor.userId) {
@@ -215,7 +225,16 @@ export function createSearchUseCases(runtime: WorkRuntime) {
         typeof input.limit === "number" && Number.isFinite(input.limit)
           ? Math.trunc(input.limit)
           : DEFAULT_SEARCH_LIMIT;
-      const limit = Math.min(Math.max(rawLimit, 1), MAX_SEARCH_LIMIT);
+      const size = Math.min(Math.max(rawLimit, 1), MAX_SEARCH_LIMIT);
+      const { offset = 0, assignee, completion, due } = input;
+      if (!Number.isSafeInteger(offset) || offset < 0 ||
+          (assignee && assignee !== "me" && assignee !== "none" && !isValidEntityId("usr", assignee)) ||
+          (completion && completion !== "completed" && completion !== "incomplete") ||
+          (due && !isTaskDueFilter(due))) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const taskOnly = Boolean(assignee || completion || due);
+      const limit = offset + size + 1;
 
       let types: WorkspaceSearchEntityType[];
       if (input.types === undefined || input.types.length === 0) {
@@ -231,7 +250,7 @@ export function createSearchUseCases(runtime: WorkRuntime) {
         types = Array.from(unique);
       }
       const includeTasks = types.includes("task");
-      const includeNotes = types.includes("note");
+      const includeNotes = !taskOnly && types.includes("note");
 
       let projectFilter: ProjectId | null | undefined;
       if (input.projectId === null) {
@@ -272,7 +291,7 @@ export function createSearchUseCases(runtime: WorkRuntime) {
           scopedProject = candidate;
         }
 
-        if (!trimmedQuery) {
+        if (!trimmedQuery && !taskOnly) {
           return { kind: "ok" as const, items: [] as WorkspaceSearchItemDto[] };
         }
 
@@ -305,12 +324,29 @@ export function createSearchUseCases(runtime: WorkRuntime) {
           selected.push(item);
         };
 
+        if (trimmedQuery && !taskOnly && types.includes("project")) {
+          for (const { project } of readableProjects) {
+            if (projectFilter !== undefined && project.id !== projectFilter) continue;
+            if (project.archivedAt || project.deletedAt) continue;
+            const matchField = classifyTextMatch(normalizeSearchText(project.name), "", queryNorm);
+            if (matchField) pushItem({
+              entityType: "project", id: project.id, projectId: project.id,
+              title: project.name, snippet: "", updatedAt: project.updatedAt, matchField,
+            });
+          }
+        }
+
+        const settings = due ? await repos.workspaceSettings.findByWorkspaceId(workspaceId) : null;
+        const today = due ? formatDateInTimezone(deps.clock.now(), settings?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE) : "";
+        const doneStatuses = new Map<ProjectId, Set<string>>();
         const resolveTaskItem = async (
           task: TaskRecord,
         ): Promise<WorkspaceSearchItemDto | null> => {
           if (workspaceRootOnly) {
             return null;
           }
+          if (assignee && task.assigneeId !== (assignee === "none" ? null : assignee === "me" ? actor.userId : assignee)) return null;
+          if (isTaskDueFilter(due) && !matchesTaskDueFilter(task.dueOn, today, due)) return null;
           const effective = await resolveTaskEffectiveProject(repos, task);
           const entry = effective
             ? allowedProjectMap.get(effective.project.id)
@@ -320,6 +356,15 @@ export function createSearchUseCases(runtime: WorkRuntime) {
           }
           if (scopedProject && entry.project.id !== scopedProject.id) {
             return null;
+          }
+          if (completion) {
+            const id = entry.project.id;
+            if (task.statusId && !doneStatuses.has(id)) {
+              const statuses = await repos.statuses.listByProject(id);
+              doneStatuses.set(id, new Set(statuses.filter(s => s.category === "done").map(s => s.id)));
+            }
+            const done = task.statusId && doneStatuses.get(id)?.has(task.statusId);
+            if (isTaskCompleted(task, done ? "done" : null) !== (completion === "completed")) return null;
           }
           if (accessKitActive) {
             const taskSearchAuthz = await evaluateProjectAuthz(
@@ -530,7 +575,7 @@ export function createSearchUseCases(runtime: WorkRuntime) {
         }
 
         selected.sort(compareWorkspaceSearchItems);
-        const items = selected.slice(0, limit);
+        const items = selected.slice(offset, offset + size);
 
         const issueKeys = new Map<TaskPublicId, TaskIssueKeyView>();
         const taskIds = items
@@ -552,7 +597,7 @@ export function createSearchUseCases(runtime: WorkRuntime) {
           }
         }
 
-        return { kind: "ok" as const, items };
+        return { kind: "ok" as const, items, ...(selected.length >= limit && { nextOffset: offset + size }) };
       });
 
       if (readResult.kind === "not_found") {
@@ -586,6 +631,7 @@ export function createSearchUseCases(runtime: WorkRuntime) {
           contractVersion: CONTRACT_VERSION,
           query: rawQuery,
           items: readResult.items,
+          ...("nextOffset" in readResult && { nextOffset: readResult.nextOffset }),
         },
       };
     },

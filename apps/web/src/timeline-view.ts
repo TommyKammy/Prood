@@ -14,6 +14,7 @@ import { renderFilterBar } from "./task-list.js";
 export type ScheduleViewMode = "timeline" | "calendar";
 
 export interface ScheduleViewOptions {
+  onCalendarCreate?: (iso: string) => void;
   mode: ScheduleViewMode;
   project: ProjectDto;
   tasks: readonly TaskDto[];
@@ -175,6 +176,7 @@ export function renderTimelineView(options: ScheduleViewOptions): HTMLElement {
       taskIds: tasks.map(task => task.id),
       scheduleShift: { days, expectedVersions: Object.fromEntries(tasks.map(task => [task.id, task.version])) },
     }),
+    onCalendarCreate: options.onCalendarCreate,
     onCreateTask: options.sectionsLoadError ? undefined : createTask,
     onCreateDependency: createTaskDependency,
     onDeleteDependency: deleteTaskDependency,

@@ -2001,6 +2001,10 @@ export class TaskPaneController {
         fieldGroup("prood-task-pane-section", this.t("taskPane.section"), section),
       ),
       fieldGroup("prood-task-pane-description", this.t("taskPane.description"), description, "prood-field prood-pane-description"),
+      typeof location !== "undefined" && task.description?.startsWith(location.origin + "/?workspace=") ?
+        el("a", { text: this.t("personal.source"), attrs: {
+          href: task.description, target: "_blank", rel: "noopener noreferrer", "data-task-source": true,
+        } }) : null,
       el(
         "section",
         { cls: "prood-task-pane-section", attrs: { "data-subtask-drop": subtaskForm ? task.id : undefined } },

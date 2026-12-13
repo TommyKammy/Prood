@@ -1173,8 +1173,7 @@ html:has(.prood-mobile-drawer[open]) { overflow: hidden; }
 
 .prood-view-title-row,
 .prood-id-cell,
-.prood-search-item-main,
-.prood-search-item-meta {
+.prood-search-item-main {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1401,6 +1400,61 @@ dialog.prood-search-dialog::backdrop {
   gap: 0.35rem;
   transition: background-color var(--prood-dur) var(--prood-ease-out),
     border-color var(--prood-dur) var(--prood-ease-out);
+}
+
+[data-search-more][hidden], .prood-saved-tabs:empty { display: none; }
+.prood-my-count-tools { display: flex; gap: .65rem; align-items: center; }
+.prood-my-count-tools [data-my-save-view] { color: var(--prood-muted); font-size: .75rem; }
+.prood-my-count-tools [data-my-save-view]:hover { color: var(--prood-fg); text-decoration: underline; }
+.prood-search-results .prood-search-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  overflow-wrap: anywhere;
+}
+.prood-search-item-main { gap: .25rem .5rem; }
+.prood-search-item-main .prood-search-snippet { order: 1; flex-basis: 100%; }
+.prood-search-item-meta { text-align: end; }
+.prood-search-item-meta[open] { grid-column: 1 / -1; }
+.prood-search-item-meta code { font-size: .7rem; margin-inline: .35rem; }
+.prood-search-dialog summary, .prood-saved-tabs summary {
+  cursor: pointer;
+  color: var(--prood-muted);
+  font-size: .8rem;
+  padding: .2rem;
+}
+.prood-search-item-meta summary { display: inline-block; letter-spacing: .1em; }
+.prood-search-dialog .prood-search-controls { min-width: 0; }
+.prood-search-dialog .prood-count:empty { display: none; }
+.prood-search-fields { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: .5rem; }
+.prood-search-fields label, .prood-board-editor label {
+  display: grid; gap: .2rem; min-width: 0; font-size: .76rem; color: var(--prood-muted);
+}
+.prood-search-fields select, .prood-board-editor :is(select,input) { width: 100%; min-width: 0; }
+.prood-search-details[open] > * + * { margin-block-start: .45rem; }
+.prood-search-details[open] + .prood-checkbox-row { display: none; }
+.prood-search-details[open] { max-height: 33dvh; overflow: auto; }
+.prood-save-line { display: flex; gap: .4rem; }
+.prood-save-line input { min-width: 0; flex: 1; }
+.prood-save-line button { white-space: nowrap; }
+.prood-saved-tabs { display: flex; align-items: center; gap: .35rem; flex-wrap: wrap; }
+.prood-my-list .prood-saved-tabs:not(:empty) { margin-block-end: .55rem; }
+.prood-saved-tabs > span { display: inline-flex; max-width: 100%; border-radius: .45rem; background: var(--prood-surface-subtle); }
+.prood-saved-tabs > span button {
+  background: transparent; border: 0; color: var(--prood-muted); padding: .32rem .45rem;
+  cursor: pointer; font-size: .8rem; border-radius: .45rem; overflow-wrap: anywhere;
+}
+.prood-saved-tabs > span button:is(:hover,[aria-pressed=true]), .prood-saved-tabs summary:hover {
+  color: var(--prood-fg); background: var(--prood-surface-selected);
+}
+.prood-my-list [data-my-grip] { cursor: grab; font-size: 1rem; }
+.prood-inbox-item:target, .prood-inbox-actions [data-inbox-save][aria-pressed=true] {
+  color: var(--prood-accent); background: var(--prood-accent-tint);
+}
+.prood-search-results { min-height: 0; }
+@media (max-height: 620px) {
+  dialog.prood-search-dialog[open] { display: block; overflow: auto; }
+  .prood-search-dialog .prood-search-results { margin-block: .65rem; }
 }
 
 .prood-search-item:hover {
@@ -1928,6 +1982,14 @@ dialog.prood-search-dialog::backdrop {
   color: var(--prood-muted);
 }
 
+.prood-board-card-meta[hidden] { display: none; }
+.prood-board-edit {
+  font: inherit; color: var(--prood-muted); background: transparent; border: 0;
+  cursor: pointer; padding: .2rem; display: inline-flex; align-items: center;
+}
+.prood-board-edit svg { width: 14px; height: 14px; }
+.prood-board-edit:hover { color: var(--prood-accent); }
+.prood-board-editor { display: grid; gap: .5rem; }
 .prood-board-card-due {
   font-variant-numeric: tabular-nums;
 }
@@ -4156,6 +4218,11 @@ section:has([data-task-pane-subtasks]):not(:has([data-task-pane-subtask])) > h2 
   outline-offset: -2px;
 }
 
+.prood-calendar-day { position: relative; }
+.prood-calendar-day [data-calendar-add] {
+  position: absolute; inset-block-start: .25rem; inset-inline-end: .25rem;
+  width: 22px; height: 22px; font-size: 1rem; color: var(--prood-muted);
+}
 .prood-calendar-day-num {
   display: inline-flex;
   align-items: center;

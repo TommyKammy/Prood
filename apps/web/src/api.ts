@@ -40,7 +40,7 @@ import type {
   UserFavoriteTargetType,
   UserRecentListResponse,
   UserRecentResponse,
-  WorkspaceSearchEntityType,
+  WorkspaceSearchQuery,
   WorkspaceSearchResponse,
   WorkspaceSettingsResponse,
 } from "@prood/contracts";
@@ -259,16 +259,14 @@ export function searchTasks(
 
 export function searchWorkspace(
   wsId: WorkspaceId,
-  input: {
-    query: string;
-    types?: WorkspaceSearchEntityType[];
-    projectId?: ProjectId;
-    limit?: number;
-  },
+  input: WorkspaceSearchQuery,
 ): Promise<ApiCallResult<WorkspaceSearchResponse>> {
   const q = new URLSearchParams({ q: input.query });
+  for (const key of ["assignee", "completion", "due", "offset"] as const) {
+    if (input[key]) q.set(key, String(input[key]));
+  }
   if (input.types && input.types.length > 0) q.set("types", input.types.join(","));
-  if (input.projectId) q.set("projectId", input.projectId);
+  if (input.projectId !== undefined) q.set("projectId", input.projectId ?? "workspace");
   if (input.limit !== undefined) q.set("limit", String(input.limit));
   return req<WorkspaceSearchResponse>(
     `/api/v1/workspaces/${wsId}/search?${q.toString()}`,

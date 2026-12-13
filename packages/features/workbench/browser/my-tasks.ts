@@ -1,3 +1,4 @@
+import { personalIds, personalList } from "./personal.js";
 import type {
   MyTasksResponse,
   PersonalTaskPriority,
@@ -34,7 +35,7 @@ export interface MyTaskActions {
 
 type Group = "due" | "project" | "none";
 type Completion = "incomplete" | "completed" | "all";
-type Sort = "due" | "priority" | "title";
+type Sort = "manual" | "due" | "priority" | "title";
 type Priority = PersonalTaskPriority | "";
 const rank: Record<Priority, number> = { high: 0, medium: 1, low: 2, "": 3 };
 const prefix = "workbench.myTasks.";
@@ -93,6 +94,7 @@ export class MyTasksList {
   private group: Group = "due";
   private sort: Sort = "due";
   private asOfDate = "";
+  private dragged?: string;
   private draft: {
     task: TaskDto;
     form: HTMLFormElement;
@@ -303,7 +305,7 @@ export class MyTasksList {
           ], busy, value => { this.group = value; apply(); })),
         el("label", {}, icon("sort"), t(prefix + "sort"),
           select<Sort>("sort", t("list.sortByLabel"), this.sort, [
-            ["due", t("list.sortBy.due")], ["priority", t(prefix + "priority")], ["title", t("list.sortBy.title")],
+            ["due", t("list.sortBy.due")], ["manual", t("personal.manual")], ["priority", t(prefix + "priority")], ["title", t("list.sortBy.title")],
           ], busy, value => { this.sort = value; apply(); })),
       ),
     );
@@ -328,7 +330,60 @@ export class MyTasksList {
       const positions = new Map([...projects.keys()].map((id, i) => [String(id), i]));
       keys.sort((a, b) => (positions.get(a) ?? Infinity) - (positions.get(b) ?? Infinity));
     }
-    const nodes: HTMLElement[] = [controls];
+    const nodes: HTMLElement[] = [];
+    const manual = this.sort === "manual";
+    const savedOrder = personalIds(opts, "my-order");
+    const position = new Map((manual ? savedOrder.read() : []).map((id, i) => [id, i]));
+    let saveView: HTMLButtonElement | null = null;
+    if (opts.userId) {
+      const views = personalList<MyTasksState & { name: string }>(opts, "my-views", v =>
+        !!v && typeof v.name === "string" && (!v.due || TASK_DUE_QUICK_FILTERS.some(due => due === v.due)) &&
+        ["due", "project", "none"].includes(v.group) && ["manual", "title", "priority", "due"].includes(v.sort) &&
+        ["completed", "all", "incomplete"].includes(v.completion));
+      const name = el("input", { cls: "prood-input", disabled: busy, attrs: {
+        "data-my-view-name": true, placeholder: t("personal.name"), maxlength: 60, "aria-label": t("personal.name"),
+      } });
+      const save = () => {
+        const label = name.value.trim();
+        if (busy || !label) return name.focus();
+        const view = { name: label, due: this.due, group: this.group, completion: this.completion, sort: this.sort };
+        this.error = views.write([...views.read().filter(v => v.name !== label), view]) ? "" : t("personal.failed");
+        this.redraw();
+      };
+      name.onkeydown = event => {
+        if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); save(); }
+      };
+      nodes.push(el("div", { cls: "prood-saved-tabs", attrs: { role: "group", "aria-label": t("personal.views") } },
+        ...views.read().map(v => el("span", {},
+          el("button", { text: v.name, disabled: busy, attrs: {
+            "data-my-view": v.name,
+            "aria-pressed": String(v.sort === this.sort && v.group === this.group && v.due === this.due && v.completion === this.completion),
+          }, on: { click: () => {
+            this.group = v.group; this.due = v.due; this.completion = v.completion; this.sort = v.sort;
+            apply();
+          } } }),
+          el("button", { text: "×", disabled: busy, attrs: { "aria-label": t("personal.remove") + " " + v.name },
+            on: { click: () => {
+              if (!views.write(views.read().filter(item => item.name !== v.name))) this.error = t("personal.failed");
+              this.redraw();
+            } } })))));
+      saveView = el("button", { text: t("personal.saveView"), disabled: busy, attrs: { "data-my-save-view": true },
+        on: { click: () => {
+          const line = el("div", { cls: "prood-save-line" }, name,
+            el("button", { cls: "prood-btn-secondary", text: t("action.save"), attrs: {
+              "data-my-view-save": true, title: t("personal.save"),
+            }, on: { click: save } }),
+            el("button", { text: "×", attrs: { "aria-label": t("action.cancel") }, on: { click: () => close() } }));
+          const close = () => { line.remove(); saveView!.disabled = false; saveView!.focus(); };
+          line.onkeydown = event => {
+            if (event.key === "Escape" && !event.isComposing) { event.stopPropagation(); close(); }
+          };
+          saveView!.disabled = true;
+          controls.after(line);
+          name.focus();
+        } } });
+    }
+    nodes.push(controls);
     // An assignment or access change can remove a row while the user types.
     // Keep the local form for copying, with no way to submit it against a stale row.
     if (missing && this.draft) nodes.push(this.detachedDraft(t));
@@ -336,7 +391,7 @@ export class MyTasksList {
     const count = el("span", { cls: "prood-count", text: t(prefix + (tasks.length === 1 ? "one" : "count"), { count: tasks.length }),
       attrs: { "data-my-count": tasks.length, "aria-live": "polite" } });
     nodes.push(el("div", { cls: "prood-my-head" },
-      count, this.group !== "project" && el("span", { text: t("quick.project") }),
+      el("span", { cls: "prood-my-count-tools" }, count, saveView), this.group !== "project" && el("span", { text: t("quick.project") }),
       el("span", { text: t(prefix + "column"), attrs: { title: t(prefix + "private") } }),
       el("span", { text: t("taskPane.dueOn") })));
     if (!tasks.length) {
@@ -352,16 +407,61 @@ export class MyTasksList {
     for (const key of keys) {
       const group = groups.get(key)!;
       group.sort((a, b) => {
+        if (manual) return (position.get(a.id) ?? Infinity) - (position.get(b.id) ?? Infinity) ||
+          compareNullableDate(a.dueOn, b.dueOn);
         const by = this.sort === "priority" ? rank[priority(a)] - rank[priority(b)]
           : this.sort === "title" ? collator.compare(a.title, b.title) : 0;
         return by || compareNullableDate(a.dueOn, b.dueOn);
       });
+      const move = (id: string, to: number) => {
+        const from = group.findIndex(task => task.id === id);
+        if (from < 0 || to < 0 || to >= group.length || from === to || busy) return;
+        const order = group.map(task => task.id);
+        order.splice(to, 0, order.splice(from, 1)[0]!);
+        // Only permute visible slots, preserving other groups and hidden tasks.
+        const all = new Set<string>(data.tasks.map(task => task.id));
+        const visible = new Set<string>(order);
+        const prior = savedOrder.read().filter(item => all.has(item));
+        let i = 0;
+        const next = [...new Set([...prior, ...order])].map(item => visible.has(item) ? order[i++]! : item);
+        this.error = savedOrder.write(next) ? "" : t("personal.failed");
+        this.redraw();
+        document.querySelector<HTMLElement>(`[data-my-grip="${id}"]`)?.focus();
+      };
       const project = projectFor(group[0]!);
       const heading = this.group === "project" && project ? projectName(project)
         : el("span", { text: this.group === "project" ? t("quick.project") : t(prefix + key) });
       nodes.push(el("section", { cls: "prood-my-group", attrs: { "data-my-group": key } },
         this.group !== "none" && el("h2", {}, heading, el("span", { cls: "prood-count", text: String(group.length) })),
-        ...group.map(task => this.row(opts, task, projectFor(task), priority(task), editable(projectFor(task)), busy)),
+        ...group.map((task, index) => {
+          const row = this.row(opts, task, projectFor(task), priority(task), editable(projectFor(task)), busy);
+          if (!manual || busy || !opts.userId) return row;
+          const grip = el("button", { cls: "prood-icon-btn", text: "⠿", attrs: {
+            draggable: "true", "data-my-grip": task.id, title: t("personal.orderHint"),
+            "aria-label": t("personal.orderHint") + " · " + task.title, "aria-keyshortcuts": "Alt+ArrowUp Alt+ArrowDown",
+          } });
+          grip.ondragstart = event => {
+            this.dragged = task.id;
+            event.dataTransfer?.setData("text/plain", task.id);
+          };
+          grip.ondragend = () => { this.dragged = undefined; };
+          row.ondragover = event => {
+            if (this.dragged && group.some(other => other.id === this.dragged)) event.preventDefault();
+          };
+          row.ondrop = event => {
+            event.preventDefault();
+            if (this.dragged) move(this.dragged, index);
+            this.dragged = undefined;
+          };
+          row.onkeydown = event => {
+            if (!event.altKey || event.isComposing || !(event.target instanceof HTMLButtonElement)) return;
+            if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+            event.preventDefault();
+            move(task.id, index + (event.key === "ArrowUp" ? -1 : 1));
+          };
+          row.querySelector(".prood-my-main")?.prepend(grip);
+          return row;
+        }),
       ));
     }
     const root = el("div", { cls: "prood-my-list", attrs: { "data-my-grouping": this.group } }, ...nodes);
