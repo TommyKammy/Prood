@@ -1,4 +1,4 @@
-import { expect, test, type Locator } from "@playwright/test";
+import { expect, test, type Browser, type Locator } from "@playwright/test";
 import {
   ADMIN_EMAIL,
   ADMIN_PASSWORD,
@@ -115,9 +115,16 @@ test("Personal project and favorite orders persist independently via drag and ke
   }
 });
 
-test("Touch drag from a project icon in the collapsed sidebar survives pointer capture transfer", async ({ browser }) => {
+for (const width of [375, 1024]) {
+  const mode = width === 375 ? "mobile drawer" : "collapsed sidebar";
+  test(`Touch drag from a project icon in the ${mode} survives pointer capture transfer`, async ({ browser }) => {
+    await verifyTouchDrag(browser, width);
+  });
+}
+
+async function verifyTouchDrag(browser: Browser, width: number) {
   const server = await startE2EServer();
-  const page = await browser.newPage({ hasTouch: true, viewport: { width: 375, height: 740 } });
+  const page = await browser.newPage({ hasTouch: true, viewport: { width, height: 740 } });
   try {
     const jar = await bootstrapAdmin(server);
     const ws = await createWorkspace(server, jar, "Mobile", "mobile-order");
@@ -129,8 +136,8 @@ test("Touch drag from a project icon in the collapsed sidebar survives pointer c
     await page.fill('input[name="password"]', ADMIN_PASSWORD);
     await page.click("[data-login-form] button[type=submit]");
     await expect(page.locator("[data-project-header] h1")).toHaveText("First");
-    await page.locator("[data-sidebar-toggle]").tap();
-    const picker = page.locator('[data-sidebar-rail-open="projects"]');
+    if (width > 760) await page.locator("[data-sidebar-toggle]").tap();
+    const picker = page.locator(width === 375 ? "[data-mobile-menu]" : '[data-sidebar-rail-open="projects"]');
     await picker.tap();
     const rows = page.locator('[data-order-scope="projects"] [data-project-id]');
     await expect(rows.last()).toBeVisible();
@@ -158,4 +165,4 @@ test("Touch drag from a project icon in the collapsed sidebar survives pointer c
     await page.close();
     await server.close();
   }
-});
+}

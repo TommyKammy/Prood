@@ -970,7 +970,7 @@ export async function openProodU01App(
 
   const urls = {
     task: `/?workspace=${encodeURIComponent(scene.tenantId)}&project=${encodeURIComponent(mainTarget.projectId)}&view=list&task=${encodeURIComponent(mainTarget.taskId)}`,
-    inbox: `/?workspace=${encodeURIComponent(scene.tenantId)}&view=inbox`,
+    inbox: `/?workspace=${encodeURIComponent(scene.tenantId)}&view=inbox&inboxFilter=approvals`,
   };
 
   return {

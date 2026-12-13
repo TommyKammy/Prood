@@ -197,6 +197,18 @@ describe("Stage 4 PR 25: Domain email notification helpers", () => {
     expect(standard.headers["X-Prood-Content-Policy"]).toBe("standard");
   });
 
+  it("links taskless workflow approval requests to the approvals tab", () => {
+    const message = renderNotificationEmail({
+      kind: "approval_requested",
+      contentPolicy: "minimal",
+      workspaceId: "wks_01J00000000000000000000001",
+      workspaceName: "Acme",
+      appBaseUrl: "https://prood.example.com",
+      dedupeKey: "approval_example",
+    });
+    expect(message.text).toContain("&view=inbox&inboxFilter=approvals");
+  });
+
   it("renders minimal and standard digest emails cleanly", () => {
     const items = [
       {

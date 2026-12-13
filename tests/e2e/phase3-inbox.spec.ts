@@ -91,7 +91,7 @@ test("Inbox preserves unread state across archive, reload and restore and synchr
     await page.locator("[data-locale-toggle]").click();
     await expect(page.locator("html")).toHaveAttribute("lang", "ja");
     await page.setViewportSize({ width: 375, height: 730 });
-    await page.locator('[data-nav-view="inbox"]').click();
+    await page.locator('[data-mobile-nav="inbox"]').click();
     await expect(filter("archived")).toHaveText("アーカイブ済み");
     await expect(items).toHaveCount(2);
     await expect(row.locator("h3")).toHaveText("Review design");

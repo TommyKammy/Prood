@@ -148,6 +148,31 @@ describe("Inbox notifications", () => {
     expect(filter("all").getAttribute("aria-pressed")).toBe("true");
   });
 
+  it("coalesces detached Inbox refreshes and reloads once when history reattaches it", async () => {
+    const read = vi.fn().mockImplementationOnce(() => list([item])).mockImplementation(() => list([], 0));
+    const { root, view, options, counts } = await mount(read);
+    root.remove();
+    window.dispatchEvent(new Event("prood:workbench-refresh"));
+    view.refresh();
+    expect(read).toHaveBeenCalledTimes(1);
+    view.update({ ...options, inboxFilter: "all" });
+    expect(root.querySelector("[data-inbox-item]")).toBeNull();
+    document.body.append(root);
+    await vi.waitFor(() => expect(counts.at(-1)).toBe(0));
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(root.querySelector("[data-inbox-item]")).toBeNull();
+  });
+
+  it("updates the selected filter from history without reporting a second navigation", async () => {
+    const { view, options, filter } = await mount(() => list([item]));
+    const onInboxFilterChange = vi.fn();
+    view.update({ ...options, inboxFilter: "unread", onInboxFilterChange });
+    expect(filter("unread").getAttribute("aria-pressed")).toBe("true");
+    expect(onInboxFilterChange).not.toHaveBeenCalled();
+    filter("all").click();
+    expect(onInboxFilterChange).toHaveBeenCalledExactlyOnceWith("all");
+  });
+
   it("keeps the item and count on failure and ignores stale writes after workspace changes", async () => {
     let deliver!: (result: Response) => void;
     const retry = new Promise<Response>(resolve => { deliver = resolve; });

@@ -166,12 +166,15 @@ export interface InboxItemDto {
   createdAt: string;
 }
 
-export interface InboxListResponse {
+export interface InboxUnreadCountResponse {
   contractVersion: typeof CONTRACT_VERSION;
   workspaceId: WorkspaceId;
-  items: InboxItemDto[];
   /** Unread, non-archived items the recipient can currently access. */
   unreadCount: number;
+}
+
+export interface InboxListResponse extends InboxUnreadCountResponse {
+  items: InboxItemDto[];
 }
 
 export interface InboxItemResponse {

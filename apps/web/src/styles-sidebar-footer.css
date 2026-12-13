@@ -41,7 +41,7 @@
   box-shadow: 0 6px 18px var(--prood-shadow);
 }
 
-/* Open above the footer, or below the trigger in the mobile strip. */
+/* Open above the footer in both the sidebar and the mobile drawer. */
 @supports (bottom: anchor(top)) {
   .prood-sidebar-account-menu {
     position-anchor: --sidebar-account;
@@ -83,35 +83,7 @@
   padding: 0;
 }
 
-@media (max-width: 760px) {
-  .prood-sidebar:not(.is-collapsed) .prood-sidebar-footer,
-  .prood-sidebar:not(.is-collapsed) .prood-sidebar-utility-nav {
-    flex-direction: row;
-    align-items: center;
-  }
-
-  .prood-sidebar:not(.is-collapsed) .prood-sidebar-utility-nav .prood-sidebar-nav-btn {
-    width: auto;
-    white-space: nowrap;
-  }
-
-  .prood-sidebar:not(.is-collapsed) .prood-sidebar-account {
-    min-width: 0;
-    padding-inline: 0.25rem;
-    justify-content: flex-end;
-  }
-
-  .prood-sidebar-account .prood-sidebar-nav-label { display: none; }
-
-  .prood-sidebar.is-collapsed .prood-sidebar-footer,
-  .prood-sidebar.is-collapsed .prood-sidebar-utility-nav {
-    flex-direction: row;
-    width: auto;
-  }
-
-  .prood-sidebar.is-collapsed .prood-sidebar-footer {
-    margin: 0 0 0 auto;
-    padding: 0;
-    border: none;
-  }
+.prood-mobile-drawer .prood-sidebar-utility-nav {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }

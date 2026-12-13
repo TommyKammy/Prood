@@ -1,5 +1,7 @@
 import type { NoteResponse, ProjectDto } from "@prood/contracts";
 import type { ProjectId, UserId, WorkspaceId } from "@prood/domain";
+import { addDaysToIsoDate, getTaskDueWeekBounds, isValidIsoDate, matchesTaskDueFilter } from "@prood/domain";
+import type { MyTasksState } from "./workbench-view.js";
 import { apiRequest, createTask } from "./api.js";
 import { el, fieldGroup } from "./dom.js";
 import { isImeComposing } from "./ime.js";
@@ -52,6 +54,8 @@ interface QuickCreateOptions {
   assignToMe: boolean;
   dueOn?: string;
   origin?: "home" | "my-tasks";
+  myTasks?: Pick<MyTasksState, "due" | "completion"> & { asOfDate: string };
+  onReveal?: (id: string) => void;
   onCreated: (projectId: ProjectId | null, id: string) => void;
   onOpen: (projectId: ProjectId | null, id: string) => void;
 }
@@ -92,6 +96,41 @@ export class QuickCreate {
     }));
     const due = el("input", { id: "quick-due", type: "date", cls: "prood-input", val: opts.dueOn ?? "" });
     const self = el("input", { type: "checkbox", checked: opts.assignToMe, attrs: { "data-quick-self": true } });
+    const mine = task && opts.myTasks;
+    const hint = el("p", { cls: "prood-count", attrs: { role: "status", "data-quick-hint": true, hidden: true } });
+    const choices = el("div", { cls: "prood-quick-week", attrs: { role: "group", hidden: true } });
+    const explain = () => {
+      if (!mine) return "";
+      if (!self.checked) return t("quick.notAssigned");
+      if (mine.completion === "completed") return t("quick.incomplete");
+      if (!mine.due || (due.value && !isValidIsoDate(due.value)) ||
+          matchesTaskDueFilter(due.value || null, mine.asOfDate, mine.due)) return "";
+      return t(due.value ? "quick.outsideDue" : "quick.noDueMatch", { filter: t(`filter.due.${mine.due}`) });
+    };
+    const updateHint = () => {
+      hint.textContent = explain();
+      hint.hidden = !hint.textContent;
+      for (const button of choices.querySelectorAll("button")) {
+        button.setAttribute("aria-pressed", String(button.dataset.quickDate === due.value));
+      }
+    };
+    if (mine && (mine.due === "this_week" || mine.due === "next_week")) {
+      const { start } = getTaskDueWeekBounds(mine.asOfDate, mine.due);
+      const format = new Intl.DateTimeFormat(opts.i18n.getLocale(), { weekday: "short", timeZone: "UTC" });
+      choices.hidden = false;
+      choices.setAttribute("aria-label", t(`filter.due.${mine.due}`));
+      for (let i = 0; i < 7; i++) {
+        const value = addDaysToIsoDate(start, i);
+        const date = new Date(value + "T00:00:00Z");
+        const weekday = format.format(date);
+        choices.append(el("button", {
+          attrs: { "data-quick-date": value, "aria-label": weekday + " " + value },
+          on: { click: () => { due.value = value; updateHint(); } },
+        }, el("span", { text: weekday }), date.getUTCMonth() + 1 + "/" + date.getUTCDate()));
+      }
+    }
+    due.oninput = self.onchange = updateHint;
+    updateHint();
     const error = el("p", { cls: "prood-auth-feedback", attrs: { role: "alert", hidden: true } });
     const submit = el("button", {
       type: "submit", cls: "prood-btn-primary", text: t("quick.create"), attrs: { "data-quick-submit": true },
@@ -104,6 +143,8 @@ export class QuickCreate {
       task && el("div", { cls: "prood-quick-details" },
         fieldGroup(due.id, t("taskPane.dueOn"), due),
         el("label", { cls: "prood-checkbox-row" }, self, t("quick.assignMe"))),
+      mine && choices,
+      mine && hint,
       error,
       el("div", { cls: "prood-actions" }, cancel, submit),
     );
@@ -154,7 +195,8 @@ export class QuickCreate {
         key = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
         lastBody = signature;
       }
-      const controls = [title, destination, due, self, submit, cancel, close];
+      const reason = explain();
+      const controls = [title, destination, due, self, submit, cancel, close, ...choices.querySelectorAll("button")];
       controls.forEach(control => { control.disabled = true; });
       submit.textContent = t("workspace.creating");
       error.hidden = true;
@@ -181,6 +223,12 @@ export class QuickCreate {
       opts.onCreated(projectId, id);
       const notice = el("div", { cls: "prood-quick-notice", attrs: { role: "status", "data-quick-success": kind } },
         el("span", { text: t(task ? "task.created" : "quick.noteCreated") }),
+        reason && el("span", { text: reason }),
+        reason && self.checked && opts.onReveal && el("button", {
+          cls: "prood-btn-secondary prood-btn-compact", text: t("quick.reveal"),
+          attrs: { "data-quick-reveal": true },
+          on: { click: () => { notice.remove(); opts.onReveal?.(id); } },
+        }),
         el("button", { cls: "prood-btn-secondary prood-btn-compact", text: t("action.open"),
           on: { click: () => { notice.remove(); opts.onOpen(projectId, id); } } }),
         el("button", { cls: "prood-icon-btn", text: "×", attrs: { "aria-label": t("action.close") },

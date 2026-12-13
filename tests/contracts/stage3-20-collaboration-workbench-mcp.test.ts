@@ -17,6 +17,7 @@ import type {
   HomeSummaryResponse,
   InboxItemResponse,
   InboxListResponse,
+  InboxUnreadCountResponse,
   MarkAllInboxReadResponse,
   MarkInboxReadResponse,
   MyTasksResponse,
@@ -1624,6 +1625,16 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     );
     expect(before.status).toBe(200);
     const moveItem = before.data.items.find((item) => item.taskId === moveTask.id);
+    const checkBadge = async (list: InboxListResponse) => {
+      const badge = await api<InboxUnreadCountResponse>(
+        h, member.jar, "GET", `/api/v1/workspaces/${ws}/inbox/unread-count`,
+      );
+      expect(badge.status).toBe(200);
+      expect(badge.data).toEqual({
+        contractVersion: list.contractVersion, workspaceId: ws, unreadCount: list.unreadCount,
+      });
+    };
+    await checkBadge(before.data);
     const memberItem = before.data.items.find(
       (item) => item.taskId === memberTask.id,
     );
@@ -1648,6 +1659,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     expect(afterMove.data.items.every((item) => item.taskId !== moveTask.id)).toBe(
       true,
     );
+    await checkBadge(afterMove.data);
     const moveDetail = await api<ApiErrorResponse>(
       h,
       member.jar,
@@ -1676,6 +1688,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     expect(
       afterRemoval.data.items.every((item) => item.taskId !== memberTask.id),
     ).toBe(true);
+    await checkBadge(afterRemoval.data);
     const memberDetail = await api<ApiErrorResponse>(
       h,
       member.jar,
@@ -1693,6 +1706,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       "GET",
       `/api/v1/workspaces/${ws}/inbox`,
     );
+    await checkBadge(afterRegrant.data);
     expect(
       afterRegrant.data.items.some((item) => item.taskId === memberTask.id),
     ).toBe(true);
@@ -2690,6 +2704,8 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     expect(one.data).toEqual(two.data);
     expect(one.data.unreadCount).toBe(1);
     expect(await homeCount()).toBe(1);
+    expect((await api<InboxUnreadCountResponse>(h, viewer.jar, "GET", base + "/unread-count")).data.unreadCount).toBe(1);
+    expect((await api<InboxUnreadCountResponse>(h, admin.jar, "GET", base + "/unread-count")).data.unreadCount).toBe(0);
     expect((await list("?archived=false")).items.map(i => i.id)).toEqual([second]);
     const archived = await list("?archived=true");
     expect(archived.items).toEqual([one.data.item]);

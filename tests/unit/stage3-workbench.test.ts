@@ -231,6 +231,10 @@ describe("collaboration workbench feature", () => {
     ).toBeGreaterThan(0);
     const card = controller.element.querySelector("[data-workbench-approval]")!;
     expect(card.textContent).not.toContain(taskId);
+    expect(card.textContent).toContain("Unassigned");
+    controller.element.querySelector<HTMLButtonElement>('[data-workbench-kpi="approvals"]')!.click();
+    expect(doc.activeElement).toBe(controller.element.querySelector("[data-home-pending]"));
+    expect(onNavigate).not.toHaveBeenCalled();
     card.querySelector<HTMLButtonElement>("[data-workbench-approval-task]")!.click();
     expect(onOpenTask).toHaveBeenCalledWith(taskId);
 
@@ -239,7 +243,7 @@ describe("collaboration workbench feature", () => {
         "[data-workbench-inbox-link]",
       ) as HTMLButtonElement
     ).click();
-    expect(onNavigate).toHaveBeenCalledWith("inbox");
+    expect(onNavigate).toHaveBeenCalledWith("inbox", "unread");
 
     (
       controller.element.querySelector(
@@ -299,7 +303,9 @@ describe("collaboration workbench feature", () => {
     expect(onCreateTask).toHaveBeenCalledOnce();
     expect(onCreateTask).toHaveBeenCalledWith(home.asOfDate);
     root.querySelector<HTMLButtonElement>('[data-workbench-kpi="today"]')!.click();
-    expect(onNavigate).toHaveBeenCalledWith("my-tasks");
+    expect(onNavigate).toHaveBeenCalledWith("my-tasks", "today");
+    root.querySelector<HTMLButtonElement>('[data-workbench-kpi="overdue"]')!.click();
+    expect(onNavigate).toHaveBeenCalledWith("my-tasks", "overdue");
     controller.destroy();
   });
 
@@ -567,12 +573,11 @@ describe("collaboration workbench feature", () => {
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = new URL(String(input), "http://127.0.0.1:3000");
         const method = init?.method ?? "GET";
-        if (method === "GET" && url.pathname.endsWith("/inbox")) {
+        if (method === "GET" && url.pathname.endsWith("/inbox/unread-count")) {
           return json({
             contractVersion: CONTRACT_VERSION,
             workspaceId: wksId,
             unreadCount: 0,
-            items: [],
           });
         }
         if (method === "GET" && url.pathname === "/api/v1/approval-requests") {
@@ -613,6 +618,7 @@ describe("collaboration workbench feature", () => {
 
     const controller = createWorkbenchView({
       mode: "inbox",
+      inboxFilter: "approvals",
       workspaceId: wksId,
       locale: "en",
       t: (key, params) => i18n.t(key as never, params),

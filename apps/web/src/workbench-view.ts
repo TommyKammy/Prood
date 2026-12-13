@@ -20,7 +20,11 @@ export interface WorkbenchViewOptions {
   userId?: string | null;
   i18n: I18nInstance;
   onOpenTask: (taskId: TaskPublicId) => void;
-  onNavigate?: (view: WorkbenchNavigateTarget) => void;
+  onNavigate?: (view: WorkbenchNavigateTarget, filter?: "today" | "overdue" | "unread") => void;
+  myTasksState?: MyTasksState;
+  onMyTasksChange?: (state: MyTasksState) => void;
+  inboxFilter?: InboxFilter;
+  onInboxFilterChange?: (filter: InboxFilter) => void;
   onOpenProject?: (projectId: ProjectId) => void;
   projects?: readonly ProjectDto[];
   favoriteProjectIds?: readonly ProjectId[];
@@ -36,6 +40,8 @@ type FeatureOptions = Parameters<
 type FeatureController = ReturnType<
   WorkbenchFeatureModule["createWorkbenchView"]
 >;
+export type MyTasksState = NonNullable<FeatureOptions["myTasksState"]>;
+export type InboxFilter = NonNullable<FeatureOptions["inboxFilter"]>;
 
 async function loadFeature() {
   return import("@prood/feature-workbench/browser");
@@ -78,6 +84,10 @@ export function renderWorkbenchView(options: WorkbenchViewOptions): HTMLElement 
       options.i18n.t(key as MessageKey, params),
     onOpenTask: options.onOpenTask,
     ...(options.onNavigate ? { onNavigate: options.onNavigate } : {}),
+    ...(options.myTasksState && { myTasksState: options.myTasksState }),
+    ...(options.onMyTasksChange && { onMyTasksChange: options.onMyTasksChange }),
+    ...(options.inboxFilter && { inboxFilter: options.inboxFilter }),
+    ...(options.onInboxFilterChange && { onInboxFilterChange: options.onInboxFilterChange }),
     ...(options.projects ? { projects: options.projects } : {}),
     ...(options.favoriteProjectIds ? { favoriteProjectIds: options.favoriteProjectIds } : {}),
     ...(options.onCreateTask ? { onCreateTask: options.onCreateTask } : {}),
@@ -121,6 +131,10 @@ export function updateHomeProjects(projects: readonly ProjectDto[], ids: readonl
 export function refreshWorkbenchView(): void {
   controller?.refresh();
 }
+
+export function hasMyTaskChanges() { return !!controller?.hasMyTaskChanges(); }
+export function confirmMyTaskLeave() { return controller?.confirmMyTaskLeave() ?? null; }
+export function myTaskCreationContext() { return controller?.creationContext(); }
 
 /** Disposes the cached workbench controller (workspace/session teardown). */
 export function destroyWorkbenchView(): void {

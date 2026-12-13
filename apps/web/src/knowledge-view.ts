@@ -106,5 +106,6 @@ export function renderKnowledgeView(options: KnowledgeViewOptions): HTMLElement 
     }
     return element;
   }
+  if (options.initialNoteId) void controller.openNote(options.initialNoteId);
   return controller.element;
 }

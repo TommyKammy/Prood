@@ -542,6 +542,18 @@ export function registerCollaborationRoutes(
   );
 
   app.get(
+    "/api/v1/workspaces/:workspaceId/inbox/unread-count",
+    requireSessionWithCore,
+    async (c) => {
+      const resolved = await resolveWorkspaceActor(c);
+      if (!resolved.ok) return resolved.response;
+      return sendWorkResult(c, await workUseCases!.countUnreadInbox(
+        resolved.actor, resolved.workspaceId,
+      ));
+    },
+  );
+
+  app.get(
     "/api/v1/workspaces/:workspaceId/inbox/:inboxItemId",
     requireSessionWithCore,
     async (c) => {

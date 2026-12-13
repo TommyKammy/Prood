@@ -1,5 +1,6 @@
 import { compareNullableDate, el, request, type ApiResult } from "./shared.js";
 import { MyTasksList, type MyTaskActions } from "./my-tasks.js";
+export type { MyTasksState } from "./my-tasks.js";
 import type {
   AnswerApprovalRequestResponse,
   ApprovalRequestDetailDto,
@@ -10,6 +11,7 @@ import type {
   InboxItemDto,
   InboxItemResponse,
   InboxListResponse,
+  InboxUnreadCountResponse,
   ListApprovalRequestsResponse,
   MarkAllInboxReadResponse,
   MarkInboxReadResponse,
@@ -46,7 +48,9 @@ export interface WorkbenchViewOptions extends MyTaskActions {
   locale: LocaleCode;
   t: (key: string, params?: Record<string, string | number>) => string;
   onOpenTask: (taskId: TaskPublicId) => void;
-  onNavigate?: (view: WorkbenchNavigateTarget) => void;
+  onNavigate?: (view: WorkbenchNavigateTarget, filter?: "today" | "overdue" | "unread") => void;
+  inboxFilter?: InboxFilter;
+  onInboxFilterChange?: (filter: InboxFilter) => void;
   onOpenProject?: (projectId: ProjectId) => void;
   projects?: readonly ProjectDto[];
   favoriteProjectIds?: readonly ProjectId[];
@@ -54,6 +58,9 @@ export interface WorkbenchViewOptions extends MyTaskActions {
 }
 
 export interface WorkbenchViewController {
+  hasMyTaskChanges(): boolean;
+  confirmMyTaskLeave(): Promise<boolean> | null;
+  creationContext(): ReturnType<MyTasksList["creationContext"]>;
   element: HTMLElement;
   update(next: WorkbenchViewOptions): void;
   updateHomeProjects(projects: readonly ProjectDto[], ids: readonly ProjectId[]): void;
@@ -67,7 +74,7 @@ type ModeData =
   | {
       mode: "inbox";
       inbox: InboxListResponse;
-      archived: boolean;
+      scope: InboxScope;
       approvalRequests: PendingApprovalRequestDto[];
       workspaceApprovals: PendingApprovalRequestDto[];
       workspaceMembers: WorkspaceMemberDto[];
@@ -81,7 +88,11 @@ const MODE_TITLE_KEYS: Record<WorkbenchMode, string> = {
   trash: "workbench.trash.title",
 };
 
-type InboxFilter = "all" | "unread" | "archived";
+export type InboxFilter = "all" | "unread" | "approvals" | "archived";
+type InboxScope = "active" | "approvals" | "archived";
+function inboxScope(filter: InboxFilter): InboxScope {
+  return filter === "all" || filter === "unread" ? "active" : filter;
+}
 type InboxAction = "read" | "unread" | "archive" | "unarchive";
 
 const INBOX_KIND_KEYS: Record<InboxItemDto["kind"], string> = {
@@ -109,6 +120,9 @@ class WorkbenchController implements WorkbenchViewController {
   readonly element: HTMLElement;
   private opts: WorkbenchViewOptions;
   private myTasks = new MyTasksList(() => this.render(), () => this.load(true));
+  hasMyTaskChanges() { return this.myTasks.hasChanges(); }
+  confirmMyTaskLeave() { return this.myTasks.confirmLeave(this.opts); }
+  creationContext() { return this.myTasks.creationContext(); }
   private data: ModeData | null = null;
   private loading = true;
   private error = "";
@@ -136,13 +150,12 @@ class WorkbenchController implements WorkbenchViewController {
     notice: "",
   };
 
-  private readonly refreshListener = (): void => {
-    if (this.destroyed) return;
-    void this.load(true);
-  };
+  private refreshDeferred = false;
+  private readonly refreshListener = (): void => this.refresh();
 
   constructor(options: WorkbenchViewOptions) {
     this.opts = options;
+    this.inboxFilter = options.inboxFilter ?? "all";
     this.element = el("section", {
       cls: "prood-workbench",
       attrs: { "data-workbench-view": options.mode },
@@ -170,7 +183,7 @@ class WorkbenchController implements WorkbenchViewController {
       this.error = "";
       this.notice = "";
       this.busy = false;
-      this.inboxFilter = "all";
+      this.inboxFilter = next.inboxFilter ?? "all";
       this.expandedDueChanges.clear();
       this.expandedChangeSets.clear();
       this.loadingChangeSets.clear();
@@ -180,6 +193,18 @@ class WorkbenchController implements WorkbenchViewController {
       this.reassignReason = "";
       this.pendingFocus = null;
       void this.load();
+      return;
+    }
+    if (this.refreshDeferred) {
+      // The shell reattaches the cached element after update(). Normal navigation
+      // calls refresh immediately, while history restoration only calls update.
+      // Don't show cached items while checking whether they are still visible.
+      this.data = null;
+      this.loading = true;
+      queueMicrotask(() => { if (this.refreshDeferred) this.refresh(); });
+    }
+    if (next.mode === "inbox" && next.inboxFilter && next.inboxFilter !== this.inboxFilter) {
+      this.selectInboxFilter(next.inboxFilter, true);
       return;
     }
     if (roleChanged) {
@@ -199,6 +224,11 @@ class WorkbenchController implements WorkbenchViewController {
   }
 
   refresh(): void {
+    if (this.destroyed) return;
+    if (!this.element.isConnected) {
+      this.refreshDeferred = true;
+      return;
+    }
     void this.load(true);
   }
 
@@ -232,17 +262,26 @@ class WorkbenchController implements WorkbenchViewController {
       return res.ok ? { ok: true, data: { mode, myTasks: res.data } } : res;
     }
     if (mode === "inbox") {
-      const archived = this.inboxFilter === "archived";
+      const scope = inboxScope(this.inboxFilter);
+      if (scope !== "approvals") {
+        const res = await request<InboxListResponse>(
+          `${base}/inbox${scope === "archived" ? "?archived=true" : ""}`,
+        );
+        if (!res.ok) return res;
+        return {
+          ok: true,
+          data: {
+            mode, scope, inbox: res.data,
+            approvalRequests: [], workspaceApprovals: [], workspaceMembers: [],
+          },
+        };
+      }
       const wsQuery = `?workspaceId=${encodeURIComponent(this.opts.workspaceId)}`;
-      const isAdmin = !archived && this.opts.workspaceRole === "admin";
+      const isAdmin = this.opts.workspaceRole === "admin";
       const [inboxRes, approvalRes, wsApprovalsRes, membersRes] =
         await Promise.all([
-          request<InboxListResponse>(`${base}/inbox${archived ? "?archived=true" : ""}`),
-          archived
-            ? Promise.resolve(null)
-            : request<ListApprovalRequestsResponse>(
-                `/api/v1/approval-requests${wsQuery}`,
-              ),
+          request<InboxUnreadCountResponse>(`${base}/inbox/unread-count`),
+          request<ListApprovalRequestsResponse>(`/api/v1/approval-requests${wsQuery}`),
           isAdmin
             ? request<ListApprovalRequestsResponse>(
                 `/api/v1/approval-requests${wsQuery}&scope=workspace`,
@@ -252,20 +291,18 @@ class WorkbenchController implements WorkbenchViewController {
             ? request<WorkspaceMemberListResponse>(`${base}/members`)
             : Promise.resolve(null),
         ]);
-      if (!inboxRes.ok) {
-        return inboxRes;
-      }
+      if (!inboxRes.ok) return inboxRes;
+      if (!approvalRes.ok) return approvalRes;
+      if (wsApprovalsRes && !wsApprovalsRes.ok) return wsApprovalsRes;
+      if (membersRes && !membersRes.ok) return membersRes;
       return {
         ok: true,
         data: {
-          mode,
-          inbox: inboxRes.data,
-          archived,
-          approvalRequests: approvalRes?.ok ? approvalRes.data.items : [],
-          workspaceApprovals:
-            wsApprovalsRes && wsApprovalsRes.ok ? wsApprovalsRes.data.items : [],
-          workspaceMembers:
-            membersRes && membersRes.ok ? membersRes.data.members : [],
+          mode, scope,
+          inbox: { ...inboxRes.data, items: [] },
+          approvalRequests: approvalRes.data.items,
+          workspaceApprovals: wsApprovalsRes?.data.items ?? [],
+          workspaceMembers: membersRes?.data.members ?? [],
         },
       };
     }
@@ -274,6 +311,7 @@ class WorkbenchController implements WorkbenchViewController {
   }
 
   private async load(silent = false): Promise<void> {
+    this.refreshDeferred = false;
     const mode = this.opts.mode;
     const workspaceId = this.opts.workspaceId;
     const seq = ++this.seq;
@@ -296,6 +334,10 @@ class WorkbenchController implements WorkbenchViewController {
     if (result.ok) {
       this.data = result.data;
       this.error = "";
+      if (this.element.isConnected) {
+        if (this.data.mode === "home") this.emitInboxUnread(this.data.home.unreadInboxCount);
+        if (this.data.mode === "inbox") this.emitInboxUnread(this.data.inbox.unreadCount);
+      }
     } else {
       this.error = this.alertMessage(result);
     }
@@ -525,17 +567,28 @@ class WorkbenchController implements WorkbenchViewController {
 
   private emitInboxUnread(count: number): void {
     if (typeof window === "undefined" || typeof CustomEvent !== "function") return;
-    window.dispatchEvent(new CustomEvent("prood:inbox-unread", { detail: { count } }));
+    window.dispatchEvent(new CustomEvent("prood:inbox-unread", {
+      detail: { count, workspaceId: this.opts.workspaceId },
+    }));
+  }
+
+  private signalInboxChange(workspaceId: WorkspaceId, count: number): void {
+    if (!this.destroyed && workspaceId === this.opts.workspaceId) this.emitInboxUnread(count);
+    // Never publish a count, notification content or recipient across tabs.
+    // Receiving tabs re-check their own session and visibility on the server.
+    try {
+      window.localStorage.setItem("prood:inbox-changed:" + workspaceId, `${Date.now()}-${Math.random()}`);
+    } catch {
+      // Storage can be disabled. The current view and SSE still work.
+    }
   }
 
   private renderData(data: ModeData): Array<Node | null> {
     if (data.mode === "home") {
-      this.emitInboxUnread(data.home.unreadInboxCount);
       return this.renderHome(data.home);
     }
     if (data.mode === "my-tasks") return this.myTasks.render(this.opts, data.myTasks);
     if (data.mode === "inbox") {
-      this.emitInboxUnread(data.inbox.unreadCount);
       return this.renderInbox(data);
     }
     return this.renderTrash(data.trash);
@@ -583,8 +636,17 @@ class WorkbenchController implements WorkbenchViewController {
     label: string,
     count: number,
   ): HTMLElement {
-    const navigate = this.opts.onNavigate;
-    const view = key === "overdue" || key === "today" ? "my-tasks" : "inbox";
+    // Task approvals on Home and delegated workflow requests in Inbox are
+    // different sets. Keep this metric anchored to the exact rows it counts.
+    const navigate = key === "approvals"
+      ? count > 0 ? () => {
+          const section = this.element.querySelector<HTMLElement>("[data-home-pending]");
+          section?.focus({ preventScroll: true });
+          section?.scrollIntoView?.({ block: "nearest" });
+        } : null
+      : this.opts.onNavigate
+        ? () => this.opts.onNavigate?.(key === "unread" ? "inbox" : "my-tasks", key)
+        : null;
     return el(
       navigate ? "button" : "div",
       {
@@ -593,7 +655,7 @@ class WorkbenchController implements WorkbenchViewController {
           "data-workbench-kpi": key,
           "data-workbench-inbox-link": key === "unread",
         },
-        ...(navigate ? { on: { click: () => navigate(view) } } : {}),
+        ...(navigate ? { on: { click: navigate } } : {}),
       },
       el("span", { cls: "prood-home-kpi-label", text: label }),
       el("span", {
@@ -677,6 +739,14 @@ class WorkbenchController implements WorkbenchViewController {
     };
     const approvals = (title: string, entries: TaskApprovalDto[]) =>
       entries.length ? this.section(title, entries.map(a => this.approvalCard(a)), "") : null;
+    const pendingTitle = t(home.pendingApprovalsForMe.some(entry => !entry.approverUserId)
+      ? "workbench.home.pendingWithUnassigned" : "workbench.home.pendingForMe");
+    const pending = approvals(pendingTitle, home.pendingApprovalsForMe);
+    if (pending) {
+      pending.dataset.homePending = "";
+      pending.tabIndex = -1;
+      pending.setAttribute("aria-label", pendingTitle);
+    }
     const hasTasks = home.myOverdueTasks.length || home.myTasksDueSoon.length;
     return [
       el(
@@ -684,7 +754,7 @@ class WorkbenchController implements WorkbenchViewController {
         { cls: "prood-home-kpis" },
         this.homeMetric("overdue", t("workbench.home.overdue"), home.myOverdueTasks.length),
         this.homeMetric("today", t("workbench.home.today"), today.length),
-        this.homeMetric("approvals", t("workbench.home.pendingForMe"), home.pendingApprovalsForMe.length),
+        this.homeMetric("approvals", pendingTitle, home.pendingApprovalsForMe.length),
         this.homeMetric("unread", t("workbench.home.unread"), home.unreadInboxCount),
       ),
       el(
@@ -706,7 +776,7 @@ class WorkbenchController implements WorkbenchViewController {
             t("workbench.home.noProjects"),
             "prood-home-projects",
           ),
-          approvals(t("workbench.home.pendingForMe"), home.pendingApprovalsForMe),
+          pending,
           approvals(t("workbench.home.myRequests"), home.myRequestedApprovals),
         ),
       ),
@@ -811,15 +881,16 @@ class WorkbenchController implements WorkbenchViewController {
     return el("div", { cls: "prood-workbench-task prood-workbench-project-row" }, ...content);
   }
 
-  private selectInboxFilter(filter: InboxFilter): void {
-    if (this.busy || this.data?.mode !== "inbox") return;
-    const wasArchived = this.inboxFilter === "archived";
+  private selectInboxFilter(filter: InboxFilter, fromRoute = false): void {
+    if (!fromRoute && (this.busy || this.inboxFilter === filter)) return;
+    const previousScope = inboxScope(this.inboxFilter);
     this.inboxFilter = filter;
     this.notice = "";
     this.error = "";
-    const archived = filter === "archived";
-    if (archived !== wasArchived || archived !== this.data.archived) {
-      // load() sequences requests so a late archive response can't replace the active list.
+    if (!fromRoute) this.opts.onInboxFilterChange?.(filter);
+    const scope = inboxScope(filter);
+    if (scope !== previousScope || this.data?.mode !== "inbox" || scope !== this.data.scope) {
+      // Changing scope supersedes in-flight requests, including a pending archive.
       void this.load();
     } else {
       this.render();
@@ -830,12 +901,14 @@ class WorkbenchController implements WorkbenchViewController {
     const { inbox: data, approvalRequests, workspaceApprovals, workspaceMembers } = state;
     const { t } = this.opts;
     const archived = this.inboxFilter === "archived";
+    const approvals = this.inboxFilter === "approvals";
     const items = this.inboxFilter === "unread"
       ? data.items.filter(item => item.readAt === null)
       : data.items;
     const labels = {
       all: t("workbench.inbox.filterAll"),
       unread: t("workbench.inbox.filterUnread"),
+      approvals: t("workbench.inbox.filterApprovals"),
       archived: t("workbench.inbox.filterArchived"),
     };
     const toolbar = el(
@@ -844,7 +917,7 @@ class WorkbenchController implements WorkbenchViewController {
       el(
         "div",
         { cls: "prood-workbench-filters", attrs: { role: "group", "aria-label": t("workbench.inbox.title") } },
-        ...(["all", "unread", "archived"] as const).map(filter =>
+        ...(["all", "unread", "approvals", "archived"] as const).map(filter =>
           el(
             "button",
             {
@@ -867,15 +940,15 @@ class WorkbenchController implements WorkbenchViewController {
           ),
         ),
       ),
-      !archived && el("button", {
+      !archived && !approvals && el("button", {
         cls: "prood-btn-secondary prood-btn-compact",
         text: t("workbench.inbox.markAllRead"),
         attrs: { "data-inbox-read-all": true },
-        disabled: this.busy || state.archived || data.unreadCount === 0,
+        disabled: this.busy || state.scope !== "active" || data.unreadCount === 0,
         on: { click: () => void this.markAllInboxRead() },
       }),
     );
-    if (state.archived !== archived) {
+    if (state.scope !== inboxScope(this.inboxFilter)) {
       return [
         toolbar,
         this.loading
@@ -886,6 +959,18 @@ class WorkbenchController implements WorkbenchViewController {
               text: t("workbench.retry"),
               on: { click: () => void this.load() },
             }),
+      ];
+    }
+    if (!approvals) {
+      return [
+        toolbar,
+        this.section(
+          archived ? labels.archived : t("workbench.inbox.notifications"),
+          items.map(item => this.inboxRow(item)),
+          t(archived ? "workbench.inbox.emptyArchived"
+            : this.inboxFilter === "unread" ? "workbench.inbox.emptyUnread" : "workbench.inbox.empty"),
+          "prood-inbox-notifications",
+        ),
       ];
     }
     return [
@@ -907,7 +992,7 @@ class WorkbenchController implements WorkbenchViewController {
               ...approvalRequests.map((item) => this.approvalRequestRow(item)),
             ),
           )
-        : null,
+        : this.section(t("workbench.inbox.approvalsTitle"), [], t("workbench.inbox.emptyApprovals")),
       this.opts.workspaceRole === "admin" && workspaceApprovals.length > 0
         ? el(
             "section",
@@ -928,13 +1013,6 @@ class WorkbenchController implements WorkbenchViewController {
             ),
           )
         : null,
-      this.section(
-        archived ? labels.archived : t("workbench.inbox.notifications"),
-        items.map(item => this.inboxRow(item)),
-        t(archived ? "workbench.inbox.emptyArchived"
-          : this.inboxFilter === "unread" ? "workbench.inbox.emptyUnread" : "workbench.inbox.empty"),
-        "prood-inbox-notifications",
-      ),
     ];
   }
 
@@ -1996,9 +2074,9 @@ class WorkbenchController implements WorkbenchViewController {
       el(
         "div",
         { cls: "prood-inbox-actions" },
-        item.taskId && el("button", {
+        (item.taskId || item.kind === "approval_requested") && el("button", {
           cls: "prood-btn-secondary prood-btn-compact",
-          text: t("workbench.inbox.openTask"),
+          text: t(item.taskId ? "workbench.inbox.openTask" : "workbench.inbox.openApprovals"),
           attrs: { "data-inbox-open": item.id },
           disabled: this.busy,
           on: { click: () => void this.openInboxItem(item) },
@@ -2046,12 +2124,13 @@ class WorkbenchController implements WorkbenchViewController {
       `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/inbox/${encodeURIComponent(item.id)}/${action}`,
       "POST",
     );
+    if (result.ok) this.signalInboxChange(workspaceId, result.data.unreadCount);
     if (this.destroyed || this.opts.workspaceId !== workspaceId || this.data?.mode !== "inbox") return;
     if (!result.ok) return this.inboxError(result);
     this.busy = false;
     const { item: updated, unreadCount } = result.data;
-    const { inbox, archived } = this.data;
-    const moved = Boolean(updated.archivedAt) !== archived;
+    const { inbox, scope } = this.data;
+    const moved = Boolean(updated.archivedAt) !== (scope === "archived");
     inbox.items = moved
       ? inbox.items.filter(row => row.id !== item.id)
       : inbox.items.map(row => row.id === item.id ? updated : row);
@@ -2076,7 +2155,7 @@ class WorkbenchController implements WorkbenchViewController {
   }
 
   private async markAllInboxRead(): Promise<void> {
-    if (this.busy || this.inboxFilter === "archived") return;
+    if (this.busy || inboxScope(this.inboxFilter) !== "active") return;
     const workspaceId = this.opts.workspaceId;
     this.busy = true;
     this.error = "";
@@ -2086,6 +2165,7 @@ class WorkbenchController implements WorkbenchViewController {
       `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/inbox/read-all`,
       "POST",
     );
+    if (result.ok) this.signalInboxChange(workspaceId, result.data.unreadCount);
     if (this.destroyed || this.opts.workspaceId !== workspaceId || this.data?.mode !== "inbox") return;
     if (!result.ok) return this.inboxError(result);
     this.busy = false;
@@ -2098,7 +2178,7 @@ class WorkbenchController implements WorkbenchViewController {
   }
 
   private async openInboxItem(item: InboxItemDto): Promise<void> {
-    if (this.busy || !item.taskId) return;
+    if (this.busy || (!item.taskId && item.kind !== "approval_requested")) return;
     const workspaceId = this.opts.workspaceId;
     this.busy = true;
     this.error = "";
@@ -2110,6 +2190,7 @@ class WorkbenchController implements WorkbenchViewController {
     if (!detail.ok) return this.inboxError(detail);
     if (detail.data.item.readAt === null) {
       const read = await request<MarkInboxReadResponse>(`${url}/read`, "POST");
+      if (read.ok) this.signalInboxChange(workspaceId, read.data.unreadCount);
       if (this.destroyed || this.opts.workspaceId !== workspaceId || this.data?.mode !== "inbox") return;
       if (!read.ok) return this.inboxError(read);
       this.data.inbox.unreadCount = read.data.unreadCount;
@@ -2118,6 +2199,10 @@ class WorkbenchController implements WorkbenchViewController {
     const taskId = detail.data.item.taskId;
     if (taskId) {
       this.opts.onOpenTask(taskId);
+    } else if (detail.data.item.kind === "approval_requested") {
+      this.pendingFocus = { kind: "selector", selector: '[data-inbox-filter="approvals"]' };
+      this.selectInboxFilter("approvals");
+      return;
     } else {
       this.notice = this.opts.t("workbench.inbox.itemUnavailable");
     }

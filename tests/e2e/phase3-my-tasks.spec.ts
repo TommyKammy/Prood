@@ -91,7 +91,7 @@ test("My tasks filters, groups, prioritizes and edits assigned work across proje
 
     // A concurrent editor changes the same row. Preserve the local draft without overwriting the server.
     await page.setViewportSize({ width: 375, height: 743 });
-    await page.locator("[data-sidebar-toggle]").click();
+    await expect(page.locator("[data-mobile-bar]")).toBeVisible();
     await action("date-" + third.id).click();
     await title.fill("My unsaved draft");
     expect((await patchTask(server, jar, third.id, { title: "Updated elsewhere", expectedVersion: edited.version })).status).toBe(200);

@@ -5,6 +5,7 @@
  */
 
 export type NavIconName =
+  | "menu"
   | "home"
   | "my-tasks"
   | "inbox"
@@ -37,6 +38,7 @@ export type NavIconName =
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 const ICON_PATHS: Record<NavIconName, readonly string[]> = {
+  menu: ["M2 3.5h12M2 8h12M2 12.5h12"],
   home: [
     "M2.5 7.2 8 2.5l5.5 4.7V13a1 1 0 0 1-1 1h-3V9.5h-3V14h-3a1 1 0 0 1-1-1z",
   ],

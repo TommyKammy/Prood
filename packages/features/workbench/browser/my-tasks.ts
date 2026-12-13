@@ -17,7 +17,15 @@ import type { WorkbenchViewOptions } from "./index.js";
 import { compareNullableDate, el, request, type ApiResult } from "./shared.js";
 
 type Edit = Pick<TaskDto, "title" | "dueOn">;
+export interface MyTasksState {
+  due: TaskDueFilter | "";
+  completion: Completion;
+  group: Group;
+  sort: Sort;
+}
 export interface MyTaskActions {
+  myTasksState?: MyTasksState;
+  onMyTasksChange?: (value: MyTasksState) => void;
   onAddMyTask?: (dueOn?: string) => void;
   onEditMyTask?: (
     project: ProjectDto, task: TaskDto, change: Edit | "toggle",
@@ -85,15 +93,73 @@ export class MyTasksList {
   private group: Group = "due";
   private sort: Sort = "due";
   private asOfDate = "";
-  private draft: { task: TaskDto; form: HTMLFormElement } | null = null;
+  private draft: {
+    task: TaskDto;
+    form: HTMLFormElement;
+    changed: () => boolean;
+    commit: () => Promise<boolean>;
+  } | null = null;
+  private dismissPrompt?: () => void;
   private saving = false;
   private error = "";
   private destroyed = false;
 
   constructor(private redraw: () => void, private reload: () => Promise<void>) {}
 
-  destroy() { this.destroyed = true; }
+  destroy() {
+    this.destroyed = true;
+    this.dismissPrompt?.();
+    this.draft = null;
+  }
   addDueOn() { return this.due === "today" ? this.asOfDate : undefined; }
+  creationContext() {
+    return this.asOfDate ? { due: this.due, completion: this.completion, asOfDate: this.asOfDate } : undefined;
+  }
+
+  hasChanges() { return !!this.draft?.changed(); }
+
+  // The shell retries the original navigation only after a successful save or explicit discard.
+  confirmLeave({ t }: WorkbenchViewOptions): Promise<boolean> | null {
+    const draft = this.draft;
+    if (!draft) return null;
+    if (this.saving || this.dismissPrompt) return Promise.resolve(false);
+    if (!draft.changed()) {
+      this.cancelEdit();
+      return null;
+    }
+    return new Promise(resolve => {
+      const button = (name: string, primary = false) => el("button", {
+        cls: primary ? "prood-btn-primary" : "prood-btn-secondary",
+        attrs: { "data-my-leave": name }, text: t(prefix + name),
+      });
+      const stay = button("continueEditing");
+      const discard = button("discard");
+      const save = button("saveAndLeave", true);
+      const dialog = el("dialog", {
+        cls: "prood-project-dialog", attrs: { "aria-labelledby": "my-leave-title", "data-my-leave-dialog": true },
+      }, el("h2", { attrs: { id: "my-leave-title" }, text: t(prefix + "leaveTitle") }),
+      el("div", { cls: "prood-actions" }, stay, discard, save));
+      const finish = async (choice: "stay" | "discard" | "save") => {
+        this.dismissPrompt = undefined;
+        dialog.close();
+        dialog.remove();
+        if (this.destroyed || this.draft !== draft) return resolve(false);
+        if (choice === "discard") this.cancelEdit();
+        const proceed = choice === "discard" || (choice === "save" && await draft.commit());
+        if (!proceed) (draft.form.querySelector<HTMLInputElement>("input:invalid")
+          ?? draft.form.querySelector<HTMLInputElement>("[data-my-action=title]"))?.focus();
+        resolve(proceed);
+      };
+      this.dismissPrompt = () => void finish("stay");
+      dialog.oncancel = e => { e.preventDefault(); this.dismissPrompt?.(); };
+      dialog.onkeydown = e => e.stopPropagation();
+      stay.onclick = this.dismissPrompt;
+      discard.onclick = () => void finish("discard");
+      save.onclick = () => void finish("save");
+      document.body.append(dialog);
+      dialog.showModal();
+    });
+  }
 
   private cancelEdit() {
     const id = this.draft?.task.id;
@@ -108,12 +174,12 @@ export class MyTasksList {
     action: () => Promise<ApiResult<TaskResponse | PersonalTaskPriorityResponse>>,
     focus: string,
   ) {
-    if (this.saving || this.destroyed) return;
+    if (this.saving || this.destroyed) return false;
     this.saving = true;
     this.error = "";
     this.redraw();
     const result = await action();
-    if (this.destroyed) return;
+    if (this.destroyed) return false;
     if (result.ok) {
       this.draft = null;
     } else {
@@ -124,7 +190,7 @@ export class MyTasksList {
     if (result.ok || result.status === 409 || result.status === 403 || result.status === 404) {
       await this.reload();
     }
-    if (this.destroyed) return;
+    if (this.destroyed) return false;
     this.saving = false;
     this.redraw();
     if (document.activeElement === document.body) {
@@ -132,6 +198,7 @@ export class MyTasksList {
         ?? document.querySelector<HTMLElement>('[data-my-due][aria-pressed="true"]');
       target?.focus({ preventScroll: true });
     }
+    return result.ok;
   }
 
   private edit(opts: WorkbenchViewOptions, project: ProjectDto, task: TaskDto, focusDue: boolean) {
@@ -165,20 +232,27 @@ export class MyTasksList {
       }
     };
     title.oninput = () => title.setCustomValidity("");
-    form.onsubmit = event => {
-      event.preventDefault();
-      if (composing || this.saving) return;
+    const changed = () => title.value !== task.title || date.value !== (task.dueOn ?? "") || date.validity.badInput;
+    const commit = async () => {
+      if (composing || this.saving || form.querySelector("button[type=submit]:disabled") || !form.reportValidity()) return false;
       const next = { title: title.value.trim(), dueOn: date.value || null };
       if (!next.title) {
         title.setCustomValidity(t("error.validation"));
         title.reportValidity();
-        return;
+        return false;
       }
-      if (next.title === task.title && next.dueOn === task.dueOn) return this.cancelEdit();
-      void this.save(opts, () => onEditMyTask(project, task, next), "edit-" + task.id);
+      if (next.title === task.title && next.dueOn === task.dueOn) {
+        this.cancelEdit();
+        return true;
+      }
+      return this.save(opts, () => onEditMyTask(project, task, next), "edit-" + task.id);
+    };
+    form.onsubmit = event => {
+      event.preventDefault();
+      void commit();
     };
     // Keep both the input nodes and the original version through realtime refreshes.
-    this.draft = { task, form };
+    this.draft = { task, form, changed, commit };
     this.error = "";
     this.redraw();
     (focusDue ? date : title).focus();
@@ -188,16 +262,28 @@ export class MyTasksList {
   render(opts: WorkbenchViewOptions, data: MyTasksResponse): HTMLElement[] {
     const { t } = opts;
     this.asOfDate = data.asOfDate;
+    if (opts.myTasksState) {
+      const { due, completion, group, sort } = opts.myTasksState;
+      this.due = due;
+      this.completion = completion;
+      this.group = group;
+      this.sort = sort;
+    }
     const projects = new Map(opts.projects?.map(p => [p.id, p]));
     const projectFor = (task: TaskDto) => projects.get(task.effectiveProjectId);
     const editable = (project?: ProjectDto) => !!opts.onEditMyTask && !!project &&
       canWriteProjectTasks(project.myRole ?? null) && !project.archivedAt && !project.deletedAt;
     const priority = (task: TaskDto): Priority => data.priorities?.[task.id] ?? "";
-    if (this.draft && !data.tasks.some(task => task.id === this.draft?.task.id && editable(projectFor(task)))) {
-      this.draft = null;
-    }
+    const missing = this.draft && !data.tasks.some(task => task.id === this.draft?.task.id);
+    if (missing && !this.hasChanges()) this.draft = null;
     const busy = this.saving || !!this.draft;
-    const apply = () => { this.error = ""; this.redraw(); };
+    const apply = () => {
+      this.error = "";
+      const next = { due: this.due, completion: this.completion, group: this.group, sort: this.sort };
+      opts.myTasksState = next;
+      opts.onMyTasksChange?.(next);
+      this.redraw();
+    };
     const controls = el("div", { cls: "prood-my-tools" },
       el("div", { cls: "prood-my-tabs", attrs: { role: "group", "aria-label": t("filter.dueBucket") } },
         ...(["", ...TASK_DUE_QUICK_FILTERS] as const).map(value => el("button", {
@@ -243,6 +329,9 @@ export class MyTasksList {
       keys.sort((a, b) => (positions.get(a) ?? Infinity) - (positions.get(b) ?? Infinity));
     }
     const nodes: HTMLElement[] = [controls];
+    // An assignment or access change can remove a row while the user types.
+    // Keep the local form for copying, with no way to submit it against a stale row.
+    if (missing && this.draft) nodes.push(this.detachedDraft(t));
     if (this.error) nodes.push(el("p", { cls: "prood-auth-feedback", attrs: { role: "alert" }, text: this.error }));
     const count = el("span", { cls: "prood-count", text: t(prefix + (tasks.length === 1 ? "one" : "count"), { count: tasks.length }),
       attrs: { "data-my-count": tasks.length, "aria-live": "polite" } });
@@ -253,6 +342,11 @@ export class MyTasksList {
     if (!tasks.length) {
       nodes.push(el("p", { cls: "prood-count", attrs: { "data-workbench-empty": true },
         text: t(prefix + (data.tasks.length ? "noMatch" : "empty")) }));
+      if (this.due || this.completion !== "all") nodes.push(el("button", {
+        cls: "prood-btn-secondary prood-btn-compact", text: t(prefix + "clear"),
+        attrs: { "data-my-clear": true },
+        on: { click: () => { this.due = ""; this.completion = "all"; apply(); } },
+      }));
     }
     const collator = new Intl.Collator(opts.locale, { numeric: true });
     for (const key of keys) {
@@ -274,6 +368,15 @@ export class MyTasksList {
     return [root];
   }
 
+  private detachedDraft(t: WorkbenchViewOptions["t"]) {
+    const { form } = this.draft!;
+    for (const control of form.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input,button")) {
+      control.disabled = this.saving || control.type === "submit";
+    }
+    return el("div", {}, form, el("p", { cls: "prood-auth-feedback", attrs: { role: "alert" },
+      text: t(prefix + "unavailable") }));
+  }
+
   private row(
     opts: WorkbenchViewOptions, task: TaskDto, project: ProjectDto | undefined,
     priority: Priority, editable: boolean, busy: boolean,
@@ -281,6 +384,7 @@ export class MyTasksList {
     const { t } = opts;
     const id = task.id;
     if (id === this.draft?.task.id) {
+      if (!editable) return this.detachedDraft(opts.t);
       const { form, task: original } = this.draft;
       const stale = original.version !== task.version;
       for (const control of form.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input,button")) {

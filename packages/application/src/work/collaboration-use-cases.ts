@@ -16,6 +16,7 @@ import {
   type InboxItemDto,
   type InboxItemResponse,
   type InboxListResponse,
+  type InboxUnreadCountResponse,
   type MarkAllInboxReadResponse,
   type MarkInboxReadResponse,
   type MyTasksResponse,
@@ -739,23 +740,19 @@ export function createCollaborationUseCases(
       : { visible: false, projectId: null };
   }
 
-  async function visibleInboxItems(
+  // Count and list use the same live access checks. A badge refresh only retains
+  // one page of records, without looking up display names or hydrating DTOs.
+  async function scanVisibleInbox(
     repos: TransactionRepositories,
     actor: AuditActorContext,
     workspaceId: WorkspaceId,
-    filter: "active" | "unread" | "archived" = "active",
-  ): Promise<
-    Array<{ record: InboxItemRecord; projectId: ProjectId | null }>
-  > {
-    if (!actor.userId) {
-      return [];
-    }
+    filter: "active" | "unread" | "archived",
+    visit?: (record: InboxItemRecord, projectId: ProjectId | null) => void,
+  ): Promise<number> {
+    if (!actor.userId) return 0;
     const pageSize = 500;
     let cursor: { createdAt: string; id: InboxItemId } | undefined;
-    const visible: Array<{
-      record: InboxItemRecord;
-      projectId: ProjectId | null;
-    }> = [];
+    let count = 0;
     while (true) {
       const page = await repos.inboxItems.listByRecipient({
         workspaceId,
@@ -767,10 +764,20 @@ export function createCollaborationUseCases(
       if (page.length === 0) {
         break;
       }
+      // Many notifications concern the same task. Memoize only within this
+      // recipient's page, never across reads or permission changes.
+      const accessByTarget = new Map<string, Awaited<ReturnType<typeof resolveInboxVisibility>>>();
       for (const record of page) {
-        const access = await resolveInboxVisibility(repos, actor, record);
+        if (record.workspaceId !== workspaceId || record.recipientUserId !== actor.userId) continue;
+        const key = record.taskId ?? record.projectId ?? workspaceId;
+        let access = accessByTarget.get(key);
+        if (!access) {
+          access = await resolveInboxVisibility(repos, actor, record);
+          accessByTarget.set(key, access);
+        }
         if (access.visible) {
-          visible.push({ record, projectId: access.projectId });
+          count++;
+          visit?.(record, access.projectId);
         }
       }
       if (page.length < pageSize) {
@@ -779,6 +786,19 @@ export function createCollaborationUseCases(
       const last = page[page.length - 1]!;
       cursor = { createdAt: last.createdAt, id: last.id };
     }
+    return count;
+  }
+
+  async function visibleInboxItems(
+    repos: TransactionRepositories,
+    actor: AuditActorContext,
+    workspaceId: WorkspaceId,
+    filter: "active" | "unread" | "archived",
+  ) {
+    const visible: Array<{ record: InboxItemRecord; projectId: ProjectId | null }> = [];
+    await scanVisibleInbox(repos, actor, workspaceId, filter, (record, projectId) => {
+      visible.push({ record, projectId });
+    });
     return visible;
   }
 
@@ -860,13 +880,13 @@ export function createCollaborationUseCases(
           },
         });
       }
-      const unread = await visibleInboxItems(repos, actor, workspaceId, "unread");
+      const unreadCount = await scanVisibleInbox(repos, actor, workspaceId, "unread");
       return {
         ok: true,
         data: {
           contractVersion: CONTRACT_VERSION,
           item: toInboxDto(updated, names, access.projectId),
-          unreadCount: unread.length,
+          unreadCount,
         },
       };
     });
@@ -3259,6 +3279,24 @@ export function createCollaborationUseCases(
       );
     },
 
+    async countUnreadInbox(
+      actor: AuditActorContext,
+      workspaceId: WorkspaceId,
+    ): Promise<WorkUseCaseResult<InboxUnreadCountResponse>> {
+      return runRead(async (repos) => {
+        const context = await resolveWorkspaceContextInTx(repos, actor, workspaceId);
+        if (!context.ok) return context.result;
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            workspaceId,
+            unreadCount: await scanVisibleInbox(repos, actor, workspaceId, "unread"),
+          },
+        };
+      });
+    },
+
     async listInbox(
       actor: AuditActorContext,
       workspaceId: WorkspaceId,
@@ -3292,7 +3330,7 @@ export function createCollaborationUseCases(
             workspaceId,
             items,
             unreadCount: options?.archived
-              ? (await visibleInboxItems(repos, actor, workspaceId, "unread")).length
+              ? await scanVisibleInbox(repos, actor, workspaceId, "unread")
               : items.filter((item) => item.readAt === null).length,
           },
         };
@@ -3396,7 +3434,7 @@ export function createCollaborationUseCases(
             },
           });
         }
-        const remainingVisible = await visibleInboxItems(
+        const unreadCount = await scanVisibleInbox(
           repos, actor, workspaceId, "unread",
         );
         return {
@@ -3405,7 +3443,7 @@ export function createCollaborationUseCases(
             contractVersion: CONTRACT_VERSION,
             workspaceId,
             updatedCount,
-            unreadCount: remainingVisible.length,
+            unreadCount,
           },
         };
       });
@@ -3586,7 +3624,7 @@ export function createCollaborationUseCases(
           20,
         );
 
-        const unread = await visibleInboxItems(repos, actor, workspaceId, "unread");
+        const unreadInboxCount = await scanVisibleInbox(repos, actor, workspaceId, "unread");
         const recentProjects = await buildVisibleProjectDtosInTx(
           repos,
           visibleProjects
@@ -3622,7 +3660,7 @@ export function createCollaborationUseCases(
             ),
             pendingApprovalsForMe: await toApprovalDtos(repos, pendingForMe),
             myRequestedApprovals: await toApprovalDtos(repos, readableRequested),
-            unreadInboxCount: unread.length,
+            unreadInboxCount,
             recentProjects,
           },
         };

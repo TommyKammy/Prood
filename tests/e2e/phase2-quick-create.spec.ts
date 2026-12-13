@@ -153,6 +153,12 @@ test("Quick create offers permitted destinations only and opens the newly saved 
     await page.locator('[data-quick-success="note"]').getByRole("button", { name: "Open" }).click();
     await expect(page.locator("[data-knowledge-editor]")).toBeVisible();
     await expect(page.locator(`[data-knowledge-note-id="${note.id}"]`)).toHaveAttribute("aria-current", "page");
+    await page.goBack();
+    await expect(page.locator("[data-list-toolbar]")).toBeVisible();
+    await expect(page).toHaveURL(new RegExp("project=" + project.id));
+    await page.goForward();
+    await expect(page).not.toHaveURL(/project=/);
+    await expect(page.locator(`[data-knowledge-note-id="${note.id}"]`)).toHaveAttribute("aria-current", "page");
 
     await inviteUser(server, jar, ws.id, VIEWER_EMAIL, "viewer");
     await login(viewer, server.baseURL, VIEWER_EMAIL, USER_PASSWORD);

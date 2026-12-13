@@ -285,6 +285,7 @@ function buildSafeTaskLink(
   appBaseUrl: string | null | undefined,
   workspaceId: string,
   taskId: string | null | undefined,
+  kind?: EmailNotificationKind,
 ): string | null {
   if (!appBaseUrl) {
     return null;
@@ -296,7 +297,8 @@ function buildSafeTaskLink(
   if (taskId) {
     return `${base}/?workspace=${encodeURIComponent(workspaceId)}&task=${encodeURIComponent(taskId)}`;
   }
-  return `${base}/?workspace=${encodeURIComponent(workspaceId)}&view=inbox`;
+  const filter = kind === "approval_requested" ? "&inboxFilter=approvals" : "";
+  return `${base}/?workspace=${encodeURIComponent(workspaceId)}&view=inbox${filter}`;
 }
 
 /**
@@ -343,7 +345,7 @@ export function renderNotificationEmail(
       lines.push(`Title: ${safeTitle}`);
     }
   }
-  const link = buildSafeTaskLink(input.appBaseUrl, input.workspaceId, input.taskId);
+  const link = buildSafeTaskLink(input.appBaseUrl, input.workspaceId, input.taskId, input.kind);
   if (link) {
     lines.push(`Open in Prood: ${link}`);
   }

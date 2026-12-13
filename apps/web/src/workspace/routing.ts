@@ -82,7 +82,7 @@ export const isTaskPaneView = (view: ShellView): boolean =>
   isScheduleView(view);
 
 export const isFilterView = (view: ShellView): boolean =>
-  view === "list" || isScheduleView(view);
+  view === "list" || view === "board" || isScheduleView(view);
 
 export const isProjectView = (view: ShellView): view is BuiltinProjectTabView =>
   PROJECT_VIEW_SET.has(view);

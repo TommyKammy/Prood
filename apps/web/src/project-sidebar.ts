@@ -42,6 +42,7 @@ export interface ProjectSidebarOptions {
   workspaceDevEnabled: boolean;
   sidebarWidth?: number;
   sidebarCollapsed?: boolean;
+  mobile?: boolean;
   workspaceSelect?: HTMLElement | null;
   workspaceName?: string;
   hasMultipleWorkspaces?: boolean;
@@ -224,10 +225,81 @@ function railPicker(
  * Project list + resize/collapse controls + display toggles. Loaded as part of
  * the lazy view chunk so none of its markup enters the eager shell bundle.
  */
+function mobileNavigation(opts: ProjectSidebarOptions) {
+  const { t } = opts.i18n;
+  const label = t("aria.mainNavigation");
+  const drawer = el("dialog", {
+    cls: "prood-mobile-drawer",
+    id: "prood-mobile-drawer",
+    attrs: { "data-mobile-drawer": true, "aria-label": label },
+  });
+  const trigger = el("button", {
+    type: "button", cls: "prood-sidebar-nav-btn",
+    attrs: {
+      "data-mobile-menu": true, "aria-label": label, "aria-expanded": "false",
+      "aria-haspopup": "dialog", "aria-controls": drawer.id,
+    },
+    on: { click: () => {
+      drawer.showModal();
+      trigger.setAttribute("aria-expanded", "true");
+    } },
+  }, createNavIcon("menu", 20));
+  const close = el("button", {
+    type: "button", cls: "prood-icon-btn", text: "×",
+    attrs: { "data-mobile-close": true, autofocus: true, "aria-label": t("action.close") },
+    on: { click: () => drawer.close() },
+  });
+  drawer.addEventListener("close", () => {
+    trigger.setAttribute("aria-expanded", "false");
+    if (trigger.isConnected) trigger.focus({ preventScroll: true });
+  });
+  drawer.addEventListener("change", event => {
+    if (event.target === opts.workspaceSelect) drawer.close();
+  }, true);
+  drawer.addEventListener("click", event => {
+    if (event.target !== drawer) return;
+    const box = drawer.getBoundingClientRect();
+    if (event.clientX < box.left || event.clientX > box.right) drawer.close();
+  });
+
+  const bar = el("nav", {
+    cls: "prood-mobile-bar", attrs: { "aria-label": label, "data-mobile-bar": true },
+  }, trigger);
+  for (const view of ["home", "my-tasks", "inbox"] as const) {
+    const active = opts.activeView === view;
+    const count = view === "inbox" ? opts.unreadInboxCount ?? 0 : 0;
+    const name = t(`nav.${view}`);
+    bar.append(el("button", {
+      type: "button", cls: active ? "prood-sidebar-nav-btn is-active" : "prood-sidebar-nav-btn",
+      attrs: {
+        "data-mobile-nav": view, title: name, "aria-current": active ? "page" : null,
+        "aria-label": count ? `${name} (${count})` : name,
+      },
+      on: { click: () => opts.onSelectView?.(view) },
+    }, createNavIcon(view, 19), count > 0 && el("span", {
+      cls: "prood-sidebar-count-badge", text: count > 99 ? "99+" : String(count),
+    })));
+  }
+  return { drawer, bar, close };
+}
+
 export function renderProjectSidebar(
   opts: ProjectSidebarOptions,
 ): HTMLElement {
   const { t } = opts.i18n;
+  const mobile = opts.mobile ? mobileNavigation(opts) : null;
+  if (mobile) {
+    // Keep the expanded navigation inside the drawer regardless of the
+    // desktop preference. Close before navigation can replace the shell.
+    const original = opts;
+    opts = {
+      ...original, sidebarCollapsed: false,
+      onSelectView: view => { mobile.drawer.close(); original.onSelectView?.(view); },
+      onSelectProject: id => { mobile.drawer.close(); original.onSelectProject(id); },
+      onOpenFavorite: item => { mobile.drawer.close(); original.onOpenFavorite?.(item); },
+      onOpenInvite: () => { mobile.drawer.close(); original.onOpenInvite?.(); },
+    };
+  }
   const collapsed = opts.sidebarCollapsed === true;
   let width = clampSidebarWidth(opts.sidebarWidth ?? 240);
 
@@ -256,8 +328,9 @@ export function renderProjectSidebar(
     cls: collapsed ? "prood-sidebar-collapsed-rail" : "prood-sidebar-body",
   });
 
-  if (opts.onOpenSearch && collapsed) {
-    body.append(el(
+  const actionsHost = mobile?.bar ?? body;
+  if (opts.onOpenSearch && (collapsed || mobile)) {
+    actionsHost.append(el(
       "button",
       {
         cls: "prood-sidebar-nav-btn",
@@ -269,7 +342,7 @@ export function renderProjectSidebar(
         },
         on: { click: opts.onOpenSearch },
       },
-      createNavIcon("search", 17),
+      createNavIcon("search", mobile ? 19 : 17),
     ));
   } else if (opts.onOpenSearch) {
     body.appendChild(
@@ -296,12 +369,12 @@ export function renderProjectSidebar(
     );
   }
 
-  const create = renderCreateMenu(opts);
-  if (create.length && !collapsed) {
+  const create = renderCreateMenu(mobile ? { ...opts, sidebarCollapsed: true } : opts);
+  if (create.length && !collapsed && !mobile) {
     const actions = el("div", { cls: "prood-sidebar-actions" }, body.firstElementChild, ...create);
     body.append(actions);
   } else {
-    body.append(...create);
+    actionsHost.append(...create);
   }
   if (opts.orderError) {
     body.append(el("p", { cls: "prood-auth-feedback prood-order-error", attrs: { role: "alert" }, text: opts.orderError }));
@@ -576,15 +649,15 @@ export function renderProjectSidebar(
         "data-sidebar-collapsed": String(collapsed),
       },
     },
-    el(
-      "div",
-      { cls: "prood-sidebar-head" },
-      wsHeading,
-      toggle,
-    ),
-    body,
-    renderSidebarFooter(opts),
   );
+  if (mobile) aside.append(mobile.bar, mobile.drawer);
+  const panel = mobile?.drawer ?? aside;
+  panel.append(
+    el("div", { cls: "prood-sidebar-head" }, wsHeading, mobile?.close ?? toggle),
+    body,
+  );
+  const footer = renderSidebarFooter(opts);
+  if (footer) panel.append(footer);
 
   if (opts.newProjectOpen && opts.role && opts.role !== "viewer") {
     aside.appendChild(
@@ -611,7 +684,7 @@ export function renderProjectSidebar(
     );
   }
 
-  if (!collapsed) {
+  if (!collapsed && !mobile) {
     const handle = el("div", {
       cls: "prood-sidebar-resize-handle",
       attrs: {

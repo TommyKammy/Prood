@@ -1,0 +1,235 @@
+import { expect, test, type Page } from "@playwright/test";
+import { addDaysToIsoDate, getTaskDueWeekBounds } from "@prood/domain";
+import type { MeResponse, MyTasksResponse } from "@prood/contracts";
+import {
+  ADMIN_EMAIL, ADMIN_PASSWORD, api, bootstrapAdmin, createProject, createTask, createWorkspace,
+  getTask, patchTask, startE2EServer, type E2EServer,
+} from "./helpers.js";
+
+async function setup(page: Page, server: E2EServer) {
+  const jar = await bootstrapAdmin(server);
+  const ws = await createWorkspace(server, jar, "Team", "team");
+  const project = await createProject(server, jar, ws.id, "Launch");
+  const me = (await api<MeResponse>(server.baseURL, "/api/v1/me", { jar })).data.user;
+  const mine = async () => (await api<MyTasksResponse>(
+    server.baseURL, "/api/v1/workspaces/" + ws.id + "/my-tasks", { jar },
+  )).data;
+  const today = (await mine()).asOfDate;
+  const first = await createTask(server, jar, project.id, { title: "Brief", assigneeId: me.id, dueOn: today });
+  await createTask(server, jar, project.id, {
+    title: "Publish", assigneeId: me.id, dueOn: addDaysToIsoDate(today, 7),
+  });
+  const signedIn = await page.request.post(server.baseURL + "/api/auth/sign-in/email", {
+    headers: { origin: server.baseURL }, data: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
+  });
+  expect(signedIn.ok()).toBe(true);
+  const url = server.baseURL + "/?workspace=" + ws.id + "&project=" + project.id;
+  await page.goto(url + "&view=home");
+  await page.locator("[data-nav-view=my-tasks]").click();
+  const rows = page.locator("[data-my-row] [data-workbench-task]");
+  await expect(rows).toHaveCount(2);
+  return { ws, first, project, jar, url, today, mine, rows };
+}
+
+test("My tasks protects unsaved edits across navigation, save failures, back and concurrent updates", async ({ page }) => {
+  const server = await startE2EServer();
+  try {
+    const { first, jar, rows, project } = await setup(page, server);
+    const title = page.locator("[data-my-action=title]");
+    const choose = (choice: string) => page.locator("[data-my-leave=" + choice + "]").click();
+    const home = page.locator("[data-nav-view=home]");
+    const edit = page.locator("[data-my-action=edit-" + first.id + "]");
+    await edit.click();
+    await title.fill("Updated brief");
+    await title.dispatchEvent("compositionstart");
+    await title.press("Enter");
+    await title.dispatchEvent("compositionend");
+    expect(await page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })))).toBe(true);
+    await home.click();
+    await choose("continueEditing");
+    await expect(title).toBeFocused();
+    await expect(title).toHaveValue("Updated brief");
+
+    await page.route("**/api/v1/tasks/" + first.id, route => route.request().method() === "PATCH"
+      ? route.fulfill({ status: 503, json: { error: { code: "TEST_ERROR", messageKey: "error.generic" } } })
+      : route.continue());
+    await home.click();
+    await choose("saveAndLeave");
+    await expect(page.locator(".prood-my-list [role=alert]")).toBeVisible();
+    await expect(title).toHaveValue("Updated brief");
+    await expect(title).toBeFocused();
+    await page.unroute("**/api/v1/tasks/" + first.id);
+
+    await page.evaluate(() => window.history.back());
+    await expect(page.locator("[data-my-leave-dialog]")).toBeVisible();
+    await expect(page).toHaveURL(/view=my-tasks/);
+    await page.keyboard.press("Escape");
+    await expect(title).toHaveValue("Updated brief");
+    await page.evaluate(() => window.history.back());
+    await choose("saveAndLeave");
+    await expect(page.locator("[data-workbench-kpi=today]")).toBeVisible();
+    const updated = (await getTask(server, jar, first.id)).task!;
+    expect(updated.title).toBe("Updated brief");
+    await page.goForward();
+    await expect(rows).toContainText(["Updated brief"]);
+    await edit.click();
+    await title.fill("Local draft");
+    expect((await patchTask(server, jar, first.id, {
+      title: "Other editor", expectedVersion: updated.version,
+    })).status).toBe(200);
+    await expect(page.locator(".prood-my-list [role=alert]")).toContainText("Other editor");
+    await home.click();
+    await choose("saveAndLeave");
+    await expect(title).toHaveValue("Local draft");
+    await page.locator("[data-project-id=" + project.id + "]").click();
+    await choose("discard");
+    await expect(page.locator("[data-task-row]")).toHaveCount(2);
+    expect((await getTask(server, jar, first.id)).task?.title).toBe("Other editor");
+  } finally {
+    await server.close();
+  }
+});
+
+test("Personal filters survive reload, explicit Home shortcuts and history without leaking to another workspace", async ({ page }) => {
+  const server = await startE2EServer();
+  try {
+    const { rows, jar, url } = await setup(page, server);
+    const group = page.locator("[data-my-action=group]");
+    const sort = page.locator("[data-my-action=sort]");
+    await page.click("[data-my-due=next_week]");
+    await group.selectOption("project");
+    await sort.selectOption("priority");
+    await page.reload();
+    await expect(rows).toHaveText(["Publish"]);
+    await expect(group).toHaveValue("project");
+    await expect(sort).toHaveValue("priority");
+    await page.click("[data-nav-view=home]");
+    await page.click("[data-workbench-kpi=today]");
+    await expect(rows).toHaveText(["Brief"]);
+    await page.goBack();
+    await expect(page.locator("[data-workbench-kpi=today]")).toBeFocused();
+    await page.goBack();
+    await expect(rows).toHaveText(["Publish"]);
+    await expect(sort).toHaveValue("priority");
+    await page.goto(url + "&view=my-tasks&myDue=none");
+    await expect(rows).toHaveCount(0);
+    await expect(page.locator("[data-my-clear]")).toBeVisible();
+    await page.goto(url + "&view=my-tasks");
+    await expect(rows).toHaveText(["Publish"]);
+    const other = await createWorkspace(server, jar, "Other", "other");
+    await page.goto(server.baseURL + "/?workspace=" + other.id + "&view=my-tasks");
+    await expect(group).toHaveValue("due");
+    await expect(sort).toHaveValue("due");
+    await expect(page.locator("[data-my-due=all]")).toHaveAttribute("aria-pressed", "true");
+  } finally {
+    await server.close();
+  }
+});
+
+test("Week suggestions require a choice and explain when a new task would be hidden", async ({ page }) => {
+  const server = await startE2EServer();
+  try {
+    const { rows, today, mine } = await setup(page, server);
+    const add = page.locator("[data-my-add]");
+    const hint = page.locator("[data-quick-hint]");
+    const submit = page.locator("[data-quick-submit]");
+    await page.click("[data-my-due=next_week]");
+    await add.click();
+    await expect(page.locator("#quick-due")).toHaveValue("");
+    await expect(hint).toContainText("Next week");
+    const { start, end } = getTaskDueWeekBounds(today, "next_week");
+    const options = page.locator("[data-quick-date]");
+    await expect(options).toHaveCount(7);
+    await expect(options.first()).toHaveAttribute("data-quick-date", start);
+    await options.last().click();
+    await expect(page.locator("#quick-due")).toHaveValue(end);
+    await expect(hint).toBeHidden();
+    await page.fill("[data-quick-title]", "Ship");
+    await submit.click();
+    await expect(rows).toHaveCount(2);
+    expect((await mine()).tasks.find(t => t.title === "Ship")?.dueOn).toBe(end);
+    await add.click();
+    await page.fill("[data-quick-title]", "Unscheduled");
+    await submit.click();
+    await expect(page.locator("[data-quick-success=task]")).toContainText("Next week");
+    await expect(rows).toHaveCount(2);
+    await page.click("[data-quick-reveal]");
+    await expect(rows).toHaveCount(4);
+    await expect(rows).toContainText(["Unscheduled"]);
+    await page.selectOption("[data-my-action=completion]", "completed");
+    await add.click();
+    await expect(hint).toContainText("completed");
+    await page.uncheck("[data-quick-self]");
+    await expect(hint).toContainText("assigned to you");
+    await page.keyboard.press("Escape");
+    await expect(add).toBeFocused();
+  } finally {
+    await server.close();
+  }
+});
+
+test("One back step restores the filtered project view and scroll after search or a board switch", async ({ page }) => {
+  const server = await startE2EServer();
+  try {
+    const { jar, url, project, ws, today } = await setup(page, server);
+    const other = await createProject(server, jar, ws.id, "Other project");
+    const target = await createTask(server, jar, other.id, { title: "Search destination" });
+    for (let i = 0; i < 24; i++) {
+      await createTask(server, jar, project.id, { title: "Review " + i, dueOn: today });
+    }
+    await page.setViewportSize({ width: 1280, height: 520 });
+    await page.goto(url + "&view=list&dueBucket=today");
+    const rows = page.locator("[data-task-row]");
+    await expect(rows).toHaveCount(25);
+    await page.click("[data-nav-view=board]");
+    await expect(page.locator("[data-board-card]")).toHaveCount(25);
+    await page.goBack();
+    await expect(rows).toHaveCount(25);
+    await expect(page).toHaveURL(/dueBucket=today/);
+    await rows.last().focus();
+    const top = await page.evaluate(() => window.scrollY);
+    expect(top).toBeGreaterThan(0);
+    await page.keyboard.press("Control+k");
+    await page.fill("[data-search-input]", "Search destination");
+    await page.locator("[data-search-select=" + target.id + "]").click();
+    await expect(page.locator("[data-task-pane-title]")).toHaveValue("Search destination");
+    await page.goBack();
+    await expect(page).toHaveURL(/dueBucket=today/);
+    await expect(rows).toHaveCount(25);
+    await expect(page.locator("[data-task-pane-title]")).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(top);
+    await expect(rows.last()).toBeFocused();
+    await page.goForward();
+    const paneTitle = page.locator("[data-task-pane-title]");
+    await expect(paneTitle).toHaveValue("Search destination");
+    await expect(page).toHaveURL(new RegExp("task=" + target.id));
+    await paneTitle.fill("Unsaved details");
+    await page.evaluate(() => history.back());
+    await expect(page.locator("[data-task-pane-discard]")).toBeFocused();
+    await expect(page).toHaveURL(new RegExp("task=" + target.id));
+    await expect(paneTitle).toHaveValue("Unsaved details");
+  } finally {
+    await server.close();
+  }
+});
+
+test("An assignment change keeps the unsaved local input available to copy", async ({ page }) => {
+  const server = await startE2EServer();
+  try {
+    const { first, jar } = await setup(page, server);
+    await page.click("[data-my-action=edit-" + first.id + "]");
+    const title = page.locator("[data-my-action=title]");
+    await title.fill("Preserve this");
+    expect((await patchTask(server, jar, first.id, {
+      expectedVersion: first.version, assigneeId: null,
+    })).status).toBe(200);
+    await page.click("[data-workbench-refresh]");
+    await expect(page.locator(".prood-my-list [role=alert]")).toContainText("no longer editable");
+    await expect(title).toHaveValue("Preserve this");
+    await expect(page.locator("[data-my-action=save]")).toBeDisabled();
+    await title.press("Escape");
+    await expect(title).toHaveCount(0);
+  } finally {
+    await server.close();
+  }
+});

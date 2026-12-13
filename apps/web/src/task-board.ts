@@ -1,4 +1,5 @@
 import type {
+  CustomFieldDefinitionDto,
   ProjectDto,
   ProjectSectionDto,
   ProjectViewLayoutDto,
@@ -11,7 +12,8 @@ import {
   type StatusId,
   type TaskPublicId,
 } from "@prood/domain";
-import { createTask } from "./api.js";
+import { createTask, type TaskFilterState } from "./api.js";
+import { createCopyControl } from "./clipboard.js";
 import { el } from "./dom.js";
 import type { I18nInstance, MessageKey } from "./i18n/messages.js";
 import { canWriteProject } from "./project-permissions.js";
@@ -30,12 +32,23 @@ import {
   resolveWorkspaceTodayIso,
   subGroupTasksForView,
 } from "./workspace/task-view-model.js";
-import { milestoneBadge, renderTaskProgressBar } from "./task-list/state.js";
+import { makeSvgIcon, milestoneBadge, renderTaskProgressBar } from "./task-list/state.js";
+import {
+  renderActiveFilterChips,
+  renderFilterBar,
+  renderQuickFilterPills,
+} from "./task-list/filters.js";
+import { hasActiveTaskFilters } from "./workspace/routing.js";
 
 export interface BoardViewOptions {
   projectHeader?: HTMLElement | null;
   project: ProjectDto;
   tasks: TaskDto[];
+  parents?: TaskDto[];
+  customFields?: CustomFieldDefinitionDto[];
+  filters?: TaskFilterState;
+  onFiltersChange?: (filters: TaskFilterState) => void;
+  onResetFilters?: () => void;
   i18n: I18nInstance;
   loadError?: string;
   createError?: string;
@@ -234,6 +247,40 @@ function approvalBadge(
   });
 }
 
+/** Keep the project hierarchy while exposing only the children that matched. */
+function boardCards(opts: BoardViewOptions, filtered: boolean) {
+  const roots = new Map<TaskPublicId, TaskDto>();
+  const children = new Map<TaskPublicId, TaskDto[]>();
+  for (const task of opts.tasks) {
+    if (!task.parentTaskId) roots.set(task.id, task);
+  }
+  if (filtered && opts.filters?.includeSubtasks) {
+    const byId = new Map((opts.parents ?? []).map((task) => [task.id, task]));
+    for (const task of opts.tasks) byId.set(task.id, task);
+    for (const task of opts.tasks) {
+      if (!task.parentTaskId) continue;
+      let root = task;
+      const seen = new Set<TaskPublicId>();
+      while (root.parentTaskId && !seen.has(root.id)) {
+        seen.add(root.id);
+        const parent = byId.get(root.parentTaskId);
+        if (!parent) break;
+        root = parent;
+      }
+      // The parent may no longer be readable. Never drop the original match.
+      if (root.parentTaskId) {
+        roots.set(task.id, task);
+        continue;
+      }
+      roots.set(root.id, root);
+      const matches = children.get(root.id) ?? [];
+      matches.push(task);
+      children.set(root.id, matches);
+    }
+  }
+  return { boardTasks: [...roots.values()].sort(compareBoardTasks), children };
+}
+
 function compareSections(a: ProjectSectionDto, b: ProjectSectionDto): number {
   if (a.sortOrder !== b.sortOrder) {
     return a.sortOrder < b.sortOrder ? -1 : 1;
@@ -265,9 +312,10 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       : "none";
   let activeShowEmptyGroups = opts.layout?.showEmptyGroups !== false;
 
-  let boardTasks = opts.tasks
-    .filter((task) => task.parentTaskId === null)
-    .sort(compareBoardTasks);
+  const filtered = opts.filters !== undefined && hasActiveTaskFilters(opts.filters);
+  const { boardTasks, children } = boardCards(opts, filtered);
+  // Hidden siblings cannot be used as reliable reorder neighbors.
+  const canMove = canWrite && !filtered;
   let dragTaskId: TaskPublicId | null = null;
   let boardEl: HTMLElement | null = null;
 
@@ -431,7 +479,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     groupSectionId: SectionId | null,
     scopeTasks?: readonly TaskDto[],
   ): void {
-    if (activeGroupBy === "section" && sectionsBlocked) return;
+    if (!canMove || (activeGroupBy === "section" && sectionsBlocked)) return;
     const colTasks =
       scopeTasks ??
       (activeGroupBy === "section"
@@ -590,6 +638,8 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     groupSectionId: SectionId | null,
   ): HTMLElement {
     const index = columnTasks.findIndex((item) => item.id === task.id);
+    const childMatches = children.get(task.id) ?? [];
+    const copyTarget = `prood-board-id-${task.id}`;
     const isOverdueDue =
       task.completedAt === null &&
       !(task.statusId !== null && doneStatusIds.has(task.statusId)) &&
@@ -598,17 +648,14 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       "article",
       {
         cls:
-          opts.selectedTaskId === task.id
+          opts.selectedTaskId === task.id || childMatches.some((child) => child.id === opts.selectedTaskId)
             ? "prood-board-card is-selected"
             : "prood-board-card",
         attrs: {
           "data-board-card": task.id,
           "data-task-kind": task.taskKind,
-          tabindex: 0,
-          role: "button",
-          "aria-label": t("board.card.open", { title: task.title }),
           draggable:
-            canWrite && !(activeGroupBy === "section" && sectionsBlocked)
+            canMove && !(activeGroupBy === "section" && sectionsBlocked)
               ? "true"
               : null,
         },
@@ -620,13 +667,13 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
         task.issueKey
           ? el("code", { cls: "prood-key-badge", text: task.issueKey })
           : null,
-        el("code", {
-          cls: "prood-mono prood-public-id-chip prood-board-card-id",
-          attrs: { title: task.id },
-          text: task.id,
-        }),
       ),
-      el("p", { cls: "prood-board-card-title", text: task.title }),
+      el("button", {
+        cls: "prood-board-card-title",
+        text: task.title,
+        attrs: { "data-board-open": task.id, "aria-label": t("board.card.open", { title: task.title }) },
+        on: { click: () => opts.onSelectTask(task.id) },
+      }),
       task.progress > 0
         ? renderTaskProgressBar(task.progress, "prood-board-progress")
         : null,
@@ -645,8 +692,30 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
               text: task.dueOn,
             })
           : null,
+        el("span", { id: copyTarget, attrs: { hidden: true }, text: task.id }),
+        createCopyControl({
+          targetId: copyTarget,
+          buttonText: t("action.copyId"),
+          screenReaderSuffix: task.title,
+          copyKind: "id",
+        }),
       ),
-      canWrite
+      childMatches.length > 0
+        ? el("div", { cls: "prood-board-matches" },
+            el("span", { text: t("board.matchingChildren", { count: childMatches.length }) }),
+            ...childMatches.map((child) => el("button", {
+              cls: "prood-board-match",
+              text: child.title,
+              attrs: {
+                "data-board-open": child.id,
+                "aria-label": t("board.card.open", { title: child.title }),
+                "aria-current": child.id === opts.selectedTaskId ? "true" : null,
+              },
+              on: { click: () => opts.onSelectTask(child.id) },
+            })),
+          )
+        : null,
+      canMove
         ? el(
             "div",
             { cls: "prood-board-card-actions" },
@@ -753,14 +822,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       if (target?.closest("button, select, input, a")) return;
       opts.onSelectTask(task.id);
     });
-    cardEl.addEventListener("keydown", (event) => {
-      if (isImeComposing(event) || event.target !== cardEl) return;
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        opts.onSelectTask(task.id);
-      }
-    });
-    if (canWrite) {
+    if (canMove) {
       cardEl.addEventListener("dragstart", (event) => {
         dragTaskId = task.id;
         event.dataTransfer?.setData("text/plain", task.id);
@@ -781,7 +843,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     targetStatusId: StatusId | null,
     targetSectionId: SectionId | null,
   ): void {
-    if (!canWrite) return;
+    if (!canMove) return;
     columnEl.addEventListener("dragover", (event) => {
       if (!dragTaskId) return;
       event.preventDefault();
@@ -893,7 +955,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     );
     if (!subGroups) {
       for (const task of columnTasks) {
-        visibleTaskIds.push(task.id);
+        visibleTaskIds.push(task.id, ...(children.get(task.id) ?? []).map((child) => child.id));
         cardsWrap.appendChild(card(task, columnTasks, sectionIdForCards));
       }
       return;
@@ -911,7 +973,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
         }),
       );
       for (const task of sub.tasks) {
-        visibleTaskIds.push(task.id);
+        visibleTaskIds.push(task.id, ...(children.get(task.id) ?? []).map((child) => child.id));
         subWrap.appendChild(card(task, sub.tasks, sectionIdForCards));
       }
       cardsWrap.appendChild(subWrap);
@@ -1399,9 +1461,53 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     }),
   );
 
+  const chips = renderActiveFilterChips(opts);
+  const filterPanel = el("div", {
+    id: "prood-board-filters",
+    cls: "prood-board-filters prood-list-toolbar",
+    attrs: { hidden: true, "data-board-panel": "filter" },
+  });
+  const filterButton = el("button", {
+    cls: "prood-list-tool",
+    attrs: {
+      "data-board-tool": "filter",
+      "aria-expanded": "false",
+      "aria-controls": filterPanel.id,
+    },
+  }, makeSvgIcon("M2 4h12M4 8h8M6 12h4"), t("list.tools.filters"),
+  chips ? el("b", { text: String(chips.childElementCount) }) : null);
+  const toggleFilters = () => {
+    const opening = filterPanel.hidden;
+    filterButton.setAttribute("aria-expanded", String(opening));
+    filterPanel.hidden = !opening;
+    if (opening) {
+      const bar = renderFilterBar(opts, "submit");
+      // The reset action sits next to the active chips, even with the panel closed.
+      bar.querySelector("[data-task-filter-reset]")?.remove();
+      filterPanel.replaceChildren(renderQuickFilterPills(opts), bar);
+      filterPanel.querySelector<HTMLButtonElement>("button")?.focus();
+    } else {
+      filterPanel.replaceChildren();
+      filterButton.focus();
+    }
+  };
+  filterButton.addEventListener("click", toggleFilters);
+  filterPanel.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || isImeComposing(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (filterPanel.querySelector("[data-filter-choices]:not([hidden])")) {
+      const add = filterPanel.querySelector<HTMLButtonElement>("[data-filter-add]");
+      add?.click();
+      add?.focus();
+    } else {
+      toggleFilters();
+    }
+  });
   const boardToolbar = el(
     "div",
     { cls: "prood-board-toolbar", attrs: { "data-board-toolbar": true } },
+    opts.onFiltersChange ? filterButton : null,
     el(
       "label",
       { cls: "prood-toolbar-item" },
@@ -1446,14 +1552,24 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       opts.projectHeader ?? el("h1", { cls: "prood-view-title", text: project.name }),
       el("p", {
         cls: "prood-count",
-        attrs: { "data-task-count": String(boardTasks.length) },
-        text: formatTaskCount(boardTasks.length),
+        attrs: { "data-task-count": String(filtered ? opts.tasks.length : boardTasks.length) },
+        text: formatTaskCount(filtered ? opts.tasks.length : boardTasks.length),
       }),
       boardToolbar,
     ),
+    opts.onFiltersChange ? filterPanel : null,
+    filtered ? el("div", { cls: "prood-board-active-filters" },
+      chips,
+      el("button", {
+        cls: "prood-list-tool",
+        attrs: { "data-task-filter-reset": true },
+        text: t("filter.reset"),
+        on: { click: () => opts.onResetFilters?.() },
+      }),
+    ) : null,
     el("p", {
       cls: "prood-notice",
-      text: canWrite ? t("board.dragHint") : t("board.readOnly"),
+      text: !canWrite ? t("board.readOnly") : filtered ? t("board.filteredHint") : t("board.dragHint"),
     }),
     conflict,
     error,

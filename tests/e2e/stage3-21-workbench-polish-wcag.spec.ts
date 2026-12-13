@@ -730,6 +730,7 @@ test("Stage 3 PR 21: sidebar width/collapse/theme/locale persist in the DB and r
     await expect(dialog).toBeHidden();
     await expect(add).toBeFocused();
     await freshPage.setViewportSize({ width: 360, height: 640 });
+    await freshPage.locator("[data-mobile-menu]").click();
     await add.click();
     await expect(name).toHaveValue("");
     await expect(dialog.locator("[data-new-project-submit]")).toHaveText("作成");
@@ -748,8 +749,12 @@ test("Stage 3 PR 21: sidebar width/collapse/theme/locale persist in the DB and r
     }
     await dialog.locator("[data-new-project-cancel]").click();
     await expect(dialog).toBeHidden();
+    await expect(add).toBeFocused();
+    await freshPage.keyboard.press("Escape");
+    await expect(freshPage.locator("[data-mobile-menu]")).toBeFocused();
 
     // Enter commits when composition has ended, including from a collapsed sidebar.
+    await freshPage.setViewportSize({ width: 1280, height: 800 });
     await freshPage.locator("[data-sidebar-toggle]").click();
     await freshPage.locator("[data-quick-create]").click();
     await freshPage.locator('[data-quick-kind="project"]').click();

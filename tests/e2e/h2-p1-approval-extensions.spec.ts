@@ -243,6 +243,7 @@ test("H2-P1 E2E: approver sets delegation in Settings, delegate approves in Inbo
 
       // 2. Member switches to Inbox, sees delegation badge, approves on behalf of approver
       await memberCtx.page.locator('[data-nav-view="inbox"]').click();
+      await memberCtx.page.locator('[data-inbox-filter="approvals"]').click();
       const card = memberCtx.page.locator(
         `li[data-approval-request-id="${requestId}"][data-approval-on-behalf-of="${app.scene.approver}"]`,
       );

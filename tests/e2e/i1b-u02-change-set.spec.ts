@@ -50,7 +50,14 @@ test("U-02: approver opens an agent change set in Inbox, inspects per-task befor
     );
     const page = await context.newPage();
 
-    await page.goto(app.urls.inbox);
+    const unread = new URL(app.urls.inbox, app.baseUrl);
+    unread.searchParams.set("inboxFilter", "unread");
+    await page.goto(unread.href);
+    await expect(page.locator('[data-inbox-filter="unread"]')).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("[data-inbox-approval-requests]")).toHaveCount(0);
+    await page.getByRole("button", { name: "View approvals" }).click();
+    await expect(page.locator('[data-inbox-filter="approvals"]')).toBeFocused();
+    await expect(page.locator("[data-inbox-item]")).toHaveCount(0);
     const listItem = page.locator(
       `li[data-approval-request-id="${created.requestId}"]`,
     );

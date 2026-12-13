@@ -187,14 +187,44 @@
   .prood-my-editor { grid-template-columns: minmax(0, 1fr) auto auto; }
   .prood-my-editor [type=text] { grid-column: 1 / -1; }
 }
+@media (max-width: 760px) {
+  .prood-workbench[data-workbench-view="my-tasks"] { gap: .5rem; }
+}
 @container my-tasks (max-width: 420px) {
   .prood-home-date { display: none; }
-  .prood-my-tabs button { padding-inline: .42rem; }
-  .prood-my-options { gap: .25rem; }
-  .prood-my-options label { font-size: 0; }
-  .prood-my-options label svg { display: block; }
-  .prood-my-list .prood-my-options select { font-size: .765rem; }
+  .prood-my-tools { gap: .375rem; padding-block-end: .375rem; }
+  .prood-my-tabs, .prood-my-options {
+    display: grid;
+    width: 100%;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .prood-my-tabs button { min-height: 2rem; padding: .25rem .12rem; }
+  .prood-my-options {
+    align-items: end;
+    gap: .25rem;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr) minmax(0, .95fr);
+  }
+  .prood-my-options label {
+    flex-direction: column;
+    align-items: start;
+    font-size: .72rem;
+    line-height: 1.25;
+    min-width: 0;
+  }
+  .prood-my-list .prood-my-options select {
+    width: 100%;
+    min-width: 0;
+    font-size: .75rem;
+    padding-inline: .2rem;
+    min-height: 2rem;
+  }
   .prood-my-options label select { background-color: var(--prood-surface-subtle); }
+  .prood-my-head { min-height: 1.5rem; padding-block: .18rem; }
+  .prood-my-group h2 { padding: .4rem .15rem .25rem; }
   .prood-my-row .prood-my-project { padding-inline-start: 0; }
   [data-workbench-view="my-tasks"] .prood-workbench-head { gap: .35rem; }
+  .prood-workbench-head .prood-view-title { font-size: 1.0625rem; }
+  .prood-workbench-head .prood-btn-compact { padding-inline: .4rem; }
+  .prood-my-editor { gap: .25rem; }
+  .prood-my-editor .prood-btn-compact { padding-inline: .45rem; }
 }
