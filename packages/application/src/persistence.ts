@@ -3591,6 +3591,8 @@ export interface PlanningRecord {
 }
 
 export interface PortfolioRepository {
+  investment(portfolio: PortfolioId, quarter: string, revision?: number): Promise<unknown | null>;
+  recordInvestment(portfolio: PortfolioId, quarter: string, revision: number, snapshot: unknown): Promise<boolean>;
   planning(projectIds: readonly ProjectId[], kind: PlanningRecord["kind"], lock?: boolean): Promise<PlanningRecord[]>;
   savePlan(record: PlanningRecord): Promise<boolean>;
   listPortfoliosByWorkspace(

@@ -22,6 +22,15 @@ export function registerPortfolioRoutes(
 ): void {
   const { workUseCases, requireSessionWithCore, resolveActorOrRespond } = deps;
 
+  app.on(["GET", "PUT"], "/api/v1/workspaces/:workspaceId/portfolios/:portfolioId/investments/:quarter",
+    requireSessionWithCore, async c => {
+      c.header("Cache-Control", "private, no-store");
+      const actor = await resolveActorOrRespond(c, c.get("session"));
+      if (!actor.ok) return actor.response;
+      const change = c.req.method === "PUT" ? { body: await parseJsonBody(c, 1024 * 1024) } : undefined;
+      return sendWorkResult(c, await workUseCases!.investmentComparison(actor.actor,
+        c.req.param("workspaceId"), c.req.param("portfolioId"), c.req.param("quarter"), c.req.query("revision"), change));
+    });
   app.on(["GET", "PUT"], "/api/v1/projects/:projectId/planning", requireSessionWithCore, async c => {
     c.header("Cache-Control", "private, no-store");
     const actor = await resolveActorOrRespond(c, c.get("session"));

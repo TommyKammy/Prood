@@ -142,6 +142,21 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
   }
 
   const portfolios: PortfolioRepository = {
+    async investment(portfolio, quarter, revision) {
+      let query = executor.selectFrom("investment_comparisons").select("content_json")
+        .where("portfolio_id", "=", portfolio).where("quarter", "=", quarter);
+      if (revision !== undefined) query = query.where("revision", "=", revision);
+      const row = await runQuery(() => query.orderBy("revision", "desc").limit(1).executeTakeFirst(),
+        mapError, assertActive);
+      return row ? JSON.parse(row.content_json) : null;
+    },
+    async recordInvestment(portfolio, quarter, revision, snapshot) {
+      const row = await runQuery(() => executor.insertInto("investment_comparisons").values({
+        portfolio_id: portfolio, quarter, revision, content_json: JSON.stringify(snapshot),
+      }).onConflict(c => c.columns(["portfolio_id", "quarter", "revision"]).doNothing())
+        .returning("revision").executeTakeFirst(), mapError, assertActive);
+      return !!row;
+    },
     async planning(projectIds, kind, lock = false) {
       const results = [];
       for (let i = 0; i < projectIds.length; i += IN_CLAUSE_BATCH_SIZE) {

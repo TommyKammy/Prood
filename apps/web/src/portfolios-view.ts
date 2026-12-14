@@ -376,6 +376,7 @@ export class PortfoliosViewController {
 
     if (metaChanged) {
       if (isViewerRole(this.workspaceRole)) {
+        this.investmentDialog?.close();
         this.createFormOpen = false;
         this.editingProjects = false;
         this.editPortfolioVersion = null;
@@ -404,6 +405,7 @@ export class PortfoliosViewController {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.investmentDialog?.close();
     this.dismissDrawer();
     this.listSeq += 1;
     this.rollupSeq += 1;
@@ -417,6 +419,7 @@ export class PortfoliosViewController {
   }
 
   private resetWorkspaceState(): void {
+    this.investmentDialog?.close();
     this.dismissDrawer();
     this.review = new PortfolioReview();
     this.listSeq += 1;
@@ -502,6 +505,7 @@ export class PortfoliosViewController {
       if (this.activeTab === "portfolios") this.onRouteChange?.(false);
     }
     if (this.scopeMissing()) {
+      this.investmentDialog?.close();
       this.dismissDrawer();
       this.rollupSeq++;
       this.workloadSeq++;
@@ -1017,6 +1021,7 @@ export class PortfoliosViewController {
     );
   }
 
+  private investmentDialog?: HTMLDialogElement;
   private review = new PortfolioReview();
   private drawer?: {
     dialog: HTMLDialogElement; metric: PortfolioMetric; ids: ProjectId[]; scroll: number;
@@ -1097,6 +1102,14 @@ export class PortfoliosViewController {
     const pin = this.personal && el("button", { cls: "prood-btn-secondary prood-btn-compact",
       attrs: { "data-pf-pin": true, "aria-pressed": String(pinned) }, text: t(pinned ? "pf.unpin" : "pf.pin"),
       on: { click: () => { this.personal?.write("pf-pin", pinned ? [] : [selected.id]); this.render(); } } });
+    const investment = !readOnly && el("button", {
+      cls: "prood-btn-secondary prood-btn-compact", text: t("inv.title"), attrs: { "data-pf-investment": true },
+      on: { click: () => void import("./investment-view.js").then(m => {
+        if (this.destroyed || this.investmentDialog?.open || !this.element.isConnected ||
+            this.selectedPortfolioId !== selected.id || isViewerRole(this.workspaceRole)) return;
+        this.investmentDialog = m.investments(selected, this.userId, this.projects, this.i18n);
+      }) },
+    });
     const weekly = !readOnly && this.personal && el("button", { cls: "prood-btn-secondary prood-btn-compact",
       attrs: { "data-pf-weekly": true }, text: t("pf.digest"),
       on: { click: () => void import("./portfolio-editors.js").then(m => m.digest(selected, this.i18n, this.personal!)) } });
@@ -1271,7 +1284,7 @@ export class PortfoliosViewController {
       el(
         "div",
         { cls: "prood-portfolios-detail-toolbar" },
-        subtasksToggle, pin, weekly, actions,
+        subtasksToggle, pin, weekly, investment, actions,
       ),
     );
 

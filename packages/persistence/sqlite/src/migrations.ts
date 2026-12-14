@@ -2016,4 +2016,17 @@ export const SQLITE_MIGRATIONS: readonly MigrationDefinition[] = [
       `ALTER TABLE tasks ADD COLUMN actual_hours DOUBLE PRECISION CHECK (actual_hours BETWEEN 0 AND 100000)`,
     ],
   },
+  {
+    version: 51,
+    name: "0051_investment_comparisons",
+    statements: [
+      `CREATE TABLE investment_comparisons (
+        portfolio_id TEXT NOT NULL REFERENCES portfolios(id) ON DELETE CASCADE,
+        quarter TEXT NOT NULL,
+        revision INTEGER NOT NULL CHECK (revision > 0),
+        content_json TEXT NOT NULL,
+        PRIMARY KEY (portfolio_id, quarter, revision)
+      )`,
+    ],
+  },
 ];

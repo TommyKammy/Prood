@@ -1009,6 +1009,7 @@ export interface ProodDatabase {
   workspace_settings: WorkspaceSettingsTable;
   users: UserTable;
   auth_identities: AuthIdentityTable;
+  investment_comparisons: { portfolio_id: string; quarter: string; revision: number; content_json: string };
   project_planning: { project_id: string; kind: string; revision: number; content_json: string };
   personal_lists: {
     workspace_id: string;

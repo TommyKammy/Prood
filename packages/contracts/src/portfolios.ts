@@ -14,6 +14,23 @@ import type {
 } from "@prood/domain";
 import type { CONTRACT_VERSION } from "./index.js";
 
+export interface InvestmentSnapshot {
+  revision: number;
+  quarter: string;
+  author: UserId;
+  authorName: string;
+  savedAt: string;
+  plan: import("@prood/domain").InvestmentPlan;
+  results: import("@prood/domain").InvestmentResults;
+}
+
+export interface InvestmentResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  editable: boolean;
+  latest: number;
+  snapshot: InvestmentSnapshot | null;
+}
+
 export interface PortfolioDto {
   id: PortfolioId;
   workspaceId: WorkspaceId;

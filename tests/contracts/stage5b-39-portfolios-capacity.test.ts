@@ -13,6 +13,7 @@ import {
   MCP_REQUIRED_WHOAMI_SCOPE,
   MCP_WRITE_SCOPE,
   type CreateWorkspaceResponse,
+  type InvestmentResponse,
   type PlanningResponse,
   type PortfolioListResponse,
   type PortfolioResponse,
@@ -27,6 +28,7 @@ import {
   type UserCapacityResponse,
   type WorkspaceWorkloadResponse,
 } from "@prood/contracts";
+import { newInvestmentPlan } from "@prood/domain";
 import type { PortfolioId, ProjectId, UserId } from "@prood/domain";
 import {
   createProodAccessKitEvaluator,
@@ -402,9 +404,9 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       const pre = await db.migrate({ targetVersion: 40 });
       expect(pre.currentVersion).toBe(40);
       const upgraded = await db.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47, 48, 49, 50], currentVersion: 50 });
+      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51], currentVersion: 51 });
       const rerun = await db.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 50 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 51 });
 
       const outPath = join(dir, "bak.prood-backup");
       const key = parseBackupKeyMaterial(randomBytes(32).toString("hex"));
@@ -415,7 +417,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
         encryptionKey: key,
         nextEpoch: idGen.next("epc"),
       });
-      expect(backup.schemaVersion).toBe(50);
+      expect(backup.schemaVersion).toBe(51);
       await db.close();
 
       const restoredPath = join(dir, "restored.sqlite");
@@ -424,7 +426,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
         targetPath: restoredPath,
         decryptionKey: key,
       });
-      expect(restored.schemaVersion).toBe(50);
+      expect(restored.schemaVersion).toBe(51);
     } else {
       const url = process.env.DATABASE_URL!;
       const schema = `prood_v41_up_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -434,9 +436,9 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       const pre = await db.migrate({ targetVersion: 40 });
       expect(pre.currentVersion).toBe(40);
       const upgraded = await db.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47, 48, 49, 50], currentVersion: 50 });
+      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51], currentVersion: 51 });
       const rerun = await db.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 50 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 51 });
       await db.close();
     }
   });
@@ -1485,6 +1487,57 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect((await load("period=next_week&allocation=workdays")).members[0])
       .toMatchObject({ openTasks: 5, estimatedHours: 11, defaultEstimateCount: 1 });
     expect((await load("")).members[0]).toMatchObject({ openTasks: 5, estimatedHours: 21 });
+  });
+
+  it("restricts quarterly comparisons, rejects stale edits and checks private sources again for history", async () => {
+    const h = await createHarness();
+    const admin = await bootstrapAndSignUp(h, "invest@example.com", "Planner", true);
+    const reader = await bootstrapAndSignUp(h, "read@example.com", "Reader");
+    const viewer = await bootstrapAndSignUp(h, "viewer@example.com", "Viewer");
+    const ws = (await reqJson<CreateWorkspaceResponse>(h.app, admin.jar, "/api/v1/workspaces",
+      { method: "POST", body: { name: "Team", slug: "team" } })).data.workspace;
+    await addWorkspaceMember(h, ws.id, reader.userId, "member");
+    await addWorkspaceMember(h, ws.id, viewer.userId, "viewer");
+    const root = "/api/v1/workspaces/" + ws.id;
+    const project = (await reqJson<ProjectResponse>(h.app, admin.jar, root + "/projects",
+      { method: "POST", body: { name: "Restricted", visibility: "private" } })).data.project;
+    const portfolio = (await reqJson<PortfolioResponse>(h.app, admin.jar, root + "/portfolios", {
+      method: "POST", body: { name: "Planning", projectIds: [project.id] },
+    })).data.portfolio;
+    const url = root + "/portfolios/" + portfolio.id + "/investments/2027-Q1";
+    const read = (jar: CookieJar, query = "") => reqJson<InvestmentResponse>(h.app, jar, url + query);
+    let id = 0;
+    const plan = newInvestmentPlan(admin.userId, () => String(++id));
+    const save = (revision: number, jar = admin.jar) => reqJson<InvestmentResponse>(h.app, jar, url,
+      { method: "PUT", body: { revision, plan, results: [{ cost: 123 }] } });
+    expect((await read(reader.jar)).status).toBe(404);
+    expect((await save(0,reader.jar)).status).toBe(404);
+    plan.readers = [reader.userId];
+    plan.budget = 5000000;
+    plan.items.push({ id: "fixed", name: "Secret", cost: 2500000, days: [], fixed: true,
+      proposer: "Editor", benefit: "", projectId: project.id });
+    const first = await save(0);
+    expect(first.data.snapshot?.results[0]?.cost).toBe(2500000);
+    expect((await read(viewer.jar)).status).toBe(404);
+    const restricted = await read(reader.jar);
+    expect(restricted.status).toBe(404);
+    expect(JSON.stringify(restricted)).not.toContain("2500000");
+    expect((await save(0)).status).toBe(409);
+    plan.items = [];
+    expect((await save(1)).status).toBe(200);
+    expect((await read(reader.jar)).data.editable).toBe(false);
+    expect((await read(reader.jar, "?revision=1")).status).toBe(404);
+    expect((await save(2, reader.jar)).status).toBe(404);
+    expect((await read(admin.jar, "?revision=1")).data.snapshot).toEqual(first.data.snapshot);
+    plan.visible = ["1","1"];
+    expect((await save(2)).status).toBe(400);
+    plan.visible = ["2","1"];
+    plan.owner = reader.userId;
+    plan.readers = [];
+    const race = await Promise.all([save(2),save(2)]);
+    expect(race.map(r => r.status).sort()).toEqual([200,409]);
+    expect((await save(3,reader.jar)).status).toBe(200);
+    expect((await read(admin.jar)).data.latest).toBe(4);
   });
 
   it("keeps private reports and drafts out of intake and enforces publication and submission rights", async () => {

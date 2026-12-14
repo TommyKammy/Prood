@@ -1,3 +1,6 @@
+import { compareInvestments, type InvestmentPlan } from "@prood/domain";
+import type { InvestmentResponse, InvestmentSnapshot } from "@prood/contracts";
+import { validInvestment } from "./investments.js";
 import {
   CONTRACT_VERSION,
   type DeletePortfolioResponse,
@@ -317,6 +320,61 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
   }
 
   return {
+    async investmentComparison(actor: AuditActorContext, workspace: string, portfolio: string, quarter: string,
+      version?: string, change?: { body: unknown }): Promise<WorkUseCaseResult<InvestmentResponse>> {
+      const denied = () => fail(404, "NOT_FOUND", "error.notFound");
+      const invalid = () => fail(400, "VALIDATION_ERROR", "error.validation");
+      const conflict = () => fail(409, "VERSION_CONFLICT", "error.versionConflict");
+      const user = actor.userId;
+      if (!user || !isValidEntityId("ptf", portfolio)) return denied();
+      if (!/^(19|20|21)\d{2}-Q[1-4]$/.test(quarter) ||
+          (version !== undefined && (change || !/^[1-9]\d{0,8}$/.test(version)))) return invalid();
+      const id = portfolio as PortfolioId;
+      const execute = async (repos: TransactionRepositories): Promise<WorkUseCaseResult<InvestmentResponse>> => {
+        const ws = await resolveWorkspaceMemberContextInTx<InvestmentResponse>(repos, actor, workspace);
+        if (!ws.ok || ws.role === "viewer") return denied();
+        const target = await repos.portfolios.findPortfolioById(id, { forUpdate: !!change });
+        if (!target || target.workspaceId !== ws.workspaceId || target.deletedAt) return denied();
+        const latest = await repos.portfolios.investment(id, quarter) as InvestmentSnapshot | null;
+        const admin = ws.role === "admin";
+        const editable = admin || latest?.plan.owner === user;
+        if (!editable && !latest?.plan.readers.includes(user)) return denied();
+
+        // Never return partial inputs, costs, differences or headcounts for a restricted source.
+        const projects = await resolveReadableAggregateProjectsInTx(repos, actor, ws.workspaceId, { includeArchived: true });
+        const readable = (plan: InvestmentPlan) => plan.items.every(i => !i.projectId || projects.has(i.projectId));
+        if (latest && !readable(latest.plan)) return denied();
+        let snapshot = latest;
+        if (version) {
+          snapshot = await repos.portfolios.investment(id, quarter, Number(version)) as InvestmentSnapshot | null;
+          if (!snapshot || !readable(snapshot.plan) ||
+              !(admin || snapshot.plan.owner === user || snapshot.plan.readers.includes(user))) return denied();
+        }
+        if (!change) return { ok: true, data: { contractVersion: CONTRACT_VERSION, snapshot,
+          latest: latest?.revision ?? 0, editable: editable && !version } };
+
+        if (!editable) return denied();
+        const body = change.body;
+        if (!isPlainObject(body) || !validInvestment(body.plan) || !Number.isSafeInteger(body.revision)) return invalid();
+        if (body.revision !== (latest?.revision ?? 0)) return conflict();
+        const plan = body.plan;
+        if (!readable(plan)) return denied();
+        const recipients = [plan.owner, ...plan.readers];
+        const users = await repos.users.findByIds([...new Set([...recipients, user])]);
+        const members = await repos.memberships.listByWorkspace(ws.workspaceId);
+        const eligible = new Set(members.filter(m => m.role !== "viewer").map(m => m.userId));
+        if (recipients.some(uid => !eligible.has(uid) || users.get(uid)?.disabledAt !== null)) return invalid();
+        const revision = (latest?.revision ?? 0) + 1;
+        const saved: InvestmentSnapshot = { revision, quarter, author: user,
+          authorName: users.get(user)!.displayName, savedAt: deps.clock.now().toISOString(),
+          plan, results: compareInvestments(plan) };
+        if (!await repos.portfolios.recordInvestment(id, quarter, revision, saved)) return conflict();
+        return { ok: true, data: { contractVersion: CONTRACT_VERSION, snapshot: saved, latest: revision,
+          editable: admin || plan.owner === user } };
+      };
+      return change ? runWorkTx(trackedUow, execute) : runRead(execute);
+    },
+
     async listPortfolios(params: {
       actor: AuditActorContext;
       workspaceId: string;
