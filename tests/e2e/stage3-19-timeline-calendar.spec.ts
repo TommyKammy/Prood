@@ -1855,17 +1855,25 @@ test("Timeline shows the insertion line and persists vertical drops in List and 
   page.on("request", (r) => {
     if (r.method() === "PATCH" && r.url().endsWith(`/tasks/${review.id}`)) writes.push(r.url());
   });
+  // Switching back from List can replace a visible bar before Playwright reads its bounds.
+  async function visibleBox(locator: Locator) {
+    let box: Awaited<ReturnType<Locator["boundingBox"]>>;
+    await expect.poll(async () => {
+      box = await locator.boundingBox();
+      return box;
+    }, { message: `Waiting for bounds of ${locator}` }).not.toBeNull();
+    return box!;
+  }
   async function drag(target: Locator, after: boolean, label: string, cancel = false) {
     await expect(source).toBeInViewport();
-    const from = (await source.boundingBox())!;
-    const to = (await target.boundingBox())!;
+    const [from, to] = await Promise.all([visibleBox(source), visibleBox(target)]);
     const x = from.x + from.width / 2;
     await page.mouse.move(x, from.y + from.height / 2);
     await page.mouse.down();
     await page.mouse.move(x + 3, to.y + (after ? to.height - 5 : 5), { steps: 10 });
     await expect(line).toBeVisible();
     await expect(line).toHaveText(label);
-    const hint = (await line.boundingBox())!;
+    const hint = await visibleBox(line);
     expect(Math.abs(hint.y + hint.height - (after ? to.y + to.height : to.y))).toBeLessThan(3);
     if (cancel) {
       await page.keyboard.press("Escape");
