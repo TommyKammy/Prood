@@ -18,6 +18,9 @@ import {
   type PortfolioRollupResponse,
   type ProjectDashboardSummaryResponse,
   type ProjectResponse,
+  type TaskListResponse,
+  type TaskSearchResponse,
+  type MyTasksResponse,
   type TaskResponse,
   type UserCapacityListResponse,
   type UserCapacityResponse,
@@ -398,9 +401,9 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       const pre = await db.migrate({ targetVersion: 40 });
       expect(pre.currentVersion).toBe(40);
       const upgraded = await db.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46], currentVersion: 46 });
+      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47], currentVersion: 47 });
       const rerun = await db.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 46 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 47 });
 
       const outPath = join(dir, "bak.prood-backup");
       const key = parseBackupKeyMaterial(randomBytes(32).toString("hex"));
@@ -411,7 +414,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
         encryptionKey: key,
         nextEpoch: idGen.next("epc"),
       });
-      expect(backup.schemaVersion).toBe(46);
+      expect(backup.schemaVersion).toBe(47);
       await db.close();
 
       const restoredPath = join(dir, "restored.sqlite");
@@ -420,7 +423,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
         targetPath: restoredPath,
         decryptionKey: key,
       });
-      expect(restored.schemaVersion).toBe(46);
+      expect(restored.schemaVersion).toBe(47);
     } else {
       const url = process.env.DATABASE_URL!;
       const schema = `prood_v41_up_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -430,9 +433,9 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       const pre = await db.migrate({ targetVersion: 40 });
       expect(pre.currentVersion).toBe(40);
       const upgraded = await db.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46], currentVersion: 46 });
+      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47], currentVersion: 47 });
       const rerun = await db.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 46 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 47 });
       await db.close();
     }
   });
@@ -629,6 +632,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
 
   it("matches single-project Dashboard counts 1:1 (AC-37) across subtasks and respects AccessKit Dual aggregate denies", async () => {
     let denyTaskAggregate = false;
+    let denyTaskList = false;
     let denyProjectAggregate = false;
 
     const h = await createHarness({
@@ -642,6 +646,16 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
             roles: [],
             action: "aggregate",
             subjectType: "project",
+            conditions: [{ field: "visibility", op: "eq", value: "private" }],
+          });
+        }
+        if (denyTaskList) {
+          rules.push({
+            id: "deny_tsk_list",
+            principalKinds: ["human", "service"],
+            roles: [],
+            action: "list",
+            subjectType: "task",
             conditions: [{ field: "visibility", op: "eq", value: "private" }],
           });
         }
@@ -704,6 +718,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       method: "POST",
       body: {
         title: "P1 Subtask Due Today",
+        assigneeId: admin.userId,
         dueOn: "2026-12-08",
         parentTaskId: t1.id,
         inheritParentProject: true,
@@ -719,13 +734,13 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       .executeTakeFirstOrThrow();
     await reqJson<TaskResponse>(h.app, admin.jar, `/api/v1/projects/${prj1.id}/tasks`, {
       method: "POST",
-      body: { title: "P1 Done", statusId: doneStatus.id },
+      body: { title: "P1 Done", statusId: doneStatus.id, dueOn: "2026-12-08", assigneeId: admin.userId },
     });
 
     // Tasks in prj2 (next_7_days + no due date)
     await reqJson<TaskResponse>(h.app, admin.jar, `/api/v1/projects/${prj2.id}/tasks`, {
       method: "POST",
-      body: { title: "P2 Open Next Week", dueOn: "2026-12-10" },
+      body: { title: "P2 Due Thursday", dueOn: "2026-12-10", assigneeId: admin.userId },
     });
     await reqJson<TaskResponse>(h.app, admin.jar, `/api/v1/projects/${prj2.id}/tasks`, {
       method: "POST",
@@ -797,6 +812,26 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       );
     }
 
+    const detail = (includeSubtasks: boolean) => reqJson<WorkspaceWorkloadResponse>(
+      h.app,
+      admin.jar,
+      `/api/v1/workspaces/${wsId}/workload?asOfDate=2026-12-08&period=this_week&portfolioId=${ptf.id}&detailUserId=${admin.userId}&includeSubtasks=${includeSubtasks}`,
+    );
+    const inclusive = await detail(true);
+    expect(inclusive.data).toMatchObject({ totalOpenTasks: 2, totalCompletedTasks: 1 });
+    expect(inclusive.data.detail?.tasks.map((t) => t.title)).toEqual([
+      "P1 Subtask Due Today", "P2 Due Thursday",
+    ]);
+    const roots = await detail(false);
+    expect(roots.data.totalOpenTasks).toBe(1);
+    expect(roots.data.detail?.tasks.map((t) => t.projectId)).toEqual([prj2.id]);
+    denyTaskList = true;
+    const restricted = await detail(true);
+    expect(restricted.data.totalOpenTasks).toBe(2);
+    expect(restricted.data.detail?.tasks.map((t) => t.projectId)).toEqual([prj1.id]);
+    expect(JSON.stringify(restricted.data)).not.toContain("P2 Due Thursday");
+    denyTaskList = false;
+
     // AccessKit Dual: denying project:aggregate removes prj2 from rollup & workload
     denyProjectAggregate = true;
     const rollupDeniedProject = await reqJson<PortfolioRollupResponse>(
@@ -827,6 +862,161 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       `/api/v1/workspaces/${wsId}/workload?asOfDate=2026-12-08`,
     );
     expect(workloadDeniedTask.data.projectCount).toBe(1);
+    expect((await detail(true)).data.detail?.tasks.map((t) => t.projectId)).toEqual([prj1.id]);
+  });
+
+  it("keeps placements separate from primary tasks and never grants access through the target", async () => {
+    let denySourceRead = false;
+    const h = await createHarness({
+      accessKitMode: "dual",
+      extraDeniesForWorkspace: () => denySourceRead ? [{
+        id: "deny_placement_source", principalKinds: ["human"], roles: [],
+        action: "read", subjectType: "task",
+        conditions: [{ field: "visibility", op: "eq", value: "private" }],
+      }] : [],
+    });
+    const admin = await bootstrapAndSignUp(h, "multi@example.com", "Admin", true);
+    const member = await bootstrapAndSignUp(h, "other@example.com", "Member");
+    const workspace = async (name: string) => (await reqJson<CreateWorkspaceResponse>(
+      h.app, admin.jar, "/api/v1/workspaces",
+      { method: "POST", body: { name, slug: `${name}-${Date.now()}` } },
+    )).data.workspace.id;
+    const wsId = await workspace("multi");
+    await addWorkspaceMember(h, wsId, member.userId, "member");
+    const project = async (name: string, visibility = "workspace", id = wsId) =>
+      (await reqJson<ProjectResponse>(h.app, admin.jar, `/api/v1/workspaces/${id}/projects`, {
+        method: "POST", body: { name, visibility },
+      })).data.project.id;
+    const source = await project("Source", "private");
+    const destination = await project("Destination");
+    const other = await project("Other", "workspace", await workspace("separate"));
+    const task = (await reqJson<TaskResponse>(h.app, admin.jar, `/api/v1/projects/${source}/tasks`, {
+      method: "POST", body: { title: "Restricted task", assigneeId: admin.userId },
+    })).data.task;
+    const change = (params: Record<string, unknown> = {}, jar = admin.jar) =>
+      reqJson<{ changed: boolean }>(h.app, jar, `/api/v1/tasks/${task.id}/placements`, {
+        method: "POST", body: {
+          action: "add", projectId: destination, expectedVersion: task.version, ...params,
+        },
+      });
+    const list = async (jar = admin.jar) => (await reqJson<TaskListResponse>(
+      h.app, jar, `/api/v1/projects/${destination}/tasks`,
+    )).data;
+    const workload = async () => (await reqJson<WorkspaceWorkloadResponse>(
+      h.app, admin.jar, `/api/v1/workspaces/${wsId}/workload?detailUserId=${admin.userId}`,
+    )).data;
+    const taskNotifications = async () => ({
+      inbox: await h.db.kysely.selectFrom("inbox_items").select("id")
+        .where("task_id", "=", task.id).orderBy("id").execute(),
+      events: await h.db.kysely.selectFrom("outbox_events").select("event_id")
+        .where("target_id", "=", task.id).orderBy("event_id").execute(),
+    });
+    const before = await workload();
+    const originalNotifications = await taskNotifications();
+    expect(before.totalOpenTasks).toBe(1);
+    expect((await change({ projectId: source })).status).toBe(404);
+    expect((await change({ projectId: other })).status).toBe(404);
+    expect((await change({ sectionId: h.idGenerator.next("sec") })).status).toBe(404);
+    expect((await change({ expectedVersion: task.version + 1 })).status).toBe(409);
+    expect((await change({}, member.jar)).status).toBe(404);
+    expect((await change()).data.changed).toBe(true);
+    expect((await change()).data.changed).toBe(false);
+    const result = await list();
+    expect(result.tasks).toEqual([]);
+    expect(result.placements).toMatchObject([{ taskId: task.id, sourceProjectId: source, canRemove: true }]);
+    expect(await workload()).toEqual(before);
+    const hidden = await list(member.jar);
+    expect(hidden.placements).toBeUndefined();
+    expect(JSON.stringify(hidden)).not.toContain(task.id);
+    expect(JSON.stringify(hidden)).not.toContain(source);
+    const mine = await reqJson<MyTasksResponse>(h.app, admin.jar, `/api/v1/workspaces/${wsId}/my-tasks`);
+    expect(mine.data.tasks.map((item) => item.id)).toEqual([task.id]);
+    const search = await reqJson<TaskSearchResponse>(
+      h.app, admin.jar, `/api/v1/workspaces/${wsId}/tasks/search?q=Restricted`,
+    );
+    expect(search.data.items.map((item) => item.task.id)).toEqual([task.id]);
+    denySourceRead = true;
+    expect((await list()).placements).toBeUndefined();
+    expect((await workload()).detail?.tasks).toEqual([]);
+    denySourceRead = false;
+    const remove = { action: "remove", createdAt: result.placements![0]!.createdAt };
+    expect((await change(remove, member.jar)).status).toBe(404);
+    expect((await change({ ...remove, createdAt: "stale" })).data.changed).toBe(false);
+    expect((await change(remove)).data.changed).toBe(true);
+    expect(await taskNotifications()).toEqual(originalNotifications);
+    const refreshes = await h.db.kysely.selectFrom("outbox_events")
+      .select(["project_id", "target_id", "payload_json"])
+      .where("event_type", "=", "project.placements.changed").execute();
+    expect(refreshes).toHaveLength(2);
+    for (const event of refreshes) {
+      expect(event.target_id).toBe(destination);
+      expect(event.project_id).toBe(destination);
+      expect(JSON.parse(event.payload_json)).toEqual({
+        schemaVersion: expect.any(Number),
+        actorUserId: admin.userId,
+        workspaceId: wsId,
+        projectId: destination,
+      });
+    }
+    expect((await list()).placements).toBeUndefined();
+    expect(await workload()).toEqual(before);
+    expect((await change()).data.changed).toBe(true);
+    const move = async (projectId: string, expectedVersion: number) => {
+      const res = await reqJson<TaskResponse>(h.app, admin.jar, `/api/v1/tasks/${task.id}/move`, {
+        method: "POST", body: { projectId, expectedVersion },
+      });
+      expect(res.status).toBe(200);
+      return res.data.task.version;
+    };
+    await move(source, await move(destination, task.version));
+    expect((await list()).placements).toBeUndefined();
+  });
+
+  it("groups work by due week, charging a spanning task only to its due week", async () => {
+    const h = await createHarness();
+    const admin = await bootstrapAndSignUp(h, "weeks@example.com", "Week Admin", true);
+    const ws = await reqJson<CreateWorkspaceResponse>(
+      h.app, admin.jar, "/api/v1/workspaces",
+      { method: "POST", body: { name: "Weekly", slug: `week-${Date.now()}` } },
+    );
+    const root = `/api/v1/workspaces/${ws.data.workspace.id}`;
+    const project = await reqJson<ProjectResponse>(h.app, admin.jar, `${root}/projects`, {
+      method: "POST", body: { name: "Weekly", visibility: "workspace" },
+    });
+    const add = async (title: string, dueOn?: string, startOn?: string) => {
+      const res = await reqJson<TaskResponse>(
+        h.app, admin.jar, `/api/v1/projects/${project.data.project.id}/tasks`,
+        { method: "POST", body: { title, dueOn, startOn, assigneeId: admin.userId } },
+      );
+      expect(res.status).toBe(201);
+    };
+    const load = (period: string) => reqJson<WorkspaceWorkloadResponse>(
+      h.app, admin.jar,
+      `${root}/workload?asOfDate=2026-12-23&detailUserId=${admin.userId}&period=${period}`,
+    );
+    await add("Sunday", "2026-12-20");
+    await add("Saturday", "2026-12-26");
+    const original = await load("this_week");
+    expect(original.data.members[0]).toMatchObject({ openTasks: 2, estimatedHours: 8 });
+    await add("Outside", "2027-01-03");
+    await add("Spanning", "2026-12-27", "2026-12-23");
+    await add("New year", "2027-01-02");
+    await add("Undated");
+    expect((await load("this_week")).data).toEqual(original.data);
+    for (const [period, expected] of [
+      ["this_week", ["Sunday", "Saturday"]],
+      ["next_week", ["Spanning", "New year"]],
+      ["none", ["Undated"]],
+      ["all", ["Sunday", "Saturday", "Spanning", "New year", "Outside", "Undated"]],
+    ] as const) {
+      const { data } = await load(period);
+      expect(data.totalOpenTasks).toBe(expected.length);
+      expect(data.detail?.tasks.map((task) => task.title)).toEqual(expected);
+      expect(data.members[0]?.estimatedHours).toBe(4 * expected.length);
+    }
+    for (const invalid of ["later", "all&period=none", "none&detailUserId=bad"]) {
+      expect((await load(invalid)).status).toBe(400);
+    }
   });
 
   it("enforces user capacity RBAC, optimistic versioning, accurate workload/overload math, and FastMCP tool scopes", async () => {
@@ -950,6 +1140,9 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       overloaded: true,
       capacityVersion: 1,
     });
+
+    expect(workload.data.period).toBe("all");
+    expect(workload.data.detail).toBeUndefined();
 
     // Exercise all 6 FastMCP portfolio/capacity tools
     const mcpSess = await initMcpSession(h, admin.userId);

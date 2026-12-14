@@ -6,6 +6,7 @@ import type {
   ProjectViewLayoutDto,
   ReorderTaskRequest,
   TaskDto,
+  TaskPlacementDto,
   TaskTemplateDto,
 } from "@prood/contracts";
 import type {
@@ -25,6 +26,7 @@ export interface TaskListViewOptions {
   projectHeader?: HTMLElement | null;
   project: ProjectDto;
   tasks: TaskDto[];
+  placements?: readonly TaskPlacementDto[];
   i18n: I18nInstance;
   draftTitle: string;
   draftStatusId: StatusId | "";

@@ -3212,10 +3212,11 @@ export function createProodMcpToolRegistry(
   defineTool({
     name: "get_workspace_workload",
     description:
-      "Compute workspace or portfolio member workload, hours utilization, and overload status.",
+      "Estimate workload by due week (Sunday through Saturday). Defaults to all open work compared to one week of capacity.",
     parameters: z.object({
       workspaceId: z.string().min(1),
       portfolioId: z.string().optional(),
+      period: z.enum(["all", "this_week", "next_week", "none"]).optional(),
       asOfDate: z.string().optional(),
       includeSubtasks: z.boolean().optional(),
     }),
@@ -3230,6 +3231,7 @@ export function createProodMcpToolRegistry(
         actor,
         workspaceId: args.workspaceId,
         query: {
+          ...(args.period !== undefined ? { period: [args.period] } : {}),
           ...(args.portfolioId !== undefined
             ? { portfolioId: args.portfolioId }
             : {}),

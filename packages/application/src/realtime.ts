@@ -73,6 +73,7 @@ export const REALTIME_EVENT_TYPES = new Set<string>([
   "project.view_tab.updated",
   "project.view_tab.reordered",
   "project.view_tab.deleted",
+  "project.placements.changed",
   "project.section.created",
   "project.section.updated",
   "project.section.reordered",
@@ -777,6 +778,7 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
             ev.eventType === "project.view_tab.updated" ||
             ev.eventType === "project.view_tab.reordered" ||
             ev.eventType === "project.view_tab.deleted" ||
+            ev.eventType === "project.placements.changed" ||
             ev.eventType === "project.section.created" ||
             ev.eventType === "project.section.updated" ||
             ev.eventType === "project.section.reordered" ||

@@ -10,6 +10,7 @@ import type {
   ProjectViewLayoutDto,
   ProjectViewTabDto,
   TaskDto,
+  TaskPlacementDto,
   TaskTemplateDto,
   UpdateUserUiPreferencesRequest,
   UserFavoriteItemDto,
@@ -209,6 +210,7 @@ export class ShellWorkspaceRuntime {
   private projects: ProjectDto[] = [];
   private workspaceSettings: WorkspaceSettingsDto | null = null;
   private tasks: TaskDto[] = [];
+  private placements: TaskPlacementDto[] = [];
   private boardParents: TaskDto[] = [];
   private boardFiltersLoaded: TaskFilterState | null = null;
   private lastAppliedAsOfDate = "";
@@ -454,6 +456,13 @@ export class ShellWorkspaceRuntime {
           this.activeWorkspaceId
         ) {
           void this.refreshUserNavigation(this.activeWorkspaceId);
+        }
+        if (this.activeView === "list" && this.activeProjectId) {
+          if (isForActiveProject && event.eventType === "project.placements.changed") return "reload";
+          if (event.eventType === "task.restored" ||
+            (event.eventType.startsWith("task.") && this.placements.some((p) =>
+              p.taskId === event.taskId || p.taskId === event.task?.id
+            ))) return "reload";
         }
         if (willReloadActiveProject) {
           return "reload";
@@ -1522,6 +1531,8 @@ export class ShellWorkspaceRuntime {
               project: activeProject,
               projectHeader,
               tasks: this.tasks,
+              placements: this.placements.filter((p) => p.projectId === activeProject.id &&
+                this.projects.some((source) => source.id === p.sourceProjectId)),
               customFields: this.customFields,
               i18n: this.host.i18n,
               draftTitle: this.taskTitleDraft,
@@ -2657,7 +2668,8 @@ export class ShellWorkspaceRuntime {
       await this.openTaskPane(task.id);
       return;
     }
-    if (this.shouldFilterTasksForActiveView() && this.activeProjectId) {
+    if (this.activeProjectId && (this.shouldFilterTasksForActiveView() ||
+      this.placements.some((p) => p.taskId === task.id))) {
       await this.loadProjectData(this.activeProjectId);
       return;
     }
@@ -2862,6 +2874,7 @@ export class ShellWorkspaceRuntime {
         workspaceRole: role,
         userId: this.host.sessionProfile.user.id,
         projects: this.getPortfoliosContextProjects(),
+        onOpenTask: (taskId) => void this.openTaskPane(taskId),
         onSelectProject: (projectId) => {
           void this.selectProject(projectId, true);
         },
@@ -2986,6 +2999,7 @@ export class ShellWorkspaceRuntime {
         this.clearProjectViewTabs();
         this.activeProjectId = null;
         this.tasks = [];
+        this.placements = [];
         this.activeDevSettings = null;
         this.taskLoadError = "";
         this.resetDevSettingsDrafts();
@@ -3318,6 +3332,7 @@ export class ShellWorkspaceRuntime {
     this.workspaceSettings = null;
     this.tasksLoadedFor = null;
     this.tasks = [];
+    this.placements = [];
     this.lastAppliedAsOfDate = "";
     this.visibleTaskIds = null;
     this.sections = [];
@@ -3583,6 +3598,7 @@ export class ShellWorkspaceRuntime {
       this.activeCustomViewTabId = null;
       this.clearProjectViewTabs();
       this.tasks = [];
+      this.placements = [];
       this.activeDevSettings = null;
       this.taskLoadError = "";
       this.resetDevSettingsDrafts();
@@ -3633,6 +3649,7 @@ export class ShellWorkspaceRuntime {
         this.cancelPendingProjectMutations();
         this.clearProjectViewTabs();
         this.tasks = [];
+        this.placements = [];
         this.visibleTaskIds = null;
         this.activeDevSettings = null;
         this.taskLoadError = "";
@@ -3664,6 +3681,7 @@ export class ShellWorkspaceRuntime {
     } else {
       void this.refreshTemplates(workspaceId, null);
       this.tasks = [];
+      this.placements = [];
       this.activeDevSettings = null;
       this.taskLoadError = "";
       this.resetDevSettingsDrafts();
@@ -3814,8 +3832,10 @@ export class ShellWorkspaceRuntime {
     if (!tasksRes) {
       // Never expose the previous view's filtered or stale rows on the next switch.
       this.tasks = [];
+      this.placements = [];
       this.lastAppliedAsOfDate = "";
     } else if (tasksRes.ok) {
+      this.placements = tasksRes.data.placements ?? [];
       this.lastAppliedAsOfDate = tasksRes.data.filter?.asOfDate ?? "";
       const replayed =
         !useFilter && buffered && buffered.length > 0
@@ -3844,6 +3864,7 @@ export class ShellWorkspaceRuntime {
       this.taskLoadError = "";
     } else {
       this.tasks = [];
+      this.placements = [];
       this.taskLoadError = translateApiError(
         this.host.i18n,
         tasksRes.messageKey,
@@ -3949,6 +3970,7 @@ export class ShellWorkspaceRuntime {
     this.guard.invalidateProject();
     this.clearProjectViewTabs();
     this.tasks = [];
+    this.placements = [];
     this.visibleTaskIds = null;
     this.activeDevSettings = null;
     this.taskLoadError = "";
@@ -4482,6 +4504,7 @@ export class ShellWorkspaceRuntime {
           this.activeTaskId = null;
           this.activeCustomViewTabId = null;
           this.tasks = [];
+          this.placements = [];
           this.activeDevSettings = null;
           this.taskLoadError = "";
           this.resetDevSettingsDrafts();
@@ -4518,6 +4541,7 @@ export class ShellWorkspaceRuntime {
       this.allowDefaultViewTab = true;
       this.defaultAppliedForProject = null;
       this.tasks = [];
+      this.placements = [];
       this.activeDevSettings = null;
       this.taskLoadError = "";
       this.resetDevSettingsDrafts();

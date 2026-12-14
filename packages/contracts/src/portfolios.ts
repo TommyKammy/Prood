@@ -5,6 +5,7 @@ import type {
   ProjectId,
   ProjectVisibility,
   TaskDueBucket,
+  TaskPublicId,
   UserId,
   WorkspaceId,
   WorkspaceRole,
@@ -107,7 +108,19 @@ export interface MemberWorkloadDto {
   byProject: MemberWorkloadProjectSliceDto[];
 }
 
+export type WorkloadPeriod = "all" | "this_week" | "next_week" | "none";
+
+export interface WorkloadTaskDto {
+  id: TaskPublicId;
+  title: string;
+  projectId: ProjectId;
+  dueOn: string | null;
+}
+
 export interface WorkspaceWorkloadResponse {
+  period: WorkloadPeriod;
+  /** Only supplied for a requested member. Aggregate permission alone does not grant task listing. */
+  detail?: { userId: UserId; tasks: WorkloadTaskDto[] };
   contractVersion: typeof CONTRACT_VERSION;
   workspaceId: WorkspaceId;
   portfolioId: PortfolioId | null;

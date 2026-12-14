@@ -1378,7 +1378,22 @@ export interface ProjectViewTabRepository {
   }): Promise<DeleteProjectViewTabResult>;
 }
 
+export interface TaskPlacementRecord {
+  taskId: TaskPublicId;
+  sourceProjectId: ProjectId;
+  projectId: ProjectId;
+  sectionId: SectionId | null;
+  createdAt: string;
+}
+
 export interface TaskRepository {
+  listPlacements(projectId: ProjectId): Promise<Array<TaskPlacementRecord & {
+    title: string;
+    completed: boolean;
+    version: number;
+  }>>;
+  addPlacement(placement: TaskPlacementRecord): Promise<boolean>;
+  removePlacement(taskId: TaskPublicId, projectId: ProjectId, createdAt: string): Promise<boolean>;
   listPersonalPriorities(
     workspaceId: WorkspaceId, userId: UserId, taskId?: TaskPublicId,
   ): Promise<Map<TaskPublicId, PersonalTaskPriority>>;
@@ -3598,8 +3613,13 @@ export interface PortfolioRepository {
   ): Promise<boolean>;
   aggregateProjectsTasks(
     projectIds: readonly ProjectId[],
-    options: { readonly asOfDate: string; readonly includeSubtasks: boolean },
+    filter: ResolvedTaskFilter,
   ): Promise<PortfolioTaskRollupRow[]>;
+  listOpenWorkloadTasks(
+    projectIds: readonly ProjectId[],
+    filter: ResolvedTaskFilter,
+    userId: UserId,
+  ): Promise<Array<Pick<TaskRecord, "id" | "title" | "dueOn" | "version"> & { projectId: ProjectId }>>;
 }
 
 export interface ProjectCycleRecord {

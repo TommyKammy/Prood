@@ -1964,4 +1964,20 @@ export const SQLITE_MIGRATIONS: readonly MigrationDefinition[] = [
       `CREATE INDEX IF NOT EXISTS user_task_priorities_task_idx ON user_task_priorities (task_id)`,
     ],
   },
+  {
+    version: 47,
+    name: "0047_task_project_placements",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS task_project_placements (
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        source_project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        section_id TEXT REFERENCES project_sections(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (task_id, project_id),
+        CHECK (source_project_id <> project_id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS task_project_placements_project_idx ON task_project_placements (project_id, created_at, task_id)`,
+    ],
+  },
 ];

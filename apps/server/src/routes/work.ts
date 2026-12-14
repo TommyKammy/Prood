@@ -229,6 +229,7 @@ export function registerWorkRoutes(
         actorResult.actor,
         projectId,
         parseTaskFilterQuery(c),
+        { includePlacements: true },
       );
       if (!result.ok) return sendWorkResult(c, result);
 
@@ -462,6 +463,13 @@ export function registerWorkRoutes(
   app.patch("/api/v1/tasks/:taskRef", requireSessionWithCore, (c) =>
     handleTaskUpdate(c),
   );
+  app.post("/api/v1/tasks/:taskRef/placements", requireSessionWithCore, async (c) => {
+    const actor = await resolveActorOrRespond(c, c.get("session"));
+    if (!actor.ok) return actor.response;
+    return sendWorkResult(c, await workUseCases!.changeTaskPlacement(
+      actor.actor, c.req.param("taskRef"), await parseJsonBody(c),
+    ));
+  });
   app.post("/api/v1/tasks/:taskRef/move", requireSessionWithCore, (c) =>
     handleTaskMove(c),
   );

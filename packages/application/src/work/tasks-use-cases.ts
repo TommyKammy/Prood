@@ -1,3 +1,4 @@
+import { taskPlacementOperations } from "./task-placements.js";
 import {
   CONTRACT_VERSION,
   type CopyTaskRequest,
@@ -1341,7 +1342,9 @@ export function createTaskUseCases(
     };
   }
 
+  const placements = taskPlacementOperations(runtime);
   return {
+    changeTaskPlacement: placements.changeTaskPlacement,
     createTaskInTx,
     async createTask(
       actor: AuditActorContext,
@@ -1483,6 +1486,7 @@ export function createTaskUseCases(
       actor: AuditActorContext,
       projectId: ProjectId,
       rawFilter?: RawTaskFilterInput,
+      options?: { includePlacements?: boolean },
     ): Promise<WorkUseCaseResult<TaskListResponse>> {
       return trackedUow.run(async (repos) => {
         const project = await repos.projects.findById(projectId);
@@ -1534,10 +1538,12 @@ export function createTaskUseCases(
           );
         }
 
-        return {
-          ok: true,
-          data: await buildProjectTaskListInTx(repos, project),
-        };
+        const data = await buildProjectTaskListInTx(repos, project);
+        if (options?.includePlacements) {
+          const links = await placements.listPlacements(repos, actor, project);
+          if (links.length) data.placements = links;
+        }
+        return { ok: true, data };
       });
     },
 

@@ -163,6 +163,51 @@ function toDashboardLayoutRecord(
 export function createTaskRepositories(ctx: KyselyRepoContext) {
   const { executor, mapError, assertActive, driver } = ctx;
   const tasks: TaskRepository = {
+    async listPlacements(projectId) {
+      const rows = await runQuery(() => executor
+        .selectFrom("task_project_placements as p")
+        .innerJoin("tasks", "tasks.id", "p.task_id")
+        .leftJoin("project_statuses", "project_statuses.id", "tasks.status_id")
+        .leftJoin("project_sections as s", (join) => join
+          .onRef("s.id", "=", "p.section_id")
+          .onRef("s.project_id", "=", "p.project_id")
+          .on("s.deleted_at", "is", null))
+        .select(["p.task_id", "p.source_project_id", "p.created_at", "s.id as section_id",
+          "tasks.title", "tasks.version", buildTaskCompletionCaseSql().as("completed")])
+        .where("p.project_id", "=", projectId)
+        .whereRef("tasks.project_id", "=", "p.source_project_id")
+        .where("tasks.parent_task_id", "is", null)
+        .where("tasks.deleted_at", "is", null)
+        .orderBy("p.created_at").orderBy("p.task_id").execute(), mapError, assertActive);
+      return rows.map((row) => ({
+        taskId: row.task_id as TaskPublicId,
+        sourceProjectId: row.source_project_id as ProjectId,
+        projectId,
+        sectionId: row.section_id as SectionId | null,
+        createdAt: row.created_at,
+        title: row.title,
+        completed: Number(row.completed) === 1,
+        version: Number(row.version),
+      }));
+    },
+    async addPlacement(input) {
+      const result = await runQuery(() => executor.insertInto("task_project_placements")
+        .values({
+          task_id: input.taskId, project_id: input.projectId,
+          source_project_id: input.sourceProjectId, section_id: input.sectionId,
+          created_at: input.createdAt,
+        })
+        .onConflict((oc) => oc.columns(["task_id", "project_id"]).doNothing())
+        .returning("task_id").executeTakeFirst(), mapError, assertActive);
+      return Boolean(result);
+    },
+    async removePlacement(taskId, projectId, createdAt) {
+      const result = await runQuery(() => executor.deleteFrom("task_project_placements")
+        .where("task_id", "=", taskId).where("project_id", "=", projectId)
+        .where("created_at", "=", createdAt)
+        .returning("task_id").executeTakeFirst(), mapError, assertActive);
+      return Boolean(result);
+    },
     async listPersonalPriorities(workspaceId, userId, taskId) {
       let query = executor.selectFrom("user_task_priorities")
         .select(["task_id", "priority"])
@@ -881,6 +926,12 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
         mapError,
         assertActive,
       );
+      // Moving the primary task must never re-publish a placement if it moves back.
+      if (row && input.projectId !== undefined) {
+        let remove = executor.deleteFrom("task_project_placements").where("task_id", "=", id);
+        if (input.projectId) remove = remove.where("source_project_id", "!=", input.projectId);
+        await runQuery(() => remove.execute(), mapError, assertActive);
+      }
       return row ? toTaskRecord(row) : null;
     },
 

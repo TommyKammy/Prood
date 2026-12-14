@@ -12,6 +12,7 @@ import {
   type UserCapacityListResponse,
   type UserCapacityResponse,
   type WorkspaceWorkloadResponse,
+  type WorkloadTaskDto,
 } from "@prood/contracts";
 import {
   canReadProject,
@@ -48,7 +49,6 @@ import type {
 } from "../persistence.js";
 import {
   evaluateProjectAuthzInTx,
-  resolveActorProjectRole,
 } from "../work-helpers.js";
 import {
   fail,
@@ -130,6 +130,8 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
     return deps.uow.runReadOnly ? deps.uow.runReadOnly(fn) : deps.uow.run(fn);
   }
 
+  type DetailReadChecks = Map<ProjectId, (id: string, version: number) => Promise<boolean>>;
+
   async function resolveReadableAggregateProjectsInTx(
     repos: TransactionRepositories,
     actor: AuditActorContext,
@@ -137,6 +139,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
     options?: {
       readonly includeArchived?: boolean;
       readonly liveProjectIdsOut?: Set<ProjectId>;
+      readonly detailReadChecks?: DetailReadChecks;
     },
   ): Promise<Map<ProjectId, ProjectRecord>> {
     const [candidates, actorUser, wsMembership, projectMembershipsMap] =
@@ -211,6 +214,30 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
       });
       if (!taskAuthz.allowed) continue;
 
+      if (options?.detailReadChecks) {
+        const listAuthz = await evaluateProjectAuthzInTx({
+          evaluator: deps.authzEvaluator,
+          repos,
+          actor,
+          project,
+          resourceType: "task",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "list",
+          legacyAllowed: canReadProject(role),
+          entryPoint: "list",
+          preloadedContext,
+        });
+        if (listAuthz.allowed) {
+          options.detailReadChecks.set(project.id, async (resourceId, resourceVersion) =>
+            (await evaluateProjectAuthzInTx({
+              evaluator: deps.authzEvaluator, repos, actor, project,
+              resourceType: "task", resourceId, resourceVersion,
+              action: "read", legacyAllowed: canReadProject(role), preloadedContext,
+            })).allowed,
+          );
+        }
+      }
       readableMap.set(project.id, project);
     }
     return readableMap;
@@ -1076,10 +1103,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
 
         const aggRows = await repos.portfolios.aggregateProjectsTasks(
           visibleProjects.map((p) => p.id),
-          {
-            asOfDate: resolvedFilter.filter.asOfDate,
-            includeSubtasks: resolvedFilter.filter.includeSubtasks,
-          },
+          resolvedFilter.filter,
         );
 
         const statsByProject = new Map<
@@ -1403,6 +1427,8 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
       workspaceId: string;
       query?: {
         portfolioId?: string;
+        period?: readonly string[];
+        detailUserId?: readonly string[];
         asOfDate?: readonly string[];
         includeSubtasks?: readonly string[];
       };
@@ -1428,9 +1454,21 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
           wsCtx.workspaceId,
         );
         const timezone = settings?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE;
+        // Existing REST and MCP clients default to the all-time estimate.
+        const period = params.query?.period?.[0] ?? "all";
+        const detailUserId = params.query?.detailUserId?.[0];
+        if (
+          (params.query?.period?.length ?? 0) > 1 ||
+          (period !== "all" && period !== "this_week" && period !== "next_week" && period !== "none") ||
+          (params.query?.detailUserId?.length ?? 0) > 1 ||
+          (detailUserId !== undefined && !isValidEntityId("usr", detailUserId))
+        ) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
         const resolvedFilter = resolveTaskFilter(
           {
             asOfDate: params.query?.asOfDate,
+            ...(period !== "all" ? { dueBucket: [period] } : {}),
             includeSubtasks: params.query?.includeSubtasks,
           },
           { now: deps.clock.now(), timezone, actorUserId: params.actor.userId },
@@ -1439,6 +1477,11 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
           return fail(400, "VALIDATION_ERROR", "error.validation");
         }
 
+        const detailReadChecks: DetailReadChecks = new Map();
+        const accessOptions = {
+          includeArchived: false,
+          ...(detailUserId ? { detailReadChecks } : {}),
+        };
         let scopedProjects: ProjectRecord[] = [];
         if (portfolioId !== null) {
           const portfolio = await repos.portfolios.findPortfolioById(portfolioId);
@@ -1451,7 +1494,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
               repos,
               params.actor,
               wsCtx.workspaceId,
-              { includeArchived: false },
+              accessOptions,
             ),
           ]);
           for (const link of links) {
@@ -1463,7 +1506,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
             repos,
             params.actor,
             wsCtx.workspaceId,
-            { includeArchived: false },
+            accessOptions,
           );
           scopedProjects = Array.from(readableMap.values());
         }
@@ -1477,10 +1520,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
           repos.portfolios.listUserCapacitiesByWorkspace(wsCtx.workspaceId),
           repos.portfolios.aggregateProjectsTasks(
             scopedProjects.map((p) => p.id),
-            {
-              asOfDate: resolvedFilter.filter.asOfDate,
-              includeSubtasks: resolvedFilter.filter.includeSubtasks,
-            },
+            resolvedFilter.filter,
           ),
         ]);
 
@@ -1635,6 +1675,28 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
           });
         }
 
+        let detail: WorkspaceWorkloadResponse["detail"];
+        const member = members.find((m) => m.userId === detailUserId);
+        if (member) {
+          const rows = await repos.portfolios.listOpenWorkloadTasks(
+            member.byProject
+              .filter((p) => p.openTasks > 0 && detailReadChecks.has(p.projectId))
+              .map((p) => p.projectId),
+            resolvedFilter.filter,
+            member.userId,
+          );
+          const tasks: WorkloadTaskDto[] = [];
+          for (const { version, ...task } of rows) {
+            if (await detailReadChecks.get(task.projectId)?.(task.id, version)) tasks.push(task);
+          }
+          tasks.sort((a, b) =>
+            Number(a.dueOn === null) - Number(b.dueOn === null) ||
+            (a.dueOn ?? "").localeCompare(b.dueOn ?? "") ||
+            a.title.localeCompare(b.title) || a.id.localeCompare(b.id),
+          );
+          detail = { userId: member.userId, tasks };
+        }
+
         members.sort(
           (a, b) =>
             b.utilizationPct - a.utilizationPct ||
@@ -1647,6 +1709,8 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
             contractVersion: CONTRACT_VERSION,
             workspaceId: wsCtx.workspaceId,
             portfolioId,
+            period,
+            ...(detail ? { detail } : {}),
             asOfDate: resolvedFilter.filter.asOfDate,
             includeSubtasks: resolvedFilter.filter.includeSubtasks,
             projectCount: scopedProjects.length,

@@ -255,11 +255,15 @@ export function registerPortfolioRoutes(
       const portfolioId = c.req.query("portfolioId");
       const asOfDate = c.req.queries("asOfDate");
       const includeSubtasks = c.req.queries("includeSubtasks");
+      const period = c.req.queries("period");
+      const detailUserId = c.req.queries("detailUserId");
       const result = await workUseCases!.getWorkspaceWorkload({
         actor: actorResult.actor,
         workspaceId,
         query: {
           ...(portfolioId !== undefined ? { portfolioId } : {}),
+          ...(period !== undefined ? { period } : {}),
+          ...(detailUserId !== undefined ? { detailUserId } : {}),
           ...(asOfDate !== undefined ? { asOfDate } : {}),
           ...(includeSubtasks !== undefined ? { includeSubtasks } : {}),
         },

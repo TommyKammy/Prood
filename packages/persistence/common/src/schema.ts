@@ -1009,6 +1009,13 @@ export interface ProodDatabase {
   auth_identities: AuthIdentityTable;
   user_ui_preferences: UserUiPreferencesTable;
   user_favorites: UserFavoriteTable;
+  task_project_placements: {
+    task_id: string;
+    source_project_id: string;
+    project_id: string;
+    section_id: string | null;
+    created_at: string;
+  };
   user_task_priorities: UserTaskPriorityTable;
   user_sidebar_project_order: {
     workspace_id: string;

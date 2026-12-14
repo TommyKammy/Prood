@@ -23,6 +23,8 @@ import type { MessageKey } from "./i18n/messages.js";
 import { isDialogEvent, isImeComposing } from "./ime.js";
 import { canWriteProject } from "./project-permissions.js";
 import {
+  changeTaskPlacement,
+  listProjectSections,
   copyTask,
   deleteTask,
   getTask,
@@ -1726,6 +1728,18 @@ export class TaskPaneController {
             },
           })
         : null,
+      moveForm && !task.parentTaskId
+        ? el("button", {
+            cls: "prood-popover-item",
+            attrs: { role: "menuitem", "data-task-pane-place": true },
+            text: this.t("placement.addTo"),
+            disabled: fieldsLocked,
+            on: { click: () => {
+              this.closeMoreMenu();
+              this.openPlacementDialog(task);
+            } },
+          })
+        : null,
       moveForm
         ? el("button", {
             type: "button",
@@ -2146,6 +2160,82 @@ export class TaskPaneController {
     this.commentsSection.attachSlot();
     void this.populateAssignees();
     this.ensureSectionsLoaded();
+  }
+
+  private openPlacementDialog(task: TaskDto): void {
+    const candidates = this.getAvailableProjects().filter((p) =>
+      p.id !== task.effectiveProjectId && !p.archivedAt && !p.deletedAt && canWriteProject(p));
+    const dialog = el("dialog", {
+      cls: "prood-project-dialog",
+      attrs: { "aria-labelledby": "placement-heading", "data-placement-dialog": true },
+    });
+    const project = el("select", {
+      id: "placement-project", cls: "prood-select", required: true,
+    }, el("option", { val: "", text: this.t("taskPane.selectProject") }),
+    ...candidates.map((p) => el("option", { val: p.id, text: p.name })));
+    const section = el("select", { id: "placement-section", cls: "prood-select", disabled: true });
+    const error = el("div", { attrs: { role: "alert" }, cls: "prood-error" });
+    const add = el("button", {
+      type: "submit", cls: "prood-btn prood-btn-primary", disabled: true, text: this.t("placement.add"),
+    });
+    const cancel = el("button", {
+      cls: "prood-btn-secondary", text: this.t("action.cancel"), on: { click: () => dialog.close() },
+    });
+    let seq = 0;
+    const noSection = () => el("option", { val: "", text: this.t("sections.noSection") });
+    section.append(noSection());
+    project.addEventListener("change", async () => {
+      const current = ++seq;
+      add.disabled = section.disabled = true;
+      error.textContent = "";
+      section.replaceChildren(noSection());
+      if (!project.value) return;
+      const res = await listProjectSections(project.value as ProjectId);
+      if (current !== seq || !dialog.open) return;
+      if (!res.ok) {
+        error.textContent = this.t("error.generic");
+        return;
+      }
+      section.append(...res.data.sections.map((s) => el("option", { val: s.id, text: s.name })));
+      section.disabled = !res.data.sections.length;
+      add.disabled = false;
+    });
+    const form = el("form", {},
+      el("div", { cls: "prood-muted", text: candidates.length ? this.t("placement.hint") : this.t("placement.empty") }),
+      candidates.length > 0 && fieldGroup(project.id, this.t("taskPane.selectProject"), project),
+      candidates.length > 0 && fieldGroup(section.id, this.t("taskPane.section"), section),
+      error,
+      el("div", { cls: "prood-actions" }, cancel, candidates.length > 0 && add),
+    );
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!project.value || add.disabled) return;
+      project.disabled = section.disabled = add.disabled = cancel.disabled = true;
+      const res = await changeTaskPlacement(task.id, {
+        action: "add", projectId: project.value as ProjectId,
+        sectionId: (section.value || null) as SectionId | null, expectedVersion: task.version,
+      });
+      if (!dialog.open || !dialog.isConnected) return;
+      if (!res.ok) {
+        cancel.disabled = project.disabled = false;
+        section.disabled = section.options.length <= 1;
+        add.disabled = res.code === "VERSION_CONFLICT";
+        error.textContent = this.t(res.code === "VERSION_CONFLICT" ? "error.conflict" : "error.generic");
+        return;
+      }
+      dialog.close();
+      this.notice = this.t(res.data.changed ? "placement.added" : "placement.already");
+      this.renderBanners();
+    });
+    dialog.addEventListener("cancel", (e) => { if (cancel.disabled) e.preventDefault(); });
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      this.element.querySelector<HTMLButtonElement>("[data-task-pane-more]")?.focus();
+    }, { once: true });
+    dialog.append(el("h2", { id: "placement-heading", text: this.t("placement.addTo") }), form);
+    this.element.append(dialog);
+    dialog.showModal();
+    project.focus();
   }
 
   private renderMoveForm(): HTMLFormElement {

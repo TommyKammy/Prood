@@ -306,6 +306,9 @@ describe("@prood/server Web-Standard app", () => {
             deleteWithVersion: async () => ({ ok: false, reason: "NOT_FOUND" }),
           },
           tasks: {
+            listPlacements: async () => [],
+            addPlacement: async () => false,
+            removePlacement: async () => false,
             listPersonalPriorities: async () => new Map(),
             setPersonalPriority: async () => {},
             create: async () => {
@@ -781,6 +784,7 @@ describe("@prood/server Web-Standard app", () => {
               throw new Error("not implemented");
             },
             aggregateProjectsTasks: async () => [],
+            listOpenWorkloadTasks: async () => [],
           },
           devFlow: {
             listCyclesByProject: async () => [],

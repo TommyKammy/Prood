@@ -1190,8 +1190,8 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
           title: "Legacy mention", bodyPreview: "", createdAt: now,
         });
       });
-      expect(await db.migrate()).toEqual({ appliedVersions: [46], currentVersion: 46 });
-      expect(await db.migrate()).toEqual({ appliedVersions: [], currentVersion: 46 });
+      expect(await db.migrate()).toEqual({ appliedVersions: [46, 47], currentVersion: 47 });
+      expect(await db.migrate()).toEqual({ appliedVersions: [], currentVersion: 47 });
       await db.uow.run(async repos => {
         expect(await repos.inboxItems.findById(itemId)).toMatchObject({ readAt: null, archivedAt: null });
         await repos.inboxItems.updateState({
@@ -1203,7 +1203,17 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         workspace_id: seeded.wksId, user_id: seeded.usrId, task_id: taskId, priority: "high",
       } as const;
       await db.kysely.insertInto("user_task_priorities").values(priority).execute();
-      return { ...seeded, itemId, priority, archivedAt: now };
+      const destination = idGen.next("prj");
+      await db.uow.run(async (repos) => {
+        await repos.projects.create({
+          id: destination, workspaceId: seeded.wksId, kind: "general", visibility: "workspace",
+          name: "Release", description: "", createdAt: now,
+        });
+        await repos.tasks.addPlacement({
+          taskId, projectId: destination, sourceProjectId: seeded.prjId, sectionId: null, createdAt: now,
+        });
+      });
+      return { ...seeded, itemId, priority, archivedAt: now, destination };
     }
 
     async function verifyRestoredPreferences(
@@ -1214,6 +1224,9 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         expect(await repos.inboxItems.findById(seeded.itemId)).toMatchObject({
           readAt: null, archivedAt: seeded.archivedAt,
         });
+        expect(await repos.tasks.listPlacements(seeded.destination)).toMatchObject([{
+          taskId: seeded.priority.task_id, sourceProjectId: seeded.prjId, title: "Legacy task",
+        }]);
       });
       expect(await db.kysely.selectFrom("user_task_priorities").selectAll().execute()).toEqual([seeded.priority]);
     }
@@ -1234,7 +1247,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         encryptionKey: keyMaterial,
         nextEpoch: idGen.next("epc"),
       });
-      expect(bak.schemaVersion).toBe(46);
+      expect(bak.schemaVersion).toBe(47);
       await srcDb.close();
 
       await restoreSqliteDatabase({
@@ -1285,7 +1298,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         outputPath: bakPath,
         encryptionKey: keyMaterial,
       });
-      expect(exported.schemaVersion).toBe(46);
+      expect(exported.schemaVersion).toBe(47);
       await srcDb.close();
 
       const dstDb = createPostgresDatabase({ connectionString: databaseUrl, schema: dstSchema });

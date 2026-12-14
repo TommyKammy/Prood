@@ -4,6 +4,7 @@ import type {
   ApiErrorResponse,
   BulkTaskEditRequest,
   BulkTaskEditResponse,
+  ChangeTaskPlacementRequest,
   CompleteProjectCycleRequest,
   CompleteProjectCycleResponse,
   CopyTaskRequest,
@@ -51,6 +52,7 @@ import type {
   UserCapacityListResponse,
   UserCapacityResponse,
   WorkspaceWorkloadResponse,
+  WorkloadPeriod,
   ProjectMemberDto,
   ProjectMemberListResponse,
   ProjectSectionListResponse,
@@ -114,6 +116,9 @@ export const updateTask = (taskId: TaskPublicId, patch: UpdateTaskRequest) =>
 
 export const reorderTask = (taskId: TaskPublicId, body: ReorderTaskRequest) =>
   apiRequest<TaskResponse>(`${taskPath(taskId)}/reorder`, "POST", body);
+
+export const changeTaskPlacement = (taskId: TaskPublicId, body: ChangeTaskPlacementRequest) =>
+  apiRequest<{ changed: boolean }>(`${taskPath(taskId)}/placements`, "POST", body);
 
 export const moveTask = (taskId: TaskPublicId, body: MoveTaskRequest) =>
   apiRequest<TaskResponse>(`${taskPath(taskId)}/move`, "POST", body);
@@ -951,11 +956,15 @@ export const getWorkspaceWorkload = (
   workspaceId: WorkspaceId,
   params?: {
     portfolioId?: PortfolioId;
+    period?: WorkloadPeriod;
+    detailUserId?: UserId;
     asOfDate?: string;
     includeSubtasks?: boolean;
   },
 ) => {
   const qs = new URLSearchParams();
+  if (params?.period) qs.set("period", params.period);
+  if (params?.detailUserId) qs.set("detailUserId", params.detailUserId);
   if (params?.portfolioId) qs.set("portfolioId", params.portfolioId);
   if (params?.asOfDate) qs.set("asOfDate", params.asOfDate);
   if (params?.includeSubtasks !== undefined) {

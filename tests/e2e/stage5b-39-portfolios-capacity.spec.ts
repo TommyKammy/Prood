@@ -5,8 +5,10 @@ import {
   type BrowserContext,
   type Page,
 } from "@playwright/test";
-import type { ProjectDto } from "@prood/contracts";
+import { addDaysToIsoDate } from "@prood/domain";
+import type { ProjectDto, WorkspaceWorkloadResponse } from "@prood/contracts";
 import {
+  api,
   ADMIN_EMAIL,
   ADMIN_PASSWORD,
   bootstrapAdmin,
@@ -114,17 +116,33 @@ test.beforeAll(async ({ browser }) => {
     "workspace",
   );
 
+  const { data: { asOfDate } } = await api<WorkspaceWorkloadResponse>(
+    server.baseURL, `/api/v1/workspaces/${workspaceId}/workload`, { jar: adminJar },
+  );
   // Assign 3 open tasks across the 2 projects to Admin
   await createTask(server, adminJar, projectA.id, {
     title: "Core API Hardening",
     assigneeId: adminUserId,
+    dueOn: asOfDate,
   });
   await createTask(server, adminJar, projectA.id, {
     title: "Schema Migration Audit",
     assigneeId: adminUserId,
+    dueOn: asOfDate,
   });
   await createTask(server, adminJar, projectB.id, {
     title: "Portfolio Rollup Table",
+    assigneeId: adminUserId,
+    dueOn: asOfDate,
+  });
+
+  await createTask(server, adminJar, projectA.id, {
+    title: "Future work",
+    assigneeId: adminUserId,
+    dueOn: addDaysToIsoDate(asOfDate, 7),
+  });
+  await createTask(server, adminJar, projectA.id, {
+    title: "Unscheduled",
     assigneeId: adminUserId,
   });
 
@@ -207,6 +225,31 @@ test("create portfolio across projects, drill down, edit capacity to trigger ove
   await expect(
     adminPage.locator(`[data-member-id="${adminUserId}"]`),
   ).toContainText("Overloaded");
+
+  const openTasks = adminPage.locator(`[data-workload-member="${adminUserId}"]`);
+  await expect(adminPage.locator("#workload-period-this_week")).toHaveAttribute("aria-pressed", "true");
+  await expect(openTasks).toHaveText("3 tasks");
+  await openTasks.click();
+  const detail = adminPage.getByTestId("workload-detail");
+  await expect(detail.locator("li")).toHaveCount(3);
+  await expect(detail).not.toContainText("Future work");
+  await detail.getByRole("button", { name: "Core API Hardening" }).click();
+  await expect(adminPage.locator("[data-task-pane-title]")).toBeVisible();
+  await expect(adminPage.locator("[data-task-pane-title]")).toHaveValue("Core API Hardening");
+  await adminPage.click("[data-task-pane-close]");
+  await adminPage.click("#workload-period-next_week");
+  await expect(detail.locator("li")).toHaveCount(1);
+  await expect(detail).toContainText("Future work");
+  await expect(workloadTable).not.toContainText("Overloaded");
+  await adminPage.click("#workload-period-none");
+  await expect(detail).toContainText("Unscheduled");
+  await expect(workloadTable.locator("progress")).toHaveCount(0);
+  await adminPage.click("#workload-period-all");
+  await expect(detail.locator("li")).toHaveCount(5);
+  await expect(workloadTable.locator("progress")).toHaveCount(0);
+  await adminPage.click("#workload-detail-close");
+  await expect(openTasks).toBeFocused();
+  await expect(detail).toHaveCount(0);
 
   // Viewer -> read-only Portfolios & Workload UI
   await viewerPage.click('[data-nav-view="portfolios"]');

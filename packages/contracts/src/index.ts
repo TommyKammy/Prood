@@ -740,7 +740,29 @@ export interface TaskResponse {
   nextRecurringTask?: TaskDto | null;
 }
 
+export interface TaskPlacementDto {
+  taskId: TaskPublicId;
+  title: string;
+  completed: boolean;
+  version: number;
+  sourceProjectId: ProjectId;
+  sourceProjectName: string;
+  projectId: ProjectId;
+  sectionId: SectionId | null;
+  createdAt: string;
+  canRemove: boolean;
+}
+
+export type ChangeTaskPlacementRequest = {
+  projectId: ProjectId;
+  expectedVersion: number;
+} & (
+  | { action: "add"; sectionId: SectionId | null }
+  | { action: "remove"; createdAt: string }
+);
+
 export interface TaskListResponse {
+  placements?: TaskPlacementDto[];
   contractVersion: typeof CONTRACT_VERSION;
   tasks: TaskDto[];
   filter?: AppliedTaskFilterDto;
@@ -945,6 +967,7 @@ export type RealtimeChangeKind =
   | "project.status.created"
   | "project.status.updated"
   | "project.status.deleted"
+  | "project.placements.changed"
   | "project.section.created"
   | "project.section.updated"
   | "project.section.reordered"

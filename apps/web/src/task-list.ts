@@ -5,6 +5,7 @@ import type {
   ProjectSectionDto,
   ProjectViewLayoutDto,
   TaskDto,
+  TaskPlacementDto,
 } from "@prood/contracts";
 import {
   type ProjectViewColumnId,
@@ -21,6 +22,7 @@ import { isImeComposing } from "./ime.js";
 import { captureFocusState, restoreFocusState } from "./realtime.js";
 import { canWriteProject } from "./project-permissions.js";
 import {
+  changeTaskPlacement,
   loadProjectMembersCached,
   peekProjectMembersCached,
   reorderTask,
@@ -262,12 +264,13 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       : null,
   );
 
+  const placements = opts.placements ?? [];
   const countEl = opts.loadError
     ? null
     : el("p", {
         cls: "prood-count",
-        attrs: { "data-task-count": String(tasks.length) },
-        text: formatTaskCount(tasks.length),
+        attrs: { "data-task-count": String(tasks.length + placements.length) },
+        text: formatTaskCount(tasks.length + placements.length),
       });
 
   let updateSearch: (() => void) | undefined;
@@ -598,7 +601,14 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   const sectionById = new Map(sections.map((s) => [s.id, s]));
   const sectionsBlocked = Boolean(opts.sectionsLoadError);
 
-  if (tasks.length === 0 && sections.length === 0) {
+  const bySection = new Map<string, TaskPlacementDto[]>();
+  for (const item of placements) {
+    const key = item.sectionId && sectionById.has(item.sectionId) ? item.sectionId : "none";
+    const rows = bySection.get(key) ?? [];
+    rows.push(item);
+    bySection.set(key, rows);
+  }
+  if (tasks.length === 0 && sections.length === 0 && !placements.length) {
     opts.onVisibleTaskIdsChange?.([]);
     container.appendChild(
       el(
@@ -639,11 +649,12 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     tasks,
     project,
     sections,
-    layout,
+    placements.length && layout.groupBy === "section" ? { ...layout, showEmptyGroups: true } : layout,
     i18n,
     opts.asOfDate || opts.filters?.asOfDate,
     opts.workspaceTimezone,
-  );
+  ).filter((group) => !placements.length || layout.groupBy !== "section" ||
+    layout.showEmptyGroups || group.tasks.length || bySection.has(group.key));
   // A child opened from the details pane can be inside a collapsed branch.
   if (opts.revealTaskId && !state.searchOpen) {
     const group = groups.find(item => item.tasks.some(task => task.id === opts.revealTaskId));
@@ -1847,9 +1858,44 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   // A search temporarily reveals collapsed branches. Keep the normal rows,
   // their editors and their original order mounted throughout.
   const revealForSearch: Array<() => void> = [];
+  // References open the primary TaskPane. Keep them out of selection, bulk
+  // actions, drag handles and the target project's status/section editors.
+  function placementRow(item: TaskPlacementDto): HTMLTableRowElement {
+    const sectionName = layout.groupBy !== "section" && item.sectionId
+      ? sectionById.get(item.sectionId)?.name : null;
+    return el("tr", { attrs: { "data-placement": item.taskId } },
+      el("td", { attrs: { colspan: colSpan } },
+        el("div", { cls: "prood-placement-row" },
+          el("button", {
+            cls: "prood-portfolios-project-link", text: item.title,
+            id: `placement-open-${item.taskId}`,
+            on: { click: () => opts.onSelectTask?.(item.taskId) },
+          }),
+          el("span", {
+            cls: "prood-badge",
+            text: t(item.completed ? "dashboard.completion.completed" : "dashboard.completion.open"),
+          }),
+          el("span", {
+            cls: "prood-muted",
+            text: [t("placement.linked"), item.sourceProjectName, sectionName].filter(Boolean).join(" · "),
+          }),
+          item.canRemove && canWrite && el("button", {
+            cls: "prood-btn-secondary prood-btn-compact",
+            attrs: { "data-placement-remove": item.taskId },
+            text: t("placement.remove"),
+            on: { click: () => void runMutation(() => changeTaskPlacement(item.taskId, {
+              projectId: project.id, action: "remove", createdAt: item.createdAt, expectedVersion: item.version,
+            })) },
+          }),
+        ),
+      ),
+    );
+  }
+
   const temporaryRows: HTMLElement[] = [];
   const bodies: HTMLElement[] = [];
   for (const group of groups) {
+    const links = layout.groupBy === "section" ? bySection.get(group.key) ?? [] : [];
     const tbody = el("tbody", {
       attrs: { "data-list-group": group.key },
     });
@@ -1873,7 +1919,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         sectionsBlocked,
         resolveSectionVersion,
         t,
-        formatTaskCount,
+        formatTaskCount: (n) => formatTaskCount(n + links.length),
         runMutation,
         rerenderContainer,
       });
@@ -1994,6 +2040,11 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         appendScope(group.tasks);
       }
 
+      for (const item of links) {
+        const row = placementRow(item);
+        tbody.append(row);
+        if (temporary) temporaryRows.push(row);
+      }
       if (canWrite && !temporary) {
         const footer = !sectionsBlocked && layout.groupBy === "section"
           ? el("tr", { cls: "prood-list-add-row" },
@@ -2025,6 +2076,8 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     bodies.push(tbody);
   }
 
+  const linkedRows = layout.groupBy !== "section" && placements.length
+    ? el("tbody", {}, ...placements.map(placementRow)) : null;
   const table = el(
     "table",
     { cls: "prood-table" },
@@ -2035,6 +2088,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     }),
     el("thead", {}, el("tr", {}, ...headCells)),
     ...bodies,
+    linkedRows,
   );
 
   if (canWrite && !sectionsBlocked && layout.groupBy === "section") {
@@ -2217,8 +2271,19 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       if (row.hidden !== hidden) row.hidden = hidden;
       if (!hidden) visibleTaskIds.push(id);
     }
+    let matchedLinks = 0;
+    if (placements.length) {
+      for (const row of table.querySelectorAll<HTMLElement>("[data-placement]")) {
+        const title = row.querySelector("button")?.textContent ?? "";
+        row.hidden = !!query && !title.toLocaleLowerCase().includes(query);
+        if (!row.hidden) matchedLinks++;
+      }
+    }
     for (const [index, body] of bodies.entries()) {
-      const total = query ? body.querySelectorAll("[data-task-row]:not([hidden])").length : groups[index]!.tasks.length;
+      const group = groups[index]!;
+      const total = query
+        ? body.querySelectorAll("[data-task-row]:not([hidden]), [data-placement]:not([hidden])").length
+        : group.tasks.length + (layout.groupBy === "section" ? bySection.get(group.key)?.length ?? 0 : 0);
       body.hidden = !!query && total === 0;
       const badge = body.querySelector(".prood-section-header-left .prood-badge");
       if (badge) badge.textContent = formatTaskCount(total);
@@ -2231,9 +2296,9 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         } else if (item.hasAttribute("data-task-row") && !item.hidden) showHeader = true;
       }
     }
-    emptySearch.hidden = !searching || visibleTaskIds.length > 0;
+    emptySearch.hidden = !searching || visibleTaskIds.length + matchedLinks > 0;
     if (countEl) {
-      const count = searching ? visibleTaskIds.length : tasks.length;
+      const count = searching ? visibleTaskIds.length + matchedLinks : tasks.length + placements.length;
       countEl.textContent = formatTaskCount(count);
       countEl.dataset.taskCount = String(count);
     }

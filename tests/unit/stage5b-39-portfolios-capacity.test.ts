@@ -151,6 +151,7 @@ function makeWorkload(): WorkspaceWorkloadResponse {
     contractVersion: CONTRACT_VERSION,
     workspaceId: "wks_01" as WorkspaceId,
     portfolioId: null,
+    period: "this_week",
     asOfDate: "2026-12-08",
     includeSubtasks: true,
     projectCount: 2,
@@ -757,6 +758,7 @@ describe("Stage 5B PR 39 — PortfoliosViewController lazy UI", () => {
 
     await vi.waitFor(() => {
       expect(api.getWorkspaceWorkload).toHaveBeenLastCalledWith("wks_01", {
+        period: "this_week",
         includeSubtasks: true,
       });
     });

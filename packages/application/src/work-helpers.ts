@@ -45,6 +45,15 @@ export async function resolveActorProjectRole(
   userId: UserId | null,
   project: ProjectRecord,
 ): Promise<ProjectRole | null> {
+  return (await resolveActorProjectContext(repos, userId, project))?.role ?? null;
+}
+
+/** Reuse the same membership snapshot for multiple checks in one transaction. */
+export async function resolveActorProjectContext(
+  repos: TransactionRepositories,
+  userId: UserId | null,
+  project: ProjectRecord,
+) {
   if (!userId) {
     return null;
   }
@@ -63,11 +72,19 @@ export async function resolveActorProjectRole(
     project.id,
     userId,
   );
-  return resolveEffectiveProjectRole({
+  const preloadedContext = {
+    actorActive: true,
     workspaceRole: workspaceMembership.role,
-    projectVisibility: project.visibility,
     projectMembershipRole: projectMembership?.role ?? null,
-  });
+  };
+  return {
+    role: resolveEffectiveProjectRole({
+      workspaceRole: preloadedContext.workspaceRole,
+      projectVisibility: project.visibility,
+      projectMembershipRole: preloadedContext.projectMembershipRole,
+    }),
+    preloadedContext,
+  };
 }
 
 /**

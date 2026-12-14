@@ -78,6 +78,7 @@ export const isTaskPaneView = (view: ShellView): boolean =>
   view === "home" ||
   view === "my-tasks" ||
   view === "inbox" ||
+  view === "portfolios" ||
   view === "dev-flow" ||
   isScheduleView(view);
 

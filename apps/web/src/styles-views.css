@@ -7152,6 +7152,37 @@ dialog.prood-shortcuts-dialog::backdrop {
   border-bottom: 0;
 }
 
+.prood-placement-row .prood-muted,
+.prood-workload-summary .prood-muted,
+.prood-workload-detail .prood-muted,
+[data-placement-dialog] .prood-muted {
+  color: var(--prood-muted);
+}
+
+[data-placement-dialog] [role="alert"]:empty {
+  display: none;
+}
+
+.prood-placement-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding: 0.35rem 0.65rem;
+  font-size: 0.875rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.prood-placement-row button:first-child {
+  font-size: inherit;
+  overflow-wrap: anywhere;
+}
+
+.prood-placement-row [data-placement-remove] {
+  margin-inline-start: auto;
+}
+
 .prood-portfolios-project-link {
   appearance: none;
   border: 0;
@@ -7177,6 +7208,96 @@ dialog.prood-shortcuts-dialog::backdrop {
   font-weight: 600;
 }
 
+.prood-workload-periods {
+  display: flex;
+  gap: 0.125rem;
+  padding: 0.1875rem;
+  background: var(--prood-surface-subtle);
+  border-radius: 0.55rem;
+  flex-wrap: wrap;
+}
+
+.prood-workload-periods button {
+  font: inherit;
+  font-size: 0.875rem;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+  border: 1px solid transparent;
+  border-radius: 0.4rem;
+  padding: 0.4rem 0.65rem;
+  white-space: nowrap;
+}
+
+.prood-workload-periods button:hover,
+.prood-workload-periods button[aria-pressed="true"] {
+  color: var(--prood-accent);
+  background: var(--prood-surface);
+  border-color: var(--prood-border);
+}
+
+.prood-workload-periods button[aria-pressed="true"] {
+  font-weight: 600;
+}
+
+.prood-workload-summary,
+.prood-workload-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem 1rem;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.prood-workload-heading {
+  justify-content: space-between;
+}
+
+.prood-workload-detail {
+  padding: 0.75rem;
+  border: 1px solid var(--prood-border);
+  border-radius: 0.65rem;
+}
+
+.prood-workload-tasks {
+  margin: 0.5rem 0 0;
+  padding: 0;
+  max-height: 35vh;
+  overflow: auto;
+  font-size: 0.875rem;
+}
+
+.prood-workload-tasks li {
+  display: grid;
+  align-items: baseline;
+  grid-template-columns: 2fr 1fr auto;
+  gap: 0.25rem 1rem;
+  padding: 0.6rem 0;
+  border-top: 1px solid var(--prood-border);
+  overflow-wrap: anywhere;
+}
+
+.prood-workload-tasks button {
+  font-size: inherit;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  .prood-workload-tasks li {
+    grid-template-columns: 1fr auto;
+  }
+
+  .prood-workload-tasks button {
+    grid-column: 1 / -1;
+  }
+
+  .prood-workload-periods button {
+    padding-inline: 0.4rem;
+    flex-grow: 1;
+  }
+}
+
 .prood-workload-controls {
   display: flex;
   align-items: center;
@@ -7186,9 +7307,20 @@ dialog.prood-shortcuts-dialog::backdrop {
 }
 
 .prood-workload-scope-field {
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   gap: 0.5rem;
+}
+
+.prood-workload-scope-field label,
+.prood-workload-table th,
+.prood-workload-table .prood-num-cell {
+  white-space: nowrap;
+}
+
+.prood-workload-scope-field select {
+  min-width: 0;
 }
 
 .prood-workload-member-cell {
