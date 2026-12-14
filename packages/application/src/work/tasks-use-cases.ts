@@ -96,6 +96,7 @@ interface ValidatedCreateTaskInput {
   readonly cycleId: CycleId | null | undefined;
   readonly triageState: "none" | "pending" | undefined;
   readonly assigneeId: UserId | null | undefined;
+  readonly estimateHours?: number | null;
   readonly startOn: string | null | undefined;
   readonly dueOn: string | null | undefined;
   readonly taskKind: CreateTaskRequest["taskKind"];
@@ -118,8 +119,14 @@ export type CreateTaskInTxFn = (
     automationCause?: Delivery;
     skipRequiredCustomFields?: boolean;
     bypassWriteAuthz?: boolean;
+    submittedBy?: UserId;
   },
 ) => Promise<WorkUseCaseResult<TaskResponse>>;
+
+function validEstimate(value: unknown) {
+  return value == null || (typeof value === "number" && Number.isFinite(value) &&
+    value >= 0 && value <= 100000 && Number(value.toFixed(2)) === value);
+}
 
 export function createTaskUseCases(
   runtime: WorkRuntime,
@@ -504,6 +511,9 @@ export function createTaskUseCases(
         failure: fail(400, "VALIDATION_ERROR", "error.invalidDateRange"),
       };
     }
+    if (!validEstimate(input.estimateHours)) {
+      return { ok: false, failure: fail(400, "VALIDATION_ERROR", "error.validation") };
+    }
     if (input.taskKind !== undefined && !isTaskKind(input.taskKind)) {
       return { ok: false, failure: fail(400, "VALIDATION_ERROR", "error.validation") };
     }
@@ -546,6 +556,7 @@ export function createTaskUseCases(
         cycleId: input.cycleId,
         triageState: input.triageState,
         assigneeId: input.assigneeId,
+        estimateHours: input.estimateHours,
         startOn: input.startOn,
         dueOn: input.dueOn,
         taskKind: input.taskKind,
@@ -565,6 +576,7 @@ export function createTaskUseCases(
     automationCause?: Delivery,
     skipRequiredCustomFields = false,
     bypassWriteAuthz = false,
+    submittedBy?: UserId,
   ): Promise<WorkUseCaseResult<TaskResponse>> {
     const {
       title,
@@ -577,6 +589,7 @@ export function createTaskUseCases(
       cycleId,
       triageState,
       assigneeId: inputAssigneeId,
+      estimateHours,
       startOn,
       dueOn,
       taskKind,
@@ -593,6 +606,7 @@ export function createTaskUseCases(
       cycleId,
       triageState,
       assigneeId: inputAssigneeId,
+      estimateHours,
       startOn,
       dueOn,
       taskKind,
@@ -841,6 +855,7 @@ export function createTaskUseCases(
             ...(input.startOn !== undefined && input.startOn !== null
               ? { startOn: input.startOn }
               : {}),
+            ...(estimateHours != null ? { estimateHours } : {}),
             dueOn: input.dueOn ?? null,
             ...(input.taskKind !== undefined
               ? { taskKind: input.taskKind }
@@ -1108,6 +1123,8 @@ export function createTaskUseCases(
       title,
       description,
       assigneeId,
+      submittedBy,
+      estimateHours,
       startOn: input.startOn ?? null,
       dueOn: input.dueOn ?? null,
       ...(input.taskKind !== undefined ? { taskKind: input.taskKind } : {}),
@@ -1203,6 +1220,7 @@ export function createTaskUseCases(
       automationCause?: Delivery;
       skipRequiredCustomFields?: boolean;
       bypassWriteAuthz?: boolean;
+      submittedBy?: UserId;
     },
   ): Promise<WorkUseCaseResult<TaskResponse>> {
     const validated = validateCreateTaskInput(
@@ -1222,6 +1240,7 @@ export function createTaskUseCases(
       options?.automationCause,
       options?.skipRequiredCustomFields ?? false,
       options?.bypassWriteAuthz ?? false,
+      options?.submittedBy,
     );
   }
 
@@ -1642,6 +1661,7 @@ export function createTaskUseCases(
       ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
+      if (!validEstimate(patch.estimateHours)) return fail(400, "VALIDATION_ERROR", "error.validation");
       if (patch.description !== undefined && typeof patch.description !== "string") {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
@@ -2202,6 +2222,7 @@ export function createTaskUseCases(
           ...(patch.assigneeId !== undefined
             ? { assigneeId: patch.assigneeId }
             : {}),
+          ...(patch.estimateHours !== undefined ? { estimateHours: patch.estimateHours } : {}),
           ...(patch.startOn !== undefined ? { startOn: patch.startOn } : {}),
           ...(patch.dueOn !== undefined ? { dueOn: patch.dueOn } : {}),
           ...(patch.completedAt !== undefined ? { completedAt: patch.completedAt } : {}),
@@ -2383,6 +2404,7 @@ export function createTaskUseCases(
               ...(patch.assigneeId !== undefined
                 ? { assigneeId: updated.assigneeId }
                 : {}),
+              ...(patch.estimateHours !== undefined ? { estimateHours: updated.estimateHours ?? null } : {}),
               ...(patch.startOn !== undefined ? { startOn: updated.startOn } : {}),
               ...(patch.dueOn !== undefined ? { dueOn: updated.dueOn } : {}),
               ...(patch.completedAt !== undefined
@@ -3103,6 +3125,7 @@ export function createTaskUseCases(
           title: typeof input.title === "string" ? input.title.trim() : sourceTask.title,
           description: sourceTask.description,
           assigneeId: sourceTask.assigneeId,
+          estimateHours: sourceTask.estimateHours,
           startOn: sourceTask.startOn,
           dueOn: sourceTask.dueOn,
           taskKind: sourceTask.taskKind,

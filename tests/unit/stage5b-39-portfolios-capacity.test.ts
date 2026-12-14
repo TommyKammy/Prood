@@ -514,12 +514,16 @@ describe("Stage 5B PR 39 — PortfoliosViewController lazy UI", () => {
     });
     expect(ctrl.element.querySelector("[data-capacity-user]")).toBeNull();
 
-    // Switch role context to member -> self-only capacity editor rendered
+    // Drop the viewer snapshot before rendering the member's own permissions.
     ctrl.setContext({
       workspaceId: "wks_01" as WorkspaceId,
       workspaceRole: "member",
       userId: "usr_member" as UserId,
       projects,
+    });
+    expect(ctrl.element.querySelector('[data-testid="workload-members-table"]')).toBeNull();
+    await vi.waitFor(() => {
+      expect(ctrl.element.querySelector('[data-testid="workload-members-table"]')).not.toBeNull();
     });
     expect(
       ctrl.element.querySelector('[data-capacity-user="usr_admin"]'),

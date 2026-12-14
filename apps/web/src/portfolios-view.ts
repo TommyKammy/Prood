@@ -17,7 +17,7 @@ import type {
   WorkloadPeriod,
 } from "@prood/contracts";
 import {
-  getTaskDueWeekBounds,
+  getTaskDueWeekBounds, canWriteProjectTasks,
   MAX_CAPACITY_HOURS,
   MAX_CAPACITY_TASKS,
   MAX_DEFAULT_TASK_HOURS,
@@ -96,6 +96,7 @@ export interface PortfoliosViewApi {
     workspaceId: WorkspaceId,
     params?: {
       portfolioId?: PortfolioId;
+      allocation?: "deadline" | "workdays";
       period?: WorkloadPeriod;
       detailUserId?: UserId;
       detailGroup?: "unassigned" | "previous";
@@ -203,6 +204,12 @@ export class PortfoliosViewController {
 
   private workload: WorkspaceWorkloadResponse | null = null;
   private workloadLoading = false;
+  private distribute = false;
+  private allocationKey() { return "prood:workdays:" + this.userId + ":" + this.workspaceId; }
+  private restoreAllocation() {
+    try { this.distribute = localStorage.getItem(this.allocationKey()) === "1"; }
+    catch { this.distribute = false; }
+  }
   private workloadPeriod: WorkloadPeriod = "this_week";
   private detailUserId: UserId | null = null;
   private detailGroup?: "unassigned" | "previous";
@@ -281,6 +288,7 @@ export class PortfoliosViewController {
     this.workspaceRole = options.workspaceRole;
     this.userId = options.userId;
     this.projects = options.projects;
+    this.restoreAllocation();
     this.onSelectProject = options.onSelectProject;
     this.onOpenTask = options.onOpenTask;
     this.api = {
@@ -340,6 +348,7 @@ export class PortfoliosViewController {
   setContext(ctx: PortfoliosViewContext): void {
     if (this.destroyed) return;
     const workspaceChanged = this.workspaceId !== ctx.workspaceId;
+    const actorChanged = this.userId !== ctx.userId;
     const metaChanged =
       this.workspaceRole !== ctx.workspaceRole ||
       this.userId !== ctx.userId ||
@@ -350,8 +359,11 @@ export class PortfoliosViewController {
     this.userId = ctx.userId;
     this.projects = ctx.projects;
 
-    if (workspaceChanged) {
+    if (workspaceChanged || actorChanged) {
+      // Drop every prior actor's results before fetching the next actor's scope.
+      const previousTab = this.activeTab;
       this.resetWorkspaceState();
+      if (!workspaceChanged) this.activeTab = previousTab;
       this.render();
       this.refresh();
       return;
@@ -414,6 +426,7 @@ export class PortfoliosViewController {
     this.workload = null;
     this.workloadLoading = false;
     this.workloadPortfolioFilter = "";
+    this.restoreAllocation();
     this.activeTab = "portfolios";
     this.workloadPeriod = "this_week";
     this.detailGroup = undefined;
@@ -567,6 +580,7 @@ export class PortfoliosViewController {
       ...(filterPortfolioId ? { portfolioId: filterPortfolioId } : {}),
       includeSubtasks,
       period: this.workloadPeriod,
+      ...(this.distribute ? { allocation: "workdays" as const } : {}),
       ...(detailUserId ? { detailUserId } : {}),
       ...(this.detailGroup ? { detailGroup: this.detailGroup } : {}),
     });
@@ -1043,6 +1057,13 @@ export class PortfoliosViewController {
                     row.projectStatus ?? "unset"
                   }`,
                   text: this.formatHealthLabel(row.projectStatus),
+                }),
+                !row.archivedAt && el("button", { cls: "prood-portfolios-project-link prood-report-link",
+                  text: (row.reportStale ? this.i18n.t("planning.stale") : this.i18n.t("planning.reports")) +
+                    (row.reportDate ? " · " + row.reportDate : ""),
+                  attrs: { "data-portfolio-report": row.projectId },
+                  on: { click: () => void import("./planning.js").then(m => m.reports(row.projectId, row.name, this.i18n,
+                    () => this.refresh())) },
                 }),
               ),
               el("td", {
@@ -1584,7 +1605,7 @@ export class PortfoliosViewController {
       el("div", { cls: "prood-workload-heading" },
         el("strong", { id: "workload-detail-title",
           text: !member ? t(this.detailGroup === "previous" ? "workload.previous" : "workload.kpi.unassignedOpen")
-            : `${member.displayName} · ${t("workload.breakdown")} (${member.openTasks} × ${member.defaultTaskHours}${t("workload.hoursUnit")})`,
+            : `${member.displayName} · ${t("workload.breakdown")} · ${member.estimatedHours}${t("workload.hoursUnit")}`,
         }),
         el("button", {
           id: "workload-detail-close", cls: "prood-btn-secondary prood-btn-compact",
@@ -1602,6 +1623,15 @@ export class PortfoliosViewController {
           }),
           el("span", { cls: "prood-muted", text: names.get(task.projectId) }),
           el("span", { text: task.dueOn ?? t("workload.none") }),
+          task.allocatedHours != null && el("span", {
+            text: task.allocatedHours + t("workload.hoursUnit") + (task.estimateHours == null ? " · " + t("planning.default") : ""),
+          }),
+          task.version && canWriteProjectTasks(this.projects.find(p => p.id === task.projectId)?.myRole ?? null) ?
+            el("button", { cls: "prood-btn-secondary prood-btn-compact", text: t("planning.move"),
+              attrs: { "data-reassign": task.id },
+              on: { click: () => void import("./planning.js").then(m =>
+                m.reassign(task, workload, this.i18n, () => void this.loadWorkload())) },
+            }) : null,
         )),
       ),
     );
@@ -1708,6 +1738,15 @@ export class PortfoliosViewController {
         scopeSelect,
       ),
       subtasksToggle,
+      el("label", { cls: "prood-portfolios-toggle" },
+        el("input", { type: "checkbox", checked: this.distribute, attrs: { "data-distribute": true },
+          on: { change: e => {
+            this.distribute = (e.target as HTMLInputElement).checked;
+            try { localStorage.setItem(this.allocationKey(), this.distribute ? "1" : "0"); }
+            catch { /* Remain usable without browser storage. */ }
+            void this.loadWorkload();
+          } },
+        }), t("planning.distribute")),
     );
 
     if (this.workloadLoading && !this.workload) {
@@ -1726,7 +1765,8 @@ export class PortfoliosViewController {
     const hint = el("div", { cls: "prood-workload-summary", attrs: { role: "status" } },
       week && el("strong", { text: `${week.start} – ${week.end}` }),
       el("span", { cls: "prood-muted", text: t(
-        week ? "workload.weeklyHint" : period === "none" ? "workload.noneHint" : "workload.allHint",
+        week ? (this.distribute ? "planning.noHours" : "workload.weeklyHint")
+          : period === "none" ? "workload.noneHint" : "workload.allHint",
       ) }),
     );
     const kpis = el(
@@ -1761,7 +1801,7 @@ export class PortfoliosViewController {
             "tr",
             {},
             el("th", { text: t("workload.col.member") }),
-            el("th", { text: t("workload.col.load") }),
+            el("th", { text: t(week ? "planning.deadlines" : "workload.col.load") }),
             el("th", { text: t(week ? "workload.col.hours" : "workload.estimate") }),
             week && el("th", { text: t("workload.col.utilization") }),
             week && el("th", { text: t("workload.col.status") }),
@@ -1789,7 +1829,7 @@ export class PortfoliosViewController {
                 ),
               ),
               el("td", { cls: "prood-num-cell" },
-                member.openTasks > 0 ? el("button", {
+                member.openTasks > 0 || member.estimatedHours > 0 ? el("button", {
                   cls: "prood-portfolios-project-link",
                   id: `workload-member-${member.userId}`,
                   attrs: {
@@ -1806,7 +1846,9 @@ export class PortfoliosViewController {
                 text: week
                   ? `${member.estimatedHours}${t("workload.hoursUnit")} / ${member.weeklyCapacityHours}${t("workload.hoursUnit")}`
                   : `${member.estimatedHours}${t("workload.hoursUnit")}`,
-              }),
+              }, member.defaultEstimateCount ? el("small", { cls: "prood-plan-note",
+                text: t("planning.default") + " × " + member.defaultEstimateCount,
+              }) : null),
               week && el(
                 "td",
                 {},

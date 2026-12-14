@@ -157,6 +157,7 @@ interface PaneFields {
   cycle: HTMLSelectElement;
   status: HTMLSelectElement;
   assignee: HTMLSelectElement;
+  estimate: HTMLInputElement;
   start: HTMLInputElement;
   due: HTMLInputElement;
   kind: HTMLSelectElement;
@@ -1416,6 +1417,12 @@ export class TaskPaneController {
           ]
         : []),
     );
+    const estimate = el("input", {
+      id: "prood-task-pane-estimate", cls: "prood-input", type: "number",
+      val: task.estimateHours == null ? "" : String(task.estimateHours), disabled: fieldsLocked,
+      attrs: { "data-task-pane-estimate": true, min: 0, max: 100000, step: "0.01",
+        placeholder: this.t("planning.default") },
+    });
     const start = el("input", {
       id: "prood-task-pane-start",
       cls: "prood-input",
@@ -1505,6 +1512,7 @@ export class TaskPaneController {
       cycle,
       status,
       assignee,
+      estimate,
       start,
       due,
       kind,
@@ -1519,6 +1527,7 @@ export class TaskPaneController {
       cycle,
       status,
       assignee,
+      estimate,
       start,
       due,
       kind,
@@ -2054,6 +2063,7 @@ export class TaskPaneController {
         dateField("due", due, this.t("taskPane.dueOn"), this.t("taskPane.clearDue")),
         dateField("start", start, this.t("taskPane.startOn"), this.t("taskPane.clearStart")),
         fieldGroup("prood-task-pane-status", this.t("taskPane.status"), status),
+        fieldGroup("prood-task-pane-estimate", this.t("planning.estimate"), estimate),
         fieldGroup("prood-task-pane-section", this.t("taskPane.section"), section),
       ),
       this.renderMemberships(task),
@@ -2564,6 +2574,8 @@ export class TaskPaneController {
       this.renderBanners();
       return false;
     }
+    if (!this.fields.estimate.reportValidity()) return false;
+    const estimate = this.fields.estimate.value === "" ? null : this.fields.estimate.valueAsNumber;
     const rawProgress = Number(this.fields.progress.value);
     if (!isValidTaskProgress(rawProgress)) {
       this.error = this.t("taskPane.invalidProgress");
@@ -2612,6 +2624,7 @@ export class TaskPaneController {
       ...(nextAssigneeId !== this.state.task.assigneeId
         ? { assigneeId: nextAssigneeId }
         : {}),
+      ...(estimate !== (this.state.task.estimateHours ?? null) ? { estimateHours: estimate } : {}),
       startOn: startVal,
       dueOn: dueVal,
       ...(nextTaskKind !== this.state.task.taskKind

@@ -28,7 +28,36 @@ export interface PortfolioDto {
   updatedAt: string;
 }
 
+export interface WeeklyReport {
+  health: ProjectHealthStatus;
+  progress: string;
+  concerns: string;
+  next: string;
+  date: string;
+  author: UserId;
+}
+
+export interface RequestForm {
+  token: string;
+  name: string;
+  descriptionRequired: boolean;
+  dueRequired: boolean;
+}
+
+export interface PlanningResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  published: WeeklyReport[];
+  editor?: {
+    draft: WeeklyReport | null;
+    reportRevision: number;
+    formRevision: number;
+    form: RequestForm | null;
+  };
+}
+
 export interface PortfolioProjectRollupDto {
+  reportDate?: string | null;
+  reportStale?: boolean;
   projectId: ProjectId;
   name: string;
   visibility: ProjectVisibility;
@@ -102,6 +131,7 @@ export interface MemberWorkloadDto {
   overdueTasks: number;
   dueTodayTasks: number;
   dueNext7DaysTasks: number;
+  defaultEstimateCount?: number;
   estimatedHours: number;
   utilizationPct: number;
   overloaded: boolean;
@@ -111,6 +141,11 @@ export interface MemberWorkloadDto {
 export type WorkloadPeriod = "all" | "this_week" | "next_week" | "none";
 
 export interface WorkloadTaskDto {
+  startOn?: string | null;
+  estimateHours?: number | null;
+  allocatedHours?: number;
+  version?: number;
+  assigneeId?: UserId | null;
   id: TaskPublicId;
   title: string;
   projectId: ProjectId;
@@ -118,6 +153,7 @@ export interface WorkloadTaskDto {
 }
 
 export interface WorkspaceWorkloadResponse {
+  allocation?: "deadline" | "workdays";
   period: WorkloadPeriod;
   previousOpenTasks?: number;
   groupDetail?: { group: "unassigned" | "previous"; tasks: WorkloadTaskDto[] };

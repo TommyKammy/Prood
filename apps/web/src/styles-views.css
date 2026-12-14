@@ -7271,7 +7271,7 @@ dialog.prood-shortcuts-dialog::backdrop {
 .prood-workload-tasks li {
   display: grid;
   align-items: baseline;
-  grid-template-columns: 2fr 1fr auto;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto auto auto;
   gap: 0.25rem 1rem;
   padding: 0.6rem 0;
   border-top: 1px solid var(--prood-border);
@@ -7867,3 +7867,33 @@ button.prood-portfolios-kpi strong { color: var(--prood-accent); text-decoration
   .prood-workload-table summary { padding-block: .35rem; }
   .prood-workload-tasks li { overflow-wrap: anywhere; }
 }
+
+/* Planning dialogs use the same surface as the project editor. */
+.prood-planning {
+  inline-size: min(34rem, calc(100vw - 2rem));
+  max-block-size: min(85dvh, 52rem);
+  box-sizing: border-box;
+  padding: 1.25rem;
+  border: 1px solid var(--prood-border);
+  border-radius: var(--prood-radius-lg);
+  color: var(--prood-fg);
+  background: var(--prood-surface);
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+.prood-planning::backdrop { background: var(--prood-overlay); }
+.prood-planning :is(header,footer) { display: flex; align-items: center; gap: .6rem; justify-content: space-between; }
+.prood-planning h2 { margin: 0; font-size: 1.05rem; }
+.prood-planning h3 { margin: .7rem 0 0; font-size: .9rem; }
+.prood-planning summary { font-weight: 600; cursor: pointer; }
+.prood-planning details { padding: .8rem; border: 1px solid var(--prood-border); border-radius: .6rem; }
+.prood-planning :is(section,form,.prood-planning-body) { display: grid; gap: .8rem; margin-block-start: .9rem; min-width: 0; }
+.prood-planning section { background: var(--prood-surface-subtle); padding: .7rem; border-radius: .5rem; gap: .4rem; }
+.prood-planning p { margin: 0; white-space: pre-wrap; }
+.prood-plan-field { display: grid; gap: .3rem; min-width: 0; font-size: .85rem; }
+.prood-planning .prood-plan-field :is(input,textarea,select) { width: 100%; min-width: 0; box-sizing: border-box; }
+.prood-planning textarea { resize: vertical; min-height: 4.5rem; }
+.prood-planning small, .prood-plan-note { display: block; font-size: .78rem; color: var(--prood-muted); }
+.prood-planning [role=status]:not(:empty) { display: flex; align-items: center; gap: .5rem; margin-top: 1rem; }
+.prood-planning [data-plan-preview] { font-variant-numeric: tabular-nums; }
+.prood-report-link { display: block; margin-block-start: .25rem; font-size: .8rem; }

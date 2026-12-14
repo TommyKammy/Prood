@@ -15,8 +15,8 @@ import {
   type WorkloadTaskDto,
 } from "@prood/contracts";
 import {
-  canReadProject,
-  computeCapacityUtilization,
+  canReadProject, addDaysToIsoDate,
+  computeCapacityUtilization, workloadHours, matchesTaskDueFilter,
   getTaskDueWeekBounds,
   type ResolvedTaskFilter,
   DEFAULT_TASK_HOURS,
@@ -199,7 +199,13 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
         entryPoint: "aggregate",
         preloadedContext,
       });
-      if (!projAuthz.allowed) continue;
+      if (!projAuthz.allowed || !canReadProject(role)) continue;
+      const readable = await evaluateProjectAuthzInTx({
+        evaluator: deps.authzEvaluator, repos, actor, project,
+        resourceType: "project", resourceId: project.id, resourceVersion: project.version,
+        action: "read", legacyAllowed: true, preloadedContext,
+      });
+      if (!readable.allowed) continue;
 
       const taskAuthz = await evaluateProjectAuthzInTx({
         evaluator: deps.authzEvaluator,
@@ -1152,6 +1158,10 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
         let sumOverdueTasks = 0;
         let sumAllProgress = 0;
 
+        const reports = await repos.portfolios.planning(visibleProjects.map(p => p.id), "reports");
+        const lastReport = new Map(reports.map(record => [record.projectId,
+          (record.content as import("./planning.js").Reports).published[0]?.date]));
+        const cutoff = addDaysToIsoDate(resolvedFilter.filter.asOfDate, -7);
         const projectRollups: PortfolioProjectRollupDto[] = visibleProjects.map(
           (proj) => {
             const stat = statsByProject.get(proj.id)!;
@@ -1178,6 +1188,8 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
               color: proj.color,
               icon: proj.icon,
               projectStatus: proj.projectStatus,
+              reportDate: lastReport.get(proj.id) ?? null,
+              reportStale: (lastReport.get(proj.id) ?? "") <= cutoff,
               archivedAt: proj.archivedAt,
               totalTasks: stat.totalTasks,
               openTasks: stat.openTasks,
@@ -1429,6 +1441,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
       workspaceId: string;
       query?: {
         portfolioId?: string;
+        allocation?: readonly string[];
         period?: readonly string[];
         detailUserId?: readonly string[];
         detailGroup?: readonly string[];
@@ -1458,10 +1471,13 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
         );
         const timezone = settings?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE;
         // Existing REST and MCP clients default to the all-time estimate.
+        const allocation = params.query?.allocation?.[0] ?? "deadline";
         const period = params.query?.period?.[0] ?? "all";
         const detailGroup = params.query?.detailGroup?.[0];
         const detailUserId = params.query?.detailUserId?.[0];
         if (
+          (params.query?.allocation?.length ?? 0) > 1 ||
+          (allocation !== "deadline" && allocation !== "workdays") ||
           (params.query?.period?.length ?? 0) > 1 ||
           (period !== "all" && period !== "this_week" && period !== "next_week" && period !== "none") ||
           (params.query?.detailGroup?.length ?? 0) > 1 ||
@@ -1527,7 +1543,9 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
           ...resolvedFilter.filter, dueBuckets: ["overdue"], completion: "incomplete",
           asOfDate: getTaskDueWeekBounds(resolvedFilter.filter.asOfDate, "this_week").start,
         };
-        const [memberships, savedCapacities, aggRows, previous] = await Promise.all([
+        const spread = allocation === "workdays" && (period === "this_week" || period === "next_week");
+        const effortFilter = spread ? { ...resolvedFilter.filter, dueBuckets: [] } : resolvedFilter.filter;
+        const [memberships, savedCapacities, aggRows, previous, effortRows] = await Promise.all([
           repos.memberships.listByWorkspace(wsCtx.workspaceId),
           repos.portfolios.listUserCapacitiesByWorkspace(wsCtx.workspaceId),
           repos.portfolios.aggregateProjectsTasks(
@@ -1536,6 +1554,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
           ),
           period === "this_week" ? repos.portfolios.aggregateProjectsTasks(
             scopedProjects.map(p => p.id), previousFilter) : [],
+          repos.portfolios.listEffort(scopedProjects.map(p => p.id), effortFilter),
         ]);
 
         const capByUser = new Map<UserId, UserCapacityRecord>(
@@ -1632,6 +1651,15 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
           }
         }
 
+        const effort = new Map<UserId, { hours: number; defaults: number }>();
+        for (const row of effortRows) {
+          const hours = row.hours ?? capByUser.get(row.assigneeId)?.defaultTaskHours ?? DEFAULT_TASK_HOURS;
+          const portion = workloadHours(hours, row.startOn, row.dueOn, effortFilter.asOfDate, period, spread);
+          const sum = effort.get(row.assigneeId) ?? { hours: 0, defaults: 0 };
+          sum.hours += portion * row.count;
+          if (row.hours === null && portion > 0) sum.defaults += row.count;
+          effort.set(row.assigneeId, sum);
+        }
         const members: MemberWorkloadDto[] = [];
         let overloadedMemberCount = 0;
 
@@ -1652,6 +1680,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
             weeklyCapacityTasks,
             weeklyCapacityHours,
             defaultTaskHours,
+            effort.get(m.userId)?.hours ?? 0,
           );
           if (util.overloaded) overloadedMemberCount += 1;
 
@@ -1682,6 +1711,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
             overdueTasks: acc?.overdueTasks ?? 0,
             dueTodayTasks: acc?.dueTodayTasks ?? 0,
             dueNext7DaysTasks: acc?.dueNext7DaysTasks ?? 0,
+            defaultEstimateCount: effort.get(m.userId)?.defaults ?? 0,
             estimatedHours: util.estimatedHours,
             utilizationPct: util.utilizationPct,
             overloaded: util.overloaded,
@@ -1694,16 +1724,22 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
         const member = members.find((m) => m.userId === detailUserId);
         if (member || detailGroup) {
           const rows = await repos.portfolios.listOpenWorkloadTasks(
-            member ? member.byProject
+            member && !spread ? member.byProject
               .filter((p) => p.openTasks > 0 && detailReadChecks.has(p.projectId))
               .map((p) => p.projectId) : scopedProjects.filter(p => detailReadChecks.has(p.id)).map(p => p.id),
-            detailGroup === "previous" ? previousFilter : resolvedFilter.filter,
+            detailGroup === "previous" ? previousFilter : member ? effortFilter : resolvedFilter.filter,
             member?.userId ?? null,
           );
           const tasks: WorkloadTaskDto[] = [];
           for (const { version, assigneeId, ...task } of rows) {
             if (detailGroup === "unassigned" && assigneeId && activeMemberIds.has(assigneeId)) continue;
-            if (await detailReadChecks.get(task.projectId)?.(task.id, version)) tasks.push(task);
+            const hours = task.estimateHours ?? member?.defaultTaskHours ?? DEFAULT_TASK_HOURS;
+            const allocatedHours = detailGroup === "previous" ? hours :
+              workloadHours(hours, task.startOn, task.dueOn, effortFilter.asOfDate, period, spread);
+            if (member && spread && !allocatedHours && !matchesTaskDueFilter(task.dueOn, effortFilter.asOfDate, period)) continue;
+            if (await detailReadChecks.get(task.projectId)?.(task.id, version)) {
+              tasks.push({ ...task, version, assigneeId, allocatedHours });
+            }
           }
           tasks.sort((a, b) =>
             Number(a.dueOn === null) - Number(b.dueOn === null) ||
@@ -1726,7 +1762,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
             contractVersion: CONTRACT_VERSION,
             workspaceId: wsCtx.workspaceId,
             portfolioId,
-            period,
+            period, allocation,
             ...(detail ? { detail } : {}),
             ...(groupDetail ? { groupDetail } : {}),
             ...(period === "this_week" ? {

@@ -655,6 +655,7 @@ export interface TaskDto {
   assigneeId: UserId | null;
   assigneeDisplayName?: string | null;
   createdBy: UserId | null;
+  estimateHours?: number | null;
   startOn: string | null;
   dueOn: string | null;
   completedAt: string | null;
@@ -849,6 +850,7 @@ export interface CreateTaskRequest {
   cycleId?: CycleId | null;
   triageState?: "none" | "pending";
   assigneeId?: UserId | null;
+  estimateHours?: number | null;
   startOn?: string | null;
   dueOn?: string | null;
   taskKind?: TaskKind;
@@ -866,6 +868,7 @@ export interface UpdateTaskRequest {
   sectionId?: SectionId | null;
   cycleId?: CycleId | null;
   assigneeId?: UserId | null;
+  estimateHours?: number | null;
   startOn?: string | null;
   dueOn?: string | null;
   completedAt?: string | null;

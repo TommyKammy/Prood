@@ -1788,4 +1788,18 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
       )`,
     ],
   },
+  {
+    version: 49,
+    name: "0049_planning",
+    statements: [
+      `ALTER TABLE tasks ADD COLUMN estimate_hours DOUBLE PRECISION CHECK (estimate_hours BETWEEN 0 AND 100000)`,
+      `CREATE TABLE project_planning (
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('reports', 'form')),
+        revision INTEGER NOT NULL CHECK (revision > 0),
+        content_json TEXT NOT NULL,
+        PRIMARY KEY (project_id, kind)
+      )`,
+    ],
+  },
 ];

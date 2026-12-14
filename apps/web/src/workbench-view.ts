@@ -84,6 +84,7 @@ export function renderWorkbenchView(options: WorkbenchViewOptions): HTMLElement 
     onSavedSearch: options.onSavedSearch,
     onBookmarks: options.onBookmarks,
     onWorkload: options.onWorkload,
+    onRequests: () => void import("./planning.js").then(m => m.requests(options.workspaceId, options.i18n)),
     userId: options.userId,
     onFollowUp: options.onFollowUp,
     workspaceId: options.workspaceId,

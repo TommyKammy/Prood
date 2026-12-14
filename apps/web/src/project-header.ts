@@ -108,6 +108,14 @@ export class ProjectHeader {
       text: t("projectHeader.edit"),
       on: { click: () => { menu.hidePopover(); this.edit(opts, false); } },
     }),
+    el("button", {
+      attrs: { "data-header-reports": true, "aria-haspopup": "dialog" },
+      text: t("planning.reports"),
+      on: { click: () => {
+        menu.hidePopover();
+        void import("./planning.js").then(m => m.reports(project.id, project.name, opts.i18n));
+      } },
+    }),
     el("button", { attrs: { "data-header-copy": true }, on: { click: () => void copy() } }, feedback),
     el("button", {
       attrs: { "data-header-settings": true },

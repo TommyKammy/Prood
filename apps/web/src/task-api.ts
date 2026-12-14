@@ -956,6 +956,7 @@ export const getWorkspaceWorkload = (
   workspaceId: WorkspaceId,
   params?: {
     portfolioId?: PortfolioId;
+    allocation?: "deadline" | "workdays";
     period?: WorkloadPeriod;
     detailUserId?: UserId;
     detailGroup?: "unassigned" | "previous";
@@ -964,6 +965,7 @@ export const getWorkspaceWorkload = (
   },
 ) => {
   const qs = new URLSearchParams();
+  if (params?.allocation) qs.set("allocation", params.allocation);
   if (params?.period) qs.set("period", params.period);
   if (params?.detailGroup) qs.set("detailGroup", params.detailGroup);
   if (params?.detailUserId) qs.set("detailUserId", params.detailUserId);

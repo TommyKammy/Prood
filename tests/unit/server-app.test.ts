@@ -789,6 +789,9 @@ describe("@prood/server Web-Standard app", () => {
               throw new Error("not implemented");
             },
             aggregateProjectsTasks: async () => [],
+            planning: async () => [],
+            savePlan: async () => false,
+            listEffort: async () => [],
             listOpenWorkloadTasks: async () => [],
           },
           devFlow: {

@@ -46,7 +46,7 @@ async function trackPage(page: Page): Promise<void> {
   });
   page.on("pageerror", (err) => pageErrors.push(err.message));
   page.on("console", (msg) => {
-    if (msg.type() === "error") consoleErrors.push(msg.text());
+    if (msg.type() === "error") consoleErrors.push(msg.text() + " " + msg.location().url);
   });
 }
 

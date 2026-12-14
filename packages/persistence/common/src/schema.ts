@@ -303,6 +303,7 @@ export interface TaskTable {
   description: string;
   assignee_id: string | null;
   created_by: string | null;
+  estimate_hours: import("kysely").Generated<number | null>;
   start_on: import("kysely").Generated<string | null>;
   due_on: string | null;
   completed_at: string | null;
@@ -1007,6 +1008,7 @@ export interface ProodDatabase {
   workspace_settings: WorkspaceSettingsTable;
   users: UserTable;
   auth_identities: AuthIdentityTable;
+  project_planning: { project_id: string; kind: string; revision: number; content_json: string };
   personal_lists: {
     workspace_id: string;
     user_id: string;

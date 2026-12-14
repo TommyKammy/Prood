@@ -83,6 +83,7 @@ function toTaskRecord(row: import("kysely").Selectable<TaskTable>): TaskRecord {
     description: row.description,
     assigneeId: row.assignee_id as UserId | null,
     createdBy: row.created_by as UserId | null,
+    ...(row.estimate_hours != null ? { estimateHours: Number(row.estimate_hours) } : {}),
     startOn: ext.start_on ?? null,
     dueOn: row.due_on,
     completedAt: row.completed_at,
@@ -329,6 +330,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
               assignee_id: input.assigneeId,
               created_by: input.createdBy,
               ...(input.startOn !== undefined ? { start_on: input.startOn } : {}),
+              ...(input.estimateHours != null ? { estimate_hours: input.estimateHours } : {}),
               due_on: input.dueOn,
               completed_at: null,
               position: input.position,
@@ -928,6 +930,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
       if (input.assigneeId !== undefined) {
         patch.assignee_id = input.assigneeId;
       }
+      if (input.estimateHours !== undefined) patch.estimate_hours = input.estimateHours;
       if (input.startOn !== undefined) {
         patch.start_on = input.startOn;
       }

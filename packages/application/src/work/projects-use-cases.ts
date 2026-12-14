@@ -1841,6 +1841,7 @@ export function createProjectUseCases(runtime: WorkRuntime) {
               description: task.description,
               assigneeId: null,
               createdBy: actor.userId,
+              estimateHours: task.estimateHours,
               startOn: task.startOn,
               dueOn: task.dueOn,
               position: 0,

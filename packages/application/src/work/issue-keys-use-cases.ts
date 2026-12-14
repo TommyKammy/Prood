@@ -218,6 +218,8 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
       title: string;
       description: string;
       assigneeId: UserId | null;
+      submittedBy?: UserId;
+      estimateHours?: number | null;
       startOn?: string | null;
       dueOn: string | null;
       taskKind?: TaskKind;
@@ -284,7 +286,8 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
       title: params.title,
       description: params.description,
       assigneeId: params.assigneeId,
-      createdBy: params.actor.userId,
+      createdBy: params.submittedBy ?? params.actor.userId,
+      ...(params.estimateHours != null ? { estimateHours: params.estimateHours } : {}),
       startOn: params.startOn ?? null,
       dueOn: params.dueOn,
       position: 0,
@@ -338,6 +341,7 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
           projectKind: params.effectiveProject.kind,
           parentTaskId: task.parentTaskId,
           creationKind: params.creationKind,
+          ...(params.submittedBy ? { submittedBy: params.submittedBy } : {}),
           ...(params.copiedFromTaskId
             ? { copiedFromTaskId: params.copiedFromTaskId }
             : {}),

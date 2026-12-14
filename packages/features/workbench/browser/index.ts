@@ -49,6 +49,7 @@ export interface WorkbenchViewOptions extends MyTaskActions {
   onSavedSearch?: (name: string) => void;
   onBookmarks?: () => void;
   onWorkload?: () => void;
+  onRequests?: () => void;
   userId?: string | null;
   onFollowUp?: (item: InboxItemDto) => void;
   mode: WorkbenchMode;
@@ -502,6 +503,10 @@ class WorkbenchController implements WorkbenchViewController {
           attrs: { "data-workbench-refresh": true },
           disabled: this.loading,
           on: { click: () => this.refresh() },
+        }),
+        home && this.opts.onRequests && this.opts.workspaceRole !== "viewer" && el("button", {
+          cls: "prood-btn-secondary prood-btn-compact", text: this.opts.t("planning.request"),
+          attrs: { "data-home-request": true }, on: { click: this.opts.onRequests },
         }),
         add && el(
           "button",

@@ -1,3 +1,4 @@
+import { getTaskDueWeekBounds } from "./task-filter.js";
 export const PORTFOLIO_COLORS = [
   "slate",
   "red",
@@ -123,13 +124,14 @@ export function computeCapacityUtilization(
   weeklyCapacityTasks: number,
   weeklyCapacityHours: number,
   defaultTaskHours: number,
+  effortHours?: number,
 ): {
   readonly estimatedHours: number;
   readonly utilizationPct: number;
   readonly overloaded: boolean;
 } {
   const safeOpen = Math.max(0, openTasks);
-  const estimatedHours = Math.round(safeOpen * defaultTaskHours * 100) / 100;
+  const estimatedHours = Math.round((effortHours ?? safeOpen * defaultTaskHours) * 100) / 100;
   const taskRatio =
     weeklyCapacityTasks > 0 ? (safeOpen / weeklyCapacityTasks) * 100 : 0;
   const hourRatio =
@@ -143,4 +145,34 @@ export function computeCapacityUtilization(
     utilizationPct,
     overloaded,
   };
+}
+
+// Work in hundredths of an hour. Cumulative rounding conserves the estimate
+// across week boundaries even for very small estimates and long spans.
+export function workloadHours(hours: number, startOn: string | null, dueOn: string | null,
+  asOfDate: string, period: "this_week" | "next_week" | "none" | "all", distribute: boolean) {
+  if (period === "all") return hours;
+  if (period === "none") return dueOn ? 0 : hours;
+  if (!dueOn) return 0;
+  const { start, end } = getTaskDueWeekBounds(asOfDate, period);
+  const deadline = dueOn >= start && dueOn <= end ? hours : 0;
+  if (!distribute || !startOn || startOn > dueOn) return deadline;
+  if (dueOn < start || startOn > end) return 0;
+  // Complete weeks plus at most six remaining days, inclusive, in UTC.
+  const first = Date.parse(startOn);
+  const weekday = new Date(first).getUTCDay();
+  const count = (until: string, inclusive: number) => {
+    const days = Math.max(0, (Date.parse(until) - first) / 86400000 + inclusive);
+    let n = Math.floor(days / 7) * 5;
+    for (let i = 0; i < days % 7; i++) {
+      const day = (weekday + i) % 7;
+      if (day !== 0 && day !== 6) n++;
+    }
+    return n;
+  };
+  const total = count(dueOn, 1);
+  if (!total) return deadline;
+  const through = (date: string, inclusive: number) =>
+    Math.round(Math.round(hours * 100) * Math.min(count(date, inclusive), total) / total);
+  return (through(end, 1) - through(start, 0)) / 100;
 }

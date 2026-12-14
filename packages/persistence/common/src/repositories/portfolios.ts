@@ -142,6 +142,30 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
   }
 
   const portfolios: PortfolioRepository = {
+    async planning(projectIds, kind, lock = false) {
+      const results = [];
+      for (let i = 0; i < projectIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const query = executor.selectFrom("project_planning").selectAll().where("kind", "=", kind)
+          .where("project_id", "in", projectIds.slice(i, i + IN_CLAUSE_BATCH_SIZE));
+        const rows = await runQuery(() => (lock && driver === "postgres" ? query.forUpdate() : query).execute(),
+          mapError, assertActive);
+        for (const row of rows) results.push({
+          projectId: row.project_id as ProjectId, kind, revision: Number(row.revision),
+          content: JSON.parse(row.content_json) as unknown,
+        });
+      }
+      return results;
+    },
+    async savePlan({ projectId, kind, revision, content }) {
+      const data = { revision: revision + 1, content_json: JSON.stringify(content) };
+      const result = await runQuery(() => revision === 0
+        ? executor.insertInto("project_planning").values({ project_id: projectId, kind, ...data })
+            .onConflict(c => c.columns(["project_id", "kind"]).doNothing()).returning("revision").executeTakeFirst()
+        : executor.updateTable("project_planning").set(data).where("project_id", "=", projectId)
+            .where("kind", "=", kind).where("revision", "=", revision).returning("revision").executeTakeFirst(),
+        mapError, assertActive);
+      return !!result;
+    },
     async listPortfoliosByWorkspace(
       workspaceId: WorkspaceId,
       options?: { readonly includeDeleted?: boolean },
@@ -591,6 +615,24 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
       return aggregated;
     },
 
+    async listEffort(projectIds, filter) {
+      const groups = [];
+      for (const { from } of taskScopes(projectIds, filter)) {
+        const result = await runQuery(() => sql<{
+          assignee_id: UserId; start_on: string | null; due_on: string | null;
+          estimate_hours: number | null; n: string | number;
+        }>`SELECT tasks.assignee_id, tasks.start_on, tasks.due_on, tasks.estimate_hours, COUNT(*) AS n
+          ${from} AND tasks.assignee_id IS NOT NULL AND ${buildTaskCompletionCaseSql()} = 0
+          GROUP BY tasks.assignee_id, tasks.start_on, tasks.due_on, tasks.estimate_hours`.execute(executor),
+          mapError, assertActive);
+        for (const row of result.rows) groups.push({
+          assigneeId: row.assignee_id, startOn: row.start_on, dueOn: row.due_on,
+          hours: row.estimate_hours == null ? null : Number(row.estimate_hours), count: Number(row.n),
+        });
+      }
+      return groups;
+    },
+
     async listOpenWorkloadTasks(projectIds, filter, userId) {
       const tasks = [];
       for (const { project, from } of taskScopes(projectIds, filter)) {
@@ -600,10 +642,11 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
             version: number;
             title: string;
             project_id: ProjectId;
+            start_on: string | null; estimate_hours: number | null;
             due_on: string | null;
             assignee_id: UserId | null;
           }>`
-            SELECT tasks.id, tasks.assignee_id, tasks.version, tasks.title, ${project} AS project_id, tasks.due_on
+            SELECT tasks.id, tasks.assignee_id, tasks.version, tasks.title, tasks.start_on, tasks.estimate_hours, ${project} AS project_id, tasks.due_on
             ${from}
               ${userId ? sql`AND tasks.assignee_id = ${userId}` : sql``}
               AND ${buildTaskCompletionCaseSql()} = 0
@@ -614,7 +657,8 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
         for (const row of result.rows) {
           tasks.push({
             id: row.id, title: row.title, version: Number(row.version), assigneeId: row.assignee_id,
-            projectId: row.project_id, dueOn: row.due_on,
+            projectId: row.project_id, dueOn: row.due_on, startOn: row.start_on,
+            estimateHours: row.estimate_hours == null ? null : Number(row.estimate_hours),
           });
         }
       }

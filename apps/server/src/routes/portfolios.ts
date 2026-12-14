@@ -22,6 +22,21 @@ export function registerPortfolioRoutes(
 ): void {
   const { workUseCases, requireSessionWithCore, resolveActorOrRespond } = deps;
 
+  app.on(["GET", "PUT"], "/api/v1/projects/:projectId/planning", requireSessionWithCore, async c => {
+    c.header("Cache-Control", "private, no-store");
+    const actor = await resolveActorOrRespond(c, c.get("session"));
+    if (!actor.ok) return actor.response;
+    const change = c.req.method === "PUT" ? { body: await parseJsonBody(c) } : undefined;
+    return sendWorkResult(c, await workUseCases!.projectPlanning(actor.actor, c.req.param("projectId"), change));
+  });
+  app.on(["GET", "POST"], "/api/v1/workspaces/:workspaceId/requests", requireSessionWithCore, async c => {
+    const actor = await resolveActorOrRespond(c, c.get("session"));
+    if (!actor.ok) return actor.response;
+    c.header("Cache-Control", "private, no-store");
+    const submit = c.req.method === "POST" ? { body: await parseJsonBody(c) } : undefined;
+    return sendWorkResult(c, await workUseCases!.internalRequests(actor.actor, c.req.param("workspaceId"), submit));
+  });
+
   app.get(
     "/api/v1/workspaces/:workspaceId/portfolios",
     requireSessionWithCore,
@@ -263,6 +278,7 @@ export function registerPortfolioRoutes(
         workspaceId,
         query: {
           ...(portfolioId !== undefined ? { portfolioId } : {}),
+          allocation: c.req.queries("allocation"),
           ...(period !== undefined ? { period } : {}),
           ...(detailGroup !== undefined ? { detailGroup } : {}),
           ...(detailUserId !== undefined ? { detailUserId } : {}),

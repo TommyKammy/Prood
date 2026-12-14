@@ -358,6 +358,7 @@ export interface TaskRecord {
   description: string;
   assigneeId: UserId | null;
   createdBy: UserId | null;
+  estimateHours?: number | null;
   startOn: string | null;
   dueOn: string | null;
   completedAt: string | null;
@@ -968,6 +969,7 @@ export interface CreateTaskInput {
   description: string;
   assigneeId: UserId | null;
   createdBy: UserId | null;
+  estimateHours?: number | null;
   startOn?: string | null;
   dueOn: string | null;
   position: number;
@@ -993,6 +995,7 @@ export interface UpdateTaskInput {
   triageDecidedBy?: UserId | null;
   triageDecidedAt?: string | null;
   assigneeId?: UserId | null;
+  estimateHours?: number | null;
   startOn?: string | null;
   dueOn?: string | null;
   taskKind?: TaskKind;
@@ -3578,7 +3581,16 @@ export type UpsertUserCapacityResult =
   | { readonly kind: "upserted"; readonly capacity: UserCapacityRecord }
   | { readonly kind: "version_conflict" };
 
+export interface PlanningRecord {
+  projectId: ProjectId;
+  kind: "reports" | "form";
+  revision: number;
+  content: unknown;
+}
+
 export interface PortfolioRepository {
+  planning(projectIds: readonly ProjectId[], kind: PlanningRecord["kind"], lock?: boolean): Promise<PlanningRecord[]>;
+  savePlan(record: PlanningRecord): Promise<boolean>;
   listPortfoliosByWorkspace(
     workspaceId: WorkspaceId,
     options?: { readonly includeDeleted?: boolean },
@@ -3629,11 +3641,14 @@ export interface PortfolioRepository {
     projectIds: readonly ProjectId[],
     filter: ResolvedTaskFilter,
   ): Promise<PortfolioTaskRollupRow[]>;
+  listEffort(projectIds: readonly ProjectId[], filter: ResolvedTaskFilter): Promise<Array<{
+    assigneeId: UserId; startOn: string | null; dueOn: string | null; hours: number | null; count: number;
+  }>>;
   listOpenWorkloadTasks(
     projectIds: readonly ProjectId[],
     filter: ResolvedTaskFilter,
     userId: UserId | null,
-  ): Promise<Array<Pick<TaskRecord, "id" | "title" | "dueOn" | "version" | "assigneeId"> & { projectId: ProjectId }>>;
+  ): Promise<Array<Pick<TaskRecord, "id" | "title" | "dueOn" | "version" | "assigneeId" | "startOn" | "estimateHours"> & { projectId: ProjectId }>>;
 }
 
 export interface ProjectCycleRecord {
