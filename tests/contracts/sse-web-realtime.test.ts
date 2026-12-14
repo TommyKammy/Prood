@@ -189,6 +189,22 @@ async function waitFor(
   throw new Error(`Timed out waiting for: ${label}`);
 }
 
+// Advancing the test clock ages rows but cannot advance PostgreSQL's snapshot
+// horizon. A transaction in another test schema can still prevent pruning.
+async function waitForPrunableEvents(db: KyselyBackedDatabaseClient, workspaceId: WorkspaceId) {
+  if (targetDb !== "postgres") return;
+  const newest = await db.kysely
+    .selectFrom("realtime_events")
+    .select("txid")
+    .where("workspace_id", "=", workspaceId)
+    .orderBy("txid", "desc")
+    .executeTakeFirstOrThrow();
+  await expect.poll(async () => {
+    const snapshot = await db.uow.run(repos => repos.realtimeEvents.readSnapshotState(workspaceId));
+    return BigInt(snapshot.xmin);
+  }, { interval: 100, timeout: 12_000 }).toBeGreaterThan(BigInt(newest.txid));
+}
+
 interface ParsedSseFrame {
   id: string | null;
   event: string;
@@ -1014,7 +1030,8 @@ describe(`PR 12: SSE Realtime Web Sync & Commit-Order Visibility (${targetDb})`,
     expect(resumedTypes).toEqual(["task.created", "task.started"]);
     sse2.stream.close();
 
-    // Advance clock past retentionMs so initialCursor expires
+    // Let the reconnect itself prune the missed events and report cursor_expired.
+    await waitForPrunableEvents(db, wksId);
     server.clock.advanceMs(120_000);
     await server.apiRequest(`/api/v1/projects/${project.id}/tasks`, {
       method: "POST",
@@ -2052,18 +2069,10 @@ describe(`PR 12: SSE Realtime Web Sync & Commit-Order Visibility (${targetDb})`,
       method: "POST",
       jar: alice.jar,
     });
-    // On shared PostgreSQL clusters running parallel test suites, another worker's
-    // open transaction can temporarily hold `pg_snapshot_xmin` behind our commit;
-    // poll briefly until our events fall below `xmin` and are pruned.
-    let pruneResult = await server.realtimeUseCases.pruneRealtimeEvents({
+    await waitForPrunableEvents(db, wksId);
+    const pruneResult = await server.realtimeUseCases.pruneRealtimeEvents({
       keepLast: 0,
     });
-    for (let attempt = 0; attempt < 40 && pruneResult.deletedCount < 2; attempt++) {
-      await new Promise((r) => setTimeout(r, 100));
-      pruneResult = await server.realtimeUseCases.pruneRealtimeEvents({
-        keepLast: 0,
-      });
-    }
     expect(pruneResult.deletedCount).toBeGreaterThanOrEqual(2);
     const listAfterPrune = await db.uow.run((repos) =>
       repos.realtimeEvents.listAfterPosition({
