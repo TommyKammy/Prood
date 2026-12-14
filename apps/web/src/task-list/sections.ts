@@ -3,6 +3,7 @@ import type { SectionId } from "@prood/domain";
 import { el } from "../dom.js";
 import type { I18nInstance } from "../i18n/messages.js";
 import { isImeComposing } from "../ime.js";
+import { holdRender } from "../render-session.js";
 import {
   createProjectSection,
   deleteProjectSection,
@@ -272,6 +273,12 @@ export function buildSectionHeaderRow(params: {
       },
     });
     actions = trigger;
+    const holdPress = (event: PointerEvent) => {
+      const viewport = trigger.closest<HTMLElement>("[data-list-scroll]");
+      if (event.button === 0 && viewport) holdRender(viewport, "press");
+    };
+    trigger.addEventListener("pointerdown", holdPress);
+    menu.addEventListener("pointerdown", holdPress);
     const close = () => {
       menu.hidePopover();
       trigger.focus({ preventScroll: true });
@@ -289,7 +296,9 @@ export function buildSectionHeaderRow(params: {
           ? rect.bottom + 4 : rect.top - menu.offsetHeight - 4;
         menu.style.left = Math.max(8, left) + "px";
         menu.style.top = Math.max(8, top) + "px";
-        menu.querySelector("button")?.focus({ preventScroll: true });
+        if (!menu.contains(document.activeElement)) {
+          menu.querySelector("button")?.focus({ preventScroll: true });
+        }
       });
     });
     menu.addEventListener("click", event => {

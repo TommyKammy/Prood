@@ -628,12 +628,25 @@ test("List keeps one composer, restores drafts and reveals the child visited in 
   await expect(menu).toBeHidden();
   await header.hover();
   await expect(actions).toHaveCSS("opacity", "1");
-  await actions.click();
+  const rerender = () => page.locator("[data-sidebar-toggle]").evaluate(el => (el as HTMLElement).click());
+  // A pending project snapshot can replace the list during a press or while navigating the menu.
+  await actions.hover();
+  await page.mouse.down();
+  await rerender();
+  await page.mouse.up();
+  await expect(page.locator(".prood-workspace-layout")).toHaveAttribute("data-sidebar-collapsed", "true");
   await expect(menu).toBeVisible();
   await actions.click();
   await expect(menu).toBeHidden();
   await actions.click();
+  const remove = menu.locator("[data-section-delete]");
+  await expect(menu.locator("[data-section-rename]")).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(remove).toBeFocused();
+  await rerender();
+  await expect(page.locator(".prood-workspace-layout")).toHaveAttribute("data-sidebar-collapsed", "false");
   await expect(menu).toBeVisible();
+  await expect(remove).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(menu).toBeHidden();
   await expect(actions).toBeFocused();

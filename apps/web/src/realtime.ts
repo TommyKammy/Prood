@@ -231,6 +231,7 @@ export interface RealtimeControllerOptions {
 export interface SavedFocusState {
   timelineBar?: { project: string; index: number };
   listMenuTaskId?: string;
+  sectionMenuId?: string;
   sidebarPopover?: string;
   projectMenu?: { project: string; view: string };
   selector: string;
@@ -312,6 +313,9 @@ export function captureFocusState(root: HTMLElement): SavedFocusState | null {
     if (header?.dataset.projectHeader && header.dataset.headerView) {
       saved.projectMenu = { project: header.dataset.projectHeader, view: header.dataset.headerView };
     }
+    const section = active.closest<HTMLElement>("[data-section-menu]:popover-open")?.dataset.sectionMenu ??
+      active.closest<HTMLElement>('[data-section-actions][aria-expanded="true"]')?.dataset.sectionActions;
+    if (section) saved.sectionMenuId = section;
     const menu = active.closest<HTMLElement>("[data-list-context-menu]");
     if (menu?.dataset.listContextMenu) saved.listMenuTaskId = menu.dataset.listContextMenu;
   }
@@ -347,6 +351,16 @@ export function restoreFocusState(
     const trigger = root.querySelector<HTMLButtonElement>(`[data-list-row-actions="${id}"]`);
     if (!trigger || trigger.closest("[hidden]")) return;
     trigger.click();
+  }
+  // Restore only an existing section with actions still available in the refreshed list.
+  if (state.sectionMenuId) {
+    const id = escapeAttrValue(state.sectionMenuId);
+    const trigger = root.querySelector<HTMLButtonElement>(`[data-section-actions="${id}"]`);
+    if (!trigger) return;
+    if (trigger.getAttribute("aria-expanded") === "false") {
+      trigger.focus({ preventScroll: true });
+      trigger.click();
+    }
   }
   // A view can finish loading while the user is navigating a sidebar popup.
   if (state.sidebarPopover) {
