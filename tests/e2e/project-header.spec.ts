@@ -70,6 +70,12 @@ test("Project header shares project actions across views without overwriting sta
     await viewer.mouse.up();
     await expect(viewer.locator(".prood-workspace-layout")).toHaveAttribute("data-sidebar-collapsed", "true");
     await expect(copy).toBeFocused();
+    await viewer.keyboard.press("Tab");
+    await expect(viewer.locator("[data-header-reports]")).toBeFocused();
+    await viewer.keyboard.press("Enter");
+    const reports = viewer.getByRole("dialog", { name: /Roadmap/ });
+    await expect(reports.getByRole("heading", { level: 3 })).toBeVisible();
+    await expect(reports.locator("form")).toHaveCount(0);
     await viewer.close();
 
     await expect(page.locator("[data-project-header-icon] svg")).toBeVisible();
