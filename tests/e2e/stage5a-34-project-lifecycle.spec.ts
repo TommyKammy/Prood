@@ -116,6 +116,13 @@ test.afterAll(async () => {
 });
 
 test("Stage 5A PR 34: project edit, color/status badges, favorites & recents, clone, archive/restore, and logical delete", async () => {
+  const fieldSettingsRequests: string[] = [];
+  adminPage.on("request", request => {
+    const url = new URL(request.url());
+    if (url.pathname.endsWith("/custom-fields") && url.searchParams.get("includeDeleted") === "1") {
+      fieldSettingsRequests.push(url.pathname);
+    }
+  });
   await adminPage.goto(`/?workspace=${workspaceId}&project=${project.id}&view=list`);
   await expect(adminPage.locator(`[data-project-id="${project.id}"]`)).toBeVisible();
 
@@ -250,6 +257,8 @@ test("Stage 5A PR 34: project edit, color/status badges, favorites & recents, cl
   await adminPage.locator('[data-settings-category="actions"]').click();
   await adminPage.locator("[data-proj-archive-btn]").click();
   await expect(adminPage.locator(`[data-project-id="${project.id}"]`)).toHaveCount(0);
+  // No field settings were opened. Even a successful request can race with archive.
+  expect(fieldSettingsRequests).toHaveLength(0);
 
   await adminPage.locator(`[data-project-id="${clonedId}"]`).click();
   await adminPage.locator('[data-nav-view="list"]').click();

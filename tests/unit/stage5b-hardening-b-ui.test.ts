@@ -310,6 +310,7 @@ describe("Stage 5B Hardening-5Bb Web UI hardening", () => {
         updatedAt: "2026-12-08T00:00:00.000Z",
       },
       project: archivedProj,
+      category: "fields",
       devSettings: {
         contractVersion: CONTRACT_VERSION,
         project: archivedProj,
@@ -336,6 +337,7 @@ describe("Stage 5B Hardening-5Bb Web UI hardening", () => {
       onUpdateDevProjectSettings: () => undefined,
     });
     await new Promise((r) => setTimeout(r, 20));
+    expect(settingsEl.querySelector("[data-settings-custom-fields]")).not.toBeNull();
     expect(settingsEl.querySelector("[data-cf-create-form]")).toBeNull();
   });
 

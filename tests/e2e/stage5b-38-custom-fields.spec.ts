@@ -112,6 +112,9 @@ test("create custom field in Settings, edit value in Task Pane, filter & persist
   await adminPage.locator("[data-cf-empty]").waitFor();
 
   await adminPage.fill("[data-cf-name]", "Priority Tier");
+  await adminPage.locator('[data-settings-category="general"]').click();
+  await adminPage.locator('[data-settings-category="fields"]').click();
+  await expect(adminPage.locator("[data-cf-name]")).toHaveValue("Priority Tier");
   await adminPage.selectOption("[data-cf-type]", "single_select");
   await adminPage.fill("[data-cf-options]", "P0, P1, P2");
   await adminPage.click("[data-cf-create-btn]");

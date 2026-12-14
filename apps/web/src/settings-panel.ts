@@ -512,7 +512,7 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
   const actions = el("div", { cls: "prood-settings-actions" });
   let lifecycle: HTMLElement | null = null;
 
-  function layout(customFields?: HTMLElement) {
+  function layout(createCustomFields?: () => HTMLElement) {
     if (languageSection) general.appendChild(languageSection);
     const nav = el("nav", {
       cls: "prood-settings-nav",
@@ -528,6 +528,11 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
 
     // Keep forms mounted across category changes so switching never submits or drops a draft.
     function select(id: string) {
+      // Loading the hidden fields page can race with archiving or deleting this project.
+      const panel = pages.get(id)?.panel;
+      if (id === "fields" && panel && !panel.hasChildNodes() && createCustomFields) {
+        panel.appendChild(createCustomFields());
+      }
       for (const [key, { button, panel }] of pages) {
         panel.hidden = key !== id;
         if (key === id) button.setAttribute("aria-current", "page");
@@ -574,7 +579,7 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
     page("general", t("settings.general"), "settings", general);
     page("profile", t("settings.profileNav"), "calendar", profileOooSection);
     if (delegationsSection) page("approvals", t("settings.approvalsNav"), "audit", delegationsSection);
-    if (customFields) page("fields", t("settings.customFieldsTitle"), "list", customFields);
+    if (createCustomFields) page("fields", t("settings.customFieldsTitle"), "list");
     page("templates", t("settings.templatesTitle"), "notes", templatesSection);
     page("development", t("settings.development"), "dev-flow", wsSection, projSection);
     if (adminSection) page("admin", t("settings.management"), "invite", adminSection);
@@ -1038,16 +1043,15 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
   );
 
 
-  const customFieldsSection = renderCustomFieldsSettingsSection({
-    project: opts.project,
+  const project = opts.project;
+  return layout(() => renderCustomFieldsSettingsSection({
+    project,
     ...(opts.userId ? { userId: opts.userId } : {}),
     i18n: opts.i18n,
     canManage:
       canManage &&
-      opts.project.archivedAt == null &&
-      opts.project.deletedAt == null,
+      project.archivedAt == null &&
+      project.deletedAt == null,
     onChanged: opts.onCustomFieldsChanged,
-  });
-
-  return layout(customFieldsSection);
+  }));
 }
