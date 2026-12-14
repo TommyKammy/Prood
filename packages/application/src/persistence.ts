@@ -1204,6 +1204,8 @@ export interface UserRepository {
 }
 
 export interface UserUiPreferencesRepository {
+  personalLists(workspace: WorkspaceId, user: UserId): Promise<Array<{ kind: string; revision: number; items: unknown[] }>>;
+  savePersonalList(workspace: WorkspaceId, user: UserId, kind: string, expected: number, items: unknown[]): Promise<boolean>;
   /**
    * Returns `null` both when no preferences exist and when the pre-v19 schema
    * has no `user_ui_preferences` relation yet, so `GET /api/v1/me` stays safe
@@ -1438,7 +1440,11 @@ export interface TaskRepository {
   listSubtasksByParentIds(
     parentTaskIds: readonly TaskPublicId[],
   ): Promise<TaskRecord[]>;
+  searchDetailMatches(workspaceId: WorkspaceId, ids: TaskPublicId[], query: string): Promise<Array<{
+    taskId: TaskPublicId; id: string; kind: "comment" | "attachment" | "field"; text: string; projectId: ProjectId | null;
+  }>>;
   searchInWorkspace(input: {
+    includeDetails?: boolean;
     placementScope?: ProjectId;
     workspaceId: WorkspaceId;
     allowedProjectIds: readonly ProjectId[];

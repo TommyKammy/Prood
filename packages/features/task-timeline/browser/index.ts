@@ -66,6 +66,7 @@ export interface TaskTimelineViewController {
   readonly element: HTMLElement;
   readonly timelineElement: TimelineKitElement;
   refresh(): void;
+  findComment(id: string): HTMLElement | null;
   setCommentsOnly(value: boolean): void;
   setReadonly(readonly: boolean): void;
   setTheme(theme: "light" | "dark"): void;
@@ -237,6 +238,7 @@ function activityRenderers(dictionary: TimelineDictionary): EntryRendererRegistr
 }
 
 interface CachedCommentEntry {
+  recordedAt: string;
   body: string;
   version: number;
 }
@@ -299,6 +301,7 @@ export function createTaskTimelineProvider(options: {
             visible.set(entry.id, {
               body: entry.content.body.text,
               version: entry.projectionVersion,
+              recordedAt: entry.recordedAt,
             });
           }
         }
@@ -534,6 +537,23 @@ export function createTaskTimelineView(
   return {
     element: host,
     timelineElement: timelineEl,
+    findComment(id) {
+      const root = timelineEl.shadowRoot;
+      if (!root || destroyed) return null;
+      // TimelineKit keeps ids out of the DOM. Match the visible projection
+      // by recorded timestamp and body without replacing its native renderer.
+      const entry = commentCache.get(id);
+      if (entry) {
+        for (const row of root.querySelectorAll<HTMLElement>('[part~="comment"]')) {
+          if (row.querySelector("time")?.dateTime !== entry.recordedAt) continue;
+          row.querySelector<HTMLButtonElement>('.body-toggle[aria-expanded="false"]')?.click();
+          if (row.querySelector(".body")?.textContent === entry.body) return row;
+        }
+      }
+      const older = root.querySelector<HTMLButtonElement>("button.load-older");
+      if (older && !older.hidden && !older.disabled) older.click();
+      return null;
+    },
     setCommentsOnly(value) {
       if (destroyed) return;
       timelineEl.dictionary = buildDictionary(currentLocale, value);

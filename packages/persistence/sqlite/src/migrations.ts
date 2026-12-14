@@ -1980,4 +1980,19 @@ export const SQLITE_MIGRATIONS: readonly MigrationDefinition[] = [
       `CREATE INDEX IF NOT EXISTS task_project_placements_project_idx ON task_project_placements (project_id, created_at, task_id)`,
     ],
   },
+  {
+    version: 48,
+    name: "0048_personal_lists",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS personal_lists (
+        workspace_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        revision INTEGER NOT NULL CHECK (revision > 0),
+        items_json TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, user_id, kind),
+        FOREIGN KEY (workspace_id, user_id) REFERENCES workspace_memberships(workspace_id, user_id) ON DELETE CASCADE
+      )`,
+    ],
+  },
 ];

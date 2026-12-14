@@ -492,9 +492,15 @@ export function createSearchUseCases(runtime: WorkRuntime) {
               query: trimmedQuery,
               limit: pageSize,
               orderByMatchRank: true,
+              includeDetails: !!queryNorm,
               ...(cursor ? { before: cursor } : {}),
             });
             if (tasks.length === 0) break;
+            const detailIds = queryNorm ? tasks.filter(task =>
+              !classifyTextMatch(normalizeSearchText(task.title), normalizeSearchText(task.description), queryNorm)
+            ).map(task => task.id) : [];
+            const details = detailIds.length
+              ? await repos.tasks.searchDetailMatches(workspaceId, detailIds, trimmedQuery) : [];
             for (const task of tasks) {
               if (visibleTextTasks >= limit) break;
               const matchField = classifyTextMatch(
@@ -502,11 +508,23 @@ export function createSearchUseCases(runtime: WorkRuntime) {
                 normalizeSearchText(task.description),
                 queryNorm,
               );
-              if (!matchField) continue;
               const item = await resolveTaskItem(task);
               if (item) {
+                if (!matchField) {
+                  const hit = details.find(row => row.taskId === task.id &&
+                    (!row.projectId || row.projectId === item.projectId) && normalizeSearchText(row.text).includes(queryNorm));
+                  const source = item.projectId && allowedProjectMap.get(item.projectId);
+                  if (!hit || !source || source.project.deletedAt || source.project.archivedAt) continue;
+                  const read = await evaluateProjectAuthz(repos, actor, source.project, {
+                    resourceType: "task", resourceId: task.id, resourceVersion: task.version,
+                    action: "read", entryPoint: "api", legacyAllowed: canReadProject(source.role),
+                  });
+                  if (!read.allowed) continue;
+                  item.detailMatch = { kind: hit.kind, id: hit.id };
+                  item.snippet = buildNoteSearchSnippet(hit.text, trimmedQuery, 110);
+                }
                 const alreadySeen = seen.has(`task:${item.id}`);
-                pushItem({ ...item, matchField });
+                pushItem({ ...item, matchField: matchField ?? "body_match" });
                 if (!alreadySeen) {
                   visibleTextTasks += 1;
                 }

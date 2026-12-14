@@ -11,6 +11,7 @@ import type { I18nInstance, MessageKey } from "../i18n/messages.js";
 export interface TaskTimelineHandle {
   readonly element: HTMLElement;
   refresh(): void;
+  findComment(id: string): HTMLElement | null;
   setCommentsOnly(value: boolean): void;
   setReadonly(readonly: boolean): void;
   setTheme(theme: "light" | "dark"): void;

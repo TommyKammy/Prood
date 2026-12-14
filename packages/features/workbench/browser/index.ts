@@ -1,7 +1,9 @@
+import { homeSettings } from "./home-settings.js";
+import { formatDateInTimezone } from "@prood/domain";
 import { compareNullableDate, el, request, type ApiResult } from "./shared.js";
 import { MyTasksList, type MyTaskActions } from "./my-tasks.js";
 export type { MyTasksState } from "./my-tasks.js";
-import { personalIds } from "./personal.js";
+import { personalIds, personalList } from "./personal.js";
 import type {
   AnswerApprovalRequestResponse,
   ApprovalRequestDetailDto,
@@ -43,6 +45,10 @@ export type WorkbenchMode = "home" | "my-tasks" | "inbox" | "trash";
 export type WorkbenchNavigateTarget = "inbox" | "my-tasks";
 
 export interface WorkbenchViewOptions extends MyTaskActions {
+  personal?: { read(kind: string): unknown[]; write(kind: string, items: unknown[]): boolean };
+  onSavedSearch?: (name: string) => void;
+  onBookmarks?: () => void;
+  onWorkload?: () => void;
   userId?: string | null;
   onFollowUp?: (item: InboxItemDto) => void;
   mode: WorkbenchMode;
@@ -72,7 +78,7 @@ export interface WorkbenchViewController {
 }
 
 type ModeData =
-  | { mode: "home"; home: HomeSummaryResponse }
+  | { mode: "home"; home: HomeSummaryResponse; extras: string; load?: number; saved?: string[] }
   | { mode: "my-tasks"; myTasks: MyTasksResponse }
   | {
       mode: "inbox";
@@ -144,6 +150,7 @@ class WorkbenchController implements WorkbenchViewController {
     | { kind: "approval-index"; index: number }
     | null = null;
   private seq = 0;
+  private dayCheck?: number;
   private destroyed = false;
   private hasRendered = false;
   private lastRenderState = {
@@ -165,6 +172,11 @@ class WorkbenchController implements WorkbenchViewController {
     });
     if (typeof window !== "undefined") {
       window.addEventListener("prood:workbench-refresh", this.refreshListener);
+      this.dayCheck = window.setInterval(() => {
+        if (this.data?.mode !== "my-tasks" || this.loading || document.hidden) return;
+        const { timezone, asOfDate } = this.data.myTasks;
+        if (formatDateInTimezone(new Date(), timezone) !== asOfDate) this.refresh();
+      }, 60_000);
     }
     void this.load();
   }
@@ -210,7 +222,7 @@ class WorkbenchController implements WorkbenchViewController {
       this.selectInboxFilter(next.inboxFilter, true);
       return;
     }
-    if (roleChanged) {
+    if (roleChanged || (this.data?.mode === "home" && this.data.extras !== this.homeExtras())) {
       void this.load(true);
     }
     this.render();
@@ -240,6 +252,7 @@ class WorkbenchController implements WorkbenchViewController {
     this.myTasks.destroy();
     this.seq += 1;
     if (typeof window !== "undefined") {
+      window.clearInterval(this.dayCheck);
       window.removeEventListener("prood:workbench-refresh", this.refreshListener);
     }
     this.element.remove();
@@ -254,11 +267,27 @@ class WorkbenchController implements WorkbenchViewController {
     return this.tr(result.messageKey);
   }
 
+  private customizing = false;
+  private homeExtras() {
+    const widgets = personalIds(this.opts, "home").read();
+    return ["load", "saved"].filter(id => widgets.includes(id)).join(",");
+  }
+
   private async fetchMode(mode: WorkbenchMode): Promise<ApiResult<ModeData>> {
     const base = `/api/v1/workspaces/${encodeURIComponent(this.opts.workspaceId)}`;
     if (mode === "home") {
-      const res = await request<HomeSummaryResponse>(`${base}/home`);
-      return res.ok ? { ok: true, data: { mode, home: res.data } } : res;
+      const extras = this.homeExtras();
+      const [res, load, current, archived] = await Promise.all([
+        request<HomeSummaryResponse>(base + "/home"),
+        extras.includes("load") && request<{ totalOpenTasks: number }>(base + "/workload?period=this_week&includeSubtasks=true"),
+        extras.includes("saved") && request<InboxListResponse>(base + "/inbox"),
+        extras.includes("saved") && request<InboxListResponse>(base + "/inbox?archived=true"),
+      ]);
+      return res.ok ? { ok: true, data: { mode, home: res.data, extras,
+        load: load && load.ok ? load.data.totalOpenTasks : undefined,
+        saved: current && current.ok && archived && archived.ok
+          ? [...current.data.items, ...archived.data.items].map(item => item.id) : undefined,
+      } } : res;
     }
     if (mode === "my-tasks") {
       const res = await request<MyTasksResponse>(`${base}/my-tasks`);
@@ -343,7 +372,10 @@ class WorkbenchController implements WorkbenchViewController {
       this.data = result.data;
       this.error = "";
       if (this.element.isConnected) {
-        if (this.data.mode === "home") this.emitInboxUnread(this.data.home.unreadInboxCount);
+        if (this.data.mode === "home") {
+          this.emitInboxUnread(this.data.home.unreadInboxCount);
+          if (this.data.extras !== this.homeExtras()) void this.load(true);
+        }
         if (this.data.mode === "inbox") this.emitInboxUnread(this.data.inbox.unreadCount);
       }
     } else {
@@ -645,6 +677,7 @@ class WorkbenchController implements WorkbenchViewController {
     );
   }
 
+  private showApprovalRows = true;
   private homeMetric(
     key: "overdue" | "today" | "approvals" | "unread",
     label: string,
@@ -654,6 +687,10 @@ class WorkbenchController implements WorkbenchViewController {
     // different sets. Keep this metric anchored to the exact rows it counts.
     const navigate = key === "approvals"
       ? count > 0 ? () => {
+          if (!this.showApprovalRows) {
+            const preview = this.element.querySelector<HTMLDetailsElement>("[data-approval-preview]");
+            if (preview) preview.open = true;
+          }
           const section = this.element.querySelector<HTMLElement>("[data-home-pending]");
           section?.focus({ preventScroll: true });
           section?.scrollIntoView?.({ block: "nearest" });
@@ -762,39 +799,48 @@ class WorkbenchController implements WorkbenchViewController {
       pending.setAttribute("aria-label", pendingTitle);
     }
     const hasTasks = home.myOverdueTasks.length || home.myTasksDueSoon.length;
-    return [
-      el(
-        "div",
-        { cls: "prood-home-kpis" },
-        this.homeMetric("overdue", t("workbench.home.overdue"), home.myOverdueTasks.length),
-        this.homeMetric("today", t("workbench.home.today"), today.length),
-        this.homeMetric("approvals", pendingTitle, home.pendingApprovalsForMe.length),
-        this.homeMetric("unread", t("workbench.home.unread"), home.unreadInboxCount),
-      ),
-      el(
-        "div",
-        { cls: "prood-home-content" },
-        hasTasks ? el(
-          "div",
-          { cls: "prood-home-column", attrs: { "data-home-tasks": true } },
-          tasks(t("workbench.home.todayTasks"), today),
-          tasks(t("workbench.home.overdue"), home.myOverdueTasks),
-          tasks(t("workbench.home.upcoming"), upcoming),
-        ) : null,
-        el(
-          "div",
-          { cls: "prood-home-column", attrs: { "data-home-overview": true } },
-          this.section(
-            t(favorites.length ? "workbench.home.favorites" : "workbench.home.projects"),
-            shownProjects.map(project => this.projectRow(project)),
-            t("workbench.home.noProjects"),
-            "prood-home-projects",
-          ),
-          pending,
-          approvals(t("workbench.home.myRequests"), home.myRequestedApprovals),
-        ),
-      ),
-    ];
+    const { panel, order, standard } = homeSettings(this.opts, this.customizing, open => { this.customizing = open; }, () => {
+      this.customizing = true;
+      this.render();
+      if (this.data?.mode === "home" && this.data.extras !== this.homeExtras()) void this.load(true);
+    });
+    const settings = this.opts.userId ? panel : null;
+    this.showApprovalRows = order.includes("approvals");
+    const metrics = el("div", { cls: "prood-home-kpis" },
+      this.homeMetric("overdue", t("workbench.home.overdue"), home.myOverdueTasks.length),
+      this.homeMetric("today", t("workbench.home.today"), today.length),
+      this.homeMetric("approvals", pendingTitle, home.pendingApprovalsForMe.length),
+      this.homeMetric("unread", t("workbench.home.unread"), home.unreadInboxCount));
+    const mine = hasTasks ? el("div", { cls: "prood-home-column", attrs: { "data-home-tasks": true } },
+      tasks(t("workbench.home.todayTasks"), today),
+      tasks(t("workbench.home.overdue"), home.myOverdueTasks),
+      tasks(t("workbench.home.upcoming"), upcoming)) : null;
+    const projectCard = this.section(t(favorites.length ? "workbench.home.favorites" : "workbench.home.projects"),
+      shownProjects.map(project => this.projectRow(project)), t("workbench.home.noProjects"), "prood-home-projects");
+    const requested = approvals(t("workbench.home.myRequests"), home.myRequestedApprovals);
+    if (standard) return [settings, metrics, el("div", { cls: "prood-home-content" }, mine,
+      el("div", { cls: "prood-home-column", attrs: { "data-home-overview": true } }, projectCard, pending, requested))];
+
+    const data = this.data?.mode === "home" ? this.data : null;
+    const bookmarks = new Set(personalIds(this.opts, "inbox-saved").read());
+    const saved = data?.saved?.filter(id => bookmarks.has(id)).length;
+    const searches = personalList<{ name: string }>(this.opts, "search", v => typeof v?.name === "string").read();
+    const shortcut = (label: string, click: () => void, count?: number) => el("button", {
+      cls: "prood-btn-secondary", text: label + (count === undefined ? "" : " · " + count), on: { click },
+    });
+    const cards: Record<string, Node | null> = {
+      metrics: this.showApprovalRows || !pending ? metrics : el("div", {}, metrics,
+        el("details", { attrs: { "data-approval-preview": true } }, el("summary", { text: pendingTitle }), pending)),
+      projects: projectCard,
+      tasks: mine ?? this.section(t("home.widget.tasks"), [], t("home.empty")),
+      approvals: pending || requested ? el("div", { cls: "prood-home-column" }, pending, requested)
+        : this.section(t("home.widget.approvals"), [], t("home.empty")),
+      search: this.section(t("home.widget.search"), searches.map(s => shortcut(s.name,
+        () => this.opts.onSavedSearch?.(s.name))), t("home.empty")),
+      saved: shortcut(t("home.widget.saved"), () => this.opts.onBookmarks?.(), saved),
+      load: shortcut(t("home.widget.load"), () => this.opts.onWorkload?.(), data?.load),
+    };
+    return [settings, ...order.map(id => el("div", { cls: "prood-home-widget", attrs: { "data-widget": id } }, cards[id]))];
   }
 
   private approvalCard(approval: TaskApprovalDto): HTMLElement {

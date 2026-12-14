@@ -1007,6 +1007,13 @@ export interface ProodDatabase {
   workspace_settings: WorkspaceSettingsTable;
   users: UserTable;
   auth_identities: AuthIdentityTable;
+  personal_lists: {
+    workspace_id: string;
+    user_id: string;
+    kind: string;
+    revision: number;
+    items_json: string;
+  };
   user_ui_preferences: UserUiPreferencesTable;
   user_favorites: UserFavoriteTable;
   task_project_placements: {

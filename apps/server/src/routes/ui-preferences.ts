@@ -67,6 +67,13 @@ export function registerUiPreferencesRoutes(
     },
   );
 
+  app.on(["GET", "PUT"], "/api/v1/workspaces/:workspaceId/me/personal-lists", requireSessionWithCore, async c => {
+    const result = await resolveActorOrRespond(c, c.get("session"));
+    if (!result.ok) return result.response;
+    const change = c.req.method === "PUT" ? { body: await parseJsonBody(c) } : undefined;
+    return sendWorkResult(c, await workUseCases!.personalLists(result.actor, c.req.param("workspaceId"), change));
+  });
+
   // Project view tabs -------------------------------------------------------
 
   function parseProjectId(c: { req: { param: (name: string) => string } }):

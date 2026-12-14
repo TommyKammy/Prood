@@ -238,6 +238,8 @@ export class TaskPaneCommentsSection {
     }
   }
 
+  findComment(id: string) { return this.taskTimeline?.findComment(id) ?? null; }
+
   renderSwitcher(): HTMLElement {
     const group = el("div", {
       cls: "prood-pane-discussion",

@@ -212,6 +212,13 @@ export class PortfoliosViewController {
     return this.activeTab === "workload" ? this.workloadPeriod : null;
   }
 
+  openWeeklyWorkload(): void {
+    this.workloadPortfolioFilter = "";
+    this.includeSubtasks = true;
+    this.activeTab = "portfolios";
+    this.restorePeriod("this_week");
+  }
+
   restorePeriod(value: string | null): void {
     const period = validPeriod(value);
     if (this.routePeriod === period) return;

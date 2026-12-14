@@ -2,7 +2,7 @@ import { TASK_DUE_QUICK_FILTERS } from "@prood/domain";
 import type { InboxFilter, MyTasksState } from "../workbench-view.js";
 import type { ShellView } from "../shell-views.js";
 
-export type HomeFilter = "overdue" | "today" | "unread";
+export type HomeFilter = "overdue" | "today" | "unread" | "saved";
 const storageKey = (user: string, workspace: string) => "prood:my-tasks:" + user + ":" + workspace;
 const params = ["myDue", "myCompletion", "myGroup", "mySort"] as const;
 
@@ -13,7 +13,7 @@ function parseState(query: URLSearchParams): MyTasksState {
   return {
     due: TASK_DUE_QUICK_FILTERS.find(value => value === query.get("myDue")) ?? "",
     completion: completion === "completed" || completion === "all" ? completion : "incomplete",
-    group: group === "project" || group === "none" ? group : "due",
+    group: group === "personal" || group === "calendar" || group === "project" || group === "none" ? group : "due",
     sort: sort === "manual" || sort === "title" || sort === "priority" ? sort : "due",
   };
 }
@@ -35,7 +35,7 @@ export class PersonalViews {
   enter(user: string, workspace: string, query: URLSearchParams, shortcut?: HomeFilter) {
     this.key = storageKey(user, workspace);
     const inbox = query.get("inboxFilter");
-    this.inbox = shortcut === "unread" ? "unread"
+    this.inbox = shortcut === "saved" ? "saved" : shortcut === "unread" ? "unread"
       : inbox === "saved" || inbox === "unread" || inbox === "approvals" || inbox === "archived" ? inbox : "all";
     if (params.some(name => query.has(name))) {
       this.myTasks = parseState(query);
@@ -45,7 +45,7 @@ export class PersonalViews {
     try { saved = localStorage.getItem(this.key) ?? ""; } catch { /* Storage may be disabled. */ }
     this.myTasks = parseState(new URLSearchParams(saved));
     if (shortcut === "today" || shortcut === "overdue") {
-      this.myTasks = { ...this.myTasks, due: shortcut, completion: "incomplete" };
+      this.myTasks = { ...this.myTasks, due: shortcut, group: "due", completion: "incomplete" };
     }
   }
 

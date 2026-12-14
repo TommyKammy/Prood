@@ -1,3 +1,4 @@
+import { calendar, planner } from "./planner.js";
 import { personalIds, personalList } from "./personal.js";
 import type {
   MyTasksResponse,
@@ -33,7 +34,7 @@ export interface MyTaskActions {
   ) => Promise<ApiResult<TaskResponse>>;
 }
 
-type Group = "due" | "project" | "none";
+type Group = "personal" | "calendar" | "due" | "project" | "none";
 type Completion = "incomplete" | "completed" | "all";
 type Sort = "manual" | "due" | "priority" | "title";
 type Priority = PersonalTaskPriority | "";
@@ -93,6 +94,8 @@ export class MyTasksList {
   private completion: Completion = "incomplete";
   private group: Group = "due";
   private sort: Sort = "due";
+  private month = "";
+  private managing = false;
   private asOfDate = "";
   private dragged?: string;
   private draft: {
@@ -301,6 +304,7 @@ export class MyTasksList {
         ], busy, value => { this.completion = value; apply(); }),
         el("label", {}, icon("group"), t(prefix + "group"),
           select<Group>("group", t("list.groupByLabel"), this.group, [
+            ["personal", t("planner.section")], ["calendar", t("planner.calendar")],
             ["due", t("list.groupBy.due")], ["project", t("quick.project")], ["none", t("list.groupBy.none")],
           ], busy, value => { this.group = value; apply(); })),
         el("label", {}, icon("sort"), t(prefix + "sort"),
@@ -314,10 +318,16 @@ export class MyTasksList {
       if (this.completion !== "all" && done(task, projectFor(task)) !== (this.completion === "completed")) return false;
       return !this.due || matchesTaskDueFilter(task.dueOn, data.asOfDate, this.due);
     });
+    const plan = planner(opts, data.tasks.filter(task => !done(task, projectFor(task))), data.asOfDate, busy, saved => {
+      this.error = saved ? "" : t("personal.failed");
+      this.redraw();
+    });
     const groups = new Map<string, TaskDto[]>();
+    if (this.group === "personal") for (const id of plan.labels.keys()) groups.set(id, []);
     const order = ["overdue", "today", "upcoming", "noDue"];
     for (const task of tasks) {
-      const key = this.group === "project" ? task.effectiveProjectId : this.group === "none" ? "all"
+      const key = this.group === "personal" ? plan.placement.get(task.id) ?? "unassigned"
+        : this.group === "calendar" ? "all" : this.group === "project" ? task.effectiveProjectId : this.group === "none" ? "all"
         : !task.dueOn ? "noDue" : task.dueOn < data.asOfDate ? "overdue"
         : task.dueOn === data.asOfDate ? "today" : "upcoming";
       const group = groups.get(key) ?? [];
@@ -338,7 +348,7 @@ export class MyTasksList {
     if (opts.userId) {
       const views = personalList<MyTasksState & { name: string }>(opts, "my-views", v =>
         !!v && typeof v.name === "string" && (!v.due || TASK_DUE_QUICK_FILTERS.some(due => due === v.due)) &&
-        ["due", "project", "none"].includes(v.group) && ["manual", "title", "priority", "due"].includes(v.sort) &&
+        ["personal", "calendar", "due", "project", "none"].includes(v.group) && ["manual", "title", "priority", "due"].includes(v.sort) &&
         ["completed", "all", "incomplete"].includes(v.completion));
       const name = el("input", { cls: "prood-input", disabled: busy, attrs: {
         "data-my-view-name": true, placeholder: t("personal.name"), maxlength: 60, "aria-label": t("personal.name"),
@@ -384,13 +394,15 @@ export class MyTasksList {
         } } });
     }
     nodes.push(controls);
+    if (this.group === "personal") nodes.push(plan.editor(this.managing, value => { this.managing = value; }));
     // An assignment or access change can remove a row while the user types.
     // Keep the local form for copying, with no way to submit it against a stale row.
     if (missing && this.draft) nodes.push(this.detachedDraft(t));
     if (this.error) nodes.push(el("p", { cls: "prood-auth-feedback", attrs: { role: "alert" }, text: this.error }));
     const count = el("span", { cls: "prood-count", text: t(prefix + (tasks.length === 1 ? "one" : "count"), { count: tasks.length }),
       attrs: { "data-my-count": tasks.length, "aria-live": "polite" } });
-    nodes.push(el("div", { cls: "prood-my-head" },
+    if (this.group === "calendar") nodes.push(el("div", { cls: "prood-my-count-tools" }, count, saveView));
+    else nodes.push(el("div", { cls: "prood-my-head" },
       el("span", { cls: "prood-my-count-tools" }, count, saveView), this.group !== "project" && el("span", { text: t("quick.project") }),
       el("span", { text: t(prefix + "column"), attrs: { title: t(prefix + "private") } }),
       el("span", { text: t("taskPane.dueOn") })));
@@ -403,9 +415,10 @@ export class MyTasksList {
         on: { click: () => { this.due = ""; this.completion = "all"; apply(); } },
       }));
     }
+    if (this.group === "calendar" && !tasks.length) keys.push("all");
     const collator = new Intl.Collator(opts.locale, { numeric: true });
     for (const key of keys) {
-      const group = groups.get(key)!;
+      const group = groups.get(key) ?? [];
       group.sort((a, b) => {
         if (manual) return (position.get(a.id) ?? Infinity) - (position.get(b.id) ?? Infinity) ||
           compareNullableDate(a.dueOn, b.dueOn);
@@ -413,6 +426,11 @@ export class MyTasksList {
           : this.sort === "title" ? collator.compare(a.title, b.title) : 0;
         return by || compareNullableDate(a.dueOn, b.dueOn);
       });
+      if (this.group === "calendar") {
+        nodes.push(calendar(opts, group, data.asOfDate, this.month || data.asOfDate.slice(0, 7) + "-01",
+          month => { this.month = month; this.redraw(); }));
+        continue;
+      }
       const move = (id: string, to: number) => {
         const from = group.findIndex(task => task.id === id);
         if (from < 0 || to < 0 || to >= group.length || from === to || busy) return;
@@ -428,13 +446,14 @@ export class MyTasksList {
         this.redraw();
         document.querySelector<HTMLElement>(`[data-my-grip="${id}"]`)?.focus();
       };
-      const project = projectFor(group[0]!);
+      const project = group[0] && projectFor(group[0]);
       const heading = this.group === "project" && project ? projectName(project)
-        : el("span", { text: this.group === "project" ? t("quick.project") : t(prefix + key) });
+        : el("span", { text: this.group === "personal" ? plan.labels.get(key) : this.group === "project" ? t("quick.project") : t(prefix + key) });
       nodes.push(el("section", { cls: "prood-my-group", attrs: { "data-my-group": key } },
         this.group !== "none" && el("h2", {}, heading, el("span", { cls: "prood-count", text: String(group.length) })),
         ...group.map((task, index) => {
           const row = this.row(opts, task, projectFor(task), priority(task), editable(projectFor(task)), busy);
+          if (this.group === "personal") row.querySelector(".prood-my-main")?.append(plan.picker(task));
           if (!manual || busy || !opts.userId) return row;
           const grip = el("button", { cls: "prood-icon-btn", text: "⠿", attrs: {
             draggable: "true", "data-my-grip": task.id, title: t("personal.orderHint"),

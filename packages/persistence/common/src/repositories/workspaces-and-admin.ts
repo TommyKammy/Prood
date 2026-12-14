@@ -915,6 +915,24 @@ export function createWorkspacesAndAdminRepositories(ctx: KyselyRepoContext) {
   };
 
   const userUiPreferences: UserUiPreferencesRepository = {
+    async personalLists(workspace, user) {
+      const rows = await runQuery(() => executor.selectFrom("personal_lists")
+        .select(["kind", "revision", "items_json"]).where("workspace_id", "=", workspace)
+        .where("user_id", "=", user).execute(), mapError, assertActive);
+      return rows.map(row => ({ kind: row.kind, revision: row.revision, items: JSON.parse(row.items_json) }));
+    },
+    async savePersonalList(workspace, user, kind, expected, items) {
+      const data = { revision: expected + 1, items_json: JSON.stringify(items) };
+      const row = await runQuery(() => expected === 0
+        ? executor.insertInto("personal_lists").values({ workspace_id: workspace, user_id: user, kind, ...data })
+          .onConflict(oc => oc.columns(["workspace_id", "user_id", "kind"]).doNothing())
+          .returning("revision").executeTakeFirst()
+        : executor.updateTable("personal_lists").set(data)
+          .where("workspace_id", "=", workspace).where("user_id", "=", user)
+          .where("kind", "=", kind).where("revision", "=", expected)
+          .returning("revision").executeTakeFirst(), mapError, assertActive);
+      return !!row;
+    },
     async findByUserId(
       userId: UserId,
     ): Promise<UserUiPreferencesRecord | null> {

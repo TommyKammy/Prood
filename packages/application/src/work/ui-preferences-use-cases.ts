@@ -67,6 +67,8 @@ import {
   type WorkUseCaseResult,
 } from "./shared.js";
 
+import { personalListOperations } from "./personal-lists.js";
+
 const PROJECT_VIEW_TAB_CREATE_OPERATION = "project.view_tab.create";
 
 const DEFAULT_USER_UI_PREFERENCES: UserUiPreferencesDto = {
@@ -531,6 +533,7 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
   }
 
   return {
+    ...personalListOperations(runtime),
     async getUserUiPreferences(
       actor: AuditActorContext,
     ): Promise<WorkUseCaseResult<UserUiPreferencesResponse>> {

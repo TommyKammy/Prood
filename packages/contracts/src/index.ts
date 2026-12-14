@@ -733,6 +733,20 @@ export interface TaskSearchResponse {
   items: TaskSearchItemDto[];
 }
 
+export interface PersonalList {
+  kind: string;
+  revision: number;
+  items: unknown[];
+}
+
+export interface PersonalListsResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  userId: UserId;
+  workspaceId: WorkspaceId;
+  lists?: PersonalList[];
+  revision?: number;
+}
+
 export interface TaskMembershipDto {
   projectId: ProjectId;
   projectName: string;

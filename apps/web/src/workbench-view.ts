@@ -14,6 +14,10 @@ export type WorkbenchViewMode = "home" | "my-tasks" | "inbox" | "trash";
 export type WorkbenchNavigateTarget = "inbox" | "my-tasks";
 
 export interface WorkbenchViewOptions {
+  personal?: FeatureOptions["personal"];
+  onSavedSearch?: (name: string) => void;
+  onBookmarks?: () => void;
+  onWorkload?: () => void;
   mode: WorkbenchViewMode;
   workspaceId: WorkspaceId;
   workspaceRole?: WorkspaceRole | null;
@@ -76,6 +80,10 @@ export function renderWorkbenchView(options: WorkbenchViewOptions): HTMLElement 
   }
   const featureOptions: FeatureOptions = {
     mode: options.mode,
+    personal: options.personal,
+    onSavedSearch: options.onSavedSearch,
+    onBookmarks: options.onBookmarks,
+    onWorkload: options.onWorkload,
     userId: options.userId,
     onFollowUp: options.onFollowUp,
     workspaceId: options.workspaceId,

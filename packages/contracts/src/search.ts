@@ -23,6 +23,7 @@ export interface WorkspaceSearchItemDto {
   projectId: ProjectId | null;
   title: string;
   snippet: string;
+  detailMatch?: { kind: "comment" | "attachment" | "field"; id: string };
   matchField: WorkspaceSearchMatchField;
   issueKey?: string | null;
   icon?: string | null;

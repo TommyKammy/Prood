@@ -16,6 +16,7 @@ import { translateApiError, type I18nInstance, type MessageKey } from "./i18n/me
 
 export interface SearchPaletteCallbacks {
   getContext: () => {
+    personal?: Pick<import("./workspace/personal-sync.js").PersonalSync, "read" | "write">;
     workspaceId: WorkspaceId | null;
     activeProjectId: ProjectId | null;
     projects: ProjectDto[];
@@ -101,8 +102,16 @@ export class SearchPaletteController {
     this.project.value = selected;
   }
 
+  private renderSaved?: () => void;
+  refreshSaved() {
+    if (!this.element.open) return;
+    const wasEmpty = !this.details.querySelector("[data-search-saved]");
+    this.renderSaved?.();
+    if (wasEmpty && this.details.querySelector("[data-search-saved]")) this.details.open = true;
+  }
+
   private setupDetails() {
-    const { userId, workspaceId, i18n: { t } } = this.callbacks.getContext();
+    const { personal, userId, workspaceId, i18n: { t } } = this.callbacks.getContext();
     const key = "prood:search:" + userId + ":" + workspaceId;
     const option = (val: string, text: string) => el("option", { val, text });
     const choose = (input: HTMLSelectElement, label: MessageKey, ...items: HTMLOptionElement[]) => {
@@ -159,14 +168,18 @@ export class SearchPaletteController {
     const saved = el("div", { cls: "prood-saved-tabs", attrs: { "aria-label": t("search.saved") } });
     const read = (): Array<{name: string} & ReturnType<typeof snapshot>> => {
       try {
-        const items = JSON.parse(localStorage.getItem(key) ?? "[]");
+        const items = personal ? personal.read("search") : JSON.parse(localStorage.getItem(key) ?? "[]");
         return Array.isArray(items) ? items.filter(x => x && typeof x.name === "string" &&
           this.filterButtons.has(x.filter) && ["query", "project", "assignee", "due", "completion"]
             .every(field => typeof x[field] === "string")) : [];
       } catch { return []; }
     };
     const write = (items: ReturnType<typeof read>) => {
-      try { localStorage.setItem(key, JSON.stringify(items)); renderSaved(); }
+      try {
+        if (personal) personal.write("search", items);
+        else localStorage.setItem(key, JSON.stringify(items));
+        renderSaved();
+      }
       catch { this.statusEl.textContent = t("personal.failed"); }
     };
     const renderSaved = () => {
@@ -187,6 +200,7 @@ export class SearchPaletteController {
         el("button", { text: "×", attrs: { "aria-label": t("personal.remove") + " " + s.name },
           on: { click: () => write(read().filter(x => x.name !== s.name)) } }))));
     };
+    this.renderSaved = renderSaved;
     renderSaved();
     const save = () => {
       const label = name.value.trim();
@@ -416,7 +430,7 @@ export class SearchPaletteController {
     }
   }
 
-  open(restoreOpener?: () => void): void {
+  open(restoreOpener?: () => void, savedName?: string): void {
     if (!this.element.open) this.restoreOpener = restoreOpener;
     this.filter = "all";
     this.scopeCheckbox.checked = false;
@@ -431,6 +445,11 @@ export class SearchPaletteController {
       }
     }
     this.searchInput.focus();
+    if (savedName) {
+      const button = Array.from(this.details.querySelectorAll<HTMLButtonElement>("[data-search-saved]"))
+        .find(node => node.textContent === savedName);
+      if (button) { button.click(); return; }
+    }
     if (this.searchInput.value.trim()) {
       this.items = [];
       this.activeIndex = -1;
@@ -638,6 +657,7 @@ export class SearchPaletteController {
             attrs: {
               "data-search-result-id": entry.id,
               "data-match-kind": entry.matchField,
+              "data-detail-match": entry.detailMatch?.kind,
               "data-entity-type": entry.entityType,
             },
           },
@@ -646,7 +666,7 @@ export class SearchPaletteController {
             { cls: "prood-search-item-main" },
             el("span", {
               cls: "prood-count prood-search-entity",
-              text: t(`search.entity.${entry.entityType}`),
+              text: entry.detailMatch ? t(`search.hit.${entry.detailMatch.kind}`) : t(`search.entity.${entry.entityType}`),
             }),
             entry.entityType === "task" && entry.issueKey
               ? el("code", {

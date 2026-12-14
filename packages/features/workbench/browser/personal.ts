@@ -6,6 +6,7 @@ export function personalList<T>(opts: WorkbenchViewOptions, kind: string, valid:
   return {
     read(): T[] {
       if (!opts.userId) return [];
+      if (opts.personal) return (opts.personal.read(kind) as T[]).filter(valid);
       try {
         const data = JSON.parse(localStorage.getItem(key) ?? "[]");
         return Array.isArray(data) ? data.filter(valid) : [];
@@ -13,6 +14,7 @@ export function personalList<T>(opts: WorkbenchViewOptions, kind: string, valid:
     },
     write(values: T[]) {
       if (!opts.userId) return false;
+      if (opts.personal) return opts.personal.write(kind, values);
       try { localStorage.setItem(key, JSON.stringify(values)); return true; }
       catch { return false; }
     },

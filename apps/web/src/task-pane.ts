@@ -299,6 +299,40 @@ export class TaskPaneController {
     void this.load();
   }
 
+  private revealSeq = 0;
+
+  revealMatch(match: { kind: string; id: string }) {
+    const seq = ++this.revealSeq;
+    const reveal = (attempt: number) => {
+      if (this.destroyed || seq !== this.revealSeq) return;
+      let target: HTMLElement | null = null;
+      if (match.kind === "comment") {
+        const switcher = this.element.querySelector<HTMLElement>("[data-discussion=comments]");
+        if (switcher?.getAttribute("aria-pressed") === "false") switcher.click();
+        target = this.commentsSection.findComment(match.id);
+        if (attempt >= 60 && !target) target = switcher;
+      } else {
+        const key = match.kind === "attachment" ? "data-attachment-id" : "data-task-cf-input";
+        target = this.element.querySelector<HTMLElement>("[" + key + '="' + CSS.escape(match.id) + '"]');
+      }
+      if (!target) {
+        if (attempt < 60) window.setTimeout(() => reveal(attempt + 1), 100);
+        return;
+      }
+      for (let parent = target.parentElement; parent; parent = parent.parentElement) {
+        if (parent instanceof HTMLDetailsElement) parent.open = true;
+      }
+      target.tabIndex = target.tabIndex < 0 ? -1 : target.tabIndex;
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: "center" });
+      target.dataset.searchHit = match.kind;
+      if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        target.animate([{ backgroundColor: "rgba(90,150,255,.24)" }, { backgroundColor: "transparent" }], 1800);
+      }
+    };
+    reveal(0);
+  }
+
   destroy(): void {
     this.destroyed = true;
     this.closeMoreMenu();

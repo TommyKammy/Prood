@@ -162,7 +162,53 @@ function toDashboardLayoutRecord(
 
 export function createTaskRepositories(ctx: KyselyRepoContext) {
   const { executor, mapError, assertActive, driver } = ctx;
+  // Search only current records. Never index storage keys, option IDs, removed
+  // comments or a field that the task lost when it changed projects.
+  function detailTerms(workspace: WorkspaceId, pattern: string) {
+    const options = driver === "postgres"
+      ? sql`jsonb_array_elements(d.options_json::jsonb) AS opt(value)`
+      : sql`json_each(d.options_json) AS opt`;
+    const label = driver === "postgres" ? sql`opt.value->>'label'` : sql`json_extract(opt.value, '$.label')`;
+    const optionId = driver === "postgres" ? sql`opt.value->>'id'` : sql`json_extract(opt.value, '$.id')`;
+    return sql`
+      SELECT task_id, id, kind, content, project_id FROM (
+        SELECT task_id, id, 'comment' AS kind, body AS content, CAST(NULL AS TEXT) AS project_id
+        FROM task_comments WHERE workspace_id = ${workspace} AND deleted_at IS NULL
+        UNION ALL
+        SELECT owner_id, id, 'attachment', filename, NULL FROM attachments
+        WHERE workspace_id = ${workspace} AND owner_type = 'task' AND deleted_at IS NULL AND upload_status = 'ready'
+        UNION ALL
+        SELECT v.task_id, v.field_id, 'field', coalesce(v.text_value, v.date_value, cast(v.number_value AS TEXT),
+          u.display_name, CASE v.bool_value WHEN 1 THEN 'true' WHEN 0 THEN 'false' END), v.project_id
+        FROM task_custom_field_values v JOIN custom_field_definitions d
+          ON d.id = v.field_id AND d.project_id = v.project_id AND d.deleted_at IS NULL
+        LEFT JOIN users u ON u.id = v.user_value
+        WHERE v.workspace_id = ${workspace} AND d.workspace_id = v.workspace_id
+        UNION ALL
+        SELECT v.task_id, v.field_id, 'field', ${label}, v.project_id
+        FROM task_custom_field_values v JOIN custom_field_definitions d
+          ON d.id = v.field_id AND d.project_id = v.project_id AND d.deleted_at IS NULL
+        CROSS JOIN ${options}
+        WHERE v.workspace_id = ${workspace} AND d.workspace_id = v.workspace_id AND
+          (v.option_id = ${optionId} OR EXISTS (
+            SELECT 1 FROM task_custom_field_multi_options m
+            WHERE m.task_id = v.task_id AND m.field_id = v.field_id AND m.option_id = ${optionId}))
+      ) terms WHERE lower(content) LIKE ${pattern} ESCAPE '\\'`;
+  }
+
   const tasks: TaskRepository = {
+    async searchDetailMatches(workspaceId, ids, query) {
+      if (!ids.length) return [];
+      const matches = detailTerms(workspaceId, escapeSqlLikePattern(normalizeSearchText(query)));
+      const result = await runQuery(() => sql<{
+        task_id: TaskPublicId; id: string; kind: "comment" | "attachment" | "field";
+        content: string; project_id: ProjectId | null;
+      }>`SELECT * FROM (${matches}) hits WHERE task_id IN (${sql.join(ids)}) ORDER BY kind, id, content`
+        .execute(executor), mapError, assertActive);
+      return result.rows.map(row => ({
+        taskId: row.task_id, id: row.id, kind: row.kind, text: row.content, projectId: row.project_id,
+      }));
+    },
     async listTaskMemberships(taskId) {
       const rows = await runQuery(() => executor.selectFrom("task_project_placements as p")
         .leftJoin("project_sections as s", join => join.onRef("s.id", "=", "p.section_id")
@@ -629,6 +675,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
     },
 
     async searchInWorkspace(input: {
+      includeDetails?: boolean,
       placementScope?: ProjectId;
       workspaceId: WorkspaceId;
       allowedProjectIds: readonly ProjectId[];
@@ -688,22 +735,16 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
                 ]));
               }
               if (search !== null) {
-                if (search.ftsMatch !== null) {
-                  queryBuilder = queryBuilder.where(
-                    sql<boolean>`tasks.rowid IN (SELECT rowid FROM tasks_fts WHERE tasks_fts MATCH ${search.ftsMatch})`,
-                  );
-                }
                 const pattern = search.likePattern;
-                queryBuilder = input.titleOnly
-                  ? queryBuilder.where(
-                      sql<boolean>`${sql.ref("search_title_norm")} LIKE ${pattern} ESCAPE '\\'`,
-                    )
-                  : queryBuilder.where((eb) =>
-                      eb.or([
-                        sql<boolean>`${sql.ref("search_title_norm")} LIKE ${pattern} ESCAPE '\\'`,
-                        sql<boolean>`${sql.ref("search_body_norm")} LIKE ${pattern} ESCAPE '\\'`,
-                      ]),
-                    );
+                const title = sql<boolean>`tasks.search_title_norm LIKE ${pattern} ESCAPE '\\'`;
+                const body = sql<boolean>`tasks.search_body_norm LIKE ${pattern} ESCAPE '\\'`;
+                const text = input.titleOnly ? title : sql<boolean>`(${title} OR ${body})`;
+                const indexed = search.ftsMatch === null ? text : sql<boolean>`(${text} AND
+                  tasks.rowid IN (SELECT rowid FROM tasks_fts WHERE tasks_fts MATCH ${search.ftsMatch}))`;
+                queryBuilder = queryBuilder.where(input.includeDetails && !input.titleOnly
+                  ? sql<boolean>`(${indexed} OR tasks.id IN (SELECT task_id FROM
+                      (${detailTerms(input.workspaceId, pattern)}) hits))`
+                  : indexed);
               }
               const rankExpr =
                 rankByMatch && search !== null

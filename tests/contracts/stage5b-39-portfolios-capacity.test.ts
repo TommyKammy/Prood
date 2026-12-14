@@ -401,9 +401,9 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       const pre = await db.migrate({ targetVersion: 40 });
       expect(pre.currentVersion).toBe(40);
       const upgraded = await db.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47], currentVersion: 47 });
+      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47, 48], currentVersion: 48 });
       const rerun = await db.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 47 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 48 });
 
       const outPath = join(dir, "bak.prood-backup");
       const key = parseBackupKeyMaterial(randomBytes(32).toString("hex"));
@@ -414,7 +414,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
         encryptionKey: key,
         nextEpoch: idGen.next("epc"),
       });
-      expect(backup.schemaVersion).toBe(47);
+      expect(backup.schemaVersion).toBe(48);
       await db.close();
 
       const restoredPath = join(dir, "restored.sqlite");
@@ -423,7 +423,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
         targetPath: restoredPath,
         decryptionKey: key,
       });
-      expect(restored.schemaVersion).toBe(47);
+      expect(restored.schemaVersion).toBe(48);
     } else {
       const url = process.env.DATABASE_URL!;
       const schema = `prood_v41_up_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -433,9 +433,9 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       const pre = await db.migrate({ targetVersion: 40 });
       expect(pre.currentVersion).toBe(40);
       const upgraded = await db.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47], currentVersion: 47 });
+      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47, 48], currentVersion: 48 });
       const rerun = await db.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 47 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 48 });
       await db.close();
     }
   });
@@ -1372,4 +1372,73 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     const statuses = [r1.status, r2.status].sort((a, b) => a - b);
     expect(statuses).toEqual([200, 409]);
   });
+  it("isolates personal lists and rejects stale revisions across browsers", async () => {
+    const h = await createHarness();
+    const admin = await bootstrapAndSignUp(h, "sync@example.com", "Admin", true);
+    const member = await bootstrapAndSignUp(h, "second@example.com", "Member");
+    const workspace = async (name: string) => (await reqJson<CreateWorkspaceResponse>(
+      h.app, admin.jar, "/api/v1/workspaces", { method: "POST", body: { name, slug: name } },
+    )).data.workspace.id;
+    const first = await workspace("studio");
+    const second = await workspace("team");
+    await addWorkspaceMember(h, first, member.userId, "member");
+    const url = (id = first) => "/api/v1/workspaces/" + id + "/me/personal-lists";
+    const write = (revision: number, items: string[], jar = admin.jar) =>
+      reqJson(h.app, jar, url(), { method: "PUT", body: { userId: admin.userId, kind: "home", items, revision } });
+    const read = (jar = admin.jar, id = first) => reqJson<{ lists: unknown[] }>(h.app, jar, url(id));
+    expect((await write(0, ["tasks"], member.jar)).status).toBe(400);
+    expect((await write(0, ["tasks", "tasks"])).status).toBe(400);
+    expect((await write(0, ["tasks"])).status).toBe(200);
+    expect((await write(0, ["saved"])).status).toBe(409);
+    expect((await write(1, ["projects"])).status).toBe(200);
+    expect((await write(1, [])).status).toBe(409);
+    expect((await read()).data.lists).toEqual([{ kind: "home", revision: 2, items: ["projects"] }]);
+    expect((await read(member.jar)).data.lists).toEqual([]);
+    expect((await read(admin.jar, second)).data.lists).toEqual([]);
+    expect((await read(member.jar, second)).status).toBe(404);
+    expect((await write(2, [])).status).toBe(200);
+    expect((await read()).data.lists).toEqual([{ kind: "home", revision: 3, items: [] }]);
+  });
+
+  it("deduplicates detail hits, checks current read rights and excludes deleted comments", async () => {
+    let revoke = false;
+    const h = await createHarness({
+      accessKitMode: "dual",
+      extraDeniesForWorkspace: () => revoke ? [{
+        id: "deny_detail_source", principalKinds: ["human"], roles: [],
+        action: "read", subjectType: "task",
+        conditions: [{ field: "visibility", op: "eq", value: "private" }],
+      }] : [],
+    });
+    const admin = await bootstrapAndSignUp(h, "detail@example.com", "Admin", true);
+    const member = await bootstrapAndSignUp(h, "guest@example.com", "Member");
+    const ws = (await reqJson<CreateWorkspaceResponse>(h.app, admin.jar, "/api/v1/workspaces",
+      { method: "POST", body: { name: "Details", slug: "details" } })).data.workspace.id;
+    await addWorkspaceMember(h, ws, member.userId, "member");
+    const project = (await reqJson<ProjectResponse>(h.app, admin.jar, "/api/v1/workspaces/" + ws + "/projects",
+      { method: "POST", body: { name: "Private", visibility: "private" } })).data.project;
+    const base = "/api/v1/projects/" + project.id;
+    const field = (await reqJson<{ field: { id: string; options: { id: string }[] } }>(h.app, admin.jar,
+      base + "/custom-fields", { method: "POST", body: { name: "Tag", fieldType: "single_select",
+        options: [{ label: "Orchid", color: "red" }] } })).data.field;
+    const task = (await reqJson<TaskResponse>(h.app, admin.jar, base + "/tasks",
+      { method: "POST", body: { title: "Proposal", customFields: { [field.id]: field.options[0]!.id } } })).data.task;
+    for (const body of ["Needle in a haystack", "Another Needle"]) {
+      const comment = await reqJson(h.app, admin.jar, "/api/v1/tasks/" + task.id + "/comments", { method: "POST", body: { body } });
+      expect(comment.status).toBe(201);
+    }
+    const hits = async (term: string, jar = admin.jar) => (await reqJson<{ items: unknown[] }>(h.app, jar,
+      "/api/v1/workspaces/" + ws + "/search?q=" + term)).data.items;
+    expect(await hits("needle")).toMatchObject([{ id: task.id, detailMatch: { kind: "comment" }, snippet: expect.stringContaining("Needle") }]);
+    expect(await hits("orchid")).toMatchObject([{ id: task.id, detailMatch: { kind: "field", id: field.id } }]);
+    expect(await hits("needle", member.jar)).toEqual([]);
+    revoke = true;
+    expect(await hits("needle")).toEqual([]);
+    expect(await hits("orchid")).toEqual([]);
+    revoke = false;
+    await h.db.kysely.updateTable("task_comments").set({ deleted_at: new Date().toISOString() })
+      .where("task_id", "=", task.id).execute();
+    expect(await hits("needle")).toEqual([]);
+  });
+
 });

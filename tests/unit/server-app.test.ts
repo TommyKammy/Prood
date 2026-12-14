@@ -205,6 +205,8 @@ describe("@prood/server Web-Standard app", () => {
             countActiveInstanceAdmins: async () => 0,
           },
           userUiPreferences: {
+            personalLists: async () => [],
+            savePersonalList: async () => false,
             findByUserId: async () => null,
             upsert: async () => {
               throw new Error("not implemented");
@@ -326,6 +328,7 @@ describe("@prood/server Web-Standard app", () => {
             listFilteredByProject: async () => [],
             listSubtasks: async () => [],
             listSubtasksByParentIds: async () => [],
+            searchDetailMatches: async () => [],
             searchInWorkspace: async () => [],
             listSimilarTaskCandidates: async () => [],
             update: async () => null,

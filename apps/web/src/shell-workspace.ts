@@ -120,6 +120,7 @@ import {
   listCustomFields,
   listProjectSections,
 } from "./task-api.js";
+import { PersonalSync } from "./workspace/personal-sync.js";
 import type { TaskPaneController } from "./task-pane.js";
 import { DEFAULT_THEME, getTheme, setTheme, toggleTheme } from "./theme.js";
 import { createNavIcon } from "./nav-icons.js";
@@ -342,6 +343,20 @@ export class ShellWorkspaceRuntime {
   private unreadRequest = 0;
   private unreadTimer?: ReturnType<typeof setTimeout>;
   private readonly personalViews = new PersonalViews();
+  private personal?: PersonalSync;
+
+  private personalFor(user: string, workspace: string) {
+    if (this.personal?.workspace !== workspace || this.personal.user !== user) {
+      this.personal?.destroy();
+      this.personal = new PersonalSync(user, workspace, this.host.i18n, () => {
+        if (this.activeWorkspaceId !== workspace || this.activeUserId !== user) return;
+        this.searchPalette?.refreshSaved();
+        if (isWorkbenchView(this.activeView)) this.render();
+      });
+      void this.personal.refresh();
+    }
+    return this.personal;
+  }
   private readonly navigation = new WorkspaceNavigation();
 
   private sidebarWidth = DEFAULT_SIDEBAR_WIDTH;
@@ -516,12 +531,26 @@ export class ShellWorkspaceRuntime {
       { signal: controller.signal },
     );
     window.addEventListener("beforeunload", event => {
-      if (this.taskPane?.hasUnsavedChanges() || (this.activeView === "my-tasks" && this.wbMod?.hasMyTaskChanges())) {
+      if (this.personal?.unsynced || this.taskPane?.hasUnsavedChanges() ||
+          (this.activeView === "my-tasks" && this.wbMod?.hasMyTaskChanges())) {
         event.preventDefault();
         event.returnValue = true;
       }
     }, { signal: controller.signal });
+    const hostWindow = window;
+    const syncTimer = hostWindow.setInterval(() => {
+      if (!document.hidden) void this.personal?.refresh();
+    }, 60_000);
+    controller.signal.addEventListener("abort", () => {
+      hostWindow.clearInterval(syncTimer);
+      this.personal?.destroy();
+      this.personal = undefined;
+    }, { once: true });
+    for (const event of ["online", "focus"]) {
+      window.addEventListener(event, () => void this.personal?.refresh(), { signal: controller.signal });
+    }
     window.addEventListener("storage", event => {
+      if (event.key?.endsWith(":sync") && event.key.startsWith("prood:")) void this.personal?.refresh();
       if (this.activeWorkspaceId && event.key === "prood:inbox-changed:" + this.activeWorkspaceId) {
         if (this.activeView !== "home" && this.activeView !== "inbox") this.scheduleUnreadCount();
         if (this.activeView !== "my-tasks" && this.activeView !== "trash") this.wbMod?.refreshWorkbenchView();
@@ -1115,6 +1144,7 @@ export class ShellWorkspaceRuntime {
       }
 
       const content = el("div", { cls: "prood-content-pane" });
+      if (this.activeWorkspaceId) content.append(this.personalFor(user.id, this.activeWorkspaceId).element);
       if (this.activeView !== "settings") this.settingsCategory = "general";
       if (this.activeView !== "automation" || !activeProject) {
         this.disposeAutomationFn?.();
@@ -1184,6 +1214,17 @@ export class ShellWorkspaceRuntime {
         } else {
           content.appendChild(
             this.wbMod.renderWorkbenchView({
+              personal: this.personal,
+              onSavedSearch: name => void this.openSearch(name),
+              onBookmarks: () => this.switchView("inbox", "saved"),
+              onWorkload: () => {
+                this.switchView("portfolios");
+                void this.ensurePortfoliosView().then(() => {
+                  if (this.activeView !== "portfolios") return;
+                  this.portfoliosCtrl?.openWeeklyWorkload();
+                  this.syncUrlState();
+                });
+              },
               mode: this.activeView,
               workspaceId: this.activeWorkspaceId,
               workspaceRole: activeMembership?.role ?? null,
@@ -2169,7 +2210,7 @@ export class ShellWorkspaceRuntime {
     return this.inviteDialogPromise;
   }
 
-  async openSearch(): Promise<void> {
+  async openSearch(savedName?: string): Promise<void> {
     if (
       this.host.authState !== "authenticated" ||
       this.isSpecialRoute() ||
@@ -2196,7 +2237,7 @@ export class ShellWorkspaceRuntime {
       if (root?.isConnected && focus && this.activeWorkspaceId === workspaceId) {
         this.realtimeBridge.restoreFocusState(root, focus);
       }
-    });
+    }, savedName);
   }
 
   private syncRealtime(beforeSnapshot = false) {
@@ -3074,6 +3115,7 @@ export class ShellWorkspaceRuntime {
           if (typeof document === "undefined") return null;
           const palette = new mod.SearchPaletteController({
             getContext: () => ({
+              personal: this.personal,
               userId: this.activeUserId,
               workspaceId: this.activeWorkspaceId,
               activeProjectId: this.activeProjectId,
@@ -3102,7 +3144,11 @@ export class ShellWorkspaceRuntime {
                 void this.selectProject(item.projectId as ProjectId, true, true).then(() => {
                   if (this.host.isConnected && this.highlightedTaskId === item.id &&
                       this.activeProjectId === item.projectId && this.activeView === "list") {
-                    void this.openTaskPane(item.id as TaskPublicId);
+                    void this.openTaskPane(item.id as TaskPublicId).then(() => {
+                      if (item.detailMatch && this.taskPaneTaskId === item.id) {
+                        this.taskPane?.revealMatch(item.detailMatch);
+                      }
+                    });
                   }
                 });
               };
@@ -3323,6 +3369,8 @@ export class ShellWorkspaceRuntime {
   }
 
   private clearWorkspaceScopedData(): void {
+    this.personal?.destroy();
+    this.personal = undefined;
     clearTimeout(this.unreadTimer);
     this.unreadRequest++;
     this.wbMod?.destroyWorkbenchView();
