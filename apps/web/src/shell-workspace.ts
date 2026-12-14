@@ -457,7 +457,8 @@ export class ShellWorkspaceRuntime {
         ) {
           void this.refreshUserNavigation(this.activeWorkspaceId);
         }
-        if (this.activeView === "list" && this.activeProjectId) {
+        if (event.eventType === "project.placements.changed") void this.taskPane?.refreshMemberships?.();
+        if (["list", "board", "timeline", "calendar"].includes(this.activeView) && this.activeProjectId) {
           if (isForActiveProject && event.eventType === "project.placements.changed") return "reload";
           if (event.eventType === "task.restored" ||
             (event.eventType.startsWith("task.") && this.placements.some((p) =>
@@ -1119,9 +1120,18 @@ export class ShellWorkspaceRuntime {
         this.disposeAutomationFn?.();
       }
 
+      const placements = this.placements.filter(p => p.projectId === activeProject?.id &&
+        this.projects.some(source => source.id === p.sourceProjectId && !source.archivedAt && !source.deletedAt));
       let projectHeader: HTMLElement | null = null;
       if (activeProject && isProjectView(this.activeView)) {
         content.appendChild(this.renderViewTabs(activeProject));
+        if (this.shouldFilterTasksForActiveView() &&
+            (this.taskFilters.status || this.taskFilters.cycle || this.taskFilters.cf?.length)) {
+          content.append(el("div", { cls: "prood-placement-hint" },
+            el("span", { text: t("placement.excluded") }),
+            el("button", { cls: "prood-btn-secondary prood-btn-compact", text: t("filter.reset"),
+              on: { click: () => this.setTaskFilters({ ...this.taskFilters, status: "", cycle: "", cf: [] }) } })));
+        }
         projectHeader = this.projectHeader.render({
           project: activeProject,
           viewKey,
@@ -1384,6 +1394,7 @@ export class ShellWorkspaceRuntime {
         } else if (activeProject && this.renderBoardFn) {
           content.appendChild(
             this.renderBoardFn({
+              placements,
               project: activeProject,
               projectHeader,
               tasks: this.tasks,
@@ -1431,6 +1442,7 @@ export class ShellWorkspaceRuntime {
         } else if (activeProject && this.renderTimelineFn) {
           content.appendChild(
             this.renderTimelineFn({
+              placements,
               mode: this.activeView,
               onCalendarCreate: date => this.openQuickCreate("task", date, "calendar"),
               timelinePreferenceKey: `prood:timeline:${user.id}:${activeProject.id}`,
@@ -1531,8 +1543,7 @@ export class ShellWorkspaceRuntime {
               project: activeProject,
               projectHeader,
               tasks: this.tasks,
-              placements: this.placements.filter((p) => p.projectId === activeProject.id &&
-                this.projects.some((source) => source.id === p.sourceProjectId)),
+              placements,
               customFields: this.customFields,
               i18n: this.host.i18n,
               draftTitle: this.taskTitleDraft,
@@ -2403,6 +2414,9 @@ export class ShellWorkspaceRuntime {
       project,
       projects: this.projects,
       getProjects: () => this.projects,
+      onMembershipChanged: id => {
+        if (this.activeProjectId === id) void this.loadProjectData(id);
+      },
       getTasks: () => this.tasks,
       getSections: (pid) =>
         this.sectionsLoadedFor === pid
@@ -2869,6 +2883,8 @@ export class ShellWorkspaceRuntime {
         this.host.sessionProfile.memberships.find((m) => m.workspaceId === wsId)
           ?.role ?? null;
       this.portfoliosCtrl = mod.renderPortfoliosView({
+        initialPeriod: new URLSearchParams(window.location.search).get("workload"),
+        onRouteChange: () => this.syncUrlState(true),
         i18n: this.host.i18n,
         workspaceId: wsId,
         workspaceRole: role,
@@ -3441,6 +3457,9 @@ export class ShellWorkspaceRuntime {
     this.guard.bumpOp("noteNavigation");
     this.guard.bumpOp("routeNavigation");
     this.activeView = route.view;
+    if (route.view === "portfolios" && targetWs === this.activeWorkspaceId) {
+      this.portfoliosCtrl?.restorePeriod(new URLSearchParams(window.location.search).get("workload"));
+    }
     this.historyNote = route.view === "notes" ? note : undefined;
     this.taskFilters = route.filters;
     this.activeTaskId = route.taskId;
@@ -3545,6 +3564,7 @@ export class ShellWorkspaceRuntime {
       return;
     }
     const nextHref = buildSyncedUrlHref(window.location, {
+      workload: this.portfoliosCtrl?.routePeriod,
       workspaceId: this.activeWorkspaceId,
       projectId: this.activeProjectId,
       view: this.activeView,

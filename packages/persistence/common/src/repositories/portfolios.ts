@@ -601,10 +601,11 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
             title: string;
             project_id: ProjectId;
             due_on: string | null;
+            assignee_id: UserId | null;
           }>`
-            SELECT tasks.id, tasks.version, tasks.title, ${project} AS project_id, tasks.due_on
+            SELECT tasks.id, tasks.assignee_id, tasks.version, tasks.title, ${project} AS project_id, tasks.due_on
             ${from}
-              AND tasks.assignee_id = ${userId}
+              ${userId ? sql`AND tasks.assignee_id = ${userId}` : sql``}
               AND ${buildTaskCompletionCaseSql()} = 0
           `.execute(executor),
           mapError,
@@ -612,7 +613,7 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
         );
         for (const row of result.rows) {
           tasks.push({
-            id: row.id, title: row.title, version: Number(row.version),
+            id: row.id, title: row.title, version: Number(row.version), assigneeId: row.assignee_id,
             projectId: row.project_id, dueOn: row.due_on,
           });
         }

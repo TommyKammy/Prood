@@ -146,6 +146,11 @@ test.beforeAll(async ({ browser }) => {
     assigneeId: adminUserId,
   });
 
+  await createTask(server, adminJar, projectA.id, { title: "Needs owner", dueOn: asOfDate });
+  await createTask(server, adminJar, projectA.id, {
+    title: "Older work", dueOn: addDaysToIsoDate(asOfDate, -7), assigneeId: adminUserId,
+  });
+
   const a = await loginBrowser(browser, ADMIN_EMAIL, ADMIN_PASSWORD);
   adminContext = a.context;
   adminPage = a.page;
@@ -206,6 +211,29 @@ test("create portfolio across projects, drill down, edit capacity to trigger ove
   const workloadTable = adminPage.locator('[data-testid="workload-members-table"]');
   await workloadTable.waitFor();
 
+  await expect(adminPage.getByTestId("portfolio-new-btn")).toHaveCount(0);
+  for (const [group, title] of [["unassigned", "Needs owner"], ["previous", "Older work"]] as const) {
+    const metric = adminPage.locator(`[data-workload-group="${group}"]`);
+    await metric.click();
+    await expect(adminPage.getByTestId("workload-detail").locator("li")).toHaveCount(1);
+    await expect(adminPage.getByTestId("workload-detail")).toContainText(title);
+    await adminPage.click("#workload-detail-close");
+    await expect(metric).toBeFocused();
+  }
+  await adminPage.click("#workload-period-next_week");
+  await adminPage.reload();
+  await expect(adminPage.locator("#workload-period-next_week")).toHaveAttribute("aria-pressed", "true");
+  await adminPage.click("#workload-period-none");
+  await adminPage.goBack();
+  await expect(adminPage.locator("#workload-period-next_week")).toHaveAttribute("aria-pressed", "true");
+  await adminPage.click("#workload-period-this_week");
+  await workloadTable.waitFor();
+  for (const width of [320, 375, 430]) {
+    await adminPage.setViewportSize({ width, height: 812 });
+    await expect.poll(() => workloadTable.evaluate(table => table.scrollWidth <= table.parentElement!.clientWidth)).toBe(true);
+  }
+  await adminPage.setViewportSize({ width: 1440, height: 900 });
+
   // Lower Admin weekly task cap from 10 -> 2 to trigger Overloaded badge (3 assigned open tasks)
   const capEditor = adminPage.locator(`[data-capacity-user="${adminUserId}"]`);
   await capEditor.waitFor();
@@ -245,7 +273,7 @@ test("create portfolio across projects, drill down, edit capacity to trigger ove
   await expect(detail).toContainText("Unscheduled");
   await expect(workloadTable.locator("progress")).toHaveCount(0);
   await adminPage.click("#workload-period-all");
-  await expect(detail.locator("li")).toHaveCount(5);
+  await expect(detail.locator("li")).toHaveCount(6);
   await expect(workloadTable.locator("progress")).toHaveCount(0);
   await adminPage.click("#workload-detail-close");
   await expect(openTasks).toBeFocused();

@@ -306,6 +306,8 @@ describe("@prood/server Web-Standard app", () => {
             deleteWithVersion: async () => ({ ok: false, reason: "NOT_FOUND" }),
           },
           tasks: {
+            listTaskMemberships: async () => [],
+            changePlacementSection: async () => false,
             listPlacements: async () => [],
             addPlacement: async () => false,
             removePlacement: async () => false,

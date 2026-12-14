@@ -1,14 +1,15 @@
-import { CONTRACT_VERSION, type TaskPlacementDto } from "@prood/contracts";
+import { CONTRACT_VERSION, type TaskMembershipDto, type TaskPlacementDto } from "@prood/contracts";
 import {
   canReadProject,
   canWriteProjectTasks,
   isValidEntityId,
   type AuditActorContext,
   type ProjectId,
+  type ResolvedTaskFilter,
   type TaskPublicId,
 } from "@prood/domain";
 import type { ProjectRecord, TransactionRepositories } from "../persistence.js";
-import { resolveActorProjectContext } from "../work-helpers.js";
+import { resolveActorProjectContext, resolveAssigneeDisplayNames } from "../work-helpers.js";
 import { fail, isPlainObject, runWorkTx, type WorkRuntime } from "./shared.js";
 
 type Subject = { taskId: TaskPublicId; version: number };
@@ -48,12 +49,16 @@ export function taskPlacementOperations(runtime: WorkRuntime) {
     repos: TransactionRepositories,
     actor: AuditActorContext,
     target: ProjectRecord,
+    filter?: ResolvedTaskFilter,
+    search = false,
   ): Promise<TaskPlacementDto[]> {
-    const rows = await repos.tasks.listPlacements(target.id);
+    // Status, cycle and custom field definitions belong to the destination.
+    if (filter?.status || filter?.cycle || filter?.customFields?.length) return [];
+    const rows = await repos.tasks.listPlacements(target.id, filter);
     if (!rows.length) return [];
     const destination = await access(repos, actor, target);
     if (!destination) return [];
-    const canRemove = await destination.canWrite();
+    const canRemove = !search && await destination.canWrite();
     const result: TaskPlacementDto[] = [];
     const sources = new Map<ProjectId, {
       project: ProjectRecord;
@@ -70,8 +75,46 @@ export function taskPlacementOperations(runtime: WorkRuntime) {
       if (!source || !(await source.permissions.canRead(row))) continue;
       result.push({
         ...row,
+        assigneeDisplayName: null,
         sourceProjectName: source.project.name,
         canRemove: canRemove && await source.permissions.canWrite(row),
+      });
+    }
+    if (search) return result;
+    const names = await resolveAssigneeDisplayNames(repos, result);
+    for (const item of result) {
+      if (item.assigneeId) item.assigneeDisplayName = names.get(item.assigneeId) ?? null;
+    }
+    return result;
+  }
+
+  async function searchScope(repos: TransactionRepositories, actor: AuditActorContext, target: ProjectRecord) {
+    const links = await listPlacements(repos, actor, target, undefined, true);
+    const linked = new Map(links.map(link => [link.taskId, link.sourceProjectId]));
+    const projects = new Set([target.id, ...linked.values()]);
+    return {
+      projects,
+      placementScope: linked.size ? target.id : undefined,
+      includes: (id: TaskPublicId, source: ProjectId) => source === target.id || linked.get(id) === source,
+    };
+  }
+
+  async function listMemberships(repos: TransactionRepositories, actor: AuditActorContext,
+    source: ProjectRecord, subject: Subject): Promise<TaskMembershipDto[]> {
+    const rows = await repos.tasks.listTaskMemberships(subject.taskId);
+    if (!rows.length) return [];
+    const permissions = await access(repos, actor, source);
+    if (!permissions || !(await permissions.canRead(subject))) return [];
+    const writable = await permissions.canWrite(subject);
+    const result: TaskMembershipDto[] = [];
+    for (const row of rows) {
+      if (row.sourceProjectId !== source.id) continue;
+      const project = await repos.projects.findById(row.projectId);
+      if (!project || project.workspaceId !== source.workspaceId) continue;
+      const target = await access(repos, actor, project);
+      if (target) result.push({
+        projectId: project.id, projectName: project.name, sectionId: row.sectionId,
+        sectionName: row.sectionName, createdAt: row.createdAt, canEdit: writable && await target.canWrite(),
       });
     }
     return result;
@@ -81,13 +124,16 @@ export function taskPlacementOperations(runtime: WorkRuntime) {
     if (!actor.userId || actor.channel === "automation") return fail(403, "FORBIDDEN", "error.forbidden");
     if (!isValidEntityId("tsk", taskId)) return fail(404, "NOT_FOUND", "error.notFound");
     if (!isPlainObject(input)) return fail(400, "VALIDATION_ERROR", "error.validation");
-    const { projectId, action, expectedVersion, sectionId, createdAt } = input;
+    const { projectId, action, expectedVersion, sectionId, createdAt, previousSectionId } = input;
     if (
       typeof projectId !== "string" || !isValidEntityId("prj", projectId) ||
       !Number.isSafeInteger(expectedVersion) ||
-      (action !== "add" && action !== "remove") ||
-      (action === "remove" && (typeof createdAt !== "string" || !createdAt)) ||
-      (action === "add" && sectionId != null &&
+      (action !== "add" && action !== "remove" && action !== "section") ||
+      (action === "section" && sectionId === undefined) ||
+      (action === "section" && previousSectionId !== null &&
+        (typeof previousSectionId !== "string" || !isValidEntityId("sec", previousSectionId))) ||
+      (action !== "add" && (typeof createdAt !== "string" || !createdAt)) ||
+      (action !== "remove" && sectionId != null &&
         (typeof sectionId !== "string" || !isValidEntityId("sec", sectionId)))
     ) return fail(400, "VALIDATION_ERROR", "error.validation");
 
@@ -123,13 +169,18 @@ export function taskPlacementOperations(runtime: WorkRuntime) {
           return fail(409, "VERSION_CONFLICT", "error.versionConflict", { currentVersion: task.version });
         }
         let changed: boolean;
-        if (action === "add") {
+        if (action !== "remove") {
           const section = typeof sectionId === "string" && isValidEntityId("sec", sectionId)
             ? await repos.sections.findById(sectionId) : null;
           if (sectionId != null && (!section || section.projectId !== projectId || section.deletedAt)) {
             return fail(404, "NOT_FOUND", "error.notFound");
           }
-          changed = await repos.tasks.addPlacement({
+          if (action === "section") {
+            changed = await repos.tasks.changePlacementSection(taskId, projectId, String(createdAt),
+              typeof previousSectionId === "string" && isValidEntityId("sec", previousSectionId)
+                ? previousSectionId : null, section?.id ?? null);
+            if (!changed) return fail(409, "VERSION_CONFLICT", "error.versionConflict");
+          } else changed = await repos.tasks.addPlacement({
             taskId, sourceProjectId: task.projectId, projectId,
             sectionId: section?.id ?? null, createdAt: deps.clock.now().toISOString(),
           });
@@ -150,5 +201,5 @@ export function taskPlacementOperations(runtime: WorkRuntime) {
     );
   }
 
-  return { changeTaskPlacement, listPlacements };
+  return { changeTaskPlacement, listPlacements, listMemberships, searchScope };
 }

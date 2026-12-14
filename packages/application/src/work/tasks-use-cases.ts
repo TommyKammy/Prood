@@ -212,6 +212,7 @@ export function createTaskUseCases(
     }
     const readableIds = new Set(readableProjects.map((p) => p.id));
 
+    let scope: Awaited<ReturnType<typeof placements.searchScope>> | undefined;
     let allowedProjects = readableProjects;
     if (input.projectRef !== undefined && input.projectRef.trim() !== "") {
       const scopedProject = await resolveProjectRefInTx(
@@ -234,7 +235,9 @@ export function createTaskUseCases(
         });
         return fail(404, "NOT_FOUND", "error.notFound");
       }
-      allowedProjects = [scopedProject];
+      scope = await placements.searchScope(repos, actor, scopedProject);
+      const ids = scope.projects;
+      allowedProjects = readableProjects.filter(p => ids.has(p.id));
     }
 
     const allowedProjectMap = new Map<ProjectId, ProjectRecord>(
@@ -260,7 +263,7 @@ export function createTaskUseCases(
       const candidate = await repos.tasks.findById(input.trimmedQuery);
       if (candidate && candidate.workspaceId === workspaceId) {
         const resolved = await resolveTaskEffectiveProject(repos, candidate);
-        if (resolved && allowedProjectMap.has(resolved.project.id)) {
+        if (resolved && allowedProjectMap.has(resolved.project.id) && (!scope || scope.includes(candidate.id, resolved.project.id))) {
           exactEntry = {
             task: candidate,
             effectiveProjectId: resolved.project.id,
@@ -280,7 +283,7 @@ export function createTaskUseCases(
           const candidate = await repos.tasks.findById(candidateId);
           if (candidate && candidate.workspaceId === workspaceId) {
             const resolved = await resolveTaskEffectiveProject(repos, candidate);
-            if (resolved && allowedProjectMap.has(resolved.project.id)) {
+            if (resolved && allowedProjectMap.has(resolved.project.id) && (!scope || scope.includes(candidate.id, resolved.project.id))) {
               exactEntry = {
                 task: candidate,
                 effectiveProjectId: resolved.project.id,
@@ -311,6 +314,7 @@ export function createTaskUseCases(
       const textCandidates = await repos.tasks.searchInWorkspace({
         workspaceId,
         allowedProjectIds,
+        placementScope: scope?.placementScope,
         query: input.trimmedQuery,
         limit: pageSize,
         ...(cursor ? { before: cursor } : {}),
@@ -339,7 +343,7 @@ export function createTaskUseCases(
             : null;
           resolvedProjectCache.set(candidate.id, effectiveProject);
         }
-        if (!effectiveProject) {
+        if (!effectiveProject || (scope && !scope.includes(candidate.id, effectiveProject.id))) {
           continue;
         }
         selected.push({
@@ -1262,6 +1266,7 @@ export function createTaskUseCases(
     actor: AuditActorContext,
     project: ProjectRecord,
     rawFilter: RawTaskFilterInput,
+    includePlacements = false,
   ): Promise<WorkUseCaseResult<TaskListResponse>> {
     const settings = await repos.workspaceSettings.findByWorkspaceId(
       project.workspaceId,
@@ -1320,10 +1325,13 @@ export function createTaskUseCases(
       ),
     ]);
 
+    const links = includePlacements
+      ? await placements.listPlacements(repos, actor, project, filterWithCustomFields) : [];
     return {
       ok: true,
       data: {
         contractVersion: CONTRACT_VERSION,
+        ...(links.length ? { placements: links } : {}),
         tasks: filteredTasks.map((t) =>
           toTaskDto(
             t,
@@ -1374,7 +1382,7 @@ export function createTaskUseCases(
     async getTask(
       actor: AuditActorContext,
       taskRef: string,
-      options?: { workspaceId?: WorkspaceId },
+      options?: { workspaceId?: WorkspaceId; includeMemberships?: boolean },
     ): Promise<WorkUseCaseResult<TaskResponse>> {
       return trackedUow.run(async (repos) => {
         const resolvedRef = await resolveTaskRefInTx<TaskResponse>(
@@ -1466,6 +1474,10 @@ export function createTaskUseCases(
           ok: true,
           data: {
             contractVersion: CONTRACT_VERSION,
+            ...(options?.includeMemberships && !task.parentTaskId ? {
+              memberships: await placements.listMemberships(repos, actor, effectiveProject,
+                { taskId: task.id, version: task.version }),
+            } : {}),
             task: toTaskDto(
               task,
               effectiveProject.id,
@@ -1535,6 +1547,7 @@ export function createTaskUseCases(
             actor,
             project,
             rawFilter,
+            options?.includePlacements,
           );
         }
 

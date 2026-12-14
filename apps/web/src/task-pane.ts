@@ -4,6 +4,7 @@ import type {
   ProjectDto,
   RealtimeChangeEventDto,
   TaskDto,
+  TaskMembershipDto,
 } from "@prood/contracts";
 import {
   isTaskKind,
@@ -178,8 +179,10 @@ export class TaskPaneController {
   private pendingRealtimeEvents: RealtimeChangeEventDto[] = [];
   private pendingSyncAfterLoad = false;
   private draftDirty = false;
+  private memberships: TaskMembershipDto[] = [];
   private editSeq = 0;
   private syncSeq = 0;
+  private membershipSeq = 0;
   private customFieldsSyncSeq = 0;
   private remoteUpdate = false;
   private deleted = false;
@@ -360,6 +363,7 @@ export class TaskPaneController {
       return;
     }
     const seq = ++this.syncSeq;
+    const membershipSeq = ++this.membershipSeq;
     const res = await getTask(this.opts.taskId);
     if (this.destroyed || !this.state || seq !== this.syncSeq) return;
     if (!res.ok) {
@@ -369,6 +373,7 @@ export class TaskPaneController {
       }
       return;
     }
+    if (membershipSeq === this.membershipSeq) this.updateMemberships(res.data.memberships ?? []);
     const subtasksTriggered = this.applyReconciledTask(res.data.task);
     if (!subtasksTriggered && !this.destroyed && !this.deleted) {
       void this.subtasksSection.load();
@@ -548,6 +553,8 @@ export class TaskPaneController {
       this.recurrenceSection.resetDraft();
     }
     if (changed) {
+      this.memberships = [];
+      ++this.membershipSeq;
       this.subtasksSection.resetForProjectChange();
     }
     return { ok: true, changed };
@@ -748,6 +755,7 @@ export class TaskPaneController {
     }
     this.syncSeq += 1;
     this.recordObservedTask(res.data.task);
+    this.memberships = res.data.memberships ?? [];
     this.state = initialTaskPaneState(res.data.task);
     this.renderForm();
     void this.subtasksSection.load();
@@ -2014,6 +2022,7 @@ export class TaskPaneController {
         fieldGroup("prood-task-pane-status", this.t("taskPane.status"), status),
         fieldGroup("prood-task-pane-section", this.t("taskPane.section"), section),
       ),
+      this.renderMemberships(task),
       fieldGroup("prood-task-pane-description", this.t("taskPane.description"), description, "prood-field prood-pane-description"),
       typeof location !== "undefined" && task.description?.startsWith(location.origin + "/?workspace=") ?
         el("a", { text: this.t("personal.source"), attrs: {
@@ -2162,8 +2171,68 @@ export class TaskPaneController {
     this.ensureSectionsLoaded();
   }
 
-  private openPlacementDialog(task: TaskDto): void {
+  private visibleMemberships() {
+    const available = new Set(this.getAvailableProjects().filter(p => !p.deletedAt && !p.archivedAt).map(p => p.id));
+    return this.memberships.filter(m => available.has(m.projectId));
+  }
+
+  private moveWarning(): string {
+    return [this.t("placement.moveWarning"), ...this.visibleMemberships().map(m => m.projectName)].join(" · ");
+  }
+
+  private updateMemberships(items: TaskMembershipDto[]): void {
+    if (!this.state || this.destroyed) return;
+    const prior = this.element.querySelector("[data-memberships]");
+    const focused = prior?.contains(document.activeElement) && document.activeElement instanceof HTMLElement
+      ? document.activeElement : null;
+    this.memberships = items;
+    const current = this.renderMemberships(this.state.task);
+    prior?.replaceWith(current);
+    if (focused) {
+      const id = focused.dataset.membershipEdit;
+      const edit = id && current.querySelector<HTMLButtonElement>(`[data-membership-edit="${id}"]`);
+      (edit || current.querySelector<HTMLButtonElement>("[data-membership-add]"))?.focus({ preventScroll: true });
+    }
+    const warning = this.element.querySelector("[data-move-warning]");
+    if (warning) warning.textContent = this.moveWarning();
+  }
+
+  async refreshMemberships(): Promise<void> {
+    if (!this.state || this.deleted || this.destroyed) return;
+    const seq = ++this.membershipSeq;
+    const result = await getTask(this.opts.taskId);
+    if (seq !== this.membershipSeq || this.destroyed) return;
+    this.updateMemberships(result.ok && result.data.task.effectiveProjectId === this.project.id
+      ? result.data.memberships ?? [] : []);
+  }
+
+  private renderMemberships(task: TaskDto): HTMLElement {
+    const editable = this.canWrite && !this.deleted && !task.parentTaskId && !this.moving;
+    const row = (name: string, info: string, action?: HTMLElement) =>
+      el("div", { cls: "prood-membership" }, el("span", { text: name }),
+        el("span", { cls: "prood-count", text: info }), action ?? null);
+    return el("section", { cls: "prood-memberships", attrs: { "data-memberships": true } },
+      row(this.t("placement.projects"), "", editable ? el("button", {
+        type: "button", cls: "prood-btn-secondary prood-btn-compact", text: "+",
+        attrs: { "aria-label": this.t("placement.addTo"), "data-membership-add": true },
+        on: { click: () => this.openPlacementDialog(this.state!.task) },
+      }) : undefined),
+      row(this.project.name, this.t("placement.primary")),
+      task.parentTaskId && el("small", { cls: "prood-count", text: this.t("placement.child") }),
+      ...this.visibleMemberships().map(m => row(m.projectName, m.sectionName ?? this.t("sections.noSection"),
+        editable && m.canEdit ? el("button", {
+          type: "button", cls: "prood-btn-secondary prood-btn-compact", text: "⋯",
+          attrs: { "aria-label": m.projectName + " · " + this.t("placement.edit"), "data-membership-edit": m.projectId },
+          on: { click: () => this.openPlacementDialog(this.state!.task, m) },
+        }) : undefined)),
+    );
+  }
+
+  private openPlacementDialog(task: TaskDto, editing?: TaskMembershipDto): void {
+    if (this.saving || this.deleted || !this.canWrite) return;
+    const existing = new Set(this.visibleMemberships().map(m => m.projectId));
     const candidates = this.getAvailableProjects().filter((p) =>
+      (editing ? p.id === editing.projectId : !existing.has(p.id)) &&
       p.id !== task.effectiveProjectId && !p.archivedAt && !p.deletedAt && canWriteProject(p));
     const dialog = el("dialog", {
       cls: "prood-project-dialog",
@@ -2176,7 +2245,7 @@ export class TaskPaneController {
     const section = el("select", { id: "placement-section", cls: "prood-select", disabled: true });
     const error = el("div", { attrs: { role: "alert" }, cls: "prood-error" });
     const add = el("button", {
-      type: "submit", cls: "prood-btn prood-btn-primary", disabled: true, text: this.t("placement.add"),
+      type: "submit", cls: "prood-btn prood-btn-primary", disabled: true, text: this.t(editing ? "action.save" : "placement.add"),
     });
     const cancel = el("button", {
       cls: "prood-btn-secondary", text: this.t("action.cancel"), on: { click: () => dialog.close() },
@@ -2197,6 +2266,7 @@ export class TaskPaneController {
         return;
       }
       section.append(...res.data.sections.map((s) => el("option", { val: s.id, text: s.name })));
+      if (editing) section.value = editing.sectionId ?? "";
       section.disabled = !res.data.sections.length;
       add.disabled = false;
     });
@@ -2205,37 +2275,70 @@ export class TaskPaneController {
       candidates.length > 0 && fieldGroup(project.id, this.t("taskPane.selectProject"), project),
       candidates.length > 0 && fieldGroup(section.id, this.t("taskPane.section"), section),
       error,
+      editing && el("button", {
+        type: "button", cls: "prood-btn-secondary", text: this.t("placement.remove"),
+        attrs: { "data-membership-remove": true },
+        on: { click: async (event) => {
+          if (cancel.disabled || this.deleted || !this.canWrite || this.saving) return;
+          const remove = event.currentTarget as HTMLButtonElement;
+          remove.disabled = cancel.disabled = add.disabled = section.disabled = true;
+          ++seq;
+          const result = await changeTaskPlacement(task.id, { action: "remove",
+            projectId: editing.projectId, createdAt: editing.createdAt, expectedVersion: task.version });
+          if (!dialog.open) return;
+          if (!result.ok) {
+            error.textContent = this.t(result.code === "VERSION_CONFLICT" ? "error.conflict" : "error.generic");
+            cancel.disabled = false;
+            return;
+          }
+          dialog.close();
+          await this.refreshMemberships();
+          this.opts.onMembershipChanged?.(editing.projectId);
+        } },
+      }),
       el("div", { cls: "prood-actions" }, cancel, candidates.length > 0 && add),
     );
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
-      if (!project.value || add.disabled) return;
+      if (!project.value || add.disabled || this.deleted || !this.canWrite || this.saving) return;
       project.disabled = section.disabled = add.disabled = cancel.disabled = true;
       const res = await changeTaskPlacement(task.id, {
-        action: "add", projectId: project.value as ProjectId,
+        ...(editing ? { action: "section" as const, createdAt: editing.createdAt,
+          previousSectionId: editing.sectionId } : { action: "add" as const }),
+        projectId: project.value as ProjectId,
         sectionId: (section.value || null) as SectionId | null, expectedVersion: task.version,
       });
       if (!dialog.open || !dialog.isConnected) return;
       if (!res.ok) {
-        cancel.disabled = project.disabled = false;
+        cancel.disabled = false;
+        project.disabled = !!editing;
         section.disabled = section.options.length <= 1;
         add.disabled = res.code === "VERSION_CONFLICT";
         error.textContent = this.t(res.code === "VERSION_CONFLICT" ? "error.conflict" : "error.generic");
         return;
       }
       dialog.close();
-      this.notice = this.t(res.data.changed ? "placement.added" : "placement.already");
+      await this.refreshMemberships();
+      this.opts.onMembershipChanged?.(project.value as ProjectId);
+      this.notice = this.t(editing ? "placement.updated" : res.data.changed ? "placement.added" : "placement.already");
       this.renderBanners();
     });
+    const trigger = document.activeElement;
     dialog.addEventListener("cancel", (e) => { if (cancel.disabled) e.preventDefault(); });
     dialog.addEventListener("close", () => {
       dialog.remove();
-      this.element.querySelector<HTMLButtonElement>("[data-task-pane-more]")?.focus();
+      if (trigger instanceof HTMLElement && trigger.isConnected && !trigger.closest("[hidden]")) trigger.focus();
+      else this.element.querySelector<HTMLButtonElement>("[data-membership-add]")?.focus();
     }, { once: true });
-    dialog.append(el("h2", { id: "placement-heading", text: this.t("placement.addTo") }), form);
+    dialog.append(el("h2", { id: "placement-heading", text: this.t(editing ? "placement.edit" : "placement.addTo") }), form);
     this.element.append(dialog);
     dialog.showModal();
-    project.focus();
+    if (editing) {
+      project.value = editing.projectId;
+      project.disabled = true;
+      project.dispatchEvent(new Event("change"));
+      cancel.focus();
+    } else project.focus();
   }
 
   private renderMoveForm(): HTMLFormElement {
@@ -2263,6 +2366,19 @@ export class TaskPaneController {
       attrs: { "data-task-pane-move-submit": true },
       text: this.moving ? this.t("taskPane.moving") : this.t("taskPane.move"),
     });
+    const warning = el("div", { cls: "prood-move-warning", attrs: { role: "status", "data-move-warning": true },
+      text: this.moveWarning() });
+    const cancel = el("button", { type: "button", cls: "prood-btn-secondary prood-btn-compact",
+      text: this.t("action.cancel"), on: { click: () => {
+        select.value = "";
+        warning.hidden = cancel.hidden = true;
+        select.focus();
+      } } });
+    warning.hidden = cancel.hidden = true;
+    select.addEventListener("change", () => {
+      warning.hidden = cancel.hidden = !select.value;
+      if (select.value) void this.refreshMemberships();
+    });
     return el(
       "form",
       {
@@ -2282,7 +2398,7 @@ export class TaskPaneController {
         this.t("taskPane.moveTo"),
         select,
       ),
-      button,
+      warning, cancel, button,
     );
   }
 
@@ -2557,6 +2673,7 @@ export class TaskPaneController {
     if (this.destroyed || this.deleted || this.reloading) return;
     this.reloading = true;
     const reloadEditSeq = this.editSeq;
+    const membershipSeq = ++this.membershipSeq;
     const res = await getTask(this.opts.taskId);
     this.reloading = false;
     if (this.destroyed || this.deleted) return;
@@ -2576,6 +2693,7 @@ export class TaskPaneController {
     this.syncSeq += 1;
     this.recordObservedTask(res.data.task);
     const effectiveTask = this.newestKnownTask(res.data.task);
+    if (membershipSeq === this.membershipSeq) this.memberships = res.data.memberships ?? [];
     const prevProjectId = this.state?.task.effectiveProjectId ?? null;
     const moved =
       prevProjectId !== null &&

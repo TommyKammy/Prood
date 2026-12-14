@@ -733,7 +733,17 @@ export interface TaskSearchResponse {
   items: TaskSearchItemDto[];
 }
 
+export interface TaskMembershipDto {
+  projectId: ProjectId;
+  projectName: string;
+  sectionId: SectionId | null;
+  sectionName: string | null;
+  createdAt: string;
+  canEdit: boolean;
+}
+
 export interface TaskResponse {
+  memberships?: TaskMembershipDto[];
   contractVersion: typeof CONTRACT_VERSION;
   task: TaskDto;
   idempotentReplay?: boolean;
@@ -741,6 +751,11 @@ export interface TaskResponse {
 }
 
 export interface TaskPlacementDto {
+  taskKind: TaskKind;
+  assigneeId: UserId | null;
+  assigneeDisplayName: string | null;
+  startOn: string | null;
+  dueOn: string | null;
   taskId: TaskPublicId;
   title: string;
   completed: boolean;
@@ -758,6 +773,7 @@ export type ChangeTaskPlacementRequest = {
   expectedVersion: number;
 } & (
   | { action: "add"; sectionId: SectionId | null }
+  | { action: "section"; sectionId: SectionId | null; previousSectionId: SectionId | null; createdAt: string }
   | { action: "remove"; createdAt: string }
 );
 

@@ -958,12 +958,14 @@ export const getWorkspaceWorkload = (
     portfolioId?: PortfolioId;
     period?: WorkloadPeriod;
     detailUserId?: UserId;
+    detailGroup?: "unassigned" | "previous";
     asOfDate?: string;
     includeSubtasks?: boolean;
   },
 ) => {
   const qs = new URLSearchParams();
   if (params?.period) qs.set("period", params.period);
+  if (params?.detailGroup) qs.set("detailGroup", params.detailGroup);
   if (params?.detailUserId) qs.set("detailUserId", params.detailUserId);
   if (params?.portfolioId) qs.set("portfolioId", params.portfolioId);
   if (params?.asOfDate) qs.set("asOfDate", params.asOfDate);

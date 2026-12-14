@@ -322,6 +322,7 @@ export function registerWorkRoutes(
       return actorResult.response;
     }
     const result = await workUseCases!.getTask(actorResult.actor, taskRef, {
+      includeMemberships: true,
       ...(resolvedWs.workspaceId ? { workspaceId: resolvedWs.workspaceId } : {}),
     });
     return sendWorkResult(c, result);

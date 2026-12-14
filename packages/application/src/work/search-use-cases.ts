@@ -36,6 +36,7 @@ import {
   resolveActorProjectRole,
   resolveTaskEffectiveProject,
 } from "../work-helpers.js";
+import { taskPlacementOperations } from "./task-placements.js";
 import type { WorkRuntime } from "./shared.js";
 import { fail, type WorkUseCaseResult } from "./shared.js";
 
@@ -298,10 +299,13 @@ export function createSearchUseCases(runtime: WorkRuntime) {
         const workspaceRootOnly = projectFilter === null;
         const accessKitActive = isAccessKitActive();
         const queryNorm = normalizeSearchText(trimmedQuery);
+        // Scope only tasks, never notes or projects from the source project.
+        const scope = scopedProject && includeTasks
+          ? await taskPlacementOperations(runtime).searchScope(repos, actor, scopedProject) : null;
         const searchableProjectIds = workspaceRootOnly
           ? []
           : scopedProject !== null
-            ? [scopedProject.id]
+            ? scope ? [...scope.projects] : [scopedProject.id]
             : readableProjects.map((entry) => entry.project.id);
         const activeNamespaces =
           searchableProjectIds.length > 0
@@ -354,7 +358,7 @@ export function createSearchUseCases(runtime: WorkRuntime) {
           if (!entry) {
             return null;
           }
-          if (scopedProject && entry.project.id !== scopedProject.id) {
+          if (scope && !scope.includes(task.id, entry.project.id)) {
             return null;
           }
           if (completion) {
@@ -484,6 +488,7 @@ export function createSearchUseCases(runtime: WorkRuntime) {
             const tasks = await repos.tasks.searchInWorkspace({
               workspaceId,
               allowedProjectIds: searchableProjectIds,
+              placementScope: scope?.placementScope,
               query: trimmedQuery,
               limit: pageSize,
               orderByMatchRank: true,
@@ -535,7 +540,7 @@ export function createSearchUseCases(runtime: WorkRuntime) {
           while (visibleNotes < limit) {
             const notes = await repos.notes.searchVisible({
               workspaceId,
-              allowedProjectIds: searchableProjectIds,
+              allowedProjectIds: scopedProject ? [scopedProject.id] : searchableProjectIds,
               ...(workspaceRootOnly
                 ? { projectId: null }
                 : scopedProject

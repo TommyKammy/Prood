@@ -1387,7 +1387,14 @@ export interface TaskPlacementRecord {
 }
 
 export interface TaskRepository {
-  listPlacements(projectId: ProjectId): Promise<Array<TaskPlacementRecord & {
+  listTaskMemberships(taskId: TaskPublicId): Promise<Array<TaskPlacementRecord & { sectionName: string | null }>>;
+  changePlacementSection(taskId: TaskPublicId, projectId: ProjectId, createdAt: string,
+    previous: SectionId | null, next: SectionId | null): Promise<boolean>;
+  listPlacements(projectId: ProjectId, filter?: ResolvedTaskFilter): Promise<Array<TaskPlacementRecord & {
+    taskKind: TaskKind;
+    assigneeId: UserId | null;
+    startOn: string | null;
+    dueOn: string | null;
     title: string;
     completed: boolean;
     version: number;
@@ -1432,6 +1439,7 @@ export interface TaskRepository {
     parentTaskIds: readonly TaskPublicId[],
   ): Promise<TaskRecord[]>;
   searchInWorkspace(input: {
+    placementScope?: ProjectId;
     workspaceId: WorkspaceId;
     allowedProjectIds: readonly ProjectId[];
     query: string;
@@ -3618,8 +3626,8 @@ export interface PortfolioRepository {
   listOpenWorkloadTasks(
     projectIds: readonly ProjectId[],
     filter: ResolvedTaskFilter,
-    userId: UserId,
-  ): Promise<Array<Pick<TaskRecord, "id" | "title" | "dueOn" | "version"> & { projectId: ProjectId }>>;
+    userId: UserId | null,
+  ): Promise<Array<Pick<TaskRecord, "id" | "title" | "dueOn" | "version" | "assigneeId"> & { projectId: ProjectId }>>;
 }
 
 export interface ProjectCycleRecord {

@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import type { ProjectSectionResponse } from "@prood/contracts";
+import type { ProjectSectionResponse, WorkspaceWorkloadResponse } from "@prood/contracts";
 import {
   ADMIN_EMAIL, ADMIN_PASSWORD, api, bootstrapAdmin, createProject, createTask, createWorkspace,
   getTask, startE2EServer,
@@ -12,7 +12,9 @@ test("a linked section opens the original task, shares completion and comments, 
     const ws = await createWorkspace(server, jar, "Placements", "placements");
     const primary = await createProject(server, jar, ws.id, "Product");
     const other = await createProject(server, jar, ws.id, "Delivery");
-    const task = await createTask(server, jar, primary.id, { title: "Confirm rollout" });
+    const { data: { asOfDate } } = await api<WorkspaceWorkloadResponse>(
+      server.baseURL, `/api/v1/workspaces/${ws.id}/workload`, { jar });
+    const task = await createTask(server, jar, primary.id, { title: "Confirm rollout", dueOn: asOfDate });
     const { data: { section } } = await api<ProjectSectionResponse>(
       server.baseURL, `/api/v1/projects/${other.id}/sections`,
       { method: "POST", jar, json: { name: "Release" } },
@@ -34,6 +36,53 @@ test("a linked section opens the original task, shares completion and comments, 
     await page.selectOption("#placement-section", section.id);
     await page.click("[data-placement-dialog] button[type=submit]");
     await expect(page.locator("[data-placement-dialog]")).toHaveCount(0);
+    const memberships = page.locator("[data-memberships]");
+    await expect(memberships).toContainText("Release");
+    await memberships.locator("[data-membership-add]").click();
+    await expect(page.locator(`#placement-project option[value="${other.id}"]`)).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    for (const next of ["", section.id]) {
+      await memberships.locator("[data-membership-edit]").click();
+      await expect(page.locator("#placement-section")).toBeEnabled();
+      await page.selectOption("#placement-section", next);
+      await page.click("[data-placement-dialog] button[type=submit]");
+      await expect(memberships).toContainText(next ? "Release" : "No section");
+    }
+    await page.locator("[data-pane-group=fields] > summary").click();
+    await page.selectOption("[data-task-pane-move-project]", other.id);
+    await expect(page.locator("[data-move-warning]")).toContainText("Delivery");
+    await page.locator("[data-task-pane-move-form] button[type=button]").click();
+    await expect(page.locator("[data-move-warning]")).toBeHidden();
+    const url = server.baseURL + "/?workspace=" + ws.id + "&project=" + other.id + "&completion=incomplete&view=";
+    for (const view of ["board", "timeline", "calendar"]) {
+      await page.goto(url + view);
+      const button = page.locator(`button[data-placement="${task.id}"]`).first();
+      await expect(button).toBeVisible();
+      await expect(button).not.toHaveAttribute("draggable", "true");
+      if (view === "timeline") await expect(page.locator(`[data-timeline-bar="${task.id}"]`)).toHaveAttribute("data-due-on", asOfDate);
+      if (view === "calendar") await expect(button).toHaveAttribute("data-calendar-task-day", asOfDate);
+      await button.click();
+      await expect(page.locator("[data-task-pane-title]")).toHaveValue(task.title);
+    }
+    await page.goto(url + "list");
+    await expect(linked.locator('[data-list-col="dueOn"]')).toHaveText(asOfDate);
+    await expect(page.locator("[data-task-count]")).toHaveAttribute("data-task-count", "1");
+    await page.keyboard.press("Control+k");
+    const input = page.locator("[data-search-input]");
+    await input.fill("Confirm rollout");
+    await page.click(".prood-search-details summary");
+    await page.selectOption("[data-search-project]", other.id);
+    await page.fill("[data-search-name]", "Delivery check");
+    await page.click("[data-save-search]");
+    await input.press("Escape");
+    await page.reload();
+    await expect(linked).toBeVisible();
+    await page.keyboard.press("Control+k");
+    await page.click("[data-search-saved]");
+    await expect(page.locator("[data-search-project]")).toHaveValue(other.id);
+    await expect(page.locator("[data-search-result-id]")).toHaveCount(1);
+    await page.locator(`[data-search-select="${task.id}"]`).click();
+    await expect(page.locator("[data-task-pane-title]")).toHaveValue(task.title);
     await open(other.id);
     await expect(linked).toContainText("Product");
     await expect(original).toHaveCount(0);
@@ -60,6 +109,16 @@ test("a linked section opens the original task, shares completion and comments, 
     await open(primary.id);
     await original.click();
     await expect(timeline.locator("[part~='comment']")).toHaveCount(1);
+    await memberships.locator("[data-membership-add]").click();
+    await page.selectOption("#placement-project", other.id);
+    await page.click("[data-placement-dialog] button[type=submit]");
+    await memberships.locator("[data-membership-edit]").click();
+    await page.click("[data-membership-remove]");
+    await expect(memberships).not.toContainText("Delivery");
+    await expect(page.locator("[data-task-pane-title]")).toHaveValue(task.title);
+    await open(other.id);
+    await expect(page.locator(`[data-list-group="${section.id}"]`)).toBeVisible();
+    await expect(page.locator("[data-placement]")).toHaveCount(0);
   } finally {
     await server.close();
   }

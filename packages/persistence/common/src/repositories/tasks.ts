@@ -163,7 +163,31 @@ function toDashboardLayoutRecord(
 export function createTaskRepositories(ctx: KyselyRepoContext) {
   const { executor, mapError, assertActive, driver } = ctx;
   const tasks: TaskRepository = {
-    async listPlacements(projectId) {
+    async listTaskMemberships(taskId) {
+      const rows = await runQuery(() => executor.selectFrom("task_project_placements as p")
+        .leftJoin("project_sections as s", join => join.onRef("s.id", "=", "p.section_id")
+          .onRef("s.project_id", "=", "p.project_id").on("s.deleted_at", "is", null))
+        .select(["p.project_id", "p.source_project_id", "p.created_at", "s.id as section_id", "s.name"])
+        .where("p.task_id", "=", taskId).orderBy("p.created_at").orderBy("p.project_id").execute(),
+        mapError, assertActive);
+      return rows.map(row => ({
+        taskId, projectId: row.project_id as ProjectId, sourceProjectId: row.source_project_id as ProjectId,
+        sectionId: row.section_id as SectionId | null, sectionName: row.name, createdAt: row.created_at,
+      }));
+    },
+    async changePlacementSection(taskId, projectId, createdAt, previous, next) {
+      const result = await runQuery(() => executor.updateTable("task_project_placements")
+        .set({ section_id: next }).where("task_id", "=", taskId).where("project_id", "=", projectId)
+        .where("created_at", "=", createdAt)
+        .where(eb => previous ? eb("section_id", "=", previous) : eb.or([
+          eb("section_id", "is", null),
+          eb("section_id", "in", eb.selectFrom("project_sections").select("id")
+            .where("project_id", "=", projectId).where("deleted_at", "is not", null)),
+        ]))
+        .returning("task_id").executeTakeFirst(), mapError, assertActive);
+      return Boolean(result);
+    },
+    async listPlacements(projectId, filter) {
       const rows = await runQuery(() => executor
         .selectFrom("task_project_placements as p")
         .innerJoin("tasks", "tasks.id", "p.task_id")
@@ -173,7 +197,9 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
           .onRef("s.project_id", "=", "p.project_id")
           .on("s.deleted_at", "is", null))
         .select(["p.task_id", "p.source_project_id", "p.created_at", "s.id as section_id",
+          "tasks.assignee_id", "tasks.start_on", "tasks.due_on", "tasks.task_kind",
           "tasks.title", "tasks.version", buildTaskCompletionCaseSql().as("completed")])
+        .$if(!!filter, q => q.where(buildTaskFilterCondition(filter!, driver, "s.id")))
         .where("p.project_id", "=", projectId)
         .whereRef("tasks.project_id", "=", "p.source_project_id")
         .where("tasks.parent_task_id", "is", null)
@@ -186,6 +212,10 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
         sectionId: row.section_id as SectionId | null,
         createdAt: row.created_at,
         title: row.title,
+        assigneeId: row.assignee_id as UserId | null,
+        taskKind: row.task_kind === "milestone" ? "milestone" as const : "task" as const,
+        startOn: row.start_on,
+        dueOn: row.due_on,
         completed: Number(row.completed) === 1,
         version: Number(row.version),
       }));
@@ -599,6 +629,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
     },
 
     async searchInWorkspace(input: {
+      placementScope?: ProjectId;
       workspaceId: WorkspaceId;
       allowedProjectIds: readonly ProjectId[];
       query: string;
@@ -648,6 +679,14 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
                       ])
                     : eb("project_id", "in", chunk),
                 );
+              if (input.placementScope) {
+                const target = input.placementScope;
+                queryBuilder = queryBuilder.where(eb => eb.or([
+                  eb("tasks.project_id", "=", target), eb("tasks.project_id", "is", null),
+                  eb.exists(eb.selectFrom("task_project_placements as link").select("link.task_id")
+                    .whereRef("link.task_id", "=", "tasks.id").where("link.project_id", "=", target)),
+                ]));
+              }
               if (search !== null) {
                 if (search.ftsMatch !== null) {
                   queryBuilder = queryBuilder.where(

@@ -262,6 +262,7 @@ export function buildSyncedUrlHref(
     projectId: ProjectId | null;
     view: ShellView;
     customViewTabId: ProjectViewTabId | null;
+    workload?: string | null;
     taskId: TaskPublicId | null;
     filters: TaskFilterState;
   },
@@ -271,6 +272,8 @@ export function buildSyncedUrlHref(
   if (state.projectId) params.set("project", state.projectId);
   else params.delete("project");
   params.set("view", state.view);
+  if (state.view !== "portfolios" || state.workload === null) params.delete("workload");
+  else if (state.workload) params.set("workload", state.workload);
   if (state.customViewTabId) {
     params.set("viewTab", state.customViewTabId);
   } else {

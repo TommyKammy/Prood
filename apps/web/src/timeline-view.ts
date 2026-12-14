@@ -1,7 +1,7 @@
 import { copyTextToClipboard } from "./clipboard.js";
 import { projectCompletion } from "./task-completion.js";
 import { renderTimelineTools, sectionControl } from "./timeline-tools.js";
-import type { CustomFieldDefinitionDto, ProjectDto, ProjectSectionDto, TaskDto } from "@prood/contracts";
+import type { CustomFieldDefinitionDto, ProjectDto, ProjectSectionDto, TaskPlacementDto, TaskDto } from "@prood/contracts";
 import type { TaskPublicId } from "@prood/domain";
 import { el } from "./dom.js";
 import type { I18nInstance, MessageKey } from "./i18n/messages.js";
@@ -18,6 +18,7 @@ export interface ScheduleViewOptions {
   mode: ScheduleViewMode;
   project: ProjectDto;
   tasks: readonly TaskDto[];
+  placements?: readonly TaskPlacementDto[];
   sections?: ProjectSectionDto[];
   customFields?: CustomFieldDefinitionDto[];
   timelinePreferenceKey?: string;
@@ -142,6 +143,7 @@ export function renderTimelineView(options: ScheduleViewOptions): HTMLElement {
     mode: options.mode,
     project: options.project,
     tasks: options.tasks,
+    placements: options.placements,
     workspaceTimezone: options.workspaceTimezone,
     canWrite: options.canWrite,
     locale: options.i18n.getLocale(),

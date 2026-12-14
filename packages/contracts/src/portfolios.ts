@@ -119,6 +119,8 @@ export interface WorkloadTaskDto {
 
 export interface WorkspaceWorkloadResponse {
   period: WorkloadPeriod;
+  previousOpenTasks?: number;
+  groupDetail?: { group: "unassigned" | "previous"; tasks: WorkloadTaskDto[] };
   /** Only supplied for a requested member. Aggregate permission alone does not grant task listing. */
   detail?: { userId: UserId; tasks: WorkloadTaskDto[] };
   contractVersion: typeof CONTRACT_VERSION;

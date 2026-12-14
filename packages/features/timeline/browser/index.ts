@@ -8,6 +8,7 @@ import type {
   TaskDependencyResponse,
   CreateTaskDependencyRequest,
   TaskDto,
+  TaskPlacementDto,
   TaskResponse,
 } from "@prood/contracts";
 import { TimelineCellComposer, type CellTask } from "./cell-composer.js";
@@ -66,6 +67,7 @@ export interface ScheduleViewOptions extends TimelineActions {
   mode: ScheduleViewMode;
   project: ProjectDto;
   tasks: readonly TaskDto[];
+  placements?: readonly TaskPlacementDto[];
   workspaceTimezone: string;
   canWrite: boolean;
   locale: LocaleCode;
@@ -336,7 +338,7 @@ export function createScheduleView(
     const todayDay = isoDateToDayNumber(currentTodayIso());
     let minDay = todayDay - 14;
     let maxDay = todayDay + 45;
-    for (const task of opts.tasks) {
+    for (const task of [...opts.tasks, ...(opts.placements ?? [])]) {
       const span = resolveTaskSpanDays(task);
       if (!span) continue;
       if (span.startDay - 7 < minDay) minDay = span.startDay - 7;
@@ -353,7 +355,7 @@ export function createScheduleView(
     }
     windowStartDay = startDay;
     windowSpanDays = spanDays;
-    if (opts.tasks.length > 0) {
+    if (opts.tasks.length || opts.placements?.length) {
       windowFittedForProject = true;
     }
   }
@@ -911,7 +913,7 @@ export function createScheduleView(
     // Body
     bodyHost.replaceChildren();
     const canCreate = opts.canWrite && !!opts.onCreateTask;
-    if (opts.tasks.length === 0 && !canCreate) {
+    if (!opts.tasks.length && !opts.placements?.length && !canCreate) {
       bodyHost.append(el("div", "prood-empty", opts.t("schedule.emptyTasks")));
       return;
     }
@@ -965,7 +967,8 @@ export function createScheduleView(
     const blankProjectRow = canCreate && !rows.length && groups[0]
       ? { group: groups[0], task: null, depth: 0, childCount: 0 } : null;
     if (blankProjectRow) rows.push(blankProjectRow);
-    lanes.style.height = `${rows.length * ROW_HEIGHT}px`;
+    const linked = opts.placements ?? [];
+    lanes.style.height = `${(rows.length + linked.length) * ROW_HEIGHT}px`;
 
     function paintToday() {
       if (todayDay < windowStartDay || todayDay >= windowStartDay + dayCount) return;
@@ -1524,6 +1527,36 @@ export function createScheduleView(
       for (const { task, index } of packed?.tray ?? []) surfaces.set(task.id, index);
     }
     placeTracks();
+    // Separate lanes keep links out of tree moves, bulk shifts, dependency
+    // editing, compact packing and the empty-cell task composer.
+    for (const [i, link] of linked.entries()) {
+      const span = resolveTaskSpanDays(link);
+      const row = el("div", "prood-timeline-rail-row");
+      const label = linkedButton(link, "prood-timeline-rail-btn");
+      label.dataset.timelineTask = link.taskId;
+      row.dataset.timelineRow = link.taskId;
+      row.append(label);
+      rail.append(row);
+      const lane = el("div", "prood-timeline-lane-row");
+      lane.dataset.timelineLane = link.taskId;
+      lane.style.height = ROW_HEIGHT + "px";
+      lane.style.top = (rows.length + i) * ROW_HEIGHT + "px";
+      lanes.append(lane);
+      if (!span) {
+        lane.append(el("span", "prood-count", opts.t("placement.missing")));
+        continue;
+      }
+      const bar = linkedButton(link, "prood-timeline-bar");
+      bar.dataset.timelineTone = "neutral";
+      bar.dataset.timelineBar = link.taskId;
+      bar.dataset.startOn = link.startOn ?? "";
+      bar.dataset.dueOn = link.dueOn ?? "";
+      lane.append(bar);
+      positionBars.push(() => {
+        bar.style.left = (span.startDay - windowStartDay) * pxPerDay + "px";
+        bar.style.width = Math.max(8, span.durationDays * pxPerDay - 2) + "px";
+      });
+    }
     for (const position of positionBars) position();
 
     for (const id of selectedBars) if (!barGeometry.has(id)) selectedBars.delete(id);
@@ -1763,7 +1796,7 @@ export function createScheduleView(
     // Only compact zoom can change vertical placement and the order of hit surfaces.
     refreshDates = rescale => {
       if (destroyed) return;
-      if (composer.editing || cancelTimelineDrag || currentTodayIso() !== todayIso) return render();
+      if ((rescale && packed && linked.length) || composer.editing || cancelTimelineDrag || currentTodayIso() !== todayIso) return render();
       const scroll = savedScrollLeft ?? scroller.scrollLeft;
       const focus = rescale ? captureFocus() : null;
       actions?.close();
@@ -1815,6 +1848,16 @@ export function createScheduleView(
       },
       { passive: true },
     );
+  }
+
+  function linkedButton(link: TaskPlacementDto, cls: string) {
+    const label = link.title + " · " + link.sourceProjectName;
+    const button = el("button", cls + " prood-linked-schedule" + (link.completed ? " is-completed" : ""), label);
+    button.type = "button";
+    button.dataset.placement = link.taskId;
+    button.title = [label, link.startOn, link.dueOn].filter(Boolean).join(" · ");
+    button.addEventListener("click", () => opts.onSelectTask(link.taskId));
+    return button;
   }
 
   function renderCalendar(): void {
@@ -1891,6 +1934,18 @@ export function createScheduleView(
     const totalCells = firstWeekday + totalDaysInMonth > 35 ? 42 : 35;
 
     // Index scheduled tasks by day within the visible grid
+    const linkedByDay = new Map<number, TaskPlacementDto[]>();
+    const undated: TaskPlacementDto[] = [];
+    for (const link of opts.placements ?? []) {
+      const span = resolveTaskSpanDays(link);
+      if (!span) { undated.push(link); continue; }
+      const end = Math.min(span.endDay, gridStartDay + totalCells - 1);
+      for (let day = Math.max(gridStartDay, span.startDay); day <= end; day++) {
+        const bucket = linkedByDay.get(day) ?? [];
+        bucket.push(link);
+        linkedByDay.set(day, bucket);
+      }
+    }
     const tasksByDay = new Map<number, TaskDto[]>();
     const unscheduled: TaskDto[] = [];
     for (const task of opts.tasks) {
@@ -2017,23 +2072,34 @@ export function createScheduleView(
         });
         list.append(chip);
       }
+      for (const link of linkedByDay.get(dayNum) ?? []) {
+        const chip = linkedButton(link, "prood-calendar-chip");
+        chip.dataset.calendarTask = link.taskId;
+        chip.dataset.calendarTaskDay = iso;
+        list.append(chip);
+      }
       cell.append(list);
       grid.append(cell);
     }
 
     gridWrap.append(grid);
 
-    if (unscheduled.length > 0) {
+    if (unscheduled.length || undated.length) {
       const tray = el("div", "prood-calendar-unscheduled");
       tray.setAttribute("data-calendar-unscheduled", "true");
       tray.append(
         el(
           "h3",
           "prood-calendar-unscheduled-title",
-          opts.t("calendar.unscheduledCount", { count: unscheduled.length }),
+          opts.t("calendar.unscheduledCount", { count: unscheduled.length + undated.length }),
         ),
       );
       const trayList = el("div", "prood-calendar-unscheduled-list");
+      for (const link of undated) {
+        const chip = linkedButton(link, "prood-calendar-chip");
+        chip.dataset.calendarTask = link.taskId;
+        trayList.append(chip);
+      }
       for (const task of unscheduled) {
         const row = el("div", "prood-calendar-unscheduled-item");
         const btn = el(
@@ -2211,7 +2277,7 @@ export function createScheduleView(
         dependencies = [];
         ensureWindowCoversTasks();
         fetchDependencies(true);
-      } else if (!windowFittedForProject && !userPanned && opts.tasks.length > 0) {
+      } else if (!windowFittedForProject && !userPanned && (opts.tasks.length || opts.placements?.length)) {
         ensureWindowCoversTasks();
         savedScrollLeft = null;
       }

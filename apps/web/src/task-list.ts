@@ -1863,32 +1863,42 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   function placementRow(item: TaskPlacementDto): HTMLTableRowElement {
     const sectionName = layout.groupBy !== "section" && item.sectionId
       ? sectionById.get(item.sectionId)?.name : null;
+    const values: Record<ListDataColumnId, string> = {
+      section: sectionName ?? t("sections.noSection"),
+      status: t(item.completed ? "dashboard.completion.completed" : "dashboard.completion.open"),
+      assignee: item.assigneeDisplayName ?? item.assigneeId ?? t("taskPane.unassigned"),
+      dueOn: item.dueOn ?? "—", startOn: item.startOn ?? "—", progress: "—",
+    };
     return el("tr", { attrs: { "data-placement": item.taskId } },
-      el("td", { attrs: { colspan: colSpan } },
+      el("td", {}), showKeyColumn && el("td", {}),
+      el("td", { cls: "prood-col-title" },
         el("div", { cls: "prood-placement-row" },
           el("button", {
             cls: "prood-portfolios-project-link", text: item.title,
             id: `placement-open-${item.taskId}`,
             on: { click: () => opts.onSelectTask?.(item.taskId) },
           }),
-          el("span", {
+          !orderedDataColumns.includes("status") && el("span", {
             cls: "prood-badge",
             text: t(item.completed ? "dashboard.completion.completed" : "dashboard.completion.open"),
           }),
           el("span", {
             cls: "prood-muted",
-            text: [t("placement.linked"), item.sourceProjectName, sectionName].filter(Boolean).join(" · "),
+            text: [t("placement.primary"), item.sourceProjectName, showSectionColumn ? null : sectionName].filter(Boolean).join(" · "),
           }),
           item.canRemove && canWrite && el("button", {
             cls: "prood-btn-secondary prood-btn-compact",
-            attrs: { "data-placement-remove": item.taskId },
-            text: t("placement.remove"),
+            attrs: { "data-placement-remove": item.taskId, "aria-label": t("placement.remove"), title: t("placement.remove") },
+            text: "×",
             on: { click: () => void runMutation(() => changeTaskPlacement(item.taskId, {
               projectId: project.id, action: "remove", createdAt: item.createdAt, expectedVersion: item.version,
             })) },
           }),
         ),
       ),
+      ...orderedDataColumns.map(col => el("td", {
+        attrs: { "data-list-col": col }, text: values[col],
+      })),
     );
   }
 

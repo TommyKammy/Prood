@@ -923,6 +923,29 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect((await change()).data.changed).toBe(false);
     const result = await list();
     expect(result.tasks).toEqual([]);
+    const scoped = async (jar = admin.jar, query = "Restricted", scope = destination) =>
+      (await reqJson<{ items: { id: string }[] }>(h.app, jar,
+        `/api/v1/workspaces/${wsId}/search?q=${query}&projectId=${scope}&limit=1`)).data.items.map(i => i.id);
+    const legacy = async (query: string) => (await reqJson<TaskSearchResponse>(
+      h.app, admin.jar, `/api/v1/workspaces/${wsId}/tasks/search?q=${query}&projectId=${destination}`,
+    )).data.items.map(row => row.task.id);
+    expect(await legacy("Restricted")).toEqual([task.id]);
+    expect(await legacy(task.id)).toEqual([task.id]);
+    expect(await scoped()).toEqual([task.id]);
+    expect(await scoped(admin.jar, task.id)).toEqual([task.id]);
+    expect(await scoped(admin.jar, "Restricted", source)).toEqual([task.id]);
+    expect(await scoped(member.jar)).toEqual([]);
+    const filtered = async (filter: string) => (await reqJson<TaskListResponse>(
+      h.app, admin.jar, `/api/v1/projects/${destination}/tasks?${filter}`,
+    )).data.placements;
+    expect(await filtered("completion=incomplete&assignee=me&dueBucket=none"))
+      .toMatchObject([{ taskId: task.id, assigneeId: admin.userId, dueOn: null }]);
+    expect(await filtered("completion=completed")).toBeUndefined();
+    expect(await filtered("dueBucket=today")).toBeUndefined();
+    const getMemberships = async () => (await reqJson<TaskResponse>(
+      h.app, admin.jar, `/api/v1/tasks/${task.id}`,
+    )).data.memberships;
+    expect(await getMemberships()).toMatchObject([{ projectId: destination, canEdit: true }]);
     expect(result.placements).toMatchObject([{ taskId: task.id, sourceProjectId: source, canRemove: true }]);
     expect(await workload()).toEqual(before);
     const hidden = await list(member.jar);
@@ -936,6 +959,8 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     );
     expect(search.data.items.map((item) => item.task.id)).toEqual([task.id]);
     denySourceRead = true;
+    expect(await scoped()).toEqual([]);
+    expect(await legacy(task.id)).toEqual([]);
     expect((await list()).placements).toBeUndefined();
     expect((await workload()).detail?.tasks).toEqual([]);
     denySourceRead = false;
@@ -943,6 +968,8 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect((await change(remove, member.jar)).status).toBe(404);
     expect((await change({ ...remove, createdAt: "stale" })).data.changed).toBe(false);
     expect((await change(remove)).data.changed).toBe(true);
+    expect(await scoped()).toEqual([]);
+    expect(await getMemberships()).toEqual([]);
     expect(await taskNotifications()).toEqual(originalNotifications);
     const refreshes = await h.db.kysely.selectFrom("outbox_events")
       .select(["project_id", "target_id", "payload_json"])
@@ -961,6 +988,15 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect((await list()).placements).toBeUndefined();
     expect(await workload()).toEqual(before);
     expect((await change()).data.changed).toBe(true);
+    const section = (await reqJson<{ section: { id: string } }>(
+      h.app, admin.jar, `/api/v1/projects/${destination}/sections`, { method: "POST", body: { name: "Review" } },
+    )).data.section;
+    const update = { action: "section", previousSectionId: null, sectionId: section.id,
+      createdAt: (await getMemberships())![0]!.createdAt };
+    expect((await change(update)).data.changed).toBe(true);
+    expect((await change({ ...update, sectionId: null })).status).toBe(409);
+    expect(await filtered("section=" + section.id)).toMatchObject([{ taskId: task.id }]);
+    expect(await getMemberships()).toMatchObject([{ sectionName: "Review" }]);
     const move = async (projectId: string, expectedVersion: number) => {
       const res = await reqJson<TaskResponse>(h.app, admin.jar, `/api/v1/tasks/${task.id}/move`, {
         method: "POST", body: { projectId, expectedVersion },
@@ -968,6 +1004,27 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       expect(res.status).toBe(200);
       return res.data.task.version;
     };
+    // A visible task does not reveal a private destination to its readers.
+    const publicTask = (await reqJson<TaskResponse>(
+      h.app, admin.jar, `/api/v1/projects/${destination}/tasks`, {
+        method: "POST", body: { title: "Public task" },
+      })).data.task;
+    const privateLink = await reqJson<{ changed: boolean }>(
+      h.app, admin.jar, `/api/v1/tasks/${publicTask.id}/placements`, {
+        method: "POST", body: { action: "add", projectId: source, expectedVersion: publicTask.version },
+      });
+    expect(privateLink.data.changed).toBe(true);
+    const visibleTask = await reqJson<TaskResponse>(h.app, member.jar, `/api/v1/tasks/${publicTask.id}`);
+    expect(visibleTask.status).toBe(200);
+    expect(visibleTask.data.memberships).toEqual([]);
+    expect(JSON.stringify(visibleTask.data)).not.toContain(source);
+
+    // Authorizing one link must not include unrelated tasks from its primary project.
+    const unrelated = await reqJson<TaskResponse>(h.app, admin.jar, `/api/v1/projects/${source}/tasks`, {
+      method: "POST", body: { title: "Another private task" },
+    });
+    expect(await scoped(admin.jar, unrelated.data.task.id)).toEqual([]);
+    expect(await legacy("Another private")).toEqual([]);
     await move(source, await move(destination, task.version));
     expect((await list()).placements).toBeUndefined();
   });
@@ -1014,6 +1071,18 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       expect(data.detail?.tasks.map((task) => task.title)).toEqual(expected);
       expect(data.members[0]?.estimatedHours).toBe(4 * expected.length);
     }
+    await add("Previous Saturday", "2026-12-19");
+    await reqJson<TaskResponse>(h.app, admin.jar, `/api/v1/projects/${project.data.project.id}/tasks`, {
+      method: "POST", body: { title: "Unassigned", dueOn: "2026-12-21" },
+    });
+    const group = async (name: string) => reqJson<WorkspaceWorkloadResponse>(
+      h.app, admin.jar, `${root}/workload?asOfDate=2026-12-23&period=this_week&detailGroup=${name}`);
+    expect((await group("previous")).data).toMatchObject({
+      previousOpenTasks: 1, totalOpenTasks: 3, groupDetail: { tasks: [{ title: "Previous Saturday" }] },
+    });
+    expect((await group("unassigned")).data.groupDetail?.tasks.map(t => t.title)).toEqual(["Unassigned"]);
+    expect((await group("bad")).status).toBe(400);
+    expect((await load("this_week&detailGroup=previous")).status).toBe(400);
     for (const invalid of ["later", "all&period=none", "none&detailUserId=bad"]) {
       expect((await load(invalid)).status).toBe(400);
     }

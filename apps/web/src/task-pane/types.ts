@@ -52,6 +52,7 @@ export interface TaskPaneOptions {
   currentUserId?: UserId | null;
   isWorkspaceAdmin?: boolean;
   onClose: () => void;
+  onMembershipChanged?: (projectId: ProjectId) => void;
   onTaskSaved: (task: TaskDto, moved?: boolean) => void;
   onTaskDeleted: (taskId: TaskPublicId) => void;
   onOpenTask: (taskId: TaskPublicId) => void;

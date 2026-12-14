@@ -4,6 +4,7 @@ import type {
   ProjectSectionDto,
   ProjectViewLayoutDto,
   TaskDto,
+  TaskPlacementDto,
 } from "@prood/contracts";
 import {
   PROJECT_VIEW_SUB_GROUP_BY_VALUES,
@@ -46,6 +47,7 @@ export interface BoardViewOptions {
   projectHeader?: HTMLElement | null;
   project: ProjectDto;
   tasks: TaskDto[];
+  placements?: TaskPlacementDto[];
   parents?: TaskDto[];
   hasUnsavedTask?: (id: TaskPublicId) => boolean;
   customFields?: CustomFieldDefinitionDto[];
@@ -1042,6 +1044,15 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     }
   }
 
+  const links = opts.placements ?? [];
+  function linkedCard(item: TaskPlacementDto) {
+    return el("button", { type: "button", cls: "prood-board-card prood-linked-card",
+      attrs: { "data-placement": item.taskId }, on: { click: () => opts.onSelectTask?.(item.taskId) } },
+      el("strong", { text: item.title }),
+      el("small", { text: [item.sourceProjectName, item.assigneeDisplayName, item.dueOn,
+        t(item.completed ? "dashboard.completion.completed" : "dashboard.completion.open")].filter(Boolean).join(" · ") }));
+  }
+
   function renderColumns(): void {
     const next: HTMLElement[] = [];
     const visibleTaskIds: TaskPublicId[] = [];
@@ -1057,7 +1068,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
             groupBy: "section",
             sortBy: "manual",
             sortDir: "asc",
-            showEmptyGroups: activeShowEmptyGroups,
+            showEmptyGroups: activeShowEmptyGroups || links.length > 0,
           },
           "section",
         ),
@@ -1066,6 +1077,8 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
         opts.workspaceTimezone,
       );
       for (const group of groups) {
+        const linked = links.filter(item => (sections.some(s => s.id === item.sectionId) ? item.sectionId : null) === group.sectionId);
+        if (!activeShowEmptyGroups && !group.tasks.length && !linked.length) continue;
         const sec = group.section;
         const columnTasks = group.tasks;
         const cardsWrap = el("div", { cls: "prood-board-cards" });
@@ -1077,6 +1090,8 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
           visibleTaskIds,
         );
 
+        if (linked.length && !columnTasks.length) cardsWrap.replaceChildren();
+        cardsWrap.append(...linked.map(linkedCard));
         let headTitle: HTMLElement;
         if (canWrite && sec && boardState.renamingSectionId === sec.id) {
           const renameInput = el("input", {
@@ -1253,7 +1268,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
             headTitle,
             el("span", {
               cls: "prood-badge",
-              text: formatTaskCount(columnTasks.length),
+              text: formatTaskCount(columnTasks.length + linked.length),
             }),
             secControls,
           ),
@@ -1402,6 +1417,13 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       }
     }
 
+    if (activeGroupBy !== "section" && links.length) {
+      next.push(el("section", { cls: "prood-board-column", attrs: { "data-board-links": true } },
+        el("header", { cls: "prood-board-column-head" },
+          el("h2", { cls: "prood-view-subtitle", text: t("placement.other") }),
+          el("span", { cls: "prood-badge", text: formatTaskCount(links.length) })),
+        el("div", { cls: "prood-board-cards" }, ...links.map(linkedCard))));
+    }
     columnsWrap.replaceChildren(...next);
     opts.onVisibleTaskIdsChange?.(visibleTaskIds);
   }
@@ -1614,7 +1636,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       opts.projectHeader ?? el("h1", { cls: "prood-view-title", text: project.name }),
       el("p", {
         cls: "prood-count",
-        attrs: { "data-task-count": String(filtered ? opts.tasks.length : boardTasks.length) },
+        attrs: { "data-task-count": String(((filtered ? opts.tasks.length : boardTasks.length) + links.length) + links.length) },
         text: formatTaskCount(filtered ? opts.tasks.length : boardTasks.length),
       }),
       boardToolbar,

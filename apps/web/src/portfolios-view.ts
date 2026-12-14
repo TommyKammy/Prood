@@ -98,6 +98,7 @@ export interface PortfoliosViewApi {
       portfolioId?: PortfolioId;
       period?: WorkloadPeriod;
       detailUserId?: UserId;
+      detailGroup?: "unassigned" | "previous";
       asOfDate?: string;
       includeSubtasks?: boolean;
     },
@@ -112,6 +113,8 @@ export interface PortfoliosViewContext {
 }
 
 export interface PortfoliosViewOptions extends PortfoliosViewContext {
+  initialPeriod?: string | null;
+  onRouteChange?: () => void;
   i18n: I18nInstance;
   onSelectProject?: (projectId: ProjectId) => void;
   onOpenTask?: (taskId: TaskPublicId) => void;
@@ -136,6 +139,10 @@ const HEALTH_BREAKDOWN_ORDER: readonly (ProjectHealthStatus | "unset")[] = [
   "dropped",
   "unset",
 ];
+
+function validPeriod(value?: string | null): WorkloadPeriod | null {
+  return value === "this_week" || value === "next_week" || value === "none" || value === "all" ? value : null;
+}
 
 function isViewerRole(role: WorkspaceRole | null): boolean {
   return role === null || role === "viewer";
@@ -198,6 +205,24 @@ export class PortfoliosViewController {
   private workloadLoading = false;
   private workloadPeriod: WorkloadPeriod = "this_week";
   private detailUserId: UserId | null = null;
+  private detailGroup?: "unassigned" | "previous";
+  private readonly onRouteChange?: () => void;
+
+  get routePeriod() {
+    return this.activeTab === "workload" ? this.workloadPeriod : null;
+  }
+
+  restorePeriod(value: string | null): void {
+    const period = validPeriod(value);
+    if (this.routePeriod === period) return;
+    this.activeTab = period ? "workload" : "portfolios";
+    this.detailGroup = undefined;
+    this.detailUserId = null;
+    this.workloadPeriod = period ?? "this_week";
+    this.workloadSeq++;
+    if (period) void this.loadWorkload();
+    else this.render();
+  }
   private workloadPortfolioFilter: PortfolioId | "" = "";
 
   private createFormOpen = false;
@@ -239,6 +264,12 @@ export class PortfoliosViewController {
 
   constructor(options: PortfoliosViewOptions) {
     this.i18n = options.i18n;
+    this.onRouteChange = options.onRouteChange;
+    const period = validPeriod(options.initialPeriod);
+    if (period) {
+      this.workloadPeriod = period;
+      this.activeTab = "workload";
+    }
     this.workspaceId = options.workspaceId;
     this.workspaceRole = options.workspaceRole;
     this.userId = options.userId;
@@ -376,7 +407,9 @@ export class PortfoliosViewController {
     this.workload = null;
     this.workloadLoading = false;
     this.workloadPortfolioFilter = "";
+    this.activeTab = "portfolios";
     this.workloadPeriod = "this_week";
+    this.detailGroup = undefined;
     this.detailUserId = null;
     this.createFormOpen = false;
     this.createName = "";
@@ -445,6 +478,7 @@ export class PortfoliosViewController {
       this.workloadPortfolioFilter = "";
       this.workload = null;
       this.detailUserId = null;
+      this.detailGroup = undefined;
       this.errorMessage = "";
       clearedWorkloadFilter = true;
     }
@@ -527,6 +561,7 @@ export class PortfoliosViewController {
       includeSubtasks,
       period: this.workloadPeriod,
       ...(detailUserId ? { detailUserId } : {}),
+      ...(this.detailGroup ? { detailGroup: this.detailGroup } : {}),
     });
     if (
       !this.canRender() ||
@@ -540,6 +575,7 @@ export class PortfoliosViewController {
     if (!res.ok) {
       this.workload = null;
       this.detailUserId = null;
+      this.detailGroup = undefined;
       this.errorMessage = resolveApiMessage(this.i18n, res.messageKey);
       this.render();
       return;
@@ -547,6 +583,7 @@ export class PortfoliosViewController {
 
     this.errorMessage = "";
     this.workload = res.data;
+    this.detailGroup = res.data.groupDetail?.group;
     this.detailUserId = res.data.detail?.userId ?? null;
     this.render();
   }
@@ -554,6 +591,7 @@ export class PortfoliosViewController {
   private switchTab(tab: PortfoliosSubTab): void {
     if (this.activeTab === tab) return;
     this.activeTab = tab;
+    this.onRouteChange?.();
     this.errorMessage = "";
     this.noticeMessage = "";
     this.render();
@@ -1360,6 +1398,16 @@ export class PortfoliosViewController {
     );
   }
 
+  private capacityControl(member: MemberWorkloadDto) {
+    const control = this.renderCapacityCell(member);
+    if (!canEditMemberCapacity(this.workspaceRole, this.userId, member.userId)) return control;
+    const details = el("details", { cls: "prood-capacity-options" },
+      el("summary", { text: this.i18n.t("workload.capacityToggle") }), control);
+    details.open = !!this.capacityDrafts.get(member.userId) ||
+      (typeof window !== "undefined" && !window.matchMedia?.("(max-width: 760px)")?.matches);
+    return details;
+  }
+
   private renderCapacityCell(member: MemberWorkloadDto): HTMLElement {
     const t = (key: MessageKey) => this.i18n.t(key);
     const editable = canEditMemberCapacity(
@@ -1498,38 +1546,45 @@ export class PortfoliosViewController {
 
   private closeWorkloadDetail(): void {
     const userId = this.detailUserId;
+    const group = this.detailGroup;
+    this.detailGroup = undefined;
     this.detailUserId = null;
     // Invalidate in-flight detail requests and release the titles on close.
     this.workloadSeq += 1;
     if (this.workload) {
-      const { detail: _detail, ...summary } = this.workload;
+      const { detail: _detail, groupDetail: _group, ...summary } = this.workload;
       this.workload = summary;
     }
     this.render();
-    this.element.querySelector<HTMLButtonElement>(`[data-workload-member="${userId}"]`)?.focus();
+    this.element.querySelector<HTMLButtonElement>(group
+      ? `[data-workload-group="${group}"]` : `[data-workload-member="${userId}"]`)?.focus();
   }
 
   private renderWorkloadDetail(workload: WorkspaceWorkloadResponse): HTMLElement | null {
     const t = (key: MessageKey) => this.i18n.t(key);
-    const detail = workload.detail;
-    if (!detail || detail.userId !== this.detailUserId) return null;
-    const member = workload.members.find((m) => m.userId === detail.userId);
-    if (!member) return null;
-    const names = new Map(member.byProject.map((p) => [p.projectId, p.projectName]));
+    const detail = workload.detail ?? workload.groupDetail;
+    if (!detail || ("userId" in detail ? detail.userId !== this.detailUserId : detail.group !== this.detailGroup)) return null;
+    const member = workload.members.find(m => m.userId === this.detailUserId);
+    if (!member && !this.detailGroup) return null;
+    const total = member?.openTasks ?? (this.detailGroup === "previous"
+      ? workload.previousOpenTasks ?? 0 : workload.unassignedOpenTasks);
+    const names = new Map(this.projects.map(p => [p.id, p.name]));
+    for (const project of member?.byProject ?? []) names.set(project.projectId, project.projectName);
     return el("section", {
       cls: "prood-workload-detail",
       attrs: { "aria-labelledby": "workload-detail-title", "data-testid": "workload-detail" },
     },
       el("div", { cls: "prood-workload-heading" },
         el("strong", { id: "workload-detail-title",
-          text: `${member.displayName} · ${t("workload.breakdown")} (${member.openTasks} × ${member.defaultTaskHours}${t("workload.hoursUnit")})`,
+          text: !member ? t(this.detailGroup === "previous" ? "workload.previous" : "workload.kpi.unassignedOpen")
+            : `${member.displayName} · ${t("workload.breakdown")} (${member.openTasks} × ${member.defaultTaskHours}${t("workload.hoursUnit")})`,
         }),
         el("button", {
           id: "workload-detail-close", cls: "prood-btn-secondary prood-btn-compact",
           text: t("action.close"), on: { click: () => this.closeWorkloadDetail() },
         }),
       ),
-      detail.tasks.length < member.openTasks &&
+      detail.tasks.length < total &&
         el("span", { cls: "prood-muted", text: t("workload.restricted") }),
       el("ul", { cls: "prood-workload-tasks" },
         ...detail.tasks.map((task) => el("li", {},
@@ -1543,6 +1598,28 @@ export class PortfoliosViewController {
         )),
       ),
     );
+  }
+
+  private async toggleDetail(userId: UserId | null, group?: "unassigned" | "previous") {
+    if (this.detailUserId === userId && this.detailGroup === group) return this.closeWorkloadDetail();
+    this.detailUserId = userId;
+    this.detailGroup = group;
+    const request = this.loadWorkload();
+    const seq = this.workloadSeq;
+    await request;
+    if (seq === this.workloadSeq && this.activeTab === "workload" && document.activeElement === document.body) {
+      this.element.querySelector<HTMLButtonElement>("#workload-detail-close")?.focus();
+    }
+  }
+
+  private groupCard(group: "unassigned" | "previous", count: number) {
+    const label = this.i18n.t(group === "unassigned" ? "workload.kpi.unassignedOpen" : "workload.previous");
+    if (!count) return this.renderKpiCard(label, "0");
+    return el("button", { cls: "prood-portfolios-kpi", type: "button",
+      attrs: { "data-workload-group": group, "aria-expanded": String(this.detailGroup === group) },
+      on: { click: () => void this.toggleDetail(null, group) } },
+      el("span", { cls: "prood-portfolios-kpi-label", text: label }),
+      el("strong", { cls: "prood-portfolios-kpi-value", text: String(count) }));
   }
 
   private renderWorkloadTab(): HTMLElement {
@@ -1559,6 +1636,8 @@ export class PortfoliosViewController {
         on: { click: () => {
           if (this.workloadPeriod === period && this.workload) return;
           this.workloadPeriod = period;
+          if (this.detailGroup === "previous") this.detailGroup = undefined;
+          this.onRouteChange?.();
           void this.loadWorkload();
         } },
       }),
@@ -1634,6 +1713,7 @@ export class PortfoliosViewController {
 
     const workload = this.workload;
     const { members, period } = workload;
+    const ratio = (value: number, limit: number) => limit > 0 ? Math.round(1000 * value / limit) / 10 + "%" : "—";
     const week = period === "this_week" || period === "next_week"
       ? getTaskDueWeekBounds(workload.asOfDate, period) : null;
     const hint = el("div", { cls: "prood-workload-summary", attrs: { role: "status" } },
@@ -1650,10 +1730,7 @@ export class PortfoliosViewController {
         t("workload.kpi.completedTasks"),
         String(workload.totalCompletedTasks),
       ),
-      this.renderKpiCard(
-        t("workload.kpi.unassignedOpen"),
-        String(workload.unassignedOpenTasks),
-      ),
+      this.groupCard("unassigned", workload.unassignedOpenTasks),
       week && this.renderKpiCard(
         t("workload.kpi.overloadedMembers"),
         String(workload.overloadedMemberCount),
@@ -1701,7 +1778,7 @@ export class PortfoliosViewController {
                   "div",
                   { cls: "prood-workload-member-cell" },
                   el("strong", { text: member.displayName }),
-                  el("span", { cls: "prood-badge", text: member.role }),
+                  el("span", { cls: "prood-badge", text: t(`role.${member.role}`) }),
                 ),
               ),
               el("td", { cls: "prood-num-cell" },
@@ -1714,17 +1791,7 @@ export class PortfoliosViewController {
                     "aria-label": `${member.displayName} · ${t("workload.breakdown")} (${member.openTasks})`,
                   },
                   text: `${member.openTasks} ${t("workload.tasksUnit")}`,
-                  on: { click: async () => {
-                    if (this.detailUserId === member.userId) return this.closeWorkloadDetail();
-                    this.detailUserId = member.userId;
-                    const request = this.loadWorkload();
-                    const seq = this.workloadSeq;
-                    await request;
-                    if (this.workloadSeq === seq && this.detailUserId === member.userId &&
-                        this.activeTab === "workload" && document.activeElement === document.body) {
-                      this.element.querySelector<HTMLButtonElement>("#workload-detail-close")?.focus();
-                    }
-                  } },
+                  on: { click: () => void this.toggleDetail(member.userId) },
                 }) : `0 ${t("workload.tasksUnit")}`,
               ),
               el("td", {
@@ -1753,6 +1820,9 @@ export class PortfoliosViewController {
                     text: `${member.utilizationPct}%`,
                   }),
                 ),
+                el("small", { cls: "prood-count prood-load-ratios",
+                  text: `${t("workload.taskRatio")} ${ratio(member.openTasks, member.weeklyCapacityTasks)} · ${t("workload.hourRatio")} ${ratio(member.estimatedHours, member.weeklyCapacityHours)}`,
+                }),
               ),
               week && el(
                 "td",
@@ -1766,14 +1836,17 @@ export class PortfoliosViewController {
                     : t("workload.status.balanced"),
                 }),
               ),
-              el("td", {}, this.renderCapacityCell(member)),
+              el("td", {}, this.capacityControl(member)),
             );
           }),
         ),
       ),
     );
 
-    return el("div", { cls: "prood-portfolios-tab-content" }, controls, hint, kpis, this.renderWorkloadDetail(workload), table);
+    const backlog = period === "this_week" && (workload.previousOpenTasks ?? 0) > 0
+      ? this.groupCard("previous", workload.previousOpenTasks!) : null;
+    return el("div", { cls: "prood-portfolios-tab-content" }, controls, hint, kpis, backlog,
+      this.renderWorkloadDetail(workload), table);
   }
 
   private render(): void {
@@ -1787,7 +1860,7 @@ export class PortfoliosViewController {
     const t = (key: MessageKey) => this.i18n.t(key);
     const readOnly = isViewerRole(this.workspaceRole);
 
-    const newButton = readOnly
+    const newButton = readOnly || this.activeTab === "workload"
       ? null
       : el("button", {
           cls: "prood-btn prood-btn-primary",

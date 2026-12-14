@@ -17,6 +17,8 @@ import {
 import {
   canReadProject,
   computeCapacityUtilization,
+  getTaskDueWeekBounds,
+  type ResolvedTaskFilter,
   DEFAULT_TASK_HOURS,
   DEFAULT_USER_WEEKLY_CAPACITY_HOURS,
   DEFAULT_USER_WEEKLY_CAPACITY_TASKS,
@@ -1429,6 +1431,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
         portfolioId?: string;
         period?: readonly string[];
         detailUserId?: readonly string[];
+        detailGroup?: readonly string[];
         asOfDate?: readonly string[];
         includeSubtasks?: readonly string[];
       };
@@ -1456,10 +1459,14 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
         const timezone = settings?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE;
         // Existing REST and MCP clients default to the all-time estimate.
         const period = params.query?.period?.[0] ?? "all";
+        const detailGroup = params.query?.detailGroup?.[0];
         const detailUserId = params.query?.detailUserId?.[0];
         if (
           (params.query?.period?.length ?? 0) > 1 ||
           (period !== "all" && period !== "this_week" && period !== "next_week" && period !== "none") ||
+          (params.query?.detailGroup?.length ?? 0) > 1 ||
+          (detailGroup !== undefined && (detailUserId !== undefined ||
+            (detailGroup !== "unassigned" && !(detailGroup === "previous" && period === "this_week")))) ||
           (params.query?.detailUserId?.length ?? 0) > 1 ||
           (detailUserId !== undefined && !isValidEntityId("usr", detailUserId))
         ) {
@@ -1480,7 +1487,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
         const detailReadChecks: DetailReadChecks = new Map();
         const accessOptions = {
           includeArchived: false,
-          ...(detailUserId ? { detailReadChecks } : {}),
+          ...(detailUserId || detailGroup ? { detailReadChecks } : {}),
         };
         let scopedProjects: ProjectRecord[] = [];
         if (portfolioId !== null) {
@@ -1515,13 +1522,20 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
           scopedProjects.map((p) => [p.id, p]),
         );
 
-        const [memberships, savedCapacities, aggRows] = await Promise.all([
+        // Only overdue work before Sunday belongs in the separate backlog.
+        const previousFilter: ResolvedTaskFilter = {
+          ...resolvedFilter.filter, dueBuckets: ["overdue"], completion: "incomplete",
+          asOfDate: getTaskDueWeekBounds(resolvedFilter.filter.asOfDate, "this_week").start,
+        };
+        const [memberships, savedCapacities, aggRows, previous] = await Promise.all([
           repos.memberships.listByWorkspace(wsCtx.workspaceId),
           repos.portfolios.listUserCapacitiesByWorkspace(wsCtx.workspaceId),
           repos.portfolios.aggregateProjectsTasks(
             scopedProjects.map((p) => p.id),
             resolvedFilter.filter,
           ),
+          period === "this_week" ? repos.portfolios.aggregateProjectsTasks(
+            scopedProjects.map(p => p.id), previousFilter) : [],
         ]);
 
         const capByUser = new Map<UserId, UserCapacityRecord>(
@@ -1676,17 +1690,19 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
         }
 
         let detail: WorkspaceWorkloadResponse["detail"];
+        let groupDetail: WorkspaceWorkloadResponse["groupDetail"];
         const member = members.find((m) => m.userId === detailUserId);
-        if (member) {
+        if (member || detailGroup) {
           const rows = await repos.portfolios.listOpenWorkloadTasks(
-            member.byProject
+            member ? member.byProject
               .filter((p) => p.openTasks > 0 && detailReadChecks.has(p.projectId))
-              .map((p) => p.projectId),
-            resolvedFilter.filter,
-            member.userId,
+              .map((p) => p.projectId) : scopedProjects.filter(p => detailReadChecks.has(p.id)).map(p => p.id),
+            detailGroup === "previous" ? previousFilter : resolvedFilter.filter,
+            member?.userId ?? null,
           );
           const tasks: WorkloadTaskDto[] = [];
-          for (const { version, ...task } of rows) {
+          for (const { version, assigneeId, ...task } of rows) {
+            if (detailGroup === "unassigned" && assigneeId && activeMemberIds.has(assigneeId)) continue;
             if (await detailReadChecks.get(task.projectId)?.(task.id, version)) tasks.push(task);
           }
           tasks.sort((a, b) =>
@@ -1694,7 +1710,8 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
             (a.dueOn ?? "").localeCompare(b.dueOn ?? "") ||
             a.title.localeCompare(b.title) || a.id.localeCompare(b.id),
           );
-          detail = { userId: member.userId, tasks };
+          if (member) detail = { userId: member.userId, tasks };
+          else if (detailGroup) groupDetail = { group: detailGroup, tasks };
         }
 
         members.sort(
@@ -1711,6 +1728,10 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
             portfolioId,
             period,
             ...(detail ? { detail } : {}),
+            ...(groupDetail ? { groupDetail } : {}),
+            ...(period === "this_week" ? {
+              previousOpenTasks: previous.reduce((sum, row) => sum + (row.isCompleted ? 0 : row.taskCount), 0),
+            } : {}),
             asOfDate: resolvedFilter.filter.asOfDate,
             includeSubtasks: resolvedFilter.filter.includeSubtasks,
             projectCount: scopedProjects.length,

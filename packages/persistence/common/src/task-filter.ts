@@ -99,6 +99,7 @@ function dueBucketConditions(
 export function buildTaskFilterCondition(
   filter: ResolvedTaskFilter,
   driver?: DbDriverKind,
+  sectionColumn = `${TASK_FILTER_TASK_ALIAS}.section_id`,
 ): RawBuilder<SqlBool> {
   const conditions: RawBuilder<unknown>[] = [
     sql`${sql.ref(`${TASK_FILTER_TASK_ALIAS}.deleted_at`)} IS NULL`,
@@ -153,14 +154,14 @@ export function buildTaskFilterCondition(
     const sectionParts: RawBuilder<unknown>[] = [];
     if (filter.section.sectionIds.length > 0) {
       sectionParts.push(
-        sql`${sql.ref(`${TASK_FILTER_TASK_ALIAS}.section_id`)} IN ${bindList(
+        sql`${sql.ref(sectionColumn)} IN ${bindList(
           filter.section.sectionIds,
         )}`,
       );
     }
     if (filter.section.includeNoSection) {
       sectionParts.push(
-        sql`${sql.ref(`${TASK_FILTER_TASK_ALIAS}.section_id`)} IS NULL`,
+        sql`${sql.ref(sectionColumn)} IS NULL`,
       );
     }
     if (sectionParts.length > 0) {
