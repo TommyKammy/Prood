@@ -49,6 +49,7 @@ export interface WorkbenchViewOptions extends MyTaskActions {
   onSavedSearch?: (name: string) => void;
   onBookmarks?: () => void;
   onWorkload?: () => void;
+  pinnedPortfolio?: HTMLElement;
   onRequests?: () => void;
   userId?: string | null;
   onFollowUp?: (item: InboxItemDto) => void;
@@ -823,7 +824,7 @@ class WorkbenchController implements WorkbenchViewController {
     const projectCard = this.section(t(favorites.length ? "workbench.home.favorites" : "workbench.home.projects"),
       shownProjects.map(project => this.projectRow(project)), t("workbench.home.noProjects"), "prood-home-projects");
     const requested = approvals(t("workbench.home.myRequests"), home.myRequestedApprovals);
-    if (standard) return [settings, metrics, el("div", { cls: "prood-home-content" }, mine,
+    if (standard) return [settings, this.opts.pinnedPortfolio ?? null, metrics, el("div", { cls: "prood-home-content" }, mine,
       el("div", { cls: "prood-home-column", attrs: { "data-home-overview": true } }, projectCard, pending, requested))];
 
     const data = this.data?.mode === "home" ? this.data : null;
@@ -851,7 +852,7 @@ class WorkbenchController implements WorkbenchViewController {
       el("span", { text: "›", attrs: { "aria-hidden": "true" } })),
       load: shortcut(t("home.widget.load"), () => this.opts.onWorkload?.(), data?.load),
     };
-    return [settings, ...order.map(id => el("div", { cls: "prood-home-widget", attrs: { "data-widget": id } }, cards[id]))];
+    return [settings, this.opts.pinnedPortfolio ?? null, ...order.map(id => el("div", { cls: "prood-home-widget", attrs: { "data-widget": id } }, cards[id]))];
   }
 
   private approvalCard(approval: TaskApprovalDto): HTMLElement {

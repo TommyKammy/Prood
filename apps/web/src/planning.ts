@@ -5,7 +5,7 @@ import { listProjectSections, listCustomFields, updateTask, listProjectMembers, 
 import { el } from "./dom.js";
 import type { I18nInstance } from "./i18n/messages.js";
 
-function modal(title: string, i18n: I18nInstance) {
+export function modal(title: string, i18n: I18nInstance) {
   const body = el("div", { cls: "prood-planning-body" });
   const status = el("div", { attrs: { role: "status" } });
   const close = el("button", { cls: "prood-btn-secondary", text: i18n.t("action.close"),

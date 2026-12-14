@@ -1,3 +1,4 @@
+import { PortfolioReview, metricField, metricLabel } from "./portfolio-review.js";
 import { actualSummary } from "./hours.js";
 import type {
   CreatePortfolioRequest,
@@ -5,7 +6,7 @@ import type {
   MemberWorkloadDto,
   PortfolioDto,
   PortfolioListResponse,
-  PortfolioProjectRollupDto,
+  PortfolioMetric,
   PortfolioResponse,
   PortfolioRollupResponse,
   ProjectDto,
@@ -28,7 +29,7 @@ import {
   PORTFOLIO_COLORS,
   type PortfolioColor,
   type PortfolioId,
-  type ProjectHealthStatus,
+
   type ProjectId,
   type TaskPublicId,
   type UserId,
@@ -83,7 +84,7 @@ export interface PortfoliosViewApi {
   getPortfolioRollup: (
     workspaceId: WorkspaceId,
     portfolioId: PortfolioId,
-    params?: { asOfDate?: string; includeSubtasks?: boolean },
+    params?: { asOfDate?: string; includeSubtasks?: boolean; metric?: PortfolioMetric; detailProject?: string },
   ) => Promise<ApiCallResult<PortfolioRollupResponse>>;
   listUserCapacities: (
     workspaceId: WorkspaceId,
@@ -116,31 +117,14 @@ export interface PortfoliosViewContext {
 
 export interface PortfoliosViewOptions extends PortfoliosViewContext {
   initialPeriod?: string | null;
-  onRouteChange?: () => void;
+  initialRoute?: URLSearchParams;
+  personal?: Pick<import("./workspace/personal-sync.js").PersonalSync, "read" | "write">;
+  onRouteChange?: (push?: boolean) => void;
   i18n: I18nInstance;
   onSelectProject?: (projectId: ProjectId) => void;
   onOpenTask?: (taskId: TaskPublicId) => void;
   api?: Partial<PortfoliosViewApi>;
 }
-
-const HEALTH_STATUS_MESSAGE_KEYS: Record<ProjectHealthStatus, MessageKey> = {
-  on_track: "project.status.on_track",
-  at_risk: "project.status.at_risk",
-  off_track: "project.status.off_track",
-  on_hold: "project.status.on_hold",
-  complete: "project.status.complete",
-  dropped: "project.status.dropped",
-};
-
-const HEALTH_BREAKDOWN_ORDER: readonly (ProjectHealthStatus | "unset")[] = [
-  "on_track",
-  "at_risk",
-  "off_track",
-  "on_hold",
-  "complete",
-  "dropped",
-  "unset",
-];
 
 function validPeriod(value?: string | null): WorkloadPeriod | null {
   return value === "this_week" || value === "next_week" || value === "none" || value === "all" ? value : null;
@@ -214,30 +198,48 @@ export class PortfoliosViewController {
   private workloadPeriod: WorkloadPeriod = "this_week";
   private detailUserId: UserId | null = null;
   private detailGroup?: "unassigned" | "previous";
-  private readonly onRouteChange?: () => void;
+  private readonly onRouteChange?: (push?: boolean) => void;
+  private readonly personal?: PortfoliosViewOptions["personal"];
 
   get routePeriod() {
     return this.activeTab === "workload" ? this.workloadPeriod : null;
   }
 
-  openWeeklyWorkload(): void {
-    this.workloadPortfolioFilter = "";
-    this.includeSubtasks = true;
-    this.activeTab = "portfolios";
-    this.restorePeriod("this_week");
+  get routeScope() {
+    return {
+      id: this.activeTab === "workload" ? this.workloadPortfolioFilter : this.selectedPortfolioId ?? "",
+      subtasks: this.includeSubtasks, spread: this.distribute, period: this.workloadPeriod,
+    };
   }
 
-  restorePeriod(value: string | null): void {
-    const period = validPeriod(value);
-    if (this.routePeriod === period) return;
+  private readScope(params: URLSearchParams) {
+    const period = validPeriod(params.get("workload"));
     this.activeTab = period ? "workload" : "portfolios";
+    this.workloadPeriod = period ?? validPeriod(params.get("pfPeriod")) ?? "this_week";
+    this.includeSubtasks = params.get("pfSub") !== "0";
+    if (params.has("pfAllocation")) this.distribute = params.get("pfAllocation") === "workdays";
+    const id = params.get("portfolio") as PortfolioId | null;
+    this.selectedPortfolioId = id || null;
+    this.workloadPortfolioFilter = id || "";
+  }
+
+  openWeeklyWorkload(): void {
+    this.restoreRoute(new URLSearchParams({ workload: "this_week" }));
+  }
+
+  restoreRoute(params: URLSearchParams): void {
+    this.dismissDrawer();
+    this.readScope(params);
     this.detailGroup = undefined;
     this.detailUserId = null;
-    this.workloadPeriod = period ?? "this_week";
+    this.editingProjects = false;
+    this.rollup = null;
+    this.workload = null;
     this.workloadSeq++;
-    if (period) void this.loadWorkload();
-    else this.render();
+    this.rollupSeq++;
+    this.refresh();
   }
+
   private workloadPortfolioFilter: PortfolioId | "" = "";
 
   private createFormOpen = false;
@@ -290,6 +292,8 @@ export class PortfoliosViewController {
     this.userId = options.userId;
     this.projects = options.projects;
     this.restoreAllocation();
+    this.personal = options.personal;
+    if (options.initialRoute) this.readScope(options.initialRoute);
     this.onSelectProject = options.onSelectProject;
     this.onOpenTask = options.onOpenTask;
     this.api = {
@@ -400,6 +404,7 @@ export class PortfoliosViewController {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.dismissDrawer();
     this.listSeq += 1;
     this.rollupSeq += 1;
     this.workloadSeq += 1;
@@ -412,6 +417,8 @@ export class PortfoliosViewController {
   }
 
   private resetWorkspaceState(): void {
+    this.dismissDrawer();
+    this.review = new PortfolioReview();
     this.listSeq += 1;
     this.rollupSeq += 1;
     this.workloadSeq += 1;
@@ -420,6 +427,7 @@ export class PortfoliosViewController {
     this.deleteSeq += 1;
     this.capacitySeq += 1;
     this.portfolios = [];
+    this.review = new PortfolioReview();
     this.portfoliosLoading = true;
     this.selectedPortfolioId = null;
     this.rollup = null;
@@ -476,40 +484,42 @@ export class PortfoliosViewController {
     this.portfoliosLoading = false;
     if (!res.ok) {
       this.errorMessage = resolveApiMessage(this.i18n, res.messageKey);
+      this.rollup = null;
+      this.portfolios = [];
+      this.dismissDrawer();
+      this.rollupSeq++;
+      this.workloadSeq++;
+      this.workload = null;
+      this.rollupLoading = this.workloadLoading = false;
       this.render();
       return;
     }
 
     this.errorMessage = "";
     this.portfolios = [...res.data.portfolios];
-    const selectedStillExists =
-      this.selectedPortfolioId !== null &&
-      this.portfolios.some((item) => item.id === this.selectedPortfolioId);
-    if (!selectedStillExists) {
-      this.selectedPortfolioId = this.portfolios[0]?.id ?? null;
-      this.rollup = null;
-      this.editingProjects = false;
-      this.editPortfolioVersion = null;
+    if (!this.selectedPortfolioId && this.portfolios.length) {
+      this.selectedPortfolioId = this.portfolios[0]!.id;
+      if (this.activeTab === "portfolios") this.onRouteChange?.(false);
     }
-    let clearedWorkloadFilter = false;
-    if (
-      this.workloadPortfolioFilter &&
-      !this.portfolios.some((item) => item.id === this.workloadPortfolioFilter)
-    ) {
-      this.workloadPortfolioFilter = "";
-      this.workload = null;
+    if (this.scopeMissing()) {
+      this.dismissDrawer();
+      this.rollupSeq++;
+      this.workloadSeq++;
+      this.rollup = this.workload = null;
+      this.workloadLoading = this.rollupLoading = this.editingProjects = false;
       this.detailUserId = null;
       this.detailGroup = undefined;
-      this.errorMessage = "";
-      clearedWorkloadFilter = true;
+      this.errorMessage = this.i18n.t("pf.unavailable");
     }
-
     this.render();
-    if (this.activeTab === "portfolios" && this.selectedPortfolioId) {
+    if (!this.scopeMissing() && this.activeTab === "portfolios" && this.selectedPortfolioId) {
       void this.loadSelectedRollup(options);
-    } else if (this.activeTab === "workload" && clearedWorkloadFilter) {
-      void this.loadWorkload(options);
     }
+  }
+
+  private scopeMissing() {
+    const { id } = this.routeScope;
+    return !!id && !this.portfoliosLoading && !this.portfolios.some(item => item.id === id);
   }
 
   private async loadSelectedRollup(options?: {
@@ -532,7 +542,10 @@ export class PortfoliosViewController {
       if (this.canRender()) this.render();
     }
 
+    const drawer = this.drawer?.dialog.open ? this.drawer : undefined;
     const res = await this.api.getPortfolioRollup(workspaceId, portfolioId, {
+      metric: drawer?.metric,
+      detailProject: drawer?.ids.length === 1 ? drawer.ids[0] : undefined,
       includeSubtasks: this.includeSubtasks,
     });
     if (
@@ -546,6 +559,7 @@ export class PortfoliosViewController {
 
     this.rollupLoading = false;
     if (!res.ok) {
+      this.dismissDrawer();
       this.errorMessage = resolveApiMessage(this.i18n, res.messageKey);
       this.rollup = null;
       this.render();
@@ -554,6 +568,7 @@ export class PortfoliosViewController {
 
     this.errorMessage = "";
     this.rollup = res.data;
+    if (drawer && this.drawer === drawer && drawer.dialog.open) this.renderDrawer(res.data);
     const updatedIdx = this.portfolios.findIndex(
       (item) => item.id === res.data.portfolio.id,
     );
@@ -612,8 +627,22 @@ export class PortfoliosViewController {
 
   private switchTab(tab: PortfoliosSubTab): void {
     if (this.activeTab === tab) return;
+    if (tab === "workload") {
+      this.workloadPortfolioFilter = this.selectedPortfolioId ?? "";
+      this.detailUserId = null;
+      this.detailGroup = undefined;
+    } else if (this.workloadPortfolioFilter && this.selectedPortfolioId !== this.workloadPortfolioFilter) {
+      this.selectedPortfolioId = this.workloadPortfolioFilter;
+      this.rollup = null;
+      this.editingProjects = false;
+    }
     this.activeTab = tab;
     this.onRouteChange?.();
+    if (this.scopeMissing()) {
+      this.errorMessage = this.i18n.t("pf.unavailable");
+      this.render();
+      return;
+    }
     this.errorMessage = "";
     this.noticeMessage = "";
     this.render();
@@ -667,7 +696,10 @@ export class PortfoliosViewController {
     this.createDescription = "";
     this.createColor = "blue";
     this.createProjectIds.clear();
+    // The created scope is valid even if the user switches tabs before the list refresh finishes.
+    this.portfolios = [res.data.portfolio, ...this.portfolios.filter(p => p.id !== res.data.portfolio.id)];
     this.selectedPortfolioId = res.data.portfolio.id;
+    this.onRouteChange?.();
     this.editingProjects = false;
     this.rollup = null;
 
@@ -761,6 +793,7 @@ export class PortfoliosViewController {
     }
 
     this.selectedPortfolioId = null;
+    this.onRouteChange?.(false);
     this.rollup = null;
     this.editingProjects = false;
     await this.loadPortfoliosList();
@@ -824,14 +857,6 @@ export class PortfoliosViewController {
       this.portfolios.find((item) => item.id === this.selectedPortfolioId) ??
       null
     );
-  }
-
-  private formatHealthLabel(status: ProjectHealthStatus | null): string {
-    const t = (key: MessageKey) => this.i18n.t(key);
-    if (!status) {
-      return t("portfolios.health.unset");
-    }
-    return t(HEALTH_STATUS_MESSAGE_KEYS[status]);
   }
 
   private renderCreateForm(): HTMLElement {
@@ -992,119 +1017,99 @@ export class PortfoliosViewController {
     );
   }
 
-  private renderRollupTable(projects: readonly PortfolioProjectRollupDto[]): HTMLElement {
-    const t = (key: MessageKey) => this.i18n.t(key);
-    if (projects.length === 0) {
-      return el(
-        "div",
-        { cls: "prood-empty" },
-        el("p", { text: t("portfolios.noProjectsLinked") }),
-      );
-    }
+  private review = new PortfolioReview();
+  private drawer?: {
+    dialog: HTMLDialogElement; metric: PortfolioMetric; ids: ProjectId[]; scroll: number;
+    task?: TaskPublicId; focus?: TaskPublicId;
+  };
 
-    return el(
-      "div",
-      { cls: "prood-portfolios-table-wrap" },
-      el(
-        "table",
-        {
-          cls: "prood-portfolios-table",
-          attrs: { "data-testid": "portfolio-rollup-table" },
-        },
-        el(
-          "thead",
-          {},
-          el(
-            "tr",
-            {},
-            el("th", { text: t("portfolios.col.project") }),
-            el("th", { text: t("portfolios.col.status") }),
-            el("th", { text: t("portfolios.col.open") }),
-            el("th", { text: t("portfolios.col.completed") }),
-            el("th", { text: t("portfolios.col.overdue") }),
-            el("th", { text: t("portfolios.col.progress") }),
-          ),
-        ),
-        el(
-          "tbody",
-          {},
-          ...projects.map((row) =>
-            el(
-              "tr",
-              {
-                attrs: { "data-project-id": row.projectId },
-              },
-              el(
-                "td",
-                {},
-                row.archivedAt !== null
-                  ? el("span", {
-                      cls: "prood-muted",
-                      text: row.name,
-                    })
-                  : el("button", {
-                      cls: "prood-portfolios-project-link",
-                      text: row.name,
-                      on: {
-                        click: () => this.onSelectProject?.(row.projectId),
-                      },
-                    }),
-              ),
-              el(
-                "td",
-                {},
-                el("span", {
-                  cls: `prood-portfolios-health-pill prood-portfolios-health-pill--${
-                    row.projectStatus ?? "unset"
-                  }`,
-                  text: this.formatHealthLabel(row.projectStatus),
-                }),
-                !row.archivedAt && el("button", { cls: "prood-portfolios-project-link prood-report-link",
-                  text: (row.reportStale ? this.i18n.t("planning.stale") : this.i18n.t("planning.reports")) +
-                    (row.reportDate ? " · " + row.reportDate : ""),
-                  attrs: { "data-portfolio-report": row.projectId },
-                  on: { click: () => void import("./planning.js").then(m => m.reports(
-                    { id: row.projectId, name: row.name, workspaceId: this.workspaceId }, this.i18n, false,
-                    () => this.refresh())) },
-                }),
-              ),
-              el("td", {
-                cls: "prood-num-cell",
-                text: String(row.openTasks),
-              }),
-              el("td", {
-                cls: "prood-num-cell",
-                text: String(row.completedTasks),
-              }),
-              el("td", {
-                cls:
-                  row.overdueTasks > 0
-                    ? "prood-num-cell prood-portfolios-overdue"
-                    : "prood-num-cell",
-                text: String(row.overdueTasks),
-              }),
-              el("td", {
-                cls: "prood-num-cell",
-                text: `${row.avgProgress}%`,
-              }),
-            ),
-          ),
-        ),
-      ),
-    );
+  refreshPreferences() {
+    this.render();
+  }
+
+  private dismissDrawer() {
+    this.drawer?.dialog.remove();
+    this.drawer = undefined;
+  }
+
+  private inspect(metric: PortfolioMetric, ids: ProjectId[], origin: HTMLButtonElement) {
+    this.dismissDrawer();
+    const dialog = el("dialog", { cls: "pf-drawer", attrs: {
+      "data-pf-detail": metric, "aria-label": this.i18n.t(metricLabel[metric]),
+    } });
+    const project = origin.closest("tr")?.dataset.projectId;
+    this.drawer = { dialog, metric, ids, scroll: 0 };
+    dialog.onkeydown = e => e.stopPropagation();
+    dialog.onclose = () => {
+      if (this.drawer?.dialog !== dialog || this.drawer.task || dialog.open) return;
+      this.dismissDrawer();
+      const scope = project ? this.element.querySelector('[data-project-id="' + project + '"]') : this.element;
+      const target = origin.isConnected ? origin : scope?.querySelector<HTMLButtonElement>('[data-pf-metric="' + metric + '"]');
+      (target && !target.disabled ? target : this.element.querySelector<HTMLElement>(".pf-filters summary"))?.focus({ preventScroll: true });
+    };
+    document.body.append(dialog);
+    dialog.showModal();
+    dialog.append(loadingEl(this.i18n.t));
+    void this.loadSelectedRollup({ silent: true });
+  }
+
+  returnFromTask(id: TaskPublicId) {
+    if (!this.drawer?.task) return;
+    this.drawer.task = undefined;
+    this.drawer.focus = id;
+    this.drawer.dialog.replaceChildren(loadingEl(this.i18n.t));
+    this.drawer.dialog.showModal();
+    void this.loadSelectedRollup({ silent: true });
+  }
+
+  private renderDrawer(data: PortfolioRollupResponse) {
+    const current = this.drawer;
+    if (!current) return;
+    const { metric, ids, dialog, focus } = current;
+    current.focus = undefined;
+    const { t } = this.i18n;
+    const names = new Map(data.projects.map(row => [row.projectId, row.name]));
+    const tasks = data.detail?.filter(item => ids.includes(item.projectId)) ?? [];
+    const close = el("button", { cls: "prood-btn-secondary", text: t("action.close"), on: { click: () => dialog.close() } });
+    const before = focus ?? (document.activeElement as HTMLElement | null)?.dataset.pfTask;
+    const scroll = focus ? current.scroll : dialog.scrollTop;
+    dialog.replaceChildren(el("header", {}, el("h2", { text: t(metricLabel[metric]) + " · " + tasks.length }), close),
+      ...tasks.map(item => el("button", { cls: "pf-task", attrs: { "data-pf-task": item.id },
+        on: { click: () => {
+          current.scroll = dialog.scrollTop;
+          current.task = item.id;
+          dialog.close();
+          this.onOpenTask?.(item.id);
+        } } }, el("strong", { text: item.title }), el("small", { text: [names.get(item.projectId),item.dueOn].filter(Boolean).join(" · ") }))));
+    const count = data.projects.reduce((total, row) =>
+      ids.includes(row.projectId) ? total + row[metricField[metric]] : total, 0);
+    if (count > tasks.length) dialog.append(el("p", { text: t("pf.partial") }));
+    else if (!tasks.length) dialog.append(el("p", { text: t("pf.none") }));
+    dialog.scrollTop = scroll;
+    (dialog.querySelector<HTMLElement>('[data-pf-task="' + before + '"]') ?? close).focus({ preventScroll: true });
   }
 
   private renderPortfolioDetail(selected: PortfolioDto): HTMLElement {
     const t = (key: MessageKey) => this.i18n.t(key);
     const readOnly = isViewerRole(this.workspaceRole);
 
+    const pinned = this.personal?.read("pf-pin")[0] === selected.id;
+    const pin = this.personal && el("button", { cls: "prood-btn-secondary prood-btn-compact",
+      attrs: { "data-pf-pin": true, "aria-pressed": String(pinned) }, text: t(pinned ? "pf.unpin" : "pf.pin"),
+      on: { click: () => { this.personal?.write("pf-pin", pinned ? [] : [selected.id]); this.render(); } } });
+    const weekly = !readOnly && this.personal && el("button", { cls: "prood-btn-secondary prood-btn-compact",
+      attrs: { "data-pf-weekly": true }, text: t("pf.digest"),
+      on: { click: () => void import("./portfolio-editors.js").then(m => m.digest(selected, this.i18n, this.personal!)) } });
     const actions = readOnly
       ? null
       : el(
-          "div",
-          { cls: "prood-portfolios-detail-actions" },
+          "details",
+          { cls: "pf-admin" },
+          el("summary", { text: t("pf.manage") }),
+          el("small", { text: t("pf.owner") + " · " + (selected.ownerDisplayName ?? t("portfolios.health.unset")) }),
+          el("div", { cls: "prood-portfolios-detail-actions" },
           el("button", {
-            cls: "prood-btn",
+            cls: "prood-btn-secondary",
             disabled: this.savingProjects || this.deletingPortfolio,
             text: t("portfolios.editProjects"),
             on: {
@@ -1120,6 +1125,8 @@ export class PortfoliosViewController {
               },
             },
           }),
+          el("button", { cls: "prood-btn-secondary", text: t("pf.edit"), attrs: { "data-pf-edit": true },
+            on: { click: () => void import("./portfolio-editors.js").then(m => m.editPortfolio(selected, this.i18n, () => this.refresh())) } }),
           el("button", {
             cls: "prood-btn prood-btn-danger",
             disabled: this.deletingPortfolio || this.savingProjects,
@@ -1127,7 +1134,7 @@ export class PortfoliosViewController {
             on: {
               click: () => void this.handleDeleteSelected(),
             },
-          }),
+          })),
         );
 
     const editableProjects: Array<{
@@ -1234,6 +1241,7 @@ export class PortfoliosViewController {
         on: {
           change: (e) => {
             this.includeSubtasks = (e.target as HTMLInputElement).checked;
+            this.onRouteChange?.();
             void this.loadSelectedRollup();
           },
         },
@@ -1263,8 +1271,7 @@ export class PortfoliosViewController {
       el(
         "div",
         { cls: "prood-portfolios-detail-toolbar" },
-        subtasksToggle,
-        actions,
+        subtasksToggle, pin, weekly, actions,
       ),
     );
 
@@ -1274,47 +1281,13 @@ export class PortfoliosViewController {
     } else if (!this.rollup) {
       body = el("div", { cls: "prood-empty" });
     } else {
-      const { totals, projects } = this.rollup;
-      const kpis = el(
-        "div",
-        { cls: "prood-portfolios-kpis" },
-        this.renderKpiCard(t("portfolios.kpi.projects"), String(totals.projectCount)),
-        this.renderKpiCard(t("portfolios.kpi.openTasks"), String(totals.openTasks)),
-        this.renderKpiCard(
-          t("portfolios.kpi.completedTasks"),
-          String(totals.completedTasks),
-        ),
-        this.renderKpiCard(
-          t("portfolios.kpi.overdueTasks"),
-          String(totals.overdueTasks),
-          totals.overdueTasks > 0 ? "danger" : undefined,
-        ),
-        this.renderKpiCard(
-          t("portfolios.kpi.avgProgress"),
-          `${totals.avgProgress}%`,
-        ),
-      );
-
-      const breakdownPills = HEALTH_BREAKDOWN_ORDER.filter(
-        (key) => (totals.statusBreakdown[key] ?? 0) > 0,
-      ).map((key) =>
-        el("span", {
-          cls: `prood-portfolios-health-pill prood-portfolios-health-pill--${key}`,
-          text: `${this.formatHealthLabel(key === "unset" ? null : key)}: ${
-            totals.statusBreakdown[key]
-          }`,
-        }),
-      );
-
-      body = el(
-        "div",
-        { cls: "prood-portfolios-rollup-body" },
-        kpis,
-        breakdownPills.length > 0
-          ? el("div", { cls: "prood-portfolios-health-row" }, ...breakdownPills)
-          : null,
-        this.renderRollupTable(projects),
-      );
+      body = this.review.render({
+        data: this.rollup, i18n: this.i18n, personal: this.personal,
+        manage: id => !readOnly && (this.workspaceRole === "admin" || this.projects.some(p => p.id === id && p.myRole === "admin")),
+        refresh: () => this.refresh(), redraw: () => this.render(),
+        open: id => this.onOpenTask?.(id), select: id => this.onSelectProject?.(id),
+        inspect: (metric, ids, origin) => this.inspect(metric, ids, origin),
+      });
     }
 
     return el(
@@ -1390,6 +1363,7 @@ export class PortfoliosViewController {
               click: () => {
                 if (this.selectedPortfolioId === pf.id) return;
                 this.selectedPortfolioId = pf.id;
+                this.onRouteChange?.();
                 this.editingProjects = false;
                 this.editPortfolioVersion = null;
                 this.rollup = null;
@@ -1693,6 +1667,9 @@ export class PortfoliosViewController {
           change: (e) => {
             this.workloadPortfolioFilter = (e.target as HTMLSelectElement)
               .value as PortfolioId | "";
+            this.detailUserId = null;
+            this.detailGroup = undefined;
+            this.onRouteChange?.();
             void this.loadWorkload();
           },
         },
@@ -1702,6 +1679,8 @@ export class PortfoliosViewController {
         text: t("workload.scopeAll"),
         selected: this.workloadPortfolioFilter === "",
       }),
+      this.scopeMissing() && el("option", { val: this.workloadPortfolioFilter, selected: true, disabled: true,
+        text: t("pf.unavailable") }),
       ...this.portfolios.map((pf) =>
         el("option", {
           val: pf.id,
@@ -1720,6 +1699,7 @@ export class PortfoliosViewController {
         on: {
           change: (e) => {
             this.includeSubtasks = (e.target as HTMLInputElement).checked;
+            this.onRouteChange?.();
             void this.loadWorkload();
           },
         },
@@ -1746,6 +1726,7 @@ export class PortfoliosViewController {
         el("input", { type: "checkbox", checked: this.distribute, attrs: { "data-distribute": true },
           on: { change: e => {
             this.distribute = (e.target as HTMLInputElement).checked;
+            this.onRouteChange?.();
             try { localStorage.setItem(this.allocationKey(), this.distribute ? "1" : "0"); }
             catch { /* Remain usable without browser storage. */ }
             void this.loadWorkload();
@@ -1753,6 +1734,9 @@ export class PortfoliosViewController {
         }), t("planning.distribute")),
     );
 
+    if (this.scopeMissing()) {
+      return el("div", { cls: "prood-portfolios-tab-content" }, controls);
+    }
     if (this.workloadLoading && !this.workload) {
       return el("div", { cls: "prood-portfolios-tab-content" }, controls, loadingEl(t));
     }

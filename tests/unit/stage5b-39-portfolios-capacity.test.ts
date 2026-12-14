@@ -633,7 +633,7 @@ describe("Stage 5B PR 39 — PortfoliosViewController lazy UI", () => {
     expect(ctrl.element.childNodes.length).toBe(0);
   });
 
-  it("clears create busy state across overlapping mutations and reloads workload when selected filter disappears", async () => {
+  it("clears create busy state across overlapping mutations and keeps missing portfolio scope explicit until the user chooses another", async () => {
     setupHappyDom();
     const pf1 = makePortfolio({ id: "ptf_01" as PortfolioId, name: "Active Stream" });
     let portfoliosState = [pf1];
@@ -756,10 +756,18 @@ describe("Stage 5B PR 39 — PortfoliosViewController lazy UI", () => {
       );
     });
 
-    // Portfolio deleted remotely -> prood:portfolios-refresh triggers reload for whole workspace (no portfolioId)
+    // A revoked scope must not silently broaden to all projects.
     portfoliosState = [];
     window.dispatchEvent(new Event("prood:portfolios-refresh"));
 
+    await vi.waitFor(() => {
+      expect(ctrl.element.querySelector("#prood-workload-scope-select option:disabled")).not.toBeNull();
+      expect(ctrl.element.querySelector('[data-testid="workload-members-table"]')).toBeNull();
+    });
+    expect(api.getWorkspaceWorkload).toHaveBeenLastCalledWith("wks_01", expect.objectContaining({ portfolioId: "ptf_01" }));
+    const nextScope = ctrl.element.querySelector<HTMLSelectElement>("#prood-workload-scope-select")!;
+    nextScope.value = "";
+    nextScope.dispatchEvent(new Event("change"));
     await vi.waitFor(() => {
       expect(api.getWorkspaceWorkload).toHaveBeenLastCalledWith("wks_01", {
         period: "this_week",

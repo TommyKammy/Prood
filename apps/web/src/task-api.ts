@@ -790,9 +790,13 @@ export const setPortfolioProjects = (
 export const getPortfolioRollup = (
   workspaceId: WorkspaceId,
   portfolioId: PortfolioId,
-  params?: { asOfDate?: string; includeSubtasks?: boolean },
+  params?: { asOfDate?: string; includeSubtasks?: boolean; metric?: string; summaryOnly?: boolean; digest?: boolean; detailProject?: string },
 ) => {
   const qs = new URLSearchParams();
+  if (!params?.summaryOnly) qs.set("review", "true");
+  if (params?.digest) qs.set("digest", "true");
+  if (params?.metric) qs.set("metric", params.metric);
+  if (params?.detailProject) qs.set("detailProject", params.detailProject);
   if (params?.asOfDate) qs.set("asOfDate", params.asOfDate);
   if (params?.includeSubtasks !== undefined) {
     qs.set("includeSubtasks", params.includeSubtasks ? "true" : "false");

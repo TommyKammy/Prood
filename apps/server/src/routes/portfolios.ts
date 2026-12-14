@@ -196,6 +196,10 @@ export function registerPortfolioRoutes(
       const asOfDate = c.req.queries("asOfDate");
       const includeSubtasks = c.req.queries("includeSubtasks");
       const result = await workUseCases!.getPortfolioRollup({
+        review: c.req.query("review") === "true",
+        digest: c.req.query("digest") === "true",
+        metric: c.req.query("metric"),
+        detailProject: c.req.query("detailProject"),
         actor: actorResult.actor,
         workspaceId,
         portfolioId,

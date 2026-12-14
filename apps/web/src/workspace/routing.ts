@@ -263,6 +263,7 @@ export function buildSyncedUrlHref(
     view: ShellView;
     customViewTabId: ProjectViewTabId | null;
     workload?: string | null;
+    portfolio?: { id: string; subtasks: boolean; spread: boolean; period: string };
     taskId: TaskPublicId | null;
     filters: TaskFilterState;
   },
@@ -274,6 +275,16 @@ export function buildSyncedUrlHref(
   params.set("view", state.view);
   if (state.view !== "portfolios" || state.workload === null) params.delete("workload");
   else if (state.workload) params.set("workload", state.workload);
+  if (state.view !== "portfolios") {
+    for (const key of ["portfolio", "pfSub", "pfAllocation", "pfPeriod"]) params.delete(key);
+  } else if (state.portfolio) {
+    const { id, subtasks, spread, period } = state.portfolio;
+    if (id) params.set("portfolio", id);
+    else params.delete("portfolio");
+    params.set("pfSub", subtasks ? "1" : "0");
+    params.set("pfAllocation", spread ? "workdays" : "deadline");
+    params.set("pfPeriod", period);
+  }
   if (state.customViewTabId) {
     params.set("viewTab", state.customViewTabId);
   } else {

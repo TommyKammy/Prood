@@ -764,7 +764,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
         reqJson<PortfolioRollupResponse>(
           h.app,
           admin.jar,
-          `/api/v1/workspaces/${wsId}/portfolios/${ptf.id}/rollup?asOfDate=2026-12-08&includeSubtasks=${subFlag}`,
+          `/api/v1/workspaces/${wsId}/portfolios/${ptf.id}/rollup?asOfDate=2026-12-08&includeSubtasks=${subFlag}&review=true&metric=open`,
         ),
         reqJson<ProjectDashboardSummaryResponse>(
           h.app,
@@ -785,6 +785,10 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       const r1 = rollup.data.projects.find((p) => p.projectId === prj1.id)!;
       const r2 = rollup.data.projects.find((p) => p.projectId === prj2.id)!;
 
+      expect(rollup.data.detail).toHaveLength(rollup.data.totals.openTasks);
+      for (const project of [r1, r2]) {
+        expect(rollup.data.detail?.filter(task => task.projectId === project.projectId)).toHaveLength(project.openTasks);
+      }
       // Exact AC-37 Dashboard parity per project
       for (const [rp, ds] of [
         [r1, d1.data.summary],
@@ -827,6 +831,11 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect(roots.data.totalOpenTasks).toBe(1);
     expect(roots.data.detail?.tasks.map((t) => t.projectId)).toEqual([prj2.id]);
     denyTaskList = true;
+    const restrictedReview = await reqJson<PortfolioRollupResponse>(h.app, admin.jar,
+      `/api/v1/workspaces/${wsId}/portfolios/${ptf.id}/rollup?review=true&metric=open&includeSubtasks=true`);
+    expect(restrictedReview.data.totals.openTasks).toBe(4);
+    expect(restrictedReview.data.detail?.map(task => task.projectId)).toEqual([prj1.id, prj1.id]);
+    expect(JSON.stringify(restrictedReview.data)).not.toContain("P2 Due Thursday");
     const restricted = await detail(true);
     expect(restricted.data.totalOpenTasks).toBe(2);
     expect(restricted.data.detail?.tasks.map((t) => t.projectId)).toEqual([prj1.id]);
@@ -1519,6 +1528,23 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect(visible.published).toMatchObject([report]);
     expect(visible.editor).toBeUndefined();
     expect(JSON.stringify(visible)).not.toContain("Unpublished change");
+    const query = "?review=true&digest=true";
+    const digest = await rollup(admin.jar, query);
+    expect(digest.projects[0]?.summary?.progress).toBe("Private status");
+    expect(JSON.stringify(digest)).not.toContain("Unpublished change");
+    expect((await rollup(member.jar, query)).projects).toEqual([]);
+    const readOnly = await rollup(viewer.jar, query);
+    expect(readOnly.projects[0]?.reportHealth).toBe("at_risk");
+    expect(JSON.stringify(readOnly)).not.toContain("Unpublished change");
+    expect(readOnly.projects[0]?.summary).toBeUndefined();
+    expect((await reqJson(h.app, viewer.jar, root + "/me/personal-lists", {
+      method: "PUT", body: { userId: viewer.userId, kind: "pf-drafts", revision: 0,
+        items: [{ id: portfolio.id, projects: [project.id], changes: "", concerns: "", decisions: "" }] },
+    })).status).toBe(403);
+    const profile = { action: "profile", priority: "high", leadId: admin.userId };
+    expect((await write({ ...profile, revision: 2 })).status).toBe(409);
+    expect((await write({ ...profile, revision: 3, leadId: viewer.userId })).status).toBe(400);
+    expect((await write({ ...profile, revision: 3 })).data.editor?.draft?.progress).toBe("Unpublished change");
     expect((await reqJson(h.app, member.jar, base + "/planning")).status).toBe(404);
     const form = { action: "form", name: "Support", descriptionRequired: true, dueRequired: false, enabled: true, revision: 0 };
     expect((await write(form, member.jar)).status).toBe(404);

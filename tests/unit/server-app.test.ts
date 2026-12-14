@@ -788,6 +788,7 @@ describe("@prood/server Web-Standard app", () => {
             upsertUserCapacity: async () => {
               throw new Error("not implemented");
             },
+            reviewTasks: async () => [],
             aggregateProjectsTasks: async () => [],
             planning: async () => [],
             savePlan: async () => false,

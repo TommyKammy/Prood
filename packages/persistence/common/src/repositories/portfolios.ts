@@ -570,6 +570,26 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
       return Number(deleted?.numDeletedRows ?? 0) > 0;
     },
 
+    async reviewTasks(projectIds, filter, metric) {
+      const tasks = [];
+      for (const { project, from } of taskScopes(projectIds, filter)) {
+        // Reuse the exact recursive scope and completion / due predicates of the totals.
+        const result = await runQuery(() => sql<{
+          id: TaskPublicId; project_id: ProjectId; version: number; title: string; due_on: string | null;
+        }>`
+          SELECT tasks.id, tasks.title, tasks.version, tasks.due_on, ${project} AS project_id
+          ${from} AND ${buildTaskCompletionCaseSql()} = ${metric === "completed" ? 1 : 0}
+          ${metric === "overdue" ? sql`AND ${buildTaskDueBucketCaseSql(filter.asOfDate)} = 'overdue'` : sql``}
+          ${metric === "milestone" ? sql`AND tasks.task_kind = 'milestone' AND tasks.due_on IS NOT NULL` : sql``}
+          ORDER BY tasks.due_on, tasks.id
+        `.execute(executor), mapError, assertActive);
+        for (const row of result.rows) tasks.push({
+          id: row.id, title: row.title, version: Number(row.version), projectId: row.project_id, dueOn: row.due_on,
+        });
+      }
+      return tasks;
+    },
+
     async aggregateProjectsTasks(projectIds, filter) {
       const aggregated: PortfolioTaskRollupRow[] = [];
       for (const { project, from } of taskScopes(projectIds, filter)) {

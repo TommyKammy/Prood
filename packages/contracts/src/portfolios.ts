@@ -64,12 +64,36 @@ export interface PlanningResponse {
     week: { start: string; end: string };
     routing?: { sectionId?: SectionId; fieldId?: CustomFieldId; stale?: boolean };
     reportRevision: number;
+    profile?: PortfolioProfile;
     formRevision: number;
     form: RequestForm | null;
   };
 }
 
+export type PortfolioProfile = {
+  leadId: UserId | null;
+  priority: "high" | "normal" | "low" | null;
+};
+
+export interface PortfolioReviewTask {
+  id: TaskPublicId;
+  projectId: ProjectId;
+  title: string;
+  dueOn: string | null;
+}
+
+export type PortfolioMetric = "open" | "completed" | "overdue";
+
 export interface PortfolioProjectRollupDto {
+  profile?: PortfolioProfile;
+  leadName?: string | null;
+  projectVersion?: number;
+  progressSum?: number;
+  summary?: Pick<WeeklyReport, "progress" | "concerns" | "next">;
+  reportHealth?: ProjectHealthStatus | null;
+  previousHealth?: ProjectHealthStatus | null;
+  milestone?: PortfolioReviewTask;
+
   reportDate?: string | null;
   reportStale?: boolean;
   projectId: ProjectId;
@@ -100,6 +124,7 @@ export interface PortfolioSummaryTotalsDto {
 }
 
 export interface PortfolioRollupResponse {
+  detail?: PortfolioReviewTask[];
   contractVersion: typeof CONTRACT_VERSION;
   portfolio: PortfolioDto;
   asOfDate: string;

@@ -3639,6 +3639,10 @@ export interface PortfolioRepository {
     workspaceId: WorkspaceId,
     userId: UserId,
   ): Promise<boolean>;
+  reviewTasks(
+    projectIds: readonly ProjectId[], filter: ResolvedTaskFilter,
+    metric: "open" | "completed" | "overdue" | "milestone",
+  ): Promise<Array<Pick<TaskRecord, "id" | "title" | "dueOn" | "version"> & { projectId: ProjectId }>>;
   aggregateProjectsTasks(
     projectIds: readonly ProjectId[],
     filter: ResolvedTaskFilter,

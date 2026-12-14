@@ -118,6 +118,14 @@ export class ProjectHeader {
       } },
     }),
     editable && el("button", {
+      attrs: { "data-header-portfolios": true, "aria-haspopup": "dialog" },
+      text: t("pf.membership"),
+      on: { click: () => {
+        menu.hidePopover();
+        void import("./portfolio-editors.js").then(m => m.membership(project, opts.i18n));
+      } },
+    }),
+    editable && el("button", {
       attrs: { "data-header-request-form": true, "aria-haspopup": "dialog" },
       text: t("planning.form"),
       on: { click: () => {

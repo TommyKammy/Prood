@@ -364,6 +364,7 @@ export class ShellWorkspaceRuntime {
       this.personal = new PersonalSync(user, workspace, this.host.i18n, () => {
         if (this.activeWorkspaceId !== workspace || this.activeUserId !== user) return;
         this.searchPalette?.refreshSaved();
+        this.portfoliosCtrl?.refreshPreferences();
         if (isWorkbenchView(this.activeView)) this.render();
       });
       void this.personal.refresh();
@@ -1232,6 +1233,15 @@ export class ShellWorkspaceRuntime {
               personal: this.personal,
               onSavedSearch: name => void this.openSearch(name),
               onBookmarks: () => this.switchView("inbox", "saved"),
+              onPortfolio: id => {
+                const workspace = this.activeWorkspaceId;
+                this.switchView("portfolios");
+                void this.ensurePortfoliosView().then(() => {
+                  if (this.activeView !== "portfolios" || this.activeWorkspaceId !== workspace) return;
+                  this.portfoliosCtrl?.restoreRoute(new URLSearchParams({ portfolio: id }));
+                  this.syncUrlState();
+                });
+              },
               onWorkload: () => {
                 this.switchView("portfolios");
                 void this.ensurePortfoliosView().then(() => {
@@ -2605,6 +2615,9 @@ export class ShellWorkspaceRuntime {
     returnEl: HTMLElement | null,
   ): void {
     if (typeof document === "undefined") return;
+    if (this.activeView === "portfolios" && returnTaskId) {
+      this.portfoliosCtrl?.returnFromTask(returnTaskId);
+    }
     if (returnTaskId && this.activeView === "timeline") {
       const row = this.host.querySelector<HTMLElement>(
         `[data-layout="compact"] [data-timeline-bar="${returnTaskId}"]`,
@@ -2945,8 +2958,11 @@ export class ShellWorkspaceRuntime {
         this.host.sessionProfile.memberships.find((m) => m.workspaceId === wsId)
           ?.role ?? null;
       this.portfoliosCtrl = mod.renderPortfoliosView({
-        initialPeriod: new URLSearchParams(window.location.search).get("workload"),
-        onRouteChange: () => this.syncUrlState(true),
+        initialRoute: new URLSearchParams(window.location.search),
+        personal: this.personalFor(this.host.sessionProfile.user.id, wsId),
+        onRouteChange: (push = true) => {
+          if (this.activeView === "portfolios" && this.activeWorkspaceId === wsId) this.syncUrlState(push);
+        },
         i18n: this.host.i18n,
         workspaceId: wsId,
         workspaceRole: role,
@@ -3527,7 +3543,7 @@ export class ShellWorkspaceRuntime {
     this.guard.bumpOp("routeNavigation");
     this.activeView = route.view;
     if (route.view === "portfolios" && targetWs === this.activeWorkspaceId) {
-      this.portfoliosCtrl?.restorePeriod(new URLSearchParams(window.location.search).get("workload"));
+      this.portfoliosCtrl?.restoreRoute(new URLSearchParams(window.location.search));
     }
     this.historyNote = route.view === "notes" ? note : undefined;
     this.taskFilters = route.filters;
@@ -3634,6 +3650,7 @@ export class ShellWorkspaceRuntime {
     }
     const nextHref = buildSyncedUrlHref(window.location, {
       workload: this.portfoliosCtrl?.routePeriod,
+      portfolio: this.portfoliosCtrl?.routeScope,
       workspaceId: this.activeWorkspaceId,
       projectId: this.activeProjectId,
       view: this.activeView,

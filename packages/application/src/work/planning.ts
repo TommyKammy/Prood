@@ -1,7 +1,7 @@
-import { CONTRACT_VERSION, type PlanningResponse, type RequestForm, type WeeklyReport, type ReportHighlight } from "@prood/contracts";
+import { CONTRACT_VERSION, type PlanningResponse, type RequestForm, type WeeklyReport, type ReportHighlight, type PortfolioProfile } from "@prood/contracts";
 import {
   addDaysToIsoDate, completionWeek, isTaskCompleted, type CustomFieldId, type SectionId,
-  canManageProject, canReadProject, DEFAULT_WORKSPACE_TIMEZONE, formatDateInTimezone,
+  canWriteProjectTasks, canManageProject, canReadProject, DEFAULT_WORKSPACE_TIMEZONE, formatDateInTimezone,
   isProjectHealthStatus, isValidEntityId, isValidIsoDate, type AuditActorContext, type UserId,
 } from "@prood/domain";
 import type { ProjectRecord, TransactionRepositories } from "../persistence.js";
@@ -11,7 +11,7 @@ import type { CreateTaskInTxFn } from "./tasks-use-cases.js";
 
 type Reference = Pick<ReportHighlight, "taskId" | "section">;
 type StoredReport = Omit<WeeklyReport, "highlights"> & { highlights?: Reference[] };
-export type Reports = { draft: StoredReport | null; published: StoredReport[] };
+export type Reports = { profile?: PortfolioProfile; draft: StoredReport | null; published: StoredReport[] };
 type Routing = { sectionId?: SectionId; fieldId?: CustomFieldId; fieldVersion?: number };
 type Publication = { publisher: UserId; form: RequestForm | null; routing?: Routing };
 
@@ -130,6 +130,19 @@ export function createPlanningUseCases(runtime: WorkRuntime, create: CreateTaskI
             if (!await repos.portfolios.savePlan({ projectId: id, kind: "form", revision: formRevision,
               content: { publisher: actor.userId, form, routing } })) return conflict();
             formRevision++;
+          } else if (body.action === "profile") {
+            if (body.revision !== reportRevision) return conflict();
+            const { priority, leadId } = body;
+            if (priority !== null && priority !== "high" && priority !== "normal" && priority !== "low") return invalid();
+            if (leadId !== null) {
+              if (typeof leadId !== "string" || !isValidEntityId("usr", leadId)) return invalid();
+              const lead = await resolveActorProjectContext(repos, leadId, project);
+              if (!lead || !canWriteProjectTasks(lead.role)) return invalid();
+            }
+            data.profile = { priority, leadId };
+            if (!await repos.portfolios.savePlan({ projectId: id, kind: "reports", revision: reportRevision,
+              content: data })) return conflict();
+            reportRevision++;
           } else if (body.action === "draft" || body.action === "publish") {
             if (body.revision !== reportRevision) return conflict();
             if (!isProjectHealthStatus(body.health) || !valid(body.progress, 4000) ||
@@ -159,7 +172,7 @@ export function createPlanningUseCases(runtime: WorkRuntime, create: CreateTaskI
           } else return invalid();
         }
         return { ok: true, data: { contractVersion: CONTRACT_VERSION, published: data.published.map(present),
-          ...(admin ? { editor: { formRevision, form, draft: data.draft ? present(data.draft) : null, reportRevision,
+          ...(admin ? { editor: { profile: data.profile, formRevision, form, draft: data.draft ? present(data.draft) : null, reportRevision,
             routing: { fieldId: routing.fieldId, sectionId: routing.sectionId,
               stale: !!form && !await requestOptions(repos, project, routing) },
             suggestions, week: { start: week.start, end: week.end } } } : {}) } };

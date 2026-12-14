@@ -4,7 +4,7 @@ import { el } from "../dom.js";
 import type { I18nInstance } from "../i18n/messages.js";
 
 const legacy = ["search", "my-views", "my-order", "inbox-saved"];
-const kinds = [...legacy, "sections", "home"];
+const kinds = [...legacy, "sections", "home", "pf-pin", "pf-views", "pf-drafts"];
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 function read(key: string, tab = false) {

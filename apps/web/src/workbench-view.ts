@@ -8,7 +8,9 @@ import type {
 } from "@prood/domain";
 import type { I18nInstance, MessageKey } from "./i18n/messages.js";
 import { projectCompletion } from "./task-completion.js";
-import { updateTask } from "./task-api.js";
+import { el } from "./dom.js";
+import { isValidEntityId } from "@prood/domain";
+import { getPortfolioRollup, updateTask } from "./task-api.js";
 
 export type WorkbenchViewMode = "home" | "my-tasks" | "inbox" | "trash";
 export type WorkbenchNavigateTarget = "inbox" | "my-tasks";
@@ -19,6 +21,7 @@ export interface WorkbenchViewOptions {
   onSavedSearch?: (name: string) => void;
   onBookmarks?: () => void;
   onWorkload?: () => void;
+  onPortfolio?: (id: string) => void;
   mode: WorkbenchViewMode;
   workspaceId: WorkspaceId;
   workspaceRole?: WorkspaceRole | null;
@@ -79,7 +82,32 @@ export function renderWorkbenchView(options: WorkbenchViewOptions): HTMLElement 
   if (!featureModule) {
     throw new Error("Workbench feature must be loaded before rendering");
   }
+  const pinned = options.personal?.read("pf-pin")[0];
+  let pinnedPortfolio: HTMLButtonElement | undefined;
+  if (options.mode === "home" && typeof pinned === "string" && isValidEntityId("ptf", pinned)) {
+    const card = el("button", { cls: "prood-week-card", attrs: { "data-pf-home": true },
+      text: options.i18n.t("portfolios.tab.portfolios"), on: { click: () => options.onPortfolio?.(pinned) } });
+    pinnedPortfolio = card;
+    void getPortfolioRollup(options.workspaceId, pinned, { summaryOnly: true }).then(result => {
+      if (!result.ok) {
+        card.textContent = options.i18n.t("pf.unavailable");
+        card.after(el("button", { cls: "prood-btn-secondary", text: options.i18n.t("pf.unpin"),
+          on: { click: e => {
+            if (options.personal?.read("pf-pin")[0] === pinned && options.personal.write("pf-pin", [])) {
+              card.remove();
+              (e.currentTarget as HTMLElement).remove();
+            }
+          } } }));
+        return;
+      }
+      const { portfolio, totals } = result.data;
+      card.replaceChildren(el("span", { text: portfolio.name }),
+        el("small", { text: options.i18n.t("portfolios.kpi.overdueTasks") + " " + totals.overdueTasks }),
+        el("strong", { text: totals.totalTasks ? totals.completionPct + "%" : "—" }), "›");
+    });
+  }
   const featureOptions: FeatureOptions = {
+    pinnedPortfolio,
     mode: options.mode,
     personal: options.personal,
     onSavedSearch: options.onSavedSearch,

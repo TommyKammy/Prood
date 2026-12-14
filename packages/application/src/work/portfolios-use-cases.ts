@@ -2,7 +2,7 @@ import {
   CONTRACT_VERSION,
   type DeletePortfolioResponse,
   type MemberWorkloadDto,
-  type PortfolioDto,
+  type PortfolioDto, type PortfolioReviewTask,
   type PortfolioListResponse,
   type PortfolioProjectRollupDto,
   type PortfolioResponse,
@@ -1049,6 +1049,10 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
     },
 
     async getPortfolioRollup(params: {
+      review?: boolean;
+      digest?: boolean;
+      metric?: string;
+      detailProject?: string;
       actor: AuditActorContext;
       workspaceId: string;
       portfolioId: string;
@@ -1092,13 +1096,18 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
           return fail(400, "VALIDATION_ERROR", "error.validation");
         }
 
+        const metric = params.metric;
+        if (metric !== undefined && metric !== "open" && metric !== "completed" && metric !== "overdue") {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        const checks: DetailReadChecks = new Map();
         const [links, readableProjects, ownerNames] = await Promise.all([
           repos.portfolios.listPortfolioProjectLinks([portfolio.id]),
           resolveReadableAggregateProjectsInTx(
             repos,
             params.actor,
             wsCtx.workspaceId,
-            { includeArchived: true },
+            { includeArchived: true, detailReadChecks: params.review ? checks : undefined },
           ),
           resolveUserNamesMapInTx(repos, [portfolio.ownerUserId]),
         ]);
@@ -1159,8 +1168,25 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
         let sumAllProgress = 0;
 
         const reports = await repos.portfolios.planning(visibleProjects.map(p => p.id), "reports");
-        const lastReport = new Map(reports.map(record => [record.projectId,
-          (record.content as import("./planning.js").Reports).published[0]?.date]));
+        const published = new Map(reports.map(record => [record.projectId,
+          record.content as import("./planning.js").Reports]));
+        const leads = await resolveUserNamesMapInTx(repos, [...published.values()].map(r => r.profile?.leadId));
+        const milestones = new Map<ProjectId, PortfolioReviewTask>();
+        const detail: PortfolioReviewTask[] = [];
+        if (params.review) {
+          const ids = visibleProjects.map(p => p.id).filter(id => checks.has(id));
+          for (const { version, ...task } of await repos.portfolios.reviewTasks(ids, resolvedFilter.filter, "milestone")) {
+            if (!milestones.has(task.projectId) && await checks.get(task.projectId)?.(task.id, version)) {
+              milestones.set(task.projectId, task);
+            }
+          }
+          if (metric) {
+            const scope = ids.filter(id => params.detailProject === undefined || id === params.detailProject);
+            for (const { version, ...task } of await repos.portfolios.reviewTasks(scope, resolvedFilter.filter, metric)) {
+              if (await checks.get(task.projectId)?.(task.id, version)) detail.push(task);
+            }
+          }
+        }
         const cutoff = addDaysToIsoDate(resolvedFilter.filter.asOfDate, -7);
         const projectRollups: PortfolioProjectRollupDto[] = visibleProjects.map(
           (proj) => {
@@ -1180,16 +1206,28 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
             sumCompletedTasks += stat.completedTasks;
             sumOverdueTasks += stat.overdueTasks;
             sumAllProgress += stat.progressSum;
-
+            const record = published.get(proj.id);
+            const latest = record?.published[0];
+            const profile = record?.profile;
             return {
+              ...(params.review && {
+                projectVersion: proj.version, progressSum: stat.progressSum, profile,
+                ...(params.digest && wsCtx.role !== "viewer" && latest && {
+                  summary: { progress: latest.progress, concerns: latest.concerns, next: latest.next },
+                }),
+                leadName: profile?.leadId ? leads.get(profile.leadId) ?? null : null,
+                milestone: milestones.get(proj.id),
+                reportHealth: latest?.health ?? null,
+                previousHealth: record?.published[1]?.health ?? null,
+              }),
               projectId: proj.id,
               name: proj.name,
               visibility: proj.visibility,
               color: proj.color,
               icon: proj.icon,
               projectStatus: proj.projectStatus,
-              reportDate: lastReport.get(proj.id) ?? null,
-              reportStale: (lastReport.get(proj.id) ?? "") <= cutoff,
+              reportDate: latest?.date ?? null,
+              reportStale: (latest?.date ?? "") <= cutoff,
               archivedAt: proj.archivedAt,
               totalTasks: stat.totalTasks,
               openTasks: stat.openTasks,
@@ -1233,6 +1271,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
             includeSubtasks: resolvedFilter.filter.includeSubtasks,
             totals,
             projects: projectRollups,
+            ...(params.review && metric && { detail }),
           },
         };
       });

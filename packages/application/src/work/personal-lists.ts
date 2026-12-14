@@ -12,6 +12,18 @@ const ids = (items: unknown): items is string[] =>
 function valid(kind: string, items: unknown[]) {
   if (JSON.stringify(items).length > 256_000) return false;
   if (kind === "my-order" || kind === "inbox-saved") return ids(items);
+  if (kind === "pf-pin") return items.length <= 1 && items.every(x => typeof x === "string" && isValidEntityId("ptf", x));
+  if (kind === "pf-views" || kind === "pf-drafts") {
+    return items.length <= 100 && items.every(x => {
+      if (!isPlainObject(x) || typeof x.id !== "string" || !isValidEntityId("ptf", x.id)) return false;
+      if (kind === "pf-drafts") return ids(x.projects) && x.projects.length <= 100 &&
+        x.projects.every(key => isValidEntityId("prj", key)) && text(x.changes, 4000) &&
+        text(x.concerns, 4000) && text(x.decisions, 4000);
+      return text(x.health) && text(x.lead, 128) && text(x.report) && text(x.sort) &&
+        typeof x.manual === "boolean" && ids(x.hidden) &&
+        x.hidden.every(key => ["lead","priority","milestone","counts"].includes(key));
+    }) && unique(items.map(x => (x as { id: string }).id));
+  }
   if (kind === "home") return unique(items) && items.every(x => text(x) && widgets.has(x));
   if (kind === "sections") {
     if (items.length !== 1 || !isPlainObject(items[0])) return false;
@@ -44,7 +56,8 @@ export function personalListOperations({ trackedUow }: WorkRuntime) {
       const user = actor.userId;
       if (!user || !isValidEntityId("wks", workspace)) return fail(404, "NOT_FOUND", "error.notFound");
       return trackedUow.run(async repos => {
-        if (!await repos.memberships.findByWorkspaceAndUser(workspace, user)) {
+        const membership = await repos.memberships.findByWorkspaceAndUser(workspace, user);
+        if (!membership) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         const header = { contractVersion: CONTRACT_VERSION, userId: user, workspaceId: workspace };
@@ -57,6 +70,9 @@ export function personalListOperations({ trackedUow }: WorkRuntime) {
             typeof body.revision !== "number" || !Number.isSafeInteger(body.revision) || body.revision < 0 ||
             !Array.isArray(body.items) || !valid(body.kind, body.items)) {
           return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (body.kind === "pf-drafts" && membership.role === "viewer") {
+          return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const saved = await repos.userUiPreferences.savePersonalList(workspace, user, body.kind, body.revision, body.items);
         if (!saved) return fail(409, "VERSION_CONFLICT", "error.versionConflict");
