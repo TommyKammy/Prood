@@ -155,7 +155,7 @@ test("board groups by completion without workflow moves and shares read-only sch
 test("mobile completion targets are reachable, compact and usable with reduced motion", async ({ page }) => {
   const server = await startE2EServer();
   try {
-    const { url, seed } = await setup(server, page);
+    const { url, seed, task } = await setup(server, page);
     await seed("告知文の確認");
     await seed("長いタスク名が折り返すときも、隣の操作が押せることを確認します".repeat(3));
     await page.setViewportSize({ width: 390, height: 844 });
@@ -164,18 +164,22 @@ test("mobile completion targets are reachable, compact and usable with reduced m
     const checks = page.locator("[data-task-complete-toggle]");
     await expect(checks).toHaveCount(4);
     await expect(checks.nth(2)).toBeInViewport({ ratio: 1 });
-    const hit = await checks.first().boundingBox();
+    const check = page.locator(`[data-task-complete-toggle="${task.id}"]`);
+    const hit = await check.boundingBox();
     expect(hit!.width).toBeGreaterThanOrEqual(44);
     expect(hit!.height).toBeGreaterThanOrEqual(44);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-    await checks.first().click();
-    await expect(checks.first()).toHaveAttribute("aria-pressed", "true");
-    expect(await checks.first().evaluate(el => getComputedStyle(el, "::before").animationName)).toBe("none");
-    await page.emulateMedia({ forcedColors: "active" });
-    const ink = await checks.first().evaluate(el => [
-      getComputedStyle(el, "::before").backgroundColor, getComputedStyle(el, "::after").backgroundColor,
-    ]);
-    expect(ink[0]).not.toBe(ink[1]);
+    await check.click();
+    await expect(check).toHaveAttribute("aria-pressed", "true");
+    // The post-save list refresh can replace the button between lookup and style inspection.
+    await expect(check).toHaveCSS("animation-name", "none", { pseudo: "before" });
+    await expect(check).toHaveCSS("animation-name", "none", { pseudo: "after" });
+    await page.emulateMedia({ reducedMotion: "reduce", forcedColors: "active" });
+    await expect.poll(() => check.evaluate(el => {
+      const fill = getComputedStyle(el, "::before").backgroundColor;
+      const ink = getComputedStyle(el, "::after").backgroundColor;
+      return el.isConnected && el.getAttribute("aria-pressed") === "true" && !!fill && !!ink && fill !== ink;
+    })).toBe(true);
     await page.click("[data-views-more]");
     await expect(page.locator("[data-builtin-view-tab=calendar]")).toBeVisible();
     await page.keyboard.press("Escape");
