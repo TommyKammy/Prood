@@ -228,6 +228,69 @@ class CloneDestTaskWriteDeniedError extends Error {
   }
 }
 
+/** Use the standard creator membership, statuses and project event in a caller-owned transaction. */
+export async function insertProjectInTx(
+  { deps, appendOutbox }: WorkRuntime, repos: TransactionRepositories, actor: AuditActorContext,
+  workspaceId: WorkspaceId, fields: Pick<ProjectRecord, "kind" | "visibility" | "name" | "description"> &
+    Partial<Pick<ProjectRecord, "color" | "icon" | "projectStatus">>,
+) {
+  const nowIso = deps.clock.now().toISOString();
+  const project = await repos.projects.create({
+    id: deps.idGenerator.next("prj"),
+    workspaceId,
+    ...fields,
+    createdAt: nowIso,
+  });
+
+  await repos.projects.upsertMembership({
+    id: deps.idGenerator.next("mbr"),
+    projectId: project.id,
+    userId: actor.userId!,
+    role: "admin",
+    createdAt: nowIso,
+  });
+
+  const defaultStatuses: ProjectStatusRecord[] = [];
+  const seeds = [
+    { name: "To Do", category: "todo" as const, position: 0 },
+    { name: "In Progress", category: "in_progress" as const, position: 1 },
+    { name: "Done", category: "done" as const, position: 2 },
+  ];
+  for (const seed of seeds) {
+    defaultStatuses.push(
+      await repos.statuses.create({
+        id: deps.idGenerator.next("sts"),
+        workspaceId,
+        projectId: project.id,
+        name: seed.name,
+        category: seed.category,
+        position: seed.position,
+        createdAt: nowIso,
+      }),
+    );
+  }
+
+  await appendOutbox(repos, {
+    workspaceId,
+    projectId: project.id,
+    eventType: "project.created",
+    action: "project.create",
+    outcome: "succeeded",
+    actor,
+    targetType: "project",
+    targetId: project.id,
+    reasonCode: null,
+    payload: {
+      projectId: project.id,
+      kind: project.kind,
+      visibility: project.visibility,
+      name: project.name,
+    },
+  });
+
+  return { project, defaultStatuses };
+}
+
 export function createProjectUseCases(runtime: WorkRuntime) {
   const {
     deps,
@@ -406,10 +469,7 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
 
-        const nowIso = deps.clock.now().toISOString();
-        const project = await repos.projects.create({
-          id: deps.idGenerator.next("prj"),
-          workspaceId,
+        const { project, defaultStatuses } = await insertProjectInTx(runtime, repos, actor, workspaceId, {
           kind,
           visibility,
           name,
@@ -423,53 +483,6 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           ...(statusParsed.value !== undefined
             ? { projectStatus: statusParsed.value }
             : {}),
-          createdAt: nowIso,
-        });
-
-        await repos.projects.upsertMembership({
-          id: deps.idGenerator.next("mbr"),
-          projectId: project.id,
-          userId: actor.userId!,
-          role: "admin",
-          createdAt: nowIso,
-        });
-
-        const defaultStatuses: ProjectStatusRecord[] = [];
-        const seeds = [
-          { name: "To Do", category: "todo" as const, position: 0 },
-          { name: "In Progress", category: "in_progress" as const, position: 1 },
-          { name: "Done", category: "done" as const, position: 2 },
-        ];
-        for (const seed of seeds) {
-          defaultStatuses.push(
-            await repos.statuses.create({
-              id: deps.idGenerator.next("sts"),
-              workspaceId,
-              projectId: project.id,
-              name: seed.name,
-              category: seed.category,
-              position: seed.position,
-              createdAt: nowIso,
-            }),
-          );
-        }
-
-        await appendOutbox(repos, {
-          workspaceId,
-          projectId: project.id,
-          eventType: "project.created",
-          action: "project.create",
-          outcome: "succeeded",
-          actor,
-          targetType: "project",
-          targetId: project.id,
-          reasonCode: null,
-          payload: {
-            projectId: project.id,
-            kind: project.kind,
-            visibility: project.visibility,
-            name: project.name,
-          },
         });
 
         return {

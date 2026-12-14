@@ -1,0 +1,344 @@
+import type {
+  DeliveryPlan, InvestmentAction, InvestmentFlow, InvestmentSnapshot, InvestmentWorkflowResponse,
+  WorkspaceMemberDto,
+} from "@prood/contracts";
+import type { UserId } from "@prood/domain";
+import { apiRequest } from "./api.js";
+import { el } from "./dom.js";
+import type { I18nInstance } from "./i18n/messages.js";
+
+type Child = Node | string | false | null;
+const row = (...children: Child[]) => el("div",{cls:"inv-row"},...children);
+const section = (...children: Child[]) => el("section",{cls:"inv-section"},...children);
+const strong = (text: string) => el("strong",{text});
+const note = (text: string) => el("small",{text});
+const badge = (text: string,tone = "inv-blue") => el("span",{text,cls:"inv-tag " + tone});
+const field = (label: string,input: HTMLElement) => el("label",{cls:"inv-field"},label,input);
+const btn = (key: string,text: string,click: () => void,primary = false) =>
+  el("button",{cls:"prood-btn-secondary prood-btn-compact" + (primary ? " wf-primary" : ""),
+    text,attrs:{"data-flow":key},on:{click}});
+const input = (key: string,value: string | number | null,type = "text",max = 120) =>
+  el("input",{type,cls:"prood-input",val:String(value ?? ""),attrs:{"data-flow":key,maxlength:max}});
+const num = (key: string,value: number | null,step = "1",min = "0") => {
+  const node = input(key,value,"number");
+  node.step = step;
+  node.min = min;
+  return node;
+};
+const number = (node: HTMLInputElement) => node.value === "" ? null : node.valueAsNumber;
+const select = (key: string,options: string[][],value: string | null = null) =>
+  el("select",{cls:"prood-select",attrs:{"data-flow":key}},
+    ...options.map(([val,text]) => el("option",{val,text,selected:val === value})));
+const day = (value: string) => Date.parse(value) / 86400000;
+const tabs = ["proposal","roadmap","actuals","goals"] as const;
+
+export function workflowPanel(url: string, snapshot: InvestmentSnapshot, user: UserId,
+  members: WorkspaceMemberDto[], i18n: I18nInstance, money: (n:number|null)=>string,
+  month: (index:number)=>string, uid: ()=>string, open: (version:number)=>void,
+  busy: (saving:boolean)=>void, status: HTMLElement) {
+  const { t } = i18n;
+  const root = el("div",{cls:"inv-stack wf-panel"},note(t("auth.loading")));
+  let tab: typeof tabs[number] = "proposal";
+  let data: InvestmentWorkflowResponse;
+  let pending = false;
+  let seq = 0;
+  let edited: HTMLElement | null = null;
+  const discard = () => !edited || window.confirm(t("inv.discard"));
+  const name = (id: UserId) => members.find(m=>m.userId === id)?.displayName ?? t("inv.inactive");
+  root.oninput = e => {
+    if (e.target instanceof HTMLElement) edited = e.target.closest("section");
+    if (edited) {
+      for (const area of root.querySelectorAll("section")) {
+        if (area !== edited) area.querySelectorAll<HTMLInputElement>("input,select,button,textarea").forEach(n=>n.disabled = true);
+      }
+      if (!edited.querySelector("[data-flow=cancel]")) {
+        const actions = edited.querySelector("button")?.parentElement ?? edited;
+        actions.append(btn("cancel",t("action.cancel"),()=>{
+          status.textContent = "";
+          render();
+        }));
+      }
+      const convert = edited.querySelector<HTMLButtonElement>("[data-flow=convert]");
+      if (convert) convert.disabled = true;
+    }
+    status.textContent = t("inv.dirty");
+  };
+  async function refresh() {
+    if (pending) return;
+    const request = ++seq;
+    const res = await apiRequest<InvestmentWorkflowResponse>(url);
+    if (!root.isConnected || request !== seq || pending) return;
+    if (!res.ok) {
+      if (!data || [401,403,404].includes(res.status)) {
+        edited = null;
+        root.replaceChildren(note(t("inv.disabled")),btn("retry",t("inv.reload"),()=>void refresh()));
+      }
+      return;
+    }
+    if (edited && data?.editable === res.data.editable) {
+      if (data.flow?.version !== res.data.flow?.version) status.textContent = t("planning.conflict");
+      return;
+    }
+    data = res.data;
+    render();
+  }
+  async function save(action: InvestmentAction,fields = {}) {
+    if (pending) return;
+    const invalid = root.querySelector<HTMLInputElement>("input:invalid");
+    if (invalid) return invalid.reportValidity();
+    pending = true;
+    seq++;
+    busy(true);
+    status.textContent = t("auth.loading");
+    const res = await apiRequest<InvestmentWorkflowResponse>(url,"PUT",{
+      action,version:data.flow?.version ?? 0,revision: action === "submit" ? snapshot.revision : data.flow?.revision,...fields,
+    });
+    pending = false;
+    busy(false);
+    if (!root.isConnected) return;
+    if (res.ok) {
+      data = res.data;
+      status.textContent = t("wf.saved");
+      render();
+      window.dispatchEvent(new Event("prood:investment-change"));
+      if (action === "convert") window.dispatchEvent(new Event("prood:portfolios-refresh"));
+    } else {
+      status.textContent = t(res.status === 409 ? "planning.conflict" : res.status === 400 ? "wf.invalid" :
+        [401,403,404].includes(res.status) ? "wf.denied" : "planning.failed");
+      if (res.status === 409) status.append(btn("reload",t("inv.reload"),()=>{ if (discard()) { edited = null; void refresh(); } }));
+      if ([401,403,404].includes(res.status)) void refresh();
+    }
+  }
+
+  function render() {
+    edited = null;
+    const flow = data.flow;
+    const fresh = !flow || flow.stage === "returned" || flow.stage === "withdrawn";
+    const proposal = fresh ? snapshot : data.proposal!;
+    const { plan } = proposal;
+    if (!flow?.adopted) tab = "proposal";
+    const title = row(strong(t("wf.proposal") + " · v" + proposal.revision),
+      badge(t(flow ? `wf.${flow.stage}` : "wf.draft"),flow?.adopted ? "inv-green" : "inv-blue"),
+      flow?.adopted ? strong(plan.scenarios.find(s=>s.id === flow.adopted)!.name) : null,
+      btn("open",t("inv.compare") + " ↗",()=>open(proposal.revision)));
+    root.replaceChildren(title);
+    if (flow?.adopted) {
+      root.append(row(...tabs.map(key=>{
+        const node = btn(key,t(`wf.${key}`),()=>{
+          if (!discard()) return;
+          status.textContent = "";
+          tab = key;
+          render();
+        });
+        node.setAttribute("aria-pressed",String(key === tab));
+        return node;
+      })));
+      if (tab !== "proposal") { delivery(flow,proposal); return; }
+    }
+    root.append(section(row(...proposal.results.map(result => badge(
+      plan.scenarios.find(s=>s.id === result.id)!.name + " · " + money(result.cost) +
+      (result.id === plan.recommended ? " " + t("inv.rec") : ""),result.id === plan.recommended ? "inv-green" : ""))),
+      strong(t("inv.reason")),el("div",{text:plan.rationale || "—"})));
+    if (flow) {
+      root.append(row(note("v" + flow.revision),note(t("wf.applicant") + " · " + name(flow.applicant)), "→",
+        note(t("wf.reviewer") + " · " + name(flow.reviewer)), "→",
+        note(t("wf.approver") + " · " + name(flow.approver))));
+      const latest = flow.history.at(-1);
+      if (latest?.reason) root.append(note(name(latest.by) + " · " + latest.reason));
+      const reviewing = flow.stage === "review" && user === flow.reviewer;
+      const deciding = flow.stage === "decision" && user === flow.approver;
+      if (reviewing || deciding) {
+        const reason = el("textarea",{cls:"prood-input",attrs:{"data-flow":"reason",maxlength:2000,rows:3}});
+        const scenario = select("scenario",plan.visible.map(id=>[id,plan.scenarios.find(s=>s.id===id)!.name]),plan.recommended);
+        root.append(section(deciding && field(t("wf.adopt"),scenario),field(t("wf.reason"),reason),
+          row(btn("return",t("wf.return"),()=>void save("return",{reason:reason.value})),
+            reviewing ? btn("review",t("wf.reviewAction"),()=>void save("review",{reason:reason.value}),true) :
+              btn("approve",t("wf.approve"),()=>{
+                if (window.confirm(t("wf.final") + " · " + scenario.selectedOptions[0]!.text))
+                  void save("approve",{scenario:scenario.value,reason:reason.value});
+              },true))));
+      }
+    }
+    const admin = members.some(m=>m.userId === user && m.role === "admin");
+    const assign = flow && ["review","decision"].includes(flow.stage) && (flow.applicant === user || admin);
+    if (fresh && data.editable && snapshot.revision !== data.latest) root.append(note(t("wf.latest")));
+    else if (fresh && data.editable && (!snapshot.plan.recommended || !snapshot.plan.rationale.trim()))
+      root.append(note(t("wf.need")));
+    else if (fresh && data.editable || assign) {
+      const applicant = fresh ? user : flow!.applicant;
+      const eligible = members.filter(m=>m.userId !== applicant &&
+        (m.role === "admin" || plan.owner === m.userId || plan.readers.includes(m.userId)));
+      const options = [["","—"],...eligible.map(m=>[m.userId,m.displayName])];
+      const reviewer = select("reviewer",options,flow?.reviewer);
+      const approver = select("approver",options,flow?.approver);
+      const action = fresh ? "submit" : "reassign";
+      const send = btn(action,t(`wf.${action}`),()=>void save(action,{reviewer:reviewer.value,approver:approver.value}),true);
+      const validate = () => {
+        send.disabled = !reviewer.value || !approver.value || reviewer.value === approver.value ||
+          (!!assign && reviewer.value === flow!.reviewer && approver.value === flow!.approver);
+        for (const option of approver.options) option.disabled = !!option.value && option.value === reviewer.value;
+      };
+      reviewer.onchange = () => {
+        if (reviewer.value === approver.value) approver.value = "";
+        validate();
+      };
+      approver.onchange = validate;
+      validate();
+      root.append(section(strong(t(`wf.${action}`) + " · v" + proposal.revision),note(t("wf.people")),
+        eligible.length < 2 && note(t("wf.addReaders")),
+        row(field(t("wf.reviewer"),reviewer),field(t("wf.approver"),approver)),
+        row(send,!!assign && btn("withdraw",t("wf.withdraw"),()=>void save("withdraw")))));
+    }
+    if (flow) root.append(el("details",{},el("summary",{text:t("wf.history")}),
+      ...flow.history.slice().reverse().map(event=>row(badge(t(event.action === "review" ? "wf.reviewAction" : `wf.${event.action}`)),
+        note("v" + event.revision + " · " + new Date(event.at).toLocaleString() + " · " + name(event.by)),
+        event.reason))));
+  }
+
+  function delivery(flow: InvestmentFlow,proposal: InvestmentSnapshot) {
+    const { plan } = proposal;
+    const result = proposal.results.find(r=>r.id === flow.adopted)!;
+    const items = plan.items.filter(i=>result.included.includes(i.id));
+    const entries = items.map(item=>{
+      const schedule: DeliveryPlan = flow.schedules.find(s=>s.item === item.id) ?? {
+        item:item.id,start:null,end:null,milestone:"",milestoneOn:null,reached:false,dependsOn:null,
+        forecast:null,goal:"",unit:"",target:null,actual:null,
+      };
+      const id = item.projectId ?? flow.links.find(l=>l.item === item.id)?.project;
+      return {item,schedule,project:data.projects.find(p=>p.project === id)};
+    });
+    const editable = data.editable;
+    const savePlan = (schedule: DeliveryPlan) => void save("schedule",{schedule});
+    if (!entries.length) root.append(note(t("wf.noItems")));
+    if (tab === "roadmap") {
+      const dates = entries.flatMap(({schedule:s,project:p})=>[s.start,s.end,p?.start,p?.end,s.milestoneOn])
+        .filter((d): d is string=>!!d).sort();
+      if (dates.length) {
+        const first = day(dates[0]!);
+        const span = day(dates.at(-1)!) - first + 1;
+        const chart = section(row(strong(dates[0]! + "  —  " + dates.at(-1)!),badge(t("wf.plan")),badge(t("wf.tasks"),"inv-green")));
+        for (const {item,schedule:s,project:p} of entries) {
+          const track = el("div",{cls:"wf-track"});
+          for (const range of [s,p]) {
+            if (!range?.start || !range.end) continue;
+            const bar = el("div",{cls:range === s ? "wf-plan" : "wf-live",
+              attrs:{title:range.start + " – " + range.end}});
+            bar.style.left = (day(range.start)-first)*100/span + "%";
+            bar.style.width = (day(range.end)-day(range.start)+1)*100/span + "%";
+            track.append(bar);
+          }
+          if (s.milestoneOn) {
+            const marker = el("span",{text:"◆",attrs:{title:s.milestone + " · " + s.milestoneOn}});
+            marker.style.left = (day(s.milestoneOn)-first+.5)*100/span + "%";
+            track.append(marker);
+          }
+          chart.append(el("div",{cls:"wf-lane"},strong(item.name),track));
+        }
+        root.append(chart);
+      }
+      for (const {item,schedule:s,project:p} of entries) {
+        const dependencies = entries.find(e=>e.item.id === s.dependsOn);
+        const overlap = entries.filter(e=>e.item !== item && s.start && s.end && e.schedule.start && e.schedule.end &&
+          e.schedule.start <= s.end && s.start <= e.schedule.end);
+        const area = section(row(strong(item.name),p ? badge(p.name === item.name ? t("wf.linked") : p.name,"inv-green") : note(t("wf.unlinked"))),
+          row(note(t("wf.plan") + " · " + (s.start ?? "—") + " – " + (s.end ?? "—")),
+            !!p && note(t("wf.tasks") + " · " + (p.start ?? "—") + " – " + (p.end ?? "—")),
+            !!p?.partial && badge(t("wf.partial"),"inv-amber")),
+          s.milestone && note("◆ " + s.milestone + " · " + s.milestoneOn + (s.reached ? " ✓" : "")),
+          ...(p?.milestones ?? []).map(m=>note("◇ " + m.name + " · " + m.date)),
+          !!dependencies && row(note(t("wf.after") + " · " + dependencies.item.name),
+            !!s.start && !!dependencies.schedule.end && s.start <= dependencies.schedule.end && badge(t("wf.blocked"),"inv-red")),
+          !!overlap.length && note(t("wf.overlap") + " · " + overlap.map(e=>e.item.name).join(", ")));
+        if (editable) {
+          const start = input("start",s.start,"date"), end = input("end",s.end,"date");
+          const milestone = input("milestone",s.milestone), on = input("milestoneOn",s.milestoneOn,"date");
+          const reached = el("input",{type:"checkbox",checked:s.reached,attrs:{"data-flow":"reached"}});
+          const after = select("after",[["","—"],...items.filter(i=>i!==item).map(i=>[i.id,i.name])],s.dependsOn);
+          area.append(row(field(t("wf.start"),start),field(t("wf.end"),end),field(t("wf.after"),after)),
+            row(field(t("wf.mark"),milestone),field(t("wf.date"),on),el("label",{cls:"inv-check"},reached,t("wf.reached"))),
+            row(btn("schedule",t("wf.schedule"),()=>savePlan({...s,start:start.value||null,end:end.value||null,
+              milestone:milestone.value.trim(),milestoneOn:on.value||null,reached:reached.checked,dependsOn:after.value||null}),true),
+              !p && btn("convert",t("wf.convert"),()=>{
+                if (window.confirm(item.name + "\n" + t("wf.confirm"))) void save("convert",{item:item.id,confirm:true});
+              })));
+        }
+        root.append(area);
+      }
+    } else if (tab === "goals") {
+      const late = num("lateDays",flow.rules.lateDays,"1","1");
+      const milestone = num("milestoneDays",flow.rules.milestoneDays,"1","1");
+      late.max = milestone.max = "365";
+      late.disabled = milestone.disabled = !editable;
+      root.append(section(strong(t("wf.goals")),note(t("wf.ruleHint")),
+        row(field(t("wf.lateDays"),late),field(t("wf.milestoneDays"),milestone)),
+        ...data.notices.map(n=>row(badge(t(`wf.${n.type}`),"inv-amber"),
+          n.item ?? data.projects.find(p=>p.project === n.project)?.name ?? "")),
+        editable && row(btn("rules",t("wf.rules"),()=>void save("rules",{
+          lateDays:number(late),milestoneDays:number(milestone),
+        }),true))));
+      for (const {item,schedule:s,project:p} of entries) {
+        const goal = input("goal",s.goal,"text",200), unit = input("unit",s.unit,"text",32);
+        const target = num("target",s.target,"any",""), actual = num("actual",s.actual,"any","");
+        for (const n of [goal,unit,target,actual]) n.disabled = !editable;
+        root.append(section(strong(item.name),note(t("inv.benefit") + " · " + (item.benefit || "—")),
+          !!p && note(t("wf.reported") + " · " + (p.reported ?? "—")),
+          field(t("wf.goal"),goal),row(field(t("wf.unit"),unit),field(t("wf.target"),target),field(t("wf.value"),actual)),
+          editable && row(btn("goalSave",t("wf.goalSave"),()=>savePlan({...s,goal:goal.value,unit:unit.value,
+            target:number(target),actual:number(actual)}),true))));
+      }
+    } else {
+      const {logs} = flow;
+      const forecast = entries.every(e=>e.schedule.forecast !== null) ?
+        entries.reduce((sum,e)=>sum + e.schedule.forecast!,0) : null;
+      const costs = (list: typeof logs) => !list.some(l=>l.cost !== null) ? "—" :
+        money(list.reduce((sum,l)=>sum+(l.cost ?? 0),0)) + (list.some(l=>l.cost === null) ? " · " + t("wf.partial") : "");
+      const days = (list: typeof logs) => list.length ?
+        (list.reduce((sum,l)=>sum+l.hours,0)/8).toLocaleString(undefined,{maximumFractionDigits:4}) : "—";
+      root.append(section(row(strong(t("wf.budget") + " · " + money(plan.budget)),
+        badge(t("wf.adopted") + " · " + money(result.cost)),badge(t("wf.forecast") + " · " + money(forecast),"inv-amber"),
+        badge(t("wf.logged") + " · " + costs(logs),"inv-green")),note(t("wf.explain"))));
+      const line = (title:string,values:string[])=>el("tr",{},el("th",{text:title}),...values.map(text=>el("td",{text})));
+      const months = [0,1,2];
+      const byMonth = months.map(index=>logs.filter(log=> (Number(log.date.slice(5,7))-1)%3 === index));
+      const table = el("table",{cls:"wf-table"},el("thead",{},line(t("inv.role"),months.map(month))),
+        el("tbody",{},...plan.roles.map((r,index)=>line(r.name,byMonth.map((list,m)=>{
+          const cell = result.months[index*3+m]!;
+          return cell.demand + (cell.missing ? " + ?" : "") + " / " + days(list.filter(l=>l.role === index));
+        }))),line(t("wf.unassigned"),byMonth.map(list=>"— / " + days(list.filter(l=>l.role === null)))),
+        line(t("wf.logged"),byMonth.map(costs))));
+      root.append(section(strong(t("wf.days")),el("div",{cls:"wf-scroll"},table)));
+      if (editable && items.length) {
+        const item = select("item",items.map(i=>[i.id,i.name]));
+        const date = input("date",null,"date");
+        const person = select("person",members.map(m=>[m.userId,m.displayName]),user);
+        const role = select("role",[["",t("wf.unassigned")],...plan.roles.map((r,i)=>[String(i),r.name])]);
+        const hours = num("hours",null,"0.01"), cost = num("cost",null);
+        hours.max = "24";
+        const id = uid();
+        root.append(section(strong(t("wf.log")),note(t("wf.workHint")),
+          row(field(t("inv.name"),item),field(t("wf.workDay"),date),field(t("wf.person"),person)),
+          row(field(t("inv.role"),role),field(t("wf.hours"),hours),field(t("wf.cost"),cost)),
+          row(btn("log",t("wf.log"),()=>void save("log",{log:{id,item:item.value,date:date.value,
+            person:person.value,role:role.value === "" ? null : Number(role.value),hours:number(hours),cost:number(cost)}}),true))));
+      }
+      if (logs.length) root.append(section(...logs.slice().reverse().map(l=>row(
+        note(l.date + " · " + name(l.person)),items.find(i=>i.id === l.item)!.name,
+        badge(l.role === null ? t("wf.unassigned") : plan.roles[l.role]!.name),
+        l.hours + " h · " + money(l.cost),editable && btn("removeLog",t("inv.delete"),()=>{
+          if (window.confirm(t("inv.confirm"))) void save("removeLog",{id:l.id});
+        })))));
+      for (const {item,schedule:s,project:p} of entries) {
+        const amount = num("forecast",s.forecast);
+        amount.disabled = !editable;
+        root.append(section(row(strong(item.name),note(t("wf.adopted") + " · " + money(item.cost)),
+          note(t("wf.logged") + " · " + costs(logs.filter(l=>l.item === item.id)))),
+          !!p && note(t("wf.taskHours") + " · " + (p.estimateHours ?? "—") + " / " + (p.actualHours ?? "—") +
+            (p.partial ? " · " + t("wf.partial") : "")),
+          row(field(t("wf.forecastYen"),amount),editable && btn("forecastSave",t("wf.schedule"),
+            ()=>savePlan({...s,forecast:number(amount)})))));
+      }
+    }
+  }
+  void refresh();
+  return {root,refresh,discard,changed:()=>!!edited};
+}

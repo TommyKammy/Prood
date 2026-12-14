@@ -22,6 +22,21 @@ export function registerPortfolioRoutes(
 ): void {
   const { workUseCases, requireSessionWithCore, resolveActorOrRespond } = deps;
 
+  app.get("/api/v1/workspaces/:workspaceId/investment-queue", requireSessionWithCore, async c => {
+    c.header("Cache-Control", "private, no-store");
+    const actor = await resolveActorOrRespond(c, c.get("session"));
+    if (!actor.ok) return actor.response;
+    return sendWorkResult(c, await workUseCases!.investmentWorkflow(actor.actor, c.req.param("workspaceId")));
+  });
+  app.on(["GET", "PUT"], "/api/v1/workspaces/:workspaceId/portfolios/:portfolioId/investments/:quarter/workflow",
+    requireSessionWithCore, async c => {
+      c.header("Cache-Control", "private, no-store");
+      const actor = await resolveActorOrRespond(c, c.get("session"));
+      if (!actor.ok) return actor.response;
+      const change = c.req.method === "PUT" ? { body: await parseJsonBody(c) } : undefined;
+      return sendWorkResult(c, await workUseCases!.investmentWorkflow(actor.actor, c.req.param("workspaceId"),
+        { portfolio: c.req.param("portfolioId"), quarter: c.req.param("quarter") }, change));
+    });
   app.on(["GET", "PUT"], "/api/v1/workspaces/:workspaceId/portfolios/:portfolioId/investments/:quarter",
     requireSessionWithCore, async c => {
       c.header("Cache-Control", "private, no-store");

@@ -1,0 +1,92 @@
+import type { PortfolioId, ProjectId, UserId } from "@prood/domain";
+import type { InvestmentSnapshot } from "./portfolios.js";
+import type { CONTRACT_VERSION } from "./index.js";
+
+export type InvestmentStage = "review" | "decision" | "returned" | "withdrawn" | "approved";
+export type InvestmentAction = "submit" | "reassign" | "review" | "return" | "withdraw" | "approve"
+  | "schedule" | "convert" | "log" | "removeLog" | "rules";
+
+export interface InvestmentActivity {
+  action: InvestmentAction;
+  revision: number;
+  by: UserId;
+  at: string;
+  reason: string;
+  reviewer: UserId;
+  approver: UserId;
+  scenario?: string;
+  item?: string;
+}
+export interface DeliveryPlan {
+  item: string;
+  start: string | null;
+  end: string | null;
+  milestone: string;
+  milestoneOn: string | null;
+  reached: boolean;
+  dependsOn: string | null;
+  forecast: number | null;
+  goal: string;
+  unit: string;
+  target: number | null;
+  actual: number | null;
+}
+export interface InvestmentLog {
+  id: string;
+  item: string;
+  date: string;
+  person: UserId;
+  role: number | null;
+  hours: number;
+  cost: number | null;
+}
+export interface InvestmentFlow {
+  portfolio: PortfolioId;
+  quarter: string;
+  version: number;
+  revision: number;
+  stage: InvestmentStage;
+  applicant: UserId;
+  reviewer: UserId;
+  approver: UserId;
+  adopted: string | null;
+  history: InvestmentActivity[];
+  links: { item: string; project: ProjectId }[];
+  schedules: DeliveryPlan[];
+  logs: InvestmentLog[];
+  rules: { lateDays: number | null; milestoneDays: number | null };
+}
+export interface InvestmentProjectStats {
+  project: ProjectId;
+  name: string;
+  start: string | null;
+  end: string | null;
+  milestones: { name: string; date: string }[];
+  estimateHours: number | null;
+  actualHours: number | null;
+  partial: boolean;
+  reported: string | null;
+}
+export type InvestmentNotice = "review" | "decision" | "returned" | "late" | "milestone";
+export interface InvestmentQueueItem {
+  portfolio: PortfolioId;
+  name: string;
+  quarter: string;
+  revision: number;
+  type: InvestmentNotice;
+  project?: string;
+  item?: string;
+}
+export interface InvestmentWorkflowResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  flow: InvestmentFlow | null;
+  proposal: InvestmentSnapshot | null;
+  editable: boolean;
+  latest: number;
+  projects: InvestmentProjectStats[];
+  notices: InvestmentQueueItem[];
+}
+export interface InvestmentQueueResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  items: InvestmentQueueItem[];
+}

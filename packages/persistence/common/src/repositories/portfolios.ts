@@ -142,6 +142,31 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
   }
 
   const portfolios: PortfolioRepository = {
+    async investmentFlows(workspace, filter) {
+      let query = executor.selectFrom("investment_workflows as f").innerJoin("portfolios as p", "p.id", "f.portfolio_id")
+        .select("f.content_json").where("p.workspace_id", "=", workspace).where("p.deleted_at", "is", null);
+      if ("portfolio" in filter) {
+        query = query.where("f.portfolio_id", "=", filter.portfolio);
+        if (filter.quarter) query = query.where("f.quarter", "=", filter.quarter);
+      } else {
+        query = query.where(eb=>eb.or([
+          eb("f.queue_user_id","=",filter.recipient), eb("f.queue_owner_id","=",filter.recipient),
+        ])).orderBy("f.quarter","desc").orderBy("f.portfolio_id");
+      }
+      const rows = await runQuery(() => query.execute(), mapError, assertActive);
+      return rows.map(row => JSON.parse(row.content_json) as unknown);
+    },
+    async saveInvestmentFlow(portfolio, quarter, proposal, version, content, recipient, owner) {
+      const data = { proposal_revision: proposal, queue_user_id: recipient, queue_owner_id: owner,
+        version: version + 1, content_json: JSON.stringify(content) };
+      const saved = await runQuery(() => version === 0
+        ? executor.insertInto("investment_workflows").values({ ...data, portfolio_id: portfolio, quarter })
+          .onConflict(c => c.columns(["portfolio_id", "quarter"]).doNothing()).returning("version").executeTakeFirst()
+        : executor.updateTable("investment_workflows").set(data).where("portfolio_id", "=", portfolio)
+          .where("quarter", "=", quarter).where("version", "=", version).returning("version").executeTakeFirst(),
+        mapError, assertActive);
+      return !!saved;
+    },
     async investment(portfolio, quarter, revision) {
       let query = executor.selectFrom("investment_comparisons").select("content_json")
         .where("portfolio_id", "=", portfolio).where("quarter", "=", quarter);

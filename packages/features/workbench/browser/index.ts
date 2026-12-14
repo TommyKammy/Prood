@@ -50,6 +50,7 @@ export interface WorkbenchViewOptions extends MyTaskActions {
   onBookmarks?: () => void;
   onWorkload?: () => void;
   pinnedPortfolio?: HTMLElement;
+  investmentQueue?: HTMLElement;
   onRequests?: () => void;
   userId?: string | null;
   onFollowUp?: (item: InboxItemDto) => void;
@@ -637,11 +638,11 @@ class WorkbenchController implements WorkbenchViewController {
 
   private renderData(data: ModeData): Array<Node | null> {
     if (data.mode === "home") {
-      return this.renderHome(data.home);
+      return [this.opts.investmentQueue ?? null, ...this.renderHome(data.home)];
     }
     if (data.mode === "my-tasks") return this.myTasks.render(this.opts, data.myTasks);
     if (data.mode === "inbox") {
-      return this.renderInbox(data);
+      return [this.opts.investmentQueue ?? null, ...this.renderInbox(data)];
     }
     return this.renderTrash(data.trash);
   }

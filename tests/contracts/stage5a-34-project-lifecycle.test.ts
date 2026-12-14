@@ -1190,8 +1190,8 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
           title: "Legacy mention", bodyPreview: "", createdAt: now,
         });
       });
-      expect(await db.migrate()).toEqual({ appliedVersions: [46, 47, 48, 49, 50, 51], currentVersion: 51 });
-      expect(await db.migrate()).toEqual({ appliedVersions: [], currentVersion: 51 });
+      expect(await db.migrate()).toEqual({ appliedVersions: [46, 47, 48, 49, 50, 51, 52], currentVersion: 52 });
+      expect(await db.migrate()).toEqual({ appliedVersions: [], currentVersion: 52 });
       await db.uow.run(async repos => {
         expect(await repos.inboxItems.findById(itemId)).toMatchObject({ readAt: null, archivedAt: null });
         await repos.inboxItems.updateState({
@@ -1247,7 +1247,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         encryptionKey: keyMaterial,
         nextEpoch: idGen.next("epc"),
       });
-      expect(bak.schemaVersion).toBe(51);
+      expect(bak.schemaVersion).toBe(52);
       await srcDb.close();
 
       await restoreSqliteDatabase({
@@ -1298,7 +1298,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         outputPath: bakPath,
         encryptionKey: keyMaterial,
       });
-      expect(exported.schemaVersion).toBe(51);
+      expect(exported.schemaVersion).toBe(52);
       await srcDb.close();
 
       const dstDb = createPostgresDatabase({ connectionString: databaseUrl, schema: dstSchema });

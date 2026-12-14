@@ -1822,4 +1822,24 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
       )`,
     ],
   },
+  {
+    version: 52,
+    name: "0052_investment_workflows",
+    statements: [
+      `CREATE TABLE investment_workflows (
+        portfolio_id TEXT NOT NULL,
+        quarter TEXT NOT NULL,
+        proposal_revision INTEGER NOT NULL,
+        queue_user_id TEXT,
+        queue_owner_id TEXT,
+        version INTEGER NOT NULL CHECK (version > 0),
+        content_json TEXT NOT NULL,
+        PRIMARY KEY (portfolio_id, quarter),
+        FOREIGN KEY (portfolio_id, quarter, proposal_revision)
+          REFERENCES investment_comparisons(portfolio_id, quarter, revision) ON DELETE CASCADE
+      )`,
+      `CREATE INDEX investment_workflows_user ON investment_workflows(queue_user_id)`,
+      `CREATE INDEX investment_workflows_owner ON investment_workflows(queue_owner_id)`,
+    ],
+  },
 ];

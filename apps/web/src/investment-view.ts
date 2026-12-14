@@ -4,6 +4,7 @@ import {
   type InvestmentItem, type InvestmentMonths, type InvestmentPlan, type InvestmentScenario,
   type ProjectId, type UserId,
 } from "@prood/domain";
+import { workflowPanel } from "./investment-workflow.js";
 import { apiRequest } from "./api.js";
 import { listWorkspaceMembers } from "./admin-api.js";
 import { el } from "./dom.js";
@@ -18,7 +19,7 @@ const row = (...nodes: (Node | string | false | null)[]) => el("div", { cls: "in
 const field = (label: string, input: HTMLElement) => el("label", { cls: "inv-field" }, label, input);
 const hint = (text: string) => el("small", { text });
 const tag = (text: string, tone = "") => el("span", { cls: "inv-tag " + tone, text });
-const tabs = ["compare", "ledger", "resources", "settings"] as const;
+const tabs = ["compare", "ledger", "resources", "settings", "workflow"] as const;
 type Tab = typeof tabs[number];
 
 function shift(period: string, step: number) {
@@ -26,7 +27,8 @@ function shift(period: string, step: number) {
   return Math.floor(q / 4) + "-Q" + (q % 4 + 1);
 }
 
-export function investments(p: PortfolioDto, user: UserId, projects: readonly ProjectDto[], i18n: I18nInstance) {
+export function investments(p: PortfolioDto, user: UserId, projects: readonly ProjectDto[], i18n: I18nInstance,
+  entry?: { quarter: string; revision: number }) {
   const { t } = i18n;
   const ja = i18n.getLocale() === "ja";
   const now = new Date();
@@ -47,7 +49,8 @@ export function investments(p: PortfolioDto, user: UserId, projects: readonly Pr
   const status = el("span", { attrs: { role: "status" } });
   const footer = el("footer");
   const dialog = el("dialog", { cls: "inv-dialog", attrs: { "aria-label": title } }, heading, content, footer);
-  const discard = () => !dirty || window.confirm(t("inv.discard"));
+  let workflow: ReturnType<typeof workflowPanel> | undefined;
+  const discard = () => dirty ? window.confirm(t("inv.discard")) : workflow?.discard() ?? true;
   const close = button("close", t("action.close"), () => { if (!saving && discard()) dialog.close(); });
   dialog.onkeydown = e => e.stopPropagation();
   dialog.oncancel = e => { if (saving || !discard()) e.preventDefault(); };
@@ -65,7 +68,7 @@ export function investments(p: PortfolioDto, user: UserId, projects: readonly Pr
 
   // Keep invalid numbers visible until corrected, even when an action redraws the form.
   content.addEventListener("click", e => {
-    if (e.target instanceof Element && e.target.closest('button, input[type="checkbox"]') && !validInputs()) {
+    if (!workflow && e.target instanceof Element && e.target.closest('button, input[type="checkbox"]') && !validInputs()) {
       e.preventDefault();
       e.stopPropagation();
     }
@@ -124,6 +127,7 @@ export function investments(p: PortfolioDto, user: UserId, projects: readonly Pr
   async function revalidate() {
     const current = snapshot;
     if (!dialog.open || !current || saving) return;
+    void workflow?.refresh();
     const historical = current.revision !== latest;
     const response = await apiRequest<InvestmentResponse>(endpoint(quarter) +
       (historical ? "?revision=" + current.revision : ""));
@@ -132,14 +136,14 @@ export function investments(p: PortfolioDto, user: UserId, projects: readonly Pr
       if ([401,403,404].includes(response.status)) denied();
     } else if (editable && !response.data.editable) {
       useResponse(response.data);
-    } else if (!historical && !dirty && response.data.latest > latest) {
+    } else if (!historical && !dirty && !workflow?.changed() && response.data.latest > latest) {
       useResponse(response.data);
     }
   }
   window.addEventListener("prood:portfolios-refresh", revalidate, { signal: lifetime.signal });
   window.addEventListener("focus", revalidate, { signal: lifetime.signal });
   window.addEventListener("beforeunload", e => {
-    if (dirty && dialog.open) e.preventDefault();
+    if ((dirty || workflow?.changed()) && dialog.open) e.preventDefault();
   }, { signal: lifetime.signal });
 
   function navigate(q: string, version?: number) {
@@ -150,6 +154,7 @@ export function investments(p: PortfolioDto, user: UserId, projects: readonly Pr
     dirty = editable = false;
     previous = undefined;
     snapshot = null;
+    workflow = undefined;
     plan = newInvestmentPlan(user, uid);
     header(false);
     content.replaceChildren(el("p", { text: t("inv.disabled") }), button("reload", t("inv.reload"), () => navigate(quarter)));
@@ -161,7 +166,9 @@ export function investments(p: PortfolioDto, user: UserId, projects: readonly Pr
     quarter = q;
     previous = undefined;
     snapshot = null;
-    tab = "compare";
+    workflow = undefined;
+    tab = entry ? "workflow" : "compare";
+    entry = undefined;
     header(false);
     content.replaceChildren(el("p", { text: t("auth.loading") }));
     footer.replaceChildren();
@@ -219,7 +226,8 @@ export function investments(p: PortfolioDto, user: UserId, projects: readonly Pr
   }
 
   function switchTab(next: Tab) {
-    if (!validInputs()) return;
+    if (workflow ? !workflow.discard() : !validInputs()) return;
+    if (workflow) status.textContent = "";
     tab = next;
     render();
     content.scrollTop = 0;
@@ -237,9 +245,15 @@ export function investments(p: PortfolioDto, user: UserId, projects: readonly Pr
     nav.classList.add("inv-nav");
     const info = snapshot ? "v" + snapshot.revision + " · " + snapshot.authorName + " · " +
       new Date(snapshot.savedAt).toLocaleString(ja ? "ja-JP" : "en-US") : t("inv.new");
-    content.replaceChildren(nav, tab === "compare" ? comparison() : tab === "ledger" ? ledger() :
+    workflow = tab === "workflow" && snapshot && !dirty ?
+      workflowPanel(endpoint(quarter) + "/workflow",snapshot,user,members,i18n,money,month,uid,
+        version=>navigate(quarter,version === latest ? undefined : version), locked=>{
+          saving = content.inert = footer.inert = locked;
+          header(true);
+        },status) : undefined;
+    content.replaceChildren(nav, tab === "workflow" ? workflow?.root ?? hint(t("wf.first")) : tab === "compare" ? comparison() : tab === "ledger" ? ledger() :
       tab === "resources" ? resources() : settings());
-    footer.replaceChildren(el("div", {}, hint(info), status), editable ?
+    footer.replaceChildren(el("div", {}, hint(info), status), workflow ? "" : editable ?
       button("save", t("inv.save"), () => void save()) : tag(t("inv.readonly")));
     content.scrollTop = y;
     const grid = content.querySelector(".inv-cards");
@@ -462,6 +476,6 @@ export function investments(p: PortfolioDto, user: UserId, projects: readonly Pr
       !plan.items.length && row(hint(t("inv.empty")), button("start",t("inv.ledger") + " →", () => switchTab("ledger"))),
       !plan.roles.length && !!plan.items.length && hint(t("inv.noRole")), cards, field(t("inv.reason"),reason), hint(t("inv.help")));
   }
-  void load(quarter);
+  void load(entry?.quarter ?? quarter,entry?.revision);
   return dialog;
 }

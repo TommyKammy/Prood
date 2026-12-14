@@ -8110,3 +8110,26 @@ button.prood-portfolios-kpi strong { color: var(--prood-accent); text-decoration
   .inv-dialog button { min-height: 2.25rem; }
   .inv-card, .inv-section { padding: .75rem; }
 }
+
+/* Investment review and delivery */
+.wf-panel .inv-section { justify-items: stretch; }
+.wf-panel .inv-section > * { min-width: 0; }
+.wf-panel .wf-primary {
+  color: var(--prood-accent-fg); background: var(--prood-accent); border-color: var(--prood-accent);
+}
+.wf-panel .wf-primary:hover { background: var(--prood-accent-hover); }
+.wf-panel details > summary { cursor: pointer; font-weight: 600; margin-bottom: .65rem; }
+.wf-panel details > div { padding: .45rem 0; border-top: 1px solid var(--prood-border); }
+.wf-panel textarea { min-height: 5rem; resize: vertical; }
+.wf-lane { display: grid; grid-template-columns: minmax(5rem,22%) 1fr; align-items: center; gap: .75rem; }
+.wf-track { position: relative; height: 2rem; background: var(--prood-surface-subtle); border-radius: .3rem; }
+.wf-track div { position: absolute; height: .55rem; border-radius: .25rem; min-width: 1px; }
+.wf-plan { top: .32rem; background: var(--prood-accent); }
+.wf-live { bottom: .32rem; background: var(--prood-success); }
+.wf-track span { position: absolute; top: 50%; transform: translate(-50%,-50%); color: var(--prood-warning); }
+.wf-scroll { overflow: auto; }
+.wf-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.wf-table :is(th,td) { text-align: end; padding: .55rem; border-bottom: 1px solid var(--prood-border); white-space: nowrap; }
+.wf-table th { text-align: start; }
+.wf-queue:not([hidden]) { display: grid; gap: .5rem; margin-block: .75rem; }
+.wf-queue .prood-week-card { margin: 0; overflow-wrap: anywhere; flex-wrap: wrap; }

@@ -1,5 +1,6 @@
 import { compareInvestments, type InvestmentPlan } from "@prood/domain";
 import type { InvestmentResponse, InvestmentSnapshot } from "@prood/contracts";
+import { investmentOperations } from "./investment-workflow.js";
 import { validInvestment } from "./investments.js";
 import {
   CONTRACT_VERSION,
@@ -320,6 +321,8 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
   }
 
   return {
+    ...investmentOperations(runtime, resolveReadableAggregateProjectsInTx),
+
     async investmentComparison(actor: AuditActorContext, workspace: string, portfolio: string, quarter: string,
       version?: string, change?: { body: unknown }): Promise<WorkUseCaseResult<InvestmentResponse>> {
       const denied = () => fail(404, "NOT_FOUND", "error.notFound");

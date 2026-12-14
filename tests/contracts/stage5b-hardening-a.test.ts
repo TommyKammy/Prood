@@ -312,9 +312,9 @@ describe(`Stage 5B Hardening-5Ba Contracts (${driver})`, () => {
     expect(v43.currentVersion).toBe(43);
 
     const upgraded = await iso.db.migrate();
-    expect(upgraded).toEqual({ appliedVersions: [44, 45, 46, 47, 48, 49, 50, 51], currentVersion: 51 });
+    expect(upgraded).toEqual({ appliedVersions: [44, 45, 46, 47, 48, 49, 50, 51, 52], currentVersion: 52 });
     const rerun = await iso.db.migrate();
-    expect(rerun).toEqual({ appliedVersions: [], currentVersion: 51 });
+    expect(rerun).toEqual({ appliedVersions: [], currentVersion: 52 });
 
     const expectedIndexes = [
       "tasks_cycle_deleted_idx",

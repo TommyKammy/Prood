@@ -13,6 +13,8 @@ import {
   MCP_REQUIRED_WHOAMI_SCOPE,
   MCP_WRITE_SCOPE,
   type CreateWorkspaceResponse,
+  type InvestmentQueueResponse,
+  type InvestmentWorkflowResponse,
   type InvestmentResponse,
   type PlanningResponse,
   type PortfolioListResponse,
@@ -404,9 +406,9 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       const pre = await db.migrate({ targetVersion: 40 });
       expect(pre.currentVersion).toBe(40);
       const upgraded = await db.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51], currentVersion: 51 });
+      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52], currentVersion: 52 });
       const rerun = await db.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 51 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 52 });
 
       const outPath = join(dir, "bak.prood-backup");
       const key = parseBackupKeyMaterial(randomBytes(32).toString("hex"));
@@ -417,7 +419,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
         encryptionKey: key,
         nextEpoch: idGen.next("epc"),
       });
-      expect(backup.schemaVersion).toBe(51);
+      expect(backup.schemaVersion).toBe(52);
       await db.close();
 
       const restoredPath = join(dir, "restored.sqlite");
@@ -426,7 +428,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
         targetPath: restoredPath,
         decryptionKey: key,
       });
-      expect(restored.schemaVersion).toBe(51);
+      expect(restored.schemaVersion).toBe(52);
     } else {
       const url = process.env.DATABASE_URL!;
       const schema = `prood_v41_up_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -436,9 +438,9 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       const pre = await db.migrate({ targetVersion: 40 });
       expect(pre.currentVersion).toBe(40);
       const upgraded = await db.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51], currentVersion: 51 });
+      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52], currentVersion: 52 });
       const rerun = await db.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 51 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 52 });
       await db.close();
     }
   });
@@ -1487,6 +1489,84 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect((await load("period=next_week&allocation=workdays")).members[0])
       .toMatchObject({ openTasks: 5, estimatedHours: 11, defaultEstimateCount: 1 });
     expect((await load("")).members[0]).toMatchObject({ openTasks: 5, estimatedHours: 21 });
+  });
+
+  it("freezes approvals, rechecks readers and serializes adoption and private project conversion", async () => {
+    const h = await createHarness();
+    const admin = await bootstrapAndSignUp(h, "admin@example.com", "Planner", true);
+    const reviewer = await bootstrapAndSignUp(h, "review@example.com", "Review");
+    const approver = await bootstrapAndSignUp(h, "decision@example.com", "Decision");
+    const ws = (await reqJson<CreateWorkspaceResponse>(h.app, admin.jar, "/api/v1/workspaces",
+      { method: "POST", body: { name: "Team", slug: "team" } })).data.workspace;
+    for (const u of [reviewer,approver]) await addWorkspaceMember(h,ws.id,u.userId,"member");
+    const root = "/api/v1/workspaces/" + ws.id;
+    const pf = (await reqJson<PortfolioResponse>(h.app, admin.jar, root + "/portfolios",
+      { method: "POST", body: { name: "Planning", projectIds: [] } })).data.portfolio;
+    const url = root + "/portfolios/" + pf.id + "/investments/2024-Q1";
+    let id = 0;
+    const plan = newInvestmentPlan(admin.userId, () => String(++id));
+    const readers = [reviewer.userId,approver.userId];
+    plan.readers = readers;
+    plan.recommended = "2";
+    plan.rationale = "Impact";
+    for (const key of ["core","next"]) plan.items.push({ id: key, name: key, cost: 2500000, days: [],
+      fixed: true, proposer: "Planner", benefit: "growth", projectId: null });
+    const save = (revision: number) => reqJson<InvestmentResponse>(h.app,admin.jar,url,
+      { method: "PUT", body: { revision,plan } });
+    const queue = (jar: CookieJar) => reqJson<InvestmentQueueResponse>(h.app,jar,root + "/investment-queue");
+    const run = (jar: CookieJar,version: number,action: string,fields = {}) =>
+      reqJson<InvestmentWorkflowResponse>(h.app,jar,url + "/workflow",
+        { method: "PUT",body: { action,version,revision: 1,...fields } });
+    const actors = { reviewer: reviewer.userId, approver: approver.userId };
+    expect((await save(0)).status).toBe(200);
+    expect((await run(admin.jar,0,"submit",{ ...actors,approver: admin.userId })).status).toBe(400);
+    expect((await run(admin.jar,0,"submit",actors)).data.flow?.stage).toBe("review");
+    expect((await queue(reviewer.jar)).data.items[0]?.type).toBe("review");
+    expect((await run(admin.jar,1,"review")).status).toBe(404);
+    expect((await run(reviewer.jar,1,"return",{reason:"Clarify"})).data.flow?.stage).toBe("returned");
+    expect((await queue(admin.jar)).data.items[0]?.type).toBe("returned");
+    expect((await run(admin.jar,2,"submit",actors)).status).toBe(200);
+    expect((await run(admin.jar,3,"withdraw")).status).toBe(200);
+    expect((await run(admin.jar,4,"submit",actors)).status).toBe(200);
+    expect((await run(reviewer.jar,5,"review")).data.flow?.stage).toBe("decision");
+    expect((await run(admin.jar,6,"reassign",{ reviewer: approver.userId,approver: reviewer.userId }))
+      .data.flow?.stage).toBe("review");
+    plan.rationale = "Different";
+    plan.readers = [reviewer.userId];
+    expect((await save(1)).status).toBe(200);
+    expect((await queue(approver.jar)).data.items).toEqual([]);
+    expect((await run(approver.jar,7,"review")).status).toBe(404);
+    plan.readers = readers;
+    expect((await save(2)).status).toBe(200);
+    expect((await run(approver.jar,7,"review")).data.proposal?.plan.rationale).toBe("Impact");
+    const approve = (scenario = "2") => run(reviewer.jar,8,"approve",{ scenario,reason:"Go" });
+    expect((await approve("other")).status).toBe(400);
+    expect((await Promise.all([approve(),approve()])).map(r => r.status).sort()).toEqual([200,409]);
+    const convert = (confirm: boolean) => run(admin.jar,9,"convert",{ item:"core",confirm });
+    expect((await convert(false)).status).toBe(400);
+    const race = await Promise.all([convert(true),convert(true)]);
+    expect(race.map(r => r.status).sort()).toEqual([200,409]);
+    expect(race.find(r => r.status === 200)?.data.flow?.links).toHaveLength(1);
+    expect((await reqJson(h.app,reviewer.jar,url + "/workflow")).status).toBe(404);
+    const schedule = { item:"core",start:null,end:null,milestone:"Launch",milestoneOn:"2024-02-01",
+      reached:false,dependsOn:"next",forecast:null,goal:"",unit:"",target:null,actual:null };
+    expect((await run(admin.jar,10,"schedule",{schedule})).status).toBe(200);
+    expect((await run(admin.jar,11,"schedule",{schedule:{ ...schedule,item:"next",dependsOn:"core" }})).status).toBe(400);
+    expect((await run(admin.jar,11,"rules",{lateDays:null,milestoneDays:1})).status).toBe(200);
+    expect((await queue(admin.jar)).data.items.map(i=>i.type)).toEqual(["milestone"]);
+    const log = { id:"a",item:"core",person:admin.userId,role:null,date:"2024-02-06",hours:16,cost:500 };
+    expect((await run(admin.jar,12,"log",{log:{ ...log,date:"2024-04-01" }})).status).toBe(400);
+    expect((await run(admin.jar,12,"log",{log})).data.flow?.logs).toEqual([log]);
+    expect((await run(admin.jar,13,"log",{log})).status).toBe(409);
+    expect((await run(admin.jar,13,"log",{log:{ ...log,id:"b" }})).status).toBe(400);
+    expect((await run(admin.jar,13,"removeLog",{id:"a"})).data.flow?.logs).toEqual([]);
+    expect((await run(admin.jar,14,"schedule",{schedule:{ ...schedule,reached:true }})).data.notices).toEqual([]);
+    expect((await run(admin.jar,15,"rules",{lateDays:1,milestoneDays:1})).data.notices).toEqual([]);
+    const now = h.clock.now;
+    h.clock.now = () => new Date(now().getTime() + 86400000);
+    expect((await queue(admin.jar)).data.items.map(i=>i.type)).toEqual(["late"]);
+    expect((await run(admin.jar,16,"rules",{lateDays:null,milestoneDays:null})).data.notices).toEqual([]);
+    expect((await queue(admin.jar)).data.items).toEqual([]);
   });
 
   it("restricts quarterly comparisons, rejects stale edits and checks private sources again for history", async () => {
