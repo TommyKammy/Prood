@@ -11,6 +11,7 @@
 @import "./styles-inbox.css";
 @import "./styles-project-header.css";
 @import "./styles-sidebar-actions.css";
+@import "./styles-completion.css";
 
 .prood-btn-compact {
   padding: 0.25rem 0.55rem;
@@ -5826,6 +5827,7 @@ dialog.prood-invite-dialog::backdrop {
 .prood-task-create-bar [data-create-section] { flex: 0 1 10rem; }
 /* A fixed gutter and a reserved action area keep the name still on hover. */
 .prood-list-panel .prood-table [data-task-row] > :is(td,th) { padding-block: .3rem; }
+.prood-list-panel .prood-table [data-task-row] .prood-list-leading-cell { padding-block: .25rem; }
 .prood-list-panel .prood-table .prood-list-leading-cell {
   width: 1%;
   padding-inline: 0;
@@ -5834,7 +5836,7 @@ dialog.prood-invite-dialog::backdrop {
 .prood-list-panel [data-list-gutter] { cursor: pointer; }
 .prood-list-panel .prood-leading-controls {
   display: grid;
-  grid-template-columns: 1rem 1.5rem 1.5rem;
+  grid-template-columns: 1rem 1.25rem 1.75rem;
   gap: 0;
 }
 .prood-list-panel .prood-leading-controls .prood-icon-btn {
@@ -5847,7 +5849,7 @@ dialog.prood-invite-dialog::backdrop {
 .prood-leading-controls .prood-complete-btn { grid-column: 3; }
 
 /* Repeated list actions keep their native labelled buttons without per-row SVG trees. */
-.prood-list-panel :is(.prood-complete-btn, .prood-cell-edit-btn, .prood-list-subtask-add, .prood-list-open)::before {
+.prood-list-panel :is(.prood-cell-edit-btn, .prood-list-subtask-add, .prood-list-open)::before {
   content: "";
   display: block;
   width: 14px;
@@ -5855,19 +5857,6 @@ dialog.prood-invite-dialog::backdrop {
   margin: auto;
   background: currentColor;
   forced-color-adjust: none;
-}
-.prood-list-panel .prood-complete-btn::before {
-  width: .75rem;
-  height: .75rem;
-  box-sizing: border-box;
-  border: .09rem solid;
-  border-radius: 50%;
-  background: transparent;
-}
-.prood-list-panel .prood-complete-btn.is-completed::before {
-  border: 0;
-  background: currentColor;
-  clip-path: polygon(8% 49%, 18% 39%, 39% 60%, 82% 17%, 92% 27%, 39% 80%);
 }
 .prood-list-panel .prood-list-open::before {
   clip-path: polygon(26% 14%, 86% 14%, 86% 74%, 76% 74%, 76% 31%, 29% 78%, 22% 71%, 69% 24%, 26% 24%);
@@ -6025,7 +6014,7 @@ body:has(.prood-task-pane:not([hidden], .is-expanded)) .prood-list-space {
 @media (hover: none) {
   .prood-list-panel .prood-list-tool { min-height: 36px; }
   /* Keep touch selection separate from the adjacent subtask toggle. */
-  .prood-list-panel .prood-leading-controls { grid-template-columns: 2rem 1.5rem 1.5rem; }
+  .prood-list-panel .prood-leading-controls { grid-template-columns: 2rem 1.5rem 2.75rem; }
   .prood-list-panel .prood-list-grip { min-height: 1.75rem; cursor: pointer; }
   .prood-list-panel { --prood-add-start: 5.1875rem; }
 }

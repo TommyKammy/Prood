@@ -142,7 +142,8 @@ test("Personal priorities are scoped to the current assignee and do not overwrit
     await openMyTasks(page, server.baseURL, VIEWER_EMAIL, USER_PASSWORD);
     await expect(page.locator("[data-my-priority]")).toBeDisabled();
     await expect(page.locator("[data-my-add], .prood-my-edit")).toHaveCount(0);
-    await expect(page.locator(".prood-my-check")).toBeDisabled();
+    await expect(page.locator(".prood-my-check")).toHaveRole("img");
+    await expect(page.locator("button.prood-my-check, [data-completion-id]")).toHaveCount(0);
   } finally {
     await server.close();
   }

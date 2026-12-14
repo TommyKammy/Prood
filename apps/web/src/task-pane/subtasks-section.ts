@@ -1,3 +1,5 @@
+import { isTaskCompleted } from "@prood/domain";
+import { completionMark } from "../task-completion.js";
 import type { TaskDto } from "@prood/contracts";
 import type { TaskPublicId } from "@prood/domain";
 import { createTask, listProjectTasks } from "../api.js";
@@ -93,6 +95,7 @@ export class TaskPaneSubtasksSection {
             attrs: { "data-task-pane-subtask": subtask.id },
             on: { click: () => this.host.opts.onOpenTask(subtask.id) },
           },
+          completionMark(isTaskCompleted(subtask, this.host.getProject().statuses.find(s => s.id === subtask.statusId)?.category ?? null), this.host.t),
           subtask.issueKey
             ? el("code", { cls: "prood-key-badge", text: subtask.issueKey })
             : null,

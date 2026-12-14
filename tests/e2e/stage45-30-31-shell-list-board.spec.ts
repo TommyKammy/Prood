@@ -341,7 +341,7 @@ test("PR 30 & PR 31 real-browser interactions: sidebar collapse/prefs, modals, C
   ).toBeVisible();
   await expect(
     adminPage.locator(`[data-task-row="${taskA1Id}"]`),
-  ).toContainText(todoStatus.name);
+  ).toContainText(todoStatus.category === "done" ? "Completed" : todoStatus.name);
 
   await adminPage.locator(`[data-inline-edit-assignee="${taskA1Id}"]`).click();
   await expect(

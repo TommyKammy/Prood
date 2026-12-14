@@ -189,6 +189,7 @@ export class TaskPaneController {
   private deleted = false;
   private conflictVersion: number | null = null;
   private fields: PaneFields | null = null;
+  private syncCompletion?: () => void;
   private notice = "";
   private error = "";
   private saving = false;
@@ -1325,6 +1326,7 @@ export class TaskPaneController {
       this.draftDirty = true;
     }
     this.syncDirtyBar();
+    this.syncCompletion?.();
   }
 
   private renderForm(): void {
@@ -1547,44 +1549,40 @@ export class TaskPaneController {
       completedAt.value.trim() !== "" || isDoneStatus(status.value);
 
     const completeToggle = el("button", {
-      type: "button",
-      cls: `prood-btn-secondary prood-btn-compact prood-complete-pill${
-        isEffectivelyComplete() ? " is-done" : ""
-      }`,
-      disabled: fieldsLocked,
-      attrs: { "data-task-pane-complete-toggle": true },
-      text: isEffectivelyComplete()
-        ? this.t("taskPane.markIncomplete")
-        : this.t("taskPane.markComplete"),
-      on: {
-        click: () => {
-          if (this.moving || this.deleted || !this.canWrite) return;
-          if (isEffectivelyComplete()) {
-            completedAt.value = "";
-            if (isDoneStatus(status.value)) {
-              const nonDone = [...this.project.statuses]
-                .sort((a, b) => a.position - b.position)
-                .find((st) => st.category !== "done");
-              status.value = nonDone ? nonDone.id : "";
-            }
-          } else {
-            completedAt.value = new Date().toISOString();
+      cls: "prood-btn-secondary prood-btn-compact prood-complete-pill",
+      disabled: fieldsLocked || this.saving,
+      attrs: { "data-task-pane-complete-toggle": true, "data-completion-id": task.id },
+      on: { click: () => {
+        if (this.moving || this.saving || this.deleted || !this.canWrite) return;
+        if (task.approvalStatus === "pending") {
+          const group = this.element.querySelector<HTMLDetailsElement>('[data-pane-group="requests"]');
+          if (group) {
+            group.open = true;
+            group.querySelector("summary")?.focus();
           }
-          syncCompleteLabel();
-          this.markDirty();
-        },
-      },
+          return;
+        }
+        void this.save(!isEffectivelyComplete());
+      } },
     });
-    const syncCompleteLabel = () => {
+    this.syncCompletion = () => {
       const done = isEffectivelyComplete();
-      completeToggle.textContent = done
-        ? this.t("taskPane.markIncomplete")
-        : this.t("taskPane.markComplete");
+      const approval = task.approvalStatus === "pending";
+      const label = this.t(approval ? "complete.approval" : this.draftDirty
+        ? (done ? "complete.saveOpen" : "complete.saveDone")
+        : (done ? "taskPane.markIncomplete" : "taskPane.markComplete"));
+      const reopen = done && isDoneStatus(status.value) && !approval
+        ? [...this.project.statuses].sort((a, b) => a.position - b.position).find(s => s.category !== "done")
+        : null;
+      completeToggle.title = reopen ? this.t("complete.backTo", { name: reopen.name }) : label;
+      completeToggle.setAttribute("aria-label", completeToggle.title);
+      completeToggle.setAttribute("aria-pressed", String(done));
+      completeToggle.textContent = done && !approval && !this.draftDirty ? this.t("filter.completionCompleted") : label;
       completeToggle.classList.toggle("is-done", done);
+      completeToggle.classList.toggle("is-completed", done);
+      completeToggle.disabled = fieldsLocked || this.saving || this.deleted || !this.canWrite;
     };
-    status.addEventListener("change", syncCompleteLabel);
-    completedAt.addEventListener("input", syncCompleteLabel);
-    completedAt.addEventListener("change", syncCompleteLabel);
+    this.syncCompletion();
 
     const discardButton = this.canWrite
       ? el("button", {
@@ -2565,10 +2563,16 @@ export class TaskPaneController {
     }
   }
 
-  private async save(): Promise<boolean> {
+  private async save(complete?: boolean): Promise<boolean> {
     if (!this.state || !this.fields || this.saving || this.deleted) return false;
     if (!this.canWrite) return false;
-    const completedAt = this.fields.completedAt.value.trim();
+    const completedAt = complete === undefined ? this.fields.completedAt.value.trim()
+      : complete ? new Date().toISOString() : "";
+    let statusId = (this.fields.status.value || null) as StatusId | null;
+    if (complete === false && this.project.statuses.some(s => s.id === statusId && s.category === "done")) {
+      statusId = [...this.project.statuses].sort((a, b) => a.position - b.position)
+        .find(s => s.category !== "done")?.id ?? null;
+    }
     if (completedAt !== "" && !isValidIsoTimestamp(completedAt)) {
       this.error = this.t("taskPane.invalidCompletedAt");
       this.renderBanners();
@@ -2611,7 +2615,15 @@ export class TaskPaneController {
     const nextAssigneeId = (this.fields.assignee.value || null) as UserId | null;
     const nextSectionId = (this.fields.section.value || null) as SectionId | null;
     const nextCycleId = (this.fields.cycle.value || null) as CycleId | null;
-    const res = await updateTask(this.opts.taskId, {
+    // Keep the draft and inputs intact until the server accepts the change.
+    const before = this.state.task;
+    const submittedStatus = this.fields.status.value;
+    const submittedTimestamp = this.fields.completedAt.value;
+    const patch = complete !== undefined && !this.draftDirty ? {
+      completedAt: completedAt || null,
+      ...(statusId !== before.statusId && { statusId }),
+      expectedVersion: this.state.baseVersion,
+    } : {
       title: this.fields.title.value,
       description: this.fields.description.value,
       ...(nextSectionId !== this.state.task.sectionId
@@ -2620,7 +2632,7 @@ export class TaskPaneController {
       ...(nextCycleId !== this.state.task.cycleId
         ? { cycleId: nextCycleId }
         : {}),
-      statusId: (this.fields.status.value || null) as StatusId | null,
+      statusId,
       ...(nextAssigneeId !== this.state.task.assigneeId
         ? { assigneeId: nextAssigneeId }
         : {}),
@@ -2635,8 +2647,17 @@ export class TaskPaneController {
         : {}),
       completedAt: completedAt || null,
       expectedVersion: this.state.baseVersion,
-    });
+    };
+    this.syncCompletion?.();
+    const submit = () => updateTask(this.opts.taskId, patch);
+    const res = complete !== undefined && this.opts.feedback
+      ? await this.opts.feedback.run(before, submit, {
+          pane: true, withEdits: this.draftDirty,
+          retry: () => this.element.querySelector<HTMLButtonElement>("[data-task-pane-complete-toggle]")?.click(),
+        })
+      : await submit();
     this.saving = false;
+    this.syncCompletion?.();
     if (this.destroyed) return false;
     const activeSaveButton = this.element.querySelector<HTMLButtonElement>(
       "[data-task-pane-save]",
@@ -2687,6 +2708,11 @@ export class TaskPaneController {
     }
     if (this.destroyed) return true;
     if (hasPostSubmitEdits) {
+      if (complete !== undefined && this.fields) {
+        if (this.fields.completedAt.value === submittedTimestamp) this.fields.completedAt.value = effectiveTask.completedAt ?? "";
+        if (this.fields.status.value === submittedStatus) this.fields.status.value = effectiveTask.statusId ?? "";
+        this.syncCompletion?.();
+      }
       if (activeSaveButton) {
         activeSaveButton.disabled =
           !this.canWrite || this.deleted || this.moving;
@@ -2710,6 +2736,9 @@ export class TaskPaneController {
       return true;
     }
     this.renderForm();
+    if (complete !== undefined && document.activeElement === document.body) {
+      this.element.querySelector<HTMLButtonElement>("[data-task-pane-complete-toggle]")?.focus({ preventScroll: true });
+    }
     if (bound.changed) {
       void this.subtasksSection.load();
     }

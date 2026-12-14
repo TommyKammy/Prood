@@ -270,13 +270,15 @@ test("Timeline bar actions complete and reopen one task, copy a usable link and 
   await bar(a.id).click({ button: "right" });
   await expect(page.getByRole("menu", { name: "Write" })).toBeVisible();
   await action("details").click();
-  await expect(page.locator("[data-task-pane-complete-toggle]")).toHaveText("Mark incomplete");
+  await expect(page.locator("[data-task-pane-complete-toggle]")).toHaveText("Completed");
+  await expect(page.locator("[data-task-pane-complete-toggle]")).toHaveAccessibleName("Mark incomplete");
   await bar(a.id).hover();
   await check(a.id).click();
   await expect(page.locator("[data-task-pane-complete-toggle]")).toHaveText("Mark complete");
   await bar(a.id).hover();
   await check(a.id).click();
-  await expect(page.locator("[data-task-pane-complete-toggle]")).toHaveText("Mark incomplete");
+  await expect(page.locator("[data-task-pane-complete-toggle]")).toHaveText("Completed");
+  await expect(page.locator("[data-task-pane-complete-toggle]")).toHaveAccessibleName("Mark incomplete");
   await page.locator("[data-task-pane-close]").click();
   await page.locator("[data-nav-view=list]").click();
   await expect(page.locator('[data-task-complete-toggle="' + a.id + '"]')).toHaveClass(/is-completed/);

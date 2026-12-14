@@ -124,6 +124,7 @@ import { PersonalSync } from "./workspace/personal-sync.js";
 import type { TaskPaneController } from "./task-pane.js";
 import { DEFAULT_THEME, getTheme, setTheme, toggleTheme } from "./theme.js";
 import { createNavIcon } from "./nav-icons.js";
+import { CompletionFeedback } from "./completion-feedback.js";
 import { deferRender } from "./render-session.js";
 import { SidebarOrders } from "./sidebar-order.js";
 import { QuickCreate, type QuickKind } from "./quick-create.js";
@@ -204,6 +205,18 @@ export class ShellWorkspaceRuntime {
   private activeWorkspaceId: WorkspaceId | null = null;
   private activeProjectId: ProjectId | null = null;
   private readonly projectHeader = new ProjectHeader();
+  private readonly completionFeedback = new CompletionFeedback({
+    scope: () => [this.activeUserId, this.activeWorkspaceId, this.activeProjectId,
+      this.activeView, this.activeCustomViewTabId].join("/"),
+    i18n: () => this.host.i18n,
+    dirty: id => this.activeTaskId === id && !!this.taskPane?.hasUnsavedChanges(),
+    refresh: () => {
+      void this.taskPane?.syncFromServer();
+      if (isWorkbenchView(this.activeView)) this.wbMod?.refreshWorkbenchView();
+      else if (this.activeProjectId) void this.loadProjectData(this.activeProjectId);
+    },
+    open: id => void this.openTaskPane(id),
+  });
   private activeView: ShellView = "list";
   private activeTaskId: TaskPublicId | null = null;
   private historyNote: NoteId | undefined;
@@ -615,6 +628,7 @@ export class ShellWorkspaceRuntime {
   }
 
   detach(): void {
+    this.completionFeedback.reset();
     this.quickCreate.reset();
     this.sidebarOrders = new SidebarOrders();
     this.projectHeader.reset();
@@ -1214,6 +1228,7 @@ export class ShellWorkspaceRuntime {
         } else {
           content.appendChild(
             this.wbMod.renderWorkbenchView({
+              feedback: this.completionFeedback,
               personal: this.personal,
               onSavedSearch: name => void this.openSearch(name),
               onBookmarks: () => this.switchView("inbox", "saved"),
@@ -1435,6 +1450,8 @@ export class ShellWorkspaceRuntime {
         } else if (activeProject && this.renderBoardFn) {
           content.appendChild(
             this.renderBoardFn({
+              viewKey,
+              feedback: this.completionFeedback,
               placements,
               project: activeProject,
               projectHeader,
@@ -1483,6 +1500,7 @@ export class ShellWorkspaceRuntime {
         } else if (activeProject && this.renderTimelineFn) {
           content.appendChild(
             this.renderTimelineFn({
+              feedback: this.completionFeedback,
               placements,
               mode: this.activeView,
               onCalendarCreate: date => this.openQuickCreate("task", date, "calendar"),
@@ -1581,6 +1599,7 @@ export class ShellWorkspaceRuntime {
         } else if (activeProject && this.renderTaskListFn) {
           content.appendChild(
             this.renderTaskListFn({
+              feedback: this.completionFeedback,
               project: activeProject,
               projectHeader,
               tasks: this.tasks,
@@ -1695,6 +1714,7 @@ export class ShellWorkspaceRuntime {
     }
 
     root.append(main);
+    this.completionFeedback.sync();
     if (drawerOpen) root.querySelector<HTMLButtonElement>("[data-mobile-menu]")?.click();
     this.showNewProjectDialog(root);
     this.realtimeBridge.restoreFocusState(root, savedFocus);
@@ -2445,6 +2465,7 @@ export class ShellWorkspaceRuntime {
     const initiallyExpanded = this.taskPane?.element.classList.contains("is-expanded");
     this.disposeTaskPane(true);
     this.taskPane = new mod.TaskPaneController({
+      feedback: this.completionFeedback,
       initiallyExpanded,
       getAdjacentTask: this.activeView === "list" ? direction => {
         const order = this.visibleTaskIds ?? [];

@@ -150,7 +150,7 @@ export function timelineActions(host: HTMLElement, options: () => ScheduleViewOp
     const state = completion?.(task);
     if (state) bar.classList.toggle("is-completed", state.completed);
     const label = t(state?.completed ? "list.markIncomplete" : "list.markComplete");
-    const change = canWrite && state ? () => {
+    const change = canWrite && task.approvalStatus !== "pending" && state ? () => {
       bar.focus({ preventScroll: true });
       void save(task.id, state.toggle, data => options().onTaskUpdated(data.task));
     } : undefined;
@@ -159,6 +159,8 @@ export function timelineActions(host: HTMLElement, options: () => ScheduleViewOp
     if (change) {
       const check = button("prood-timeline-check", label, "✓");
       check.dataset.timelineComplete = task.id;
+      check.dataset.completionId = task.id;
+      check.setAttribute("aria-pressed", String(state?.completed));
       check.tabIndex = -1;
       check.setAttribute("aria-label", label + " · " + task.title);
       check.addEventListener("click", change);

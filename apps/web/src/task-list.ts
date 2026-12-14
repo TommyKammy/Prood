@@ -1,4 +1,4 @@
-import { projectCompletion } from "./task-completion.js";
+import { completionControl, completionMark, completionSummary, projectCompletion } from "./task-completion.js";
 import type {
   CustomFieldDefinitionDto,
   ProjectMemberDto,
@@ -265,13 +265,8 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   );
 
   const placements = opts.placements ?? [];
-  const countEl = opts.loadError
-    ? null
-    : el("p", {
-        cls: "prood-count",
-        attrs: { "data-task-count": String(tasks.length + placements.length) },
-        text: formatTaskCount(tasks.length + placements.length),
-      });
+  const countEl = opts.loadError ? null : completionSummary(project, tasks, placements, i18n);
+  const summary = countEl?.textContent ?? "";
 
   let updateSearch: (() => void) | undefined;
   const container = el(
@@ -597,7 +592,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   });
 
   const statusById = new Map(project.statuses.map((st) => [st.id, st.name]));
-  const completion = projectCompletion(project, resolveTaskVersion);
+  const completion = projectCompletion(project, resolveTaskVersion, opts.feedback, opts.filters?.completion === "incomplete");
   const sectionById = new Map(sections.map((s) => [s.id, s]));
   const sectionsBlocked = Boolean(opts.sectionsLoadError);
 
@@ -881,33 +876,27 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         )
       : null;
 
-    const { completed: effectivelyCompleted, toggle } = completion(task);
-
-    const completeBtn = canWrite
-      ? el(
-          "button",
-          {
-            type: "button",
-            cls: effectivelyCompleted
-              ? "prood-icon-btn prood-complete-btn is-completed"
-              : "prood-icon-btn prood-complete-btn",
-            attrs: {
-              "data-task-complete-toggle": task.id,
-              "aria-label": effectivelyCompleted
-                ? t("list.markIncomplete")
-                : t("list.markComplete"),
-              title: effectivelyCompleted
-                ? t("list.markIncomplete")
-                : t("list.markComplete"),
-            },
-            on: {
-              click: () => {
-                void runMutation(toggle);
-              },
-            },
-          },
-        )
-      : null;
+    const control = completion(task);
+    const effectivelyCompleted = control.completed;
+    const completeBtn = completionControl(task, control, t, "data-task-complete-toggle", canWrite ? () => {
+      if (task.approvalStatus === "pending") return opts.onSelectTask?.(task.id);
+      // Keep the next keyboard target even if a filtered SSE snapshot arrives before the PATCH.
+      const index = visibleTaskIds.indexOf(task.id);
+      const neighbor = visibleTaskIds[index + 1] ?? visibleTaskIds[index - 1];
+      const restore = row.contains(document.activeElement);
+      void runMutation(control.toggle, false).then(async saved => {
+        if (!saved || !isListStateCurrent(state)) return;
+        await opts.onRefresh?.();
+        if (!restore || !isListStateCurrent(state) || document.activeElement !== document.body) return;
+        const view = document.querySelector<HTMLElement>(`[data-list-scroll="${project.id}"]`);
+        if (!view) return;
+        const target = view.querySelector<HTMLElement>(`[data-task-row="${task.id}"]`) ??
+          view.querySelector<HTMLElement>(`[data-task-row="${neighbor}"]`) ??
+          view.closest(".prood-list-panel")?.querySelector<HTMLElement>("[data-list-add], [data-list-tool=filter]");
+        (target ?? view).focus({ preventScroll: true });
+      });
+    } : undefined);
+    completeBtn.classList.add("prood-complete-btn");
 
     function editValue(
       field: "assignee" | "due",
@@ -1118,7 +1107,10 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         })
       : null;
 
-    const statusLabel = (task.statusId && statusById.get(task.statusId)) || "—";
+    const stage = (task.statusId && statusById.get(task.statusId)) || "—";
+    const showStage = layout.groupBy === "status" || layout.subGroupBy === "status" || opts.filters?.status;
+    const statusLabel = effectivelyCompleted
+      ? t("filter.completionCompleted") + (showStage ? " · " + stage : "") : stage;
     function statusTrigger() {
       return el(
         "span",
@@ -1211,6 +1203,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
             attrs: {
               "data-label": t("task.col.status"),
               "data-task-status": task.statusId ?? "",
+              title: effectivelyCompleted ? t("complete.stage", { name: stage }) : null,
             },
           },
           statusCellContent,
@@ -1511,7 +1504,9 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       : null;
 
     function progressTrigger(progress: number) {
-      const barEl = renderTaskProgressBar(progress);
+      const barEl = effectivelyCompleted
+        ? el("span", { text: "—", attrs: { title: t("complete.progress", { value: progress }) } })
+        : renderTaskProgressBar(progress);
       return canWrite
         ? el(
             "span",
@@ -1700,6 +1695,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         attrs: {
           "data-task-row": task.id,
           "data-task-depth": depth,
+          "data-completed": String(effectivelyCompleted),
           "data-task-kind": task.taskKind,
           ...(task.sectionId ? { "data-task-section-id": task.sectionId } : {}),
           ...(allowManualDnd ? { draggable: "true" } : {}),
@@ -1870,7 +1866,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       dueOn: item.dueOn ?? "—", startOn: item.startOn ?? "—", progress: "—",
     };
     return el("tr", { attrs: { "data-placement": item.taskId } },
-      el("td", {}), showKeyColumn && el("td", {}),
+      el("td", { cls: "prood-linked-check" }, completionMark(item.completed, t)), showKeyColumn && el("td", {}),
       el("td", { cls: "prood-col-title" },
         el("div", { cls: "prood-placement-row" },
           el("button", {
@@ -2309,7 +2305,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     emptySearch.hidden = !searching || visibleTaskIds.length + matchedLinks > 0;
     if (countEl) {
       const count = searching ? visibleTaskIds.length + matchedLinks : tasks.length + placements.length;
-      countEl.textContent = formatTaskCount(count);
+      countEl.textContent = searching ? formatTaskCount(count) : summary;
       countEl.dataset.taskCount = String(count);
     }
     paintSelection();

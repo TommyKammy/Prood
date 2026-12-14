@@ -174,6 +174,34 @@ export class MyTasksList {
     if (id) document.querySelector<HTMLElement>(`[data-my-action="edit-${id}"]`)?.focus();
   }
 
+  private readonly toggling = new Set<string>();
+
+  private async toggle(opts: WorkbenchViewOptions, project: ProjectDto, task: TaskDto) {
+    if (!opts.onEditMyTask || this.toggling.has(task.id) || this.saving || this.draft) return;
+    const checks = Array.from(document.querySelectorAll<HTMLElement>(".prood-my-check"));
+    const index = checks.findIndex(node => node.dataset.completionId === task.id);
+    const neighbor = (checks[index + 1] ?? checks[index - 1])?.dataset.completionId;
+    this.toggling.add(task.id);
+    this.error = "";
+    try {
+      const result = await opts.onEditMyTask(project, task, "toggle");
+      if (this.destroyed) return;
+      if (!result.ok) this.error = opts.t(result.status === 409 ? prefix + "conflict" : result.messageKey);
+      if (result.ok || [403, 404, 409].includes(result.status)) await this.reload();
+      if (this.destroyed) return;
+      this.toggling.delete(task.id);
+      this.redraw();
+      if (document.activeElement === document.body) {
+        const target = document.querySelector<HTMLElement>(`[data-my-action="toggle-${task.id}"]`)
+          ?? document.querySelector<HTMLElement>(`[data-my-action="toggle-${neighbor}"]`)
+          ?? document.querySelector<HTMLElement>('[data-my-due][aria-pressed="true"]');
+        target?.focus({ preventScroll: true });
+      }
+    } finally {
+      this.toggling.delete(task.id);
+    }
+  }
+
   private async save(
     opts: WorkbenchViewOptions,
     action: () => Promise<ApiResult<TaskResponse | PersonalTaskPriorityResponse>>,
@@ -516,12 +544,20 @@ export class MyTasksList {
     const action = (key: string, label: string) => ({
       "data-my-action": key + "-" + id, "aria-label": label + " · " + task.title, title: label,
     });
-    const label = completed ? t("bulk.reopen") : t("bulk.complete");
-    const toggle = el("button", {
-      cls: "prood-my-check", disabled: !editable || busy,
-      attrs: { ...action("toggle", label), "aria-pressed": String(completed) },
+    const cls = "prood-check prood-my-check" + (completed ? " is-completed" : "");
+    const reopen = project?.statuses.some(s => s.id === task.statusId && s.category === "done")
+      ? [...project.statuses].sort((a, b) => a.position - b.position).find(s => s.category !== "done")
+      : undefined;
+    const label = reopen ? t("complete.backTo", { name: reopen.name }) : t(completed ? "bulk.reopen" : "bulk.complete");
+    const toggle = !editable ? el("span", { cls, attrs: {
+      role: "img", "aria-label": t(completed ? "filter.completionCompleted" : "filter.completionIncomplete"),
+    } }) : el("button", {
+      cls, disabled: busy || this.toggling.has(id),
+      attrs: { ...action("toggle", task.approvalStatus === "pending" ? t("complete.approval") : label),
+        "data-completion-id": id, "aria-pressed": String(completed) },
       on: { click: () => {
-        if (project && opts.onEditMyTask) void this.save(opts, () => opts.onEditMyTask!(project, task, "toggle"), "toggle-" + id);
+        if (task.approvalStatus === "pending") return opts.onOpenTask(id);
+        if (project && opts.onEditMyTask) void this.toggle(opts, project, task);
       } },
     });
     const open = el("button", {

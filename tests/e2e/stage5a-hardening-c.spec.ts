@@ -339,7 +339,7 @@ test("3. Settings template deletion & multi-tab SSE updates (templates, CSV Time
   await expect(adminPageA.locator("[data-recurrence-notice]")).toBeVisible();
 
   await adminPageA.locator("[data-task-pane-complete-toggle]").click();
-  await adminPageA.locator("[data-task-pane-save]").click();
+  await expect(adminPageA.locator("[data-task-pane-complete-toggle]")).toHaveAttribute("aria-pressed", "true");
 
   await expect(
     adminPageB.locator("[data-task-row]", { hasText: "Recurring Sync Task" }),

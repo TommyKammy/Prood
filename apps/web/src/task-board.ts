@@ -18,6 +18,7 @@ import { createCopyControl } from "./clipboard.js";
 import { el } from "./dom.js";
 import { appendInlineAssigneeSelectOptions } from "./assignee-options.js";
 import type { I18nInstance, MessageKey } from "./i18n/messages.js";
+import { completionControl, completionMark, completionSummary, projectCompletion } from "./task-completion.js";
 import { canWriteProject } from "./project-permissions.js";
 import { isImeComposing } from "./ime.js";
 import {
@@ -44,6 +45,8 @@ import {
 import { hasActiveTaskFilters } from "./workspace/routing.js";
 
 export interface BoardViewOptions {
+  viewKey?: string;
+  feedback?: import("./completion-feedback.js").CompletionFeedback;
   projectHeader?: HTMLElement | null;
   project: ProjectDto;
   tasks: TaskDto[];
@@ -85,6 +88,7 @@ const boardViewState = {
   addSectionOpen: false,
   addSectionDraft: "",
   busy: false,
+  completionView: "",
   latestBoardElement: null as HTMLElement | null,
   rerenderLatest: null as (() => void) | null,
 };
@@ -92,6 +96,7 @@ const boardViewState = {
 /** Resets module-scoped board UI drafts and in-flight state on authority/session shifts. */
 export function resetBoardViewState(): void {
   boardViewState.projectId = "";
+  boardViewState.completionView = "";
   boardViewState.projectGeneration += 1;
   boardViewState.drafts = new Map();
   boardViewState.renamingSectionId = null;
@@ -110,6 +115,7 @@ function getBoardState(
   sections: readonly ProjectSectionDto[],
 ) {
   if (!canWrite || boardViewState.projectId !== projectId) {
+    if (boardViewState.projectId !== projectId) boardViewState.completionView = "";
     boardViewState.projectId = projectId;
     boardViewState.projectGeneration += 1;
     boardViewState.drafts = new Map();
@@ -297,11 +303,6 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
   const { project, i18n } = opts;
   const { t, formatTaskCount } = i18n;
   const todayIso = opts.asOfDate || resolveWorkspaceTodayIso(opts.workspaceTimezone);
-  const doneStatusIds = new Set(
-    project.statuses
-      .filter((status) => status.category === "done")
-      .map((status) => status.id),
-  );
   const canWrite = canWriteProject(project);
   const sectionsBlocked = Boolean(opts.sectionsLoadError);
   let sections = [...(opts.sections ?? [])].sort(compareSections);
@@ -341,6 +342,10 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
   });
   error.hidden = !opts.createError;
   const boardState = getBoardState(project.id, canWrite, sections);
+  // Local display grouping, independent of the project's saved workflow axes.
+  const viewKey = opts.viewKey ?? "board";
+  let byCompletion = boardState.completionView === viewKey;
+  const completion = projectCompletion(project, undefined, opts.feedback, opts.filters?.completion === "incomplete");
   const expectedProjectGen = boardState.projectGeneration;
   const isCurrentBoardProject = (): boolean =>
     boardViewState.projectId === project.id &&
@@ -386,9 +391,10 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       | { ok: true; data: { task: TaskDto } }
       | { ok: false; code: string; messageKey: string; currentVersion?: number }
     >,
+    independent = false,
   ): Promise<void> {
     if (boardState.busy || !canWrite) return;
-    boardState.busy = true;
+    if (!independent) boardState.busy = true;
     try {
       const res = await action();
       if (!isCurrentBoardProject()) return;
@@ -406,7 +412,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
         showError(t("error.generic"));
       }
     } finally {
-      if (isCurrentBoardProject()) {
+      if (!independent && isCurrentBoardProject()) {
         boardState.busy = false;
       }
     }
@@ -643,12 +649,15 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     groupSectionId: SectionId | null,
   ): HTMLElement {
     const index = columnTasks.findIndex((item) => item.id === task.id);
+    const control = completion(task);
+    const check = completionControl(task, control, t, "data-board-complete", canWrite ? () => {
+      if (task.approvalStatus === "pending") return opts.onSelectTask(task.id);
+      if (opts.hasUnsavedTask?.(task.id)) return showError(t("taskPane.unsavedBlocked"));
+      void runMutation(task.id, control.toggle, true);
+    } : undefined);
     const childMatches = children.get(task.id) ?? [];
     const copyTarget = `prood-board-id-${task.id}`;
-    const isOverdueDue =
-      task.completedAt === null &&
-      !(task.statusId !== null && doneStatusIds.has(task.statusId)) &&
-      Boolean(task.dueOn && task.dueOn < todayIso);
+    const isOverdueDue = !control.completed && Boolean(task.dueOn && task.dueOn < todayIso);
     const cardEl = el(
       "article",
       {
@@ -658,9 +667,10 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
             : "prood-board-card",
         attrs: {
           "data-board-card": task.id,
+          "data-completed": String(control.completed),
           "data-task-kind": task.taskKind,
           draggable:
-            canMove && !(activeGroupBy === "section" && sectionsBlocked)
+            !byCompletion && canMove && !(activeGroupBy === "section" && sectionsBlocked)
               ? "true"
               : null,
         },
@@ -673,13 +683,13 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
           ? el("code", { cls: "prood-key-badge", text: task.issueKey })
           : null,
       ),
-      el("button", {
+      el("div", { cls: "prood-card-title-line" }, check, el("button", {
         cls: "prood-board-card-title",
         text: task.title,
         attrs: { "data-board-open": task.id, "aria-label": t("board.card.open", { title: task.title }) },
         on: { click: () => opts.onSelectTask(task.id) },
-      }),
-      task.progress > 0
+      })),
+      !control.completed && task.progress > 0
         ? renderTaskProgressBar(task.progress, "prood-board-progress")
         : null,
       approvalBadge(task, t),
@@ -710,17 +720,16 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
             el("span", { text: t("board.matchingChildren", { count: childMatches.length }) }),
             ...childMatches.map((child) => el("button", {
               cls: "prood-board-match",
-              text: child.title,
               attrs: {
                 "data-board-open": child.id,
                 "aria-label": t("board.card.open", { title: child.title }),
                 "aria-current": child.id === opts.selectedTaskId ? "true" : null,
               },
               on: { click: () => opts.onSelectTask(child.id) },
-            })),
+            }, completionMark(completion(child).completed, t), child.title)),
           )
         : null,
-      canMove
+      canMove && !byCompletion
         ? el(
             "div",
             { cls: "prood-board-card-actions" },
@@ -886,7 +895,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       if (target?.closest("button, select, input, a")) return;
       opts.onSelectTask(task.id);
     });
-    if (canMove) {
+    if (canMove && !byCompletion) {
       cardEl.addEventListener("dragstart", (event) => {
         dragTaskId = task.id;
         event.dataTransfer?.setData("text/plain", task.id);
@@ -1048,7 +1057,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
   function linkedCard(item: TaskPlacementDto) {
     return el("button", { type: "button", cls: "prood-board-card prood-linked-card",
       attrs: { "data-placement": item.taskId }, on: { click: () => opts.onSelectTask?.(item.taskId) } },
-      el("strong", { text: item.title }),
+      el("strong", {}, completionMark(item.completed, t), item.title),
       el("small", { text: [item.sourceProjectName, item.assigneeDisplayName, item.dueOn,
         t(item.completed ? "dashboard.completion.completed" : "dashboard.completion.open")].filter(Boolean).join(" · ") }));
   }
@@ -1057,7 +1066,25 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     const next: HTMLElement[] = [];
     const visibleTaskIds: TaskPublicId[] = [];
 
-    if (activeGroupBy === "section") {
+    if (byCompletion) {
+      for (const done of [false, true]) {
+        const tasks = boardTasks.filter(task => completion(task).completed === done);
+        const shared = links.filter(item => item.completed === done);
+        const count = tasks.length + shared.length;
+        if (!count && !activeShowEmptyGroups) continue;
+        const key = done ? "completed" : "incomplete";
+        const cards = el("div", { cls: "prood-board-cards" });
+        for (const task of tasks) {
+          visibleTaskIds.push(task.id, ...(children.get(task.id) ?? []).map(child => child.id));
+          cards.append(card(task, tasks, null));
+        }
+        cards.append(...shared.map(linkedCard));
+        next.push(el("section", { cls: "prood-board-column", attrs: { "data-board-column": key } },
+          el("header", { cls: "prood-board-column-head" },
+            el("h2", { cls: "prood-view-subtitle", text: t(done ? "filter.completionCompleted" : "filter.completionIncomplete") }),
+            el("span", { cls: "prood-badge", text: formatTaskCount(count) })), cards));
+      }
+    } else if (activeGroupBy === "section") {
       const groups = groupTasksForView(
         boardTasks,
         project,
@@ -1417,7 +1444,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       }
     }
 
-    if (activeGroupBy !== "section" && links.length) {
+    if (!byCompletion && activeGroupBy !== "section" && links.length) {
       next.push(el("section", { cls: "prood-board-column", attrs: { "data-board-links": true } },
         el("header", { cls: "prood-board-column-head" },
           el("h2", { cls: "prood-view-subtitle", text: t("placement.other") }),
@@ -1522,6 +1549,14 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       },
       on: {
         change: () => {
+          byCompletion = groupSelect.value === "completion";
+          boardState.completionView = byCompletion ? viewKey : "";
+          subGroupSelect.disabled = byCompletion;
+          hint.textContent = getHint();
+          if (byCompletion) {
+            renderColumns();
+            return;
+          }
           const value = groupSelect.value === "section" ? "section" : "status";
           activeGroupBy = value;
           if (activeSubGroupBy === value) {
@@ -1545,6 +1580,11 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     }),
   );
 
+  groupSelect.append(el("option", { val: "completion", selected: byCompletion, text: t("filter.completion") }));
+  subGroupSelect.disabled = byCompletion;
+  const getHint = () => !canWrite ? t("board.readOnly") : byCompletion ? t("complete.groupHint") :
+    filtered ? t("board.filteredHint") : t("board.dragHint");
+  const hint = el("p", { cls: "prood-notice", text: getHint() });
   const chips = renderActiveFilterChips(opts);
   const filterPanel = el("div", {
     id: "prood-board-filters",
@@ -1634,11 +1674,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       "div",
       { cls: "prood-view-header" },
       opts.projectHeader ?? el("h1", { cls: "prood-view-title", text: project.name }),
-      el("p", {
-        cls: "prood-count",
-        attrs: { "data-task-count": String(((filtered ? opts.tasks.length : boardTasks.length) + links.length) + links.length) },
-        text: formatTaskCount(filtered ? opts.tasks.length : boardTasks.length),
-      }),
+      completionSummary(project, filtered ? opts.tasks : boardTasks, links, i18n),
       boardToolbar,
     ),
     opts.onFiltersChange ? filterPanel : null,
@@ -1651,10 +1687,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
         on: { click: () => opts.onResetFilters?.() },
       }),
     ) : null,
-    el("p", {
-      cls: "prood-notice",
-      text: !canWrite ? t("board.readOnly") : filtered ? t("board.filteredHint") : t("board.dragHint"),
-    }),
+    hint,
     conflict,
     error,
     opts.sectionsLoadError

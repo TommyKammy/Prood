@@ -1,5 +1,5 @@
 import type { TaskDto } from "@prood/contracts";
-import { addDaysToIsoDate } from "@prood/domain";
+import { addDaysToIsoDate, isTaskCompleted } from "@prood/domain";
 import type { WorkbenchViewOptions } from "./index.js";
 import { el } from "./shared.js";
 import { personalList } from "./personal.js";
@@ -57,6 +57,8 @@ export function planner(opts: WorkbenchViewOptions, tasks: TaskDto[], today: str
     return select;
   }
   function editor(open: boolean, toggle: (value: boolean) => void) {
+    // A quick edit may redraw the panel before the native toggle event runs.
+    const saveEditor = () => { toggle(panel.open); save(); };
     const rows = [...plan.groups, null].map((group, i) => {
       const name = el("input", { cls: "prood-input", disabled: busy, attrs: { maxlength: 60,
         "aria-label": group?.name ?? t("planner.new"), placeholder: t("planner.new"), value: group?.name ?? "" } });
@@ -65,14 +67,14 @@ export function planner(opts: WorkbenchViewOptions, tasks: TaskDto[], today: str
         if (!value) return name.focus();
         if (group) group.name = value;
         else plan.groups.push({ id: Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-"), name: value, tasks: [] });
-        save();
+        saveEditor();
       };
       name.onkeydown = e => {
         if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); update(); }
       };
       const move = (by: number) => {
         plan.groups.splice(i + by, 0, plan.groups.splice(i, 1)[0]!);
-        save();
+        saveEditor();
       };
       return el("div", { cls: "prood-plan-line" }, name,
         el("button", { text: t(group ? "action.save" : "planner.add"), disabled: busy || (!group && i >= 100),
@@ -85,7 +87,7 @@ export function planner(opts: WorkbenchViewOptions, tasks: TaskDto[], today: str
           on: { click: () => {
             plan.groups.splice(i, 1);
             if (plan.rule?.target === group.id) { plan.rule = null; plan.applied = []; }
-            save();
+            saveEditor();
           } } }));
     });
     const days = el("select", { cls: "prood-input", disabled: busy, attrs: { "aria-label": t("planner.when") } },
@@ -94,7 +96,7 @@ export function planner(opts: WorkbenchViewOptions, tasks: TaskDto[], today: str
     function updateRule() {
       plan.rule = destination.value ? { days: Number(days.value), target: destination.value } : null;
       plan.applied = [];
-      save();
+      saveEditor();
     }
     const destination = picker(t("planner.target"), plan.rule?.target ?? "", t("planner.off"), updateRule);
     days.onchange = () => { if (destination.value) updateRule(); };
@@ -125,14 +127,17 @@ export function calendar(opts: WorkbenchViewOptions, tasks: TaskDto[], today: st
     .toISOString().slice(0, 10);
   const label = new Intl.DateTimeFormat(locale, { month: "long", year: "numeric", timeZone: "UTC" });
   const weekday = new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "UTC" });
-  const projects = new Map(opts.projects?.map(p => [p.id, p.name]));
+  const projects = new Map(opts.projects?.map(p => [p.id, p]));
   const dates = new Map<string, HTMLElement[]>();
   for (const task of tasks) {
     const date = task.dueOn ?? "";
     if (date && !date.startsWith(month.slice(0, 7))) continue;
     const items = dates.get(date) ?? [];
-    items.push(el("button", { text: task.title, attrs: { "data-calendar-task": task.id,
-      title: [task.title, projects.get(task.effectiveProjectId)].filter(Boolean).join(" · ") },
+    const project = projects.get(task.effectiveProjectId);
+    const done = isTaskCompleted(task, project?.statuses.find(s => s.id === task.statusId)?.category ?? null);
+    const label = [task.title, project?.name, done && t("filter.completionCompleted")].filter(Boolean).join(" · ");
+    items.push(el("button", { text: task.title, cls: done ? "is-completed" : "",
+      attrs: { "data-calendar-task": task.id, "aria-label": label, title: label },
       on: { click: () => opts.onOpenTask(task.id) } }));
     dates.set(date, items);
   }

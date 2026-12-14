@@ -36,6 +36,7 @@ export interface TaskPaneState {
 }
 
 export interface TaskPaneOptions {
+  feedback?: import("../completion-feedback.js").CompletionFeedback;
   taskId: TaskPublicId;
   project: ProjectDto;
   projects: ProjectDto[];

@@ -1587,6 +1587,13 @@ describe("Board, List and TaskPane review regression guards", () => {
         if (method === "GET" && url.pathname === `/api/v1/tasks/${completedTask.id}`) {
           return jsonRes({ contractVersion: CONTRACT_VERSION, task: completedTask });
         }
+        if (method === "PATCH" && url.pathname === `/api/v1/tasks/${completedTask.id}`) {
+          const patch = JSON.parse(String(init?.body));
+          expect(patch).toEqual({ completedAt: null, statusId: stsATodo, expectedVersion: 1 });
+          return jsonRes({ contractVersion: CONTRACT_VERSION, task: {
+            ...completedTask, completedAt: patch.completedAt, statusId: patch.statusId, version: 2,
+          } });
+        }
         if (method === "POST" && url.pathname === `/api/v1/projects/${prjAId}/tasks`) {
           return createDeferred;
         }
@@ -1626,9 +1633,9 @@ describe("Board, List and TaskPane review regression guards", () => {
         "[data-task-pane-complete-toggle]",
       )!;
       toggleBtn.click();
-      expect(
+      await vi.waitFor(() => expect(
         pane.element.querySelector<HTMLInputElement>("[data-task-pane-completed-at]")?.value,
-      ).toBe("");
+      ).toBe(""));
       expect(
         pane.element.querySelector<HTMLSelectElement>("[data-task-pane-status]")?.value,
       ).toBe(stsATodo);

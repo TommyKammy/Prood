@@ -1213,7 +1213,10 @@ export function createScheduleView(
       const label = isMilestone ? `◆ ${baseLabel}` : baseLabel;
       railBtn.append(el("span", "prood-timeline-name", label));
       if (opts.selectedTaskId === task.id) railBtn.setAttribute("aria-current", "true");
-      railBtn.title = label;
+      const railDone = opts.completion?.(task).completed ?? !!task.completedAt;
+      railBtn.classList.toggle("is-completed", railDone);
+      railBtn.title = railDone ? opts.t("timeline.completed") + " · " + label : label;
+      if (railDone) railBtn.setAttribute("aria-label", railBtn.title);
       railBtn.dataset.timelineTask = task.id;
       if (depth) railRow.style.paddingInlineStart = `min(${depth * 1.25}rem, 38%)`;
       const foldButton = (onBar: boolean) => {
@@ -1855,6 +1858,7 @@ export function createScheduleView(
     const button = el("button", cls + " prood-linked-schedule" + (link.completed ? " is-completed" : ""), label);
     button.type = "button";
     button.dataset.placement = link.taskId;
+    if (link.completed) button.setAttribute("aria-label", opts.t("timeline.completed") + " · " + label);
     button.title = [label, link.startOn, link.dueOn].filter(Boolean).join(" · ");
     button.addEventListener("click", () => opts.onSelectTask(link.taskId));
     return button;
@@ -2039,12 +2043,14 @@ export function createScheduleView(
       for (const task of dayTasks) {
         const isMilestone = task.taskKind === "milestone";
         const baseLabel = task.issueKey ? `${task.issueKey} ${task.title}` : task.title;
+        const completed = opts.completion?.(task).completed ?? !!task.completedAt;
         const chip = el(
           "button",
-          `prood-calendar-chip${isMilestone ? " is-milestone" : ""}${task.completedAt ? " is-completed" : ""}`,
+          `prood-calendar-chip${isMilestone ? " is-milestone" : ""}${completed ? " is-completed" : ""}`,
           isMilestone ? `◆ ${baseLabel}` : baseLabel,
         );
         chip.type = "button";
+        if (completed) chip.setAttribute("aria-label", opts.t("timeline.completed") + " · " + chip.textContent);
         chip.setAttribute("data-calendar-task", task.id);
         chip.setAttribute("data-task-kind", task.taskKind);
         chip.setAttribute("data-calendar-task-day", iso);

@@ -89,30 +89,6 @@
 .prood-my-group h2 .prood-count { font-weight: 500; font-size: .75rem; }
 .prood-my-row { min-height: 2.625rem; }
 .prood-my-row:hover, .prood-my-row:focus-within { background: var(--prood-surface-subtle); }
-.prood-my-list .prood-my-check {
-  border: 1.5px solid var(--prood-border-strong);
-  border-radius: 50%;
-  width: 1rem;
-  height: 1rem;
-  padding: 0;
-  flex-shrink: 0;
-  display: grid;
-  place-content: center;
-}
-.prood-my-list .prood-my-check[aria-pressed="true"] {
-  border-color: var(--prood-success);
-  background: var(--prood-success);
-  color: var(--prood-success-fg);
-}
-.prood-my-check[aria-pressed=true]::after,
-.prood-my-check:enabled:hover::after {
-  content: "";
-  width: .45rem;
-  height: .2rem;
-  border-inline-start: 1.5px solid;
-  border-block-end: 1.5px solid;
-  transform: translateY(-1px) rotate(-45deg);
-}
 .prood-my-open { padding: .3rem .1rem; flex: 1; text-align: start; }
 .prood-my-open > span:first-of-type, .prood-my-project > span:last-child {
   overflow: hidden;

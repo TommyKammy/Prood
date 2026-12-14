@@ -14,6 +14,7 @@ import { renderFilterBar } from "./task-list.js";
 export type ScheduleViewMode = "timeline" | "calendar";
 
 export interface ScheduleViewOptions {
+  feedback?: import("./completion-feedback.js").CompletionFeedback;
   onCalendarCreate?: (iso: string) => void;
   mode: ScheduleViewMode;
   project: ProjectDto;
@@ -151,7 +152,7 @@ export function renderTimelineView(options: ScheduleViewOptions): HTMLElement {
       options.i18n.t(key as MessageKey, params),
     onSelectTask: options.onSelectTask,
     onTaskUpdated: options.onTaskUpdated,
-    completion: projectCompletion(options.project),
+    completion: projectCompletion(options.project, undefined, options.feedback, options.filters?.completion === "incomplete"),
     copyTaskLink: id => {
       const url = new URL(location.pathname, location.origin);
       url.searchParams.set("workspace", options.project.workspaceId);

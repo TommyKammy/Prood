@@ -503,9 +503,9 @@ export function buildListToolbar(params: {
     );
     toolbar.append(el("div", { cls: "prood-list-add" },
       el("button", {
-        cls: "prood-list-tool", attrs: { "data-list-add": true, "aria-expanded": String(state.createOpen) },
+        cls: "prood-list-tool", attrs: { "aria-label": t("list.tools.add"), "data-list-add": true, "aria-expanded": String(state.createOpen) },
         on: { click: () => params.showCreate(!state.createOpen) },
-      }, makeSvgIcon("M8 3v10M3 8h10"), t("list.tools.add")),
+      }, makeSvgIcon("M8 3v10M3 8h10"), el("span", { text: t("list.tools.add") })),
       tool("add", t("list.tools.more"), "M4 6l4 4 4-4", menu),
     ));
   }
@@ -578,7 +578,7 @@ export function buildBulkActionBar(params: {
   t: I18nInstance["t"];
   visibleTaskIds: TaskPublicId[];
   selectAll: () => void;
-  opts: Pick<TaskListViewOptions, "onRefresh">;
+  opts: Pick<TaskListViewOptions, "onRefresh" | "feedback">;
   runMutation: RunListMutation;
   rerenderContainer: (selector?: string) => void;
 }): HTMLElement {
@@ -653,6 +653,9 @@ export function buildBulkActionBar(params: {
         }
         lastRes = res;
         if (!res.ok) {
+          if (actionName === "complete" || actionName === "reopen") {
+            opts.feedback?.batch(targetIds.length - remaining.length - chunk.length, remaining.length + chunk.length);
+          }
           for (const id of [...chunk, ...remaining]) {
             state.selectedTaskIds.add(id);
           }
@@ -683,6 +686,7 @@ export function buildBulkActionBar(params: {
           state.selectedTaskIds.delete(id);
         }
       }
+      if (actionName === "complete" || actionName === "reopen") opts.feedback?.batch(targetIds.length, 0);
       state.bulkConfirmDelete = false;
       return (
         lastRes ?? {
@@ -801,9 +805,10 @@ export function buildBulkActionBar(params: {
     return el("label", { cls: "prood-bulk-tool", attrs: { title: select.getAttribute("aria-label") } },
       makeSvgIcon(path), el("span", { text: label }), makeSvgIcon("M4 6l4 4 4-4"), select);
   }
+  const pendingApproval = tasks.some(task => task.approvalStatus === "pending" && state.selectedTaskIds.has(task.id));
   const complete = el("button", {
-    cls: "prood-bulk-tool",
-    attrs: { "data-bulk-complete": true, "aria-label": t("bulk.complete"), title: t("bulk.complete") },
+    cls: "prood-bulk-tool", disabled: pendingApproval,
+    attrs: { "data-bulk-complete": true, "aria-label": t("bulk.complete"), title: t(pendingApproval ? "complete.approval" : "bulk.complete") },
     on: { click: () => runBulkAction("complete", taskIds => ({ action: "complete", taskIds })) },
   }, makeSvgIcon("M3 8l3 3 7-7"), el("span", { text: t("filter.completionCompleted") }));
   const actions = el("fieldset", { cls: "prood-bulk-actions", disabled: needsBatches },
@@ -827,7 +832,8 @@ export function buildBulkActionBar(params: {
   state.bulkConfirmDelete = false;
   const extraActions = el("fieldset", { cls: "prood-bulk-actions", disabled: needsBatches },
     el("button", {
-      cls: "prood-popover-item", text: t("bulk.reopen"), attrs: { "data-bulk-reopen": true },
+      cls: "prood-popover-item", text: t("bulk.reopen"), disabled: pendingApproval,
+      attrs: { "data-bulk-reopen": true, title: pendingApproval ? t("complete.approval") : null },
       on: { click: () => runBulkAction("reopen", taskIds => ({ action: "reopen", taskIds })) },
     }),
     bulkStatusSelect,

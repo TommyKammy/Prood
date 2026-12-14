@@ -131,9 +131,9 @@ test("Recurrence editor spawns next task on complete, CSV export neutralizes for
   await page.locator("[data-recurrence-save]").click();
   await expect(page.locator("[data-recurrence-notice]")).toBeVisible();
 
-  // Mark task completed and save
+  // Completing a clean task immediately saves and spawns its next occurrence.
   await page.locator("[data-task-pane-complete-toggle]").click();
-  await page.locator("[data-task-pane-save]").click();
+  await expect(page.locator("[data-task-pane-complete-toggle]")).toHaveAttribute("aria-pressed", "true");
   await expect(
     page.locator("[data-task-pane] .prood-status-banner"),
   ).toContainText("=1+1 Formula Task");

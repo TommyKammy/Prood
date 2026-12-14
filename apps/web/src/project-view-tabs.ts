@@ -549,6 +549,24 @@ export function renderProjectViewTabs(
   }
 
   bar.appendChild(list);
+  const more = el("button", {
+    cls: "prood-view-more", text: t("complete.more"),
+    attrs: { "aria-expanded": "false", "data-views-more": true },
+  });
+  const expand = (open: boolean) => {
+    bar.classList.toggle("is-expanded", open);
+    more.setAttribute("aria-expanded", String(open));
+    more.textContent = t(open ? "complete.less" : "complete.more");
+  };
+  more.onclick = () => expand(!bar.classList.contains("is-expanded"));
+  bar.addEventListener("keydown", e => {
+    if (e.key === "Escape" && bar.classList.contains("is-expanded") && !e.defaultPrevented && !e.isComposing) {
+      expand(false);
+      more.focus();
+    }
+  });
+  bar.append(more);
+  if (opts.formOpen) expand(true);
 
   if (opts.canManage) {
     const addButton = el("button", {

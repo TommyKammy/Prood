@@ -14,6 +14,7 @@ export type WorkbenchViewMode = "home" | "my-tasks" | "inbox" | "trash";
 export type WorkbenchNavigateTarget = "inbox" | "my-tasks";
 
 export interface WorkbenchViewOptions {
+  feedback?: import("./completion-feedback.js").CompletionFeedback;
   personal?: FeatureOptions["personal"];
   onSavedSearch?: (name: string) => void;
   onBookmarks?: () => void;
@@ -109,7 +110,7 @@ export function renderWorkbenchView(options: WorkbenchViewOptions): HTMLElement 
         return Promise.resolve({ ok: false, status: 0, code: "UNSAVED", messageKey: "taskPane.unsavedBlocked" });
       }
       return change === "toggle"
-        ? projectCompletion(project)(task).toggle()
+        ? projectCompletion(project, undefined, options.feedback, options.myTasksState?.completion !== "all")(task).toggle()
         : updateTask(task.id, { ...change, expectedVersion: task.version });
     },
     ...(options.onOpenProject ? { onOpenProject: options.onOpenProject } : {}),
