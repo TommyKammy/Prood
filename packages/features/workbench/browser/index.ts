@@ -58,7 +58,7 @@ export interface WorkbenchViewOptions extends MyTaskActions {
   locale: LocaleCode;
   t: (key: string, params?: Record<string, string | number>) => string;
   onOpenTask: (taskId: TaskPublicId) => void;
-  onNavigate?: (view: WorkbenchNavigateTarget, filter?: "today" | "overdue" | "unread") => void;
+  onNavigate?: (view: WorkbenchNavigateTarget, filter?: "today" | "overdue" | "unread" | "completedWeek") => void;
   inboxFilter?: InboxFilter;
   onInboxFilterChange?: (filter: InboxFilter) => void;
   onOpenProject?: (projectId: ProjectId) => void;
@@ -843,6 +843,12 @@ class WorkbenchController implements WorkbenchViewController {
       search: this.section(t("home.widget.search"), searches.map(s => shortcut(s.name,
         () => this.opts.onSavedSearch?.(s.name))), t("home.empty")),
       saved: shortcut(t("home.widget.saved"), () => this.opts.onBookmarks?.(), saved),
+      completedWeek: el("button", { cls: "prood-week-card",
+        on: { click: () => this.opts.onNavigate?.("my-tasks", "completedWeek") },
+      }, el("span", { cls: "prood-check is-completed", attrs: { "aria-hidden": "true" } }),
+      el("span", { text: t("home.widget.completedWeek") }),
+      el("strong", { text: String(home.myCompletedThisWeek ?? "—") }),
+      el("span", { text: "›", attrs: { "aria-hidden": "true" } })),
       load: shortcut(t("home.widget.load"), () => this.opts.onWorkload?.(), data?.load),
     };
     return [settings, ...order.map(id => el("div", { cls: "prood-home-widget", attrs: { "data-widget": id } }, cards[id]))];

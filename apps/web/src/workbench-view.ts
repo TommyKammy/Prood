@@ -25,7 +25,7 @@ export interface WorkbenchViewOptions {
   userId?: string | null;
   i18n: I18nInstance;
   onOpenTask: (taskId: TaskPublicId) => void;
-  onNavigate?: (view: WorkbenchNavigateTarget, filter?: "today" | "overdue" | "unread") => void;
+  onNavigate?: (view: WorkbenchNavigateTarget, filter?: "today" | "overdue" | "unread" | "completedWeek") => void;
   myTasksState?: MyTasksState;
   onMyTasksChange?: (state: MyTasksState) => void;
   inboxFilter?: InboxFilter;

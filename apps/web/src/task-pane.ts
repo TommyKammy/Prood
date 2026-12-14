@@ -1,3 +1,4 @@
+import { actualSummary } from "./hours.js";
 import type {
   CustomFieldValueDto,
   ProjectCycleDto,
@@ -158,6 +159,7 @@ interface PaneFields {
   status: HTMLSelectElement;
   assignee: HTMLSelectElement;
   estimate: HTMLInputElement;
+  actual: HTMLInputElement;
   start: HTMLInputElement;
   due: HTMLInputElement;
   kind: HTMLSelectElement;
@@ -1425,6 +1427,19 @@ export class TaskPaneController {
       attrs: { "data-task-pane-estimate": true, min: 0, max: 100000, step: "0.01",
         placeholder: this.t("planning.default") },
     });
+    const actual = el("input", {
+      id: "prood-task-pane-actual", cls: "prood-input", type: "number",
+      val: task.actualHours == null ? "" : String(task.actualHours), disabled: fieldsLocked,
+      attrs: { "data-task-pane-actual": true, min: 0, max: 100000, step: "0.01",
+        "aria-describedby": "prood-actual-summary", placeholder: this.t("planning.unrecorded") },
+    });
+    const comparison = el("small", { id: "prood-actual-summary", cls: "prood-muted", attrs: { "aria-live": "polite" } });
+    const compare = () => {
+      comparison.textContent = actualSummary(this.opts.i18n, estimate.valueAsNumber, actual.valueAsNumber, false);
+    };
+    actual.addEventListener("input", compare);
+    estimate.addEventListener("input", compare);
+    compare();
     const start = el("input", {
       id: "prood-task-pane-start",
       cls: "prood-input",
@@ -1515,6 +1530,7 @@ export class TaskPaneController {
       status,
       assignee,
       estimate,
+      actual,
       start,
       due,
       kind,
@@ -1530,6 +1546,7 @@ export class TaskPaneController {
       status,
       assignee,
       estimate,
+      actual,
       start,
       due,
       kind,
@@ -2062,6 +2079,7 @@ export class TaskPaneController {
         dateField("start", start, this.t("taskPane.startOn"), this.t("taskPane.clearStart")),
         fieldGroup("prood-task-pane-status", this.t("taskPane.status"), status),
         fieldGroup("prood-task-pane-estimate", this.t("planning.estimate"), estimate),
+        fieldGroup("prood-task-pane-actual", this.t("planning.actual"), actual, "prood-field", comparison),
         fieldGroup("prood-task-pane-section", this.t("taskPane.section"), section),
       ),
       this.renderMemberships(task),
@@ -2578,7 +2596,8 @@ export class TaskPaneController {
       this.renderBanners();
       return false;
     }
-    if (!this.fields.estimate.reportValidity()) return false;
+    if (!this.fields.estimate.reportValidity() || !this.fields.actual.reportValidity()) return false;
+    const actual = this.fields.actual.value === "" ? null : this.fields.actual.valueAsNumber;
     const estimate = this.fields.estimate.value === "" ? null : this.fields.estimate.valueAsNumber;
     const rawProgress = Number(this.fields.progress.value);
     if (!isValidTaskProgress(rawProgress)) {
@@ -2636,6 +2655,7 @@ export class TaskPaneController {
       ...(nextAssigneeId !== this.state.task.assigneeId
         ? { assigneeId: nextAssigneeId }
         : {}),
+      ...(actual !== (this.state.task.actualHours ?? null) ? { actualHours: actual } : {}),
       ...(estimate !== (this.state.task.estimateHours ?? null) ? { estimateHours: estimate } : {}),
       startOn: startVal,
       dueOn: dueVal,

@@ -114,7 +114,15 @@ export class ProjectHeader {
       text: t("planning.reports"),
       on: { click: () => {
         menu.hidePopover();
-        void import("./planning.js").then(m => m.reports(project.id, project.name, opts.i18n));
+        void import("./planning.js").then(m => m.reports(project, opts.i18n));
+      } },
+    }),
+    editable && el("button", {
+      attrs: { "data-header-request-form": true, "aria-haspopup": "dialog" },
+      text: t("planning.form"),
+      on: { click: () => {
+        menu.hidePopover();
+        void import("./planning.js").then(m => m.reports(project, opts.i18n, true));
       } },
     }),
     el("button", {

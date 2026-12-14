@@ -358,6 +358,7 @@ export interface TaskRecord {
   description: string;
   assigneeId: UserId | null;
   createdBy: UserId | null;
+  actualHours?: number | null;
   estimateHours?: number | null;
   startOn: string | null;
   dueOn: string | null;
@@ -995,6 +996,7 @@ export interface UpdateTaskInput {
   triageDecidedBy?: UserId | null;
   triageDecidedAt?: string | null;
   assigneeId?: UserId | null;
+  actualHours?: number | null;
   estimateHours?: number | null;
   startOn?: string | null;
   dueOn?: string | null;
@@ -3648,7 +3650,7 @@ export interface PortfolioRepository {
     projectIds: readonly ProjectId[],
     filter: ResolvedTaskFilter,
     userId: UserId | null,
-  ): Promise<Array<Pick<TaskRecord, "id" | "title" | "dueOn" | "version" | "assigneeId" | "startOn" | "estimateHours"> & { projectId: ProjectId }>>;
+  ): Promise<Array<Pick<TaskRecord, "id" | "title" | "dueOn" | "version" | "assigneeId" | "startOn" | "estimateHours" | "actualHours"> & { projectId: ProjectId }>>;
 }
 
 export interface ProjectCycleRecord {

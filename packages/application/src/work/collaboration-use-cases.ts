@@ -42,6 +42,7 @@ import {
 } from "@prood/contracts";
 import {
   addDaysToIsoDate,
+  completionWeek,
   canDecideTaskApproval,
   canManageProject,
   canReadProject,
@@ -3562,6 +3563,7 @@ export function createCollaborationUseCases(
         }
         const asOfDate = input?.asOfDate ?? context.asOfDate;
         const dueSoonEnd = addDaysToIsoDate(asOfDate, 7);
+        const week = completionWeek(asOfDate, context.timezone);
         const { entries, visibleProjects } = await collectMyTaskEntriesInTx(
           repos,
           actor,
@@ -3648,6 +3650,7 @@ export function createCollaborationUseCases(
             workspaceId,
             timezone: context.timezone,
             asOfDate,
+            myCompletedThisWeek: entries.filter(({ task }) => week.includes(task.completedAt)).length,
             myTasksDueSoon: await hydrateTaskDtosInTx(
               repos,
               workspaceId,

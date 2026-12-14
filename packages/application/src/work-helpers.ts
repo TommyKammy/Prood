@@ -155,6 +155,7 @@ export function toTaskDto(
     assigneeId: task.assigneeId,
     ...(assigneeDisplayName !== undefined ? { assigneeDisplayName } : {}),
     createdBy: task.createdBy,
+    ...(task.actualHours != null ? { actualHours: task.actualHours } : {}),
     ...(task.estimateHours != null ? { estimateHours: task.estimateHours } : {}),
     startOn: task.startOn,
     dueOn: task.dueOn,

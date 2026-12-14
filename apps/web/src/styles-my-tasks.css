@@ -256,3 +256,22 @@
   .prood-plan-month section { min-height: 0; }
   .prood-plan-month section button { white-space: normal; overflow-wrap: anywhere; }
 }
+
+.prood-week-card {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  width: 100%;
+  border: 1px solid var(--prood-border);
+  border-radius: .75rem;
+  background: var(--prood-surface);
+  padding: .8rem 1rem;
+  font: inherit;
+  color: var(--prood-fg);
+  cursor: pointer;
+}
+.prood-week-card:hover { background: var(--prood-success-bg); }
+.prood-week-card strong { margin-inline-start: auto; color: var(--prood-success); font-size: 1.25rem; }
+.prood-week-card > span:last-child { font-size: 1.3rem; color: var(--prood-muted); }
+.prood-week-period { margin: .75rem .5rem; font-size: .8rem; color: var(--prood-muted); }
+.prood-week-date { font-variant-numeric: tabular-nums; font-size: .78rem; color: var(--prood-success); }

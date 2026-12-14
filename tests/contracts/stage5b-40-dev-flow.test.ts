@@ -419,9 +419,9 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
       expect(pre.currentVersion).toBe(41);
 
       const upgraded = await db.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [42, 43, 44, 45, 46, 47, 48, 49], currentVersion: 49 });
+      expect(upgraded).toEqual({ appliedVersions: [42, 43, 44, 45, 46, 47, 48, 49, 50], currentVersion: 50 });
       const rerun = await db.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 49 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 50 });
 
       if (driver === "sqlite" && srcDir) {
         const bakDir = mkdtempSync(join(tmpdir(), "prood-5b-40-bak-"));
@@ -434,7 +434,7 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
           encryptionKey: keyMaterial,
           clock,
         });
-        expect(bak.schemaVersion).toBe(49);
+        expect(bak.schemaVersion).toBe(50);
 
         const restoredPath = join(bakDir, "restored.sqlite");
         const res = await restoreSqliteDatabase({
@@ -442,7 +442,7 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
           targetPath: restoredPath,
           decryptionKey: keyMaterial,
         });
-        expect(res.schemaVersion).toBe(49);
+        expect(res.schemaVersion).toBe(50);
       }
     } finally {
       await db.close();

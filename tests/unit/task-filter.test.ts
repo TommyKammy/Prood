@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   addDaysToIsoDate,
   classifyTaskDueBucket,
+  completionWeek,
   formatDateInTimezone,
   getDueBucketDateBounds,
   getTaskDueWeekBounds,
@@ -746,5 +747,26 @@ describe("matchesTaskFilter", () => {
         ),
       ).toBe(false);
     }
+  });
+});
+
+describe("completion week in the workspace timezone", () => {
+  it("uses local Sunday boundaries across a year change and never infers a missing timestamp", () => {
+    const week = completionWeek("2027-01-01", "Asia/Tokyo");
+    expect(week).toMatchObject({ start: "2026-12-27", end: "2027-01-02" });
+    expect(week.includes("2026-12-26T14:59:59.999Z")).toBe(false);
+    expect(week.includes("2026-12-26T15:00:00.000Z")).toBe(true);
+    expect(week.includes("2027-01-02T14:59:59.999Z")).toBe(true);
+    expect(week.includes("2027-01-02T15:00:00.000Z")).toBe(false);
+    expect(week.includes(null)).toBe(false);
+    expect(week.includes("bad")).toBe(false);
+  });
+
+  it("allows the length of a week to change over daylight saving time", () => {
+    const week = completionWeek("2026-03-08", "America/New_York");
+    expect(week.includes("2026-03-08T04:59:59Z")).toBe(false);
+    expect(week.includes("2026-03-08T05:00:00Z")).toBe(true);
+    expect(week.includes("2026-03-15T03:59:59Z")).toBe(true);
+    expect(week.includes("2026-03-15T04:00:00Z")).toBe(false);
   });
 });

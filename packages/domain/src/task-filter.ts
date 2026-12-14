@@ -975,3 +975,21 @@ export function matchesTaskFilter(
 
   return true;
 }
+
+/** Bucket actual timestamps only. A Done status alone has no calendar date. */
+export function completionWeek(asOfDate: string, timezone: string) {
+  const { start, end } = getTaskDueWeekBounds(asOfDate, "this_week");
+  const format = new Intl.DateTimeFormat("sv-SE", {
+    timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit",
+  });
+  function date(timestamp: string | null) {
+    if (!timestamp) return null;
+    const instant = new Date(timestamp);
+    return Number.isFinite(instant.getTime()) ? format.format(instant) : null;
+  }
+  function includes(timestamp: string | null) {
+    const day = date(timestamp);
+    return !!day && day >= start && day <= end;
+  }
+  return { start, end, date, includes };
+}

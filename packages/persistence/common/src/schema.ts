@@ -303,6 +303,7 @@ export interface TaskTable {
   description: string;
   assignee_id: string | null;
   created_by: string | null;
+  actual_hours: import("kysely").Generated<number | null>;
   estimate_hours: import("kysely").Generated<number | null>;
   start_on: import("kysely").Generated<string | null>;
   due_on: string | null;

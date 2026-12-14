@@ -1,4 +1,6 @@
 import type {
+  CustomFieldId,
+  SectionId,
   PortfolioColor,
   PortfolioId,
   ProjectHealthStatus,
@@ -28,7 +30,15 @@ export interface PortfolioDto {
   updatedAt: string;
 }
 
+export interface ReportHighlight {
+  taskId: TaskPublicId;
+  section: "progress" | "concerns" | "next";
+  title: string;
+  date: string | null;
+}
+
 export interface WeeklyReport {
+  highlights?: ReportHighlight[];
   health: ProjectHealthStatus;
   progress: string;
   concerns: string;
@@ -38,6 +48,7 @@ export interface WeeklyReport {
 }
 
 export interface RequestForm {
+  typeLabels?: string[];
   token: string;
   name: string;
   descriptionRequired: boolean;
@@ -49,6 +60,9 @@ export interface PlanningResponse {
   published: WeeklyReport[];
   editor?: {
     draft: WeeklyReport | null;
+    suggestions: ReportHighlight[];
+    week: { start: string; end: string };
+    routing?: { sectionId?: SectionId; fieldId?: CustomFieldId; stale?: boolean };
     reportRevision: number;
     formRevision: number;
     form: RequestForm | null;
@@ -142,6 +156,7 @@ export type WorkloadPeriod = "all" | "this_week" | "next_week" | "none";
 
 export interface WorkloadTaskDto {
   startOn?: string | null;
+  actualHours?: number | null;
   estimateHours?: number | null;
   allocatedHours?: number;
   version?: number;

@@ -1661,7 +1661,7 @@ export function createTaskUseCases(
       ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
-      if (!validEstimate(patch.estimateHours)) return fail(400, "VALIDATION_ERROR", "error.validation");
+      if (!validEstimate(patch.estimateHours) || !validEstimate(patch.actualHours)) return fail(400, "VALIDATION_ERROR", "error.validation");
       if (patch.description !== undefined && typeof patch.description !== "string") {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
@@ -2222,6 +2222,7 @@ export function createTaskUseCases(
           ...(patch.assigneeId !== undefined
             ? { assigneeId: patch.assigneeId }
             : {}),
+          ...(patch.actualHours !== undefined ? { actualHours: patch.actualHours } : {}),
           ...(patch.estimateHours !== undefined ? { estimateHours: patch.estimateHours } : {}),
           ...(patch.startOn !== undefined ? { startOn: patch.startOn } : {}),
           ...(patch.dueOn !== undefined ? { dueOn: patch.dueOn } : {}),
@@ -2404,6 +2405,7 @@ export function createTaskUseCases(
               ...(patch.assigneeId !== undefined
                 ? { assigneeId: updated.assigneeId }
                 : {}),
+              ...(patch.actualHours !== undefined ? { actualHours: updated.actualHours ?? null } : {}),
               ...(patch.estimateHours !== undefined ? { estimateHours: updated.estimateHours ?? null } : {}),
               ...(patch.startOn !== undefined ? { startOn: updated.startOn } : {}),
               ...(patch.dueOn !== undefined ? { dueOn: updated.dueOn } : {}),

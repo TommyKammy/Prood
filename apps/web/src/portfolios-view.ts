@@ -1,3 +1,4 @@
+import { actualSummary } from "./hours.js";
 import type {
   CreatePortfolioRequest,
   DeletePortfolioResponse,
@@ -1062,7 +1063,8 @@ export class PortfoliosViewController {
                   text: (row.reportStale ? this.i18n.t("planning.stale") : this.i18n.t("planning.reports")) +
                     (row.reportDate ? " · " + row.reportDate : ""),
                   attrs: { "data-portfolio-report": row.projectId },
-                  on: { click: () => void import("./planning.js").then(m => m.reports(row.projectId, row.name, this.i18n,
+                  on: { click: () => void import("./planning.js").then(m => m.reports(
+                    { id: row.projectId, name: row.name, workspaceId: this.workspaceId }, this.i18n, false,
                     () => this.refresh())) },
                 }),
               ),
@@ -1624,8 +1626,10 @@ export class PortfoliosViewController {
           el("span", { cls: "prood-muted", text: names.get(task.projectId) }),
           el("span", { text: task.dueOn ?? t("workload.none") }),
           task.allocatedHours != null && el("span", {
-            text: task.allocatedHours + t("workload.hoursUnit") + (task.estimateHours == null ? " · " + t("planning.default") : ""),
-          }),
+            cls: "prood-workload-hours",
+          }, task.allocatedHours + t("workload.hoursUnit") + (task.estimateHours == null ? " · " + t("planning.default") : ""),
+          el("small", { cls: "prood-muted", attrs: { "data-actual-summary": task.id },
+            text: actualSummary(this.i18n, task.estimateHours, task.actualHours) })),
           task.version && canWriteProjectTasks(this.projects.find(p => p.id === task.projectId)?.myRole ?? null) ?
             el("button", { cls: "prood-btn-secondary prood-btn-compact", text: t("planning.move"),
               attrs: { "data-reassign": task.id },

@@ -655,6 +655,7 @@ export interface TaskDto {
   assigneeId: UserId | null;
   assigneeDisplayName?: string | null;
   createdBy: UserId | null;
+  actualHours?: number | null;
   estimateHours?: number | null;
   startOn: string | null;
   dueOn: string | null;
@@ -868,6 +869,7 @@ export interface UpdateTaskRequest {
   sectionId?: SectionId | null;
   cycleId?: CycleId | null;
   assigneeId?: UserId | null;
+  actualHours?: number | null;
   estimateHours?: number | null;
   startOn?: string | null;
   dueOn?: string | null;

@@ -1,7 +1,7 @@
-import type { PlanningResponse, RequestForm, WorkloadTaskDto, WorkspaceWorkloadResponse } from "@prood/contracts";
+import type { ProjectDto, ReportHighlight, PlanningResponse, RequestForm, WorkloadTaskDto, WorkspaceWorkloadResponse } from "@prood/contracts";
 import { DEFAULT_TASK_HOURS, PROJECT_HEALTH_STATUSES, workloadHours, type UserId } from "@prood/domain";
 import { apiRequest } from "./api.js";
-import { updateTask, listProjectMembers, getWorkspaceWorkload } from "./task-api.js";
+import { listProjectSections, listCustomFields, updateTask, listProjectMembers, getWorkspaceWorkload } from "./task-api.js";
 import { el } from "./dom.js";
 import type { I18nInstance } from "./i18n/messages.js";
 
@@ -32,17 +32,153 @@ const button = (text: string, key: string, click?: () => void) => el("button", {
   type: click ? "button" : "submit", attrs: { "data-plan-action": key }, on: click ? { click } : {},
 });
 const input = (key: string, type = "text", value = "") => el("input", {
-  cls: "prood-input", type, val: value, attrs: { "data-plan-input": key },
+  cls: type === "checkbox" ? "prood-plan-check" : "prood-input", type, val: value, attrs: { "data-plan-input": key },
 });
 const area = (key: string, value = "") => el("textarea", {
   cls: "prood-input", val: value, attrs: { rows: 3, maxlength: 4000, "data-plan-input": key },
 });
 
-export async function reports(projectId: string, name: string, i18n: I18nInstance, changed?: () => void) {
+type ReportProject = Pick<ProjectDto, "id" | "workspaceId" | "name">;
+type Editor = NonNullable<PlanningResponse["editor"]>;
+
+function taskLink(project: ReportProject, item: ReportHighlight) {
+  const query = new URLSearchParams({
+    workspace: project.workspaceId, project: project.id, view: "list", task: item.taskId,
+  });
+  return el("a", { text: item.title, attrs: {
+    href: location.pathname + "?" + query, target: "_blank", rel: "noopener", "data-report-task": item.taskId,
+  } });
+}
+
+function highlights(project: ReportProject, editor: Editor, { t }: I18nInstance) {
+  const chosen = new Map(editor.draft?.highlights?.map(item => [item.taskId, item]));
+  const lists = { progress: el("div"), concerns: el("div"), next: el("div") };
+  const picker = el("details", { cls: "prood-report-picker", attrs: { "data-report-picker": true } },
+    el("summary", { text: t("planning.insert") }), el("small", { text: t("planning.range", editor.week) }));
+  const choices = new Map<ReportHighlight["taskId"], HTMLInputElement>();
+  for (const key of ["progress", "concerns", "next"] as const) {
+    const items = editor.suggestions.filter(item => item.section === key);
+    if (!items.length) continue;
+    const group = el("section", {}, el("strong", { text: t(`planning.pick.${key}`) }));
+    for (const item of items) {
+      const box = input("pick", "checkbox");
+      box.dataset.pickTask = item.taskId;
+      choices.set(item.taskId, box);
+      group.append(el("label", { cls: "prood-report-item" }, box,
+        el("span", { text: item.title }), el("time", { text: item.date ?? "" })));
+    }
+    picker.append(group);
+  }
+  function render() {
+    for (const list of Object.values(lists)) list.replaceChildren();
+    for (const item of chosen.values()) {
+      const remove = button("×", "unlink", () => { chosen.delete(item.taskId); render(); });
+      remove.setAttribute("aria-label", t("planning.unlink", { name: item.title }));
+      lists[item.section].append(el("div", { cls: "prood-report-item" }, taskLink(project, item), remove));
+    }
+    for (const [id, box] of choices) {
+      box.disabled = chosen.has(id);
+      box.checked = box.disabled;
+    }
+  }
+  if (choices.size) picker.append(button(t("planning.addSelected"), "insert", () => {
+    for (const item of editor.suggestions) {
+      if (choices.get(item.taskId)?.checked && !chosen.has(item.taskId)) chosen.set(item.taskId, item);
+    }
+    render();
+    picker.open = false;
+    picker.querySelector("summary")?.focus();
+  }));
+  else picker.append(el("p", { text: t("planning.noSuggestions") }));
+  render();
+  return { lists, picker, read: () => Array.from(chosen.values(), ({ taskId, section }) => ({ taskId, section })) };
+}
+
+function routingFields(project: ReportProject, editor: Editor, { t }: I18nInstance, submit: HTMLButtonElement) {
+  const section = el("select", { cls: "prood-select", attrs: { "data-plan-input": "section" } },
+    el("option", { val: "", text: t("planning.noSection") }));
+  const field = el("select", { cls: "prood-select", attrs: { "data-plan-input": "field" } },
+    el("option", { val: "", text: t("planning.noField") }));
+  const help = el("small", { text: t("auth.loading") });
+  const node = el("div", { cls: "prood-request-routing" },
+    label(t("planning.section"), section), label(t("planning.field"), field), help);
+  const versions = new Map<string, number>();
+  let started = false;
+  submit.disabled = true;
+  async function load() {
+    if (started) return;
+    started = true;
+    const [sections, fields] = await Promise.all([listProjectSections(project.id), listCustomFields(project.id)]);
+    if (!node.isConnected) return;
+    if (!sections.ok || !fields.ok) {
+      started = false;
+      help.replaceChildren(t("planning.failed"), button(t("planning.reload"), "retryRouting", () => void load()));
+      return;
+    }
+    for (const s of sections.data.sections) section.append(el("option", { val: s.id, text: s.name }));
+    const options = fields.data.fields.filter(f => f.fieldType === "single_select" && f.options.some(o => !o.archived));
+    for (const f of options) {
+      versions.set(f.id, f.version);
+      field.append(el("option", { val: f.id, text: f.name }));
+    }
+    function initial(select: HTMLSelectElement, id?: string) {
+      if (!id) return;
+      select.value = id;
+      if (!select.value) select.append(el("option", { val: "missing", selected: true, disabled: true,
+        text: t("planning.missing") }));
+    }
+    initial(section, editor.routing?.sectionId);
+    initial(field, editor.routing?.fieldId);
+    const refresh = () => {
+      const selected = options.find(f => f.id === field.value);
+      help.textContent = selected ? t("planning.sharedTypes", {
+        types: selected.options.filter(o => !o.archived).map(o => o.label).join(" / "),
+      }) : t("planning.routingHelp");
+      submit.disabled = field.value === "missing" || section.value === "missing";
+    };
+    section.onchange = field.onchange = refresh;
+    refresh();
+  }
+  return { node, load, read: () => ({ sectionId: section.value || null, fieldId: field.value || null, fieldVersion: versions.get(field.value) }) };
+}
+
+export async function reports(project: ReportProject, i18n: I18nInstance, formOnly = false, changed?: () => void) {
+  const { id: projectId, name } = project;
   const { t } = i18n;
-  const { body, status, dialog, busy } = modal(t("planning.reports") + " · " + name, i18n);
+  const { body, status, dialog, busy } = modal(t(formOnly ? "planning.form" : "planning.reports") + " · " + name, i18n);
   const url = "/api/v1/projects/" + projectId + "/planning";
-  async function load(change?: object) {
+  function requestConfig(editor: Editor) {
+    const { form } = editor;
+    const title = input("name", "text", form?.name);
+    title.required = true;
+    title.maxLength = 100;
+    const description = input("descriptionRequired", "checkbox");
+    const due = input("dueRequired", "checkbox");
+    description.checked = !!form?.descriptionRequired;
+    due.checked = !!form?.dueRequired;
+    const publish = button(t("planning.publishForm"), "form");
+    const routing = routingFields(project, editor, i18n, publish);
+    const configure = (enabled: boolean) => void load({ action: "form", revision: editor.formRevision, enabled,
+      ...routing.read(), name: title.value, descriptionRequired: description.checked, dueRequired: due.checked });
+    const formBody = el("form", { on: { submit: e => { e.preventDefault(); configure(true); } } },
+      el("small", { text: t("planning.help") }), label(t("planning.name"), title),
+      routing.node, el("div", { cls: "prood-request-required" },
+        el("label", {}, description, t("planning.requiredDescription")),
+        el("label", {}, due, t("planning.requiredDue"))),
+      el("footer", {}, form && button(t("planning.remove"), "stop", () => configure(false)),
+        publish));
+    const state = editor.routing?.stale ? t("planning.routingStale") : t("planning.enabled");
+    if (formOnly) {
+      if (form) formBody.prepend(el("strong", { cls: editor.routing?.stale ? "" : "prood-request-live", text: state }));
+      void routing.load();
+      return formBody;
+    }
+    const config = el("details", { attrs: { "data-request-config": true } },
+      el("summary", { text: t("planning.form") + (form ? " · " + state : "") }), formBody);
+    config.ontoggle = () => { if (config.open) void routing.load(); };
+    return config;
+  }
+  async function load(change?: { action: "form" | "draft" | "publish"; [key: string]: unknown }) {
     if (body.inert) return;
     busy(true);
     const result = await apiRequest<PlanningResponse>(url, change ? "PUT" : "GET", change);
@@ -56,10 +192,23 @@ export async function reports(projectId: string, name: string, i18n: I18nInstanc
     }
     if (change) { status.textContent = t("planning.saved"); changed?.(); }
     const { editor, published } = result.data;
-    const keys = ["progress", "concerns", "next"] as const;
+    // Reports and forms have independent revisions. Keep the other editor's
+    // unsaved inputs and its original revision until an explicit reload.
+    const config = change && body.querySelector<HTMLElement>("[data-request-config]");
+    if (editor && config && change?.action === "form") {
+      config.replaceWith(requestConfig(editor));
+      return;
+    }
     body.replaceChildren();
+    if (formOnly) {
+      if (editor) body.append(requestConfig(editor));
+      else status.textContent = t("error.forbidden");
+      return;
+    }
+    const keys = ["progress", "concerns", "next"] as const;
     if (editor) {
-      const { draft, form } = editor;
+      const { draft } = editor;
+      const links = highlights(project, editor, i18n);
       const health = el("select", { cls: "prood-select", attrs: { "data-plan-input": "health" } },
         ...PROJECT_HEALTH_STATUSES.map(value => el("option", { val: value, text: t(`project.status.${value}`),
           selected: value === (draft?.health ?? published[0]?.health) })));
@@ -68,31 +217,17 @@ export async function reports(projectId: string, name: string, i18n: I18nInstanc
       const next = area("next", draft?.next);
       progress.required = true;
       const save = (action: "draft" | "publish") => void load({ action, revision: editor.reportRevision,
-        health: health.value, progress: progress.value, concerns: concerns.value, next: next.value });
+        highlights: links.read(), health: health.value, progress: progress.value, concerns: concerns.value, next: next.value });
       body.append(el("details", { attrs: { open: !!draft || !published.length } },
         el("summary", { text: t(draft ? "planning.draftNote" : "planning.reportTitle") }),
         el("form", { on: { submit: e => { e.preventDefault(); save("publish"); } } },
-          label(t("projectHeader.status"), health), label(t("planning.progress") + " *", progress),
-          label(t("planning.concerns"), concerns), label(t("planning.next"), next),
+          label(t("projectHeader.status"), health), links.picker,
+          label(t("planning.progress") + " *", progress), links.lists.progress,
+          label(t("planning.concerns"), concerns), links.lists.concerns,
+          label(t("planning.next"), next), links.lists.next,
           el("footer", {}, button(t("planning.draft"), "draft", () => save("draft")),
             button(t("planning.publish"), "publish")))));
-      const title = input("name", "text", form?.name);
-      title.required = true;
-      title.maxLength = 100;
-      const description = input("descriptionRequired", "checkbox");
-      const due = input("dueRequired", "checkbox");
-      description.checked = !!form?.descriptionRequired;
-      due.checked = !!form?.dueRequired;
-      const configure = (enabled: boolean) => void load({ action: "form", revision: editor.formRevision, enabled,
-        name: title.value, descriptionRequired: description.checked, dueRequired: due.checked });
-      body.append(el("details", { attrs: { "data-request-config": true } },
-        el("summary", { text: t("planning.form") + (form ? " · " + t("planning.enabled") : "") }),
-        el("form", { on: { submit: e => { e.preventDefault(); configure(true); } } },
-          el("small", { text: t("planning.help") }), label(t("planning.name"), title),
-          el("label", {}, description, t("planning.requiredDescription")),
-          el("label", {}, due, t("planning.requiredDue")),
-          el("footer", {}, form && button(t("planning.remove"), "stop", () => configure(false)),
-            button(t("planning.publishForm"), "form")))));
+      body.append(config ?? requestConfig(editor));
     }
     body.append(el("h3", { text: t("planning.history") }));
     if (!published.length) body.append(el("p", { text: t("planning.none") }));
@@ -104,7 +239,8 @@ export async function reports(projectId: string, name: string, i18n: I18nInstanc
           previous && previous.health !== report.health ? t("planning.changed") : ""].filter(Boolean).join(" · ") }),
         ...keys.map(key => el("section", {}, el("strong", { text: t(`planning.${key}`) +
           (previous && previous[key] !== report[key] ? " · " + t("planning.changed") : "") }),
-          el("p", { text: report[key] || "—" })))));
+          el("p", { text: report[key] || "—" }),
+          ...(report.highlights ?? []).filter(h => h.section === key).map(h => taskLink(project, h))))));
     });
   }
   await load();
@@ -129,12 +265,18 @@ export async function requests(workspace: string, i18n: I18nInstance) {
   const description = area("description");
   const due = input("due", "date");
   const key = Array.from(crypto.getRandomValues(new Uint32Array(4))).map(n => n.toString(16).padStart(8, "0")).join("");
-  const fields = el("div");
+  const fields = el("div", { cls: "prood-request-questions" });
+  const kind = el("select", { cls: "prood-select", attrs: { "data-plan-input": "requestType" } });
   select.onchange = () => {
     const config = forms[select.selectedIndex]!;
     description.required = config.descriptionRequired;
     due.required = config.dueRequired;
-    fields.replaceChildren(label(t("taskPane.description") + (description.required ? " *" : ""), description),
+    kind.required = !!config.typeLabels?.length;
+    kind.replaceChildren(el("option", { val: "", text: t("planning.chooseType") }),
+      ...(config.typeLabels ?? []).map(value => el("option", { val: value, text: value })));
+    fields.replaceChildren();
+    if (kind.required) fields.append(label(t("planning.type") + " *", kind));
+    fields.append(label(t("taskPane.description") + (description.required ? " *" : ""), description),
       label(t("taskPane.dueOn") + (due.required ? " *" : ""), due));
   };
   select.dispatchEvent(new Event("change"));
@@ -145,10 +287,11 @@ export async function requests(workspace: string, i18n: I18nInstance) {
     if (body.inert || !title.value.trim()) return;
     busy(true);
     const res = await apiRequest(url, "POST", { key, token: select.value, title: title.value,
-      description: description.value, dueOn: due.value || null });
+      ...(kind.required && { requestType: kind.value }), description: description.value, dueOn: due.value || null });
     busy(false);
     if (res.ok) body.replaceChildren();
-    status.textContent = t(res.ok ? "planning.sent" : "planning.failed");
+    status.textContent = t(res.ok ? "planning.sent" : res.status === 409 || res.status === 404
+      ? "planning.formChanged" : "planning.failed");
   };
   body.append(form);
   title.focus();

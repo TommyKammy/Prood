@@ -10,6 +10,7 @@ import type {
 } from "@prood/contracts";
 import {
   canWriteProjectTasks,
+  completionWeek,
   isTaskCompleted,
   matchesTaskDueFilter,
   TASK_DUE_QUICK_FILTERS,
@@ -35,7 +36,7 @@ export interface MyTaskActions {
 }
 
 type Group = "personal" | "calendar" | "due" | "project" | "none";
-type Completion = "incomplete" | "completed" | "all";
+type Completion = "completedWeek" | "incomplete" | "completed" | "all";
 type Sort = "manual" | "due" | "priority" | "title";
 type Priority = PersonalTaskPriority | "";
 const rank: Record<Priority, number> = { high: 0, medium: 1, low: 2, "": 3 };
@@ -328,7 +329,7 @@ export class MyTasksList {
       el("div", { cls: "prood-my-options" },
         select<Completion>("completion", t("filter.completion"), this.completion, [
           ["incomplete", t("filter.completionIncomplete")], ["completed", t("filter.completionCompleted")],
-          ["all", t("filter.completionAll")],
+          ["completedWeek", t("home.widget.completedWeek")], ["all", t("filter.completionAll")],
         ], busy, value => { this.completion = value; apply(); }),
         el("label", {}, icon("group"), t(prefix + "group"),
           select<Group>("group", t("list.groupByLabel"), this.group, [
@@ -341,9 +342,11 @@ export class MyTasksList {
           ], busy, value => { this.sort = value; apply(); })),
       ),
     );
+    const week = this.completion === "completedWeek" ? completionWeek(data.asOfDate, data.timezone) : null;
     const tasks = data.tasks.filter(task => {
       if (task.id === this.draft?.task.id) return true;
-      if (this.completion !== "all" && done(task, projectFor(task)) !== (this.completion === "completed")) return false;
+      if (week ? !week.includes(task.completedAt)
+        : this.completion !== "all" && done(task, projectFor(task)) !== (this.completion === "completed")) return false;
       return !this.due || matchesTaskDueFilter(task.dueOn, data.asOfDate, this.due);
     });
     const plan = planner(opts, data.tasks.filter(task => !done(task, projectFor(task))), data.asOfDate, busy, saved => {
@@ -369,6 +372,7 @@ export class MyTasksList {
       keys.sort((a, b) => (positions.get(a) ?? Infinity) - (positions.get(b) ?? Infinity));
     }
     const nodes: HTMLElement[] = [];
+    if (week) nodes.push(el("p", { cls: "prood-week-period", text: t("planning.weekNote", { start: week.start, end: week.end }) }));
     const manual = this.sort === "manual";
     const savedOrder = personalIds(opts, "my-order");
     const position = new Map((manual ? savedOrder.read() : []).map((id, i) => [id, i]));
@@ -377,7 +381,7 @@ export class MyTasksList {
       const views = personalList<MyTasksState & { name: string }>(opts, "my-views", v =>
         !!v && typeof v.name === "string" && (!v.due || TASK_DUE_QUICK_FILTERS.some(due => due === v.due)) &&
         ["personal", "calendar", "due", "project", "none"].includes(v.group) && ["manual", "title", "priority", "due"].includes(v.sort) &&
-        ["completed", "all", "incomplete"].includes(v.completion));
+        ["completed", "completedWeek", "all", "incomplete"].includes(v.completion));
       const name = el("input", { cls: "prood-input", disabled: busy, attrs: {
         "data-my-view-name": true, placeholder: t("personal.name"), maxlength: 60, "aria-label": t("personal.name"),
       } });
@@ -481,6 +485,11 @@ export class MyTasksList {
         this.group !== "none" && el("h2", {}, heading, el("span", { cls: "prood-count", text: String(group.length) })),
         ...group.map((task, index) => {
           const row = this.row(opts, task, projectFor(task), priority(task), editable(projectFor(task)), busy);
+          const completedOn = week?.date(task.completedAt);
+          if (completedOn) row.querySelector(".prood-my-main")?.prepend(el("time", {
+            cls: "prood-week-date", text: completedOn.slice(5).replace("-", "/"),
+            attrs: { datetime: completedOn, title: t("filter.completionCompleted") + " · " + completedOn },
+          }));
           if (this.group === "personal") row.querySelector(".prood-my-main")?.append(plan.picker(task));
           if (!manual || busy || !opts.userId) return row;
           const grip = el("button", { cls: "prood-icon-btn", text: "⠿", attrs: {

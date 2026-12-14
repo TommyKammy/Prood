@@ -3,7 +3,7 @@ import { personalIds } from "./personal.js";
 import { el } from "./shared.js";
 
 const defaults = ["metrics", "tasks", "projects", "approvals"];
-const widgets = [...defaults, "search", "saved", "load"];
+const widgets = [...defaults, "search", "saved", "load", "completedWeek"];
 
 export function homeSettings(opts: WorkbenchViewOptions, open: boolean, toggle: (value: boolean) => void,
   changed: () => void) {

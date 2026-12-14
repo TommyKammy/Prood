@@ -228,6 +228,7 @@ export interface HomeSummaryResponse {
   workspaceId: WorkspaceId;
   timezone: string;
   asOfDate: string;
+  myCompletedThisWeek?: number;
   myTasksDueSoon: TaskDto[];
   myOverdueTasks: TaskDto[];
   pendingApprovalsForMe: TaskApprovalDto[];

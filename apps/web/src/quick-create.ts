@@ -104,7 +104,7 @@ export class QuickCreate {
     const explain = () => {
       if (!mine) return "";
       if (!self.checked) return t("quick.notAssigned");
-      if (mine.completion === "completed") return t("quick.incomplete");
+      if (mine.completion === "completed" || mine.completion === "completedWeek") return t("quick.incomplete");
       if (!mine.due || (due.value && !isValidIsoDate(due.value)) ||
           matchesTaskDueFilter(due.value || null, mine.asOfDate, mine.due)) return "";
       return t(due.value ? "quick.outsideDue" : "quick.noDueMatch", { filter: t(`filter.due.${mine.due}`) });

@@ -2,7 +2,7 @@ import { TASK_DUE_QUICK_FILTERS } from "@prood/domain";
 import type { InboxFilter, MyTasksState } from "../workbench-view.js";
 import type { ShellView } from "../shell-views.js";
 
-export type HomeFilter = "overdue" | "today" | "unread" | "saved";
+export type HomeFilter = "today" | "overdue" | "unread" | "completedWeek" | "saved";
 const storageKey = (user: string, workspace: string) => "prood:my-tasks:" + user + ":" + workspace;
 const params = ["myDue", "myCompletion", "myGroup", "mySort"] as const;
 
@@ -12,7 +12,7 @@ function parseState(query: URLSearchParams): MyTasksState {
   const sort = query.get("mySort");
   return {
     due: TASK_DUE_QUICK_FILTERS.find(value => value === query.get("myDue")) ?? "",
-    completion: completion === "completed" || completion === "all" ? completion : "incomplete",
+    completion: completion === "completed" || completion === "completedWeek" || completion === "all" ? completion : "incomplete",
     group: group === "personal" || group === "calendar" || group === "project" || group === "none" ? group : "due",
     sort: sort === "manual" || sort === "title" || sort === "priority" ? sort : "due",
   };
@@ -44,7 +44,9 @@ export class PersonalViews {
     let saved = "";
     try { saved = localStorage.getItem(this.key) ?? ""; } catch { /* Storage may be disabled. */ }
     this.myTasks = parseState(new URLSearchParams(saved));
-    if (shortcut === "today" || shortcut === "overdue") {
+    if (shortcut === "completedWeek") {
+      this.myTasks = { due: "", group: "none", completion: shortcut, sort: "due" };
+    } else if (shortcut === "today" || shortcut === "overdue") {
       this.myTasks = { ...this.myTasks, due: shortcut, group: "due", completion: "incomplete" };
     }
   }

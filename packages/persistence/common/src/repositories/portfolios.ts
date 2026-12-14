@@ -642,11 +642,11 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
             version: number;
             title: string;
             project_id: ProjectId;
-            start_on: string | null; estimate_hours: number | null;
+            start_on: string | null; estimate_hours: number | null; actual_hours: number | null;
             due_on: string | null;
             assignee_id: UserId | null;
           }>`
-            SELECT tasks.id, tasks.assignee_id, tasks.version, tasks.title, tasks.start_on, tasks.estimate_hours, ${project} AS project_id, tasks.due_on
+            SELECT tasks.id, tasks.assignee_id, tasks.version, tasks.title, tasks.start_on, tasks.estimate_hours, tasks.actual_hours, ${project} AS project_id, tasks.due_on
             ${from}
               ${userId ? sql`AND tasks.assignee_id = ${userId}` : sql``}
               AND ${buildTaskCompletionCaseSql()} = 0
@@ -658,6 +658,7 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
           tasks.push({
             id: row.id, title: row.title, version: Number(row.version), assigneeId: row.assignee_id,
             projectId: row.project_id, dueOn: row.due_on, startOn: row.start_on,
+            ...(row.actual_hours != null && { actualHours: Number(row.actual_hours) }),
             estimateHours: row.estimate_hours == null ? null : Number(row.estimate_hours),
           });
         }

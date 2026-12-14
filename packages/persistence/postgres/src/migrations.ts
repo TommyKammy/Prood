@@ -1802,4 +1802,11 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
       )`,
     ],
   },
+  {
+    version: 50,
+    name: "0050_task_actual_hours",
+    statements: [
+      `ALTER TABLE tasks ADD COLUMN actual_hours DOUBLE PRECISION CHECK (actual_hours BETWEEN 0 AND 100000)`,
+    ],
+  },
 ];

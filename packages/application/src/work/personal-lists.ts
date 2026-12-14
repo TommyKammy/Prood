@@ -2,7 +2,7 @@ import { CONTRACT_VERSION, type PersonalListsResponse } from "@prood/contracts";
 import { isTaskDueFilter, TASK_DUE_QUICK_FILTERS, isValidEntityId, type AuditActorContext } from "@prood/domain";
 import { fail, isPlainObject, type WorkRuntime, type WorkUseCaseResult } from "./shared.js";
 
-const widgets = new Set(["metrics", "tasks", "projects", "approvals", "search", "saved", "load"]);
+const widgets = new Set(["metrics", "tasks", "projects", "approvals", "search", "saved", "load", "completedWeek"]);
 const text = (x: unknown, max = 60): x is string => typeof x === "string" && x.length <= max;
 const id = (x: unknown) => text(x, 128) && /^[a-zA-Z0-9_-]+$/.test(x);
 const unique = (items: unknown[]) => new Set(items).size === items.length;
@@ -31,7 +31,7 @@ function valid(kind: string, items: unknown[]) {
         && ["all", "task", "project", "note"].includes(item.filter)
         && ["", "completed", "incomplete"].includes(item.completion);
     }
-    return text(item.group) && text(item.sort) && ["completed", "incomplete", "all"].includes(item.completion)
+    return text(item.group) && text(item.sort) && ["completed", "completedWeek", "incomplete", "all"].includes(item.completion)
       && (!item.due || TASK_DUE_QUICK_FILTERS.some(due => due === item.due))
       && ["calendar", "personal", "none", "due", "project"].includes(item.group)
       && ["due", "priority", "manual", "title"].includes(item.sort);
