@@ -32,3 +32,15 @@ The admin preview at `GET /api/v1/projects/:projectId/custom-fields?usageFor=:fi
 Required fields block regular removal. The 12-second creation undo action can remove an unused, unchanged required field only for its creator. The server verifies creation within 30 seconds, allowing for network delay. The client blocks removal during conflicting or pending edits and offers to save or discard unfinished list values before continuing.
 
 Migration 56 records the last writer of each task field value. Old values have an unknown writer and receive the detailed review. No task or writer IDs are returned in the preview.
+
+## Phase 19 — List column order and sizing
+
+The task title stays first. Drag a heading to move a standard or custom column, or use Alt and the left or right arrow. Drag its right edge to resize it. With the edge focused, the arrow keys adjust the width by 8 pixels. Enter or a double-click fits the visible content. Escape cancels a drag. The Options panel also accepts numeric widths and lets users reorder hidden fields.
+
+Only a direct change to the title width disables its automatic sizing. Resizing another column preserves the compact detail layout and any unfinished progress input. An empty progress input leaves the saved percentage unchanged. Tab and Shift+Tab from a custom field follow visible editable cells in row order, with focus retained at the boundary.
+
+The browser stores one layout per user, project and list view. It still reads the older array of custom columns. A personal layout remembers hidden custom fields and their widths. A new list tab inherits the creator’s personal layout in that browser. Resetting clears that override and follows the view’s current defaults. If field definitions fail to load, the user can retry and both personal and shared column settings remain protected until the definitions are available.
+
+Only an explicit save on a writable saved view publishes column settings. Each share carries the view version captured when editing began, even if a live update refreshes the view while the dialog stays open. A version conflict reloads the shared view and preserves the local draft. The client keeps the personal copy until the server accepts the save and keeps newer local edits made while the request was pending.
+
+Shared layouts store the built-in order in `columnOrder` and non-default widths in `columnWidths`. Each visible custom column stores its ID, width and a `slot` counting preceding built-in columns, including hidden ones and excluding the title. Columns in the same slot retain array order. Older entries without a slot follow the built-in columns. Storing each field ID once keeps 50 fields within the existing 4096-byte limit.

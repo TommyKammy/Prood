@@ -160,12 +160,23 @@ const PROJECT_VIEW_LAYOUT_KEYS = /*#__PURE__*/ new Set<string>([
   "sortDir",
   "hiddenColumns",
   "columnOrder",
+  "columnWidths",
   "customColumns",
   "subtasksExpanded",
   "showEmptyGroups",
 ]);
 
+export const LIST_COLUMN_WIDTHS = {
+  title: [220, 1200, 340], issueKey: [88, 400, 120], section: [96, 480, 156],
+  status: [88, 400, 130], assignee: [96, 400, 150], startOn: [100, 320, 130],
+  dueOn: [100, 320, 130], progress: [88, 400, 130],
+} as const;
+export type ListColumnKey = keyof typeof LIST_COLUMN_WIDTHS;
+export type ListColumnWidths = Partial<Record<ListColumnKey, number>>;
+
 export interface CustomFieldColumn {
+  /** Number of preceding built-in data columns, including hidden ones. Legacy fields follow all built-ins. */
+  slot?: number;
   id: CustomFieldId;
   width: number;
 }
@@ -175,11 +186,13 @@ export function parseCustomColumns(value: unknown): CustomFieldColumn[] | null {
   const seen = new Set<string>();
   const columns: CustomFieldColumn[] = [];
   for (const col of value) {
-    if (!col || typeof col !== "object" || Object.keys(col).some(k => k !== "id" && k !== "width") ||
+    if (!col || typeof col !== "object" || Object.keys(col).some(k => k !== "id" && k !== "width" && k !== "slot") ||
         typeof col.id !== "string" || !isValidEntityId("cfd", col.id) || seen.has(col.id) ||
         !Number.isInteger(col.width) || col.width < 96 || col.width > 480) return null;
+    if (col.slot !== undefined && (!Number.isInteger(col.slot) || col.slot < 0 ||
+        col.slot >= Object.keys(LIST_COLUMN_WIDTHS).length)) return null;
     seen.add(col.id);
-    columns.push({ id: col.id, width: col.width });
+    columns.push({ id: col.id, width: col.width, ...(col.slot !== undefined ? { slot: col.slot } : {}) });
   }
   return columns;
 }
@@ -192,6 +205,7 @@ export interface ProjectViewLayout {
   sortDir?: ProjectViewSortDir;
   hiddenColumns?: ProjectViewColumnId[];
   columnOrder?: ProjectViewColumnId[];
+  columnWidths?: ListColumnWidths;
   subtasksExpanded?: boolean;
   showEmptyGroups?: boolean;
 }
@@ -311,6 +325,19 @@ export function sanitizeProjectViewLayout(
       return null;
     }
     layout.columnOrder = parsed;
+  }
+
+  if (source.columnWidths !== undefined) {
+    const widths = source.columnWidths;
+    if (!widths || typeof widths !== "object" || Array.isArray(widths)) return null;
+    layout.columnWidths = {};
+    for (const [key, width] of Object.entries(widths)) {
+      if (!Object.hasOwn(LIST_COLUMN_WIDTHS, key)) return null;
+      const name = key as ListColumnKey;
+      const [min, max] = LIST_COLUMN_WIDTHS[name];
+      if (!Number.isInteger(width) || width < min || width > max) return null;
+      layout.columnWidths[name] = width;
+    }
   }
 
   if (source.customColumns !== undefined) {

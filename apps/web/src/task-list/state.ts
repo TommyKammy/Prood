@@ -45,13 +45,14 @@ export interface TaskListViewOptions {
   sections?: ProjectSectionDto[];
   unsectioned?: ProjectSectionDto;
   customFields?: CustomFieldDefinitionDto[];
+  fieldLoad?: "loading" | "failed" | "ready";
   fieldViewKey?: string;
   canManageFields?: boolean;
   canShareFields?: boolean;
   hasPendingPaneField?: (fieldId: string) => boolean;
   sectionsLoadError?: string;
   layout?: ProjectViewLayoutDto;
-  onLayoutChange?: (layout: ProjectViewLayoutDto) => void;
+  onLayoutChange?: (layout: ProjectViewLayoutDto, saved?: () => void) => void;
   onVisibleTaskIdsChange?: (ids: TaskPublicId[]) => void;
   onRefresh?: () => void | Promise<void>;
   onViewFiltersCleared?: () => void;
@@ -133,6 +134,7 @@ export interface ListViewLocalState {
   editingStartTaskId: TaskPublicId | null;
   editingDueTaskId: TaskPublicId | null;
   editingProgressTaskId: TaskPublicId | null;
+  progressDraft?: string;
   insertion: ListInsertion | null;
   renamingSectionId: SectionId | null;
   deletingSectionId: SectionId | null;
@@ -150,6 +152,9 @@ export interface ListViewLocalState {
   fieldToast?: HTMLElement;
   removeField?: (field: CustomFieldDefinitionDto, undoCreation?: boolean) => void;
   hasPendingPaneField?: (fieldId: string) => boolean;
+  columnViewKey?: string;
+  columnsUnavailable?: boolean;
+  columnError?: string;
   fieldManager?: HTMLDialogElement;
   fieldSort?: { view: string; id: string; dir: "asc" | "desc" };
   lastFieldSave: Map<TaskPublicId, { taskVersion: number; customFields: Record<string, CustomFieldValue> }>;
@@ -355,6 +360,7 @@ export function getListState(
     activeListState.editingStartTaskId = null;
     activeListState.editingDueTaskId = null;
     activeListState.editingProgressTaskId = null;
+    activeListState.progressDraft = undefined;
     activeListState.insertion = null;
     activeListState.renamingSectionId = null;
     activeListState.deletingSectionId = null;
@@ -382,6 +388,7 @@ export function clearEditModes(state: ListViewLocalState): void {
   state.editingStartTaskId = null;
   state.editingDueTaskId = null;
   state.editingProgressTaskId = null;
+  state.progressDraft = undefined;
 }
 
 export function advanceMutationVersions(

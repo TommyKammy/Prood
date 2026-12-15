@@ -6,7 +6,6 @@ import type {
   TaskPlacementDto,
 } from "@prood/contracts";
 import {
-  type ProjectViewColumnId,
   type StatusId,
   type TaskKind,
   type TaskPublicId,
@@ -50,6 +49,7 @@ import {
   type RunListMutation,
   type TaskListViewOptions,
 } from "./task-list/state.js";
+import { sizeListTable } from "./task-list/column-resize.js";
 import { listCustomColumns } from "./task-list/custom-columns.js";
 import { customCell } from "./task-list/custom-cell.js";
 import { buildBulkActionBar, buildListToolbar } from "./task-list/toolbar-and-bulk.js";
@@ -57,7 +57,6 @@ import {
   computeListDropNeighbors,
   groupTasksForView,
   normalizeViewLayout,
-  resolveOrderedListColumns,
   resolveWorkspaceTodayIso,
   subGroupTasksForView,
   type ListDataColumnId,
@@ -108,7 +107,6 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   const resolveSectionVersion = (sec: ProjectSectionDto): number =>
     Math.max(sec.version, state.latestSectionVersions.get(sec.id) ?? 0);
   const layout = normalizeViewLayout(opts.layout, "section");
-  const hiddenColumns = new Set<ProjectViewColumnId>(layout.hiddenColumns);
 
   let liveDraftTitle = opts.draftTitle;
   let liveDraftStatusId = opts.draftStatusId;
@@ -140,7 +138,9 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     if (focusSelector) {
       const target = replacement.querySelector<HTMLElement>(focusSelector);
       target?.focus({ preventScroll: true });
-      if (target?.matches("[data-cf-menu-toggle]")) target.scrollIntoView({ block: "nearest", inline: "nearest" });
+      if (target?.matches("[data-column-button],[data-column-resize],[data-column-grab],[data-column-width],[data-column-toggle]")) {
+        target.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+      }
       if (target?.matches("[data-task-row], [data-list-insertion], [data-subtask-quick-add], [data-section-quick-add]")) target.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     }
     else restoreFocusState(replacement, savedFocus);
@@ -274,7 +274,6 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     project: opts.project,
     canWrite,
     layout,
-    hiddenColumns,
     t,
     emitLayout,
     rerenderContainer,
@@ -527,6 +526,15 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     );
   }
 
+  if (opts.fieldLoad === "failed" || state.columnError) {
+    const failed = opts.fieldLoad === "failed";
+    container.append(el("div", { cls: "prood-auth-feedback", attrs: {
+      role: "alert", "data-list-mutation-error": true, "data-column-error": true,
+    } }, failed ? t("list.fieldsUnavailable") : state.columnError!,
+    failed && el("button", { cls: "prood-btn-secondary prood-btn-compact", text: t("personal.retry"),
+      attrs: { "data-column-retry": true }, on: { click: () => void opts.onRefresh?.() } })));
+  }
+
   if (state.errorText) {
     container.appendChild(
       el("p", {
@@ -549,32 +557,15 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     return container;
   }
 
-  const showKeyColumn =
-    (project.kind === "development" ||
-      project.devSettings !== null ||
-      tasks.some((item) => item.issueKey !== null)) &&
-    !hiddenColumns.has("issueKey");
-  const showSectionColumn =
-    sections.length > 0 &&
-    layout.groupBy !== "section" &&
-    !hiddenColumns.has("section");
-  const showStatusColumn = !hiddenColumns.has("status");
-  const showAssigneeColumn = !hiddenColumns.has("assignee");
-  const showStartColumn =
-    !hiddenColumns.has("startOn") &&
-    (tasks.some((item) => item.startOn !== null) || opts.layout !== undefined);
-  const showDueColumn =
-    !hiddenColumns.has("dueOn") &&
-    (tasks.some((item) => item.dueOn !== null) || opts.layout !== undefined);
-  const showProgressColumn = !hiddenColumns.has("progress");
-  const orderedDataColumns = resolveOrderedListColumns(layout.columnOrder, {
-    section: showSectionColumn,
-    status: showStatusColumn,
-    assignee: showAssigneeColumn,
-    startOn: showStartColumn,
-    dueOn: showDueColumn,
-    progress: showProgressColumn,
-  });
+  const tableColumns = columns.prefs.visible.slice(1);
+  const visibleKeys = new Set(tableColumns.map(c => c.id));
+  const showKeyColumn = visibleKeys.has("issueKey");
+  const showSectionColumn = visibleKeys.has("section");
+  const showStatusColumn = visibleKeys.has("status");
+  const showAssigneeColumn = visibleKeys.has("assignee");
+  const showStartColumn = visibleKeys.has("startOn");
+  const showDueColumn = visibleKeys.has("dueOn");
+  const showProgressColumn = visibleKeys.has("progress");
 
   const statusById = new Map(project.statuses.map((st) => [st.id, st.name]));
   const completion = projectCompletion(project, resolveTaskVersion, opts.feedback, opts.filters?.completion === "incomplete");
@@ -677,27 +668,8 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   const headCells: HTMLElement[] = [
     el("th", { cls: "prood-col-select", attrs: { scope: "col", "aria-label": t("list.rowActions") } }),
   ];
-  if (showKeyColumn) headCells.push(el("th", { attrs: { scope: "col", "data-list-key-column": true }, text: t("task.col.key") }));
-  headCells.push(el("th", { cls: "prood-col-title", attrs: { scope: "col" }, text: t("task.col.title") }));
   const todayIso = opts.asOfDate || resolveWorkspaceTodayIso(opts.workspaceTimezone);
-  const columnHeaderLabelKey: Record<ListDataColumnId, MessageKey> = {
-    section: "list.col.section",
-    status: "task.col.status",
-    assignee: "task.col.assignee",
-    startOn: "list.col.startOn",
-    dueOn: "list.col.dueOn",
-    progress: "list.col.progress",
-  };
-  for (const colId of orderedDataColumns) {
-    headCells.push(
-      el("th", {
-        attrs: { scope: "col", "data-list-col-header": colId },
-        text: t(columnHeaderLabelKey[colId]),
-      }),
-    );
-  }
-
-  for (const { field, width } of columns.shown) headCells.push(columns.header(field, width));
+  for (const col of columns.prefs.visible) headCells.push(columns.header(col));
   if (columns.available) headCells.push(el("th", { cls: "prood-cf-end", attrs: { scope: "col" } },
     el("button", { cls: "prood-icon-btn", text: "+", attrs: {
       "aria-label": t("cf.columns"), "data-cf-columns": true, title: t("cf.columns"),
@@ -1486,12 +1458,12 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         const commitProgress = (restoreFocus: boolean) => {
           if (committed) return;
           committed = true;
-          const raw = Number(progressInput.value);
+          const raw = progressInput.valueAsNumber;
           clearEditModes(state);
           const valid = Number.isInteger(raw) && raw >= 0 && raw <= 100;
           const trigger = progressTrigger(valid ? raw : task.progress);
           progressInput.replaceWith(trigger);
-          if (restoreFocus) trigger.querySelector("button")?.focus();
+          if (restoreFocus) trigger.focus();
           if (!valid || raw === task.progress) return;
           void runMutation(() =>
             updateTask(task.id, {
@@ -1503,7 +1475,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         const progressInput = el("input", {
           type: "number",
           cls: "prood-input prood-input-compact prood-inline-progress-input",
-          val: String(task.progress),
+          val: state.progressDraft ?? String(task.progress),
           attrs: {
             "data-inline-progress-input": task.id,
             min: "0",
@@ -1522,11 +1494,14 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
                 commitProgress(true);
               }
             },
-            blur: () => {
-              if (!progressInput.isConnected || state.editingProgressTaskId !== task.id) {
-                return;
-              }
-              commitProgress(false);
+            input: () => { state.progressDraft = progressInput.value; },
+            blur: event => {
+              // DOM replacement can fire blur while the old input is still connected.
+              // Leave the draft for its replacement, including an empty numeric input.
+              if ((event as FocusEvent).relatedTarget) commitProgress(false);
+              else queueMicrotask(() => {
+                if (progressInput.isConnected && state.editingProgressTaskId === task.id) commitProgress(false);
+              });
             },
           },
         });
@@ -1623,7 +1598,8 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       .filter(Boolean)
       .join(" ");
 
-    const dataCellsByCol: Record<ListDataColumnId, HTMLElement | null> = {
+    const dataCellsByCol: Record<ListDataColumnId | "issueKey", HTMLElement | null> = {
+      issueKey: keyCell,
       section: sectionCell,
       status: statusCell,
       assignee: assigneeCell,
@@ -1631,7 +1607,9 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       dueOn: dueCell,
       progress: progressCell,
     };
-    const orderedRowCells = orderedDataColumns.map((colId) => dataCellsByCol[colId]);
+    const orderedRowCells = tableColumns.map(col => col.field
+      ? customCell(opts, state, task, col.field, canWrite, runMutation)
+      : dataCellsByCol[col.id as keyof typeof dataCellsByCol]);
 
     const row = el(
       "tr",
@@ -1686,10 +1664,8 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           : undefined,
       },
       leadingCell,
-      keyCell,
       titleCell,
       ...orderedRowCells,
-      ...columns.shown.map(({ field, width }) => customCell(opts, state, task, field, width, canWrite, runMutation)),
       columns.available && el("td", { cls: "prood-cf-end" }),
     );
 
@@ -1813,7 +1789,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       dueOn: item.dueOn ?? "—", startOn: item.startOn ?? "—", progress: "—",
     };
     return el("tr", { attrs: { "data-placement": item.taskId } },
-      el("td", { cls: "prood-linked-check" }, completionMark(item.completed, t)), showKeyColumn && el("td", {}),
+      el("td", { cls: "prood-linked-check" }, completionMark(item.completed, t)),
       el("td", { cls: "prood-col-title" },
         el("div", { cls: "prood-placement-row" },
           el("button", {
@@ -1821,7 +1797,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
             id: `placement-open-${item.taskId}`,
             on: { click: () => opts.onSelectTask?.(item.taskId) },
           }),
-          !orderedDataColumns.includes("status") && el("span", {
+          !showStatusColumn && el("span", {
             cls: "prood-badge",
             text: t(item.completed ? "dashboard.completion.completed" : "dashboard.completion.open"),
           }),
@@ -1839,10 +1815,10 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           }),
         ),
       ),
-      ...orderedDataColumns.map(col => el("td", {
-        attrs: { "data-list-col": col }, text: values[col],
+      ...tableColumns.map(col => el("td", {
+        attrs: { "data-list-col": col.id, "data-label": col.name },
+        text: col.field || col.id === "issueKey" ? "—" : values[col.id as ListDataColumnId],
       })),
-      ...columns.shown.map(({ field }) => el("td", { attrs: { "data-label": field.name }, text: "—" })),
       columns.available && el("td", { cls: "prood-cf-end" }),
     );
   }
@@ -2049,6 +2025,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     linkedRows,
   );
 
+  sizeListTable(table, columns.prefs, columns.available);
   if (canWrite && !sectionsBlocked && layout.groupBy === "section") {
     bindSectionDrag(table, project, movableSections, runMutation, () => opts.onRefresh?.());
   }

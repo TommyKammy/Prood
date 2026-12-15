@@ -189,6 +189,8 @@ function loadingEl(t: I18nInstance["t"]): HTMLElement {
   return el("p", { cls: "prood-count", text: t("auth.loading") });
 }
 
+type ColumnSave = { saved: () => void; tabVersion: number };
+
 /**
  * Authenticated workspace runtime. Dynamically imported by the eager shell so
  * project/task rendering, preference persistence, custom view tabs, and all
@@ -232,6 +234,7 @@ export class ShellWorkspaceRuntime {
   private sections: ProjectSectionDto[] = [];
   private unsectioned?: ProjectSectionDto;
   private customFields: CustomFieldDefinitionDto[] = [];
+  private fieldLoad: "loading" | "failed" | "ready" = "loading";
   private sectionsLoadedFor: ProjectId | null = null;
   private sectionsLoadError = "";
   private readonly sectionCache = new Map<ProjectId, ProjectSectionDto[]>();
@@ -240,6 +243,7 @@ export class ShellWorkspaceRuntime {
   private activeViewLayout: ProjectViewLayoutDto = {};
   private layoutSaveLoopId = 0;
   private nextLayoutSaveLoopId = 0;
+  private readonly columnSaves = new WeakMap<ProjectViewLayoutDto, ColumnSave>();
   private pendingLayoutSaves = new Map<ProjectViewTabId, ProjectViewLayoutDto>();
   private inFlightLayoutSave: {
     tabId: ProjectViewTabId;
@@ -1448,6 +1452,7 @@ export class ShellWorkspaceRuntime {
                       this.activeProjectId === activeProject.id
                     ) {
                       this.customFields = res.data.fields;
+                      this.fieldLoad = "ready";
                       this.render();
                     }
                   });
@@ -1620,6 +1625,9 @@ export class ShellWorkspaceRuntime {
           void this.ensureTaskList();
           content.appendChild(loadingEl(t));
         } else if (activeProject && this.renderTaskListFn) {
+          // The field manager may outlive this render, including a live tab refresh.
+          const listTab = this.viewTabs.find(tab => tab.id === this.activeCustomViewTabId);
+          const tabVersion = listTab?.version;
           content.appendChild(
             this.renderTaskListFn({
               fieldViewKey: [user.id, activeProject.id, viewKey].join(":"),
@@ -1628,7 +1636,8 @@ export class ShellWorkspaceRuntime {
               canManageFields: (this.activeDevSettings?.canManage ??
                 (activeMembership?.role === "admin" || activeProject.myRole === "admin")) &&
                 !activeProject.archivedAt && !activeProject.deletedAt,
-              canShareFields: !!this.activeCustomViewTabId && canWriteProject(activeProject),
+              fieldLoad: this.fieldLoad,
+              canShareFields: this.fieldLoad === "ready" && !!listTab && canWriteProject(activeProject),
               feedback: this.completionFeedback,
               project: activeProject,
               projectHeader,
@@ -1655,7 +1664,12 @@ export class ShellWorkspaceRuntime {
               unsectioned: this.unsectioned,
               sectionsLoadError: this.sectionsLoadError,
               layout: this.activeViewLayout,
-              onLayoutChange: (layout) => void this.handleViewLayoutChange(layout),
+              onLayoutChange: (layout, saved) => {
+                if (viewKey !== (this.activeCustomViewTabId ?? this.activeView) ||
+                    this.activeProjectId !== activeProject.id) return;
+                if (!saved) void this.handleViewLayoutChange(layout);
+                else if (tabVersion !== undefined) void this.handleViewLayoutChange(layout, { saved, tabVersion });
+              },
               revealTaskId: this.activeTaskId && this.activeTaskId !== this.taskPaneTaskId
                 ? this.activeTaskId : undefined,
               onVisibleTaskIdsChange: (ids) => {
@@ -3276,6 +3290,7 @@ export class ShellWorkspaceRuntime {
     this.sections = [];
     this.unsectioned = undefined;
     this.customFields = [];
+    this.fieldLoad = "loading";
     this.sectionsLoadedFor = null;
     this.sectionsLoadError = "";
     this.invalidateSectionCache();
@@ -3464,6 +3479,7 @@ export class ShellWorkspaceRuntime {
     this.sections = [];
     this.unsectioned = undefined;
     this.customFields = [];
+    this.fieldLoad = "loading";
     this.sectionsLoadedFor = null;
     this.sectionsLoadError = "";
     this.invalidateSectionCache();
@@ -3867,8 +3883,13 @@ export class ShellWorkspaceRuntime {
       return;
     }
 
-    this.customFields = customFieldsRes.ok && Array.isArray(customFieldsRes.data?.fields)
-      ? customFieldsRes.data.fields.filter(field => field.projectId === projectId) : [];
+    if (customFieldsRes.ok && Array.isArray(customFieldsRes.data?.fields)) {
+      this.customFields = customFieldsRes.data.fields.filter(field => field.projectId === projectId);
+      this.fieldLoad = "ready";
+    } else {
+      this.customFields = [];
+      this.fieldLoad = "failed";
+    }
 
     if (this.isCurrentSectionLoad(projectId, sectionToken)) {
       if (sectionsRes.ok && Array.isArray(sectionsRes.data?.sections)) {
@@ -4323,6 +4344,8 @@ export class ShellWorkspaceRuntime {
         ? crypto.randomUUID()
         : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const icon = this.viewTabIconDraft.trim();
+    const copyFrom = this.activeView === "list" && this.viewTabKindDraft === "list"
+      ? this.activeCustomViewTabId ?? "list" : null;
     const res = await createProjectViewTab(projectId, {
       name,
       viewKind: this.viewTabKindDraft,
@@ -4356,6 +4379,14 @@ export class ShellWorkspaceRuntime {
     this.viewTabNameDraft = "";
     this.viewTabIconDraft = "";
     this.viewTabMakeDefault = false;
+    // A new tab inherits the creator's private presentation only in this browser.
+    if (copyFrom && this.activeUserId) {
+      const prefix = "prood:field-columns:" + this.activeUserId + ":" + projectId + ":";
+      try {
+        const stored = localStorage.getItem(prefix + copyFrom);
+        if (stored) localStorage.setItem(prefix + res.data.tab.id, stored);
+      } catch { this.viewTabsError = this.host.i18n.t("cf.storage"); }
+    }
     await this.reloadViewTabs(true);
   }
 
@@ -5561,6 +5592,7 @@ export class ShellWorkspaceRuntime {
 
   private async handleViewLayoutChange(
     nextLayout: ProjectViewLayoutDto,
+    share?: ColumnSave,
   ): Promise<void> {
     this.activeViewLayout = { ...nextLayout };
     this.render();
@@ -5568,7 +5600,10 @@ export class ShellWorkspaceRuntime {
     const projectId = this.activeProjectId;
     const tabId = this.activeCustomViewTabId;
     if (!workspaceId || !projectId || !tabId) return;
-    this.pendingLayoutSaves.set(tabId, { ...nextLayout });
+    const pending = this.pendingLayoutSaves.get(tabId);
+    const columnSave = share ?? (pending && this.columnSaves.get(pending));
+    if (columnSave) this.columnSaves.set(nextLayout, columnSave);
+    this.pendingLayoutSaves.set(tabId, nextLayout);
     await this.flushPendingLayoutSaves();
   }
 
@@ -5615,9 +5650,10 @@ export class ShellWorkspaceRuntime {
           tabId: nextTabId,
           layout: { ...layoutSnapshot },
         };
+        const share = this.columnSaves.get(layoutSnapshot);
         const res = await updateProjectViewTab(projectId, tab.id, {
           layout: layoutSnapshot,
-          expectedVersion: tab.version,
+          expectedVersion: share?.tabVersion ?? tab.version,
         });
         if (
           this.layoutSaveLoopId !== myLoopId ||
@@ -5640,7 +5676,8 @@ export class ShellWorkspaceRuntime {
             ),
           );
           this.inFlightLayoutSave = null;
-          if (this.viewTabsError !== "" || clearedLoading) {
+          share?.saved();
+          if (this.viewTabsError !== "" || clearedLoading || share) {
             this.viewTabsError = "";
             this.render();
           }

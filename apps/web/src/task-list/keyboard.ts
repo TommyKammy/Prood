@@ -3,6 +3,32 @@ import { isImeComposing } from "../ime.js";
 import type { ListViewLocalState } from "./state.js";
 
 const editButton = ".prood-list-edit-value";
+const triggers = editButton + ",[data-inline-edit-title],[data-cf-value]";
+const standardEditors = "[data-inline-title-input],[data-inline-status-select],[data-inline-assignee-select],[data-inline-progress-input]";
+
+// Walk the rendered order, skipping group headings, collapsed rows, read-only
+// cells and tracks temporarily hidden by the detail pane.
+export function moveToEditor(cell: HTMLTableCellElement, back: boolean): boolean {
+  const table = cell.closest("table");
+  const origin = cell.closest("tr");
+  if (!table || !origin) return false;
+  const delta = back ? -1 : 1;
+  for (let r = origin.rowIndex; r >= 0 && r < table.rows.length; r += delta) {
+    const row = table.rows[r]!;
+    if (!row.hasAttribute("data-task-row") || row.hidden) continue;
+    const start = row === origin ? cell.cellIndex + delta : back ? row.cells.length - 1 : 0;
+    for (let i = start; i >= 0 && i < row.cells.length; i += delta) {
+      const next = row.cells[i]!;
+      const control = next.querySelector<HTMLElement>(
+        triggers + "," + standardEditors + ",[data-inline-start-input],[data-inline-due-input],[data-cf-input]");
+      if (!control || control.matches(":disabled") || !control.getClientRects().length) continue;
+      control.focus();
+      if (control.isConnected && control.matches(triggers)) control.click();
+      return true;
+    }
+  }
+  return false;
+}
 
 interface ListNavigation {
   container: HTMLElement;
@@ -60,7 +86,17 @@ export function bindListNavigation(table: HTMLElement, options: ListNavigation) 
     const target = event.target;
     if (!(target instanceof HTMLElement)) return;
     const row = target.closest<HTMLElement>("[data-task-row]");
-    if (!row || (target !== row && !target.matches(editButton))) return;
+    if (!row) return;
+    // Leave native date segments, checkboxes and non-editor Tab order alone.
+    if (event.key === "Tab" && !event.ctrlKey && !event.metaKey && target.matches(standardEditors)) {
+      const cell = target.closest("td, th") as HTMLTableCellElement | null;
+      if (cell && moveToEditor(cell, event.shiftKey)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return;
+    }
+    if (target !== row && !target.matches(editButton)) return;
     const id = row.dataset.taskRow as TaskPublicId;
     const key = event.key;
     // With details open, J/K belongs to the workspace pane navigator.

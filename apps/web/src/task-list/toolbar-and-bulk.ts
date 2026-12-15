@@ -8,7 +8,6 @@ import type {
 import {
   MAX_BULK_TASK_IDS,
   PROJECT_VIEW_SUB_GROUP_BY_VALUES,
-  type ProjectViewColumnId,
   type ProjectViewGroupBy,
   type ProjectViewSortBy,
   type ProjectViewSubGroupBy,
@@ -39,7 +38,7 @@ import {
   type RunListMutation,
   type TaskListViewOptions,
 } from "./state.js";
-import { resolveOrderedListColumns } from "../workspace/task-view-model.js";
+import { bindColumnMove } from "./column-drag.js";
 
 /** Renders the List toolbar (`groupBy`, `sortBy`, subtasks expand/collapse, Columns, CSV, `?`) and binds popover dismiss. */
 export function buildListToolbar(params: {
@@ -48,7 +47,6 @@ export function buildListToolbar(params: {
   canWrite?: boolean;
   layout: Required<Pick<ProjectViewLayoutDto, "groupBy" | "sortBy" | "sortDir" | "subtasksExpanded">> &
     ProjectViewLayoutDto;
-  hiddenColumns: ReadonlySet<ProjectViewColumnId>;
   t: I18nInstance["t"];
   emitLayout: (patch: Partial<ProjectViewLayoutDto>) => void;
   rerenderContainer: (selector?: string) => void;
@@ -59,7 +57,7 @@ export function buildListToolbar(params: {
   onRefresh?: () => void;
   onOpenShortcuts?: () => void;
 }): HTMLElement {
-  const { state, project, canWrite, layout, hiddenColumns, t, emitLayout, rerenderContainer, onRefresh } = params;
+  const { state, project, canWrite, layout, t, emitLayout, rerenderContainer, onRefresh } = params;
   const rerenderNow = () => (state.rerenderLatest ?? rerenderContainer)();
 
   async function runCsvExport(): Promise<void> {
@@ -301,88 +299,63 @@ export function buildListToolbar(params: {
       text: t("list.columnsOrderHeading"),
     }),
   );
-  const toggleableColumns = resolveOrderedListColumns(layout.columnOrder);
-  const moveColumn = (index: number, delta: -1 | 1) => {
-    const nextIndex = index + delta;
-    if (nextIndex < 0 || nextIndex >= toggleableColumns.length) return;
-    const nextOrder = [...toggleableColumns];
-    [nextOrder[index], nextOrder[nextIndex]] = [
-      nextOrder[nextIndex]!,
-      nextOrder[index]!,
-    ];
-    emitLayout({ columnOrder: nextOrder });
-  };
-  toggleableColumns.forEach((colId, index) => {
-    const visible = !hiddenColumns.has(colId);
-    const colLabel = t(`list.col.${colId}`);
-    const checkbox = el("input", {
-      type: "checkbox",
-      checked: visible,
-      attrs: { "data-list-column-toggle": colId },
-      on: {
-        change: () => {
-          const next = new Set(hiddenColumns);
-          if (checkbox.checked) next.delete(colId);
-          else next.add(colId);
-          emitLayout({ hiddenColumns: [...next] });
-        },
-      },
+  const prefs = columns.prefs;
+  toggleColumnsMenu.append(el("small", { cls: "prood-muted", text: t("cf.private") }));
+  const choices = el("div", { cls: "prood-column-list" });
+  choices.inert = prefs.unavailable;
+  prefs.all.forEach((col, index) => {
+    const { id, name, field } = col;
+    const fixed = id === "title";
+    const check = el("input", { type: "checkbox", checked: col.visible, disabled: fixed,
+      attrs: { "data-column-toggle": id, "data-list-column-toggle": !field ? id : undefined,
+        "data-cf-toggle": field?.id, "aria-label": name },
+      on: { change: () => {
+        if (field && !col.visible) close();
+        prefs.toggle(col, !field || col.visible);
+      } },
     });
-    toggleColumnsMenu.appendChild(
-      el(
-        "div",
-        { cls: "prood-column-config-row", attrs: { "data-list-column-row": colId } },
-        el(
-          "label",
-          { cls: "prood-checkbox-row" },
-          checkbox,
-          el("span", { text: colLabel }),
-        ),
-        el(
-          "span",
-          { cls: "prood-column-order-btns" },
-          el("button", {
-            type: "button",
-            cls: "prood-icon-btn",
-            disabled: index === 0,
-            attrs: {
-              "data-list-column-move-up": colId,
-              "aria-label": `${t("list.columnMoveUp")}: ${colLabel}`,
-              title: t("list.columnMoveUp"),
-            },
-            text: "↑",
-            on: { click: () => moveColumn(index, -1) },
-          }),
-          el("button", {
-            type: "button",
-            cls: "prood-icon-btn",
-            disabled: index === toggleableColumns.length - 1,
-            attrs: {
-              "data-list-column-move-down": colId,
-              "aria-label": `${t("list.columnMoveDown")}: ${colLabel}`,
-              title: t("list.columnMoveDown"),
-            },
-            text: "↓",
-            on: { click: () => moveColumn(index, 1) },
-          }),
-        ),
-      ),
-    );
-  });
-
-  if (columns.available) {
-    toggleColumnsMenu.append(el("button", {
-      cls: "prood-popover-item", text: t("cf.columns"), attrs: { "data-cf-manage-columns": true },
-      on: { click: () => { close(true); columns.open(); } },
-    }));
-    for (const field of columns.fields) {
-      const checked = columns.shown.some(c => c.field.id === field.id);
-      toggleColumnsMenu.append(el("label", { cls: "prood-checkbox-row prood-cf-toggle" },
-        el("input", { type: "checkbox", checked, attrs: { "data-cf-toggle": field.id },
-          on: { change: () => checked ? columns.hide(field) : columns.show(field) } }),
-        el("span", { text: field.name })));
+    const grip = el("button", { cls: "prood-icon-btn", text: fixed ? "" : "⠿", disabled: fixed,
+      attrs: { "data-column-grab": id, "aria-label": t("list.columnDrag", { name }) } });
+    bindColumnMove(grip, col, prefs, true);
+    const width = el("input", { cls: "prood-input", type: "number", disabled: !col.visible,
+      val: fixed && prefs.autoTitle ? "" : String(col.width), placeholder: fixed ? t("list.columnAuto") : "",
+      attrs: { min: col.min, max: col.max, "data-column-width": id, "aria-label": t("cf.width") + " · " + name } });
+    width.onchange = () => {
+      if (width.validity.badInput) { width.value = String(col.width); return; }
+      prefs.resize(col, width.value ? width.valueAsNumber : undefined, true);
+    };
+    width.onkeydown = e => {
+      if (e.key === "Enter") { e.preventDefault(); width.blur(); }
+    };
+    function shift(delta: number) {
+      const target = prefs.all[index + delta];
+      if (target && target.id !== "title") prefs.move(col, target, delta > 0, true);
     }
-  }
+    grip.onkeydown = e => {
+      if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+      e.preventDefault(); shift(e.key === "ArrowUp" ? -1 : 1);
+    };
+    function arrow(up: boolean) {
+      const label = t(up ? "list.columnMoveUp" : "list.columnMoveDown");
+      return el("button", { cls: "prood-icon-btn", text: up ? "↑" : "↓",
+        disabled: fixed || (up ? index <= 1 : index === prefs.all.length - 1),
+        attrs: { [up ? "data-list-column-move-up" : "data-list-column-move-down"]: id,
+          "aria-label": label + " · " + name, title: label },
+        on: { click: () => shift(up ? -1 : 1) } });
+    }
+    choices.append(el("div", { cls: "prood-column-config-row", attrs: { "data-list-column-row": id } },
+      grip, el("label", { cls: "prood-checkbox-row" }, check, el("span", { text: name, attrs: { title: name } })),
+      width, el("span", { cls: "prood-column-order-btns" }, arrow(true), arrow(false))));
+  });
+  toggleColumnsMenu.append(choices);
+  if (prefs.local && !prefs.unavailable) toggleColumnsMenu.append(el("button", { cls: "prood-popover-item", text: t("cf.reset"),
+    attrs: { "data-column-reset-all": true }, on: { click: () => prefs.apply(null, "[data-list-columns-toggle]") } }));
+  if (params.opts.canShareFields) toggleColumnsMenu.append(el("button", { cls: "prood-popover-item", text: t("cf.share"),
+    attrs: { "data-column-share": true }, on: { click: () => prefs.share() } }));
+  if (columns.available) toggleColumnsMenu.append(el("button", {
+    cls: "prood-popover-item", text: t("cf.columns"), attrs: { "data-cf-manage-columns": true },
+    on: { click: () => { close(true); columns.open(); } },
+  }));
   const options = toggleColumnsMenu;
   options.append(
     el("button", {

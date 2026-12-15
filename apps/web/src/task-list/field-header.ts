@@ -1,112 +1,97 @@
-import type { CustomFieldDefinitionDto as Field } from "@prood/contracts";
-import { el } from "../dom.js";
 import type { I18nInstance } from "../i18n/messages.js";
+import { el } from "../dom.js";
+import { holdRender } from "../render-session.js";
+import { bindColumnMove } from "./column-drag.js";
+import { bindResize } from "./column-resize.js";
+import type { Column } from "./column-layout.js";
+import type { ColumnPreferences } from "./column-preferences.js";
 
 type Direction = "asc" | "desc";
 
-export function fieldHeader(field: Field, width: number, t: I18nInstance["t"], actions: {
+export function columnHeader(col: Column, prefs: ColumnPreferences, t: I18nInstance["t"], actions: {
   sortDir?: Direction;
-  sort: (direction?: Direction) => void;
-  filter: () => void;
+  sort?: (direction?: Direction) => void;
+  filter?: () => void;
   edit?: () => void;
   remove?: () => void;
-  hide: () => void;
-  move: (delta: number) => void;
-  first: boolean;
-  last: boolean;
-  resize: (width: number) => void;
+  configure: () => void;
 }) {
+  const { id, name, field } = col;
+  const fixed = id === "title";
   const title = el("button", { cls: "prood-cf-col-title", attrs: {
-    title: field.name + (field.description ? " · " + field.description : ""),
-    "data-cf-menu-toggle": field.id, "aria-haspopup": "menu", "aria-expanded": "false",
-  } }, el("span", { text: field.name + (field.required ? " *" : "") }),
+    title: name + (field?.description ? " · " + field.description : ""),
+    "data-column-button": id, "data-cf-menu-toggle": field?.id,
+    "aria-haspopup": "menu", "aria-expanded": "false",
+  } }, el("span", { text: name + (field?.required ? " *" : "") }),
     el("span", { text: actions.sortDir === "asc" ? "↑" : actions.sortDir === "desc" ? "↓" : "⌄",
       attrs: { "aria-hidden": "true" } }));
   const grip = el("span", { cls: "prood-cf-grip", attrs: { tabindex: 0, role: "separator",
-    "aria-orientation": "vertical", "aria-valuenow": width, "aria-valuemin": 96, "aria-valuemax": 480,
-    "data-cf-resize": field.id, "aria-label": t("cf.resize", { name: field.name }) } });
-  const th = el("th", { cls: "prood-cf-col", attrs: {
-    scope: "col", "data-cf-header": field.id,
+    "aria-orientation": "vertical", "aria-valuenow": col.width, "aria-valuemin": col.min, "aria-valuemax": col.max,
+    "data-column-resize": id, "data-cf-resize": field?.id, "aria-label": t("cf.resize", { name }) } });
+  const th = el("th", { cls: fixed ? "prood-col-title" : field ? "prood-cf-col" : undefined, attrs: {
+    scope: "col", "data-column-id": id, "data-cf-header": field?.id,
+    "data-list-key-column": id === "issueKey", "data-list-col-header": !fixed && !field && id !== "issueKey" ? id : undefined,
     "aria-sort": actions.sortDir && (actions.sortDir === "asc" ? "ascending" : "descending"),
   } }, title, grip);
-  th.style.setProperty("--cf-width", width + "px");
-  const cells = () => Array.from(th.closest("table")!.querySelectorAll<HTMLElement>(
-    `[data-cf-cell="${field.id}"]`));
-  const clamp = (pixels: number) => Math.min(480, Math.max(96, Math.round(pixels)));
-  function fit() {
-    const ctx = document.createElement("canvas").getContext("2d");
-    if (!ctx) return;
-    const measure = (node: HTMLElement) => {
-      ctx.font = getComputedStyle(node).font;
-      return ctx.measureText(node.textContent ?? "").width;
-    };
-    let size = measure(title) + 44;
-    for (const cell of cells()) {
-      const value = cell.querySelector<HTMLElement>(".prood-cf-display");
-      if (value) size = Math.max(size, measure(value) + 32 + value.childElementCount * 23);
-    }
-    actions.resize(clamp(size));
+  if (field) th.style.setProperty("--cf-width", "var(--list-width-" + id + ")");
+  if (prefs.unavailable) {
+    title.disabled = true;
+    grip.remove();
+    return th;
   }
-  grip.ondblclick = fit;
-  grip.onkeydown = event => {
-    if (event.key === "Enter") fit();
-    else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-      actions.resize(clamp(width + (event.key === "ArrowLeft" ? -8 : 8)));
-    } else return;
-    event.preventDefault();
-    event.stopPropagation();
+  const fit = bindResize(th, grip, col, prefs);
+  bindColumnMove(title, col, prefs);
+  const neighbours = () => {
+    const columns = prefs.visible.filter(c => c.id !== "title" &&
+      th.parentElement?.querySelector<HTMLElement>(`[data-column-id="${c.id}"]`)?.offsetWidth);
+    const i = columns.indexOf(col);
+    return [columns[i - 1], columns[i + 1]];
   };
-  grip.onpointerdown = event => {
-    if (event.button !== 0 || !event.isPrimary) return;
-    event.preventDefault();
-    grip.setPointerCapture(event.pointerId);
-    const nodes = [th, ...cells()];
-    const paint = (value: number) => {
-      for (const node of nodes) node.style.setProperty("--cf-width", value + "px");
-      grip.setAttribute("aria-valuenow", String(value));
-    };
-    const size = (e: PointerEvent) => clamp(width + e.clientX - event.clientX);
-    grip.onpointermove = e => { if (e.pointerId === event.pointerId) paint(size(e)); };
-    grip.onlostpointercapture = () => { paint(width); grip.onpointermove = grip.onpointerup = null; };
-    grip.onpointerup = e => {
-      if (e.pointerId !== event.pointerId) return;
-      grip.onlostpointercapture = grip.onpointermove = grip.onpointerup = null;
-      const next = size(e);
-      if (next !== width) actions.resize(next);
-      else paint(width);
-    };
+  title.onkeydown = e => {
+    if (fixed || !e.altKey || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
+    e.preventDefault(); e.stopPropagation();
+    const right = e.key === "ArrowRight";
+    const target = neighbours()[right ? 1 : 0];
+    if (target) prefs.move(col, target, right);
   };
-
-  title.onclick = () => openFieldMenu(title, field, t, {
-    visible: true, toggle: actions.hide, edit: actions.edit, remove: actions.remove,
+  title.onclick = () => openFieldMenu(title, col, t, {
+    visible: true, toggle: fixed ? undefined : () => prefs.toggle(col), edit: actions.edit, remove: actions.remove,
   }, (item, menu) => {
-    item("asc", t("cf.asc"), () => actions.sort("asc"));
-    item("desc", t("cf.desc"), () => actions.sort("desc"));
-    if (actions.sortDir) item("unsort", t("cf.unsort"), () => actions.sort());
-    item("filter", t("list.tools.filters"), actions.filter);
-    menu.append(el("hr"));
-    item("left", t("cf.left"), () => actions.move(-1), actions.first);
-    item("right", t("cf.right"), () => actions.move(1), actions.last);
+    const sort = actions.sort;
+    if (sort) {
+      item("asc", t("cf.asc"), () => sort("asc"));
+      item("desc", t("cf.desc"), () => sort("desc"));
+      if (actions.sortDir) item("unsort", t("cf.unsort"), () => sort());
+    }
+    if (actions.filter) item("filter", t("list.tools.filters"), actions.filter);
+    if (sort || actions.filter) menu.append(el("hr"));
+    if (!fixed) {
+      const [left, right] = neighbours();
+      item("left", t("cf.left"), () => left && prefs.move(col, left, false), !left);
+      item("right", t("cf.right"), () => right && prefs.move(col, right, true), !right);
+    }
     item("fit", t("cf.fit"), fit);
+    item("reset", t("list.columnReset"), () => prefs.resize(col));
+    item("columns", t("list.columnsButton"), actions.configure);
   });
   return th;
 }
 
 type MenuItem = (key: string, label: string, run: () => void, disabled?: boolean) => void;
 
-export function openFieldMenu(title: HTMLButtonElement, field: Field, t: I18nInstance["t"], actions: {
+export function openFieldMenu(title: HTMLButtonElement, field: { id: string; name: string }, t: I18nInstance["t"], actions: {
   visible: boolean;
-  toggle: () => void;
+  toggle?: () => void;
   edit?: () => void;
   remove?: () => void;
 }, extras?: (item: MenuItem, menu: HTMLElement) => void) {
   const menu = el("div", { cls: "prood-cf-menu", attrs: {
-    popover: "auto", role: "menu", "aria-label": field.name, "data-cf-menu": field.id,
+    popover: "auto", role: "menu", "aria-label": field.name, "data-column-menu": field.id, "data-cf-menu": field.id.startsWith("cfd_") ? field.id : undefined,
   } });
   const items: HTMLButtonElement[] = [];
   function item(key: string, label: string, run: () => void, disabled = false) {
     const btn = el("button", { cls: "prood-popover-item", disabled, text: label,
-      attrs: { role: "menuitem", "data-cf-action": key },
+      attrs: { role: "menuitem", "data-column-action": key, "data-cf-action": field.id.startsWith("cfd_") ? key : undefined },
       on: { click: () => { menu.hidePopover(); title.focus({ preventScroll: true }); run(); } } });
     if (key === "delete") btn.prepend(el("span", { text: "⊖", attrs: { "aria-hidden": true } }));
     if (key === "edit") btn.dataset.cfEdit = field.id;
@@ -114,7 +99,7 @@ export function openFieldMenu(title: HTMLButtonElement, field: Field, t: I18nIns
     menu.append(btn);
   }
   extras?.(item, menu);
-  item(actions.visible ? "hide" : "show", t(actions.visible ? "cf.hide" : "cf.show"), actions.toggle);
+  if (actions.toggle) item(actions.visible ? "hide" : "show", t(actions.visible ? "cf.hide" : "cf.show"), actions.toggle);
   if (actions.edit || actions.remove) {
     menu.append(el("hr"), el("small", { text: t("cf.everyone") }));
     if (actions.edit) item("edit", t("cf.edit"), actions.edit);
@@ -135,8 +120,13 @@ export function openFieldMenu(title: HTMLButtonElement, field: Field, t: I18nIns
     if (event.relatedTarget instanceof Node && !menu.contains(event.relatedTarget) &&
         menu.matches(":popover-open")) menu.hidePopover();
   });
+  // A save or live update can finish between opening the menu and choosing
+  // an item. Keep the trigger and popover mounted through that interaction.
+  const viewport = title.closest<HTMLElement>("[data-list-scroll]");
+  const release = viewport && holdRender(viewport, "menu");
   menu.addEventListener("beforetoggle", event => {
     if ((event as ToggleEvent).newState === "closed") {
+      release?.();
       title.setAttribute("aria-expanded", "false");
       queueMicrotask(() => menu.remove());
     }

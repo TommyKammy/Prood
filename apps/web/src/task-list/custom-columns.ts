@@ -1,6 +1,6 @@
 import type { CustomFieldDefinitionDto as Field, ProjectViewLayoutDto, TaskDto } from "@prood/contracts";
-import { parseCustomColumns, type CustomFieldColumn, type CustomFieldId } from "@prood/domain";
-import { fieldHeader, openFieldMenu } from "./field-header.js";
+import type { CustomFieldId, ProjectViewSortBy } from "@prood/domain";
+import { columnHeader, openFieldMenu } from "./field-header.js";
 import { listCustomFields, restoreCustomField, loadProjectMembersCached, peekProjectMembersCached } from "../task-api.js";
 import { customFieldLabel } from "../custom-field-label.js";
 import { fieldUndoToast, removeProjectField } from "../custom-field-removal.js";
@@ -8,42 +8,19 @@ import { fieldDialog, fieldForm } from "../custom-field-editor.js";
 import { el } from "../dom.js";
 import { isListStateCurrent, type ListViewLocalState, type TaskListViewOptions } from "./state.js";
 
-const initialWidth = (field: Field) => field.fieldType === "text" || field.fieldType === "multi_select" ? 208 : 148;
-
-// Keep the strict parser for shared layouts. Repair old browser settings
-// one column at a time so a duplicated ID cannot hide unrelated columns.
-function personalColumns(key: string) {
-  try {
-    const raw: unknown = JSON.parse(localStorage.getItem(key) ?? "null");
-    const valid = parseCustomColumns(raw);
-    if (valid || !Array.isArray(raw)) return valid;
-    const unique = new Map<string, CustomFieldColumn>();
-    for (const item of raw) {
-      const col = parseCustomColumns([item])?.[0];
-      if (col && !unique.has(col.id)) unique.set(col.id, col);
-    }
-    const repaired = unique.size ? parseCustomColumns([...unique.values()]) : null;
-    if (repaired) {
-      try { localStorage.setItem(key, JSON.stringify(repaired)); } catch { /* read-only browser storage */ }
-    }
-    return repaired;
-  } catch { return null; }
-}
+import { initialWidth, readPersonal, sharedColumns, mergeCustom, type Column } from "./column-layout.js";
+import { columnPreferences } from "./column-preferences.js";
 
 export function listCustomColumns(opts: TaskListViewOptions, state: ListViewLocalState,
   emit: (patch: Partial<ProjectViewLayoutDto>) => void) {
   const { project, i18n: { t } } = opts;
-  const key = "prood:field-columns:" + (opts.fieldViewKey ?? project.id);
   const fields = (opts.customFields ?? []).filter(f => !f.deletedAt && f.projectId === project.id);
-  const byId = new Map(fields.map(f => [f.id, f]));
-  const local = personalColumns(key);
-  const selected = local ?? opts.layout?.customColumns;
-  const shown = (selected ?? []).flatMap(col => {
-    const field = byId.get(col.id);
-    return field ? [{ field, width: col.width }] : [];
-  });
+  const prefs = columnPreferences(opts, state, fields);
+  const { local, key } = prefs;
+  const shown = prefs.visible.flatMap(col => col.field ? [{ field: col.field, width: col.width }] : []);
   const manage = opts.canManageFields ?? (project.myRole === "admin" && !project.deletedAt && !project.archivedAt);
-  const current = () => shown.map(({ field, width }) => ({ id: field.id, width }));
+  const rememberedWidth = (field: Field) => prefs.all.find(c => c.id === field.id)?.width ?? initialWidth(field);
+  const current = () => prefs.current.customColumns!.map(c => ({ ...c }));
   const sorted = state.fieldSort?.view === key ? state.fieldSort : undefined;
   const sortField = sorted && shown.find(col => col.field.id === sorted.id)?.field;
   const sortDir = sortField && sorted?.dir;
@@ -73,15 +50,7 @@ export function listCustomColumns(opts: TaskListViewOptions, state: ListViewLoca
       return sortDir === "desc" ? -cmp : cmp;
     });
   }
-  function applyPersonal(next: CustomFieldColumn[], focus?: string) {
-    try { localStorage.setItem(key, JSON.stringify(next)); }
-    catch { state.errorText = t("cf.storage"); state.rerenderLatest?.(); return; }
-    if (sorted && !next.some(c => c.id === sorted.id)) state.fieldSort = undefined;
-    state.rerenderLatest?.(focus);
-  }
-  const hide = (field: Field) => applyPersonal(current().filter(c => c.id !== field.id), "[data-cf-columns]");
-  const show = (field: Field) => applyPersonal([...current(), { id: field.id, width: initialWidth(field) }],
-    `[data-cf-menu-toggle="${field.id}"]`);
+  const hide = (field: Field) => prefs.apply(prefs.custom(current().filter(c => c.id !== field.id)), "[data-cf-columns]");
   state.removeField = manage ? remove : undefined;
   state.hasPendingPaneField = opts.hasPendingPaneField;
   function undo(field: Field, clearedFilters = false, onRestore?: (field: Field) => void) {
@@ -94,13 +63,19 @@ export function listCustomColumns(opts: TaskListViewOptions, state: ListViewLoca
         onRestore?.(restored);
         // Applying other column edits while detached may have dropped
         // this column. Merge it back without reverting those edits.
-        const index = shown.findIndex(c => c.field.id === restored.id);
-        const latest = personalColumns(key);
-        if (index >= 0 && latest && !latest.some(c => c.id === restored.id)) {
-          latest.splice(index, 0, { id: restored.id, width: shown[index]!.width });
-          try { localStorage.setItem(key, JSON.stringify(latest)); }
-          catch { state.errorText = t("cf.storage"); }
-        }
+        const previous = current().find(c => c.id === restored.id);
+        try {
+          const raw = localStorage.getItem(key);
+          const latest = readPersonal(raw);
+          if (previous && latest?.customColumns) {
+            latest.hiddenCustomIds = latest.hiddenCustomIds?.filter(id => id !== restored.id);
+            if (!latest.customColumns.some(c => c.id === restored.id)) {
+              const index = shown.findIndex(c => c.field.id === restored.id);
+              latest.customColumns.splice(index, 0, previous);
+            }
+            prefs.write(latest, raw);
+          }
+        } catch { state.columnError = t("cf.storage"); }
         void opts.onRefresh?.();
       },
       dismiss: toast => { if (state.fieldToast === toast) state.fieldToast = undefined; },
@@ -141,6 +116,16 @@ export function listCustomColumns(opts: TaskListViewOptions, state: ListViewLoca
     box.close.setAttribute("aria-label", t("action.close"));
     const draft = current();
     const original = JSON.stringify(draft);
+    // The dialog edits only visible custom fields. Reinsert at the remembered
+    // rank so another field never inherits this field's slot among built-ins.
+    const ranks = new Map(prefs.all.map((col, index) => [col.id, index]));
+    function show(field: Field) {
+      const rank = ranks.get(field.id) ?? Infinity;
+      const index = draft.filter(c => (ranks.get(c.id) ?? Infinity) < rank).length;
+      draft.splice(index, 0, { id: field.id, width: rememberedWidth(field) });
+    }
+    let expected = prefs.raw;
+    let rebased: ReturnType<typeof readPersonal> = null;
     const available = [...fields];
     function detachFromManager(field: Field) {
       if (JSON.stringify(draft) === original) {
@@ -173,11 +158,11 @@ export function listCustomColumns(opts: TaskListViewOptions, state: ListViewLoca
     const notice = el("div", { cls: "prood-auth-feedback", attrs: { role: "alert" } });
     const save = (action: "personal" | "reset" | "share", added?: Field) => {
       if (!box.dialog.open) return;
-      try {
-        if (action !== "personal") localStorage.removeItem(key);
-        else localStorage.setItem(key, JSON.stringify(draft));
-      } catch {
-        notice.textContent = t("cf.storage");
+      const next = rebased ? mergeCustom(rebased, draft) : prefs.custom(draft);
+      if (action === "share" && !window.confirm(t("cf.shareConfirm"))) return;
+      const saved = action === "share" ? prefs.share(next, true) : prefs.write(action === "reset" ? null : next, expected);
+      if (!saved) {
+        notice.textContent = state.columnsUnavailable ? t("list.fieldsUnavailable") : state.columnError || t("cf.storage");
         box.body.prepend(notice);
         if (added) {
           box.busy(false);
@@ -188,8 +173,8 @@ export function listCustomColumns(opts: TaskListViewOptions, state: ListViewLoca
       }
       box.dialog.close();
       if (sorted && (action === "reset" || !draft.some(c => c.id === sorted.id))) state.fieldSort = undefined;
-      if (action === "share") emit({ customColumns: draft });
-      else if (added) void opts.onRefresh?.();
+      if (action === "share") return;
+      if (added) void opts.onRefresh?.();
       else state.rerenderLatest?.();
     };
     function editor(field?: Field) {
@@ -226,7 +211,7 @@ export function listCustomColumns(opts: TaskListViewOptions, state: ListViewLoca
         const check = el("input", { type: "checkbox", checked: !!col,
           attrs: { "data-cf-show": field.id, "aria-label": field.name } });
         check.onchange = () => {
-          if (check.checked) draft.push({ id: field.id, width: initialWidth(field) });
+          if (check.checked) show(field);
           else draft.splice(i, 1);
           configure(field.id);
         };
@@ -252,7 +237,7 @@ export function listCustomColumns(opts: TaskListViewOptions, state: ListViewLoca
         if (!col) row.append(el("button", {
           cls: "prood-btn-secondary prood-btn-compact", text: t("cf.show"),
           attrs: { "data-cf-show-now": field.id }, on: { click: () => {
-            draft.push({ id: field.id, width: initialWidth(field) });
+            show(field);
             save("personal");
           } },
         }));
@@ -264,7 +249,7 @@ export function listCustomColumns(opts: TaskListViewOptions, state: ListViewLoca
           visible: !!col,
           toggle: () => {
             if (col) draft.splice(i, 1);
-            else draft.push({ id: field.id, width: initialWidth(field) });
+            else show(field);
             save("personal");
           },
           edit: manage ? () => editor(field) : undefined,
@@ -280,7 +265,7 @@ export function listCustomColumns(opts: TaskListViewOptions, state: ListViewLoca
         attrs: { "data-cf-reset": true }, on: { click: () => save("reset") } }));
       if (opts.canShareFields) buttons.append(el("button", {
         cls: "prood-btn-secondary", text: t("cf.share"), attrs: { "data-cf-share": true },
-        on: { click: () => { if (window.confirm(t("cf.shareConfirm"))) save("share"); } },
+        on: { click: () => { save("share"); } },
       }));
       buttons.append(el("button", { cls: "prood-btn-primary", text: t("cf.apply"),
         attrs: { "data-cf-apply": true }, on: { click: () => save("personal") } }));
@@ -337,15 +322,20 @@ export function listCustomColumns(opts: TaskListViewOptions, state: ListViewLoca
             }
             // The manager may predate a removal in another tab. Rebase
             // unchanged preferences and insert the restored ID at most once.
-            const latest = personalColumns(key) ?? opts.layout?.customColumns ?? [];
+            if (JSON.stringify(draft) === original) {
+              try { expected = localStorage.getItem(key); } catch { /* report on write */ }
+              rebased = readPersonal(expected);
+            }
+            const latest = rebased?.customColumns ? sharedColumns(rebased).customColumns! : opts.layout?.customColumns ?? [];
             const active = new Set(result.data.fields.filter(f => !f.deletedAt).map(f => f.id));
             active.add(field.id);
+            if (rebased?.customColumns) rebased.customColumns = rebased.customColumns.filter(c => active.has(c.id));
             const base = JSON.stringify(draft) === original ? latest : draft;
             const next = base.filter(c => active.has(c.id));
             if (!next.some(c => c.id === field.id)) {
               const index = latest.findIndex(c => c.id === field.id);
               const prior = latest[index];
-              next.splice(prior ? index : next.length, 0, prior ?? { id: field.id, width: initialWidth(field) });
+              next.splice(prior ? index : next.length, 0, prior ?? { id: field.id, width: rememberedWidth(field) });
             }
             draft.splice(0, draft.length, ...next);
             save("personal", res.data.field);
@@ -358,16 +348,35 @@ export function listCustomColumns(opts: TaskListViewOptions, state: ListViewLoca
       };
       return button;
     }
-    if (focus && manage) editor(byId.get(focus));
+    if (focus && manage) editor(fields.find(f => f.id === focus));
     else if (!fields.length && manage) {
       editor();
       box.body.prepend(el("div", { cls: "prood-cf-scope" },
         el("strong", { text: t("cf.everyone") }), removedButton()));
     } else configure(focus);
   }
-  const header = (field: Field, width: number) => {
-    const index = shown.findIndex(c => c.field === field);
-    return fieldHeader(field, width, t, {
+  const header = (col: Column) => {
+    const field = col.field;
+    const configure = () => {
+      state.toolbarPanel = "options";
+      state.rerenderLatest?.(`[data-column-width="${col.id}"]`);
+    };
+    if (!field) {
+      const sortKeys: Partial<Record<string, ProjectViewSortBy>> = {
+        title: "title", assignee: "assignee", status: "status", startOn: "start", dueOn: "due", progress: "progress",
+      };
+      const sortBy = sortKeys[col.id];
+      return columnHeader(col, prefs, t, {
+        configure,
+        sortDir: sortBy && opts.layout?.sortBy === sortBy && !sortField ? opts.layout.sortDir ?? "asc" : undefined,
+        sort: sortBy ? dir => {
+          state.fieldSort = undefined;
+          emit({ sortBy: dir ? sortBy : "manual", sortDir: dir ?? "asc" });
+        } : undefined,
+      });
+    }
+    return columnHeader(col, prefs, t, {
+      configure,
       sortDir: sorted?.id === field.id ? sorted.dir : undefined,
       sort: dir => sort(dir ? field : undefined, dir),
       filter: () => {
@@ -380,19 +389,7 @@ export function listCustomColumns(opts: TaskListViewOptions, state: ListViewLoca
       },
       edit: manage ? () => open(field.id) : undefined,
       remove: manage ? () => remove(field) : undefined,
-      hide: () => hide(field),
-      first: index === 0, last: index === shown.length - 1,
-      move: delta => {
-        const next = current();
-        next.splice(index + delta, 0, ...next.splice(index, 1));
-        applyPersonal(next, `[data-cf-menu-toggle="${field.id}"]`);
-      },
-      resize: size => {
-        const next = current();
-        next[index]!.width = size;
-        applyPersonal(next, `[data-cf-resize="${field.id}"]`);
-      },
     });
   };
-  return { shown, open, header, hide, show, sort, sortField, sortDir, ordered, fields, available: manage || !!fields.length };
+  return { prefs, shown, open, header, sort, sortField, sortDir, ordered, fields, available: !prefs.unavailable && (manage || !!fields.length) };
 }

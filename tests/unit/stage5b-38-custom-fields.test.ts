@@ -24,6 +24,8 @@ import {
   type WorkspaceId,
   type ProjectId,
 } from "@prood/domain";
+import { insertColumn, listColumns, readPersonal, sharedColumns, snapshot } from "../../apps/web/src/task-list/column-layout.js";
+import type { TaskListViewOptions } from "../../apps/web/src/task-list/state.js";
 import { TaskPaneCustomFieldsSection } from "../../apps/web/src/task-pane/custom-fields-section.js";
 import {
   applyTaskPaneRealtimeState,
@@ -1128,4 +1130,50 @@ it("preserves explicit empty and ordered field columns and rejects malformed sha
     [{ ...col, label: "x" }], [{ ...col, width: 95 }], [{ ...col, width: 481 }]]) {
     expect(sanitizeProjectViewLayout({ customColumns })).toBeNull();
   }
+});
+
+describe("Phase 19 list columns", () => {
+  const id = "cfd_01hqw4k0g5j9z0000000000001" as CustomFieldId;
+  it("accepts only bounded integer widths and valid slots, even in old views", () => {
+    const customColumns = [{ id, width: 110, slot: 7 }];
+    const valid = { columnWidths: { title: 220, issueKey: 400, progress: 88 }, customColumns };
+    expect(sanitizeProjectViewLayout(valid)).toEqual(valid);
+    for (const columnWidths of [null, [], { foo: 100 }, { title: 219 }, { issueKey: 401 },
+      { progress: 91.5 }, { status: "132" }, { startOn: Infinity }]) {
+      expect(sanitizeProjectViewLayout({ columnWidths })).toBeNull();
+    }
+    for (const slot of [-1, 8, 1.1, "0", null]) {
+      expect(sanitizeProjectViewLayout({ customColumns: [{ id, slot, width: 128 }] })).toBeNull();
+    }
+    expect(sanitizeProjectViewLayout({ ...valid, hiddenCustomIds: [id] })).toBeNull();
+  });
+  it("repairs old personal arrays without overriding grouping or changing shared defaults", () => {
+    const col = { id, width: 209 };
+    expect(readPersonal(JSON.stringify([col, col, { id, width: 3 }, {}]))).toEqual({ customColumns: [col] });
+    expect(readPersonal("[]")).toEqual({ customColumns: [] });
+    expect(readPersonal("broken")).toBeNull();
+    expect(readPersonal(JSON.stringify({ groupBy: "status", customColumns: [col] }))).toEqual({ customColumns: [col] });
+  });
+  it("round trips 50 mixed fields within the view limit, including hidden built-ins and equal slots", () => {
+    const opts = { project: { kind: "development" }, i18n: { t: (key: string) => key }, tasks: [] } as unknown as TaskListViewOptions;
+    const fields = Array.from({ length: 50 }, (_, i) => ({
+      id: id.slice(0, -2) + String(i).padStart(2, "0"), name: "Price", fieldType: "number",
+    } as CustomFieldDefinitionDto));
+    const cols = listColumns(opts, fields, { hiddenColumns: ["assignee"] });
+    const moved = insertColumn(cols, cols.at(-1)!, cols[1]!, false);
+    expect(insertColumn(moved, moved[0]!, moved[2]!, true)).toBe(moved);
+    expect(moved[1]?.id).toBe(fields.at(-1)?.id);
+    for (const col of moved) { col.visible = col.id !== "assignee"; col.width = col.max; }
+    const saved = sharedColumns(snapshot(moved, false));
+    expect(saved.customColumns).toHaveLength(50);
+    expect(saved.customColumns![0]?.slot).toBe(0);
+    expect(saved.hiddenColumns).toEqual(["assignee"]);
+    expect(JSON.stringify(saved).length).toBeLessThanOrEqual(4096);
+    expect(sanitizeProjectViewLayout(saved)).toEqual(saved);
+    expect(listColumns(opts, fields, saved)).toEqual(moved);
+    moved[1]!.visible = false;
+    const privateLayout = snapshot(moved, false);
+    expect(listColumns(opts, fields, privateLayout)).toEqual(moved);
+    expect(sharedColumns(privateLayout).customColumns).toHaveLength(49);
+  });
 });

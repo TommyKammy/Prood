@@ -2,6 +2,7 @@ import type { CustomFieldDefinitionDto as Field, TaskDto, ProjectMemberDto } fro
 import type { CustomFieldValue as Value } from "@prood/domain";
 import { el } from "../dom.js";
 import type { I18nInstance, MessageKey } from "../i18n/messages.js";
+import { moveToEditor } from "./keyboard.js";
 import { isImeComposing } from "../ime.js";
 import { getTask, loadProjectMembersCached, peekProjectMembersCached, setTaskCustomFieldValues } from "../task-api.js";
 import { isListStateCurrent, type ListViewLocalState, type RunListMutation, type TaskListViewOptions } from "./state.js";
@@ -46,14 +47,14 @@ function display(def: Field, value: Value | null, t: I18nInstance["t"]) {
 }
 
 export function customCell(opts: TaskListViewOptions, state: ListViewLocalState, task: TaskDto, def: Field,
-  width: number, canWrite: boolean, run: RunListMutation) {
+  canWrite: boolean, run: RunListMutation) {
   const { t } = opts.i18n;
   const key = task.id + ":" + def.id;
   const drafts = state.customCellDrafts;
   const td = el("td", { cls: "prood-cf-col", attrs: {
     "data-cf-cell": def.id, "data-label": def.name, "data-cf-kind": def.fieldType,
   } });
-  td.style.setProperty("--cf-width", width + "px");
+  td.style.setProperty("--cf-width", "var(--list-width-" + def.id + ")");
   const active = () => isListStateCurrent(state) && td.isConnected;
   const current = () => task.customFields?.[def.id] ?? null;
   const redraw = () => {
@@ -154,12 +155,11 @@ export function customCell(opts: TaskListViewOptions, state: ListViewLocalState,
       td.querySelector("button")?.focus({ preventScroll: true });
     };
     function navigate(back: boolean) {
-      const all = Array.from(td.closest("table")!.querySelectorAll<HTMLElement>("[data-cf-cell]"))
-        .filter(cell => cell.getClientRects().length);
-      const next = all[all.indexOf(td) + (back ? -1 : 1)];
-      const btn = next?.querySelector<HTMLButtonElement>("[data-cf-value]");
-      if (btn && !btn.disabled) { btn.focus(); btn.click(); }
-      else next?.querySelector<HTMLElement>("[data-cf-input]")?.focus();
+      if (moveToEditor(td, back)) return;
+      // At the boundary retain a keyboard anchor. During a pending save the
+      // trigger is disabled, so keep focus on the task row instead.
+      const trigger = td.querySelector<HTMLElement>("[data-cf-value]:enabled");
+      (trigger ?? td.closest("tr"))?.focus({ preventScroll: true });
     }
     function commit(next?: boolean) {
       if (!inPlace() || draft.saving || draft.conflict || draft.definition !== def.version) return;

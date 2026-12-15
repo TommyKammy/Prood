@@ -682,7 +682,8 @@ test("Phase 18.2.1 recovers duplicated preferences, restores once across tabs an
   // Simulate preferences written by a previous build.
   await page.evaluate(id => {
     const key = Object.keys(localStorage).find(k => k.startsWith("prood:field-columns:") && k.includes(id))!;
-    const stored = JSON.parse(localStorage.getItem(key)!);
+    const current = JSON.parse(localStorage.getItem(key)!);
+    const stored = current.customColumns.map(({ id, width }: { id: string; width: number }) => ({ id, width }));
     localStorage.setItem(key, JSON.stringify([...stored, stored[0]]));
   }, project.id);
   await page.reload();
@@ -828,5 +829,511 @@ test("Phase 18.2.1 undo of a required field and explicit consent for linked filt
   await expect(page.locator(`[data-cf-field-undo="${field.id}"]`)).toBeVisible();
   const tabs = await api<{ tabs: { filters: { cf?: string[] } }[] }>(server.baseURL, base + "/views", { jar: adminJar });
   expect(tabs.data.tabs.map(tab => tab.filters.cf ?? [])).toEqual([[], []]);
+  await page.close();
+});
+
+async function columnFixture(page: Page) {
+  const target = await createProject(server, adminJar, workspaceId, "Column layouts", "workspace");
+  const base = "/api/v1/projects/" + target.id;
+  const field = (await api<CustomFieldDefinitionResponse>(server.baseURL, base + "/custom-fields", {
+    method: "POST", jar: adminJar, json: { name: "Price", fieldType: "number" },
+  })).data.field;
+  await createTask(server, adminJar, target.id, { title: "Quotation", customFields: { [field.id]: 1200 } });
+  await createTask(server, adminJar, target.id, { title: "Estimate", customFields: { [field.id]: 3500 } });
+  const url = `/?workspace=${workspaceId}&project=${target.id}&view=list`;
+  await page.goto(url);
+  await page.click("[data-cf-columns]");
+  await page.click("[data-cf-show-now]");
+  const price = field.id;
+  const header = (id: string) => page.locator(`[data-column-id="${id}"]`);
+  const order = () => page.locator("[data-column-id]").evaluateAll(nodes => nodes.map(n => n.getAttribute("data-column-id")));
+  await expect(header(price)).toBeVisible();
+  return { base, url, price, header, order };
+}
+
+test("Phase 19 moves mixed columns, cancels gestures and resizes a single track without losing values or drafts", async () => {
+  const page = await adminContext.newPage();
+  const { price, header, order } = await columnFixture(page);
+  const before = await order();
+  const row = page.locator("[data-task-row]").filter({ hasText: "Quotation" });
+  const priceCell = row.locator("[data-cf-cell]");
+  await priceCell.locator("[data-cf-value]").click();
+  await priceCell.locator("[data-cf-input]").fill("2300");
+  const start = (await header(price).boundingBox())!;
+  const target = (await header("assignee").boundingBox())!;
+  const begin = async () => {
+    await page.mouse.move(start.x + 26, start.y + 17);
+    await page.mouse.down();
+    await page.mouse.move(target.x + target.width - 24, target.y + 17, { steps: 8 });
+    await expect(page.locator(".prood-column-line")).toBeVisible();
+    await expect(page.locator(".prood-column-ghost")).toHaveText("Price");
+  };
+  await begin();
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  expect(await order()).toEqual(before);
+  await expect(page.locator("[data-column-menu]")).toHaveCount(0);
+  await begin();
+  await page.mouse.up();
+  const mixed = ["title", "status", "assignee", price, "startOn", "dueOn", "progress"];
+  await expect.poll(order).toEqual(mixed);
+  await expect(priceCell.locator("[data-cf-input]")).toHaveValue("2300");
+  await priceCell.locator("[data-cf-input]").press("Escape");
+  await expect(priceCell).toHaveText(/1200/);
+  expect(await priceCell.evaluate(el => (el as HTMLTableCellElement).cellIndex)).toBe(4);
+  await expect(page.locator("[data-column-menu]")).toHaveCount(0);
+  const grip = page.locator('[data-column-resize="assignee"]');
+  const box = (await grip.boundingBox())!;
+  const previousTitle = (await header("title").boundingBox())!.width;
+  const resize = async () => {
+    await page.mouse.move(box.x + 5, box.y + 12);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 67, box.y + 12, { steps: 6 });
+    await expect(header("assignee")).toHaveCSS("width", "212px");
+    await expect(header(price)).toHaveCSS("width", "148px");
+    expect(Math.abs((await header("title").boundingBox())!.width - previousTitle)).toBeLessThan(1);
+  };
+  await resize();
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await expect(header("assignee")).toHaveCSS("width", "150px");
+  await resize();
+  await page.mouse.up();
+  await page.reload();
+  await expect(header("assignee")).toHaveCSS("width", "212px");
+  expect(await order()).toEqual(mixed);
+  await expect(priceCell).toHaveText(/1200/);
+  await grip.press("ArrowRight");
+  await expect(header("assignee")).toHaveCSS("width", "220px");
+  await header("assignee").locator("button").click();
+  await page.click("[data-column-action=reset]");
+  await expect(header("assignee")).toHaveCSS("width", "150px");
+  await header(price).locator("button").press("Alt+ArrowLeft");
+  await expect.poll(order).toEqual(["title", "status", price, "assignee", "startOn", "dueOn", "progress"]);
+  await page.close();
+});
+
+test("Phase 19 saves mixed settings privately until shared, including title width and hidden fields", async ({ browser }) => {
+  const page = await adminContext.newPage();
+  const { price, header, order } = await columnFixture(page);
+  await page.click("[data-add-view-tab]");
+  await page.fill("[data-view-tab-name-input]", "Procurement");
+  await page.selectOption("[data-view-tab-kind-select]", "list");
+  await page.click("[data-view-tab-submit]");
+  await page.click("[data-custom-view-tab]");
+  await expect(page).toHaveURL(/viewTab=/);
+  await expect(header(price)).toBeVisible();
+  const url = page.url();
+  await page.click("[data-list-columns-toggle]");
+  const size = page.locator('[data-column-width="title"]');
+  await size.fill("368");
+  await size.press("Enter");
+  await expect(header("title")).toHaveCSS("width", "368px");
+  await page.locator('[data-column-toggle="startOn"]').uncheck();
+  const handle = page.locator(`[data-column-grab="${price}"]`);
+  await handle.scrollIntoViewIfNeeded();
+  const from = (await handle.boundingBox())!;
+  const to = (await page.locator('[data-list-column-row="dueOn"]').boundingBox())!;
+  await page.mouse.move(from.x + 12, from.y + 12);
+  await page.mouse.down();
+  await page.mouse.move(to.x + 24, to.y + 6, { steps: 8 });
+  await page.mouse.up();
+  const expected = ["title", "status", "assignee", price, "dueOn", "progress"];
+  await expect.poll(order).toEqual(expected);
+  await page.reload();
+  await expect(header(price)).toBeVisible();
+  expect(await order()).toEqual(expected);
+  const other = await loginBrowser(browser, ADMIN_EMAIL, ADMIN_PASSWORD);
+  try {
+    await other.page.goto(url);
+    await expect(other.page.locator("[data-column-id=startOn]")).toBeVisible();
+    await expect(other.page.locator("[data-cf-header]")).toHaveCount(0);
+    await page.click("[data-list-columns-toggle]");
+    const changed = page.waitForResponse(r => r.request().method() === "PATCH" && r.url().includes("/views/"));
+    page.once("dialog", dialog => dialog.accept());
+    await page.click("[data-column-share]");
+    expect((await changed).ok()).toBe(true);
+    await other.page.reload();
+    await expect(other.page.locator("[data-cf-header]")).toBeVisible();
+    await expect(other.page.locator("[data-column-id=title]")).toHaveCSS("width", "368px");
+    expect(await other.page.locator("[data-column-id]").evaluateAll(nodes => nodes.map(n => n.getAttribute("data-column-id")))).toEqual(expected);
+  } finally {
+    await other.context.close();
+    await page.close();
+  }
+});
+
+test("Phase 19 restores hidden widths and protects a newer change in another tab", async () => {
+  const page = await adminContext.newPage();
+  const { price, header, order, url } = await columnFixture(page);
+  await header(price).locator("button").press("Alt+ArrowLeft");
+  const original = await order();
+  const stale = await adminContext.newPage();
+  await stale.goto(url);
+  await expect(stale.locator("[data-cf-header]")).toHaveCSS("width", "148px");
+  await page.locator("[data-cf-resize]").press("ArrowRight");
+  await expect(header(price)).toHaveCSS("width", "156px");
+  await stale.locator("[data-cf-resize]").press("ArrowLeft");
+  await expect(stale.locator("[data-list-mutation-error]")).toBeVisible();
+  await expect(stale.locator("[data-cf-header]")).toHaveCSS("width", "156px");
+  await stale.locator("[data-column-resize=status]").press("ArrowRight");
+  await expect(stale.locator("[data-column-id=status]")).toHaveCSS("width", "138px");
+  await expect(stale.locator("[data-column-error]")).toHaveCount(0);
+  await stale.close();
+  await page.reload();
+  await expect(header("status")).toHaveCSS("width", "138px");
+  await header(price).locator("button").click();
+  await page.click("[data-column-action=hide]");
+  await expect(header(price)).toHaveCount(0);
+  await page.reload();
+  await page.click("[data-list-columns-toggle]");
+  await page.locator("[data-cf-toggle]").check();
+  await expect(header(price)).toHaveCSS("width", "156px");
+  expect(await order()).toEqual(original);
+  await expect(page.locator("[data-cf-cell]").first()).toHaveText(/1200/);
+  await page.locator("[data-cf-resize]").dblclick();
+  await expect(header(price)).toHaveCSS("width", "96px");
+  await page.click("[data-list-columns-toggle]");
+  await page.click("[data-column-reset-all]");
+  await expect(header(price)).toHaveCount(0);
+  await page.close();
+});
+
+test("Phase 19 auto-scrolls during drag and keeps wide columns accessible beside details and on mobile", async () => {
+  const page = await adminContext.newPage();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const { price, header, order, url } = await columnFixture(page);
+  const before = await order();
+  await page.click("[data-list-columns-toggle]");
+  const setWidth = async (id: string, value: number) => {
+    const input = page.locator(`[data-column-width="${id}"]`);
+    await input.fill(String(value));
+    await input.press("Enter");
+    await expect(header(id)).toHaveCSS("width", value + "px");
+  };
+  await setWidth("title", 500);
+  await setWidth("dueOn", 300);
+  await setWidth("progress", 350);
+  await page.click("[data-list-columns-toggle]");
+  const view = page.locator("[data-list-scroll]");
+  const bounds = (await view.boundingBox())!;
+  const source = (await header("status").boundingBox())!;
+  await page.mouse.move(source.x + 30, source.y + 15);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + bounds.width - 50, source.y + 15, { steps: 6 });
+  await expect.poll(() => view.evaluate(el => el.scrollLeft)).toBeGreaterThan(48);
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  expect(await order()).toEqual(before);
+  await view.evaluate(el => { el.scrollLeft = 0; });
+  await page.locator("[data-list-open-task]").first().click();
+  await expect(page.locator(".prood-task-pane")).toBeVisible();
+  await expect(header("title")).toHaveCSS("width", "500px");
+  await view.evaluate(el => { el.scrollLeft = el.scrollWidth; });
+  await expect(header(price)).toBeInViewport();
+  expect(await header(price).evaluate(el => {
+    const r = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+  })).toBe(true);
+  await page.goto(url);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator("[data-cf-cell]").first()).toBeVisible();
+  expect(await view.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(header("title")).toHaveCSS("width", "500px");
+  expect(await order()).toEqual(before);
+  await page.close();
+});
+
+test("Phase 19 keeps personal widths on a shared version conflict and resets to the latest default", async () => {
+  const page = await adminContext.newPage();
+  const { base, header, price } = await columnFixture(page);
+  await openColumnView(page);
+  await page.locator("[data-cf-resize]").press("ArrowRight");
+  await expect(header(price)).toHaveCSS("width", "156px");
+  const tabs = await api<{ tabs: { id: string; version: number }[] }>(server.baseURL, base + "/views", { jar: adminJar });
+  const tab = tabs.data.tabs[0]!;
+  const path = base + "/views/" + tab.id;
+  // Publish after the browser has read the version, before its PATCH reaches
+  // the server. This avoids depending on the timing of live view updates.
+  await page.route("**" + path, async route => {
+    if (route.request().method() === "PATCH") {
+      const other = await api(server.baseURL, path, { jar: adminJar, method: "PATCH",
+        json: { expectedVersion: tab.version, layout: { columnWidths: { title: 332 } } } });
+      expect(other.status).toBe(200);
+    }
+    await route.continue();
+  });
+  await page.click("[data-list-columns-toggle]");
+  const rejected = page.waitForResponse(r => r.request().method() === "PATCH" && r.url().endsWith(path));
+  page.once("dialog", dialog => dialog.accept());
+  await page.click("[data-column-share]");
+  expect((await rejected).status()).toBe(409);
+  await expect(page.locator("[data-view-tabs-error]")).toBeVisible();
+  await page.reload();
+  await expect(header(price)).toHaveCSS("width", "156px");
+  await page.click("[data-list-columns-toggle]");
+  await page.click("[data-column-reset-all]");
+  await expect(header(price)).toHaveCount(0);
+  await expect(header("title")).toHaveCSS("width", "332px");
+  await page.close();
+});
+
+test("Phase 19 keeps the column menu usable through a pending cell save and refresh", async () => {
+  const page = await adminContext.newPage();
+  const { price, header, base } = await columnFixture(page);
+  const cell = page.locator("[data-task-row]").filter({ hasText: "Quotation" }).locator("[data-cf-cell]");
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/tasks/*/custom-fields", async route => {
+    if (route.request().method() === "PUT") await gate;
+    await route.continue();
+  });
+  try {
+    await cell.locator("[data-cf-value]").click();
+    await cell.locator("[data-cf-input]").fill("1340");
+    const sending = page.waitForRequest(r => r.method() === "PUT" && r.url().endsWith("/custom-fields"));
+    await cell.locator("[data-cf-input]").press("Enter");
+    await sending;
+    await header(price).locator("button").click();
+    const menu = page.locator("[data-column-menu]");
+    await expect(menu).toBeVisible();
+    const refresh = page.waitForResponse(r => r.url().includes(base + "/tasks") && r.request().method() === "GET");
+    release();
+    await refresh;
+    await expect(cell).toContainText("1340");
+    await menu.locator("[data-column-action=left]").click({ timeout: 5000 });
+    await expect(page.locator("[data-cf-header] + [data-column-id=progress]")).toHaveCount(1);
+    await page.reload();
+    await expect(cell).toContainText("1340");
+    await expect(page.locator("[data-cf-header] + [data-column-id=progress]")).toHaveCount(1);
+  } finally {
+    release();
+    await page.close();
+  }
+});
+
+async function openColumnView(page: Page) {
+  await page.click("[data-add-view-tab]");
+  await page.fill("[data-view-tab-name-input]", "Quotes");
+  await page.selectOption("[data-view-tab-kind-select]", "list");
+  await page.click("[data-view-tab-submit]");
+  await page.click("[data-custom-view-tab]");
+  await expect(page).toHaveURL(/viewTab=/);
+  await expect(page.locator("[data-cf-header]")).toBeVisible();
+}
+
+test("Phase 19.1 rejects a manager opened before a live view update without losing the private draft", async () => {
+  const page = await adminContext.newPage();
+  const { base, price, header } = await columnFixture(page);
+  await openColumnView(page);
+  const read = async () => (await api<{ tabs: { id: string; version: number; layout: unknown }[] }>(
+    server.baseURL, base + "/views", { jar: adminJar })).data.tabs[0]!;
+  const before = await read();
+  const path = base + "/views/" + before.id;
+  await page.click("[data-cf-columns]");
+  await page.fill("[data-cf-width]", "203");
+  const layout = { groupBy: "status", sortBy: "title", columnWidths: { title: 380 } };
+  expect((await api(server.baseURL, path, { method: "PATCH", jar: adminJar,
+    json: { expectedVersion: before.version, layout } })).status).toBe(200);
+  // Wait until the live shell has learned about the new version while the dialog is still open.
+  await page.evaluate(() => window.dispatchEvent(new Event("prood:view-tabs-refresh")));
+  await expect(page.locator("[data-list-group-by]")).toHaveValue("status");
+  const sent = page.waitForResponse(r => r.request().method() === "PATCH" && r.url().endsWith(path));
+  page.once("dialog", d => d.accept());
+  await page.click("[data-cf-share]");
+  const response = await sent;
+  expect(response.request().postDataJSON().expectedVersion).toBe(before.version);
+  expect(response.status()).toBe(409);
+  await expect(page.locator("[data-view-tabs-error]")).toBeVisible();
+  expect((await read()).layout).toEqual(layout);
+  await page.reload();
+  await expect(header(price)).toHaveCSS("width", "203px");
+  await page.close();
+});
+
+test("Phase 19.1 a field load failure protects personal and shared columns until retry", async () => {
+  const page = await adminContext.newPage();
+  const { base, price, header } = await columnFixture(page);
+  await openColumnView(page);
+  await page.click("[data-list-columns-toggle]");
+  const saved = page.waitForResponse(r => r.request().method() === "PATCH" && r.url().includes("/views/"));
+  page.once("dialog", d => d.accept());
+  await page.click("[data-column-share]");
+  expect((await saved).ok()).toBe(true);
+  await page.reload();
+  await page.locator("[data-cf-resize]").press("ArrowRight");
+  await expect(header(price)).toHaveCSS("width", "156px");
+  const writes: string[] = [];
+  page.on("request", r => { if (r.method() === "PATCH" && r.url().includes("/views/")) writes.push(r.url()); });
+  await page.route("**" + base + "/custom-fields*", route =>
+    route.fulfill({ status: 503, json: { messageKey: "error.generic" } }));
+  await page.reload();
+  await expect(page.locator("[data-column-retry]")).toBeVisible();
+  await expect(page.locator("[data-column-button=status]")).toBeDisabled();
+  await expect(page.locator("[data-column-share],[data-column-reset-all],[data-column-resize]")).toHaveCount(0);
+  await page.unrouteAll();
+  await page.click("[data-column-retry]");
+  await expect(header(price)).toHaveCSS("width", "156px");
+  await expect(page.locator("[data-column-error]")).toHaveCount(0);
+  await page.click("[data-list-columns-toggle]");
+  await page.click("[data-column-reset-all]");
+  await expect(header(price)).toHaveCSS("width", "148px");
+  await expect(page.locator("[data-cf-cell]").first()).toContainText("1200");
+  expect(writes).toEqual([]);
+  await page.close();
+});
+
+test("Phase 19.1 resizing keeps unfinished progress, and an empty input never saves zero", async () => {
+  const page = await adminContext.newPage();
+  const { header } = await columnFixture(page);
+  const trigger = page.locator("[data-inline-edit-progress]").first();
+  const input = page.locator("[data-inline-progress-input]");
+  await trigger.click();
+  await input.fill("71");
+  const saved = page.waitForResponse(r => r.request().method() === "PATCH" && r.url().includes("/tasks/"));
+  await input.press("Enter");
+  expect((await saved).ok()).toBe(true);
+  await page.reload();
+  const writes: string[] = [];
+  page.on("request", r => { if (r.method() === "PATCH" && r.url().includes("/tasks/")) writes.push(r.url()); });
+  await trigger.click();
+  await expect(input).toHaveValue("71");
+  for (const value of ["", "35"]) {
+    await input.fill(value);
+    const grip = (await page.locator("[data-column-resize=assignee]").boundingBox())!;
+    await page.mouse.move(grip.x + 3, grip.y + 12);
+    await page.mouse.down();
+    await page.mouse.move(grip.x + 25, grip.y + 12, { steps: 5 });
+    await page.mouse.up();
+    await expect(header("assignee")).toHaveCSS("width", value ? "194px" : "172px");
+    await expect(input).toHaveValue(value);
+  }
+  await input.fill("");
+  await input.press("Enter");
+  await expect(trigger).toBeVisible();
+  expect(writes).toEqual([]);
+  await page.reload();
+  await trigger.click();
+  await expect(input).toHaveValue("71");
+  await page.close();
+});
+
+
+test("Phase 19.1 restores a middle column in place from every field-manager control", async () => {
+  const page = await adminContext.newPage();
+  const { base, price, header, order } = await columnFixture(page);
+  const count = (await api<CustomFieldDefinitionResponse>(server.baseURL, base + "/custom-fields", {
+    method: "POST", jar: adminJar, json: { name: "Count", fieldType: "number" },
+  })).data.field.id;
+  await page.reload();
+  await page.click("[data-cf-columns]");
+  await page.locator(`[data-cf-show="${count}"]`).check();
+  await page.click("[data-cf-apply]");
+  await header(price).locator("button").press("Alt+ArrowLeft");
+  await header(price).locator("[data-cf-resize]").press("ArrowRight");
+  const initial = await order();
+  expect(initial.slice(-3)).toEqual([price, "progress", count]);
+  for (const action of ["checkbox", "show", "menu"]) {
+    await header(price).locator("button").click();
+    await page.click("[data-column-action=hide]");
+    await expect(header(price)).toHaveCount(0);
+    await page.click("[data-cf-columns]");
+    if (action === "checkbox") {
+      await page.locator(`[data-cf-show="${price}"]`).check();
+      await page.click("[data-cf-apply]");
+    } else if (action === "show") {
+      await page.click(`[data-cf-show-now="${price}"]`);
+    } else {
+      await page.click(`[data-cf-more="${price}"]`);
+      await page.click("[data-cf-action=show]");
+    }
+    await expect(header(price)).toHaveCSS("width", "156px");
+    expect(await order()).toEqual(initial);
+  }
+  await page.close();
+});
+
+test("Phase 19.1 only manual title sizing disables automatic sizing, even on wide screens", async () => {
+  const page = await adminContext.newPage();
+  await page.setViewportSize({ width: 2560, height: 1024 });
+  const { header } = await columnFixture(page);
+  const titleSize = () => header("title").evaluate(el => (el as HTMLElement).offsetWidth);
+  const original = await titleSize();
+  expect(original).toBeGreaterThan(1200);
+  await page.locator("[data-column-resize=status]").press("ArrowRight");
+  expect(await titleSize()).toBe(original - 8);
+  await page.reload();
+  await expect(header("status")).toHaveCSS("width", "138px");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  expect(await titleSize()).toBeLessThan(500);
+  await page.click("[data-list-columns-toggle]");
+  await expect(page.locator("[data-column-width=title]")).toHaveValue("");
+  const size = page.locator("[data-column-width=dueOn]");
+  await size.fill("180");
+  await size.press("Enter");
+  await expect(header("dueOn")).toHaveCSS("width", "180px");
+  await expect(page.locator("[data-column-width=title]")).toHaveValue("");
+  await page.close();
+});
+
+test("Phase 19.1 the detail pane keeps its compact columns and a readable title through resize", async () => {
+  const page = await adminContext.newPage();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const { header, price } = await columnFixture(page);
+  await header(price).locator("button").click();
+  await page.click("[data-column-action=hide]");
+  await page.locator("[data-list-open-task]").first().click();
+  await expect(page.locator("[data-task-pane-title]")).toBeVisible();
+  const geometry = () => page.locator("[data-column-id]").evaluateAll(nodes =>
+    Object.fromEntries(nodes.map(n => [n.getAttribute("data-column-id"), n.getBoundingClientRect().width])));
+  const before = await geometry();
+  expect(before.title).toBeGreaterThan(220);
+  expect(before.startOn).toBe(0);
+  expect(before.progress).toBe(0);
+  const grip = page.locator("[data-column-resize=dueOn]");
+  const bounds = (await grip.boundingBox())!;
+  await page.mouse.move(bounds.x + 4, bounds.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + 24, bounds.y + 8, { steps: 5 });
+  await expect(header("dueOn")).toHaveCSS("width", "150px");
+  expect((await geometry()).progress).toBe(0);
+  await page.mouse.up();
+  const after = await geometry();
+  expect(after).toEqual({ ...before, title: before.title - 20, dueOn: 150 });
+  await grip.press("ArrowRight");
+  await expect(header("dueOn")).toHaveCSS("width", "158px");
+  await expect(header("progress")).toBeHidden();
+  await page.click("[data-task-pane-close]");
+  await expect(header("progress")).toBeVisible();
+  await expect(header("dueOn")).toHaveCSS("width", "158px");
+  await page.close();
+});
+
+test("Phase 19.1 Tab follows mixed editable cells, skips hidden tracks and retains focus at the end", async () => {
+  const page = await adminContext.newPage();
+  const { header, price } = await columnFixture(page);
+  const rows = page.locator("[data-task-row]");
+  const first = rows.first();
+  await header(price).locator("button").press("Alt+ArrowLeft");
+  await header(price).locator("button").press("Alt+ArrowLeft");
+  await header("dueOn").locator("button").click();
+  await page.click("[data-column-action=hide]");
+  await first.locator("[data-cf-value]").click();
+  await first.locator("[data-cf-input]").press("Tab");
+  await expect(first.locator("[data-inline-progress-input]")).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(first.locator("[data-cf-input]")).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(first.locator("[data-inline-start-input]")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await header(price).locator("button").press("Alt+ArrowRight");
+  await first.locator("[data-cf-value]").click();
+  await page.keyboard.press("Tab");
+  await expect(rows.last().locator("[data-inline-title-input]")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await rows.last().locator("[data-cf-value]").click();
+  await page.keyboard.press("Tab");
+  await expect(rows.last().locator("[data-cf-value]")).toBeFocused();
   await page.close();
 });
