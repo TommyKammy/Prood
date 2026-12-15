@@ -156,7 +156,8 @@ jobs:
   postgres:
     name: postgres ${{ matrix.pg_version }} (real server & FK)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Allow for fewer parallel schema migrations without changing test timeouts.
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -184,8 +185,18 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - run: pnpm test:db:postgres
+      # Measure on a fresh server before the contract suite creates and drops hundreds of schemas.
+      - name: Measure SSE write latency
+        id: sla
+        run: pnpm exec vitest run --project db-sla
         env:
+          PROOD_TEST_DB: postgres
+          DATABASE_URL: postgres://prood:prood@127.0.0.1:5432/prood_test
+      - name: Run PostgreSQL contracts
+        if: ${{ !cancelled() && steps.sla.outcome != 'skipped' }}
+        run: pnpm exec vitest run --project db-contracts --maxWorkers=2 --minWorkers=1
+        env:
+          PROOD_TEST_DB: postgres
           DATABASE_URL: postgres://prood:prood@127.0.0.1:5432/prood_test
 
   retraced:
