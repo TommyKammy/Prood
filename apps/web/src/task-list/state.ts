@@ -48,12 +48,13 @@ export interface TaskListViewOptions {
   fieldViewKey?: string;
   canManageFields?: boolean;
   canShareFields?: boolean;
-  onFieldSettings?: () => void;
+  hasPendingPaneField?: (fieldId: string) => boolean;
   sectionsLoadError?: string;
   layout?: ProjectViewLayoutDto;
   onLayoutChange?: (layout: ProjectViewLayoutDto) => void;
   onVisibleTaskIdsChange?: (ids: TaskPublicId[]) => void;
   onRefresh?: () => void | Promise<void>;
+  onViewFiltersCleared?: () => void;
   onListTaskSaved?: (task: TaskDto) => void;
   onOpenShortcuts?: () => void;
   onDraftChange: (
@@ -147,6 +148,9 @@ export interface ListViewLocalState {
   scheduleDialog?: HTMLDialogElement;
   fieldDialog?: HTMLDialogElement;
   fieldToast?: HTMLElement;
+  removeField?: (field: CustomFieldDefinitionDto, undoCreation?: boolean) => void;
+  hasPendingPaneField?: (fieldId: string) => boolean;
+  fieldManager?: HTMLDialogElement;
   fieldSort?: { view: string; id: string; dir: "asc" | "desc" };
   lastFieldSave: Map<TaskPublicId, { taskVersion: number; customFields: Record<string, CustomFieldValue> }>;
   customCellDrafts: Map<string, import("./custom-cell.js").CellDraft>;
@@ -178,6 +182,39 @@ export type RunListMutation = (
 let activeListState: ListViewLocalState | null = null;
 let listGenerationCounter = 0;
 
+/** Check local changes invisible to the server's field usage preview. */
+export function fieldEdits(field: CustomFieldDefinitionDto) {
+  const state = activeListState;
+  if (!state || state.projectId !== field.projectId) return {};
+  const id = field.id;
+  const cells = [...state.customCellDrafts].filter(([key, draft]) => key.endsWith(":" + id) && !draft.saved);
+  if (cells.some(([, d]) => d.saving) || [...state.sectionSubmissions].some(s => s.customFields?.[id] !== undefined)) {
+    return { blocked: "cf.pendingSave" as const };
+  }
+  if (cells.some(([, d]) => d.conflict || d.reviewing || d.definition !== field.version)) {
+    return { blocked: "cf.pendingConflict" as const };
+  }
+  if (state.hasPendingPaneField?.(id) || state.createCustomFieldDrafts.has(id) ||
+      state.insertion?.fields?.has(id) || [...state.insertionDrafts.values()].some(d => d.fields?.has(id))) {
+    return { blocked: "cf.pendingTask" as const };
+  }
+  const changed = cells.filter(([, d]) => d.error || JSON.stringify(d.original) !== JSON.stringify(d.value));
+  if (!changed.length) return {};
+  return {
+    async save() {
+      for (const [key, draft] of changed) {
+        if (!isListStateCurrent(state) || state.customCellDrafts.get(key) !== draft || !await draft.save?.()) return false;
+      }
+      return true;
+    },
+    discard() {
+      for (const [key, draft] of changed) {
+        if (state.customCellDrafts.get(key) === draft) state.customCellDrafts.delete(key);
+      }
+    },
+  };
+}
+
 /**
  * Resets module-scoped task-list drafts, selection, and pending mutation generation.
  * Called on workspace/user/authority transitions to prevent stale callbacks from firing.
@@ -186,6 +223,7 @@ export function resetTaskListState(): void {
   if (activeListState) {
     activeListState.scheduleDialog?.close();
     activeListState.fieldDialog?.close();
+    activeListState.fieldManager?.close();
     activeListState.fieldToast?.remove();
     activeListState.toolbarCleanup?.();
     activeListState.toolbarCleanup = null;
@@ -220,6 +258,7 @@ export function getListState(
   ) {
     activeListState?.scheduleDialog?.close();
     activeListState?.fieldDialog?.close();
+    activeListState?.fieldManager?.close();
     activeListState?.fieldToast?.remove();
     activeListState?.toolbarCleanup?.();
     listGenerationCounter += 1;

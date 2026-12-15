@@ -1180,6 +1180,7 @@ export interface CustomFieldDefinitionTable {
 }
 
 export interface TaskCustomFieldValueTable {
+  updated_by: string | null;
   task_id: string;
   field_id: string;
   workspace_id: string;

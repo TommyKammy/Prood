@@ -77,19 +77,9 @@ export function fieldHeader(field: Field, width: number, t: I18nInstance["t"], a
     };
   };
 
-  function openMenu() {
-    const menu = el("div", { cls: "prood-cf-menu", attrs: {
-      popover: "auto", role: "menu", "aria-label": field.name, "data-cf-menu": field.id,
-    } });
-    const items: HTMLButtonElement[] = [];
-    function item(key: string, label: string, run: () => void, disabled = false) {
-      const btn = el("button", { cls: "prood-popover-item", disabled, text: label,
-        attrs: { role: "menuitem", "data-cf-action": key },
-        on: { click: () => { menu.hidePopover(); title.focus({ preventScroll: true }); run(); } } });
-      if (!disabled) items.push(btn);
-      menu.append(btn);
-    }
-    if (actions.edit) item("edit", t("cf.edit"), actions.edit);
+  title.onclick = () => openFieldMenu(title, field, t, {
+    visible: true, toggle: actions.hide, edit: actions.edit, remove: actions.remove,
+  }, (item, menu) => {
     item("asc", t("cf.asc"), () => actions.sort("asc"));
     item("desc", t("cf.desc"), () => actions.sort("desc"));
     if (actions.sortDir) item("unsort", t("cf.unsort"), () => actions.sort());
@@ -98,40 +88,64 @@ export function fieldHeader(field: Field, width: number, t: I18nInstance["t"], a
     item("left", t("cf.left"), () => actions.move(-1), actions.first);
     item("right", t("cf.right"), () => actions.move(1), actions.last);
     item("fit", t("cf.fit"), fit);
-    item("hide", t("cf.hide"), actions.hide);
-    if (actions.remove) {
-      menu.append(el("hr"));
-      item("delete", t("cf.delete"), actions.remove);
-    }
-    menu.onkeydown = e => {
-      const i = items.indexOf(document.activeElement as HTMLButtonElement);
-      if (e.key === "Escape") { menu.hidePopover(); title.focus(); }
-      else if (e.key === "ArrowDown") items[(i + 1) % items.length]?.focus();
-      else if (e.key === "ArrowUp") items[(i + items.length - 1) % items.length]?.focus();
-      else if (e.key === "Home") items[0]?.focus();
-      else if (e.key === "End") items.at(-1)?.focus();
-      else return;
-      e.preventDefault();
-      e.stopPropagation();
-    };
-    menu.addEventListener("focusout", event => {
-      if (event.relatedTarget instanceof Node && !menu.contains(event.relatedTarget) &&
-          menu.matches(":popover-open")) menu.hidePopover();
-    });
-    menu.addEventListener("beforetoggle", event => {
-      if ((event as ToggleEvent).newState === "closed") {
-        title.setAttribute("aria-expanded", "false");
-        queueMicrotask(() => menu.remove());
-      }
-    });
-    th.append(menu);
-    const rect = title.getBoundingClientRect();
-    menu.showPopover();
-    menu.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - menu.offsetWidth - 8)) + "px";
-    menu.style.top = Math.max(8, Math.min(rect.bottom + 5, window.innerHeight - menu.offsetHeight - 8)) + "px";
-    title.setAttribute("aria-expanded", "true");
-    items[0]?.focus({ preventScroll: true });
-  }
-  title.onclick = openMenu;
+  });
   return th;
+}
+
+type MenuItem = (key: string, label: string, run: () => void, disabled?: boolean) => void;
+
+export function openFieldMenu(title: HTMLButtonElement, field: Field, t: I18nInstance["t"], actions: {
+  visible: boolean;
+  toggle: () => void;
+  edit?: () => void;
+  remove?: () => void;
+}, extras?: (item: MenuItem, menu: HTMLElement) => void) {
+  const menu = el("div", { cls: "prood-cf-menu", attrs: {
+    popover: "auto", role: "menu", "aria-label": field.name, "data-cf-menu": field.id,
+  } });
+  const items: HTMLButtonElement[] = [];
+  function item(key: string, label: string, run: () => void, disabled = false) {
+    const btn = el("button", { cls: "prood-popover-item", disabled, text: label,
+      attrs: { role: "menuitem", "data-cf-action": key },
+      on: { click: () => { menu.hidePopover(); title.focus({ preventScroll: true }); run(); } } });
+    if (key === "delete") btn.prepend(el("span", { text: "⊖", attrs: { "aria-hidden": true } }));
+    if (key === "edit") btn.dataset.cfEdit = field.id;
+    if (!disabled) items.push(btn);
+    menu.append(btn);
+  }
+  extras?.(item, menu);
+  item(actions.visible ? "hide" : "show", t(actions.visible ? "cf.hide" : "cf.show"), actions.toggle);
+  if (actions.edit || actions.remove) {
+    menu.append(el("hr"), el("small", { text: t("cf.everyone") }));
+    if (actions.edit) item("edit", t("cf.edit"), actions.edit);
+    if (actions.remove) item("delete", t("cf.delete"), actions.remove);
+  }
+  menu.onkeydown = e => {
+    const i = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === "Escape") { menu.hidePopover(); title.focus(); }
+    else if (e.key === "ArrowDown") items[(i + 1) % items.length]?.focus();
+    else if (e.key === "ArrowUp") items[(i + items.length - 1) % items.length]?.focus();
+    else if (e.key === "Home") items[0]?.focus();
+    else if (e.key === "End") items.at(-1)?.focus();
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  menu.addEventListener("focusout", event => {
+    if (event.relatedTarget instanceof Node && !menu.contains(event.relatedTarget) &&
+        menu.matches(":popover-open")) menu.hidePopover();
+  });
+  menu.addEventListener("beforetoggle", event => {
+    if ((event as ToggleEvent).newState === "closed") {
+      title.setAttribute("aria-expanded", "false");
+      queueMicrotask(() => menu.remove());
+    }
+  });
+  title.parentElement!.append(menu);
+  const rect = title.getBoundingClientRect();
+  menu.showPopover();
+  menu.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - menu.offsetWidth - 8)) + "px";
+  menu.style.top = Math.max(8, Math.min(rect.bottom + 5, window.innerHeight - menu.offsetHeight - 8)) + "px";
+  title.setAttribute("aria-expanded", "true");
+  items[0]?.focus({ preventScroll: true });
 }

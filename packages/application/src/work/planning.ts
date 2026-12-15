@@ -13,7 +13,7 @@ type Reference = Pick<ReportHighlight, "taskId" | "section">;
 type StoredReport = Omit<WeeklyReport, "highlights"> & { highlights?: Reference[] };
 export type Reports = { profile?: PortfolioProfile; draft: StoredReport | null; published: StoredReport[] };
 type Routing = { sectionId?: SectionId; fieldId?: CustomFieldId; fieldVersion?: number };
-type Publication = { publisher: UserId; form: RequestForm | null; routing?: Routing };
+export type Publication = { publisher: UserId; form: RequestForm | null; routing?: Routing };
 
 async function requestOptions(repos: TransactionRepositories, project: ProjectRecord, routing: Routing) {
   if (routing.sectionId && (await repos.sections.findById(routing.sectionId))?.projectId !== project.id) return null;
@@ -49,7 +49,9 @@ export function createPlanningUseCases(runtime: WorkRuntime, create: CreateTaskI
     projectPlanning(actor: AuditActorContext, id: string, change?: { body: unknown }) {
       return runWorkTx<PlanningResponse>(trackedUow, async repos => {
         if (!actor.userId || !isValidEntityId("prj", id)) return missing();
-        const project = await repos.projects.findById(id);
+        // Serialize form publication with field removal before checking the routing.
+        const project = change && isPlainObject(change.body) && change.body.action === "form"
+          ? await repos.projects.findByIdForUpdate(id) : await repos.projects.findById(id);
         if (!project || project.deletedAt) return missing();
         const permissions = await access(repos, actor, project);
         if (!permissions) return missing();
@@ -235,6 +237,9 @@ export function createPlanningUseCases(runtime: WorkRuntime, create: CreateTaskI
           }
           const description = requestDescription(body.description,questions,answers);
           if (description.length > REQUEST_DESCRIPTION_LIMIT) return fail(400,"VALIDATION_ERROR","planning.tooLong");
+          // Publication locks project -> form. Take the task writer lock first
+          // so a concurrent unpublish cannot hold the project while waiting for us.
+          if (!await repos.projects.lockForTaskWrite(project.id)) return conflict();
           const [current] = await repos.portfolios.planning([project.id], "form", true);
           if (current?.revision !== config.revision) return conflict();
           const result = await create(repos, principal, { kind: "projectId", projectId: project.id }, {

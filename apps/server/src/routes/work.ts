@@ -1994,6 +1994,9 @@ export function registerWorkRoutes(
       const actorResult = await resolveActorOrRespond(c, c.get("session"));
       if (!actorResult.ok) return actorResult.response;
       const result = await workUseCases!.deleteCustomField({
+        removalGuard: c.req.query("removalGuard"),
+        undoCreation: c.req.query("undoCreation") === "1",
+        clearViewFilters: c.req.query("clearViewFilters") === "1",
         actor: actorResult.actor,
         workspaceId: ws.workspaceId,
         projectId: c.req.param("projectId"),

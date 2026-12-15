@@ -305,9 +305,9 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
       const pre = await db.migrate({ targetVersion: 39 });
       expect(pre.currentVersion).toBe(39);
       const upgraded = await db.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55], currentVersion: 55 });
+      expect(upgraded).toEqual({ appliedVersions: [40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56], currentVersion: 56 });
       const rerun = await db.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 55 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 56 });
 
       const outPath = join(dir, "bak.prood-backup");
       const key = parseBackupKeyMaterial(randomBytes(32).toString("hex"));
@@ -318,7 +318,7 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
         encryptionKey: key,
         nextEpoch: idGen.next("epc"),
       });
-      expect(backup.schemaVersion).toBe(55);
+      expect(backup.schemaVersion).toBe(56);
       await db.close();
 
       const restoredPath = join(dir, "restored.sqlite");
@@ -327,7 +327,7 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
         targetPath: restoredPath,
         decryptionKey: key,
       });
-      expect(restored.schemaVersion).toBe(55);
+      expect(restored.schemaVersion).toBe(56);
     } else {
       const url = process.env.DATABASE_URL!;
       const schema = `prood_v40_up_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -337,11 +337,191 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
       const pre = await db.migrate({ targetVersion: 39 });
       expect(pre.currentVersion).toBe(39);
       const upgraded = await db.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55], currentVersion: 55 });
+      expect(upgraded).toEqual({ appliedVersions: [40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56], currentVersion: 56 });
       const rerun = await db.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 55 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 56 });
       await db.close();
     }
+  });
+
+  it("Phase 18.2 guards detachment against new values, other editors, dependencies and stale restores", async () => {
+    let hideTasks = false;
+    let denyViews = false;
+    const h = await createHarness({
+      accessKitMode: "dual",
+      extraDeniesForWorkspace: () => denyViews ? [{
+        id: "deny_view_write", principalKinds: ["human", "service"], roles: [],
+        action: "write", subjectType: "view_tab", conditions: [],
+      }] : hideTasks ? [{
+        id: "hide_usage_tasks", principalKinds: ["human", "service"], roles: [],
+        action: "read", subjectType: "task", conditions: [],
+      }] : [],
+    });
+    const admin = await bootstrapAndSignUp(h, "admin@example.com", "Admin", true);
+    const member = await bootstrapAndSignUp(h, "member@example.com", "Member");
+    const ws = await reqJson<CreateWorkspaceResponse>(h.app, admin.jar, "/api/v1/workspaces",
+      { method: "POST", body: { name: "Detach", slug: `detach-${Date.now()}` } });
+    const workspaceId = ws.data.workspace.id;
+    await h.db.uow.run(async repos => {
+      await repos.memberships.create({ id: h.idGenerator.next("mbr"), workspaceId, userId: member.userId,
+        role: "member", createdAt: h.clock.now().toISOString() });
+    });
+    const project = (await reqJson<ProjectResponse>(h.app, admin.jar, `/api/v1/workspaces/${workspaceId}/projects`,
+      { method: "POST", body: { name: "Detach", visibility: "workspace" } })).data.project;
+    const base = `/api/v1/projects/${project.id}`;
+    const fields = base + "/custom-fields";
+    const create = async (body: object) => (await reqJson<CustomFieldDefinitionResponse>(h.app, admin.jar, fields,
+      { method: "POST", body })).data.field;
+    const preview = async (id: string) => (await reqJson<CustomFieldDefinitionListResponse>(h.app, admin.jar,
+      fields + "?usageFor=" + id)).data.removal!;
+    const detach = (id: string, guard: string, jar = admin.jar) => reqJson<CustomFieldDefinitionResponse>(
+      h.app, jar, `${fields}/${id}?expectedVersion=1&removalGuard=${guard}`, { method: "DELETE" });
+    const price = await create({ name: "Price", fieldType: "number" });
+    const empty = await preview(price.id);
+    expect(empty).toMatchObject({ level: "unused", blockers: [] });
+    expect((await detach(price.id, empty.guard, member.jar)).status).toBe(403);
+    const task = (await reqJson<TaskResponse>(h.app, admin.jar, base + "/tasks", {
+      method: "POST", body: { title: "Test", customFields: { [price.id]: 0 } },
+    })).data.task;
+    const taskPath = `/api/v1/tasks/${task.id}`;
+    expect((await detach(price.id, empty.guard)).status).toBe(409);
+    const personal = await preview(price.id);
+    expect(personal.level).toBe("personal");
+    hideTasks = true;
+    const restricted = (await reqJson<CustomFieldDefinitionListResponse>(h.app, admin.jar,
+      fields + "?usageFor=" + price.id)).data;
+    expect(restricted.usage?.visibleTasks).toBe(0);
+    expect(restricted.removal?.level).toBe("shared");
+    expect(JSON.stringify(restricted)).not.toContain(task.id);
+    expect((await reqJson(h.app, admin.jar, fields + "/" + price.id, { method: "DELETE" })).status).toBe(409);
+    hideTasks = false;
+    // Existing values from before migration 56 have no known editor.
+    await h.db.kysely.updateTable("task_custom_field_values").set({ updated_by: null })
+      .where("field_id", "=", price.id).execute();
+    expect((await preview(price.id)).level).toBe("shared");
+    expect((await reqJson(h.app, member.jar, taskPath + "/custom-fields", {
+      method: "PUT", body: { values: { [price.id]: 1200 } },
+    })).status).toBe(200);
+    expect((await detach(price.id, personal.guard)).status).toBe(409);
+    const shared = await preview(price.id);
+    expect(shared.level).toBe("shared");
+    expect(JSON.stringify(shared)).not.toContain(member.userId);
+    const removed = await detach(price.id, shared.guard);
+    expect(removed.status).toBe(200);
+    const value = async () => (await reqJson<TaskResponse>(h.app, admin.jar, taskPath)).data.task.customFields?.[price.id];
+    expect(await value()).toBeUndefined();
+    const saveFilter = (id: string) => reqJson(h.app, admin.jar, base + "/views", {
+      method: "POST", body: { name: "Filtered", viewKind: "list", filters: { cf: [id + ":__empty__"] } },
+    });
+    expect((await saveFilter(price.id)).status).toBe(400);
+    const restore = (version: number, jar = admin.jar) => reqJson(h.app, jar, fields + "/" + price.id + "/restore", {
+      method: "POST", body: { expectedVersion: version },
+    });
+    expect((await restore(1)).status).toBe(409);
+    expect((await restore(removed.data.field.version, member.jar)).status).toBe(403);
+    expect((await restore(removed.data.field.version)).status).toBe(200);
+    expect(await value()).toBe(1200);
+    const required = await create({ name: "Code", fieldType: "text", required: true });
+    const route = await create({ name: "Type", fieldType: "single_select", options: [{ label: "Issue" }] });
+    const filter = await create({ name: "Filter", fieldType: "text" });
+    const before = await preview(route.id);
+    expect((await reqJson(h.app, admin.jar, base + "/planning", { method: "PUT", body: {
+      action: "form", name: "Intake", enabled: true, revision: 0, descriptionRequired: false, dueRequired: false,
+      fieldId: route.id, fieldVersion: route.version,
+    } })).status).toBe(200);
+    expect((await detach(route.id, before.guard)).status).toBe(409);
+    expect((await saveFilter(filter.id)).status).toBe(201);
+    for (const [field, reason] of [[required, "required"], [route, "form"], [filter, "filter"]] as const) {
+      const impact = await preview(field.id);
+      expect(impact.blockers).toEqual([reason]);
+      expect((await detach(field.id, impact.guard)).status).toBe(409);
+    }
+
+    const guarded = (id: string, guard: string, flag: string) => reqJson(h.app, admin.jar,
+      fields + "/" + id + "?expectedVersion=1&removalGuard=" + guard + "&" + flag + "=1", { method: "DELETE" });
+    const requiredImpact = await preview(required.id);
+    expect(requiredImpact.canUndoRequired).toBe(true);
+    expect((await guarded(required.id, requiredImpact.guard, "undoCreation")).status).toBe(200);
+    const expired = await create({ name: "Expired", fieldType: "text", required: true });
+    const recent = await preview(expired.id);
+    const normalNow = h.clock.now;
+    h.clock.now = () => new Date(normalNow().getTime() + 60_000);
+    try {
+      expect((await guarded(expired.id, recent.guard, "undoCreation")).status).toBe(409);
+    } finally { h.clock.now = normalNow; }
+    expect((await guarded(expired.id, recent.guard, "undoCreation")).status).toBe(200);
+    expect((await guarded(route.id, (await preview(route.id)).guard, "undoCreation")).status).toBe(409);
+
+    const old = await preview(filter.id);
+    const linked = old.filterViews[0]!;
+    const tabPath = base + "/views/" + linked.id;
+    const other = price.id + ":1200";
+    expect((await reqJson(h.app, admin.jar, tabPath, { method: "PATCH", body: {
+      expectedVersion: linked.version, filters: { cf: [filter.id + ":__empty__", other] },
+    } })).status).toBe(200);
+    expect((await guarded(filter.id, old.guard, "clearViewFilters")).status).toBe(409);
+    const fresh = await preview(filter.id);
+    denyViews = true;
+    expect((await preview(filter.id)).canClearFilters).toBe(false);
+    expect((await guarded(filter.id, fresh.guard, "clearViewFilters")).status).toBe(403);
+    denyViews = false;
+    expect((await guarded(filter.id, fresh.guard, "clearViewFilters")).status).toBe(200);
+    const views = await h.db.uow.run(repos => repos.projectViewTabs.listByProject(project.id));
+    expect(views[0]?.filters.cf).toEqual([other]);
+    expect(views[0]?.version).toBe(linked.version + 2);
+
+    // A delegated form writes on behalf of the submitter. The publisher
+    // cannot treat this value as their own trial after withdrawing the form.
+    const form = await reqJson<{ editor: { form: { token: string } } }>(h.app, admin.jar, base + "/planning");
+    const send = (key: string) => reqJson(h.app, member.jar, `/api/v1/workspaces/${workspaceId}/requests`, {
+      method: "POST", body: { token: form.data.editor.form.token, key, title: "Request", requestType: "Issue",
+        description: "Report", dueOn: null },
+    });
+    expect((await send("initial-request-182")).status).toBe(200);
+    const writer = await h.db.kysely.selectFrom("task_custom_field_values").select("updated_by")
+      .where("field_id", "=", route.id).executeTakeFirst();
+    expect(writer?.updated_by).toBe(member.userId);
+    expect((await preview(route.id)).level).toBe("shared");
+    const stop = () => reqJson(h.app, admin.jar, base + "/planning", {
+      method: "PUT", body: { action: "form", enabled: false, revision: 1 },
+    });
+    if (h.driver === "postgres") {
+      // Pause the request with its form lock held and start unpublishing.
+      // Count actual row-lock attempts so a retried deadlock cannot pass.
+      const uow = h.db.uow;
+      const run = uow.run.bind(uow);
+      let reached!: () => void, release!: () => void, beforeProjectLock!: () => void;
+      let saves = 0, submissions = 0;
+      const attempting = new Promise<void>(resolve => { beforeProjectLock = resolve; });
+      const locked = new Promise<void>(resolve => { reached = resolve; });
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      uow.run = fn => run(async repos => {
+        const lockProject = repos.projects.findByIdForUpdate.bind(repos.projects);
+        repos.projects.findByIdForUpdate = id => {
+          if (id === project.id) beforeProjectLock();
+          return lockProject(id);
+        };
+        const planning = repos.portfolios.planning.bind(repos.portfolios);
+        const savePlan = repos.portfolios.savePlan.bind(repos.portfolios);
+        repos.portfolios.planning = async (...args) => {
+          const rows = await planning(...args);
+          if (args[2] && args[1] === "form") { submissions++; reached(); await gate; }
+          return rows;
+        };
+        repos.portfolios.savePlan = args => { saves++; return savePlan(args); };
+        return fn(repos);
+      });
+      try {
+        const submission = send("concurrent-request-182");
+        await Promise.race([locked, submission.then(() => { throw new Error("missing form lock"); })]);
+        const unpublish = stop();
+        await Promise.race([attempting, unpublish.then(() => { throw new Error("missing project lock"); })]);
+        release();
+        expect((await Promise.all([submission, unpublish])).map(r => r.status)).toEqual([200, 200]);
+        expect([saves, submissions]).toEqual([1, 1]);
+      } finally { release(); uow.run = run; }
+    } else expect((await stop()).status).toBe(200);
+    expect(await preview(route.id)).toMatchObject({ blockers: [], level: "shared" });
   });
 
   it("supports CRUD, options cleanup, soft-delete/restore, reorder, and concurrency guards", async () => {
@@ -1279,6 +1459,8 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
       { method: "POST", body: { name: "ShouldDeny", fieldType: "text" } },
     );
     expect(deniedCreate.status).toBe(403);
+    expect((await reqJson(h.app, admin.jar, `/api/v1/projects/${projectId}/custom-fields/${cf.id}`,
+      { method: "DELETE" })).status).toBe(403);
 
     const deniedTaskWrite = await reqJson(
       h.app,

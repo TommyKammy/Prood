@@ -177,9 +177,12 @@ export const deleteCustomField = (
   projectId: ProjectId,
   fieldId: CustomFieldId,
   expectedVersion: number,
+  removalGuard: string,
+  flags: { clearViewFilters: boolean; undoCreation: boolean },
 ) =>
   apiRequest<CustomFieldDefinitionResponse>(
-    `/api/v1/projects/${encodeURIComponent(projectId)}/custom-fields/${encodeURIComponent(fieldId)}?expectedVersion=${expectedVersion}`,
+    `/api/v1/projects/${encodeURIComponent(projectId)}/custom-fields/${encodeURIComponent(fieldId)}?expectedVersion=${expectedVersion}&removalGuard=${encodeURIComponent(removalGuard)}` +
+      (flags.clearViewFilters ? "&clearViewFilters=1" : "") + (flags.undoCreation ? "&undoCreation=1" : ""),
     "DELETE",
   );
 

@@ -1,13 +1,34 @@
 import type { CustomFieldDefinitionDto as Field, ProjectViewLayoutDto, TaskDto } from "@prood/contracts";
 import { parseCustomColumns, type CustomFieldColumn, type CustomFieldId } from "@prood/domain";
-import { fieldHeader } from "./field-header.js";
-import { loadProjectMembersCached, peekProjectMembersCached } from "../task-api.js";
+import { fieldHeader, openFieldMenu } from "./field-header.js";
+import { listCustomFields, restoreCustomField, loadProjectMembersCached, peekProjectMembersCached } from "../task-api.js";
 import { customFieldLabel } from "../custom-field-label.js";
-import { confirmFieldDeletion, fieldDialog, fieldForm } from "../custom-field-editor.js";
+import { fieldUndoToast, removeProjectField } from "../custom-field-removal.js";
+import { fieldDialog, fieldForm } from "../custom-field-editor.js";
 import { el } from "../dom.js";
-import type { ListViewLocalState, TaskListViewOptions } from "./state.js";
+import { isListStateCurrent, type ListViewLocalState, type TaskListViewOptions } from "./state.js";
 
 const initialWidth = (field: Field) => field.fieldType === "text" || field.fieldType === "multi_select" ? 208 : 148;
+
+// Keep the strict parser for shared layouts. Repair old browser settings
+// one column at a time so a duplicated ID cannot hide unrelated columns.
+function personalColumns(key: string) {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(key) ?? "null");
+    const valid = parseCustomColumns(raw);
+    if (valid || !Array.isArray(raw)) return valid;
+    const unique = new Map<string, CustomFieldColumn>();
+    for (const item of raw) {
+      const col = parseCustomColumns([item])?.[0];
+      if (col && !unique.has(col.id)) unique.set(col.id, col);
+    }
+    const repaired = unique.size ? parseCustomColumns([...unique.values()]) : null;
+    if (repaired) {
+      try { localStorage.setItem(key, JSON.stringify(repaired)); } catch { /* read-only browser storage */ }
+    }
+    return repaired;
+  } catch { return null; }
+}
 
 export function listCustomColumns(opts: TaskListViewOptions, state: ListViewLocalState,
   emit: (patch: Partial<ProjectViewLayoutDto>) => void) {
@@ -15,9 +36,7 @@ export function listCustomColumns(opts: TaskListViewOptions, state: ListViewLoca
   const key = "prood:field-columns:" + (opts.fieldViewKey ?? project.id);
   const fields = (opts.customFields ?? []).filter(f => !f.deletedAt && f.projectId === project.id);
   const byId = new Map(fields.map(f => [f.id, f]));
-  let local: CustomFieldColumn[] | null = null;
-  try { local = parseCustomColumns(JSON.parse(localStorage.getItem(key) ?? "null")); }
-  catch { /* A shared view is still usable when storage is unavailable. */ }
+  const local = personalColumns(key);
   const selected = local ?? opts.layout?.customColumns;
   const shown = (selected ?? []).flatMap(col => {
     const field = byId.get(col.id);
@@ -63,15 +82,51 @@ export function listCustomColumns(opts: TaskListViewOptions, state: ListViewLoca
   const hide = (field: Field) => applyPersonal(current().filter(c => c.id !== field.id), "[data-cf-columns]");
   const show = (field: Field) => applyPersonal([...current(), { id: field.id, width: initialWidth(field) }],
     `[data-cf-menu-toggle="${field.id}"]`);
-  function remove(field: Field) {
-    if (!manage) return;
-    const dialog = confirmFieldDeletion(project, field, t, () => {
-      if (sorted?.id === field.id) state.fieldSort = undefined;
+  state.removeField = manage ? remove : undefined;
+  state.hasPendingPaneField = opts.hasPendingPaneField;
+  function undo(field: Field, clearedFilters = false, onRestore?: (field: Field) => void) {
+    state.fieldToast?.remove();
+    state.fieldToast = fieldUndoToast(field, t, {
+      clearedFilters,
+      remove: added => { if (isListStateCurrent(state)) state.removeField?.(added, true); },
+      restored: restored => {
+        if (!isListStateCurrent(state)) return;
+        onRestore?.(restored);
+        // Applying other column edits while detached may have dropped
+        // this column. Merge it back without reverting those edits.
+        const index = shown.findIndex(c => c.field.id === restored.id);
+        const latest = personalColumns(key);
+        if (index >= 0 && latest && !latest.some(c => c.id === restored.id)) {
+          latest.splice(index, 0, { id: restored.id, width: shown[index]!.width });
+          try { localStorage.setItem(key, JSON.stringify(latest)); }
+          catch { state.errorText = t("cf.storage"); }
+        }
+        void opts.onRefresh?.();
+      },
+      dismiss: toast => { if (state.fieldToast === toast) state.fieldToast = undefined; },
+    });
+    state.rerenderLatest?.();
+  }
+  function remove(field: Field, undoCreation = false, manager?: {
+    detached: () => void; restored: (field: Field) => void; hide: () => void;
+  }) {
+    if (!manage || !isListStateCurrent(state)) return;
+    const dialog = removeProjectField(project, field, t, (removed, cleared) => {
+      if (!isListStateCurrent(state)) return;
+      if (state.fieldSort?.id === field.id) state.fieldSort = undefined;
+      state.createCustomFieldDrafts.delete(field.id);
+      for (const cell of state.customCellDrafts.keys()) {
+        if (cell.endsWith(":" + field.id)) state.customCellDrafts.delete(cell);
+      }
+      manager?.detached();
+      undo(removed, cleared, manager?.restored);
+      if (cleared) opts.onViewFiltersCleared?.();
       const filters = opts.filters;
       const cf = filters?.cf?.filter(token => !token.startsWith(field.id + ":"));
       if (filters && cf && cf.length !== filters.cf?.length) opts.onFiltersChange?.({ ...filters, cf });
       else void opts.onRefresh?.();
-    }, () => hide(field));
+    }, { undoCreation, hide: shown.some(c => c.field.id === field.id)
+      ? manager?.hide ?? (() => hide(field)) : undefined });
     dialog.addEventListener("close", () => {
       if (state.fieldDialog === dialog) state.fieldDialog = undefined;
     });
@@ -79,11 +134,42 @@ export function listCustomColumns(opts: TaskListViewOptions, state: ListViewLoca
   }
   function open(focus?: CustomFieldId) {
     const box = fieldDialog(t("cf.columns"), () => {
-      if (state.fieldDialog === box.dialog) state.fieldDialog = undefined;
+      if (state.fieldManager === box.dialog) state.fieldManager = undefined;
+      if (state.fieldToast?.parentNode === box.dialog) state.rerenderLatest?.();
     });
-    state.fieldDialog = box.dialog;
+    state.fieldManager = box.dialog;
     box.close.setAttribute("aria-label", t("action.close"));
     const draft = current();
+    const original = JSON.stringify(draft);
+    const available = [...fields];
+    function detachFromManager(field: Field) {
+      if (JSON.stringify(draft) === original) {
+        box.dialog.close();
+        remove(field);
+        return;
+      }
+      // Keep unrelated personal edits in the open manager, even if the
+      // project action is cancelled, blocked, or undone.
+      const index = draft.findIndex(c => c.id === field.id);
+      const prior = draft[index];
+      remove(field, false, {
+        detached: () => {
+          available.splice(available.indexOf(field), 1);
+          if (prior) draft.splice(index, 1);
+          configure();
+        },
+        restored: restored => {
+          if (!box.dialog.open) return;
+          available.push(restored);
+          if (prior) draft.splice(index, 0, prior);
+          configure(restored.id);
+        },
+        hide: () => {
+          if (prior) draft.splice(index, 1);
+          configure(field.id);
+        },
+      });
+    }
     const notice = el("div", { cls: "prood-auth-feedback", attrs: { role: "alert" } });
     const save = (action: "personal" | "reset" | "share", added?: Field) => {
       if (!box.dialog.open) return;
@@ -93,7 +179,11 @@ export function listCustomColumns(opts: TaskListViewOptions, state: ListViewLoca
       } catch {
         notice.textContent = t("cf.storage");
         box.body.prepend(notice);
-        if (added) void opts.onRefresh?.();
+        if (added) {
+          box.busy(false);
+          box.body.querySelectorAll("fieldset, button").forEach(node => node.setAttribute("disabled", ""));
+          void opts.onRefresh?.();
+        }
         return;
       }
       box.dialog.close();
@@ -105,10 +195,13 @@ export function listCustomColumns(opts: TaskListViewOptions, state: ListViewLoca
     function editor(field?: Field) {
       if (!manage) return;
       box.heading.textContent = field ? t("cf.edit") : t("cf.add");
+      box.dialog.setAttribute("aria-label", box.heading.textContent);
       box.body.replaceChildren(fieldForm({
         project, field, t, busy: box.busy, cancel: () => focus ? box.dialog.close() : configure(field?.id),
         saved: updated => {
           if (!field) {
+            if (!box.dialog.open || !isListStateCurrent(state)) return;
+            undo(updated);
             draft.push({ id: updated.id, width: initialWidth(updated) });
             save("personal", updated);
           } else {
@@ -121,7 +214,8 @@ export function listCustomColumns(opts: TaskListViewOptions, state: ListViewLoca
     }
     function configure(target?: CustomFieldId) {
       box.heading.textContent = t("cf.columns");
-      const sortedFields = [...fields].sort((a, b) => {
+      box.dialog.setAttribute("aria-label", box.heading.textContent);
+      const sortedFields = [...available].sort((a, b) => {
         const rank = (f: Field) => { const n = draft.findIndex(c => c.id === f.id); return n < 0 ? Infinity : n; };
         return rank(a) - rank(b);
       });
@@ -162,10 +256,21 @@ export function listCustomColumns(opts: TaskListViewOptions, state: ListViewLoca
             save("personal");
           } },
         }));
-        if (manage) row.append(el("button", {
-          cls: "prood-btn-secondary prood-btn-compact", text: t("cf.edit"),
-          attrs: { "data-cf-edit": field.id }, on: { click: () => editor(field) },
-        }));
+        const more = el("button", { cls: "prood-icon-btn prood-cf-more", text: "⋯", attrs: {
+          "data-cf-more": field.id, "aria-haspopup": "menu", "aria-expanded": "false",
+          "aria-label": t("cf.actions", { name: field.name }),
+        } });
+        more.onclick = () => openFieldMenu(more, field, t, {
+          visible: !!col,
+          toggle: () => {
+            if (col) draft.splice(i, 1);
+            else draft.push({ id: field.id, width: initialWidth(field) });
+            save("personal");
+          },
+          edit: manage ? () => editor(field) : undefined,
+          remove: manage ? () => detachFromManager(field) : undefined,
+        });
+        row.append(more);
         list.append(row);
       }
       const add = el("button", { cls: "prood-btn-secondary", text: "+ " + t("cf.add"),
@@ -179,23 +284,85 @@ export function listCustomColumns(opts: TaskListViewOptions, state: ListViewLoca
       }));
       buttons.append(el("button", { cls: "prood-btn-primary", text: t("cf.apply"),
         attrs: { "data-cf-apply": true }, on: { click: () => save("personal") } }));
-      box.body.replaceChildren(el("small", { text: t("cf.private") }), notice, list, buttons);
-      if (manage) box.body.prepend(add);
-      appendSettingsLink();
-      if (!fields.length) list.append(el("p", { text: t("cf.noFields") }));
+      box.body.replaceChildren(el("div", { cls: "prood-cf-scope" },
+        el("strong", { text: t("cf.personal") }), el("small", { text: t("cf.private") })), notice, list, buttons);
+      if (manage) box.body.prepend(el("div", { cls: "prood-cf-scope" },
+        el("strong", { text: t("cf.everyone") }), add, removedButton()));
+      if (!available.length) list.append(el("p", { text: t("cf.noFields") }));
       if (target) list.querySelector<HTMLInputElement>(`[data-cf-show="${target}"]`)?.focus();
     }
-    function appendSettingsLink() {
-      if (!manage || !opts.onFieldSettings) return;
-      box.body.append(el("button", {
-        cls: "prood-list-tool", text: t("cf.gotoRestore"), attrs: { "data-cf-settings": true },
-        on: { click: () => { box.dialog.close(); opts.onFieldSettings?.(); } },
-      }));
+    function removedButton() {
+      const button = el("button", { cls: "prood-btn-secondary", text: t("settings.customFieldsDeletedSection"),
+        attrs: { "data-cf-removed": true } });
+      button.onclick = async () => {
+        button.disabled = true;
+        const result = await listCustomFields(project.id, true);
+        if (!box.dialog.open || !button.isConnected) return;
+        button.disabled = false;
+        if (!result.ok) {
+          notice.textContent = t(result.messageKey as never);
+          box.body.prepend(notice);
+          return;
+        }
+        const removed = result.data.fields.filter(f => f.deletedAt && f.projectId === project.id)
+          .sort((a, b) => b.deletedAt!.localeCompare(a.deletedAt!));
+        box.heading.textContent = t("settings.customFieldsDeletedSection");
+        box.dialog.setAttribute("aria-label", box.heading.textContent);
+        const back = el("button", { cls: "prood-list-tool", text: "← " + t("cf.columns"),
+          attrs: { "data-cf-back": true }, on: { click: () => configure() } });
+        const list = el("div", { cls: "prood-cf-choices" });
+        notice.textContent = "";
+        box.body.replaceChildren(back, el("small", { text: t("cf.restoreHint") }), notice, list);
+        if (!removed.length) list.append(el("p", { text: t("cf.noneRemoved") }));
+        for (const field of removed) {
+          const restore = el("button", { cls: "prood-btn-secondary prood-btn-compact",
+            text: t("settings.customFieldsRestore"), attrs: { "data-cf-restore": field.id } });
+          restore.onclick = async () => {
+            box.busy(true);
+            back.disabled = true;
+            list.inert = true;
+            const res = await restoreCustomField(project.id, field.id, field.version);
+            if (!box.dialog.open) return;
+            if (!res.ok) {
+              notice.textContent = t(res.messageKey as never);
+              box.busy(false);
+              back.disabled = false;
+              list.inert = false;
+              restore.focus();
+              return;
+            }
+            if (state.fieldToast?.dataset.cfFieldToast === field.id) {
+              state.fieldToast.remove();
+              state.fieldToast = undefined;
+            }
+            // The manager may predate a removal in another tab. Rebase
+            // unchanged preferences and insert the restored ID at most once.
+            const latest = personalColumns(key) ?? opts.layout?.customColumns ?? [];
+            const active = new Set(result.data.fields.filter(f => !f.deletedAt).map(f => f.id));
+            active.add(field.id);
+            const base = JSON.stringify(draft) === original ? latest : draft;
+            const next = base.filter(c => active.has(c.id));
+            if (!next.some(c => c.id === field.id)) {
+              const index = latest.findIndex(c => c.id === field.id);
+              const prior = latest[index];
+              next.splice(prior ? index : next.length, 0, prior ?? { id: field.id, width: initialWidth(field) });
+            }
+            draft.splice(0, draft.length, ...next);
+            save("personal", res.data.field);
+          };
+          const date = new Date(field.deletedAt!).toLocaleDateString(opts.i18n.getLocale());
+          list.append(el("div", { cls: "prood-cf-choice", attrs: { "data-cf-deleted-row": field.id } },
+            el("span", { text: field.name }), el("small", { cls: "prood-muted", text: date }), restore));
+        }
+        back.focus();
+      };
+      return button;
     }
     if (focus && manage) editor(byId.get(focus));
     else if (!fields.length && manage) {
       editor();
-      appendSettingsLink();
+      box.body.prepend(el("div", { cls: "prood-cf-scope" },
+        el("strong", { text: t("cf.everyone") }), removedButton()));
     } else configure(focus);
   }
   const header = (field: Field, width: number) => {

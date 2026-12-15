@@ -134,6 +134,14 @@ function viewKindSupportsTaskFilters(viewKind: ProjectViewKind): boolean {
   );
 }
 
+// View writes and field removals both hold the project lock. A stale browser
+// must not reintroduce a saved filter after the referenced field was removed.
+async function validFieldFilters(repos: TransactionRepositories, projectId: ProjectId, filters: ProjectViewTabFilterDto) {
+  if (!filters.cf?.length) return true;
+  const active = new Set((await repos.customFields.listDefinitionsByProject(projectId)).map(f => String(f.id)));
+  return filters.cf.every(token => active.has(token.slice(0, token.indexOf(":"))));
+}
+
 function hasNonEmptyViewTabFilters(filters: ProjectViewTabFilterDto): boolean {
   return (
     (filters.status !== undefined && filters.status.length > 0) ||
@@ -822,6 +830,7 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
               }
             }
 
+            if (!await validFieldFilters(repos, projectId, filters)) return fail(400, "VALIDATION_ERROR", "error.validation");
             const existingTabs =
               await repos.projectViewTabs.listByProject(projectId);
             if (existingTabs.length >= MAX_PROJECT_VIEW_TABS) {
@@ -1008,6 +1017,7 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
             currentVersion: existing.version,
           });
         }
+        if (filters && !await validFieldFilters(repos, projectId, filters)) return fail(400, "VALIDATION_ERROR", "error.validation");
         const effectiveViewKind: ProjectViewKind =
           (input.viewKind as ProjectViewKind | undefined) ?? existing.viewKind;
         const effectiveFilters: ProjectViewTabFilterDto =

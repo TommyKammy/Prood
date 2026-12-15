@@ -282,7 +282,11 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     onOpenShortcuts: opts.onOpenShortcuts,
   });
   container.append(toolbar);
-  if (state.fieldToast) container.append(state.fieldToast);
+  if (state.fieldToast) {
+    const owner = state.fieldManager?.open && state.fieldToast.hasAttribute("data-cf-field-toast")
+      ? state.fieldManager : container;
+    owner.append(state.fieldToast);
+  }
   if (state.csvError) {
     container.appendChild(
       el("p", {

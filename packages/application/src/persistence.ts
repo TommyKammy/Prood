@@ -3427,6 +3427,7 @@ export interface TaskCustomFieldValueRecord {
 }
 
 export interface UpsertTaskCustomFieldValueInput {
+  readonly updatedBy: UserId | null;
   readonly taskId: TaskPublicId;
   readonly fieldId: CustomFieldId;
   readonly workspaceId: WorkspaceId;
@@ -3497,9 +3498,10 @@ export interface CustomFieldRepository {
     orderedIds: readonly CustomFieldId[],
     updatedAt: string,
   ): Promise<CustomFieldDefinitionRecord[]>;
+  wasCreatedBy(fieldId: CustomFieldId, userId: UserId, since: string): Promise<boolean>;
   listFieldUsage(
     projectId: ProjectId, fieldId: CustomFieldId,
-  ): Promise<Array<{ id: TaskPublicId; version: number }>>;
+  ): Promise<Array<{ id: TaskPublicId; version: number; updatedBy: UserId | null }>>;
   listValuesByTaskIds(
     taskIds: readonly TaskPublicId[],
   ): Promise<TaskCustomFieldValueRecord[]>;

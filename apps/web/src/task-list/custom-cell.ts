@@ -17,6 +17,8 @@ export interface CellDraft {
   conflict?: boolean;
   latest?: Value | null;
   reviewVersion?: number;
+  reviewing?: boolean;
+  save?: () => Promise<boolean>;
 }
 
 function display(def: Field, value: Value | null, t: I18nInstance["t"]) {
@@ -174,7 +176,7 @@ export function customCell(opts: TaskListViewOptions, state: ListViewLocalState,
       draft.error = undefined;
       redraw();
       if (next !== undefined) navigate(next);
-      void run(async () => {
+      return run(async () => {
         const result = await setTaskCustomFieldValues(task.id, {
           values: { [def.id]: draft.value }, expectedTaskVersion: draft.base,
         });
@@ -213,6 +215,10 @@ export function customCell(opts: TaskListViewOptions, state: ListViewLocalState,
         return { ok: true };
       }, false);
     }
+    draft.save = async () => {
+      const accepted = await commit();
+      return !!accepted && draft.saved !== undefined;
+    };
     if (kind === "multi_select") {
       const chosen = new Set(Array.isArray(draft.value) ? draft.value : []);
       for (const option of def.options.filter(o => !o.archived || chosen.has(o.id))) {
@@ -283,20 +289,26 @@ export function customCell(opts: TaskListViewOptions, state: ListViewLocalState,
       if (draft.error) wrap.append(el("small", { attrs: { role: "alert" }, text: draft.error }));
       if (draft.definition === def.version && draft.conflict) {
         wrap.append(el("button", { cls: "prood-btn-secondary prood-btn-compact", text: t("cf.review"),
-          attrs: { "data-cf-review": true }, on: { click: async () => {
+          disabled: draft.reviewing, attrs: { "data-cf-review": true }, on: { click: async () => {
+            if (draft.reviewing || !inPlace()) return;
+            draft.reviewing = true;
+            draft.reviewVersion = undefined;
+            editor(draft);
             const res = await getTask(task.id);
-            if (!inPlace()) return;
+            // An SSE refresh can replace the cell while the review is in flight.
+            // The draft owns the response until it is discarded or superseded.
+            if (!isListStateCurrent(state) || drafts.get(key) !== draft) return;
+            draft.reviewing = false;
             if (!res.ok && res.status !== 403 && res.status !== 404) {
               draft.error = t(res.messageKey as MessageKey);
-              editor(draft);
-              return;
-            }
-            if (!res.ok || res.data.task.effectiveProjectId !== def.projectId) {
+            } else if (!res.ok || res.data.task.effectiveProjectId !== def.projectId) {
               drafts.delete(key); void opts.onRefresh?.(); return;
+            } else {
+              draft.latest = res.data.task.customFields?.[def.id] ?? null;
+              draft.reviewVersion = res.data.task.version;
             }
-            draft.latest = res.data.task.customFields?.[def.id] ?? null;
-            draft.reviewVersion = res.data.task.version;
-            editor(draft);
+            if (active()) editor(draft);
+            else state.rerenderLatest?.();
           } } }));
         if (draft.reviewVersion) wrap.append(t("cf.latest"), display(def, draft.latest ?? null, t));
       }

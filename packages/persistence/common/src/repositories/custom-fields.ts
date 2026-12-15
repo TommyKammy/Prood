@@ -435,18 +435,35 @@ export function createCustomFieldRepositories(ctx: KyselyRepoContext): {
       return this.listDefinitionsByProject(projectId);
     },
 
+    async wasCreatedBy(fieldId, userId, since) {
+      // The creation event commits with the definition. Fail closed if it
+      // has already been pruned, or this is a migrated definition.
+      const event = await runQuery(
+        () => executor.selectFrom("outbox_events").select("id")
+          .where("event_type", "=", "project.custom_field.created")
+          .where("target_type", "=", "project")
+          .where("target_id", "=", fieldId)
+          .where("actor_user_id", "=", userId)
+          .where("outcome", "=", "succeeded")
+          .where("occurred_at", ">=", since)
+          .executeTakeFirst(),
+        mapError, assertActive,
+      );
+      return !!event;
+    },
+
     async listFieldUsage(projectId, fieldId) {
       const rows = await runQuery(
         () => executor.selectFrom("task_custom_field_values as v")
           .innerJoin("tasks as t", "t.id", "v.task_id")
-          .select(["t.id", "t.version"])
+          .select(["t.id", "t.version", "v.updated_by"])
           .where("v.project_id", "=", projectId)
           .where("v.field_id", "=", fieldId)
           .where("t.deleted_at", "is", null)
           .execute(),
         mapError, assertActive,
       );
-      return rows.map(row => ({ id: row.id as TaskPublicId, version: row.version }));
+      return rows.map(row => ({ id: row.id as TaskPublicId, version: row.version, updatedBy: row.updated_by as UserId | null }));
     },
 
     async listValuesByTaskIds(
@@ -503,6 +520,7 @@ export function createCustomFieldRepositories(ctx: KyselyRepoContext): {
               option_id: input.optionId,
               multi_option_ids_json: multiJson,
               updated_at: input.updatedAt,
+              updated_by: input.updatedBy,
             })
             .onConflict((oc) =>
               oc.columns(["task_id", "field_id"]).doUpdateSet({
@@ -516,6 +534,7 @@ export function createCustomFieldRepositories(ctx: KyselyRepoContext): {
                 option_id: input.optionId,
                 multi_option_ids_json: multiJson,
                 updated_at: input.updatedAt,
+                updated_by: input.updatedBy,
               }),
             )
             .returningAll()

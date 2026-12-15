@@ -1,7 +1,8 @@
 import type { CustomFieldDefinitionDto, ProjectDto } from "@prood/contracts";
 import type { UserId } from "@prood/domain";
 import { alertBanner, el } from "./dom.js";
-import { confirmFieldDeletion, fieldDialog, fieldDraft, fieldForm } from "./custom-field-editor.js";
+import { fieldUndoToast, removeProjectField } from "./custom-field-removal.js";
+import { fieldDialog, fieldDraft, fieldForm } from "./custom-field-editor.js";
 import type { I18nInstance } from "./i18n/messages.js";
 import { captureFocusState, restoreFocusState } from "./realtime.js";
 import {
@@ -15,9 +16,10 @@ export interface CustomFieldsSettingsSectionOptions {
   userId?: UserId;
   i18n: I18nInstance;
   canManage: boolean;
-  onChanged?: () => void;
+  onChanged?: (clearedFilters?: boolean) => void;
 }
 
+let pendingUndo: { key: string; toast: HTMLElement } | undefined;
 const createDraftByKey = new Map<string, ReturnType<typeof fieldDraft>>();
 
 /**
@@ -47,11 +49,24 @@ export function renderCustomFieldsSettingsSection(
     createDraftByKey.delete(draftKey);
   }
   let draft = createDraftByKey.get(draftKey) ?? fieldDraft();
-  const changed = () => {
+  const changed = (clearedFilters = false) => {
     void reload();
-    onChanged?.();
+    onChanged?.(clearedFilters);
   };
 
+  function offerUndo(field: CustomFieldDefinitionDto, clearedFilters = false) {
+    pendingUndo?.toast.remove();
+    const toast = fieldUndoToast(field, t, {
+      clearedFilters, remove: added => remove(added, true), restored: () => changed(),
+      dismiss: current => { if (pendingUndo?.toast === current) pendingUndo = undefined; },
+    });
+    pendingUndo = { key: draftKey, toast };
+    container.append(toast);
+    changed(clearedFilters);
+  }
+  function remove(field: CustomFieldDefinitionDto, undoCreation = false) {
+    removeProjectField(project, field, t, offerUndo, { undoCreation });
+  }
   container.addEventListener("compositionstart", () => {
     isComposing = true;
   });
@@ -192,9 +207,9 @@ export function renderCustomFieldsSettingsSection(
                 } },
               }),
               el("button", {
-                cls: "prood-btn-secondary prood-btn-compact prood-btn-danger", disabled: busy,
+                cls: "prood-btn-secondary prood-btn-compact", disabled: busy,
                 attrs: { "data-cf-delete": field.id }, text: t("settings.customFieldsDelete"),
-                on: { click: () => confirmFieldDeletion(project, field, t, changed) },
+                on: { click: () => remove(field) },
               }),
             )
           : null;
@@ -235,11 +250,11 @@ export function renderCustomFieldsSettingsSection(
       nodes.push(fieldForm({
         project, t, draft, disabled: busy || !loaded,
         onInput: () => createDraftByKey.set(draftKey, draft),
-        saved: () => {
+        saved: field => {
           draft = fieldDraft();
           createDraftByKey.delete(draftKey);
           paint();
-          changed();
+          offerUndo(field);
         },
       }));
     }
@@ -287,6 +302,10 @@ export function renderCustomFieldsSettingsSection(
                     paint();
                     return;
                   }
+                  if (pendingUndo?.key === draftKey && pendingUndo.toast.dataset.cfFieldToast === field.id) {
+                    pendingUndo.toast.remove();
+                    pendingUndo = undefined;
+                  }
                   await reload();
                   onChanged?.();
                 },
@@ -298,6 +317,7 @@ export function renderCustomFieldsSettingsSection(
       nodes.push(delSection);
     }
 
+    if (canManage && pendingUndo?.key === draftKey) nodes.push(pendingUndo.toast);
     container.replaceChildren(
       ...nodes.filter((n): n is Node => n !== null && n !== undefined),
     );

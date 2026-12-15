@@ -764,6 +764,7 @@ describe("@prood/server Web-Standard app", () => {
             softDeleteDefinition: async () => ({ kind: "not_found" }),
             restoreDefinition: async () => ({ kind: "not_found" }),
             reorderDefinitions: async () => [],
+            wasCreatedBy: async () => false,
             listFieldUsage: async () => [],
             listValuesByTaskIds: async () => [],
             upsertTaskFieldValue: async () => {

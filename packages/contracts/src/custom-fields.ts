@@ -81,6 +81,16 @@ export interface CustomFieldDefinitionResponse {
 export interface CustomFieldDefinitionListResponse {
   /** Returned only for an authorized, explicitly requested deletion preview. */
   usage?: { fieldId: CustomFieldId; visibleTasks: number };
+  removal?: {
+    level: "unused" | "personal" | "shared";
+    sharedColumn: boolean;
+    canUndoRequired: boolean;
+    filterViews: { id: string; name: string; version: number }[];
+    canClearFilters: boolean;
+    blockers: ("required" | "form" | "filter")[];
+    /** Binds confirmation to the exact usage reviewed, without exposing task or editor IDs. */
+    guard: string;
+  };
   contractVersion: typeof CONTRACT_VERSION;
   projectId: ProjectId;
   fields: CustomFieldDefinitionDto[];

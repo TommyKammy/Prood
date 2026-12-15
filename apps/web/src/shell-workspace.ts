@@ -1438,8 +1438,9 @@ export class ShellWorkspaceRuntime {
                 void this.handleCreateProjectTemplateFromActive(),
               onDeleteProjectTemplate: (id, expectedVersion) =>
                 void this.handleDeleteProjectTemplate(id, expectedVersion),
-              onCustomFieldsChanged: () => {
-                if (activeProject) {
+              onCustomFieldsChanged: (clearedFilters) => {
+                if (activeProject && this.activeProjectId === activeProject.id) {
+                  if (clearedFilters) void this.reloadViewTabs(true);
                   void listCustomFields(activeProject.id).then((res) => {
                     if (
                       res.ok &&
@@ -1621,11 +1622,9 @@ export class ShellWorkspaceRuntime {
         } else if (activeProject && this.renderTaskListFn) {
           content.appendChild(
             this.renderTaskListFn({
-              onFieldSettings: () => {
-                this.settingsCategory = "fields";
-                this.switchView("settings");
-              },
               fieldViewKey: [user.id, activeProject.id, viewKey].join(":"),
+              hasPendingPaneField: id => !!this.taskPane?.hasPendingField(id),
+              onViewFiltersCleared: () => { this.viewTabsLoadedFor = null; },
               canManageFields: (this.activeDevSettings?.canManage ??
                 (activeMembership?.role === "admin" || activeProject.myRole === "admin")) &&
                 !activeProject.archivedAt && !activeProject.deletedAt,
@@ -3931,6 +3930,19 @@ export class ShellWorkspaceRuntime {
             shouldReload = true;
           }
         }
+      }
+    }
+
+    // A different tab can detach a field while a personal filter or bookmarked
+    // URL still references it. Only drop stale tokens after a successful field read.
+    if (!shouldReload && useFilter && tasksRes && !tasksRes.ok && tasksRes.status === 400 &&
+        customFieldsRes.ok && this.taskFilters.cf?.length) {
+      const active = new Set<string>(this.customFields.map(field => field.id));
+      const cf = this.taskFilters.cf.filter(token => active.has(token.split(":")[0]!));
+      if (cf.length !== this.taskFilters.cf.length) {
+        this.taskFilters = { ...this.taskFilters, cf };
+        this.syncUrlState();
+        shouldReload = true;
       }
     }
 

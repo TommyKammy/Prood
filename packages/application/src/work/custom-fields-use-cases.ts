@@ -31,8 +31,10 @@ import {
 } from "@prood/domain";
 import type {
   CustomFieldDefinitionRecord,
+  ProjectRecord,
   TransactionRepositories,
 } from "../persistence.js";
+import type { Publication } from "./planning.js";
 import { hydrateTasksCustomFieldsInTx, resolveActorProjectContext } from "../work-helpers.js";
 import {
   fail,
@@ -160,6 +162,7 @@ export async function applyTaskCustomFieldsInTx(
     readonly workspaceId: WorkspaceId;
     readonly projectId: ProjectId;
     readonly taskId: TaskPublicId;
+    readonly updatedBy: UserId | null;
     readonly values: unknown;
     readonly enforceAllRequired: boolean;
     readonly nowIso: string;
@@ -300,6 +303,7 @@ export async function applyTaskCustomFieldsInTx(
         fieldId: mutation.fieldId,
         workspaceId,
         projectId,
+        updatedBy: input.updatedBy,
         textValue: mutation.textValue,
         numberValue: mutation.numberValue,
         dateValue: mutation.dateValue,
@@ -488,6 +492,37 @@ export async function resolveCustomFieldFiltersInTx(
   return { ok: true, resolved };
 }
 
+// Never infer that a field is empty from the viewer-scoped count. The guard is
+// recomputed under the project and field locks before a removal can commit.
+async function removalImpact(repos: TransactionRepositories, project: ProjectRecord,
+  field: CustomFieldDefinitionRecord, actor: AuditActorContext, now: Date) {
+  const tasks = await repos.customFields.listFieldUsage(project.id, field.id);
+  const tabs = await repos.projectViewTabs.listByProject(project.id);
+  const [config] = await repos.portfolios.planning([project.id], "form");
+  const publication = config?.content as Publication | undefined;
+  const blockers: NonNullable<CustomFieldDefinitionListResponse["removal"]>["blockers"] = [];
+  if (field.required) blockers.push("required");
+  if (publication?.form && publication.routing?.fieldId === field.id) blockers.push("form");
+  const affected = tabs.filter(tab => tab.filters.cf?.some(token => token.startsWith(field.id + ":")));
+  const filterViews = affected.map(({ id, name, version }) => ({ id, name, version }))
+    .sort((a, b) => a.id.localeCompare(b.id));
+  if (affected.length) blockers.push("filter");
+  const sharedColumn = tabs.some(tab => tab.layout.customColumns?.some(col => col.id === field.id));
+  const level = sharedColumn ? "shared" : tasks.length === 0 ? "unused"
+    : tasks.length === 1 && actor.userId && tasks[0]?.updatedBy === actor.userId ? "personal" : "shared";
+  // The toast lasts 12s. Allow for network latency, but never undo a later
+  // change, a dependency or a field created by someone else.
+  const age = now.getTime() - Date.parse(field.createdAt);
+  const canUndoRequired = field.required && field.version === 1 && age >= 0 && age <= 30_000 &&
+    level === "unused" && blockers.length === 1 && !!actor.userId &&
+    await repos.customFields.wasCreatedBy(field.id, actor.userId, field.createdAt);
+  const snapshot = [project.id, field.id, field.version, actor.userId, sharedColumn, blockers, filterViews,
+    tasks.sort((a, b) => a.id.localeCompare(b.id))];
+  const hash = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(snapshot)));
+  const guard = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
+  return { tasks, affected, removal: { level, sharedColumn, blockers, guard, filterViews, canUndoRequired } } as const;
+}
+
 /**
  * Builds Stage 5B custom-field definition and task-value use cases.
  */
@@ -505,6 +540,18 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
     fn: (repos: TransactionRepositories) => Promise<T>,
   ): Promise<T> {
     return deps.uow.runReadOnly ? deps.uow.runReadOnly(fn) : deps.uow.run(fn);
+  }
+
+  async function mayClearFilters(repos: TransactionRepositories, project: ProjectRecord, actor: AuditActorContext,
+    allowed: boolean, tabs: Awaited<ReturnType<typeof removalImpact>>["affected"]) {
+    for (const tab of tabs) {
+      const permission = await evaluateProjectAuthz(repos, actor, project, {
+        resourceType: "view_tab", resourceId: tab.id, resourceVersion: project.version,
+        action: "write", legacyAllowed: allowed,
+      });
+      if (!permission.allowed) return false;
+    }
+    return tabs.length > 0;
   }
 
   return {
@@ -530,6 +577,7 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
           { includeDeleted: params.includeDeleted },
         );
         let usage: CustomFieldDefinitionListResponse["usage"];
+        let removal: CustomFieldDefinitionListResponse["removal"];
         if (params.usageFor !== undefined) {
           const { project, role } = resolved;
           const context = await resolveActorProjectContext(repos, params.actor.userId, project);
@@ -543,7 +591,11 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
           if (!admin.allowed) return fail(403, "FORBIDDEN", "error.forbidden");
           const field = defs.find(def => def.id === params.usageFor && !def.deletedAt);
           if (!field) return fail(404, "NOT_FOUND", "error.notFound");
-          const tasks = await repos.customFields.listFieldUsage(project.id, field.id);
+          const impact = await removalImpact(repos, project, field, params.actor, deps.clock.now());
+          const { tasks } = impact;
+          removal = { ...impact.removal, canClearFilters: await mayClearFilters(
+            repos, project, params.actor, canWriteProjectTasks(role), impact.affected,
+          ) };
           let visibleTasks = 0;
           for (const task of tasks) {
             const access = await evaluateProjectAuthz(repos, params.actor, project, {
@@ -552,6 +604,7 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
             });
             if (access.allowed) visibleTasks++;
           }
+          if (visibleTasks !== tasks.length) removal = { ...removal, level: "shared" };
           usage = { fieldId: field.id, visibleTasks };
         }
         return {
@@ -559,7 +612,7 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
           data: {
             contractVersion: CONTRACT_VERSION,
             projectId: resolved.project.id,
-            ...(usage ? { usage } : {}),
+            ...(usage ? { usage, removal } : {}),
             fields: defs.map(toCustomFieldDefinitionDto),
           },
         };
@@ -934,6 +987,9 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
       projectId: string;
       fieldId: string;
       expectedVersion?: number;
+      removalGuard?: string;
+      undoCreation?: boolean;
+      clearViewFilters?: boolean;
     }): Promise<WorkUseCaseResult<CustomFieldDefinitionResponse>> {
       if (!isValidEntityId("cfd", params.fieldId)) {
         return fail(404, "NOT_FOUND", "error.notFound");
@@ -987,6 +1043,9 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
 
+        const locked = await repos.projects.findByIdForUpdate(project.id);
+        if (!locked || locked.deletedAt) return fail(404, "NOT_FOUND", "error.notFound");
+        if (locked.archivedAt) return fail(403, "FORBIDDEN", "error.forbidden");
         const existing = await repos.customFields.findDefinitionById(
           params.fieldId as CustomFieldId,
           { forUpdate: true },
@@ -995,7 +1054,25 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         const targetVersion = params.expectedVersion ?? existing.version;
-        const nowIso = deps.clock.now().toISOString();
+        if (existing.version !== targetVersion) {
+          return fail(409, "CONFLICT", "error.conflict", { currentVersion: existing.version });
+        }
+        const now = deps.clock.now();
+        const { removal, affected } = await removalImpact(repos, locked, existing, params.actor, now);
+        const reviewed = params.removalGuard === removal.guard && params.expectedVersion === existing.version;
+        const blocked = removal.blockers.some(reason => {
+          if (reason === "required") return !(reviewed && params.undoCreation && removal.canUndoRequired);
+          if (reason === "filter") return !(reviewed && params.clearViewFilters);
+          return true;
+        });
+        if (blocked || (params.removalGuard !== undefined
+          ? params.removalGuard !== removal.guard : removal.level !== "unused")) {
+          return fail(409, "CONFLICT", "cf.usageChanged");
+        }
+        if (affected.length && !await mayClearFilters(repos, locked, params.actor, canWriteProjectTasks(role), affected)) {
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        const nowIso = now.toISOString();
         const deleted = await repos.customFields.softDeleteDefinition(
           existing.id,
           targetVersion,
@@ -1010,6 +1087,26 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
               currentVersion: existing.version,
             }),
           );
+        }
+
+        // Remove only the reviewed tokens. A failed update rolls back the
+        // whole operation, including the field and earlier view events.
+        for (const tab of affected) {
+          const { cf = [], ...other } = tab.filters;
+          const remaining = cf.filter(token => !token.startsWith(existing.id + ":"));
+          const updated = await repos.projectViewTabs.updateWithVersion({
+            id: tab.id, expectedVersion: tab.version, updatedAt: nowIso,
+            filters: remaining.length ? { ...other, cf: remaining } : other,
+          });
+          if (!updated.ok) throw new RollbackWorkResultError(fail(409, "CONFLICT", "cf.usageChanged"));
+          await appendOutbox(repos, {
+            workspaceId: project.workspaceId, projectId: project.id,
+            eventType: "project.view_tab.updated", action: "project.view_tab.update",
+            outcome: "succeeded", actor: params.actor, targetType: "project_view_tab",
+            targetId: tab.id, reasonCode: null,
+            payload: { projectId: project.id, tabId: tab.id, name: tab.name, viewKind: tab.viewKind,
+              icon: tab.icon, position: tab.position, isDefault: tab.isDefault, tabVersion: updated.record.version },
+          });
         }
 
         await appendOutbox(repos, {
@@ -1099,6 +1196,7 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
 
+        if (lockedProject.archivedAt || lockedProject.deletedAt) return fail(403, "FORBIDDEN", "error.forbidden");
         const existing = await repos.customFields.findDefinitionById(
           params.fieldId as CustomFieldId,
           { forUpdate: true, includeDeleted: true },
@@ -1368,6 +1466,7 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
           workspaceId: task.workspaceId,
           projectId: effectiveProject.id,
           taskId: task.id,
+          updatedBy: params.actor.userId,
           values: rawValues,
           enforceAllRequired: false,
           nowIso,

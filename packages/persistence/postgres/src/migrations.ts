@@ -1875,4 +1875,11 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
       `CREATE INDEX investment_change_decider ON investment_workflows(change_decider)`,
     ],
   },
+  {
+    version: 56,
+    name: "0056_custom_field_value_editor",
+    statements: [
+      `ALTER TABLE task_custom_field_values ADD COLUMN updated_by TEXT`,
+    ],
+  },
 ];

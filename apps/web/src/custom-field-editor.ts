@@ -6,7 +6,7 @@ import {
 import { el } from "./dom.js";
 import type { I18nInstance, MessageKey } from "./i18n/messages.js";
 import { isImeComposing } from "./ime.js";
-import { createCustomField, updateCustomField, deleteCustomField, previewFieldDeletion } from "./task-api.js";
+import { createCustomField, updateCustomField } from "./task-api.js";
 
 type Field = CustomFieldDefinitionDto;
 type T = I18nInstance["t"];
@@ -168,39 +168,4 @@ export function fieldForm(args: {
     args.saved(res.data.field);
   };
   return form;
-}
-
-export function confirmFieldDeletion(project: ProjectDto, field: Field, t: T, done: () => void, hide?: () => void) {
-  const box = fieldDialog(t("cf.deletePrompt", { name: field.name }));
-  box.close.setAttribute("aria-label", t("action.cancel"));
-  const error = el("div", { attrs: { role: "alert" } });
-  const cancel = el("button", { cls: "prood-btn-secondary", text: t("action.cancel"), on: { click: () => box.dialog.close() } });
-  const impact = el("strong", { attrs: { "data-cf-impact": true, role: "status" }, text: t("auth.loading") });
-  const hideButton = hide ? el("button", { cls: "prood-btn-secondary", text: t("cf.hide"),
-    attrs: { "data-cf-hide-instead": true }, on: { click: () => { box.dialog.close(); hide(); } } }) : null;
-  const remove = el("button", { disabled: true, cls: "prood-btn-primary prood-btn-danger", text: t("settings.customFieldsDelete"),
-    attrs: { "data-cf-confirm-delete": field.id }, on: { click: async () => {
-      box.busy(true); remove.disabled = cancel.disabled = true;
-      if (hideButton) hideButton.disabled = true;
-      const res = await deleteCustomField(project.id, field.id, field.version);
-      if (res.ok) { box.dialog.close(); done(); return; }
-      box.busy(false); remove.disabled = cancel.disabled = false;
-      if (hideButton) hideButton.disabled = false;
-      error.textContent = t(res.messageKey as MessageKey);
-    } } });
-  box.body.append(el("p", { text: t("cf.deleted") }), impact, error,
-    el("div", { cls: "prood-cf-actions" }, cancel, hideButton, remove));
-  void previewFieldDeletion(project.id, field.id).then(result => {
-    if (!box.dialog.open) return;
-    if (!result.ok || result.data.usage?.fieldId !== field.id ||
-        !result.data.fields.some(f => f.id === field.id && f.version === field.version)) {
-      impact.textContent = "";
-      error.textContent = t(result.ok ? "cf.changed" : result.messageKey as MessageKey);
-      return;
-    }
-    impact.textContent = t("cf.impact", { count: result.data.usage.visibleTasks });
-    remove.disabled = false;
-  });
-  cancel.focus();
-  return box.dialog;
 }

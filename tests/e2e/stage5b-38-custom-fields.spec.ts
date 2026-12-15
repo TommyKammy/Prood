@@ -293,7 +293,28 @@ test("Phase 18 list creates, edits and retires options, persists seven columns a
   });
   expect(remote.status).toBe(200);
   await local.press("Enter");
-  await cell(text).locator("[data-cf-review]").click();
+  // Force the table to be replaced while the server returns the competing
+  // value. Resolving against the old cell must not lose the review.
+  let resumeReview!: () => void;
+  const reviewing = new Promise<void>(resolve => { resumeReview = resolve; });
+  await page.route("**" + taskPath, async route => {
+    await reviewing;
+    await route.continue();
+  });
+  try {
+    const review = cell(text).locator("[data-cf-review]");
+    const requested = page.waitForRequest(req => req.url().endsWith(taskPath) && req.method() === "GET");
+    await review.click();
+    await requested;
+    const oldCell = await cell(text).elementHandle();
+    await page.click("[data-cf-columns]");
+    await page.click("[data-cf-apply]");
+    await expect.poll(() => oldCell!.evaluate(node => node.isConnected)).toBe(false);
+    await expect(review).toBeDisabled();
+  } finally {
+    resumeReview();
+    await page.unrouteAll({ behavior: "wait" });
+  }
   await expect(local).toHaveValue("手元の案");
   await expect(cell(text)).toContainText("Other tab");
   await cell(text).locator("[data-cf-retry]").click();
@@ -372,7 +393,13 @@ test("Phase 18 shares columns only explicitly and restores a hidden field after 
   await page.click('[data-settings-category="fields"]');
   await page.click("[data-cf-delete]");
   await expect(page.locator("[data-cf-confirm-delete]")).toBeVisible();
+  await expect(page.locator("[data-cf-review=shared]")).toBeVisible();
   await page.keyboard.press("Escape");
+  await page.click("[data-cf-delete]");
+  await page.click("[data-cf-confirm-delete]");
+  await expect(page.locator("[data-cf-restore]")).toBeVisible();
+  await page.click("[data-cf-field-undo]");
+  await expect(page.locator("[data-cf-def-row]")).toContainText("Client");
   await page.click("[data-cf-delete]");
   await page.click("[data-cf-confirm-delete]");
   await page.click("[data-cf-restore]");
@@ -503,6 +530,7 @@ test("Phase 18.1 price column hides cleanly, resizes, sorts, clears with Undo an
   await page.fill("[data-filter-cf-value]", "1200");
   await page.click("[data-list-apply]");
   await expect(titles).toHaveText(["連続入力 1"]);
+  const filteredUrl = page.url();
   await menu("delete");
   await expect(page.locator("[data-cf-impact]")).toContainText("3件");
   await expect(page.locator("[data-cf-confirm-delete]")).toBeEnabled();
@@ -512,15 +540,293 @@ test("Phase 18.1 price column hides cleanly, resizes, sorts, clears with Undo an
   await menu("delete");
   await page.click("[data-cf-confirm-delete]");
   await expect(titles).toHaveCount(4);
+  await page.goto(filteredUrl);
+  await expect(titles).toHaveCount(4);
   await expect(header).toHaveCount(0);
   await page.click("[data-cf-columns]");
-  await page.click("[data-cf-settings]");
+  await page.click("[data-cf-removed]");
   await page.click(`[data-cf-restore="${price}"]`);
-  await expect(page.locator(`[data-cf-def-row="${price}"]`)).toBeVisible();
+  await expect(value).toContainText("1200");
   await page.goto(url);
   await expect(value).toContainText("1200");
   await expect(page.locator("[data-task-cf-badge]")).toHaveCount(0);
   expect(pageErrors).toEqual([]);
   expect(cspViolations).toEqual([]);
+  await page.close();
+});
+
+test("Phase 18.2 detaches from the hidden row and restores values from the same dialog", async () => {
+  const page = await adminContext.newPage();
+  await trackPage(page);
+  expect((await api(server.baseURL, "/api/v1/me/preferences", {
+    jar: adminJar, method: "PATCH", json: { locale: "ja" },
+  })).status).toBe(200);
+  const target = await createProject(server, adminJar, workspaceId, "Field management", "workspace");
+  const fields = `/api/v1/projects/${target.id}/custom-fields`;
+  const price = (await api<CustomFieldDefinitionResponse>(server.baseURL, fields, {
+    method: "POST", jar: adminJar, json: { name: "価格", fieldType: "number" },
+  })).data.field;
+  const task = await createTask(server, adminJar, target.id, {
+    title: "連続入力 1", customFields: { [price.id]: 1200 },
+  });
+  const required = (await api<CustomFieldDefinitionResponse>(server.baseURL, fields, {
+    method: "POST", jar: adminJar, json: { name: "受付番号", fieldType: "text", required: true },
+  })).data.field;
+  await page.goto(`/?workspace=${workspaceId}&project=${target.id}&view=list`);
+  const columns = page.locator("[data-cf-columns]");
+  const more = page.locator(`[data-cf-more="${price.id}"]`);
+  const value = page.locator(`[data-cf-value="${task.id}:${price.id}"]`);
+  const detach = page.locator("[data-cf-action=delete]");
+  await columns.click();
+  await page.click(`[data-cf-more="${required.id}"]`);
+  await detach.click();
+  await expect(page.locator("[data-cf-blocker=required]")).toBeVisible();
+  await expect(page.locator("[data-cf-confirm-delete]")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await columns.click();
+  await more.click();
+  await expect(page.locator("[data-cf-action=show]")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(more).toBeFocused();
+  await more.click();
+  await page.click("[data-cf-action=show]");
+  await expect(value).toContainText("1200");
+  await columns.click();
+  await more.click();
+  await page.click("[data-cf-action=hide]");
+  await expect(value).toHaveCount(0);
+  await columns.click();
+  await more.click();
+  await detach.click();
+  await expect(page.locator("[data-cf-review=personal]")).toBeVisible();
+  await expect(page.locator("[data-cf-hide-instead]")).toHaveCount(0);
+  await page.click("[data-cf-confirm-delete]");
+  await expect(page.locator("[data-cf-field-undo]")).toBeVisible();
+  await page.reload();
+  await expect(page.locator("[data-task-row]")).not.toContainText("1200");
+  await columns.click();
+  await expect(more).toHaveCount(0);
+  await page.click("[data-cf-removed]");
+  await page.locator(`[data-cf-restore="${price.id}"]`).click();
+  await expect(value).toContainText("1200");
+  await page.reload();
+  await expect(value).toContainText("1200");
+  await expect(page.locator("[data-task-cf-badge]")).toHaveCount(0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.click("[data-list-columns-toggle]");
+  await page.click("[data-cf-manage-columns]");
+  await more.click();
+  await expect(detach).toBeInViewport();
+  expect(await page.locator("dialog[open]").evaluate(d => d.scrollWidth <= d.clientWidth)).toBe(true);
+  expect(pageErrors).toEqual([]);
+  expect(cspViolations).toEqual([]);
+  await page.close();
+});
+
+test("Phase 18.2 add Undo rechecks usage and detach Undo restores the original column", async () => {
+  const page = await adminContext.newPage();
+  await trackPage(page);
+  const target = await createProject(server, adminJar, workspaceId, "Undo fields", "workspace");
+  const task = await createTask(server, adminJar, target.id, { title: "Sample" });
+  await page.goto(`/?workspace=${workspaceId}&project=${target.id}&view=list`);
+  await page.click("[data-cf-columns]");
+  await page.fill("[data-cf-name]", "Trial");
+  await page.click("[data-cf-create-btn]");
+  const column = page.locator("[data-cf-header]");
+  await expect(column).toContainText("Trial");
+  const id = (await column.getAttribute("data-cf-header"))!;
+  const undo = page.locator(`[data-cf-field-undo="${id}"]`);
+  await undo.click();
+  await expect(column).toHaveCount(0);
+  await expect(page.locator("[data-cf-confirm-delete]")).toHaveCount(0);
+  await undo.click();
+  await expect(column).toHaveAttribute("data-cf-header", id);
+  await page.click("[data-cf-columns]");
+  await page.click("[data-cf-new]");
+  await page.fill("[data-cf-name]", "Second");
+  await page.click("[data-cf-create-btn]");
+  await expect(column).toHaveCount(2);
+  const second = (await column.last().getAttribute("data-cf-header"))!;
+  const write = (text: string) => api(server.baseURL, `/api/v1/tasks/${task.id}/custom-fields`, {
+    method: "PUT", jar: adminJar, json: { values: { [second]: text } },
+  });
+  expect((await write("New value")).status).toBe(200);
+  await page.locator(`[data-cf-field-undo="${second}"]`).click();
+  await expect(page.locator("[data-cf-confirm-delete]")).toBeVisible();
+  expect((await write("Changed")).status).toBe(200);
+  await page.click("[data-cf-confirm-delete]");
+  await expect(page.locator("dialog [role=alert]")).not.toBeEmpty();
+  await page.reload();
+  await expect(page.locator(`[data-cf-value="${task.id}:${second}"]`)).toContainText("Changed");
+  expect(pageErrors).toEqual([]);
+  await page.close();
+});
+
+test("Phase 18.2.1 recovers duplicated preferences, restores once across tabs and keeps manager edits", async () => {
+  const page = await adminContext.newPage();
+  const project = await createProject(server, adminJar, workspaceId, "Concurrent manager", "workspace");
+  await createTask(server, adminJar, project.id, { title: "Sample" });
+  const root = `/api/v1/projects/${project.id}/custom-fields`;
+  const add = async (name: string) => (await api<CustomFieldDefinitionResponse>(server.baseURL, root,
+    { jar: adminJar, method: "POST", json: { name, fieldType: "number" } })).data.field;
+  const price = await add("Price"), qty = await add("Qty");
+  const columns = page.locator("[data-cf-columns]");
+  const headers = page.locator("[data-cf-header]");
+  await page.goto(`/?workspace=${workspaceId}&project=${project.id}&view=list`);
+  await columns.click();
+  await page.locator(`[data-cf-show="${price.id}"]`).check();
+  await page.locator(`[data-cf-show="${qty.id}"]`).check();
+  await page.fill(`[data-cf-width="${price.id}"]`, "207");
+  await page.click("[data-cf-apply]");
+  await expect(headers).toHaveCount(2);
+  // Simulate preferences written by a previous build.
+  await page.evaluate(id => {
+    const key = Object.keys(localStorage).find(k => k.startsWith("prood:field-columns:") && k.includes(id))!;
+    const stored = JSON.parse(localStorage.getItem(key)!);
+    localStorage.setItem(key, JSON.stringify([...stored, stored[0]]));
+  }, project.id);
+  await page.reload();
+  await expect(headers).toHaveCount(2);
+  await columns.click();
+  // Detach elsewhere while the old dialog still has the column.
+  expect((await api(server.baseURL, root + "/" + price.id + "?expectedVersion=1",
+    { method: "DELETE", jar: adminJar })).status).toBe(200);
+  await page.click("[data-cf-removed]");
+  await page.click(`[data-cf-restore="${price.id}"]`);
+  await expect(page.locator("dialog[open]")).toHaveCount(0);
+  await page.reload();
+  await expect(headers).toHaveCount(2);
+  await expect(headers.first()).toHaveCSS("width", "207px");
+  await columns.click();
+  const showQty = page.locator(`[data-cf-show="${qty.id}"]`);
+  await showQty.uncheck();
+  await page.click(`[data-cf-more="${price.id}"]`);
+  await page.click("[data-cf-action=delete]");
+  await expect(page.locator("dialog [data-cf-field-undo]")).toBeVisible();
+  await expect(showQty).not.toBeChecked();
+  await page.click("[data-cf-apply]");
+  await expect(headers).toHaveCount(0);
+  await page.click("[data-cf-field-undo]");
+  await expect(headers).toHaveCount(1);
+  await page.reload();
+  await expect(headers).toHaveCount(1);
+  await expect(headers.first()).toHaveCSS("width", "207px");
+  await columns.click();
+  await expect(showQty).not.toBeChecked();
+  await page.close();
+});
+
+test("Phase 18.2.1 protects unfinished multi-selects, in-flight saves and conflicts", async () => {
+  const page = await adminContext.newPage();
+  const project = await createProject(server, adminJar, workspaceId, "Field drafts", "workspace");
+  const task = await createTask(server, adminJar, project.id, { title: "Draft" });
+  const field = (await api<CustomFieldDefinitionResponse>(server.baseURL,
+    `/api/v1/projects/${project.id}/custom-fields`, { method: "POST", jar: adminJar,
+      json: { name: "Tags", fieldType: "multi_select", options: [{ label: "Keep" }, { label: "Other" }] },
+    })).data.field;
+  await page.goto(`/?workspace=${workspaceId}&project=${project.id}&view=list`);
+  await page.click("[data-cf-columns]");
+  await page.click("[data-cf-show-now]");
+  const fieldInput = page.locator("[data-cf-check]").first();
+  const remove = async () => {
+    await page.click("[data-cf-menu-toggle]");
+    await page.click("[data-cf-action=delete]");
+  };
+  await page.click("[data-cf-value]");
+  await fieldInput.check();
+  await remove();
+  await expect(page.locator("[data-cf-save-first]")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(fieldInput).toBeChecked();
+  await remove();
+  await page.click("[data-cf-save-first]");
+  await page.click("[data-cf-confirm-delete]");
+  await expect(page.locator("[data-cf-header]")).toHaveCount(0);
+  await page.click("[data-cf-field-undo]");
+  await expect(page.locator("[data-cf-value]")).toContainText("Keep");
+
+  // Discard only on successful removal. Cancelling the impact review retains the edit.
+  await page.click("[data-cf-value]");
+  await fieldInput.uncheck();
+  await remove();
+  await page.click("[data-cf-discard-first]");
+  await expect(page.locator("[data-cf-confirm-delete]")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(fieldInput).not.toBeChecked();
+  await remove();
+  await page.click("[data-cf-discard-first]");
+  await page.click("[data-cf-confirm-delete]");
+  await expect(page.locator("[data-cf-header]")).toHaveCount(0);
+  await page.click("[data-cf-field-undo]");
+  await expect(page.locator("[data-cf-value]")).toContainText("Keep");
+
+  const path = `/api/v1/tasks/${task.id}/custom-fields`;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**" + path, async route => {
+    if (route.request().method() === "PUT") await gate;
+    await route.continue();
+  });
+  try {
+    await page.click("[data-cf-value]");
+    await fieldInput.uncheck();
+    const sending = page.waitForRequest(req => req.method() === "PUT" && req.url().endsWith(path));
+    await page.click("[data-cf-input]");
+    await sending;
+    await remove();
+    await expect(page.locator("dialog [role=alert]")).not.toBeEmpty();
+    await expect(page.locator("[data-cf-confirm-delete]")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    expect((await api(server.baseURL, path, { method: "PUT", jar: adminJar,
+      json: { values: { [field.id]: [field.options[1]!.id] } } })).status).toBe(200);
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+  await expect(page.locator("[data-cf-review]")).toBeVisible();
+  await remove();
+  await expect(page.locator("dialog [role=alert]")).not.toBeEmpty();
+  await expect(page.locator("[data-cf-confirm-delete]")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(fieldInput).not.toBeChecked();
+  await page.close();
+});
+
+test("Phase 18.2.1 undo of a required field and explicit consent for linked filters", async () => {
+  const page = await adminContext.newPage();
+  const project = await createProject(server, adminJar, workspaceId, "Dependencies", "workspace");
+  await createTask(server, adminJar, project.id, { title: "Example" });
+  await page.goto(`/?workspace=${workspaceId}&project=${project.id}&view=list`);
+  await page.click("[data-cf-columns]");
+  await page.fill("[data-cf-name]", "Mandatory");
+  await page.check("[data-cf-required]");
+  await page.click("[data-cf-create-btn]");
+  await expect(page.locator("[data-cf-header]")).toHaveCount(1);
+  await page.click("[data-cf-field-undo]");
+  await expect(page.locator("[data-cf-header]")).toHaveCount(0);
+  const base = `/api/v1/projects/${project.id}`;
+  const field = (await api<CustomFieldDefinitionResponse>(server.baseURL, base + "/custom-fields", {
+    method: "POST", jar: adminJar, json: { name: "Price", fieldType: "number" },
+  })).data.field;
+  for (const name of ["Budget", "Costs"]) {
+    expect((await api(server.baseURL, base + "/views", { method: "POST", jar: adminJar,
+      json: { name, viewKind: "list", filters: { cf: [field.id + ":__empty__"] } },
+    })).status).toBe(201);
+  }
+  await page.reload();
+  await page.click("[data-cf-columns]");
+  await page.click(`[data-cf-more="${field.id}"]`);
+  await page.click("[data-cf-action=delete]");
+  await expect(page.locator("[data-cf-view]")).toHaveCount(2);
+  expect((await page.locator("[data-cf-view]").allTextContents()).sort()).toEqual(["Budget", "Costs"]);
+  const confirm = page.locator("[data-cf-confirm-delete]");
+  await expect(confirm).toBeDisabled();
+  await page.check("[data-cf-clear-filters]");
+  const refreshed = page.waitForResponse(res => res.url().endsWith(base + "/views") && res.ok());
+  await confirm.click();
+  await refreshed;
+  await expect(page.locator(`[data-cf-field-undo="${field.id}"]`)).toBeVisible();
+  const tabs = await api<{ tabs: { filters: { cf?: string[] } }[] }>(server.baseURL, base + "/views", { jar: adminJar });
+  expect(tabs.data.tabs.map(tab => tab.filters.cf ?? [])).toEqual([[], []]);
   await page.close();
 });

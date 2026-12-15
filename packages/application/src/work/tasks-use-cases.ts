@@ -1147,6 +1147,7 @@ export function createTaskUseCases(
       workspaceId: effectiveProject.workspaceId,
       projectId: effectiveProject.id,
       taskId: task.id,
+      updatedBy: submittedBy ?? (automationCause || skipRequiredCustomFields ? null : actor.userId),
       values: customFields,
       enforceAllRequired:
         automationCause === undefined && !skipRequiredCustomFields,
@@ -2465,6 +2466,7 @@ export function createTaskUseCases(
             workspaceId: targetProject.workspaceId,
             projectId: targetProject.id,
             taskId: updated.id,
+            updatedBy: actor.userId,
             values: patch.customFields,
             enforceAllRequired: false,
             nowIso,
@@ -3258,6 +3260,7 @@ export function createTaskUseCases(
               workspaceId: targetProject.workspaceId,
               projectId: targetProject.id,
               taskId: task.id,
+              updatedBy: null,
               values: carriedCustomFields,
               enforceAllRequired: false,
               nowIso: task.createdAt,

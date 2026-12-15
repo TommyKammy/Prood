@@ -236,6 +236,9 @@ test.describe("Stage 5B Hardening-5Bc E2E (AccessKit dual, Viewer/SSE CF drafts,
     await expect(viewerPage.locator("[data-create-task-form]")).toHaveCount(0);
     await viewerPage.click("[data-cf-columns]");
     await expect(viewerPage.locator("[data-cf-new], [data-cf-edit], [data-cf-share]")).toHaveCount(0);
+    await viewerPage.locator(`[data-cf-more="${reqField.id}"]`).click();
+    await expect(viewerPage.locator("[data-cf-action=delete], [data-cf-action=edit], [data-cf-removed]")).toHaveCount(0);
+    await viewerPage.keyboard.press("Escape");
     await viewerPage.locator(`[data-cf-show="${reqField.id}"]`).check();
     await viewerPage.click("[data-cf-apply]");
     await expect(viewerPage.locator("[data-cf-cell]", { hasText: "Urgent" })).toBeVisible();

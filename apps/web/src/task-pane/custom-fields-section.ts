@@ -79,6 +79,10 @@ export class TaskPaneCustomFieldsSection {
     this.draft = next;
   }
 
+  hasPendingField(id: string): boolean {
+    return this.editBase.has(id) && (this.saving || this.hasUnsavedChanges());
+  }
+
   hasUnsavedChanges(): boolean {
     const task = this.host.getState()?.task;
     if (!task) return false;

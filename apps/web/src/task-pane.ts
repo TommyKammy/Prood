@@ -351,6 +351,10 @@ export class TaskPaneController {
     this.element.remove();
   }
 
+  hasPendingField(id: string): boolean {
+    return this.customFieldsSection.hasPendingField(id);
+  }
+
   hasUnsavedChanges(): boolean {
     return (
       this.draftDirty ||

@@ -8422,7 +8422,7 @@ button.prood-portfolios-kpi strong { color: var(--prood-accent); text-decoration
   inset: auto;
   margin: 0;
   padding: .35rem;
-  width: min(13rem, calc(100vw - 1rem));
+  width: min(15rem, calc(100vw - 1rem));
   max-height: calc(100dvh - 1rem);
   overflow-y: auto;
   border-radius: var(--prood-radius-md);
@@ -8434,7 +8434,30 @@ button.prood-portfolios-kpi strong { color: var(--prood-accent); text-decoration
 .prood-cf-menu:popover-open { display: grid; gap: .1rem; }
 .prood-cf-menu hr { margin: .2rem 0; width: 100%; border: 0; border-top: 1px solid var(--prood-border); }
 .prood-cf-menu button:disabled { color: var(--prood-muted); opacity: .55; cursor: default; }
-.prood-cf-menu [data-cf-action=delete] { color: var(--prood-danger); }
+.prood-cf-menu small { padding: .25rem .6rem; color: var(--prood-muted); }
+.prood-cf-menu [data-cf-action=delete] { display: flex; align-items: center; gap: .45rem; }
+.prood-cf-menu [data-cf-action=delete] span { font-size: 1.1rem; }
+.prood-cf-menu .prood-popover-item { white-space: normal; text-align: start; }
+.prood-cf-dialog > .prood-completion-toast {
+  position: sticky; inset: auto; bottom: .5rem; transform: none; margin: 0 auto .5rem; max-width: 94%;
+}
+.prood-cf-linked { margin: 0; padding-inline-start: 1.25rem; overflow-wrap: anywhere; }
+.prood-cf-dialog .prood-cf-more { font-size: 1.25rem; }
+.prood-cf-scope { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.prood-cf-scope strong { margin-inline-end: auto; }
+.prood-cf-scope small, .prood-cf-dialog .prood-muted { color: var(--prood-muted); }
+.prood-cf-choice > span { flex: 1; overflow-wrap: anywhere; }
+.prood-cf-dialog[data-pending], .prood-cf-dialog[data-pending]::backdrop { visibility: hidden; }
+@media (max-width: 540px) {
+  .prood-cf-scope strong { flex-basis: 100%; }
+  .prood-cf-scope button { flex: 1 1 auto; }
+  .prood-cf-choice:has(.prood-cf-more) { display: grid; grid-template-columns: 1fr auto auto auto; }
+  .prood-cf-choice:has(.prood-cf-more) > label:first-child { grid-column: 1 / 4; min-width: 0; }
+  .prood-cf-choice .prood-cf-more { grid-column: 4; grid-row: 1; width: 2.25rem; }
+  .prood-cf-choice [data-cf-show-now] { grid-column: 1 / 4; justify-self: start; }
+  .prood-cf-choice .prood-cf-size { grid-column: 1; }
+  .prood-cf-actions button { flex: 1 1 auto; }
+}
 .prood-cf-filter-value { flex: 1; min-width: 0; }
 .prood-cf-filter-value > :is(select, input) { width: 100%; min-width: 0; }
 .prood-cf-toggle { padding-inline: .45rem; overflow-wrap: anywhere; }

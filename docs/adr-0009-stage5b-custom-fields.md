@@ -22,3 +22,13 @@ Projects in Prood require typed custom properties beyond fixed core task fields 
    - `hydrateTasksCustomFieldsInTx` batch-loads active custom field values for all `TaskDto` projections (`getTask`, `listTasks`, search, bulk edit, start, copy, template replay, realtime SSE).
 4. **Lazy Web UI & MCP**:
    - Added `/api/v1/projects/:projectId/custom-fields*` and `/api/v1/tasks/:taskId/custom-fields` REST routes, FastMCP tools (`list_custom_fields`, `create_custom_field`, `update_custom_field`, `set_task_custom_fields`), and lazy Web UI views (`settings-panel.ts`, `task-pane/custom-fields-section.ts`, `task-list/*`) with EN/JA localization solely in lazy bundles.
+
+## Phase 18.2 — Removing fields from a project
+
+Column visibility belongs to the local view. Removing a field hides its definition for the entire project while retaining its ID and values. Administrators can restore it from the column manager or Settings. Restoring in the manager also shows the column in the current browser. Undo of removal preserves prior visibility.
+
+The admin preview at `GET /api/v1/projects/:projectId/custom-fields?usageFor=:fieldId` returns a readable task count and a removal guard. The web client supplies `expectedVersion` and `removalGuard` to DELETE. The server checks usage again under project and definition locks. Used fields and shared columns require a matching guard. Published request routing blocks removal. Saved filters block removal unless the administrator explicitly chooses to clear them and can edit every affected view. The guard covers the affected views and their versions. Clearing only the matching filters and removing the field happen in one transaction. Restoring the field does not recreate cleared filters. A stale preview returns HTTP 409.
+
+Required fields block regular removal. The 12-second creation undo action can remove an unused, unchanged required field only for its creator. The server verifies creation within 30 seconds, allowing for network delay. The client blocks removal during conflicting or pending edits and offers to save or discard unfinished list values before continuing.
+
+Migration 56 records the last writer of each task field value. Old values have an unknown writer and receive the detailed review. No task or writer IDs are returned in the preview.

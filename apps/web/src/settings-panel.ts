@@ -103,7 +103,7 @@ export interface SettingsPanelOptions {
   onProjectTemplateNameDraftChange?: (value: string) => void;
   onCreateProjectTemplateFromActive?: () => void;
   onDeleteProjectTemplate?: (id: ProjectTemplateId, expectedVersion: number) => void;
-  onCustomFieldsChanged?: () => void;
+  onCustomFieldsChanged?: (clearedFilters?: boolean) => void;
   onSelectLocale?: (locale: "en" | "ja") => void;
 }
 
