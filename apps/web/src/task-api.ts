@@ -147,6 +147,11 @@ export const listCustomFields = (
     }`,
   );
 
+export const previewFieldDeletion = (projectId: ProjectId, fieldId: CustomFieldId) =>
+  apiRequest<CustomFieldDefinitionListResponse>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/custom-fields?usageFor=${encodeURIComponent(fieldId)}`,
+  );
+
 export const createCustomField = (
   projectId: ProjectId,
   body: CreateCustomFieldRequest,

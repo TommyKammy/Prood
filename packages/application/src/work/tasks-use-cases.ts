@@ -1646,7 +1646,7 @@ export function createTaskUseCases(
       actor: AuditActorContext,
       taskRef: string,
       patch: UpdateTaskRequest & Record<string, unknown>,
-      options?: { workspaceId?: WorkspaceId; requireExpectedVersion?: boolean },
+      options?: { workspaceId?: WorkspaceId; requireExpectedVersion?: boolean; customFieldGuard?: string },
     ): Promise<WorkUseCaseResult<TaskResponse>> {
       if (actor.channel === "automation") return fail(403, "FORBIDDEN", "error.forbidden");
       if (!isPlainObject(patch)) {
@@ -2312,6 +2312,47 @@ export function createTaskUseCases(
               existing.id,
               targetProject.id,
             );
+          // Check the locked subtree in the same transaction as the move. The
+          // first pass rolls back, including the parent update above. Never
+          // disclose a task name, ID or value in the confirmation response.
+          if (options?.customFieldGuard !== undefined) {
+            const descendantIds = movingInheritedDescendants.map(child => child.id);
+            const locked = await repos.tasks.lockByIdsForUpdate(descendantIds);
+            const affected = await repos.customFields.listValuesByTaskIds([existing.id, ...descendantIds]);
+            if (affected.length) {
+              const affectedIds = new Set(affected.map(value => value.taskId));
+              const versions = new Map([[existing.id, existing.version]]);
+              for (const child of locked) {
+                if (!affectedIds.has(child.id)) continue;
+                // Do not expose counts or authorize deletion of inaccessible child values.
+                for (const action of ["read", "write"] as const) {
+                  const permission = await evaluateProjectAuthz(repos, actor, sourceProject, {
+                    resourceType: "task", resourceId: child.id, resourceVersion: child.version, action,
+                    legacyAllowed: action === "read" ? canReadProject(sourceRole) : canWriteProjectTasks(sourceRole),
+                  });
+                  if (!permission.allowed) {
+                    throw new RollbackWorkResultError(fail(403, "FORBIDDEN", "error.forbidden"));
+                  }
+                }
+                versions.set(child.id, child.version);
+              }
+              if (affected.some(v => !versions.has(v.taskId))) {
+                throw new RollbackWorkResultError(fail(409, "CONFLICT", "error.conflict"));
+              }
+              const revisions = affected.map(v =>
+                [v.taskId, versions.get(v.taskId), v.fieldId, v.updatedAt].join(":"),
+              ).sort();
+              const bytes = new TextEncoder().encode(JSON.stringify([sourceProject.id,
+                targetProject.id, existing.id, existing.version, revisions]));
+              const hash = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+              const confirmation = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
+              if (options.customFieldGuard !== confirmation) {
+                throw new RollbackWorkResultError(fail(409, "CONFLICT", "cf.loss", {
+                  details: { confirmation, tasks: affectedIds.size, values: affected.length },
+                }));
+              }
+            }
+          }
           if (detachChildIds.length > 0) {
             await repos.tasks.clearParentTaskIds(detachChildIds, nowIso);
           }
@@ -2652,7 +2693,7 @@ export function createTaskUseCases(
             ? { expectedVersion: input.expectedVersion }
             : {}),
         },
-        options,
+        { ...options, customFieldGuard: input.customFieldGuard },
       );
     },
 

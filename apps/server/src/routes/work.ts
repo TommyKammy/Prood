@@ -1886,6 +1886,7 @@ export function registerWorkRoutes(
       const includeDeleted =
         rawIncludeDeleted === "1" || rawIncludeDeleted === "true";
       const result = await workUseCases!.listCustomFields({
+        usageFor: c.req.query("usageFor"),
         actor: actorResult.actor,
         workspaceId: ws.workspaceId,
         projectId: c.req.param("projectId"),

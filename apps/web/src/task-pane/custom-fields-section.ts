@@ -3,6 +3,7 @@ import type {
   ProjectMemberDto,
 } from "@prood/contracts";
 import type { CustomFieldValue } from "@prood/domain";
+import { customFieldLabel } from "../custom-field-label.js";
 import { alertBanner, el, fieldGroup } from "../dom.js";
 import {
   listCustomFields,
@@ -35,14 +36,16 @@ export class TaskPaneCustomFieldsSection {
   private error = "";
   private notice = "";
   private draft: Record<string, CustomFieldValue | null> = {};
-  private dirtyFieldIds = new Set<string>();
+  // Capture the value at first edit. An unrelated SSE update may advance the
+  // task version but must not implicitly accept a change to this field.
+  private editBase = new Map<string, CustomFieldValue | undefined>();
 
   constructor(private readonly host: TaskPaneSectionHost) {}
 
   resetDraft(): void {
     this.error = "";
     this.notice = "";
-    this.dirtyFieldIds.clear();
+    this.editBase.clear();
     this.syncDraftFromTask(false);
   }
 
@@ -51,17 +54,19 @@ export class TaskPaneCustomFieldsSection {
     const next: Record<string, CustomFieldValue | null> = {};
     const existing = task?.customFields ?? {};
     const activeIds = new Set(this.definitions.map((d) => d.id));
-    for (const dirtyId of Array.from(this.dirtyFieldIds)) {
+    for (const dirtyId of this.editBase.keys()) {
       if (!activeIds.has(dirtyId as CustomFieldDefinitionDto["id"])) {
-        this.dirtyFieldIds.delete(dirtyId);
+        this.editBase.delete(dirtyId);
       }
     }
     for (const def of this.definitions) {
-      if (preserveDirty && this.dirtyFieldIds.has(def.id)) {
+      if (preserveDirty && this.editBase.has(def.id) &&
+          !areFieldValuesEqual(def.fieldType, this.draft[def.id], existing[def.id])) {
         const cur = this.draft[def.id];
         next[def.id] = Array.isArray(cur) ? [...cur] : (cur ?? null);
         continue;
       }
+      this.editBase.delete(def.id);
       const val = existing[def.id];
       if (val === undefined) {
         next[def.id] = null;
@@ -161,7 +166,12 @@ export class TaskPaneCustomFieldsSection {
     }
 
     const controls: HTMLElement[] = [];
+    let hasConflict = false;
     for (const def of this.definitions) {
+      const saved = state.task.customFields?.[def.id];
+      const beginEdit = () => {
+        if (!this.editBase.has(def.id)) this.editBase.set(def.id, saved);
+      };
       const val = this.draft[def.id] ?? null;
       const controlId = `prood-task-cf-${def.id}`;
       let control: HTMLElement;
@@ -177,7 +187,7 @@ export class TaskPaneCustomFieldsSection {
             attrs: { "data-task-cf-input": def.id },
             on: {
               input: () => {
-                this.dirtyFieldIds.add(def.id);
+                beginEdit();
                 this.draft[def.id] = input.value === "" ? null : input.value;
               },
             },
@@ -195,7 +205,7 @@ export class TaskPaneCustomFieldsSection {
             attrs: { step: "any", "data-task-cf-input": def.id },
             on: {
               input: () => {
-                this.dirtyFieldIds.add(def.id);
+                beginEdit();
                 if (input.value.trim() === "") {
                   this.draft[def.id] = null;
                 } else {
@@ -218,7 +228,7 @@ export class TaskPaneCustomFieldsSection {
             attrs: { "data-task-cf-input": def.id },
             on: {
               change: () => {
-                this.dirtyFieldIds.add(def.id);
+                beginEdit();
                 this.draft[def.id] = input.value === "" ? null : input.value;
               },
             },
@@ -236,7 +246,7 @@ export class TaskPaneCustomFieldsSection {
               attrs: { "data-task-cf-input": def.id },
               on: {
                 change: () => {
-                  this.dirtyFieldIds.add(def.id);
+                  beginEdit();
                   this.draft[def.id] =
                     select.value === "true"
                       ? true
@@ -278,7 +288,7 @@ export class TaskPaneCustomFieldsSection {
               attrs: { "data-task-cf-input": def.id },
               on: {
                 change: () => {
-                  this.dirtyFieldIds.add(def.id);
+                  beginEdit();
                   this.draft[def.id] = select.value === "" ? null : select.value;
                 },
               },
@@ -321,7 +331,7 @@ export class TaskPaneCustomFieldsSection {
                 },
                 on: {
                   change: () => {
-                    this.dirtyFieldIds.add(def.id);
+                    beginEdit();
                     const nextSet = new Set(
                       Array.isArray(this.draft[def.id])
                         ? (this.draft[def.id] as string[])
@@ -355,7 +365,7 @@ export class TaskPaneCustomFieldsSection {
               attrs: { "data-task-cf-input": def.id },
               on: {
                 change: () => {
-                  this.dirtyFieldIds.add(def.id);
+                  beginEdit();
                   this.draft[def.id] = select.value === "" ? null : select.value;
                 },
               },
@@ -378,6 +388,20 @@ export class TaskPaneCustomFieldsSection {
         }
       }
 
+      if (!locked && this.editBase.has(def.id) &&
+          !areFieldValuesEqual(def.fieldType, this.editBase.get(def.id), saved)) {
+        hasConflict = true;
+        const current = customFieldLabel(def, saved, t, this.members);
+        control = el("div", { cls: "prood-stack", attrs: { "data-task-cf-conflict": def.id } },
+          control, alertBanner(t("cf.conflict")),
+          el("span", { text: t("cf.latest") + " · " + current }),
+          el("div", { cls: "prood-row prood-row-wrap prood-row-gap-xs" },
+            el("button", { cls: "prood-btn-secondary prood-btn-compact", text: t("cf.discard"),
+              on: { click: () => { this.editBase.delete(def.id); this.reconcileFromTask(); } } }),
+            el("button", { cls: "prood-btn-secondary prood-btn-compact", text: t("cf.keep"),
+              attrs: { "data-task-cf-keep": def.id },
+              on: { click: () => { this.editBase.set(def.id, saved); this.render(); } } })));
+      }
       controls.push(
         fieldGroup(
           controlId,
@@ -394,7 +418,7 @@ export class TaskPaneCustomFieldsSection {
           el("button", {
             type: "button",
             cls: "prood-btn-secondary prood-btn-compact",
-            disabled: this.saving,
+            disabled: this.saving || hasConflict,
             attrs: { "data-task-cf-save": true },
             text: this.saving
               ? t("taskPane.customFields.saving")
@@ -418,10 +442,15 @@ export class TaskPaneCustomFieldsSection {
 
   private async handleSave(): Promise<void> {
     const state = this.host.getState();
-    if (!state || this.saving) return;
+    if (!state || this.saving || !this.host.canWrite() || this.host.isDeleted()) return;
     const saved = state.task.customFields ?? {};
     const changedValues: Record<string, CustomFieldValue | null> = {};
     for (const def of this.definitions) {
+      if (!this.editBase.has(def.id)) continue;
+      if (!areFieldValuesEqual(def.fieldType, this.editBase.get(def.id), saved[def.id])) {
+        this.render();
+        return;
+      }
       const nextVal = this.draft[def.id] ?? null;
       if (!areFieldValuesEqual(def.fieldType, nextVal, saved[def.id])) {
         changedValues[def.id] = nextVal;
@@ -442,11 +471,15 @@ export class TaskPaneCustomFieldsSection {
     this.saving = false;
     if (this.host.isDestroyed()) return;
     if (!res.ok) {
+      if (res.status === 409 && !this.host.isDraftDirty()) {
+        await this.host.syncFromServer();
+        if (this.host.isDestroyed()) return;
+      }
       this.error = this.host.t(res.messageKey as never);
       this.render();
       return;
     }
-    this.dirtyFieldIds.clear();
+    this.editBase.clear();
     this.notice = this.host.t("taskPane.customFields.saved");
     this.host.applyCustomFieldsSaved?.(
       submittedTaskVersion,

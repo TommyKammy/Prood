@@ -1,15 +1,10 @@
 import type { CustomFieldDefinitionDto, ProjectDto } from "@prood/contracts";
-import {
-  CUSTOM_FIELD_TYPES,
-  type CustomFieldType,
-  type UserId,
-} from "@prood/domain";
-import { alertBanner, el, fieldGroup } from "./dom.js";
+import type { UserId } from "@prood/domain";
+import { alertBanner, el } from "./dom.js";
+import { confirmFieldDeletion, fieldDialog, fieldDraft, fieldForm } from "./custom-field-editor.js";
 import type { I18nInstance } from "./i18n/messages.js";
 import { captureFocusState, restoreFocusState } from "./realtime.js";
 import {
-  createCustomField,
-  deleteCustomField,
   listCustomFields,
   reorderCustomFields,
   restoreCustomField,
@@ -23,14 +18,7 @@ export interface CustomFieldsSettingsSectionOptions {
   onChanged?: () => void;
 }
 
-interface CustomFieldCreateDraft {
-  name: string;
-  type: CustomFieldType;
-  options: string;
-  required: boolean;
-}
-
-const createDraftByKey = new Map<string, CustomFieldCreateDraft>();
+const createDraftByKey = new Map<string, ReturnType<typeof fieldDraft>>();
 
 /**
  * Renders project custom-field management (list, create, reorder, soft-delete, restore).
@@ -58,11 +46,11 @@ export function renderCustomFieldsSettingsSection(
   if (!canManage) {
     createDraftByKey.delete(draftKey);
   }
-  const initialDraft = canManage ? createDraftByKey.get(draftKey) : undefined;
-  let nameDraft = initialDraft?.name ?? "";
-  let typeDraft: CustomFieldType = initialDraft?.type ?? "text";
-  let optionsDraft = initialDraft?.options ?? "";
-  let requiredDraft = initialDraft?.required ?? false;
+  let draft = createDraftByKey.get(draftKey) ?? fieldDraft();
+  const changed = () => {
+    void reload();
+    onChanged?.();
+  };
 
   container.addEventListener("compositionstart", () => {
     isComposing = true;
@@ -74,25 +62,6 @@ export function renderCustomFieldsSettingsSection(
       paint();
     }
   });
-
-  const syncDraft = () => {
-    if (!canManage) return;
-    if (
-      !nameDraft &&
-      typeDraft === "text" &&
-      !optionsDraft &&
-      !requiredDraft
-    ) {
-      createDraftByKey.delete(draftKey);
-    } else {
-      createDraftByKey.set(draftKey, {
-        name: nameDraft,
-        type: typeDraft,
-        options: optionsDraft,
-        required: requiredDraft,
-      });
-    }
-  };
 
   const paint = () => {
     if (typeof document === "undefined") {
@@ -210,34 +179,22 @@ export function renderCustomFieldsSettingsSection(
                 },
               }),
               el("button", {
-                type: "button",
-                cls: "prood-btn-secondary prood-btn-compact prood-btn-danger",
-                disabled: busy,
-                attrs: { "data-cf-delete": field.id },
-                text: t("settings.customFieldsDelete"),
-                on: {
-                  click: async () => {
-                    if (busy) return;
-                    busy = true;
-                    errorText = "";
-                    noticeText = "";
-                    paint();
-                    const res = await deleteCustomField(
-                      project.id,
-                      field.id,
-                      field.version,
-                    );
-                    busy = false;
-                    if (!res.ok) {
-                      errorText = t(res.messageKey as never);
-                    } else {
-                      await reload();
-                      onChanged?.();
-                      return;
-                    }
-                    paint();
-                  },
-                },
+                cls: "prood-btn-secondary prood-btn-compact", disabled: busy,
+                attrs: { "data-cf-edit": field.id }, text: t("cf.edit"),
+                on: { click: () => {
+                  const box = fieldDialog(t("cf.edit"));
+                  box.close.setAttribute("aria-label", t("action.cancel"));
+                  box.body.append(fieldForm({
+                    project, t, field, busy: box.busy, cancel: () => box.dialog.close(),
+                    saved: () => { box.dialog.close(); changed(); },
+                  }));
+                  box.body.querySelector<HTMLInputElement>("[data-cf-name]")?.focus();
+                } },
+              }),
+              el("button", {
+                cls: "prood-btn-secondary prood-btn-compact prood-btn-danger", disabled: busy,
+                attrs: { "data-cf-delete": field.id }, text: t("settings.customFieldsDelete"),
+                on: { click: () => confirmFieldDeletion(project, field, t, changed) },
               }),
             )
           : null;
@@ -275,142 +232,16 @@ export function renderCustomFieldsSettingsSection(
     }
 
     if (canManage) {
-      const nameInput = el("input", {
-        id: "prood-cf-name",
-        type: "text",
-        cls: "prood-input",
-        val: nameDraft,
-        disabled: busy,
-        attrs: { "data-cf-name": true },
-        on: {
-          input: () => {
-            nameDraft = nameInput.value;
-            syncDraft();
-          },
+      nodes.push(fieldForm({
+        project, t, draft, disabled: busy || !loaded,
+        onInput: () => createDraftByKey.set(draftKey, draft),
+        saved: () => {
+          draft = fieldDraft();
+          createDraftByKey.delete(draftKey);
+          paint();
+          changed();
         },
-      });
-      const typeSelect = el(
-        "select",
-        {
-          id: "prood-cf-type",
-          cls: "prood-input",
-          disabled: busy,
-          attrs: { "data-cf-type": true },
-          on: {
-            change: () => {
-              typeDraft = typeSelect.value as CustomFieldType;
-              syncDraft();
-              paint();
-            },
-          },
-        },
-        ...CUSTOM_FIELD_TYPES.map((ft) =>
-          el("option", {
-            val: ft,
-            text: t(`settings.customFieldsType.${ft}` as never),
-            selected: ft === typeDraft,
-          }),
-        ),
-      );
-      const needsOptions =
-        typeDraft === "single_select" || typeDraft === "multi_select";
-      const optionsInput = el("input", {
-        id: "prood-cf-options",
-        type: "text",
-        cls: "prood-input",
-        val: optionsDraft,
-        disabled: busy,
-        attrs: { "data-cf-options": true, placeholder: "High, Medium, Low" },
-        on: {
-          input: () => {
-            optionsDraft = optionsInput.value;
-            syncDraft();
-          },
-        },
-      });
-      const requiredCheckbox = el("input", {
-        type: "checkbox",
-        disabled: busy,
-        attrs: { "data-cf-required": true },
-        on: {
-          change: () => {
-            requiredDraft = requiredCheckbox.checked;
-            syncDraft();
-          },
-        },
-      });
-      requiredCheckbox.checked = requiredDraft;
-
-      const form = el(
-        "form",
-        {
-          cls: "prood-settings-form",
-          attrs: { "data-cf-create-form": true },
-          on: {
-            submit: async (event) => {
-              event.preventDefault();
-              if (busy) return;
-              const trimmedName = nameDraft.trim();
-              if (!trimmedName) return;
-              const parsedOptions = needsOptions
-                ? optionsDraft
-                    .split(",")
-                    .map((s) => s.trim())
-                    .filter(Boolean)
-                    .map((label) => ({ label }))
-                : undefined;
-              busy = true;
-              errorText = "";
-              noticeText = "";
-              paint();
-              const res = await createCustomField(project.id, {
-                name: trimmedName,
-                fieldType: typeDraft,
-                required: requiredDraft,
-                ...(parsedOptions ? { options: parsedOptions } : {}),
-              });
-              busy = false;
-              if (!res.ok) {
-                errorText = t(res.messageKey as never);
-                paint();
-                return;
-              }
-              nameDraft = "";
-              typeDraft = "text";
-              optionsDraft = "";
-              requiredDraft = false;
-              createDraftByKey.delete(draftKey);
-              await reload();
-              onChanged?.();
-            },
-          },
-        },
-        fieldGroup("prood-cf-name", t("settings.customFieldsName"), nameInput),
-        fieldGroup("prood-cf-type", t("settings.customFieldsType"), typeSelect),
-        needsOptions
-          ? fieldGroup(
-              "prood-cf-options",
-              t("settings.customFieldsOptions"),
-              optionsInput,
-            )
-          : null,
-        el(
-          "label",
-          { cls: "prood-checkbox-row" },
-          requiredCheckbox,
-          el("span", { text: t("settings.customFieldsRequired") }),
-        ),
-        el("button", {
-          type: "submit",
-          cls: "prood-btn-primary",
-          disabled: busy,
-          attrs: { "data-cf-create-btn": true },
-          text: busy
-            ? t("settings.customFieldsCreating")
-            : t("settings.customFieldsCreate"),
-        }),
-      );
-      nodes.push(form);
+      }));
     }
 
     if (deleted.length > 0 && canManage) {

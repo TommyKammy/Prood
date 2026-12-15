@@ -212,10 +212,16 @@ test.describe("Stage 5B Hardening-5Bc E2E (AccessKit dual, Viewer/SSE CF drafts,
     const urgentOpt = reqField.options[0]!;
     const standardOpt = reqField.options[1]!;
 
-    await createTask(server, adminJar, project.id, {
+    const seeded = await createTask(server, adminJar, project.id, {
       title: "Seeded Custom Field Task",
       customFields: { [reqField.id]: urgentOpt.id },
     });
+
+    const forbidden = await api(server.baseURL, `/api/v1/tasks/${seeded.id}/custom-fields`, {
+      method: "PUT", jar: viewerJar,
+      json: { expectedTaskVersion: seeded.version, values: { [reqField.id]: standardOpt.id } },
+    });
+    expect(forbidden.status).toBe(403);
 
     // A. Viewer read-only enforcement in Settings & Task Pane
     await viewerPage.goto(
@@ -228,6 +234,16 @@ test.describe("Stage 5B Hardening-5Bc E2E (AccessKit dual, Viewer/SSE CF drafts,
 
     await viewerPage.click('[data-nav-view="list"]');
     await expect(viewerPage.locator("[data-create-task-form]")).toHaveCount(0);
+    await viewerPage.click("[data-cf-columns]");
+    await expect(viewerPage.locator("[data-cf-new], [data-cf-edit], [data-cf-share]")).toHaveCount(0);
+    await viewerPage.locator(`[data-cf-show="${reqField.id}"]`).check();
+    await viewerPage.click("[data-cf-apply]");
+    await expect(viewerPage.locator("[data-cf-cell]", { hasText: "Urgent" })).toBeVisible();
+    await expect(viewerPage.locator("[data-cf-value]")).toHaveCount(0);
+    await viewerPage.click("[data-cf-menu-toggle]");
+    await expect(viewerPage.locator("[data-cf-action=hide]")).toBeVisible();
+    await expect(viewerPage.locator("[data-cf-action=delete], [data-cf-action=edit]")).toHaveCount(0);
+    await viewerPage.keyboard.press("Escape");
     await viewerPage
       .locator("[data-task-row]", { hasText: "Seeded Custom Field Task" })
       .locator('[data-list-open-task]')
@@ -244,6 +260,8 @@ test.describe("Stage 5B Hardening-5Bc E2E (AccessKit dual, Viewer/SSE CF drafts,
     await adminPageA.goto(
       `/?workspace=${workspaceId}&project=${project.id}&view=list`,
     );
+    await adminPageA.click("[data-cf-columns]");
+    await adminPageA.click(`[data-cf-show-now="${reqField.id}"]`);
     await adminPageA.click('[data-list-add]');
     await adminPageA.locator("[data-create-task-form]").waitFor();
     const titleInput = adminPageA.locator("[data-task-title-input]");
@@ -276,8 +294,8 @@ test.describe("Stage 5B Hardening-5Bc E2E (AccessKit dual, Viewer/SSE CF drafts,
     await expect(
       adminPageA
         .locator("[data-task-row]", { hasText: "Draft Surviving SSE" })
-        .locator(`[data-task-cf-badge="${reqField.id}"]`),
-    ).toContainText("Required SLA: Standard");
+        .locator(`[data-cf-cell="${reqField.id}"]`),
+    ).toContainText("Standard");
   });
 
   test("3. PR 41 Projectless workspace renders Profile/OOO Settings and multi-tab SSE updates clean tab while preserving dirty draft", async () => {

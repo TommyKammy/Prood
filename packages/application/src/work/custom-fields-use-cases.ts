@@ -33,7 +33,7 @@ import type {
   CustomFieldDefinitionRecord,
   TransactionRepositories,
 } from "../persistence.js";
-import { hydrateTasksCustomFieldsInTx } from "../work-helpers.js";
+import { hydrateTasksCustomFieldsInTx, resolveActorProjectContext } from "../work-helpers.js";
 import {
   fail,
   isPlainObject,
@@ -221,10 +221,22 @@ export async function applyTaskCustomFieldsInTx(
         failure: fail(400, "VALIDATION_ERROR", "error.validation"),
       };
     }
+    // Retired choices already stored on this task may be retained when a
+    // different tag changes. They cannot be added to a new task or reselected.
+    let options = def.options;
+    if (!enforceAllRequired && def.fieldType === "multi_select" && Array.isArray(rawValue) &&
+        def.options.some(option => option.archived && rawValue.includes(option.id))) {
+      const previous = (await repos.customFields.listValuesByTaskIds([taskId]))
+        .find(value => value.fieldId === def.id && value.projectId === projectId);
+      const retained = new Set(previous?.multiOptionIds);
+      options = def.options.map(option =>
+        option.archived && retained.has(option.id) ? { ...option, archived: false } : option,
+      );
+    }
     const validated = validateCustomFieldValue({
       fieldType: def.fieldType,
       required: def.required,
-      options: def.options,
+      options,
       rawValue,
     });
     if (!validated.ok) {
@@ -501,6 +513,7 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
       workspaceId?: WorkspaceId;
       projectId: string;
       includeDeleted?: boolean;
+      usageFor?: string;
     }): Promise<WorkUseCaseResult<CustomFieldDefinitionListResponse>> {
       return runRead(async (repos) => {
         const resolved = await resolveReadableProjectRefInTx<CustomFieldDefinitionListResponse>(
@@ -516,11 +529,37 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
           resolved.project.id,
           { includeDeleted: params.includeDeleted },
         );
+        let usage: CustomFieldDefinitionListResponse["usage"];
+        if (params.usageFor !== undefined) {
+          const { project, role } = resolved;
+          const context = await resolveActorProjectContext(repos, params.actor.userId, project);
+          if (!context) return fail(404, "NOT_FOUND", "error.notFound");
+          const { preloadedContext } = context;
+          const admin = await evaluateProjectAuthz(repos, params.actor, project, {
+            preloadedContext,
+            resourceType: "project", resourceId: project.id, resourceVersion: project.version,
+            action: "admin", legacyAllowed: canManageProject(role),
+          });
+          if (!admin.allowed) return fail(403, "FORBIDDEN", "error.forbidden");
+          const field = defs.find(def => def.id === params.usageFor && !def.deletedAt);
+          if (!field) return fail(404, "NOT_FOUND", "error.notFound");
+          const tasks = await repos.customFields.listFieldUsage(project.id, field.id);
+          let visibleTasks = 0;
+          for (const task of tasks) {
+            const access = await evaluateProjectAuthz(repos, params.actor, project, {
+              resourceType: "task", resourceId: task.id, resourceVersion: task.version,
+              action: "read", legacyAllowed: canReadProject(role), preloadedContext,
+            });
+            if (access.allowed) visibleTasks++;
+          }
+          usage = { fieldId: field.id, visibleTasks };
+        }
         return {
           ok: true,
           data: {
             contractVersion: CONTRACT_VERSION,
             projectId: resolved.project.id,
+            ...(usage ? { usage } : {}),
             fields: defs.map(toCustomFieldDefinitionDto),
           },
         };

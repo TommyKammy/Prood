@@ -1,7 +1,5 @@
 import { completionControl, completionMark, completionSummary, projectCompletion } from "./task-completion.js";
 import type {
-  CustomFieldDefinitionDto,
-  ProjectMemberDto,
   ProjectSectionDto,
   ProjectViewLayoutDto,
   TaskDto,
@@ -17,7 +15,7 @@ import {
 import { appendInlineAssigneeSelectOptions } from "./assignee-options.js";
 import { createCopyControl } from "./clipboard.js";
 import { alertBanner, el } from "./dom.js";
-import type { I18nInstance, MessageKey } from "./i18n/messages.js";
+import type { MessageKey } from "./i18n/messages.js";
 import { isImeComposing } from "./ime.js";
 import { captureFocusState, restoreFocusState } from "./realtime.js";
 import { canWriteProject } from "./project-permissions.js";
@@ -52,6 +50,8 @@ import {
   type RunListMutation,
   type TaskListViewOptions,
 } from "./task-list/state.js";
+import { listCustomColumns } from "./task-list/custom-columns.js";
+import { customCell } from "./task-list/custom-cell.js";
 import { buildBulkActionBar, buildListToolbar } from "./task-list/toolbar-and-bulk.js";
 import {
   computeListDropNeighbors,
@@ -66,30 +66,6 @@ import {
 
 export type { TaskListViewOptions } from "./task-list/state.js";
 export { renderFilterBar, resetTaskListState };
-
-function formatTaskCustomFieldBadgeValue(
-  def: CustomFieldDefinitionDto,
-  val: unknown,
-  t: I18nInstance["t"],
-  members?: readonly ProjectMemberDto[],
-): string {
-  if (def.fieldType === "boolean") {
-    return val ? t("taskPane.customFields.boolTrue") : t("taskPane.customFields.boolFalse");
-  }
-  if (def.fieldType === "single_select") {
-    return def.options.find((o) => o.id === val)?.label ?? String(val);
-  }
-  if (def.fieldType === "multi_select" && Array.isArray(val)) {
-    return val
-      .map((optId) => def.options.find((o) => o.id === optId)?.label ?? String(optId))
-      .join(", ");
-  }
-  if (def.fieldType === "user" && typeof val === "string") {
-    const member = members?.find((m) => m.userId === val);
-    return member?.displayName ?? val;
-  }
-  return String(val);
-}
 
 // Browser hit testing follows the rendered glyphs, including mixed-width text and emoji.
 function titleCaret(event: MouseEvent): number | undefined {
@@ -164,6 +140,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     if (focusSelector) {
       const target = replacement.querySelector<HTMLElement>(focusSelector);
       target?.focus({ preventScroll: true });
+      if (target?.matches("[data-cf-menu-toggle]")) target.scrollIntoView({ block: "nearest", inline: "nearest" });
       if (target?.matches("[data-task-row], [data-list-insertion], [data-subtask-quick-add], [data-section-quick-add]")) target.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     }
     else restoreFocusState(replacement, savedFocus);
@@ -289,7 +266,9 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     state.createOpen = open;
     rerenderContainer(open ? "[data-task-title-input]" : "[data-list-add]");
   }
+  const columns = listCustomColumns(opts, state, emitLayout);
   const toolbar = buildListToolbar({
+    columns,
     opts, showCreate, onSearch: () => updateSearch?.(),
     state,
     project: opts.project,
@@ -303,6 +282,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     onOpenShortcuts: opts.onOpenShortcuts,
   });
   container.append(toolbar);
+  if (state.fieldToast) container.append(state.fieldToast);
   if (state.csvError) {
     container.appendChild(
       el("p", {
@@ -604,7 +584,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     rows.push(item);
     bySection.set(key, rows);
   }
-  if (tasks.length === 0 && sections.length === 0 && !opts.unsectioned?.version && !placements.length) {
+  if (!columns.shown.length && tasks.length === 0 && sections.length === 0 && !opts.unsectioned?.version && !placements.length) {
     opts.onVisibleTaskIdsChange?.([]);
     container.appendChild(
       el(
@@ -612,6 +592,8 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         { cls: "prood-empty" },
         el("h2", { text: t("empty.tasks.title") }),
         el("p", { text: t("empty.tasks.description") }),
+        columns.available && el("button", { cls: "prood-btn-secondary", text: "+ " + t("cf.columns"),
+          attrs: { "data-cf-columns": true }, on: { click: () => columns.open() } }),
       ),
     );
     if (canWrite && !sectionsBlocked) {
@@ -711,6 +693,11 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     );
   }
 
+  for (const { field, width } of columns.shown) headCells.push(columns.header(field, width));
+  if (columns.available) headCells.push(el("th", { cls: "prood-cf-end", attrs: { scope: "col" } },
+    el("button", { cls: "prood-icon-btn", text: "+", attrs: {
+      "aria-label": t("cf.columns"), "data-cf-columns": true, title: t("cf.columns"),
+    }, on: { click: () => columns.open() } })));
   const colSpan = headCells.length;
   let dragTaskId: TaskPublicId | null = null;
   let markedRow: HTMLElement | null = null;
@@ -805,7 +792,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   const reparent = createReparentControls(container, state, opts, runMutation, canWrite
     ? id => selectRow(id, false, '[data-task-row="' + id + '"]')
     : null, moves);
-  const allowManualDnd = canWrite && layout.sortBy === "manual" && !sectionsBlocked;
+  const allowManualDnd = canWrite && !columns.sortField && layout.sortBy === "manual" && !sectionsBlocked;
   const showSectionChrome = sections.length > 0 || !!opts.unsectioned || layout.groupBy !== "section";
   // Only visible section headers participate in keyboard and pointer moves.
   const movableSections = layout.groupBy === "section"
@@ -982,26 +969,6 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       completeBtn),
     );
 
-    function customFieldBadges() {
-      const cfBadges: HTMLElement[] = [];
-      if (task.customFields && opts.customFields) {
-        const cfMembers = peekProjectMembersCached(project.id)?.members;
-        for (const def of opts.customFields) {
-          if (def.deletedAt !== null) continue;
-          const cfVal = task.customFields[def.id];
-          if (cfVal === undefined) continue;
-          cfBadges.push(
-            el("span", {
-              cls: "prood-badge prood-badge-muted prood-ml-xs",
-              attrs: { "data-task-cf-badge": def.id },
-              text: `${def.name}: ${formatTaskCustomFieldBadgeValue(def, cfVal, t, cfMembers)}`,
-            }),
-          );
-        }
-      }
-      return cfBadges;
-    }
-
     const titleLine = el("div", { cls: "prood-list-title-line" });
     const titleCell = el("th", {
       cls: isChild ? "prood-col-title prood-subtask-title-cell" : "prood-col-title",
@@ -1098,7 +1065,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     if (canWrite && state.editingTitleTaskId === task.id) editTitle();
     else showTitle();
     const titleContent = el("div", { cls: "prood-list-title-content" },
-      milestoneBadge(task, t), titleText, approvalBadge(task, t), ...customFieldBadges());
+      milestoneBadge(task, t), titleText, approvalBadge(task, t));
     titleLine.append(titleContent);
 
     const sectionCell = showSectionColumn
@@ -1718,6 +1685,8 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       keyCell,
       titleCell,
       ...orderedRowCells,
+      ...columns.shown.map(({ field, width }) => customCell(opts, state, task, field, width, canWrite, runMutation)),
+      columns.available && el("td", { cls: "prood-cf-end" }),
     );
 
     if (canWrite) {
@@ -1869,6 +1838,8 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       ...orderedDataColumns.map(col => el("td", {
         attrs: { "data-list-col": col }, text: values[col],
       })),
+      ...columns.shown.map(({ field }) => el("td", { attrs: { "data-label": field.name }, text: "—" })),
+      columns.available && el("td", { cls: "prood-cf-end" }),
     );
   }
 
@@ -1944,7 +1915,8 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     const populateGroup = (temporary: boolean) => {
       const renderedIds = new Set<TaskPublicId>();
       const childFooters = new Map<TaskPublicId, HTMLTableRowElement>();
-      const appendScope = (items: readonly TaskDto[]) => {
+      const appendScope = (unsorted: readonly TaskDto[]) => {
+        const items = columns.ordered(unsorted);
         const scope = indexScope(items);
         const appendTaskSubtree = (task: TaskDto, depth: number, before?: ChildNode | null): void => {
           const extra = temporary || before !== undefined;
@@ -2062,7 +2034,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     ? el("tbody", {}, ...placements.map(placementRow)) : null;
   const table = el(
     "table",
-    { cls: "prood-table" },
+    { cls: "prood-table", attrs: { "data-has-cf-columns": !!columns.shown.length } },
     el("caption", {
       id: "prood-task-table-caption",
       cls: "prood-sr-only",

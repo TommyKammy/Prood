@@ -764,6 +764,7 @@ describe("@prood/server Web-Standard app", () => {
             softDeleteDefinition: async () => ({ kind: "not_found" }),
             restoreDefinition: async () => ({ kind: "not_found" }),
             reorderDefinitions: async () => [],
+            listFieldUsage: async () => [],
             listValuesByTaskIds: async () => [],
             upsertTaskFieldValue: async () => {
               throw new Error("not implemented");

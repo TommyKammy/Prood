@@ -713,6 +713,8 @@ export interface BulkTaskEditResponse {
 }
 
 export interface MoveTaskRequest {
+  /** Interactive moves use "check", then the versioned confirmation returned by the server. */
+  customFieldGuard?: string;
   projectId: ProjectId;
   statusId?: StatusId | null;
   sectionId?: SectionId | null;

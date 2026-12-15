@@ -53,6 +53,7 @@ export function buildListToolbar(params: {
   emitLayout: (patch: Partial<ProjectViewLayoutDto>) => void;
   rerenderContainer: (selector?: string) => void;
   opts: TaskListViewOptions;
+  columns: ReturnType<typeof import("./custom-columns.js").listCustomColumns>;
   onSearch: () => void;
   showCreate: (open: boolean) => void;
   onRefresh?: () => void;
@@ -244,6 +245,8 @@ export function buildListToolbar(params: {
     },
   });
 
+  const { columns } = params;
+  const direction = columns.sortDir ?? layout.sortDir;
   const sortSelect = el(
     "select",
     {
@@ -253,8 +256,14 @@ export function buildListToolbar(params: {
         "aria-label": t("list.sortByLabel"),
       },
       on: {
-        change: () =>
-          emitLayout({ sortBy: sortSelect.value as ProjectViewSortBy }),
+        change: () => {
+          const field = columns.shown.find(c => c.field.id === sortSelect.value)?.field;
+          if (field) columns.sort(field);
+          else {
+            state.fieldSort = undefined;
+            emitLayout({ sortBy: sortSelect.value as ProjectViewSortBy });
+          }
+        },
       },
     },
     ...(
@@ -273,12 +282,15 @@ export function buildListToolbar(params: {
     ).map((field) =>
       el("option", {
         val: field,
-        selected: layout.sortBy === field,
+        selected: !columns.sortField && layout.sortBy === field,
         text: t(`list.sortBy.${field}`),
       }),
     ),
   );
 
+  for (const { field } of columns.shown) {
+    sortSelect.append(el("option", { val: field.id, text: field.name, selected: columns.sortField === field }));
+  }
   const toggleColumnsMenu = el("div", {
     cls: "prood-columns-popover",
     attrs: { "data-list-columns-menu": true, hidden: true },
@@ -358,6 +370,19 @@ export function buildListToolbar(params: {
     );
   });
 
+  if (columns.available) {
+    toggleColumnsMenu.append(el("button", {
+      cls: "prood-popover-item", text: t("cf.columns"), attrs: { "data-cf-manage-columns": true },
+      on: { click: () => { close(true); columns.open(); } },
+    }));
+    for (const field of columns.fields) {
+      const checked = columns.shown.some(c => c.field.id === field.id);
+      toggleColumnsMenu.append(el("label", { cls: "prood-checkbox-row prood-cf-toggle" },
+        el("input", { type: "checkbox", checked, attrs: { "data-cf-toggle": field.id },
+          on: { change: () => checked ? columns.hide(field) : columns.show(field) } }),
+        el("span", { text: field.name })));
+    }
+  }
   const options = toggleColumnsMenu;
   options.append(
     el("button", {
@@ -391,10 +416,14 @@ export function buildListToolbar(params: {
   );
   const sort = el("div", {}, el("div", { cls: "prood-toolbar-item" },
     sortSelect, el("button", {
-      cls: "prood-btn-secondary prood-btn-compact", disabled: layout.sortBy === "manual",
-      attrs: { "data-list-sort-dir": layout.sortDir, "aria-label": t("list.sortDirToggle") },
-      text: layout.sortDir === "asc" ? "↑" : "↓",
-      on: { click: () => emitLayout({ sortDir: layout.sortDir === "asc" ? "desc" : "asc" }) },
+      cls: "prood-btn-secondary prood-btn-compact", disabled: !columns.sortField && layout.sortBy === "manual",
+      attrs: { "data-list-sort-dir": direction, "aria-label": t("list.sortDirToggle") },
+      text: direction === "asc" ? "↑" : "↓",
+      on: { click: () => {
+        const next = direction === "asc" ? "desc" : "asc";
+        if (columns.sortField) columns.sort(columns.sortField, next);
+        else emitLayout({ sortDir: next });
+      } },
     }),
   ));
   const { opts } = params;
@@ -513,7 +542,8 @@ export function buildListToolbar(params: {
   if (count) filter.querySelector("button")!.append(el("b", { text: String(count) }));
   const right = el("div", { cls: "prood-list-toolbar-right" },
     filter,
-    tool("sort", layout.sortBy === "manual" ? t("list.tools.sort") : t(`list.sortBy.${layout.sortBy}`) + (layout.sortDir === "asc" ? " ↑" : " ↓"),
+    tool("sort", columns.sortField ? columns.sortField.name + (direction === "asc" ? " ↑" : " ↓") :
+      layout.sortBy === "manual" ? t("list.tools.sort") : t(`list.sortBy.${layout.sortBy}`) + (direction === "asc" ? " ↑" : " ↓"),
       "M5 14V2L2 5M11 2v12l3-3", sort),
     tool("group", t("list.tools.group"), "M2 3h12v4H2zM2 10h12v3H2z", group),
     tool("options", t("list.tools.options"), "M2 5h3m3 0h6M2 11h6m3 0h3M5 3h3v4H5zM8 9h3v4H8z", options),

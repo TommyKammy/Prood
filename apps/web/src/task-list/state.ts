@@ -45,6 +45,10 @@ export interface TaskListViewOptions {
   sections?: ProjectSectionDto[];
   unsectioned?: ProjectSectionDto;
   customFields?: CustomFieldDefinitionDto[];
+  fieldViewKey?: string;
+  canManageFields?: boolean;
+  canShareFields?: boolean;
+  onFieldSettings?: () => void;
   sectionsLoadError?: string;
   layout?: ProjectViewLayoutDto;
   onLayoutChange?: (layout: ProjectViewLayoutDto) => void;
@@ -141,6 +145,11 @@ export interface ListViewLocalState {
   toolbarCleanup: (() => void) | null;
   filterDraft: Map<string, string[]>;
   scheduleDialog?: HTMLDialogElement;
+  fieldDialog?: HTMLDialogElement;
+  fieldToast?: HTMLElement;
+  fieldSort?: { view: string; id: string; dir: "asc" | "desc" };
+  lastFieldSave: Map<TaskPublicId, { taskVersion: number; customFields: Record<string, CustomFieldValue> }>;
+  customCellDrafts: Map<string, import("./custom-cell.js").CellDraft>;
   bulkConfirmDelete: boolean;
   errorText: string;
   mutationQueue: Promise<void>;
@@ -176,6 +185,8 @@ let listGenerationCounter = 0;
 export function resetTaskListState(): void {
   if (activeListState) {
     activeListState.scheduleDialog?.close();
+    activeListState.fieldDialog?.close();
+    activeListState.fieldToast?.remove();
     activeListState.toolbarCleanup?.();
     activeListState.toolbarCleanup = null;
     activeListState.rerenderLatest = null;
@@ -208,6 +219,8 @@ export function getListState(
     transitionedToReadOnly
   ) {
     activeListState?.scheduleDialog?.close();
+    activeListState?.fieldDialog?.close();
+    activeListState?.fieldToast?.remove();
     activeListState?.toolbarCleanup?.();
     listGenerationCounter += 1;
     activeListState = {
@@ -252,6 +265,8 @@ export function getListState(
       sectionRenameDrafts: new Map(),
       addSectionDraft: "",
       createCustomFieldDrafts: new Map(),
+      lastFieldSave: new Map(),
+      customCellDrafts: new Map(),
       pendingCreateSubmit: false,
       csvBusy: false,
       csvNotice: "",
@@ -269,6 +284,11 @@ export function getListState(
       activeListState.bulkConfirmDelete = false;
     }
   }
+  for (const [key, draft] of activeListState.customCellDrafts) {
+    if (!draft.saving && !taskIdSet.has(key.split(":")[0] as TaskPublicId)) {
+      activeListState.customCellDrafts.delete(key);
+    }
+  }
   for (const id of [...activeListState.titleDrafts.keys()]) {
     if (!taskIdSet.has(id)) {
       activeListState.titleDrafts.delete(id);
@@ -277,9 +297,12 @@ export function getListState(
   for (const id of [...activeListState.latestTaskVersions.keys()]) {
     if (!taskIdSet.has(id)) {
       activeListState.latestTaskVersions.delete(id);
+      activeListState.lastFieldSave.delete(id);
     }
   }
   for (const task of tasks) {
+    const saved = activeListState.lastFieldSave.get(task.id);
+    if (saved && task.version >= saved.taskVersion) activeListState.lastFieldSave.delete(task.id);
     activeListState.latestTaskVersions.set(
       task.id,
       Math.max(activeListState.latestTaskVersions.get(task.id) ?? 0, task.version),

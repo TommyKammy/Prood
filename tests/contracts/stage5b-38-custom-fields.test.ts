@@ -836,6 +836,18 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
       }
     }
 
+    // The preview counts only non-empty values, including children, 0 and false.
+    const usagePath = (id: string) => `/api/v1/projects/${projectA}/custom-fields?usageFor=${id}`;
+    for (const [field, count] of [[fText, 3], [fNum, 2], [fBool, 2]] as const) {
+      const preview = await reqJson<{ usage: { fieldId: string; visibleTasks: number } }>(
+        h.app, admin.jar, usagePath(field.id),
+      );
+      expect(preview.status).toBe(200);
+      expect(preview.data.usage).toEqual({ fieldId: field.id, visibleTasks: count });
+    }
+    expect((await reqJson(h.app, member.jar, usagePath(fText.id))).status).toBe(403);
+    expect((await reqJson(h.app, admin.jar, usagePath("invalid"))).status).toBe(404);
+
     // Invalid cf filter -> 400
     const badFilter = await reqJson(
       h.app,
@@ -843,6 +855,25 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
       `/api/v1/projects/${projectA}/tasks?cf=${fNum.id}:not-a-number`,
     );
     expect(badFilter.status).toBe(400);
+
+    const retired = await reqJson(h.app, admin.jar,
+      `/api/v1/projects/${projectA}/custom-fields/${fMulti.id}`, {
+        method: "PATCH",
+        body: { expectedVersion: fMulti.version, options: fMulti.options.map(({ id, label }) =>
+          ({ id, label, archived: id === optBackend })) },
+      });
+    expect(retired.status).toBe(200);
+    const retain = await reqJson<TaskCustomFieldValuesResponse>(
+      h.app, admin.jar, `/api/v1/tasks/${t1.id}/custom-fields`,
+      { method: "PUT", body: { values: { [fMulti.id]: [optBackend] } } },
+    );
+    expect(retain.status).toBe(200);
+    expect(retain.data.customFields[fMulti.id]).toEqual([optBackend]);
+    const addRetired = await reqJson(
+      h.app, admin.jar, `/api/v1/tasks/${t2.id}/custom-fields`,
+      { method: "PUT", body: { values: { [fMulti.id]: [optBackend] } } },
+    );
+    expect(addRetired.status).toBe(400);
 
     // Clear required field via PUT -> 400; valid clear on optional field -> 200
     const clearRequired = await reqJson(
@@ -863,6 +894,31 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
     expect(setValues.data.customFields[fBool.id]).toBe(false);
     expect(setValues.data.customFields[fNum.id]).toBeUndefined();
 
+    // A rejected confirmation must roll back the parent and preserve the subtree.
+    const checkMove = (customFieldGuard: string) => reqJson<{
+      error: { details: { confirmation: string; tasks: number; values: number } };
+    }>(h.app, admin.jar, `/api/v1/tasks/${t1.id}/move`, {
+      method: "POST",
+      body: { projectId: projectB, expectedVersion: setValues.data.taskVersion, customFieldGuard },
+    });
+    const preview = await checkMove("check");
+    expect(preview.status).toBe(409);
+    const impact = preview.data.error.details;
+    expect(impact.tasks).toBe(2);
+    expect(impact.values).toBeGreaterThanOrEqual(2);
+    expect(impact.confirmation).toMatch(/^[a-f0-9]{64}$/);
+    const childEdit = await reqJson(h.app, admin.jar, `/api/v1/tasks/${sub1.id}/custom-fields`, {
+      method: "PUT", body: { values: { [fText.id]: "changed after preview" } },
+    });
+    expect(childEdit.status).toBe(200);
+    const recheck = await checkMove(impact.confirmation);
+    expect(recheck.status).toBe(409);
+    expect(recheck.data.error.details.confirmation).not.toBe(impact.confirmation);
+    const unchanged = await reqJson<TaskResponse>(h.app, admin.jar, `/api/v1/tasks/${t1.id}`);
+    expect(unchanged.data.task.effectiveProjectId).toBe(projectA);
+    expect(unchanged.data.task.version).toBe(setValues.data.taskVersion);
+    expect(unchanged.data.task.customFields?.[fBool.id]).toBe(false);
+
     // moveTask from Project A -> Project B clears old custom field values on parent & inherited subtask
     const moved = await reqJson<TaskResponse>(
       h.app,
@@ -870,7 +926,7 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
       `/api/v1/tasks/${t1.id}/move`,
       {
         method: "POST",
-        body: { projectId: projectB, expectedVersion: setValues.data.taskVersion },
+        body: { projectId: projectB, expectedVersion: setValues.data.taskVersion, customFieldGuard: recheck.data.error.details.confirmation },
       },
     );
     expect(moved.status).toBe(200);
@@ -1228,9 +1284,12 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
       h.app,
       admin.jar,
       `/api/v1/tasks/${task.id}/custom-fields`,
-      { method: "PUT", body: { values: { [cf.id]: "blocked" } } },
+      { method: "PUT", body: { expectedTaskVersion: task.version, values: { [cf.id]: "blocked" } } },
     );
     expect(deniedTaskWrite.status).toBe(403);
+    const retained = await reqJson<TaskResponse>(h.app, admin.jar, `/api/v1/tasks/${task.id}`);
+    expect(retained.data.task.version).toBe(task.version);
+    expect(retained.data.task.customFields?.[cf.id]).toBeUndefined();
   });
 
   it.skipIf(targetDriver() !== "postgres")(

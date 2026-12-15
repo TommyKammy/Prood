@@ -79,6 +79,8 @@ export interface CustomFieldDefinitionResponse {
 }
 
 export interface CustomFieldDefinitionListResponse {
+  /** Returned only for an authorized, explicitly requested deletion preview. */
+  usage?: { fieldId: CustomFieldId; visibleTasks: number };
   contractVersion: typeof CONTRACT_VERSION;
   projectId: ProjectId;
   fields: CustomFieldDefinitionDto[];

@@ -1,3 +1,6 @@
+import { isValidEntityId, type CustomFieldId } from "./id.js";
+import { MAX_CUSTOM_FIELDS_PER_PROJECT } from "./custom-fields.js";
+
 export const UI_THEMES = ["light", "dark"] as const;
 
 export type UiTheme = (typeof UI_THEMES)[number];
@@ -157,11 +160,32 @@ const PROJECT_VIEW_LAYOUT_KEYS = /*#__PURE__*/ new Set<string>([
   "sortDir",
   "hiddenColumns",
   "columnOrder",
+  "customColumns",
   "subtasksExpanded",
   "showEmptyGroups",
 ]);
 
+export interface CustomFieldColumn {
+  id: CustomFieldId;
+  width: number;
+}
+
+export function parseCustomColumns(value: unknown): CustomFieldColumn[] | null {
+  if (!Array.isArray(value) || value.length > MAX_CUSTOM_FIELDS_PER_PROJECT) return null;
+  const seen = new Set<string>();
+  const columns: CustomFieldColumn[] = [];
+  for (const col of value) {
+    if (!col || typeof col !== "object" || Object.keys(col).some(k => k !== "id" && k !== "width") ||
+        typeof col.id !== "string" || !isValidEntityId("cfd", col.id) || seen.has(col.id) ||
+        !Number.isInteger(col.width) || col.width < 96 || col.width > 480) return null;
+    seen.add(col.id);
+    columns.push({ id: col.id, width: col.width });
+  }
+  return columns;
+}
+
 export interface ProjectViewLayout {
+  customColumns?: CustomFieldColumn[];
   groupBy?: ProjectViewGroupBy;
   subGroupBy?: ProjectViewSubGroupBy;
   sortBy?: ProjectViewSortBy;
@@ -287,6 +311,12 @@ export function sanitizeProjectViewLayout(
       return null;
     }
     layout.columnOrder = parsed;
+  }
+
+  if (source.customColumns !== undefined) {
+    const parsed = parseCustomColumns(source.customColumns);
+    if (!parsed) return null;
+    layout.customColumns = parsed;
   }
 
   if (source.subtasksExpanded !== undefined) {

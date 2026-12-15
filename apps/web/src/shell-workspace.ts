@@ -1621,6 +1621,15 @@ export class ShellWorkspaceRuntime {
         } else if (activeProject && this.renderTaskListFn) {
           content.appendChild(
             this.renderTaskListFn({
+              onFieldSettings: () => {
+                this.settingsCategory = "fields";
+                this.switchView("settings");
+              },
+              fieldViewKey: [user.id, activeProject.id, viewKey].join(":"),
+              canManageFields: (this.activeDevSettings?.canManage ??
+                (activeMembership?.role === "admin" || activeProject.myRole === "admin")) &&
+                !activeProject.archivedAt && !activeProject.deletedAt,
+              canShareFields: !!this.activeCustomViewTabId && canWriteProject(activeProject),
               feedback: this.completionFeedback,
               project: activeProject,
               projectHeader,
@@ -3859,9 +3868,8 @@ export class ShellWorkspaceRuntime {
       return;
     }
 
-    if (customFieldsRes.ok && Array.isArray(customFieldsRes.data?.fields)) {
-      this.customFields = customFieldsRes.data.fields;
-    }
+    this.customFields = customFieldsRes.ok && Array.isArray(customFieldsRes.data?.fields)
+      ? customFieldsRes.data.fields.filter(field => field.projectId === projectId) : [];
 
     if (this.isCurrentSectionLoad(projectId, sectionToken)) {
       if (sectionsRes.ok && Array.isArray(sectionsRes.data?.sections)) {

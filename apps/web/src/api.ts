@@ -60,6 +60,7 @@ export type ApiCallResult<T> =
       code: string;
       messageKey: string;
       currentVersion?: number;
+      details?: Record<string, unknown>;
     };
 
 /**
@@ -117,6 +118,7 @@ async function req<T>(
           : res.status >= 500
             ? "auth.serverError"
             : "error.generic",
+      ...(err?.details ? { details: err.details } : {}),
       ...(typeof err?.currentVersion === "number"
         ? { currentVersion: err.currentVersion }
         : {}),

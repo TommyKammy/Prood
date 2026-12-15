@@ -2521,6 +2521,25 @@ export class TaskPaneController {
     this.subtasksSection.setDisabled(disabled);
   }
 
+  private confirmFieldLoss(tasks: number, values: number): Promise<boolean> {
+    const cancel = el("button", { cls: "prood-btn-secondary", text: this.t("action.cancel") });
+    const apply = el("button", { cls: "prood-btn-primary prood-btn-danger", text: this.t("cf.move"),
+      attrs: { "data-cf-confirm-move": true } });
+    const dialog = el("dialog", { cls: "prood-cf-dialog", attrs: { "aria-label": this.t("taskPane.move") } },
+      el("div", { cls: "prood-cf-body" }, el("strong", { text: this.t("cf.loss") }),
+        el("p", { text: this.t("cf.affected", { tasks, values }) }),
+        el("div", { cls: "prood-cf-actions" }, cancel, apply)));
+    this.element.append(dialog);
+    return new Promise(resolve => {
+      dialog.onkeydown = e => e.stopPropagation();
+      cancel.onclick = () => dialog.close();
+      apply.onclick = () => dialog.close("confirm");
+      dialog.onclose = () => { dialog.remove(); resolve(dialog.returnValue === "confirm"); };
+      dialog.showModal();
+      cancel.focus();
+    });
+  }
+
   private async handleMove(
     targetProjectId: ProjectId,
     button: HTMLButtonElement,
@@ -2551,10 +2570,25 @@ export class TaskPaneController {
     this.setFieldsDisabled(true);
     button.disabled = true;
     button.textContent = this.t("taskPane.moving");
-    const res = await moveTask(this.opts.taskId, {
-      projectId: targetProjectId,
-      expectedVersion: this.state.baseVersion,
+    const expectedVersion = this.state.baseVersion;
+    const move = (customFieldGuard: string) => moveTask(this.opts.taskId, {
+      projectId: targetProjectId, expectedVersion, customFieldGuard,
     });
+    let res = await move("check");
+    while (!res.ok && res.status === 409 && res.messageKey === "cf.loss" &&
+        typeof res.details?.confirmation === "string" && !this.destroyed) {
+      const { confirmation, tasks, values } = res.details;
+      const approved = await this.confirmFieldLoss(Number(tasks), Number(values));
+      if (this.destroyed) return;
+      if (!approved || !this.canWrite || this.deleted || this.state?.baseVersion !== expectedVersion) {
+        this.moving = this.saving = false;
+        this.setFieldsDisabled(!this.canWrite || this.deleted);
+        button.disabled = !this.canWrite || this.deleted;
+        button.textContent = this.t("taskPane.move");
+        return;
+      }
+      res = await move(confirmation);
+    }
     this.moving = false;
     this.saving = false;
     if (this.destroyed) return;

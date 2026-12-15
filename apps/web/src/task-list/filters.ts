@@ -395,6 +395,7 @@ export function renderFilterBar(
   }
   const cfFilterControls: HTMLElement[] = [];
   let readCustomFilter: (() => void) | undefined;
+  let prepareCustomFilter: ((value: string) => void) | undefined;
   if (customFieldDefs.length > 0) {
     const cfFieldSelect = el(
       "select",
@@ -408,16 +409,47 @@ export function renderFilterBar(
         el("option", { val: def.id, text: def.name }),
       ),
     );
-    const cfValueInput = el("input", {
-      id: "prood-filter-cf-value",
-      type: "text",
-      cls: "prood-input prood-input-compact",
-      attrs: {
-        "data-filter-cf-value": true,
-        "aria-label": t("filter.customFieldValuePlaceholder"),
-        placeholder: t("filter.customFieldValuePlaceholder"),
-      },
+    const valueSlot = el("div", { cls: "prood-cf-filter-value" });
+    const attrs = { "data-filter-cf-value": true, "aria-label": t("filter.customFieldValuePlaceholder") };
+    const input = () => el("input", {
+      id: "prood-filter-cf-value", type: "text", cls: "prood-input prood-input-compact",
+      attrs: { ...attrs, placeholder: t("filter.customFieldValuePlaceholder") },
     });
+    let cfValueInput: HTMLInputElement | HTMLSelectElement = input();
+    valueSlot.append(cfValueInput);
+    if (mode === "submit") {
+      prepareCustomFilter = (value: string) => {
+        const def = customFieldDefs.find(d => d.id === cfFieldSelect.value);
+        const kind = def?.fieldType;
+        if (def && (kind === "user" || kind === "boolean" || kind === "single_select" || kind === "multi_select")) {
+          const select = el("select", { cls: "prood-select prood-select-compact",
+            id: "prood-filter-cf-value", attrs: { ...attrs, "aria-label": def.name } });
+          const add = (id: string, text: string) => select.append(el("option", { val: id, text, selected: value === id }));
+          add("", t("cf.pickValue"));
+          add("__empty__", t("taskPane.customFields.unset"));
+          if (kind === "user") {
+            select.disabled = true;
+            void loadProjectMembersCached(project.id).then(items => {
+              if (cfValueInput !== select) return;
+              for (const member of items) add(member.userId, member.displayName);
+              select.disabled = false;
+            });
+          } else if (kind === "boolean") {
+            add("true", t("taskPane.customFields.boolTrue"));
+            add("false", t("taskPane.customFields.boolFalse"));
+          } else {
+            for (const opt of def.options) add(opt.id, opt.label);
+          }
+          cfValueInput = select;
+        } else {
+          cfValueInput = input();
+          if (kind === "number") cfValueInput.inputMode = "decimal";
+          cfValueInput.value = value;
+        }
+        valueSlot.replaceChildren(cfValueInput);
+      };
+      cfFieldSelect.addEventListener("change", () => prepareCustomFilter?.(""));
+    }
     readCustomFilter = () => {
       const fieldId = cfFieldSelect.value;
       const def = customFieldDefs.find((d) => d.id === fieldId);
@@ -448,7 +480,7 @@ export function renderFilterBar(
     };
     cfFilterControls.push(
       filterField("prood-filter-cf-field", t("filter.customField"), cfFieldSelect),
-      cfValueInput,
+      valueSlot,
     );
     if (mode === "instant") cfFilterControls.push(el("button", {
       cls: "prood-btn-secondary prood-btn-compact",
@@ -533,10 +565,10 @@ export function renderFilterBar(
       option.hidden = true;
       add.hidden = !choices.querySelector("button:not([hidden])");
       const row = el("div", { cls: "prood-filter-row", attrs: { "data-filter-row": key } }, ...nodes);
-      const controls = Array.from(row.querySelectorAll<HTMLInputElement | HTMLSelectElement>("input, select"));
-      const read = () => controls.map(c => c === includeSubtasks ? String(includeSubtasks.checked) : c.value);
+      const controls = () => Array.from(row.querySelectorAll<HTMLInputElement | HTMLSelectElement>("input, select"));
+      const read = () => controls().map(c => c === includeSubtasks ? String(includeSubtasks.checked) : c.value);
       function restore(values: string[]) {
-        controls.forEach((control, index) => {
+        controls().forEach((control, index) => {
           const value = values[index] ?? "";
           if (control === includeSubtasks) includeSubtasks.checked = value === "true";
           else control.value = value;
@@ -547,7 +579,8 @@ export function renderFilterBar(
       const original = read();
       const saved = draft.get(key);
       if (saved) restore(saved);
-      draft.set(key, read());
+      if (key === "cf") prepareCustomFilter?.(saved?.[1] ?? "");
+      draft.set(key, saved ?? read());
       row.addEventListener("input", () => draft.set(key, read()));
       row.addEventListener("change", () => draft.set(key, read()));
       row.append(el("button", {
@@ -563,7 +596,7 @@ export function renderFilterBar(
       }));
       rows.append(row);
       apply.hidden = false;
-      if (focus) controls[0]?.focus();
+      if (focus) controls()[0]?.focus();
     }
     editors.set(key, show);
     choices.append(option);
@@ -704,8 +737,10 @@ export function renderActiveFilterChips(
     const fieldId = sep > 0 ? cfToken.slice(0, sep) : cfToken;
     const rawVal = sep > 0 ? cfToken.slice(sep + 1) : "";
     const def = (opts.customFields ?? []).find((d) => d.id === fieldId);
-    const displayVal =
-      def?.options.find((o) => o.id === rawVal)?.label ?? rawVal;
+    const displayVal = rawVal === "__empty__" ? t("taskPane.customFields.unset")
+      : def?.fieldType === "boolean" ? t(rawVal === "true" ? "taskPane.customFields.boolTrue" : "taskPane.customFields.boolFalse")
+      : def?.fieldType === "user" ? localizeUserFilterValue(rawVal, opts, t)
+      : def?.options.find((o) => o.id === rawVal)?.label ?? rawVal;
     chips.push({
       key: `cf:${fieldId}`,
       label: `${def?.name ?? fieldId}: ${displayVal}`,

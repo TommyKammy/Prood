@@ -3497,6 +3497,9 @@ export interface CustomFieldRepository {
     orderedIds: readonly CustomFieldId[],
     updatedAt: string,
   ): Promise<CustomFieldDefinitionRecord[]>;
+  listFieldUsage(
+    projectId: ProjectId, fieldId: CustomFieldId,
+  ): Promise<Array<{ id: TaskPublicId; version: number }>>;
   listValuesByTaskIds(
     taskIds: readonly TaskPublicId[],
   ): Promise<TaskCustomFieldValueRecord[]>;

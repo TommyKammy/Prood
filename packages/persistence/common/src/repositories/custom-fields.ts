@@ -435,6 +435,20 @@ export function createCustomFieldRepositories(ctx: KyselyRepoContext): {
       return this.listDefinitionsByProject(projectId);
     },
 
+    async listFieldUsage(projectId, fieldId) {
+      const rows = await runQuery(
+        () => executor.selectFrom("task_custom_field_values as v")
+          .innerJoin("tasks as t", "t.id", "v.task_id")
+          .select(["t.id", "t.version"])
+          .where("v.project_id", "=", projectId)
+          .where("v.field_id", "=", fieldId)
+          .where("t.deleted_at", "is", null)
+          .execute(),
+        mapError, assertActive,
+      );
+      return rows.map(row => ({ id: row.id as TaskPublicId, version: row.version }));
+    },
+
     async listValuesByTaskIds(
       taskIds: readonly TaskPublicId[],
     ): Promise<TaskCustomFieldValueRecord[]> {

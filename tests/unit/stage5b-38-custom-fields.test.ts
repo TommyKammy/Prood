@@ -6,6 +6,7 @@ import type {
   TaskDto,
 } from "@prood/contracts";
 import {
+  sanitizeProjectViewLayout,
   isCustomFieldOptionColor,
   isCustomFieldType,
   matchesTaskFilter,
@@ -583,10 +584,20 @@ describe("Stage 5B PR 38 — TaskPaneCustomFieldsSection guards", () => {
     inputB.value = "Local Dirty";
     inputB.dispatchEvent(new win.Event("input") as unknown as Event);
 
-    // Simulate TaskPaneController applying task.custom_fields.updated then calling reconcileFromTask()
+    // An edit of the same field by another client requires an explicit choice.
+    paneState = initialTaskPaneState({ ...remoteTask, customFields: { [cfB]: "Other tab" } });
+    section.reconcileFromTask();
+    expect(root.querySelector("[data-task-cf-conflict]")?.textContent).toContain("Other tab");
+    expect(root.querySelector<HTMLButtonElement>("[data-task-cf-save]")?.disabled).toBe(true);
+    expect(putPayloads).toHaveLength(0);
+    root.querySelector<HTMLButtonElement>("[data-task-cf-keep]")!.click();
+    expect(root.querySelector("[data-task-cf-conflict]")).toBeNull();
+
+    // A later update to a different field can still be merged without losing the draft.
+    const nextTask = { ...remoteTask, version: 3, customFields: { [cfA]: "Remote v2", [cfB]: "Other tab" } };
     paneState = applyTaskPaneRealtimeState(
       paneState,
-      { eventType: "task.custom_fields.updated", taskId, task: remoteTask },
+      { eventType: "task.custom_fields.updated", taskId, task: nextTask },
       taskId,
     );
     section.reconcileFromTask();
@@ -601,7 +612,7 @@ describe("Stage 5B PR 38 — TaskPaneCustomFieldsSection guards", () => {
     root.querySelector<HTMLButtonElement>("[data-task-cf-save]")!.click();
     await new Promise((r) => setTimeout(r, 20));
     expect(putPayloads).toHaveLength(1);
-    expect(putPayloads[0]?.expectedTaskVersion).toBe(2);
+    expect(putPayloads[0]?.expectedTaskVersion).toBe(3);
     expect(putPayloads[0]?.values).toEqual({ [cfB]: "Local Dirty" });
   });
 
@@ -1105,4 +1116,16 @@ describe("Stage 5B PR 38 — TaskPaneCustomFieldsSection guards", () => {
 
     pane.destroy();
   });
+});
+
+it("preserves explicit empty and ordered field columns and rejects malformed shared layouts", () => {
+  const col = { id: "cfd_01hqw4k0g5j9z0000000000001", width: 96 };
+  const other = { id: "cfd_01hqw4k0g5j9z0000000000002", width: 480 };
+  for (const customColumns of [[], [other, col]]) {
+    expect(sanitizeProjectViewLayout({ customColumns })).toEqual({ customColumns });
+  }
+  for (const customColumns of [null, [col, col], [{ ...col, id: "other" }],
+    [{ ...col, label: "x" }], [{ ...col, width: 95 }], [{ ...col, width: 481 }]]) {
+    expect(sanitizeProjectViewLayout({ customColumns })).toBeNull();
+  }
 });
