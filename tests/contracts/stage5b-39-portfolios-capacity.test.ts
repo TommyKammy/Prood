@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { aggregateInvestmentCosts } from "@prood/domain";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createRealtimeHub,
@@ -406,9 +407,9 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       const pre = await db.migrate({ targetVersion: 40 });
       expect(pre.currentVersion).toBe(40);
       const upgraded = await db.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54], currentVersion: 54 });
+      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55], currentVersion: 55 });
       const rerun = await db.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 54 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 55 });
 
       const outPath = join(dir, "bak.prood-backup");
       const key = parseBackupKeyMaterial(randomBytes(32).toString("hex"));
@@ -419,7 +420,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
         encryptionKey: key,
         nextEpoch: idGen.next("epc"),
       });
-      expect(backup.schemaVersion).toBe(54);
+      expect(backup.schemaVersion).toBe(55);
       await db.close();
 
       const restoredPath = join(dir, "restored.sqlite");
@@ -428,7 +429,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
         targetPath: restoredPath,
         decryptionKey: key,
       });
-      expect(restored.schemaVersion).toBe(54);
+      expect(restored.schemaVersion).toBe(55);
     } else {
       const url = process.env.DATABASE_URL!;
       const schema = `prood_v41_up_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -438,9 +439,9 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       const pre = await db.migrate({ targetVersion: 40 });
       expect(pre.currentVersion).toBe(40);
       const upgraded = await db.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54], currentVersion: 54 });
+      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55], currentVersion: 55 });
       const rerun = await db.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 54 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 55 });
       await db.close();
     }
   });
@@ -1656,6 +1657,173 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect((await reqJson(h.app,admin.jar,path,{method:"PATCH",body:{archived:true,expectedVersion:pf.version}})).status).toBe(200);
   });
 
+  it("preserves the original dates across decisions, enforces version checks and records dated outcomes",async()=>{
+    const h = await createHarness();
+    const admin = await bootstrapAndSignUp(h, "admin@example.com", "Planner", true);
+    const reviewer = await bootstrapAndSignUp(h, "review@example.com", "Review");
+    const approver = await bootstrapAndSignUp(h, "decision@example.com", "Decision");
+    const ws = (await reqJson<CreateWorkspaceResponse>(h.app, admin.jar, "/api/v1/workspaces",
+      { method: "POST", body: { name: "Team", slug: "team" } })).data.workspace;
+    for (const u of [reviewer,approver]) await addWorkspaceMember(h,ws.id,u.userId,"member");
+    const root = "/api/v1/workspaces/" + ws.id;
+    const pf = (await reqJson<PortfolioResponse>(h.app, admin.jar, root + "/portfolios",
+      { method: "POST", body: { name: "Planning", projectIds: [] } })).data.portfolio;
+    const url = root + "/portfolios/" + pf.id + "/investments/2024-Q1";
+    let id = 0;
+    const plan = newInvestmentPlan(admin.userId, () => String(++id));
+    const readers = [reviewer.userId,approver.userId];
+    plan.readers = readers;
+    plan.recommended = "2";
+    plan.rationale = "Impact";
+    for (const key of ["core","next"]) plan.items.push({ id: key, name: key, cost: 2500000, days: [],
+      fixed: true, proposer: "Planner", benefit: "growth", projectId: null });
+    const save = (revision: number) => reqJson<InvestmentResponse>(h.app,admin.jar,url,
+      { method: "PUT", body: { revision,plan } });
+    const queue = (jar: CookieJar) => reqJson<InvestmentQueueResponse>(h.app,jar,root + "/investment-queue");
+    const run = (jar: CookieJar,version: number,action: string,fields = {}) =>
+      reqJson<InvestmentWorkflowResponse>(h.app,jar,url + "/workflow",
+        { method: "PUT",body: { action,version,revision: 1,...fields } });
+    const actors = { reviewer: reviewer.userId, approver: approver.userId };
+    const project = (await reqJson<ProjectResponse>(h.app,admin.jar,root+"/projects",
+      {method:"POST",body:{name:"One project",visibility:"workspace"}})).data.project;
+    for (const item of plan.items) item.projectId=project.id;
+    plan.items[1]!.sharedKey="core";
+    expect((await save(0)).status).toBe(400);
+    plan.items[1]!.sharedKey="second";
+    const saved = await save(0);
+    expect(saved.status).toBe(200);
+    expect(saved.data.snapshot?.results.find(r=>r.id==="2")?.cost).toBe(5000000);
+    expect((await run(admin.jar,0,"submit",actors)).status).toBe(200);
+    expect((await run(reviewer.jar,1,"review")).status).toBe(200);
+    expect((await run(approver.jar,2,"approve",{scenario:"2",reason:"Yes"})).status).toBe(200);
+    const schedule = {item:"core",start:"2024-01-01",end:"2024-03-15",milestone:"Alpha",milestoneOn:"2024-03-14",
+      reached:true,dependsOn:null,forecast:null,goal:"",unit:"",target:null,actual:null};
+    expect((await run(admin.jar,3,"schedule",{schedule})).status).toBe(200);
+    const request = {schedule:{...schedule,end:"2024-04-03",milestone:"Launch",milestoneOn:"2024-04-01"},reason:"Dependency"};
+    expect((await run(admin.jar,4,"schedule",request)).status).toBe(409);
+    const pending = await run(admin.jar,4,"requestChange",request);
+    expect(pending.data.flow?.schedules[0]?.end).toBe(schedule.end);
+    expect((await queue(approver.jar)).data.items[0]?.type).toBe("requestChange");
+    const decision = {item:"core",reason:"Checked"};
+    expect((await run(admin.jar,5,"acceptChange",decision)).status).toBe(404);
+    expect((await run(reviewer.jar,5,"rejectChange",decision)).status).toBe(404);
+    expect((await reqJson(h.app,admin.jar,root+"/portfolios/"+pf.id,
+      {method:"PATCH",body:{expectedVersion:1,archived:true}})).status).toBe(409);
+    const observation = {schedule:{...schedule,goal:"Days",unit:"d",target:5,actual:6},baseline:10,direction:"decrease",owner:admin.userId,date:"2024-03-07"};
+    expect((await run(admin.jar,5,"measure",{...observation,direction:"increase"})).status).toBe(400);
+    expect((await run(admin.jar,5,"measure",{...observation,date:"2099-01-01"})).status).toBe(400);
+    expect((await run(admin.jar,5,"measure",observation)).data.flow?.measurements?.[0]?.actual).toBe(6);
+    expect((await run(approver.jar,5,"acceptChange",decision)).status).toBe(409);
+    const approved = (await run(approver.jar,6,"acceptChange",decision)).data.flow!.schedules[0]!;
+    expect(approved).toMatchObject({end:request.schedule.end,reached:false,milestone:"Launch",actual:6});
+    expect((await queue(approver.jar)).data.items).toEqual([]);
+    expect((await run(admin.jar,7,"measure",{...observation,schedule:approved,date:"2024-03-06"})).status).toBe(400);
+    expect((await run(admin.jar,7,"schedule",{schedule:{...request.schedule,actual:3}})).status).toBe(409);
+    expect((await run(admin.jar,7,"requestChange",{schedule,reason:"Try again"})).status).toBe(200);
+    expect((await run(approver.jar,8,"rejectChange",decision)).status).toBe(200);
+    const overview = root+"/portfolio-outlook?ids="+pf.id+"&from=2024-Q1&to=2024-Q2";
+    const rows = (await reqJson<import("@prood/contracts").PortfolioOutlook>(h.app,admin.jar,overview)).data.rows;
+    expect(rows[0]).toMatchObject({stage:"approved",original:{end:schedule.end},current:{end:"2024-04-03"}});
+    expect(aggregateInvestmentCosts(rows).cost.total).toBe(5000000n);
+    const q2 = overview.replace("2024-Q1","2024-Q2");
+    const fetchRows = async (mode:string)=>(await reqJson<import("@prood/contracts").PortfolioOutlook>(h.app,admin.jar,q2+"&mode="+mode)).data.rows;
+    expect(await fetchRows("investment")).toEqual([]);
+    const carry = await fetchRows("execution");
+    expect(carry).toMatchObject([{quarter:"2024-Q1",outsideBudget:true,item:"core"}]);
+    expect(aggregateInvestmentCosts(carry).cost.total).toBeNull();
+    const settings = {...observation,owner:reviewer.userId,schedule:approved};
+    const retargeted = await run(admin.jar,9,"goalSave",settings);
+    expect(retargeted.data.flow?.measurements).toHaveLength(1);
+    expect(retargeted.data.flow?.goals?.[0]?.owner).toBe(reviewer.userId);
+    const altered = {...settings,schedule:{...approved,actual:4}};
+    expect((await run(admin.jar,10,"goalSave",altered)).status).toBe(409);
+    expect((await run(admin.jar,10,"measure",altered)).status).toBe(400);
+    expect((await run(admin.jar,10,"correctMeasurement",altered)).status).toBe(400);
+    const corrected = await run(admin.jar,10,"correctMeasurement",{...altered,reason:"Typo"});
+    expect(corrected.data.flow?.measurements).toMatchObject([{actual:6},{actual:4,correctionReason:"Typo",owner:admin.userId}]);
+    expect((await run(admin.jar,11,"rules",{milestoneDays:1,lateDays:null})).status).toBe(200);
+    expect((await queue(admin.jar)).data.items[0]?.type).toBe("milestone");
+    const completed = {...altered.schedule,reached:true};
+    expect((await run(admin.jar,12,"schedule",{schedule:completed})).status).toBe(200);
+    const shift = {...completed,milestoneOn:"2024-04-02"};
+    expect((await run(admin.jar,13,"requestChange",{schedule:shift,reason:"Shift"})).status).toBe(200);
+    expect((await run(approver.jar,14,"acceptChange",decision)).data.flow?.schedules[0]?.reached).toBe(true);
+    expect(rows[0]?.requested).toBeUndefined();
+    expect((await reqJson(h.app,admin.jar,overview.replace("2024-Q2","2027-Q1"))).status).toBe(400);
+  });
+
+  it("pins weekly sources, expires earlier audiences and rechecks all project grants",async()=>{
+    const h = await createHarness();
+    const admin = await bootstrapAndSignUp(h, "admin@example.com", "Planner", true);
+    const reviewer = await bootstrapAndSignUp(h, "review@example.com", "Review");
+    const approver = await bootstrapAndSignUp(h, "decision@example.com", "Decision");
+    const ws = (await reqJson<CreateWorkspaceResponse>(h.app, admin.jar, "/api/v1/workspaces",
+      { method: "POST", body: { name: "Team", slug: "team" } })).data.workspace;
+    for (const u of [reviewer,approver]) await addWorkspaceMember(h,ws.id,u.userId,"member");
+    const root = "/api/v1/workspaces/" + ws.id;
+    const create = async (name:string)=>(await reqJson<ProjectResponse>(h.app,admin.jar,root+"/projects",
+      {method:"POST",body:{name,visibility:"workspace"}})).data.project;
+    const a = await create("Public"), b = await create("Missing");
+    const pf = (await reqJson<PortfolioResponse>(h.app,admin.jar,root+"/portfolios",
+      {method:"POST",body:{name:"Planning",projectIds:[a.id,b.id]}})).data.portfolio;
+    const url = root+"/portfolios/"+pf.id+"/briefings";
+    const read = async (jar:CookieJar)=>(await reqJson<import("@prood/contracts").BriefingResponse>(h.app,jar,url)).data;
+    const {week} = await read(admin.jar);
+    const report = (revision:number,progress:string,health:string)=>reqJson(h.app,admin.jar,"/api/v1/projects/"+a.id+"/planning",
+      {method:"PUT",body:{revision,action:"publish",progress,health,concerns:"",next:""}});
+    const clock = h.clock.now;
+    h.clock.now = ()=>new Date(clock().getTime()-7*86400000);
+    expect((await report(0,"Earlier","on_track")).status).toBe(200);
+    h.clock.now = clock;
+    expect((await report(1,"Current","at_risk")).status).toBe(200);
+    const body = {week,revision:0,readers:[reviewer.userId],projects:[a.id,b.id],
+      notes:{changes:"Launch",concerns:"",decisions:"Check budget"},owner:admin.userId,due:"2027-01-01"};
+    const send = (fields={})=>reqJson<import("@prood/contracts").BriefingResponse>(h.app,admin.jar,url,
+      {method:"PUT",body:{...body,mode:"content",...fields}});
+    const publish = async (fields={})=>{
+      const preview = await send({action:"preview",...fields});
+      if (preview.status!==200) return preview;
+      return send({action:"publish",pins:preview.data.preview!.pins,...fields});
+    };
+    expect(week).toBe("2026-12-06");
+    expect((await send({action:"publish"})).status).toBe(409);
+    expect((await publish({due:null})).status).toBe(400);
+    expect((await publish()).status).toBe(200);
+    expect((await publish()).status).toBe(409);
+    const preview = (await send({action:"preview",revision:1})).data.preview!;
+    expect(preview.report.sources[0]?.progress).toBe("Current");
+    expect((await report(2,"Later","on_track")).status).toBe(200);
+    expect((await read(approver.jar)).reports).toEqual([]);
+    const visible = (await read(reviewer.jar)).reports[0]!;
+    expect(visible.sources[0]).toMatchObject({progress:"Current",health:"at_risk",prior:"on_track"});
+    expect(visible.sources[1]?.health).toBeNull();
+    expect((await send({revision:1,action:"publish",pins:preview.pins})).status).toBe(409);
+    expect((await publish({mode:"audience",revision:1,readers:[approver.userId]})).status).toBe(200);
+    expect((await read(approver.jar)).reports[0]?.sources[0]?.progress).toBe("Current");
+    expect((await publish({revision:2,readers:[approver.userId]})).status).toBe(200);
+    expect((await read(reviewer.jar)).reports).toEqual([]);
+    expect((await read(approver.jar)).reports[0]?.sources[0]?.progress).toBe("Later");
+    await h.db.kysely.updateTable("projects").set({visibility:"private"}).where("id","=",b.id).execute();
+    expect((await read(approver.jar)).reports).toEqual([]);
+    expect((await publish({revision:3})).status).toBe(404);
+    const membership = (expectedVersion:number,projectIds:string[])=>reqJson(h.app,admin.jar,
+      root+"/portfolios/"+pf.id+"/projects",{method:"PUT",body:{expectedVersion,projectIds}});
+    expect((await membership(pf.version,[a.id])).status).toBe(200);
+    const hidden = await read(admin.jar);
+    expect(hidden.reports).toEqual([]);
+    expect(hidden.own).toEqual([{week,revision:3,state:"hidden"}]);
+    expect((await read(approver.jar)).own).toEqual([]);
+    expect((await publish({revision:hidden.own[0]!.revision,projects:[a.id]})).status).toBe(200);
+    expect((await read(reviewer.jar)).reports[0]?.sources).toHaveLength(1);
+    expect((await membership(pf.version+1,[b.id])).status).toBe(200);
+    expect((await send({action:"withdraw",revision:4})).status).toBe(200);
+    expect((await membership(pf.version+2,[a.id,b.id])).status).toBe(200);
+    expect((await read(reviewer.jar)).reports).toEqual([]);
+    expect((await read(admin.jar)).own).toEqual([{week,revision:5,state:"withdrawn"}]);
+    expect((await publish({revision:5,projects:[a.id]})).status).toBe(200);
+    expect((await reqJson(h.app,admin.jar,root+"/portfolios/"+pf.id,{method:"DELETE"})).status).toBe(409);
+  });
+
   it("freezes approvals, rechecks readers and serializes adoption and private project conversion", async () => {
     const h = await createHarness();
     const admin = await bootstrapAndSignUp(h, "admin@example.com", "Planner", true);
@@ -1713,11 +1881,15 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     const approve = (scenario = "2") => run(reviewer.jar,8,"approve",{ scenario,reason:"Go" });
     expect((await approve("other")).status).toBe(400);
     expect((await Promise.all([approve(),approve()])).map(r => r.status).sort()).toEqual([200,409]);
+    const overview = root+"/portfolio-outlook?ids="+pf.id+"&from=2024-Q1&to=2024-Q2";
+    const {rows} = (await reqJson<import("@prood/contracts").PortfolioOutlook>(h.app,admin.jar,overview)).data;
+    expect(rows.map(r=>r.stage)).toEqual(["approved","approved"]);
     const convert = (confirm: boolean) => run(admin.jar,9,"convert",{ item:"core",confirm });
     expect((await convert(false)).status).toBe(400);
     const race = await Promise.all([convert(true),convert(true)]);
     expect(race.map(r => r.status).sort()).toEqual([200,409]);
     expect(race.find(r => r.status === 200)?.data.flow?.links).toHaveLength(1);
+    expect((await reqJson<import("@prood/contracts").PortfolioOutlook>(h.app,reviewer.jar,overview)).data.rows).toEqual([]);
     expect((await reqJson(h.app,reviewer.jar,url + "/workflow")).status).toBe(404);
     const schedule = { item:"core",start:null,end:null,milestone:"Launch",milestoneOn:"2024-02-01",
       reached:false,dependsOn:"next",forecast:null,goal:"",unit:"",target:null,actual:null };
@@ -1820,6 +1992,11 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       proposer: "Editor", benefit: "", projectId: project.id });
     const first = await save(0);
     expect(first.data.snapshot?.results[0]?.cost).toBe(2500000);
+    const outlook = (jar:CookieJar)=>reqJson<import("@prood/contracts").PortfolioOutlook>(h.app,jar,
+      root+"/portfolio-outlook?ids="+portfolio.id+"&from=2026-Q4&to=2027-Q1");
+    expect((await outlook(admin.jar)).data.rows).toMatchObject([{stage:"draft",quarter:"2027-Q1",cost:2500000}]);
+    expect((await outlook(reader.jar)).data.rows).toEqual([]);
+    expect((await outlook(viewer.jar)).status).toBe(404);
     expect((await read(viewer.jar)).status).toBe(404);
     const restricted = await read(reader.jar);
     expect(restricted.status).toBe(404);

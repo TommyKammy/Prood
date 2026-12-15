@@ -4,6 +4,7 @@ import type { CONTRACT_VERSION } from "./index.js";
 
 export type InvestmentStage = "review" | "decision" | "returned" | "withdrawn" | "deferred" | "approved";
 export type InvestmentAction = "submit" | "reassign" | "review" | "return" | "withdraw" | "defer" | "approve"
+  | "goalSave" | "measure" | "correctMeasurement" | "requestChange" | "acceptChange" | "rejectChange" | "cancelChange"
   | "schedule" | "convert" | "log" | "correctLog" | "removeLog" | "rules";
 
 export interface InvestmentActivity {
@@ -42,7 +43,21 @@ export interface InvestmentLog {
   hours: number;
   cost: number | null;
 }
+export type ScheduleDates = Pick<DeliveryPlan,"start"|"end"|"milestone"|"milestoneOn"|"dependsOn">;
+export interface ScheduleChange {
+  reachedBefore?:boolean; reachedAfter?:boolean;
+  item:string; before:ScheduleDates; after:ScheduleDates; by:UserId; at:string; reason:string;
+  decision?: { action:"acceptChange"|"rejectChange"|"cancelChange"; by:UserId; at:string; reason:string };
+}
+export interface OutcomeMeasurement {
+  correctionReason?:string;
+  item:string; goal:string; unit:string; baseline:number|null; target:number|null; actual:number|null;
+  direction:"increase"|"decrease"; owner:UserId|null; date:string; by:UserId; at:string;
+}
 export interface InvestmentFlow {
+  changes?: ScheduleChange[];
+  measurements?: OutcomeMeasurement[];
+  goals?: Pick<OutcomeMeasurement,"item"|"baseline"|"direction"|"owner"|"at"|"by">[];
   portfolio: PortfolioId;
   quarter: string;
   version: number;
@@ -59,6 +74,7 @@ export interface InvestmentFlow {
   rules: { lateDays: number | null; milestoneDays: number | null };
 }
 export interface InvestmentProjectStats {
+  completed?: number; tasks?: number;
   monthlyHours: number[];
   undatedHours: number;
   archived: boolean;
@@ -73,7 +89,7 @@ export interface InvestmentProjectStats {
   partial: boolean;
   reported: string | null;
 }
-export type InvestmentNotice = "review" | "decision" | "returned" | "late" | "milestone";
+export type InvestmentNotice = "requestChange" | "review" | "decision" | "returned" | "late" | "milestone";
 export interface InvestmentQueueItem {
   portfolio: PortfolioId;
   name: string;
@@ -91,6 +107,7 @@ export interface InvestmentRecoveryResponse {
 export interface InvestmentWorkflowResponse {
   /** A new owner can start another round without receiving the prior submission. */
   handoffVersion?: number;
+  today?: string;
   contractVersion: typeof CONTRACT_VERSION;
   flow: InvestmentFlow | null;
   proposal: InvestmentSnapshot | null;

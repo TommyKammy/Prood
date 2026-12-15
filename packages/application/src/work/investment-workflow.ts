@@ -1,10 +1,10 @@
 import {
-  CONTRACT_VERSION, type InvestmentRecoveryResponse, type InvestmentAction, type InvestmentFlow, type InvestmentQueueItem,
+  CONTRACT_VERSION, type ScheduleDates, type InvestmentRecoveryResponse, type InvestmentAction, type InvestmentFlow, type InvestmentQueueItem,
   type InvestmentQueueResponse, type InvestmentSnapshot, type InvestmentWorkflowResponse,
   type InvestmentProjectStats, type DeliveryPlan, type InvestmentLog,
 } from "@prood/contracts";
 import {
-  canWriteProjectTasks, addDaysToIsoDate, DEFAULT_WORKSPACE_TIMEZONE, formatDateInTimezone, isValidEntityId, isValidIsoDate,
+  isTaskCompleted, canWriteProjectTasks, addDaysToIsoDate, DEFAULT_WORKSPACE_TIMEZONE, formatDateInTimezone, isValidEntityId, isValidIsoDate,
   MAX_PROJECTS_PER_PORTFOLIO, MAX_PROJECT_NAME_LENGTH, resolveTaskFilter,
   type AuditActorContext, type PortfolioId, type ProjectId, type UserId, type WorkspaceId,
 } from "@prood/domain";
@@ -15,8 +15,8 @@ import { insertProjectInTx } from "./projects-use-cases.js";
 import { lockSources, pendingSources } from "./investments.js";
 import type { Reports } from "./planning.js";
 
-type Checks = Map<ProjectId, (id: string, version: number) => Promise<boolean>>;
-type ResolveProjects = (repos: TransactionRepositories, actor: AuditActorContext, workspace: WorkspaceId,
+export type Checks = Map<ProjectId, (id: string, version: number) => Promise<boolean>>;
+export type ResolveProjects = (repos: TransactionRepositories, actor: AuditActorContext, workspace: WorkspaceId,
   options: { includeArchived: boolean; detailReadChecks?: Checks }) => Promise<Map<ProjectId,ProjectRecord>>;
 type Result = InvestmentQueueResponse | InvestmentWorkflowResponse;
 type Scope = { portfolio: string; quarter: string };
@@ -58,6 +58,12 @@ function validLog(value: unknown, quarter: string, roles: number, today: string)
       value.role >= 0 && value.role < roles));
 }
 
+export function scheduleDates({start,end,milestone,milestoneOn,dependsOn}:DeliveryPlan):ScheduleDates {
+  return {start,end,milestone,milestoneOn,dependsOn};
+}
+const sameDates = (a:DeliveryPlan,b:DeliveryPlan) => JSON.stringify(scheduleDates(a)) === JSON.stringify(scheduleDates(b));
+const hasPlan = (s:DeliveryPlan) => !!(s.start || s.end || s.milestoneOn || s.dependsOn);
+
 function linkedProjects(flow: InvestmentFlow, proposal: InvestmentSnapshot) {
   const included = proposal.results.find(r => r.id === flow.adopted)?.included ?? [];
   return [...new Set(proposal.plan.items.filter(i => included.includes(i.id))
@@ -65,9 +71,8 @@ function linkedProjects(flow: InvestmentFlow, proposal: InvestmentSnapshot) {
     .filter((id): id is ProjectId => !!id))];
 }
 
-async function liveProjects(repos: TransactionRepositories, flow: InvestmentFlow, proposal: InvestmentSnapshot,
+export async function projectStats(repos: TransactionRepositories, ids: ProjectId[], quarter: string,
   projects: Map<ProjectId,ProjectRecord>, checks: Checks, actor: UserId, now: Date, timezone: string) {
-  const ids = linkedProjects(flow,proposal);
   const reports = await repos.portfolios.planning(ids,"reports");
   const filter = resolveTaskFilter({ includeSubtasks: true }, { now, timezone, actorUserId: actor });
   const stats: InvestmentProjectStats[] = [];
@@ -83,8 +88,12 @@ async function liveProjects(repos: TransactionRepositories, flow: InvestmentFlow
       archived: !!project.archivedAt, canCreate: !project.archivedAt && !!check && canWriteProjectTasks(context?.role ?? null), start: null, end: null, milestones: [],
       monthlyHours:[0,0,0], undatedHours:0, estimateHours: null, actualHours: null, partial: !check, reported: latest?.published[0]?.date ?? null };
     if (check && filter.ok) {
+      const statuses = new Map((await repos.statuses.listByProject(id)).map(s=>[s.id,s.category]));
+      row.tasks = row.completed = 0;
       for (const task of await repos.tasks.listFilteredByProject(id,filter.filter)) {
         if (!await check(task.id,task.version)) { row.partial = true; continue; }
+        row.tasks++;
+        if (isTaskCompleted(task,task.statusId ? statuses.get(task.statusId) ?? null : null)) row.completed++;
         const from = task.startOn ?? task.dueOn;
         const until = task.dueOn ?? task.startOn;
         if (from && (!row.start || row.start > from)) row.start = from;
@@ -97,7 +106,7 @@ async function liveProjects(repos: TransactionRepositories, flow: InvestmentFlow
           const cents = Math.round(log.hours * 100);
           dated += cents;
           const month = Number(log.date.slice(5,7))-1;
-          if (log.date.slice(0,4) + "-Q" + (1 + Math.floor(month/3)) === flow.quarter) {
+          if (log.date.slice(0,4) + "-Q" + (1 + Math.floor(month/3)) === quarter) {
             const index = month % 3;
             row.monthlyHours[index] = (Math.round(row.monthlyHours[index]! * 100) + cents)/100;
           }
@@ -120,6 +129,12 @@ async function notices(repos: TransactionRepositories, target: PortfolioRecord, 
   const stage = flow.stage;
   if ((stage === "review" && flow.reviewer === user) || (stage === "decision" && flow.approver === user) ||
       (stage === "returned" && flow.applicant === user)) result.push({ ...base, type: stage });
+  if (stage === "approved" && user === flow.approver) {
+    for (const change of flow.changes ?? []) if (!change.decision) {
+      result.push({...base,type:"requestChange",itemId:change.item,
+        item:proposal.plan.items.find(i=>i.id===change.item)?.name});
+    }
+  }
   if (stage !== "approved" || proposal.plan.owner !== user && flow.applicant !== user) return result;
   const { lateDays, milestoneDays } = flow.rules;
   if (milestoneDays !== null) {
@@ -269,7 +284,7 @@ export function investmentOperations(runtime: WorkRuntime, resolve: ResolveProje
             if (!m || m.role === "viewer" || (await repos.users.findById(uid))?.disabledAt !== null ||
                 !grants(latest,uid,m.role === "admin") || !proposal || !grants(proposal,uid,m.role === "admin")) return false;
             const visible = await resolve(repos,{ ...actor,userId: uid },workspaceId,{ includeArchived: true });
-            return readable(latest,visible) && readable(proposal,visible);
+            return readable(latest,visible) && readable(proposal,visible) && !flow?.links.some(l=>!visible.has(l.project));
           };
           if (action === "submit" || action === "reassign") {
             if (action === "submit") {
@@ -317,18 +332,87 @@ export function investmentOperations(runtime: WorkRuntime, resolve: ResolveProje
               } else return conflict();
             }
           } else {
-            if (!editable) return denied();
+            const deciding = action === "acceptChange" || action === "rejectChange";
+            if (!editable && !deciding && action !== "cancelChange") return denied();
             if (flow.stage !== "approved") return conflict();
             const included = proposal.results.find(r => r.id === flow!.adopted)!.included;
-            if (action === "schedule") {
+            if (deciding || action === "cancelChange") {
+              const request = flow.changes?.find(c=>c.item === body.item && !c.decision);
+              if (!request) return conflict();
+              if (action === "cancelChange" ? request.by !== user && !admin :
+                  flow.approver !== user || request.by === user) return denied();
+              if (!reason) return invalid();
+              if (action === "acceptChange") {
+                const prior = flow.schedules.find(s=>s.item === request.item);
+                if (!prior) return conflict();
+                const reached = prior.milestone===request.after.milestone && !!request.after.milestoneOn &&
+                  (request.reachedAfter ?? prior.reached);
+                const next = {...prior,...request.after,reached};
+                if (!validSchedule(next,included,flow.schedules)) return invalid();
+                Object.assign(prior,request.after,{reached});
+              }
+              request.decision = {action,by:user,at,reason};
+            } else if (action === "schedule" || action === "requestChange" || action === "measure" ||
+              action === "goalSave" || action === "correctMeasurement") {
               const schedule = body.schedule;
               if (!validSchedule(schedule,included,flow.schedules)) return invalid();
-              const before = flow.schedules.find(s=>s.item === schedule.item)?.forecast ?? null;
-              if (before !== schedule.forecast) {
-                if (before !== null && !reason) return invalid();
-                correction = {kind:"forecast",item:schedule.item,before,after:schedule.forecast};
+              const prior = flow.schedules.find(s=>s.item === schedule.item);
+              const changed = prior && !sameDates(prior,schedule);
+              const tracked = flow.measurements?.filter(m=>m.item===schedule.item) ?? [];
+              const pending = flow.changes?.some(c=>c.item===schedule.item && !c.decision);
+              if (action === "requestChange") {
+                if (!prior || !hasPlan(prior) || !changed || !reason || !hasPlan(schedule)) return invalid();
+                if (pending) return conflict();
+                if (flow.approver === user || !await canParticipate(flow.approver)) return denied();
+                const sources = [...flow.links.map(l=>l.project),...proposal.plan.items.flatMap(i=>i.projectId ? [i.projectId] : [])];
+                if (!await lockSources(repos,latest.plan,sources)) return denied();
+                (flow.changes ??= []).push({item:schedule.item,by:user,at,reason,
+                  before:scheduleDates(prior),after:scheduleDates(schedule),reachedBefore:prior.reached,
+                  reachedAfter:prior.reached && prior.milestone===schedule.milestone && schedule.reached});
+              } else {
+                // Never rewrite a dated baseline through the goals, costs or direct schedule APIs.
+                if ((changed && (hasPlan(prior) || pending)) || (pending && prior?.reached!==schedule.reached)) return conflict();
+                if (action === "goalSave" || action === "measure" || action === "correctMeasurement") {
+                  // Goal edits cannot change delivery dates, completion or forecasts.
+                  if (changed || (!prior && hasPlan(schedule)) || schedule.reached!==(prior?.reached ?? false) ||
+                      schedule.forecast!==(prior?.forecast ?? null)) return conflict();
+                  const {baseline,direction,owner,date:day} = body;
+                  const {item,goal,unit,target,actual} = schedule;
+                  if (!(baseline === null || typeof baseline === "number" && metric(baseline)) ||
+                      (direction !== "increase" && direction !== "decrease") ||
+                      (baseline !== null && target !== null &&
+                        (direction === "increase" ? target <= baseline : target >= baseline))) return invalid();
+                  if (owner !== null) {
+                    if (typeof owner !== "string" || !isValidEntityId("usr",owner)) return invalid();
+                    const responsible = await repos.memberships.findByWorkspaceAndUser(workspaceId,owner);
+                    if (!responsible || responsible.role==="viewer" || (await repos.users.findById(owner))?.disabledAt !== null) return invalid();
+                  }
+                  const config = {item,baseline,direction,owner:owner as UserId|null,by:user,at} as const;
+                  if (action==="goalSave") {
+                    if (actual!==(prior?.actual ?? null)) return conflict();
+                  } else {
+                    const last = tracked.at(-1);
+                    if (!date(day) || day>today || actual===null || (last && day<last.date)) return invalid();
+                    if (action==="correctMeasurement") {
+                      if (!last || day!==last.date || !reason || actual===last.actual || !prior ||
+                          goal!==prior.goal || unit!==prior.unit || target!==prior.target) return invalid();
+                      // Correct the observed value against its original target and owner.
+                      flow.measurements!.push({...last,actual,correctionReason:reason,by:user,at});
+                    } else {
+                      if (last?.date===day && last.actual!==null) return invalid();
+                      (flow.measurements ??= []).push({...config,goal,unit,target,actual,date:day});
+                    }
+                  }
+                  if (action!=="correctMeasurement") flow.goals = [...(flow.goals ?? []).filter(g=>g.item!==item),config];
+                } else if (schedule.goal !== (prior?.goal ?? "") || schedule.unit !== (prior?.unit ?? "") ||
+                    schedule.target !== (prior?.target ?? null) || schedule.actual !== (prior?.actual ?? null)) return conflict();
+                const before = prior?.forecast ?? null;
+                if (before !== schedule.forecast) {
+                  if (before !== null && !reason) return invalid();
+                  correction = {kind:"forecast",item:schedule.item,before,after:schedule.forecast};
+                }
+                flow.schedules = [...flow.schedules.filter(s => s.item !== schedule.item),schedule];
               }
-              flow.schedules = [...flow.schedules.filter(s => s.item !== schedule.item),schedule];
             } else if (action === "rules") {
               const { lateDays, milestoneDays } = body;
               if (!(lateDays === null || cost(lateDays) && lateDays >= 1 && lateDays <= 365) ||
@@ -358,6 +442,7 @@ export function investmentOperations(runtime: WorkRuntime, resolve: ResolveProje
               correction = {kind:"log",before,after:null};
               flow.logs = flow.logs.filter(l => l.id !== body.id);
             } else if (action === "convert") {
+              if (flow.changes?.some(c=>!c.decision)) return conflict();
               const item = proposal.plan.items.find(i => i.id === body.item);
               if (!item || !included.includes(item.id) || item.projectId || body.confirm !== true ||
                   item.name.trim().length > MAX_PROJECT_NAME_LENGTH) return invalid();
@@ -394,7 +479,8 @@ export function investmentOperations(runtime: WorkRuntime, resolve: ResolveProje
           const recipient = flow.stage === "review" ? flow.reviewer : flow.stage === "decision" ? flow.approver :
             flow.stage === "returned" || alerts ? flow.applicant : null;
           if (!await repos.portfolios.saveInvestmentFlow(target.id,quarter,flow.revision,version,flow,
-              recipient,alerts ? proposal!.plan.owner : null)) {
+              recipient,alerts ? proposal!.plan.owner : null,
+              flow.changes?.some(c=>!c.decision) ? flow.approver : null)) {
             throw new RollbackWorkResultError(conflict());
           }
         }
@@ -412,9 +498,9 @@ export function investmentOperations(runtime: WorkRuntime, resolve: ResolveProje
           }
           flow = { ...flow, history: flow.history.filter(h => allowed.has(h.revision)) };
         }
-        return { ok: true, data: { contractVersion: CONTRACT_VERSION, flow, proposal, previous, archived: !!target.archivedAt, editable, latest: latest.revision,
+        return { ok: true, data: { contractVersion: CONTRACT_VERSION, today, flow, proposal, previous, archived: !!target.archivedAt, editable, latest: latest.revision,
           projects: flow?.adopted && proposal ?
-            await liveProjects(repos,flow,proposal,projects,checks,user,now,timezone) : [],
+            await projectStats(repos,linkedProjects(flow,proposal),flow.quarter,projects,checks,user,now,timezone) : [],
           notices: !target.archivedAt && flow && proposal ? await notices(repos,target,flow,proposal,user,today,timezone,seen) : [] } };
       };
       return change ? runWorkTx(trackedUow,execute) : (deps.uow.runReadOnly ? deps.uow.runReadOnly(execute) : deps.uow.run(execute));

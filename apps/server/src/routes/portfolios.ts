@@ -22,6 +22,22 @@ export function registerPortfolioRoutes(
 ): void {
   const { workUseCases, requireSessionWithCore, resolveActorOrRespond } = deps;
 
+  app.get("/api/v1/workspaces/:workspaceId/portfolio-outlook",requireSessionWithCore,async c => {
+    c.header("Cache-Control","private, no-store");
+    const actor = await resolveActorOrRespond(c,c.get("session"));
+    if (!actor.ok) return actor.response;
+    return sendWorkResult(c,await workUseCases!.portfolioOutlook(actor.actor,c.req.param("workspaceId"),
+      (c.req.query("ids") ?? "").split(","),c.req.query("from") ?? "",c.req.query("to") ?? "",c.req.query("mode") ?? "investment"));
+  });
+  app.on(["GET","PUT"],"/api/v1/workspaces/:workspaceId/portfolios/:portfolioId/briefings",
+    requireSessionWithCore,async c => {
+      c.header("Cache-Control","private, no-store");
+      const actor = await resolveActorOrRespond(c,c.get("session"));
+      if (!actor.ok) return actor.response;
+      const change = c.req.method === "PUT" ? {body:await parseJsonBody(c)} : undefined;
+      return sendWorkResult(c,await workUseCases!.portfolioBriefings(actor.actor,c.req.param("workspaceId"),
+        c.req.param("portfolioId"),change));
+    });
   app.on(["GET","PUT"],"/api/v1/workspaces/:workspaceId/portfolios/:portfolioId/investment-recovery",
     requireSessionWithCore,async c => {
       c.header("Cache-Control","private, no-store");

@@ -789,6 +789,8 @@ describe("@prood/server Web-Standard app", () => {
               throw new Error("not implemented");
             },
             investment: async () => null,
+            briefings: async () => [],
+            publishBriefing: async () => false,
             investmentFlows: async () => [],
             saveInvestmentFlow: async () => false,
             recordInvestment: async () => false,

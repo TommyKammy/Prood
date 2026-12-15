@@ -2066,4 +2066,20 @@ export const SQLITE_MIGRATIONS: readonly MigrationDefinition[] = [
       `ALTER TABLE tasks ADD COLUMN work_logs_json TEXT`,
     ],
   },
+  {
+    version: 55,
+    name: "0055_portfolio_briefings",
+    statements: [
+      `CREATE TABLE portfolio_briefings (
+        portfolio_id TEXT NOT NULL REFERENCES portfolios(id) ON DELETE CASCADE,
+        week_start TEXT NOT NULL,
+        author_id TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        content_json TEXT NOT NULL,
+        PRIMARY KEY (portfolio_id, week_start, author_id, revision)
+      )`,
+      `ALTER TABLE investment_workflows ADD COLUMN change_decider TEXT`,
+      `CREATE INDEX investment_change_decider ON investment_workflows(change_decider)`,
+    ],
+  },
 ];

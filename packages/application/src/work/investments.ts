@@ -9,12 +9,12 @@ export async function pendingSources(repos: TransactionRepositories, flow: Inves
     await repos.portfolios.investment(flow.portfolio,flow.quarter,revision) as InvestmentSnapshot | null;
   const latest = await read();
   const frozen = latest?.revision === flow.revision ? latest : await read(flow.revision);
-  return new Set([latest,frozen].flatMap(s => s?.plan.items.flatMap(i => i.projectId ? [i.projectId] : []) ?? []));
+  return new Set([...flow.links.map(link=>link.project),...[latest,frozen].flatMap(s => s?.plan.items.flatMap(i => i.projectId ? [i.projectId] : []) ?? [])]);
 }
 
 // Serialize with project deletion, including when a new revision changes the sources.
-export async function lockSources(repos: TransactionRepositories, plan: InvestmentPlan) {
-  const ids = new Set<ProjectId>(plan.items.flatMap(i => i.projectId ? [i.projectId] : []));
+export async function lockSources(repos: TransactionRepositories, plan: InvestmentPlan, additional: ProjectId[] = []) {
+  const ids = new Set<ProjectId>([...additional,...plan.items.flatMap(i => i.projectId ? [i.projectId] : [])]);
   for (const id of [...ids].sort()) {
     const project = await repos.projects.findByIdIncludingLifecycle(id,true);
     if (!project || project.deletedAt) return false;
@@ -44,11 +44,13 @@ export function validInvestment(p: unknown): p is InvestmentPlan {
       !unique(p.roles.map(r => r.name.trim()))) return false;
   const roles = p.roles.length;
   if (!Array.isArray(p.items) || p.items.length > 100 || !p.items.every(i =>
-    shape(i, "id name proposer benefit projectId fixed cost days") && key(i.id) && label(i.name) &&
+    shape(i, "id name proposer benefit projectId fixed cost days sharedKey") && key(i.id) &&
+    (i.sharedKey === undefined || key(i.sharedKey)) && label(i.name) &&
     text(i.proposer, 100) && text(i.benefit, 1000) && typeof i.fixed === "boolean" && amount(i.cost) &&
     (i.projectId === null || (typeof i.projectId === "string" && isValidEntityId("prj", i.projectId))) &&
     Array.isArray(i.days) && i.days.length === roles && i.days.every(months)) ||
-    !unique(p.items.map(i => i.id))) return false;
+    !unique(p.items.map(i => i.id)) ||
+      !unique(p.items.map(i => JSON.stringify([i.projectId,i.sharedKey ?? i.id])))) return false;
   const candidates = new Set(p.items.filter(i => !i.fixed).map(i => i.id));
   if (!Array.isArray(p.scenarios) || p.scenarios.length < 2 || p.scenarios.length > 40 ||
       !p.scenarios.every(s => shape(s, "id name selected") && key(s.id) && label(s.name) &&

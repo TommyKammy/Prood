@@ -3,6 +3,7 @@ import type { ProjectId, UserId } from "./id.js";
 // Amounts are whole JPY. Blank days are unknown, while zero means no work or no capacity.
 export type InvestmentMonths = [number | null, number | null, number | null];
 export interface InvestmentItem {
+  sharedKey?: string;
   id: string;
   name: string;
   proposer: string;

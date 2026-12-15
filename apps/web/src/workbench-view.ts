@@ -148,7 +148,7 @@ function investmentQueue(options: WorkbenchViewOptions,signal: AbortSignal) {
     const pending = items.filter(item=>!isAlert(item.type)).length;
     panel.dataset.pending = String(pending);
     const heading = el("div",{cls:"inv-row"},el("strong",{text:i18n.t("inv.workflow")}));
-    for (const type of ["review","decision","returned","late","milestone"] as const) {
+    for (const type of ["review","decision","returned","requestChange","late","milestone"] as const) {
       const count = items.filter(i=>i.type === type).length;
       if (count) heading.append(el("span",{cls:"inv-tag " + (isAlert(type) ? "inv-red" : type === "returned" ? "inv-amber" : "inv-blue"),
         text:i18n.t(`wf.${type}`) + " " + count}));

@@ -1168,9 +1168,17 @@ export class PortfoliosViewController {
         this.investmentDialog = m.investments(selected, this.userId, this.projects, this.i18n, undefined, this.onDelivery);
       }) },
     });
+    const outlook = !readOnly && !selected.archivedAt && el("button", {
+      cls:"prood-btn-secondary prood-btn-compact",text:t("wf.outlook"),attrs:{"data-pf-outlook":true},
+      on:{click:()=>void import("./portfolio-insights.js").then(m=>{
+        if (!this.destroyed && !this.investmentDialog?.open && this.element.isConnected &&
+            this.selectedPortfolioId===selected.id && !isViewerRole(this.workspaceRole))
+          this.investmentDialog = m.outlook(selected,this.portfolios,this.i18n);
+      })},
+    });
     const weekly = !readOnly && this.personal && el("button", { cls: "prood-btn-secondary prood-btn-compact",
       attrs: { "data-pf-weekly": true }, text: t("pf.digest"),
-      on: { click: () => void import("./portfolio-editors.js").then(m => m.digest(selected, this.i18n, this.personal!)) } });
+      on: { click: () => void import("./portfolio-editors.js").then(m => m.digest(selected, this.i18n, this.personal!, this.userId)) } });
     const actions = readOnly
       ? null
       : el(
@@ -1349,7 +1357,7 @@ export class PortfoliosViewController {
       el(
         "div",
         { cls: "prood-portfolios-detail-toolbar" },
-        subtasksToggle, pin, weekly, investment, actions,
+        subtasksToggle, pin, weekly, investment, outlook, actions,
       ),
     );
 

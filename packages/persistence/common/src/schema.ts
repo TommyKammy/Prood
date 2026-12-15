@@ -1010,7 +1010,8 @@ export interface ProodDatabase {
   workspace_settings: WorkspaceSettingsTable;
   users: UserTable;
   auth_identities: AuthIdentityTable;
-  investment_workflows: { portfolio_id: string; quarter: string; proposal_revision: number; queue_user_id: string | null; queue_owner_id: string | null; version: number; content_json: string };
+  portfolio_briefings: { portfolio_id: string; week_start: string; author_id: string; revision: number; content_json: string };
+  investment_workflows: { change_decider: string | null; portfolio_id: string; quarter: string; proposal_revision: number; queue_user_id: string | null; queue_owner_id: string | null; version: number; content_json: string };
   investment_comparisons: { portfolio_id: string; quarter: string; revision: number; content_json: string };
   project_planning: { project_id: string; kind: string; revision: number; content_json: string };
   personal_lists: {

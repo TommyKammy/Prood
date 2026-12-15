@@ -207,6 +207,19 @@ export function investments(p: PortfolioDto, user: UserId, projects: readonly Pr
   async function save() {
     if (!editable || saving) return;
     if (!validInputs()) return;
+    const seen = new Set<string>();
+    for (const item of plan.items) {
+      const value = item.sharedKey ?? item.id;
+      const identity = JSON.stringify([item.projectId,value]);
+      if (seen.has(identity) || !/^[a-zA-Z0-9_-]{1,64}$/.test(value)) {
+        tab = "ledger";
+        render();
+        status.textContent = t("wf.invalidKey");
+        content.querySelector<HTMLInputElement>('[data-inv="key-'+item.id+'"]')?.focus();
+        return;
+      }
+      seen.add(identity);
+    }
     saving = true;
     header(true);
     content.inert = footer.inert = true;
@@ -354,7 +367,12 @@ export function investments(p: PortfolioDto, user: UserId, projects: readonly Pr
         }), t("inv.markFixed")),
         editable && button("drop-" + key,t("inv.delete"),() => removeItem(item))),
       row(field(t("inv.benefit"), input("benefit-" + key,item.benefit,v => item.benefit = v,1000)),
-        field(t("inv.source"),source)),
+        field(t("inv.source"),source),
+        field(t("wf.sharedKey"),input("key-"+key,item.sharedKey ?? key,v=>{
+          if (!v.trim() || v.trim()===key) delete item.sharedKey;
+          else item.sharedKey = v.trim();
+        },64))),
+      hint(t("wf.keyHint")),
       plan.roles.length ? el("strong", { text: t("inv.demand") }) : hint(t("inv.noRole")),
       ...plan.roles.map((role,i) => days("days-" + key + "-" + i, item.days[i]!, role.name)));
   }

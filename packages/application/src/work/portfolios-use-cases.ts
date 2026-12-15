@@ -1,5 +1,6 @@
 import { compareInvestments, type InvestmentPlan } from "@prood/domain";
 import type { InvestmentResponse, InvestmentSnapshot } from "@prood/contracts";
+import { portfolioInsights } from "./portfolio-insights.js";
 import { investmentOperations } from "./investment-workflow.js";
 import { lockSources, validInvestment } from "./investments.js";
 import {
@@ -486,6 +487,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
   }
 
   return {
+    ...portfolioInsights(runtime, resolveReadableAggregateProjectsInTx),
     ...investmentOperations(runtime, resolveReadableAggregateProjectsInTx),
 
     async investmentComparison(actor: AuditActorContext, workspace: string, portfolio: string, quarter: string,
@@ -909,7 +911,8 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
           }
           if (archive) {
             const records = await repos.portfolios.investmentFlows(wsCtx.workspaceId,{portfolio:existing.id});
-            if (records.some(record => isPlainObject(record) && (record.stage === "review" || record.stage === "decision"))) {
+            if (records.some(record => isPlainObject(record) && (record.stage === "review" || record.stage === "decision" ||
+                Array.isArray(record.changes) && record.changes.some(c=>!c.decision)))) {
               return fail(409,"CONFLICT","wf.pending");
             }
           } else if (await repos.portfolios.countActivePortfoliosByWorkspace(wsCtx.workspaceId) >= MAX_PORTFOLIOS_PER_WORKSPACE) {
@@ -1090,7 +1093,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
         }
 
         // Submission and deletion acquire the same portfolio lock.
-        if (existing.archivedAt || (await repos.portfolios.investmentFlows(wsCtx.workspaceId,{portfolio:existing.id})).length) {
+        if (existing.archivedAt || (await repos.portfolios.briefings(existing.id)).length || (await repos.portfolios.investmentFlows(wsCtx.workspaceId,{portfolio:existing.id})).length) {
           return fail(409,"CONFLICT","wf.retained");
         }
         const nowIso = deps.clock.now().toISOString();

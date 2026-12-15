@@ -1429,7 +1429,7 @@ export function createProjectUseCases(runtime: WorkRuntime) {
 
         const flows = await repos.portfolios.investmentFlows(project.workspaceId,{ pending:true }) as InvestmentFlow[];
         for (const flow of flows) {
-          if ((flow.stage === "review" || flow.stage === "decision") &&
+          if ((flow.stage === "review" || flow.stage === "decision" || flow.changes?.some(c=>!c.decision)) &&
               (await pendingSources(repos,flow)).has(project.id)) {
             return fail(409,"CONFLICT","wf.projectPending");
           }

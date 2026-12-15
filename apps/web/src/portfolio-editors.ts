@@ -170,7 +170,7 @@ interface Draft {
   decisions: string;
 }
 
-export async function digest(p: PortfolioDto, i18n: I18nInstance, personal: Personal) {
+export async function digest(p: PortfolioDto, i18n: I18nInstance, personal: Personal, user:UserId) {
   const { t } = i18n;
   const ui = editor(t("pf.digest") + " · " + p.name, i18n, () => {});
   ui.status.textContent = t("auth.loading");
@@ -205,6 +205,10 @@ export async function digest(p: PortfolioDto, i18n: I18nInstance, personal: Pers
   checks.forEach(check => check.onchange = preview);
   preview();
   const save = action(t("planning.draft"));
+  if (!p.archivedAt) ui.body.append(el("button",{type:"button",cls:"prood-btn-secondary",
+    attrs:{"data-pf-briefings":true},text:t("wf.briefings"),on:{click:()=>void import("./portfolio-briefings.js").then(m=>{
+      if (ui.dialog.open) void m.briefings(p,user,i18n,selected().map(r=>r.projectId),areas.map(a=>a.value));
+    })}}));
   const form = el("form", {}, el("small", { text: t("pf.digestHelp") }),
     !checks.length && el("p", { text: t("pf.noReports") }),
     ...reports.map((r,i) => el("label", { cls: "pf-check" }, checks[i], r.name + " · " + r.reportDate + " · " + trend(r))),

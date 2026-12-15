@@ -3598,7 +3598,9 @@ export interface PlanningRecord {
 export interface PortfolioRepository {
   investmentFlows(workspace: WorkspaceId, filter: { portfolio: PortfolioId; quarter?: string } | { recipient: UserId } | { pending: true }): Promise<unknown[]>;
   saveInvestmentFlow(portfolio: PortfolioId, quarter: string, proposal: number, version: number,
-    content: unknown, recipient: UserId | null, owner: UserId | null): Promise<boolean>;
+    content: unknown, recipient: UserId | null, owner: UserId | null, changeDecider?: UserId | null): Promise<boolean>;
+  briefings(portfolio: PortfolioId, week?: string): Promise<unknown[]>;
+  publishBriefing(portfolio: PortfolioId, week: string, author: UserId, revision: number, content: unknown): Promise<boolean>;
   investment(portfolio: PortfolioId, quarter: string, revision?: number): Promise<unknown | null>;
   recordInvestment(portfolio: PortfolioId, quarter: string, revision: number, snapshot: unknown): Promise<boolean>;
   planning(projectIds: readonly ProjectId[], kind: PlanningRecord["kind"], lock?: boolean): Promise<PlanningRecord[]>;

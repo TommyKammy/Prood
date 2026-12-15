@@ -11,6 +11,7 @@ export * from "./custom-fields.js";
 export * from "./dev-flow.js";
 export * from "./note.js";
 export * from "./request-description.js";
+export * from "./portfolio-insights.js";
 export * from "./investments.js";
 export * from "./portfolios.js";
 export * from "./dev-projects.js";

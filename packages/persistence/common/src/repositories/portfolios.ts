@@ -143,6 +143,19 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
   }
 
   const portfolios: PortfolioRepository = {
+    async briefings(portfolio, week) {
+      let query = executor.selectFrom("portfolio_briefings").select("content_json").where("portfolio_id","=",portfolio);
+      if (week) query = query.where("week_start","=",week);
+      const rows = await runQuery(()=>query.orderBy("week_start","desc").orderBy("revision","desc").execute(),mapError,assertActive);
+      return rows.map(row=>JSON.parse(row.content_json) as unknown);
+    },
+    async publishBriefing(portfolio,week,author,revision,content) {
+      const saved = await runQuery(()=>executor.insertInto("portfolio_briefings").values({
+        portfolio_id:portfolio,week_start:week,author_id:author,revision,content_json:JSON.stringify(content),
+      }).onConflict(c=>c.columns(["portfolio_id","week_start","author_id","revision"]).doNothing())
+        .returning("revision").executeTakeFirst(),mapError,assertActive);
+      return !!saved;
+    },
     async investmentFlows(workspace, filter) {
       let query = executor.selectFrom("investment_workflows as f").innerJoin("portfolios as p", "p.id", "f.portfolio_id")
         .select("f.content_json").where("p.workspace_id", "=", workspace).where("p.deleted_at", "is", null);
@@ -150,17 +163,17 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
         query = query.where("f.portfolio_id", "=", filter.portfolio);
         if (filter.quarter) query = query.where("f.quarter", "=", filter.quarter);
       } else if ("pending" in filter) {
-        query = query.where("p.archived_at","is",null).where("f.queue_user_id","is not",null);
+        query = query.where("p.archived_at","is",null).where(eb=>eb.or([eb("f.queue_user_id","is not",null),eb("f.change_decider","is not",null)]));
       } else {
         query = query.where("p.archived_at","is",null).where(eb=>eb.or([
-          eb("f.queue_user_id","=",filter.recipient), eb("f.queue_owner_id","=",filter.recipient),
+          eb("f.change_decider","=",filter.recipient), eb("f.queue_user_id","=",filter.recipient), eb("f.queue_owner_id","=",filter.recipient),
         ])).orderBy("f.quarter","desc").orderBy("f.portfolio_id");
       }
       const rows = await runQuery(() => query.execute(), mapError, assertActive);
       return rows.map(row => JSON.parse(row.content_json) as unknown);
     },
-    async saveInvestmentFlow(portfolio, quarter, proposal, version, content, recipient, owner) {
-      const data = { proposal_revision: proposal, queue_user_id: recipient, queue_owner_id: owner,
+    async saveInvestmentFlow(portfolio, quarter, proposal, version, content, recipient, owner, changeDecider) {
+      const data = { change_decider: changeDecider ?? null, proposal_revision: proposal, queue_user_id: recipient, queue_owner_id: owner,
         version: version + 1, content_json: JSON.stringify(content) };
       const saved = await runQuery(() => version === 0
         ? executor.insertInto("investment_workflows").values({ ...data, portfolio_id: portfolio, quarter })
@@ -221,6 +234,8 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
           let query = executor
             .selectFrom("portfolios")
             .selectAll()
+            .select(eb => eb.exists(eb.selectFrom("portfolio_briefings")
+              .select("portfolio_id").whereRef("portfolio_id","=","portfolios.id")).as("has_briefings"))
             .select(eb => eb.exists(eb.selectFrom("investment_workflows")
               .select("portfolio_id").whereRef("portfolio_id","=","portfolios.id")).as("has_history"))
             .where("workspace_id", "=", workspaceId);
@@ -232,7 +247,7 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
         mapError,
         assertActive,
       );
-      return rows.map(row => ({ ...mapPortfolioRow(row), ...(row.has_history && { deletionProtected: true }) }));
+      return rows.map(row => ({ ...mapPortfolioRow(row), ...((row.has_history || row.has_briefings) && { deletionProtected: true }) }));
     },
 
     async findPortfolioById(

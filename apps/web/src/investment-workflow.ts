@@ -1,8 +1,8 @@
 import type {
-  DeliveryPlan, InvestmentAction, InvestmentFlow, InvestmentSnapshot, InvestmentWorkflowResponse,
+  ScheduleDates, DeliveryPlan, InvestmentAction, InvestmentFlow, InvestmentSnapshot, InvestmentWorkflowResponse,
   WorkspaceMemberDto,
 } from "@prood/contracts";
-import { investmentBudget, type UserId, type ProjectId } from "@prood/domain";
+import { outcomeProgress, investmentBudget, type UserId, type ProjectId } from "@prood/domain";
 import { apiRequest } from "./api.js";
 import { el } from "./dom.js";
 import type { I18nInstance } from "./i18n/messages.js";
@@ -357,16 +357,65 @@ export function workflowPanel(url: string, snapshot: InvestmentSnapshot, user: U
         if (p && onDelivery && !p.archived) area.append(row(
           btn("open-project",t("wf.openProject"),()=>onDelivery(p.project,false)),
           p.canCreate && !data.archived && btn("create-task",t("wf.firstTask"),()=>onDelivery(p.project,true))));
-        if (editable) {
+        const requests = flow.changes?.filter(c=>c.item===item.id) ?? [];
+        const awaiting = requests.find(c=>!c.decision);
+        const describe = (d:ScheduleDates) => [(d.start ?? "—")+" – "+(d.end ?? "—"),
+          d.milestone && d.milestone+" "+d.milestoneOn,
+          d.dependsOn && t("wf.after")+" "+items.find(i=>i.id===d.dependsOn)?.name].filter(Boolean).join(" · ");
+        if (requests.length) area.append(note(t("wf.original")+" · "+describe(requests[0]!.before)));
+        for (const change of requests.slice().reverse()) {
+          const decision = change.decision;
+          area.append(row(badge(decision ? t(`wf.${decision.action}`) :
+            t("wf.pendingPlan"),decision ? "" : "inv-amber"),note(name(change.by)+" · "+new Date(change.at).toLocaleString()),
+            change.reason),note(describe(change.before)+" → "+describe(change.after)));
+          if (change.reachedBefore && !change.reachedAfter) area.append(note(t("wf.resetOnApproval")));
+          if (decision) area.append(note(name(decision.by)+" · "+new Date(decision.at).toLocaleString()+" · "+decision.reason));
+        }
+        const reason = input("changeReason","","text",2000);
+        if (awaiting && !data.archived && (user===flow.approver || user===awaiting.by ||
+            members.some(m=>m.userId===user && m.role==="admin"))) {
+          const decide = (action:"acceptChange"|"rejectChange"|"cancelChange")=>{
+            if (!reason.value.trim()) { status.textContent=t("wf.reasonRequired"); reason.focus(); return; }
+            void save(action,{item:item.id,reason:reason.value});
+          };
+          area.append(field(t("wf.changeReason"),reason),row(
+            user===flow.approver && btn("acceptChange",t("wf.acceptChange"),()=>decide("acceptChange"),true),
+            user===flow.approver && btn("rejectChange",t("wf.rejectChange"),()=>decide("rejectChange")),
+            (user===awaiting.by || members.some(m=>m.userId===user && m.role==="admin")) &&
+              btn("cancelChange",t("wf.cancelChange"),()=>decide("cancelChange"))));
+        }
+        if (editable && !awaiting) {
           const start = input("start",s.start,"date"), end = input("end",s.end,"date");
           const milestone = input("milestone",s.milestone), on = input("milestoneOn",s.milestoneOn,"date");
           const reached = el("input",{type:"checkbox",checked:s.reached,attrs:{"data-flow":"reached"}});
           const after = select("after",[["","—"],...items.filter(i=>i!==item).map(i=>[i.id,i.name])],s.dependsOn);
+          const established = !!(s.start || s.end || s.milestoneOn || s.dependsOn);
+          const revised = () => ({...s,start:start.value||null,end:end.value||null,
+            milestone:milestone.value.trim(),milestoneOn:on.value||null,reached:reached.checked,dependsOn:after.value||null});
+          const changed = () => established && (start.value!==(s.start??"") || end.value!==(s.end??"") ||
+            milestone.value.trim()!==s.milestone || on.value!==(s.milestoneOn??"") || after.value!==(s.dependsOn??""));
+          const submit = btn("schedule",t("wf.schedule"),()=>{
+            if (!changed()) return savePlan(revised());
+            if (!reason.value.trim()) { status.textContent=t("wf.reasonRequired"); reason.focus(); return; }
+            void save("requestChange",{schedule:revised(),reason:reason.value});
+          },true);
+          const why = field(t("wf.changeReason"),reason);
+          why.hidden = true;
+          const inputs = [start,end,milestone,on,after];
+          for (const control of inputs) {
+            control.disabled = established && user===flow.approver;
+            control.oninput = ()=>{
+              why.hidden = !changed();
+              submit.textContent = t(changed() ? "wf.requestChange" : "wf.schedule");
+              const same = milestone.value.trim()===s.milestone && !!on.value;
+              reached.disabled = changed() && !(s.reached && same);
+              reached.checked = s.reached && same;
+            };
+          }
           area.append(row(field(t("wf.start"),start),field(t("wf.end"),end),field(t("wf.after"),after)),
             row(field(t("wf.mark"),milestone),field(t("wf.date"),on),el("label",{cls:"inv-check"},reached,t("wf.reached"))),
-            row(btn("schedule",t("wf.schedule"),()=>savePlan({...s,start:start.value||null,end:end.value||null,
-              milestone:milestone.value.trim(),milestoneOn:on.value||null,reached:reached.checked,dependsOn:after.value||null}),true),
-              !p && btn("convert",t("wf.convert"),()=>{
+            established ? note(t("wf.changeHint")) : "",s.reached ? note(t("wf.milestoneHint")) : "",why,row(submit,
+              !p && !flow.changes?.some(c=>!c.decision) && btn("convert",t("wf.convert"),()=>{
                 const participants = [...new Set([flow.applicant,flow.reviewer,flow.approver,plan.owner,...plan.readers])];
                 const check = participants.filter(id=>id !== user && !members.some(m=>m.userId === id && m.role === "admin"));
                 const impact = [item.name,t("wf.confirm"),t("wf.accessImpact"),
@@ -391,12 +440,73 @@ export function workflowPanel(url: string, snapshot: InvestmentSnapshot, user: U
       for (const {item,schedule:s,project:p} of entries) {
         const goal = input("goal",s.goal,"text",200), unit = input("unit",s.unit,"text",32);
         const target = num("target",s.target,"any",""), actual = num("actual",s.actual,"any","");
-        for (const n of [goal,unit,target,actual]) n.disabled = !editable;
+        const history = flow.measurements?.filter(m=>m.item===item.id) ?? [];
+        const last = history.at(-1);
+        const config = flow.goals?.find(g=>g.item===item.id) ?? last;
+        const baseline = num("baseline",config?.baseline ?? null,"any","");
+        const direction = select("direction",[["increase",t("wf.increase")],["decrease",t("wf.decrease")]],config?.direction);
+        const owner = select("owner",[["","—"],...members.map(m=>[m.userId,m.displayName])],config?.owner);
+        if (config?.owner && !owner.value) owner.append(el("option",{val:config.owner,text:name(config.owner),selected:true}));
+        const date = input("measured",last?.date ?? (editable ? data.today ?? null : null),"date");
+        date.max = data.today ?? "";
+        date.min = last?.date ?? "";
+        const correction = input("measurementReason","","text",2000);
+        const why = field(t("wf.measurementReason"),correction);
+        const correcting = ()=>!!last && last.actual!==null && date.value===last.date;
+        const record = btn("measure",t("wf.measure"),()=>{
+          if (number(actual)===null || !date.value) { status.textContent=t("wf.needActual"); actual.focus(); return; }
+          if (correcting() && !correction.value.trim()) { status.textContent=t("wf.reasonRequired"); correction.focus(); return; }
+          void save(correcting() ? "correctMeasurement" : "measure",{...values(),date:date.value,
+            reason:correcting() ? correction.value : ""});
+        },true);
+        const values = ()=>({schedule:{...s,goal:goal.value,unit:unit.value,target:number(target),actual:number(actual)},
+          baseline:number(baseline),direction:direction.value,owner:owner.value||null});
+        const settings = btn("goalSave",t("wf.goalSave"),()=>void save("goalSave",values()));
+        const percent = note("");
+        const meter = el("progress",{attrs:{max:100,"aria-label":t("wf.outcome")}});
+        const progress = () => {
+          const base = number(baseline), end = number(target);
+          settings.disabled = s.actual!==number(actual);
+          const configChanged = goal.value!==s.goal || unit.value!==s.unit || end!==s.target ||
+            base!==(config?.baseline ?? null) || direction.value!==(config?.direction ?? "increase") ||
+            owner.value!==(config?.owner ?? "");
+          why.hidden = !correcting() || !editable || number(actual)===last?.actual;
+          record.disabled = correcting() && (configChanged || number(actual)===last?.actual);
+          record.textContent = t(correcting() ? "wf.correctMeasurement" : "wf.measure");
+          const result = outcomeProgress({baseline:base,target:end,actual:number(actual),
+            direction:direction.value==="increase" ? "increase" : "decrease"});
+          meter.hidden = result===null;
+          meter.value = Math.max(0,Math.min(100,result ?? 0));
+          percent.textContent = result===null ? t(base!==null && end!==null &&
+            (direction.value==="increase" ? base>=end : base<=end) ? "wf.badDirection" : "wf.needBaseline") :
+            t("wf.outcome")+" · "+result+"%";
+        };
+        for (const n of [goal,unit,target,actual,baseline,direction,owner,date]) {
+          n.disabled = !editable;
+          n.oninput = progress;
+        }
+        progress();
         root.append(section(strong(item.name),note(t("inv.benefit") + " · " + (item.benefit || "—")),
-          !!p && note(t("wf.reported") + " · " + (p.reported ?? "—")),
-          field(t("wf.goal"),goal),row(field(t("wf.unit"),unit),field(t("wf.target"),target),field(t("wf.value"),actual)),
-          editable && row(btn("goalSave",t("wf.goalSave"),()=>savePlan({...s,goal:goal.value,unit:unit.value,
-            target:number(target),actual:number(actual)}),true))));
+          !!p && row(note(t("wf.reported") + " · " + (p.reported ?? "—")),
+            p.tasks ? badge(t("wf.autoTasks")+" · "+(p.completed ?? 0)+"/"+p.tasks,"inv-green") : note(t(p.partial ? "wf.tasks" : "wf.noTasks")),
+            p.partial && badge(t("wf.partial"),"inv-amber")),
+          field(t("wf.goal"),goal),row(field(t("wf.direction"),direction),field(t("wf.unit"),unit),
+            field(t("wf.owner"),owner),field(t("wf.measured"),date)),
+          row(field(t("wf.baseline"),baseline),field(t("wf.target"),target),field(t("wf.value"),actual)),
+          row(meter,percent,last ? note(t("wf.lastMeasurement")+" · "+last.date) : null,
+            config ? note(t("wf.lastSettings")+" · "+new Date(config.at).toLocaleDateString(i18n.getLocale(),{year:"numeric",month:"2-digit",day:"2-digit"})) : null),
+          editable && why,editable && note(t("wf.measureHint")),
+          editable && row(settings,record),
+          !!history.length && el("details",{},el("summary",{text:t("wf.trend")+" ("+history.length+")"}),
+            ...history.slice().reverse().map(m=>{
+              const ratio = outcomeProgress(m);
+              return row(strong(m.date),m.goal,badge((m.actual ?? "—")+" "+m.unit),
+                note((m.baseline ?? "—")+" → "+(m.target ?? "—")),
+                ratio!==null && el("progress",{attrs:{max:100,value:Math.max(0,Math.min(100,ratio)),"aria-label":t("wf.outcome")}}),
+                ratio!==null && badge(ratio+"%",ratio>=100 ? "inv-green" : "inv-blue"),
+                note(m.owner ? name(m.owner) : "—"),
+                m.correctionReason ? note(t("wf.measurementReason")+" · "+m.correctionReason+" · "+name(m.by)) : null);
+            }))));
       }
     } else {
       const {logs} = flow;
