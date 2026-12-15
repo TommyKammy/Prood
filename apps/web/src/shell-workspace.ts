@@ -2484,6 +2484,7 @@ export class ShellWorkspaceRuntime {
     const initiallyExpanded = this.taskPane?.element.classList.contains("is-expanded");
     this.disposeTaskPane(true);
     this.taskPane = new mod.TaskPaneController({
+      today: () => resolveWorkspaceTodayIso(this.workspaceSettings?.timezone ?? "UTC"),
       feedback: this.completionFeedback,
       initiallyExpanded,
       getAdjacentTask: this.activeView === "list" ? direction => {

@@ -656,6 +656,7 @@ export interface TaskDto {
   assigneeId: UserId | null;
   assigneeDisplayName?: string | null;
   createdBy: UserId | null;
+  loggedHours?: number;
   actualHours?: number | null;
   estimateHours?: number | null;
   startOn: string | null;
@@ -688,7 +689,9 @@ export interface DeleteTaskResponse {
 export interface BulkTaskEditRequest {
   action: BulkTaskAction;
   taskIds: TaskPublicId[];
-  scheduleShift?: { days: number; expectedVersions: Record<string, number> };
+  scheduleShift?: { expectedVersions: Record<string, number> } & (
+    { days: number; dueOn?: never } | { dueOn: string; days?: never }
+  );
   sectionId?: SectionId | null;
   statusId?: StatusId | null;
   assigneeId?: UserId | null;
@@ -870,6 +873,7 @@ export interface UpdateTaskRequest {
   sectionId?: SectionId | null;
   cycleId?: CycleId | null;
   assigneeId?: UserId | null;
+  workLog?: { id: string; date: string; hours: number };
   actualHours?: number | null;
   estimateHours?: number | null;
   startOn?: string | null;

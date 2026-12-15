@@ -94,6 +94,88 @@ function highlights(project: ReportProject, editor: Editor, { t }: I18nInstance)
   return { lists, picker, read: () => Array.from(chosen.values(), ({ taskId, section }) => ({ taskId, section })) };
 }
 
+// Both the preview and the submission use only the published request schema.
+function requestFields(config: Omit<RequestForm,"token"|"name">, t:I18nInstance["t"]) {
+  const title = input("title");
+  title.required = true;
+  title.maxLength = 200;
+  const description = area("description");
+  const due = input("due", "date");
+  description.required = config.descriptionRequired;
+  due.required = config.dueRequired;
+  const kind = el("select", { cls: "prood-select", attrs: { "data-plan-input": "requestType" } },
+    el("option",{val:"",text:t("planning.chooseType")}),
+    ...(config.typeLabels ?? []).map(value=>el("option",{val:value,text:value})));
+  kind.required = !!config.typeLabels?.length;
+  const branch = el("div",{cls:"request-branch"});
+  let controls: HTMLInputElement[] = [];
+  kind.onchange = () => {
+    branch.replaceChildren();
+    controls = (config.questions ?? []).filter(q=>q.when===kind.value).map(q=>{
+      const node = input("answer",q.kind);
+      node.required = q.required;
+      node.maxLength = 400;
+      branch.append(label(q.label + (q.required ? " *" : ""),node));
+      return node;
+    });
+  };
+  const node = el("div",{cls:"prood-request-questions"},
+    label(t("planning.title")+" *",title),kind.required && label(t("planning.type")+" *",kind),branch,
+    label(t("taskPane.description")+(description.required ? " *" : ""),description),
+    label(t("taskPane.dueOn")+(due.required ? " *" : ""),due));
+  return { node,title, read:()=>({title:title.value,description:description.value,dueOn:due.value || null,
+    ...(kind.required && {requestType:kind.value}), ...(controls.length && {answers:controls.map(c=>c.value)})}) };
+}
+
+function questionEditor(editor:Editor, t:I18nInstance["t"]) {
+  const rows = el("div",{cls:"request-branch"});
+  const add = button(t("planning.addQuestion"),"addQuestion",()=>append());
+  const area = el("section",{attrs:{"data-question-editor":true}},el("strong",{text:t("planning.branch")}),
+    el("small",{text:t("planning.publicHint")}),rows,add);
+  area.hidden = true;
+  let labels: string[] = [];
+  const entries = new Map<HTMLElement,()=>NonNullable<RequestForm["questions"]>[number]>();
+  const read = () => Array.from(entries.values(),readQuestion=>readQuestion());
+  function append(q?: NonNullable<RequestForm["questions"]>[number]) {
+    const when = el("select",{cls:"prood-select",attrs:{"data-plan-input":"when"}},
+      ...labels.map(value=>el("option",{val:value,text:value,selected:q?.when===value})));
+    when.required = true;
+    if (q && !labels.includes(q.when)) when.prepend(el("option",{val:"",text:t("planning.chooseType"),selected:true}));
+    const title = input("question","text",q?.label);
+    title.maxLength = 100;
+    title.required = true;
+    const kind = el("select",{cls:"prood-select",attrs:{"data-plan-input":"answerKind"}},
+      el("option",{val:"text",text:t("planning.shortText")}),
+      el("option",{val:"date",text:t("planning.dateAnswer"),selected:q?.kind==="date"}));
+    const required = input("required","checkbox");
+    required.checked = q?.required ?? true;
+    const row = el("div",{cls:"request-question",attrs:{"data-question-row":true}},
+      label(t("planning.type"),when),label(t("planning.question"),title),label(t("planning.answerKind"),kind),
+      el("label",{},required,t("planning.required")),button(t("planning.removeQuestion"),"removeQuestion",()=>{
+        entries.delete(row);row.remove();add.disabled=false;
+      }));
+    entries.set(row,()=>({when:when.value,label:title.value.trim(),
+      kind:kind.value === "date" ? "date" : "text",required:required.checked}));
+    rows.append(row);
+    add.disabled = rows.childElementCount >= 30;
+    if (!q) title.focus();
+  }
+  const drafts = new Map<string,ReturnType<typeof read>>();
+  if (editor.routing?.fieldId) drafts.set(editor.routing.fieldId,editor.form?.questions ?? []);
+  let current: string|undefined;
+  return {area,read,labels:()=>labels,update:(id:string,values:string[])=>{
+    if (current===id) return;
+    if (current) drafts.set(current,read());
+    current = id;
+    entries.clear();
+    rows.replaceChildren();
+    labels = values;
+    area.hidden = !labels.length;
+    add.disabled = false;
+    if (labels.length) for (const q of drafts.get(id) ?? []) append(q);
+  }};
+}
+
 function routingFields(project: ReportProject, editor: Editor, { t }: I18nInstance, submit: HTMLButtonElement) {
   const section = el("select", { cls: "prood-select", attrs: { "data-plan-input": "section" } },
     el("option", { val: "", text: t("planning.noSection") }));
@@ -102,6 +184,7 @@ function routingFields(project: ReportProject, editor: Editor, { t }: I18nInstan
   const help = el("small", { text: t("auth.loading") });
   const node = el("div", { cls: "prood-request-routing" },
     label(t("planning.section"), section), label(t("planning.field"), field), help);
+  const questions = questionEditor(editor,t);
   const versions = new Map<string, number>();
   let started = false;
   submit.disabled = true;
@@ -131,6 +214,7 @@ function routingFields(project: ReportProject, editor: Editor, { t }: I18nInstan
     initial(field, editor.routing?.fieldId);
     const refresh = () => {
       const selected = options.find(f => f.id === field.value);
+      questions.update(field.value,selected?.options.filter(o=>!o.archived).map(o=>o.label) ?? []);
       help.textContent = selected ? t("planning.sharedTypes", {
         types: selected.options.filter(o => !o.archived).map(o => o.label).join(" / "),
       }) : t("planning.routingHelp");
@@ -139,7 +223,7 @@ function routingFields(project: ReportProject, editor: Editor, { t }: I18nInstan
     section.onchange = field.onchange = refresh;
     refresh();
   }
-  return { node, load, read: () => ({ sectionId: section.value || null, fieldId: field.value || null, fieldVersion: versions.get(field.value) }) };
+  return { node, load, questions, read: () => ({ questions:questions.read(), sectionId: section.value || null, fieldId: field.value || null, fieldVersion: versions.get(field.value) }) };
 }
 
 export function reports(project: ReportProject, i18n: I18nInstance, formOnly = false, changed?: () => void) {
@@ -160,13 +244,21 @@ export function reports(project: ReportProject, i18n: I18nInstance, formOnly = f
     const routing = routingFields(project, editor, i18n, publish);
     const configure = (enabled: boolean) => void load({ action: "form", revision: editor.formRevision, enabled,
       ...routing.read(), name: title.value, descriptionRequired: description.checked, dueRequired: due.checked });
+    const preview = button(t("planning.publicPreview"),"previewForm",()=>{
+      if (publish.disabled) return;
+      const sample = modal(title.value.trim() || t("planning.publicPreview"),i18n);
+      sample.body.append(requestFields({
+        descriptionRequired:description.checked,dueRequired:due.checked,typeLabels:routing.questions.labels(),
+        questions:routing.questions.read().map(q=>({...q,label:q.label || t("planning.untitled")})),
+      },t).node);
+    });
     const formBody = el("form", { on: { submit: e => { e.preventDefault(); configure(true); } } },
       el("small", { text: t("planning.help") }), label(t("planning.name"), title),
-      routing.node, el("div", { cls: "prood-request-required" },
+      routing.node, routing.questions.area, el("div", { cls: "prood-request-required" },
         el("label", {}, description, t("planning.requiredDescription")),
         el("label", {}, due, t("planning.requiredDue"))),
       el("footer", {}, form && button(t("planning.remove"), "stop", () => configure(false)),
-        publish));
+        preview,publish));
     const state = editor.routing?.stale ? t("planning.routingStale") : t("planning.enabled");
     if (formOnly) {
       if (form) formBody.prepend(el("strong", { cls: editor.routing?.stale ? "" : "prood-request-live", text: state }));
@@ -260,42 +352,26 @@ export async function requests(workspace: string, i18n: I18nInstance) {
   const forms = result.data.forms;
   const select = el("select", { cls: "prood-select" },
     ...forms.map(f => el("option", { val: f.token, text: f.name })));
-  const title = input("title");
-  title.required = true;
-  title.maxLength = 200;
-  const description = area("description");
-  const due = input("due", "date");
+  let fields = requestFields(forms[0]!,t);
   const key = Array.from(crypto.getRandomValues(new Uint32Array(4))).map(n => n.toString(16).padStart(8, "0")).join("");
-  const fields = el("div", { cls: "prood-request-questions" });
-  const kind = el("select", { cls: "prood-select", attrs: { "data-plan-input": "requestType" } });
   select.onchange = () => {
-    const config = forms[select.selectedIndex]!;
-    description.required = config.descriptionRequired;
-    due.required = config.dueRequired;
-    kind.required = !!config.typeLabels?.length;
-    kind.replaceChildren(el("option", { val: "", text: t("planning.chooseType") }),
-      ...(config.typeLabels ?? []).map(value => el("option", { val: value, text: value })));
-    fields.replaceChildren();
-    if (kind.required) fields.append(label(t("planning.type") + " *", kind));
-    fields.append(label(t("taskPane.description") + (description.required ? " *" : ""), description),
-      label(t("taskPane.dueOn") + (due.required ? " *" : ""), due));
+    const next = requestFields(forms[select.selectedIndex]!,t);
+    fields.node.replaceWith(next.node);
+    fields = next;
   };
-  select.dispatchEvent(new Event("change"));
-  const form = el("form", {}, label(t("planning.choose"), select), label(t("planning.title") + " *", title), fields,
-    button(t("planning.request"), "request"));
+  const form = el("form", {}, label(t("planning.choose"), select), fields.node, button(t("planning.request"), "request"));
   form.onsubmit = async event => {
     event.preventDefault();
-    if (body.inert || !title.value.trim()) return;
+    if (body.inert || !fields.title.value.trim()) return;
     busy(true);
-    const res = await apiRequest(url, "POST", { key, token: select.value, title: title.value,
-      ...(kind.required && { requestType: kind.value }), description: description.value, dueOn: due.value || null });
+    const res = await apiRequest(url,"POST",{key,token:select.value,...fields.read()});
     busy(false);
     if (res.ok) body.replaceChildren();
     status.textContent = t(res.ok ? "planning.sent" : res.status === 409 || res.status === 404
       ? "planning.formChanged" : "planning.failed");
   };
   body.append(form);
-  title.focus();
+  fields.title.focus();
 }
 
 export async function reassign(task: WorkloadTaskDto, workload: WorkspaceWorkloadResponse, i18n: I18nInstance,
@@ -325,6 +401,7 @@ export async function reassign(task: WorkloadTaskDto, workload: WorkspaceWorkloa
     label(t("taskPane.dueOn"), due), preview,
     el("footer", {}, button(t("action.cancel"), "cancel", () => dialog.close()), apply));
   const snapshots = [workload];
+  let loaded = false;
   const portion = (snapshot: WorkspaceWorkloadResponse, startOn: string | null, dueOn: string | null) =>
     workloadHours(hours, startOn, dueOn, snapshot.asOfDate, snapshot.period, snapshot.allocation === "workdays");
   function update() {
@@ -335,20 +412,36 @@ export async function reassign(task: WorkloadTaskDto, workload: WorkspaceWorkloa
     const to = workload.members.find(m => m.userId === assignee.value);
     preview.replaceChildren(el("strong", { text: t("planning.preview") }));
     if (invalid) { preview.append(t("error.invalidDateRange")); return; }
-    for (const snapshot of snapshots) {
-      const oldHours = portion(snapshot, task.startOn ?? null, task.dueOn);
-      const newHours = portion(snapshot, start.value || null, due.value || null);
-      if (snapshot !== workload && snapshot.period !== "all" && !oldHours && !newHours) continue;
-      preview.append(el("strong", { text: t(`workload.${snapshot.period}`) }));
-      for (const m of new Set([from, to])) {
-        if (!m) continue;
-        const member = snapshot.members.find(value => value.userId === m.userId);
-        if (!member) continue;
-        const before = member.estimatedHours;
-        const after = before - (from === m ? oldHours : 0) + (to === m ? newHours : 0);
-        preview.append(el("div", { text: m.displayName + "   " + before + " → " + Math.round(after * 100) / 100 + unit }));
+    const periods = new Set(snapshots.map(s=>s.period));
+    const scopes = workload.portfolioId ? [workload.portfolioId,null] : [null];
+    for (const period of periods) {
+      const sample = snapshots.find(s=>s.period === period)!;
+      const oldHours = portion(sample, task.startOn ?? null, task.dueOn);
+      const newHours = portion(sample, start.value || null, due.value || null);
+      if (period !== workload.period && period !== "all" && !oldHours && !newHours) continue;
+      preview.append(el("strong", { text: t(`workload.${period}`) }));
+      const grid = el("div",{cls:"work-preview"});
+      for (const scope of scopes) {
+        const snapshot = snapshots.find(s=>s.period === period && s.portfolioId === scope);
+        const column = el("div",{attrs:{"data-load-scope":scope ? "portfolio" : "visible"}},
+          el("small",{text:t(scope ? "planning.inside" : "planning.visible")}));
+        if (!snapshot) column.append(t(loaded ? "planning.unavailable" : "auth.loading"));
+        else for (const m of new Set([from,to])) {
+          if (!m) continue;
+          const member = snapshot.members.find(value=>value.userId === m.userId);
+          if (!member) { column.append(t("planning.unavailable")); continue; }
+          const before = member.estimatedHours;
+          const after = Math.round((before - (from === m ? oldHours : 0) + (to === m ? newHours : 0))*100)/100;
+          const weekly = period === "this_week" || period === "next_week";
+          const over = weekly && after > member.weeklyCapacityHours;
+          column.append(el("div",{cls:over ? "wf-warning" : "",text:m.displayName+"   "+(after < 0 ? t("planning.unavailable") :
+            before+" → "+after+unit + (weekly ? " / "+member.weeklyCapacityHours+unit : "") + (over ? " · "+t("planning.over") : ""))}));
+        }
+        grid.append(column);
       }
+      preview.append(grid);
     }
+    preview.append(el("small",{text:t("planning.coverage")}));
     preview.append(el("small", { text: t("planning.total") + " · " + hours + unit }));
     if (changed && task.estimateHours == null) preview.append(el("small", { text: t("planning.fixed") }));
   }
@@ -375,11 +468,15 @@ export async function reassign(task: WorkloadTaskDto, workload: WorkspaceWorkloa
   update();
   assignee.focus();
   // Load adjacent periods only when someone actually opens a preview.
-  const periods = (["this_week", "next_week", "all"] as const).filter(p => p !== workload.period);
-  const extras = await Promise.all(periods.map(period => getWorkspaceWorkload(workload.workspaceId, {
-    period, asOfDate: workload.asOfDate, allocation: workload.allocation, includeSubtasks: workload.includeSubtasks,
-    portfolioId: workload.portfolioId ?? undefined,
+  const periods = new Set([workload.period,"this_week","next_week","all"] as const);
+  const scopes = workload.portfolioId ? [workload.portfolioId,undefined] : [undefined];
+  const extras = await Promise.all([...periods].flatMap(period=>scopes.flatMap(portfolioId=>{
+    if (period === workload.period && portfolioId === (workload.portfolioId ?? undefined)) return [];
+    return [getWorkspaceWorkload(workload.workspaceId, {
+      period, portfolioId, asOfDate:workload.asOfDate, allocation:workload.allocation, includeSubtasks:workload.includeSubtasks,
+    })];
   })));
+  loaded = true;
   if (!section.isConnected || body.inert) return;
   for (const response of extras) if (response.ok) snapshots.push(response.data);
   update();

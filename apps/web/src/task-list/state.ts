@@ -139,6 +139,7 @@ export interface ListViewLocalState {
   createSection: SectionId | null;
   toolbarCleanup: (() => void) | null;
   filterDraft: Map<string, string[]>;
+  scheduleDialog?: HTMLDialogElement;
   bulkConfirmDelete: boolean;
   errorText: string;
   mutationQueue: Promise<void>;
@@ -173,6 +174,7 @@ let listGenerationCounter = 0;
  */
 export function resetTaskListState(): void {
   if (activeListState) {
+    activeListState.scheduleDialog?.close();
     activeListState.toolbarCleanup?.();
     activeListState.toolbarCleanup = null;
     activeListState.rerenderLatest = null;
@@ -204,6 +206,7 @@ export function getListState(
     activeListState.projectId !== project.id ||
     transitionedToReadOnly
   ) {
+    activeListState?.scheduleDialog?.close();
     activeListState?.toolbarCleanup?.();
     listGenerationCounter += 1;
     activeListState = {

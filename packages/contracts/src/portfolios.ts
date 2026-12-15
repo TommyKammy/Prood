@@ -66,7 +66,15 @@ export interface WeeklyReport {
   author: UserId;
 }
 
+export interface RequestQuestion {
+  when: string;
+  label: string;
+  kind: "text" | "date";
+  required: boolean;
+}
+
 export interface RequestForm {
+  questions?: RequestQuestion[];
   typeLabels?: string[];
   token: string;
   name: string;

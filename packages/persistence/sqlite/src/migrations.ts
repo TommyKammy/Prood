@@ -2059,4 +2059,11 @@ export const SQLITE_MIGRATIONS: readonly MigrationDefinition[] = [
         WHERE deleted_at IS NULL AND archived_at IS NULL`,
     ],
   },
+  {
+    version: 54,
+    name: "0054_task_work_logs",
+    statements: [
+      `ALTER TABLE tasks ADD COLUMN work_logs_json TEXT`,
+    ],
+  },
 ];

@@ -88,12 +88,21 @@ export function investments(p: PortfolioDto, user: UserId, projects: readonly Pr
     const node = el("input", { type: "number", cls: "prood-input", disabled: !editable,
       val: value === null ? "" : String(value / unit), placeholder: "—",
       attrs: { "data-inv": key, min: 0, max: currency ? 1e13 / unit : 1e6, step: currency ? 1 / unit : 0.01 } });
+    const equivalent = hint("");
+    const convert = () => {
+      equivalent.textContent = !node.value || !node.validity.valid ? "—" : ja
+        ? "¥" + Math.round(node.valueAsNumber*unit).toLocaleString("ja-JP")
+        : (node.valueAsNumber/10000).toLocaleString("en-US",{maximumFractionDigits:4}) + " × ¥10,000";
+    };
     node.oninput = () => {
+      if (currency) convert();
       if (node.validity.valid) write(node.value === "" ? null :
         currency ? Math.round(node.valueAsNumber * unit) : node.valueAsNumber);
       change();
     };
-    return node;
+    if (!currency) return node;
+    convert();
+    return el("span",{cls:"wf-money"},node,equivalent);
   }
 
   function select(key: string, current: string, options: string[][], write: (value: string) => void) {

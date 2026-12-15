@@ -1,4 +1,4 @@
-import { CONTRACT_VERSION, type PlanningResponse, type RequestForm, type WeeklyReport, type ReportHighlight, type PortfolioProfile } from "@prood/contracts";
+import { CONTRACT_VERSION, type PlanningResponse, type RequestForm, type RequestQuestion, type WeeklyReport, type ReportHighlight, type PortfolioProfile } from "@prood/contracts";
 import {
   addDaysToIsoDate, completionWeek, isTaskCompleted, type CustomFieldId, type SectionId,
   canWriteProjectTasks, canManageProject, canReadProject, DEFAULT_WORKSPACE_TIMEZONE, formatDateInTimezone,
@@ -123,7 +123,20 @@ export function createPlanningUseCases(runtime: WorkRuntime, create: CreateTaskI
                 if (body.fieldVersion !== mapping.version) return conflict();
                 routing.fieldVersion = mapping.version;
               }
-              form = { ...(routing.fieldId && { typeLabels: mapping.options.map(item => item.label) }),
+              const questions: RequestQuestion[] = [];
+              if (body.questions !== undefined) {
+                if (!Array.isArray(body.questions) || body.questions.length > 30) return invalid();
+                for (const q of body.questions) {
+                  if (!isPlainObject(q) || !valid(q.label,100) || !q.label.trim() || /[\r\n]/.test(q.label) ||
+                      typeof q.when !== "string" || !mapping.options.some(o=>o.label === q.when) ||
+                      (q.kind !== "text" && q.kind !== "date") ||
+                      typeof q.required !== "boolean") return invalid();
+                  const label = q.label.trim();
+                  if (questions.some(p=>p.when === q.when && p.label === label)) return invalid();
+                  questions.push({label,kind:q.kind,when:q.when,required:q.required});
+                }
+              }
+              form = { ...(questions.length && {questions}), ...(routing.fieldId && { typeLabels: mapping.options.map(item => item.label) }),
                 token: "req_" + deps.idGenerator.next("tsk").slice(4), name: body.name.trim(),
                 descriptionRequired: body.descriptionRequired, dueRequired: body.dueRequired };
             }
@@ -211,10 +224,23 @@ export function createPlanningUseCases(runtime: WorkRuntime, create: CreateTaskI
           const option = typeof body.requestType === "string"
             ? mapping.options.find(o => o.label === body.requestType) : undefined;
           if (routing.fieldId ? !option : body.requestType != null) return invalid();
+          // Only accept answers to the published branch. Labels come from the stored form.
+          const questions = (form.questions ?? []).filter(q=>q.when === option?.label);
+          const answers = body.answers === undefined ? [] : body.answers;
+          if (!Array.isArray(answers) || answers.length !== questions.length) return invalid();
+          const lines: string[] = [];
+          for (const [i,q] of questions.entries()) {
+            const value: unknown = answers[i];
+            if (!valid(value,400) || /[\r\n]/.test(value) || (q.required && !value.trim()) ||
+                (q.kind === "date" && value && !isValidIsoDate(value))) return invalid();
+            if (value.trim()) lines.push(q.label + ": " + value.trim());
+          }
+          const description = [body.description,lines.join("\n")].filter(Boolean).join("\n\n");
+          if (description.length > 8000) return invalid();
           const [current] = await repos.portfolios.planning([project.id], "form", true);
           if (current?.revision !== config.revision) return conflict();
           const result = await create(repos, principal, { kind: "projectId", projectId: project.id }, {
-            title: body.title.trim(), description: body.description, dueOn: typeof body.dueOn === "string" ? body.dueOn : null,
+            title: body.title.trim(), description, dueOn: typeof body.dueOn === "string" ? body.dueOn : null,
             ...(routing.sectionId && { sectionId: routing.sectionId }),
             ...(routing.fieldId && option && { customFields: { [routing.fieldId]: option.id } }),
             idempotencyKey: [form.token, actor.userId, body.key].join(":"),

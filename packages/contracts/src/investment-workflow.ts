@@ -4,7 +4,7 @@ import type { CONTRACT_VERSION } from "./index.js";
 
 export type InvestmentStage = "review" | "decision" | "returned" | "withdrawn" | "deferred" | "approved";
 export type InvestmentAction = "submit" | "reassign" | "review" | "return" | "withdraw" | "defer" | "approve"
-  | "schedule" | "convert" | "log" | "removeLog" | "rules";
+  | "schedule" | "convert" | "log" | "correctLog" | "removeLog" | "rules";
 
 export interface InvestmentActivity {
   action: InvestmentAction;
@@ -14,6 +14,8 @@ export interface InvestmentActivity {
   reason: string;
   reviewer: UserId;
   approver: UserId;
+  correction?: { kind: "forecast"; item:string; before:number|null; after:number|null } |
+    { kind: "log"; before:InvestmentLog; after:InvestmentLog|null };
   scenario?: string;
   item?: string;
 }
@@ -57,6 +59,8 @@ export interface InvestmentFlow {
   rules: { lateDays: number | null; milestoneDays: number | null };
 }
 export interface InvestmentProjectStats {
+  monthlyHours: number[];
+  undatedHours: number;
   archived: boolean;
   canCreate: boolean;
   project: ProjectId;

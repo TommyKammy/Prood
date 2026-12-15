@@ -70,6 +70,8 @@ async function liveProjects(repos: TransactionRepositories, flow: InvestmentFlow
   const reports = await repos.portfolios.planning(ids,"reports");
   const filter = resolveTaskFilter({ includeSubtasks: true }, { now, timezone, actorUserId: actor });
   const stats: InvestmentProjectStats[] = [];
+  // Placements are references. Only the first authorized occurrence contributes work.
+  const counted = new Set<string>();
   for (const id of ids) {
     const project = projects.get(id);
     if (!project) continue;
@@ -78,7 +80,7 @@ async function liveProjects(repos: TransactionRepositories, flow: InvestmentFlow
     const context = await resolveActorProjectContext(repos,actor,project);
     const row: InvestmentProjectStats = { project: id, name: project.name,
       archived: !!project.archivedAt, canCreate: !project.archivedAt && !!check && canWriteProjectTasks(context?.role ?? null), start: null, end: null, milestones: [],
-      estimateHours: null, actualHours: null, partial: !check, reported: latest?.published[0]?.date ?? null };
+      monthlyHours:[0,0,0], undatedHours:0, estimateHours: null, actualHours: null, partial: !check, reported: latest?.published[0]?.date ?? null };
     if (check && filter.ok) {
       for (const task of await repos.tasks.listFilteredByProject(id,filter.filter)) {
         if (!await check(task.id,task.version)) { row.partial = true; continue; }
@@ -87,6 +89,19 @@ async function liveProjects(repos: TransactionRepositories, flow: InvestmentFlow
         if (from && (!row.start || row.start > from)) row.start = from;
         if (until && (!row.end || row.end < until)) row.end = until;
         if (task.taskKind === "milestone" && task.dueOn) row.milestones.push({name: task.title,date: task.dueOn});
+        if (counted.has(task.id)) continue;
+        counted.add(task.id);
+        let dated = 0;
+        for (const log of task.workLogs ?? []) {
+          const cents = Math.round(log.hours * 100);
+          dated += cents;
+          const month = Number(log.date.slice(5,7))-1;
+          if (log.date.slice(0,4) + "-Q" + (1 + Math.floor(month/3)) === flow.quarter) {
+            const index = month % 3;
+            row.monthlyHours[index] = (Math.round(row.monthlyHours[index]! * 100) + cents)/100;
+          }
+        }
+        row.undatedHours = (Math.round(row.undatedHours*100) + Math.round((task.actualHours ?? 0)*100) - dated)/100;
         if (task.estimateHours != null) row.estimateHours = (row.estimateHours ?? 0) + task.estimateHours;
         if (task.actualHours != null) row.actualHours = (row.actualHours ?? 0) + task.actualHours;
       }
@@ -192,6 +207,7 @@ export function investmentOperations(runtime: WorkRuntime, resolve: ResolveProje
         if (flow && (!proposal || !grants(proposal,user,admin) || !readable(proposal,projects) ||
             flow.links.some(l => !projects.has(l.project)))) return denied();
         if (change) {
+          let correction: import("@prood/contracts").InvestmentActivity["correction"];
           const body = change.body;
           if (!isPlainObject(body) || !text(body.action,24) || !text(body.reason ?? "",2000)) return invalid();
           const action = body.action as InvestmentAction;
@@ -257,24 +273,39 @@ export function investmentOperations(runtime: WorkRuntime, resolve: ResolveProje
             if (action === "schedule") {
               const schedule = body.schedule;
               if (!validSchedule(schedule,included,flow.schedules)) return invalid();
+              const before = flow.schedules.find(s=>s.item === schedule.item)?.forecast ?? null;
+              if (before !== schedule.forecast) {
+                if (before !== null && !reason) return invalid();
+                correction = {kind:"forecast",item:schedule.item,before,after:schedule.forecast};
+              }
               flow.schedules = [...flow.schedules.filter(s => s.item !== schedule.item),schedule];
             } else if (action === "rules") {
               const { lateDays, milestoneDays } = body;
               if (!(lateDays === null || cost(lateDays) && lateDays >= 1 && lateDays <= 365) ||
                   !(milestoneDays === null || cost(milestoneDays) && milestoneDays >= 1 && milestoneDays <= 365)) return invalid();
               flow.rules = { lateDays, milestoneDays };
-            } else if (action === "log") {
+            } else if (action === "log" || action === "correctLog") {
               const log = body.log;
               if (!validLog(log,quarter,proposal.plan.roles.length,today) || !included.includes(log.item) ||
                   !isValidEntityId("usr",log.person) || !await repos.memberships.findByWorkspaceAndUser(workspaceId,log.person) ||
                   (await repos.users.findById(log.person))?.disabledAt !== null) return invalid();
-              if (flow.logs.some(l => l.id === log.id)) return conflict();
-              const hours = flow.logs.filter(l => l.person === log.person && l.date === log.date)
+              const before = flow.logs.find(l=>l.id === log.id);
+              if (action === "correctLog") {
+                if (!before) return conflict();
+                if (!reason || before.item !== log.item || before.person !== log.person ||
+                    before.role !== log.role || before.date !== log.date) return invalid();
+                correction = {kind:"log",before,after:log};
+              } else if (before || flow.history.some(h=>h.correction?.kind === "log" && h.correction.before.id === log.id)) return conflict();
+              const hours = flow.logs.filter(l => l.id !== log.id && l.person === log.person && l.date === log.date)
                 .reduce((sum,l) => sum + Math.round(l.hours*100),Math.round(log.hours*100));
               if (hours > 2400) return invalid();
-              flow.logs.push(log);
+              if (before) flow.logs = flow.logs.map(l=>l.id === log.id ? log : l);
+              else flow.logs.push(log);
             } else if (action === "removeLog") {
-              if (!flow.logs.some(l => l.id === body.id)) return conflict();
+              const before = flow.logs.find(l => l.id === body.id);
+              if (!before) return conflict();
+              if (!reason) return invalid();
+              correction = {kind:"log",before,after:null};
               flow.logs = flow.logs.filter(l => l.id !== body.id);
             } else if (action === "convert") {
               const item = proposal.plan.items.find(i => i.id === body.item);
@@ -304,7 +335,7 @@ export function investmentOperations(runtime: WorkRuntime, resolve: ResolveProje
             } else return invalid();
           }
           flow.version++;
-          flow.history.push({ action, revision: flow.revision, by: user, at, reason,
+          flow.history.push({ action, ...(correction && {correction}), revision: flow.revision, by: user, at, reason,
             reviewer: flow.reviewer, approver: flow.approver,
             ...(action === "approve" && flow.adopted && { scenario: flow.adopted }),
             ...(action === "convert" && { item: String(body.item) }) });

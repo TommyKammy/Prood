@@ -813,6 +813,13 @@ export function buildBulkActionBar(params: {
   }, makeSvgIcon("M3 8l3 3 7-7"), el("span", { text: t("filter.completionCompleted") }));
   const actions = el("fieldset", { cls: "prood-bulk-actions", disabled: needsBatches },
     complete,
+    el("button", { cls: "prood-bulk-tool", attrs: { "data-bulk-schedule": true, title: t("bulk.schedule"),
+      "aria-label": t("bulk.schedule") }, on: { click: () => {
+        const selected = tasks.filter(task => state.selectedTaskIds.has(task.id));
+        void import("./schedule-preview.js").then(mod => {
+          if (isListStateCurrent(state)) mod.schedulePreview(project.id, selected, state, t, runMutation, opts.onRefresh);
+        });
+      } } }, makeSvgIcon("M2 4h12v10H2zM5 2v4M11 2v4M2 8h12"), el("span", {text:t("bulk.schedule")})),
     picker(bulkSectionSelect, t("filter.section"), "M2 4h12M2 8h12M2 12h12"),
     picker(bulkAssigneeSelect, t("filter.assignee"), "M11 5a3 3 0 1 1-6 0 3 3 0 0 1 6 0M2 14c0-6 12-6 12 0"),
   );

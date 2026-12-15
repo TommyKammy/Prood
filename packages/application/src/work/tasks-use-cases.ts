@@ -23,6 +23,7 @@ import {
   generateInitialSortOrders,
   generateSortOrderBetween,
   isValidEntityId,
+  formatDateInTimezone,
   isValidIsoDate,
   isValidIsoTimestamp,
   isValidTaskDateRange,
@@ -1973,6 +1974,31 @@ export function createTaskUseCases(
           });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
+        const logs = existing.workLogs ?? [];
+        const logged = logs.reduce((sum,entry)=>sum + Math.round(entry.hours * 100),0);
+        if (patch.actualHours !== undefined && Math.round((patch.actualHours ?? 0)*100) < logged) {
+          return fail(400, "VALIDATION_ERROR", "workLog.minimum");
+        }
+        let actualHours = patch.actualHours;
+        const entry = patch.workLog;
+        if (entry !== undefined) {
+          if (!actor.userId || patch.expectedVersion === undefined ||
+              Object.keys(patch).some(key=>key !== "expectedVersion" && key !== "workLog") ||
+              !isPlainObject(entry) || Object.keys(entry).some(key=>!["id","date","hours"].includes(key)) ||
+              typeof entry.id !== "string" || !/^[a-zA-Z0-9_-]{12,64}$/.test(entry.id) ||
+              typeof entry.date !== "string" || !isValidIsoDate(entry.date) ||
+              typeof entry.hours !== "number" || !validEstimate(entry.hours) || entry.hours <= 0 || entry.hours > 24) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+          const timezone = (await repos.workspaceSettings.findByWorkspaceId(existing.workspaceId))?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE;
+          const dayTotal = logs.filter(l=>l.person === actor.userId && l.date === entry.date)
+            .reduce((sum,l)=>sum+Math.round(l.hours*100),Math.round(entry.hours*100));
+          actualHours = (Math.round((existing.actualHours ?? 0)*100)+Math.round(entry.hours*100))/100;
+          if (logs.some(log=>log.id === entry.id)) return fail(409,"VERSION_CONFLICT","error.versionConflict");
+          if (dayTotal > 2400 || !validEstimate(actualHours) || entry.date > formatDateInTimezone(deps.clock.now(),timezone)) {
+            return fail(400,"VALIDATION_ERROR","workLog.invalid");
+          }
+        }
         if (
           patch.expectedVersion !== undefined &&
           existing.version !== patch.expectedVersion
@@ -2222,7 +2248,8 @@ export function createTaskUseCases(
           ...(patch.assigneeId !== undefined
             ? { assigneeId: patch.assigneeId }
             : {}),
-          ...(patch.actualHours !== undefined ? { actualHours: patch.actualHours } : {}),
+          ...(actualHours !== undefined ? { actualHours } : {}),
+          ...(entry && {workLogs: [...logs, {...entry, person:actor.userId!}]}),
           ...(patch.estimateHours !== undefined ? { estimateHours: patch.estimateHours } : {}),
           ...(patch.startOn !== undefined ? { startOn: patch.startOn } : {}),
           ...(patch.dueOn !== undefined ? { dueOn: patch.dueOn } : {}),
@@ -2405,7 +2432,7 @@ export function createTaskUseCases(
               ...(patch.assigneeId !== undefined
                 ? { assigneeId: updated.assigneeId }
                 : {}),
-              ...(patch.actualHours !== undefined ? { actualHours: updated.actualHours ?? null } : {}),
+              ...(actualHours !== undefined ? { actualHours: updated.actualHours ?? null } : {}),
               ...(patch.estimateHours !== undefined ? { estimateHours: updated.estimateHours ?? null } : {}),
               ...(patch.startOn !== undefined ? { startOn: updated.startOn } : {}),
               ...(patch.dueOn !== undefined ? { dueOn: updated.dueOn } : {}),

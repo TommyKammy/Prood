@@ -12,6 +12,7 @@ import {
   isBulkTaskAction,
   isValidEntityId,
   isValidTaskDateRange,
+  isValidIsoDate,
   shiftScheduleDates,
   MAX_BULK_TASK_IDS,
   normalizeIdempotencyKey,
@@ -159,8 +160,10 @@ function validateAndNormalizeBulkInput(
 
   if (action === "shiftSchedule") {
     const shift = input.scheduleShift;
-    if (!isPlainObject(shift) || !Number.isSafeInteger(shift.days) || shift.days === 0 ||
-        Object.keys(shift).some(k => k !== "days" && k !== "expectedVersions") ||
+    if (!isPlainObject(shift) || (shift.dueOn === undefined
+          ? !Number.isSafeInteger(shift.days) || shift.days === 0
+          : typeof shift.dueOn !== "string" || !isValidIsoDate(shift.dueOn) || "days" in shift) ||
+        Object.keys(shift).some(k => k !== "days" && k !== "dueOn" && k !== "expectedVersions") ||
         !isPlainObject(shift.expectedVersions) || Object.keys(shift.expectedVersions).length !== taskIds.length ||
         !taskIds.every(id => Number.isSafeInteger(shift.expectedVersions[id]) && shift.expectedVersions[id]! > 0)) {
       return { ok: false };
@@ -954,7 +957,9 @@ export function createBulkTaskUseCases(
                 if (task.version !== scheduleShift.expectedVersions[task.id]) {
                   return fail(409, "VERSION_CONFLICT", "error.versionConflict");
                 }
-                const dates = shiftScheduleDates(task, scheduleShift.days);
+                const dates = scheduleShift.dueOn !== undefined
+                  ? { startOn: task.startOn, dueOn: scheduleShift.dueOn }
+                  : shiftScheduleDates(task, scheduleShift.days);
                 if ((!dates.startOn && !dates.dueOn) || !isValidTaskDateRange(dates.startOn, dates.dueOn)) {
                   return fail(400, "VALIDATION_ERROR", "error.invalidDateRange");
                 }
@@ -1340,7 +1345,7 @@ export function createBulkTaskUseCases(
               }
 
               const changes: Record<string, unknown> =
-                scheduleShift ? { days: scheduleShift.days } : action === "setSection"
+                scheduleShift ? (scheduleShift.dueOn ? { dueOn: scheduleShift.dueOn } : { days: scheduleShift.days }) : action === "setSection"
                   ? { sectionId: sectionId ?? null }
                   : action === "setStatus"
                     ? { statusId: statusId ?? null }

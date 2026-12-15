@@ -358,6 +358,7 @@ export interface TaskRecord {
   description: string;
   assigneeId: UserId | null;
   createdBy: UserId | null;
+  workLogs?: { id: string; person: UserId; date: string; hours: number }[];
   actualHours?: number | null;
   estimateHours?: number | null;
   startOn: string | null;
@@ -996,6 +997,7 @@ export interface UpdateTaskInput {
   triageDecidedBy?: UserId | null;
   triageDecidedAt?: string | null;
   assigneeId?: UserId | null;
+  workLogs?: TaskRecord["workLogs"];
   actualHours?: number | null;
   estimateHours?: number | null;
   startOn?: string | null;

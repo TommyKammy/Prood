@@ -171,6 +171,7 @@ interface PaneFields {
 export class TaskPaneController {
   readonly element: HTMLElement;
   private readonly opts: TaskPaneOptions;
+  private logDialog?: HTMLDialogElement;
   private readonly t: (
     key: MessageKey,
     params?: Record<string, string | number>,
@@ -339,6 +340,7 @@ export class TaskPaneController {
 
   destroy(): void {
     this.destroyed = true;
+    this.logDialog?.close();
     this.closeMoreMenu();
     this.dueChangeSection.destroy();
     this.pendingRealtimeEvents = [];
@@ -1433,6 +1435,7 @@ export class TaskPaneController {
       attrs: { "data-task-pane-actual": true, min: 0, max: 100000, step: "0.01",
         "aria-describedby": "prood-actual-summary", placeholder: this.t("planning.unrecorded") },
     });
+    if (task.loggedHours) actual.min = String(task.loggedHours);
     const comparison = el("small", { id: "prood-actual-summary", cls: "prood-muted", attrs: { "aria-live": "polite" } });
     const compare = () => {
       comparison.textContent = actualSummary(this.opts.i18n, estimate.valueAsNumber, actual.valueAsNumber, false);
@@ -2082,6 +2085,12 @@ export class TaskPaneController {
         fieldGroup("prood-task-pane-actual", this.t("planning.actual"), actual, "prood-field", comparison),
         fieldGroup("prood-task-pane-section", this.t("taskPane.section"), section),
       ),
+      this.canWrite ? el("div",{cls:"inv-row task-work-log"},
+        el("button",{type:"button", cls:"prood-btn-secondary prood-btn-compact",disabled:fieldsLocked,
+          attrs:{"data-work-add":true},text:"+ " + this.t("workLog.add"),on:{click:()=>this.addWork()}}),
+        task.actualHours != null && el("small",{cls:"prood-muted",text:this.t("workLog.split",{
+          dated:task.loggedHours ?? 0,unknown:Math.round((task.actualHours-(task.loggedHours ?? 0))*100)/100,
+        })})) : null,
       this.renderMemberships(task),
       fieldGroup("prood-task-pane-description", this.t("taskPane.description"), description, "prood-field prood-pane-description"),
       typeof location !== "undefined" && task.description?.startsWith(location.origin + "/?workspace=") ?
@@ -2476,7 +2485,7 @@ export class TaskPaneController {
       }
     } else {
       this.error = this.t(
-        res.messageKey === "error.versionConflict"
+        res.messageKey === "workLog.minimum" ? "workLog.minimum" : res.messageKey === "error.versionConflict"
           ? "taskPane.saveError"
           : ("error.generic" as MessageKey),
       );
@@ -2581,7 +2590,46 @@ export class TaskPaneController {
     }
   }
 
-  private async save(complete?: boolean): Promise<boolean> {
+  private addWork() {
+    if (!this.state || this.saving || this.deleted || !this.canWrite || this.logDialog?.open) return;
+    if (this.draftDirty) {
+      this.error = this.t("workLog.saveFirst");
+      this.renderBanners();
+      return;
+    }
+    const today = this.opts.today?.() ?? new Date().toISOString().slice(0,10);
+    const date = el("input",{cls:"prood-input",type:"date",val:today,attrs:{max:today,required:true,"data-work-date":true}});
+    const hours = el("input",{cls:"prood-input",type:"number",attrs:{min:.01,max:24,step:.01,required:true,"data-work-hours":true}});
+    const submit = el("button",{type:"submit",cls:"prood-btn-primary",text:this.t("taskPane.save"),attrs:{"data-work-submit":true}});
+    const cancel = el("button",{type:"button",cls:"prood-btn-secondary",text:this.t("action.cancel")});
+    const status = el("small",{attrs:{role:"status"},text:this.t("workLog.self")});
+    const form = el("form",{cls:"work-entry"},el("strong",{text:this.t("workLog.add")}),status,
+      el("label",{},this.t("wf.workDay"),date),el("label",{},this.t("wf.hours"),hours),el("footer",{},cancel,submit));
+    const dialog = this.logDialog = el("dialog",{cls:"shift-dialog work-dialog",attrs:{"aria-label":this.t("workLog.add")}},form);
+    dialog.onkeydown = e => e.stopPropagation();
+    dialog.oncancel = e => { if (this.saving) e.preventDefault(); };
+    dialog.onclose = () => dialog.remove();
+    cancel.onclick = () => dialog.close();
+    const id = Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16).padStart(8,"0")).join("");
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (submit.disabled || this.draftDirty || this.destroyed) return;
+      submit.disabled = cancel.disabled = hours.disabled = date.disabled = true;
+      if (await this.save(undefined,{id,date:date.value,hours:hours.valueAsNumber})) {
+        dialog.close();
+        this.element.querySelector<HTMLButtonElement>("[data-work-add]")?.focus({preventScroll:true});
+      } else {
+        cancel.disabled = false;
+        submit.disabled = hours.disabled = date.disabled = this.conflictVersion != null;
+        status.textContent = this.t(this.conflictVersion != null ? "planning.conflict" : "workLog.invalid");
+      }
+    };
+    document.body.append(dialog);
+    dialog.showModal();
+    hours.focus();
+  }
+
+  private async save(complete?: boolean,workLog?: {id:string;date:string;hours:number}): Promise<boolean> {
     if (!this.state || !this.fields || this.saving || this.deleted) return false;
     if (!this.canWrite) return false;
     const completedAt = complete === undefined ? this.fields.completedAt.value.trim()
@@ -2638,7 +2686,7 @@ export class TaskPaneController {
     const before = this.state.task;
     const submittedStatus = this.fields.status.value;
     const submittedTimestamp = this.fields.completedAt.value;
-    const patch = complete !== undefined && !this.draftDirty ? {
+    const patch = workLog ? {workLog, expectedVersion:this.state.baseVersion} : complete !== undefined && !this.draftDirty ? {
       completedAt: completedAt || null,
       ...(statusId !== before.statusId && { statusId }),
       expectedVersion: this.state.baseVersion,

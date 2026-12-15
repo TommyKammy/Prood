@@ -83,6 +83,7 @@ function toTaskRecord(row: import("kysely").Selectable<TaskTable>): TaskRecord {
     description: row.description,
     assigneeId: row.assignee_id as UserId | null,
     createdBy: row.created_by as UserId | null,
+    ...(row.work_logs_json && { workLogs: JSON.parse(row.work_logs_json) as TaskRecord["workLogs"] }),
     ...(row.actual_hours != null ? { actualHours: Number(row.actual_hours) } : {}),
     ...(row.estimate_hours != null ? { estimateHours: Number(row.estimate_hours) } : {}),
     startOn: ext.start_on ?? null,
@@ -931,6 +932,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
       if (input.assigneeId !== undefined) {
         patch.assignee_id = input.assigneeId;
       }
+      if (input.workLogs !== undefined) patch.work_logs_json = JSON.stringify(input.workLogs);
       if (input.actualHours !== undefined) patch.actual_hours = input.actualHours;
       if (input.estimateHours !== undefined) patch.estimate_hours = input.estimateHours;
       if (input.startOn !== undefined) {

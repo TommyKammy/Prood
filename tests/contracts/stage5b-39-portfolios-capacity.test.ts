@@ -406,9 +406,9 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       const pre = await db.migrate({ targetVersion: 40 });
       expect(pre.currentVersion).toBe(40);
       const upgraded = await db.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53], currentVersion: 53 });
+      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54], currentVersion: 54 });
       const rerun = await db.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 53 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 54 });
 
       const outPath = join(dir, "bak.prood-backup");
       const key = parseBackupKeyMaterial(randomBytes(32).toString("hex"));
@@ -419,7 +419,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
         encryptionKey: key,
         nextEpoch: idGen.next("epc"),
       });
-      expect(backup.schemaVersion).toBe(53);
+      expect(backup.schemaVersion).toBe(54);
       await db.close();
 
       const restoredPath = join(dir, "restored.sqlite");
@@ -428,7 +428,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
         targetPath: restoredPath,
         decryptionKey: key,
       });
-      expect(restored.schemaVersion).toBe(53);
+      expect(restored.schemaVersion).toBe(54);
     } else {
       const url = process.env.DATABASE_URL!;
       const schema = `prood_v41_up_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -438,9 +438,9 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       const pre = await db.migrate({ targetVersion: 40 });
       expect(pre.currentVersion).toBe(40);
       const upgraded = await db.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53], currentVersion: 53 });
+      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54], currentVersion: 54 });
       const rerun = await db.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 53 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 54 });
       await db.close();
     }
   });
@@ -877,6 +877,38 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     );
     expect(workloadDeniedTask.data.projectCount).toBe(1);
     expect((await detail(true)).data.detail?.tasks.map((t) => t.projectId)).toEqual([prj1.id]);
+  });
+
+  it("serializes dated task work and rejects duplicate, forged or future entries", async () => {
+    const h = await createHarness();
+    const admin = await bootstrapAndSignUp(h, "lead@example.com", "Lead", true);
+    const member = await bootstrapAndSignUp(h, "writer@example.com", "Writer");
+    const viewer = await bootstrapAndSignUp(h, "viewer@example.com", "Reader");
+    const ws = (await reqJson<CreateWorkspaceResponse>(h.app, admin.jar, "/api/v1/workspaces",
+      { method:"POST", body:{name:"Team", slug:"team"} })).data.workspace;
+    await addWorkspaceMember(h,ws.id,member.userId,"member");
+    await addWorkspaceMember(h,ws.id,viewer.userId,"viewer");
+    const project = (await reqJson<ProjectResponse>(h.app,admin.jar,`/api/v1/workspaces/${ws.id}/projects`,
+      { method:"POST", body:{name:"Delivery",visibility:"workspace"} })).data.project;
+    const task = (await reqJson<TaskResponse>(h.app,admin.jar,`/api/v1/projects/${project.id}/tasks`,
+      { method:"POST",body:{title:"Review",assigneeId:member.userId} })).data.task;
+    const url = "/api/v1/tasks/" + task.id;
+    const entry = { id:"entry_00000001",date:"2020-01-01",hours:1.25 };
+    const put = (workLog:unknown,expectedVersion=task.version,jar=member.jar) =>
+      reqJson<TaskResponse>(h.app,jar,url,{method:"PATCH",body:{expectedVersion,workLog}});
+    expect((await put(entry,task.version,viewer.jar)).status).toBe(403);
+    for (const patch of [{person:admin.userId},{cost:1},{date:"2199-01-01"},{hours:0},{hours:1.001}]) {
+      expect((await put({...entry,...patch})).status).toBe(400);
+    }
+    const results = await Promise.all([put(entry),put(entry)]);
+    expect(results.map(r=>r.status).sort()).toEqual([200,409]);
+    const saved = results.find(r=>r.status === 200)!.data.task;
+    expect(saved).toMatchObject({actualHours:1.25,loggedHours:1.25});
+    expect(saved).not.toHaveProperty("workLogs");
+    expect((await put(entry,saved.version)).status).toBe(409);
+    expect((await put({...entry,id:"entry_00000002",hours:23},saved.version)).status).toBe(400);
+    const after = (await reqJson<TaskResponse>(h.app,member.jar,url)).data.task;
+    expect(after).toMatchObject({version:saved.version,actualHours:1.25,loggedHours:1.25});
   });
 
   it("keeps placements separate from primary tasks and never grants access through the target", async () => {
@@ -1565,7 +1597,10 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect((await run(admin.jar,12,"log",{log})).data.flow?.logs).toEqual([log]);
     expect((await run(admin.jar,13,"log",{log})).status).toBe(409);
     expect((await run(admin.jar,13,"log",{log:{ ...log,id:"b" }})).status).toBe(400);
-    expect((await run(admin.jar,13,"removeLog",{id:"a"})).data.flow?.logs).toEqual([]);
+    expect((await run(admin.jar,13,"removeLog",{id:"a"})).status).toBe(400);
+    const removed = await run(admin.jar,13,"removeLog",{id:"a",reason:"Duplicate"});
+    expect(removed.data.flow?.logs).toEqual([]);
+    expect(removed.data.flow?.history.at(-1)?.correction).toEqual({kind:"log",before:log,after:null});
     expect((await run(admin.jar,14,"schedule",{schedule:{ ...schedule,reached:true }})).data.notices).toEqual([]);
     expect((await run(admin.jar,15,"rules",{lateDays:1,milestoneDays:1})).data.notices).toEqual([]);
     const now = h.clock.now;

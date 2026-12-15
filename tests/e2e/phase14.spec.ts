@@ -1,9 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
 import { newInvestmentPlan } from "@prood/domain";
-import type { MeResponse, PortfolioResponse } from "@prood/contracts";
+import type { MeResponse, PortfolioResponse, InvestmentWorkflowResponse } from "@prood/contracts";
 import {
   ADMIN_EMAIL, ADMIN_PASSWORD, USER_PASSWORD, api, bootstrapAdmin, createProject, createTask, createWorkspace,
-  inviteUser, startE2EServer,
+  inviteUser, startE2EServer, getTask, patchTask,
 } from "./helpers.js";
 
 const flow = (page: Page,key: string) => page.locator('[data-flow="' + key + '"]');
@@ -29,7 +29,7 @@ test("review and decide from the personal queue, then track delivery against the
     const start = new Date(now.getFullYear(),Math.floor(now.getMonth()/3)*3-3,1);
     const quarter = start.getFullYear() + "-Q" + (Math.floor(start.getMonth()/3)+1);
     const month = start.getFullYear() + "-" + String(start.getMonth()+1).padStart(2,"0");
-    await createTask(server,jar,project.id,{title:"公開確認",startOn:month+"-02",dueOn:month+"-18",estimateHours:32});
+    const work = await createTask(server,jar,project.id,{title:"公開確認",assigneeId:r,startOn:month+"-02",dueOn:month+"-18",estimateHours:32});
     let id = 0;
     const plan = newInvestmentPlan(await me(jar),()=>String(++id));
     plan.budget = 10000000;
@@ -65,6 +65,22 @@ test("review and decide from the personal queue, then track delivery against the
       await expect(page.locator("[data-inv=history]")).toHaveValue("1");
       await page.click("[data-inv=workflow]");
     };
+    // Legacy totals are undated. A member can log time without accessing portfolio costs.
+    expect((await patchTask(server,jar,work.id,{expectedVersion:work.version,actualHours:3})).status).toBe(200);
+    await reviewer.goto(base+"&view=list&task="+work.id);
+    await reviewer.click("[data-work-add]");
+    await expect(reviewer.locator("[data-work-date]")).not.toHaveValue("");
+    await reviewer.fill("[data-work-date]",month+"-11");
+    await reviewer.fill("[data-work-hours]","6");
+    const sent = reviewer.waitForRequest(req=>req.url().endsWith("/tasks/"+work.id) && req.method()==="PATCH");
+    await reviewer.click("[data-work-submit]");
+    await expect(reviewer.locator("[data-task-pane-actual]")).toHaveValue("9");
+    const payload = (await sent).postDataJSON();
+    expect(Object.keys(payload.workLog).sort()).toEqual(["date","hours","id"]);
+    const current = (await getTask(server,jar,work.id)).task!;
+    expect(current).toMatchObject({actualHours:9,loggedHours:6});
+    expect((await patchTask(server,jar,work.id,{...payload,expectedVersion:current.version})).status).toBe(409);
+    expect((await patchTask(server,jar,work.id,{expectedVersion:current.version,actualHours:1})).status).toBe(400);
     await open();
     await flow(page,"reviewer").selectOption(r);
     await flow(page,"approver").selectOption(a);
@@ -121,13 +137,41 @@ test("review and decide from the personal queue, then track delivery against the
     page.once("dialog",message=>void message.accept());
     await click("convert");
     await expect(flow(page,"convert")).toHaveCount(0);
+    const approved = (await api<InvestmentWorkflowResponse>(server.baseURL,endpoint+"/workflow",{jar})).data;
+    const target = approved.flow!.links[0]!.project;
+    const placed = await api<{changed:boolean}>(server.baseURL,"/api/v1/tasks/"+work.id+"/placements",{
+      jar,method:"POST",json:{action:"add",projectId:target,sectionId:null,expectedVersion:current.version},
+    });
+    expect(placed.data.changed).toBe(true);
+    const aggregate = (await api<InvestmentWorkflowResponse>(server.baseURL,endpoint+"/workflow",{jar})).data;
+    expect(aggregate.projects.reduce((sum,p)=>sum+p.monthlyHours[0]!,0)).toBe(6);
+    expect(aggregate.projects.reduce((sum,p)=>sum+p.undatedHours,0)).toBe(3);
     await click("actuals");
+    await expect(page.locator(".wf-table")).toContainText("0.75");
+    await expect(page.locator(".wf-panel")).toContainText("3 h");
     await fill("date",month+"-10");
     await flow(page,"role").selectOption("0");
     await fill("hours","4");
     await fill("cost","75000");
     await click("log");
     await expect(page.locator(".wf-table")).toContainText("7 / 0.5");
+    await expect(page.locator(".wf-table")).toContainText("1.25");
+    await click("editLog");
+    await fill("correctCost","90000");
+    await fill("correction","外注費の訂正");
+    await click("correctLog");
+    await expect(page.locator("[data-cost-history]")).toContainText("外注費の訂正");
+    await fill("forecast","4100000");
+    await click("forecastSave");
+    await expect(flow(page,"forecastReason")).toBeVisible();
+    await fill("forecast","4200000");
+    await fill("forecastReason","追加見積");
+    await click("forecastSave");
+    await expect(page.locator("[data-cost-history]")).toContainText("追加見積");
+    await flow(page,"forecast").nth(1).fill("2500000");
+    await flow(page,"forecastSave").nth(1).click();
+    await expect(page.locator("[data-cost-summary]")).toContainText("6,700,000");
+    await expect(page.locator("[data-cost-summary]")).toContainText("+¥200,000");
     await click("goals");
     await fill("goal","導入までの日数");
     await fill("unit","日");

@@ -128,6 +128,16 @@ test("request options are public labels only, routes are fixed and submissions a
     await page.fill("[data-plan-input=name]", "Studio");
     await page.selectOption("[data-plan-input=field]", field.id);
     await page.selectOption("[data-plan-input=section]", section.id);
+    await page.click("[data-plan-action=addQuestion]");
+    await page.fill("[data-plan-input=question]","Copy deadline");
+    await page.selectOption("[data-plan-input=answerKind]","date");
+    await page.click("[data-plan-action=previewForm]");
+    const preview = page.locator(".prood-planning").last();
+    await preview.locator("[data-plan-input=requestType]").selectOption("Copy");
+    await expect(preview.locator("[data-plan-input=answer]")).toHaveAttribute("type","date");
+    await expect(preview).not.toContainText("Intake");
+    await expect(preview.locator("[data-plan-action=request]")).toHaveCount(0);
+    await page.keyboard.press("Escape");
     await page.click("[data-plan-action=form]");
     await expect(page.locator("[data-plan-action=stop]")).toBeVisible();
     const member = await inviteUser(server, jar, ws.id, MEMBER_EMAIL, "member");
@@ -138,6 +148,12 @@ test("request options are public labels only, routes are fixed and submissions a
       title: "Illustration", key: "repeatable-key", token: forms[0]!.token, description: "", dueOn: null, requestType,
     } });
     expect((await submit("Invalid")).status).toBe(400);
+    expect((await submit("Copy")).status).toBe(400);
+    for (const requestType of ["Art","Copy"]) {
+      expect((await api(server.baseURL, endpoint, { jar:member, method:"POST", json:{
+        title:"Malformed",key:"wrong-branch-key",token:forms[0]!.token,description:"",dueOn:null,requestType,answers:["not a date"],
+      }})).status).toBe(400);
+    }
     expect((await submit("Art")).status).toBe(200);
     expect((await submit("Art")).status).toBe(200);
     const tasks = (await api<TaskListResponse>(server.baseURL, base + "/tasks", { jar })).data.tasks;
@@ -153,7 +169,15 @@ test("request options are public labels only, routes are fixed and submissions a
     await expect(page.locator("[data-plan-input=requestType]")).toBeFocused();
     await page.selectOption("[data-plan-input=requestType]", "Copy");
     await page.click("[data-plan-action=request]");
+    await expect(page.locator("[data-plan-input=answer]")).toBeFocused();
+    await page.selectOption("[data-plan-input=requestType]", "Art");
+    await expect(page.locator("[data-plan-input=answer]")).toHaveCount(0);
+    await page.selectOption("[data-plan-input=requestType]", "Copy");
+    await page.fill("[data-plan-input=answer]", "2027-04-02");
+    await page.click("[data-plan-action=request]");
     await expect(page.locator("[data-plan-action=request]")).toHaveCount(0);
+    const submitted = (await api<TaskListResponse>(server.baseURL,base+"/tasks",{jar})).data.tasks;
+    expect(submitted.find(t=>t.title === "Review")?.description).toBe("Copy deadline: 2027-04-02");
     expect((await api(server.baseURL, base + "/custom-fields/" + field.id, { method: "PATCH", jar,
       json: { name: "Changed", expectedVersion: field.version } })).status).toBe(200);
     expect((await submit("Art")).status).toBe(409);

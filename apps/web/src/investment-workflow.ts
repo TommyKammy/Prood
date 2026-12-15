@@ -29,6 +29,17 @@ const number = (node: HTMLInputElement) => node.value === "" ? null : node.value
 const select = (key: string,options: string[][],value: string | null = null) =>
   el("select",{cls:"prood-select",attrs:{"data-flow":key}},
     ...options.map(([val,text]) => el("option",{val,text,selected:val === value})));
+function currency(node:HTMLInputElement) {
+  const converted = note("");
+  const show = () => {
+    converted.textContent = !node.value || !node.validity.valid ? "—" :
+      (node.valueAsNumber/10000).toLocaleString(undefined,{maximumFractionDigits:4}) +
+      (document.documentElement.lang === "ja" ? "万円" : " × ¥10,000");
+  };
+  node.addEventListener("input",show);
+  show();
+  return el("span",{cls:"wf-money"},node,converted);
+}
 const day = (value: string) => Date.parse(value) / 86400000;
 const tabs = ["proposal","roadmap","actuals","goals"] as const;
 
@@ -394,9 +405,19 @@ export function workflowPanel(url: string, snapshot: InvestmentSnapshot, user: U
         money(list.reduce((sum,l)=>sum+(l.cost ?? 0),0)) + (list.some(l=>l.cost === null) ? " · " + t("wf.partial") : "");
       const days = (list: typeof logs) => list.length ?
         (list.reduce((sum,l)=>sum+l.hours,0)/8).toLocaleString(undefined,{maximumFractionDigits:4}) : "—";
-      root.append(section(row(strong(t("wf.budget") + " · " + money(plan.budget)),
-        badge(t("wf.adopted") + " · " + money(result.cost)),badge(t("wf.forecast") + " · " + money(forecast),"inv-amber"),
-        badge(t("wf.logged") + " · " + costs(logs),"inv-green")),note(t("wf.explain"))));
+      const diff = (base:number|null,estimate:number|null) => base === null || estimate === null ? "—" :
+        (estimate > base ? "+" : "") + money(estimate-base);
+      const absent = items.filter(item=>!logs.some(l=>l.item === item.id && l.cost !== null));
+      const total = entries.reduce((sum,e)=>sum+(e.schedule.forecast ?? 0),0);
+      const label = (key:string,value:string) => el("div",{},note(key),strong(value));
+      root.append(section(strong(t("wf.budget") + " · " + money(plan.budget)),
+        el("div",{cls:"wf-costs",attrs:{"data-cost-summary":true}},
+          label(t("wf.adopted"),money(result.cost)),
+          label(t("wf.forecast"),forecast === null && entries.some(e=>e.schedule.forecast !== null)
+            ? t("wf.minimum")+" "+money(total) : money(forecast)),
+          label(t("wf.logged"),costs(logs)), label(t("wf.variance"),diff(result.cost,forecast)),
+          label(t("wf.noCost"),absent.map(i=>i.name).join(" / ") || "—")),
+        note(t("wf.explain"))));
       const line = (title:string,values:string[])=>el("tr",{},el("th",{text:title}),...values.map(text=>el("td",{text})));
       const months = [0,1,2];
       const byMonth = months.map(index=>logs.filter(log=> (Number(log.date.slice(5,7))-1)%3 === index));
@@ -405,8 +426,18 @@ export function workflowPanel(url: string, snapshot: InvestmentSnapshot, user: U
           const cell = result.months[index*3+m]!;
           return cell.demand + (cell.missing ? " + ?" : "") + " / " + days(list.filter(l=>l.role === index));
         }))),line(t("wf.unassigned"),byMonth.map(list=>"— / " + days(list.filter(l=>l.role === null)))),
-        line(t("wf.logged"),byMonth.map(costs))));
-      root.append(section(strong(t("wf.days")),el("div",{cls:"wf-scroll"},table)));
+        line(t("wf.datedTasks"),months.map(index=>{
+          const hours = data.projects.reduce((sum,p)=>sum+p.monthlyHours[index]!,0);
+          return hours ? "— / " + Number((hours/8).toFixed(5)) : "—";
+        })),
+        line(t("wf.totalDays"),byMonth.map((list,index)=>{
+          const hours = data.projects.reduce((sum,p)=>sum+p.monthlyHours[index]!,0);
+          return hours || list.length ? String(Number(((hours+list.reduce((n,l)=>n+l.hours,0))/8).toFixed(5))) : "—";
+        })),line(t("wf.logged"),byMonth.map(costs))));
+      const undated = data.projects.reduce((sum,p)=>sum + p.undatedHours,0);
+      root.append(section(strong(t("wf.days")),el("div",{cls:"wf-scroll"},table),
+        !!undated && note(t("wf.undated") + " · " + Number(undated.toFixed(2)) + " h"),
+        data.projects.some(p=>p.partial) && note(t("wf.partial"))));
       if (editable && items.length) {
         const item = select("item",items.map(i=>[i.id,i.name]));
         const date = input("date",null,"date");
@@ -417,25 +448,69 @@ export function workflowPanel(url: string, snapshot: InvestmentSnapshot, user: U
         const id = uid();
         root.append(section(strong(t("wf.log")),note(t("wf.workHint")),
           row(field(t("inv.name"),item),field(t("wf.workDay"),date),field(t("wf.person"),person)),
-          row(field(t("inv.role"),role),field(t("wf.hours"),hours),field(t("wf.cost"),cost)),
+          row(field(t("inv.role"),role),field(t("wf.hours"),hours),field(t("wf.cost"),currency(cost))),
           row(btn("log",t("wf.log"),()=>void save("log",{log:{id,item:item.value,date:date.value,
             person:person.value,role:role.value === "" ? null : Number(role.value),hours:number(hours),cost:number(cost)}}),true))));
       }
-      if (logs.length) root.append(section(...logs.slice().reverse().map(l=>row(
-        note(l.date + " · " + name(l.person)),items.find(i=>i.id === l.item)!.name,
-        badge(l.role === null ? t("wf.unassigned") : plan.roles[l.role]!.name),
-        l.hours + " h · " + money(l.cost),editable && btn("removeLog",t("inv.delete"),()=>{
-          if (window.confirm(t("inv.confirm"))) void save("removeLog",{id:l.id});
-        })))));
+      for (const log of logs.slice().reverse()) {
+        const area = section(row(note(log.date + " · " + name(log.person)),items.find(i=>i.id === log.item)!.name,
+          badge(log.role === null ? t("wf.unassigned") : plan.roles[log.role]!.name),log.hours + " h · " + money(log.cost)));
+        if (editable) {
+          const edit = btn("editLog",t("wf.correctLog"),()=>{
+            const hours = num("correctHours",log.hours,"0.01"), cost = num("correctCost",log.cost);
+            hours.max = "24";
+            hours.required = true;
+            const reason = input("correction",null);
+            reason.required = true;
+            edit.remove();
+            area.append(row(field(t("wf.hours"),hours),field(t("wf.cost"),currency(cost)),field(t("wf.why"),reason)),
+              row(btn("correctLog",t("wf.correctLog"),()=> {
+                if (reason.value.trim()) void save("correctLog",{reason:reason.value,log:{...log,hours:number(hours),cost:number(cost)}});
+                else reason.focus();
+              },true),btn("removeLog",t("wf.removeLog"),()=>{
+                if (!reason.value.trim()) { reason.focus(); return; }
+                if (window.confirm(t("inv.confirm"))) void save("removeLog",{id:log.id,reason:reason.value});
+              }),btn("cancel",t("action.cancel"),render)));
+            hours.dispatchEvent(new Event("input",{bubbles:true}));
+            hours.focus();
+          });
+          area.append(row(edit));
+        }
+        root.append(area);
+      }
+      const changes = flow.history.filter(change=>change.correction);
+      if (changes.length) root.append(el("details",{attrs:{"data-cost-history":true}},el("summary",{text:t("wf.corrections")}),
+        ...changes.reverse().map(event=>{
+          const c = event.correction!;
+          const id = c.kind === "log" ? c.before.item : c.item;
+          const values = c.kind === "log" ? [c.before,c.after].map(l=>l ? l.hours+" h · "+money(l.cost) : "—") :
+            [money(c.before),money(c.after)];
+          const stamp = new Date(event.at).toLocaleString(i18n.getLocale());
+          const subject = c.kind === "log" ? c.before.date + " · " + name(c.before.person) : t("wf.forecast");
+          return el("div",{cls:"wf-history-entry"},
+            note(stamp + " · " + name(event.by)),strong(items.find(i=>i.id===id)?.name ?? ""),
+            note(subject),el("span",{text:values.join(" → ")}),
+            el("span",{text:event.reason || "—"}));
+        })));
       for (const {item,schedule:s,project:p} of entries) {
         const amount = num("forecast",s.forecast);
         amount.disabled = !editable;
+        const reason = input("forecastReason",null);
         root.append(section(row(strong(item.name),note(t("wf.adopted") + " · " + money(item.cost)),
           note(t("wf.logged") + " · " + costs(logs.filter(l=>l.item === item.id)))),
           !!p && note(t("wf.taskHours") + " · " + (p.estimateHours ?? "—") + " / " + (p.actualHours ?? "—") +
             (p.partial ? " · " + t("wf.partial") : "")),
-          row(field(t("wf.forecastYen"),amount),editable && btn("forecastSave",t("wf.schedule"),
-            ()=>savePlan({...s,forecast:number(amount)})))));
+          row(field(t("wf.forecastYen"),currency(amount)),
+            editable && s.forecast !== null && field(t("wf.why"),reason),
+            editable && btn("forecastSave",t("wf.schedule"),()=>{
+              if (s.forecast !== null && !reason.value.trim()) {
+                reason.required = true;
+                reason.focus();
+                reason.reportValidity();
+                return;
+              }
+              void save("schedule",{schedule:{...s,forecast:number(amount)},reason:reason.value});
+            }))));
       }
     }
   }

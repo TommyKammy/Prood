@@ -155,6 +155,7 @@ export function toTaskDto(
     assigneeId: task.assigneeId,
     ...(assigneeDisplayName !== undefined ? { assigneeDisplayName } : {}),
     createdBy: task.createdBy,
+    ...(task.workLogs?.length && { loggedHours: task.workLogs.reduce((n,l)=>n+Math.round(l.hours*100),0)/100 }),
     ...(task.actualHours != null ? { actualHours: task.actualHours } : {}),
     ...(task.estimateHours != null ? { estimateHours: task.estimateHours } : {}),
     startOn: task.startOn,
