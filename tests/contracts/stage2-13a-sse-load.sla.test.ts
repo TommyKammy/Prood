@@ -13,6 +13,7 @@ import {
   type DbDriverKind,
   type MeResponse,
   type ProjectResponse,
+  type RealtimeChangeEventDto,
   type TaskResponse,
 } from "@prood/contracts";
 import { isValidEntityId, type UserId, type WorkspaceId } from "@prood/domain";
@@ -328,7 +329,7 @@ describe(`Stage 2 PR 13a SSE 50-connection write latency SLA (${targetDb})`, () 
       clock,
       dbHealth: db,
       auth,
-      uow: probeUow,
+      uow: db.uow,
       idGenerator: ids,
       realtimeHub: writeRealtimeHub,
       realtime: {
@@ -471,30 +472,38 @@ describe(`Stage 2 PR 13a SSE 50-connection write latency SLA (${targetDb})`, () 
         channel: "web" as const,
       };
 
+      // waitForFrame searches the entire history. A different event ID can
+      // still belong to an older write, leaving delivery work in the next sample.
+      const waitForDelivery = (updated: TaskResponse["task"]) =>
+        Promise.all(
+          handles.map((handle, index) =>
+            handle.waitForFrame(
+              (frame) => {
+                const change = frame.data as Partial<RealtimeChangeEventDto> | null;
+                return (
+                  frame.event === "change" &&
+                  !!frame.id &&
+                  change?.eventType === "task.updated" &&
+                  change.taskId === updated.id &&
+                  change.version === updated.version
+                );
+              },
+              `load client ${index} task ${updated.id} version ${updated.version}`,
+            ),
+          ),
+        );
+
       for (let index = 0; index < 10; index += 1) {
         const result = await workUseCases.updateTask(actor, task.id, {
           title: `warmup-${index}`,
         });
-        expect(result.ok).toBe(true);
+        if (!result.ok) throw new Error(`Warmup ${index}: ${result.code}`);
+        await waitForDelivery(result.data.task);
       }
-      await Promise.all(
-        handles.map((handle, index) =>
-          handle.waitForFrame(
-            (frame) => frame.event === "change",
-            `load warmup change ${index}`,
-            10_000,
-          ),
-        ),
-      );
       await new Promise((resolve) => setTimeout(resolve, 250));
-      for (const handle of handles) {
-        handle.frames.length = 0;
-      }
-      const previousChangeIds: Array<string | null> = handles.map(() => null);
 
       const samples: number[] = [];
       const endToEndSamples: number[] = [];
-      const failures: string[] = [];
       for (let index = 0; index < 50; index += 1) {
         const started = performance.now();
         captureTransaction = true;
@@ -510,27 +519,12 @@ describe(`Stage 2 PR 13a SSE 50-connection write latency SLA (${targetDb})`, () 
         samples.push(lastTransactionMs);
         endToEndSamples.push(elapsed);
         if (!result.ok) {
-          failures.push(`${result.status}:${result.code}`);
+          throw new Error(`Write ${index}: ${result.status}:${result.code}`);
         }
-
-        const observed = await Promise.all(
-          handles.map((handle, handleIndex) =>
-            handle.waitForFrame(
-              (frame) =>
-                frame.event === "change" &&
-                frame.id !== previousChangeIds[handleIndex],
-              `load live change ${handleIndex} after write ${index}`,
-              10_000,
-            ),
-          ),
-        );
-        for (let handleIndex = 0; handleIndex < handles.length; handleIndex += 1) {
-          previousChangeIds[handleIndex] = observed[handleIndex]?.id ?? null;
-        }
+        await waitForDelivery(result.data.task);
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
 
-      expect(failures).toEqual([]);
       expect(samples).toHaveLength(50);
       expect(
         handles.some((handle) =>

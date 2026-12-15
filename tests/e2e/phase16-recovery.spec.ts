@@ -62,8 +62,15 @@ test("a new owner can resubmit without old reader access and admins can recover 
       expect((await admin.request.post(server.baseURL+"/api/auth/sign-in/email",{
         headers:{origin:server.baseURL},data:{email:ADMIN_EMAIL,password:ADMIN_PASSWORD},
       })).ok()).toBe(true);
+      // Finish the rollup after the admin opens the menu, forcing a redraw.
+      await admin.route("**/portfolios/*/rollup*", async route => {
+        await admin.locator(".pf-admin[open]").waitFor();
+        await route.continue();
+      }, { times: 1 });
       await admin.goto(url);
       await admin.click(".pf-admin summary");
+      await expect(admin.getByTestId("portfolio-rollup-table")).toBeVisible();
+      await expect(admin.locator("[data-pf-recovery]")).toBeVisible();
       await admin.click("[data-pf-recovery]");
       await expect(admin.locator("dialog[open]")).toContainText(quarter);
       await expect(admin.locator("dialog[open]")).not.toContainText("Revised rationale");

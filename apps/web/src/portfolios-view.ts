@@ -1183,7 +1183,7 @@ export class PortfoliosViewController {
       ? null
       : el(
           "details",
-          { cls: "pf-admin" },
+          { cls: "pf-admin", attrs: { "data-pf-admin-id": selected.id } },
           el("summary", { text: t("pf.manage") }),
           el("small", { text: t("pf.owner") + " · " + (selected.ownerDisplayName ?? t("portfolios.health.unset")) }),
           el("div", { cls: "prood-portfolios-detail-actions" },
@@ -1222,6 +1222,12 @@ export class PortfoliosViewController {
             },
           })),
         );
+
+    // A late rollup replaces the header even while the admin menu is open.
+    if (actions) {
+      const openMenu = this.element.querySelector<HTMLDetailsElement>(".pf-admin[open]");
+      actions.open = openMenu?.dataset.pfAdminId === selected.id;
+    }
 
     const editableProjects: Array<{
       id: ProjectId;
