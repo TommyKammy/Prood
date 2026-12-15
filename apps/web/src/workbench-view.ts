@@ -35,6 +35,8 @@ export interface WorkbenchViewOptions {
   onMyTasksChange?: (state: MyTasksState) => void;
   inboxFilter?: InboxFilter;
   onInboxFilterChange?: (filter: InboxFilter) => void;
+  onInvestmentRoute?: (key: string|null) => void;
+  onDelivery?: (project: ProjectId,create: boolean)=>void;
   onOpenProject?: (projectId: ProjectId) => void;
   projects?: readonly ProjectDto[];
   favoriteProjectIds?: readonly ProjectId[];
@@ -90,30 +92,103 @@ function investmentQueue(options: WorkbenchViewOptions,signal: AbortSignal) {
   const panel = el("section",{cls:"wf-queue"});
   panel.hidden = true;
   let version = 0;
+  let opening = false;
+  const route = () => new URLSearchParams(window.location.search).get("investment");
+  const buttonFor = (key:string) => Array.from(controller?.element.querySelectorAll<HTMLButtonElement>(
+    "[data-investment-key]") ?? []).find(node=>node.dataset.investmentKey === key);
+  // The queue may remount asynchronously on Back, especially after a reload.
+  function restoreFocus(key: string) {
+    const events = new AbortController();
+    const stop = () => events.abort();
+    const focus = () => {
+      const button = buttonFor(key);
+      if (queueDialog?.open || route()) return stop();
+      if (!button?.isConnected || document.activeElement === button) return;
+      if (document.activeElement !== document.body) return stop();
+      button.focus({preventScroll:true});
+      button.scrollIntoView({block:"nearest"});
+    };
+    const observer = new MutationObserver(focus);
+    observer.observe(document.body,{childList:true,subtree:true});
+    for (const event of ["pointerdown","keydown","wheel","popstate"]) {
+      window.addEventListener(event,stop,{signal:events.signal,capture:true});
+    }
+    const timer = window.setTimeout(stop,1500);
+    events.signal.onabort = () => { observer.disconnect(); clearTimeout(timer); };
+    focus();
+  }
   async function refresh() {
     const current = ++version;
     const res = await apiRequest<InvestmentQueueResponse>("/api/v1/workspaces/" + workspaceId + "/investment-queue");
     if (signal.aborted || current !== version) return;
+    const previous = panel.dataset.pending;
+    const wasHidden = panel.hidden;
+    const focused = document.activeElement instanceof HTMLElement ? document.activeElement.dataset.investmentKey : null;
     panel.replaceChildren();
-    panel.hidden = !res.ok || !res.data.items.length;
-    if (!res.ok || panel.hidden) return;
-    panel.append(el("strong",{text:i18n.t("inv.workflow") + " · " + res.data.items.length}));
-    for (const item of res.data.items) {
-      const open = async () => {
-        const portfolios = await listPortfolios(workspaceId);
-        const p = portfolios.ok && portfolios.data.portfolios.find(p=>p.id === item.portfolio);
-        if (!p) { void refresh(); return; }
-        const mod = await import("./investment-view.js");
-        if (!signal.aborted && !queueDialog?.open) {
-          queueDialog = mod.investments(p,userId as UserId,options.projects ?? [],i18n,item);
-        }
+    const items = res.ok ? res.data.items : [];
+    panel.hidden = !items.length;
+    const isAlert = (type:string) => type === "late" || type === "milestone";
+    const pending = items.filter(item=>!isAlert(item.type)).length;
+    panel.dataset.pending = String(pending);
+    const heading = el("div",{cls:"inv-row"},el("strong",{text:i18n.t("inv.workflow")}));
+    for (const type of ["review","decision","returned","late","milestone"] as const) {
+      const count = items.filter(i=>i.type === type).length;
+      if (count) heading.append(el("span",{cls:"inv-tag " + (isAlert(type) ? "inv-red" : type === "returned" ? "inv-amber" : "inv-blue"),
+        text:i18n.t(`wf.${type}`) + " " + count}));
+    }
+    if (items.length) panel.append(heading);
+    for (const item of items) {
+      // Match a live, authorized queue entry. Never trust display text or IDs from the address bar.
+      const key = [item.portfolio,item.quarter,item.revision,item.type,item.itemId ?? item.project ?? ""].join(".");
+      const open = async (restore = false) => {
+        if (opening || queueDialog?.open || signal.aborted) return;
+        opening = true;
+        try {
+          let dialog: HTMLDialogElement;
+          if (item.type === "late" && item.project) {
+            const reports = await import("./planning.js");
+            if (signal.aborted || (restore && route() !== key)) return;
+            dialog = reports.reports({id:item.project,workspaceId,
+              name:options.projects?.find(p=>p.id === item.project)?.name ?? item.name},i18n,false,refresh);
+          } else {
+            const portfolios = await listPortfolios(workspaceId);
+            const p = portfolios.ok && portfolios.data.portfolios.find(p=>p.id === item.portfolio);
+            if (!p) return;
+            const mod = await import("./investment-view.js");
+            if (signal.aborted || (restore && route() !== key)) return;
+            dialog = mod.investments(p,userId as UserId,options.projects ?? [],i18n,item,options.onDelivery);
+          }
+          if (!dialog.open) return;
+          queueDialog = dialog;
+          if (!restore) options.onInvestmentRoute?.(key);
+          // The shell can replace the queue while the modal remains open.
+          const onPop = () => {
+            if (!dialog.open || route() === key) return;
+            if (dialog.dispatchEvent(new Event("cancel",{cancelable:true}))) dialog.close();
+            else history.forward();
+          };
+          window.addEventListener("popstate",onPop,true);
+          dialog.addEventListener("close",()=>{
+            window.removeEventListener("popstate",onPop,true);
+            if (queueDialog !== dialog) return;
+            queueDialog = undefined;
+            if (route() === key) options.onInvestmentRoute?.(null);
+            restoreFocus(key);
+          },{once:true});
+        } finally { opening = false; }
       };
-      panel.append(el("button",{cls:"prood-week-card",attrs:{"data-investment-notice":item.type},
+      const warning = isAlert(item.type);
+      panel.append(el("button",{cls:"prood-week-card",attrs:{"data-investment-notice":item.type,"data-investment-key":key},
         on:{click:()=>void open()}},el("span",{text:item.name}),
         el("small",{text:item.quarter + " · v" + item.revision}),
-        el("strong",{text:[i18n.t(`wf.${item.type}`),item.item ?? options.projects?.find(p=>p.id===item.project)?.name].filter(Boolean).join(" · ")}),"›"));
+        el("strong",{cls:warning ? "wf-warning" : item.type === "returned" ? "wf-returned" : "wf-pending",
+          text:[(warning ? "⚠ " : "") + i18n.t(`wf.${item.type}`),item.item ?? options.projects?.find(p=>p.id===item.project)?.name].filter(Boolean).join(" · ")}),"›"));
+      if (route() === key && !queueDialog?.open) void open(true);
     }
+    if (wasHidden !== panel.hidden || previous !== panel.dataset.pending && (previous || pending)) controller?.updateQueue(panel);
+    if (focused) buttonFor(focused)?.focus({preventScroll:true});
   }
+  window.addEventListener("popstate",()=>{ if (route()) void refresh(); },{signal});
   refreshQueue = refresh;
   for (const event of ["focus","prood:investment-change","prood:portfolios-refresh"]) {
     window.addEventListener(event,refresh,{signal});

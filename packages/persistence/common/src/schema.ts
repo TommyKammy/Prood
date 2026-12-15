@@ -1199,6 +1199,7 @@ export interface TaskCustomFieldMultiOptionTable {
 }
 
 export interface PortfolioTable {
+  archived_at: string | null;
   id: string;
   workspace_id: string;
   name: string;

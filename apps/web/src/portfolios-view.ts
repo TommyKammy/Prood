@@ -121,6 +121,7 @@ export interface PortfoliosViewOptions extends PortfoliosViewContext {
   personal?: Pick<import("./workspace/personal-sync.js").PersonalSync, "read" | "write">;
   onRouteChange?: (push?: boolean) => void;
   i18n: I18nInstance;
+  onDelivery?: (project: ProjectId,create: boolean)=>void;
   onSelectProject?: (projectId: ProjectId) => void;
   onOpenTask?: (taskId: TaskPublicId) => void;
   api?: Partial<PortfoliosViewApi>;
@@ -174,6 +175,7 @@ export class PortfoliosViewController {
   private workspaceRole: WorkspaceRole | null;
   private userId: UserId;
   private projects: readonly ProjectDto[];
+  private readonly onDelivery?: PortfoliosViewOptions["onDelivery"];
   private readonly onSelectProject?: (projectId: ProjectId) => void;
   private readonly onOpenTask?: (taskId: TaskPublicId) => void;
   private readonly api: PortfoliosViewApi;
@@ -181,6 +183,7 @@ export class PortfoliosViewController {
 
   private activeTab: PortfoliosSubTab = "portfolios";
   private portfolios: PortfolioDto[] = [];
+  private archived: PortfolioDto[] = [];
   private portfoliosLoading = true;
   private selectedPortfolioId: PortfolioId | null = null;
   private rollup: PortfolioRollupResponse | null = null;
@@ -294,6 +297,7 @@ export class PortfoliosViewController {
     this.restoreAllocation();
     this.personal = options.personal;
     if (options.initialRoute) this.readScope(options.initialRoute);
+    this.onDelivery = options.onDelivery;
     this.onSelectProject = options.onSelectProject;
     this.onOpenTask = options.onOpenTask;
     this.api = {
@@ -429,6 +433,7 @@ export class PortfoliosViewController {
     this.projectsSeq += 1;
     this.deleteSeq += 1;
     this.capacitySeq += 1;
+    this.archived = [];
     this.portfolios = [];
     this.review = new PortfolioReview();
     this.portfoliosLoading = true;
@@ -488,6 +493,7 @@ export class PortfoliosViewController {
     if (!res.ok) {
       this.errorMessage = resolveApiMessage(this.i18n, res.messageKey);
       this.rollup = null;
+      this.archived = [];
       this.portfolios = [];
       this.dismissDrawer();
       this.rollupSeq++;
@@ -499,6 +505,7 @@ export class PortfoliosViewController {
     }
 
     this.errorMessage = "";
+    this.archived = res.data.archived ?? [];
     this.portfolios = [...res.data.portfolios];
     if (!this.selectedPortfolioId && this.portfolios.length) {
       this.selectedPortfolioId = this.portfolios[0]!.id;
@@ -577,7 +584,8 @@ export class PortfoliosViewController {
       (item) => item.id === res.data.portfolio.id,
     );
     if (updatedIdx >= 0) {
-      this.portfolios[updatedIdx] = res.data.portfolio;
+      // Deletion protection comes from the list, not the aggregate response.
+      this.portfolios[updatedIdx] = { ...this.portfolios[updatedIdx], ...res.data.portfolio };
     }
     this.render();
   }
@@ -749,7 +757,7 @@ export class PortfoliosViewController {
       (item) => item.id === res.data.portfolio.id,
     );
     if (idx >= 0) {
-      this.portfolios[idx] = res.data.portfolio;
+      this.portfolios[idx] = { ...this.portfolios[idx], ...res.data.portfolio };
     }
     this.render();
     void this.loadSelectedRollup();
@@ -758,16 +766,66 @@ export class PortfoliosViewController {
     }
   }
 
+  private canArchive(portfolio: PortfolioDto) {
+    return this.workspaceRole === "admin" || portfolio.ownerUserId === this.userId;
+  }
+
+  private async archivePortfolio(portfolio: PortfolioDto, archived: boolean) {
+    const { t } = this.i18n;
+    if (this.deletingPortfolio || !this.canArchive(portfolio)) return;
+    if (archived && !window.confirm(portfolio.name + "\n" + t("wf.archiveAsk"))) return;
+    const seq = ++this.deleteSeq;
+    this.deletingPortfolio = true;
+    this.errorMessage = "";
+    this.render();
+    const update = (name?: string) => this.api.updatePortfolio(portfolio.workspaceId,portfolio.id,
+      { expectedVersion: portfolio.version, archived, ...(name && {name}) });
+    let res = await update();
+    if (!this.canRender() || seq !== this.deleteSeq) return;
+    if (!res.ok && !archived && res.messageKey === "error.portfolioDuplicateName") {
+      const name = window.prompt(t("wf.rename"),portfolio.name)?.trim();
+      if (name) res = await update(name);
+    }
+    if (!this.canRender() || seq !== this.deleteSeq) return;
+    this.deletingPortfolio = false;
+    if (!res.ok) {
+      this.errorMessage = res.messageKey === "error.portfolioDuplicateName" ? t("wf.rename") :
+        resolveApiMessage(this.i18n,res.messageKey);
+      this.render();
+      return;
+    }
+    this.selectedPortfolioId = archived ? null : portfolio.id;
+    this.rollup = null;
+    this.editingProjects = false;
+    this.onRouteChange?.(false);
+    await this.loadPortfoliosList();
+  }
+
+  private archiveList() {
+    const { t } = this.i18n;
+    if (!this.archived.length || isViewerRole(this.workspaceRole)) return null;
+    return el("details",{cls:"wf-archive",attrs:{"data-pf-archives":true}},
+      el("summary",{text:t("wf.archives") + " · " + this.archived.length}),
+      ...this.archived.map(p=>el("div",{cls:"inv-row"},el("strong",{text:p.name}),
+        el("button",{cls:"prood-btn-secondary",text:t("wf.historyOpen"),attrs:{"data-pf-history":p.id},
+          on:{click:()=>void import("./investment-view.js").then(m=>{
+            if (this.canRender()) this.investmentDialog = m.investments(p,this.userId,this.projects,this.i18n);
+          })}}),
+        this.canArchive(p) && el("button",{cls:"prood-btn-secondary",text:t("wf.restore"),
+          disabled:this.deletingPortfolio,attrs:{"data-pf-restore":p.id},on:{click:()=>void this.archivePortfolio(p,false)}}))));
+  }
+
   private async handleDeleteSelected(): Promise<void> {
     const selected = this.getSelectedPortfolio();
     if (
-      !selected ||
+      !selected || selected.deletionProtected ||
       this.deletingPortfolio ||
       isViewerRole(this.workspaceRole)
     ) {
       return;
     }
 
+    if (!window.confirm(selected.name + "\n" + this.i18n.t("wf.deleteAsk"))) return;
     const seq = ++this.deleteSeq;
     const workspaceId = this.workspaceId;
     this.deletingPortfolio = true;
@@ -1107,7 +1165,7 @@ export class PortfoliosViewController {
       on: { click: () => void import("./investment-view.js").then(m => {
         if (this.destroyed || this.investmentDialog?.open || !this.element.isConnected ||
             this.selectedPortfolioId !== selected.id || isViewerRole(this.workspaceRole)) return;
-        this.investmentDialog = m.investments(selected, this.userId, this.projects, this.i18n);
+        this.investmentDialog = m.investments(selected, this.userId, this.projects, this.i18n, undefined, this.onDelivery);
       }) },
     });
     const weekly = !readOnly && this.personal && el("button", { cls: "prood-btn-secondary prood-btn-compact",
@@ -1140,6 +1198,10 @@ export class PortfoliosViewController {
           }),
           el("button", { cls: "prood-btn-secondary", text: t("pf.edit"), attrs: { "data-pf-edit": true },
             on: { click: () => void import("./portfolio-editors.js").then(m => m.editPortfolio(selected, this.i18n, () => this.refresh())) } }),
+          this.canArchive(selected) && el("button",{cls:"prood-btn-secondary",text:t("wf.archive"),
+            attrs:{"data-pf-archive":true},disabled:this.deletingPortfolio || this.savingProjects,
+            on:{click:()=>void this.archivePortfolio(selected,true)}}),
+          selected.deletionProtected ? el("small",{attrs:{"data-pf-protected":true},text:t("wf.retained")}) :
           el("button", {
             cls: "prood-btn prood-btn-danger",
             disabled: this.deletingPortfolio || this.savingProjects,
@@ -1349,6 +1411,7 @@ export class PortfoliosViewController {
         "div",
         { cls: "prood-portfolios-tab-content" },
         createPanel,
+        this.archiveList(),
         el(
           "div",
           { cls: "prood-empty" },
@@ -1411,6 +1474,7 @@ export class PortfoliosViewController {
       "div",
       { cls: "prood-portfolios-tab-content" },
       createPanel,
+      this.archiveList(),
       el("div", { cls: "prood-portfolios-layout" }, sidebarList, detailPane),
     );
   }

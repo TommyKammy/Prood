@@ -4,12 +4,13 @@ import {
   type InvestmentProjectStats, type DeliveryPlan, type InvestmentLog,
 } from "@prood/contracts";
 import {
-  addDaysToIsoDate, DEFAULT_WORKSPACE_TIMEZONE, formatDateInTimezone, isValidEntityId, isValidIsoDate,
+  canWriteProjectTasks, addDaysToIsoDate, DEFAULT_WORKSPACE_TIMEZONE, formatDateInTimezone, isValidEntityId, isValidIsoDate,
   MAX_PROJECTS_PER_PORTFOLIO, MAX_PROJECT_NAME_LENGTH, resolveTaskFilter,
   type AuditActorContext, type PortfolioId, type ProjectId, type UserId, type WorkspaceId,
 } from "@prood/domain";
 import type { PortfolioRecord, ProjectRecord, TransactionRepositories } from "../persistence.js";
 import { fail, isPlainObject, RollbackWorkResultError, runWorkTx, type WorkRuntime, type WorkUseCaseResult } from "./shared.js";
+import { resolveActorProjectContext } from "../work-helpers.js";
 import { insertProjectInTx } from "./projects-use-cases.js";
 import type { Reports } from "./planning.js";
 
@@ -74,7 +75,9 @@ async function liveProjects(repos: TransactionRepositories, flow: InvestmentFlow
     if (!project) continue;
     const latest = reports.find(r => r.projectId === id)?.content as Reports | undefined;
     const check = checks.get(id);
-    const row: InvestmentProjectStats = { project: id, name: project.name, start: null, end: null, milestones: [],
+    const context = await resolveActorProjectContext(repos,actor,project);
+    const row: InvestmentProjectStats = { project: id, name: project.name,
+      archived: !!project.archivedAt, canCreate: !project.archivedAt && !!check && canWriteProjectTasks(context?.role ?? null), start: null, end: null, milestones: [],
       estimateHours: null, actualHours: null, partial: !check, reported: latest?.published[0]?.date ?? null };
     if (check && filter.ok) {
       for (const task of await repos.tasks.listFilteredByProject(id,filter.filter)) {
@@ -111,7 +114,7 @@ async function notices(repos: TransactionRepositories, target: PortfolioRecord, 
         const key = JSON.stringify([project ?? flow.portfolio + "/" + s.item,s.milestone,s.milestoneOn]);
         if (seen.has(key)) continue;
         seen.add(key);
-        result.push({ ...base, type: "milestone", item: item.name });
+        result.push({ ...base, type: "milestone", item: item.name, itemId: item.id });
       }
     }
   }
@@ -182,7 +185,8 @@ export function investmentOperations(runtime: WorkRuntime, resolve: ResolveProje
         const quarter = scope.quarter;
         const latest = await read(target.id,quarter);
         if (!latest || !grants(latest,user,admin) || !readable(latest,projects)) return denied();
-        const editable = admin || latest.plan.owner === user;
+        if (target.archivedAt && change) return denied();
+        const editable = !target.archivedAt && (admin || latest.plan.owner === user);
         let flow = flows.find(f => f.quarter === quarter) ?? null;
         let proposal = flow ? (flow.revision === latest.revision ? latest : await read(target.id,quarter,flow.revision)) : null;
         if (flow && (!proposal || !grants(proposal,user,admin) || !readable(proposal,projects) ||
@@ -205,7 +209,8 @@ export function investmentOperations(runtime: WorkRuntime, resolve: ResolveProje
           if (action === "submit" || action === "reassign") {
             if (action === "submit") {
               if (!editable) return denied();
-              if (flow && !["returned","withdrawn"].includes(flow.stage)) return conflict();
+              if (flow && !["returned","withdrawn","deferred"].includes(flow.stage)) return conflict();
+              if (flow?.stage === "deferred" && flow.revision === latest.revision) return conflict();
               if (!latest.plan.recommended || !latest.plan.rationale.trim()) return invalid();
               proposal = latest;
             } else {
@@ -226,7 +231,7 @@ export function investmentOperations(runtime: WorkRuntime, resolve: ResolveProje
             if (!["review","decision"].includes(flow.stage)) return conflict();
             if (flow.applicant !== user && !admin) return denied();
             flow.stage = "withdrawn";
-          } else if (action === "return" || action === "review" || action === "approve") {
+          } else if (action === "return" || action === "review" || action === "approve" || action === "defer") {
             if (flow.stage !== "review" && flow.stage !== "decision") return conflict();
             if (flow.applicant === user || (flow.stage === "review" ? flow.reviewer : flow.approver) !== user) return denied();
             if (action === "return") {
@@ -236,7 +241,10 @@ export function investmentOperations(runtime: WorkRuntime, resolve: ResolveProje
               if (!await canParticipate(flow.applicant) || !await canParticipate(flow.reviewer) ||
                   !await canParticipate(flow.approver)) return denied();
               if (action === "review" && flow.stage === "review") flow.stage = "decision";
-              else if (action === "approve" && flow.stage === "decision") {
+              else if (action === "defer" && flow.stage === "decision") {
+                if (!reason) return invalid();
+                flow.stage = "deferred";
+              } else if (action === "approve" && flow.stage === "decision") {
                 if (!text(body.scenario,64) || !proposal.plan.visible.includes(body.scenario) || !reason) return invalid();
                 flow.adopted = body.scenario;
                 flow.stage = "approved";
@@ -284,6 +292,9 @@ export function investmentOperations(runtime: WorkRuntime, resolve: ResolveProje
                 const { project } = await insertProjectInTx(runtime,repos,actor,workspaceId,{
                   kind: "general", visibility: "private", name: item.name.trim(), description: item.benefit,
                 });
+                // A newly inserted project is empty and not in the initial permission map.
+                const fresh = await resolve(repos,actor,workspaceId,{includeArchived:true,detailReadChecks:checks});
+                if (!fresh.has(project.id)) throw new RollbackWorkResultError(denied());
                 projects.set(project.id,project);
                 const linked = await repos.portfolios.replacePortfolioProjects(target.id,workspaceId,
                   [...links.map(l => l.projectId), project.id],target.version,at);
@@ -306,20 +317,24 @@ export function investmentOperations(runtime: WorkRuntime, resolve: ResolveProje
             throw new RollbackWorkResultError(conflict());
           }
         }
+        let previous: InvestmentSnapshot | undefined;
         // Earlier submissions can have a narrower reader list than the current proposal.
         if (flow) {
           const allowed = new Set([flow.revision]);
           for (const v of new Set(flow.history.map(h => h.revision))) {
             if (allowed.has(v)) continue;
             const old = await read(target.id,quarter,v);
-            if (old && grants(old,user,admin) && readable(old,projects)) allowed.add(v);
+            if (old && grants(old,user,admin) && readable(old,projects)) {
+              allowed.add(v);
+              if (!previous || previous.revision < v) previous = old;
+            }
           }
           flow = { ...flow, history: flow.history.filter(h => allowed.has(h.revision)) };
         }
-        return { ok: true, data: { contractVersion: CONTRACT_VERSION, flow, proposal, editable, latest: latest.revision,
+        return { ok: true, data: { contractVersion: CONTRACT_VERSION, flow, proposal, previous, archived: !!target.archivedAt, editable, latest: latest.revision,
           projects: flow?.adopted && proposal ?
             await liveProjects(repos,flow,proposal,projects,checks,user,now,timezone) : [],
-          notices: flow && proposal ? await notices(repos,target,flow,proposal,user,today,timezone,seen) : [] } };
+          notices: !target.archivedAt && flow && proposal ? await notices(repos,target,flow,proposal,user,today,timezone,seen) : [] } };
       };
       return change ? runWorkTx(trackedUow,execute) : (deps.uow.runReadOnly ? deps.uow.runReadOnly(execute) : deps.uow.run(execute));
     },

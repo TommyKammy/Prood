@@ -2,8 +2,8 @@ import type { PortfolioId, ProjectId, UserId } from "@prood/domain";
 import type { InvestmentSnapshot } from "./portfolios.js";
 import type { CONTRACT_VERSION } from "./index.js";
 
-export type InvestmentStage = "review" | "decision" | "returned" | "withdrawn" | "approved";
-export type InvestmentAction = "submit" | "reassign" | "review" | "return" | "withdraw" | "approve"
+export type InvestmentStage = "review" | "decision" | "returned" | "withdrawn" | "deferred" | "approved";
+export type InvestmentAction = "submit" | "reassign" | "review" | "return" | "withdraw" | "defer" | "approve"
   | "schedule" | "convert" | "log" | "removeLog" | "rules";
 
 export interface InvestmentActivity {
@@ -57,6 +57,8 @@ export interface InvestmentFlow {
   rules: { lateDays: number | null; milestoneDays: number | null };
 }
 export interface InvestmentProjectStats {
+  archived: boolean;
+  canCreate: boolean;
   project: ProjectId;
   name: string;
   start: string | null;
@@ -74,13 +76,16 @@ export interface InvestmentQueueItem {
   quarter: string;
   revision: number;
   type: InvestmentNotice;
-  project?: string;
+  project?: ProjectId;
   item?: string;
+  itemId?: string;
 }
 export interface InvestmentWorkflowResponse {
   contractVersion: typeof CONTRACT_VERSION;
   flow: InvestmentFlow | null;
   proposal: InvestmentSnapshot | null;
+  previous?: InvestmentSnapshot;
+  archived?: boolean;
   editable: boolean;
   latest: number;
   projects: InvestmentProjectStats[];

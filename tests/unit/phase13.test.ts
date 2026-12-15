@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  carryInvestment, compareInvestments, newInvestmentPlan, toggleComparison, type UserId,
+  carryInvestment, compareInvestments, investmentBudget, newInvestmentPlan, toggleComparison, type UserId,
 } from "@prood/domain";
 
 function example() {
@@ -20,6 +20,20 @@ function example() {
 }
 
 describe("quarterly investment plans", () => {
+  it("keeps a known overrun visible without inventing an exact total for incomplete budgets",()=>{
+    const p = example();
+    p.items[2]!.cost = null;
+    const ids = ["0","1","2"];
+    p.budget = 9_000_000;
+    expect(investmentBudget(p,ids)).toEqual({known:10_000_000,missing:["Analytics"],excess:1_000_000,total:null});
+    p.budget = 0;
+    expect(investmentBudget(p,ids).excess).toBe(10_000_000);
+    p.budget = null;
+    expect(investmentBudget(p,ids).excess).toBeNull();
+    p.items[2]!.cost = 0;
+    expect(investmentBudget(p,ids)).toMatchObject({total:10_000_000,missing:[]});
+  });
+
   it("keeps fixed work, measures each month independently and computes differences against C", () => {
     const p = example();
     const out = compareInvestments(p);

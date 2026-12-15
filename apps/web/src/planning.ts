@@ -142,7 +142,7 @@ function routingFields(project: ReportProject, editor: Editor, { t }: I18nInstan
   return { node, load, read: () => ({ sectionId: section.value || null, fieldId: field.value || null, fieldVersion: versions.get(field.value) }) };
 }
 
-export async function reports(project: ReportProject, i18n: I18nInstance, formOnly = false, changed?: () => void) {
+export function reports(project: ReportProject, i18n: I18nInstance, formOnly = false, changed?: () => void) {
   const { id: projectId, name } = project;
   const { t } = i18n;
   const { body, status, dialog, busy } = modal(t(formOnly ? "planning.form" : "planning.reports") + " · " + name, i18n);
@@ -243,7 +243,8 @@ export async function reports(project: ReportProject, i18n: I18nInstance, formOn
           ...(report.highlights ?? []).filter(h => h.section === key).map(h => taskLink(project, h))))));
     });
   }
-  await load();
+  void load();
+  return dialog;
 }
 
 export async function requests(workspace: string, i18n: I18nInstance) {

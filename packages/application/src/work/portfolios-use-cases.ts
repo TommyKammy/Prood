@@ -81,6 +81,7 @@ const ALLOWED_CREATE_PORTFOLIO_KEYS = new Set([
 ]);
 
 const ALLOWED_UPDATE_PORTFOLIO_KEYS = new Set([
+  "archived",
   "expectedVersion",
   "name",
   "description",
@@ -305,6 +306,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
   ): PortfolioDto {
     return {
       id: record.id,
+      ...(record.archivedAt && { archivedAt: record.archivedAt }),
       workspaceId: record.workspaceId,
       name: record.name,
       description: record.description,
@@ -339,6 +341,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
         const target = await repos.portfolios.findPortfolioById(id, { forUpdate: !!change });
         if (!target || target.workspaceId !== ws.workspaceId || target.deletedAt) return denied();
         const latest = await repos.portfolios.investment(id, quarter) as InvestmentSnapshot | null;
+        if (change && target.archivedAt) return denied();
         const admin = ws.role === "admin";
         const editable = admin || latest?.plan.owner === user;
         if (!editable && !latest?.plan.readers.includes(user)) return denied();
@@ -354,7 +357,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
               !(admin || snapshot.plan.owner === user || snapshot.plan.readers.includes(user))) return denied();
         }
         if (!change) return { ok: true, data: { contractVersion: CONTRACT_VERSION, snapshot,
-          latest: latest?.revision ?? 0, editable: editable && !version } };
+          latest: latest?.revision ?? 0, editable: editable && !version && !target.archivedAt } };
 
         if (!editable) return denied();
         const body = change.body;
@@ -420,13 +423,15 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
           data: {
             contractVersion: CONTRACT_VERSION,
             workspaceId: wsCtx.workspaceId,
-            portfolios: portfolios.map((p) =>
-              toPortfolioDto(
-                p,
-                linksByPortfolio.get(p.id) ?? [],
-                p.ownerUserId ? (ownerNames.get(p.ownerUserId) ?? null) : null,
-              ),
-            ),
+            ...(wsCtx.role !== "viewer" && portfolios.some(p=>p.archivedAt) && {
+              archived: portfolios.filter(p=>p.archivedAt).map(p=>toPortfolioDto(p, linksByPortfolio.get(p.id) ?? [],
+                p.ownerUserId ? ownerNames.get(p.ownerUserId) ?? null : null)),
+            }),
+            portfolios: portfolios.filter(p=>!p.archivedAt).map(p => ({
+              ...toPortfolioDto(p, linksByPortfolio.get(p.id) ?? [],
+                p.ownerUserId ? ownerNames.get(p.ownerUserId) ?? null : null),
+              ...(wsCtx.role !== "viewer" && p.deletionProtected && {deletionProtected:true}),
+            })),
           },
         };
       });
@@ -655,6 +660,11 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
 
+      const archive = params.input.archived;
+      if (archive !== undefined && (typeof archive !== "boolean" ||
+          Object.keys(params.input).some(k => k !== "archived" && k !== "expectedVersion" && !(k === "name" && !archive)))) {
+        return fail(400,"VALIDATION_ERROR","error.validation");
+      }
       let namePatch: string | undefined;
       if (params.input.name !== undefined) {
         const parsedName = validatePortfolioName(params.input.name);
@@ -727,6 +737,23 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
 
+        if (archive !== undefined) {
+          if (wsCtx.role !== "admin" && existing.ownerUserId !== params.actor.userId) {
+            return fail(403,"FORBIDDEN","error.forbidden");
+          }
+          if (existing.version !== expectedVersion || Boolean(existing.archivedAt) === archive) {
+            return fail(409,"VERSION_CONFLICT","error.versionConflict");
+          }
+          if (archive) {
+            const records = await repos.portfolios.investmentFlows(wsCtx.workspaceId,{portfolio:existing.id});
+            if (records.some(record => isPlainObject(record) && (record.stage === "review" || record.stage === "decision"))) {
+              return fail(409,"CONFLICT","wf.pending");
+            }
+          } else if (await repos.portfolios.countActivePortfoliosByWorkspace(wsCtx.workspaceId) >= MAX_PORTFOLIOS_PER_WORKSPACE) {
+            return fail(409,"CONFLICT","wf.full");
+          }
+        } else if (existing.archivedAt) return fail(409,"CONFLICT","wf.archived");
+
         if (ownerPatch !== undefined && ownerPatch !== null) {
           const [ownerUser, ownerMembership] = await Promise.all([
             repos.users.findById(ownerPatch),
@@ -743,6 +770,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
         const nowIso = deps.clock.now().toISOString();
         const updated = await repos.portfolios.updatePortfolio(existing.id, {
           expectedVersion,
+          ...(archive !== undefined ? { archivedAt: archive ? nowIso : null } : {}),
           ...(namePatch !== undefined ? { name: namePatch } : {}),
           ...(descPatch !== undefined ? { description: descPatch } : {}),
           ...(colorPatch !== undefined ? { color: colorPatch } : {}),
@@ -898,6 +926,10 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
           }
         }
 
+        // Submission and deletion acquire the same portfolio lock.
+        if (existing.archivedAt || (await repos.portfolios.investmentFlows(wsCtx.workspaceId,{portfolio:existing.id})).length) {
+          return fail(409,"CONFLICT","wf.retained");
+        }
         const nowIso = deps.clock.now().toISOString();
         const deleted = await repos.portfolios.softDeletePortfolio(
           existing.id,
@@ -991,7 +1023,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
           params.portfolioId as PortfolioId,
           { forUpdate: true },
         );
-        if (!existing || existing.workspaceId !== wsCtx.workspaceId) {
+        if (!existing || existing.archivedAt || existing.workspaceId !== wsCtx.workspaceId) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
 
@@ -1138,7 +1170,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
         const portfolio = await repos.portfolios.findPortfolioById(
           params.portfolioId as PortfolioId,
         );
-        if (!portfolio || portfolio.workspaceId !== wsCtx.workspaceId) {
+        if (!portfolio || portfolio.archivedAt || portfolio.workspaceId !== wsCtx.workspaceId) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
 
@@ -1608,7 +1640,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
         let scopedProjects: ProjectRecord[] = [];
         if (portfolioId !== null) {
           const portfolio = await repos.portfolios.findPortfolioById(portfolioId);
-          if (!portfolio || portfolio.workspaceId !== wsCtx.workspaceId) {
+          if (!portfolio || portfolio.archivedAt || portfolio.workspaceId !== wsCtx.workspaceId) {
             return fail(404, "NOT_FOUND", "error.notFound");
           }
           const [links, readableMap] = await Promise.all([

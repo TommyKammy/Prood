@@ -57,12 +57,22 @@ export function carryInvestment(item: InvestmentItem, plan: InvestmentPlan): Inv
   return { ...item, cost: null, days: plan.roles.map(emptyMonths) };
 }
 
+// Derive lower bounds from frozen inputs too, without rewriting a submitted snapshot.
+export function investmentBudget(plan: InvestmentPlan, included: readonly string[]) {
+  const selected = new Set(included);
+  const items = plan.items.filter(item => selected.has(item.id));
+  const known = items.reduce((sum,item) => sum + (item.cost ?? 0),0);
+  const missing = items.filter(item => item.cost === null).map(item => item.name);
+  const excess = plan.budget === null ? null : Math.max(known - plan.budget,0);
+  return { known, missing, excess, total: missing.length ? null : known };
+}
+
 export function compareInvestments(plan: InvestmentPlan) {
   const results = plan.visible.map(id => {
     const selection = new Set(plan.scenarios.find(s => s.id === id)!.selected);
     const included = plan.items.filter(item => item.fixed || selection.has(item.id));
     const deferred = plan.items.filter(item => !item.fixed && !selection.has(item.id));
-    const cost = included.some(i => i.cost === null) ? null : included.reduce((a,i) => a + i.cost!, 0);
+    const cost = investmentBudget(plan,included.map(i=>i.id)).total;
     const remaining = cost === null || plan.budget === null ? null : plan.budget - cost;
     const months = plan.roles.flatMap((role, index) => role.capacity.map((capacity, month) => {
       // Count hundredths of a person-day. Unknown estimates cannot cancel a known shortage.

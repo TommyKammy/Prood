@@ -1,6 +1,6 @@
 import type { InvestmentResponse, InvestmentSnapshot, PortfolioDto, ProjectDto, WorkspaceMemberDto } from "@prood/contracts";
 import {
-  carryInvestment, compareInvestments, emptyMonths, newInvestmentPlan, toggleComparison,
+  carryInvestment, investmentBudget, compareInvestments, emptyMonths, newInvestmentPlan, toggleComparison,
   type InvestmentItem, type InvestmentMonths, type InvestmentPlan, type InvestmentScenario,
   type ProjectId, type UserId,
 } from "@prood/domain";
@@ -28,7 +28,9 @@ function shift(period: string, step: number) {
 }
 
 export function investments(p: PortfolioDto, user: UserId, projects: readonly ProjectDto[], i18n: I18nInstance,
-  entry?: { quarter: string; revision: number }) {
+  entry?: { quarter: string; revision: number; itemId?:string },
+  onDelivery?: (project:ProjectId,create:boolean)=>void) {
+  let focusItem = entry?.itemId;
   const { t } = i18n;
   const ja = i18n.getLocale() === "ja";
   const now = new Date();
@@ -43,7 +45,7 @@ export function investments(p: PortfolioDto, user: UserId, projects: readonly Pr
   let dirty = false;
   let saving = false;
   let seq = 0;
-  const title = t("inv.title") + " · " + p.name;
+  const title = t("inv.title") + " · " + p.name + (p.archivedAt ? " · " + t("wf.archived") : "");
   const heading = el("header", { cls: "inv-header" });
   const content = el("div", { cls: "inv-content" });
   const status = el("span", { attrs: { role: "status" } });
@@ -250,7 +252,13 @@ export function investments(p: PortfolioDto, user: UserId, projects: readonly Pr
         version=>navigate(quarter,version === latest ? undefined : version), locked=>{
           saving = content.inert = footer.inert = locked;
           header(true);
-        },status) : undefined;
+        },status,focusItem,onDelivery && ((id,create)=>{
+          if (!saving && discard()) {
+            dialog.close();
+            onDelivery(id,create);
+          }
+        })) : undefined;
+    focusItem = undefined;
     content.replaceChildren(nav, tab === "workflow" ? workflow?.root ?? hint(t("wf.first")) : tab === "compare" ? comparison() : tab === "ledger" ? ledger() :
       tab === "resources" ? resources() : settings());
     footer.replaceChildren(el("div", {}, hint(info), status), workflow ? "" : editable ?
@@ -405,7 +413,8 @@ export function investments(p: PortfolioDto, user: UserId, projects: readonly Pr
       const s = plan.scenarios.find(s => s.id === result.id)!;
       const isBase = s === base;
       const rec = s.id === plan.recommended;
-      const limited = (result.remaining ?? 0) < 0 || result.months.some(m => (m.balance ?? 0) < 0);
+      const budget = investmentBudget(plan,result.included);
+      const limited = !!budget.excess || result.months.some(m => (m.balance ?? 0) < 0);
       const unknown = result.remaining === null || !plan.roles.length || !plan.items.length ||
         result.months.some(m => m.capacity === null || m.missing > 0);
       const move = (step: number) => {
@@ -431,12 +440,13 @@ export function investments(p: PortfolioDto, user: UserId, projects: readonly Pr
           },item.fixed),
           el("span", {}, el("strong", { text: item.name }), item.fixed && " · " + t("inv.fixed"),
             "　" + money(item.cost), item.benefit && hint(item.benefit)))),
-        el("div", { cls: "inv-cost" }, hint(t("inv.total")), el("strong", { text: money(result.cost) }),
+        el("div", { cls: "inv-cost" }, hint(t("inv.total")), el("strong", { text: result.cost === null ? t("wf.minimum") + " " + money(budget.known) : money(result.cost) }),
+          !!budget.missing.length && hint(t("wf.missing") + " " + budget.missing.length + " · " + budget.missing.join(", ")),
           isBase ? hint(t("inv.base")) : el("small", {}, !ja && t("inv.vs") + " ", el("span", { cls: "inv-base-name", text: base.name }),
             ja && t("inv.vs"), " ", (result.delta ?? 0) > 0 && "+", money(result.delta)),
-          el("b", { cls: remaining !== null && remaining < 0 ? "inv-red" : "",
-            text: t(remaining !== null && remaining < 0 ? "inv.over" : "inv.balance") + " " +
-              money(remaining === null ? null : Math.abs(remaining)) })),
+          el("b", { cls: budget.excess ? "inv-red" : "",
+            text: budget.excess ? t("inv.over") + " " + (budget.missing.length ? t("wf.minimum") + " " : "") + money(budget.excess) :
+              plan.budget === null ? t("wf.unsetBudget") : remaining === null ? t("wf.estimatePending") : t("inv.balance") + " " + money(remaining) })),
         ...plan.roles.map((role,i) => el("div", {}, el("strong", { text: role.name }), " · " + t("inv.days"),
           el("div", { cls: "inv-months" }, ...result.months.slice(i*3,i*3+3).map(m => {
             const short = m.balance !== null && m.balance < 0;

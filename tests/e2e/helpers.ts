@@ -100,6 +100,7 @@ export class CookieJar {
 }
 
 export interface StartE2EServerOptions {
+  now?: () => Date;
   /**
    * Wires the unified `createProodWorker` (embedded on SQLite, separate DB pool on PostgreSQL)
    * and an in-memory Retraced-compatible `AuditLogReaderPort` so Playwright specs can verify
@@ -269,7 +270,7 @@ export async function startE2EServer(
   }
   const baseURL = `http://127.0.0.1:${address.port}`;
   const mcpResource = `${baseURL}/mcp`;
-  const clock = { now: () => new Date() };
+  const clock = { now: options.now ?? (() => new Date()) };
   const idGenerator = createSystemIdGenerator();
   const realtimeHub = createRealtimeHub();
   const shutdown = new AbortController();

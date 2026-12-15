@@ -2049,4 +2049,14 @@ export const SQLITE_MIGRATIONS: readonly MigrationDefinition[] = [
       `CREATE INDEX investment_workflows_owner ON investment_workflows(queue_owner_id)`,
     ],
   },
+  {
+    version: 53,
+    name: "0053_portfolio_archives",
+    statements: [
+      `ALTER TABLE portfolios ADD COLUMN archived_at TEXT`,
+      `DROP INDEX portfolios_active_name_idx`,
+      `CREATE UNIQUE INDEX portfolios_active_name_idx ON portfolios (workspace_id, lower(name))
+        WHERE deleted_at IS NULL AND archived_at IS NULL`,
+    ],
+  },
 ];

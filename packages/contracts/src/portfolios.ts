@@ -32,6 +32,8 @@ export interface InvestmentResponse {
 }
 
 export interface PortfolioDto {
+  deletionProtected?: boolean;
+  archivedAt?: string | null;
   id: PortfolioId;
   workspaceId: WorkspaceId;
   name: string;
@@ -239,6 +241,7 @@ export interface CreatePortfolioRequest {
 }
 
 export interface UpdatePortfolioRequest {
+  archived?: boolean;
   expectedVersion: number;
   name?: string;
   description?: string;
@@ -267,6 +270,7 @@ export interface PortfolioListResponse {
   contractVersion: typeof CONTRACT_VERSION;
   workspaceId: WorkspaceId;
   portfolios: PortfolioDto[];
+  archived?: PortfolioDto[];
 }
 
 export interface DeletePortfolioResponse {

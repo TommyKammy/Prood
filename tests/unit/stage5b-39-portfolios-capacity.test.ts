@@ -710,10 +710,16 @@ describe("Stage 5B PR 39 — PortfoliosViewController lazy UI", () => {
       .dispatchEvent(new Event("submit"));
 
     // Overlap with delete
+    const confirmDelete = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
+    window.confirm = confirmDelete;
     ctrl.element
       .querySelector<HTMLButtonElement>(".prood-portfolios-detail-actions .prood-btn-danger")!
       .click();
 
+    expect(api.deletePortfolio).not.toHaveBeenCalled();
+    ctrl.element.querySelector<HTMLButtonElement>(".prood-portfolios-detail-actions .prood-btn-danger")!.click();
+    expect(api.deletePortfolio).toHaveBeenCalledOnce();
+    Reflect.deleteProperty(window,"confirm");
     resolveDelete({
       ok: false,
       status: 409,

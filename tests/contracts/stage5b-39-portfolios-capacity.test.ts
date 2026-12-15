@@ -406,9 +406,9 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       const pre = await db.migrate({ targetVersion: 40 });
       expect(pre.currentVersion).toBe(40);
       const upgraded = await db.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52], currentVersion: 52 });
+      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53], currentVersion: 53 });
       const rerun = await db.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 52 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 53 });
 
       const outPath = join(dir, "bak.prood-backup");
       const key = parseBackupKeyMaterial(randomBytes(32).toString("hex"));
@@ -419,7 +419,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
         encryptionKey: key,
         nextEpoch: idGen.next("epc"),
       });
-      expect(backup.schemaVersion).toBe(52);
+      expect(backup.schemaVersion).toBe(53);
       await db.close();
 
       const restoredPath = join(dir, "restored.sqlite");
@@ -428,7 +428,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
         targetPath: restoredPath,
         decryptionKey: key,
       });
-      expect(restored.schemaVersion).toBe(52);
+      expect(restored.schemaVersion).toBe(53);
     } else {
       const url = process.env.DATABASE_URL!;
       const schema = `prood_v41_up_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -438,9 +438,9 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       const pre = await db.migrate({ targetVersion: 40 });
       expect(pre.currentVersion).toBe(40);
       const upgraded = await db.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52], currentVersion: 52 });
+      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53], currentVersion: 53 });
       const rerun = await db.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 52 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 53 });
       await db.close();
     }
   });
@@ -1522,6 +1522,12 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect((await run(admin.jar,0,"submit",{ ...actors,approver: admin.userId })).status).toBe(400);
     expect((await run(admin.jar,0,"submit",actors)).data.flow?.stage).toBe("review");
     expect((await queue(reviewer.jar)).data.items[0]?.type).toBe("review");
+    const pfUrl = root + "/portfolios/" + pf.id;
+    const archive = (expectedVersion: number,archived:boolean,jar=admin.jar,name?:string) =>
+      reqJson<PortfolioResponse>(h.app,jar,pfUrl,{method:"PATCH",body:{expectedVersion,archived,name}});
+    expect((await archive(1,true)).status).toBe(409);
+    expect((await archive(1,true,reviewer.jar)).status).toBe(403);
+    expect((await reqJson(h.app,admin.jar,pfUrl,{method:"DELETE"})).status).toBe(409);
     expect((await run(admin.jar,1,"review")).status).toBe(404);
     expect((await run(reviewer.jar,1,"return",{reason:"Clarify"})).data.flow?.stage).toBe("returned");
     expect((await queue(admin.jar)).data.items[0]?.type).toBe("returned");
@@ -1565,8 +1571,56 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     const now = h.clock.now;
     h.clock.now = () => new Date(now().getTime() + 86400000);
     expect((await queue(admin.jar)).data.items.map(i=>i.type)).toEqual(["late"]);
+    expect((await reqJson(h.app,admin.jar,pfUrl+"?expectedVersion=2",{method:"DELETE"})).status).toBe(409);
+    expect((await archive(2,true)).data.portfolio.archivedAt).toBeTruthy();
+    expect((await queue(admin.jar)).data.items).toEqual([]);
+    const list = (await reqJson<PortfolioListResponse>(h.app,admin.jar,root+"/portfolios")).data;
+    expect(list.portfolios).toEqual([]);
+    expect(list.archived?.map(p=>p.id)).toEqual([pf.id]);
+    const stored = (await reqJson<InvestmentWorkflowResponse>(h.app,admin.jar,url+"/workflow")).data;
+    expect(stored.editable).toBe(false);
+    expect(stored.flow?.adopted).toBe("2");
+    expect((await run(admin.jar,16,"rules",{lateDays:null,milestoneDays:null})).status).toBe(404);
+    expect((await save(3)).status).toBe(404);
+    expect((await reqJson(h.app,reviewer.jar,url+"/workflow")).status).toBe(404);
+    expect((await reqJson(h.app,admin.jar,root+"/portfolios",{method:"POST",body:{name:"Planning",projectIds:[]}})).status).toBe(201);
+    expect((await archive(3,false)).status).toBe(409);
+    expect((await archive(3,false,admin.jar,"Restored")).data.portfolio.version).toBe(4);
+    expect((await queue(admin.jar)).data.items.map(i=>i.type)).toEqual(["late"]);
     expect((await run(admin.jar,16,"rules",{lateDays:null,milestoneDays:null})).data.notices).toEqual([]);
     expect((await queue(admin.jar)).data.items).toEqual([]);
+
+    const q2 = url.replace("Q1","Q2");
+    const put = (jar:CookieJar,path:string,body:unknown)=>reqJson<InvestmentWorkflowResponse>(h.app,jar,path,{method:"PUT",body});
+    expect((await put(admin.jar,q2,{revision:0,plan})).status).toBe(200);
+    const act = (jar:CookieJar,action:string,version:number,reason="",revision=1)=>
+      put(jar,q2+"/workflow",{action,version,reason,revision,...actors});
+    expect((await act(admin.jar,"submit",0)).status).toBe(200);
+    expect((await act(reviewer.jar,"defer",1,"wait")).status).toBe(409);
+    expect((await act(reviewer.jar,"review",1)).status).toBe(200);
+    expect((await act(approver.jar,"defer",2)).status).toBe(400);
+    const deferred = await act(approver.jar,"defer",2,"Next period");
+    expect(deferred.data.flow).toMatchObject({stage:"deferred",adopted:null});
+    expect((await act(admin.jar,"submit",3)).status).toBe(409);
+    plan.recommended="1";
+    expect((await put(admin.jar,q2,{revision:1,plan})).status).toBe(200);
+    const submitted = await act(admin.jar,"submit",3,"",2);
+    expect(submitted.data.previous?.plan.recommended).toBe("2");
+    expect(submitted.data.proposal?.plan.recommended).toBe("1");
+
+    // Both paths must lock the same portfolio, even for its very first submission.
+    const concurrent = (await reqJson<PortfolioResponse>(h.app,admin.jar,root + "/portfolios",
+      { method:"POST",body:{ name:"Concurrent",projectIds:[] } })).data.portfolio;
+    const raceUrl = root + "/portfolios/" + concurrent.id;
+    const comparison = raceUrl + "/investments/2024-Q1";
+    expect((await put(admin.jar,comparison,{revision:0,plan})).status).toBe(200);
+    const [submit,remove] = await Promise.all([
+      put(admin.jar,comparison+"/workflow",{action:"submit",version:0,revision:1,...actors}),
+      reqJson(h.app,admin.jar,raceUrl+"?expectedVersion=1",{method:"DELETE"}),
+    ]);
+    expect([[200,409],[404,200]]).toContainEqual([submit.status,remove.status]);
+    const refreshed = (await reqJson<PortfolioListResponse>(h.app,admin.jar,root+"/portfolios")).data;
+    expect(refreshed.portfolios.find(p=>p.id===concurrent.id)?.deletionProtected).toBe(submit.status===200 ? true : undefined);
   });
 
   it("restricts quarterly comparisons, rejects stale edits and checks private sources again for history", async () => {

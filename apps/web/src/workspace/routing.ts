@@ -269,6 +269,8 @@ export function buildSyncedUrlHref(
   },
 ): string {
   const params = new URLSearchParams(loc.search);
+  if (params.get("workspace") !== state.workspaceId || (state.view !== "home" && state.view !== "inbox") ||
+      params.get("view") !== state.view) params.delete("investment");
   params.set("workspace", state.workspaceId);
   if (state.projectId) params.set("project", state.projectId);
   else params.delete("project");

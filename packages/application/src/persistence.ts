@@ -3511,6 +3511,8 @@ export interface CustomFieldRepository {
 }
 
 export interface PortfolioRecord {
+  readonly deletionProtected?: boolean;
+  readonly archivedAt?: string | null;
   readonly id: PortfolioId;
   readonly workspaceId: WorkspaceId;
   readonly name: string;
@@ -3554,6 +3556,7 @@ export interface PortfolioTaskRollupRow {
 }
 
 export interface UpdatePortfolioInput {
+  readonly archivedAt?: string | null;
   readonly expectedVersion: number;
   readonly name?: string;
   readonly description?: string;

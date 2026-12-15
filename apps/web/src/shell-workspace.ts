@@ -1233,6 +1233,15 @@ export class ShellWorkspaceRuntime {
               personal: this.personal,
               onSavedSearch: name => void this.openSearch(name),
               onBookmarks: () => this.switchView("inbox", "saved"),
+              onDelivery: this.openDelivery,
+              onInvestmentRoute: key => {
+                const mount = this.host.ensureMountNodes();
+                if (!mount || (this.activeView !== "home" && this.activeView !== "inbox")) return;
+                const url = new URL(location.href);
+                if (key) url.searchParams.set("investment",key);
+                else url.searchParams.delete("investment");
+                this.navigation.sync(mount,url.pathname + url.search,!!key);
+              },
               onPortfolio: id => {
                 const workspace = this.activeWorkspaceId;
                 this.switchView("portfolios");
@@ -2958,6 +2967,7 @@ export class ShellWorkspaceRuntime {
         this.host.sessionProfile.memberships.find((m) => m.workspaceId === wsId)
           ?.role ?? null;
       this.portfoliosCtrl = mod.renderPortfoliosView({
+        onDelivery: this.openDelivery,
         initialRoute: new URLSearchParams(window.location.search),
         personal: this.personalFor(this.host.sessionProfile.user.id, wsId),
         onRouteChange: (push = true) => {
@@ -4107,6 +4117,25 @@ export class ShellWorkspaceRuntime {
       this.routeExplicitView = false;
     }
   }
+
+  private readonly openDelivery = async (projectId: ProjectId, create: boolean) => {
+    const ws = this.activeWorkspaceId;
+    const user = this.activeUserId;
+    if (!ws || !user) return;
+    // Conversion can finish before the project-created event reaches the sidebar.
+    const res = await listProjects(ws);
+    if (this.activeWorkspaceId !== ws || user !== this.activeUserId) return;
+    const project = res.ok && res.data.projects.find(p=>p.id === projectId);
+    if (!project) {
+      this.liveNotice = this.host.i18n.t("pf.unavailable");
+      this.render();
+      return;
+    }
+    this.projects = res.data.projects;
+    await this.selectProject(projectId,true);
+    if (create && this.activeWorkspaceId === ws && this.activeUserId === user &&
+        this.activeProjectId === projectId && this.activeView === "list") this.openQuickCreate("task");
+  };
 
   private async selectProject(
     projectId: ProjectId,

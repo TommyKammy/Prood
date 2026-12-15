@@ -75,6 +75,7 @@ export interface WorkbenchViewController {
   creationContext(): ReturnType<MyTasksList["creationContext"]>;
   element: HTMLElement;
   update(next: WorkbenchViewOptions): void;
+  updateQueue(panel: HTMLElement): void;
   updateHomeProjects(projects: readonly ProjectDto[], ids: readonly ProjectId[]): void;
   refresh(): void;
   destroy(): void;
@@ -182,6 +183,10 @@ class WorkbenchController implements WorkbenchViewController {
       }, 60_000);
     }
     void this.load();
+  }
+
+  updateQueue(panel: HTMLElement): void {
+    if (!this.destroyed && panel === this.opts.investmentQueue && this.data) this.render();
   }
 
   update(next: WorkbenchViewOptions): void {
@@ -642,7 +647,11 @@ class WorkbenchController implements WorkbenchViewController {
     }
     if (data.mode === "my-tasks") return this.myTasks.render(this.opts, data.myTasks);
     if (data.mode === "inbox") {
-      return [this.opts.investmentQueue ?? null, ...this.renderInbox(data)];
+      const rows = this.renderInbox(data);
+      if (this.inboxFilter === "all" || this.inboxFilter === "approvals") {
+        rows.splice(1,0,this.opts.investmentQueue ?? null);
+      }
+      return rows;
     }
     return this.renderTrash(data.trash);
   }
@@ -698,7 +707,8 @@ class WorkbenchController implements WorkbenchViewController {
             const preview = this.element.querySelector<HTMLDetailsElement>("[data-approval-preview]");
             if (preview) preview.open = true;
           }
-          const section = this.element.querySelector<HTMLElement>("[data-home-pending]");
+          const section = this.element.querySelector<HTMLElement>("[data-home-pending]") ??
+            this.opts.investmentQueue?.querySelector<HTMLElement>("[data-investment-notice]");
           section?.focus({ preventScroll: true });
           section?.scrollIntoView?.({ block: "nearest" });
         } : null
@@ -813,10 +823,16 @@ class WorkbenchController implements WorkbenchViewController {
     });
     const settings = this.opts.userId ? panel : null;
     this.showApprovalRows = order.includes("approvals");
+    const investmentCount = Number(this.opts.investmentQueue?.dataset.pending ?? 0);
+    const combined = this.homeMetric("approvals",investmentCount ? t("wf.attention") : pendingTitle,
+      home.pendingApprovalsForMe.length + investmentCount);
+    if (investmentCount) combined.append(el("small",{
+      text:t("wf.taskApprovals") + " " + home.pendingApprovalsForMe.length + " · " + t("inv.workflow") + " " + investmentCount,
+    }));
     const metrics = el("div", { cls: "prood-home-kpis" },
       this.homeMetric("overdue", t("workbench.home.overdue"), home.myOverdueTasks.length),
       this.homeMetric("today", t("workbench.home.today"), today.length),
-      this.homeMetric("approvals", pendingTitle, home.pendingApprovalsForMe.length),
+      combined,
       this.homeMetric("unread", t("workbench.home.unread"), home.unreadInboxCount));
     const mine = hasTasks ? el("div", { cls: "prood-home-column", attrs: { "data-home-tasks": true } },
       tasks(t("workbench.home.todayTasks"), today),
@@ -1038,6 +1054,7 @@ class WorkbenchController implements WorkbenchViewController {
             }),
       ];
     }
+    const hasQueue = this.opts.investmentQueue && !this.opts.investmentQueue.hidden;
     if (!approvals) {
       return [
         toolbar,
@@ -1045,7 +1062,7 @@ class WorkbenchController implements WorkbenchViewController {
           archived ? labels.archived : t("workbench.inbox.notifications"),
           items.map(item => this.inboxRow(item, bookmarks.has(item.id))),
           t(this.inboxFilter === "saved" ? "personal.empty" : archived ? "workbench.inbox.emptyArchived"
-            : this.inboxFilter === "unread" ? "workbench.inbox.emptyUnread" : "workbench.inbox.empty"),
+            : this.inboxFilter === "unread" ? "workbench.inbox.emptyUnread" : hasQueue ? "wf.noOther" : "workbench.inbox.empty"),
           "prood-inbox-notifications",
         ),
       ];
@@ -1069,7 +1086,7 @@ class WorkbenchController implements WorkbenchViewController {
               ...approvalRequests.map((item) => this.approvalRequestRow(item)),
             ),
           )
-        : this.section(t("workbench.inbox.approvalsTitle"), [], t("workbench.inbox.emptyApprovals")),
+        : this.section(t("workbench.inbox.approvalsTitle"), [], t(hasQueue ? "wf.noOtherApprovals" : "workbench.inbox.emptyApprovals")),
       this.opts.workspaceRole === "admin" && workspaceApprovals.length > 0
         ? el(
             "section",

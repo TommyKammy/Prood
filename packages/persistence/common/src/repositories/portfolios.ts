@@ -48,6 +48,7 @@ function mapPortfolioRow(row: PortfolioTable): PortfolioRecord {
     color: row.color as PortfolioColor,
     ownerUserId: row.owner_user_id ? (row.owner_user_id as UserId) : null,
     version: Number(row.version),
+    archivedAt: row.archived_at,
     deletedAt: row.deleted_at ?? null,
     createdBy: row.created_by ? (row.created_by as UserId) : null,
     createdAt: row.created_at,
@@ -149,7 +150,7 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
         query = query.where("f.portfolio_id", "=", filter.portfolio);
         if (filter.quarter) query = query.where("f.quarter", "=", filter.quarter);
       } else {
-        query = query.where(eb=>eb.or([
+        query = query.where("p.archived_at","is",null).where(eb=>eb.or([
           eb("f.queue_user_id","=",filter.recipient), eb("f.queue_owner_id","=",filter.recipient),
         ])).orderBy("f.quarter","desc").orderBy("f.portfolio_id");
       }
@@ -218,6 +219,8 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
           let query = executor
             .selectFrom("portfolios")
             .selectAll()
+            .select(eb => eb.exists(eb.selectFrom("investment_workflows")
+              .select("portfolio_id").whereRef("portfolio_id","=","portfolios.id")).as("has_history"))
             .where("workspace_id", "=", workspaceId);
           if (!options?.includeDeleted) {
             query = query.where("deleted_at", "is", null);
@@ -227,7 +230,7 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
         mapError,
         assertActive,
       );
-      return rows.map(mapPortfolioRow);
+      return rows.map(row => ({ ...mapPortfolioRow(row), ...(row.has_history && { deletionProtected: true }) }));
     },
 
     async findPortfolioById(
@@ -269,6 +272,7 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
             .select(sql<number>`count(*)`.as("cnt"))
             .where("workspace_id", "=", workspaceId)
             .where("deleted_at", "is", null)
+            .where("archived_at", "is", null)
             .executeTakeFirst(),
         mapError,
         assertActive,
@@ -292,6 +296,7 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
                 color: input.color,
                 owner_user_id: input.ownerUserId,
                 version: input.version,
+                archived_at: null,
                 deleted_at: null,
                 created_by: input.createdBy,
                 created_at: input.createdAt,
@@ -321,6 +326,7 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
             executor
               .updateTable("portfolios")
               .set({
+                ...(input.archivedAt !== undefined ? { archived_at: input.archivedAt } : {}),
                 ...(input.name !== undefined ? { name: input.name } : {}),
                 ...(input.description !== undefined
                   ? { description: input.description }
