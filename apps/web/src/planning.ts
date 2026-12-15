@@ -1,5 +1,5 @@
 import type { ProjectDto, ReportHighlight, PlanningResponse, RequestForm, WorkloadTaskDto, WorkspaceWorkloadResponse } from "@prood/contracts";
-import { DEFAULT_TASK_HOURS, PROJECT_HEALTH_STATUSES, workloadHours, type UserId } from "@prood/domain";
+import { REQUEST_DESCRIPTION_LIMIT, requestDescription, DEFAULT_TASK_HOURS, PROJECT_HEALTH_STATUSES, workloadHours, type UserId } from "@prood/domain";
 import { apiRequest } from "./api.js";
 import { listProjectSections, listCustomFields, updateTask, listProjectMembers, getWorkspaceWorkload } from "./task-api.js";
 import { el } from "./dom.js";
@@ -109,21 +109,34 @@ function requestFields(config: Omit<RequestForm,"token"|"name">, t:I18nInstance[
   kind.required = !!config.typeLabels?.length;
   const branch = el("div",{cls:"request-branch"});
   let controls: HTMLInputElement[] = [];
+  const counter = el("small",{attrs:{"data-request-length":true,role:"status"}});
+  const questions = () => (config.questions ?? []).filter(q=>q.when===kind.value);
+  const count = () => {
+    const text = requestDescription(description.value,questions(),controls.map(c=>c.value));
+    const remaining = REQUEST_DESCRIPTION_LIMIT - text.length;
+    counter.textContent = t(remaining < 0 ? "planning.exceeded" : "planning.remaining",{count:Math.abs(remaining)});
+    counter.classList.toggle("wf-warning",remaining < 0);
+    description.setCustomValidity(remaining < 0 ? counter.textContent : "");
+    return remaining >= 0;
+  };
   kind.onchange = () => {
     branch.replaceChildren();
-    controls = (config.questions ?? []).filter(q=>q.when===kind.value).map(q=>{
+    controls = questions().map(q=>{
       const node = input("answer",q.kind);
       node.required = q.required;
       node.maxLength = 400;
       branch.append(label(q.label + (q.required ? " *" : ""),node));
       return node;
     });
+    count();
   };
   const node = el("div",{cls:"prood-request-questions"},
     label(t("planning.title")+" *",title),kind.required && label(t("planning.type")+" *",kind),branch,
-    label(t("taskPane.description")+(description.required ? " *" : ""),description),
+    label(t("taskPane.description")+(description.required ? " *" : ""),description),counter,
     label(t("taskPane.dueOn")+(due.required ? " *" : ""),due));
-  return { node,title, read:()=>({title:title.value,description:description.value,dueOn:due.value || null,
+  node.oninput = count;
+  count();
+  return { node,title,count, read:()=>({title:title.value,description:description.value,dueOn:due.value || null,
     ...(kind.required && {requestType:kind.value}), ...(controls.length && {answers:controls.map(c=>c.value)})}) };
 }
 
@@ -362,12 +375,12 @@ export async function requests(workspace: string, i18n: I18nInstance) {
   const form = el("form", {}, label(t("planning.choose"), select), fields.node, button(t("planning.request"), "request"));
   form.onsubmit = async event => {
     event.preventDefault();
-    if (body.inert || !fields.title.value.trim()) return;
+    if (body.inert || !fields.title.value.trim() || !fields.count()) return;
     busy(true);
     const res = await apiRequest(url,"POST",{key,token:select.value,...fields.read()});
     busy(false);
     if (res.ok) body.replaceChildren();
-    status.textContent = t(res.ok ? "planning.sent" : res.status === 409 || res.status === 404
+    status.textContent = t(res.ok ? "planning.sent" : res.messageKey === "planning.tooLong" ? "planning.tooLong" : res.status === 409 || res.status === 404
       ? "planning.formChanged" : "planning.failed");
   };
   body.append(form);

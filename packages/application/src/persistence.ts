@@ -358,7 +358,7 @@ export interface TaskRecord {
   description: string;
   assigneeId: UserId | null;
   createdBy: UserId | null;
-  workLogs?: { id: string; person: UserId; date: string; hours: number }[];
+  workLogs?: import("@prood/contracts").TaskWorkEntry[];
   actualHours?: number | null;
   estimateHours?: number | null;
   startOn: string | null;
@@ -3596,7 +3596,7 @@ export interface PlanningRecord {
 }
 
 export interface PortfolioRepository {
-  investmentFlows(workspace: WorkspaceId, filter: { portfolio: PortfolioId; quarter?: string } | { recipient: UserId }): Promise<unknown[]>;
+  investmentFlows(workspace: WorkspaceId, filter: { portfolio: PortfolioId; quarter?: string } | { recipient: UserId } | { pending: true }): Promise<unknown[]>;
   saveInvestmentFlow(portfolio: PortfolioId, quarter: string, proposal: number, version: number,
     content: unknown, recipient: UserId | null, owner: UserId | null): Promise<boolean>;
   investment(portfolio: PortfolioId, quarter: string, revision?: number): Promise<unknown | null>;

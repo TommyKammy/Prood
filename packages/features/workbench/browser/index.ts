@@ -697,12 +697,12 @@ class WorkbenchController implements WorkbenchViewController {
   private homeMetric(
     key: "overdue" | "today" | "approvals" | "unread",
     label: string,
-    count: number,
+    count: number | null,
   ): HTMLElement {
     // Task approvals on Home and delegated workflow requests in Inbox are
     // different sets. Keep this metric anchored to the exact rows it counts.
     const navigate = key === "approvals"
-      ? count > 0 ? () => {
+      ? count !== null && count > 0 ? () => {
           if (!this.showApprovalRows) {
             const preview = this.element.querySelector<HTMLDetailsElement>("[data-approval-preview]");
             if (preview) preview.open = true;
@@ -728,7 +728,7 @@ class WorkbenchController implements WorkbenchViewController {
       el("span", { cls: "prood-home-kpi-label", text: label }),
       el("span", {
         cls: "prood-home-kpi-value" + (key === "overdue" && count ? " is-danger" : ""),
-        text: String(count),
+        text: count === null ? "—" : String(count),
       }),
     );
   }
@@ -823,11 +823,14 @@ class WorkbenchController implements WorkbenchViewController {
     });
     const settings = this.opts.userId ? panel : null;
     this.showApprovalRows = order.includes("approvals");
-    const investmentCount = Number(this.opts.investmentQueue?.dataset.pending ?? 0);
-    const combined = this.homeMetric("approvals",investmentCount ? t("wf.attention") : pendingTitle,
-      home.pendingApprovalsForMe.length + investmentCount);
-    if (investmentCount) combined.append(el("small",{
-      text:t("wf.taskApprovals") + " " + home.pendingApprovalsForMe.length + " · " + t("inv.workflow") + " " + investmentCount,
+    const pendingState = this.opts.investmentQueue?.dataset.pending;
+    const unknown = pendingState === "loading" || pendingState === "error";
+    const investmentCount = unknown ? 0 : Number(pendingState ?? 0);
+    const combined = this.homeMetric("approvals",unknown || investmentCount ? t("wf.attention") : pendingTitle,
+      unknown ? null : home.pendingApprovalsForMe.length + investmentCount);
+    if (unknown || investmentCount) combined.append(el("small",{
+      text:t("wf.taskApprovals") + " " + home.pendingApprovalsForMe.length + " · " + t("inv.workflow") + " " +
+        (unknown ? "—" : investmentCount),
     }));
     const metrics = el("div", { cls: "prood-home-kpis" },
       this.homeMetric("overdue", t("workbench.home.overdue"), home.myOverdueTasks.length),

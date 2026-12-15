@@ -1,7 +1,7 @@
 import { compareInvestments, type InvestmentPlan } from "@prood/domain";
 import type { InvestmentResponse, InvestmentSnapshot } from "@prood/contracts";
 import { investmentOperations } from "./investment-workflow.js";
-import { validInvestment } from "./investments.js";
+import { lockSources, validInvestment } from "./investments.js";
 import {
   CONTRACT_VERSION,
   type DeletePortfolioResponse,
@@ -322,6 +322,169 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
     };
   }
 
+  async function setProjectsInTx(repos: TransactionRepositories, params: {
+    actor: AuditActorContext; workspaceId: string; portfolioId: string; input: unknown;
+  }): Promise<WorkUseCaseResult<PortfolioResponse>> {
+    if (!isValidEntityId("ptf", params.portfolioId)) {
+      return fail(404, "NOT_FOUND", "error.notFound");
+    }
+    if (
+      !isPlainObject(params.input) ||
+      hasUnexpectedKeys(params.input, ALLOWED_SET_PROJECTS_KEYS)
+    ) {
+      return fail(400, "VALIDATION_ERROR", "error.validation");
+    }
+    const expectedVersion = params.input.expectedVersion;
+    if (
+      typeof expectedVersion !== "number" ||
+      !Number.isInteger(expectedVersion) ||
+      expectedVersion < 1 ||
+      !Array.isArray(params.input.projectIds)
+    ) {
+      return fail(400, "VALIDATION_ERROR", "error.validation");
+    }
+    const requestedIds: ProjectId[] = [];
+    const seen = new Set<string>();
+    for (const rawPid of params.input.projectIds) {
+      if (typeof rawPid !== "string" || !isValidEntityId("prj", rawPid)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (!seen.has(rawPid)) {
+        seen.add(rawPid);
+        requestedIds.push(rawPid as ProjectId);
+      }
+    }
+    if (requestedIds.length > MAX_PROJECTS_PER_PORTFOLIO) {
+      return fail(400, "VALIDATION_ERROR", "error.validation");
+    }
+    const wsCtx = await resolveWorkspaceMemberContextInTx<PortfolioResponse>(
+      repos,
+      params.actor,
+      params.workspaceId,
+    );
+    if (!wsCtx.ok) return wsCtx.failure;
+
+    const existing = await repos.portfolios.findPortfolioById(
+      params.portfolioId as PortfolioId,
+      { forUpdate: true },
+    );
+    if (!existing || existing.archivedAt || existing.workspaceId !== wsCtx.workspaceId) {
+      return fail(404, "NOT_FOUND", "error.notFound");
+    }
+
+    if (wsCtx.role === "viewer") {
+      await appendOutbox(repos, {
+        workspaceId: wsCtx.workspaceId,
+        projectId: null,
+        eventType: "portfolio.projects.update",
+        action: "portfolio.projects.update",
+        outcome: "denied",
+        actor: params.actor,
+        targetType: "portfolio",
+        targetId: existing.id,
+        reasonCode: "FORBIDDEN",
+        payload: { workspaceId: wsCtx.workspaceId, portfolioId: existing.id },
+      });
+      return fail(403, "FORBIDDEN", "error.forbidden");
+    }
+
+    const liveProjectIds = new Set<ProjectId>();
+    const readableProjects = await resolveReadableAggregateProjectsInTx(
+      repos,
+      params.actor,
+      wsCtx.workspaceId,
+      { includeArchived: true, liveProjectIdsOut: liveProjectIds },
+    );
+    for (const pid of requestedIds) {
+      if (!readableProjects.has(pid)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+    }
+
+    // Preserve only live unreadable private project links already in the portfolio
+    // so non-admin updates never silently strip private projects they cannot see,
+    // while logically deleted projects (absent from liveProjectIds) are pruned.
+    const currentLinks = await repos.portfolios.listPortfolioProjectLinks([
+      existing.id,
+    ]);
+    const hiddenPreservedIds = currentLinks
+      .filter(
+        (l) =>
+          liveProjectIds.has(l.projectId) && !readableProjects.has(l.projectId),
+      )
+      .map((l) => l.projectId);
+    // Enforce MAX_PROJECTS_PER_PORTFOLIO against visible requestedIds only (when
+    // hidden private projects are preserved), preventing an exact hidden-count oracle.
+    if (
+      requestedIds.length > MAX_PROJECTS_PER_PORTFOLIO ||
+      (hiddenPreservedIds.length === 0 &&
+        requestedIds.length > MAX_PROJECTS_PER_PORTFOLIO)
+    ) {
+      return fail(400, "VALIDATION_ERROR", "error.validation");
+    }
+    const mergedIds = [...requestedIds, ...hiddenPreservedIds];
+
+    const nowIso = deps.clock.now().toISOString();
+    const replaced = await repos.portfolios.replacePortfolioProjects(
+      existing.id,
+      wsCtx.workspaceId,
+      mergedIds,
+      expectedVersion,
+      nowIso,
+    );
+    if (replaced.kind === "not_found") {
+      return fail(404, "NOT_FOUND", "error.notFound");
+    }
+    if (replaced.kind === "version_conflict") {
+      throw new RollbackWorkResultError(
+        fail(409, "VERSION_CONFLICT", "error.versionConflict", {
+          currentVersion: existing.version,
+        }),
+      );
+    }
+    if (replaced.kind !== "updated") {
+      throw new RollbackWorkResultError(
+        fail(409, "CONFLICT", "error.conflict"),
+      );
+    }
+
+    const ownerNames = await resolveUserNamesMapInTx(repos, [
+      replaced.portfolio.ownerUserId,
+    ]);
+
+    await appendOutbox(repos, {
+      workspaceId: wsCtx.workspaceId,
+      projectId: null,
+      eventType: "portfolio.projects.updated",
+      action: "portfolio.projects.update",
+      outcome: "succeeded",
+      actor: params.actor,
+      targetType: "portfolio",
+      targetId: existing.id,
+      reasonCode: null,
+      payload: {
+        workspaceId: wsCtx.workspaceId,
+        portfolioId: existing.id,
+        projectCount:
+          wsCtx.role === "admin" ? mergedIds.length : requestedIds.length,
+      },
+    });
+
+    return {
+      ok: true,
+      data: {
+        contractVersion: CONTRACT_VERSION,
+        portfolio: toPortfolioDto(
+          replaced.portfolio,
+          requestedIds,
+          replaced.portfolio.ownerUserId
+            ? (ownerNames.get(replaced.portfolio.ownerUserId) ?? null)
+            : null,
+        ),
+      },
+    };
+  }
+
   return {
     ...investmentOperations(runtime, resolveReadableAggregateProjectsInTx),
 
@@ -364,7 +527,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
         if (!isPlainObject(body) || !validInvestment(body.plan) || !Number.isSafeInteger(body.revision)) return invalid();
         if (body.revision !== (latest?.revision ?? 0)) return conflict();
         const plan = body.plan;
-        if (!readable(plan)) return denied();
+        if (!readable(plan) || !await lockSources(repos,plan)) return denied();
         const recipients = [plan.owner, ...plan.readers];
         const users = await repos.users.findByIds([...new Set([...recipients, user])]);
         const members = await repos.memberships.listByWorkspace(ws.workspaceId);
@@ -977,167 +1140,27 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
       portfolioId: string;
       input: unknown;
     }): Promise<WorkUseCaseResult<PortfolioResponse>> {
-      if (!isValidEntityId("ptf", params.portfolioId)) {
-        return fail(404, "NOT_FOUND", "error.notFound");
+      return runWorkTx(trackedUow, repos => setProjectsInTx(repos,params));
+    },
+
+    async setPortfolioMemberships(actor: AuditActorContext, workspaceId: string, input: unknown):
+        Promise<WorkUseCaseResult<{contractVersion:typeof CONTRACT_VERSION}>> {
+      if (!isPlainObject(input) || !Array.isArray(input.changes) || !input.changes.length ||
+          input.changes.length > MAX_PORTFOLIOS_PER_WORKSPACE) return fail(400,"VALIDATION_ERROR","error.validation");
+      const changes = new Map<string,unknown>();
+      for (const change of input.changes) {
+        if (!isPlainObject(change) || typeof change.portfolioId !== "string" || changes.has(change.portfolioId))
+          return fail(400,"VALIDATION_ERROR","error.validation");
+        const {portfolioId,...body} = change;
+        changes.set(portfolioId,body);
       }
-      if (
-        !isPlainObject(params.input) ||
-        hasUnexpectedKeys(params.input, ALLOWED_SET_PROJECTS_KEYS)
-      ) {
-        return fail(400, "VALIDATION_ERROR", "error.validation");
-      }
-      const expectedVersion = params.input.expectedVersion;
-      if (
-        typeof expectedVersion !== "number" ||
-        !Number.isInteger(expectedVersion) ||
-        expectedVersion < 1 ||
-        !Array.isArray(params.input.projectIds)
-      ) {
-        return fail(400, "VALIDATION_ERROR", "error.validation");
-      }
-
-      const requestedIds: ProjectId[] = [];
-      const seen = new Set<string>();
-      for (const rawPid of params.input.projectIds) {
-        if (typeof rawPid !== "string" || !isValidEntityId("prj", rawPid)) {
-          return fail(400, "VALIDATION_ERROR", "error.validation");
+      return runWorkTx(trackedUow,async repos => {
+        // Acquire portfolio locks in the same order for concurrent transfers.
+        for (const portfolioId of [...changes.keys()].sort()) {
+          const result = await setProjectsInTx(repos,{actor,workspaceId,portfolioId,input:changes.get(portfolioId)});
+          if (!result.ok) throw new RollbackWorkResultError(result);
         }
-        if (!seen.has(rawPid)) {
-          seen.add(rawPid);
-          requestedIds.push(rawPid as ProjectId);
-        }
-      }
-      if (requestedIds.length > MAX_PROJECTS_PER_PORTFOLIO) {
-        return fail(400, "VALIDATION_ERROR", "error.validation");
-      }
-
-      return runWorkTx(trackedUow, async (repos) => {
-        const wsCtx = await resolveWorkspaceMemberContextInTx<PortfolioResponse>(
-          repos,
-          params.actor,
-          params.workspaceId,
-        );
-        if (!wsCtx.ok) return wsCtx.failure;
-
-        const existing = await repos.portfolios.findPortfolioById(
-          params.portfolioId as PortfolioId,
-          { forUpdate: true },
-        );
-        if (!existing || existing.archivedAt || existing.workspaceId !== wsCtx.workspaceId) {
-          return fail(404, "NOT_FOUND", "error.notFound");
-        }
-
-        if (wsCtx.role === "viewer") {
-          await appendOutbox(repos, {
-            workspaceId: wsCtx.workspaceId,
-            projectId: null,
-            eventType: "portfolio.projects.update",
-            action: "portfolio.projects.update",
-            outcome: "denied",
-            actor: params.actor,
-            targetType: "portfolio",
-            targetId: existing.id,
-            reasonCode: "FORBIDDEN",
-            payload: { workspaceId: wsCtx.workspaceId, portfolioId: existing.id },
-          });
-          return fail(403, "FORBIDDEN", "error.forbidden");
-        }
-
-        const liveProjectIds = new Set<ProjectId>();
-        const readableProjects = await resolveReadableAggregateProjectsInTx(
-          repos,
-          params.actor,
-          wsCtx.workspaceId,
-          { includeArchived: true, liveProjectIdsOut: liveProjectIds },
-        );
-        for (const pid of requestedIds) {
-          if (!readableProjects.has(pid)) {
-            return fail(400, "VALIDATION_ERROR", "error.validation");
-          }
-        }
-
-        // Preserve only live unreadable private project links already in the portfolio
-        // so non-admin updates never silently strip private projects they cannot see,
-        // while logically deleted projects (absent from liveProjectIds) are pruned.
-        const currentLinks = await repos.portfolios.listPortfolioProjectLinks([
-          existing.id,
-        ]);
-        const hiddenPreservedIds = currentLinks
-          .filter(
-            (l) =>
-              liveProjectIds.has(l.projectId) && !readableProjects.has(l.projectId),
-          )
-          .map((l) => l.projectId);
-        // Enforce MAX_PROJECTS_PER_PORTFOLIO against visible requestedIds only (when
-        // hidden private projects are preserved), preventing an exact hidden-count oracle.
-        if (
-          requestedIds.length > MAX_PROJECTS_PER_PORTFOLIO ||
-          (hiddenPreservedIds.length === 0 &&
-            requestedIds.length > MAX_PROJECTS_PER_PORTFOLIO)
-        ) {
-          return fail(400, "VALIDATION_ERROR", "error.validation");
-        }
-        const mergedIds = [...requestedIds, ...hiddenPreservedIds];
-
-        const nowIso = deps.clock.now().toISOString();
-        const replaced = await repos.portfolios.replacePortfolioProjects(
-          existing.id,
-          wsCtx.workspaceId,
-          mergedIds,
-          expectedVersion,
-          nowIso,
-        );
-        if (replaced.kind === "not_found") {
-          return fail(404, "NOT_FOUND", "error.notFound");
-        }
-        if (replaced.kind === "version_conflict") {
-          throw new RollbackWorkResultError(
-            fail(409, "VERSION_CONFLICT", "error.versionConflict", {
-              currentVersion: existing.version,
-            }),
-          );
-        }
-        if (replaced.kind !== "updated") {
-          throw new RollbackWorkResultError(
-            fail(409, "CONFLICT", "error.conflict"),
-          );
-        }
-
-        const ownerNames = await resolveUserNamesMapInTx(repos, [
-          replaced.portfolio.ownerUserId,
-        ]);
-
-        await appendOutbox(repos, {
-          workspaceId: wsCtx.workspaceId,
-          projectId: null,
-          eventType: "portfolio.projects.updated",
-          action: "portfolio.projects.update",
-          outcome: "succeeded",
-          actor: params.actor,
-          targetType: "portfolio",
-          targetId: existing.id,
-          reasonCode: null,
-          payload: {
-            workspaceId: wsCtx.workspaceId,
-            portfolioId: existing.id,
-            projectCount:
-              wsCtx.role === "admin" ? mergedIds.length : requestedIds.length,
-          },
-        });
-
-        return {
-          ok: true,
-          data: {
-            contractVersion: CONTRACT_VERSION,
-            portfolio: toPortfolioDto(
-              replaced.portfolio,
-              requestedIds,
-              replaced.portfolio.ownerUserId
-                ? (ownerNames.get(replaced.portfolio.ownerUserId) ?? null)
-                : null,
-            ),
-          },
-        };
+        return {ok:true,data:{contractVersion:CONTRACT_VERSION}};
       });
     },
 

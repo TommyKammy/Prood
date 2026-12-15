@@ -108,6 +108,9 @@ import { apiRequest, type ApiCallResult } from "./api.js";
 const taskPath = (taskId: TaskPublicId) =>
   `/api/v1/tasks/${encodeURIComponent(taskId)}`;
 
+export const getWorkLogDetails = (taskId: TaskPublicId) =>
+  apiRequest<TaskResponse>(taskPath(taskId)+"?workLogs=true");
+
 export const getTask = (taskId: TaskPublicId) =>
   apiRequest<TaskResponse>(taskPath(taskId));
 

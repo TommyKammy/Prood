@@ -84,7 +84,13 @@ export interface InvestmentQueueItem {
   item?: string;
   itemId?: string;
 }
+export interface InvestmentRecoveryResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  pending: { quarter: string; version: number }[];
+}
 export interface InvestmentWorkflowResponse {
+  /** A new owner can start another round without receiving the prior submission. */
+  handoffVersion?: number;
   contractVersion: typeof CONTRACT_VERSION;
   flow: InvestmentFlow | null;
   proposal: InvestmentSnapshot | null;

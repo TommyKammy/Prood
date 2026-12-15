@@ -909,6 +909,26 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect((await put({...entry,id:"entry_00000002",hours:23},saved.version)).status).toBe(400);
     const after = (await reqJson<TaskResponse>(h.app,member.jar,url)).data.task;
     expect(after).toMatchObject({version:saved.version,actualHours:1.25,loggedHours:1.25});
+    const correction = {...entry,action:"correct",reason:"Wrong day",date:"2020-02-03",hours:6};
+    const cancel = {id:entry.id,action:"cancel",reason:"Duplicate"};
+    const detail = (jar:CookieJar) => reqJson<TaskResponse>(h.app,jar,url+"?workLogs=true");
+    expect((await detail(viewer.jar)).data.workLogDetails).toBeUndefined();
+    expect((await put({...correction,reason:" "},saved.version)).status).toBe(400);
+    expect((await put({...correction,person:admin.userId},saved.version)).status).toBe(400);
+    expect((await put({...correction,date:"2199-01-01"},saved.version)).status).toBe(400);
+    const edits = await Promise.all([put(correction,saved.version),put(correction,saved.version)]);
+    expect(edits.map(e=>e.status).sort()).toEqual([200,409]);
+    const corrected = edits.find(e=>e.status===200)!.data.task;
+    expect(corrected).toMatchObject({actualHours:6,loggedHours:6});
+    const cancelled = await put(cancel,corrected.version,admin.jar);
+    expect(cancelled.data.task).toMatchObject({actualHours:0,loggedHours:0});
+    expect((await put(cancel,cancelled.data.task.version)).status).toBe(409);
+    expect((await put(entry,cancelled.data.task.version)).status).toBe(409);
+    const entries = (await detail(member.jar)).data.workLogDetails?.entries;
+    expect(entries).toMatchObject([{person:member.userId,hours:0,history:[
+      {by:member.userId,reason:correction.reason,before:{date:entry.date,hours:entry.hours},after:{date:correction.date,hours:6}},
+      {by:admin.userId,reason:cancel.reason,before:{date:correction.date,hours:6},after:null},
+    ]}]);
   });
 
   it("keeps placements separate from primary tasks and never grants access through the target", async () => {
@@ -1521,6 +1541,119 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect((await load("period=next_week&allocation=workdays")).members[0])
       .toMatchObject({ openTasks: 5, estimatedHours: 11, defaultEstimateCount: 1 });
     expect((await load("")).members[0]).toMatchObject({ openTasks: 5, estimatedHours: 21 });
+  });
+
+  it("rolls back the entire membership transfer if the last portfolio has a stale version",async () => {
+    const h = await createHarness();
+    const admin = await bootstrapAndSignUp(h,"admin@example.com","Planner",true);
+    const ws = (await reqJson<CreateWorkspaceResponse>(h.app,admin.jar,"/api/v1/workspaces",
+      {method:"POST",body:{name:"Team",slug:"team"}})).data.workspace;
+    const root = "/api/v1/workspaces/"+ws.id;
+    const project = (await reqJson<ProjectResponse>(h.app,admin.jar,root+"/projects",
+      {method:"POST",body:{name:"Project",visibility:"workspace"}})).data.project;
+    const create = async (name:string) => (await reqJson<PortfolioResponse>(h.app,admin.jar,root+"/portfolios",
+      {method:"POST",body:{name,projectIds:[]}})).data.portfolio;
+    const portfolios = [await create("First"),await create("Second")].sort((a,b)=>a.id<b.id ? -1 : 1);
+    const send = (stale:boolean)=>reqJson(h.app,admin.jar,root+"/portfolio-memberships",{method:"PUT",body:{
+      changes:portfolios.map((p,i)=>({portfolioId:p.id,projectIds:[project.id],expectedVersion:p.version+(stale ? i : 0)}))
+    }});
+    const state = async () => (await reqJson<PortfolioListResponse>(h.app,admin.jar,root+"/portfolios")).data.portfolios;
+    const before = await state();
+    expect((await send(true)).status).toBe(409);
+    expect(await state()).toEqual(before);
+    expect((await send(false)).status).toBe(200);
+    expect((await state()).map(p=>p.projectIds)).toEqual([[project.id],[project.id]]);
+  });
+
+  it("cannot commit both a project deletion and a pending proposal for it",async () => {
+    const h = await createHarness();
+    const admin = await bootstrapAndSignUp(h,"admin@example.com","Admin",true);
+    const reviewer = await bootstrapAndSignUp(h,"review@example.com","Review");
+    const approver = await bootstrapAndSignUp(h,"decision@example.com","Decision");
+    const ws = (await reqJson<CreateWorkspaceResponse>(h.app,admin.jar,"/api/v1/workspaces",
+      {method:"POST",body:{name:"Team",slug:"team"}})).data.workspace;
+    for (const person of [reviewer,approver]) await addWorkspaceMember(h,ws.id,person.userId,"member");
+    const root = "/api/v1/workspaces/"+ws.id;
+    const project = (await reqJson<ProjectResponse>(h.app,admin.jar,root+"/projects",
+      {method:"POST",body:{name:"Source",visibility:"workspace"}})).data.project;
+    const pf = (await reqJson<PortfolioResponse>(h.app,admin.jar,root+"/portfolios",
+      {method:"POST",body:{name:"Planning",projectIds:[project.id]}})).data.portfolio;
+    const url = root+"/portfolios/"+pf.id+"/investments/2024-Q1";
+    let id = 0;
+    const plan = newInvestmentPlan(admin.userId,()=>String(++id));
+    plan.readers = [reviewer.userId,approver.userId];
+    plan.recommended = "2";
+    plan.rationale = "Proposal";
+    plan.items.push({id:"core",name:"Core",fixed:true,cost:4000,days:[],benefit:"",proposer:"",projectId:project.id});
+    expect((await reqJson(h.app,admin.jar,url,{method:"PUT",body:{plan,revision:0}})).status).toBe(200);
+    const [submit,remove] = await Promise.all([
+      reqJson(h.app,admin.jar,url+"/workflow",{method:"PUT",body:{action:"submit",version:0,revision:1,
+        reviewer:reviewer.userId,approver:approver.userId}}),
+      reqJson(h.app,admin.jar,"/api/v1/projects/"+project.id,{method:"DELETE"}),
+    ]);
+    expect([submit.status,remove.status]).toEqual(submit.status === 200 ? [200,409] : [404,200]);
+  });
+
+  it("keeps old submissions private across ownership changes and recovers deleted sources", async () => {
+    const h = await createHarness();
+    const admin = await bootstrapAndSignUp(h,"admin@example.com","Admin",true);
+    const reviewer = await bootstrapAndSignUp(h,"review@example.com","Review");
+    const approver = await bootstrapAndSignUp(h,"decision@example.com","Decision");
+    const next = await bootstrapAndSignUp(h,"owner@example.com","New owner");
+    const ws = (await reqJson<CreateWorkspaceResponse>(h.app,admin.jar,"/api/v1/workspaces",
+      {method:"POST",body:{name:"Team",slug:"team"}})).data.workspace;
+    for (const person of [reviewer,approver,next]) await addWorkspaceMember(h,ws.id,person.userId,"member");
+    const root = "/api/v1/workspaces/"+ws.id;
+    const project = (await reqJson<ProjectResponse>(h.app,admin.jar,root+"/projects",
+      {method:"POST",body:{name:"Source",visibility:"workspace"}})).data.project;
+    const pf = (await reqJson<PortfolioResponse>(h.app,admin.jar,root+"/portfolios",
+      {method:"POST",body:{name:"Planning",projectIds:[project.id]}})).data.portfolio;
+    const path = root+"/portfolios/"+pf.id;
+    const url = path+"/investments/2024-Q1";
+    const workflow = url+"/workflow";
+    const recovery = path+"/investment-recovery";
+    let id = 0;
+    const plan = newInvestmentPlan(admin.userId,()=>String(++id));
+    plan.readers = [reviewer.userId,approver.userId];
+    plan.recommended = "2";
+    plan.rationale = "Original confidential text";
+    plan.items.push({id:"core",name:"Core",fixed:true,cost:4000,days:[],benefit:"",proposer:"",projectId:project.id});
+    const put = (jar:CookieJar,path:string,body:unknown) =>
+      reqJson<InvestmentWorkflowResponse>(h.app,jar,path,{method:"PUT",body});
+    const submit = (jar:CookieJar,version:number,revision:number) => put(jar,workflow,
+      {action:"submit",revision,version,reviewer:reviewer.userId,approver:approver.userId});
+    const remove = () => reqJson(h.app,admin.jar,"/api/v1/projects/"+project.id,{method:"DELETE"});
+    expect((await put(admin.jar,url,{plan,revision:0})).status).toBe(200);
+    expect((await submit(admin.jar,0,1)).status).toBe(200);
+    expect((await remove()).status).toBe(409);
+    expect((await put(reviewer.jar,workflow,{action:"return",revision:1,version:1,reason:"Private feedback"})).status).toBe(200);
+    plan.owner = next.userId;
+    plan.rationale = "New proposal";
+    expect((await put(admin.jar,url,{plan,revision:1})).status).toBe(200);
+    const handoff = await reqJson<InvestmentWorkflowResponse>(h.app,next.jar,workflow);
+    expect(handoff.data).toMatchObject({handoffVersion:2,flow:null,proposal:null});
+    expect((await reqJson(h.app,next.jar,url+"?revision=1")).status).toBe(404);
+    expect((await submit(next.jar,0,2)).status).toBe(409);
+    const resubmitted = await submit(next.jar,2,2);
+    expect(resubmitted.data.flow?.history.map(h=>h.action)).toEqual(["submit"]);
+    expect(resubmitted.data.previous).toBeUndefined();
+    expect((await reqJson<InvestmentWorkflowResponse>(h.app,admin.jar,workflow)).data.flow?.history).toHaveLength(3);
+    expect((await put(reviewer.jar,workflow,{action:"review",version:3,revision:2})).status).toBe(200);
+    plan.items[0]!.projectId = null;
+    expect((await put(next.jar,url,{plan,revision:2})).status).toBe(200);
+    expect((await remove()).status).toBe(409); // the frozen proposal still uses this project
+    const withdraw = {action:"withdraw",quarter:"2024-Q1",version:4};
+    expect((await put(admin.jar,recovery,withdraw)).status).toBe(409);
+    // Simulate a project deleted before the lifecycle guard was introduced.
+    await h.db.kysely.updateTable("projects").set({deleted_at:h.clock.now().toISOString()}).where("id","=",project.id).execute();
+    expect((await reqJson(h.app,next.jar,recovery)).status).toBe(404);
+    expect((await put(next.jar,recovery,withdraw)).status).toBe(404);
+    expect((await reqJson(h.app,admin.jar,recovery)).data).toEqual({
+      contractVersion:expect.anything(),pending:[{quarter:"2024-Q1",version:4}]});
+    expect((await put(admin.jar,recovery,{...withdraw,version:3})).status).toBe(409);
+    expect((await put(admin.jar,recovery,withdraw)).status).toBe(200);
+    expect((await put(admin.jar,recovery,withdraw)).status).toBe(409);
+    expect((await reqJson(h.app,admin.jar,path,{method:"PATCH",body:{archived:true,expectedVersion:pf.version}})).status).toBe(200);
   });
 
   it("freezes approvals, rechecks readers and serializes adoption and private project conversion", async () => {

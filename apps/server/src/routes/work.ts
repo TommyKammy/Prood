@@ -321,8 +321,10 @@ export function registerWorkRoutes(
     if (!actorResult.ok) {
       return actorResult.response;
     }
+    if (c.req.query("workLogs") === "true") c.header("Cache-Control","private, no-store");
     const result = await workUseCases!.getTask(actorResult.actor, taskRef, {
       includeMemberships: true,
+      includeWorkLogs: c.req.query("workLogs") === "true",
       ...(resolvedWs.workspaceId ? { workspaceId: resolvedWs.workspaceId } : {}),
     });
     return sendWorkResult(c, result);

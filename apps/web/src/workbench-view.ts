@@ -90,7 +90,15 @@ function investmentQueue(options: WorkbenchViewOptions,signal: AbortSignal) {
   refreshQueue = undefined;
   if (!userId || options.workspaceRole === "viewer" || (mode !== "inbox" && mode !== "home")) return;
   const panel = el("section",{cls:"wf-queue"});
-  panel.hidden = true;
+  function showState(state:"loading"|"error") {
+    panel.hidden = false;
+    panel.dataset.pending = state;
+    panel.replaceChildren(el("div",{cls:"inv-row",attrs:{role:"status"}},
+      el("span",{cls:state === "error" ? "wf-warning" : "",text:i18n.t(state === "error" ? "wf.queueError" : "wf.queueLoading")}),
+      state === "error" && el("button",{cls:"prood-btn-secondary",attrs:{"data-investment-retry":true},
+        text:i18n.t("workbench.retry"),on:{click:()=>void refresh()}})));
+  }
+  showState("loading");
   let version = 0;
   let opening = false;
   const route = () => new URLSearchParams(window.location.search).get("investment");
@@ -119,13 +127,22 @@ function investmentQueue(options: WorkbenchViewOptions,signal: AbortSignal) {
   }
   async function refresh() {
     const current = ++version;
+    if (panel.dataset.pending === "error") {
+      showState("loading");
+      controller?.updateQueue(panel);
+    }
     const res = await apiRequest<InvestmentQueueResponse>("/api/v1/workspaces/" + workspaceId + "/investment-queue");
     if (signal.aborted || current !== version) return;
     const previous = panel.dataset.pending;
     const wasHidden = panel.hidden;
     const focused = document.activeElement instanceof HTMLElement ? document.activeElement.dataset.investmentKey : null;
     panel.replaceChildren();
-    const items = res.ok ? res.data.items : [];
+    if (!res.ok) {
+      showState("error");
+      controller?.updateQueue(panel);
+      return;
+    }
+    const items = res.data.items;
     panel.hidden = !items.length;
     const isAlert = (type:string) => type === "late" || type === "milestone";
     const pending = items.filter(item=>!isAlert(item.type)).length;
@@ -145,6 +162,9 @@ function investmentQueue(options: WorkbenchViewOptions,signal: AbortSignal) {
         opening = true;
         try {
           let dialog: HTMLDialogElement;
+          let delivery: (()=>void) | undefined;
+          // Delivery navigation must wait until the modal history entry has been popped.
+          const afterClose = () => delivery ? delivery() : restoreFocus(key);
           if (item.type === "late" && item.project) {
             const reports = await import("./planning.js");
             if (signal.aborted || (restore && route() !== key)) return;
@@ -156,11 +176,17 @@ function investmentQueue(options: WorkbenchViewOptions,signal: AbortSignal) {
             if (!p) return;
             const mod = await import("./investment-view.js");
             if (signal.aborted || (restore && route() !== key)) return;
-            dialog = mod.investments(p,userId as UserId,options.projects ?? [],i18n,item,options.onDelivery);
+            const deliver = options.onDelivery;
+            dialog = mod.investments(p,userId as UserId,options.projects ?? [],i18n,item,
+              deliver && ((project,create) => { delivery = () => deliver(project,create); }));
           }
           if (!dialog.open) return;
           queueDialog = dialog;
-          if (!restore) options.onInvestmentRoute?.(key);
+          if (!restore) {
+            options.onInvestmentRoute?.(key);
+            // Mark only the entry we just pushed. The marker survives reload, not shared links.
+            if (route() === key) history.replaceState({...history.state,investmentDialog:key},"");
+          }
           // The shell can replace the queue while the modal remains open.
           const onPop = () => {
             if (!dialog.open || route() === key) return;
@@ -172,8 +198,15 @@ function investmentQueue(options: WorkbenchViewOptions,signal: AbortSignal) {
             window.removeEventListener("popstate",onPop,true);
             if (queueDialog !== dialog) return;
             queueDialog = undefined;
-            if (route() === key) options.onInvestmentRoute?.(null);
-            restoreFocus(key);
+            if (route() === key) {
+              if (history.state?.investmentDialog === key) {
+                window.addEventListener("popstate",afterClose,{once:true});
+                history.back();
+                return;
+              }
+              options.onInvestmentRoute?.(null);
+            }
+            afterClose();
           },{once:true});
         } finally { opening = false; }
       };
@@ -185,7 +218,7 @@ function investmentQueue(options: WorkbenchViewOptions,signal: AbortSignal) {
           text:[(warning ? "⚠ " : "") + i18n.t(`wf.${item.type}`),item.item ?? options.projects?.find(p=>p.id===item.project)?.name].filter(Boolean).join(" · ")}),"›"));
       if (route() === key && !queueDialog?.open) void open(true);
     }
-    if (wasHidden !== panel.hidden || previous !== panel.dataset.pending && (previous || pending)) controller?.updateQueue(panel);
+    if (wasHidden !== panel.hidden || previous !== panel.dataset.pending) controller?.updateQueue(panel);
     if (focused) buttonFor(focused)?.focus({preventScroll:true});
   }
   window.addEventListener("popstate",()=>{ if (route()) void refresh(); },{signal});

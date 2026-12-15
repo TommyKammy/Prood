@@ -1,5 +1,5 @@
 import {
-  CONTRACT_VERSION, type InvestmentAction, type InvestmentFlow, type InvestmentQueueItem,
+  CONTRACT_VERSION, type InvestmentRecoveryResponse, type InvestmentAction, type InvestmentFlow, type InvestmentQueueItem,
   type InvestmentQueueResponse, type InvestmentSnapshot, type InvestmentWorkflowResponse,
   type InvestmentProjectStats, type DeliveryPlan, type InvestmentLog,
 } from "@prood/contracts";
@@ -12,6 +12,7 @@ import type { PortfolioRecord, ProjectRecord, TransactionRepositories } from "..
 import { fail, isPlainObject, RollbackWorkResultError, runWorkTx, type WorkRuntime, type WorkUseCaseResult } from "./shared.js";
 import { resolveActorProjectContext } from "../work-helpers.js";
 import { insertProjectInTx } from "./projects-use-cases.js";
+import { lockSources, pendingSources } from "./investments.js";
 import type { Reports } from "./planning.js";
 
 type Checks = Map<ProjectId, (id: string, version: number) => Promise<boolean>>;
@@ -151,6 +152,47 @@ async function notices(repos: TransactionRepositories, target: PortfolioRecord, 
 export function investmentOperations(runtime: WorkRuntime, resolve: ResolveProjects) {
   const { trackedUow, deps } = runtime;
   return {
+    // Legacy broken references: only an active workspace admin may withdraw.
+    // Never return the proposal, project names, participants or history from this endpoint.
+    async investmentRecovery(actor: AuditActorContext, workspace: string, portfolio: string,
+      change?: { body: unknown }): Promise<WorkUseCaseResult<InvestmentRecoveryResponse>> {
+      const user = actor.userId;
+      if (!user || !isValidEntityId("wks",workspace) || !isValidEntityId("ptf",portfolio)) return denied();
+      const wid = workspace as WorkspaceId;
+      const id = portfolio as PortfolioId;
+      return runWorkTx(trackedUow,async repos => {
+        const member = await repos.memberships.findByWorkspaceAndUser(wid,user);
+        if (member?.role !== "admin" || (await repos.users.findById(user))?.disabledAt !== null) return denied();
+        const target = await repos.portfolios.findPortfolioById(id,{forUpdate:!!change});
+        if (!target || target.workspaceId !== wid || target.archivedAt || target.deletedAt) return denied();
+        const body = change?.body;
+        if (change && (!isPlainObject(body) || typeof body.quarter !== "string" ||
+            !Number.isSafeInteger(body.version) || body.action !== "withdraw")) return invalid();
+        const pending: InvestmentRecoveryResponse["pending"] = [];
+        const flows = await repos.portfolios.investmentFlows(wid,{portfolio:id}) as InvestmentFlow[];
+        for (const flow of flows) {
+          if (flow.stage !== "review" && flow.stage !== "decision") continue;
+          if (change && (!isPlainObject(body) || body.quarter !== flow.quarter)) continue;
+          for (const pid of [...await pendingSources(repos,flow)].sort()) {
+            const source = await repos.projects.findByIdIncludingLifecycle(pid,!!change);
+            if (source && !source.deletedAt) continue;
+            if (change && isPlainObject(body)) {
+              if (body.version !== flow.version) return conflict();
+              const version = flow.version++;
+              flow.stage = "withdrawn";
+              flow.history.push({action:"withdraw",revision:flow.revision,by:user,at:deps.clock.now().toISOString(),
+                reviewer:flow.reviewer,approver:flow.approver,reason:"Project deleted"});
+              if (!await repos.portfolios.saveInvestmentFlow(id,flow.quarter,flow.revision,version,flow,null,null)) return conflict();
+              return {ok:true,data:{contractVersion:CONTRACT_VERSION,pending}};
+            }
+            pending.push({quarter:flow.quarter,version:flow.version});
+            break;
+          }
+        }
+        return change ? conflict() : {ok:true,data:{contractVersion:CONTRACT_VERSION,pending}};
+      });
+    },
+
     async investmentWorkflow(actor: AuditActorContext, workspace: string, scope?: Scope,
       change?: { body: unknown }): Promise<WorkUseCaseResult<Result>> {
       const user = actor.userId;
@@ -205,7 +247,14 @@ export function investmentOperations(runtime: WorkRuntime, resolve: ResolveProje
         let flow = flows.find(f => f.quarter === quarter) ?? null;
         let proposal = flow ? (flow.revision === latest.revision ? latest : await read(target.id,quarter,flow.revision)) : null;
         if (flow && (!proposal || !grants(proposal,user,admin) || !readable(proposal,projects) ||
-            flow.links.some(l => !projects.has(l.project)))) return denied();
+            flow.links.some(l => !projects.has(l.project)))) {
+          // Preserve the old ACL. Only the revision counter crosses the handoff boundary.
+          if (!editable || !proposal || latest.revision <= flow.revision ||
+              !["returned","withdrawn","deferred"].includes(flow.stage)) return denied();
+          if (!change) return { ok:true, data:{ contractVersion:CONTRACT_VERSION, handoffVersion:flow.version,
+            flow:null, proposal:null, editable, latest:latest.revision, projects:[], notices:[] } };
+          if (!isPlainObject(change.body) || change.body.action !== "submit") return denied();
+        }
         if (change) {
           let correction: import("@prood/contracts").InvestmentActivity["correction"];
           const body = change.body;
@@ -228,6 +277,7 @@ export function investmentOperations(runtime: WorkRuntime, resolve: ResolveProje
               if (flow && !["returned","withdrawn","deferred"].includes(flow.stage)) return conflict();
               if (flow?.stage === "deferred" && flow.revision === latest.revision) return conflict();
               if (!latest.plan.recommended || !latest.plan.rationale.trim()) return invalid();
+              if (!await lockSources(repos,latest.plan)) return denied();
               proposal = latest;
             } else {
               if (!flow || !["review","decision"].includes(flow.stage)) return conflict();

@@ -149,6 +149,8 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
       if ("portfolio" in filter) {
         query = query.where("f.portfolio_id", "=", filter.portfolio);
         if (filter.quarter) query = query.where("f.quarter", "=", filter.quarter);
+      } else if ("pending" in filter) {
+        query = query.where("p.archived_at","is",null).where("f.queue_user_id","is not",null);
       } else {
         query = query.where("p.archived_at","is",null).where(eb=>eb.or([
           eb("f.queue_user_id","=",filter.recipient), eb("f.queue_owner_id","=",filter.recipient),

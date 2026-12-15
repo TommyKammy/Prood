@@ -815,6 +815,7 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
           ? el(
               "span",
               { cls: "prood-project-lifecycle-bar" },
+              el("small", { text:t("wf.deleteImpact") }),
               el("button", {
                 type: "button",
                 cls: "prood-btn-danger",

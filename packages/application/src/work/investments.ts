@@ -1,5 +1,26 @@
-import { isValidEntityId, type InvestmentPlan } from "@prood/domain";
+import type { InvestmentFlow, InvestmentSnapshot } from "@prood/contracts";
+import { isValidEntityId, type InvestmentPlan, type ProjectId } from "@prood/domain";
+import type { TransactionRepositories } from "../persistence.js";
 import { isPlainObject } from "./shared.js";
+
+// A draft can change after submission. Both versions must stay available until the decision.
+export async function pendingSources(repos: TransactionRepositories, flow: InvestmentFlow) {
+  const read = async (revision?: number) =>
+    await repos.portfolios.investment(flow.portfolio,flow.quarter,revision) as InvestmentSnapshot | null;
+  const latest = await read();
+  const frozen = latest?.revision === flow.revision ? latest : await read(flow.revision);
+  return new Set([latest,frozen].flatMap(s => s?.plan.items.flatMap(i => i.projectId ? [i.projectId] : []) ?? []));
+}
+
+// Serialize with project deletion, including when a new revision changes the sources.
+export async function lockSources(repos: TransactionRepositories, plan: InvestmentPlan) {
+  const ids = new Set<ProjectId>(plan.items.flatMap(i => i.projectId ? [i.projectId] : []));
+  for (const id of [...ids].sort()) {
+    const project = await repos.projects.findByIdIncludingLifecycle(id,true);
+    if (!project || project.deletedAt) return false;
+  }
+  return true;
+}
 
 const text = (x: unknown, limit: number) => typeof x === "string" && x.length <= limit;
 const label = (x: unknown) => typeof x === "string" && !!x.trim() && x.length <= 100;

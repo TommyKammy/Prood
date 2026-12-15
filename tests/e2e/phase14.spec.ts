@@ -210,6 +210,44 @@ test("review and decide from the personal queue, then track delivery against the
     await click("roadmap");
     await expect(flow(page,"convert")).toHaveCount(0);
     await expect(flow(page,"milestone").first()).toHaveValue("初回導入");
+    // Edits must also update the adopted quarter, without changing the legacy 3h.
+    const workUrl = "/api/v1/tasks/"+work.id+"?workLogs=true";
+    const readHours = async () => (await api<InvestmentWorkflowResponse>(server.baseURL,endpoint+"/workflow",{jar})).data.projects;
+    const other = await approver.request.get(server.baseURL+workUrl);
+    const latest = await other.json();
+    expect(latest.workLogDetails.entries).toEqual([]);
+    const idFromOwner = payload.workLog.id;
+    expect((await approver.request.patch(server.baseURL+"/api/v1/tasks/"+work.id,{
+      headers:{origin:server.baseURL},data:{expectedVersion:latest.task.version,workLog:{id:idFromOwner,action:"cancel",reason:"unauthorized"}},
+    })).status()).toBe(404);
+    await reviewer.goto(base+"&view=list&task="+work.id);
+    await reviewer.click("[data-work-details]");
+    await reviewer.click("[data-work-edit]");
+    await reviewer.fill("[data-work-hours]","2.25");
+    await reviewer.click("[data-work-save]");
+    await expect(reviewer.locator("[data-work-reason]")).toBeFocused();
+    await reviewer.fill("[data-work-reason]","Entered twice");
+    await reviewer.click("[data-work-save]");
+    await expect(reviewer.locator("[data-task-pane-actual]")).toHaveValue("5.25");
+    expect((await readHours()).reduce((sum,p)=>sum+p.monthlyHours[0]!,0)).toBe(2.25);
+    const manager = await browser.newPage();
+    try {
+      await login(manager,ADMIN_EMAIL,ADMIN_PASSWORD);
+      await manager.goto(base+"&view=list&task="+work.id);
+      await manager.click("[data-work-details]");
+      await expect(manager.locator(".work-history")).toContainText("Entered twice");
+      await manager.click("[data-work-edit]");
+      await manager.fill("[data-work-reason]","Cancelled by manager");
+      manager.once("dialog",message=>void message.accept());
+      await manager.click("[data-work-void]");
+      await expect(manager.locator("[data-task-pane-actual]")).toHaveValue("3");
+      await manager.click("[data-work-details]");
+      await expect(manager.locator(".work-history")).toContainText("Cancelled by manager");
+      await expect(manager.locator("[data-work-edit]")).toHaveCount(0);
+    } finally { await manager.close(); }
+    const finalHours = await readHours();
+    expect(finalHours.reduce((sum,p)=>sum+p.monthlyHours[0]!,0)).toBe(0);
+    expect(finalHours.reduce((sum,p)=>sum+p.undatedHours,0)).toBe(3);
     await click("create-task");
     await expect(page.locator("[data-quick-destination] option:checked")).toHaveText("導入支援");
     await page.keyboard.press("Escape");

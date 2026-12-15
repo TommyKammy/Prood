@@ -1,6 +1,6 @@
 import { CONTRACT_VERSION, type PlanningResponse, type RequestForm, type RequestQuestion, type WeeklyReport, type ReportHighlight, type PortfolioProfile } from "@prood/contracts";
 import {
-  addDaysToIsoDate, completionWeek, isTaskCompleted, type CustomFieldId, type SectionId,
+  REQUEST_DESCRIPTION_LIMIT, requestDescription, addDaysToIsoDate, completionWeek, isTaskCompleted, type CustomFieldId, type SectionId,
   canWriteProjectTasks, canManageProject, canReadProject, DEFAULT_WORKSPACE_TIMEZONE, formatDateInTimezone,
   isProjectHealthStatus, isValidEntityId, isValidIsoDate, type AuditActorContext, type UserId,
 } from "@prood/domain";
@@ -218,7 +218,7 @@ export function createPlanningUseCases(runtime: WorkRuntime, create: CreateTaskI
           }
           if (!submit) { forms.push(form); continue; }
           if (!isPlainObject(body) || !valid(body.title, 200) || !body.title.trim() ||
-              !valid(body.description, 8000) || (form.descriptionRequired && !body.description.trim()) ||
+              !valid(body.description, REQUEST_DESCRIPTION_LIMIT) || (form.descriptionRequired && !body.description.trim()) ||
               !valid(body.key, 48) || !/^[a-zA-Z0-9_-]{12,48}$/.test(body.key) ||
               (body.dueOn === null ? form.dueRequired : !valid(body.dueOn, 10) || !isValidIsoDate(body.dueOn))) return invalid();
           const option = typeof body.requestType === "string"
@@ -228,15 +228,13 @@ export function createPlanningUseCases(runtime: WorkRuntime, create: CreateTaskI
           const questions = (form.questions ?? []).filter(q=>q.when === option?.label);
           const answers = body.answers === undefined ? [] : body.answers;
           if (!Array.isArray(answers) || answers.length !== questions.length) return invalid();
-          const lines: string[] = [];
           for (const [i,q] of questions.entries()) {
             const value: unknown = answers[i];
             if (!valid(value,400) || /[\r\n]/.test(value) || (q.required && !value.trim()) ||
                 (q.kind === "date" && value && !isValidIsoDate(value))) return invalid();
-            if (value.trim()) lines.push(q.label + ": " + value.trim());
           }
-          const description = [body.description,lines.join("\n")].filter(Boolean).join("\n\n");
-          if (description.length > 8000) return invalid();
+          const description = requestDescription(body.description,questions,answers);
+          if (description.length > REQUEST_DESCRIPTION_LIMIT) return fail(400,"VALIDATION_ERROR","planning.tooLong");
           const [current] = await repos.portfolios.planning([project.id], "form", true);
           if (current?.revision !== config.revision) return conflict();
           const result = await create(repos, principal, { kind: "projectId", projectId: project.id }, {

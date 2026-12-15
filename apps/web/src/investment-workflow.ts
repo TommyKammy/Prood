@@ -103,7 +103,7 @@ export function workflowPanel(url: string, snapshot: InvestmentSnapshot, user: U
     busy(true);
     status.textContent = t("auth.loading");
     const res = await apiRequest<InvestmentWorkflowResponse>(url,"PUT",{
-      action,version:data.flow?.version ?? 0,revision: action === "submit" ? snapshot.revision : data.flow?.revision,...fields,
+      action,version:data.flow?.version ?? data.handoffVersion ?? 0,revision: action === "submit" ? snapshot.revision : data.flow?.revision,...fields,
     });
     pending = false;
     busy(false);
@@ -134,6 +134,7 @@ export function workflowPanel(url: string, snapshot: InvestmentSnapshot, user: U
       flow?.adopted ? strong(plan.scenarios.find(s=>s.id === flow.adopted)!.name) : null,
       btn("open",t("inv.compare") + " ↗",()=>open(proposal.revision)));
     root.replaceChildren(title);
+    if (data.handoffVersion) root.append(note(t("wf.handoff")));
     if (flow?.adopted) {
       root.append(row(...tabs.map(key=>{
         const node = btn(key,t(`wf.${key}`),()=>{

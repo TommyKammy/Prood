@@ -1,3 +1,4 @@
+import { showWorkLog } from "./task-pane/work-log.js";
 import { actualSummary } from "./hours.js";
 import type {
   CustomFieldValueDto,
@@ -6,6 +7,7 @@ import type {
   RealtimeChangeEventDto,
   TaskDto,
   TaskMembershipDto,
+  UpdateTaskRequest,
 } from "@prood/contracts";
 import {
   isTaskKind,
@@ -2088,6 +2090,8 @@ export class TaskPaneController {
       this.canWrite ? el("div",{cls:"inv-row task-work-log"},
         el("button",{type:"button", cls:"prood-btn-secondary prood-btn-compact",disabled:fieldsLocked,
           attrs:{"data-work-add":true},text:"+ " + this.t("workLog.add"),on:{click:()=>this.addWork()}}),
+        el("button",{type:"button",cls:"prood-btn-secondary prood-btn-compact",disabled:fieldsLocked,
+          attrs:{"data-work-details":true},text:this.t("workLog.details"),on:{click:()=>this.addWork(true)}}),
         task.actualHours != null && el("small",{cls:"prood-muted",text:this.t("workLog.split",{
           dated:task.loggedHours ?? 0,unknown:Math.round((task.actualHours-(task.loggedHours ?? 0))*100)/100,
         })})) : null,
@@ -2590,7 +2594,7 @@ export class TaskPaneController {
     }
   }
 
-  private addWork() {
+  private addWork(details = false) {
     if (!this.state || this.saving || this.deleted || !this.canWrite || this.logDialog?.open) return;
     if (this.draftDirty) {
       this.error = this.t("workLog.saveFirst");
@@ -2598,6 +2602,15 @@ export class TaskPaneController {
       return;
     }
     const today = this.opts.today?.() ?? new Date().toISOString().slice(0,10);
+    if (details) {
+      const version = this.state.baseVersion;
+      this.logDialog = showWorkLog(this.opts.taskId,version,today,this.t,async entry => {
+        if (this.draftDirty || this.state?.baseVersion !== version) return "planning.conflict";
+        if (await this.save(undefined,entry)) return null;
+        return this.conflictVersion != null ? "planning.conflict" : "workLog.invalid";
+      });
+      return;
+    }
     const date = el("input",{cls:"prood-input",type:"date",val:today,attrs:{max:today,required:true,"data-work-date":true}});
     const hours = el("input",{cls:"prood-input",type:"number",attrs:{min:.01,max:24,step:.01,required:true,"data-work-hours":true}});
     const submit = el("button",{type:"submit",cls:"prood-btn-primary",text:this.t("taskPane.save"),attrs:{"data-work-submit":true}});
@@ -2629,7 +2642,7 @@ export class TaskPaneController {
     hours.focus();
   }
 
-  private async save(complete?: boolean,workLog?: {id:string;date:string;hours:number}): Promise<boolean> {
+  private async save(complete?: boolean,workLog?: UpdateTaskRequest["workLog"]): Promise<boolean> {
     if (!this.state || !this.fields || this.saving || this.deleted) return false;
     if (!this.canWrite) return false;
     const completedAt = complete === undefined ? this.fields.completedAt.value.trim()

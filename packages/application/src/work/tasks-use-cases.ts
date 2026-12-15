@@ -14,6 +14,7 @@ import {
   type UpdateTaskRequest,
 } from "@prood/contracts";
 import {
+  canManageProject,
   canReadProject,
   canWriteProjectTasks,
   canonicalizeIdempotencyPayload,
@@ -123,6 +124,13 @@ export type CreateTaskInTxFn = (
     submittedBy?: UserId;
   },
 ) => Promise<WorkUseCaseResult<TaskResponse>>;
+
+async function workLogDetails(repos: TransactionRepositories, task: TaskRecord, user: UserId, admin: boolean) {
+  const entries = (task.workLogs ?? []).filter(entry => admin || entry.person === user);
+  const ids = new Set(entries.flatMap(entry => [entry.person,...(entry.history ?? []).map(h => h.by)]));
+  const people = await repos.users.findByIds([...ids]);
+  return { entries, names: Object.fromEntries([...people].map(([id,person]) => [id,person.displayName])) };
+}
 
 function validEstimate(value: unknown) {
   return value == null || (typeof value === "number" && Number.isFinite(value) &&
@@ -1402,7 +1410,7 @@ export function createTaskUseCases(
     async getTask(
       actor: AuditActorContext,
       taskRef: string,
-      options?: { workspaceId?: WorkspaceId; includeMemberships?: boolean },
+      options?: { workspaceId?: WorkspaceId; includeMemberships?: boolean; includeWorkLogs?: boolean },
     ): Promise<WorkUseCaseResult<TaskResponse>> {
       return trackedUow.run(async (repos) => {
         const resolvedRef = await resolveTaskRefInTx<TaskResponse>(
@@ -1472,6 +1480,11 @@ export function createTaskUseCases(
           return fail(404, "NOT_FOUND", "error.notFound");
         }
 
+        // Details (including correction reasons) belong to the editor, not the general task DTO.
+        const showLogs = options?.includeWorkLogs && actor.userId && canWriteProjectTasks(role) &&
+          (await evaluateProjectAuthz(repos,actor,effectiveProject,{
+            resourceType:"task",resourceId:task.id,resourceVersion:task.version,action:"write",legacyAllowed:true,
+          })).allowed;
         const [
           issueKey,
           activeNamespace,
@@ -1494,6 +1507,9 @@ export function createTaskUseCases(
           ok: true,
           data: {
             contractVersion: CONTRACT_VERSION,
+            ...(showLogs && actor.userId && {
+              workLogDetails: await workLogDetails(repos,task,actor.userId,canManageProject(role)),
+            }),
             ...(options?.includeMemberships && !task.parentTaskId ? {
               memberships: await placements.listMemberships(repos, actor, effectiveProject,
                 { taskId: task.id, version: task.version }),
@@ -1981,23 +1997,46 @@ export function createTaskUseCases(
         }
         let actualHours = patch.actualHours;
         const entry = patch.workLog;
+        let workLogs: TaskRecord["workLogs"];
         if (entry !== undefined) {
           if (!actor.userId || patch.expectedVersion === undefined ||
               Object.keys(patch).some(key=>key !== "expectedVersion" && key !== "workLog") ||
-              !isPlainObject(entry) || Object.keys(entry).some(key=>!["id","date","hours"].includes(key)) ||
-              typeof entry.id !== "string" || !/^[a-zA-Z0-9_-]{12,64}$/.test(entry.id) ||
-              typeof entry.date !== "string" || !isValidIsoDate(entry.date) ||
-              typeof entry.hours !== "number" || !validEstimate(entry.hours) || entry.hours <= 0 || entry.hours > 24) {
-            return fail(400, "VALIDATION_ERROR", "error.validation");
+              !isPlainObject(entry) || typeof entry.id !== "string" || !/^[a-zA-Z0-9_-]{12,64}$/.test(entry.id)) {
+            return fail(400,"VALIDATION_ERROR","error.validation");
           }
-          const timezone = (await repos.workspaceSettings.findByWorkspaceId(existing.workspaceId))?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE;
-          const dayTotal = logs.filter(l=>l.person === actor.userId && l.date === entry.date)
-            .reduce((sum,l)=>sum+Math.round(l.hours*100),Math.round(entry.hours*100));
-          actualHours = (Math.round((existing.actualHours ?? 0)*100)+Math.round(entry.hours*100))/100;
-          if (logs.some(log=>log.id === entry.id)) return fail(409,"VERSION_CONFLICT","error.versionConflict");
-          if (dayTotal > 2400 || !validEstimate(actualHours) || entry.date > formatDateInTimezone(deps.clock.now(),timezone)) {
+          const prior = logs.find(l => l.id === entry.id);
+          const cancel = entry.action === "cancel";
+          const correcting = cancel || entry.action === "correct";
+          const fields = cancel ? ["id","action","reason"] : correcting ?
+            ["id","action","reason","date","hours"] : ["id","date","hours"];
+          if (Object.keys(entry).some(key => !fields.includes(key)) ||
+              (correcting && (typeof entry.reason !== "string" || !entry.reason.trim() || entry.reason.length > 500))) {
+            return fail(400,"VALIDATION_ERROR","error.validation");
+          }
+          if (correcting && (!prior || (prior.person !== actor.userId && !canManageProject(sourceRole))))
+            return fail(404,"NOT_FOUND","error.notFound");
+          if (patch.expectedVersion !== existing.version || (correcting ? !prior?.hours : !!prior))
+            return fail(409,"VERSION_CONFLICT","error.versionConflict",{currentVersion:existing.version});
+
+          const date = cancel ? prior!.date : entry.date;
+          const hours = cancel ? 0 : entry.hours;
+          if (typeof date !== "string" || !isValidIsoDate(date) || typeof hours !== "number" ||
+              !validEstimate(hours) || (!cancel && hours <= 0) || hours > 24)
             return fail(400,"VALIDATION_ERROR","workLog.invalid");
-          }
+          const person = prior?.person ?? actor.userId;
+          const timezone = (await repos.workspaceSettings.findByWorkspaceId(existing.workspaceId))?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE;
+          const dayTotal = logs.filter(l=>l.id !== entry.id && l.person === person && l.date === date)
+            .reduce((sum,l)=>sum+Math.round(l.hours*100),Math.round(hours*100));
+          // Only adjust the dated part. Legacy undated time must not be reassigned or lost.
+          actualHours = (Math.round((existing.actualHours ?? 0)*100) - Math.round((prior?.hours ?? 0)*100) + Math.round(hours*100))/100;
+          const now = deps.clock.now();
+          if (dayTotal > 2400 || !validEstimate(actualHours) || (!cancel && date > formatDateInTimezone(now,timezone)))
+            return fail(400,"VALIDATION_ERROR","workLog.invalid");
+          if (prior) {
+            const change = {by:actor.userId,at:now.toISOString(),reason:entry.reason!.trim(),
+              before:{date:prior.date,hours:prior.hours},after:cancel ? null : {date,hours}};
+            workLogs = logs.map(l => l !== prior ? l : {...prior,date,hours,history:[...(prior.history ?? []),change]});
+          } else workLogs = [...logs,{id:entry.id,date,hours,person}];
         }
         if (
           patch.expectedVersion !== undefined &&
@@ -2249,7 +2288,7 @@ export function createTaskUseCases(
             ? { assigneeId: patch.assigneeId }
             : {}),
           ...(actualHours !== undefined ? { actualHours } : {}),
-          ...(entry && {workLogs: [...logs, {...entry, person:actor.userId!}]}),
+          ...(workLogs && {workLogs}),
           ...(patch.estimateHours !== undefined ? { estimateHours: patch.estimateHours } : {}),
           ...(patch.startOn !== undefined ? { startOn: patch.startOn } : {}),
           ...(patch.dueOn !== undefined ? { dueOn: patch.dueOn } : {}),

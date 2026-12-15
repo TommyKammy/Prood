@@ -1198,6 +1198,9 @@ export class PortfoliosViewController {
           }),
           el("button", { cls: "prood-btn-secondary", text: t("pf.edit"), attrs: { "data-pf-edit": true },
             on: { click: () => void import("./portfolio-editors.js").then(m => m.editPortfolio(selected, this.i18n, () => this.refresh())) } }),
+          this.workspaceRole === "admin" && selected.deletionProtected &&
+            el("button",{cls:"prood-btn-secondary",text:t("wf.recovery"),attrs:{"data-pf-recovery":true},
+              on:{click:()=>void import("./portfolio-editors.js").then(m=>m.recover(selected,this.i18n,()=>this.refresh()))}}),
           this.canArchive(selected) && el("button",{cls:"prood-btn-secondary",text:t("wf.archive"),
             attrs:{"data-pf-archive":true},disabled:this.deletingPortfolio || this.savingProjects,
             on:{click:()=>void this.archivePortfolio(selected,true)}}),

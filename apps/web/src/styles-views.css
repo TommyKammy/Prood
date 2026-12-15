@@ -8187,6 +8187,12 @@ button.prood-portfolios-kpi strong { color: var(--prood-accent); text-decoration
 .shift-rows { overflow:auto; max-height:46dvh; font-size:.875rem; }
 .shift-rows > div { display:grid; gap:.25rem; border-bottom:1px solid var(--prood-border); padding:.65rem 0; overflow-wrap:anywhere; }
 
+.work-history { overflow:auto; overflow-wrap:anywhere; }
+.work-history section { display:grid; gap:.5rem; padding:.75rem 0; border-bottom:1px solid var(--prood-border); }
+.work-history section button { justify-self:start; }
+.work-history summary { cursor:pointer; }
+.work-history textarea { max-width:60%; }
+.work-history footer { flex-wrap:wrap; }
 .work-entry { display:grid; gap:1rem; }
 .work-entry label { justify-content:space-between; }
 .task-work-log { margin:.35rem 0 .8rem; font-size:.875rem; }

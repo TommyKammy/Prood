@@ -44,6 +44,44 @@ test("a deferral ends the proposal and the next decision compares against its fr
       await page.click("[data-investment-notice=decision]");
       await expect(page.locator("[data-flow=defer]")).toBeVisible();
     };
+    const base = server.baseURL + "/?workspace=" + ws.id + "&project=" + project.id;
+    const kpi = page.locator("[data-workbench-kpi=approvals] .prood-home-kpi-value");
+    let outage = true;
+    await page.route("**/investment-queue",route => outage ?
+      route.fulfill({status:503,json:{}}) : route.continue());
+    await page.goto(base+"&view=inbox");
+    await expect(page.locator("[data-investment-retry]")).toBeVisible();
+    await expect(page.locator(".prood-inbox-notifications")).not.toContainText("No inbox items.");
+    await page.goto(base+"&view=home");
+    await expect(page.locator("[data-investment-retry]")).toBeVisible();
+    await expect(kpi).toHaveText("—");
+    // Keep background focus/SSE refreshes offline until the actual retry click.
+    await page.exposeFunction("restoreQueue",()=>{ outage=false; });
+    await page.evaluate(()=>{
+      document.addEventListener("click",event=>{
+        if (event.target instanceof Element && event.target.closest("[data-investment-retry]"))
+          void Reflect.get(window,"restoreQueue")();
+      },true);
+    });
+    await page.click("[data-investment-retry]");
+    await expect(kpi).toHaveText("1");
+    const decision = page.locator("[data-investment-notice=decision]");
+    await decision.click();
+    await expect(page.locator("[data-flow=defer]")).toBeVisible();
+    const link = page.url();
+    await page.reload();
+    await expect(page.locator("[data-flow=defer]")).toBeVisible();
+    await page.click("[data-inv=close]");
+    await expect(page).not.toHaveURL(/investment=/);
+    await expect(decision).toBeFocused();
+    await page.goBack();
+    await expect(page).toHaveURL(/view=inbox/);
+    // Direct links must close in place without going back to Inbox.
+    await page.goto(link);
+    await expect(page.locator("[data-flow=defer]")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page).not.toHaveURL(/investment=/);
+    await expect(page).toHaveURL(/view=home/);
     await open();
     await page.click("[data-flow=defer]");
     await expect(page.locator("[data-flow=reason]")).toBeFocused();
@@ -53,6 +91,7 @@ test("a deferral ends the proposal and the next decision compares against its fr
     await expect(page.locator(".wf-panel")).toContainText("Wait for capacity");
     await expect(page.locator("[data-flow=roadmap]")).toHaveCount(0);
     await page.click("[data-inv=close]");
+    await expect(page).not.toHaveURL(/investment=/);
     await expect(page.locator("[data-investment-notice=decision]")).toHaveCount(0);
     plan.recommended = "3";
     plan.items.push({ ...plan.items[0]!, name: "Training", id: "training", cost: 500000 });

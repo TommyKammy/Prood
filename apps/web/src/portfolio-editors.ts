@@ -6,7 +6,7 @@ import { el } from "./dom.js";
 import type { I18nInstance } from "./i18n/messages.js";
 import { worsened } from "./portfolio-review.js";
 import { modal } from "./planning.js";
-import { getPortfolioRollup, listPortfolios, listProjectMembers, setPortfolioProjects, updatePortfolio } from "./task-api.js";
+import { getPortfolioRollup, listPortfolios, listProjectMembers, updatePortfolio } from "./task-api.js";
 import type { PersonalSync } from "./workspace/personal-sync.js";
 
 type Row = PortfolioProjectRollupDto;
@@ -38,6 +38,28 @@ function editor(title: string, i18n: I18nInstance, changed: () => void) {
     body.append(form);
   }
   return { ...ui, fail, bind };
+}
+
+export async function recover(p:PortfolioDto,i18n:I18nInstance,changed:()=>void) {
+  const {t} = i18n;
+  const ui = editor(t("wf.recovery")+" · "+p.name,i18n,changed);
+  const url = "/api/v1/workspaces/"+p.workspaceId+"/portfolios/"+p.id+"/investment-recovery";
+  ui.status.textContent = t("auth.loading");
+  const result = await apiRequest<import("@prood/contracts").InvestmentRecoveryResponse>(url);
+  if (!ui.dialog.open) return;
+  if (!result.ok) return ui.fail(result.status);
+  ui.status.textContent = t(result.data.pending.length ? "wf.recoveryHelp" : "wf.noRecovery");
+  for (const item of result.data.pending) {
+    const button = action(t("wf.withdraw"));
+    button.onclick = ev => {
+      if (!window.confirm(item.quarter+"\n"+t("wf.recoveryHelp"))) ev.preventDefault();
+    };
+    ui.bind(el("form",{cls:"inv-row"},item.quarter,button),async () => {
+      const res = await apiRequest(url,"PUT",{...item,action:"withdraw"});
+      if (res.ok) window.dispatchEvent(new Event("prood:investment-change"));
+      return res;
+    });
+  }
 }
 
 export async function editPortfolio(p: PortfolioDto, i18n: I18nInstance, changed: () => void) {
@@ -90,15 +112,13 @@ export async function membership(project: ProjectDto, i18n: I18nInstance) {
   });
   form.append(action(t("pf.save")));
   bind(form, async () => {
-    for (const entry of controls) {
-      const { p, check } = entry;
-      if (p.projectIds.includes(project.id) === check.checked) continue;
+    const changes = controls.flatMap(({p,check}) => {
+      if (p.projectIds.includes(project.id) === check.checked) return [];
       const projectIds = check.checked ? [...p.projectIds, project.id] : p.projectIds.filter(id => id !== project.id);
-      const result = await setPortfolioProjects(project.workspaceId, p.id, { projectIds, expectedVersion: p.version });
-      if (!result.ok) return result;
-      entry.p = result.data.portfolio;
-    }
-    return { ok: true };
+      return [{portfolioId:p.id,projectIds,expectedVersion:p.version}];
+    });
+    if (!changes.length) return {ok:true};
+    return apiRequest("/api/v1/workspaces/"+project.workspaceId+"/portfolio-memberships","PUT",{changes});
   });
 }
 

@@ -1,5 +1,6 @@
+import { pendingSources } from "./investments.js";
 import {
-  CONTRACT_VERSION,
+  type InvestmentFlow, CONTRACT_VERSION,
   type CloneProjectRequest,
   type CreateProjectRequest,
   type DeleteProjectResponse,
@@ -1426,6 +1427,13 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           });
         }
 
+        const flows = await repos.portfolios.investmentFlows(project.workspaceId,{ pending:true }) as InvestmentFlow[];
+        for (const flow of flows) {
+          if ((flow.stage === "review" || flow.stage === "decision") &&
+              (await pendingSources(repos,flow)).has(project.id)) {
+            return fail(409,"CONFLICT","wf.projectPending");
+          }
+        }
         const nowIso = deps.clock.now().toISOString();
         const updated = await repos.projects.update(project.id, {
           deletedAt: nowIso,

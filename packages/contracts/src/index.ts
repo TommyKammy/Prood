@@ -762,7 +762,18 @@ export interface TaskMembershipDto {
   canEdit: boolean;
 }
 
+export interface TaskWorkEntry {
+  id: string;
+  person: UserId;
+  date: string;
+  /** Zero marks a cancellation. The previous value remains in the history. */
+  hours: number;
+  history?: { by: UserId; at: string; reason: string; before: { date:string; hours:number };
+    after: { date:string; hours:number } | null }[];
+}
+
 export interface TaskResponse {
+  workLogDetails?: { entries: TaskWorkEntry[]; names: Record<string,string> };
   memberships?: TaskMembershipDto[];
   contractVersion: typeof CONTRACT_VERSION;
   task: TaskDto;
@@ -873,7 +884,9 @@ export interface UpdateTaskRequest {
   sectionId?: SectionId | null;
   cycleId?: CycleId | null;
   assigneeId?: UserId | null;
-  workLog?: { id: string; date: string; hours: number };
+  workLog?: { id: string; date: string; hours: number; action?: never; reason?: never }
+    | { id: string; action: "correct"; date: string; hours: number; reason: string }
+    | { id: string; action: "cancel"; reason: string };
   actualHours?: number | null;
   estimateHours?: number | null;
   startOn?: string | null;

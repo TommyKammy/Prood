@@ -110,6 +110,44 @@ test("weekly highlights stay in the draft, link to the original task and exclude
   } finally { await server.close(); }
 });
 
+test("request length counts labels and separators and resets when the branch changes",async ({page})=>{
+  const server = await startE2EServer();
+  try {
+    const {jar,project,url} = await setup(server);
+    const base = "/api/v1/projects/"+project.id;
+    const {data:{field}} = await api<CustomFieldDefinitionResponse>(server.baseURL,base+"/custom-fields",{
+      jar,method:"POST",json:{name:"Category",fieldType:"single_select",options:[{label:"Copy"},{label:"Art"}]},
+    });
+    await login(page,server.baseURL);
+    await page.goto(url+"&view=list");
+    await page.click("[data-project-actions="+project.id+"]");
+    await page.click("[data-header-request-form]");
+    await page.fill("[data-plan-input=name]","Studio");
+    await page.selectOption("[data-plan-input=field]",field.id);
+    for (let i=0;i<10;i++) {
+      await page.click("[data-plan-action=addQuestion]");
+      await page.locator("[data-plan-input=question]").last().fill("Question "+i);
+    }
+    await page.click("[data-plan-action=form]");
+    await expect(page.locator("[data-plan-action=stop]")).toBeVisible();
+    await page.goto(url+"&view=home");
+    await page.click("[data-home-request]");
+    await page.fill("[data-plan-input=title]","Review");
+    const type = page.locator("[data-plan-input=requestType]");
+    await type.selectOption("Copy");
+    const description = page.locator("[data-plan-input=description]");
+    await description.fill("x".repeat(4000));
+    for (let i=0;i<10;i++) await page.locator("[data-plan-input=answer]").nth(i).fill("y".repeat(400));
+    await expect(page.locator("[data-request-length]")).toContainText("131");
+    await page.click("[data-plan-action=request]");
+    await expect(description).toBeFocused();
+    await type.selectOption("Art");
+    await expect(page.locator("[data-request-length]")).toContainText("4000");
+    await page.click("[data-plan-action=request]");
+    await expect(page.locator("[data-plan-action=request]")).toHaveCount(0);
+  } finally { await server.close(); }
+});
+
 test("request options are public labels only, routes are fixed and submissions are idempotent", async ({ page }) => {
   const server = await startE2EServer();
   try {
