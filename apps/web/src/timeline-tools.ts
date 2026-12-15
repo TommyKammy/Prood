@@ -115,7 +115,7 @@ export function renderTimelineTools(
         attrs: { "aria-label": t("taskPane.title"), "data-timeline-new-title": true },
       });
       const section = el("select", { cls: "prood-select", attrs: { "aria-label": t("taskPane.section") } },
-        el("option", { val: "", text: t("sections.noSection") }),
+        el("option", { val: "", text: opts.unsectioned?.name || t("sections.noSection") }),
         ...(opts.sections ?? []).map(item => el("option", {
           val: item.id, text: item.name, selected: opts.filters?.section === item.id,
         })));

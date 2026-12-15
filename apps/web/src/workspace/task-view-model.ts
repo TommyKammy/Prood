@@ -205,6 +205,7 @@ export function groupTasksForView(
   i18n: I18nInstance,
   asOfDate?: string,
   workspaceTimezone?: string | null,
+  unsectionedGroup?: ProjectSectionDto,
 ): TaskViewGroup[] {
   const { t } = i18n;
   const sorted = sortTasksForView(tasks, project, layout.sortBy, layout.sortDir);
@@ -247,12 +248,16 @@ export function groupTasksForView(
       orderedSections.length === 0 ||
       layout.showEmptyGroups
     ) {
-      groups.push({
+      const next = unsectionedGroup?.version
+        ? orderedSections.findIndex(section => section.sortOrder > unsectionedGroup.sortOrder ||
+            (section.sortOrder === unsectionedGroup.sortOrder && section.id > unsectionedGroup.id))
+        : -1;
+      groups.splice(next < 0 ? groups.length : next, 0, {
         key: "none",
         sectionId: null,
         statusId: null,
         section: null,
-        label: t("sections.noSection"),
+        label: unsectionedGroup?.name || t("sections.noSection"),
         tasks: unsectioned,
       });
     }

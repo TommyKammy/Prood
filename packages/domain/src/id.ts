@@ -92,6 +92,13 @@ export type AiProposalId = EntityId<"aip">;
 export type TaskApprovalReassignmentId = EntityId<"ara">;
 export type ApprovalDelegationId = EntityId<"adg">;
 export type SectionId = EntityId<"sec">;
+
+/** Reserve the project's ULID in the section namespace for its unassigned group.
+ * The row holds only the heading and position. Its tasks keep sectionId = null.
+ */
+export function unsectionedGroupId(projectId: ProjectId): SectionId {
+  return `sec_${projectId.slice(4)}`;
+}
 export type TaskTemplateId = EntityId<"ttm">;
 export type ProjectTemplateId = EntityId<"ptm">;
 export type TaskRecurrenceId = EntityId<"rcr">;

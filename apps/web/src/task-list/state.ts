@@ -43,6 +43,7 @@ export interface TaskListViewOptions {
   selectedTaskId?: TaskPublicId | null;
   revealTaskId?: TaskPublicId;
   sections?: ProjectSectionDto[];
+  unsectioned?: ProjectSectionDto;
   customFields?: CustomFieldDefinitionDto[];
   sectionsLoadError?: string;
   layout?: ProjectViewLayoutDto;
@@ -404,10 +405,10 @@ export function renderTaskProgressBar(
   extraCls?: string,
 ): HTMLElement {
   const clamped = Math.min(100, Math.max(0, Math.round(progress)));
-  const fill = el("div", { cls: "prood-progress-fill" });
+  const fill = el("span", { cls: "prood-progress-fill" });
   fill.style.width = `${clamped}%`;
   return el(
-    "div",
+    "span",
     {
       cls: extraCls ? `prood-progress-wrap ${extraCls}` : "prood-progress-wrap",
       attrs: {
@@ -418,7 +419,7 @@ export function renderTaskProgressBar(
         "data-task-progress": String(clamped),
       },
     },
-    el("div", { cls: "prood-progress-track" }, fill),
+    el("span", { cls: "prood-progress-track" }, fill),
     el("span", { cls: "prood-progress-label", text: `${clamped}%` }),
   );
 }

@@ -947,6 +947,8 @@ export interface ProjectSectionListResponse {
   contractVersion: typeof CONTRACT_VERSION;
   projectId: ProjectId;
   sections: ProjectSectionDto[];
+  /** Presentation metadata only. Never use this ID for task assignment. */
+  unsectioned?: ProjectSectionDto;
 }
 
 export interface ProjectSectionResponse {

@@ -22,6 +22,8 @@ export function buildSectionHeaderRow(params: {
   project: ProjectDto;
   group: TaskViewGroup;
   sections: readonly ProjectSectionDto[];
+  movableSections: readonly ProjectSectionDto[];
+  unsectioned?: ProjectSectionDto;
   state: ListViewLocalState;
   colSpan: number;
   collapseKey: string;
@@ -38,6 +40,8 @@ export function buildSectionHeaderRow(params: {
     project,
     group,
     sections,
+    movableSections,
+    unsectioned,
     state,
     colSpan,
     collapseKey,
@@ -51,7 +55,7 @@ export function buildSectionHeaderRow(params: {
     rerenderContainer,
   } = params;
 
-  const sec = group.section;
+  const sec = group.section ?? unsectioned;
   const collapseBtn = el("button", {
     type: "button",
     cls: "prood-section-toggle",
@@ -79,8 +83,8 @@ export function buildSectionHeaderRow(params: {
     const renameInput = el("input", {
       type: "text",
       cls: "prood-input prood-input-compact",
-      val: state.sectionRenameDrafts.get(sec.id) ?? sec.name,
-      attrs: { "data-section-rename-input": sec.id, maxlength: "80" },
+      val: state.sectionRenameDrafts.get(sec.id) ?? group.label,
+      attrs: { "data-section-rename-input": group.key, maxlength: "80" },
       on: {
         input: () => {
           state.sectionRenameDrafts.set(sec.id, renameInput.value);
@@ -99,7 +103,7 @@ export function buildSectionHeaderRow(params: {
     renameInput.addEventListener("blur", event => {
       const form = renameInput.form;
       if (!form || (event.relatedTarget instanceof Node && form.contains(event.relatedTarget))) return;
-      if (form.isConnected && state.renamingSectionId === sec.id && !submitting && renameInput.value.trim() && renameInput.value.trim() !== sec.name) {
+      if (form.isConnected && state.renamingSectionId === sec.id && !submitting && renameInput.value.trim() && renameInput.value.trim() !== group.label) {
         form.requestSubmit();
       }
     });
@@ -111,13 +115,13 @@ export function buildSectionHeaderRow(params: {
       "form",
       {
         cls: "prood-inline-form",
-        attrs: { "data-section-rename-form": sec.id },
+        attrs: { "data-section-rename-form": group.key },
         on: {
           submit: (event) => {
             event.preventDefault();
             if (submitting) return;
             const name = renameInput.value.trim();
-            if (!name || name === sec.name) {
+            if (!name || name === group.label) {
               state.sectionRenameDrafts.delete(sec.id);
               state.renamingSectionId = null;
               rerenderContainer();
@@ -182,12 +186,12 @@ export function buildSectionHeaderRow(params: {
           {
             cls: "prood-section-menu",
             id: "section-menu-" + sec.id,
-            attrs: { popover: "auto", "data-section-menu": sec.id, role: "group", "aria-label": group.label },
+            attrs: { popover: "auto", "data-section-menu": group.key, role: "group", "aria-label": group.label },
           },
           el("button", {
             type: "button",
             cls: "prood-popover-item",
-            attrs: { "data-section-rename": sec.id },
+            attrs: { "data-section-rename": group.key },
             text: t("sections.rename"),
             on: {
               click: () => {
@@ -199,14 +203,14 @@ export function buildSectionHeaderRow(params: {
           el("button", {
             type: "button",
             cls: "prood-popover-item",
-            attrs: { "data-section-move-up": sec.id },
+            attrs: { "data-section-move-up": group.key },
             disabled:
-              computeSectionReorderNeighbors(sections, sec.id, "up") === null,
+              computeSectionReorderNeighbors(movableSections, sec.id, "up") === null,
             text: t("board.card.moveUp"),
             on: {
               click: () => {
                 const neighbors = computeSectionReorderNeighbors(
-                  sections,
+                  movableSections,
                   sec.id,
                   "up",
                 );
@@ -223,14 +227,14 @@ export function buildSectionHeaderRow(params: {
           el("button", {
             type: "button",
             cls: "prood-popover-item",
-            attrs: { "data-section-move-down": sec.id },
+            attrs: { "data-section-move-down": group.key },
             disabled:
-              computeSectionReorderNeighbors(sections, sec.id, "down") === null,
+              computeSectionReorderNeighbors(movableSections, sec.id, "down") === null,
             text: t("board.card.moveDown"),
             on: {
               click: () => {
                 const neighbors = computeSectionReorderNeighbors(
-                  sections,
+                  movableSections,
                   sec.id,
                   "down",
                 );
@@ -244,10 +248,10 @@ export function buildSectionHeaderRow(params: {
               },
             },
           }),
-          el("button", {
+          group.section && el("button", {
             type: "button",
             cls: "prood-popover-item is-danger",
-            attrs: { "data-section-delete": sec.id },
+            attrs: { "data-section-delete": group.key },
             text: t("sections.delete"),
             on: {
               click: () => {
@@ -268,8 +272,8 @@ export function buildSectionHeaderRow(params: {
       cls: "prood-section-toggle",
       text: "⋯",
       attrs: {
-        "data-section-actions": sec.id, popovertarget: menu.id, "aria-expanded": "false",
-        "aria-label": t("sections.actions", { name: sec.name }), title: t("sections.actions", { name: sec.name }),
+        "data-section-actions": group.key, popovertarget: menu.id, "aria-expanded": "false",
+        "aria-label": t("sections.actions", { name: group.label }), title: t("sections.actions", { name: group.label }),
       },
     });
     actions = trigger;
@@ -343,7 +347,7 @@ export function buildSectionHeaderRow(params: {
       },
       el("option", {
         val: "",
-        text: t("sections.noSection"),
+        text: unsectioned?.name || t("sections.noSection"),
         selected: activeFallback === "",
       }),
       ...fallbackSections.map((other) =>
@@ -414,7 +418,7 @@ export function buildSectionHeaderRow(params: {
     "tr",
     {
       cls: "prood-list-section-row",
-      attrs: { "data-section-header": group.key },
+      attrs: { "data-section-header": group.key, "data-section-order-id": sec?.id },
     },
     el(
       "td",
@@ -427,7 +431,7 @@ export function buildSectionHeaderRow(params: {
           { cls: "prood-section-header-left" },
           canWrite && sec && !sectionsBlocked ? el("span", {
             cls: "prood-list-grip", text: "⠿",
-            attrs: { "data-section-grip": sec.id, draggable: "true", title: t("sections.drag") },
+            attrs: { "data-section-grip": group.key, draggable: "true", title: t("sections.drag") },
           }) : null,
           collapseBtn,
           titleEl,
@@ -562,7 +566,8 @@ export function bindSectionDrag(
     marker = null;
   };
   table.addEventListener("dragstart", event => {
-    const id = (event.target as HTMLElement).dataset.sectionGrip;
+    const grip = (event.target as HTMLElement).closest("[data-section-grip]");
+    const id = grip?.closest<HTMLElement>("[data-section-header]")?.dataset.sectionOrderId;
     if (!id) return;
     source = ordered.find(section => section.id === id);
     if (!source) return;
@@ -577,13 +582,13 @@ export function bindSectionDrag(
     if (!source) return;
     event.stopPropagation();
     const body = (event.target as Element).closest("tbody");
-    const target = body?.dataset.listGroup;
+    const header = body?.querySelector<HTMLElement>("[data-section-header]");
+    const target = header?.dataset.sectionOrderId;
     const others = ordered.filter(section => section !== source);
     const index = others.findIndex(section => section.id === target);
     clear();
-    if (!body || index < 0) return;
+    if (!body || !header || index < 0) return;
     event.preventDefault();
-    const header = body.querySelector<HTMLElement>("[data-section-header]")!;
     const rect = header.getBoundingClientRect();
     const before = event.clientY < rect.top + rect.height / 2;
     marker = before ? header : body.lastElementChild as HTMLElement;

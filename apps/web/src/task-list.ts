@@ -109,6 +109,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   const { t, formatTaskCount } = i18n;
   const canWrite = canWriteProject(project);
   const sections = opts.sections ?? [];
+  const unsectionedLabel = opts.unsectioned?.name || t("sections.noSection");
   const state = getListState(project, opts.tasks);
   // Keep the exact moves reflected in these rows. A preceding save may
   // finish while the user drags the same row a second time.
@@ -116,7 +117,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   const tasks = projectPendingMoves(opts.tasks, state.pendingMoves);
   const sectionIdSet = new Set(sections.map((sec) => sec.id));
   for (const id of [...state.latestSectionVersions.keys()]) {
-    if (!sectionIdSet.has(id)) {
+    if (id !== opts.unsectioned?.id && !sectionIdSet.has(id)) {
       state.latestSectionVersions.delete(id);
     }
   }
@@ -366,7 +367,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     const sectionSelect = sections.length ? el("select", {
       cls: "prood-select", attrs: { "data-create-section": true, "aria-label": t("filter.section") },
       on: { change: () => { state.createSection = sectionSelect!.value as ProjectSectionDto["id"] || null; } },
-    }, el("option", { val: "", text: t("sections.noSection") }),
+    }, el("option", { val: "", text: unsectionedLabel }),
       ...sections.map(sec => el("option", { val: sec.id, text: sec.name, selected: state.createSection === sec.id })),
     ) : null;
     if (state.createSection && !sectionIdSet.has(state.createSection)) state.createSection = null;
@@ -603,7 +604,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     rows.push(item);
     bySection.set(key, rows);
   }
-  if (tasks.length === 0 && sections.length === 0 && !placements.length) {
+  if (tasks.length === 0 && sections.length === 0 && !opts.unsectioned?.version && !placements.length) {
     opts.onVisibleTaskIdsChange?.([]);
     container.appendChild(
       el(
@@ -648,6 +649,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     i18n,
     opts.asOfDate || opts.filters?.asOfDate,
     opts.workspaceTimezone,
+    opts.unsectioned,
   ).filter((group) => !placements.length || layout.groupBy !== "section" ||
     layout.showEmptyGroups || group.tasks.length || bySection.has(group.key));
   // A child opened from the details pane can be inside a collapsed branch.
@@ -804,7 +806,11 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     ? id => selectRow(id, false, '[data-task-row="' + id + '"]')
     : null, moves);
   const allowManualDnd = canWrite && layout.sortBy === "manual" && !sectionsBlocked;
-  const showSectionChrome = sections.length > 0 || layout.groupBy !== "section";
+  const showSectionChrome = sections.length > 0 || !!opts.unsectioned || layout.groupBy !== "section";
+  // Only visible section headers participate in keyboard and pointer moves.
+  const movableSections = layout.groupBy === "section"
+    ? groups.flatMap(group => group.section ?? opts.unsectioned ?? [])
+    : [];
 
   const isParentExpanded = (taskId: TaskPublicId): boolean =>
     layout.subtasksExpanded
@@ -1103,7 +1109,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           },
           text:
             (task.sectionId && sectionById.get(task.sectionId)?.name) ||
-            t("sections.noSection"),
+            unsectionedLabel,
         })
       : null;
 
@@ -1112,31 +1118,20 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     const statusLabel = effectivelyCompleted
       ? t("filter.completionCompleted") + (showStage ? " · " + stage : "") : stage;
     function statusTrigger() {
-      return el(
-        "span",
-        { cls: "prood-inline-cell-inner" },
-        el("span", { cls: "prood-status-dot", attrs: { "aria-hidden": "true" } }),
-        el("span", { text: statusLabel }),
-        el(
-          "button",
-          {
-            type: "button",
-            cls: "prood-icon-btn prood-cell-edit-btn",
-            attrs: {
-              "data-inline-edit-status": task.id,
-              "aria-label": t("list.editStatus"),
-              title: t("list.editStatus"),
-            },
-            on: {
-              click: () => {
-                clearEditModes(state);
-                state.editingStatusTaskId = task.id;
-                rerenderContainer();
-              },
-            },
-          },
-        ),
-      );
+      return el("button", {
+        type: "button",
+        cls: "prood-list-edit-value prood-inline-cell-inner",
+        attrs: {
+          "data-inline-edit-status": task.id,
+          "aria-label": t("list.editStatus") + ": " + statusLabel,
+          title: t("list.editStatus"),
+        },
+        on: { click: () => {
+          clearEditModes(state);
+          state.editingStatusTaskId = task.id;
+          rerenderContainer();
+        } },
+      }, el("span", { cls: "prood-status-dot", attrs: { "aria-hidden": "true" } }), el("span", { text: statusLabel }));
     }
     let statusCellContent: string | HTMLElement = statusLabel;
     if (canWrite && state.editingStatusTaskId === task.id) {
@@ -1298,30 +1293,20 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       : null;
 
     function startTrigger() {
-      return el(
-        "span",
-        { cls: "prood-inline-cell-inner" },
-        el("span", { text: task.startOn ?? "—" }),
-        el(
-          "button",
-          {
-            type: "button",
-            cls: "prood-icon-btn prood-cell-edit-btn",
-            attrs: {
-              "data-inline-edit-start": task.id,
-              "aria-label": t("list.editStart"),
-              title: t("list.editStart"),
-            },
-            on: {
-              click: () => {
-                clearEditModes(state);
-                state.editingStartTaskId = task.id;
-                rerenderContainer();
-              },
-            },
-          },
-        ),
-      );
+      return el("button", {
+        type: "button",
+        cls: "prood-list-edit-value prood-inline-cell-inner",
+        attrs: {
+          "data-inline-edit-start": task.id,
+          "aria-label": t("list.editStart") + ": " + (task.startOn ?? "—"),
+          title: t("list.editStart"),
+        },
+        on: { click: () => {
+          clearEditModes(state);
+          state.editingStartTaskId = task.id;
+          rerenderContainer();
+        } },
+      }, el("span", { text: task.startOn ?? "—" }));
     }
     let startCellContent: string | HTMLElement = task.startOn ?? "—";
     if (canWrite && state.editingStartTaskId === task.id) {
@@ -1507,32 +1492,21 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       const barEl = effectivelyCompleted
         ? el("span", { text: "—", attrs: { title: t("complete.progress", { value: progress }) } })
         : renderTaskProgressBar(progress);
-      return canWrite
-        ? el(
-            "span",
-            { cls: "prood-inline-cell-inner" },
-            barEl,
-            el(
-              "button",
-              {
-                type: "button",
-                cls: "prood-icon-btn prood-cell-edit-btn",
-                attrs: {
-                  "data-inline-edit-progress": task.id,
-                  "aria-label": t("list.editProgress"),
-                  title: t("list.editProgress"),
-                },
-                on: {
-                  click: () => {
-                    clearEditModes(state);
-                    state.editingProgressTaskId = task.id;
-                    rerenderContainer();
-                  },
-                },
-              },
-            ),
-          )
-        : barEl;
+      if (!canWrite) return barEl;
+      return el("button", {
+        type: "button",
+        cls: "prood-list-edit-value prood-inline-cell-inner",
+        attrs: {
+          "data-inline-edit-progress": task.id,
+          "aria-label": t("list.editProgress") + ": " + t("complete.progress", { value: progress }),
+          title: t("list.editProgress"),
+        },
+        on: { click: () => {
+          clearEditModes(state);
+          state.editingProgressTaskId = task.id;
+          rerenderContainer();
+        } },
+      }, barEl);
     }
     let progressCellContent: HTMLElement | null = null;
     if (showProgressColumn) {
@@ -1752,7 +1726,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         const gutter = (event.target as Element).closest("[data-list-gutter]");
         if (!gutter && !event.shiftKey && !event.metaKey && !event.ctrlKey) return;
         const control = (event.target as Element).closest("a,button,input,select,textarea,[contenteditable]");
-        if (control && !control.matches(".prood-list-edit-value, .prood-cell-edit-btn")) return;
+        if (control && !control.matches(".prood-list-edit-value")) return;
         event.preventDefault();
         event.stopImmediatePropagation();
         selectRow(task.id, event.shiftKey, `[data-task-row="${task.id}"]`);
@@ -1860,7 +1834,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     const sectionName = layout.groupBy !== "section" && item.sectionId
       ? sectionById.get(item.sectionId)?.name : null;
     const values: Record<ListDataColumnId, string> = {
-      section: sectionName ?? t("sections.noSection"),
+      section: sectionName ?? unsectionedLabel,
       status: t(item.completed ? "dashboard.completion.completed" : "dashboard.completion.open"),
       assignee: item.assigneeDisplayName ?? item.assigneeId ?? t("taskPane.unassigned"),
       dueOn: item.dueOn ?? "—", startOn: item.startOn ?? "—", progress: "—",
@@ -1917,6 +1891,8 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         project,
         group,
         sections,
+        movableSections,
+        unsectioned: layout.groupBy === "section" ? opts.unsectioned : undefined,
         state,
         colSpan,
         collapseKey,
@@ -2098,7 +2074,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   );
 
   if (canWrite && !sectionsBlocked && layout.groupBy === "section") {
-    bindSectionDrag(table, project, sections, runMutation, () => opts.onRefresh?.());
+    bindSectionDrag(table, project, movableSections, runMutation, () => opts.onRefresh?.());
   }
   if (allowManualDnd) {
     const holdRows = () => {

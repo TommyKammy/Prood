@@ -14,6 +14,7 @@ import {
   createProject,
   createTask,
   createWorkspace,
+  getTask,
   startE2EServer,
   toggleSidebarTheme,
   type CookieJar,
@@ -1182,6 +1183,50 @@ test("List keeps one workspace frame and aligned headings across themes and widt
   }
 });
 
+test("List renames and moves the unassigned group without reassigning its tasks", async () => {
+  const target = await createProject(server, adminJar, workspaceId, "Section heading", "workspace");
+  const section = await api<{ section: { id: string } }>(server.baseURL,
+    `/api/v1/projects/${target.id}/sections`, { method: "POST", jar: adminJar, json: { name: "Plan" } });
+  const plan = section.data.section.id;
+  const task = await createTask(server, adminJar, target.id, { title: "Unassigned" });
+  const page = await adminContext.newPage();
+  try {
+    await trackPage(page);
+    await page.goto(`${server.baseURL}/?workspace=${workspaceId}&project=${target.id}&view=list`);
+    const header = page.locator('[data-section-name="none"]');
+    const names = page.locator("[data-section-name]");
+    await header.click();
+    const input = page.locator('[data-section-rename-input="none"]');
+    await input.fill("受信トレイ");
+    await input.press("Enter");
+    await expect(names).toHaveText(["Plan", "受信トレイ"]);
+    await page.locator('[data-section-actions="none"]').click();
+    await expect(page.locator('[data-section-delete="none"]')).toHaveCount(0);
+    await page.locator('[data-section-move-up="none"]').click();
+    await expect(names).toHaveText(["受信トレイ", "Plan"]);
+    await page.reload();
+    await expect(names).toHaveText(["受信トレイ", "Plan"]);
+    const body = page.locator('[data-list-group="none"]');
+    await expect(body.locator(`[data-task-row="${task.id}"]`)).toBeVisible();
+    await body.locator("[data-section-quick-open]").click();
+    const quick = body.locator("[data-section-quick-add]");
+    await quick.fill("Inbox addition");
+    await quick.press("Enter");
+    await expect(body.locator("[data-inline-edit-title]")).toHaveText(["Unassigned", "Inbox addition"]);
+    await page.keyboard.press("Escape");
+    const saved = page.waitForResponse(res => res.url().endsWith("/reorder") && res.url().includes("/sections/"));
+    await page.locator('[data-section-grip="none"]').dragTo(page.locator(`[data-section-header="${plan}"]`),
+      { targetPosition: { x: 80, y: 28 } });
+    expect((await saved).ok()).toBe(true);
+    await page.reload();
+    await expect(names).toHaveText(["Plan", "受信トレイ"]);
+    await expect(body.locator("[data-inline-edit-title]")).toHaveText(["Unassigned", "Inbox addition"]);
+    expect((await getTask(server, adminJar, task.id)).task).toMatchObject({ sectionId: null, version: task.version });
+  } finally {
+    await page.close();
+  }
+});
+
 test("List keeps compact row actions stable, places the caret and returns focus to the originating cell", async () => {
   const target = await createProject(server, adminJar, workspaceId, "Row interactions", "workspace");
   const prefix = "設計👩‍💻";
@@ -1198,8 +1243,6 @@ test("List keeps compact row actions stable, places the caret and returns focus 
     const title = row.locator("[data-inline-edit-title]");
     const input = row.locator("[data-inline-title-input]");
     const status = row.locator("[data-inline-edit-status]");
-    const pencils = () => row.locator(".prood-cell-edit-btn").evaluateAll(buttons =>
-      buttons.filter(button => getComputedStyle(button).opacity === "1").length);
     await expect(title).toHaveText(name);
     for (const width of [1309, 1440]) {
       await page.setViewportSize({ width, height: 800 });
@@ -1218,9 +1261,12 @@ test("List keeps compact row actions stable, places the caret and returns focus 
       await expect(actions).toHaveCSS("opacity", "0");
       await title.hover();
       await expect(actions).toHaveCSS("opacity", "1");
-      expect(await pencils()).toBe(0);
-      await row.locator("[data-task-status]").hover();
-      expect(await pencils()).toBe(1);
+      await expect(row.locator(".prood-cell-edit-btn")).toHaveCount(0);
+      for (const field of ["status", "start", "progress"]) {
+        const button = row.locator(`[data-inline-edit-${field}]`);
+        await button.hover();
+        expect(await button.evaluate(el => getComputedStyle(el, "::before").content)).toBe("none");
+      }
       await expect(status).toHaveCSS("opacity", "1");
       expect(Math.abs((await title.boundingBox())!.x - x)).toBeLessThanOrEqual(1);
       expect(Math.abs((await row.boundingBox())!.height - height)).toBeLessThanOrEqual(1);

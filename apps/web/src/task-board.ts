@@ -64,6 +64,7 @@ export interface BoardViewOptions {
   workspaceTimezone?: string | null;
   selectedTaskId: TaskPublicId | null;
   sections?: ProjectSectionDto[];
+  unsectioned?: ProjectSectionDto;
   sectionsLoadError?: string;
   layout?: ProjectViewLayoutDto;
   onLayoutChange?: (layout: ProjectViewLayoutDto) => void;
@@ -815,7 +816,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
                   },
                   el("option", {
                     val: "none",
-                    text: t("sections.noSection"),
+                    text: opts.unsectioned?.name || t("sections.noSection"),
                     selected: task.sectionId === null,
                   }),
                   ...sections.map((sec) =>
@@ -1102,6 +1103,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
         i18n,
         opts.asOfDate,
         opts.workspaceTimezone,
+        opts.unsectioned,
       );
       for (const group of groups) {
         const linked = links.filter(item => (sections.some(s => s.id === item.sectionId) ? item.sectionId : null) === group.sectionId);

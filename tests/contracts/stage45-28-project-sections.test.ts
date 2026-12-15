@@ -1139,6 +1139,51 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
     expect(tIn2After.data.task.sectionId).toBeNull();
   });
 
+  it("persists the unassigned heading independently of task assignment and checks stale edits", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h.app, "heading@example.com", "Admin");
+    const viewer = await signUpUser(h.app, "heading-viewer@example.com", "Viewer");
+    const ws = await createWorkspace(h, admin, "Heading WS");
+    await addWorkspaceMember(h, ws, viewer.userId, "viewer");
+    const project = await createProject(h, admin.jar, ws, "Headings");
+    const path = `/api/v1/projects/${project}/sections`;
+    const list = async () => (await api<ProjectSectionListResponse>(h, admin.jar, "GET", path)).data;
+    const real = (await api<ProjectSectionResponse>(h, admin.jar, "POST", path, { name: "Plan" })).data.section;
+    const initial = (await list()).unsectioned!;
+    expect(initial.version).toBe(0);
+    const heading = `${path}/${initial.id}`;
+    const edit = { name: "Incoming", expectedVersion: 0 };
+    expect((await api(h, viewer.jar, "PATCH", heading, edit)).status).toBe(403);
+    expect((await api(h, admin.jar, "POST", heading + "/reorder", {
+      expectedVersion: 0, afterSectionId: real.id,
+    })).status).toBe(200);
+    const moved = (await list()).unsectioned!;
+    expect(moved.sortOrder < real.sortOrder).toBe(true);
+    expect((await api(h, admin.jar, "PATCH", heading, edit)).status).toBe(409);
+    expect((await api(h, admin.jar, "PATCH", heading, { ...edit, expectedVersion: moved.version })).status).toBe(200);
+    expect((await api(h, admin.jar, "POST", heading + "/reorder", {
+      expectedVersion: moved.version, beforeSectionId: real.id,
+    })).status).toBe(409);
+    expect((await api(h, admin.jar, "POST", `/api/v1/projects/${project}/tasks`, {
+      title: "Invalid assignment", sectionId: initial.id,
+    })).status).toBe(400);
+    expect((await api(h, admin.jar, "DELETE", heading, {})).status).toBe(404);
+    const saved = await list();
+    expect(saved.sections.map(s => s.id)).toEqual([real.id]);
+    expect(saved.unsectioned).toMatchObject({ name: "Incoming", sortOrder: moved.sortOrder });
+
+    // Moving an ordinary section past the untouched group also establishes its position.
+    const second = await createProject(h, admin.jar, ws, "Another");
+    const other = `/api/v1/projects/${second}/sections`;
+    const first = (await api<ProjectSectionResponse>(h, admin.jar, "POST", other, { name: "Plan" })).data.section;
+    const group = (await api<ProjectSectionListResponse>(h, admin.jar, "GET", other)).data.unsectioned!;
+    expect((await api(h, admin.jar, "POST", `${other}/${first.id}/reorder`, {
+      expectedVersion: first.version, beforeSectionId: group.id,
+    })).status).toBe(200);
+    const ordered = (await api<ProjectSectionListResponse>(h, admin.jar, "GET", other)).data;
+    expect(ordered.unsectioned!.sortOrder < ordered.sections[0]!.sortOrder).toBe(true);
+  });
+
   it("integrates sectionId across task create/update/copy/move/start_task, task filters, and atomic reorderTask (including empty sections & rebalance)", async () => {
     const h = await createHarness();
     const owner = await signUpUser(h.app, "sec-tasks@example.com", "Owner");

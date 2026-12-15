@@ -21,6 +21,7 @@ import {
   needsRebalance,
   normalizeIdempotencyKey,
   normalizeProjectSectionName,
+  unsectionedGroupId,
   type AuditActorContext,
   type ProjectId,
   type SectionId,
@@ -91,6 +92,22 @@ function parseSectionAnchorIds(
     beforeSectionId: beforeSectionId as SectionId | null,
     afterSectionId: afterSectionId as SectionId | null,
   };
+}
+
+// The unassigned group participates in ordering, but is never a task destination.
+// Its first edit materializes just the heading, under the same project lock as section writes.
+async function sectionLayout(repos: TransactionRepositories, project: ProjectRecord) {
+  const ordered = await repos.sections.listByProject(project.id, { includeUnsectioned: true });
+  const id = unsectionedGroupId(project.id);
+  const saved = ordered.find(section => section.id === id);
+  const last = ordered.at(-1)?.sortOrder ?? null;
+  const unsectioned: ProjectSectionRecord = saved ?? {
+    id, projectId: project.id, workspaceId: project.workspaceId,
+    name: "", version: 0, createdBy: null, deletedAt: null,
+    createdAt: project.createdAt, updatedAt: project.createdAt,
+    sortOrder: generateSortOrderBetween(last, null) ?? `${last}V`,
+  };
+  return { ordered, unsectioned };
 }
 
 function toProjectSectionDto(record: ProjectSectionRecord): ProjectSectionDto {
@@ -292,7 +309,7 @@ export function createSectionUseCases(runtime: WorkRuntime) {
         if (!readAuthz.allowed) {
           return { deniedProject: project, result: fail<ProjectSectionListResponse>(404, "NOT_FOUND", "error.notFound") };
         }
-        const sections = await repos.sections.listByProject(projectId);
+        const { ordered, unsectioned } = await sectionLayout(repos, project);
         return {
           deniedProject: null as ProjectRecord | null,
           result: {
@@ -300,7 +317,8 @@ export function createSectionUseCases(runtime: WorkRuntime) {
             data: {
               contractVersion: CONTRACT_VERSION,
               projectId,
-              sections: sections.map(toProjectSectionDto),
+              sections: ordered.filter(s => s.id !== unsectioned.id).map(toProjectSectionDto),
+              unsectioned: toProjectSectionDto(unsectioned),
             },
           },
         };
@@ -430,8 +448,9 @@ export function createSectionUseCases(runtime: WorkRuntime) {
               }
             }
 
-            const existingSections = await repos.sections.listByProject(projectId);
-            if (existingSections.length >= MAX_PROJECT_SECTIONS) {
+            const existingSections = await repos.sections.listByProject(projectId, { includeUnsectioned: true });
+            const headingId = unsectionedGroupId(projectId);
+            if (existingSections.filter(s => s.id !== headingId).length >= MAX_PROJECT_SECTIONS) {
               return fail(409, "CONFLICT", "error.conflict");
             }
 
@@ -583,7 +602,7 @@ export function createSectionUseCases(runtime: WorkRuntime) {
       if (
         typeof input.expectedVersion !== "number" ||
         !Number.isSafeInteger(input.expectedVersion) ||
-        input.expectedVersion < 1
+        input.expectedVersion < (sectionId === unsectionedGroupId(projectId) ? 0 : 1)
       ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
@@ -607,7 +626,9 @@ export function createSectionUseCases(runtime: WorkRuntime) {
         }
         const project = locked.project;
 
-        const existing = await repos.sections.findById(sectionId as SectionId);
+        const existing = sectionId === unsectionedGroupId(projectId)
+          ? (await sectionLayout(repos, project)).unsectioned
+          : await repos.sections.findById(sectionId);
         if (!existing || existing.projectId !== projectId) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
@@ -618,11 +639,14 @@ export function createSectionUseCases(runtime: WorkRuntime) {
         }
 
         const nowIso = deps.clock.now().toISOString();
-        const updated = await repos.sections.update(existing.id, {
-          name,
-          expectedVersion: input.expectedVersion,
-          updatedAt: nowIso,
-        });
+        const updated = existing.version === 0
+          ? await repos.sections.create({
+              id: existing.id, workspaceId: project.workspaceId, projectId, name,
+              sortOrder: existing.sortOrder, createdAt: nowIso, createdBy: actor.userId,
+            })
+          : await repos.sections.update(existing.id, {
+              name, expectedVersion: input.expectedVersion, updatedAt: nowIso,
+            });
         if (!updated) {
           const current = await repos.sections.findById(existing.id);
           if (current && current.projectId === projectId) {
@@ -714,7 +738,7 @@ export function createSectionUseCases(runtime: WorkRuntime) {
         input.expectedVersion !== undefined &&
         (typeof input.expectedVersion !== "number" ||
           !Number.isSafeInteger(input.expectedVersion) ||
-          input.expectedVersion < 1)
+          input.expectedVersion < (sectionId === unsectionedGroupId(projectId) ? 0 : 1))
       ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
@@ -734,7 +758,12 @@ export function createSectionUseCases(runtime: WorkRuntime) {
         }
         const project = locked.project;
 
-        const allSections = await repos.sections.listByProject(projectId);
+        const { ordered: allSections, unsectioned } = await sectionLayout(repos, project);
+        const newAnchor = unsectioned.version === 0 &&
+          (beforeSectionId === unsectioned.id || afterSectionId === unsectioned.id);
+        if (newAnchor || (sectionId === unsectioned.id && unsectioned.version === 0)) {
+          allSections.push(unsectioned);
+        }
         const byId = new Map(allSections.map((s) => [s.id, s]));
         const existing = byId.get(sectionId as SectionId);
         if (!existing) {
@@ -775,13 +804,19 @@ export function createSectionUseCases(runtime: WorkRuntime) {
         }
 
         const nowIso = deps.clock.now().toISOString();
-        const nextSortOrder = placement.equalBoundaryKeys
+        // A real section can also be dragged past the virtual last group.
+        if (newAnchor) {
+          await repos.sections.create({
+            id: unsectioned.id, workspaceId: project.workspaceId, projectId, name: "",
+            sortOrder: unsectioned.sortOrder, createdBy: actor.userId, createdAt: nowIso,
+          });
+        }
+        let targetKey = placement.equalBoundaryKeys
           ? null
           : generateSortOrderBetween(placement.beforeKey, placement.afterKey);
         let rebalanced = false;
-        let updated: ProjectSectionRecord | null = null;
 
-        if (nextSortOrder === null || needsRebalance(nextSortOrder)) {
+        if (targetKey === null || needsRebalance(targetKey)) {
           rebalanced = true;
           const reordered = [
             ...others.slice(0, placement.insertAt),
@@ -790,33 +825,24 @@ export function createSectionUseCases(runtime: WorkRuntime) {
           ];
           const freshKeys = generateInitialSortOrders(reordered.length);
           const otherUpdates: Array<{ id: SectionId; sortOrder: string }> = [];
-          let targetKey = existing.sortOrder;
+          targetKey = freshKeys[placement.insertAt]!;
           for (let idx = 0; idx < reordered.length; idx += 1) {
             const item = reordered[idx]!;
             const key = freshKeys[idx]!;
-            if (item.id === existing.id) {
-              targetKey = key;
-            } else {
+            if (item.id !== existing.id) {
               otherUpdates.push({ id: item.id, sortOrder: key });
             }
           }
           if (otherUpdates.length > 0) {
             await repos.sections.bulkUpdateSortOrders(otherUpdates, nowIso);
           }
-          updated = await repos.sections.updateSortOrder(
-            existing.id,
-            targetKey,
-            nowIso,
-            input.expectedVersion,
-          );
-        } else {
-          updated = await repos.sections.updateSortOrder(
-            existing.id,
-            nextSortOrder,
-            nowIso,
-            input.expectedVersion,
-          );
         }
+        const updated = existing.version === 0
+          ? await repos.sections.create({
+              id: existing.id, workspaceId: project.workspaceId, projectId, name: "",
+              sortOrder: targetKey, createdBy: actor.userId, createdAt: nowIso,
+            })
+          : await repos.sections.updateSortOrder(existing.id, targetKey, nowIso, input.expectedVersion);
 
         if (!updated) {
           const current = await repos.sections.findById(existing.id);

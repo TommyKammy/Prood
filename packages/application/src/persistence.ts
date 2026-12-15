@@ -1343,7 +1343,7 @@ export interface ProjectStatusRepository {
 }
 
 export interface ProjectSectionRepository {
-  listByProject(projectId: ProjectId): Promise<ProjectSectionRecord[]>;
+  listByProject(projectId: ProjectId, options?: { includeUnsectioned: boolean }): Promise<ProjectSectionRecord[]>;
   findById(id: SectionId): Promise<ProjectSectionRecord | null>;
   countActiveByProject(projectId: ProjectId): Promise<number>;
   create(input: CreateProjectSectionInput): Promise<ProjectSectionRecord>;

@@ -21,6 +21,7 @@ export interface ScheduleViewOptions {
   tasks: readonly TaskDto[];
   placements?: readonly TaskPlacementDto[];
   sections?: ProjectSectionDto[];
+  unsectioned?: ProjectSectionDto;
   customFields?: CustomFieldDefinitionDto[];
   timelinePreferenceKey?: string;
   selectedTaskId?: TaskPublicId | null;
@@ -166,7 +167,8 @@ export function renderTimelineView(options: ScheduleViewOptions): HTMLElement {
       if (!section) return;
       const expectedVersion = section.version;
       function move(direction: "up" | "down") {
-        const neighbors = computeSectionReorderNeighbors(sections, id, direction);
+        const order = options.unsectioned?.version ? [...sections, options.unsectioned] : sections;
+        const neighbors = computeSectionReorderNeighbors(order, id, direction);
         return neighbors ? () => reorderProjectSection(options.project.id, id, { ...neighbors, expectedVersion }) : undefined;
       }
       return {
@@ -190,7 +192,8 @@ export function renderTimelineView(options: ScheduleViewOptions): HTMLElement {
       ? sectionControl(options) : undefined,
     getTimelineGroups: (move, sortBy, tasks) => groupTasksForView(
       move ? projectPendingMoves([...tasks], new Set([move])) : tasks,
-      options.project, options.sections ?? [], { ...normalizeViewLayout(), sortBy }, options.i18n,
+      options.project, sections, { ...normalizeViewLayout(), sortBy }, options.i18n,
+      undefined, options.workspaceTimezone, options.unsectioned,
     ),
     onReorder: options.sectionsLoadError ? undefined : async (id, placement) => {
       const result = await reorderTask(id, placement);

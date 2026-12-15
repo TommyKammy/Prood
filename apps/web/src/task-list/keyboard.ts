@@ -2,7 +2,7 @@ import type { TaskPublicId } from "@prood/domain";
 import { isImeComposing } from "../ime.js";
 import type { ListViewLocalState } from "./state.js";
 
-const editButton = ".prood-list-edit-value, .prood-cell-edit-btn";
+const editButton = ".prood-list-edit-value";
 
 interface ListNavigation {
   container: HTMLElement;

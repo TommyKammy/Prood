@@ -578,7 +578,7 @@ export function buildBulkActionBar(params: {
   t: I18nInstance["t"];
   visibleTaskIds: TaskPublicId[];
   selectAll: () => void;
-  opts: Pick<TaskListViewOptions, "onRefresh" | "feedback">;
+  opts: Pick<TaskListViewOptions, "onRefresh" | "feedback" | "unsectioned">;
   runMutation: RunListMutation;
   rerenderContainer: (selector?: string) => void;
 }): HTMLElement {
@@ -717,7 +717,7 @@ export function buildBulkActionBar(params: {
       },
     },
     el("option", { val: "__prompt__", text: t("bulk.setSection") }),
-    el("option", { val: "none", text: t("sections.noSection") }),
+    el("option", { val: "none", text: opts.unsectioned?.name || t("sections.noSection") }),
     ...sections.map((s) => el("option", { val: s.id, text: s.name })),
   );
 

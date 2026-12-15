@@ -131,6 +131,7 @@ export function renderFilterBar(
     | "i18n"
     | "filters"
     | "sections"
+    | "unsectioned"
     | "customFields"
     | "onFiltersChange"
     | "onResetFilters"
@@ -239,7 +240,7 @@ export function renderFilterBar(
               .split(",")
               .map((token) =>
                 token === "none"
-                  ? t("sections.noSection")
+                  ? opts.unsectioned?.name || t("sections.noSection")
                   : (sections.find((item) => item.id === token)?.name ?? token),
               )
               .join(", "),
@@ -267,7 +268,7 @@ export function renderFilterBar(
       ),
       el("option", {
         val: "none",
-        text: t("sections.noSection"),
+        text: opts.unsectioned?.name || t("sections.noSection"),
         selected: currentSection === "none",
       }),
       extraSection,
@@ -587,6 +588,7 @@ export function renderActiveFilterChips(
     | "i18n"
     | "filters"
     | "sections"
+    | "unsectioned"
     | "customFields"
     | "onFiltersChange"
   >,
@@ -616,7 +618,7 @@ export function renderActiveFilterChips(
       .split(",")
       .map((token) =>
         token === "none"
-          ? t("sections.noSection")
+          ? opts.unsectioned?.name || t("sections.noSection")
           : ((opts.sections ?? []).find((s) => s.id === token)?.name ?? token),
       )
       .join(", ");

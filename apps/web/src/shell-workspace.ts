@@ -230,6 +230,7 @@ export class ShellWorkspaceRuntime {
   private lastAppliedAsOfDate = "";
   private visibleTaskIds: TaskPublicId[] | null = null;
   private sections: ProjectSectionDto[] = [];
+  private unsectioned?: ProjectSectionDto;
   private customFields: CustomFieldDefinitionDto[] = [];
   private sectionsLoadedFor: ProjectId | null = null;
   private sectionsLoadError = "";
@@ -1488,6 +1489,7 @@ export class ShellWorkspaceRuntime {
               workspaceTimezone: this.workspaceSettings?.timezone ?? "UTC",
               selectedTaskId: this.activeTaskId,
               sections: this.sections,
+              unsectioned: this.unsectioned,
               sectionsLoadError: this.sectionsLoadError,
               layout: this.activeViewLayout,
               onLayoutChange: (layout) => void this.handleViewLayoutChange(layout),
@@ -1529,6 +1531,7 @@ export class ShellWorkspaceRuntime {
               project: activeProject,
               tasks: this.tasks,
               sections: this.sections,
+              unsectioned: this.unsectioned,
               sectionsLoadError: this.sectionsLoadError,
               workspaceTimezone: this.workspaceSettings?.timezone ?? "UTC",
               canWrite: canWriteProject(activeProject),
@@ -1641,6 +1644,7 @@ export class ShellWorkspaceRuntime {
               workspaceTimezone: this.workspaceSettings?.timezone,
               selectedTaskId: this.activeTaskId,
               sections: this.sections,
+              unsectioned: this.unsectioned,
               sectionsLoadError: this.sectionsLoadError,
               layout: this.activeViewLayout,
               onLayoutChange: (layout) => void this.handleViewLayoutChange(layout),
@@ -2536,6 +2540,7 @@ export class ShellWorkspaceRuntime {
         this.sectionCache.set(pid, sorted);
         if (pid === this.sectionsLoadedFor || pid === this.activeProjectId) {
           this.sections = sorted;
+          this.unsectioned = res.data.unsectioned;
           this.sectionsLoadedFor = pid;
         }
         return sorted;
@@ -3261,6 +3266,7 @@ export class ShellWorkspaceRuntime {
     this.renameViewTabDraft = "";
     this.renameViewTabIconDraft = "";
     this.sections = [];
+    this.unsectioned = undefined;
     this.customFields = [];
     this.sectionsLoadedFor = null;
     this.sectionsLoadError = "";
@@ -3448,6 +3454,7 @@ export class ShellWorkspaceRuntime {
     this.lastAppliedAsOfDate = "";
     this.visibleTaskIds = null;
     this.sections = [];
+    this.unsectioned = undefined;
     this.customFields = [];
     this.sectionsLoadedFor = null;
     this.sectionsLoadError = "";
@@ -3859,6 +3866,7 @@ export class ShellWorkspaceRuntime {
     if (this.isCurrentSectionLoad(projectId, sectionToken)) {
       if (sectionsRes.ok && Array.isArray(sectionsRes.data?.sections)) {
         this.sections = this.sortProjectSections(sectionsRes.data.sections);
+        this.unsectioned = sectionsRes.data.unsectioned;
         this.sectionsLoadedFor = projectId;
         this.sectionsLoadError = "";
         this.sectionCache.set(projectId, this.sections);
@@ -3866,6 +3874,7 @@ export class ShellWorkspaceRuntime {
       } else {
         if (this.sectionsLoadedFor !== projectId) {
           this.sections = [];
+          this.unsectioned = undefined;
         }
         this.sectionsLoadError =
           !sectionsRes.ok && sectionsRes.status !== 404

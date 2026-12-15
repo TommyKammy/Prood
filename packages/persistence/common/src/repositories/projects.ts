@@ -36,6 +36,7 @@ import type {
 } from "@prood/contracts";
 import {
   isProjectViewKind,
+  unsectionedGroupId,
   isTaskDueFilter,
   sanitizeProjectViewLayout,
   TASK_COMPLETION_FILTERS,
@@ -940,7 +941,7 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
   };
 
   const sections: ProjectSectionRepository = {
-    async listByProject(projectId: ProjectId): Promise<ProjectSectionRecord[]> {
+    async listByProject(projectId, options): Promise<ProjectSectionRecord[]> {
       const rows = await runQuery(
         () =>
           executor
@@ -954,7 +955,10 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
         mapError,
         assertActive,
       );
-      return rows.map(toProjectSectionRecord);
+      const sections = rows.map(toProjectSectionRecord);
+      if (options?.includeUnsectioned) return sections;
+      const headingId = unsectionedGroupId(projectId);
+      return sections.filter(section => section.id !== headingId);
     },
 
     async findById(id: SectionId): Promise<ProjectSectionRecord | null> {
@@ -969,7 +973,9 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
         mapError,
         assertActive,
       );
-      return row ? toProjectSectionRecord(row) : null;
+      // Assignment, fallback and deletion lookups must only resolve ordinary sections.
+      if (!row || row.id === unsectionedGroupId(row.project_id as ProjectId)) return null;
+      return toProjectSectionRecord(row);
     },
 
     async countActiveByProject(projectId: ProjectId): Promise<number> {
@@ -978,6 +984,7 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
           executor
             .selectFrom("project_sections")
             .select(sql<number>`count(*)`.as("cnt"))
+            .where("id", "!=", unsectionedGroupId(projectId))
             .where("project_id", "=", projectId)
             .where("deleted_at", "is", null)
             .executeTakeFirst(),

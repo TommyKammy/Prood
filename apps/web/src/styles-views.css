@@ -5849,7 +5849,7 @@ dialog.prood-invite-dialog::backdrop {
 .prood-leading-controls .prood-complete-btn { grid-column: 3; }
 
 /* Repeated list actions keep their native labelled buttons without per-row SVG trees. */
-.prood-list-panel :is(.prood-cell-edit-btn, .prood-list-subtask-add, .prood-list-open)::before {
+.prood-list-panel :is(.prood-list-subtask-add, .prood-list-open)::before {
   content: "";
   display: block;
   width: 14px;
@@ -5863,9 +5863,6 @@ dialog.prood-invite-dialog::backdrop {
 }
 .prood-list-panel .prood-list-subtask-add::before {
   clip-path: polygon(45% 14%, 55% 14%, 55% 45%, 86% 45%, 86% 55%, 55% 55%, 55% 86%, 45% 86%, 45% 55%, 14% 55%, 14% 45%, 45% 45%);
-}
-.prood-list-panel .prood-cell-edit-btn::before {
-  clip-path: polygon(evenodd, 20% 80%, 20% 62%, 72% 10%, 90% 28%, 38% 80%, 20% 80%, 30% 70%, 34% 70%, 76% 28%, 72% 24%, 30% 66%, 30% 70%);
 }
 .prood-list-panel .prood-list-grip { text-align: center; align-content: center; }
 .prood-list-panel [data-task-row]:not([draggable]) .prood-list-grip { cursor: pointer; }
@@ -6380,10 +6377,6 @@ body:has(.prood-task-pane:not([hidden], .is-expanded)) .prood-list-space {
   gap: 0.35rem;
 }
 
-.prood-cell-edit-btn {
-  opacity: 1;
-}
-
 .prood-col-title {
   min-width: 190px;
 }
@@ -6415,19 +6408,14 @@ body:has(.prood-task-pane:not([hidden], .is-expanded)) .prood-list-space {
 
 @media (hover: hover) {
   /* Avoid clipping thousands of invisible icons during hit testing. */
-  .prood-list-panel .prood-inline-cell:not(:hover, :focus-within) .prood-cell-edit-btn::before,
   .prood-list-panel tr:not(:hover, :focus-within) :is(.prood-list-subtask-add, .prood-list-open)::before {
     content: none;
   }
-  .prood-table tbody tr .prood-cell-edit-btn,
   .prood-table tbody tr .prood-row-actions,
   .prood-table tbody tr .prood-id-cell .prood-copy-btn {
     opacity: 0;
   }
 
-  .prood-table tbody .prood-inline-cell:hover .prood-cell-edit-btn,
-  .prood-table tbody .prood-inline-cell:focus-within .prood-cell-edit-btn,
-  .prood-table tbody tr .prood-cell-edit-btn:focus-visible,
   .prood-table tbody tr:hover .prood-row-actions,
   .prood-table tbody tr:focus-within .prood-row-actions,
   .prood-table tbody tr:hover .prood-id-cell .prood-copy-btn,
@@ -6582,6 +6570,7 @@ dialog.prood-shortcuts-dialog::backdrop {
 }
 
 .prood-progress-fill {
+  display: block;
   height: 100%;
   background: var(--prood-accent);
   border-radius: 999px;
