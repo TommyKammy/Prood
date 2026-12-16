@@ -165,9 +165,11 @@ test("mobile completion targets are reachable, compact and usable with reduced m
     await expect(checks).toHaveCount(4);
     await expect(checks.nth(2)).toBeInViewport({ ratio: 1 });
     const check = page.locator(`[data-task-complete-toggle="${task.id}"]`);
-    const hit = await check.boundingBox();
-    expect(hit!.width).toBeGreaterThanOrEqual(44);
-    expect(hit!.height).toBeGreaterThanOrEqual(44);
+    // A list refresh can detach the button between locator resolution and measurement.
+    await expect.poll(async () => {
+      const hit = await check.boundingBox();
+      return hit ? Math.min(hit.width, hit.height) : 0;
+    }, { message: "The completion target must be at least 44 × 44 CSS pixels" }).toBeGreaterThanOrEqual(44);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     await check.click();
     await expect(check).toHaveAttribute("aria-pressed", "true");

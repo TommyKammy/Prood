@@ -56,15 +56,25 @@ export function planner(opts: WorkbenchViewOptions, tasks: TaskDto[], today: str
     select.onchange = () => change(select.value);
     return select;
   }
-  function editor(open: boolean, toggle: (value: boolean) => void) {
+  function editor(open: boolean, toggle: (value: boolean) => void, drafts: Map<string, string>) {
     // A quick edit may redraw the panel before the native toggle event runs.
     const saveEditor = () => { toggle(panel.open); save(); };
     const rows = [...plan.groups, null].map((group, i) => {
+      // A late project response can rebuild the panel between input and Enter.
+      // Keep edits local to this My Tasks view and follow the section across moves.
+      const key = group?.id ?? "new";
       const name = el("input", { cls: "prood-input", disabled: busy, attrs: { maxlength: 60,
-        "aria-label": group?.name ?? t("planner.new"), placeholder: t("planner.new"), value: group?.name ?? "" } });
+        "data-plan-name": key, "aria-label": group?.name ?? t("planner.new"), placeholder: t("planner.new"),
+        value: drafts.get(key) ?? group?.name ?? "" } });
+      name.oninput = () => {
+        toggle(panel.open);
+        if (name.value === (group?.name ?? "")) drafts.delete(key);
+        else drafts.set(key, name.value);
+      };
       const update = () => {
         const value = name.value.trim();
         if (!value) return name.focus();
+        drafts.delete(key);
         if (group) group.name = value;
         else plan.groups.push({ id: Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-"), name: value, tasks: [] });
         saveEditor();
@@ -85,6 +95,7 @@ export function planner(opts: WorkbenchViewOptions, tasks: TaskDto[], today: str
           attrs: { "aria-label": t("planner.down") + " " + group.name }, on: { click: () => move(1) } }),
         group && el("button", { text: "×", disabled: busy, attrs: { "aria-label": t("personal.remove") + " " + group.name },
           on: { click: () => {
+            drafts.delete(key);
             plan.groups.splice(i, 1);
             if (plan.rule?.target === group.id) { plan.rule = null; plan.applied = []; }
             saveEditor();

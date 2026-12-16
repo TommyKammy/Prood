@@ -97,6 +97,7 @@ export class MyTasksList {
   private sort: Sort = "due";
   private month = "";
   private managing = false;
+  private readonly sectionDrafts = new Map<string, string>();
   private asOfDate = "";
   private dragged?: string;
   private draft: {
@@ -426,7 +427,9 @@ export class MyTasksList {
         } } });
     }
     nodes.push(controls);
-    if (this.group === "personal") nodes.push(plan.editor(this.managing, value => { this.managing = value; }));
+    if (this.group === "personal") {
+      nodes.push(plan.editor(this.managing, value => { this.managing = value; }, this.sectionDrafts));
+    }
     // An assignment or access change can remove a row while the user types.
     // Keep the local form for copying, with no way to submit it against a stale row.
     if (missing && this.draft) nodes.push(this.detachedDraft(t));

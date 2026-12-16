@@ -139,17 +139,34 @@ async function verifyTouchDrag(browser: Browser, width: number) {
     if (width > 760) await page.locator("[data-sidebar-toggle]").tap();
     const picker = page.locator(width === 375 ? "[data-mobile-menu]" : '[data-sidebar-rail-open="projects"]');
     await picker.tap();
-    const rows = page.locator('[data-order-scope="projects"] [data-project-id]');
+    const selector = '[data-order-scope="projects"] [data-project-id]';
+    const rows = page.locator(selector);
+    await expect(rows.locator(".prood-project-name")).toHaveText(["First", "Second", "Third"]);
     await expect(rows.last()).toBeVisible();
-    const start = (await rows.last().locator(":scope > :first-child").boundingBox())!;
-    const end = (await rows.first().boundingBox())!;
     // Synthetic DOM events don't trigger the browser's implicit touch capture.
     const cdp = await page.context().newCDPSession(page);
-    const from = start.y + start.height / 2;
+    // A sidebar refresh can replace every row. Read both points in one browser frame.
+    const points = await page.waitForFunction(selector => {
+      const rows = document.querySelectorAll(selector);
+      const source = rows[2];
+      const target = rows[0];
+      if (rows.length !== 3 || !source?.firstElementChild || !target) return null;
+      const icon = source.firstElementChild.getBoundingClientRect();
+      const x = icon.x + icon.width / 2;
+      const from = icon.y + icon.height / 2;
+      const to = target.getBoundingClientRect().y + 5;
+      if (!icon.width || !icon.height || !source.contains(document.elementFromPoint(x, from)) ||
+          !target.contains(document.elementFromPoint(x, to))) return null;
+      return { x, from, to };
+    }, selector, { timeout: 15_000 });
+    const coordinates = await points.jsonValue();
+    await points.dispose();
+    if (!coordinates) throw new Error("Missing project drag coordinates");
+    const { x, from, to } = coordinates;
     for (let i = 0; i <= 8; i++) {
       await cdp.send("Input.dispatchTouchEvent", {
         type: i === 0 ? "touchStart" : "touchMove",
-        touchPoints: [{ x: start.x + start.width / 2, y: from + (end.y + 5 - from) * i / 8 }],
+        touchPoints: [{ x, y: from + (to - from) * i / 8 }],
       });
     }
     await expect(page.locator('[data-insert="before"] .prood-project-name')).toHaveText("First");
