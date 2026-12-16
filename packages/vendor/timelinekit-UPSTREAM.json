@@ -1,28 +1,26 @@
 {
   "repository": "https://github.com/TommyKammy/TimelineKit.git",
-  "commit": "5a525a7df22327793e9afc1e1b7ed2a373a11b04",
+  "commit": "3f7c15a593d22217716cafae9a62a413466e5c82",
   "syncedAt": "2026-12-16",
   "license": "MIT",
-  "packedWith": {
-    "node": "v26.13.0",
-    "pnpm": "10.34.9"
-  },
   "packages": [
     {
       "name": "@timelinekit/core",
-      "version": "0.3.0-rc.1",
-      "tarball": "timelinekit-core-0.3.0-rc.1.tgz",
-      "bytes": 135551,
-      "sha256": "bed70fd33930fca16c7802412d6cd9789958bcdc0d6c866b70f9058ceb9223be"
+      "version": "0.3.0",
+      "tarball": "timelinekit-core-0.3.0.tgz",
+      "bytes": 136028,
+      "sha256": "97779de93a000d3252dd1b78069667a7f2c0fb5c5eb41807e4cc04638b33e53f"
     },
     {
       "name": "@timelinekit/element",
-      "version": "0.3.0-rc.1",
-      "tarball": "timelinekit-element-0.3.0-rc.1.tgz",
-      "bytes": 86007,
-      "sha256": "e382642dffc85067d3f3a20fb19f81703b8e6471619c368b7b1367334f2db568"
+      "version": "0.3.0",
+      "tarball": "timelinekit-element-0.3.0.tgz",
+      "bytes": 85888,
+      "sha256": "cf52e76883590194e1da67990e0b24c7aac57343725606c5244b654f418dfffd"
     }
   ],
   "localPatches": [],
-  "sourceState": "TimelineKit M5-4 release candidate. Core and element sources match the pinned commit. Only package versions were set to 0.3.0-rc.1 before pnpm pack. Verified byte-for-byte by rebuilding the pinned source."
+  "sourceState": "Unmodified GitHub Release assets, verified against SHA256SUMS.",
+  "tag": "v0.3.0",
+  "release": "https://github.com/TommyKammy/TimelineKit/releases/tag/v0.3.0"
 }

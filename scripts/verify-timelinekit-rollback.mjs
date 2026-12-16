@@ -27,6 +27,9 @@ function inspect(root) {
   const lock = readFileSync(join(root, "pnpm-lock.yaml"), "utf8");
   const version = source.packages[0].version;
   const installed = join(root, "packages/features/task-timeline/node_modules/@timelinekit");
+  const web = join(root, "apps/web");
+  const outputs = Object.entries(read(join(web, "dist/metafile.json")).outputs);
+  const chunks = new Map();
   for (const name of ["core", "element"]) {
     const pkg = source.packages.find(p => p.name === "@timelinekit/" + name);
     assert.equal(pkg.version, version);
@@ -38,21 +41,22 @@ function inspect(root) {
     const manifest = read(join(installed, name, "package.json"));
     assert.equal(manifest.version, version);
     if (name === "element") assert.equal(manifest.dependencies["@timelinekit/core"], version);
+    const paths = outputs.filter(([path, output]) => path.endsWith(".js") &&
+      Object.keys(output.inputs).some(input => input.includes(pkg.tarball + "/")));
+    assert.ok(paths.length, "Rebuild the web client with " + pkg.tarball);
+    for (const [path] of paths) {
+      chunks.set(path.slice("dist".length), hash(readFileSync(join(web, path))));
+    }
   }
-  const web = join(root, "apps/web");
-  const chunks = Object.entries(read(join(web, "dist/metafile.json")).outputs)
-    .filter(([path, output]) => path.endsWith(".js") && Object.keys(output.inputs)
-      .some(input => input.includes("timelinekit-element-" + version + ".tgz/")));
-  assert.ok(chunks.length, "Rebuild the web client with the pinned tarballs");
   return {
     version, server: join(root, "apps/server/dist/index.js"),
-    chunks: new Map(chunks.map(([path]) => [path.slice("dist".length), hash(readFileSync(join(web, path)))])),
+    chunks,
   };
 }
 
 const old = inspect(realpathSync(previousPath));
-const rc = inspect(resolve(import.meta.dirname, ".."));
-assert.notEqual(old.version, rc.version);
+const current = inspect(resolve(import.meta.dirname, ".."));
+assert.notEqual(old.version, current.version);
 const probe = createServer();
 probe.listen(0, "127.0.0.1");
 await once(probe, "listening");
@@ -69,7 +73,7 @@ const env = {
     : { DATABASE_URL: url, PROOD_PG_SCHEMA: schema }),
 };
 const email = "timeline-rollback@example.com", password = randomBytes(18).toString("hex");
-const messages = ["before upgrade", "RC投稿", "切戻し後の投稿"];
+const messages = ["更新前の投稿", "更新後の投稿", "切戻し後の投稿", "再適用後の投稿"];
 let browser, created = false, workspace, project, task;
 
 async function exercise(build, step, token) {
@@ -117,16 +121,21 @@ async function exercise(build, step, token) {
     }
     for (const body of messages.slice(0, step))
       await expect(timeline.getByText(body, { exact: true })).toHaveCount(1);
-    if (step < messages.length) {
-      await field.fill(messages[step]);
-      await timeline.locator("[part~=submit-button]").click();
-      await expect(field).toHaveValue("");
-      await expect(timeline.getByText(messages[step], { exact: true })).toHaveCount(1);
+    await expect(timeline.locator("[part~=comment]")).toHaveCount(step);
+    await field.fill(messages[step]);
+    await timeline.locator("[part~=submit-button]").click();
+    await expect(field).toHaveValue("");
+    await expect(timeline.getByText(messages[step], { exact: true })).toHaveCount(1);
+    await expect(timeline.locator("[part~=comment]")).toHaveCount(step + 1);
+    if (step === messages.length - 1) {
+      await page.reload();
+      await expect(timeline.locator("[part~=comment]")).toHaveCount(messages.length);
+      for (const body of messages)
+        await expect(timeline.getByText(body, { exact: true })).toHaveCount(1);
     }
-    await expect(timeline.locator("[part~=comment]")).toHaveCount(Math.min(step + 1, messages.length));
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ driver, step, version: build.version, loaded: [...loaded.keys()],
-      previousComments: step, posted: step < messages.length, browser: browser.version() }));
+      previousComments: step, posted: true, verifiedComments: step + 1, browser: browser.version() }));
   } finally {
     clearTimeout(timeout);
     try {
@@ -149,7 +158,7 @@ try {
     { cwd: dir, env, encoding: "utf8", timeout: 30000 });
   const { token } = JSON.parse(output.trim().split("\n").at(-1));
   browser = await chromium.launch({ channel: "chrome" });
-  for (const [step, build] of [old, rc, old, rc].entries()) await exercise(build, step, token);
+  for (const [step, build] of [old, current, old, current].entries()) await exercise(build, step, token);
 } finally {
   try { await browser?.close(); }
   finally {

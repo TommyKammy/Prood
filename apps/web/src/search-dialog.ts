@@ -487,7 +487,7 @@ export class SearchPaletteController {
     this.filter = "all";
     this.items = [];
     this.activeIndex = -1;
-    this.resultsList.innerHTML = "";
+    this.resultsList.replaceChildren();
     this.statusEl.textContent = "";
     this.syncLabels();
     if (this.element.open) {
@@ -635,7 +635,7 @@ export class SearchPaletteController {
     const { t } = i18n;
     const projectNameById = new Map(projects.map((p) => [p.id, p.name]));
 
-    this.resultsList.innerHTML = "";
+    this.resultsList.replaceChildren();
     this.items.forEach((entry, index) => {
       const projectName = entry.projectId
         ? projectNameById.get(entry.projectId)

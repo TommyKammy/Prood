@@ -961,7 +961,7 @@ export class ShellWorkspaceRuntime {
       this.host.appendChild(this.inviteDialog.element);
     }
 
-    root.innerHTML = "";
+    root.replaceChildren();
 
     const isMultiWorkspace = memberships.length > 1;
     const workspaceNameCounts = new Map<string, number>();

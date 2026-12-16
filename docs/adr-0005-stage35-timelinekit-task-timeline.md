@@ -1,6 +1,6 @@
 # ADR-0005: Stage 3.5 — TaskPane 統合タイムラインへの TimelineKit 採用・配布取込・Migration v23 設計
 
-> 2026-12-16 追記　[TimelineKit 0.3.0-rc.1 の導入と切戻し](timelinekit-rc-rollback.md)に更新後の配布物と検証手順を記載した。以下は採用時の記録。
+> 2026-12-16 追記　[TimelineKit 0.3.0 の導入とRCへの切戻し](timelinekit-rc-rollback.md)に更新後の配布物と検証手順を記載した。以下は採用時の記録。
 
 - **Status**: Accepted
 - **Date**: 2026-12-03
