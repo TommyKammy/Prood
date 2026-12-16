@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { expect, test, type Page } from "@playwright/test";
@@ -39,8 +40,10 @@ test.skip(
   "Set PROOD_TIMELINE_BENCH=1 for local measurements",
 );
 test.use({ channel: "chrome" });
-test("TimelineKit distribution comparison", async ({ page, browser }) => {
-  const server = await startE2EServer();
+const historyEnabled = process.env.PROOD_TIMELINE_HISTORY === "1";
+const timelineHistory = { newer: historyEnabled, summary: historyEnabled };
+test("TimelineKit distribution comparison", async ({ browser }) => {
+  const server = await startE2EServer({ timelineHistory });
   try {
     const { jar, project, url } = await setup(server);
     const task = await createTask(server, jar, project.id, { title: "Comparison" });
@@ -50,67 +53,94 @@ test("TimelineKit distribution comparison", async ({ page, browser }) => {
         jar,
         json: { body: i === 0 ? "lavender target" : "ordinary " + i },
       });
-    await login(page, server.baseURL);
     for (let trial = 0; trial < 4; trial++) {
-      const scripts: string[] = [],
-        reads: string[] = [];
-      const record = (req: import("@playwright/test").Request) => {
-        if (req.resourceType() === "script") scripts.push(new URL(req.url()).pathname);
-        if (req.url().includes("/timeline?"))
-          reads.push(
-            req.url().includes("cursor=")
-              ? "page"
-              : req.url().includes("anchorId=")
-                ? "anchor"
-                : "initial",
-          );
+      const received = new Map<string, import("@playwright/test").Response>();
+      const requests: string[] = [];
+      const reads: string[] = [];
+      const hashes: Record<string, string> = {};
+      const capture = (page: Page) => {
+        page.on("response", response => {
+          if (["script", "stylesheet"].includes(response.request().resourceType())) {
+            const path = new URL(response.url()).pathname;
+            received.set(path, response);
+          }
+        });
+        page.on("request", req => {
+          if (["script", "stylesheet"].includes(req.resourceType())) requests.push(new URL(req.url()).pathname);
+          if (req.url().includes("/timeline")) reads.push(new URL(req.url()).pathname.split("/").at(-1)!);
+        });
       };
-      page.on("request", record);
+      const snapshot = async () => {
+        const result = { js: 0, css: 0, jsGzip: 0, cssGzip: 0, requests: requests.length };
+        for (const path of new Set(requests)) {
+          if (!/^\/(assets|chunks)\/[\w-]+\.(js|css)$/.test(path)) throw Error("Unexpected asset " + path);
+          const bytes = readFileSync("apps/web/dist" + path);
+          if (!hashes[path]) {
+            const hash = (body: Buffer) => createHash("sha256").update(body).digest("hex");
+            const response = received.get(path);
+            if (!response) throw Error("Missing response " + path);
+            hashes[path] = hash(await response.body());
+            expect(hashes[path]).toBe(hash(bytes));
+          }
+          const css = path.endsWith(".css");
+          result[css ? "css" : "js"] += bytes.length;
+          result[css ? "cssGzip" : "jsGzip"] += gzipSync(bytes).length;
+        }
+        return result;
+      };
+      const anonymous = await browser.newPage();
+      capture(anonymous);
+      await anonymous.goto(server.baseURL);
+      await anonymous.locator("form input[type=password]").first().waitFor();
+      const shell = await snapshot();
+      await anonymous.close();
+      requests.length = 0;
+      received.clear();
+      const shellHashes = { ...hashes };
+      for (const key of Object.keys(hashes)) delete hashes[key];
+      const page = await browser.newPage();
+      capture(page);
+      await login(page, server.baseURL);
       await page.goto(url + "&view=list");
       await expect(page.locator("[data-task-row=" + task.id + "]").first()).toBeVisible();
-      const initial = scripts.length;
+      const list = await snapshot();
       await page.keyboard.press("Control+k");
       await page.fill("[data-search-input]", "lavender");
       const result = page.locator("[data-detail-match=comment] button").first();
       await result.waitFor();
-      const search = scripts.length;
+      const search = await snapshot();
       const time = Date.now();
       await result.click();
       await expect(page.locator("[data-search-hit=comment]")).toContainText("lavender target");
       const ms = Date.now() - time;
-      const gzip = [initial, search, scripts.length].map((count) =>
-        [...new Set(scripts.slice(0, count))].reduce((total, path) => {
-          if (!/^\/(assets|chunks)\/[\w-]+\.js$/.test(path)) throw Error("Unexpected browser script");
-          return total + gzipSync(readFileSync("apps/web/dist" + path)).length;
-        }, 0),
-      );
-      console.log(
-        "TKMEASURE",
-        JSON.stringify({
-          version: browser.version(),
-          trial,
-          ms,
-          reads,
-          scripts,
-          initial,
-          search,
-          gzip,
-        }),
-      );
-      page.off("request", record);
+      const comments = await snapshot();
+      expect(reads).not.toContain("summary");
+      expect(requests.some(path => path.includes("/history-"))).toBe(false);
+      if (historyEnabled) {
+        await page.locator("[data-timeline-recent]").click();
+        await page.getByRole("button", { name: /^(Comments|コメント) 65$/ }).waitFor();
+        expect(reads.filter(read => read === "summary")).toHaveLength(1);
+      }
+      const expanded = await snapshot();
+      expect(expanded.jsGzip - comments.jsGzip).toBeLessThanOrEqual(4096);
+      console.log("TKMEASURE", JSON.stringify({
+        version: browser.version(), trial, ms, reads, shell, list, search, comments, expanded, hashes: { ...shellHashes, ...hashes },
+      }));
+      await page.close();
     }
   } finally {
     await server.close();
   }
 });
 test("indexed timeline length and focus", async ({ page, browser }) => {
-  const server = await startE2EServer();
+  const server = await startE2EServer({ timelineHistory });
   try {
     const { jar, project, url, ws, me } = await setup(server);
     await login(page, server.baseURL);
     for (const size of [1000, 100000]) {
       const task = await createTask(server, jar, project.id, { title: "History " + size });
       const id = (i: number) => "cmt_" + size + "_" + String(i).padStart(6, "0");
+      const startMs = Date.now() - (size + 1) * 500;
       await server.db.kysely.transaction().execute(async (trx) => {
         for (let start = 0; start < size; start += 500) {
           await trx
@@ -118,7 +148,7 @@ test("indexed timeline length and focus", async ({ page, browser }) => {
             .values(
               Array.from({ length: 500 }, (_, offset) => {
                 const i = start + offset;
-                const time = new Date(Date.UTC(2026, 0, 1) + i * 1000).toISOString();
+                const time = new Date(startMs + i * 500).toISOString();
                 return {
                   id: id(i),
                   task_id: task.id,
@@ -150,6 +180,34 @@ test("indexed timeline length and focus", async ({ page, browser }) => {
         );
         counts.push([result.comments.length, result.events.length]);
       }
+      const plans: unknown[] = [];
+      if (historyEnabled) {
+        const comments = server.db.kysely.selectFrom("task_comments")
+          .where("task_id", "=", task.id).where("workspace_id", "=", ws.id)
+          .where("deleted_at", "is", null);
+        const boundary = new Date(startMs + size * 250).toISOString();
+        const newer = comments.selectAll()
+          .where(eb => eb(eb.refTuple("created_at", "id"), ">=", eb.tuple(boundary, id(size / 2))))
+          .orderBy("deleted_at").orderBy("created_at").orderBy("id").limit(51);
+        const recent = comments.where("created_at", ">=", new Date(Date.now() - 86400000).toISOString())
+          .where("created_at", "<", new Date().toISOString());
+        const explain = server.driver === "sqlite" ? "EXPLAIN QUERY PLAN " : "EXPLAIN (ANALYZE, BUFFERS) ";
+        const older = server.db.kysely.selectFrom("task_comments").selectAll()
+          .where("task_id", "=", task.id)
+          .where(eb => eb(eb.refTuple("created_at", "id"), "<=", eb.tuple(boundary, id(size / 2))))
+          .orderBy("created_at", "desc").orderBy("id", "desc").limit(51);
+        for (const query of [
+          newer.compile(),
+          recent.select(eb => eb.fn.countAll().as("total")).compile(),
+          recent.select("id").orderBy("deleted_at").orderBy("created_at").orderBy("id").limit(1).compile(),
+          server.db.kysely.selectFrom(older.as("page")).where("workspace_id", "=", ws.id).selectAll().compile(),
+        ]) {
+          const result = await server.db.kysely.executeQuery({ ...query, sql: explain + query.sql });
+          plans.push(result.rows);
+        }
+        expect(await newer.execute()).toHaveLength(51);
+      }
+      const startup = Date.now();
       await page.goto(url + "&view=list");
       await page
         .locator("[data-task-row=" + task.id + "] [data-list-open-task]")
@@ -157,9 +215,14 @@ test("indexed timeline length and focus", async ({ page, browser }) => {
         .click();
       const el = page.locator("aside[data-task-pane] timeline-kit");
       await el.locator("[part~=comment]").first().waitFor({ timeout: 15000 });
+      const startupMs = Date.now() - startup;
+      if (historyEnabled) {
+        await page.locator("[data-timeline-recent]").click();
+        await page.getByRole("button", { name: new RegExp("^(Comments|コメント) " + size + "$") }).waitFor();
+      }
       let reads = 0;
       page.on("request", (req) => {
-        if (req.url().includes("/" + task.id + "/timeline?")) reads++;
+        if (req.url().includes("/" + task.id + "/timeline")) reads++;
       });
       expect(counts).toEqual([
         [51, 0],
@@ -168,7 +231,7 @@ test("indexed timeline length and focus", async ({ page, browser }) => {
         [1, 0],
       ]);
       const runs: { index: number; ms: number; reads: number }[] = [];
-      for (let i = 0; i < 31; i++) {
+      for (let i = 0; i < 35; i++) {
         for (const [index, entryId] of anchors.entries()) {
           const before = reads;
           const ms = await el.evaluate(async (node, entryId) => {
@@ -182,20 +245,62 @@ test("indexed timeline length and focus", async ({ page, browser }) => {
               throw Error(r.status + " " + entryId);
             return performance.now() - t;
           }, entryId);
-          if (i) runs.push({ index, ms, reads: reads - before });
+          if (i >= 5) runs.push({ index, ms, reads: reads - before });
+          if (historyEnabled && index > 0) {
+            const count = reads;
+            const duration = await el.evaluate(async node => {
+              const t = performance.now();
+              const result = await (node as HTMLElement & { showNewer(): Promise<{status: string}> }).showNewer();
+              if (result.status !== "shown") throw Error("newer: " + result.status);
+              return performance.now() - t;
+            });
+            if (i >= 5) runs.push({ index: index + 2, ms: duration, reads: reads - count });
+          }
           if (index === 2) {
             await el.evaluate((node) => (node as HTMLElement & { refresh(): void }).refresh());
             await expect(el.locator("[part~=comment]").first()).toContainText("Message " + (size - 1));
           }
         }
       }
+      if (historyEnabled) {
+        const panel = page.locator("[data-timeline-summary]");
+        for (const [period, index] of [[0, 5], [1, 6]] as const) {
+          for (let i = 0; i < 35; i++) {
+            const before = reads;
+            const ms = await panel.evaluate((node, { total, period }) => new Promise<number>(resolve => {
+              const t = performance.now();
+              const observer = new MutationObserver(() => {
+                if (!Array.from(node.querySelectorAll("button")).some(b => b.textContent?.endsWith(" " + total))) return;
+                observer.disconnect();
+                resolve(performance.now() - t);
+              });
+              observer.observe(node, { childList: true, subtree: true });
+              node.querySelectorAll("button")[period]!.click();
+            }), { total: size, period });
+            if (i >= 5) runs.push({ index, ms, reads: reads - before });
+          }
+        }
+        for (let i = 0; i < 35; i++) {
+          const before = reads;
+          const ms = await el.evaluate(async (node, entryId) => {
+            const t = performance.now();
+            const timeline = node as HTMLElement & {
+              revealEntry(t: {entryId: string}, opts: {clearFilter: true; revalidate: true}): Promise<{status: string}>;
+            };
+            const result = await timeline.revealEntry({ entryId }, { clearFilter: true, revalidate: true });
+            if (result.status !== "shown") throw Error(result.status);
+            return performance.now() - t;
+          }, id(0));
+          if (i >= 5) runs.push({ index: 7, ms, reads: reads - before });
+        }
+      }
       console.log(
         "M4BENCH",
         JSON.stringify({
-          size,
+          size, startupMs, plans,
           counts,
           version: browser.version(),
-          results: anchors.map((_, idx) => {
+          results: Array.from({ length: historyEnabled ? 8 : 3 }).map((_, idx) => {
             const samples = runs.filter((r) => r.index === idx).sort((a, b) => a.ms - b.ms);
             expect(samples.map((r) => r.reads)).toEqual(Array(30).fill(idx === 0 ? 0 : 1));
             return { p95: samples[28]!.ms, requests: samples.reduce((a, b) => a + b.reads, 0) };

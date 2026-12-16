@@ -1463,12 +1463,39 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
       return rows.map(({ id, version }) => ({ id: id as TaskCommentId, version }));
     },
 
-    async readWindow({ workspaceId, taskId, anchorId, before, eventTypes, limit }) {
+    async summarize({ workspaceId, taskId, from, until }) {
+      // One statement gives both categories and their anchors the same snapshot
+      // even on PostgreSQL READ COMMITTED. v57 indexes only task-visible events.
+      return runQuery(async () => {
+        const comments = sql`workspace_id = ${workspaceId} AND task_id = ${taskId}
+          AND deleted_at IS NULL AND created_at >= ${from} AND created_at < ${until}`;
+        // Automation can link a note to its source task. Task access alone
+        // cannot authorize that note; exclude it even from counts and anchors.
+        const activity = sql`event_type NOT LIKE 'note.%' AND workspace_id = ${workspaceId} AND task_id = ${taskId}
+          AND occurred_at >= ${from} AND occurred_at < ${until}`;
+        const result = await sql<{
+          family: "comment" | "activity"; total: number | string; first_id: string | null;
+        }>`
+          SELECT 'comment' AS family, count(*) AS total,
+            (SELECT id FROM task_comments WHERE ${comments} ORDER BY deleted_at, created_at, id LIMIT 1) AS first_id
+          FROM task_comments WHERE ${comments}
+          UNION ALL
+          SELECT 'activity', count(*),
+            (SELECT event_id FROM timeline_task_events WHERE ${activity} ORDER BY occurred_at, event_id LIMIT 1)
+          FROM timeline_task_events WHERE ${activity}
+        `.execute(executor);
+        return result.rows.map(row => ({ family: row.family, count: Number(row.total), firstId: row.first_id }));
+      }, mapError, assertActive);
+    },
+
+    async readWindow({ workspaceId, taskId, anchorId, before, eventTypes, limit, newer }) {
       return runQuery(async () => {
         const includeComments = !eventTypes.length || eventTypes.includes("comment.created");
         const includeEvents = !eventTypes.length || eventTypes.some(type => type !== "comment.created");
         let comments = executor.selectFrom("task_comments").where("task_id", "=", taskId);
+        if (newer) comments = comments.where("workspace_id", "=", workspaceId);
         let events = executor.selectFrom("timeline_task_events")
+          .where("event_type", "not like", "note.%")
           .where("workspace_id", "=", workspaceId).where("task_id", "=", taskId);
         if (eventTypes.length) events = events.where("event_type", "in", eventTypes);
 
@@ -1479,7 +1506,7 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
         if (anchorId) {
           id = anchorId;
           if (includeComments) {
-            time = (await comments.select("created_at").where("id", "=", id)
+            time = (await comments.select("created_at").where("workspace_id", "=", workspaceId).where("id", "=", id)
               .where("deleted_at", "is", null).executeTakeFirst())?.created_at;
           }
           if (!time && includeEvents) {
@@ -1492,19 +1519,36 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
           time = before.slice(0, separator);
           id = before.slice(separator + 1);
         }
+        let hasOlder = false;
         if (time && id) {
-          const op = anchorId ? sql`<=` : sql`<`;
+          if (newer) {
+            // The nextCursor still goes backwards from the retained boundary.
+            hasOlder = !!((includeComments && await comments.select("id")
+              .where(sql<boolean>`(created_at, id) < (${time}, ${id})`).limit(1).executeTakeFirst()) ||
+              (includeEvents && await events.select("event_id")
+                .where(sql<boolean>`(occurred_at, event_id) < (${time}, ${id})`).limit(1).executeTakeFirst()));
+            // Keep the constant NULL column in the index order. Otherwise
+            // PostgreSQL can sort the entire suffix before applying LIMIT.
+            comments = comments.where("deleted_at", "is", null).orderBy("deleted_at");
+          }
+          const op = newer ? sql`>=` : anchorId ? sql`<=` : sql`<`;
           comments = comments.where(sql<boolean>`(created_at, id) ${op} (${time}, ${id})`);
           events = events.where(sql<boolean>`(occurred_at, event_id) ${op} (${time}, ${id})`);
         }
-        const commentRows = includeComments ? await comments.selectAll()
-          .orderBy("created_at", "desc").orderBy("id", "desc").limit(limit).execute() : [];
+        const direction = newer ? "asc" : "desc";
+        // Task IDs are globally unique. Bound the authorized task window before
+        // checking its workspace again. Combining both predicates on older pages
+        // can cause a PostgreSQL bitmap scan and sort of the entire history.
+        const commentPage = comments.selectAll()
+          .orderBy("created_at", direction).orderBy("id", direction).limit(limit);
+        const commentRows = includeComments ? await executor.selectFrom(commentPage.as("page"))
+          .where("workspace_id", "=", workspaceId).selectAll().execute() : [];
         const eventRows = includeEvents ? await executor.selectFrom(events
-          .select("event_id").orderBy("occurred_at", "desc").orderBy("event_id", "desc")
+          .select("event_id").orderBy("occurred_at", direction).orderBy("event_id", direction)
           .limit(limit).as("page"))
           .innerJoin("outbox_events as e", "e.event_id", "page.event_id")
           .where("e.workspace_id", "=", workspaceId).selectAll("e").execute() : [];
-        return { comments: commentRows.map(toTaskCommentRecord), events: eventRows.map(toOutboxEventRecord) };
+        return { comments: commentRows.map(toTaskCommentRecord), events: eventRows.map(toOutboxEventRecord), hasOlder };
       }, mapError, assertActive);
     },
 

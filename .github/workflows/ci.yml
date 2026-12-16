@@ -113,7 +113,8 @@ jobs:
   e2e-postgres:
     name: e2e postgres ${{ matrix.pg_version }} (real browser)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The full suite can take 19 minutes before setup and container cleanup.
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:

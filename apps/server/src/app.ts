@@ -97,6 +97,7 @@ export interface RealtimeAppOptions {
 }
 
 export interface AppDeps {
+  timelineHistory?: { newer: boolean; summary: boolean };
   operatorConsole?: string;
   clock: Clock;
   dbHealth: DatabaseHealthPort;
@@ -905,6 +906,7 @@ export function createApp(deps: AppDeps): Hono {
     });
 
     registerCollaborationRoutes(api, {
+      timelineHistory: deps.timelineHistory,
       workUseCases,
       workflowApprovalUseCases,
       requireSessionWithCore,

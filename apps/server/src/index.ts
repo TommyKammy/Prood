@@ -1648,6 +1648,10 @@ export async function startNodeServer(): Promise<void> {
     );
 
     const apiApp = createApp({
+      timelineHistory: {
+        newer: process.env.PROOD_TIMELINE_NEWER === "1",
+        summary: process.env.PROOD_TIMELINE_SUMMARY === "1",
+      },
       operatorConsole: operatorConsoleUrl,
       ...(draflowPublication ? { draflowPublication } : {}),
       clock,

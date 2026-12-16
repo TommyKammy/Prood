@@ -30,6 +30,7 @@ function inspect(root) {
   const web = join(root, "apps/web");
   const outputs = Object.entries(read(join(web, "dist/metafile.json")).outputs);
   const chunks = new Map();
+  const lazy = new Set();
   for (const name of ["core", "element"]) {
     const pkg = source.packages.find(p => p.name === "@timelinekit/" + name);
     assert.equal(pkg.version, version);
@@ -44,13 +45,14 @@ function inspect(root) {
     const paths = outputs.filter(([path, output]) => path.endsWith(".js") &&
       Object.keys(output.inputs).some(input => input.includes(pkg.tarball + "/")));
     assert.ok(paths.length, "Rebuild the web client with " + pkg.tarball);
-    for (const [path] of paths) {
+    for (const [path, output] of paths) {
+      if (output.entryPoint?.endsWith("/element/dist/history.js")) lazy.add(path.slice("dist".length));
       chunks.set(path.slice("dist".length), hash(readFileSync(join(web, path))));
     }
   }
   return {
     version, server: join(root, "apps/server/dist/index.js"),
-    chunks,
+    chunks, lazy,
   };
 }
 
@@ -77,7 +79,11 @@ const messages = ["更新前の投稿", "更新後の投稿", "切戻し後の�
 let browser, created = false, workspace, project, task;
 
 async function exercise(build, step, token) {
-  const child = spawn(process.execPath, [build.server], { cwd: dir, env, stdio: ["ignore", "pipe", "inherit"] });
+  const enableHistory = step === messages.length - 1 && build.lazy.size > 0;
+  const child = spawn(process.execPath, [build.server], {
+    cwd: dir, stdio: ["ignore", "pipe", "inherit"],
+    env: enableHistory ? { ...env, PROOD_TIMELINE_NEWER: "1", PROOD_TIMELINE_SUMMARY: "1" } : env,
+  });
   const exit = once(child, "exit");
   const ready = Promise.withResolvers();
   const timeout = setTimeout(() => ready.reject(Error("Server startup timed out")), 30000);
@@ -116,12 +122,25 @@ async function exercise(build, step, token) {
     const field = timeline.locator("textarea");
     await field.waitFor();
     for (const [path, digest] of build.chunks) {
+      if (build.lazy.has(path)) {
+        assert.ok(!loaded.has(path), "Unexpected lazy history request " + path);
+        continue;
+      }
       assert.ok(loaded.has(path), "Missing browser request " + path);
       assert.equal(hash(await loaded.get(path).body()), digest);
     }
     for (const body of messages.slice(0, step))
       await expect(timeline.getByText(body, { exact: true })).toHaveCount(1);
     await expect(timeline.locator("[part~=comment]")).toHaveCount(step);
+    const recent = page.locator("[data-timeline-recent]");
+    if (enableHistory) {
+      await recent.click();
+      await expect(page.getByRole("button", { name: new RegExp("^(Comments|コメント) " + step + "$") })).toBeVisible();
+      for (const path of build.lazy) assert.equal(hash(await loaded.get(path).body()), build.chunks.get(path));
+      await recent.click();
+    } else {
+      await expect(recent).toBeHidden();
+    }
     await field.fill(messages[step]);
     await timeline.locator("[part~=submit-button]").click();
     await expect(field).toHaveValue("");
