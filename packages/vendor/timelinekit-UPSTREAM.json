@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/TommyKammy/TimelineKit.git",
-  "commit": "cba33f5a40c09123264ac37a172bd16d2d440958",
+  "commit": "5a525a7df22327793e9afc1e1b7ed2a373a11b04",
   "syncedAt": "2026-12-16",
   "license": "MIT",
   "packedWith": {
@@ -10,19 +10,19 @@
   "packages": [
     {
       "name": "@timelinekit/core",
-      "version": "0.3.0-m4.2",
-      "tarball": "timelinekit-core-0.3.0-m4.2.tgz",
-      "bytes": 135084,
-      "sha256": "1e6e1f253144238538d028ac07737680f38e941bdfef40d06c8081fc445368a3"
+      "version": "0.3.0-rc.1",
+      "tarball": "timelinekit-core-0.3.0-rc.1.tgz",
+      "bytes": 135551,
+      "sha256": "bed70fd33930fca16c7802412d6cd9789958bcdc0d6c866b70f9058ceb9223be"
     },
     {
       "name": "@timelinekit/element",
-      "version": "0.3.0-m4.2",
-      "tarball": "timelinekit-element-0.3.0-m4.2.tgz",
-      "bytes": 85847,
-      "sha256": "b93fda0d8b5ae6d079826666395358e9d1904aa7d1216ee2bed0ba86737358b8"
+      "version": "0.3.0-rc.1",
+      "tarball": "timelinekit-element-0.3.0-rc.1.tgz",
+      "bytes": 86007,
+      "sha256": "e382642dffc85067d3f3a20fb19f81703b8e6471619c368b7b1367334f2db568"
     }
   ],
   "localPatches": [],
-  "sourceState": "TimelineKit v0.3 M4 development snapshot with the independent review fixes. Package versions and the core dependency were pinned to 0.3.0-m4.2 during local packaging."
+  "sourceState": "TimelineKit M5-4 release candidate. Core and element sources match the pinned commit. Only package versions were set to 0.3.0-rc.1 before pnpm pack. Verified byte-for-byte by rebuilding the pinned source."
 }
