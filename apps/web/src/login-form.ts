@@ -192,7 +192,7 @@ export class ProodLoginFormElement extends BaseElement {
     if (typeof document === "undefined") return;
     this.initMode();
     const { t } = this.i18n;
-    this.innerHTML = "";
+    this.replaceChildren();
     this.emailInputEl = null;
     this.passwordInputEl = null;
     this.tokenInputEl = null;

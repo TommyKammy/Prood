@@ -5016,6 +5016,17 @@ section:has([data-task-pane-subtasks]):not(:has([data-task-pane-subtask])) > h2 
   --timeline-internal-background: var(--prood-surface-subtle);
   --timeline-font-family: var(--prood-font-sans);
   --timeline-radius: 6px;
+  --timeline-content-font-size: .875rem;
+  --timeline-meta-font-size: .75rem;
+  --timeline-composer-min-height: 1.8rem;
+}
+.prood-task-timeline-host timeline-kit::part(entry-action) {
+  border-color: transparent;
+  font-size: .78rem;
+}
+.prood-task-timeline-host timeline-kit::part(composer-text) {
+  resize: none;
+  background: transparent;
 }
 
 .prood-task-timeline-action-panel {

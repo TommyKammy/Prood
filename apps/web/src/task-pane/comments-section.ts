@@ -31,17 +31,12 @@ export class TaskPaneCommentsSection {
   private taskTimeline: TaskTimelineHandle | null = null;
   private taskTimelineLoading = false;
   private taskTimelineLoadError = "";
-  private taskTimelineDraftPresent = false;
   private themeObserver: MutationObserver | null = null;
   private mentionMembers: ProjectMemberDto[] = [];
   private mentionMembersProjectId: ProjectId | null = null;
   private mentionLoadGeneration = 0;
   private composerMention: MentionPopoverController | null = null;
-  private composerMentionHost: HTMLElement | null = null;
-  private composerTextarea: HTMLTextAreaElement | null = null;
   private commentsOnly = true;
-  private composerSize: ResizeObserver | null = null;
-  private composerShadowObserver: MutationObserver | null = null;
   private editMention: MentionPopoverController | null = null;
 
   constructor(private readonly host: TaskPaneSectionHost) {}
@@ -50,13 +45,6 @@ export class TaskPaneCommentsSection {
     this.mentionLoadGeneration += 1;
     this.themeObserver?.disconnect();
     this.themeObserver = null;
-    this.composerSize?.disconnect();
-    this.composerShadowObserver?.disconnect();
-    this.composerShadowObserver = null;
-    this.composerMention?.destroy();
-    this.composerMention = null;
-    this.composerMentionHost = null;
-    this.composerTextarea = null;
     this.editMention?.destroy();
     this.editMention = null;
     this.mentionMembers = [];
@@ -70,7 +58,6 @@ export class TaskPaneCommentsSection {
       this.editingCommentId !== null &&
       this.commentEditDraft !== this.editingCommentOriginalBody;
     return (
-      this.taskTimelineDraftPresent ||
       (this.taskTimeline?.hasDraft() ?? false) ||
       hasCommentEdit
     );
@@ -192,8 +179,32 @@ export class TaskPaneCommentsSection {
         onDeleteComment: ({ commentId, expectedVersion }) => {
           this.openDeletePanel(commentId, expectedVersion);
         },
-        onDraftStateChange: ({ hasDraft, frozen }) => {
-          this.taskTimelineDraftPresent = hasDraft || frozen;
+        onComposerMount: ({ textarea, container, signal }) => {
+          const slot = this.host.element.querySelector("[data-task-pane-timeline-slot]");
+          if (!slot || this.host.isDestroyed()) return;
+          const host = el("div", {
+            cls: "prood-mention-host",
+            attrs: { "data-task-pane-mention-host": true },
+          });
+          slot.insertAdjacentElement("afterend", host);
+          const resize = new ResizeObserver(() => {
+            this.host.element.style.setProperty("--prood-composer-height", container.clientHeight + "px");
+          });
+          resize.observe(container);
+          this.composerMention = new MentionPopoverController({
+            textarea, host, t: this.host.t,
+            getMembers: () => this.mentionMembersProjectId === this.host.getProject().id
+              ? this.mentionMembers : [],
+            isDisabled: () => signal.aborted || this.host.isDestroyed() ||
+              this.host.isDeleted() || !this.host.canWrite(),
+          });
+          signal.addEventListener("abort", () => {
+            resize.disconnect();
+            this.host.element.style.removeProperty("--prood-composer-height");
+            this.composerMention?.destroy();
+            this.composerMention = null;
+            host.remove();
+          }, { once: true });
         },
       });
       this.taskTimeline.setCommentsOnly(this.commentsOnly);
@@ -238,7 +249,19 @@ export class TaskPaneCommentsSection {
     }
   }
 
-  findComment(id: string) { return this.taskTimeline?.findComment(id) ?? null; }
+  revealComment(id: string) {
+    this.setCommentsOnly(true);
+    return this.taskTimeline?.revealComment(id);
+  }
+
+  private setCommentsOnly(value: boolean): void {
+    if (this.commentsOnly === value) return;
+    this.commentsOnly = value;
+    for (const item of this.host.element.querySelectorAll("[data-discussion]")) {
+      item.setAttribute("aria-pressed", String((item.getAttribute("data-discussion") === "comments") === value));
+    }
+    this.taskTimeline?.setCommentsOnly(value);
+  }
 
   renderSwitcher(): HTMLElement {
     const group = el("div", {
@@ -256,14 +279,7 @@ export class TaskPaneCommentsSection {
           "data-discussion": comments ? "comments" : "activity",
           "aria-pressed": String(this.commentsOnly === comments),
         },
-        on: { click: () => {
-          if (this.commentsOnly === comments) return;
-          this.commentsOnly = comments;
-          for (const item of group.querySelectorAll("[data-discussion]")) {
-            item.setAttribute("aria-pressed", String(item === button));
-          }
-          this.taskTimeline?.setCommentsOnly(comments);
-        } },
+        on: { click: () => this.setCommentsOnly(comments) },
       });
       group.append(button);
     }
@@ -288,7 +304,6 @@ export class TaskPaneCommentsSection {
       if (this.taskTimeline.element.parentNode !== slot) {
         slot.replaceChildren(this.taskTimeline.element);
       }
-      this.ensureComposerMentionBound(slot);
       void this.ensureMentionMembersLoaded();
       return;
     }
@@ -346,73 +361,6 @@ export class TaskPaneCommentsSection {
       `[data-task-pane-comment-delete-confirm="${commentId}"]`,
     );
     confirmBtn?.focus();
-  }
-
-  private ensureComposerMentionBound(slot: Element): void {
-    if (typeof document === "undefined" || !this.taskTimeline) return;
-    const commentsWrap =
-      slot.closest("[data-task-pane-comments]") ?? slot.parentElement;
-    if (!commentsWrap) return;
-    let mentionHost = commentsWrap.querySelector<HTMLElement>(
-      "[data-task-pane-mention-host]",
-    );
-    if (!mentionHost) {
-      mentionHost = el("div", {
-        cls: "prood-mention-host",
-        attrs: { "data-task-pane-mention-host": true },
-      });
-      slot.insertAdjacentElement("afterend", mentionHost);
-    }
-
-    const timelineKitEl = this.taskTimeline.element.querySelector(
-      "[data-task-pane-timeline-kit]",
-    );
-    const shadow = timelineKitEl?.shadowRoot ?? null;
-    const bindTextarea = () => {
-      if (this.host.isDestroyed() || !mentionHost || !shadow) return;
-      const ta = shadow.querySelector<HTMLTextAreaElement>(
-        "textarea.composer-text",
-      );
-      if (
-        ta &&
-        (ta !== this.composerTextarea ||
-          mentionHost !== this.composerMentionHost)
-      ) {
-        this.composerMention?.destroy();
-        this.composerTextarea = ta;
-        const composer = ta.closest("[part~=composer]");
-        if (composer && typeof ResizeObserver !== "undefined") {
-          this.composerSize?.disconnect();
-          this.composerSize = new ResizeObserver(() => {
-            this.host.element.style.setProperty("--prood-composer-height", composer.clientHeight + "px");
-          });
-          this.composerSize.observe(composer);
-        }
-        this.composerMentionHost = mentionHost;
-        this.composerMention = new MentionPopoverController({
-          textarea: ta,
-          host: mentionHost,
-          t: this.host.t,
-          getMembers: () =>
-            this.mentionMembersProjectId === this.host.getProject().id
-              ? this.mentionMembers
-              : [],
-          isDisabled: () =>
-            this.host.isDestroyed() ||
-            this.host.isDeleted() ||
-            !this.host.canWrite(),
-        });
-      }
-    };
-    bindTextarea();
-    if (shadow && !this.composerShadowObserver && typeof MutationObserver !== "undefined") {
-      applyDiscussionStyles(shadow);
-      this.composerShadowObserver = new MutationObserver(() => bindTextarea());
-      this.composerShadowObserver.observe(shadow, {
-        childList: true,
-        subtree: true,
-      });
-    }
   }
 
   clearActionPanels(): void {
@@ -687,59 +635,4 @@ export class TaskPaneCommentsSection {
     this.renderActionsHost();
     this.refresh();
   }
-}
-
-// TimelineKit owns the form, submission state and accessible labels. Scope
-// the compact layout to this shadow root and keep strict style-src intact.
-function applyDiscussionStyles(shadow: ShadowRoot): void {
-  if (typeof CSSStyleSheet === "undefined" || !CSSStyleSheet.prototype.replaceSync ||
-      !("adoptedStyleSheets" in shadow)) return;
-  const sheet = new CSSStyleSheet();
-  sheet.replaceSync(`
-    .heading, .field-label, .field-hint, .composer-label, .composer-hint, .audience-hint {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      overflow: hidden;
-      clip-path: inset(50%);
-    }
-    .refresh, :host([data-comments-only]) .header, .empty, .status:empty, .list:empty { display: none; }
-    .header { padding: .45rem 0 0; border: none; gap: 0; }
-    .header-top { justify-content: flex-end; }
-    .controls { align-items: center; gap: .5rem; }
-    .controls :is(button, select) { min-height: 1.8rem; font-size: .8rem; padding: .25rem .5rem; }
-    .entry.family-comment:not(.internal) { padding: .3rem 0; border: 0; }
-    .entry + .entry.family-comment { padding-top: .8rem; border-top: 1px solid var(--timeline-border); }
-    .entry .meta { gap: .4rem; }
-    .entry .audience { border: 0; padding: 0; color: var(--timeline-muted); }
-    .entry .time { font-size: .75rem; }
-    /* The task pane does not have a separate entry detail screen. */
-    .entry .details { display: none; }
-    .entry .content { font-size: .875rem; }
-    .entry [part=entry-action] { padding: .2rem .4rem; font-size: .78rem; border-color: transparent; }
-    .submission-notice { border: none; padding: 0; font-size: .78rem; }
-    .status { margin-top: .9rem; }
-    .composer-text::placeholder { color: var(--timeline-muted); }
-    .list { padding-block: .4rem; }
-    .group-heading { font-size: .78rem; font-weight: 500; }
-    .composer-form { padding: .5rem .7rem; gap: .25rem; }
-    .composer-form:focus-within { border-color: var(--timeline-accent); }
-    .composer-text {
-      field-sizing: content;
-      min-height: 1.8rem;
-      max-height: min(8rem, 20dvh);
-      padding: .2rem 0;
-      border: none;
-      resize: none;
-      font-size: .875rem;
-      background: transparent;
-    }
-    .composer-text:focus-visible { outline: none; }
-    .composer-form:not(:focus-within):has(.composer-text:placeholder-shown) :is(.composer-actions, .audience-static) {
-      display: none;
-    }
-    .composer-buttons button { min-height: 2rem; font-size: .82rem; padding: .3rem .8rem; }
-    .audience-static, .composer-count { font-size: .75rem; color: var(--timeline-muted); }
-  `);
-  shadow.adoptedStyleSheets = [...shadow.adoptedStyleSheets, sheet];
 }

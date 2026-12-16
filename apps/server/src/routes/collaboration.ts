@@ -366,6 +366,7 @@ export function registerCollaborationRoutes(
         limit = Number(rawLimit);
       }
       const cursor = c.req.query("cursor");
+      const anchorId = c.req.query("anchorId");
       const rawEventTypes = c.req.queries("eventType");
       const eventTypes =
         rawEventTypes && rawEventTypes.length > 0 ? rawEventTypes : undefined;
@@ -381,6 +382,7 @@ export function registerCollaborationRoutes(
           ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
           ...(cursor !== undefined ? { cursor } : {}),
           ...(limit !== undefined ? { limit } : {}),
+          ...(anchorId !== undefined ? { anchorId } : {}),
           ...(eventTypes !== undefined ? { eventTypes } : {}),
         },
       );

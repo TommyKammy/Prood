@@ -4,6 +4,7 @@ import type { DbDriverKind } from "@prood/contracts";
 export * from "./backup-crypto.js";
 export * from "./errors.js";
 export * from "./migrations.js";
+export { timelineIndexMigration } from "./timeline-index.js";
 export * from "./repositories.js";
 export * from "./retry.js";
 export * from "./schema.js";

@@ -1,5 +1,6 @@
 import { sql } from "kysely";
 import {
+  timelineIndexMigration,
   automationMigration,
   backfillV11Data,
   backfillV13Data,
@@ -1882,4 +1883,5 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
       `ALTER TABLE task_custom_field_values ADD COLUMN updated_by TEXT`,
     ],
   },
+  timelineIndexMigration,
 ];

@@ -275,19 +275,17 @@ function fitsTimelineCommentEntryLimit(body: string): boolean {
   return validateTimelineEntry(probeEntry).ok;
 }
 
-function computeTimelineAccessVersion(
-  projectId: ProjectId,
-  role: ProjectRole | null,
-  wsAdmin: boolean,
-  comments: readonly TaskCommentRecord[],
+// Deletions expire older pagination snapshots, not the viewer's permissions.
+function timelineCursorVersion(
+  accessVersion: string,
+  comments: readonly Pick<TaskCommentRecord, "id" | "version">[],
 ): string {
   const deletedParts = comments
-    .filter((comment) => comment.deletedAt !== null)
     .map((comment) => `${comment.id}:${comment.version}`)
     .sort();
   const digest =
     deletedParts.length === 0 ? "0" : fnv1a64Hex(deletedParts.join(","));
-  return `v1:${projectId}:${role ?? "none"}:${wsAdmin ? "a" : "m"}:d${deletedParts.length}:${digest}`;
+  return `${accessVersion}:d${deletedParts.length}:${digest}`;
 }
 
 function truncate(value: string, maxLength: number): string {
@@ -2584,6 +2582,7 @@ export function createCollaborationUseCases(
       options?: {
         workspaceId?: WorkspaceId;
         cursor?: string;
+        anchorId?: string;
         limit?: number;
         eventTypes?: readonly string[];
       },
@@ -2601,6 +2600,10 @@ export function createCollaborationUseCases(
         pageSize = options.limit;
       }
 
+      const anchorId = options?.anchorId;
+      if (anchorId !== undefined && (!isValidTimelineIdentifier(anchorId) || options?.cursor !== undefined)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
       if (options?.cursor !== undefined) {
         if (
           typeof options.cursor !== "string" ||
@@ -2656,14 +2659,10 @@ export function createCollaborationUseCases(
           effectiveProject.workspaceId,
           actor.userId,
         );
-        const allComments = await repos.taskComments.listByTask(task.id, {
-          includeDeleted: true,
-        });
-        const accessVersion = computeTimelineAccessVersion(
-          effectiveProject.id,
-          role,
-          wsAdmin,
-          allComments,
+        const accessVersion = `v1:${effectiveProject.id}:${role ?? "none"}:${wsAdmin ? "a" : "m"}`;
+        // Only cursor reads and writes need the deletion digest.
+        const cursorVersion = async () => timelineCursorVersion(
+          accessVersion, await repos.taskTimeline.deletedVersions(task.id),
         );
 
         let cursorRow: Awaited<
@@ -2682,15 +2681,20 @@ export function createCollaborationUseCases(
           ) {
             return fail(400, "CONTRACT_INVALID", "error.validation");
           }
-          if (cursorRow.accessVersion !== accessVersion) {
+          if (cursorRow.accessVersion !== await cursorVersion()) {
             return fail(410, "CURSOR_EXPIRED", "error.notFound");
           }
         }
 
-        const allOutboxEvents = await repos.outbox.listByWorkspace(
-          effectiveProject.workspaceId,
-        );
-        const relevantEvents = allOutboxEvents.filter((event) => {
+        const { comments, events } = await repos.taskTimeline.readWindow({
+          workspaceId: effectiveProject.workspaceId,
+          taskId: task.id,
+          eventTypes: normalizedEventTypes,
+          limit: pageSize + 1,
+          ...(cursorRow && { before: cursorRow.lastSortKey }),
+          ...(anchorId && { anchorId }),
+        });
+        const relevantEvents = events.filter((event) => {
           if (
             event.eventType === "inbox.created" ||
             event.eventType === "inbox.updated" ||
@@ -2703,7 +2707,7 @@ export function createCollaborationUseCases(
         });
 
         const userIdsToResolve: UserId[] = [];
-        for (const comment of allComments) {
+        for (const comment of comments) {
           if (comment.deletedAt === null) {
             userIdsToResolve.push(comment.authorUserId);
           }
@@ -2727,7 +2731,7 @@ export function createCollaborationUseCases(
 
         const ranked: RankedTimelineEntry[] = [];
 
-        for (const comment of allComments) {
+        for (const comment of comments) {
           const recordedAt = toStrictUtcIso(comment.createdAt);
           const sortKey = `${recordedAt}|${comment.id}`;
           if (comment.deletedAt !== null) {
@@ -2816,6 +2820,7 @@ export function createCollaborationUseCases(
           ? ranked.filter((item) => eventTypeFilterSet.has(item.entry.eventType))
           : ranked;
 
+        if (anchorId && filtered[0]?.entry.id !== anchorId) filtered.length = 0;
         const upperSortKey = cursorRow
           ? cursorRow.upperSortKey
           : (filtered[0]?.sortKey ?? "");
@@ -2880,7 +2885,7 @@ export function createCollaborationUseCases(
             taskId: task.id,
             viewerUserId: actor.userId,
             viewId,
-            accessVersion,
+            accessVersion: cursorRow?.accessVersion ?? await cursorVersion(),
             filterJson: canonicalFilterJson,
             upperSortKey,
             lastSortKey,

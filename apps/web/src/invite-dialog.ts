@@ -172,7 +172,7 @@ export class InviteModalController {
     this.roleLabelEl.textContent = t("inviteModal.roleLabel");
 
     const roles: WorkspaceRole[] = ["member", "viewer", "admin"];
-    this.roleSelect.innerHTML = "";
+    this.roleSelect.replaceChildren();
     for (const role of roles) {
       this.roleSelect.appendChild(
         el("option", {
@@ -218,7 +218,7 @@ export class InviteModalController {
     this.roleSelect.value = "member";
     this.errorEl.textContent = "";
     this.errorEl.hidden = true;
-    this.resultEl.innerHTML = "";
+    this.resultEl.replaceChildren();
     this.resultEl.hidden = true;
     this.syncLabels();
     if (this.element.open) {
@@ -244,7 +244,7 @@ export class InviteModalController {
     this.submitting = true;
     this.errorEl.textContent = "";
     this.errorEl.hidden = true;
-    this.resultEl.innerHTML = "";
+    this.resultEl.replaceChildren();
     this.resultEl.hidden = true;
     this.syncSubmitState();
 
@@ -290,7 +290,7 @@ export class InviteModalController {
 
     this.emailInput.value = "";
     this.syncSubmitState();
-    this.resultEl.innerHTML = "";
+    this.resultEl.replaceChildren();
     this.resultEl.append(
       el("p", {
         cls: "prood-count",

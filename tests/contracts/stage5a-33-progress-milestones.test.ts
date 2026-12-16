@@ -628,9 +628,9 @@ describe(`Stage 5A PR 33 taskKind & progress contracts (${process.env.PROOD_TEST
       const seeded = await seedBeforeUpgrade(srcDb);
 
       const upgraded = await srcDb.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56], currentVersion: 56 });
+      expect(upgraded).toEqual({ appliedVersions: [35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57], currentVersion: 57 });
       const rerun = await srcDb.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 56 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 57 });
 
       const milestoneId = await verifyAfterUpgradeAndCreateMilestone(srcDb, seeded);
 
@@ -640,7 +640,7 @@ describe(`Stage 5A PR 33 taskKind & progress contracts (${process.env.PROOD_TEST
         encryptionKey: keyMaterial,
         nextEpoch: idGen.next("epc"),
       });
-      expect(bak.schemaVersion).toBe(56);
+      expect(bak.schemaVersion).toBe(57);
       await srcDb.close();
 
       await restoreSqliteDatabase({
@@ -670,9 +670,9 @@ describe(`Stage 5A PR 33 taskKind & progress contracts (${process.env.PROOD_TEST
       const seeded = await seedBeforeUpgrade(srcDb);
 
       const upgraded = await srcDb.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56], currentVersion: 56 });
+      expect(upgraded).toEqual({ appliedVersions: [35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57], currentVersion: 57 });
       const rerun = await srcDb.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 56 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 57 });
 
       const milestoneId = await verifyAfterUpgradeAndCreateMilestone(srcDb, seeded);
 
@@ -685,7 +685,7 @@ describe(`Stage 5A PR 33 taskKind & progress contracts (${process.env.PROOD_TEST
         outputPath: bakPath,
         encryptionKey: keyMaterial,
       });
-      expect(exported.schemaVersion).toBe(56);
+      expect(exported.schemaVersion).toBe(57);
       await srcDb.close();
 
       const dstDb = createPostgresDatabase({ connectionString: databaseUrl, schema: dstSchema });

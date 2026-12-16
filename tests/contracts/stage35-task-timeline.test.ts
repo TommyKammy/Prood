@@ -591,6 +591,38 @@ describe(`Stage 3.5 — Task Timeline v23 contracts (${targetDriver()})`, () => 
       (e) => e.family === "comment",
     );
     expect(commentEntries).toHaveLength(3);
+    const readAnchor = (id: string, extra = "") => reqJson<TaskTimelineListResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/timeline?workspaceId=${workspaceId}&limit=1&anchorId=${encodeURIComponent(id)}${extra}`,
+      { jar: member.jar },
+    );
+    const other = await reqJson<TaskResponse>(harness.app, `/api/v1/projects/${projectId}/tasks`, {
+      method: "POST", jar: admin.jar, body: { title: "Other task" },
+    });
+    const wrongTask = await reqJson<TaskTimelineListResponse>(harness.app,
+      `/api/v1/tasks/${other.data.task.id}/timeline?workspaceId=${workspaceId}&anchorId=${commentEntries[0]!.id}`,
+      { jar: member.jar });
+    expect(wrongTask.status).toBe(200);
+    expect(wrongTask.data.page.entries).toEqual([]);
+    const commentFilter = "&eventType=comment.created";
+    const around = await readAnchor(commentEntries[1]!.id, commentFilter);
+    expect(around.status).toBe(200);
+    expect(around.data.page.entries).toEqual([commentEntries[1]]);
+    expect(around.data.page.viewId).not.toBe(page1.data.page.viewId);
+    expect(around.data.page.accessVersion).toBe(initialAccessVersion);
+    const older = await reqJson<TaskTimelineListResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/timeline?workspaceId=${workspaceId}${commentFilter}&cursor=${around.data.page.nextCursor}`,
+      { jar: member.jar },
+    );
+    expect(older.data.page.entries).toEqual([commentEntries[2]]);
+    expect(older.data.page.nextCursor).toBeNull();
+    const activity = fullPage.data.page.entries.find(entry => entry.family === "activity")!;
+    expect((await readAnchor(activity.id)).data.page.entries).toEqual([activity]);
+    expect((await readAnchor(activity.id, commentFilter)).data.page.entries).toEqual([]);
+    expect((await readAnchor("missing")).data.page.entries).toEqual([]);
+    expect((await readAnchor("")).status).toBe(400);
+    expect((await readAnchor(activity.id, "&cursor=" + cursor1)).status).toBe(400);
     for (const entry of commentEntries) {
       expect(entry.eventType).toBe("comment.created");
     }
@@ -682,7 +714,7 @@ describe(`Stage 3.5 — Task Timeline v23 contracts (${targetDriver()})`, () => 
       expect(editedEntry.content.body.text).toBe("Updated comment body");
     }
 
-    // 7. Soft delete -> projectionVersion bumps (2 -> 3), accessVersion changes, body & author stripped.
+    // 7. Soft delete -> projectionVersion bumps (2 -> 3), accessVersion stays stable, body & author stripped.
     const deleted = await reqJson<TaskCommentResponse>(
       harness.app,
       `/api/v1/tasks/${taskId}/comments/${comment1Id}?workspaceId=${workspaceId}`,
@@ -700,7 +732,9 @@ describe(`Stage 3.5 — Task Timeline v23 contracts (${targetDriver()})`, () => 
       { jar: member.jar },
     );
     expect(afterDelete.status).toBe(200);
-    expect(afterDelete.data.page.accessVersion).not.toBe(initialAccessVersion);
+    const tombstone = afterDelete.data.page.entries.find(entry => entry.contentState === "deleted")!;
+    expect((await readAnchor(tombstone.id)).data.page.entries).toEqual([]);
+    expect(afterDelete.data.page.accessVersion).toBe(initialAccessVersion);
     expect(
       validateTimelinePage(afterDelete.data.page, {
         expectedScope: {

@@ -1,5 +1,7 @@
 # ADR-0005: Stage 3.5 — TaskPane 統合タイムラインへの TimelineKit 採用・配布取込・Migration v23 設計
 
+> 2026-12-16 追記　[TimelineKit 0.3.0 の導入とRCへの切戻し](timelinekit-rc-rollback.md)に更新後の配布物と検証手順を記載した。以下は採用時の記録。
+
 - **Status**: Accepted
 - **Date**: 2026-12-03
 - **Scope**: Stage 3.5（`TaskPane` のコメント＋アクティビティ履歴領域への `<timeline-kit>` 採用、Migration v23、統合タイムライン API・冪等送信・不透明カーソル、境界・CSP・WCAG 検証）
@@ -80,8 +82,8 @@ Nobita / Draflow（ローカルパッチが必要なためソース展開）と�
   - 対象タスクのアクティビティを `family = "activity"`、`contentState = "visible"`、`content = { kind: "activity" }` として統合する。
   - `task.comment.created` / `task.comment.updated` / `task.comment.deleted` はコメント行側で表現するため統合タイムラインのアクティビティからは除外する（重複行の排除と、削除済みコメントの `bodyPreview` 漏洩防止）。
 - **`accessVersion`**:
-  - 閲覧者のプロジェクト権限コンテキスト（`effectiveProject.id`・`role`・`wsAdmin`）および削除済みコメント集合（`deleted_at IS NOT NULL` の件数・ID ダイジェスト）から決定論的に算出する。
-  - 通常の新規コメント追加・新規アクティビティ追加・通常編集では変化させず（投稿後の refresh や編集後の行再利用を妨げない）、ACL 変更または soft delete 時に変化させて開示文脈の更新を明示する。
+  - 応答の `accessVersion` は閲覧者のプロジェクト権限（`effectiveProject.id`・`role`・`wsAdmin`）から算出する。コメントの追加・編集・削除では変更せず、権限変更時には表示と下書きを破棄する。
+  - カーソルの保存・検証時だけ、権限に削除済みコメントの件数と ID・版のダイジェストを加える。削除前のカーソルは HTTP 410 で失効させ、再読込時には本文・著者を含まない削除表示を返す。
 
 ### 5. `TaskPane` 統合（`<timeline-kit>`・`entryActions`・テーマ）
 

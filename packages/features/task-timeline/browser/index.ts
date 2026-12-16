@@ -54,6 +54,7 @@ export interface TaskTimelineViewOptions {
     commentId: TaskCommentId;
     expectedVersion: number;
   }) => void;
+  onComposerMount?: TimelineKitElement["onComposerMount"];
   onDraftStateChange?: (detail: {
     hasDraft: boolean;
     frozen: boolean;
@@ -66,7 +67,7 @@ export interface TaskTimelineViewController {
   readonly element: HTMLElement;
   readonly timelineElement: TimelineKitElement;
   refresh(): void;
-  findComment(id: string): HTMLElement | null;
+  revealComment(id: string): Promise<void>;
   setCommentsOnly(value: boolean): void;
   setReadonly(readonly: boolean): void;
   setTheme(theme: "light" | "dark"): void;
@@ -237,79 +238,56 @@ function activityRenderers(dictionary: TimelineDictionary): EntryRendererRegistr
   return renderers;
 }
 
-interface CachedCommentEntry {
-  recordedAt: string;
-  body: string;
-  version: number;
-}
+export function createTaskTimelineProvider(): CommentingTimelineProvider {
+  async function list(request: TimelineListRequest, anchorId?: string): Promise<TimelinePage> {
+    const params = new URLSearchParams();
+    params.set("workspaceId", request.scope.tenantId);
+    if (anchorId) params.set("anchorId", anchorId);
+    params.set("limit", String(request.limit));
+    if (request.cursor !== undefined) {
+      params.set("cursor", request.cursor);
+    }
+    if (request.filter.eventTypes) {
+      for (const eventType of request.filter.eventTypes) {
+        params.append("eventType", eventType);
+      }
+    }
+    const url = `/api/v1/tasks/${encodeURIComponent(request.scope.subject.id)}/timeline?${params.toString()}`;
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        method: "GET",
+        credentials: "same-origin",
+        signal: request.signal,
+      });
+    } catch (error) {
+      if (request.signal.aborted) {
+        throw error;
+      }
+      throw makeProviderError(
+        "UNAVAILABLE",
+        "Could not load task timeline.",
+      );
+    }
+    if (!res.ok) {
+      const code = await parseErrorCode(res);
+      throw mapHttpFailure(res.status, code, res.headers.get("retry-after"));
+    }
+    let payload: TaskTimelineListResponse;
+    try {
+      payload = (await res.json()) as TaskTimelineListResponse;
+    } catch {
+      throw makeProviderError("CONTRACT_INVALID", "Invalid timeline JSON.");
+    }
+    if (!payload || typeof payload !== "object" || !payload.page) {
+      throw makeProviderError("CONTRACT_INVALID", "Missing timeline page.");
+    }
+    return payload.page;
+  }
 
-export function createTaskTimelineProvider(options: {
-  onVisibleComments?: (comments: ReadonlyMap<string, CachedCommentEntry>) => void;
-}): CommentingTimelineProvider {
   return {
-    async list(request: TimelineListRequest): Promise<TimelinePage> {
-      const params = new URLSearchParams();
-      params.set("workspaceId", request.scope.tenantId);
-      params.set("limit", String(request.limit));
-      if (request.cursor !== undefined) {
-        params.set("cursor", request.cursor);
-      }
-      if (request.filter.eventTypes) {
-        for (const eventType of request.filter.eventTypes) {
-          params.append("eventType", eventType);
-        }
-      }
-      const url = `/api/v1/tasks/${encodeURIComponent(request.scope.subject.id)}/timeline?${params.toString()}`;
-      let res: Response;
-      try {
-        res = await fetch(url, {
-          method: "GET",
-          credentials: "same-origin",
-          signal: request.signal,
-        });
-      } catch (error) {
-        if (request.signal.aborted) {
-          throw error;
-        }
-        throw makeProviderError(
-          "UNAVAILABLE",
-          "Could not load task timeline.",
-        );
-      }
-      if (!res.ok) {
-        const code = await parseErrorCode(res);
-        throw mapHttpFailure(res.status, code, res.headers.get("retry-after"));
-      }
-      let payload: TaskTimelineListResponse;
-      try {
-        payload = (await res.json()) as TaskTimelineListResponse;
-      } catch {
-        throw makeProviderError("CONTRACT_INVALID", "Invalid timeline JSON.");
-      }
-      if (!payload || typeof payload !== "object" || !payload.page) {
-        throw makeProviderError("CONTRACT_INVALID", "Missing timeline page.");
-      }
-      if (options.onVisibleComments) {
-        const visible = new Map<string, CachedCommentEntry>();
-        for (const entry of payload.page.entries) {
-          if (
-            entry.family === "comment" &&
-            entry.contentState === "visible" &&
-            entry.content.kind === "comment" &&
-            entry.content.body.format === "plain"
-          ) {
-            visible.set(entry.id, {
-              body: entry.content.body.text,
-              version: entry.projectionVersion,
-              recordedAt: entry.recordedAt,
-            });
-          }
-        }
-        options.onVisibleComments(visible);
-      }
-      return payload.page;
-    },
-
+    list,
+    listAround: request => list(request, request.entryId),
     async submitComment(
       request: SubmitCommentRequest,
     ): Promise<SubmissionStatus> {
@@ -419,19 +397,19 @@ export function createTaskTimelineView(
   let isReadonly = options.readonly;
   let currentLocale: LocaleCode = options.locale;
   let currentTheme: TimelineTheme = options.theme === "dark" ? "dark" : "light";
-  let draftPresent = false;
+  let ready = false;
+  let failed = false;
+  let revealSequence = 0;
+  let refreshSequence = 0;
+  const waiters = new Set<() => void>();
+  function settle() {
+    for (const resolve of waiters) resolve();
+    waiters.clear();
+  }
   let lastSubmissionPhase = "editing";
   let destroyed = false;
 
-  const commentCache = new Map<string, CachedCommentEntry>();
-
-  const provider = createTaskTimelineProvider({
-    onVisibleComments(comments) {
-      for (const [id, entry] of comments.entries()) {
-        commentCache.set(id, entry);
-      }
-    },
-  });
+  const provider = createTaskTimelineProvider();
 
   const buildEntryActions = (): TimelineEntryActionsResolver => {
     return (entry: ReadonlyTimelineEntry) => {
@@ -451,8 +429,7 @@ export function createTaskTimelineView(
           id: "edit",
           label: options.t("taskPane.commentEdit"),
           onSelect: ({ entryId, projectionVersion }) => {
-            const cached = commentCache.get(entryId);
-            const fallbackBody =
+            const body =
               entry.contentState === "visible" &&
               entry.content.kind === "comment" &&
               entry.content.body.format === "plain"
@@ -461,7 +438,7 @@ export function createTaskTimelineView(
             options.onEditComment({
               commentId: entryId as TaskCommentId,
               expectedVersion: projectionVersion,
-              body: cached?.body ?? fallbackBody,
+              body,
             });
           },
         },
@@ -497,7 +474,6 @@ export function createTaskTimelineView(
   timelineEl.addEventListener("timeline-draft-state", (event: Event) => {
     const detail = (event as TimelineCustomEvent<"timeline-draft-state">).detail;
     if (!detail) return;
-    draftPresent = detail.hasDraft || detail.frozen;
     options.onDraftStateChange?.({
       hasDraft: detail.hasDraft,
       frozen: detail.frozen,
@@ -508,6 +484,9 @@ export function createTaskTimelineView(
   timelineEl.addEventListener("timeline-state-change", (event: Event) => {
     const detail = (event as TimelineCustomEvent<"timeline-state-change">).detail;
     if (!detail) return;
+    ready = detail.phase === "ready";
+    failed = detail.phase === "error" || detail.phase === "destroyed";
+    if (ready || failed) settle();
     const prev = lastSubmissionPhase;
     lastSubmissionPhase = detail.submissionPhase;
     if (prev !== "committed" && detail.submissionPhase === "committed") {
@@ -518,6 +497,9 @@ export function createTaskTimelineView(
   const dictionary = buildDictionary(currentLocale);
   timelineEl.configure({
     provider,
+    density: "compact",
+    controls: { refresh: false, details: false },
+    ...(options.onComposerMount && { onComposerMount: options.onComposerMount }),
     context: {
       scope,
       viewerKey: options.viewerKey,
@@ -532,36 +514,48 @@ export function createTaskTimelineView(
     entryActions: buildEntryActions(),
   });
 
-  host.append(timelineEl);
+  const navigationStatus = document.createElement("div");
+  navigationStatus.setAttribute("role", "status");
+  host.append(timelineEl, navigationStatus);
 
   return {
     element: host,
     timelineElement: timelineEl,
-    findComment(id) {
-      const root = timelineEl.shadowRoot;
-      if (!root || destroyed) return null;
-      // TimelineKit keeps ids out of the DOM. Match the visible projection
-      // by recorded timestamp and body without replacing its native renderer.
-      const entry = commentCache.get(id);
-      if (entry) {
-        for (const row of root.querySelectorAll<HTMLElement>('[part~="comment"]')) {
-          if (row.querySelector("time")?.dateTime !== entry.recordedAt) continue;
-          row.querySelector<HTMLButtonElement>('.body-toggle[aria-expanded="false"]')?.click();
-          if (row.querySelector(".body")?.textContent === entry.body) return row;
-        }
+    async revealComment(id) {
+      const seq = ++revealSequence;
+      navigationStatus.textContent = "";
+      // Only retry a reveal superseded by a host refresh, never a newer user action.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (!ready && !failed && !destroyed) await new Promise<void>(resolve => waiters.add(resolve));
+        if (destroyed || seq !== revealSequence) return;
+        if (!ready) break;
+        const refresh = refreshSequence;
+        const result = await timelineEl.revealEntry({ entryId: id });
+        if (destroyed || seq !== revealSequence) return;
+        if (refresh !== refreshSequence) continue;
+        if (result.status === "cancelled") return;
+        if (result.status !== "shown") break;
+        const row = timelineEl.findVisibleEntry(id);
+        if (!row) break;
+        row.dataset.searchHit = "comment";
+        return;
       }
-      const older = root.querySelector<HTMLButtonElement>("button.load-older");
-      if (older && !older.hidden && !older.disabled) older.click();
-      return null;
+      navigationStatus.textContent = currentLocale === "ja"
+        ? "コメントを表示できませんでした。もう一度検索してください。"
+        : "Could not open the comment. Search again.";
     },
     setCommentsOnly(value) {
       if (destroyed) return;
+      revealSequence++;
+      navigationStatus.textContent = "";
+      timelineEl.controls = { filter: !value, refresh: false, details: false };
       timelineEl.dictionary = buildDictionary(currentLocale, value);
       timelineEl.toggleAttribute("data-comments-only", value);
       timelineEl.filter = value ? { eventTypes: ["comment.created"] } : {};
     },
     refresh() {
       if (destroyed) return;
+      refreshSequence++;
       timelineEl.refresh();
     },
     setReadonly(nextReadonly: boolean) {
@@ -600,13 +594,13 @@ export function createTaskTimelineView(
       timelineEl.entryActions = buildEntryActions();
     },
     hasDraft() {
-      return draftPresent;
+      const { hasDraft, frozen } = timelineEl.getDraftState();
+      return hasDraft || frozen;
     },
     destroy() {
       if (destroyed) return;
       destroyed = true;
-      draftPresent = false;
-      commentCache.clear();
+      settle();
       timelineEl.destroy();
       host.remove();
     },

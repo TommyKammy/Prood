@@ -1,4 +1,4 @@
-import { type KyselyRepoContext, IN_CLAUSE_BATCH_SIZE, buildSqliteFtsMatch, computeTextMatchRank, escapeSqlLikePattern, escapeSqlPrefixPattern, runQuery } from "./shared.js";
+import { toOutboxEventRecord, type KyselyRepoContext, IN_CLAUSE_BATCH_SIZE, buildSqliteFtsMatch, computeTextMatchRank, escapeSqlLikePattern, escapeSqlPrefixPattern, runQuery } from "./shared.js";
 import { sql } from "kysely";
 import type {
   AttachmentRecord,
@@ -1456,6 +1456,58 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
   };
 
   const taskTimeline: TaskTimelineRepository = {
+    async deletedVersions(taskId) {
+      const rows = await runQuery(() => executor.selectFrom("task_comments")
+        .select(["id", "version"]).where("task_id", "=", taskId)
+        .where("deleted_at", "is not", null).execute(), mapError, assertActive);
+      return rows.map(({ id, version }) => ({ id: id as TaskCommentId, version }));
+    },
+
+    async readWindow({ workspaceId, taskId, anchorId, before, eventTypes, limit }) {
+      return runQuery(async () => {
+        const includeComments = !eventTypes.length || eventTypes.includes("comment.created");
+        const includeEvents = !eventTypes.length || eventTypes.some(type => type !== "comment.created");
+        let comments = executor.selectFrom("task_comments").where("task_id", "=", taskId);
+        let events = executor.selectFrom("timeline_task_events")
+          .where("workspace_id", "=", workspaceId).where("task_id", "=", taskId);
+        if (eventTypes.length) events = events.where("event_type", "in", eventTypes);
+
+        // Resolve the anchor only within the authorized task and active filter.
+        // Timestamps are stored as UTC ISO strings. IDs break ties in both streams.
+        let time: string | undefined;
+        let id: string | undefined;
+        if (anchorId) {
+          id = anchorId;
+          if (includeComments) {
+            time = (await comments.select("created_at").where("id", "=", id)
+              .where("deleted_at", "is", null).executeTakeFirst())?.created_at;
+          }
+          if (!time && includeEvents) {
+            time = (await events.select("occurred_at").where("event_id", "=", id)
+              .executeTakeFirst())?.occurred_at;
+          }
+          if (!time) return { comments: [], events: [] };
+        } else if (before) {
+          const separator = before.indexOf("|");
+          time = before.slice(0, separator);
+          id = before.slice(separator + 1);
+        }
+        if (time && id) {
+          const op = anchorId ? sql`<=` : sql`<`;
+          comments = comments.where(sql<boolean>`(created_at, id) ${op} (${time}, ${id})`);
+          events = events.where(sql<boolean>`(occurred_at, event_id) ${op} (${time}, ${id})`);
+        }
+        const commentRows = includeComments ? await comments.selectAll()
+          .orderBy("created_at", "desc").orderBy("id", "desc").limit(limit).execute() : [];
+        const eventRows = includeEvents ? await executor.selectFrom(events
+          .select("event_id").orderBy("occurred_at", "desc").orderBy("event_id", "desc")
+          .limit(limit).as("page"))
+          .innerJoin("outbox_events as e", "e.event_id", "page.event_id")
+          .where("e.workspace_id", "=", workspaceId).selectAll("e").execute() : [];
+        return { comments: commentRows.map(toTaskCommentRecord), events: eventRows.map(toOutboxEventRecord) };
+      }, mapError, assertActive);
+    },
+
     async createCursor(
       input: TimelineCursorRecord,
     ): Promise<TimelineCursorRecord> {

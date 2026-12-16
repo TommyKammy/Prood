@@ -1049,6 +1049,7 @@ export const viewsJaMessages = {
   "taskPane.branchCopied": "ブランチ名をコピーしました。",
   "taskPane.idCopied": "Public ID をコピーしました。",
   "taskPane.parentTask": "親タスク",
+  "taskPane.closeWithComment": "コメントの下書きまたは送信中のコメントがあります。未保存の変更を破棄してタスクを閉じますか？",
   "taskPane.unsavedChanges": "未保存の変更があります",
   "taskPane.unsavedBlocked": "続行する前にタスクの未保存変更を保存または破棄してください。",
   "taskPane.discard": "破棄",
