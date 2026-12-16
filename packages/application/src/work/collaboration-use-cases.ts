@@ -35,6 +35,7 @@ import {
   type TaskCommentListResponse,
   type TaskCommentResponse,
   type TaskTimelineListResponse,
+  type TaskTimelineSummaryResponse,
   type TaskTimelineSubmissionResponse,
   type TrashItemDto,
   type TrashListResponse,
@@ -1349,12 +1350,14 @@ export function createCollaborationUseCases(
 
   function isOutboxEventRelevantToTask(
     event: {
+      eventType: string;
       targetType: string;
       targetId: string | null;
       payload: Record<string, unknown>;
     },
     taskId: TaskPublicId,
   ): boolean {
+    if (event.eventType.startsWith("note.")) return false;
     if (event.targetType === "task" && event.targetId === taskId) {
       return true;
     }
@@ -1367,6 +1370,15 @@ export function createCollaborationUseCases(
       (Array.isArray(event.payload.deletedDescendantIds) &&
         event.payload.deletedDescendantIds.includes(taskId))
     );
+  }
+
+  async function timelineAccess(
+    repos: TransactionRepositories, project: ProjectRecord, role: string | null, viewer: UserId,
+  ) {
+    const admin = await isWorkspaceAdmin(repos, project.workspaceId, viewer);
+    // v57 cursors already bind viewerUserId separately. Preserve their digest.
+    const cursorAccess = `v1:${project.id}:${role ?? "none"}:${admin ? "a" : "m"}`;
+    return { cursorAccess, accessVersion: `${cursorAccess}:${viewer}` };
   }
 
   return {
@@ -2576,6 +2588,31 @@ export function createCollaborationUseCases(
       );
     },
 
+    async summarizeTaskTimeline(
+      actor: AuditActorContext, taskRef: string, workspaceId: WorkspaceId, periodHours: 24 | 168,
+    ): Promise<WorkUseCaseResult<TaskTimelineSummaryResponse>> {
+      if (periodHours !== 24 && periodHours !== 168) return fail(400, "VALIDATION_ERROR", "error.validation");
+      return trackedUow.run(async repos => {
+        const loaded = await loadReadableTask<TaskTimelineSummaryResponse>(
+          repos, actor, taskRef, "task.timeline.read.denied", "task.timeline.list", { workspaceId },
+        );
+        if (!loaded.ok) return loaded.result;
+        if (!actor.userId) return fail(401, "UNAUTHORIZED", "error.unauthorized");
+        const { task, effectiveProject, role } = loaded.ctx;
+        const { accessVersion } = await timelineAccess(repos, effectiveProject, role, actor.userId);
+        const now = deps.clock.now();
+        const until = now.toISOString();
+        const from = new Date(now.getTime() - periodHours * 3600000).toISOString();
+        const counts = await repos.taskTimeline.summarize({ workspaceId: effectiveProject.workspaceId, taskId: task.id, from, until });
+        const buckets: TaskTimelineSummaryResponse["summary"]["buckets"] = counts.map(({family, count, firstId}) =>
+          firstId ? {family, count, first: {entryId: firstId}} : {family, count: 0, first: null});
+        return { ok: true, data: { contractVersion: CONTRACT_VERSION, summary: {
+          scope: { tenantId: effectiveProject.workspaceId, subject: { type: "task", id: task.id } },
+          accessVersion, from, until, buckets,
+        } } };
+      });
+    },
+
     async listTaskTimeline(
       actor: AuditActorContext,
       taskRef: string,
@@ -2583,6 +2620,7 @@ export function createCollaborationUseCases(
         workspaceId?: WorkspaceId;
         cursor?: string;
         anchorId?: string;
+        newer?: boolean;
         limit?: number;
         eventTypes?: readonly string[];
       },
@@ -2601,6 +2639,8 @@ export function createCollaborationUseCases(
       }
 
       const anchorId = options?.anchorId;
+      const newer = options?.newer === true;
+      if (newer && (!anchorId || pageSize < 2)) return fail(400, "VALIDATION_ERROR", "error.validation");
       if (anchorId !== undefined && (!isValidTimelineIdentifier(anchorId) || options?.cursor !== undefined)) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
@@ -2654,15 +2694,10 @@ export function createCollaborationUseCases(
 
         const nowDate = deps.clock.now();
         const nowIso = toStrictUtcIso(nowDate.toISOString());
-        const wsAdmin = await isWorkspaceAdmin(
-          repos,
-          effectiveProject.workspaceId,
-          actor.userId,
-        );
-        const accessVersion = `v1:${effectiveProject.id}:${role ?? "none"}:${wsAdmin ? "a" : "m"}`;
+        const { cursorAccess, accessVersion } = await timelineAccess(repos, effectiveProject, role, actor.userId);
         // Only cursor reads and writes need the deletion digest.
         const cursorVersion = async () => timelineCursorVersion(
-          accessVersion, await repos.taskTimeline.deletedVersions(task.id),
+          cursorAccess, await repos.taskTimeline.deletedVersions(task.id),
         );
 
         let cursorRow: Awaited<
@@ -2686,7 +2721,8 @@ export function createCollaborationUseCases(
           }
         }
 
-        const { comments, events } = await repos.taskTimeline.readWindow({
+        const { comments, events, hasOlder } = await repos.taskTimeline.readWindow({
+          newer,
           workspaceId: effectiveProject.workspaceId,
           taskId: task.id,
           eventTypes: normalizedEventTypes,
@@ -2816,6 +2852,7 @@ export function createCollaborationUseCases(
           a.sortKey === b.sortKey ? 0 : a.sortKey < b.sortKey ? 1 : -1,
         );
 
+        if (newer) ranked.reverse();
         const filtered = eventTypeFilterSet
           ? ranked.filter((item) => eventTypeFilterSet.has(item.entry.eventType))
           : ranked;
@@ -2871,8 +2908,10 @@ export function createCollaborationUseCases(
         }
 
         const hasMore = emitted.length < windowed.length;
+        // Select nearest first under both limits. The public page remains descending.
+        if (newer) emitted.reverse();
         let nextCursor: string | null = null;
-        if (hasMore && emitted.length > 0) {
+        if ((newer ? hasOlder : hasMore) && emitted.length > 0) {
           const lastSortKey = emitted[emitted.length - 1]!.sortKey;
           const token = generateOpaqueToken(32);
           const expiresAt = toStrictUtcIso(
@@ -2887,7 +2926,7 @@ export function createCollaborationUseCases(
             viewId,
             accessVersion: cursorRow?.accessVersion ?? await cursorVersion(),
             filterJson: canonicalFilterJson,
-            upperSortKey,
+            upperSortKey: newer ? emitted[0]!.sortKey : upperSortKey,
             lastSortKey,
             expiresAt,
             createdAt: nowIso,
@@ -2917,6 +2956,7 @@ export function createCollaborationUseCases(
           data: {
             contractVersion: CONTRACT_VERSION,
             page,
+            ...(newer && { hasNewer: hasMore }),
           },
         };
       });

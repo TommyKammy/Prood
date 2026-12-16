@@ -163,6 +163,7 @@ export class TaskPaneCommentsSection {
         workspaceId: this.host.getProject().workspaceId,
         taskId: opts.taskId,
         viewerKey,
+        onDiscussionChange: value => this.updateSwitcher(value),
         ...(opts.currentUserId !== undefined
           ? { currentUserId: opts.currentUserId }
           : {}),
@@ -256,11 +257,15 @@ export class TaskPaneCommentsSection {
 
   private setCommentsOnly(value: boolean): void {
     if (this.commentsOnly === value) return;
+    this.taskTimeline?.setCommentsOnly(value);
+    this.updateSwitcher(value);
+  }
+
+  private updateSwitcher(value: boolean): void {
     this.commentsOnly = value;
     for (const item of this.host.element.querySelectorAll("[data-discussion]")) {
       item.setAttribute("aria-pressed", String((item.getAttribute("data-discussion") === "comments") === value));
     }
-    this.taskTimeline?.setCommentsOnly(value);
   }
 
   renderSwitcher(): HTMLElement {

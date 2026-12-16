@@ -5,6 +5,8 @@ import {
   createProject, createTask, createWorkspace, inviteUser, startE2EServer, type E2EServer,
 } from "./helpers.js";
 
+if (process.env.PROOD_TIMELINE_CHROME === "1") test.use({ channel: "chrome" });
+
 async function setup(server: E2EServer) {
   const jar = await bootstrapAdmin(server);
   const ws = await createWorkspace(server, jar, "Studio", "studio");
@@ -169,4 +171,196 @@ test("comment navigation retries a network failure and clears revoked content un
     await expect(comments).toHaveCount(0);
     expect(violations).toEqual([]);
   } finally { await server.close(); }
+});
+
+test("recent activity opens the nearest window, preserves the draft and restores comments", async ({ page }) => {
+  const server = await startE2EServer({ timelineHistory: { newer: true, summary: true } });
+  try {
+    const { path, post, open } = await setup(server);
+    for (let i = 0; i < 65; i++) await post("History #" + i);
+    const calls: string[] = [];
+    page.on("request", req => {
+      if (req.url().includes(path + "/timeline/")) calls.push(new URL(req.url()).pathname);
+    });
+    await open(page, ADMIN_EMAIL, ADMIN_PASSWORD);
+    const timeline = page.locator("aside[data-task-pane] timeline-kit");
+    const input = timeline.locator("textarea");
+    const comments = timeline.locator("[part~=comment]");
+    await expect(comments.first()).toContainText("History #64");
+    await input.fill("下書きを保持");
+    const trigger = page.locator("[data-timeline-recent]");
+    const panel = page.locator("[data-timeline-summary]");
+    const bucket = panel.getByRole("button", { name: /^(Comments|コメント) 65$/ });
+    expect(calls).toEqual([]);
+    await page.route("**/timeline/summary?*", route => route.abort(), { times: 1 });
+    await trigger.click();
+    await expect(panel).toContainText(/Could not load|集計できません/);
+    await panel.getByRole("button", { name: /Refresh|再集計/ }).click();
+    await expect(bucket).toBeVisible();
+    await panel.getByRole("button", { name: /7 days|7日間/ }).click();
+    await expect(bucket).toBeVisible();
+    await bucket.click();
+    await expect(page.locator("[data-discussion=activity]")).toHaveAttribute("aria-pressed", "true");
+    await expect(comments.first()).toContainText("History #0");
+    const newer = timeline.getByRole("button", { name: /Show newer activity|この後の履歴/ });
+    await newer.click();
+    await expect(comments.first()).toContainText("History #49");
+    await expect(comments.last()).toContainText("History #0");
+    await newer.click();
+    await expect(comments.first()).toContainText("History #64");
+    await expect(comments.last()).toContainText("History #49");
+    await expect(newer).toBeHidden();
+    expect(calls.filter(p => p.endsWith("/newer"))).toHaveLength(2);
+    await page.locator("[data-timeline-restore]").click();
+    await expect(page.locator("[data-discussion=comments]")).toHaveAttribute("aria-pressed", "true");
+    await expect(input).toHaveValue("下書きを保持");
+    await expect(timeline.locator("select").first()).toHaveValue("comment.created");
+    await expect(bucket).toBeVisible();
+    await page.route("**/timeline/summary?*", route => route.fulfill({ status: 403, json: {} }));
+    await panel.getByRole("button", { name: /Refresh|再集計/ }).click();
+    await expect(panel.locator("section")).toHaveCount(0);
+    await expect(comments).toHaveCount(0);
+    await expect(trigger).toBeHidden();
+  } finally {
+    await server.close();
+  }
+});
+
+test("history rejects a different workspace and discards a late summary on tab change", async ({ page }) => {
+  const server = await startE2EServer({ timelineHistory: { newer: true, summary: true } });
+  function barrier() {
+    let resolve!: () => void;
+    const promise = new Promise<void>(done => { resolve = done; });
+    return { promise, resolve };
+  }
+  const release = barrier();
+  try {
+    const { post, open, jar, path } = await setup(server);
+    const other = await createWorkspace(server, jar, "Other", "other");
+    const id = await post("Original workspace only");
+    await open(page, ADMIN_EMAIL, ADMIN_PASSWORD);
+    const trigger = page.locator("[data-timeline-recent]");
+    const panel = page.locator("[data-timeline-summary]");
+    await expect(trigger).toBeVisible();
+    for (const query of ["summary?periodHours=24", "newer?limit=2&anchorId=" + id]) {
+      const result = await page.request.get(server.baseURL + path + "/timeline/" + query + "&workspaceId=" + other.id);
+      expect(result.status()).toBe(404);
+      expect(result.headers()["x-prood-timeline"]).toBeUndefined();
+      expect(await result.text()).not.toContain(id);
+    }
+    const held = barrier();
+    const sent = barrier();
+    await page.route("**/timeline/summary?*", async route => {
+      const response = await route.fetch();
+      held.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+      sent.resolve();
+    }, { times: 1 });
+    await trigger.click();
+    await held.promise;
+    await page.locator("[data-discussion=activity]").click();
+    release.resolve();
+    await sent.promise;
+    await expect(panel.locator("section")).toHaveCount(0);
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
+    await expect(page.locator("aside[data-task-pane] timeline-kit [part~=comment]")).toContainText("Original workspace only");
+    await trigger.click();
+    await expect(panel.getByRole("button", { name: /^(Comments|コメント) 1$/ })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+    await expect(panel.locator("section")).toHaveCount(0);
+  } finally {
+    release.resolve();
+    await server.close();
+  }
+});
+
+test("disabled summary and revoked navigation clear auxiliary controls", async ({ page }) => {
+  const server = await startE2EServer({ timelineHistory: { newer: true, summary: true } });
+  try {
+    const { post, open } = await setup(server);
+    await post("Visible before revocation");
+    await open(page, ADMIN_EMAIL, ADMIN_PASSWORD);
+    const timeline = page.locator("aside[data-task-pane] timeline-kit");
+    const trigger = page.locator("[data-timeline-recent]");
+    const panel = page.locator("[data-timeline-summary]");
+    const restore = page.locator("[data-timeline-restore]");
+    await page.route("**/timeline/summary?*", route => route.fulfill({ status: 501, json: {} }), { times: 1 });
+    await trigger.click();
+    await expect(trigger).toBeHidden();
+    await expect(timeline.locator("[part~=comment]")).toContainText("Visible before revocation");
+    await page.locator(".prood-discussion-refresh").click();
+    await trigger.click();
+    await panel.getByRole("button", { name: /^(Comments|コメント) 1$/ }).click();
+    await expect(restore).toBeVisible();
+    await page.route("**/timeline/newer?*", route => route.fulfill({ status: 403, json: {} }));
+    await timeline.getByRole("button", { name: /Show newer activity|この後の履歴/ }).click();
+    await expect(timeline.locator("[part~=comment]")).toHaveCount(0);
+    await expect(restore).toBeHidden();
+    await expect(trigger).toBeHidden();
+    await expect(panel.locator("section")).toHaveCount(0);
+  } finally {
+    await server.close();
+  }
+});
+
+for (const newer of [false, true]) {
+  test("optional history rollout with newer=" + newer, async ({ page }) => {
+    const server = await startE2EServer({ timelineHistory: { newer, summary: !newer } });
+    try {
+      const { path, post, open, ws } = await setup(server);
+      const id = await post("Oldest");
+      const calls: string[] = [];
+      page.on("request", req => {
+        if (/history-.*\.js|timeline\/(summary|newer)/.test(req.url())) calls.push(req.url());
+      });
+      await open(page, ADMIN_EMAIL, ADMIN_PASSWORD);
+      const timeline = page.locator("aside[data-task-pane] timeline-kit");
+      await expect(timeline.locator("[part~=comment]")).toContainText("Oldest");
+      await expect(page.locator("[data-timeline-recent]")).toBeHidden();
+      await timeline.evaluate(async (el, entryId) => {
+        const kit = el as HTMLElement & { revealEntry(t: { entryId: string }, opts: { revalidate: true }): Promise<unknown> };
+        await kit.revealEntry({ entryId }, { revalidate: true });
+      }, id);
+      await expect(timeline.getByRole("button", { name: /Show newer activity|この後の履歴/ })).toBeVisible({ visible: newer });
+      expect(calls).toEqual([]);
+      const disabled = await page.request.get(server.baseURL + path + "/timeline/summary?workspaceId=" + ws.id + "&periodHours=24");
+      expect(disabled.status()).toBe(501);
+    } finally {
+      await server.close();
+    }
+  });
+}
+
+test("mixed v0.3 and v0.4 builds retain basic navigation and posting", async ({ page }) => {
+  const webDistDir = process.env.PROOD_TIMELINE_OTHER_WEB;
+  test.skip(!webDistDir, "Requires the other prebuilt web client");
+  if (!webDistDir) return;
+  const server = await startE2EServer({ webDistDir, timelineHistory: { newer: true, summary: true } });
+  try {
+    const { path, post, open } = await setup(server);
+    const oldest = await post("Mixed versions");
+    const calls: string[] = [];
+    page.on("request", req => {
+      if (req.url().includes(path + "/timeline/")) calls.push(new URL(req.url()).pathname);
+    });
+    await open(page, ADMIN_EMAIL, ADMIN_PASSWORD);
+    const timeline = page.locator("aside[data-task-pane] timeline-kit");
+    await expect(timeline.locator("[part~=comment]")).toContainText("Mixed versions");
+    await expect(page.locator("[data-timeline-recent]")).toBeHidden();
+    expect(await timeline.evaluate(async (node, entryId) => {
+      const kit = node as HTMLElement & {
+        revealEntry(t: { entryId: string }, opts: { revalidate: true }): Promise<{status: string}>;
+      };
+      return (await kit.revealEntry({ entryId }, { revalidate: true })).status;
+    }, oldest)).toBe("shown");
+    await expect(timeline.getByRole("button", { name: /Show newer activity|この後の履歴/ })).toBeHidden();
+    await timeline.locator("textarea").fill("Still writable");
+    await timeline.locator("[part~=submit-button]").click();
+    await expect(timeline.getByText("Still writable", { exact: true })).toBeVisible();
+    expect(calls.some(p => p.endsWith("/newer") || p.endsWith("/summary"))).toBe(false);
+  } finally {
+    await server.close();
+  }
 });

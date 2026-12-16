@@ -3,7 +3,6 @@ import type {
   ReadonlyTimelineEntry,
   Scope,
   SubmissionStatus,
-  TimelinePage,
 } from "@timelinekit/core";
 import type {
   CommentingTimelineProvider,
@@ -21,9 +20,12 @@ import type {
   TimelineKitElement,
   TimelineTheme,
 } from "@timelinekit/element";
+import type { HistoryProvider } from "@timelinekit/core/controller/history";
+import type { mountActivitySummary } from "@timelinekit/element/history";
 import { ja as timelineJa } from "@timelinekit/element/locales/ja";
 import type {
   TaskTimelineListResponse,
+  TaskTimelineSummaryResponse,
   TaskTimelineSubmissionResponse,
 } from "@prood/contracts";
 import type {
@@ -60,6 +62,7 @@ export interface TaskTimelineViewOptions {
     frozen: boolean;
     phase: string;
   }) => void;
+  onDiscussionChange?: (commentsOnly: boolean) => void;
   onCommentCommitted?: () => void;
 }
 
@@ -238,8 +241,32 @@ function activityRenderers(dictionary: TimelineDictionary): EntryRendererRegistr
   return renderers;
 }
 
-export function createTaskTimelineProvider(): CommentingTimelineProvider {
-  async function list(request: TimelineListRequest, anchorId?: string): Promise<TimelinePage> {
+type TaskProvider = CommentingTimelineProvider & HistoryProvider;
+
+export function createTaskTimelineProvider(onDisabled?: () => void): TaskProvider {
+  function disable(newer: boolean) {
+    if (newer) delete provider.listNewer;
+    delete provider.getActivitySummary;
+    onDisabled?.();
+  }
+  const summary: NonNullable<HistoryProvider["getActivitySummary"]> = async request => {
+    const params = new URLSearchParams({
+      workspaceId: request.scope.tenantId, periodHours: String(request.periodHours),
+    });
+    const res = await fetch(`/api/v1/tasks/${encodeURIComponent(request.scope.subject.id)}/timeline/summary?${params}`, {
+      credentials: "same-origin", signal: request.signal,
+    });
+    if (res.status === 501 && !request.signal.aborted) disable(false);
+    if (!res.ok) throw mapHttpFailure(res.status, await parseErrorCode(res), res.headers.get("retry-after"));
+    return (await res.json() as TaskTimelineSummaryResponse).summary;
+  };
+  const forward: NonNullable<HistoryProvider["listNewer"]> = async request => {
+    const { page, hasNewer } = await read(request, request.entryId, true);
+    if (typeof hasNewer !== "boolean") throw makeProviderError("CONTRACT_INVALID", "Missing history boundary.");
+    return { page, hasNewer };
+  };
+
+  async function read(request: TimelineListRequest, anchorId?: string, newer = false): Promise<TaskTimelineListResponse> {
     const params = new URLSearchParams();
     params.set("workspaceId", request.scope.tenantId);
     if (anchorId) params.set("anchorId", anchorId);
@@ -252,7 +279,7 @@ export function createTaskTimelineProvider(): CommentingTimelineProvider {
         params.append("eventType", eventType);
       }
     }
-    const url = `/api/v1/tasks/${encodeURIComponent(request.scope.subject.id)}/timeline?${params.toString()}`;
+    const url = `/api/v1/tasks/${encodeURIComponent(request.scope.subject.id)}/timeline${newer ? "/newer" : ""}?${params.toString()}`;
     let res: Response;
     try {
       res = await fetch(url, {
@@ -269,6 +296,7 @@ export function createTaskTimelineProvider(): CommentingTimelineProvider {
         "Could not load task timeline.",
       );
     }
+    if (newer && res.status === 501 && !request.signal.aborted) disable(true);
     if (!res.ok) {
       const code = await parseErrorCode(res);
       throw mapHttpFailure(res.status, code, res.headers.get("retry-after"));
@@ -282,12 +310,19 @@ export function createTaskTimelineProvider(): CommentingTimelineProvider {
     if (!payload || typeof payload !== "object" || !payload.page) {
       throw makeProviderError("CONTRACT_INVALID", "Missing timeline page.");
     }
-    return payload.page;
+    if (!newer && request.cursor === undefined && !request.signal.aborted) {
+      const features = res.headers.get("X-Prood-Timeline")?.split(",") ?? [];
+      if (features.includes("newer")) provider.listNewer = forward;
+      else delete provider.listNewer;
+      if (provider.listNewer && features.includes("summary")) provider.getActivitySummary = summary;
+      else delete provider.getActivitySummary;
+    }
+    return payload;
   }
 
-  return {
-    list,
-    listAround: request => list(request, request.entryId),
+  const provider: TaskProvider = {
+    list: async request => (await read(request)).page,
+    listAround: async request => (await read(request, request.entryId)).page,
     async submitComment(
       request: SubmitCommentRequest,
     ): Promise<SubmissionStatus> {
@@ -387,12 +422,13 @@ export function createTaskTimelineProvider(): CommentingTimelineProvider {
       return payload.submission;
     },
   };
+  return provider;
 }
 
 export function createTaskTimelineView(
   options: TaskTimelineViewOptions,
 ): TaskTimelineViewController {
-  let currentUserId = options.currentUserId;
+  const currentUserId = options.currentUserId;
   let isWorkspaceAdmin = options.isWorkspaceAdmin === true;
   let isReadonly = options.readonly;
   let currentLocale: LocaleCode = options.locale;
@@ -409,7 +445,7 @@ export function createTaskTimelineView(
   let lastSubmissionPhase = "editing";
   let destroyed = false;
 
-  const provider = createTaskTimelineProvider();
+  const provider = createTaskTimelineProvider(resetHistory);
 
   const buildEntryActions = (): TimelineEntryActionsResolver => {
     return (entry: ReadonlyTimelineEntry) => {
@@ -471,6 +507,102 @@ export function createTaskTimelineView(
   const timeZone = resolveBrowserTimeZone(options.timeZone);
   const theme: TimelineTheme = options.theme === "dark" ? "dark" : "light";
 
+  const toolbar = document.createElement("div");
+  toolbar.className = "prood-timeline-history";
+  const recent = document.createElement("button");
+  const restore = document.createElement("button");
+  recent.type = restore.type = "button";
+  recent.dataset.timelineRecent = restore.dataset.timelineRestore = "";
+  recent.setAttribute("aria-expanded", "false");
+  toolbar.hidden = recent.hidden = restore.hidden = true;
+  const panel = document.createElement("div");
+  panel.dataset.timelineSummary = "";
+  toolbar.append(recent, restore, panel);
+  let summary: ReturnType<typeof mountActivitySummary>;
+  let connection = new AbortController();
+  let originComments: boolean | undefined;
+  function displayMode(value: boolean) {
+    timelineEl.controls = { filter: !value, refresh: false, details: false };
+    timelineEl.dictionary = buildDictionary(currentLocale, value);
+    timelineEl.toggleAttribute("data-comments-only", value);
+    options.onDiscussionChange?.(value);
+  }
+  function updateToolbar() {
+    recent.textContent = currentLocale === "ja" ? "最近の変更" : "Recent changes";
+    restore.textContent = currentLocale === "ja" ? "元の表示に戻る" : "Back to previous view";
+    recent.hidden = !provider.getActivitySummary || failed;
+    restore.hidden = originComments === undefined || failed;
+    toolbar.hidden = recent.hidden && restore.hidden;
+  }
+  function resetHistory() {
+    connection.abort();
+    connection = new AbortController();
+    recent.disabled = false;
+    summary = undefined;
+    originComments = undefined;
+    updateToolbar();
+  }
+  function revokeAccess() {
+    ready = false;
+    failed = true;
+    resetHistory();
+    settle();
+    timelineEl.destroy();
+    navigationStatus.textContent = currentLocale === "ja"
+      ? "閲覧権限が変わりました。タスクを開き直してください。"
+      : "Access changed. Reopen the task.";
+  }
+  recent.onclick = async () => {
+    if (panel.firstChild) return summary?.close();
+    const controller = timelineEl.submissionController;
+    if (!controller || !ready) return;
+    const { signal } = connection;
+    recent.disabled = true;
+    navigationStatus.textContent = "";
+    try {
+      const { mountActivitySummary } = await import("@timelinekit/element/history");
+      if (signal.aborted || !ready || timelineEl.submissionController !== controller) return;
+      summary = mountActivitySummary(recent, panel, {
+        provider, locale: currentLocale, timeZone,
+        view: {
+          signal,
+          controller: {
+            getState: controller.getState,
+            subscribe: controller.subscribe,
+            invalidate: revokeAccess,
+          },
+          async revealEntry(target, opts) {
+            const comments = timelineEl.hasAttribute("data-comments-only");
+            const result = await timelineEl.revealEntry(target, opts);
+            if (result.status === "shown" && !signal.aborted && !opts?.signal?.aborted) {
+              originComments ??= comments;
+              if (comments) displayMode(false);
+              updateToolbar();
+            }
+            return result;
+          },
+        },
+      });
+    } catch {
+      if (!signal.aborted) navigationStatus.textContent = currentLocale === "ja"
+        ? "最近の変更を読み込めません。もう一度お試しください。" : "Could not load recent changes. Try again.";
+    } finally {
+      if (!signal.aborted) recent.disabled = false;
+    }
+  };
+  restore.onclick = async () => {
+    const { signal } = connection;
+    const result = await timelineEl.restorePosition({ signal });
+    if (signal.aborted || result.status === "cancelled") return;
+    if (result.status === "shown" && originComments !== undefined) {
+      displayMode(originComments);
+      originComments = undefined;
+      updateToolbar();
+    } else {
+      navigationStatus.textContent = currentLocale === "ja" ? "元の表示に戻れません。" : "Could not restore the previous view.";
+    }
+  };
+
   timelineEl.addEventListener("timeline-draft-state", (event: Event) => {
     const detail = (event as TimelineCustomEvent<"timeline-draft-state">).detail;
     if (!detail) return;
@@ -485,7 +617,10 @@ export function createTaskTimelineView(
     const detail = (event as TimelineCustomEvent<"timeline-state-change">).detail;
     if (!detail) return;
     ready = detail.phase === "ready";
-    failed = detail.phase === "error" || detail.phase === "destroyed";
+    // The SDK clears its list and returns to idle on access invalidation.
+    failed = detail.phase === "error" || detail.phase === "destroyed" || detail.phase === "idle";
+    if (failed || (ready && !provider.getActivitySummary && panel.firstChild)) resetHistory();
+    else if (ready) updateToolbar();
     if (ready || failed) settle();
     const prev = lastSubmissionPhase;
     lastSubmissionPhase = detail.submissionPhase;
@@ -516,7 +651,7 @@ export function createTaskTimelineView(
 
   const navigationStatus = document.createElement("div");
   navigationStatus.setAttribute("role", "status");
-  host.append(timelineEl, navigationStatus);
+  host.append(toolbar, timelineEl, navigationStatus);
 
   return {
     element: host,
@@ -537,6 +672,10 @@ export function createTaskTimelineView(
         if (result.status !== "shown") break;
         const row = timelineEl.findVisibleEntry(id);
         if (!row) break;
+        if (provider.listNewer) {
+          originComments ??= timelineEl.hasAttribute("data-comments-only");
+          updateToolbar();
+        }
         row.dataset.searchHit = "comment";
         return;
       }
@@ -548,18 +687,19 @@ export function createTaskTimelineView(
       if (destroyed) return;
       revealSequence++;
       navigationStatus.textContent = "";
-      timelineEl.controls = { filter: !value, refresh: false, details: false };
-      timelineEl.dictionary = buildDictionary(currentLocale, value);
-      timelineEl.toggleAttribute("data-comments-only", value);
+      resetHistory();
+      displayMode(value);
       timelineEl.filter = value ? { eventTypes: ["comment.created"] } : {};
     },
     refresh() {
       if (destroyed) return;
       refreshSequence++;
+      resetHistory();
       timelineEl.refresh();
     },
     setReadonly(nextReadonly: boolean) {
       if (destroyed || isReadonly === nextReadonly) return;
+      resetHistory();
       isReadonly = nextReadonly;
       timelineEl.readonly = nextReadonly;
       timelineEl.entryActions = buildEntryActions();
@@ -573,6 +713,7 @@ export function createTaskTimelineView(
     setLocale(nextLocale: LocaleCode) {
       if (destroyed || currentLocale === nextLocale) return;
       currentLocale = nextLocale;
+      resetHistory();
       timelineEl.locale = nextLocale === "ja" ? "ja-JP" : "en-US";
       const next = buildDictionary(nextLocale, timelineEl.hasAttribute("data-comments-only"));
       timelineEl.dictionary = next;
@@ -581,9 +722,12 @@ export function createTaskTimelineView(
     },
     setAuthContext(next) {
       if (destroyed) return;
-      if (next.currentUserId !== undefined) {
-        currentUserId = next.currentUserId;
+      if (next.currentUserId !== undefined && currentUserId !== next.currentUserId) {
+        revokeAccess();
+        return;
       }
+      if ((next.isWorkspaceAdmin !== undefined && isWorkspaceAdmin !== next.isWorkspaceAdmin) ||
+          (next.readonly !== undefined && isReadonly !== next.readonly)) resetHistory();
       if (next.isWorkspaceAdmin !== undefined) {
         isWorkspaceAdmin = next.isWorkspaceAdmin;
       }
@@ -600,6 +744,7 @@ export function createTaskTimelineView(
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      connection.abort();
       settle();
       timelineEl.destroy();
       host.remove();

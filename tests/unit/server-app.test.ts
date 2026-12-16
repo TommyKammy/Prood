@@ -521,6 +521,7 @@ describe("@prood/server Web-Standard app", () => {
           },
           taskTimeline: {
             deletedVersions: async () => [],
+            summarize: async () => [],
             readWindow: async () => ({ comments: [], events: [] }),
             createCursor: async () => {
               throw new Error("not implemented");

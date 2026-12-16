@@ -2429,6 +2429,30 @@ section:has([data-task-pane-subtasks]):not(:has([data-task-pane-subtask])) > h2 
   cursor: pointer;
 }
 .prood-pane-file:focus-within { outline: 2px solid var(--prood-accent); }
+.prood-timeline-history {
+  margin-block: .5rem;
+  color: var(--prood-muted);
+  font-size: .83rem;
+}
+.prood-timeline-history section {
+  border: 1px solid var(--prood-border);
+  border-radius: .5rem;
+  padding: .5rem;
+  line-height: 1.6;
+}
+.prood-timeline-history button {
+  color: var(--prood-fg);
+  background: transparent;
+  border: 1px solid var(--prood-border);
+  border-radius: .4rem;
+  padding: .35rem .6rem;
+  margin: .2rem .3rem .2rem 0;
+  cursor: pointer;
+}
+.prood-timeline-history button:is(:hover, [aria-pressed=true], [aria-expanded=true]) {
+  border-color: var(--prood-accent);
+}
+.prood-timeline-history button:disabled { color: var(--prood-muted); cursor: default; }
 .prood-pane-discussion {
   display: flex;
   gap: 1.2rem;

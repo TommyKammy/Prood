@@ -2586,14 +2586,21 @@ export interface TimelineCommentSubmissionRecord {
 
 export interface TaskTimelineRepository {
   deletedVersions(taskId: TaskPublicId): Promise<Pick<TaskCommentRecord, "id" | "version">[]>;
+  summarize(input: {
+    workspaceId: WorkspaceId;
+    taskId: TaskPublicId;
+    from: string;
+    until: string;
+  }): Promise<{ family: "comment" | "activity"; count: number; firstId: string | null }[]>;
   readWindow(input: {
     workspaceId: WorkspaceId;
     taskId: TaskPublicId;
+    newer?: boolean;
     anchorId?: string;
     before?: string;
     eventTypes: readonly string[];
     limit: number;
-  }): Promise<{ comments: TaskCommentRecord[]; events: OutboxEventRecord[] }>;
+  }): Promise<{ comments: TaskCommentRecord[]; events: OutboxEventRecord[]; hasOlder?: boolean }>;
   createCursor(input: TimelineCursorRecord): Promise<TimelineCursorRecord>;
   findCursorByToken(token: string): Promise<TimelineCursorRecord | null>;
   deleteExpiredCursors(nowIso: string): Promise<number>;

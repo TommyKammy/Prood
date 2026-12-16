@@ -100,6 +100,8 @@ export class CookieJar {
 }
 
 export interface StartE2EServerOptions {
+  timelineHistory?: { newer: boolean; summary: boolean };
+  webDistDir?: string;
   now?: () => Date;
   /**
    * Wires the unified `createProodWorker` (embedded on SQLite, separate DB pool on PostgreSQL)
@@ -355,6 +357,7 @@ export async function startE2EServer(
       }),
   });
   const app = createApp({
+    ...(options.timelineHistory && { timelineHistory: options.timelineHistory }),
     clock,
     dbHealth: db,
     auth,
@@ -374,7 +377,7 @@ export async function startE2EServer(
       shutdownSignal: shutdown.signal,
     },
   });
-  mountWebShellAssets(app, resolve(process.cwd(), "apps/web/dist"));
+  mountWebShellAssets(app, options.webDistDir ?? resolve(process.cwd(), "apps/web/dist"));
   httpServer.on("request", createNodeAppListener(app));
 
   return {

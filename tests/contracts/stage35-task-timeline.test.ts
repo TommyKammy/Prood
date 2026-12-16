@@ -15,6 +15,7 @@ import type {
   TaskCommentResponse,
   TaskResponse,
   TaskTimelineListResponse,
+  TaskTimelineSummaryResponse,
   TaskTimelineSubmissionResponse,
 } from "@prood/contracts";
 import type { ProjectRole, UserId, WorkspaceId } from "@prood/domain";
@@ -136,6 +137,7 @@ async function createHarness(): Promise<Harness> {
     clock: { now: () => new Date(nowMs) },
     auth,
     realtimeHub,
+    timelineHistory: { newer: true, summary: true },
   });
 
   const harness: Harness = {
@@ -164,7 +166,7 @@ async function reqJson<T>(
     jar?: CookieJar;
     body?: unknown;
   } = {},
-): Promise<{ status: number; data: T }> {
+): Promise<{ status: number; data: T; features: string | null }> {
   const headers: Record<string, string> = {
     origin: "http://localhost:3000",
   };
@@ -184,7 +186,7 @@ async function reqJson<T>(
   });
   options.jar?.capture(res);
   const data = (await res.json()) as T;
-  return { status: res.status, data };
+  return { status: res.status, data, features: res.headers.get("x-prood-timeline") };
 }
 
 async function signUpAndCreateUser(
@@ -521,6 +523,26 @@ describe(`Stage 3.5 — Task Timeline v23 contracts (${targetDriver()})`, () => 
     );
     expect(sub3.status).toBe(201);
 
+    // A task event tied with a comment and a private automation note that
+    // references the task must not be confused at a window boundary.
+    const ids = createSystemIdGenerator();
+    const tied = ids.next("evt");
+    const hidden = ids.next("evt");
+    await harness.db.uow.run(async repos => {
+      for (const eventId of [tied, hidden]) {
+        const note = eventId === hidden;
+        await repos.outbox.append({
+          id: ids.next("out"), eventId, schemaVersion: 1, workspaceId, projectId,
+          eventType: note ? "note.created" : "task.updated",
+          action: note ? "note.create" : "task.update", outcome: "succeeded",
+          actorUserId: null, actorType: "system", channel: "system",
+          targetType: note ? "note" : "task", targetId: note ? "private-note" : taskId,
+          reasonCode: null, payload: { taskId },
+          occurredAt: new Date(harness.nowMs).toISOString(),
+        });
+      }
+    });
+
     // 5. Opaque cursor pagination (limit=2) + accessVersion stability + cursor binding.
     const page1 = await reqJson<TaskTimelineListResponse>(
       harness.app,
@@ -633,6 +655,63 @@ describe(`Stage 3.5 — Task Timeline v23 contracts (${targetDriver()})`, () => 
           e.eventType.startsWith("task.comment."),
       ),
     ).toBe(false);
+
+    // History uses the same authorized order, even at an equal timestamp.
+    expect(fullPage.features).toBe("newer,summary");
+    const path = `/api/v1/tasks/${taskId}/timeline`;
+    const forward = (id: string, extra = "", jar = member.jar) => reqJson<TaskTimelineListResponse>(
+      harness.app, `${path}/newer?workspaceId=${workspaceId}&anchorId=${id}&limit=2${extra}`, { jar },
+    );
+    const summary = (period = "24", jar = member.jar) => reqJson<TaskTimelineSummaryResponse>(
+      harness.app, `${path}/summary?workspaceId=${workspaceId}&periodHours=${period}`, { jar },
+    );
+    const entries = fullPage.data.page.entries;
+    expect(entries.find(e => e.id === tied)?.recordedAt).toBe(commentEntries[0]!.recordedAt);
+    expect(entries.map(e => e.id)).not.toContain(hidden);
+    expect((await readAnchor(hidden)).data.page.entries).toEqual([]);
+    expect((await forward(hidden)).data.page.entries).toEqual([]);
+    expect((await forward(comment1Id, "", viewer.jar)).data.page.entries.map(e => e.id)).not.toContain(hidden);
+    for (const [i, entry] of entries.entries()) {
+      const result = await forward(entry.id);
+      expect(result.status).toBe(200);
+      expect(result.data.page.entries).toEqual(entries.slice(Math.max(0, i - 1), i + 1));
+      expect(result.data.hasNewer).toBe(i > 1);
+      const cursor = result.data.page.nextCursor;
+      if (i === entries.length - 1) expect(cursor).toBeNull();
+      else {
+        expect(cursor).toBeTruthy();
+        const previous = await reqJson<TaskTimelineListResponse>(harness.app,
+          `${path}?workspaceId=${workspaceId}&cursor=${cursor}`, { jar: member.jar });
+        expect(previous.data.page.entries).toEqual(entries.slice(i + 1));
+      }
+    }
+    expect((await forward(activity.id, commentFilter)).data.page.entries).toEqual([]);
+    expect((await forward(comment1Id, commentFilter)).data.page.entries).toEqual(commentEntries.slice(1));
+    expect((await forward(comment1Id, "&cursor=bad")).status).toBe(400);
+    expect((await forward(comment1Id, "&limit=1")).status).toBe(400);
+    expect((await forward("missing")).data.page.entries).toEqual([]);
+    expect((await summary("48")).status).toBe(400);
+    expect((await summary("24&viewer=spoof")).status).toBe(400);
+    expect((await summary()).data.summary.buckets.find(b => b.family === "comment")?.count).toBe(2);
+    const snapshot = harness.nowMs;
+    harness.nowMs++;
+    const recent = (await summary()).data.summary;
+    expect(recent.accessVersion).toEqual(initialAccessVersion);
+    for (const family of ["comment", "activity"]) {
+      const rows = entries.filter(e => e.family === family);
+      expect(recent.buckets.find(b => b.family === family)).toEqual({
+        family, count: rows.length, first: { entryId: rows.at(-1)!.id },
+      });
+    }
+    const viewerSummary = (await summary("168", viewer.jar)).data.summary;
+    expect(viewerSummary.accessVersion).not.toBe(initialAccessVersion);
+    expect(viewerSummary.buckets).toEqual(recent.buckets);
+    harness.nowMs = snapshot + 86400000;
+    expect((await summary()).data.summary.buckets.find(b => b.family === "comment")?.count).toBe(1);
+    harness.nowMs++;
+    expect((await summary()).data.summary.buckets.every(b => b.count === 0 && !b.first)).toBe(true);
+    expect((await summary("168")).data.summary.buckets.find(b => b.family === "comment")?.count).toBe(3);
+    harness.nowMs = snapshot + 1;
 
     // 5b. Control-character payload whose JSON-escaped entry exceeds 64 KiB must be rejected on all comment write paths so the timeline stays readable.
     const poisonBody = "\u0001".repeat(12_000);
@@ -753,6 +832,11 @@ describe(`Stage 3.5 — Task Timeline v23 contracts (${targetDriver()})`, () => 
     expect(JSON.stringify(deletedEntry)).not.toContain("Line 1");
     expect(JSON.stringify(deletedEntry)).not.toContain(member.userId);
 
+    expect((await forward(comment1Id)).data.page.entries).toEqual([]);
+    expect((await summary()).data.summary.buckets.find(b => b.family === "comment")).toEqual({
+      family: "comment", count: 2, first: { entryId: commentEntries[1]!.id },
+    });
+
     // Old cursor from before soft-delete must now fail with 410 CURSOR_EXPIRED.
     const staleCursor = await reqJson<ApiErrorResponse>(
       harness.app,
@@ -780,5 +864,13 @@ describe(`Stage 3.5 — Task Timeline v23 contracts (${targetDriver()})`, () => 
     );
     expect(receiptAfterDemote.status).toBe(200);
     expect(receiptAfterDemote.data.submission).toEqual(sub1.data.submission);
+    expect((await summary()).data.summary.accessVersion).not.toBe(initialAccessVersion);
+    await harness.db.uow.run(repos => repos.projects.deleteMembership(projectId as never, member.userId));
+    for (const denied of [await summary(), await forward(activity.id)]) {
+      expect([403, 404]).toContain(denied.status);
+      expect(denied.features).toBeNull();
+      expect(denied.data).not.toHaveProperty("summary");
+      expect(denied.data).not.toHaveProperty("page");
+    }
   });
 });

@@ -129,7 +129,14 @@ export interface TaskActivityResponse {
   items: TaskActivityItemDto[];
 }
 
+export interface TaskTimelineSummaryResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  summary: import("@timelinekit/core/controller/history").ActivitySummary;
+}
+
 export interface TaskTimelineListResponse {
+  /** Present only on the negotiated newer endpoint. */
+  hasNewer?: boolean;
   contractVersion: typeof CONTRACT_VERSION;
   page: TimelinePage;
 }

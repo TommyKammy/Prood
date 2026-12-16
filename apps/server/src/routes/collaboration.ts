@@ -29,6 +29,7 @@ import {
 } from "../middleware.js";
 
 export interface CollaborationRouteDeps {
+  timelineHistory: { newer: boolean; summary: boolean } | undefined;
   workUseCases: ReturnType<typeof createWorkUseCases> | null;
   workflowApprovalUseCases: WorkflowApprovalUseCases | null;
   requireSessionWithCore: MiddlewareHandler<AppEnv>;
@@ -349,46 +350,73 @@ export function registerCollaborationRoutes(
 
   // Unified Task Timeline (Stage 3.5 / TimelineKit v1) ----------------------
 
-  app.get(
-    "/api/v1/tasks/:taskRef/timeline",
-    requireSessionWithCore,
-    async (c) => {
-      const parsedWs = parseWorkspaceQueryParam(c);
-      if (!parsedWs.ok) {
-        return parsedWs.response;
+  const newerEnabled = deps.timelineHistory?.newer === true;
+  const summaryEnabled = newerEnabled && deps.timelineHistory?.summary === true;
+  const timeline = (newer: boolean) => async (c: AppContext) => {
+    c.header("Cache-Control", "private, no-store");
+    if (newer && !newerEnabled) return c.json({ code: "UNSUPPORTED" }, 501);
+    const parsedWs = parseWorkspaceQueryParam(c);
+    if (!parsedWs.ok) {
+      return parsedWs.response;
+    }
+    const rawLimit = c.req.query("limit");
+    let limit: number | undefined;
+    if (rawLimit !== undefined && rawLimit !== "") {
+      if (!/^\d+$/.test(rawLimit)) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
-      const rawLimit = c.req.query("limit");
-      let limit: number | undefined;
-      if (rawLimit !== undefined && rawLimit !== "") {
-        if (!/^\d+$/.test(rawLimit)) {
-          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
-        }
-        limit = Number(rawLimit);
-      }
-      const cursor = c.req.query("cursor");
-      const anchorId = c.req.query("anchorId");
-      const rawEventTypes = c.req.queries("eventType");
-      const eventTypes =
-        rawEventTypes && rawEventTypes.length > 0 ? rawEventTypes : undefined;
+      limit = Number(rawLimit);
+    }
+    const cursor = c.req.query("cursor");
+    const anchorId = c.req.query("anchorId");
+    if (newer && (!parsedWs.workspaceId || !anchorId || cursor !== undefined || !limit ||
+        Object.entries(c.req.queries()).some(([key, values]) =>
+          key !== "eventType" && (!["workspaceId", "anchorId", "limit"].includes(key) || values.length !== 1)))) {
+      return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+    }
+    const rawEventTypes = c.req.queries("eventType");
+    const eventTypes =
+      rawEventTypes && rawEventTypes.length > 0 ? rawEventTypes : undefined;
 
-      const actorResult = await resolveActorOrRespond(c, c.get("session"));
-      if (!actorResult.ok) {
-        return actorResult.response;
-      }
-      const result = await workUseCases!.listTaskTimeline(
-        actorResult.actor,
-        c.req.param("taskRef"),
-        {
-          ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
-          ...(cursor !== undefined ? { cursor } : {}),
-          ...(limit !== undefined ? { limit } : {}),
-          ...(anchorId !== undefined ? { anchorId } : {}),
-          ...(eventTypes !== undefined ? { eventTypes } : {}),
-        },
-      );
-      return sendWorkResult(c, result);
-    },
-  );
+    const actorResult = await resolveActorOrRespond(c, c.get("session"));
+    if (!actorResult.ok) {
+      return actorResult.response;
+    }
+    const result = await workUseCases!.listTaskTimeline(
+      actorResult.actor,
+      c.req.param("taskRef") ?? "",
+      {
+        newer,
+        ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
+        ...(cursor !== undefined ? { cursor } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+        ...(anchorId !== undefined ? { anchorId } : {}),
+        ...(eventTypes !== undefined ? { eventTypes } : {}),
+      },
+    );
+    // Advertise only on an authorized page. Older clients ignore this header.
+    if (result.ok && newerEnabled) c.header("X-Prood-Timeline", summaryEnabled ? "newer,summary" : "newer");
+    return sendWorkResult(c, result);
+  };
+  app.get("/api/v1/tasks/:taskRef/timeline", requireSessionWithCore, timeline(false));
+  app.get("/api/v1/tasks/:taskRef/timeline/newer", requireSessionWithCore, timeline(true));
+  app.get("/api/v1/tasks/:taskRef/timeline/summary", requireSessionWithCore, async c => {
+    c.header("Cache-Control", "private, no-store");
+    if (!summaryEnabled) return c.json({ code: "UNSUPPORTED" }, 501);
+    const parsed = parseWorkspaceQueryParam(c);
+    if (!parsed.ok) return parsed.response;
+    const hours = c.req.query("periodHours");
+    if (!parsed.workspaceId || (hours !== "24" && hours !== "168") ||
+        Object.entries(c.req.queries()).some(([key, values]) =>
+          !["workspaceId", "periodHours"].includes(key) || values.length !== 1)) {
+      return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+    }
+    const resolved = await resolveActorOrRespond(c, c.get("session"));
+    if (!resolved.ok) return resolved.response;
+    return sendWorkResult(c, await workUseCases!.summarizeTaskTimeline(
+      resolved.actor, c.req.param("taskRef"), parsed.workspaceId, hours === "24" ? 24 : 168,
+    ));
+  });
 
   app.post(
     "/api/v1/tasks/:taskRef/timeline/comments",
