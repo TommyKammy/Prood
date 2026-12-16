@@ -753,6 +753,13 @@ describe(`Stage 3.5 — Task Timeline v23 contracts (${targetDriver()})`, () => 
     );
     expect(poisonLegacyEdit.status).toBe(400);
 
+    const viewerEdit = await reqJson<ApiErrorResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/comments/${comment1Id}?workspaceId=${workspaceId}`,
+      { method: "PATCH", jar: viewer.jar, body: { body: "Viewer edit", expectedVersion: 1 } },
+    );
+    expect(viewerEdit.status).toBe(403);
+
     const stillReadable = await reqJson<TaskTimelineListResponse>(
       harness.app,
       `/api/v1/tasks/${taskId}/timeline?workspaceId=${workspaceId}`,

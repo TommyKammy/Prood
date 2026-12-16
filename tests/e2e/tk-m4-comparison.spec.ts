@@ -93,6 +93,9 @@ test("TimelineKit distribution comparison", async ({ browser }) => {
       await anonymous.goto(server.baseURL);
       await anonymous.locator("form input[type=password]").first().waitFor();
       const shell = await snapshot();
+      // The anonymous page has its own request list, cleared before login.
+      expect(requests.some(path => path.includes("/history-"))).toBe(false);
+      expect(reads).not.toContain("summary");
       await anonymous.close();
       requests.length = 0;
       received.clear();

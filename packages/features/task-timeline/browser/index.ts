@@ -522,10 +522,22 @@ export function createTaskTimelineView(
   let connection = new AbortController();
   let originComments: boolean | undefined;
   function displayMode(value: boolean) {
+    // Switching dictionaries remounts rows after TimelineKit has focused the
+    // destination. Transfer only that row's focus, never a toolbar or draft's.
+    const active = timelineEl.shadowRoot?.activeElement;
+    const focused = active?.matches("[part~=entry]") && timelineEl.submissionController?.getState().entries
+      .find(entry => timelineEl.findVisibleEntry(entry.id) === active);
     timelineEl.controls = { filter: !value, refresh: false, details: false };
     timelineEl.dictionary = buildDictionary(currentLocale, value);
     timelineEl.toggleAttribute("data-comments-only", value);
     options.onDiscussionChange?.(value);
+    if (focused && !active?.isConnected) {
+      const row = timelineEl.findVisibleEntry(focused.id);
+      if (row) {
+        row.tabIndex = -1;
+        row.focus({ preventScroll: true });
+      }
+    }
   }
   function updateToolbar() {
     recent.textContent = currentLocale === "ja" ? "最近の変更" : "Recent changes";
@@ -602,7 +614,7 @@ export function createTaskTimelineView(
     const result = await timelineEl.restorePosition({ signal });
     if (signal.aborted || result.status === "cancelled") return;
     if (result.status === "shown" && originComments !== undefined) {
-      displayMode(originComments);
+      if (timelineEl.hasAttribute("data-comments-only") !== originComments) displayMode(originComments);
       originComments = undefined;
       updateToolbar();
     } else {

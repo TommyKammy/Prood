@@ -1,5 +1,7 @@
 # TimelineKit 0.3.0 の導入と RC への切戻し
 
+この記録の手順は [v0.3.0 統合時の Prood](https://github.com/TommyKammy/Prood/tree/dfd8c411faa401e80fb76c9745d46be669deccd2) で実行する。現行の検証スクリプトは [v0.4.0 と v0.3.0 の切替](timelinekit-v0.4.0.md) を対象にしている。
+
 2026年12月16日。Prood の M4・RC 統合を含む `6cc25759c38def33f87a642117940bcc4680381f` を比較元・切戻し先とする。この更新による DB 定義と API の変更はない。
 
 ## 配布元と検証
