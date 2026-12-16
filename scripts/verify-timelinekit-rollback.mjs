@@ -9,7 +9,8 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium, expect } from "@playwright/test";
-import { createPostgresSchema, dropPostgresSchema } from "@prood/persistence-postgres";
+import { createPostgresDatabase, createPostgresSchema, dropPostgresSchema } from "@prood/persistence-postgres";
+import { createSqliteDatabase } from "@prood/persistence-sqlite";
 
 const [previousPath, driver] = process.argv.slice(2);
 if (!previousPath || !["sqlite", "postgres"].includes(driver)) {
@@ -27,6 +28,14 @@ function inspect(root) {
   const lock = readFileSync(join(root, "pnpm-lock.yaml"), "utf8");
   const version = source.packages[0].version;
   const installed = join(root, "packages/features/task-timeline/node_modules/@timelinekit");
+  const core = source.packages.find(p => p.name === "@timelinekit/core");
+  assert.equal(read(join(root, "package.json")).pnpm.overrides["@timelinekit/core"],
+    "file:./packages/vendor/" + core.tarball);
+  const resolvedCore = realpathSync(join(installed, "core"));
+  for (const consumer of [root, join(root, "packages/application"), join(root, "packages/contracts")]) {
+    assert.equal(realpathSync(join(consumer, "node_modules/@timelinekit/core")), resolvedCore);
+  }
+  assert.equal(realpathSync(join(realpathSync(join(installed, "element")), "../core")), resolvedCore);
   const web = join(root, "apps/web");
   const outputs = Object.entries(read(join(web, "dist/metafile.json")).outputs);
   const chunks = new Map();
@@ -58,6 +67,9 @@ function inspect(root) {
 
 const old = inspect(realpathSync(previousPath));
 const current = inspect(resolve(import.meta.dirname, ".."));
+assert.equal(old.version, "0.3.0");
+assert.equal(current.version, "0.4.0");
+assert.ok(current.lazy.size, "Expected the v0.4 history entry point in the web build");
 assert.notEqual(old.version, current.version);
 const probe = createServer();
 probe.listen(0, "127.0.0.1");
@@ -75,11 +87,12 @@ const env = {
     : { DATABASE_URL: url, PROOD_PG_SCHEMA: schema }),
 };
 const email = "timeline-rollback@example.com", password = randomBytes(18).toString("hex");
+const viewerEmail = "timeline-reader@example.com";
 const messages = ["更新前の投稿", "更新後の投稿", "切戻し後の投稿", "再適用後の投稿"];
 let browser, created = false, workspace, project, task;
 
 async function exercise(build, step, token) {
-  const enableHistory = step === messages.length - 1 && build.lazy.size > 0;
+  const enableHistory = step === messages.length - 1;
   const child = spawn(process.execPath, [build.server], {
     cwd: dir, stdio: ["ignore", "pipe", "inherit"],
     env: enableHistory ? { ...env, PROOD_TIMELINE_NEWER: "1", PROOD_TIMELINE_SUMMARY: "1" } : env,
@@ -92,32 +105,64 @@ async function exercise(build, step, token) {
     log = (log + data).slice(-1024);
     if (log.includes("Prood server listening on " + origin)) ready.resolve();
   });
-  let page;
+  let page, viewer;
   try {
     await Promise.race([ready.promise, exit.then(() => { throw Error("Server exited during startup"); })]);
+    const db = driver === "sqlite" ? createSqliteDatabase({ filePath: env.PROOD_SQLITE_PATH })
+      : createPostgresDatabase({ connectionString: url, schema });
+    let schemaVersion;
+    try {
+      schemaVersion = (await db.getAppliedMigrationVersions()).at(-1);
+      assert.equal(schemaVersion, 57);
+    } finally { await db.close(); }
     page = await browser.newPage();
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
-    const post = async (path, data) => {
-      const response = await page.request.post(origin + path, { headers: { origin }, data });
+    const post = async (path, data, client = page) => {
+      const response = await client.request.post(origin + path, { headers: { origin }, data });
       assert.ok(response.ok(), path + " HTTP " + response.status());
       return response.json();
     };
-    if (step === 0) await post("/api/v1/bootstrap/admin", { token, email, password, displayName: "RC Test" });
+    if (step === 0) await post("/api/v1/bootstrap/admin", { token, email, password, displayName: "Rollback Test" });
     await post("/api/auth/sign-in/email", { email, password });
     if (step === 0) {
-      workspace = (await post("/api/v1/workspaces", { name: "RC Test", slug: "rctest" })).workspace.id;
+      workspace = (await post("/api/v1/workspaces", { name: "Rollback Test", slug: "rollback" })).workspace.id;
       project = (await post("/api/v1/workspaces/" + workspace + "/projects",
-        { name: "RC project", visibility: "workspace", kind: "general" })).project.id;
-      task = (await post("/api/v1/projects/" + project + "/tasks", { title: "RC verification" })).task.id;
+        { name: "Rollback project", visibility: "workspace", kind: "general" })).project.id;
+      task = (await post("/api/v1/projects/" + project + "/tasks", { title: "Rollback verification" })).task.id;
     }
+    // A separate browser context keeps the reader's permissions independent
+    // of the writer's login through all four server restarts.
+    viewer = await browser.newPage();
+    viewer.on("pageerror", error => errors.push(error.message));
+    if (step === 0) {
+      const { token } = await post("/api/v1/workspaces/" + workspace + "/invitations",
+        { email: viewerEmail, role: "viewer" });
+      await post("/api/v1/invitations/accept", { token, displayName: "Rollback Reader", password }, viewer);
+    }
+    await post("/api/auth/sign-in/email", { email: viewerEmail, password }, viewer);
+    const timelinePath = origin + "/api/v1/tasks/" + task + "/timeline";
+    const scope = "?workspaceId=" + workspace;
+    const readerPage = await viewer.request.get(timelinePath + scope);
+    assert.equal(readerPage.status(), 200);
+    assert.deepEqual((await readerPage.json()).page.capabilities, { commentAudiences: [], maxCommentBytes: 0 });
+    const denied = await viewer.request.post(timelinePath + "/comments" + scope, {
+      headers: { origin },
+      data: { submissionId: "reader_" + step, audience: "participants",
+        body: { format: "plain", text: "Read-only viewer" } },
+    });
+    assert.equal(denied.status(), 403);
+
     const loaded = new Map();
     page.on("response", response => {
       const path = new URL(response.url()).pathname;
       if (build.chunks.has(path)) loaded.set(path, response);
     });
-    await page.goto(origin + "/?workspace=" + workspace + "&project=" + project + "&view=list");
-    await page.locator('[data-task-row="' + task + '"] [data-list-open-task]').first().click();
+    const openTask = async client => {
+      await client.goto(origin + "/?workspace=" + workspace + "&project=" + project + "&view=list");
+      await client.locator('[data-task-row="' + task + '"] [data-list-open-task]').first().click();
+    };
+    await openTask(page);
     const timeline = page.locator("aside[data-task-pane] timeline-kit");
     const field = timeline.locator("textarea");
     await field.waitFor();
@@ -135,8 +180,17 @@ async function exercise(build, step, token) {
     const recent = page.locator("[data-timeline-recent]");
     if (enableHistory) {
       await recent.click();
-      await expect(page.getByRole("button", { name: new RegExp("^(Comments|コメント) " + step + "$") })).toBeVisible();
+      const bucket = page.getByRole("button", { name: new RegExp("^(Comments|コメント) " + step + "$") });
+      await expect(bucket).toBeVisible();
       for (const path of build.lazy) assert.equal(hash(await loaded.get(path).body()), build.chunks.get(path));
+      await bucket.click();
+      const first = timeline.locator("[part~=comment]").first();
+      await expect(first).toContainText(messages[0]);
+      await timeline.getByRole("button", { name: /Show newer activity|この後の履歴/ }).click();
+      await expect(first).toContainText(messages[step - 1]);
+      await page.locator("[data-timeline-restore]").click();
+      await expect(page.locator("[data-discussion=comments]")).toHaveAttribute("aria-pressed", "true");
+      await expect(timeline.locator("[part~=comment]")).toHaveCount(step);
       await recent.click();
     } else {
       await expect(recent).toBeHidden();
@@ -146,19 +200,24 @@ async function exercise(build, step, token) {
     await expect(field).toHaveValue("");
     await expect(timeline.getByText(messages[step], { exact: true })).toHaveCount(1);
     await expect(timeline.locator("[part~=comment]")).toHaveCount(step + 1);
-    if (step === messages.length - 1) {
-      await page.reload();
-      await expect(timeline.locator("[part~=comment]")).toHaveCount(messages.length);
-      for (const body of messages)
-        await expect(timeline.getByText(body, { exact: true })).toHaveCount(1);
+    await page.reload();
+    await expect(field).toBeVisible();
+    await openTask(viewer);
+    const readOnly = viewer.locator("aside[data-task-pane] timeline-kit");
+    for (const feed of [timeline, readOnly]) {
+      await expect(feed.locator("[part~=comment]")).toHaveCount(step + 1);
+      for (const body of messages.slice(0, step + 1))
+        await expect(feed.getByText(body, { exact: true })).toHaveCount(1);
     }
+    await expect(readOnly.locator("textarea, [part~=submit-button], [part~=entry-action]")).toHaveCount(0);
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ driver, step, version: build.version, loaded: [...loaded.keys()],
+    console.log(JSON.stringify({ driver, step, schemaVersion, version: build.version, loaded: [...loaded.keys()],
+      historyEnabled: enableHistory, reloaded: true, viewerPostStatus: denied.status(), readerChecked: true,
       previousComments: step, posted: true, verifiedComments: step + 1, browser: browser.version() }));
   } finally {
     clearTimeout(timeout);
     try {
-      await page?.close();
+      await Promise.all([page?.close(), viewer?.close()]);
     } finally {
       if (child.exitCode === null) child.kill("SIGTERM");
       const kill = setTimeout(() => child.kill("SIGKILL"), 15000);

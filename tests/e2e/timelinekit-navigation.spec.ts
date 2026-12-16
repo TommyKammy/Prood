@@ -226,6 +226,40 @@ test("recent activity opens the nearest window, preserves the draft and restores
   }
 });
 
+test("keyboard navigation to the first activity preserves the comment selection on a narrow screen", async ({ page }) => {
+  const server = await startE2EServer({ timelineHistory: { newer: true, summary: true } });
+  try {
+    const { post, open } = await setup(server);
+    await post("First comment");
+    await post("Current comment");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page, ADMIN_EMAIL, ADMIN_PASSWORD);
+    const timeline = page.locator("aside[data-task-pane] timeline-kit");
+    const input = timeline.locator("textarea");
+    const draft = "確認 @" + MEMBER_EMAIL + " 追記";
+    await input.fill(draft);
+    await input.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(3, el.value.length - 3));
+    const recent = page.locator("[data-timeline-recent]");
+    await recent.press("Enter");
+    const panel = page.locator("[data-timeline-summary]");
+    const activity = panel.getByRole("button", { name: /^(Activities|活動) 1$/ });
+    await expect(activity).toBeVisible();
+    expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await activity.press("Enter");
+    await expect(timeline.locator("[part~=activity]")).toBeFocused();
+    await expect(page.locator("[data-discussion=activity]")).toHaveAttribute("aria-pressed", "true");
+    await page.locator("[data-timeline-restore]").press("Enter");
+    await expect(timeline.locator("[part~=comment]").first()).toContainText("Current comment");
+    await expect(timeline.locator("select").first()).toHaveValue("comment.created");
+    await expect(input).toHaveValue(draft);
+    expect(await input.evaluate((el: HTMLTextAreaElement) => [el.selectionStart, el.selectionEnd]))
+      .toEqual([3, draft.length - 3]);
+    await expect(activity).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(recent).toBeFocused();
+  } finally { await server.close(); }
+});
+
 test("history rejects a different workspace and discards a late summary on tab change", async ({ page }) => {
   const server = await startE2EServer({ timelineHistory: { newer: true, summary: true } });
   function barrier() {
@@ -274,6 +308,32 @@ test("history rejects a different workspace and discards a late summary on tab c
     release.resolve();
     await server.close();
   }
+});
+
+test("a summary for a different viewer clears the previous timeline and draft", async ({ page }) => {
+  const server = await startE2EServer({ timelineHistory: { newer: true, summary: true } });
+  try {
+    const { post, open } = await setup(server);
+    await post("Previous viewer only");
+    await open(page, ADMIN_EMAIL, ADMIN_PASSWORD);
+    const timeline = page.locator("aside[data-task-pane] timeline-kit");
+    await expect(timeline.locator("[part~=comment]")).toContainText("Previous viewer only");
+    await timeline.locator("textarea").fill("Private unsent text");
+    const recent = page.locator("[data-timeline-recent]");
+    const panel = page.locator("[data-timeline-summary]");
+    await recent.click();
+    await expect(panel.getByRole("button", { name: /^(Comments|コメント) 1$/ })).toBeVisible();
+    await page.route("**/timeline/summary?*", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.summary.accessVersion += "-changed";
+      await route.fulfill({ response, json });
+    }, { times: 1 });
+    await panel.getByRole("button", { name: /Refresh|再集計/ }).click();
+    await expect(recent).toBeHidden();
+    await expect(panel.locator("section")).toHaveCount(0);
+    await expect(timeline.locator("[part~=comment], textarea")).toHaveCount(0);
+  } finally { await server.close(); }
 });
 
 test("disabled summary and revoked navigation clear auxiliary controls", async ({ page }) => {

@@ -132,6 +132,11 @@ test.describe("Stage 5C PR 47 Deferred UI Completion (Real Browser)", () => {
     });
     await expect(adminPage.locator("[data-mention-popover]")).toBeHidden();
 
+    // A form submission during composition must not post the incomplete mention.
+    await composer.evaluate((el: HTMLTextAreaElement) => el.form!.requestSubmit());
+    await expect(composer).toHaveValue("確認 @e2e");
+    await expect(timeline.locator("[part~='comment']")).toHaveCount(0);
+
     // Ending composition opens mention candidates for "@e2e"
     await composer.evaluate((node) => {
       const ta = node as HTMLTextAreaElement;

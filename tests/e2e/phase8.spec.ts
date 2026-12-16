@@ -168,7 +168,7 @@ test("search opens the matching comment, field or file", async ({ page }) => {
 });
 
 test("comment search fetches a distant comment by ID without walking cursors", async ({ page }) => {
-  const server = await startE2EServer();
+  const server = await startE2EServer({ timelineHistory: { newer: true, summary: true } });
   try {
     const { jar, project, url } = await setup(server);
     const task = await createTask(server, jar, project.id, { title: "Archive" });
@@ -194,6 +194,12 @@ test("comment search fetches a distant comment by ID without walking cursors", a
     expect(reads).toHaveLength(2);
     expect(reads[1]?.get("anchorId")).toBeTruthy();
     expect(reads.every(q => !q.has("cursor") && q.get("eventType") === "comment.created")).toBe(true);
+    await page.locator("[data-timeline-restore]").press("Enter");
+    const timeline = page.locator("aside[data-task-pane] timeline-kit");
+    await expect(timeline.locator("[part~=comment]").first()).toContainText("Recent 64");
+    await expect(timeline.locator("select").first()).toHaveValue("comment.created");
+    await expect(page.locator("[data-timeline-restore]")).toBeHidden();
+    await expect(hit).toHaveCount(0);
   } finally { await server.close(); }
 });
 
