@@ -275,10 +275,9 @@ function fitsTimelineCommentEntryLimit(body: string): boolean {
   return validateTimelineEntry(probeEntry).ok;
 }
 
-function computeTimelineAccessVersion(
-  projectId: ProjectId,
-  role: ProjectRole | null,
-  wsAdmin: boolean,
+// Deletions expire older pagination snapshots, not the viewer's permissions.
+function timelineCursorVersion(
+  accessVersion: string,
   comments: readonly Pick<TaskCommentRecord, "id" | "version">[],
 ): string {
   const deletedParts = comments
@@ -286,7 +285,7 @@ function computeTimelineAccessVersion(
     .sort();
   const digest =
     deletedParts.length === 0 ? "0" : fnv1a64Hex(deletedParts.join(","));
-  return `v1:${projectId}:${role ?? "none"}:${wsAdmin ? "a" : "m"}:d${deletedParts.length}:${digest}`;
+  return `${accessVersion}:d${deletedParts.length}:${digest}`;
 }
 
 function truncate(value: string, maxLength: number): string {
@@ -2660,11 +2659,10 @@ export function createCollaborationUseCases(
           effectiveProject.workspaceId,
           actor.userId,
         );
-        const accessVersion = computeTimelineAccessVersion(
-          effectiveProject.id,
-          role,
-          wsAdmin,
-          await repos.taskTimeline.deletedVersions(task.id),
+        const accessVersion = `v1:${effectiveProject.id}:${role ?? "none"}:${wsAdmin ? "a" : "m"}`;
+        // Only cursor reads and writes need the deletion digest.
+        const cursorVersion = async () => timelineCursorVersion(
+          accessVersion, await repos.taskTimeline.deletedVersions(task.id),
         );
 
         let cursorRow: Awaited<
@@ -2683,7 +2681,7 @@ export function createCollaborationUseCases(
           ) {
             return fail(400, "CONTRACT_INVALID", "error.validation");
           }
-          if (cursorRow.accessVersion !== accessVersion) {
+          if (cursorRow.accessVersion !== await cursorVersion()) {
             return fail(410, "CURSOR_EXPIRED", "error.notFound");
           }
         }
@@ -2887,7 +2885,7 @@ export function createCollaborationUseCases(
             taskId: task.id,
             viewerUserId: actor.userId,
             viewId,
-            accessVersion,
+            accessVersion: cursorRow?.accessVersion ?? await cursorVersion(),
             filterJson: canonicalFilterJson,
             upperSortKey,
             lastSortKey,

@@ -427,6 +427,8 @@ test("Stage 3.5 — TaskPane <timeline-kit>: strict CSP, permissions, edit/delet
     await pageA.locator("[data-task-pane-comment-cancel]").click();
 
     // 8. Delete comment via external confirmation dialog -> tombstone rendered, actions removed.
+    const draft = timelineA.locator("textarea");
+    await draft.fill("Keep this unrelated draft");
     const deleteBtn = timelineA
       .locator("[part~='entry-action']")
       .filter({ hasText: "Delete" })
@@ -447,6 +449,9 @@ test("Stage 3.5 — TaskPane <timeline-kit>: strict CSP, permissions, edit/delet
     await expect(timelineA.locator("[part~='list']")).not.toContainText(
       "Admin v3 override",
     );
+
+    await expect(draft).toHaveValue("Keep this unrelated draft");
+    await draft.fill("");
 
     // 9. Switch to Japanese locale via Settings while TaskPane stays preserved and verify live `dictionary: ja` re-render!
     await pageA.locator('[data-nav-view="settings"]').click();

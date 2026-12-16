@@ -714,7 +714,7 @@ describe(`Stage 3.5 — Task Timeline v23 contracts (${targetDriver()})`, () => 
       expect(editedEntry.content.body.text).toBe("Updated comment body");
     }
 
-    // 7. Soft delete -> projectionVersion bumps (2 -> 3), accessVersion changes, body & author stripped.
+    // 7. Soft delete -> projectionVersion bumps (2 -> 3), accessVersion stays stable, body & author stripped.
     const deleted = await reqJson<TaskCommentResponse>(
       harness.app,
       `/api/v1/tasks/${taskId}/comments/${comment1Id}?workspaceId=${workspaceId}`,
@@ -734,7 +734,7 @@ describe(`Stage 3.5 — Task Timeline v23 contracts (${targetDriver()})`, () => 
     expect(afterDelete.status).toBe(200);
     const tombstone = afterDelete.data.page.entries.find(entry => entry.contentState === "deleted")!;
     expect((await readAnchor(tombstone.id)).data.page.entries).toEqual([]);
-    expect(afterDelete.data.page.accessVersion).not.toBe(initialAccessVersion);
+    expect(afterDelete.data.page.accessVersion).toBe(initialAccessVersion);
     expect(
       validateTimelinePage(afterDelete.data.page, {
         expectedScope: {

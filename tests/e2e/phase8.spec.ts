@@ -170,6 +170,47 @@ test("comment search fetches a distant comment by ID without walking cursors", a
   } finally { await server.close(); }
 });
 
+test("comment search retries an interrupted anchor after a realtime comment refresh", async ({ page }) => {
+  const server = await startE2EServer();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  try {
+    const { jar, project, url } = await setup(server);
+    const task = await createTask(server, jar, project.id, { title: "Archive" });
+    const add = (body: string) => api(server.baseURL, "/api/v1/tasks/" + task.id + "/comments", {
+      method: "POST", jar, json: { body },
+    });
+    for (let i = 0; i < 52; i++) await add(i ? "Recent " + i : "lavender target");
+    await login(page, server.baseURL);
+    let arrive!: () => void;
+    const arrived = new Promise<void>(resolve => { arrive = resolve; });
+    let anchors = 0;
+    await page.route("**/tasks/" + task.id + "/timeline?*", async route => {
+      if (!new URL(route.request().url()).searchParams.has("anchorId") || ++anchors !== 1)
+        return route.continue();
+      const response = await route.fetch();
+      arrive();
+      await gate;
+      await route.fulfill({ response });
+    });
+    await page.goto(url + "&view=list");
+    await expect(page.locator("[data-task-row=" + task.id + "]").first()).toBeVisible();
+    await page.keyboard.press("Control+k");
+    await page.fill("[data-search-input]", "lavender");
+    await page.locator("[data-detail-match=comment] button").first().click();
+    await arrived;
+    const refreshed = page.waitForResponse(response =>
+      response.url().includes("/tasks/" + task.id + "/timeline?") && !response.url().includes("anchorId"));
+    await add("Concurrent comment");
+    await refreshed;
+    release();
+    const hit = page.locator("[data-search-hit=comment]");
+    await expect(hit).toContainText("lavender target");
+    await expect(hit).toBeFocused();
+    expect(anchors).toBe(2);
+  } finally { release(); await server.close(); }
+});
+
 test("comment search resolves the exact ID for identical text and timestamps", async ({ page }) => {
   const server = await startE2EServer();
   try {

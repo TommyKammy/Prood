@@ -400,6 +400,7 @@ export function createTaskTimelineView(
   let ready = false;
   let failed = false;
   let revealSequence = 0;
+  let refreshSequence = 0;
   const waiters = new Set<() => void>();
   function settle() {
     for (const resolve of waiters) resolve();
@@ -513,22 +514,40 @@ export function createTaskTimelineView(
     entryActions: buildEntryActions(),
   });
 
-  host.append(timelineEl);
+  const navigationStatus = document.createElement("div");
+  navigationStatus.setAttribute("role", "status");
+  host.append(timelineEl, navigationStatus);
 
   return {
     element: host,
     timelineElement: timelineEl,
     async revealComment(id) {
       const seq = ++revealSequence;
-      if (!ready && !failed && !destroyed) await new Promise<void>(resolve => waiters.add(resolve));
-      if (!ready || destroyed || seq !== revealSequence) return;
-      const result = await timelineEl.revealEntry({ entryId: id });
-      if (result.status !== "shown" || destroyed || seq !== revealSequence) return;
-      const row = timelineEl.findVisibleEntry(id);
-      if (row) row.dataset.searchHit = "comment";
+      navigationStatus.textContent = "";
+      // Only retry a reveal superseded by a host refresh, never a newer user action.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (!ready && !failed && !destroyed) await new Promise<void>(resolve => waiters.add(resolve));
+        if (destroyed || seq !== revealSequence) return;
+        if (!ready) break;
+        const refresh = refreshSequence;
+        const result = await timelineEl.revealEntry({ entryId: id });
+        if (destroyed || seq !== revealSequence) return;
+        if (refresh !== refreshSequence) continue;
+        if (result.status === "cancelled") return;
+        if (result.status !== "shown") break;
+        const row = timelineEl.findVisibleEntry(id);
+        if (!row) break;
+        row.dataset.searchHit = "comment";
+        return;
+      }
+      navigationStatus.textContent = currentLocale === "ja"
+        ? "コメントを表示できませんでした。もう一度検索してください。"
+        : "Could not open the comment. Search again.";
     },
     setCommentsOnly(value) {
       if (destroyed) return;
+      revealSequence++;
+      navigationStatus.textContent = "";
       timelineEl.controls = { filter: !value, refresh: false, details: false };
       timelineEl.dictionary = buildDictionary(currentLocale, value);
       timelineEl.toggleAttribute("data-comments-only", value);
@@ -536,6 +555,7 @@ export function createTaskTimelineView(
     },
     refresh() {
       if (destroyed) return;
+      refreshSequence++;
       timelineEl.refresh();
     },
     setReadonly(nextReadonly: boolean) {
