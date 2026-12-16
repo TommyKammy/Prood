@@ -453,6 +453,7 @@ class WorkbenchController implements WorkbenchViewController {
       "data-workbench-refresh",
       "data-home-create-task",
       "data-my-action",
+      "data-plan-name",
       "data-my-add",
       "data-workbench-kpi",
       "data-workbench-approval-task",

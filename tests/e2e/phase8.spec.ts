@@ -24,6 +24,33 @@ async function setup(server: Awaited<ReturnType<typeof startE2EServer>>) {
   return { jar, ws, project, url, me, today };
 }
 
+test("personal section input survives a late project view response before Enter", async ({ page }) => {
+  const server = await startE2EServer();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  try {
+    const { project, url } = await setup(server);
+    await login(page, server.baseURL);
+    await page.route("**/projects/" + project.id + "/views", async route => {
+      await gate;
+      await route.continue();
+    });
+    await page.goto(url + "&view=my-tasks&myGroup=personal");
+    await page.click(".prood-plan-panel summary");
+    const input = page.locator(".prood-plan-panel input").last();
+    await input.fill("Focus");
+    // Synchronize with the actual shell redraw, not just the HTTP response.
+    const original = await input.elementHandle();
+    release();
+    await original.waitForElementState("hidden", { timeout: 15_000 });
+    await expect(input).toHaveValue("Focus");
+    await expect(input).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.locator(".prood-my-group h2").filter({ hasText: "Focus" })).toHaveCount(1);
+    await expect(input).toHaveValue("");
+  } finally { release(); await server.close(); }
+});
+
 test("personal sections, due rules and cross-project calendar persist without task edits", async ({ page, browser }) => {
   const server = await startE2EServer();
   const other = await browser.newPage();
