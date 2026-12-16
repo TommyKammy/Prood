@@ -23,11 +23,15 @@
 * 集計と後続から削除コメントを除く。既存の古い側へのページングでは削除表示を維持する。自動化が作ったメモのイベントにもタスク ID が付くため、タスクの閲覧権限だけで内容や存在を開示できない `note.*` は従来の活動一覧を含めて除外する。タスク側から閲覧可能なメモもこの対象に含まれる。
 * 集計から原文への移動は再認可し、絞り込みを解除して「すべての活動」に切り替える。「元の表示に戻る」で元の絞り込みを復元する。アクセス変更で表示を破棄した場合は、タスクを開き直して再認可する。
 
-## 配布元
+## M5-1 の更新と配布元
 
-[UPSTREAM](../packages/vendor/timelinekit-UPSTREAM.json) にローカル検証版 `0.4.0-m4.1` の SHA-256 とファイルサイズを記録した。配布元は TimelineKit の [M4](https://github.com/TommyKammy/TimelineKit/commit/1085ddbb29300c9e926a4f71cbea783a0c382185)。集計パネルが必要とするビューとコントローラーの型を絞る変更を含む。カスタム要素の投稿用ハンドルに新たな更新権限を与えず、ホストが失権時の破棄処理を渡す。
+[UPSTREAM](../packages/vendor/timelinekit-UPSTREAM.json) に `0.4.0-m5.1` のファイル名、サイズ、SHA-256、ソースの照合値を記録した。TimelineKit の [M5-1](https://github.com/TommyKammy/TimelineKit/commit/cda85733be85cd3949d4451a67e28ff3ba0fd812) とソースの照合値が一致する検証用ビルド。
 
-再作成時は TimelineKit の M4 ソースをビルドし、core の dist、schema、package.json と element の dist、package.json を別々の一時ディレクトリーにコピーする。両方の version と element の core 依存を `0.4.0-m4.1` に固定して各ディレクトリーで `pnpm pack` を実行した。正式な配布物への移行時は両方を揃え、ロックファイルとチェックサムを更新する。
+タブ変更などで履歴移動を終了するときは `resetNavigation()` を呼び、ホストと SDK の両方で復帰位置を破棄する。集計のみを停止した場合はパネルだけを破棄し、元の表示へ戻れるようにする。既定のフラグと DB v57 に変更はない。
+
+再作成時は M5-1 のソースをビルドし、core の dist、schema、LICENSE、package.json と element の dist、LICENSE、package.json を別々の一時ディレクトリーにコピーする。両方の version と element の core 依存を `0.4.0-m5.1` に固定し、各ディレクトリーで `pnpm pack` を実行する。RC では確定したコミットから両方を再作成し、ロックファイルとチェックサムを更新する。
+
+2026年12月16日の再検証では、SQLite・PostgreSQL 16.13・18.7 の各環境で Stage 3.5 の DB 契約試験1件と Chrome の重点 E2E 12件が成功した。旧 v0.3 クライアントと新サーバーの組み合わせを含む。Chrome で各4回測定した JS の gzip 合計はコメント表示で 227,381 → 227,256 B、集計展開後で 230,189 → 229,976 B。以下の M4 時点の切戻し記録はプレビュー版の結果で、RC の切戻しは別途行う。
 
 ## 検証の再実行
 

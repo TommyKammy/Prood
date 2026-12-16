@@ -364,3 +364,51 @@ test("mixed v0.3 and v0.4 builds retain basic navigation and posting", async ({ 
     await server.close();
   }
 });
+
+for (const stopSummary of [false, true]) {
+  test(stopSummary ? "disabling summary keeps the current return point" :
+    "a manual tab change starts a new history navigation sequence", async ({ page }) => {
+    const server = await startE2EServer({ timelineHistory: { newer: true, summary: true } });
+    try {
+      const { post, open } = await setup(server);
+      await post("First");
+      await post("Last");
+      await open(page, ADMIN_EMAIL, ADMIN_PASSWORD);
+      const timeline = page.locator("aside[data-task-pane] timeline-kit");
+      const recent = page.locator("[data-timeline-recent]");
+      const restore = page.locator("[data-timeline-restore]");
+      const panel = page.locator("[data-timeline-summary]");
+      const comments = page.locator("[data-discussion=comments]");
+      const activity = page.locator("[data-discussion=activity]");
+      const jump = async () => {
+        await recent.click();
+        await panel.getByRole("button", { name: /^(Comments|コメント) 2$/ }).click();
+        await expect(restore).toBeVisible();
+        await expect(timeline.locator("[part~=comment]").first()).toContainText("First");
+      };
+      await expect(timeline.locator("[part~=comment]").first()).toContainText("Last");
+      await timeline.locator("textarea").fill("編集中");
+      await jump();
+      if (stopSummary) {
+        await page.route("**/timeline/summary?*", route => route.fulfill({ status: 501, json: { code: "UNSUPPORTED" } }));
+        await panel.getByRole("button", { name: /Refresh|再集計/ }).click();
+        await expect(recent).toBeHidden();
+        await expect(restore).toBeVisible();
+        await timeline.getByRole("button", { name: /Show newer activity|この後の履歴/ }).click();
+        await expect(timeline.locator("[part~=comment]").first()).toContainText("Last");
+      } else {
+        await comments.click();
+        await expect(timeline.locator("[part~=comment]")).toHaveCount(2);
+        await activity.click();
+        await expect(timeline.locator("[part~=activity]")).toHaveCount(1);
+        await jump();
+      }
+      await restore.click();
+      await expect(restore).toBeHidden();
+      await expect(stopSummary ? comments : activity).toHaveAttribute("aria-pressed", "true");
+      await expect(timeline.locator("select").first()).toHaveValue(stopSummary ? "comment.created" : "");
+      await expect(timeline.locator("[part~=activity]")).toHaveCount(stopSummary ? 0 : 1);
+      await expect(timeline.locator("textarea")).toHaveValue("編集中");
+    } finally { await server.close(); }
+  });
+}

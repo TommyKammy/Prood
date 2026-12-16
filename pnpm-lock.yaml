@@ -11,7 +11,7 @@ overrides:
   '@draflow/host-conformance': file:./packages/vendor/draflow-host-conformance-0.6.0.tgz
   '@draflow/rules': file:./packages/vendor/draflow-rules-0.1.0.tgz
   '@nobita/core': file:./packages/vendor/nobita-core-0.1.0.tgz
-  '@timelinekit/core': file:./packages/vendor/timelinekit-core-0.4.0-m4.1.tgz
+  '@timelinekit/core': file:./packages/vendor/timelinekit-core-0.4.0-m5.1.tgz
 
 pnpmfileChecksum: sha256-CmP7I4Jrisr8OcVK5sEYGFHOl3lqQO7mxPbrH3Cn6GE=
 
@@ -107,8 +107,8 @@ importers:
         specifier: workspace:*
         version: link:apps/worker
       '@timelinekit/core':
-        specifier: file:packages/vendor/timelinekit-core-0.4.0-m4.1.tgz
-        version: file:packages/vendor/timelinekit-core-0.4.0-m4.1.tgz
+        specifier: file:packages/vendor/timelinekit-core-0.4.0-m5.1.tgz
+        version: file:packages/vendor/timelinekit-core-0.4.0-m5.1.tgz
       '@types/node':
         specifier: ^22.15.0
         version: 22.20.7
@@ -270,8 +270,8 @@ importers:
         specifier: workspace:*
         version: link:../domain
       '@timelinekit/core':
-        specifier: file:../vendor/timelinekit-core-0.4.0-m4.1.tgz
-        version: file:packages/vendor/timelinekit-core-0.4.0-m4.1.tgz
+        specifier: file:../vendor/timelinekit-core-0.4.0-m5.1.tgz
+        version: file:packages/vendor/timelinekit-core-0.4.0-m5.1.tgz
 
   packages/contracts:
     dependencies:
@@ -279,8 +279,8 @@ importers:
         specifier: workspace:*
         version: link:../domain
       '@timelinekit/core':
-        specifier: file:../vendor/timelinekit-core-0.4.0-m4.1.tgz
-        version: file:packages/vendor/timelinekit-core-0.4.0-m4.1.tgz
+        specifier: file:../vendor/timelinekit-core-0.4.0-m5.1.tgz
+        version: file:packages/vendor/timelinekit-core-0.4.0-m5.1.tgz
 
   packages/domain: {}
 
@@ -340,11 +340,11 @@ importers:
         specifier: workspace:*
         version: link:../../domain
       '@timelinekit/core':
-        specifier: file:../../vendor/timelinekit-core-0.4.0-m4.1.tgz
-        version: file:packages/vendor/timelinekit-core-0.4.0-m4.1.tgz
+        specifier: file:../../vendor/timelinekit-core-0.4.0-m5.1.tgz
+        version: file:packages/vendor/timelinekit-core-0.4.0-m5.1.tgz
       '@timelinekit/element':
-        specifier: file:../../vendor/timelinekit-element-0.4.0-m4.1.tgz
-        version: file:packages/vendor/timelinekit-element-0.4.0-m4.1.tgz
+        specifier: file:../../vendor/timelinekit-element-0.4.0-m5.1.tgz
+        version: file:packages/vendor/timelinekit-element-0.4.0-m5.1.tgz
 
   packages/features/timeline:
     dependencies:
@@ -1184,14 +1184,14 @@ packages:
   '@standard-schema/spec@1.1.0':
     resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
 
-  '@timelinekit/core@file:packages/vendor/timelinekit-core-0.4.0-m4.1.tgz':
-    resolution: {integrity: sha512-TsM+GvIjCLoAUCBhb1dyQhoZJmi9n3GkO4ZLoSJET8gxhE9qW2sFDqUmVrp05Tsse03Nbtl0hHin7+b6qaFcxg==, tarball: file:packages/vendor/timelinekit-core-0.4.0-m4.1.tgz}
-    version: 0.4.0-m4.1
+  '@timelinekit/core@file:packages/vendor/timelinekit-core-0.4.0-m5.1.tgz':
+    resolution: {integrity: sha512-EAs8pfX9ASSvWyyN+DMoROQDgzzm4N4riqLmWjX0S7hoe2Raoc+KanS+i1CApN4e6OviwLpVVucu1NfmCWhS+g==, tarball: file:packages/vendor/timelinekit-core-0.4.0-m5.1.tgz}
+    version: 0.4.0-m5.1
     engines: {node: '>=22.0.0'}
 
-  '@timelinekit/element@file:packages/vendor/timelinekit-element-0.4.0-m4.1.tgz':
-    resolution: {integrity: sha512-hTSDwFhPX5DjUzVqpccocdD9TyfsOyC7b9bLI+ky/4B/uBfQDSm51z0Wt5NQeAsb2otLRp4C4u5rRvFwT/kMjg==, tarball: file:packages/vendor/timelinekit-element-0.4.0-m4.1.tgz}
-    version: 0.4.0-m4.1
+  '@timelinekit/element@file:packages/vendor/timelinekit-element-0.4.0-m5.1.tgz':
+    resolution: {integrity: sha512-AlfQhiT/116ii77BEt2pFiFZl1Y3xFcbuN9Caqe5Jvl43iwR8qf4yV9UhZS1W15kZplsz9/2hK//4addOoMqrw==, tarball: file:packages/vendor/timelinekit-element-0.4.0-m5.1.tgz}
+    version: 0.4.0-m5.1
     engines: {node: '>=22.0.0'}
 
   '@types/better-sqlite3@9.6.0':
@@ -2392,11 +2392,11 @@ snapshots:
 
   '@standard-schema/spec@1.1.0': {}
 
-  '@timelinekit/core@file:packages/vendor/timelinekit-core-0.4.0-m4.1.tgz': {}
+  '@timelinekit/core@file:packages/vendor/timelinekit-core-0.4.0-m5.1.tgz': {}
 
-  '@timelinekit/element@file:packages/vendor/timelinekit-element-0.4.0-m4.1.tgz':
+  '@timelinekit/element@file:packages/vendor/timelinekit-element-0.4.0-m5.1.tgz':
     dependencies:
-      '@timelinekit/core': file:packages/vendor/timelinekit-core-0.4.0-m4.1.tgz
+      '@timelinekit/core': file:packages/vendor/timelinekit-core-0.4.0-m5.1.tgz
 
   '@types/better-sqlite3@9.6.0':
     dependencies:

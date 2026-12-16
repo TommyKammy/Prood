@@ -445,7 +445,7 @@ export function createTaskTimelineView(
   let lastSubmissionPhase = "editing";
   let destroyed = false;
 
-  const provider = createTaskTimelineProvider(resetHistory);
+  const provider = createTaskTimelineProvider(disableSummary);
 
   const buildEntryActions = (): TimelineEntryActionsResolver => {
     return (entry: ReadonlyTimelineEntry) => {
@@ -534,7 +534,14 @@ export function createTaskTimelineView(
     restore.hidden = originComments === undefined || failed;
     toolbar.hidden = recent.hidden && restore.hidden;
   }
+  function disableSummary() {
+    // A feature flag changing mid-session does not invalidate the return point.
+    summary?.destroy();
+    summary = undefined;
+    updateToolbar();
+  }
   function resetHistory() {
+    timelineEl.resetNavigation();
     connection.abort();
     connection = new AbortController();
     recent.disabled = false;
@@ -619,7 +626,8 @@ export function createTaskTimelineView(
     ready = detail.phase === "ready";
     // The SDK clears its list and returns to idle on access invalidation.
     failed = detail.phase === "error" || detail.phase === "destroyed" || detail.phase === "idle";
-    if (failed || (ready && !provider.getActivitySummary && panel.firstChild)) resetHistory();
+    if (failed) resetHistory();
+    else if (ready && !provider.getActivitySummary && panel.firstChild) disableSummary();
     else if (ready) updateToolbar();
     if (ready || failed) settle();
     const prev = lastSubmissionPhase;

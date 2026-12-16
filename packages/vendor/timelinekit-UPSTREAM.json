@@ -1,26 +1,27 @@
 {
   "repository": "https://github.com/TommyKammy/TimelineKit.git",
-  "commit": "1085ddbb29300c9e926a4f71cbea783a0c382185",
+  "commit": "cda85733be85cd3949d4451a67e28ff3ba0fd812",
   "syncedAt": "2026-12-16",
   "license": "MIT",
   "packages": [
     {
       "name": "@timelinekit/core",
-      "version": "0.4.0-m4.1",
-      "tarball": "timelinekit-core-0.4.0-m4.1.tgz",
-      "bytes": 140732,
-      "sha256": "1491ade8636eb2cd36de6c7437e31e25ab7f02c1bacc225afcdc87ee73a648dc"
+      "version": "0.4.0-m5.1",
+      "tarball": "timelinekit-core-0.4.0-m5.1.tgz",
+      "bytes": 141716,
+      "sha256": "c1d8c06392740a39f733c7594a319599c3d9ddab8e0e871772fb28eae0bcafb9"
     },
     {
       "name": "@timelinekit/element",
-      "version": "0.4.0-m4.1",
-      "tarball": "timelinekit-element-0.4.0-m4.1.tgz",
-      "bytes": 90944,
-      "sha256": "9e907348c57155309ba9992099afc8875dc516250152e3cfef05c8a824e6aa4f"
+      "version": "0.4.0-m5.1",
+      "tarball": "timelinekit-element-0.4.0-m5.1.tgz",
+      "bytes": 91700,
+      "sha256": "64f2a842f633fa1b382cb7ef5a740303c0d4f620dcb02b9e3d1ff998636a8705"
     }
   ],
   "localPatches": [
-    "Set package versions and the element dependency to 0.4.0-m4.1 for local distribution."
+    "Set package versions and the element dependency to 0.4.0-m5.1 for local distribution."
   ],
-  "sourceState": "Local M4 preview built from the referenced commit. Only the package versions and element dependency were changed for packaging."
+  "sourceState": "M5-1 preview built from sources verified against the referenced commit. Source digest covers packages/{core,element}/src files in package then path order (relative path, NUL, binary SHA-256).",
+  "sourceSha256": "155a64ea26d23dc90d6e38de9eb95b36367397e264db66f9fd98223b645a2f7a"
 }
