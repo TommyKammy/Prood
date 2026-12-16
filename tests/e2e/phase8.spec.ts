@@ -140,6 +140,74 @@ test("search opens the matching comment, field or file", async ({ page }) => {
   } finally { await server.close(); }
 });
 
+test("comment search fetches a distant comment by ID without walking cursors", async ({ page }) => {
+  const server = await startE2EServer();
+  try {
+    const { jar, project, url } = await setup(server);
+    const task = await createTask(server, jar, project.id, { title: "Archive" });
+    for (let i = 0; i < 65; i++) {
+      await api(server.baseURL, "/api/v1/tasks/" + task.id + "/comments", {
+        method: "POST", jar, json: { body: i ? "Recent " + i : "lavender target" },
+      });
+    }
+    await login(page, server.baseURL);
+    const reads: URLSearchParams[] = [];
+    page.on("request", request => {
+      const url = new URL(request.url());
+      if (url.pathname.endsWith("/tasks/" + task.id + "/timeline")) reads.push(url.searchParams);
+    });
+    await page.goto(url + "&view=list");
+    await expect(page.locator("[data-task-row=" + task.id + "]").first()).toBeVisible();
+    await page.keyboard.press("Control+k");
+    await page.fill("[data-search-input]", "lavender");
+    await page.locator("[data-detail-match=comment] button").first().click();
+    const hit = page.locator("[data-search-hit=comment]");
+    await expect(hit).toContainText("lavender target");
+    await expect(hit).toBeFocused();
+    expect(reads).toHaveLength(2);
+    expect(reads[1]?.get("anchorId")).toBeTruthy();
+    expect(reads.every(q => !q.has("cursor") && q.get("eventType") === "comment.created")).toBe(true);
+  } finally { await server.close(); }
+});
+
+test("comment search resolves the exact ID for identical text and timestamps", async ({ page }) => {
+  const server = await startE2EServer();
+  try {
+    const { jar, project, url } = await setup(server);
+    const task = await createTask(server, jar, project.id, { title: "Review" });
+    const body = "confirmed lavender";
+    await api(server.baseURL, "/api/v1/tasks/" + task.id + "/comments", {
+      method: "POST", jar, json: { body },
+    });
+    let reads = 0;
+    // Keep the real search result and insert a different author's identical
+    // comment before it in the timeline response.
+    await page.route("**/tasks/" + task.id + "/timeline?*", async route => {
+      reads++;
+      const response = await route.fetch();
+      const json = await response.json();
+      const comment = json.page.entries.find((e: { family: string }) => e.family === "comment");
+      if (comment) {
+        comment.actor.label = "Target author";
+        json.page.entries.unshift({
+          ...comment, id: "other-comment",
+          actor: { kind: "user", id: "other-user", label: "Other author" },
+        });
+      }
+      await route.fulfill({ response, json });
+    });
+    await login(page, server.baseURL);
+    await page.goto(url + "&view=list");
+    await expect(page.locator("[data-task-row=" + task.id + "]").first()).toBeVisible();
+    await page.keyboard.press("Control+k");
+    await page.fill("[data-search-input]", "lavender");
+    await page.locator("[data-detail-match=comment] button").first().click();
+    await expect(page.locator('timeline-kit [part~="comment"]')).toHaveCount(2);
+    await expect(page.locator("[data-search-hit=comment]")).toContainText("Target author");
+    expect(reads).toBe(1);
+  } finally { await server.close(); }
+});
+
 test("shows unsynced edits, retries and opens the same bookmark and workload scopes", async ({ page }) => {
   const server = await startE2EServer();
   try {

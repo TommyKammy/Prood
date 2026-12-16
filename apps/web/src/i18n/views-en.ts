@@ -1059,6 +1059,7 @@ export const viewsEnMessages = {
   "taskPane.branchCopied": "Branch name copied.",
   "taskPane.idCopied": "Public ID copied.",
   "taskPane.parentTask": "Parent task",
+  "taskPane.closeWithComment": "There is a draft or a pending comment. Close the task and discard any unsaved changes?",
   "taskPane.unsavedChanges": "Unsaved changes",
   "taskPane.unsavedBlocked": "Save or discard task changes before continuing.",
   "taskPane.discard": "Discard",

@@ -347,22 +347,25 @@ export class MentionPopoverController {
       return;
     }
     const ta = this.opts.textarea;
-    const updated = applyMentionSelection(
-      ta.value,
-      this.activeMatch.start,
-      this.activeMatch.end,
-      member,
-    );
-    this.dismissedStart = null;
-    ta.value = updated.value;
-    if (typeof ta.setSelectionRange === "function") {
-      ta.setSelectionRange(updated.caret, updated.caret);
+    const match = detectMentionQuery(ta.value, ta.selectionStart);
+    if (this.composing || ta.selectionEnd !== ta.selectionStart || !match ||
+        match.start !== this.activeMatch.start || match.end !== this.activeMatch.end ||
+        match.query !== this.activeMatch.query) {
+      this.close();
+      return;
     }
+    const updated = applyMentionSelection(ta.value, match.start, match.end, member);
+    const insertion = updated.value.slice(match.start, updated.value.length - (ta.value.length - match.end));
+    this.dismissedStart = null;
     this.close();
-    ta.dispatchEvent(
-      new Event("input", { bubbles: true, composed: true }),
-    );
     ta.focus();
+    ta.setSelectionRange(match.start, match.end);
+    // Native editing preserves the textarea undo stack and emits input.
+    if (!ta.ownerDocument.execCommand?.("insertText", false, insertion)) {
+      ta.setRangeText(insertion, match.start, match.end, "end");
+      ta.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    }
+    ta.setSelectionRange(updated.caret, updated.caret);
   }
 
   private render(): void {

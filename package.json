@@ -60,7 +60,7 @@
     "@prood/server": "workspace:*",
     "@prood/web": "workspace:*",
     "@prood/worker": "workspace:*",
-    "@timelinekit/core": "file:./packages/vendor/timelinekit-core-0.0.0.tgz",
+    "@timelinekit/core": "file:./packages/vendor/timelinekit-core-0.3.0-m4.1.tgz",
     "@types/node": "^22.15.0",
     "esbuild": "^0.25.0",
     "happy-dom": "^21.0.4",
@@ -75,7 +75,7 @@
       "@draflow/host-conformance": "file:./packages/vendor/draflow-host-conformance-0.6.0.tgz",
       "@draflow/rules": "file:./packages/vendor/draflow-rules-0.1.0.tgz",
       "@nobita/core": "file:./packages/vendor/nobita-core-0.1.0.tgz",
-      "@timelinekit/core": "file:./packages/vendor/timelinekit-core-0.0.0.tgz"
+      "@timelinekit/core": "file:./packages/vendor/timelinekit-core-0.3.0-m4.1.tgz"
     },
     "onlyBuiltDependencies": [
       "better-sqlite3",

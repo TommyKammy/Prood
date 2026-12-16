@@ -303,41 +303,36 @@ export class TaskPaneController {
     this.subtasksSection = new TaskPaneSubtasksSection(host);
 
     this.renderLoading();
-    void this.load();
+    this.ready = this.load();
   }
 
+  private readonly ready: Promise<void>;
+  private commentsReady?: Promise<void>;
+  private attachmentsReady?: Promise<void>;
+  private fieldsReady?: Promise<void>;
   private revealSeq = 0;
 
-  revealMatch(match: { kind: string; id: string }) {
+  async revealMatch(match: { kind: string; id: string }) {
     const seq = ++this.revealSeq;
-    const reveal = (attempt: number) => {
-      if (this.destroyed || seq !== this.revealSeq) return;
-      let target: HTMLElement | null = null;
-      if (match.kind === "comment") {
-        const switcher = this.element.querySelector<HTMLElement>("[data-discussion=comments]");
-        if (switcher?.getAttribute("aria-pressed") === "false") switcher.click();
-        target = this.commentsSection.findComment(match.id);
-        if (attempt >= 60 && !target) target = switcher;
-      } else {
-        const key = match.kind === "attachment" ? "data-attachment-id" : "data-task-cf-input";
-        target = this.element.querySelector<HTMLElement>("[" + key + '="' + CSS.escape(match.id) + '"]');
-      }
-      if (!target) {
-        if (attempt < 60) window.setTimeout(() => reveal(attempt + 1), 100);
-        return;
-      }
-      for (let parent = target.parentElement; parent; parent = parent.parentElement) {
-        if (parent instanceof HTMLDetailsElement) parent.open = true;
-      }
-      target.tabIndex = target.tabIndex < 0 ? -1 : target.tabIndex;
-      target.focus({ preventScroll: true });
-      target.scrollIntoView({ block: "center" });
-      target.dataset.searchHit = match.kind;
-      if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-        target.animate([{ backgroundColor: "rgba(90,150,255,.24)" }, { backgroundColor: "transparent" }], 1800);
-      }
-    };
-    reveal(0);
+    await this.ready;
+    const comment = match.kind === "comment";
+    const attachment = match.kind === "attachment";
+    await (comment ? this.commentsReady : attachment ? this.attachmentsReady : this.fieldsReady);
+    if (this.destroyed || this.deleted || seq !== this.revealSeq) return;
+    if (comment) return this.commentsSection.revealComment(match.id);
+    const key = attachment ? "data-attachment-id" : "data-task-cf-input";
+    const target = this.element.querySelector<HTMLElement>("[" + key + '="' + CSS.escape(match.id) + '"]');
+    if (!target) return;
+    for (let parent = target.parentElement; parent; parent = parent.parentElement) {
+      if (parent instanceof HTMLDetailsElement) parent.open = true;
+    }
+    target.tabIndex = target.tabIndex < 0 ? -1 : target.tabIndex;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "center" });
+    target.dataset.searchHit = match.kind;
+    if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      target.animate([{ backgroundColor: "rgba(90,150,255,.24)" }, { backgroundColor: "transparent" }], 1800);
+    }
   }
 
   destroy(): void {
@@ -805,15 +800,15 @@ export class TaskPaneController {
     this.state = initialTaskPaneState(res.data.task);
     this.renderForm();
     void this.subtasksSection.load();
-    void this.attachmentsSection.load();
-    void this.customFieldsSection.load();
+    this.attachmentsReady = this.attachmentsSection.load();
+    this.fieldsReady = this.customFieldsSection.load();
     void this.recurrenceSection.load();
     void this.dependenciesSection.load();
     void this.devFlowSection.load();
     this.ensureCyclesLoaded();
     void this.approvalsSection.load();
     void this.dueChangeSection.load();
-    void this.commentsSection.mount();
+    this.commentsReady = this.commentsSection.mount();
     const queued = this.pendingRealtimeEvents;
     this.pendingRealtimeEvents = [];
     for (const event of queued) {
@@ -934,7 +929,10 @@ export class TaskPaneController {
         "aria-label": this.t("taskPane.close"),
       },
       text: "✕",
-      on: { click: () => this.opts.onClose() },
+      on: { click: () => {
+        if (this.commentsSection.hasUnsavedChanges() && !window.confirm(this.t("taskPane.closeWithComment"))) return;
+        this.opts.onClose();
+      } },
     });
   }
 

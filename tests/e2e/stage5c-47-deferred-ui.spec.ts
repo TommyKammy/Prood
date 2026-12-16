@@ -147,6 +147,15 @@ test.describe("Stage 5C PR 47 Deferred UI Completion (Real Browser)", () => {
     await expect(popover).toBeHidden();
     await expect(composer).toHaveValue(new RegExp(`確認 @${MEMBER_EMAIL}`));
 
+    await expect(adminPage.locator("[data-task-pane-mention-host]")).toHaveCount(1);
+    await composer.press("ControlOrMeta+z");
+    await expect(composer).toHaveValue("確認 @e2e");
+    // Undo restores the previously selected token. Narrow it to this member.
+    await composer.press("ArrowRight");
+    await composer.pressSequentially("-m");
+    await expect(memberOption).toBeVisible();
+    await composer.press("Enter");
+    await expect(composer).toHaveValue(new RegExp(`確認 @${MEMBER_EMAIL}`));
     await timeline.locator("[part~='submit-button']").click();
     await expect(timeline.locator("[part~='comment']")).toHaveCount(1, {
       timeout: 10_000,

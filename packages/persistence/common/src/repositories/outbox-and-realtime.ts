@@ -1,4 +1,5 @@
 import { type KyselyRepoContext, runQuery, toOutboxEventRecord } from "./shared.js";
+import { indexTimelineEvents } from "../timeline-index.js";
 import { sql } from "kysely";
 import type {
   AppendOutboxEventInput,
@@ -81,6 +82,10 @@ export function createOutboxAndRealtimeRepositories(ctx: KyselyRepoContext) {
         mapError,
         assertActive,
       );
+      // On an explicitly older migration target, v57 will backfill these rows.
+      if (ctx.schemaCapabilities?.hasTaskTimelineIndex !== false) {
+        await runQuery(() => indexTimelineEvents(executor, [row]), mapError, assertActive);
+      }
       return toOutboxEventRecord(row);
     },
 

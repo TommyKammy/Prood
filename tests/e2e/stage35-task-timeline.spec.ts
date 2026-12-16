@@ -201,8 +201,18 @@ test("Stage 3.5 — TaskPane <timeline-kit>: strict CSP, permissions, edit/delet
     await expect(comments).toHaveAttribute("aria-pressed", "true");
     await expect(timelineA.locator(".status")).toContainText("No comments yet");
     await expect(events).toHaveCount(0);
+    await expect(timelineA.locator("[part=composer-text]")).toBeVisible();
+    await expect(timelineA.getByRole("combobox")).toHaveCount(0);
     await composerA.fill("Keep my draft");
+    const confirmation = pageA.waitForEvent("dialog");
+    const close = pageA.locator("[data-task-pane-close]").click();
+    const prompt = await confirmation;
+    expect(prompt.type()).toBe("confirm");
+    await prompt.dismiss();
+    await close;
+    await expect(composerA).toHaveValue("Keep my draft");
     await activity.click();
+    await expect(timelineA.getByRole("combobox")).toBeVisible();
     await expect(events.first()).toBeVisible();
     await expect(events.first()).toContainText("Task created");
     await expect(composerA).toHaveValue("Keep my draft");

@@ -1081,6 +1081,13 @@ export interface ProodDatabase {
   issue_key_prefixes: IssueKeyPrefixTable;
   task_issue_keys: TaskIssueKeyTable;
   outbox_events: OutboxEventTable;
+  timeline_task_events: {
+    workspace_id: string;
+    task_id: string;
+    event_id: string;
+    occurred_at: string;
+    event_type: string;
+  };
   idempotency_records: IdempotencyRecordTable;
   attachments: AttachmentTable;
   notes: NoteTable;

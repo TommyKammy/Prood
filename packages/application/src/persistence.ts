@@ -2585,6 +2585,15 @@ export interface TimelineCommentSubmissionRecord {
 }
 
 export interface TaskTimelineRepository {
+  deletedVersions(taskId: TaskPublicId): Promise<Pick<TaskCommentRecord, "id" | "version">[]>;
+  readWindow(input: {
+    workspaceId: WorkspaceId;
+    taskId: TaskPublicId;
+    anchorId?: string;
+    before?: string;
+    eventTypes: readonly string[];
+    limit: number;
+  }): Promise<{ comments: TaskCommentRecord[]; events: OutboxEventRecord[] }>;
   createCursor(input: TimelineCursorRecord): Promise<TimelineCursorRecord>;
   findCursorByToken(token: string): Promise<TimelineCursorRecord | null>;
   deleteExpiredCursors(nowIso: string): Promise<number>;

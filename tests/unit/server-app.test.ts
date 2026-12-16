@@ -520,6 +520,8 @@ describe("@prood/server Web-Standard app", () => {
             softDelete: async () => ({ ok: false, reason: "NOT_FOUND" }),
           },
           taskTimeline: {
+            deletedVersions: async () => [],
+            readWindow: async () => ({ comments: [], events: [] }),
             createCursor: async () => {
               throw new Error("not implemented");
             },
