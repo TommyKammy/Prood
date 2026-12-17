@@ -486,9 +486,11 @@ describe(`Stage 1 review hardening (${targetDb})`, () => {
       expect(key3?.currentPrefix).toBe("DEV");
       if (key2 !== null) {
         expect(key2.currentPrefix).toBe("DEV");
+        // Every iteration uses DEV. A different workspace may still have a live task with this number.
         const readDeletedKey = await workUseCases.getTask(
           actor,
           `DEV-${key2.issueNumber}`,
+          { workspaceId: wksId },
         );
         expect(readDeletedKey.ok).toBe(false);
         if (!readDeletedKey.ok) {
