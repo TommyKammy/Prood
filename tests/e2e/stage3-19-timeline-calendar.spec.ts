@@ -972,6 +972,47 @@ test("Timeline draws a new task range in an empty cell and persists its section 
   expect(patches).toHaveLength(0);
 });
 
+test("Timeline keeps the sort menu and keyboard focus when a late realtime connection refreshes tasks", async ({ page }) => {
+  server = await startE2EServer();
+  const jar = await bootstrapAdmin(server);
+  const ws = await createWorkspace(server, jar, "Sort refresh", "sort-refresh");
+  const project = await createProject(server, jar, ws.id, "Timeline");
+  const today = formatDateInTimezone(new Date(), "UTC");
+  await createTask(server, jar, project.id, { title: "Later", dueOn: addDaysToIsoDate(today, 3) });
+  const health = await attachHealthListeners(page);
+  await signIn(page, server.baseURL, ADMIN_EMAIL, ADMIN_PASSWORD, health);
+
+  // Force the first snapshot to precede SSE ready. The catch-up read must
+  // update the bars without interrupting an in-progress sort selection.
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route(`**/workspaces/${ws.id}/events*`, async route => {
+    await gate;
+    await route.continue();
+  });
+  const trigger = page.locator("[data-timeline-tool=sort]");
+  const due = page.locator("[data-timeline-sort=due]");
+  try {
+    await page.goto(server.baseURL + "/?workspace=" + ws.id + "&project=" + project.id + "&view=timeline");
+    await page.locator("[data-timeline-layout]").selectOption("compact");
+    await trigger.click();
+    await due.focus();
+    const earlier = await createTask(server, jar, project.id, { title: "Earlier", dueOn: today });
+    release();
+    await expect(page.locator(`[data-timeline-bar="${earlier.id}"]`)).toBeVisible();
+    await expect(trigger).toHaveAttribute("aria-expanded", "true");
+    await expect(due).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(trigger).toBeFocused();
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
+    await expect(trigger).toHaveAttribute("data-sorted", "due");
+    await expect(page.locator("[data-timeline-bar]").first()).toHaveAttribute("data-timeline-bar", earlier.id);
+  } finally {
+    release();
+  }
+  await assertCleanHealth(page, health);
+});
+
 test("Compact Timeline sorts overlapping bars without backfilling earlier rows or writing the list order", async ({ page }) => {
   server = await startE2EServer();
   const jar = await bootstrapAdmin(server);
