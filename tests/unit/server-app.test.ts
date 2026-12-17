@@ -297,6 +297,8 @@ describe("@prood/server Web-Standard app", () => {
             softDelete: async () => false,
           },
           projectViewTabs: {
+            readLayouts: async () => ({ revision: "0.0", shared: null, personal: null }),
+            saveLayout: async () => {},
             listByProject: async () => [],
             findById: async () => null,
             create: async () => {

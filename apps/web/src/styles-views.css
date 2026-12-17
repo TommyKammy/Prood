@@ -4927,10 +4927,99 @@ section:has([data-task-pane-subtasks]):not(:has([data-task-pane-subtask])) > h2 
   white-space: nowrap;
 }
 
-.prood-view-tab-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.05rem;
+.prood-view-tabs .prood-view-tab-list {
+  flex: 1 1 0;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  padding-block: 2px;
+  overscroll-behavior-inline: contain;
+}
+.prood-view-tab-list > .prood-view-tab-item {
+  padding: 0;
+  flex: none;
+  flex-wrap: nowrap;
+  position: relative;
+  gap: 0;
+}
+.prood-tab-name {
+  max-width: min(13rem, 40vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.prood-view-tab-list .prood-view-tab {
+  user-select: none;
+  touch-action: pan-x pan-y pinch-zoom;
+}
+.prood-tab-options[data-tab-grip] { touch-action: pan-y pinch-zoom; }
+.prood-view-tab-list .prood-view-tab:focus-visible { outline-offset: -2px; }
+.prood-tab-options, .prood-tab-tool {
+  flex: none;
+  background: transparent;
+  color: var(--prood-muted);
+  border: 0;
+  border-radius: var(--prood-radius-sm);
+  font: inherit;
+  cursor: pointer;
+  min-height: 30px;
+  padding: 0;
+}
+.prood-view-tabs[aria-busy=true] { border-bottom-color: var(--prood-accent); }
+.prood-tab-tool { width: 32px; font-size: .8rem; }
+.prood-tab-tool[data-add-view-tab] { font-size: 1.25rem; }
+.prood-tab-options { width: 18px; font-size: .875rem; }
+.prood-tab-options:hover, .prood-tab-tool:hover, .prood-tab-tool[aria-expanded=true] {
+  background: var(--prood-surface-hover);
+  color: var(--prood-fg);
+}
+@media (hover: hover) {
+  .prood-view-tab-item:not(:hover,:focus-within,:has(.is-active)) .prood-tab-options { opacity: 0; }
+}
+.prood-tab-menu {
+  background: var(--prood-surface);
+  color: var(--prood-fg);
+  border: 1px solid var(--prood-border);
+  border-radius: .65rem;
+  box-shadow: 0 6px 20px var(--prood-shadow);
+  position: fixed;
+  inset: auto;
+  width: min(15rem, 92vw);
+  max-height: min(85dvh, 42rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: 0;
+  padding: .35rem;
+  font-size: .8125rem;
+}
+.prood-tab-overflow { width: min(19rem, 92vw); }
+.prood-tab-menu small { display:block; color:var(--prood-muted); padding:.35rem .55rem; font-weight:600; }
+.prood-tab-menu hr { border:0; border-top:1px solid var(--prood-border); margin:.3rem 0; }
+.prood-tab-menu .prood-popover-item { width:100%; font-size:inherit; min-height:32px; }
+.prood-tab-menu button:disabled { opacity:.5; cursor:default; }
+.prood-tab-menu [data-delete-view-tab] { color:var(--prood-danger); }
+.prood-tab-choice { display:flex; align-items:center; }
+.prood-tab-choice [data-tab-open] { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.prood-tab-choice [aria-current] { background: var(--prood-surface-selected); font-weight:600; }
+.prood-tab-choice .is-hidden-tab { color:var(--prood-muted); }
+.prood-tab-choice [data-tab-toggle] { flex:0 0 36px; justify-content:center; }
+.prood-tab-notice {
+  position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip-path:inset(50%);
+}
+.prood-view-tab-item.is-tab-moving { opacity:.46; background:var(--prood-surface-selected); }
+.prood-view-tab-item[data-insert]::after {
+  content:"";
+  position:absolute;
+  inset-block:1px;
+  inset-inline-start:0;
+  border-inline-start:3px solid var(--prood-accent, Highlight);
+  pointer-events:none;
+}
+.prood-view-tab-item[data-insert=after]::after { inset-inline-start:auto; inset-inline-end:0; }
+@media (pointer:coarse), (max-width:680px) {
+  .prood-tab-tool, .prood-tab-options, .prood-view-tab-list .prood-view-tab,
+  .prood-tab-menu .prood-popover-item { min-height:44px; }
+  .prood-tab-tool, .prood-tab-options { width: 40px; }
 }
 
 .prood-icon-btn {
@@ -5989,7 +6078,7 @@ body:has(.prood-task-pane:not([hidden], .is-expanded)) .prood-list-space {
     & > .prood-content-pane { margin-inline-end: calc(var(--prood-task-pane-width) + .6rem); }
     /* Keep table rows instead of switching to the mobile card layout. */
     & .prood-list-panel > .prood-table-wrap { container-type: normal; }
-    & .prood-view-tabs { flex-wrap: nowrap; }
+
     & [data-add-view-tab] { flex: none; }
     & .prood-view-tab-list {
       flex-wrap: nowrap;

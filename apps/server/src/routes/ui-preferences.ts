@@ -3,6 +3,7 @@ import type { createWorkUseCases } from "@prood/application";
 import type {
   CreateProjectViewTabRequest,
   ReorderProjectViewTabsRequest,
+  SaveProjectTabsRequest,
   UpdateProjectViewTabRequest,
   UpdateUserUiPreferencesRequest,
 } from "@prood/contracts";
@@ -144,6 +145,16 @@ export function registerUiPreferencesRoutes(
       return sendWorkResult(c, result, status);
     },
   );
+
+  app.put("/api/v1/projects/:projectId/views/settings", requireSessionWithCore, async c => {
+    const parsed = parseProjectId(c);
+    if (!parsed.ok) return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+    const body = await parseJsonBody<SaveProjectTabsRequest & Record<string, unknown>>(c);
+    if (!body) return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+    const auth = await resolveActorOrRespond(c, c.get("session"));
+    if (!auth.ok) return auth.response;
+    return sendWorkResult(c, await workUseCases!.saveProjectTabs(auth.actor, parsed.projectId, body));
+  });
 
   app.post(
     "/api/v1/projects/:projectId/views/reorder",

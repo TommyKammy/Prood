@@ -1,6 +1,7 @@
 import { sql } from "kysely";
 import {
   timelineIndexMigration,
+  projectTabSettingsMigration,
   automationMigration,
   backfillV11Data,
   backfillV13Data,
@@ -1884,4 +1885,5 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
     ],
   },
   timelineIndexMigration,
+  projectTabSettingsMigration,
 ];

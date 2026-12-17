@@ -1051,6 +1051,13 @@ export interface ProodDatabase {
   projects: ProjectTable;
   project_memberships: ProjectMembershipTable;
   project_statuses: ProjectStatusTable;
+  project_tab_settings: {
+    project_id: string;
+    scope_key: string;
+    user_id: string | null;
+    layout_json: string | null;
+    revision: number;
+  };
   project_view_tabs: ProjectViewTabTable;
   project_sections: ProjectSectionTable;
   task_templates: TaskTemplateTable;

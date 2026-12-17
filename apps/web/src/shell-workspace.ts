@@ -8,6 +8,8 @@ import type {
   ProjectSectionDto,
   ProjectTemplateDto,
   ProjectViewLayoutDto,
+  ProjectTabSettings,
+  SaveProjectTabsRequest,
   ProjectViewTabDto,
   TaskDto,
   TaskPlacementDto,
@@ -21,6 +23,8 @@ import type {
 } from "@prood/contracts";
 import {
   DEFAULT_SIDEBAR_WIDTH,
+  resolveProjectTabs,
+  PROJECT_TAB_KEYS,
   DEFAULT_UI_THEME,
   clampSidebarWidth,
   normalizeDevPrefix,
@@ -100,14 +104,14 @@ import {
   createProjectViewTab,
   deleteProjectViewTab,
   listProjectViewTabs,
-  renderProjectViewTabs,
+  saveProjectTabs,
   reorderProjectViewTabs,
   taskFiltersToViewTabFilters,
   updateProjectViewTab,
   viewKindSupportsFilters,
   viewTabFiltersToTaskFilters,
   type BuiltinProjectTabView,
-} from "./project-view-tabs.js";
+} from "./project-view-data.js";
 import type { InviteModalController } from "./invite-dialog.js";
 import type { SearchPaletteController } from "./search-dialog.js";
 import type { renderSettingsPanel } from "./settings-panel.js";
@@ -384,7 +388,13 @@ export class ShellWorkspaceRuntime {
   private localeExplicitlySet = false;
   private pendingLocalPreferences: UpdateUserUiPreferencesRequest | null = null;
 
+  private tabUI?: typeof import("./project-view-tabs.js");
   private viewTabs: ProjectViewTabDto[] = [];
+  private tabSettings?: ProjectTabSettings | undefined;
+  private tabUndo?: SaveProjectTabsRequest | undefined;
+  private pendingTabs: { latest: SaveProjectTabsRequest; focus: string | undefined } | undefined;
+  private retryTabs = false;
+  private tabNotice = "";
   private viewTabsLoadedFor: ProjectId | null = null;
   private viewTabsError = "";
   private viewTabsLoading = false;
@@ -752,6 +762,10 @@ export class ShellWorkspaceRuntime {
     this.devFlowCtrl?.destroy();
     this.devFlowCtrl = null;
     this.viewTabs = [];
+    this.tabSettings = this.tabUndo = undefined;
+    this.pendingTabs = undefined;
+    this.retryTabs = false;
+    this.tabNotice = "";
     this.viewTabsLoadedFor = null;
     this.viewTabsError = "";
     this.viewTabsLoading = false;
@@ -919,6 +933,9 @@ export class ShellWorkspaceRuntime {
     const listViewport = root.querySelector<HTMLElement>("[data-list-scroll]");
     if (this.host.authState === "authenticated" && !this.workspaceLoadError) {
       const resume = () => { if (this.host.isConnected) this.render(); };
+      const tabs = root.querySelector<HTMLElement>("[data-project-view-tabs]");
+      if (tabs && tabs.dataset.tabProject === this.activeProjectId && tabs.dataset.tabView === viewKey &&
+          this.projects.some(p => p.id === this.activeProjectId) && deferRender(tabs, "shell", resume)) return;
       const header = root.querySelector<HTMLElement>("[data-project-header]");
       if (header && header.dataset.projectHeader === this.activeProjectId &&
           header.dataset.headerView === viewKey && deferRender(header, "shell", resume)) return;
@@ -1289,7 +1306,7 @@ export class ShellWorkspaceRuntime {
                 onAddMyTask: (dueOn?: string) => this.openQuickCreate("task", dueOn, "my-tasks"),
               } : {}),
               hasUnsavedTask: id => this.activeTaskId === id && !!this.taskPane?.hasUnsavedChanges(),
-              onOpenProject: (projectId) => void this.selectProject(projectId, true),
+              onOpenProject: (projectId) => void this.openProjectDefault(projectId),
             }),
           );
         }
@@ -1782,14 +1799,31 @@ export class ShellWorkspaceRuntime {
   }
 
   private renderViewTabs(project: ProjectDto): HTMLElement {
-    return renderProjectViewTabs({
+    const committed = this.viewTabsLoadedFor === project.id ? this.tabSettings : undefined;
+    const pending = this.pendingTabs?.latest;
+    const savingPersonal = pending?.scope === "personal";
+    const settings = committed && savingPersonal ? { ...committed, personal: pending.layout } : committed;
+    const undo = this.tabUndo;
+    if (!this.tabUI) return loadingEl(this.host.i18n.t);
+    const bar = this.tabUI.renderProjectViewTabs({
+      settings,
+      notice: this.tabNotice,
+      savingPersonal: savingPersonal && !this.retryTabs,
+      retryLoad: this.retryTabs ? () => { void this.reloadViewTabs(true); } : undefined,
+      onSaveLayout: (change, focus) => {
+        if (settings && project.id === this.activeProjectId)
+          void this.saveTabSettings({ ...change, expectedRevision: settings.revision }, focus);
+      },
+      undoShared: undo?.scope === "shared",
+      undo: undo && settings?.revision === undo.expectedRevision
+        ? () => { if (project.id === this.activeProjectId) void this.saveTabSettings(undo); } : undefined,
       i18n: this.host.i18n,
       tabs: this.viewTabs.filter((tab) => tab.projectId === project.id),
       activeView: isProjectView(this.activeView) ? this.activeView : "list",
       activeCustomTabId: this.activeCustomViewTabId,
       canManage: canWriteProject(project),
       loading: this.viewTabsLoading,
-      error: this.viewTabsError,
+      error: this.retryTabs ? this.host.i18n.t("viewTabs.loadError") : this.viewTabsError,
       formOpen: this.viewTabFormOpen,
       nameDraft: this.viewTabNameDraft,
       kindDraft: this.viewTabKindDraft,
@@ -1799,7 +1833,7 @@ export class ShellWorkspaceRuntime {
       renamingTabId: this.renamingViewTabId,
       renameDraft: this.renameViewTabDraft,
       renameIconDraft: this.renameViewTabIconDraft,
-      submitting: this.viewTabSubmitting,
+      submitting: this.viewTabSubmitting || this.retryTabs,
       onSelectBuiltin: (kind) => this.selectBuiltinView(kind),
       onSelectTab: (tab) => this.selectCustomViewTab(tab),
       onToggleForm: () => {
@@ -1854,6 +1888,21 @@ export class ShellWorkspaceRuntime {
       onMakeDefault: (tab) => void this.makeViewTabDefault(tab),
       onDelete: (tab) => void this.removeViewTab(tab),
     });
+    bar.dataset.tabProject = project.id;
+    bar.dataset.tabView = this.activeCustomViewTabId ?? this.activeView;
+    if (settings) bar.dataset.tabRevision = settings.revision;
+    if (this.viewTabSubmitting) bar.setAttribute("aria-busy", "true");
+    queueMicrotask(() => {
+      if (!bar.isConnected) return;
+      const active = bar.querySelector<HTMLElement>('[aria-selected="true"]');
+      const strip = bar.querySelector<HTMLElement>(".prood-view-tab-list");
+      if (active && strip) {
+        const a = active.getBoundingClientRect(), s = strip.getBoundingClientRect();
+        if (a.right > s.right) strip.scrollLeft += a.right - s.right;
+        if (a.left < s.left) strip.scrollLeft -= s.left - a.left;
+      }
+    });
+    return bar;
   }
 
   private renderSidebar(
@@ -1943,7 +1992,7 @@ export class ShellWorkspaceRuntime {
                 on: {
                   click: () => {
                     if (this.activeProjectId) {
-                      void this.selectProject(this.activeProjectId, true);
+                      void this.openProjectDefault(this.activeProjectId);
                     }
                   },
                 },
@@ -2034,13 +2083,7 @@ export class ShellWorkspaceRuntime {
         };
         if (!this.deferMyTaskLeave(open)) open();
       },
-      onSelectProject: (projectId) =>
-        void this.selectProject(
-          projectId,
-          isWorkbenchView(this.activeView) ||
-            this.activeView === "portfolios" ||
-            projectId === this.activeProjectId,
-        ),
+      onSelectProject: (projectId) => void this.openProjectDefault(projectId),
       onNewProjectSubmit: () => void this.handleCreateProject(),
       onCancelNewProject: () => {
         this.resetNewProjectDraft();
@@ -3008,7 +3051,7 @@ export class ShellWorkspaceRuntime {
         projects: this.getPortfoliosContextProjects(),
         onOpenTask: (taskId) => void this.openTaskPane(taskId),
         onSelectProject: (projectId) => {
-          void this.selectProject(projectId, true);
+          void this.openProjectDefault(projectId);
         },
       });
     });
@@ -3278,6 +3321,10 @@ export class ShellWorkspaceRuntime {
     this.boardFiltersLoaded = null;
     this.boardParents = [];
     this.viewTabs = [];
+    this.tabSettings = this.tabUndo = undefined;
+    this.pendingTabs = undefined;
+    this.retryTabs = false;
+    this.tabNotice = "";
     this.viewTabsLoadedFor = null;
     this.viewTabsError = "";
     this.viewTabFormOpen = false;
@@ -3369,6 +3416,7 @@ export class ShellWorkspaceRuntime {
     this.savingTemplate = false;
     this.savingWorkspaceSettings = false;
     this.savingProjectSettings = false;
+    this.pendingTabs = undefined;
     this.viewTabSubmitting = false;
     this.searchPalette?.reset();
     this.inviteDialog?.reset();
@@ -3383,6 +3431,7 @@ export class ShellWorkspaceRuntime {
     this.applyingTaskTemplate = false;
     this.savingTemplate = false;
     this.savingProjectSettings = false;
+    this.pendingTabs = undefined;
     this.viewTabSubmitting = false;
     this.viewTabsLoading = false;
     this.clearPendingLayoutSaveState();
@@ -3392,6 +3441,7 @@ export class ShellWorkspaceRuntime {
     this.guard.invalidateWorkspaceMutations();
     this.creatingTask = false;
     this.savingProjectSettings = false;
+    this.pendingTabs = undefined;
     this.viewTabSubmitting = false;
     this.viewTabsLoading = false;
     this.savingWorkspaceSettings = false;
@@ -3520,6 +3570,10 @@ export class ShellWorkspaceRuntime {
     this.activeView = "list";
     this.clearWorkspaceScopedData();
     this.viewTabs = [];
+    this.tabSettings = this.tabUndo = undefined;
+    this.pendingTabs = undefined;
+    this.retryTabs = false;
+    this.tabNotice = "";
     this.viewTabsLoadedFor = null;
     this.viewTabsError = "";
     this.viewTabsLoading = false;
@@ -3727,6 +3781,7 @@ export class ShellWorkspaceRuntime {
     };
     const [workspace] = await Promise.all([
       snapshot(),
+      this.tabUI ?? import("./project-view-tabs.js").then(ui => { this.tabUI = ui; }),
       this.host.ensureViewMessages(),
       this.ensureActiveView(),
     ]);
@@ -3915,19 +3970,20 @@ export class ShellWorkspaceRuntime {
 
     if (needsViewTabs && viewTabsToken && this.guard.isCurrent(viewTabsToken)) {
       this.viewTabsLoading = false;
-      this.viewTabsLoadedFor = projectId;
+      this.viewTabsLoadedFor = tabsRes?.ok ? projectId : null;
       if (tabsRes?.ok) {
+        this.retryTabs = false;
+        this.tabSettings = tabsRes.data.settings;
         this.viewTabs = sortViewTabs(tabsRes.data.tabs);
         this.viewTabsError = "";
       } else {
         this.viewTabs = [];
+        this.tabSettings = undefined;
         const status = tabsRes && !tabsRes.ok ? tabsRes.status : 0;
-        this.viewTabsError =
-          status >= 400 && status !== 404
-            ? this.host.i18n.t("viewTabs.loadError")
-            : "";
+        this.retryTabs = status !== 404;
+        this.viewTabsError = this.retryTabs ? this.host.i18n.t("viewTabs.loadError") : "";
       }
-      if (this.activeCustomViewTabId) {
+      if (tabsRes?.ok && this.activeCustomViewTabId) {
         const matchedTab = this.viewTabs.find(
           (tab) => tab.id === this.activeCustomViewTabId,
         );
@@ -4056,24 +4112,10 @@ export class ShellWorkspaceRuntime {
       );
     }
 
-    if (
-      this.allowDefaultViewTab &&
-      !this.routeExplicitView &&
-      this.defaultAppliedForProject !== projectId &&
-      this.activeCustomViewTabId === null
-    ) {
-      const defaultTab = this.viewTabs.find((tab) => tab.isDefault);
-      if (defaultTab) {
-        this.defaultAppliedForProject = projectId;
-        this.activeView = defaultTab.viewKind;
-        this.taskFilters = viewTabFiltersToTaskFilters(defaultTab.filters);
-        this.activeViewLayout = defaultTab.layout ? { ...defaultTab.layout } : {};
-        this.activeCustomViewTabId = defaultTab.id;
-        this.syncUrlState();
-        this.render();
-        void this.loadProjectData(projectId);
-        return;
-      }
+    if (this.applyPendingProjectDefault(projectId)) {
+      this.render();
+      void this.loadProjectData(projectId);
+      return;
     }
 
     this.searchPalette?.syncLabels();
@@ -4095,6 +4137,34 @@ export class ShellWorkspaceRuntime {
         );
       }
     }
+  }
+
+  // Initial reads, retries and live catalog refreshes share the same one-shot
+  // decision. A failed read must not consume the pending default.
+  private applyPendingProjectDefault(projectId: ProjectId): boolean {
+    if (!this.allowDefaultViewTab || this.routeExplicitView || this.activeCustomViewTabId ||
+        this.defaultAppliedForProject === projectId || this.viewTabsLoadedFor !== projectId ||
+        this.retryTabs || this.viewTabsLoading) return false;
+    const settings = this.tabSettings;
+    const key = resolveProjectTabs(this.viewTabs, settings?.personal, settings?.shared).defaultKey;
+    const saved = this.viewTabs.find(tab => tab.id === key);
+    const filtered = hasActiveTaskFilters(this.taskFilters);
+    // A filtered link must remain reproducible on reload. A saved tab would
+    // reapply its own filters, so use its underlying view for an explicit query.
+    const defaultTab = filtered ? undefined : saved;
+    const kind = saved?.viewKind ?? PROJECT_TAB_KEYS.find(k => k === key);
+    const builtin = filtered && kind && !isFilterView(kind) ? "list" : kind;
+    this.defaultAppliedForProject = projectId;
+    if (!this.activeTaskId && (defaultTab || (builtin && builtin !== this.activeView))) {
+      this.activeView = defaultTab?.viewKind ?? builtin!;
+      if (defaultTab) this.taskFilters = viewTabFiltersToTaskFilters(defaultTab.filters);
+      this.activeViewLayout = defaultTab ? this.resolveTabLayout(defaultTab) : {};
+      this.activeCustomViewTabId = defaultTab?.id ?? null;
+      this.syncUrlState();
+      void this.ensureActiveView();
+      return true;
+    }
+    return false;
   }
 
   private async selectWorkspace(workspaceId: WorkspaceId): Promise<void> {
@@ -4163,7 +4233,7 @@ export class ShellWorkspaceRuntime {
     }
     if (!preserveHighlight) this.highlightedTaskId = null;
     this.allowDefaultViewTab =
-      !preserveView && !switchToList && !keepFilters && customViewTabId === null;
+      !preserveView && this.activeView !== "settings" && !switchToList && !keepFilters && customViewTabId === null;
     if (!preserveView) {
       this.routeExplicitView = false;
     }
@@ -4188,6 +4258,25 @@ export class ShellWorkspaceRuntime {
         this.activeProjectId === projectId && this.activeView === "list") this.openQuickCreate("task");
   };
 
+  private openProjectDefault(projectId: ProjectId) {
+    if (this.taskPane?.hasUnsavedChanges()) {
+      // Returning from Settings must reveal the existing draft, even when
+      // the project's default view does not support a task pane.
+      if (projectId === this.activeProjectId && !isTaskPaneView(this.activeView)) {
+        this.switchView("list");
+        return;
+      }
+      this.liveNotice = this.host.i18n.t("taskPane.unsavedBlocked");
+      this.render();
+      return;
+    }
+    // In settings the project selector changes the editing target in place.
+    if (this.activeView === "settings" && projectId !== this.activeProjectId) {
+      return this.selectProject(projectId);
+    }
+    return this.selectProject(projectId, true, false, false, null, true, true);
+  }
+
   private async selectProject(
     projectId: ProjectId,
     switchToList = false,
@@ -4195,11 +4284,18 @@ export class ShellWorkspaceRuntime {
     keepFilters = false,
     customViewTabId: ProjectViewTabId | null = null,
     push = true,
+    openDefault = false,
   ): Promise<void> {
     if (switchToList && this.deferMyTaskLeave(() =>
-      void this.selectProject(projectId, true, preserveHighlight, keepFilters, customViewTabId, push))) return;
+      void this.selectProject(projectId, true, preserveHighlight, keepFilters, customViewTabId, push, openDefault))) return;
+    // Push one history entry for the resolved destination. The temporary list
+    // shown while loading the project is replaced when its default is ready.
+    const destination = openDefault && projectId === this.activeProjectId && !this.activeTaskId
+      ? resolveProjectTabs(this.viewTabs, this.tabSettings?.personal, this.tabSettings?.shared).defaultKey ?? "list"
+      : "list";
     const changed = projectId !== this.activeProjectId || preserveHighlight ||
-      (switchToList && (this.activeView !== "list" || this.activeCustomViewTabId !== null));
+      (switchToList && (this.activeCustomViewTabId ?? this.activeView) !== destination) ||
+      (openDefault && this.activeCustomViewTabId === null && hasActiveTaskFilters(this.taskFilters));
     if (projectId !== this.activeProjectId) {
       if (this.taskPane?.hasUnsavedChanges()) {
         this.liveNotice = this.host.i18n.t("taskPane.unsavedBlocked");
@@ -4220,6 +4316,13 @@ export class ShellWorkspaceRuntime {
       this.activeView = "list";
       this.activeCustomViewTabId = null;
       this.allowDefaultViewTab = false;
+    }
+    if (openDefault) {
+      this.taskFilters = { ...DEFAULT_TASK_FILTERS };
+      this.activeViewLayout = {};
+      this.routeExplicitView = false;
+      this.allowDefaultViewTab = true;
+      this.defaultAppliedForProject = null;
     }
     this.clearFeedback();
     this.syncUrlState(push && changed);
@@ -4286,7 +4389,12 @@ export class ShellWorkspaceRuntime {
   }
 
   private selectBuiltinView(kind: BuiltinProjectTabView): void {
-    if (this.activeView === kind && this.activeCustomViewTabId === null) return;
+    // The list may still be a placeholder while the default is loading.
+    // Selecting it explicitly takes precedence even if the view does not change.
+    if (this.activeView === kind && this.activeCustomViewTabId === null) {
+      this.allowDefaultViewTab = false;
+      return;
+    }
     if (this.deferMyTaskLeave(() => this.selectBuiltinView(kind))) return;
     if (kind === "board" && this.activeView === "board" && this.activeCustomViewTabId) {
       // Leaving a saved board explicitly must not transfer its private conditions.
@@ -4431,6 +4539,92 @@ export class ShellWorkspaceRuntime {
     await this.reloadViewTabs(true);
   }
 
+  private focusTabControl(key?: string): void {
+    if (document.activeElement !== document.body && document.activeElement !== this.host) return;
+    const root = this.host.ensureMountNodes();
+    const trigger = key && root?.querySelector<HTMLButtonElement>(`[data-tab-key="${key}"] [role=tab]`);
+    (trigger || root?.querySelector<HTMLButtonElement>("[data-views-more]"))?.focus();
+  }
+
+  private async saveTabSettings(change: SaveProjectTabsRequest, focus?: string): Promise<void> {
+    const project = this.activeProjectId, initial = this.tabSettings;
+    if (!project || !initial || this.retryTabs) return;
+    if (this.viewTabSubmitting) {
+      // Each personal edit describes the entire projected layout. A single
+      // pending snapshot is enough even for repeated Alt+Arrow keystrokes.
+      if (change.scope === "personal" && this.pendingTabs?.latest.scope === "personal") {
+        this.pendingTabs.latest = change;
+        this.pendingTabs.focus = focus;
+        this.render();
+        this.focusTabControl(focus);
+      }
+      return;
+    }
+    const t = this.host.i18n.t;
+    const token = this.guard.begin("viewTabMutation", "authority");
+    const queue = { latest: change, focus };
+    const activeAtStart = this.activeCustomViewTabId ?? this.activeView;
+    this.pendingTabs = queue;
+    this.viewTabSubmitting = true;
+    this.viewTabsError = this.tabNotice = "";
+    this.render();
+    this.focusTabControl(focus);
+
+    let previous = initial;
+    let expectedRevision = change.expectedRevision;
+    for (;;) {
+      const request = queue.latest;
+      const response = await saveProjectTabs(project, { ...request, expectedRevision });
+      if (!this.guard.isCurrent(token) || project !== this.activeProjectId || this.pendingTabs !== queue) return;
+      const saved = response.ok ? response.data.settings : undefined;
+      const newerRead = this.tabSettings?.revision !== previous.revision &&
+        this.tabSettings?.revision !== saved?.revision;
+      if (saved && !newerRead) {
+        this.tabSettings = saved;
+        this.tabUndo = request === this.tabUndo ? undefined : {
+          expectedRevision: saved.revision, layout: previous[request.scope], scope: request.scope,
+        };
+        if (queue.latest !== request) {
+          previous = saved;
+          expectedRevision = saved.revision;
+          continue;
+        }
+      }
+      this.pendingTabs = undefined;
+      this.viewTabSubmitting = false;
+      if (!saved || newerRead) {
+        if (newerRead || (!response.ok && response.status === 409)) {
+          this.tabUndo = undefined;
+          const refreshed = await this.reloadViewTabs(true);
+          if (!this.guard.isCurrent(token) || project !== this.activeProjectId) return;
+          if (refreshed) this.viewTabsError = t("viewTabs.changed");
+        } else {
+          this.viewTabsError = response.ok ? t("viewTabs.loadError") :
+            translateApiError(this.host.i18n, response.messageKey);
+        }
+        this.render();
+        this.focusTabControl(queue.focus);
+        return;
+      }
+      // An outstanding snapshot may predate the PUT or include a newer
+      // collaborator update. Replace it with a post-commit read in either case.
+      if (this.viewTabsLoading) void this.reloadViewTabs(true);
+      this.tabNotice = t(change.scope === "shared" ? "viewTabs.sharedSaved" : "viewTabs.saved");
+      const active = this.activeCustomViewTabId ?? this.activeView;
+      const next = resolveProjectTabs(this.viewTabs, saved.personal, saved.shared);
+      const before = resolveProjectTabs(this.viewTabs, initial.personal, initial.shared);
+      if (active === activeAtStart && next.hidden.includes(active) && !before.hidden.includes(active) &&
+          !this.activeTaskId && !this.taskPane?.hasUnsavedChanges()) {
+        const key = next.defaultKey ?? "list";
+        const tab = this.viewTabs.find(item => item.id === key);
+        if (tab) this.selectCustomViewTab(tab);
+        else this.selectBuiltinView(PROJECT_TAB_KEYS.find(k => k === key) ?? "list");
+      } else this.render();
+      if (active === activeAtStart) this.focusTabControl(queue.focus);
+      return;
+    }
+  }
+
   private async moveViewTab(
     tab: ProjectViewTabDto,
     direction: -1 | 1,
@@ -4535,7 +4729,7 @@ export class ShellWorkspaceRuntime {
     await this.reloadViewTabs(true);
   }
 
-  private async reloadViewTabs(force = false): Promise<void> {
+  private async reloadViewTabs(force = false): Promise<boolean | undefined> {
     const workspaceId = this.activeWorkspaceId;
     const projectId = this.activeProjectId;
     if (!workspaceId || !projectId) return;
@@ -4551,9 +4745,11 @@ export class ShellWorkspaceRuntime {
       return;
     }
     this.viewTabsLoading = false;
-    this.viewTabsLoadedFor = projectId;
     let shouldReloadProject = false;
     if (res.ok) {
+      this.viewTabsLoadedFor = projectId;
+      this.retryTabs = false;
+      this.tabSettings = res.data.settings;
       this.viewTabs = sortViewTabs(res.data.tabs);
       this.viewTabsError = "";
       if (this.activeCustomViewTabId) {
@@ -4583,16 +4779,16 @@ export class ShellWorkspaceRuntime {
           }
         }
       }
+      if (this.applyPendingProjectDefault(projectId)) shouldReloadProject = true;
     } else {
-      this.viewTabsError =
-        res.status >= 400 && res.status !== 404
-          ? this.host.i18n.t("viewTabs.loadError")
-          : "";
+      this.retryTabs = true;
+      this.viewTabsError = this.host.i18n.t("viewTabs.loadError");
     }
     this.render();
     if (shouldReloadProject) {
       void this.loadProjectData(projectId);
     }
+    return res.ok;
   }
 
   private async handleCreateProject(): Promise<void> {

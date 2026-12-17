@@ -885,6 +885,7 @@ test("Stage 3 PR 21: custom view tabs add/rename/reorder/default and viewer read
     expect(secondId).toBeTruthy();
 
     // Rename the first tab.
+    await adminPage.locator(`[data-tab-options="${firstId}"]`).click();
     await adminPage
       .locator(`[data-rename-view-tab="${firstId}"]`)
       .click();
@@ -902,6 +903,7 @@ test("Stage 3 PR 21: custom view tabs add/rename/reorder/default and viewer read
     renamedFirstId = firstId!;
 
     // Reorder using the arrow buttons and persist [Timeline, Board].
+    await adminPage.locator(`[data-tab-options="${renamedFirstId}"]`).click();
     await adminPage
       .locator(`[data-move-view-tab-right="${renamedFirstId}"]`)
       .click();
@@ -916,6 +918,7 @@ test("Stage 3 PR 21: custom view tabs add/rename/reorder/default and viewer read
       .toEqual([secondId, renamedFirstId]);
 
     // Make the Timeline tab default.
+    await adminPage.locator(`[data-tab-options="${secondId}"]`).click();
     await adminPage
       .locator(`[data-default-view-tab="${secondId}"]`)
       .click();
@@ -1187,7 +1190,10 @@ test("Stage 3 PR 21: real-browser WCAG AA audit across all screens in light/dark
         await expectWcagAa(page, view, label);
       }
 
-      // Project list view, including a task key (monospace) and badges.
+      // Opening the project from the workbench now selects its default board.
+      await page.click(`[data-project-id="${projectId}"]`);
+      await expect(page.locator(`[data-custom-view-tab="${defaultTabId}"]`)).toHaveAttribute("aria-selected", "true");
+      // Explicitly switch to the built-in list for this audit.
       await visit("list", "list");
       await expect(page.locator("[data-list-toolbar]")).toBeVisible();
       await expect(page.locator("[data-task-row]").first()).toBeVisible();
@@ -1273,7 +1279,9 @@ test("Stage 3 PR 21: real-browser WCAG AA audit across all screens in light/dark
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
     await auditScreens("light");
 
-    // Typography: sans UI body, mono keys/shortcuts, mono Nobita code blocks.
+    // Typography: return from Settings through the project default first.
+    await page.click(`[data-project-id="${projectId}"]`);
+    await expect(page.locator(`[data-custom-view-tab="${defaultTabId}"]`)).toHaveAttribute("aria-selected", "true");
     await visit("list", "list");
     await page.locator("[data-list-row-actions]").first().click();
     const typography = await page.evaluate(() => {

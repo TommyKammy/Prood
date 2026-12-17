@@ -430,3 +430,21 @@ export async function backfillV11Data(ctx: MigrationContext): Promise<void> {  c
     }
   }
 }
+
+export const projectTabSettingsMigration: MigrationDefinition = {
+  version: 58,
+  name: "0058_project_tab_settings",
+  statements: [
+    `CREATE TABLE project_tab_settings (
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      scope_key TEXT NOT NULL,
+      user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+      layout_json TEXT,
+      revision INTEGER NOT NULL,
+      PRIMARY KEY (project_id, scope_key),
+      CHECK ((user_id IS NULL AND scope_key = 'shared') OR
+             (user_id IS NOT NULL AND scope_key = user_id))
+    )`,
+    "CREATE INDEX project_tab_settings_user ON project_tab_settings(user_id)",
+  ],
+};

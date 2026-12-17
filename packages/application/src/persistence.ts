@@ -66,6 +66,7 @@ import type {
   ProjectTemplateId,
   ProjectViewKind,
   ProjectViewTabId,
+  ProjectTabLayout,
   ProjectVisibility,
   PublishedRuleRevisionId,
   RecurrenceEndMode,
@@ -1369,6 +1370,13 @@ export interface ProjectSectionRepository {
 }
 
 export interface ProjectViewTabRepository {
+  readLayouts(projectId: ProjectId, userId: UserId): Promise<{
+    personal: ProjectTabLayout | null;
+    shared: ProjectTabLayout | null;
+    revision: string;
+  }>;
+  // Writes are serialized by the caller's project row lock, including resets.
+  saveLayout(projectId: ProjectId, userId: UserId | null, layout: ProjectTabLayout | null): Promise<void>;
   listByProject(projectId: ProjectId): Promise<ProjectViewTabRecord[]>;
   findById(id: ProjectViewTabId): Promise<ProjectViewTabRecord | null>;
   create(input: CreateProjectViewTabInput): Promise<ProjectViewTabRecord>;

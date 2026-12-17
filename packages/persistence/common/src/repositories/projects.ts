@@ -733,6 +733,28 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
   };
 
   const projectViewTabs: ProjectViewTabRepository = {
+    async readLayouts(projectId, userId) {
+      const rows = await runQuery(() => executor.selectFrom("project_tab_settings")
+        .selectAll().where("project_id", "=", projectId)
+        .where("scope_key", "in", ["shared", userId]).execute(), mapError, assertActive);
+      const personal = rows.find(row => row.user_id === userId);
+      const shared = rows.find(row => row.user_id === null);
+      return {
+        revision: [shared?.revision ?? 0, personal?.revision ?? 0].join("."),
+        personal: personal?.layout_json ? JSON.parse(personal.layout_json) : null,
+        shared: shared?.layout_json ? JSON.parse(shared.layout_json) : null,
+      };
+    },
+    async saveLayout(projectId, userId, layout) {
+      const json = layout ? JSON.stringify(layout) : null;
+      await runQuery(() => executor.insertInto("project_tab_settings").values({
+        project_id: projectId, scope_key: userId ?? "shared", user_id: userId,
+        layout_json: json, revision: 1,
+      }).onConflict(oc => oc.columns(["project_id", "scope_key"]).doUpdateSet(eb => ({
+        layout_json: json, revision: eb("project_tab_settings.revision", "+", 1),
+      }))).execute(), mapError, assertActive);
+    },
+
     async listByProject(projectId: ProjectId): Promise<ProjectViewTabRecord[]> {
       const rows = await runQuery(
         () =>
