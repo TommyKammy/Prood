@@ -2327,7 +2327,9 @@ export class ShellWorkspaceRuntime {
       return;
     }
     const workspaceId = this.activeWorkspaceId;
-    const token = this.guard.capture("workspaceData", "workspaceAuthority");
+    // A late SSE snapshot can refresh workspace data during the lazy import.
+    // Only a newer search or a change of session, workspace or authority supersedes it.
+    const token = this.guard.begin("searchOpen", "workspaceAuthority");
     const root = this.host.ensureMountNodes();
     const focus = root && this.realtimeBridge.captureFocusState(root);
     const palette = await this.ensureSearchPalette();

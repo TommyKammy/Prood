@@ -24,6 +24,51 @@ async function setup(server: Awaited<ReturnType<typeof startE2EServer>>) {
   return { jar, ws, project, url, me, today };
 }
 
+test("Ctrl+K survives a late realtime refresh during the first search import", async ({ page }) => {
+  const server = await startE2EServer();
+  let connect!: () => void;
+  let load!: () => void;
+  const events = new Promise<void>(resolve => { connect = resolve; });
+  const chunk = new Promise<void>(resolve => { load = resolve; });
+  try {
+    const { jar, ws, project, url } = await setup(server);
+    await createTask(server, jar, project.id, { title: "Launch checklist" });
+    await login(page, server.baseURL);
+    // Hold SSE until the initial snapshot is visible. Deliver its catch-up
+    // snapshot while the search dialog module is still loading.
+    const search = /\/search-dialog-[^/]+\.js$/;
+    await page.route(`**/workspaces/${ws.id}/events*`, async route => {
+      await events;
+      await route.continue();
+    });
+    await page.route(search, async route => {
+      await chunk;
+      await route.continue();
+    });
+    await page.goto(url + "&view=list");
+    await expect(page.getByText("Launch checklist", { exact: true }).first()).toBeVisible();
+    const opener = page.locator("[data-sidebar-toggle]");
+    await opener.focus();
+    const importing = page.waitForRequest(search);
+    await page.keyboard.press("Control+k");
+    await importing;
+    await createTask(server, jar, project.id, { title: "Launch follow-up" });
+    connect();
+    await expect(page.getByText("Launch follow-up", { exact: true }).first()).toBeVisible();
+    load();
+    const input = page.locator("[data-search-input]");
+    await expect(input).toBeFocused();
+    await input.fill("Launch follow-up");
+    await expect(page.locator("[data-search-result-id]")).toHaveCount(1);
+    await input.press("Escape");
+    await expect(opener).toBeFocused();
+  } finally {
+    connect();
+    load();
+    await server.close();
+  }
+});
+
 test("Palette opens projects and reruns saved relative filters beyond the first 20 hits", async ({ page }) => {
   const server = await startE2EServer();
   try {

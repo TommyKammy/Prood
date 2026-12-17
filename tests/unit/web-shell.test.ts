@@ -3579,6 +3579,27 @@ function isSearchDialogOpen(doc: Document): boolean {
 }
 
 describe("@prood/web shell header, theme, and IME shortcuts", () => {
+  it("cancels a pending search open when the workspace role changes", async () => {
+    const { doc, shell } = await mountAuthenticatedShell();
+    await waitForCondition(() => doc.querySelector("[data-list-add]") !== null, "task list ready");
+    const runtime = shell.runtime!;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    vi.spyOn(shell, "ensureViewMessages").mockReturnValueOnce(gate);
+    const opening = runtime.openSearch();
+    const profile = shell.sessionProfile!;
+    shell.sessionProfile = {
+      ...profile,
+      memberships: profile.memberships.map(member => ({ ...member, role: "viewer" })),
+    };
+    await runtime.applySession(shell.sessionProfile);
+    release();
+    await opening;
+    expect(isSearchDialogOpen(doc)).toBe(false);
+    await shell.openSearch();
+    expect(isSearchDialogOpen(doc)).toBe(true);
+  });
+
   it("keeps the header on one line and supports light-default manual theme toggling with persistence", async () => {
     const { win, doc } = await mountMockedShell(async (path) => {
       if (path === "/api/v1/me") {
