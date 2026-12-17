@@ -94,7 +94,7 @@ const env = {
 const email = "timeline-rollback@example.com", password = randomBytes(18).toString("hex");
 const viewerEmail = "timeline-reader@example.com";
 const messages = ["更新前の投稿", "更新後の投稿", "切戻し後の投稿", "再適用後の投稿"];
-let browser, created = false, workspace, project, task;
+let browser, created = false, workspace, project, task, savedTarget;
 
 async function exercise(build, step, token) {
   const enableHistory = step === messages.length - 1;
@@ -162,6 +162,12 @@ async function exercise(build, step, token) {
     assert.equal(denied.status(), 403);
 
     const loaded = new Map();
+    const bookmarkTraffic = [];
+    for (const client of [page, viewer]) {
+      client.on("request", request => {
+        if (request.url().startsWith(timelinePath + "/bookmark?")) bookmarkTraffic.push(request.method());
+      });
+    }
     page.on("response", response => {
       const path = new URL(response.url()).pathname;
       if (build.chunks.has(path)) loaded.set(path, response);
@@ -191,10 +197,17 @@ async function exercise(build, step, token) {
       const bucket = page.getByRole("button", { name: new RegExp("^(Comments|コメント) " + step + "$") });
       await expect(bucket).toBeVisible();
       const tools = page.locator("[data-timeline-bookmark]");
-      await tools.getByRole("button", { name: /Resume bookmark|しおりから再開/ }).click();
+      const resume = tools.getByRole("button", { name: /Resume bookmark|しおりから再開/ });
+      const draft = "Draft after reapplying";
+      await field.fill(draft);
+      await resume.press("Enter");
       await expect(tools).toContainText(/Resumed|再開しました/);
       await expect(timeline.locator("[part~=comment]").first()).toContainText(messages[0]);
-      await page.locator("[data-timeline-restore]").click();
+      await expect(timeline.locator("[part~=entry]").first()).toBeFocused();
+      await page.locator("[data-timeline-restore]").press("Enter");
+      await expect(resume).toBeFocused();
+      await expect(field).toHaveValue(draft);
+      await expect(timeline.locator("[part~=comment]").first()).toContainText(messages[step - 1]);
       for (const path of build.lazy) assert.equal(hash(await loaded.get(path).body()), build.chunks.get(path));
       await bucket.click();
       const first = timeline.locator("[part~=comment]").first();
@@ -229,8 +242,25 @@ async function exercise(build, step, token) {
         await expect(feed.getByText(body, { exact: true })).toHaveCount(1);
     }
     await expect(readOnly.locator("textarea, [part~=submit-button], [part~=entry-action]")).toHaveCount(0);
+    if (build === current) {
+      const readBookmark = async client => {
+        const response = await client.request.get(timelinePath + "/bookmark" + scope);
+        assert.equal(response.status(), 200);
+        return response.json();
+      };
+      const owner = await readBookmark(page);
+      assert.equal(owner.revision, 1);
+      assert.ok(owner.target?.entryId);
+      if (step === 1) savedTarget = owner.target;
+      else assert.deepEqual(owner.target, savedTarget);
+      const reader = await readBookmark(viewer);
+      assert.equal(reader.revision, 0);
+      assert.equal(reader.target, null);
+    }
+    assert.deepEqual(bookmarkTraffic, build === old ? [] : step === 1 ? ["GET", "PUT"] : ["GET"]);
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ driver, step, schemaVersion, version: build.version, loaded: [...loaded.keys()],
+      bookmarkTraffic, bookmarkIsolationChecked: build === current, bookmarkRestored: enableHistory,
       historyEnabled: enableHistory, reloaded: true, viewerPostStatus: denied.status(), readerChecked: true,
       previousComments: step, posted: true, verifiedComments: step + 1, browser: browser.version() }));
   } finally {
