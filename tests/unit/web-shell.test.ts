@@ -283,6 +283,32 @@ describe("@prood/web i18n error translation & accessible copy control", () => {
     );
   });
 
+  it("does not reopen timeline sort or move focus after switching projects", async () => {
+    const { captureFocusState, restoreFocusState } = await import("../../apps/web/src/realtime.js");
+    const doc = new Window().document as unknown as Document;
+    vi.stubGlobal("document", doc);
+    const timeline = doc.createElement("section");
+    timeline.dataset.timelineProject = "a";
+    const due = doc.createElement("button");
+    due.dataset.timelineSort = "due";
+    timeline.append(due);
+    doc.body.append(timeline);
+    due.focus();
+    const saved = captureFocusState(doc.body);
+    expect(saved?.timelineSortProject).toBe("a");
+
+    const trigger = doc.createElement("button");
+    trigger.dataset.timelineTool = "sort";
+    trigger.setAttribute("aria-expanded", "false");
+    const open = vi.fn();
+    trigger.addEventListener("click", open);
+    timeline.dataset.timelineProject = "b";
+    timeline.replaceChildren(trigger);
+    restoreFocusState(doc.body, saved);
+    expect(open).not.toHaveBeenCalled();
+    expect(doc.activeElement).not.toBe(trigger);
+  });
+
   it("restores focus after a filtered timeline refresh only within the same project", async () => {
     const { captureFocusState, restoreFocusState } = await import("../../apps/web/src/realtime.js");
     const doc = new Window().document as unknown as Document;
@@ -3553,6 +3579,27 @@ function isSearchDialogOpen(doc: Document): boolean {
 }
 
 describe("@prood/web shell header, theme, and IME shortcuts", () => {
+  it("cancels a pending search open when the workspace role changes", async () => {
+    const { doc, shell } = await mountAuthenticatedShell();
+    await waitForCondition(() => doc.querySelector("[data-list-add]") !== null, "task list ready");
+    const runtime = shell.runtime!;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    vi.spyOn(shell, "ensureViewMessages").mockReturnValueOnce(gate);
+    const opening = runtime.openSearch();
+    const profile = shell.sessionProfile!;
+    shell.sessionProfile = {
+      ...profile,
+      memberships: profile.memberships.map(member => ({ ...member, role: "viewer" })),
+    };
+    await runtime.applySession(shell.sessionProfile);
+    release();
+    await opening;
+    expect(isSearchDialogOpen(doc)).toBe(false);
+    await shell.openSearch();
+    expect(isSearchDialogOpen(doc)).toBe(true);
+  });
+
   it("keeps the header on one line and supports light-default manual theme toggling with persistence", async () => {
     const { win, doc } = await mountMockedShell(async (path) => {
       if (path === "/api/v1/me") {
