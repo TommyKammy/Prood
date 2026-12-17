@@ -1,6 +1,7 @@
 import type {
   ProjectId,
   ProjectViewKind,
+  ProjectTabLayout,
   ProjectViewLayout,
   ProjectViewTabId,
   SupportedUiLocale,
@@ -68,7 +69,20 @@ export interface ProjectViewTabDto {
   updatedAt: string;
 }
 
+export interface ProjectTabSettings {
+  revision: string;
+  personal: ProjectTabLayout | null;
+  shared: ProjectTabLayout | null;
+}
+
+export interface SaveProjectTabsRequest {
+  expectedRevision: string;
+  scope: "personal" | "shared";
+  layout: ProjectTabLayout | null;
+}
+
 export interface ProjectViewTabListResponse {
+  settings?: ProjectTabSettings;
   contractVersion: typeof CONTRACT_VERSION;
   projectId: ProjectId;
   tabs: ProjectViewTabDto[];

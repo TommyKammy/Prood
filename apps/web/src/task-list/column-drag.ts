@@ -1,58 +1,8 @@
 import { el } from "../dom.js";
-import { holdRender } from "../render-session.js";
+import { bindPointerGesture as bindColumnGesture } from "../pointer-gesture.js";
+export { bindColumnGesture };
 import type { Column } from "./column-layout.js";
 import type { ColumnPreferences } from "./column-preferences.js";
-
-type Gesture = { update: (e: PointerEvent) => void; finish: (commit: boolean) => void };
-
-// Track a single pointer and keep the original DOM alive across live updates.
-// The same boundary is used for resize, header moves and the options panel.
-export function bindColumnGesture(handle: HTMLElement, vertical: boolean, threshold: number,
-  begin: (start: PointerEvent) => Gesture) {
-  let suppressClick = false;
-  handle.addEventListener("click", e => {
-    if (suppressClick && e.detail) { e.stopImmediatePropagation(); e.preventDefault(); }
-  }, true);
-  handle.onpointerdown = start => {
-    if (!start.isPrimary || start.button !== 0 || handle.hasPointerCapture(start.pointerId)) return;
-    if (start.pointerType === "mouse") start.preventDefault();
-    const viewport = handle.closest(".prood-list-panel")?.querySelector<HTMLElement>("[data-list-scroll]");
-    const release = viewport && holdRender(viewport, "press");
-    handle.setPointerCapture(start.pointerId);
-    suppressClick = false;
-    const events = new AbortController();
-    const options = { signal: events.signal, capture: true };
-    let gesture: Gesture | undefined;
-    function finish(commit: boolean) {
-      if (events.signal.aborted) return;
-      events.abort();
-      if (handle.hasPointerCapture(start.pointerId)) handle.releasePointerCapture(start.pointerId);
-      release?.();
-      gesture?.finish(commit && handle.isConnected);
-    }
-    function update(e: PointerEvent) {
-      if (e.pointerId !== start.pointerId) return;
-      if (!gesture && Math.abs(vertical ? e.clientY - start.clientY : e.clientX - start.clientX) >= threshold) {
-        suppressClick = true;
-        gesture = begin(start);
-      }
-      gesture?.update(e);
-    }
-    window.addEventListener("pointermove", update, options);
-    window.addEventListener("pointerup", e => {
-      if (e.pointerId === start.pointerId) { update(e); finish(true); }
-    }, options);
-    const cancel = () => { suppressClick = true; finish(false); };
-    window.addEventListener("pointercancel", e => { if (e.pointerId === start.pointerId) cancel(); }, options);
-    handle.addEventListener("lostpointercapture", cancel, options);
-    window.addEventListener("blur", cancel, { signal: events.signal });
-    window.addEventListener("pagehide", cancel, options);
-    window.addEventListener("keydown", e => {
-      if (e.key !== "Escape") return;
-      e.preventDefault(); e.stopPropagation(); cancel();
-    }, options);
-  };
-}
 
 export function bindColumnMove(handle: HTMLElement, source: Column, prefs: ColumnPreferences, panel = false) {
   if (source.id === "title") return;

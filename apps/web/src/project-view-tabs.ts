@@ -1,158 +1,11 @@
-import type {
-  CreateProjectViewTabRequest,
-  ProjectViewTabDto,
-  ProjectViewTabFilterDto,
-  ProjectViewTabListResponse,
-  ProjectViewTabResponse,
-  ReorderProjectViewTabsRequest,
-  DeleteProjectViewTabResponse,
-  UpdateProjectViewTabRequest,
-} from "@prood/contracts";
-import {
-  isTaskDueFilter,
-  PROJECT_VIEW_KINDS,
-  type ProjectId,
-  type ProjectViewKind,
-  type ProjectViewTabId,
-  type TaskKind,
-} from "@prood/domain";
+import type { ProjectTabSettings, ProjectViewTabDto, SaveProjectTabsRequest } from "@prood/contracts";
+import { PROJECT_TAB_KEYS, PROJECT_VIEW_KINDS, resolveProjectTabs, type ProjectViewKind, type ProjectViewTabId } from "@prood/domain";
 import { el } from "./dom.js";
 import type { I18nInstance } from "./i18n/messages.js";
-import type { TaskFilterState } from "./api.js";
-import { apiRequest } from "./api.js";
 import { createNavIcon, type NavIconName } from "./nav-icons.js";
-
-export const listProjectViewTabs = (projectId: ProjectId) =>
-  apiRequest<ProjectViewTabListResponse>(
-    `/api/v1/projects/${projectId}/views`,
-  );
-
-export const createProjectViewTab = (
-  projectId: ProjectId,
-  body: CreateProjectViewTabRequest,
-) =>
-  apiRequest<ProjectViewTabResponse>(
-    `/api/v1/projects/${projectId}/views`,
-    "POST",
-    body,
-  );
-
-export const updateProjectViewTab = (
-  projectId: ProjectId,
-  tabId: ProjectViewTabId,
-  body: UpdateProjectViewTabRequest,
-) =>
-  apiRequest<ProjectViewTabResponse>(
-    `/api/v1/projects/${projectId}/views/${tabId}`,
-    "PATCH",
-    body,
-  );
-
-export const deleteProjectViewTab = (
-  projectId: ProjectId,
-  tabId: ProjectViewTabId,
-  expectedVersion: number,
-) =>
-  apiRequest<DeleteProjectViewTabResponse>(
-    `/api/v1/projects/${projectId}/views/${tabId}?expectedVersion=${expectedVersion}`,
-    "DELETE",
-  );
-
-export const reorderProjectViewTabs = (
-  projectId: ProjectId,
-  body: ReorderProjectViewTabsRequest,
-) =>
-  apiRequest<ProjectViewTabListResponse>(
-    `/api/v1/projects/${projectId}/views/reorder`,
-    "POST",
-    body,
-  );
-
-function joinFilterTokens(values: readonly string[] | undefined): string {
-  if (!values || values.length === 0) return "";
-  const unique: string[] = [];
-  for (const value of values) {
-    const trimmed = value.trim();
-    if (trimmed !== "" && !unique.includes(trimmed)) {
-      unique.push(trimmed);
-    }
-  }
-  return unique.join(",");
-}
-
-function splitFilterTokens(value: string): string[] {
-  if (value === "") return [];
-  const unique: string[] = [];
-  for (const piece of value.split(",")) {
-    const trimmed = piece.trim();
-    if (trimmed !== "" && !unique.includes(trimmed)) {
-      unique.push(trimmed);
-    }
-  }
-  return unique;
-}
-
-/** Returns true when a project view kind honors saved task filters. */
-export function viewKindSupportsFilters(kind: ProjectViewKind): boolean {
-  return (
-    kind === "list" ||
-    kind === "board" ||
-    kind === "timeline" ||
-    kind === "calendar"
-  );
-}
-
-/** Converts a persisted tab filter into the list/board/timeline `TaskFilterState`. */
-export function viewTabFiltersToTaskFilters(
-  filters: ProjectViewTabFilterDto | undefined,
-): TaskFilterState {
-  const completion = filters?.completion;
-  const section = joinFilterTokens(filters?.section);
-  const createdBy = joinFilterTokens(filters?.createdBy);
-  const taskKind = joinFilterTokens(filters?.taskKind);
-  const cf = filters?.cf?.filter((entry) => entry.trim() !== "");
-  return {
-    status: joinFilterTokens(filters?.status),
-    ...(section ? { section } : {}),
-    assignee: joinFilterTokens(filters?.assignee),
-    ...(createdBy ? { createdBy } : {}),
-    dueBucket: joinFilterTokens(filters?.dueBucket),
-    ...(taskKind ? { taskKind } : {}),
-    completion:
-      completion === "incomplete" || completion === "completed"
-        ? completion
-        : "all",
-    includeSubtasks: filters?.includeSubtasks !== false,
-    asOfDate: "",
-    ...(cf && cf.length > 0 ? { cf } : {}),
-  };
-}
-
-/** Converts the active list filters into a persisted tab filter payload. */
-export function taskFiltersToViewTabFilters(
-  filters: TaskFilterState,
-): ProjectViewTabFilterDto {
-  const statuses = splitFilterTokens(filters.status);
-  const sections = splitFilterTokens(filters.section ?? "");
-  const assignees = splitFilterTokens(filters.assignee);
-  const createdBy = splitFilterTokens(filters.createdBy ?? "");
-  const dueBuckets = splitFilterTokens(filters.dueBucket).filter(isTaskDueFilter);
-  const taskKinds = splitFilterTokens(filters.taskKind ?? "") as TaskKind[];
-  const cf = filters.cf?.filter((entry) => entry.trim() !== "");
-  return {
-    ...(statuses.length > 0 ? { status: statuses } : {}),
-    ...(sections.length > 0 ? { section: sections } : {}),
-    ...(assignees.length > 0 ? { assignee: assignees } : {}),
-    ...(createdBy.length > 0 ? { createdBy } : {}),
-    ...(dueBuckets.length > 0 ? { dueBucket: dueBuckets } : {}),
-    ...(taskKinds.length > 0 ? { taskKind: taskKinds } : {}),
-    ...(cf && cf.length > 0 ? { cf } : {}),
-    completion: filters.completion,
-    includeSubtasks: filters.includeSubtasks,
-  };
-}
-
-export type BuiltinProjectTabView = ProjectViewKind | "automation" | "dev-flow";
+import { attachTabControls, tabOverflow } from "./tab-controls.js";
+import { viewKindSupportsFilters, type BuiltinProjectTabView } from "./project-view-data.js";
+export * from "./project-view-data.js";
 
 export const PROJECT_VIEW_TAB_ICONS = [
   "",
@@ -231,6 +84,13 @@ function renderTabIconBadge(iconId: string | null | undefined): HTMLElement | nu
 export interface ProjectViewTabsOptions {
   i18n: I18nInstance;
   tabs: ProjectViewTabDto[];
+  settings?: ProjectTabSettings | undefined;
+  onSaveLayout?: (change: Omit<SaveProjectTabsRequest, "expectedRevision">, focus?: string) => void;
+  undo?: (() => void) | undefined;
+  undoShared?: boolean;
+  savingPersonal?: boolean;
+  retryLoad?: (() => void) | undefined;
+  notice?: string;
   activeView: BuiltinProjectTabView;
   activeCustomTabId: ProjectViewTabId | null;
   canManage: boolean;
@@ -286,7 +146,7 @@ function tabButton(
       on: { click: onClick },
     },
     renderTabIconBadge(iconId),
-    label,
+    el("span", { cls: "prood-tab-name", text: label }),
   );
 }
 
@@ -313,148 +173,40 @@ export function renderProjectViewTabs(
     attrs: { role: "tablist" },
   });
 
-  for (const kind of PROJECT_VIEW_KINDS) {
-    const isCurrentView = opts.activeView === kind;
-    const isActive = isCurrentView && opts.activeCustomTabId === null;
-    list.appendChild(
-      tabButton(
-        t(`nav.${kind}`),
-        isActive,
-        {
-          "data-builtin-view-tab": kind,
-          "data-nav-view": kind,
-          ...(isCurrentView ? { "aria-current": "page" } : {}),
-        },
-        () => opts.onSelectBuiltin(kind),
-        kind,
-      ),
-    );
-  }
+  const layout = resolveProjectTabs(opts.tabs, opts.settings?.personal, opts.settings?.shared);
+  const active = opts.activeCustomTabId ?? opts.activeView;
+  const rows = layout.order.map(key => {
+    const tab = opts.tabs.find(item => item.id === key);
+    const kind = PROJECT_TAB_KEYS.find(k => k === key);
+    if (!kind && !tab) throw new Error("Unknown project tab");
+    const name = tab ? tab.name : t(`nav.${kind!}`);
+    const select = () => tab ? opts.onSelectTab(tab) : opts.onSelectBuiltin(kind!);
+    return { key, name, tab, kind, select };
+  });
+  for (const row of rows) {
+    const { key, name, tab, kind, select } = row;
+    const isActive = key === active;
+    // A bookmarked hidden tab remains reachable until the user leaves it.
+    if (layout.hidden.includes(key) && !isActive) continue;
+    const wrapper = el("div", { cls: "prood-view-tab-item", attrs: { "data-tab-key": key } });
+    const button = tabButton(name, isActive, tab ? {
+      "data-custom-view-tab": key,
+      ...(isActive ? { "data-active-custom-tab": key } : {}),
+    } : {
+      "data-builtin-view-tab": key, "data-nav-view": key,
+      // The built-in route stays current while aria-selected identifies the exact saved tab.
+      ...(opts.activeView === key ? { "aria-current": "page" } : {}),
+    }, select, tab ? tab.icon : kind);
+    button.title = name;
+    wrapper.append(button);
+    if (key === layout.defaultKey) wrapper.append(el("span", {
+      cls: "prood-view-tab-default", text: t("viewTabs.defaultBadge"),
+      attrs: { "data-view-tab-default-badge": true, "aria-label": t("viewTabs.defaultBadge") },
+    }));
+    attachTabControls(opts, layout, row, wrapper, button, list, bar);
+    list.append(wrapper);
 
-  list.appendChild(
-    tabButton(
-      t("nav.automation"),
-      opts.activeView === "automation" && opts.activeCustomTabId === null,
-      {
-        "data-builtin-view-tab": "automation",
-        "data-nav-view": "automation",
-        ...(opts.activeView === "automation" ? { "aria-current": "page" } : {}),
-      },
-      () => opts.onSelectBuiltin("automation"),
-      "automation",
-    ),
-  );
-
-  list.appendChild(
-    tabButton(
-      t("nav.dev-flow"),
-      opts.activeView === "dev-flow" && opts.activeCustomTabId === null,
-      {
-        "data-builtin-view-tab": "dev-flow",
-        "data-nav-view": "dev-flow",
-        ...(opts.activeView === "dev-flow" ? { "aria-current": "page" } : {}),
-      },
-      () => opts.onSelectBuiltin("dev-flow"),
-      "dev-flow",
-    ),
-  );
-
-  for (const tab of opts.tabs) {
-    const isActive = opts.activeCustomTabId === tab.id;
-    const wrapper = el("div", { cls: "prood-view-tab-item" });
-    wrapper.appendChild(
-      tabButton(
-        tab.name,
-        isActive,
-        {
-          "data-custom-view-tab": tab.id,
-          ...(isActive ? { "data-active-custom-tab": tab.id } : {}),
-        },
-        () => opts.onSelectTab(tab),
-        tab.icon,
-      ),
-    );
-    if (tab.isDefault) {
-      wrapper.appendChild(
-        el("span", {
-          cls: "prood-view-tab-default",
-          attrs: {
-            "data-view-tab-default-badge": true,
-            "aria-label": t("viewTabs.defaultBadge"),
-          },
-          text: t("viewTabs.defaultBadge"),
-        }),
-      );
-    }
-
-    if (opts.canManage) {
-      const actions = el("div", {
-        cls: "prood-view-tab-actions",
-        attrs: { "data-view-tab-actions": tab.id },
-      });
-      actions.append(
-        el("button", {
-          type: "button",
-          cls: "prood-icon-btn",
-          attrs: {
-            "data-move-view-tab-left": tab.id,
-            "aria-label": `${t("viewTabs.moveLeft")}: ${tab.name}`,
-            title: t("viewTabs.moveLeft"),
-          },
-          text: "←",
-          on: { click: () => opts.onMove(tab, -1) },
-        }),
-        el("button", {
-          type: "button",
-          cls: "prood-icon-btn",
-          attrs: {
-            "data-move-view-tab-right": tab.id,
-            "aria-label": `${t("viewTabs.moveRight")}: ${tab.name}`,
-            title: t("viewTabs.moveRight"),
-          },
-          text: "→",
-          on: { click: () => opts.onMove(tab, 1) },
-        }),
-        el("button", {
-          type: "button",
-          cls: "prood-icon-btn",
-          attrs: {
-            "data-rename-view-tab": tab.id,
-            "aria-label": `${t("viewTabs.rename")}: ${tab.name}`,
-            title: t("viewTabs.rename"),
-          },
-          text: "✎",
-          on: { click: () => opts.onStartRename(tab) },
-        }),
-        el("button", {
-          type: "button",
-          cls: "prood-icon-btn",
-          disabled: tab.isDefault || opts.submitting,
-          attrs: {
-            "data-default-view-tab": tab.id,
-            "aria-label": `${t("viewTabs.makeDefault")}: ${tab.name}`,
-            title: t("viewTabs.makeDefault"),
-          },
-          text: "★",
-          on: { click: () => opts.onMakeDefault(tab) },
-        }),
-        el("button", {
-          type: "button",
-          cls: "prood-icon-btn prood-icon-btn-danger",
-          disabled: opts.submitting,
-          attrs: {
-            "data-delete-view-tab": tab.id,
-            "aria-label": `${t("viewTabs.delete")}: ${tab.name}`,
-            title: t("viewTabs.delete"),
-          },
-          text: "×",
-          on: { click: () => opts.onDelete(tab) },
-        }),
-      );
-      wrapper.appendChild(actions);
-    }
-
-    if (opts.renamingTabId === tab.id) {
+    if (tab && opts.renamingTabId === tab.id) {
       const renameSaveButton = el("button", {
         type: "submit",
         cls: "prood-btn-primary prood-btn-compact",
@@ -519,7 +271,7 @@ export function renderProjectViewTabs(
               : null,
           )
         : null;
-      wrapper.appendChild(
+      bar.appendChild(
         el(
           "form",
           {
@@ -545,42 +297,30 @@ export function renderProjectViewTabs(
       );
     }
 
-    list.appendChild(wrapper);
   }
 
-  bar.appendChild(list);
-  const more = el("button", {
-    cls: "prood-view-more", text: t("complete.more"),
-    attrs: { "aria-expanded": "false", "data-views-more": true },
-  });
-  const expand = (open: boolean) => {
-    bar.classList.toggle("is-expanded", open);
-    more.setAttribute("aria-expanded", String(open));
-    more.textContent = t(open ? "complete.less" : "complete.more");
-  };
-  more.onclick = () => expand(!bar.classList.contains("is-expanded"));
-  bar.addEventListener("keydown", e => {
-    if (e.key === "Escape" && bar.classList.contains("is-expanded") && !e.defaultPrevented && !e.isComposing) {
-      expand(false);
-      more.focus();
-    }
-  });
+  bar.prepend(list);
+  const more = tabOverflow(opts, layout, rows, bar);
   bar.append(more);
-  if (opts.formOpen) expand(true);
+  if (opts.notice) bar.append(el("span", {
+    cls: "prood-tab-notice", attrs: { role: "status" }, text: opts.notice,
+  }));
 
   if (opts.canManage) {
     const addButton = el("button", {
       type: "button",
-      cls: "prood-btn-secondary prood-btn-compact",
+      cls: "prood-tab-tool",
       attrs: {
         "data-add-view-tab": true,
+        "aria-label": t(opts.formOpen ? "action.cancel" : "viewTabs.add"),
+        title: t(opts.formOpen ? "action.cancel" : "viewTabs.add"),
         "aria-expanded": String(opts.formOpen),
         "aria-controls": "prood-view-tab-form",
       },
-      text: opts.formOpen ? t("action.cancel") : t("viewTabs.add"),
+      text: opts.formOpen ? "×" : "+",
       on: { click: opts.onToggleForm },
     });
-    bar.appendChild(addButton);
+    bar.insertBefore(addButton, more);
 
     if (opts.formOpen) {
       const submitButton = el("button", {
@@ -747,6 +487,11 @@ export function renderProjectViewTabs(
         text: opts.error,
       }),
     );
+    if (opts.retryLoad) bar.append(el("button", {
+      type: "button", cls: "prood-btn-secondary prood-btn-compact",
+      attrs: { "data-tab-retry": true }, text: t("viewTabs.retry"),
+      disabled: opts.loading, on: { click: opts.retryLoad },
+    }));
   } else if (opts.loading) {
     bar.appendChild(
       el("p", {

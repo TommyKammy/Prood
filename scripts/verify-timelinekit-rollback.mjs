@@ -113,7 +113,7 @@ async function exercise(build, step, token) {
     let schemaVersion;
     try {
       schemaVersion = (await db.getAppliedMigrationVersions()).at(-1);
-      assert.equal(schemaVersion, 57);
+      assert.equal(schemaVersion, step === 0 ? 57 : 58);
     } finally { await db.close(); }
     page = await browser.newPage();
     const errors = [];

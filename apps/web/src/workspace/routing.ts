@@ -10,7 +10,7 @@ import {
   type WorkspaceId,
 } from "@prood/domain";
 import type { TaskFilterState } from "../api.js";
-import type { BuiltinProjectTabView } from "../project-view-tabs.js";
+import type { BuiltinProjectTabView } from "../project-view-data.js";
 import { SHELL_VIEWS, type ShellView } from "../shell-views.js";
 
 export const DEFAULT_TASK_FILTERS: TaskFilterState = {

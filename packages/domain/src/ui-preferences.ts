@@ -61,6 +61,43 @@ export const PROJECT_VIEW_KINDS = [
   "notes",
 ] as const;
 
+export const PROJECT_TAB_KEYS = [...PROJECT_VIEW_KINDS, "automation", "dev-flow"] as const;
+export type ProjectTabLayout = {
+  order: string[];
+  hidden: string[];
+  defaultKey: string | null;
+};
+
+type TabCatalog = readonly { id: string; isDefault: boolean }[];
+
+/** Keep null as inheritance in storage. Never freeze a resolved default on read. */
+export function normalizeProjectTabs(tabs: TabCatalog, layout?: ProjectTabLayout | null): ProjectTabLayout {
+  const remaining = new Set<string>([...PROJECT_TAB_KEYS, ...tabs.map(tab => tab.id)]);
+  const order = [...(layout?.order ?? []).filter(key => remaining.delete(key)), ...remaining];
+  const hidden = order.filter(key => layout?.hidden.includes(key));
+  if (hidden.length === order.length) hidden.splice(hidden.indexOf("list"), 1);
+  const key = layout?.defaultKey;
+  return { order, hidden, defaultKey: key && order.includes(key) && !hidden.includes(key) ? key : null };
+}
+
+function visibleDefault(layout: ProjectTabLayout, inherited: string | null): string | null {
+  const key = layout.defaultKey ?? inherited;
+  if (key && layout.order.includes(key) && !layout.hidden.includes(key)) return key;
+  return layout.hidden.includes("list") ? layout.order.find(k => !layout.hidden.includes(k))! : null;
+}
+
+export function resolveProjectTabs(
+  tabs: TabCatalog,
+  personal?: ProjectTabLayout | null,
+  shared?: ProjectTabLayout | null,
+): ProjectTabLayout {
+  const project = normalizeProjectTabs(tabs, shared);
+  const fallback = visibleDefault(project, tabs.find(tab => tab.isDefault)?.id ?? null);
+  if (!personal) return { ...project, defaultKey: fallback };
+  const layout = normalizeProjectTabs(tabs, personal);
+  return { ...layout, defaultKey: visibleDefault(layout, fallback) };
+}
+
 export type ProjectViewKind = (typeof PROJECT_VIEW_KINDS)[number];
 
 const PROJECT_VIEW_KIND_SET = /*#__PURE__*/ new Set<string>(PROJECT_VIEW_KINDS);

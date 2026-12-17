@@ -8,6 +8,8 @@ import {
   type ProjectViewTabListResponse,
   type ProjectViewTabResponse,
   type ReorderProjectViewTabsRequest,
+  type SaveProjectTabsRequest,
+  type ProjectTabSettings,
   type UpdateProjectViewTabRequest,
   type UpdateUserUiPreferencesRequest,
   type UserUiPreferencesDto,
@@ -21,6 +23,8 @@ import {
   DEFAULT_UI_THEME,
   hasNonEmptyViewTabLayout,
   isProjectViewKind,
+  PROJECT_TAB_KEYS,
+  normalizeProjectTabs,
   isSupportedUiLocale,
   isTaskDueFilter,
   isValidEntityId,
@@ -409,6 +413,46 @@ type LockedProjectResult<T> =
   | { ok: true; project: ProjectRecord }
   | { ok: false; result: WorkUseCaseResult<T> };
 
+// The catalog is part of the revision: concurrent create/delete/reorder or
+// changing a saved default must not silently overwrite an open editor.
+async function tabSettings(
+  repos: TransactionRepositories, projectId: ProjectId, userId: UserId,
+  tabs: ProjectViewTabRecord[],
+): Promise<ProjectTabSettings> {
+  const saved = await repos.projectViewTabs.readLayouts(projectId, userId);
+  return {
+    revision: [saved.revision, ...tabs.map(t => t.id + (t.isDefault ? "*" : ""))].join("/"),
+    personal: saved.personal && normalizeProjectTabs(tabs, saved.personal),
+    shared: saved.shared && normalizeProjectTabs(tabs, saved.shared),
+  };
+}
+
+function validTabLayout(layout: SaveProjectTabsRequest["layout"], tabs: ProjectViewTabRecord[]) {
+  if (layout === null) return true;
+  if (!isPlainObject(layout) || Object.keys(layout).some(k => !["order", "hidden", "defaultKey"].includes(k))) return false;
+  const keys = new Set<string>([...PROJECT_TAB_KEYS, ...tabs.map(t => t.id)]);
+  const { order, hidden, defaultKey } = layout;
+  const unique = (values: string[]) => Array.isArray(values) && values.length <= keys.size &&
+    new Set(values).size === values.length && values.every(key => keys.has(key));
+  return unique(order) && order.length === keys.size && unique(hidden) && hidden.length < keys.size &&
+    (defaultKey === null || (keys.has(defaultKey) && !hidden.includes(defaultKey)));
+}
+
+// Preserve the existing saved-view API and its explicit shared default.
+async function syncSharedDefault(
+  repos: TransactionRepositories, projectId: ProjectId, userId: UserId,
+  tabId: string, enabled: boolean,
+) {
+  const { shared } = await repos.projectViewTabs.readLayouts(projectId, userId);
+  // A legacy flag can outlive a newer project default. Clearing that flag
+  // may only clear the matching default, never another tab's selection.
+  if (!shared || (!enabled && shared.defaultKey !== tabId)) return;
+  const key = enabled ? tabId : null;
+  await repos.projectViewTabs.saveLayout(projectId, null, {
+    ...shared, defaultKey: key, hidden: shared.hidden.filter(k => k !== key),
+  });
+}
+
 export function createUiPreferencesUseCases(runtime: WorkRuntime) {
   const { deps, trackedUow, appendOutbox, evaluateProjectAuthz } = runtime;
 
@@ -691,8 +735,49 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
             contractVersion: CONTRACT_VERSION,
             projectId,
             tabs: tabs.map(toProjectViewTabDto),
+            settings: await tabSettings(repos, projectId, actor.userId!, tabs),
           },
         };
+      });
+    },
+
+    async saveProjectTabs(
+      actor: AuditActorContext, projectId: ProjectId, input: SaveProjectTabsRequest,
+    ): Promise<WorkUseCaseResult<ProjectViewTabListResponse>> {
+      if (!actor.userId || !isPlainObject(input) ||
+          Object.keys(input).some(k => !["scope", "expectedRevision", "layout"].includes(k)) ||
+          !["personal", "shared"].includes(input.scope) || typeof input.expectedRevision !== "string") {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const userId = actor.userId;
+      const shared = input.scope === "shared";
+      return trackedUow.run(async repos => {
+        const loaded = shared
+          ? await loadLockedWritableProject<ProjectViewTabListResponse>(repos, actor, projectId)
+          : await loadLockedReadableProject<ProjectViewTabListResponse>(repos, actor, projectId);
+        if (!loaded.ok) return loaded.result;
+        if (shared && (loaded.project.archivedAt || loaded.project.deletedAt)) {
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        const tabs = await repos.projectViewTabs.listByProject(projectId);
+        const settings = await tabSettings(repos, projectId, userId, tabs);
+        if (input.expectedRevision !== settings.revision) {
+          return fail(409, "VERSION_CONFLICT", "error.versionConflict");
+        }
+        if (!validTabLayout(input.layout, tabs)) return fail(400, "VALIDATION_ERROR", "error.validation");
+        await repos.projectViewTabs.saveLayout(projectId, shared ? null : userId, input.layout);
+        if (shared) {
+          await appendOutbox(repos, {
+            workspaceId: loaded.project.workspaceId, projectId, actor,
+            eventType: "project.view_tab.reordered", action: "project.view_tab.reorder",
+            outcome: "succeeded", targetType: "project", targetId: projectId,
+            reasonCode: null, payload: { projectId, scope: "shared", reset: input.layout === null },
+          });
+        }
+        return { ok: true, data: {
+          contractVersion: CONTRACT_VERSION, projectId, tabs: tabs.map(toProjectViewTabDto),
+          settings: await tabSettings(repos, projectId, userId, tabs),
+        } };
       });
     },
 
@@ -863,6 +948,7 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
               createdAt: nowIso,
             });
 
+            if (isDefault) await syncSharedDefault(repos, projectId, actor.userId!, tab.id, true);
             const response: ProjectViewTabResponse = {
               contractVersion: CONTRACT_VERSION,
               tab: toProjectViewTabDto(tab),
@@ -1078,6 +1164,9 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
           );
         }
 
+        if (input.isDefault || (existing.isDefault && input.isDefault === false)) {
+          await syncSharedDefault(repos, projectId, actor.userId!, existing.id, input.isDefault === true);
+        }
         await appendOutbox(repos, {
           workspaceId: project.workspaceId,
           projectId,
@@ -1162,6 +1251,12 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
           nowIso,
         );
         const reordered = await repos.projectViewTabs.listByProject(projectId);
+        const { shared } = await tabSettings(repos, projectId, actor.userId!, reordered);
+        if (shared) {
+          let index = 0;
+          const order = shared.order.map(key => isValidEntityId("vtb", key) ? tabIds[index++]! : key);
+          await repos.projectViewTabs.saveLayout(projectId, null, { ...shared, order });
+        }
 
         await appendOutbox(repos, {
           workspaceId: project.workspaceId,

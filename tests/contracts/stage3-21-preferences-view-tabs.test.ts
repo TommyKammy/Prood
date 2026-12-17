@@ -19,6 +19,7 @@ import type {
   ProjectViewTabResponse,
   UserUiPreferencesResponse,
 } from "@prood/contracts";
+import { PROJECT_TAB_KEYS } from "@prood/domain";
 import type { ProjectViewTabId, UserId } from "@prood/domain";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
 import { createProodMcpServer } from "@prood/integration-mcp-sdk";
@@ -949,6 +950,75 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
     expect(listed.tabs.some((tab) => tab.id === currentFirst.id)).toBe(false);
   });
 
+  it("keeps explicit project defaults when legacy clients clear an unrelated flag", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h.app, "default20@example.com", "Owner");
+    await h.db.uow.run(repos => repos.users.setInstanceAdmin(admin.userId, true, h.clock.now().toISOString()));
+    const ws = await createWorkspace(h, admin.jar, "Defaults");
+    const project = await createProject(h, admin.jar, ws, "Defaults");
+    const tab = (await createTab(h, admin.jar, project, { name: "Saved", viewKind: "timeline", isDefault: true })).tab;
+    const path = `/api/v1/projects/${project}/views`;
+    const read = async () => (await api<ProjectViewTabListResponse>(h, admin.jar, "GET", path)).data.settings!;
+    const write = async (scope: string, defaultKey: string | null) => {
+      const layout = { order: [...PROJECT_TAB_KEYS, tab.id], hidden: [], defaultKey };
+      const expectedRevision = (await read()).revision;
+      expect((await api(h, admin.jar, "PUT", path + "/settings", { scope, layout, expectedRevision })).status).toBe(200);
+    };
+    await write("personal", null);
+    expect((await read()).personal?.defaultKey).toBeNull();
+    await write("shared", "board");
+    const legacy = (expectedVersion: number, isDefault: boolean) =>
+      api<ProjectViewTabResponse>(h, admin.jar, "PATCH", path + "/" + tab.id, { expectedVersion, isDefault });
+    const cleared = await legacy(tab.version, false);
+    expect(cleared.status).toBe(200);
+    expect((await read()).shared?.defaultKey).toBe("board");
+    const restored = await legacy(cleared.data.tab.version, true);
+    expect((await read()).shared?.defaultKey).toBe(tab.id);
+    expect((await legacy(restored.data.tab.version, false)).status).toBe(200);
+    expect((await read()).shared?.defaultKey).toBeNull();
+  });
+
+  it("keeps mixed tab settings private, protects shared layouts and rejects stale revisions", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h.app, "owner20@example.com", "Owner");
+    const viewer = await signUpUser(h.app, "reader20@example.com", "Reader");
+    await h.db.uow.run(repos => repos.users.setInstanceAdmin(admin.userId, true, h.clock.now().toISOString()));
+    const ws = await createWorkspace(h, admin.jar, "Layout");
+    await addWorkspaceMember(h, ws, viewer.userId, "viewer");
+    const project = await createProject(h, admin.jar, ws, "Tabs");
+    const tab = (await createTab(h, admin.jar, project, { name: "Saved", viewKind: "list" })).tab;
+    const path = `/api/v1/projects/${project}/views`;
+    const read = async (jar: CookieJar) => (await api<ProjectViewTabListResponse>(h, jar, "GET", path)).data.settings!;
+    const save = (jar: CookieJar, expectedRevision: string, layout: unknown, scope = "personal") =>
+      api<ProjectViewTabListResponse>(h, jar, "PUT", path + "/settings", { expectedRevision, scope, layout });
+    const start = (await read(viewer.jar)).revision;
+    const order = [tab.id, ...PROJECT_TAB_KEYS];
+    const layout = { order, hidden: ["calendar"], defaultKey: tab.id };
+    for (const bad of [{ order: order.slice(1) }, { order: [...order.slice(1), "list"] },
+      { hidden: ["unknown"] }, { hidden: order }, { defaultKey: "calendar" }, { hidden: [tab.id] }]) {
+      expect((await save(viewer.jar, start, { ...layout, ...bad })).status).toBe(400);
+    }
+    expect((await save(viewer.jar, start, layout, "shared")).status).toBe(403);
+    expect((await save(viewer.jar, start, layout)).status).toBe(200);
+    expect((await save(viewer.jar, start, null)).status).toBe(409);
+    const own = await read(viewer.jar);
+    expect(own.personal).toEqual(layout);
+    expect((await read(admin.jar)).personal).toBeNull();
+    const shared = { ...layout, defaultKey: "board" };
+    expect((await save(admin.jar, start, shared, "shared")).status).toBe(200);
+    expect((await save(viewer.jar, own.revision, null)).status).toBe(409);
+    const current = await read(viewer.jar);
+    expect(current.shared).toEqual(shared);
+    expect(current.personal).toEqual(layout);
+    expect((await save(viewer.jar, current.revision, null)).status).toBe(200);
+    const reset = await read(viewer.jar);
+    expect(reset.personal).toBeNull();
+    expect((await api(h, admin.jar, "DELETE", path + "/" + tab.id + "?expectedVersion=" + tab.version)).status).toBe(200);
+    expect((await save(admin.jar, (await read(admin.jar)).revision, layout)).status).toBe(400);
+    expect((await read(viewer.jar)).shared?.order).toEqual(PROJECT_TAB_KEYS);
+    expect((await save(viewer.jar, reset.revision, null)).status).toBe(409);
+  });
+
   it("separates outsider 404s, viewer read-only access, count limits and SSE access", async () => {
     const h = await createHarness();
     const admin = await signUpUser(h.app, "rbac-admin@example.com", "RBAC Admin");
@@ -1619,8 +1689,8 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       await srcDb.migrate({ targetVersion: 18 });
       const upgraded = await srcDb.migrate();
       expect(upgraded).toEqual({
-        appliedVersions: [19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57],
-        currentVersion: 57,
+        appliedVersions: [19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58],
+        currentVersion: 58,
       });
       await seed(srcDb);
       const backup = await backupSqliteDatabase({
@@ -1660,8 +1730,8 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       await srcDb.migrate({ targetVersion: 18 });
       const upgraded = await srcDb.migrate();
       expect(upgraded).toEqual({
-        appliedVersions: [19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57],
-        currentVersion: 57,
+        appliedVersions: [19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58],
+        currentVersion: 58,
       });
       await seed(srcDb);
 

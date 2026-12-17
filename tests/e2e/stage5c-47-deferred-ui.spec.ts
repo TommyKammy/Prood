@@ -268,6 +268,7 @@ test.describe("Stage 5C PR 47 Deferred UI Completion (Real Browser)", () => {
     expect(reloadedColumnOrder).toEqual(reorderedColumnOrder);
 
     // Edit tab icon from rocket -> star
+    await adminPage.locator(`[data-tab-options="${tabId}"]`).click();
     await adminPage.locator(`[data-rename-view-tab="${tabId}"]`).click();
     await adminPage.locator(`[data-rename-view-tab-icon="${tabId}"]`).selectOption("star");
     await adminPage.locator(`[data-rename-view-tab-form="${tabId}"] button[type="submit"]`).click();
