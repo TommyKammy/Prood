@@ -1088,6 +1088,15 @@ export interface ProodDatabase {
   issue_key_prefixes: IssueKeyPrefixTable;
   task_issue_keys: TaskIssueKeyTable;
   outbox_events: OutboxEventTable;
+  task_timeline_bookmarks: {
+    workspace_id: string;
+    task_id: string;
+    user_id: string;
+    comment_id: string | null;
+    projection_version: number | null;
+    revision: number;
+    operation_id: string;
+  };
   timeline_task_events: {
     workspace_id: string;
     task_id: string;

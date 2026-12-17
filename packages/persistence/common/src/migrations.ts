@@ -448,3 +448,25 @@ export const projectTabSettingsMigration: MigrationDefinition = {
     "CREATE INDEX project_tab_settings_user ON project_tab_settings(user_id)",
   ],
 };
+
+// A clear retains the revision so that delayed writes cannot resurrect a bookmark.
+export const taskBookmarkMigration: MigrationDefinition = {
+  version: 59,
+  name: "0059_task_timeline_bookmarks",
+  statements: [
+    `CREATE TABLE task_timeline_bookmarks (
+      workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      comment_id TEXT,
+      projection_version INTEGER,
+      revision INTEGER NOT NULL CHECK (revision > 0),
+      operation_id TEXT NOT NULL,
+      PRIMARY KEY (workspace_id, task_id, user_id),
+      CHECK ((comment_id IS NULL AND projection_version IS NULL) OR
+             (comment_id IS NOT NULL AND projection_version IS NOT NULL AND projection_version > 0))
+    )`,
+    "CREATE INDEX task_timeline_bookmarks_user ON task_timeline_bookmarks(user_id)",
+    "CREATE INDEX task_timeline_bookmarks_task ON task_timeline_bookmarks(task_id)",
+  ],
+};

@@ -137,7 +137,7 @@ async function createHarness(): Promise<Harness> {
     clock: { now: () => new Date(nowMs) },
     auth,
     realtimeHub,
-    timelineHistory: { newer: true, summary: true },
+    timelineHistory: { newer: true, summary: true, bookmark: true, navigation: true },
   });
 
   const harness: Harness = {
@@ -235,7 +235,145 @@ async function addWorkspaceAndProjectMember(
   });
 }
 
+async function setupTimeline() {
+  const harness = await createHarness();
+  const admin = await signUpAndCreateUser(
+    harness.app,
+    "admin@example.com",
+    "Admin User",
+  );
+  await harness.db.uow.run(async (repos) => {
+    await repos.users.setInstanceAdmin(
+      admin.userId,
+      true,
+      new Date(harness.nowMs).toISOString(),
+    );
+  });
+  const member = await signUpAndCreateUser(
+    harness.app,
+    "member@example.com",
+    "Member User",
+  );
+  const viewer = await signUpAndCreateUser(
+    harness.app,
+    "viewer@example.com",
+    "Viewer User",
+  );
+
+  const wsRes = await reqJson<CreateWorkspaceResponse>(
+    harness.app,
+    "/api/v1/workspaces",
+    {
+      method: "POST",
+      jar: admin.jar,
+      body: { name: "Timeline WS", slug: "timeline-ws" },
+    },
+  );
+  expect(wsRes.status).toBe(201);
+  const workspaceId = wsRes.data.workspace.id;
+
+  const projRes = await reqJson<ProjectResponse>(
+    harness.app,
+    `/api/v1/workspaces/${workspaceId}/projects`,
+    {
+      method: "POST",
+      jar: admin.jar,
+      body: { name: "Core", kind: "general", visibility: "private" },
+    },
+  );
+  expect(projRes.status).toBe(201);
+  const projectId = projRes.data.project.id;
+
+  await addWorkspaceAndProjectMember(
+    harness.db,
+    workspaceId,
+    projectId,
+    member.userId,
+    "member",
+  );
+  await addWorkspaceAndProjectMember(
+    harness.db,
+    workspaceId,
+    projectId,
+    viewer.userId,
+    "viewer",
+  );
+
+  const taskRes = await reqJson<TaskResponse>(
+    harness.app,
+    `/api/v1/projects/${projectId}/tasks`,
+    {
+      method: "POST",
+      jar: admin.jar,
+      body: { title: "Stage 3.5 Timeline Task" },
+    },
+  );
+  expect(taskRes.status).toBe(201);
+  const taskId = taskRes.data.task.id;
+
+  return { harness, admin, member, viewer, workspaceId, taskId, projectId };
+}
+
 describe(`Stage 3.5 — Task Timeline v23 contracts (${targetDriver()})`, () => {
+  it("isolates bookmarks, serializes competing writes and rechecks the original on read", async () => {
+    const { harness, admin, member, viewer, workspaceId, taskId, projectId } = await setupTimeline();
+    const other = (await reqJson<TaskResponse>(harness.app, `/api/v1/projects/${projectId}/tasks`,
+      { method: "POST", jar: admin.jar, body: { title: "Other" } })).data.task.id;
+    const post = async (id: string) => (await reqJson<{ comment: { id: string } }>(
+      harness.app, `/api/v1/tasks/${id}/comments?workspaceId=${workspaceId}`,
+      { method: "POST", jar: admin.jar, body: { body: "Other author's text" } },
+    )).data.comment.id;
+    const entryId = await post(taskId);
+    const second = await post(other);
+    const target = { entryId, projectionVersion: 1 };
+    const request = (body?: unknown, jar = member.jar, task = taskId) =>
+      reqJson<import("@timelinekit/core/controller/bookmark").BookmarkSnapshot>(
+        harness.app, `/api/v1/tasks/${task}/timeline/bookmark?workspaceId=${workspaceId}`,
+        { jar, ...(body !== undefined && { method: "PUT", body }) },
+      );
+    const initial = await request();
+    expect(initial.status).toBe(200);
+    expect(initial.data).toMatchObject({ target: null, revision: 0 });
+    const change = { accessVersion: initial.data.accessVersion, expectedRevision: 0, operationId: "save", target };
+    expect((await request({ ...change, userId: admin.userId })).status).toBe(400);
+    expect((await request({ ...change, target: { ...target, parentEntryId: entryId } })).status).toBe(400);
+    expect((await request({ ...change, accessVersion: "old" })).status).toBe(403);
+    expect((await request({ ...change, accessVersion: (await request(undefined, viewer.jar)).data.accessVersion },
+      viewer.jar)).status).toBe(403);
+    expect((await request(change, member.jar, other)).status).toBe(409);
+    const [first, independent] = await Promise.all([request(change),
+      request({ ...change, target: { ...target, entryId: second } }, member.jar, other)]);
+    expect(independent.data.target?.entryId).toBe(second);
+    expect(first.data).toMatchObject({ revision: 1, target });
+    expect((await request(change)).data).toEqual(first.data);
+    expect((await request({ ...change, target: null })).status).toBe(409);
+    expect((await request(undefined, admin.jar)).data.target).toBeNull();
+    expect(JSON.stringify(first.data)).not.toContain("Other author");
+    const competing = await Promise.all(["a", "b"].map(operationId =>
+      request({ ...change, operationId, expectedRevision: 1 })));
+    expect(competing.map(r => r.status).sort()).toEqual([200, 409]);
+    const clear = { ...change, operationId: "clear", expectedRevision: 2, target: null };
+    expect((await request(clear)).data).toMatchObject({ revision: 3, target: null });
+    expect((await request(clear)).data.revision).toBe(3);
+    expect((await request(change)).status).toBe(409);
+    expect((await request({ ...change, expectedRevision: 3, operationId: "restore" })).status).toBe(200);
+    const url = `/api/v1/tasks/${taskId}/comments/${entryId}?workspaceId=${workspaceId}`;
+    expect((await reqJson(harness.app, url, { jar: admin.jar, method: "PATCH",
+      body: { body: "Updated", expectedVersion: 1 } })).status).toBe(200);
+    expect((await request()).data.target).toEqual(target);
+    expect((await request({ ...change, expectedRevision: 3, operationId: "restore" })).data.revision).toBe(4);
+    expect((await request({ ...change, expectedRevision: 4, operationId: "stale" })).status).toBe(409);
+    await reqJson(harness.app, url, { jar: admin.jar, method: "DELETE", body: { expectedVersion: 2 } });
+    const redacted = await request();
+    expect(redacted.data.target).toBeNull();
+    expect(JSON.stringify(redacted.data)).not.toContain(entryId);
+    await harness.db.uow.run(repos => repos.projects.deleteMembership(projectId as never, member.userId));
+    for (const denied of [await request(undefined, member.jar, other), await request(clear)]) {
+      expect([403, 404]).toContain(denied.status);
+      expect(JSON.stringify(denied.data)).not.toContain(second);
+    }
+  });
+
   it("upgrades cleanly from v22 to v23 and supports opaque cursor pagination, idempotent submissions, projectionVersion, and soft-delete redaction", async () => {
     // 1. Verify v22 -> v23 upgrade path cleanly applies migration v23.
     const driver = targetDriver();
@@ -255,80 +393,7 @@ describe(`Stage 3.5 — Task Timeline v23 contracts (${targetDriver()})`, () => 
       }
     }
 
-    const harness = await createHarness();
-    const admin = await signUpAndCreateUser(
-      harness.app,
-      "admin@example.com",
-      "Admin User",
-    );
-    await harness.db.uow.run(async (repos) => {
-      await repos.users.setInstanceAdmin(
-        admin.userId,
-        true,
-        new Date(harness.nowMs).toISOString(),
-      );
-    });
-    const member = await signUpAndCreateUser(
-      harness.app,
-      "member@example.com",
-      "Member User",
-    );
-    const viewer = await signUpAndCreateUser(
-      harness.app,
-      "viewer@example.com",
-      "Viewer User",
-    );
-
-    const wsRes = await reqJson<CreateWorkspaceResponse>(
-      harness.app,
-      "/api/v1/workspaces",
-      {
-        method: "POST",
-        jar: admin.jar,
-        body: { name: "Timeline WS", slug: "timeline-ws" },
-      },
-    );
-    expect(wsRes.status).toBe(201);
-    const workspaceId = wsRes.data.workspace.id;
-
-    const projRes = await reqJson<ProjectResponse>(
-      harness.app,
-      `/api/v1/workspaces/${workspaceId}/projects`,
-      {
-        method: "POST",
-        jar: admin.jar,
-        body: { name: "Core", kind: "general", visibility: "private" },
-      },
-    );
-    expect(projRes.status).toBe(201);
-    const projectId = projRes.data.project.id;
-
-    await addWorkspaceAndProjectMember(
-      harness.db,
-      workspaceId,
-      projectId,
-      member.userId,
-      "member",
-    );
-    await addWorkspaceAndProjectMember(
-      harness.db,
-      workspaceId,
-      projectId,
-      viewer.userId,
-      "viewer",
-    );
-
-    const taskRes = await reqJson<TaskResponse>(
-      harness.app,
-      `/api/v1/projects/${projectId}/tasks`,
-      {
-        method: "POST",
-        jar: admin.jar,
-        body: { title: "Stage 3.5 Timeline Task" },
-      },
-    );
-    expect(taskRes.status).toBe(201);
-    const taskId = taskRes.data.task.id;
+    const { harness, admin, member, viewer, workspaceId, taskId, projectId } = await setupTimeline();
 
     // 2. Closed DTO rejects unknown properties (actor spoofing) and unauthorized audiences / viewer posts.
     const spoofed = await reqJson<ApiErrorResponse>(
@@ -657,7 +722,7 @@ describe(`Stage 3.5 — Task Timeline v23 contracts (${targetDriver()})`, () => 
     ).toBe(false);
 
     // History uses the same authorized order, even at an equal timestamp.
-    expect(fullPage.features).toBe("newer,summary");
+    expect(fullPage.features).toBe("newer,summary,navigation,bookmark");
     const path = `/api/v1/tasks/${taskId}/timeline`;
     const forward = (id: string, extra = "", jar = member.jar) => reqJson<TaskTimelineListResponse>(
       harness.app, `${path}/newer?workspaceId=${workspaceId}&anchorId=${id}&limit=2${extra}`, { jar },

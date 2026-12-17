@@ -1,26 +1,24 @@
 {
   "repository": "https://github.com/TommyKammy/TimelineKit.git",
-  "commit": "b40663d496d6fcebb7d50d57b099b94a96579fe5",
-  "syncedAt": "2026-12-16",
+  "commit": "bd8c09555d5cb26eb94a4e6b11e96ad3da2fd2d2",
+  "syncedAt": "2026-12-17",
   "license": "MIT",
   "packages": [
     {
       "name": "@timelinekit/core",
-      "version": "0.4.0",
-      "tarball": "timelinekit-core-0.4.0.tgz",
-      "bytes": 141711,
-      "sha256": "824a01a91ef77448b0b95c1a570605b707361c1945864a8b180288546cfd80ed"
+      "version": "0.5.0-m4.bd8c095",
+      "tarball": "timelinekit-core-0.5.0-m4.bd8c095.tgz",
+      "bytes": 139994,
+      "sha256": "e0227d26a4c68ae23a0ab27a4e1103176f6e106956e1b80e4f79cb06bf3925a1"
     },
     {
       "name": "@timelinekit/element",
-      "version": "0.4.0",
-      "tarball": "timelinekit-element-0.4.0.tgz",
-      "bytes": 91695,
-      "sha256": "cfcaee3457d29aeb645f28728fbcb45a1669f42ce012805df53436b50d153a10"
+      "version": "0.5.0-m4.bd8c095",
+      "tarball": "timelinekit-element-0.5.0-m4.bd8c095.tgz",
+      "bytes": 98741,
+      "sha256": "856bc7423633817fa3adbf9efa5e76a5a815a9b928c353247b731278568789d3"
     }
   ],
   "localPatches": [],
-  "sourceState": "Unmodified GitHub Release assets verified against v0.4.0 SHA256SUMS.",
-  "tag": "v0.4.0",
-  "release": "https://github.com/TommyKammy/TimelineKit/releases/tag/v0.4.0"
+  "sourceState": "M4 pilot built from the pinned main commit. Only the package version and internal core dependency are set to the snapshot version."
 }

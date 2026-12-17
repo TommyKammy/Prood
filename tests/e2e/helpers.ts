@@ -100,7 +100,7 @@ export class CookieJar {
 }
 
 export interface StartE2EServerOptions {
-  timelineHistory?: { newer: boolean; summary: boolean };
+  timelineHistory?: { newer: boolean; summary: boolean; navigation?: boolean; bookmark?: boolean };
   webDistDir?: string;
   now?: () => Date;
   /**

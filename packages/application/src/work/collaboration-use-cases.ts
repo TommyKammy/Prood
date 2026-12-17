@@ -1,3 +1,4 @@
+import type { BookmarkSnapshot } from "@timelinekit/core/controller/bookmark";
 import {
   LIMITS,
   validateSubmissionStatus,
@@ -35,6 +36,7 @@ import {
   type TaskCommentListResponse,
   type TaskCommentResponse,
   type TaskTimelineListResponse,
+  type TaskBookmarkChange,
   type TaskTimelineSummaryResponse,
   type TaskTimelineSubmissionResponse,
   type TrashItemDto,
@@ -2586,6 +2588,63 @@ export function createCollaborationUseCases(
           };
         },
       );
+    },
+
+    async taskTimelineBookmark(
+      actor: AuditActorContext, taskRef: string, workspaceId: WorkspaceId, change?: TaskBookmarkChange,
+    ): Promise<WorkUseCaseResult<BookmarkSnapshot>> {
+      if (change !== undefined) {
+        const target = change?.target;
+        if (!change || typeof change !== "object" || Object.keys(change).length !== 4 ||
+            !isValidTimelineIdentifier(change.operationId) || typeof change.accessVersion !== "string" ||
+            !Number.isInteger(change.expectedRevision) || change.expectedRevision < 0 ||
+            change.expectedRevision >= 2147483647 ||
+            (target !== null && (!target || Object.keys(target).length !== 2 ||
+              !isValidTimelineIdentifier(target.entryId) || !Number.isSafeInteger(target.projectionVersion) ||
+              target.projectionVersion < 1))) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+      }
+      return trackedUow.run(async repos => {
+        const loaded = await loadReadableTask<BookmarkSnapshot>(
+          repos, actor, taskRef, "task.timeline.read.denied", "task.timeline.list", { workspaceId },
+        );
+        if (!loaded.ok) return loaded.result;
+        if (!actor.userId) return fail(401, "UNAUTHORIZED", "error.unauthorized");
+        const { task, effectiveProject, role } = loaded.ctx;
+        const { accessVersion } = await timelineAccess(repos, effectiveProject, role, actor.userId);
+        if (effectiveProject.workspaceId !== workspaceId ||
+            (change && (!canWriteProjectTasks(role) || change.accessVersion !== accessVersion))) {
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        const key = { workspaceId, taskId: task.id, userId: actor.userId };
+        const scope = { tenantId: workspaceId, subject: { type: "task", id: task.id } };
+        const conflict = () => fail(409, "IDEMPOTENCY_CONFLICT", "error.idempotencyConflict");
+        const visibleVersion = async (id: string) =>
+          (await repos.taskTimeline.bookmarkCommentVersion(key, id, !!change)) ?? 0;
+        if (change) {
+          const { expectedRevision, operationId, target } = change;
+          const version = target ? await visibleVersion(target.entryId) : null;
+          if (target && (!version || version < target.projectionVersion)) return conflict();
+          const next = {
+            revision: expectedRevision + 1, operationId,
+            commentId: target?.entryId ?? null, projectionVersion: target?.projectionVersion ?? null,
+          };
+          // After an edit only a replay of a previously committed operation is valid.
+          if (version !== next.projectionVersion || !await repos.taskTimeline.writeBookmark(key, next)) {
+            // A lost response may be retried only for the same revision and payload.
+            const row = await repos.taskTimeline.readBookmark(key);
+            if (!row || row.operationId !== operationId || row.revision !== next.revision ||
+                row.commentId !== next.commentId || row.projectionVersion !== next.projectionVersion) return conflict();
+          }
+          return { ok: true, data: { scope, accessVersion, revision: next.revision, target } };
+        }
+        const row = await repos.taskTimeline.readBookmark(key);
+        const target = row?.commentId && row.projectionVersion &&
+          await visibleVersion(row.commentId) >= row.projectionVersion
+          ? { entryId: row.commentId, projectionVersion: row.projectionVersion } : null;
+        return { ok: true, data: { scope, accessVersion, revision: row?.revision ?? 0, target } };
+      });
     },
 
     async summarizeTaskTimeline(

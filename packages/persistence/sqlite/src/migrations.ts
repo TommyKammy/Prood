@@ -2,6 +2,7 @@ import { sql } from "kysely";
 import {
   timelineIndexMigration,
   projectTabSettingsMigration,
+  taskBookmarkMigration,
   automationMigration,
   backfillV11Data,
   backfillV13Data,
@@ -2093,4 +2094,5 @@ export const SQLITE_MIGRATIONS: readonly MigrationDefinition[] = [
   },
   timelineIndexMigration,
   projectTabSettingsMigration,
+  taskBookmarkMigration,
 ];

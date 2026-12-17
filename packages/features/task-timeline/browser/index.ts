@@ -10,6 +10,7 @@ import type {
   ProviderErrorCode,
   SubmitCommentRequest,
   TimelineListRequest,
+  TimelineNavigation,
   TimelineProviderError,
 } from "@timelinekit/core/controller";
 import type {
@@ -20,6 +21,9 @@ import type {
   TimelineKitElement,
   TimelineTheme,
 } from "@timelinekit/element";
+import type { BookmarkTarget } from "@timelinekit/core/controller/bookmark";
+import type { bindHostNavigation } from "@timelinekit/element/navigation";
+import type { mountBookmarkControls } from "@timelinekit/element/bookmark";
 import type { HistoryProvider } from "@timelinekit/core/controller/history";
 import type { mountActivitySummary } from "@timelinekit/element/history";
 import { ja as timelineJa } from "@timelinekit/element/locales/ja";
@@ -241,7 +245,10 @@ function activityRenderers(dictionary: TimelineDictionary): EntryRendererRegistr
   return renderers;
 }
 
-type TaskProvider = CommentingTimelineProvider & HistoryProvider;
+type TaskProvider = CommentingTimelineProvider & HistoryProvider & {
+  bookmark?: boolean;
+  navigation?: boolean;
+};
 
 export function createTaskTimelineProvider(onDisabled?: () => void): TaskProvider {
   function disable(newer: boolean) {
@@ -312,6 +319,8 @@ export function createTaskTimelineProvider(onDisabled?: () => void): TaskProvide
     }
     if (!newer && request.cursor === undefined && !request.signal.aborted) {
       const features = res.headers.get("X-Prood-Timeline")?.split(",") ?? [];
+      provider.navigation = features.includes("navigation");
+      provider.bookmark = features.includes("bookmark");
       if (features.includes("newer")) provider.listNewer = forward;
       else delete provider.listNewer;
       if (provider.listNewer && features.includes("summary")) provider.getActivitySummary = summary;
@@ -452,15 +461,20 @@ export function createTaskTimelineView(
       if (isReadonly || entry.family !== "comment" || entry.contentState !== "visible") {
         return null;
       }
+      const personal: NonNullable<ReturnType<TimelineEntryActionsResolver>> =
+        provider.bookmark && entry.audience === "participants" ? [{
+          id: "bookmark",
+          label: currentLocale === "ja" ? "ここにしおり" : "Bookmark here",
+          onSelect: ({ entryId, projectionVersion }) => void bookmark({ entryId, projectionVersion }),
+        }] : [];
       const canModify =
         entry.actor.kind === "user" &&
         (currentUserId === undefined ||
           (currentUserId !== null && entry.actor.id === currentUserId) ||
           isWorkspaceAdmin);
-      if (!canModify) {
-        return null;
-      }
+      if (!canModify) return personal;
       return [
+        ...personal,
         {
           id: "edit",
           label: options.t("taskPane.commentEdit"),
@@ -517,14 +531,79 @@ export function createTaskTimelineView(
   toolbar.hidden = recent.hidden = restore.hidden = true;
   const panel = document.createElement("div");
   panel.dataset.timelineSummary = "";
-  toolbar.append(recent, restore, panel);
+  const bookmarks = document.createElement("span");
+  const resume = document.createElement("button");
+  resume.type = "button";
+  resume.onclick = () => void bookmark();
+  bookmarks.dataset.timelineBookmark = "";
+  bookmarks.append(resume);
+  toolbar.append(recent, restore, bookmarks, panel);
   let summary: ReturnType<typeof mountActivitySummary>;
   let connection = new AbortController();
   let originComments: boolean | undefined;
-  function displayMode(value: boolean) {
+  let binding: ReturnType<typeof bindHostNavigation<boolean>> | undefined;
+  let controls: ReturnType<typeof mountBookmarkControls> | undefined;
+  const commentsMode = () => timelineEl.hasAttribute("data-comments-only");
+  const revealEntry: TimelineNavigation["revealEntry"] = async (target, opts) => {
+    const { signal } = connection;
+    const comments = commentsMode();
+    if (provider.navigation && !binding && originComments === undefined) {
+      const module = await import("@timelinekit/element/navigation").catch(() => null);
+      if (signal.aborted || opts?.signal?.aborted) return { status: "cancelled" };
+      if (!module) return { status: "failed" };
+      binding ??= module.bindHostNavigation(timelineEl, {
+        signal, getMode: commentsMode, modeFor: () => false,
+        applyMode: value => displayMode(value, false),
+        fallbackFocus: () => recent.hidden ? controls?.resume ?? null : recent,
+      });
+    }
+    const result = await (binding ?? timelineEl).revealEntry(target, opts);
+    if (result.status === "shown" && !signal.aborted && !opts?.signal?.aborted) {
+      originComments ??= comments;
+      if (!binding && comments && opts?.clearFilter) displayMode(false);
+      updateToolbar();
+    }
+    return result;
+  };
+  async function bookmark(target?: BookmarkTarget) {
+    const { signal } = connection;
+    const accessVersion = timelineEl.submissionController?.getState().accessVersion;
+    if (!ready || !accessVersion || !provider.bookmark || (target && isReadonly)) return;
+    navigationStatus.textContent = "";
+    try {
+      if (!controls) {
+        const { mountTaskBookmark } = await import("./bookmark.js");
+        if (signal.aborted || controls || !provider.bookmark ||
+            timelineEl.submissionController?.getState().accessVersion !== accessVersion) return;
+        const focused = document.activeElement === resume;
+        controls = mountTaskBookmark(bookmarks, {
+          signal, scope, accessVersion, allowChanges: !isReadonly, locale: currentLocale,
+          onAccessLost: revokeAccess, navigation: { revealEntry },
+        }, () => {
+          provider.bookmark = false;
+          hideBookmarks();
+        });
+        resume.hidden = true;
+        if (focused) controls.resume.focus({ preventScroll: true });
+      }
+      if (target) await controls.save(target);
+      else controls.resume.click();
+    } catch {
+      if (!signal.aborted) navigationStatus.textContent = currentLocale === "ja"
+        ? "しおりを読み込めません。再試行してください。" : "Could not load bookmarks. Try again.";
+    }
+  }
+  function hideBookmarks() {
+    controls?.destroy();
+    controls = undefined;
+    resume.hidden = false;
+    timelineEl.entryActions = buildEntryActions();
+    updateToolbar();
+  }
+  function displayMode(value: boolean, transfer = true) {
     // Switching dictionaries remounts rows after TimelineKit has focused the
     // destination. Transfer only that row's focus, never a toolbar or draft's.
-    const active = timelineEl.shadowRoot?.activeElement;
+    const active = transfer ? timelineEl.shadowRoot?.activeElement : null;
     const focused = active?.matches("[part~=entry]") && timelineEl.submissionController?.getState().entries
       .find(entry => timelineEl.findVisibleEntry(entry.id) === active);
     timelineEl.controls = { filter: !value, refresh: false, details: false };
@@ -544,7 +623,11 @@ export function createTaskTimelineView(
     restore.textContent = currentLocale === "ja" ? "元の表示に戻る" : "Back to previous view";
     recent.hidden = !provider.getActivitySummary || failed;
     restore.hidden = originComments === undefined || failed;
-    toolbar.hidden = recent.hidden && restore.hidden;
+    resume.textContent = currentLocale === "ja" ? "しおりから再開" : "Resume bookmark";
+    resume.title = currentLocale === "ja" ? "絞り込みを解除して移動します" : "Opens the entry without filters";
+    resume.setAttribute("aria-description", resume.title);
+    bookmarks.hidden = !provider.bookmark || failed;
+    toolbar.hidden = recent.hidden && restore.hidden && bookmarks.hidden;
   }
   function disableSummary() {
     // A feature flag changing mid-session does not invalidate the return point.
@@ -553,9 +636,11 @@ export function createTaskTimelineView(
     updateToolbar();
   }
   function resetHistory() {
-    timelineEl.resetNavigation();
+    if (!binding || binding.signal.aborted) timelineEl.resetNavigation();
     connection.abort();
     connection = new AbortController();
+    binding = controls = undefined;
+    resume.hidden = false;
     recent.disabled = false;
     summary = undefined;
     originComments = undefined;
@@ -590,16 +675,7 @@ export function createTaskTimelineView(
             subscribe: controller.subscribe,
             invalidate: revokeAccess,
           },
-          async revealEntry(target, opts) {
-            const comments = timelineEl.hasAttribute("data-comments-only");
-            const result = await timelineEl.revealEntry(target, opts);
-            if (result.status === "shown" && !signal.aborted && !opts?.signal?.aborted) {
-              originComments ??= comments;
-              if (comments) displayMode(false);
-              updateToolbar();
-            }
-            return result;
-          },
+          revealEntry,
         },
       });
     } catch {
@@ -611,10 +687,10 @@ export function createTaskTimelineView(
   };
   restore.onclick = async () => {
     const { signal } = connection;
-    const result = await timelineEl.restorePosition({ signal });
+    const result = await (binding ?? timelineEl).restorePosition({ signal });
     if (signal.aborted || result.status === "cancelled") return;
-    if (result.status === "shown" && originComments !== undefined) {
-      if (timelineEl.hasAttribute("data-comments-only") !== originComments) displayMode(originComments);
+    if ((result.status === "shown" || result.status === "unavailable") && originComments !== undefined) {
+      if (!binding && commentsMode() !== originComments) displayMode(originComments);
       originComments = undefined;
       updateToolbar();
     } else {
@@ -639,8 +715,12 @@ export function createTaskTimelineView(
     // The SDK clears its list and returns to idle on access invalidation.
     failed = detail.phase === "error" || detail.phase === "destroyed" || detail.phase === "idle";
     if (failed) resetHistory();
-    else if (ready && !provider.getActivitySummary && panel.firstChild) disableSummary();
-    else if (ready) updateToolbar();
+    else if (ready) {
+      if (!provider.getActivitySummary && panel.firstChild) disableSummary();
+      if (!provider.bookmark && controls) hideBookmarks();
+      else if (bookmarks.hidden === !!provider.bookmark) timelineEl.entryActions = buildEntryActions();
+      updateToolbar();
+    }
     if (ready || failed) settle();
     const prev = lastSubmissionPhase;
     lastSubmissionPhase = detail.submissionPhase;
@@ -685,14 +765,16 @@ export function createTaskTimelineView(
         if (destroyed || seq !== revealSequence) return;
         if (!ready) break;
         const refresh = refreshSequence;
-        const result = await timelineEl.revealEntry({ entryId: id });
+        const result = provider.navigation
+          ? await revealEntry({ entryId: id }, { clearFilter: true })
+          : await timelineEl.revealEntry({ entryId: id });
         if (destroyed || seq !== revealSequence) return;
         if (refresh !== refreshSequence) continue;
         if (result.status === "cancelled") return;
         if (result.status !== "shown") break;
         const row = timelineEl.findVisibleEntry(id);
         if (!row) break;
-        if (provider.listNewer) {
+        if (provider.listNewer && !provider.navigation) {
           originComments ??= timelineEl.hasAttribute("data-comments-only");
           updateToolbar();
         }

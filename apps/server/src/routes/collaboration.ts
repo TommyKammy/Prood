@@ -13,6 +13,7 @@ import type {
   RequestTaskApprovalRequest,
   SetPersonalTaskPriorityRequest,
   SubmitTaskTimelineCommentRequest,
+  TaskBookmarkChange,
   UpdateTaskCommentRequest,
   WithdrawDueChangeRequestBody,
 } from "@prood/contracts";
@@ -29,7 +30,7 @@ import {
 } from "../middleware.js";
 
 export interface CollaborationRouteDeps {
-  timelineHistory: { newer: boolean; summary: boolean } | undefined;
+  timelineHistory: { newer: boolean; summary: boolean; navigation?: boolean; bookmark?: boolean } | undefined;
   workUseCases: ReturnType<typeof createWorkUseCases> | null;
   workflowApprovalUseCases: WorkflowApprovalUseCases | null;
   requireSessionWithCore: MiddlewareHandler<AppEnv>;
@@ -350,6 +351,7 @@ export function registerCollaborationRoutes(
 
   // Unified Task Timeline (Stage 3.5 / TimelineKit v1) ----------------------
 
+  const bookmarkEnabled = deps.timelineHistory?.bookmark === true;
   const newerEnabled = deps.timelineHistory?.newer === true;
   const summaryEnabled = newerEnabled && deps.timelineHistory?.summary === true;
   const timeline = (newer: boolean) => async (c: AppContext) => {
@@ -395,11 +397,31 @@ export function registerCollaborationRoutes(
       },
     );
     // Advertise only on an authorized page. Older clients ignore this header.
-    if (result.ok && newerEnabled) c.header("X-Prood-Timeline", summaryEnabled ? "newer,summary" : "newer");
+    const features = [newerEnabled && "newer", summaryEnabled && "summary",
+      deps.timelineHistory?.navigation && "navigation", bookmarkEnabled && "bookmark"].filter(Boolean);
+    if (result.ok && features.length) c.header("X-Prood-Timeline", features.join(","));
     return sendWorkResult(c, result);
   };
   app.get("/api/v1/tasks/:taskRef/timeline", requireSessionWithCore, timeline(false));
   app.get("/api/v1/tasks/:taskRef/timeline/newer", requireSessionWithCore, timeline(true));
+  app.on(["GET", "PUT"], "/api/v1/tasks/:taskRef/timeline/bookmark", requireSessionWithCore, async c => {
+    c.header("Cache-Control", "private, no-store");
+    if (!bookmarkEnabled) return c.json({ code: "UNSUPPORTED" }, 501);
+    const parsed = parseWorkspaceQueryParam(c);
+    if (!parsed.ok) return parsed.response;
+    if (!parsed.workspaceId || Object.entries(c.req.queries()).some(([key, values]) =>
+        key !== "workspaceId" || values.length !== 1)) {
+      return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+    }
+    const resolved = await resolveActorOrRespond(c, c.get("session"));
+    if (!resolved.ok) return resolved.response;
+    const update = c.req.method === "PUT";
+    const body = update ? await parseJsonBody<TaskBookmarkChange & Record<string, unknown>>(c) : undefined;
+    if (update && !body) return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+    return sendWorkResult(c, await workUseCases!.taskTimelineBookmark(
+      resolved.actor, c.req.param("taskRef") ?? "", parsed.workspaceId, body ?? undefined,
+    ));
+  });
   app.get("/api/v1/tasks/:taskRef/timeline/summary", requireSessionWithCore, async c => {
     c.header("Cache-Control", "private, no-store");
     if (!summaryEnabled) return c.json({ code: "UNSUPPORTED" }, 501);

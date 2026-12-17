@@ -1456,6 +1456,42 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
   };
 
   const taskTimeline: TaskTimelineRepository = {
+    async bookmarkCommentVersion({ workspaceId, taskId }, id, lock) {
+      return runQuery(async () => {
+        const query = executor.selectFrom("task_comments").select("version")
+          .where("id", "=", id).where("workspace_id", "=", workspaceId)
+          .where("task_id", "=", taskId).where("deleted_at", "is", null);
+        // Serialize a save with concurrent edits/deletion, without loading the body.
+        const row = await (lock && driver === "postgres" ? query.forShare() : query).executeTakeFirst();
+        return row?.version ?? null;
+      }, mapError, assertActive);
+    },
+    async readBookmark({ workspaceId, taskId, userId }) {
+      return runQuery(async () => (await executor.selectFrom("task_timeline_bookmarks")
+        .select(["comment_id as commentId", "projection_version as projectionVersion",
+          "revision", "operation_id as operationId"])
+        .where("workspace_id", "=", workspaceId).where("task_id", "=", taskId)
+        .where("user_id", "=", userId).executeTakeFirst()) ?? null, mapError, assertActive);
+    },
+    async writeBookmark({ workspaceId, taskId, userId }, next) {
+      return runQuery(async () => {
+        const values = {
+          comment_id: next.commentId, projection_version: next.projectionVersion,
+          revision: next.revision, operation_id: next.operationId,
+        };
+        // Both first creation and replacement must win the compare-and-set.
+        const query = next.revision === 1
+          ? executor.insertInto("task_timeline_bookmarks")
+              .values({ workspace_id: workspaceId, task_id: taskId, user_id: userId, ...values })
+              .onConflict(c => c.columns(["workspace_id", "task_id", "user_id"]).doNothing()).returning("revision")
+          : executor.updateTable("task_timeline_bookmarks").set(values)
+              .where("workspace_id", "=", workspaceId).where("task_id", "=", taskId)
+              .where("user_id", "=", userId).where("revision", "=", next.revision - 1)
+              .where("operation_id", "!=", next.operationId).returning("revision");
+        return !!await query.executeTakeFirst();
+      }, mapError, assertActive);
+    },
+
     async deletedVersions(taskId) {
       const rows = await runQuery(() => executor.selectFrom("task_comments")
         .select(["id", "version"]).where("task_id", "=", taskId)

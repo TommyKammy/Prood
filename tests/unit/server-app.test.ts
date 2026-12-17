@@ -522,6 +522,9 @@ describe("@prood/server Web-Standard app", () => {
             softDelete: async () => ({ ok: false, reason: "NOT_FOUND" }),
           },
           taskTimeline: {
+            bookmarkCommentVersion: async () => null,
+            readBookmark: async () => null,
+            writeBookmark: async () => false,
             deletedVersions: async () => [],
             summarize: async () => [],
             readWindow: async () => ({ comments: [], events: [] }),
