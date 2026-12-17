@@ -16,6 +16,6 @@
     "@prood/domain": "workspace:*",
     "@prood/contracts": "workspace:*",
     "@draflow/rules": "file:../vendor/draflow-rules-0.1.0.tgz",
-    "@timelinekit/core": "file:../vendor/timelinekit-core-0.5.0-m4.bd8c095.tgz"
+    "@timelinekit/core": "file:../vendor/timelinekit-core-0.5.0-rc.1.tgz"
   }
 }
