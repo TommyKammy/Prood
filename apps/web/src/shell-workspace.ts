@@ -4255,6 +4255,12 @@ export class ShellWorkspaceRuntime {
 
   private openProjectDefault(projectId: ProjectId) {
     if (this.taskPane?.hasUnsavedChanges()) {
+      // Returning from Settings must reveal the existing draft, even when
+      // the project's default view does not support a task pane.
+      if (projectId === this.activeProjectId && !isTaskPaneView(this.activeView)) {
+        this.switchView("list");
+        return;
+      }
       this.liveNotice = this.host.i18n.t("taskPane.unsavedBlocked");
       this.render();
       return;

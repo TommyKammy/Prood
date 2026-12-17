@@ -290,14 +290,33 @@ test("Stage 5A PR 34: project edit, color/status badges, favorites & recents, cl
     adminPage.locator('[data-task-pane-dirty-bar][data-dirty="true"]'),
   ).toBeVisible();
 
-  // Cloning from Settings while an unsaved TaskPane draft exists preserves the active project and hidden draft
+  // A default without a task pane must not strand the hidden draft in Settings.
+  await adminPage.locator('[data-tab-options="dashboard"]').click();
+  const savedDefault = adminPage.waitForResponse(response =>
+    response.url().endsWith("/views/settings") && response.request().method() === "PUT");
+  await adminPage.locator('[data-default-view-tab="dashboard"]').click();
+  const result = await savedDefault;
+  expect(result.status()).toBe(200);
+  await expect(adminPage.locator("[data-tab-revision]")).toHaveAttribute(
+    "data-tab-revision", (await result.json()).settings.revision,
+  );
+  await expect(adminPage.locator('[data-tab-key="dashboard"] [data-view-tab-default-badge]')).toBeVisible();
   await adminPage.locator('[data-nav-view="settings"]').click();
+  await expect(adminPage.locator("[data-task-pane]")).toBeHidden();
   await adminPage.locator('[data-settings-category="actions"]').click();
   await adminPage.locator("[data-proj-clone-btn]").click();
   await expect(
     adminPage.locator("[data-project-id]", { hasText: "Lifecycle Launch V2 (Copy) (Copy)" }),
   ).toBeVisible();
+  // Leaving for another project stays blocked. Returning to the same project
+  // reveals the original task, preserving both the draft and its save controls.
+  await adminPage.locator(`[data-project-id="${project.id}"]`).click();
+  await expect(adminPage.locator(".prood-settings-stack")).toBeVisible();
+  await expect(adminPage.locator('[data-nav-view="list"]')).toHaveAttribute("data-project-id", clonedId);
   await adminPage.locator('[data-nav-view="list"]').click();
+  await expect(adminPage.locator('[data-builtin-view-tab="list"]')).toHaveAttribute("aria-selected", "true");
+  await expect(adminPage).toHaveURL(url => url.searchParams.get("project") === clonedId &&
+    url.searchParams.get("task") === clonedTaskId);
   await expect(adminPage.locator("[data-task-pane-title]")).toHaveValue(
     "Unsaved Cloned Draft",
   );
