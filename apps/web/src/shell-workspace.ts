@@ -3970,7 +3970,7 @@ export class ShellWorkspaceRuntime {
 
     if (needsViewTabs && viewTabsToken && this.guard.isCurrent(viewTabsToken)) {
       this.viewTabsLoading = false;
-      this.viewTabsLoadedFor = projectId;
+      this.viewTabsLoadedFor = tabsRes?.ok ? projectId : null;
       if (tabsRes?.ok) {
         this.retryTabs = false;
         this.tabSettings = tabsRes.data.settings;
@@ -3983,7 +3983,7 @@ export class ShellWorkspaceRuntime {
         this.retryTabs = status !== 404;
         this.viewTabsError = this.retryTabs ? this.host.i18n.t("viewTabs.loadError") : "";
       }
-      if (this.activeCustomViewTabId) {
+      if (tabsRes?.ok && this.activeCustomViewTabId) {
         const matchedTab = this.viewTabs.find(
           (tab) => tab.id === this.activeCustomViewTabId,
         );
@@ -4112,33 +4112,10 @@ export class ShellWorkspaceRuntime {
       );
     }
 
-    if (
-      this.allowDefaultViewTab &&
-      !this.routeExplicitView &&
-      this.defaultAppliedForProject !== projectId &&
-      this.activeCustomViewTabId === null
-    ) {
-      const settings = this.tabSettings;
-      const key = resolveProjectTabs(this.viewTabs, settings?.personal, settings?.shared).defaultKey;
-      const saved = this.viewTabs.find(tab => tab.id === key);
-      const filtered = hasActiveTaskFilters(this.taskFilters);
-      // A filtered link must remain reproducible on reload. A saved tab would
-      // reapply its own filters, so use its underlying view for an explicit query.
-      const defaultTab = filtered ? undefined : saved;
-      const kind = saved?.viewKind ?? PROJECT_TAB_KEYS.find(k => k === key);
-      const builtin = filtered && kind && !isFilterView(kind) ? "list" : kind;
-      this.defaultAppliedForProject = projectId;
-      if (!this.activeTaskId && (defaultTab || (builtin && builtin !== this.activeView))) {
-        this.activeView = defaultTab?.viewKind ?? builtin!;
-        if (defaultTab) this.taskFilters = viewTabFiltersToTaskFilters(defaultTab.filters);
-        this.activeViewLayout = defaultTab ? this.resolveTabLayout(defaultTab) : {};
-        this.activeCustomViewTabId = defaultTab?.id ?? null;
-        this.syncUrlState();
-        this.render();
-        void this.ensureActiveView();
-        void this.loadProjectData(projectId);
-        return;
-      }
+    if (this.applyPendingProjectDefault(projectId)) {
+      this.render();
+      void this.loadProjectData(projectId);
+      return;
     }
 
     this.searchPalette?.syncLabels();
@@ -4160,6 +4137,34 @@ export class ShellWorkspaceRuntime {
         );
       }
     }
+  }
+
+  // Initial reads, retries and live catalog refreshes share the same one-shot
+  // decision. A failed read must not consume the pending default.
+  private applyPendingProjectDefault(projectId: ProjectId): boolean {
+    if (!this.allowDefaultViewTab || this.routeExplicitView || this.activeCustomViewTabId ||
+        this.defaultAppliedForProject === projectId || this.viewTabsLoadedFor !== projectId ||
+        this.retryTabs || this.viewTabsLoading) return false;
+    const settings = this.tabSettings;
+    const key = resolveProjectTabs(this.viewTabs, settings?.personal, settings?.shared).defaultKey;
+    const saved = this.viewTabs.find(tab => tab.id === key);
+    const filtered = hasActiveTaskFilters(this.taskFilters);
+    // A filtered link must remain reproducible on reload. A saved tab would
+    // reapply its own filters, so use its underlying view for an explicit query.
+    const defaultTab = filtered ? undefined : saved;
+    const kind = saved?.viewKind ?? PROJECT_TAB_KEYS.find(k => k === key);
+    const builtin = filtered && kind && !isFilterView(kind) ? "list" : kind;
+    this.defaultAppliedForProject = projectId;
+    if (!this.activeTaskId && (defaultTab || (builtin && builtin !== this.activeView))) {
+      this.activeView = defaultTab?.viewKind ?? builtin!;
+      if (defaultTab) this.taskFilters = viewTabFiltersToTaskFilters(defaultTab.filters);
+      this.activeViewLayout = defaultTab ? this.resolveTabLayout(defaultTab) : {};
+      this.activeCustomViewTabId = defaultTab?.id ?? null;
+      this.syncUrlState();
+      void this.ensureActiveView();
+      return true;
+    }
+    return false;
   }
 
   private async selectWorkspace(workspaceId: WorkspaceId): Promise<void> {
@@ -4735,9 +4740,9 @@ export class ShellWorkspaceRuntime {
       return;
     }
     this.viewTabsLoading = false;
-    this.viewTabsLoadedFor = projectId;
     let shouldReloadProject = false;
     if (res.ok) {
+      this.viewTabsLoadedFor = projectId;
       this.retryTabs = false;
       this.tabSettings = res.data.settings;
       this.viewTabs = sortViewTabs(res.data.tabs);
@@ -4769,6 +4774,7 @@ export class ShellWorkspaceRuntime {
           }
         }
       }
+      if (this.applyPendingProjectDefault(projectId)) shouldReloadProject = true;
     } else {
       this.retryTabs = true;
       this.viewTabsError = this.host.i18n.t("viewTabs.loadError");

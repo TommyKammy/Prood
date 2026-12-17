@@ -355,3 +355,36 @@ test("REV-09 personal order can inherit either shared default or pin the list", 
     expect((await order(page)).slice(0, 3)).toEqual(["board", "timeline", "list"]);
   } finally { await server.close(); }
 });
+
+test("retrying the initial tab read restores defaults and respects explicit destinations", async ({ page }) => {
+  const { server, jar, path, url } = await setup(page);
+  try {
+    const openOffline = async (target: string) => {
+      await page.route("**/views", route => route.abort("internetdisconnected"));
+      await page.goto(target);
+      await expect(page.locator("[data-tab-retry]")).toBeVisible();
+      await page.unroute("**/views");
+      await page.click("[data-tab-retry]");
+      await expect(page.locator("[data-tab-revision]")).toBeVisible();
+      await expect(page.locator("[data-view-tabs-error]")).toHaveCount(0);
+    };
+    await tab(page, "board").press("ArrowDown");
+    await save(page, () => page.click("[data-default-view-tab=board]"));
+    await openOffline(url);
+    await expect(tab(page, "board")).toHaveAttribute("aria-selected", "true", { timeout: 5000 });
+    await openOffline(url + "&view=list");
+    await expect(tab(page, "list")).toHaveAttribute("aria-selected", "true");
+
+    const created = await api<{ tab: { id: string } }>(server.baseURL, path, {
+      jar, method: "POST", json: { name: "Team timeline", viewKind: "timeline", isDefault: true },
+    });
+    expect(created.status).toBe(201);
+    await openOffline(url + "&view=timeline&viewTab=" + created.data.tab.id);
+    await expect(tab(page, created.data.tab.id)).toHaveAttribute("aria-selected", "true");
+    await more(page).click();
+    await save(page, () => page.click("[data-tab-reset]"));
+    await openOffline(url);
+    await expect(tab(page, created.data.tab.id)).toHaveAttribute("aria-selected", "true");
+    await expect(page).toHaveURL(target => target.searchParams.get("viewTab") === created.data.tab.id);
+  } finally { await server.close(); }
+});
