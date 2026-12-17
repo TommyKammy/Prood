@@ -693,7 +693,17 @@ export function createTaskTimelineView(
   };
   restore.onclick = async () => {
     const { signal } = connection;
-    const result = await (binding ?? timelineEl).restorePosition({ signal });
+    navigationStatus.textContent = "";
+    // Without the optional navigation helper, the element aligns the row only
+    // once. Apply the comments UI at list commit, before that alignment.
+    const controller = !binding && originComments && !commentsMode() ? timelineEl.submissionController : null;
+    const before = controller?.getState().generations;
+    const stop = controller?.subscribe(state => {
+      if (!signal.aborted && state.phase === "ready" && state.generations.access === before?.access &&
+          state.generations.list !== before.list && state.filter.eventTypes?.[0] === "comment.created" &&
+          !commentsMode()) displayMode(true, false);
+    });
+    const result = await (binding ?? timelineEl).restorePosition({ signal }).finally(stop);
     if (signal.aborted || result.status === "cancelled") return;
     if ((result.status === "shown" || result.status === "unavailable") && originComments !== undefined) {
       if (!binding && commentsMode() !== originComments) displayMode(originComments);

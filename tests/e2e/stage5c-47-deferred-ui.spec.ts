@@ -17,6 +17,13 @@ import {
 } from "./helpers.js";
 
 test.describe.configure({ mode: "serial" });
+// WebKit's Playwright screenshot preparation injects an inline "body {}"
+// before afterAll checks these shared pages. Keep strict CSP reporting intact.
+test.use({
+  screenshot: async ({ browserName, screenshot }, use) => {
+    await use(browserName === "webkit" ? "off" : screenshot);
+  },
+});
 
 let server: E2EServer;
 let adminJar: CookieJar;

@@ -70,7 +70,7 @@ Package manager: `pnpm@10.34.9` with committed `pnpm-lock.yaml`, Node.js `>=22.0
 | `gridstack` / `echarts` | `^14.1.1` / `^6.1.0` | Lazy-loaded Project Dashboard layout & charts | Excluded from eager shell bundle |
 | `@nobita/core`, `@nobita/element` | vendored `0.1.0` | Lazy-loaded Knowledge editor & document format | Host owns permissions, versions, conflicts, and AI proposal separation |
 | `@draflow/rules`, `@draflow/host-conformance` | vendored `0.1.0` / `0.6.0` | Automation graph rules & conformance suite (84/84 pass) | Host owns business commits, approvals, and idempotency |
-| `@timelinekit/core`, `@timelinekit/element` | vendored `0.0.0` | Lazy-loaded task timeline/comments UI | Host owns ACL, `audience`, `submissionId` receipts |
+| `@timelinekit/core`, `@timelinekit/element` | vendored [`0.5.1`](timelinekit-v0.5.1.md) | Lazy-loaded task timeline/comments UI | Host owns ACL, `audience`, `submissionId` receipts and personal bookmarks |
 | External services | Retraced, LiteLLM, SMTP, S3-compatible | Optional/external audit store, LLM gateway, mail, object storage | Isolated behind `@prood/integration-*` packages; verified in `stage4-exit-integration` |
 
 ---

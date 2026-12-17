@@ -1,24 +1,25 @@
 {
   "repository": "https://github.com/TommyKammy/TimelineKit.git",
-  "commit": "628627a94483f5389f9229777d4005c1326398ab",
-  "syncedAt": "2026-12-17",
+  "commit": "4f3e1981aa61fb4522462a0e99b44860e8bb704e",
+  "syncedAt": "2026-12-18",
   "license": "MIT",
   "packages": [
     {
       "name": "@timelinekit/core",
-      "version": "0.5.0-rc.1",
-      "tarball": "timelinekit-core-0.5.0-rc.1.tgz",
-      "bytes": 143315,
-      "sha256": "85451ba9fdbeb33d725e8ef09dc1b3ed64d1b9efa49d338008f8bdf23670aa13"
+      "version": "0.5.1",
+      "tarball": "timelinekit-core-0.5.1.tgz",
+      "bytes": 143312,
+      "sha256": "3b1d1afa13cf327a4292016b9b6c12ad77e77a34780d848556f080f29c3ed380"
     },
     {
       "name": "@timelinekit/element",
-      "version": "0.5.0-rc.1",
-      "tarball": "timelinekit-element-0.5.0-rc.1.tgz",
-      "bytes": 100554,
-      "sha256": "1281dfdc0d11dbbd0e74a0def079da0413ece20a819ea0aff15d172a298ee8da"
+      "version": "0.5.1",
+      "tarball": "timelinekit-element-0.5.1.tgz",
+      "bytes": 101391,
+      "sha256": "7ebd68ba3d895af3ee35cac6a83e134a67717f15f3737fd4a1b124768f50f793"
     }
   ],
   "localPatches": [],
-  "sourceState": "Local RC from the pinned TimelineKit source. Only workspace and package versions and the Nobita adapter core peer were set to 0.5.0-rc.1. No runtime changes."
+  "sourceState": "Official v0.5.1 release assets verified against SHA256SUMS.",
+  "release": "https://github.com/TommyKammy/TimelineKit/releases/tag/v0.5.1"
 }

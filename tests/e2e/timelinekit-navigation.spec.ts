@@ -514,10 +514,20 @@ test("leaving the resume button while its module loads does not reopen history",
     await resume.press("Enter");
     await moduleRequest;
     await draft.fill("Still typing");
+    await draft.dispatchEvent("compositionstart", { data: "" });
+    await draft.evaluate((input: HTMLTextAreaElement) => {
+      input.setRangeText("変換中", input.value.length, input.value.length, "select");
+      input.dispatchEvent(new InputEvent("input", {
+        data: "変換中", inputType: "insertCompositionText", isComposing: true, bubbles: true,
+      }));
+    });
     release();
     await expect(tools.locator("output")).toBeEmpty();
     await expect(draft).toBeFocused();
-    await expect(draft).toHaveValue("Still typing");
+    await expect(draft).toHaveValue("Still typing変換中");
+    expect(await draft.evaluate((el: HTMLTextAreaElement) => el.value.slice(el.selectionStart, el.selectionEnd)))
+      .toBe("変換中");
+    await draft.dispatchEvent("compositionend", { data: "変換中" });
     await expect(page.locator("[data-timeline-restore]")).toBeHidden();
     await resume.press("Enter");
     await expect(tools).toContainText(/Resumed|再開しました/);
@@ -548,7 +558,7 @@ test("personal bookmark on another author's comment survives reload, respects a 
     await page.getByRole("button", { name: /^(Comments|コメント) 65$/ }).click();
     await expect(first).toContainText("First personal position");
     const save = timeline.getByRole("button", { name: saveName }).first();
-    await save.click();
+    await save.press("Enter");
     await expect(tools).toContainText(/Saved|保存しました/);
     await expect(save).toBeFocused();
     expect(reads.slice(-2)).toEqual(["GET", "PUT"]);
@@ -579,6 +589,12 @@ test("personal bookmark on another author's comment survives reload, respects a 
     expect((await api(server.baseURL, membership + "/disable", { method: "POST", jar, json: {} })).status).toBe(200);
     await expect(first).toHaveCount(0);
     await expect(resume).toBeHidden();
+    expect((await api(server.baseURL, membership + "/enable", { method: "POST", jar, json: {} })).status).toBe(200);
+    await open(page, MEMBER_EMAIL, USER_PASSWORD);
+    await expect(first).toContainText("Entry 64");
+    await resume.click();
+    await expect(first).toContainText("First personal position");
+    await expect(save).toHaveCount(0);
   } finally { await server.close(); }
 });
 
@@ -708,3 +724,195 @@ test("bookmark replacement in another tab wins over a stale clear", async ({ pag
     await other.close();
   } finally { await server.close(); }
 });
+
+test("a deleted bookmark target is redacted before resume", async ({ page }) => {
+  const server = await startE2EServer({ timelineHistory: { newer: false, summary: false, bookmark: true } });
+  try {
+    const { open, jar, path, post } = await setup(server);
+    const id = await post("Removed original");
+    await open(page, ADMIN_EMAIL, ADMIN_PASSWORD);
+    const tools = page.locator("[data-timeline-bookmark]");
+    await page.getByRole("button", { name: saveName }).first().click();
+    await expect(tools).toContainText(/Saved|保存しました/);
+    expect((await api(server.baseURL, path + "/comments/" + id, {
+      method: "DELETE", jar, json: { expectedVersion: 1 },
+    })).status).toBe(200);
+    await page.reload();
+    const anchors: string[] = [];
+    page.on("request", req => { if (req.url().includes("anchorId=")) anchors.push(req.url()); });
+    const read = page.waitForResponse("**/timeline/bookmark?*");
+    await tools.getByRole("button", { name: resumeName }).click();
+    await expect(tools).toContainText(/No bookmark|しおりはありません/);
+    expect(await (await read).text()).not.toContain(id);
+    await expect(page.locator("timeline-kit")).not.toContainText("Removed original");
+    expect(anchors).toEqual([]);
+  } finally { await server.close(); }
+});
+
+test("a failed return without the navigation helper keeps activity until retry commits", async ({ page }) => {
+  const server = await startE2EServer({ timelineHistory: { newer: true, summary: true } });
+  try {
+    const { open, post } = await setup(server);
+    await post("First");
+    await post("Last");
+    const modules: string[] = [];
+    page.on("request", request => {
+      if (/\/(navigation|bookmark)-.*\.js/.test(request.url())) modules.push(request.url());
+    });
+    await open(page, ADMIN_EMAIL, ADMIN_PASSWORD);
+    const pane = page.locator("aside[data-task-pane]");
+    const back = pane.locator("[data-timeline-restore]");
+    const bucket = pane.getByRole("button", { name: /^(Comments|コメント) 2$/ });
+    await pane.locator("[data-timeline-recent]").click();
+    await bucket.press("Enter");
+    await expect(back).toBeVisible();
+    await page.route("**/timeline?*anchorId=*", route => route.abort(), { times: 1 });
+    await back.press("Enter");
+    const failure = pane.getByText(/Could not restore the previous view|元の表示に戻れません/);
+    await expect(failure).toBeVisible();
+    await expect(pane.locator("[data-discussion=activity]")).toHaveAttribute("aria-pressed", "true");
+    await expect(back).toBeFocused();
+    await back.press("Enter");
+    await expect(back).toBeHidden();
+    await expect(pane.locator("[data-discussion=comments]")).toHaveAttribute("aria-pressed", "true");
+    await expect(bucket).toBeFocused();
+    await expect(failure).toBeHidden({ timeout: 2000 });
+    expect(modules).toEqual([]);
+  } finally { await server.close(); }
+});
+
+for (const navigation of [false, true]) {
+  test("history restores the visible row offset and Return to latest exposes the newest comment; helper=" + navigation, async ({ page }) => {
+    const server = await startE2EServer({ timelineHistory: { newer: true, summary: true, navigation } });
+    try {
+      const { open, post } = await setup(server);
+      for (let i = 0; i < 55; i++) await post("Position " + i);
+      await open(page, ADMIN_EMAIL, ADMIN_PASSWORD);
+      const timeline = page.locator("aside[data-task-pane] timeline-kit");
+      const comments = timeline.locator("[part~=comment]");
+      const recent = page.locator("[data-timeline-recent]");
+      await recent.click();
+      const bucket = page.getByRole("button", { name: /^(Comments|コメント) 55$/ });
+      const draft = timeline.locator("textarea");
+      await draft.fill("復帰後も編集中");
+      await draft.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(3, 6));
+      await bucket.focus();
+      const origin = comments.getByText("Position 47", { exact: true });
+      await origin.evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
+      const top = () => origin.evaluate(el => el.getBoundingClientRect().top);
+      const before = await top();
+      const reads: string[] = [];
+      page.on("request", req => {
+        if (req.url().includes("/timeline?")) reads.push(new URL(req.url()).searchParams.get("anchorId") ?? "");
+      });
+      await page.keyboard.press("Enter");
+      await expect(comments.first()).toContainText("Position 0");
+      await expect(page.locator("[data-discussion=activity]")).toHaveAttribute("aria-pressed", "true");
+      await page.locator("[data-timeline-restore]").press("Enter");
+      await expect(bucket).toBeFocused();
+      await expect(page.locator("[data-discussion=comments]")).toHaveAttribute("aria-pressed", "true");
+      // Sample beyond the SDK's next-frame alignment, not just the first matching layout.
+      const frames = await origin.evaluate(async el => {
+        const samples: number[] = [];
+        for (let i = 0; i < 6; i++) {
+          await new Promise(requestAnimationFrame);
+          samples.push(el.getBoundingClientRect().top);
+        }
+        return samples;
+      });
+      console.log("TKRESTORE", JSON.stringify({ navigation, before, frames, reads: reads.length }));
+      expect(reads).toHaveLength(2);
+      expect(reads.every(Boolean)).toBe(true);
+      expect(Math.max(...frames.map(pos => Math.abs(pos - before)))).toBeLessThanOrEqual(1);
+      expect(Math.max(...frames) - Math.min(...frames)).toBeLessThanOrEqual(1);
+      await expect(bucket).toBeFocused();
+      await expect(draft).toHaveValue("復帰後も編集中");
+      expect(await draft.evaluate((el: HTMLTextAreaElement) => [el.selectionStart, el.selectionEnd])).toEqual([3, 6]);
+      await expect(origin).toBeInViewport();
+      await bucket.click();
+      await expect(comments.first()).toContainText("Position 0");
+      await timeline.getByRole("button", { name: /Return to latest|最新を表示/ }).press("Enter");
+      const latest = comments.getByText("Position 54", { exact: true });
+      await expect(latest).toBeInViewport({ ratio: 1 });
+      await expect.poll(() => latest.evaluate(el => {
+        const r = el.getBoundingClientRect();
+        const hit = (el.getRootNode() as ShadowRoot).elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return !!hit && el.contains(hit);
+      })).toBe(true);
+    } finally { await server.close(); }
+  });
+
+  test("return alignment respects a scroll before the next frame and input during a delayed return; helper=" + navigation, async ({ page }) => {
+    const server = await startE2EServer({ timelineHistory: { newer: true, summary: true, navigation } });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    try {
+      const { open, post } = await setup(server);
+      for (let i = 0; i < 55; i++) await post("History " + i);
+      await open(page, ADMIN_EMAIL, ADMIN_PASSWORD);
+      const pane = page.locator("aside[data-task-pane]");
+      const timeline = pane.locator("timeline-kit");
+      const field = timeline.locator("textarea");
+      await pane.locator("[data-timeline-recent]").click();
+      const bucket = pane.getByRole("button", { name: /^(Comments|コメント) 55$/ });
+      const back = pane.locator("[data-timeline-restore]");
+      const jump = async () => {
+        await bucket.press("Enter");
+        await expect(timeline.locator("[part~=comment]").first()).toContainText("History 0");
+        await expect(back).toBeVisible();
+      };
+      await jump();
+      // A wheel event from the test runner could arrive after the alignment
+      // frame. Scroll the real pane in the microtask that observes Back hiding.
+      const positions = await back.evaluate((button: HTMLButtonElement) => new Promise<number[]>(resolve => {
+        const pane = button.closest("aside")!;
+        const observer = new MutationObserver(() => {
+          if (!button.hidden) return;
+          observer.disconnect();
+          const start = pane.scrollTop;
+          pane.scrollBy({ top: 160, behavior: "instant" });
+          const samples = [start, pane.scrollTop];
+          const sample = () => {
+            samples.push(pane.scrollTop);
+            if (samples.length < 8) requestAnimationFrame(sample);
+            else resolve(samples);
+          };
+          requestAnimationFrame(sample);
+        });
+        observer.observe(button, { attributes: true, attributeFilter: ["hidden"] });
+        button.focus();
+        button.click();
+      }));
+      expect(positions[1]! - positions[0]!).toBeGreaterThan(100);
+      expect(positions.slice(2)).toEqual(Array(6).fill(positions[1]));
+      await expect(bucket).toBeFocused();
+
+      await jump();
+      const anchor = "**/timeline?*anchorId=*";
+      await page.route(anchor, async route => {
+        const response = await route.fetch();
+        await gate;
+        await route.fulfill({ response });
+      }, { times: 1 });
+      const pending = page.waitForRequest(anchor);
+      await back.press("Enter");
+      await pending;
+      await field.fill("下書き");
+      await field.dispatchEvent("compositionstart", { data: "" });
+      await field.evaluate((el: HTMLTextAreaElement) => {
+        el.setRangeText("変換中", 3, 3, "select");
+        el.dispatchEvent(new InputEvent("input", {
+          data: "変換中", inputType: "insertCompositionText", isComposing: true, bubbles: true,
+        }));
+      });
+      release();
+      await expect(back).toBeHidden();
+      await expect(pane.locator("[data-discussion=comments]")).toHaveAttribute("aria-pressed", "true");
+      await field.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+      await expect(field).toBeFocused();
+      await expect(field).toHaveValue("下書き変換中");
+      expect(await field.evaluate((el: HTMLTextAreaElement) => [el.selectionStart, el.selectionEnd])).toEqual([3, 6]);
+      await field.dispatchEvent("compositionend", { data: "変換中" });
+    } finally { release(); await server.close(); }
+  });
+}

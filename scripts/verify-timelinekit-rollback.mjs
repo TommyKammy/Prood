@@ -50,6 +50,7 @@ function inspect(root) {
       ", tarball: file:packages/vendor/" + pkg.tarball));
     const manifest = read(join(installed, name, "package.json"));
     assert.equal(manifest.version, version);
+    assert.equal(manifest.license, "MIT");
     const verifyExport = value => {
       if (typeof value === "string") readFileSync(join(installed, name, value));
       else Object.values(value).forEach(verifyExport);
@@ -66,14 +67,15 @@ function inspect(root) {
   }
   return {
     version, server: join(root, "apps/server/dist/index.js"),
-    chunks, lazy,
+    chunks, lazy, dist: join(web, "dist"),
   };
 }
 
 const old = inspect(realpathSync(previousPath));
 const current = inspect(resolve(import.meta.dirname, ".."));
-assert.equal(old.version, "0.4.0");
-assert.match(current.version, /^0\.5\.0(?:-|$)/);
+assert.ok(["0.4.0", "0.5.0-rc.1", "0.5.0"].includes(old.version));
+assert.equal(current.version, "0.5.1");
+const legacy = old.version === "0.4.0";
 assert.equal(current.lazy.size, 3, "Expected separate history, navigation and bookmark entries");
 assert.notEqual(old.version, current.version);
 const probe = createServer();
@@ -97,10 +99,12 @@ const messages = ["更新前の投稿", "更新後の投稿", "切戻し後の�
 let browser, created = false, workspace, project, task, savedTarget;
 
 async function exercise(build, step, token) {
-  const enableHistory = step === messages.length - 1;
+  // Start with default flags, then exercise the same saved bookmark on both 0.5 builds.
+  const supportsBookmarks = step > 0 && (build === current || !legacy);
+  const enableHistory = supportsBookmarks && step >= 2;
   const child = spawn(process.execPath, [build.server], {
     cwd: dir, stdio: ["ignore", "pipe", "inherit"],
-    env: build === current ? {
+    env: supportsBookmarks ? {
       ...env, PROOD_TIMELINE_BOOKMARK: "1", PROOD_TIMELINE_NAVIGATION: "1",
       ...(enableHistory && { PROOD_TIMELINE_NEWER: "1", PROOD_TIMELINE_SUMMARY: "1" }),
     } : env,
@@ -121,7 +125,16 @@ async function exercise(build, step, token) {
     let schemaVersion;
     try {
       schemaVersion = (await db.getAppliedMigrationVersions()).at(-1);
-      assert.equal(schemaVersion, step === 0 ? 58 : 59);
+      assert.equal(schemaVersion, step === 0 && legacy ? 58 : 59);
+      // Check the saved row even during v0.4.0, which has no bookmark API.
+      if (schemaVersion === 59) {
+        const rows = await db.kysely.selectFrom("task_timeline_bookmarks")
+          .select(["workspace_id", "task_id", "comment_id", "projection_version", "revision"]).execute();
+        assert.deepEqual(rows, step < 2 ? [] : [{
+          workspace_id: workspace, task_id: task, comment_id: savedTarget.entryId,
+          projection_version: savedTarget.projectionVersion, revision: 1,
+        }]);
+      }
     } finally { await db.close(); }
     page = await browser.newPage();
     const errors = [];
@@ -163,7 +176,21 @@ async function exercise(build, step, token) {
 
     const loaded = new Map();
     const bookmarkTraffic = [];
+    const scripts = [];
+    let verifiedScripts = 0;
+    const verifyScripts = async () => {
+      for (const response of scripts.splice(0)) {
+        const path = new URL(response.url()).pathname;
+        assert.match(path, /^\/(assets|chunks)\/[\w-]+\.js$/);
+        if (!supportsBookmarks) assert.doesNotMatch(path, /\/bookmark-/);
+        assert.equal(hash(await response.body()), hash(readFileSync(join(build.dist, path))), path);
+        verifiedScripts++;
+      }
+    };
     for (const client of [page, viewer]) {
+      client.on("response", response => {
+        if (response.request().resourceType() === "script") scripts.push(response);
+      });
       client.on("request", request => {
         if (request.url().startsWith(timelinePath + "/bookmark?")) bookmarkTraffic.push(request.method());
       });
@@ -224,25 +251,36 @@ async function exercise(build, step, token) {
     if (step === 1) {
       await timeline.getByRole("button", { name: /Bookmark here|ここにしおり/ }).first().click();
       await expect(page.locator("[data-timeline-bookmark]")).toContainText(/Saved|保存しました/);
-    } else if (build === old) {
-      await expect(page.locator("[data-timeline-bookmark]")).toHaveCount(0);
+    } else if (!supportsBookmarks) {
+      const bar = page.locator("[data-timeline-bookmark]");
+      if (legacy) await expect(bar).toHaveCount(0);
+      else await expect(bar).toBeHidden();
     }
     await field.fill(messages[step]);
     await timeline.locator("[part~=submit-button]").click();
     await expect(field).toHaveValue("");
     await expect(timeline.getByText(messages[step], { exact: true })).toHaveCount(1);
     await expect(timeline.locator("[part~=comment]")).toHaveCount(step + 1);
+    await verifyScripts();
     await page.reload();
     await expect(field).toBeVisible();
     await openTask(viewer);
     const readOnly = viewer.locator("aside[data-task-pane] timeline-kit");
+    const result = await viewer.request.get(timelinePath + scope);
+    assert.equal(result.status(), 200);
+    const comment = (await result.json()).page.entries.find(entry => entry.family === "comment");
+    assert.ok(comment?.id);
+    const deniedEdit = await viewer.request.patch(origin + "/api/v1/tasks/" + task + "/comments/" + comment.id + scope, {
+      headers: { origin }, data: { body: "Viewer edit", expectedVersion: comment.projectionVersion },
+    });
+    assert.equal(deniedEdit.status(), 403);
     for (const feed of [timeline, readOnly]) {
       await expect(feed.locator("[part~=comment]")).toHaveCount(step + 1);
       for (const body of messages.slice(0, step + 1))
         await expect(feed.getByText(body, { exact: true })).toHaveCount(1);
     }
     await expect(readOnly.locator("textarea, [part~=submit-button], [part~=entry-action]")).toHaveCount(0);
-    if (build === current) {
+    if (supportsBookmarks) {
       const readBookmark = async client => {
         const response = await client.request.get(timelinePath + "/bookmark" + scope);
         assert.equal(response.status(), 200);
@@ -250,18 +288,21 @@ async function exercise(build, step, token) {
       };
       const owner = await readBookmark(page);
       assert.equal(owner.revision, 1);
-      assert.ok(owner.target?.entryId);
-      if (step === 1) savedTarget = owner.target;
-      else assert.deepEqual(owner.target, savedTarget);
+      if (step === 1) {
+        assert.ok(owner.target?.entryId);
+        savedTarget = owner.target;
+      } else assert.deepEqual(owner.target, savedTarget);
       const reader = await readBookmark(viewer);
       assert.equal(reader.revision, 0);
       assert.equal(reader.target, null);
     }
-    assert.deepEqual(bookmarkTraffic, build === old ? [] : step === 1 ? ["GET", "PUT"] : ["GET"]);
+    assert.deepEqual(bookmarkTraffic, step === 1 ? ["GET", "PUT"] : enableHistory ? ["GET"] : []);
+    await verifyScripts();
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ driver, step, schemaVersion, version: build.version, loaded: [...loaded.keys()],
-      bookmarkTraffic, bookmarkIsolationChecked: build === current, bookmarkRestored: enableHistory,
-      historyEnabled: enableHistory, reloaded: true, viewerPostStatus: denied.status(), readerChecked: true,
+    console.log(JSON.stringify({ driver, step, schemaVersion, version: build.version, verifiedScripts, loaded: [...loaded.keys()],
+      bookmarkTraffic, bookmarkIsolationChecked: supportsBookmarks, bookmarkRestored: enableHistory,
+      historyEnabled: enableHistory, reloaded: true, viewerPostStatus: denied.status(), viewerEditStatus: deniedEdit.status(),
+      readerChecked: true,
       previousComments: step, posted: true, verifiedComments: step + 1, browser: browser.version() }));
   } finally {
     clearTimeout(timeout);

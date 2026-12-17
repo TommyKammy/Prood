@@ -127,7 +127,7 @@ function contrastRatio(
 }
 
 test("Stage 3.5 — TaskPane <timeline-kit>: strict CSP, permissions, edit/delete, expectedVersion conflict, keyboard, and WCAG AA contrast", async ({
-  browser,
+  browser, browserName,
 }) => {
   test.setTimeout(120_000);
   server = await startE2EServer();
@@ -366,7 +366,8 @@ test("Stage 3.5 — TaskPane <timeline-kit>: strict CSP, permissions, edit/delet
       .first();
     // Focus the button right before Edit ("Show less"), then press Tab so browser enters keyboard modality (:focus-visible).
     await timelineA.locator("button").filter({ hasText: /Show less/i }).first().focus();
-    await pageA.keyboard.press("Tab");
+    // macOS WebKit uses Option+Tab to include buttons in keyboard navigation.
+    await pageA.keyboard.press(browserName === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab");
     await expect(editBtn).toBeFocused();
     const hasFocusOutline = await editBtn.evaluate((btn) => {
       const style = getComputedStyle(btn);
