@@ -388,3 +388,30 @@ test("retrying the initial tab read restores defaults and respects explicit dest
     await expect(page).toHaveURL(target => target.searchParams.get("viewTab") === created.data.tab.id);
   } finally { await server.close(); }
 });
+
+test("explicitly selecting the initial list wins over a late default board", async ({ page }) => {
+  const { server, jar, path, url } = await setup(page);
+  const requested = gate(), release = gate();
+  try {
+    const saved = await api(server.baseURL, path, {
+      jar, method: "POST", json: { name: "Default board", viewKind: "board", isDefault: true },
+    });
+    expect(saved.status).toBe(201);
+    await page.route("**/views", async route => {
+      requested.release();
+      await release.waiting;
+      await route.continue();
+    });
+    await page.goto(url);
+    await requested.waiting;
+    const list = tab(page, "list");
+    await expect(list).toHaveAttribute("aria-selected", "true");
+    await list.click();
+    release.release();
+    await expect(page.locator("[data-tab-revision]")).toBeVisible();
+    await expect(page.locator("[data-custom-view-tab]")).toHaveText("Default board");
+    await expect(list).toHaveAttribute("aria-selected", "true", { timeout: 3000 });
+    await expect(page.locator("[data-list-toolbar]")).toBeVisible();
+    await expect(page).toHaveURL(target => target.searchParams.get("view") === "list");
+  } finally { release.release(); await server.close(); }
+});

@@ -4389,7 +4389,12 @@ export class ShellWorkspaceRuntime {
   }
 
   private selectBuiltinView(kind: BuiltinProjectTabView): void {
-    if (this.activeView === kind && this.activeCustomViewTabId === null) return;
+    // The list may still be a placeholder while the default is loading.
+    // Selecting it explicitly takes precedence even if the view does not change.
+    if (this.activeView === kind && this.activeCustomViewTabId === null) {
+      this.allowDefaultViewTab = false;
+      return;
+    }
     if (this.deferMyTaskLeave(() => this.selectBuiltinView(kind))) return;
     if (kind === "board" && this.activeView === "board" && this.activeCustomViewTabId) {
       // Leaving a saved board explicitly must not transfer its private conditions.
