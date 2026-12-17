@@ -544,12 +544,16 @@ export function createTaskTimelineView(
   let binding: ReturnType<typeof bindHostNavigation<boolean>> | undefined;
   let controls: ReturnType<typeof mountBookmarkControls> | undefined;
   const commentsMode = () => timelineEl.hasAttribute("data-comments-only");
+  // A delayed module must not turn a previous click into a new navigation
+  // after the user has moved on to the composer or another control.
+  const moved = (from: Element | null) => document.activeElement !== from && document.activeElement !== document.body;
   const revealEntry: TimelineNavigation["revealEntry"] = async (target, opts) => {
     const { signal } = connection;
     const comments = commentsMode();
     if (provider.navigation && !binding && originComments === undefined) {
+      const from = document.activeElement;
       const module = await import("@timelinekit/element/navigation").catch(() => null);
-      if (signal.aborted || opts?.signal?.aborted) return { status: "cancelled" };
+      if (signal.aborted || opts?.signal?.aborted || moved(from)) return { status: "cancelled" };
       if (!module) return { status: "failed" };
       binding ??= module.bindHostNavigation(timelineEl, {
         signal, getMode: commentsMode, modeFor: () => false,
@@ -572,6 +576,7 @@ export function createTaskTimelineView(
     navigationStatus.textContent = "";
     try {
       if (!controls) {
+        const from = document.activeElement;
         const { mountTaskBookmark } = await import("./bookmark.js");
         if (signal.aborted || controls || !provider.bookmark ||
             timelineEl.submissionController?.getState().accessVersion !== accessVersion) return;
@@ -584,6 +589,7 @@ export function createTaskTimelineView(
           hideBookmarks();
         });
         resume.hidden = true;
+        if (!target && moved(from)) return;
         if (focused) controls.resume.focus({ preventScroll: true });
       }
       if (target) await controls.save(target);

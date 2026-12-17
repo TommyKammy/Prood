@@ -479,6 +479,51 @@ const saveName = /Bookmark here|ここにしおり/;
 const resumeName = /Resume bookmark|しおりから再開/;
 const removeName = /Remove bookmark|しおりを外す/;
 
+test("leaving the resume button while its module loads does not reopen history", async ({ page }) => {
+  const server = await startE2EServer({ timelineHistory: { newer: true, summary: true, navigation: true, bookmark: true } });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  try {
+    const { open, post } = await setup(server);
+    await post("First bookmark");
+    await open(page, ADMIN_EMAIL, ADMIN_PASSWORD);
+    const tools = page.locator("[data-timeline-bookmark]");
+    const resume = tools.getByRole("button", { name: resumeName });
+    const draft = page.locator("aside[data-task-pane] timeline-kit textarea");
+    const reads: string[] = [];
+    page.on("request", r => { if (r.url().includes("/timeline/bookmark")) reads.push(r.method()); });
+    await page.route("**/bookmark-*.js", async route => { await gate; await route.continue(); });
+    const chunk = page.waitForRequest("**/bookmark-*.js");
+    await resume.press("Enter");
+    await chunk;
+    await draft.fill("Continue typing");
+    release();
+    await expect(tools.getByRole("button", { name: removeName })).toBeVisible();
+    await expect(draft).toBeFocused();
+    expect(reads).toEqual([]);
+    await resume.press("Enter");
+    await expect(tools).toContainText(/No bookmark|しおりはありません/);
+    expect(reads).toEqual(["GET"]);
+
+    // The second import is also a cancellation boundary, after the store GET.
+    await page.getByRole("button", { name: saveName }).first().click();
+    await expect(tools).toContainText(/Saved|保存しました/);
+    const navigation = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/navigation-*.js", async route => { await navigation; await route.continue(); });
+    const moduleRequest = page.waitForRequest("**/navigation-*.js");
+    await resume.press("Enter");
+    await moduleRequest;
+    await draft.fill("Still typing");
+    release();
+    await expect(tools.locator("output")).toBeEmpty();
+    await expect(draft).toBeFocused();
+    await expect(draft).toHaveValue("Still typing");
+    await expect(page.locator("[data-timeline-restore]")).toBeHidden();
+    await resume.press("Enter");
+    await expect(tools).toContainText(/Resumed|再開しました/);
+  } finally { release(); await server.close(); }
+});
+
 test("personal bookmark on another author's comment survives reload, respects a downgrade and clears on revocation", async ({ page }) => {
   const server = await startE2EServer({ timelineHistory: { newer: true, summary: true, navigation: true, bookmark: true } });
   try {
