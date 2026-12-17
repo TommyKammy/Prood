@@ -537,12 +537,12 @@ describe(`stage2 15 project dashboard (${targetDb})`, () => {
 
     const upgrade = await db.migrate();
     expect(upgrade).toEqual({
-      appliedVersions: [14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58],
-      currentVersion: 58,
+      appliedVersions: [14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59],
+      currentVersion: 59,
     });
     expect(
       (await db.getAppliedMigrationVersions()).slice(-1)[0],
-    ).toBe(58);
+    ).toBe(59);
 
     const verified = await db.uow.run(async (repos) => ({
       workspace: await repos.workspaces.findById(workspaceId),
@@ -583,7 +583,7 @@ describe(`stage2 15 project dashboard (${targetDb})`, () => {
     ).rejects.toThrow();
 
     const reRun = await db.migrate();
-    expect(reRun).toEqual({ appliedVersions: [], currentVersion: 58 });
+    expect(reRun).toEqual({ appliedVersions: [], currentVersion: 59 });
   });
 
   it("returns summary counts that match every 15a drill-down list exactly", async () => {

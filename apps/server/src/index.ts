@@ -1651,6 +1651,8 @@ export async function startNodeServer(): Promise<void> {
       timelineHistory: {
         newer: process.env.PROOD_TIMELINE_NEWER === "1",
         summary: process.env.PROOD_TIMELINE_SUMMARY === "1",
+        navigation: process.env.PROOD_TIMELINE_NAVIGATION === "1",
+        bookmark: process.env.PROOD_TIMELINE_BOOKMARK === "1",
       },
       operatorConsole: operatorConsoleUrl,
       ...(draflowPublication ? { draflowPublication } : {}),

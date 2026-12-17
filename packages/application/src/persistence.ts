@@ -2592,7 +2592,22 @@ export interface TimelineCommentSubmissionRecord {
   readonly createdAt: string;
 }
 
+interface TaskBookmarkKey {
+  workspaceId: WorkspaceId;
+  taskId: TaskPublicId;
+  userId: UserId;
+}
+interface TaskBookmarkRecord {
+  commentId: string | null;
+  projectionVersion: number | null;
+  revision: number;
+  operationId: string;
+}
+
 export interface TaskTimelineRepository {
+  bookmarkCommentVersion(key: TaskBookmarkKey, id: string, lock: boolean): Promise<number | null>;
+  readBookmark(key: TaskBookmarkKey): Promise<TaskBookmarkRecord | null>;
+  writeBookmark(key: TaskBookmarkKey, next: TaskBookmarkRecord): Promise<boolean>;
   deletedVersions(taskId: TaskPublicId): Promise<Pick<TaskCommentRecord, "id" | "version">[]>;
   summarize(input: {
     workspaceId: WorkspaceId;

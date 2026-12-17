@@ -97,7 +97,7 @@ export interface RealtimeAppOptions {
 }
 
 export interface AppDeps {
-  timelineHistory?: { newer: boolean; summary: boolean };
+  timelineHistory?: { newer: boolean; summary: boolean; navigation?: boolean; bookmark?: boolean };
   operatorConsole?: string;
   clock: Clock;
   dbHealth: DatabaseHealthPort;

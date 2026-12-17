@@ -15,7 +15,7 @@
   "dependencies": {
     "@prood/contracts": "workspace:*",
     "@prood/domain": "workspace:*",
-    "@timelinekit/core": "file:../../vendor/timelinekit-core-0.4.0.tgz",
-    "@timelinekit/element": "file:../../vendor/timelinekit-element-0.4.0.tgz"
+    "@timelinekit/core": "file:../../vendor/timelinekit-core-0.5.0-m4.bd8c095.tgz",
+    "@timelinekit/element": "file:../../vendor/timelinekit-element-0.5.0-m4.bd8c095.tgz"
   }
 }

@@ -134,6 +134,13 @@ export interface TaskTimelineSummaryResponse {
   summary: import("@timelinekit/core/controller/history").ActivitySummary;
 }
 
+export interface TaskBookmarkChange {
+  accessVersion: string;
+  operationId: string;
+  expectedRevision: number;
+  target: { entryId: string; projectionVersion: number } | null;
+}
+
 export interface TaskTimelineListResponse {
   /** Present only on the negotiated newer endpoint. */
   hasNewer?: boolean;

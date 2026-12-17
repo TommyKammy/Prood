@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { gzipSync } from "node:zlib";
+import { brotliCompressSync, gzipSync } from "node:zlib";
 import { expect, test, type Page } from "@playwright/test";
 import type { MeResponse, MyTasksResponse } from "@prood/contracts";
 import {
@@ -41,7 +41,10 @@ test.skip(
 );
 test.use({ channel: "chrome" });
 const historyEnabled = process.env.PROOD_TIMELINE_HISTORY === "1";
-const timelineHistory = { newer: historyEnabled, summary: historyEnabled };
+const bookmark = process.env.PROOD_TIMELINE_BOOKMARK === "1";
+const navigation = process.env.PROOD_TIMELINE_NAVIGATION === "1";
+const timelineHistory = { newer: historyEnabled, summary: historyEnabled, navigation, bookmark };
+const brotli = new Map<string, number>();
 test("TimelineKit distribution comparison", async ({ browser }) => {
   const server = await startE2EServer({ timelineHistory });
   try {
@@ -71,7 +74,7 @@ test("TimelineKit distribution comparison", async ({ browser }) => {
         });
       };
       const snapshot = async () => {
-        const result = { js: 0, css: 0, jsGzip: 0, cssGzip: 0, requests: requests.length };
+        const result = { brotli: 0, js: 0, css: 0, jsGzip: 0, cssGzip: 0, requests: requests.length };
         for (const path of new Set(requests)) {
           if (!/^\/(assets|chunks)\/[\w-]+\.(js|css)$/.test(path)) throw Error("Unexpected asset " + path);
           const bytes = readFileSync("apps/web/dist" + path);
@@ -82,6 +85,8 @@ test("TimelineKit distribution comparison", async ({ browser }) => {
             hashes[path] = hash(await response.body());
             expect(hashes[path]).toBe(hash(bytes));
           }
+          if (!brotli.has(path)) brotli.set(path, brotliCompressSync(bytes).length);
+          result.brotli += brotli.get(path)!;
           const css = path.endsWith(".css");
           result[css ? "css" : "js"] += bytes.length;
           result[css ? "cssGzip" : "jsGzip"] += gzipSync(bytes).length;
@@ -126,8 +131,23 @@ test("TimelineKit distribution comparison", async ({ browser }) => {
       }
       const expanded = await snapshot();
       expect(expanded.jsGzip - comments.jsGzip).toBeLessThanOrEqual(4096);
+      expect(reads).not.toContain("bookmark");
+      expect(requests.some(path => path.includes("/bookmark-"))).toBe(false);
+      const kit = page.locator("aside[data-task-pane] timeline-kit");
+      const tools = page.locator("[data-timeline-bookmark]");
+      if (bookmark) {
+        await kit.getByRole("button", { name: /Bookmark here|ここにしおり/ }).first().click();
+        await expect(tools).toContainText(/Saved|保存しました/);
+        await tools.getByRole("button", { name: /Resume bookmark|しおりから再開/ }).click();
+        await expect(tools).toContainText(/Resumed|再開しました/);
+        await tools.getByRole("button", { name: /Remove bookmark|しおりを外す/ }).click();
+        await expect(tools).toContainText(/Removed|解除しました/);
+        expect(reads.filter(read => read === "bookmark")).toHaveLength(4);
+      } else await expect(tools).toBeHidden();
+      const personal = await snapshot();
+      expect(personal.jsGzip - expanded.jsGzip).toBeLessThanOrEqual(4096);
       console.log("TKMEASURE", JSON.stringify({
-        version: browser.version(), trial, ms, reads, shell, list, search, comments, expanded, hashes: { ...shellHashes, ...hashes },
+        version: browser.version(), trial, ms, reads, shell, list, search, comments, expanded, personal, hashes: { ...shellHashes, ...hashes },
       }));
       await page.close();
     }
@@ -296,6 +316,63 @@ test("indexed timeline length and focus", async ({ page, browser }) => {
           }, id(0));
           if (i >= 5) runs.push({ index: 7, ms, reads: reads - before });
         }
+      }
+      if (bookmark) {
+        const endpoint = "/api/v1/tasks/" + task.id + "/timeline/bookmark?workspaceId=" + ws.id;
+        const key = { workspaceId: ws.id, taskId: task.id, userId: me };
+        const tools = page.locator("[data-timeline-bookmark]");
+        const p95 = (samples: number[]) => samples.slice(5).sort((a, b) => a - b)[28]!;
+        const metrics = [];
+        for (const entryId of anchors) {
+          const write: number[] = [], clear: number[] = [], resume: number[] = [];
+          const lookups: number[] = [], originals: number[] = [];
+          for (let i = 0; i < 35; i++) {
+            const previous = await server.db.uow.run(repo => repo.taskTimeline.readBookmark(key));
+            const commit = async (remove: boolean) => {
+              const start = performance.now();
+              const ok = await server.db.uow.run(repo => repo.taskTimeline.writeBookmark(key, {
+                operationId: crypto.randomUUID(),
+                revision: (previous?.revision ?? 0) + (remove ? 2 : 1),
+                commentId: remove ? null : entryId, projectionVersion: remove ? null : 1,
+              }));
+              (remove ? clear : write).push(performance.now() - start);
+              expect(ok).toBe(true);
+            };
+            await commit(false);
+            const before = reads;
+            const sample = await tools.evaluate(async (node, endpoint) => {
+              performance.clearResourceTimings();
+              const t = performance.now();
+              const elapsed = await new Promise<number>(resolve => {
+                const observer = new MutationObserver(() => {
+                  if (!/Resumed|再開しました/.test(node.textContent ?? "")) return;
+                  observer.disconnect();
+                  resolve(performance.now() - t);
+                });
+                observer.observe(node, { childList: true, subtree: true });
+                node.querySelector("button:not([hidden])")!.dispatchEvent(new MouseEvent("click"));
+              });
+              const requests = performance.getEntriesByType("resource")
+                .filter(r => r.name.includes("/timeline"));
+              return { elapsed, lookup: requests.find(r => r.name.endsWith(endpoint))?.duration,
+                original: requests.find(r => r.name.includes("anchorId="))?.duration };
+            }, endpoint);
+            expect(reads - before).toBe(2);
+            expect(sample.lookup).toBeDefined();
+            expect(sample.original).toBeDefined();
+            resume.push(sample.elapsed);
+            lookups.push(sample.lookup!);
+            originals.push(sample.original!);
+            await commit(true);
+          }
+          metrics.push({ write: p95(write), clear: p95(clear), resume: p95(resume),
+            lookup: p95(lookups), original: p95(originals) });
+        }
+        const query = server.db.kysely.selectFrom("task_timeline_bookmarks").selectAll()
+          .where("workspace_id", "=", ws.id).where("task_id", "=", task.id).where("user_id", "=", me).compile();
+        const explain = server.driver === "sqlite" ? "EXPLAIN QUERY PLAN " : "EXPLAIN (ANALYZE, BUFFERS) ";
+        const plan = (await server.db.kysely.executeQuery({ ...query, sql: explain + query.sql })).rows;
+        console.log("TKBOOK", JSON.stringify({ size, metrics, plan }));
       }
       console.log(
         "M4BENCH",

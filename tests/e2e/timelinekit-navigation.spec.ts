@@ -226,39 +226,41 @@ test("recent activity opens the nearest window, preserves the draft and restores
   }
 });
 
-test("keyboard navigation to the first activity preserves the comment selection on a narrow screen", async ({ page }) => {
-  const server = await startE2EServer({ timelineHistory: { newer: true, summary: true } });
-  try {
-    const { post, open } = await setup(server);
-    await post("First comment");
-    await post("Current comment");
-    await page.setViewportSize({ width: 390, height: 844 });
-    await open(page, ADMIN_EMAIL, ADMIN_PASSWORD);
-    const timeline = page.locator("aside[data-task-pane] timeline-kit");
-    const input = timeline.locator("textarea");
-    const draft = "確認 @" + MEMBER_EMAIL + " 追記";
-    await input.fill(draft);
-    await input.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(3, el.value.length - 3));
-    const recent = page.locator("[data-timeline-recent]");
-    await recent.press("Enter");
-    const panel = page.locator("[data-timeline-summary]");
-    const activity = panel.getByRole("button", { name: /^(Activities|活動) 1$/ });
-    await expect(activity).toBeVisible();
-    expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-    await activity.press("Enter");
-    await expect(timeline.locator("[part~=activity]")).toBeFocused();
-    await expect(page.locator("[data-discussion=activity]")).toHaveAttribute("aria-pressed", "true");
-    await page.locator("[data-timeline-restore]").press("Enter");
-    await expect(timeline.locator("[part~=comment]").first()).toContainText("Current comment");
-    await expect(timeline.locator("select").first()).toHaveValue("comment.created");
-    await expect(input).toHaveValue(draft);
-    expect(await input.evaluate((el: HTMLTextAreaElement) => [el.selectionStart, el.selectionEnd]))
-      .toEqual([3, draft.length - 3]);
-    await expect(activity).toBeFocused();
-    await page.keyboard.press("Escape");
-    await expect(recent).toBeFocused();
-  } finally { await server.close(); }
-});
+for (const navigation of [false, true]) {
+  test("keyboard navigation to the first activity preserves the comment selection on a narrow screen, helper=" + navigation, async ({ page }) => {
+    const server = await startE2EServer({ timelineHistory: { newer: true, summary: true, navigation, bookmark: navigation } });
+    try {
+      const { post, open } = await setup(server);
+      await post("First comment");
+      await post("Current comment");
+      await page.setViewportSize({ width: 390, height: 844 });
+      await open(page, ADMIN_EMAIL, ADMIN_PASSWORD);
+      const timeline = page.locator("aside[data-task-pane] timeline-kit");
+      const input = timeline.locator("textarea");
+      const draft = "確認 @" + MEMBER_EMAIL + " 追記";
+      await input.fill(draft);
+      await input.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(3, el.value.length - 3));
+      const recent = page.locator("[data-timeline-recent]");
+      await recent.press("Enter");
+      const panel = page.locator("[data-timeline-summary]");
+      const activity = panel.getByRole("button", { name: /^(Activities|活動) 1$/ });
+      await expect(activity).toBeVisible();
+      expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+      await activity.press("Enter");
+      await expect(timeline.locator("[part~=activity]")).toBeFocused();
+      await expect(page.locator("[data-discussion=activity]")).toHaveAttribute("aria-pressed", "true");
+      await page.locator("[data-timeline-restore]").press("Enter");
+      await expect(timeline.locator("[part~=comment]").first()).toContainText("Current comment");
+      await expect(timeline.locator("select").first()).toHaveValue("comment.created");
+      await expect(input).toHaveValue(draft);
+      expect(await input.evaluate((el: HTMLTextAreaElement) => [el.selectionStart, el.selectionEnd]))
+        .toEqual([3, draft.length - 3]);
+      await expect(activity).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(recent).toBeFocused();
+    } finally { await server.close(); }
+  });
+}
 
 test("history rejects a different workspace and discards a late summary on tab change", async ({ page }) => {
   const server = await startE2EServer({ timelineHistory: { newer: true, summary: true } });
@@ -472,3 +474,192 @@ for (const stopSummary of [false, true]) {
     } finally { await server.close(); }
   });
 }
+
+const saveName = /Bookmark here|ここにしおり/;
+const resumeName = /Resume bookmark|しおりから再開/;
+const removeName = /Remove bookmark|しおりを外す/;
+
+test("personal bookmark on another author's comment survives reload, respects a downgrade and clears on revocation", async ({ page }) => {
+  const server = await startE2EServer({ timelineHistory: { newer: true, summary: true, navigation: true, bookmark: true } });
+  try {
+    const { jar, ws, path, post, open } = await setup(server);
+    const member = await inviteUser(server, jar, ws.id, MEMBER_EMAIL, "member");
+    const user = (await api<MeResponse>(server.baseURL, "/api/v1/me", { jar: member })).data.user.id;
+    await post("First personal position");
+    for (let i = 1; i < 65; i++) await post("Entry " + i);
+    const reads: string[] = [];
+    page.on("request", r => {
+      if (r.url().includes(path + "/timeline/bookmark")) reads.push(r.method());
+      if (r.url().includes("anchorId=")) reads.push("anchor");
+    });
+    await open(page, MEMBER_EMAIL, USER_PASSWORD);
+    const timeline = page.locator("aside[data-task-pane] timeline-kit");
+    const tools = page.locator("[data-timeline-bookmark]");
+    const first = timeline.locator("[part~=comment]").first();
+    const resume = tools.getByRole("button", { name: resumeName });
+    await expect(first).toContainText("Entry 64");
+    expect(reads).toEqual([]);
+    await page.locator("[data-timeline-recent]").click();
+    await page.getByRole("button", { name: /^(Comments|コメント) 65$/ }).click();
+    await expect(first).toContainText("First personal position");
+    const save = timeline.getByRole("button", { name: saveName }).first();
+    await save.click();
+    await expect(tools).toContainText(/Saved|保存しました/);
+    await expect(save).toBeFocused();
+    expect(reads.slice(-2)).toEqual(["GET", "PUT"]);
+    await page.reload();
+    await expect(first).toContainText("Entry 64");
+    await timeline.locator("textarea").fill("Keep this draft");
+    reads.length = 0;
+    await resume.press("Enter");
+    await expect(tools).toContainText(/Resumed|再開しました/);
+    expect(reads).toEqual(["GET", "anchor"]);
+    await expect(first).toContainText("First personal position");
+    await expect(timeline.locator("[part~=entry]").first()).toBeFocused();
+    await timeline.getByRole("button", { name: /Show newer activity|この後の履歴/ }).click();
+    await expect(first).toContainText("Entry 49");
+    await page.locator("[data-timeline-restore]").click();
+    await expect(first).toContainText("Entry 64");
+    await expect(timeline.locator("textarea")).toHaveValue("Keep this draft");
+    await expect(page.locator("[data-discussion=comments]")).toHaveAttribute("aria-pressed", "true");
+    const membership = "/api/v1/workspaces/" + ws.id + "/members/" + user;
+    expect((await api(server.baseURL, membership, { method: "PATCH", jar, json: { role: "viewer" } })).status).toBe(200);
+    await expect(page.locator("[data-task-pane-viewer]")).toBeVisible();
+    await page.reload();
+    await expect(resume).toBeVisible();
+    await expect(save).toHaveCount(0);
+    await resume.click();
+    await expect(first).toContainText("First personal position");
+    await expect(tools.getByRole("button", { name: removeName })).toHaveCount(0);
+    expect((await api(server.baseURL, membership + "/disable", { method: "POST", jar, json: {} })).status).toBe(200);
+    await expect(first).toHaveCount(0);
+    await expect(resume).toBeHidden();
+  } finally { await server.close(); }
+});
+
+test("bookmark alone supports an ambiguous update, retry, editing, return and removal", async ({ page }) => {
+  const server = await startE2EServer({ timelineHistory: { newer: false, summary: false, bookmark: true } });
+  try {
+    const { jar, path, post, open } = await setup(server);
+    const id = await post("Original");
+    await open(page, ADMIN_EMAIL, ADMIN_PASSWORD);
+    const tools = page.locator("[data-timeline-bookmark]");
+    const updates: string[] = [];
+    await page.route("**/timeline/bookmark?*", async route => {
+      if (route.request().method() === "PUT") {
+        updates.push(route.request().postData()!);
+        if (updates.length === 1) {
+          expect((await route.fetch()).status()).toBe(200);
+          return route.abort();
+        }
+      }
+      await route.continue();
+    });
+    await page.getByRole("button", { name: saveName }).first().click();
+    await tools.getByRole("button", { name: /Check update|保存結果を確認/ }).click();
+    await expect(tools).toContainText(/Saved|保存しました/);
+    expect(updates).toHaveLength(2);
+    expect(updates[0]).toBe(updates[1]);
+    await api(server.baseURL, path + "/comments/" + id, {
+      method: "PATCH", jar, json: { expectedVersion: 1, body: "Edited message" },
+    });
+    await page.reload();
+    await tools.getByRole("button", { name: resumeName }).click();
+    await expect(tools).toContainText(/Edited since|編集されました/);
+    await expect(page.locator("timeline-kit [part~=comment]").first()).toContainText("Edited message");
+    await page.locator("[data-timeline-restore]").click();
+    await tools.getByRole("button", { name: removeName }).click();
+    await expect(tools).toContainText(/Removed|解除しました/);
+    await tools.getByRole("button", { name: resumeName }).click();
+    await expect(tools).toContainText(/No bookmark|しおりはありません/);
+    await expect(page.locator("[data-timeline-recent]")).toBeHidden();
+  } finally { await server.close(); }
+});
+
+test("bookmark rejects a changed access version and clears the host and draft", async ({ page }) => {
+  const server = await startE2EServer({ timelineHistory: { newer: false, summary: false, bookmark: true } });
+  try {
+    const { open, post } = await setup(server);
+    await post("Unshared");
+    await open(page, ADMIN_EMAIL, ADMIN_PASSWORD);
+    await page.locator("timeline-kit textarea").fill("Private");
+    await page.route("**/timeline/bookmark?*", async route => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...await response.json(), accessVersion: "changed" } });
+    });
+    await page.getByRole("button", { name: resumeName }).click();
+    await expect(page.locator("timeline-kit [part~=comment], timeline-kit textarea")).toHaveCount(0);
+    await expect(page.locator("[data-timeline-bookmark]")).toBeHidden();
+  } finally { await server.close(); }
+});
+
+test("mixed v0.4 and v0.5 clients keep history and posting without any bookmark traffic", async ({ page }) => {
+  const webDistDir = process.env.PROOD_TIMELINE_M4_WEB;
+  test.skip(!webDistDir, "Requires the other prebuilt client");
+  if (!webDistDir) return;
+  const timelineHistory = { newer: true, summary: true, navigation: true, bookmark: true };
+  const server = await startE2EServer({ webDistDir, timelineHistory });
+  try {
+    const { post, open } = await setup(server);
+    await post("Mixed timeline");
+    const calls: string[] = [];
+    page.on("request", r => {
+      if (/timeline\/bookmark|\/(navigation|bookmark)-.*\.js/.test(r.url())) calls.push(r.url());
+    });
+    await open(page, ADMIN_EMAIL, ADMIN_PASSWORD);
+    const kit = page.locator("aside[data-task-pane] timeline-kit");
+    await expect(kit.locator("[part~=comment]")).toContainText("Mixed timeline");
+    await expect(page.getByRole("button", { name: resumeName })).toHaveCount(0);
+    await expect(kit.getByRole("button", { name: saveName })).toHaveCount(0);
+    await page.locator("[data-timeline-recent]").click();
+    await page.getByRole("button", { name: /^(Comments|コメント) 1$/ }).click();
+    await page.locator("[data-timeline-restore]").click();
+    await kit.locator("textarea").fill("Works across versions");
+    await kit.locator("[part~=submit-button]").click();
+    await expect(kit.getByText("Works across versions", { exact: true })).toBeVisible();
+    expect(calls).toEqual([]);
+  } finally { await server.close(); }
+});
+
+test("stopping bookmark support leaves draft, navigation and posting available", async ({ page }) => {
+  const server = await startE2EServer({ timelineHistory: { newer: true, summary: true, navigation: true, bookmark: true } });
+  try {
+    const { post, open } = await setup(server);
+    await post("Visible");
+    await open(page, ADMIN_EMAIL, ADMIN_PASSWORD);
+    const input = page.locator("timeline-kit textarea");
+    await input.fill("Still here");
+    await page.route("**/timeline/bookmark?*", r => r.fulfill({ status: 501, json: { code: "UNSUPPORTED" } }));
+    await page.getByRole("button", { name: resumeName }).click();
+    await expect(page.locator("[data-timeline-bookmark]")).toBeHidden();
+    await expect(page.getByRole("button", { name: saveName })).toHaveCount(0);
+    await expect(page.locator("[data-timeline-recent]")).toBeVisible();
+    await expect(input).toHaveValue("Still here");
+    await expect(page.locator("timeline-kit [part~=submit-button]")).toBeEnabled();
+  } finally { await server.close(); }
+});
+
+test("bookmark replacement in another tab wins over a stale clear", async ({ page, context }) => {
+  const server = await startE2EServer({ timelineHistory: { newer: true, summary: false, navigation: true, bookmark: true } });
+  try {
+    const { open, post } = await setup(server);
+    await post("Older target");
+    await post("New target");
+    await open(page, ADMIN_EMAIL, ADMIN_PASSWORD);
+    const tools = page.locator("[data-timeline-bookmark]");
+    await page.getByRole("button", { name: saveName }).last().click();
+    await expect(tools).toContainText(/Saved|保存しました/);
+    const other = await context.newPage();
+    await other.goto(page.url());
+    other.once("dialog", dialog => dialog.accept());
+    await other.getByRole("button", { name: saveName }).first().click();
+    await expect(other.locator("[data-timeline-bookmark]")).toContainText(/Saved|保存しました/);
+    await tools.getByRole("button", { name: removeName }).click();
+    await expect(tools).toContainText(/Bookmark changed|しおりが変更/);
+    await tools.getByRole("button", { name: resumeName }).click();
+    await expect(tools).toContainText(/Resumed|再開しました/);
+    const focused = page.locator("timeline-kit [part~=entry]:focus");
+    await expect(focused).toContainText("New target");
+    await other.close();
+  } finally { await server.close(); }
+});

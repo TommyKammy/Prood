@@ -50,12 +50,17 @@ function inspect(root) {
       ", tarball: file:packages/vendor/" + pkg.tarball));
     const manifest = read(join(installed, name, "package.json"));
     assert.equal(manifest.version, version);
+    const verifyExport = value => {
+      if (typeof value === "string") readFileSync(join(installed, name, value));
+      else Object.values(value).forEach(verifyExport);
+    };
+    verifyExport(manifest.exports);
     if (name === "element") assert.equal(manifest.dependencies["@timelinekit/core"], version);
     const paths = outputs.filter(([path, output]) => path.endsWith(".js") &&
       Object.keys(output.inputs).some(input => input.includes(pkg.tarball + "/")));
     assert.ok(paths.length, "Rebuild the web client with " + pkg.tarball);
     for (const [path, output] of paths) {
-      if (output.entryPoint?.endsWith("/element/dist/history.js")) lazy.add(path.slice("dist".length));
+      if (/\/(history|navigation|bookmark)\.js$/.test(output.entryPoint ?? "")) lazy.add(path.slice("dist".length));
       chunks.set(path.slice("dist".length), hash(readFileSync(join(web, path))));
     }
   }
@@ -67,9 +72,9 @@ function inspect(root) {
 
 const old = inspect(realpathSync(previousPath));
 const current = inspect(resolve(import.meta.dirname, ".."));
-assert.equal(old.version, "0.3.0");
-assert.equal(current.version, "0.4.0");
-assert.ok(current.lazy.size, "Expected the v0.4 history entry point in the web build");
+assert.equal(old.version, "0.4.0");
+assert.match(current.version, /^0\.5\.0(?:-|$)/);
+assert.equal(current.lazy.size, 3, "Expected separate history, navigation and bookmark entries");
 assert.notEqual(old.version, current.version);
 const probe = createServer();
 probe.listen(0, "127.0.0.1");
@@ -95,7 +100,10 @@ async function exercise(build, step, token) {
   const enableHistory = step === messages.length - 1;
   const child = spawn(process.execPath, [build.server], {
     cwd: dir, stdio: ["ignore", "pipe", "inherit"],
-    env: enableHistory ? { ...env, PROOD_TIMELINE_NEWER: "1", PROOD_TIMELINE_SUMMARY: "1" } : env,
+    env: build === current ? {
+      ...env, PROOD_TIMELINE_BOOKMARK: "1", PROOD_TIMELINE_NAVIGATION: "1",
+      ...(enableHistory && { PROOD_TIMELINE_NEWER: "1", PROOD_TIMELINE_SUMMARY: "1" }),
+    } : env,
   });
   const exit = once(child, "exit");
   const ready = Promise.withResolvers();
@@ -113,7 +121,7 @@ async function exercise(build, step, token) {
     let schemaVersion;
     try {
       schemaVersion = (await db.getAppliedMigrationVersions()).at(-1);
-      assert.equal(schemaVersion, step === 0 ? 57 : 58);
+      assert.equal(schemaVersion, step === 0 ? 58 : 59);
     } finally { await db.close(); }
     page = await browser.newPage();
     const errors = [];
@@ -182,6 +190,11 @@ async function exercise(build, step, token) {
       await recent.click();
       const bucket = page.getByRole("button", { name: new RegExp("^(Comments|コメント) " + step + "$") });
       await expect(bucket).toBeVisible();
+      const tools = page.locator("[data-timeline-bookmark]");
+      await tools.getByRole("button", { name: /Resume bookmark|しおりから再開/ }).click();
+      await expect(tools).toContainText(/Resumed|再開しました/);
+      await expect(timeline.locator("[part~=comment]").first()).toContainText(messages[0]);
+      await page.locator("[data-timeline-restore]").click();
       for (const path of build.lazy) assert.equal(hash(await loaded.get(path).body()), build.chunks.get(path));
       await bucket.click();
       const first = timeline.locator("[part~=comment]").first();
@@ -194,6 +207,12 @@ async function exercise(build, step, token) {
       await recent.click();
     } else {
       await expect(recent).toBeHidden();
+    }
+    if (step === 1) {
+      await timeline.getByRole("button", { name: /Bookmark here|ここにしおり/ }).first().click();
+      await expect(page.locator("[data-timeline-bookmark]")).toContainText(/Saved|保存しました/);
+    } else if (build === old) {
+      await expect(page.locator("[data-timeline-bookmark]")).toHaveCount(0);
     }
     await field.fill(messages[step]);
     await timeline.locator("[part~=submit-button]").click();
