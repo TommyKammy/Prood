@@ -283,6 +283,32 @@ describe("@prood/web i18n error translation & accessible copy control", () => {
     );
   });
 
+  it("does not reopen timeline sort or move focus after switching projects", async () => {
+    const { captureFocusState, restoreFocusState } = await import("../../apps/web/src/realtime.js");
+    const doc = new Window().document as unknown as Document;
+    vi.stubGlobal("document", doc);
+    const timeline = doc.createElement("section");
+    timeline.dataset.timelineProject = "a";
+    const due = doc.createElement("button");
+    due.dataset.timelineSort = "due";
+    timeline.append(due);
+    doc.body.append(timeline);
+    due.focus();
+    const saved = captureFocusState(doc.body);
+    expect(saved?.timelineSortProject).toBe("a");
+
+    const trigger = doc.createElement("button");
+    trigger.dataset.timelineTool = "sort";
+    trigger.setAttribute("aria-expanded", "false");
+    const open = vi.fn();
+    trigger.addEventListener("click", open);
+    timeline.dataset.timelineProject = "b";
+    timeline.replaceChildren(trigger);
+    restoreFocusState(doc.body, saved);
+    expect(open).not.toHaveBeenCalled();
+    expect(doc.activeElement).not.toBe(trigger);
+  });
+
   it("restores focus after a filtered timeline refresh only within the same project", async () => {
     const { captureFocusState, restoreFocusState } = await import("../../apps/web/src/realtime.js");
     const doc = new Window().document as unknown as Document;

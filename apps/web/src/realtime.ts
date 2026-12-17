@@ -230,6 +230,7 @@ export interface RealtimeControllerOptions {
 
 export interface SavedFocusState {
   timelineBar?: { project: string; index: number };
+  timelineSortProject?: string;
   listMenuTaskId?: string;
   sectionMenuId?: string;
   sidebarPopover?: string;
@@ -307,6 +308,10 @@ export function captureFocusState(root: HTMLElement): SavedFocusState | null {
 
   const saved: SavedFocusState = { selector, selectionStart, selectionEnd, selectionDirection };
   if (tag === "BUTTON") {
+    if (active.hasAttribute("data-timeline-sort")) {
+      const project = active.closest<HTMLElement>("[data-timeline-project]")?.dataset.timelineProject;
+      if (project) saved.timelineSortProject = project;
+    }
     const popup = active.closest<HTMLElement>(".prood-sidebar [popover]");
     if (popup?.id) saved.sidebarPopover = popup.id;
     const header = active.closest("#prood-project-menu:popover-open")?.closest<HTMLElement>("[data-project-header]");
@@ -382,6 +387,14 @@ export function restoreFocusState(
       trigger.focus({ preventScroll: true });
       trigger.click();
     }
+  }
+  // A late SSE snapshot can rebuild the toolbar between opening Sort and
+  // picking an option. Recreate its lazy buttons before restoring the focus.
+  if (state.timelineSortProject) {
+    const timeline = root.querySelector<HTMLElement>("[data-timeline-project]");
+    if (timeline?.dataset.timelineProject !== state.timelineSortProject) return;
+    const trigger = timeline.querySelector<HTMLButtonElement>("[data-timeline-tool=sort]");
+    if (trigger?.getAttribute("aria-expanded") === "false") trigger.click();
   }
   let target = root.querySelector<HTMLElement>(state.selector);
   if (!target && state.timelineBar) {
