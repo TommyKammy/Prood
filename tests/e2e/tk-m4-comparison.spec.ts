@@ -61,7 +61,7 @@ test("TimelineKit distribution comparison", async ({ browser }) => {
       const requests: string[] = [];
       const reads: string[] = [];
       const hashes: Record<string, string> = {};
-      const capture = (page: Page) => {
+      const capture = (page: Page, assets = requests, calls = reads) => {
         page.on("response", response => {
           if (["script", "stylesheet"].includes(response.request().resourceType())) {
             const path = new URL(response.url()).pathname;
@@ -69,13 +69,13 @@ test("TimelineKit distribution comparison", async ({ browser }) => {
           }
         });
         page.on("request", req => {
-          if (["script", "stylesheet"].includes(req.resourceType())) requests.push(new URL(req.url()).pathname);
-          if (req.url().includes("/timeline")) reads.push(new URL(req.url()).pathname.split("/").at(-1)!);
+          if (["script", "stylesheet"].includes(req.resourceType())) assets.push(new URL(req.url()).pathname);
+          if (req.url().includes("/timeline")) calls.push(new URL(req.url()).pathname.split("/").at(-1)!);
         });
       };
-      const snapshot = async () => {
-        const result = { brotli: 0, js: 0, css: 0, jsGzip: 0, cssGzip: 0, requests: requests.length };
-        for (const path of new Set(requests)) {
+      const snapshot = async (paths = requests) => {
+        const result = { brotli: 0, js: 0, css: 0, jsGzip: 0, cssGzip: 0, requests: paths.length };
+        for (const path of new Set(paths)) {
           if (!/^\/(assets|chunks)\/[\w-]+\.(js|css)$/.test(path)) throw Error("Unexpected asset " + path);
           const bytes = readFileSync("apps/web/dist" + path);
           if (!hashes[path]) {
@@ -101,6 +101,8 @@ test("TimelineKit distribution comparison", async ({ browser }) => {
       // The anonymous page has its own request list, cleared before login.
       expect(requests.some(path => path.includes("/history-"))).toBe(false);
       expect(reads).not.toContain("summary");
+      expect(requests.some(path => /\/(bookmark|navigation)-/.test(path))).toBe(false);
+      expect(reads).not.toContain("bookmark");
       await anonymous.close();
       requests.length = 0;
       received.clear();
@@ -135,9 +137,31 @@ test("TimelineKit distribution comparison", async ({ browser }) => {
       expect(requests.some(path => path.includes("/bookmark-"))).toBe(false);
       const kit = page.locator("aside[data-task-pane] timeline-kit");
       const tools = page.locator("[data-timeline-bookmark]");
+      let coldResume;
       if (bookmark) {
         await kit.getByRole("button", { name: /Bookmark here|ここにしおり/ }).first().click();
         await expect(tools).toContainText(/Saved|保存しました/);
+        // Search already imported navigation. Measure a first resume without
+        // search or history on a new page, counting shared chunks only once.
+        const cold = await browser.newPage();
+        const assets: string[] = [], calls: string[] = [];
+        capture(cold, assets, calls);
+        await login(cold, server.baseURL);
+        await cold.goto(url + "&view=list");
+        await cold.locator("[data-task-row=" + task.id + "] [data-list-open-task]").first().click();
+        const bar = cold.locator("[data-timeline-bookmark]");
+        const resume = bar.getByRole("button", { name: /Resume bookmark|しおりから再開/ });
+        await expect(resume).toBeVisible();
+        expect(assets.some(path => /\/(bookmark|navigation)-/.test(path))).toBe(false);
+        expect(calls).not.toContain("bookmark");
+        const before = new Set(assets);
+        await resume.click();
+        await expect(bar).toContainText(/Resumed|再開しました/);
+        expect(calls.filter(call => call === "bookmark")).toHaveLength(1);
+        coldResume = await snapshot(assets.filter(path => !before.has(path)));
+        expect(coldResume.jsGzip).toBeGreaterThan(0);
+        expect(coldResume.jsGzip).toBeLessThanOrEqual(4096);
+        await cold.close();
         await tools.getByRole("button", { name: /Resume bookmark|しおりから再開/ }).click();
         await expect(tools).toContainText(/Resumed|再開しました/);
         await tools.getByRole("button", { name: /Remove bookmark|しおりを外す/ }).click();
@@ -147,7 +171,7 @@ test("TimelineKit distribution comparison", async ({ browser }) => {
       const personal = await snapshot();
       expect(personal.jsGzip - expanded.jsGzip).toBeLessThanOrEqual(4096);
       console.log("TKMEASURE", JSON.stringify({
-        version: browser.version(), trial, ms, reads, shell, list, search, comments, expanded, personal, hashes: { ...shellHashes, ...hashes },
+        version: browser.version(), trial, ms, reads, shell, list, search, comments, expanded, personal, coldResume, hashes: { ...shellHashes, ...hashes },
       }));
       await page.close();
     }
