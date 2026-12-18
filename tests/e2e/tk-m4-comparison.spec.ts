@@ -45,6 +45,57 @@ const bookmark = process.env.PROOD_TIMELINE_BOOKMARK === "1";
 const navigation = process.env.PROOD_TIMELINE_NAVIGATION === "1";
 const timelineHistory = { newer: historyEnabled, summary: historyEnabled, navigation, bookmark };
 const brotli = new Map<string, number>();
+
+// Measure a host-bound return separately from direct SDK moves. CDP counters
+// cover the restore request, mode switch and next-frame scroll alignment.
+async function measureReturn(page: Page, size: number, reads: () => number) {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Performance.enable");
+  const counters = async () => Object.fromEntries(
+    (await cdp.send("Performance.getMetrics")).metrics.map(m => [m.name, m.value]),
+  );
+  const bucket = page.getByRole("button", { name: new RegExp("^(Comments|コメント) " + size + "$") });
+  const back = page.locator("[data-timeline-restore]");
+  const samples: { dom: number; rendered: number; layouts: number; layoutMs: number; styleMs: number }[] = [];
+  try {
+    for (let i = 0; i < 35; i++) {
+      await bucket.evaluate((button: HTMLButtonElement) => { button.focus(); button.click(); });
+      await back.waitFor();
+      const before = reads();
+      const start = await counters();
+      const timing = await back.evaluate(async (button: HTMLButtonElement) => {
+        const t = performance.now();
+        const dom = await new Promise<number>(resolve => {
+          const observer = new MutationObserver(() => {
+            if (!button.hidden) return;
+            observer.disconnect();
+            resolve(performance.now() - t);
+          });
+          observer.observe(button, { attributes: true, attributeFilter: ["hidden"] });
+          button.click();
+        });
+        await new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+        return { dom, rendered: performance.now() - t };
+      });
+      const end = await counters();
+      expect(reads() - before).toBe(1);
+      await expect(bucket).toBeFocused();
+      if (i >= 5) samples.push({
+        ...timing,
+        layouts: end.LayoutCount! - start.LayoutCount!,
+        layoutMs: 1000 * (end.LayoutDuration! - start.LayoutDuration!),
+        styleMs: 1000 * (end.RecalcStyleDuration! - start.RecalcStyleDuration!),
+      });
+    }
+    const p95 = (key: keyof (typeof samples)[number]) =>
+      samples.map(row => row[key]).sort((a, b) => a - b)[28]!;
+    console.log("TKRETURN", JSON.stringify({
+      size, dom: p95("dom"), rendered: p95("rendered"), layouts: p95("layouts"),
+      layoutMs: p95("layoutMs"), styleMs: p95("styleMs"), requests: samples.length,
+    }));
+  } finally { await cdp.detach(); }
+}
+
 test("TimelineKit distribution comparison", async ({ browser }) => {
   const server = await startE2EServer({ timelineHistory });
   try {
@@ -57,34 +108,34 @@ test("TimelineKit distribution comparison", async ({ browser }) => {
         json: { body: i === 0 ? "lavender target" : "ordinary " + i },
       });
     for (let trial = 0; trial < 4; trial++) {
-      const received = new Map<string, import("@playwright/test").Response>();
       const requests: string[] = [];
       const reads: string[] = [];
       const hashes: Record<string, string> = {};
       const capture = (page: Page, assets = requests, calls = reads) => {
+        const received: import("@playwright/test").Response[] = [];
         page.on("response", response => {
-          if (["script", "stylesheet"].includes(response.request().resourceType())) {
-            const path = new URL(response.url()).pathname;
-            received.set(path, response);
-          }
+          if (["script", "stylesheet"].includes(response.request().resourceType())) received.push(response);
         });
         page.on("request", req => {
           if (["script", "stylesheet"].includes(req.resourceType())) assets.push(new URL(req.url()).pathname);
           if (req.url().includes("/timeline")) calls.push(new URL(req.url()).pathname.split("/").at(-1)!);
         });
+        return async () => {
+          expect(received).toHaveLength(assets.length);
+          const hash = (body: Buffer) => createHash("sha256").update(body).digest("hex");
+          for (const response of received) {
+            const path = new URL(response.url()).pathname;
+            expect(path).toMatch(/^\/(assets|chunks)\/[\w-]+\.(js|css)$/);
+            hashes[path] = hash(await response.body());
+            expect(hashes[path], path).toBe(hash(readFileSync("apps/web/dist" + path)));
+          }
+        };
       };
-      const snapshot = async (paths = requests) => {
+      const snapshot = (paths = requests) => {
         const result = { brotli: 0, js: 0, css: 0, jsGzip: 0, cssGzip: 0, requests: paths.length };
         for (const path of new Set(paths)) {
           if (!/^\/(assets|chunks)\/[\w-]+\.(js|css)$/.test(path)) throw Error("Unexpected asset " + path);
           const bytes = readFileSync("apps/web/dist" + path);
-          if (!hashes[path]) {
-            const hash = (body: Buffer) => createHash("sha256").update(body).digest("hex");
-            const response = received.get(path);
-            if (!response) throw Error("Missing response " + path);
-            hashes[path] = hash(await response.body());
-            expect(hashes[path]).toBe(hash(bytes));
-          }
           if (!brotli.has(path)) brotli.set(path, brotliCompressSync(bytes).length);
           result.brotli += brotli.get(path)!;
           const css = path.endsWith(".css");
@@ -94,36 +145,35 @@ test("TimelineKit distribution comparison", async ({ browser }) => {
         return result;
       };
       const anonymous = await browser.newPage();
-      capture(anonymous);
+      const verifyShell = capture(anonymous);
       await anonymous.goto(server.baseURL);
       await anonymous.locator("form input[type=password]").first().waitFor();
-      const shell = await snapshot();
+      const shell = snapshot();
       // The anonymous page has its own request list, cleared before login.
       expect(requests.some(path => path.includes("/history-"))).toBe(false);
       expect(reads).not.toContain("summary");
       expect(requests.some(path => /\/(bookmark|navigation)-/.test(path))).toBe(false);
       expect(reads).not.toContain("bookmark");
+      await verifyShell();
       await anonymous.close();
       requests.length = 0;
-      received.clear();
-      const shellHashes = { ...hashes };
-      for (const key of Object.keys(hashes)) delete hashes[key];
       const page = await browser.newPage();
-      capture(page);
+      const verifyPage = capture(page);
       await login(page, server.baseURL);
       await page.goto(url + "&view=list");
       await expect(page.locator("[data-task-row=" + task.id + "]").first()).toBeVisible();
-      const list = await snapshot();
+      const list = snapshot();
       await page.keyboard.press("Control+k");
       await page.fill("[data-search-input]", "lavender");
       const result = page.locator("[data-detail-match=comment] button").first();
       await result.waitFor();
-      const search = await snapshot();
+      const search = snapshot();
+      expect(requests.some(path => /\/(history|bookmark|navigation)-/.test(path))).toBe(false);
       const time = Date.now();
       await result.click();
       await expect(page.locator("[data-search-hit=comment]")).toContainText("lavender target");
       const ms = Date.now() - time;
-      const comments = await snapshot();
+      const comments = snapshot();
       expect(reads).not.toContain("summary");
       expect(requests.some(path => path.includes("/history-"))).toBe(false);
       if (historyEnabled) {
@@ -131,7 +181,7 @@ test("TimelineKit distribution comparison", async ({ browser }) => {
         await page.getByRole("button", { name: /^(Comments|コメント) 65$/ }).waitFor();
         expect(reads.filter(read => read === "summary")).toHaveLength(1);
       }
-      const expanded = await snapshot();
+      const expanded = snapshot();
       expect(expanded.jsGzip - comments.jsGzip).toBeLessThanOrEqual(4096);
       expect(reads).not.toContain("bookmark");
       expect(requests.some(path => path.includes("/bookmark-"))).toBe(false);
@@ -145,22 +195,24 @@ test("TimelineKit distribution comparison", async ({ browser }) => {
         // search or history on a new page, counting shared chunks only once.
         const cold = await browser.newPage();
         const assets: string[] = [], calls: string[] = [];
-        capture(cold, assets, calls);
+        const verifyCold = capture(cold, assets, calls);
         await login(cold, server.baseURL);
         await cold.goto(url + "&view=list");
         await cold.locator("[data-task-row=" + task.id + "] [data-list-open-task]").first().click();
         const bar = cold.locator("[data-timeline-bookmark]");
         const resume = bar.getByRole("button", { name: /Resume bookmark|しおりから再開/ });
         await expect(resume).toBeVisible();
-        expect(assets.some(path => /\/(bookmark|navigation)-/.test(path))).toBe(false);
+        expect(assets.some(path => /\/(history|bookmark|navigation)-/.test(path))).toBe(false);
+        expect(calls).not.toContain("summary");
         expect(calls).not.toContain("bookmark");
         const before = new Set(assets);
         await resume.click();
         await expect(bar).toContainText(/Resumed|再開しました/);
         expect(calls.filter(call => call === "bookmark")).toHaveLength(1);
-        coldResume = await snapshot(assets.filter(path => !before.has(path)));
+        coldResume = snapshot(assets.filter(path => !before.has(path)));
         expect(coldResume.jsGzip).toBeGreaterThan(0);
         expect(coldResume.jsGzip).toBeLessThanOrEqual(4096);
+        await verifyCold();
         await cold.close();
         await tools.getByRole("button", { name: /Resume bookmark|しおりから再開/ }).click();
         await expect(tools).toContainText(/Resumed|再開しました/);
@@ -168,10 +220,11 @@ test("TimelineKit distribution comparison", async ({ browser }) => {
         await expect(tools).toContainText(/Removed|解除しました/);
         expect(reads.filter(read => read === "bookmark")).toHaveLength(4);
       } else await expect(tools).toBeHidden();
-      const personal = await snapshot();
+      const personal = snapshot();
+      await verifyPage();
       expect(personal.jsGzip - expanded.jsGzip).toBeLessThanOrEqual(4096);
       console.log("TKMEASURE", JSON.stringify({
-        version: browser.version(), trial, ms, reads, shell, list, search, comments, expanded, personal, coldResume, hashes: { ...shellHashes, ...hashes },
+        version: browser.version(), trial, ms, reads, shell, list, search, comments, expanded, personal, coldResume, hashes,
       }));
       await page.close();
     }
@@ -349,7 +402,7 @@ test("indexed timeline length and focus", async ({ page, browser }) => {
         const metrics = [];
         for (const entryId of anchors) {
           const write: number[] = [], clear: number[] = [], resume: number[] = [];
-          const lookups: number[] = [], originals: number[] = [];
+          const lookups: number[] = [], originals: number[] = [], rendered: number[] = [];
           for (let i = 0; i < 35; i++) {
             const previous = await server.db.uow.run(repo => repo.taskTimeline.readBookmark(key));
             const commit = async (remove: boolean) => {
@@ -376,21 +429,25 @@ test("indexed timeline length and focus", async ({ page, browser }) => {
                 observer.observe(node, { childList: true, subtree: true });
                 node.querySelector("button:not([hidden])")!.dispatchEvent(new MouseEvent("click"));
               });
+              // Allow a paint opportunity after the resume status and destination are in the DOM.
+              await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+              const painted = performance.now() - t;
               const requests = performance.getEntriesByType("resource")
                 .filter(r => r.name.includes("/timeline"));
-              return { elapsed, lookup: requests.find(r => r.name.endsWith(endpoint))?.duration,
+              return { elapsed, painted, lookup: requests.find(r => r.name.endsWith(endpoint))?.duration,
                 original: requests.find(r => r.name.includes("anchorId="))?.duration };
             }, endpoint);
             expect(reads - before).toBe(2);
             expect(sample.lookup).toBeDefined();
             expect(sample.original).toBeDefined();
             resume.push(sample.elapsed);
+            rendered.push(sample.painted);
             lookups.push(sample.lookup!);
             originals.push(sample.original!);
             await commit(true);
           }
           metrics.push({ write: p95(write), clear: p95(clear), resume: p95(resume),
-            lookup: p95(lookups), original: p95(originals) });
+            lookup: p95(lookups), original: p95(originals), rendered: p95(rendered) });
         }
         const query = server.db.kysely.selectFrom("task_timeline_bookmarks").selectAll()
           .where("workspace_id", "=", ws.id).where("task_id", "=", task.id).where("user_id", "=", me).compile();
@@ -411,6 +468,13 @@ test("indexed timeline length and focus", async ({ page, browser }) => {
           }),
         }),
       );
+      if (historyEnabled && navigation) {
+        await page.goto(url + "&view=list");
+        await page.locator("[data-task-row=" + task.id + "] [data-list-open-task]").first().click();
+        await el.locator("[part~=comment]").first().waitFor();
+        await page.locator("[data-timeline-recent]").click();
+        await measureReturn(page, size, () => reads);
+      }
     }
   } finally {
     await server.close();

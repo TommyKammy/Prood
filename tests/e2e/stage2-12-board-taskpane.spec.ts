@@ -421,6 +421,9 @@ test("2. List filters survive URL reload and match the 15a contract", async () =
 
   await page.locator("[data-task-filter-reset]").click();
   await expect.poll(async () => queryParam(page, "completion")).toBeNull();
+  // Reset updates the URL before the unfiltered list replaces the toolbar.
+  // Wait for the subtask to return before opening the next filter.
+  await expect(page.getByText("Filter Subtask")).toBeVisible();
   await page.click("[data-filter-add]");
   await page.click('[data-filter-choice="includeSubtasks"]');
   await page.locator('[data-task-filter="includeSubtasks"]').uncheck();
