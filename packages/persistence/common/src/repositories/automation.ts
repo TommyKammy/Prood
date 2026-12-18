@@ -802,6 +802,23 @@ export function createAutomationRepositories(ctx: KyselyRepoContext) {
   });
 
   const workflowDeliveries: WorkflowDeliveryRepository = {
+    async findConfirmedRunPayload(workspaceId, eventId, runId) {
+      const row = await runQuery(
+        () => executor
+          .selectFrom("workflow_deliveries")
+          .select("payload_json")
+          .where("workspace_id", "=", workspaceId)
+          .where("event_id", "=", eventId)
+          .where("event_type", "=", "operation.requested")
+          .where("confirmed_at", "is not", null)
+          .where("confirmed_receipt", "=", `run:${runId}`)
+          .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row?.payload_json ?? null;
+    },
+
     async enqueue(
       input: EnqueueWorkflowDeliveryInput,
     ): Promise<WorkflowDeliveryRecord> {

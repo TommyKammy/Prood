@@ -289,7 +289,75 @@ export function createAutomationUseCases(
           subtaskDepthExceeded
         ? "skipped"
         : "prepared";
-    return { status, field, value, authorized, task, resolved };
+    return {
+      status, field, value, authorized, task, resolved, delegateRole,
+      activeDelegate: delegateUser?.disabledAt === null,
+    };
+  }
+
+  // Shared by dispatch retries and the read-only receipt port. Both hold
+  // lockOperation(workspace, run) until the surrounding transaction ends.
+  async function checkBusinessReceipt(
+    repos: TransactionRepositories,
+    d: Delivery,
+    run: string,
+    evaluation: Awaited<ReturnType<typeof evaluate>>,
+  ) {
+    const { organization: workspace, project: projectId, event, rule, revision } = d;
+    const { task, resolved, field, value } = evaluation;
+    const def = d.proposal.definition;
+    const hasExtraActions = Boolean(def.extraActions?.length);
+    const hasHttpRequest = Boolean(def.httpRequest);
+    const input = JSON.stringify([
+      workspace,
+      projectId,
+      event,
+      rule,
+      revision,
+      d.proposal.task,
+      d.proposal.version,
+      d.proposal.delegate,
+      d.proposal.delegation,
+      field,
+      value,
+      def.apply === true,
+      def.reversible === true,
+      def.ifUnassigned === true,
+      ...(hasExtraActions || hasHttpRequest
+        ? [def.extraActions ?? [], def.httpRequest ?? null]
+        : []),
+    ]);
+    const prior = await repos.automation.receipt(workspace, run);
+    if (!prior) return { input, response: null };
+    if (prior.input !== input) return { input, response: { status: "conflict" as const } };
+    if (!evaluation.activeDelegate) {
+      return { input, response: { status: "denied" as const } };
+    }
+    const replayReadAuthz =
+      task && resolved && resolved.project.id === projectId
+        ? await evaluateProjectAuthz(
+            repos,
+            {
+              userId: d.proposal.delegate,
+              actorType: "user",
+              channel: "automation",
+            },
+            resolved.project,
+            {
+              resourceType: "task",
+              resourceId: task.id,
+              resourceVersion: task.version,
+              action: "read",
+              legacyAllowed: canReadProject(evaluation.delegateRole),
+              entryPoint: "worker",
+            },
+          )
+        : null;
+    if (!replayReadAuthz?.allowed) return { input, response: { status: "denied" as const } };
+    return {
+      input,
+      response: { status: prior.status, ...(prior.effects ? { effects: prior.effects } : {}) },
+    };
   }
 
   async function applyCompoundActionsInTx(
@@ -1354,6 +1422,40 @@ export function createAutomationUseCases(
       });
     },
 
+    /** Draflow NodeHost.lookupBusinessReceipt. Never dispatch, create a
+     * review event, or infer absence from a missing row after retention. */
+    async lookupBusinessReceipt(request: {
+      organization: string;
+      project: string;
+      event: string;
+      rule: string;
+      revision: number;
+      run: string;
+    }) {
+      const { organization, project, event, rule, revision, run } = request;
+      if (!isValidEntityId("wks", organization) || !isValidEntityId("prj", project) || !run) {
+        return { status: "conflict" as const };
+      }
+      return deps.uow.run(async (repos) => {
+        await repos.automation.lockOperation(organization, run);
+        const d = await repos.automation.intent(organization, event, rule);
+        if (!d) {
+          const prior = await repos.automation.receipt(organization, run);
+          return { status: prior ? "conflict" as const : "review" as const };
+        }
+        if (d.organization !== organization || d.project !== project || d.revision !== revision ||
+            d.event !== event || d.rule !== rule || !d.proposal.definition.apply) {
+          return { status: "conflict" as const };
+        }
+        const known = (await repos.automation.confirmed(organization, event, rule)) ??
+          (await repos.automation.operationRun(event, rule));
+        if (known && known !== run) return { status: "conflict" as const };
+        const evaluation = await evaluate(repos, d, undefined, { lockForWrite: false });
+        const { response } = await checkBusinessReceipt(repos, d, run, evaluation);
+        return { status: response?.status ?? ("review" as const) };
+      });
+    },
+
     async executeAutomation(
       workspace: WorkspaceId,
       event: string,
@@ -1387,75 +1489,16 @@ export function createAutomationUseCases(
           committedOutcome = await trackedUow.run<ExecuteTxOutcome>(async (repos) => {
             await repos.automation.lockOperation(workspace, run);
             const d = await repos.automation.intent(workspace, event, rule);
-            if (!d || d.project !== projectId || d.revision !== revision)
+            if (!d || d.project !== projectId || d.revision !== revision ||
+                d.organization !== workspace || d.event !== event || d.rule !== rule)
               return { response: { status: "conflict" } as const, httpDispatchPlan: null };
-            const { task, resolved, authorized, field, value, status } = await evaluate(
-              repos,
-              d,
-            );
+            const evaluation = await evaluate(repos, d);
+            const { task, resolved, authorized, field, value, status } = evaluation;
             const def = d.proposal.definition;
-            const hasExtraActions = Boolean(def.extraActions && def.extraActions.length > 0);
+            const hasExtraActions = Boolean(def.extraActions?.length);
             const hasHttpRequest = Boolean(def.httpRequest);
-            const input = JSON.stringify([
-              workspace,
-              projectId,
-              event,
-              rule,
-              revision,
-              d.proposal.task,
-              d.proposal.version,
-              d.proposal.delegate,
-              d.proposal.delegation,
-              field,
-              value,
-              def.apply === true,
-              def.reversible === true,
-              def.ifUnassigned === true,
-              ...(hasExtraActions || hasHttpRequest
-                ? [def.extraActions ?? [], def.httpRequest ?? null]
-                : []),
-            ]);
-            const prior = await repos.automation.receipt(workspace, run);
-            if (prior) {
-              if (prior.input !== input)
-                return { response: { status: "conflict" } as const, httpDispatchPlan: null };
-              const replayReadRole = resolved
-                ? await resolveActorProjectRole(
-                    repos,
-                    d.proposal.delegate,
-                    resolved.project,
-                  )
-                : null;
-              const replayReadAuthz =
-                task && resolved && resolved.project.id === projectId
-                  ? await evaluateProjectAuthz(
-                      repos,
-                      {
-                        userId: d.proposal.delegate,
-                        actorType: "user",
-                        channel: "automation",
-                      },
-                      resolved.project,
-                      {
-                        resourceType: "task",
-                        resourceId: task.id,
-                        resourceVersion: task.version,
-                        action: "read",
-                        legacyAllowed: canReadProject(replayReadRole),
-                        entryPoint: "worker",
-                      },
-                    )
-                  : null;
-              if (!replayReadAuthz?.allowed)
-                return { response: { status: "denied" } as const, httpDispatchPlan: null };
-              return {
-                response: {
-                  status: prior.status,
-                  ...(prior.effects ? { effects: prior.effects } : {}),
-                },
-                httpDispatchPlan: null,
-              };
-            }
+            const { input, response } = await checkBusinessReceipt(repos, d, run, evaluation);
+            if (response) return { response, httpDispatchPlan: null };
             if (!def.apply)
               return {
                 response: { status } as { status: "prepared" | "skipped" | "denied" },

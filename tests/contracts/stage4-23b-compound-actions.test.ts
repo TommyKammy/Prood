@@ -1335,6 +1335,9 @@ describe(`Stage 4 PR 23b compound automation & safety (${targetDb})`, () => {
       del1!.revision,
     );
     expect(execFail.status).toBe("applied");
+    expect(await workWithDraflow.lookupBusinessReceipt({
+      ...del1!, run: "run_subtask_http_fail",
+    })).toEqual({ status: "applied" });
     expect("effects" in execFail && execFail.effects?.subtaskIds).toHaveLength(1);
     const createdSubtaskId =
       "effects" in execFail ? execFail.effects!.subtaskIds[0]! : "";

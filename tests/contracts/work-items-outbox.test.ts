@@ -1675,6 +1675,16 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
         pendingHistory.data.entries.find((e) => e.event === "automation.pending")?.at,
     ).toBeTruthy();
     expect((await w.executeAutomation(...args, true, () => false)).status).toBe("canceled");
+    const lookup = {
+      organization: workspace, event: args[1], rule: args[2], run: args[3],
+      project: project.id, revision: args[5],
+    };
+    const beforeLookup = await db.uow.run((r) => r.outbox.listByWorkspace(workspace));
+    expect(await w.lookupBusinessReceipt(lookup)).toEqual({ status: "review" });
+    expect(await w.lookupBusinessReceipt({ ...lookup, revision: 2 })).toEqual({ status: "conflict" });
+    expect(await w.lookupBusinessReceipt({ ...lookup, run: "different" })).toEqual({ status: "conflict" });
+    expect(await db.uow.run((r) => r.outbox.listByWorkspace(workspace))).toEqual(beforeLookup);
+    expect(await db.uow.run((r) => r.automation.receipt(workspace, lookup.run))).toBeNull();
     const broken = createWorkUseCases({
       ...deps,
       uow: {
@@ -1712,6 +1722,9 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     ).toHaveLength(1);
     await w.updateTask(actor, task.id, { assigneeId: null });
     expect((await other.executeAutomation(...args, true)).status).toBe("applied");
+    expect(await other.lookupBusinessReceipt(lookup)).toEqual({ status: "applied" });
+    expect(await other.lookupBusinessReceipt({ ...lookup, event: "different" }))
+      .toEqual({ status: "conflict" });
     expect((await w.decideAutomation(actor, project.id, "assign", args[3], "undo")).ok).toBe(
       false,
     );
@@ -1739,6 +1752,7 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
       },
     });
     expect((await changedInput.executeAutomation(...args)).status).toBe("conflict");
+    expect(await changedInput.lookupBusinessReceipt(lookup)).toEqual({ status: "conflict" });
     const delayed = await start();
     await w.updateTask(actor, task.id, { assigneeId: owner.userId });
     expect((await w.executeAutomation(...delayed)).status).toBe("skipped");
@@ -1791,6 +1805,7 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
       .where("user_id", "=", owner.userId)
       .execute();
     expect((await other.executeAutomation(...args, true)).status).toBe("denied");
+    expect(await other.lookupBusinessReceipt(lookup)).toEqual({ status: "denied" });
   });
 
   it("upgrades from v7 preserving tasks and idempotency records, and invalidates automation on status deletion", async () => {

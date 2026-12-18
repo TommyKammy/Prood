@@ -22,6 +22,7 @@ export { createCollaborationUseCases } from "./work/collaboration-use-cases.js";
 export * from "./work/rule-publication-use-cases.js";
 export * from "./work/workflow-approval-use-cases.js";
 export * from "./draflow-adapter.js";
+export * from "./draflow-decisions.js";
 export {
   evaluateProjectAuthzInTx,
   resolveActorProjectRole,

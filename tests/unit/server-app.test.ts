@@ -623,6 +623,7 @@ describe("@prood/server Web-Standard app", () => {
             linkSnapshotToApproval: async () => {},
           },
           workflowDeliveries: {
+            findConfirmedRunPayload: async () => null,
             enqueue: async () => {
               throw new Error("not implemented");
             },
