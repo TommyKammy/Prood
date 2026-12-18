@@ -1,0 +1,21 @@
+{
+  "repository": "https://github.com/TommyKammy/Draflow.git",
+  "commit": "bebb2ba365f14d6444421152310dce26fa2a543e",
+  "pr": 175,
+  "syncedAt": "2026-12-18",
+  "license": "MIT",
+  "packedWith": {
+    "node": "v24.22.2",
+    "pnpm": "10.34.9"
+  },
+  "packages": [
+    {
+      "name": "@draflow/core",
+      "version": "0.1.0",
+      "tarball": "draflow-core-0.1.0.tgz",
+      "bytes": 150128,
+      "sha256": "199ff96225aa7691c167a55e261d5736b089a17c779750c113434615d1d0d17b"
+    }
+  ],
+  "localPatches": []
+}

@@ -89,6 +89,8 @@ import {
 } from "@prood/domain";
 import { routeTaskEvent } from "../automation.js";
 import type { AuditBackpressureGuard } from "../audit-backpressure.js";
+import { evaluateWorkspaceAdminAudit } from "../audit.js";
+import type { DraflowDecisionComparison, DraflowDecisionReader } from "../draflow-decisions.js";
 import type { AuthorizationEvaluatorPort } from "../authz-port.js";
 import type { Clock } from "../index.js";
 import type { IdGenerator } from "../id.js";
@@ -682,9 +684,11 @@ export function createWorkflowApprovalUseCases(
       repos: TransactionRepositories,
       notifyWorkspace: (workspaceId: WorkspaceId) => void,
     ) => Promise<{ result: T; mutated: boolean }>,
+    signal?: AbortSignal,
   ): Promise<T> {
     const workspacesToNotify = new Set<WorkspaceId>();
     const outcome = await deps.uow.run(async (repos) => {
+      signal?.throwIfAborted();
       workspacesToNotify.clear();
       const inner = await fn(repos, (wsId) => {
         workspacesToNotify.add(wsId);
@@ -692,6 +696,9 @@ export function createWorkflowApprovalUseCases(
       if (inner.mutated) {
         deps.faultHooks?.beforeCommit?.();
       }
+      // A host timeout may arrive while waiting on a lock or writing effects.
+      // Throw inside the unit of work so all staged writes roll back together.
+      signal?.throwIfAborted();
       return inner;
     });
     if (outcome.mutated) {
@@ -2181,8 +2188,9 @@ export function createWorkflowApprovalUseCases(
                   },
                   mutated: true,
                 };
-              });
+              }, signal);
             } catch (error) {
+              signal.throwIfAborted();
               if (error instanceof RebalanceRequiredRetryError) {
                 const key = `${error.projectId}:${error.parentTaskId ?? "root"}`;
                 if (
@@ -2366,7 +2374,7 @@ export function createWorkflowApprovalUseCases(
               },
               mutated: closed,
             };
-          });
+          }, signal);
         },
       };
     },
@@ -4082,6 +4090,69 @@ export function createWorkflowApprovalUseCases(
       });
     },
 
+    /** Trusted in-process host only. Authorize current access in a read
+     * transaction, then compare archived facts outside that transaction. */
+    async verifyDraflowDecision(
+      actor: AuditActorContext,
+      workspaceId: WorkspaceId,
+      host: DraflowDecisionReader,
+      runId: string,
+      revision?: number,
+    ): Promise<DraflowDecisionComparison> {
+      const missing = { status: "unavailable", reason: "missing" } as const;
+      const userId = actor.userId;
+      if (
+        actor.actorType !== "user" || !userId || actor.channel === "mcp" ||
+        host.organization !== workspaceId || !runId ||
+        (revision !== undefined && (!Number.isSafeInteger(revision) || revision < 1))
+      ) return missing;
+
+      const original = await runRead(async (repos) => {
+        const membership = await findActiveWorkspaceMembership(repos, workspaceId, userId);
+        if (membership?.role !== "admin") return;
+        const evaluator = deps.authzEvaluator;
+        if (evaluator && evaluator.getMode() !== "off" &&
+            !evaluateWorkspaceAdminAudit(evaluator, actor, workspaceId, "read").allowed) return;
+        const receipt = host.receipt(runId);
+        if (!receipt?.eventKey) return;
+        const json = await repos.workflowDeliveries.findConfirmedRunPayload(
+          workspaceId, receipt.eventKey, runId,
+        );
+        if (!json) return;
+        let payload: WorkflowOperationRequestedPayload;
+        try {
+          payload = normalizeWorkflowOperationRequestedPayload(JSON.parse(json));
+        } catch {
+          return;
+        }
+        if (payload.tenantId !== workspaceId || typeof payload.operationId !== "string") return;
+        const operation = await repos.approvalOperations.findByWorkspaceAndId(
+          workspaceId, payload.operationId,
+        );
+        if (!operation || operation.operationType !== payload.operationType) return;
+        if (await isUserActiveForOperation(repos, workspaceId, userId, operation, operation.taskId)) {
+          return receipt.revision;
+        }
+      });
+      if (original === undefined) return missing;
+
+      const result = await host.replayDecision(runId, revision);
+      if (result.status === "unavailable") {
+        return { status: result.status, reason: result.reason };
+      }
+      if (result.revision !== original || result.comparedRevision !== (revision ?? original)) {
+        return { status: "unavailable", reason: "integrity" };
+      }
+      return {
+        status: result.status,
+        revision: result.revision,
+        comparedRevision: result.comparedRevision,
+        differences: result.differences.map(({ nodeId, runIndex, field }) => ({
+          nodeId, runIndex, field,
+        })),
+      };
+    },
+
     async claimWorkflowDelivery(input: {
       workspaceId: WorkspaceId;
       leaseToken: string;
@@ -5138,8 +5209,10 @@ export function createWorkflowApprovalUseCases(
                     replayed: false,
                   });
                 },
+                signal,
               );
             } catch (error) {
+              signal.throwIfAborted();
               if (error instanceof RebalanceRequiredRetryError) {
                 const key = `${error.projectId}:${error.parentTaskId ?? "root"}`;
                 if (

@@ -17,5 +17,10 @@
       "sha256": "fae6124341abd1ca5128f8284aa05439e2b5bef67e3f8797c4cb06bbdd1cc427"
     }
   ],
-  "localPatches": []
+  "localPatches": [],
+  "verifiedAgainst": {
+    "commit": "bebb2ba365f14d6444421152310dce26fa2a543e",
+    "pr": 175,
+    "unpackedContentsIdentical": true
+  }
 }

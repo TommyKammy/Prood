@@ -1,8 +1,16 @@
+import { NodeRegistry, parseWorkflow, validateWorkflow } from "@draflow/core";
+import {
+  httpRequestNodeV2,
+  ifNode,
+  ifNodeV2,
+  manualTriggerNode,
+  noOpNode,
+} from "@draflow/nodes";
 import type { ProjectId, WorkspaceId } from "@prood/domain";
 import { parseRule, type RuleDefinition } from "./automation.js";
 
 /**
- * Pure, dependency-free representation of Draflow `draflow/v1` workflow JSON
+ * Read-only representation of Draflow `draflow/v1` workflow JSON
  * accepted by Draflow's `parseWorkflow` and Phase 9–10 publication APIs
  * (ADR-0006 §3).
  */
@@ -22,6 +30,7 @@ export interface DraflowWorkflowNode {
   readonly id: string;
   readonly type: string;
   readonly typeVersion: number;
+  readonly implementationId?: string;
   readonly name: string;
   readonly position: { readonly x: number; readonly y: number };
   readonly parameters: Readonly<Record<string, unknown>>;
@@ -54,10 +63,15 @@ export interface WorkflowConstraintIssue {
     | "DISALLOWED_NODE_TYPE"
     | "DUPLICATE_NODE_ID"
     | "INVALID_CONNECTION"
+    | "STRICT_REQUIRED"
+    | "DRAFLOW_VALIDATION"
     | "EXPRESSION_INJECTION"
     | "INVALID_HTTP_NODE";
   readonly message: string;
   readonly nodeId?: string;
+  readonly draflowCode?: string;
+  readonly path?: string;
+  readonly connectionId?: string;
 }
 
 export interface WorkflowConstraintCheckResult {
@@ -66,12 +80,11 @@ export interface WorkflowConstraintCheckResult {
   readonly httpEffectNodeIds: readonly string[];
 }
 
-export const ALLOWED_PROOD_DRAFLOW_NODE_TYPES: ReadonlySet<string> = new Set([
-  "draflow.manualTrigger",
-  "draflow.if",
-  "draflow.noOp",
-  "draflow.httpRequest",
-]);
+const publicationNodes = [manualTriggerNode, ifNode, ifNodeV2, noOpNode, httpRequestNodeV2];
+const registry = new NodeRegistry().registerAll(publicationNodes);
+export const ALLOWED_PROOD_DRAFLOW_NODE_TYPES: ReadonlySet<string> = new Set(
+  publicationNodes.map((node) => node.type),
+);
 
 export const MAX_PROOD_WORKFLOW_NODES = 16;
 export const MAX_PROOD_WORKFLOW_JSON_BYTES = 65_536;
@@ -205,9 +218,12 @@ export function compileRuleToDraflowWorkflow(
     schema: "draflow/v1",
     id: workflowId,
     name: `Prood Rule ${input.ruleId}`,
-    nodes,
+    nodes: nodes.map((node) => ({
+      ...node,
+      implementationId: registry.require(node.type, node.typeVersion).determinism!.implementationId,
+    })),
     connections,
-    settings: {},
+    settings: { determinism: "strict" },
     meta: {
       proodWorkspaceId: input.workspaceId,
       proodProjectId: input.projectId,
@@ -374,6 +390,39 @@ export function inspectDraflowWorkflowConstraints(
     }
   }
 
+  // Only compiler-produced automation graphs go through this gate. Approval
+  // workflows consume external answers and are published by the trusted host.
+  if (workflow.settings?.determinism !== "strict") {
+    issues.push({ code: "STRICT_REQUIRED", message: "Strict determinism is required" });
+  }
+  if (issues.length === 0) {
+    try {
+      // validateWorkflow includes inspectDeterminism in strict mode.
+      const graph = parseWorkflow(workflow);
+      for (const node of graph.nodes) {
+        if (!node.implementationId) {
+          issues.push({
+            code: "STRICT_REQUIRED",
+            nodeId: node.id,
+            message: "A pinned node implementation is required",
+          });
+        }
+      }
+      for (const issue of validateWorkflow(graph, registry).issues) {
+        if (issue.severity !== "error") continue;
+        issues.push({
+          code: "DRAFLOW_VALIDATION",
+          draflowCode: issue.code,
+          message: issue.message,
+          ...(issue.path && { path: issue.path }),
+          ...(issue.nodeId && { nodeId: issue.nodeId }),
+          ...(issue.connectionId && { connectionId: issue.connectionId }),
+        });
+      }
+    } catch {
+      issues.push({ code: "INVALID_SCHEMA", message: "Invalid Draflow workflow document" });
+    }
+  }
   return {
     valid: issues.length === 0,
     issues,

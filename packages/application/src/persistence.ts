@@ -2493,6 +2493,11 @@ export interface EnqueueWorkflowDeliveryInput {
 }
 
 export interface WorkflowDeliveryRepository {
+  findConfirmedRunPayload(
+    workspaceId: WorkspaceId,
+    eventId: string,
+    runId: string,
+  ): Promise<string | null>;
   enqueue(input: EnqueueWorkflowDeliveryInput): Promise<WorkflowDeliveryRecord>;
   claimNext(input: {
     workspaceId: WorkspaceId;

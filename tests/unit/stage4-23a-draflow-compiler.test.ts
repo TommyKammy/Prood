@@ -135,6 +135,34 @@ describe("Stage 4 PR 23a — Prood rule <-> Draflow workflow compiler & constrai
     expect(check.valid).toBe(true);
     expect(check.issues).toEqual([]);
     expect(check.httpEffectNodeIds).toEqual(["http_effect"]);
+    expect(wf.settings.determinism).toBe("strict");
+    expect(wf.nodes.every((node) => node.implementationId === "draflow/v1")).toBe(true);
+  });
+
+  it("requires strict publication and catches unstable settings, changed implementations and HTTP feedback", () => {
+    const wf = compileRuleToDraflowWorkflow({
+      workspaceId: WORKSPACE_ID,
+      projectId: PROJECT_ID,
+      ruleId: "strict",
+      definition: {
+        when: "task.created",
+        action: { field: "assigneeId", value: null },
+        httpRequest: { method: "POST", url: "https://hooks.example.test/tasks" },
+      },
+    });
+    const check = (patch: Partial<DraflowWorkflowDocument>) =>
+      inspectDraflowWorkflowConstraints({ ...wf, ...patch }).issues;
+    expect(check({ settings: {} })[0]?.code).toBe("STRICT_REQUIRED");
+    expect(check({ settings: { ...wf.settings, joinOrder: "canvas-v1" } }))
+      .toContainEqual(expect.objectContaining({ draflowCode: "UNSTABLE_ORDER" }));
+    expect(check({ nodes: wf.nodes.map(node => ({ ...node, implementationId: "changed" })) }))
+      .toContainEqual(expect.objectContaining({ draflowCode: "IMPLEMENTATION_CHANGED" }));
+    const last = wf.connections[1]!;
+    expect(check({
+      connections: [...wf.connections, { id: "feedback", from: last.to, to: last.from }],
+    })).toContainEqual(expect.objectContaining({
+      draflowCode: "EXTERNAL_RESULT", connectionId: "feedback",
+    }));
   });
 
   it("rejects disallowed node types, expression parameters, broken connections, and invalid HTTP v2 bindings", () => {

@@ -12,6 +12,8 @@ overrides:
   '@draflow/rules': file:./packages/vendor/draflow-rules-0.1.0.tgz
   '@nobita/core': file:./packages/vendor/nobita-core-0.1.0.tgz
   '@timelinekit/core': file:./packages/vendor/timelinekit-core-0.5.1.tgz
+  '@draflow/core': file:./packages/vendor/draflow-core-0.1.0.tgz
+  '@draflow/nodes': file:./packages/vendor/draflow-nodes-0.1.0.tgz
 
 pnpmfileChecksum: sha256-CmP7I4Jrisr8OcVK5sEYGFHOl3lqQO7mxPbrH3Cn6GE=
 
@@ -260,6 +262,12 @@ importers:
 
   packages/application:
     dependencies:
+      '@draflow/core':
+        specifier: file:../vendor/draflow-core-0.1.0.tgz
+        version: file:packages/vendor/draflow-core-0.1.0.tgz
+      '@draflow/nodes':
+        specifier: file:../vendor/draflow-nodes-0.1.0.tgz
+        version: file:packages/vendor/draflow-nodes-0.1.0.tgz
       '@draflow/rules':
         specifier: file:../vendor/draflow-rules-0.1.0.tgz
         version: file:packages/vendor/draflow-rules-0.1.0.tgz
@@ -678,9 +686,17 @@ packages:
   '@casl/ability@7.1.3':
     resolution: {integrity: sha512-4V7ER1Q7r0be9dwpJQuSA99Cazk6gnFEpYpiCV1MCSkBoLAycMgrpXjsrFR06OHBtWlTeGKAhARXQKg+pw3fbg==}
 
+  '@draflow/core@file:packages/vendor/draflow-core-0.1.0.tgz':
+    resolution: {integrity: sha512-nCL1RcdhAfZf4LtMAt0svYci/utVPXn5ZwXyHfBoAHvY1aO51SH3U2J1jOJDf9h1wXO/8ucgdNCfB+/LIivLyg==, tarball: file:packages/vendor/draflow-core-0.1.0.tgz}
+    version: 0.1.0
+
   '@draflow/host-conformance@file:packages/vendor/draflow-host-conformance-0.6.0.tgz':
     resolution: {integrity: sha512-Y25M2/iQnDA5UeMrAf6aLJFU6GhBJSNlNyxLfjUragIpNQGu2KcLuSaLeBWpcUUIFT4DJP9fJapttbdQc6ok5g==, tarball: file:packages/vendor/draflow-host-conformance-0.6.0.tgz}
     version: 0.6.0
+
+  '@draflow/nodes@file:packages/vendor/draflow-nodes-0.1.0.tgz':
+    resolution: {integrity: sha512-h35ORezruvS6NlW5M1hMBf3JePomXnoN+6jNKSLmEq9tdmBHnnFTfmQsu66Ent9Cgc9Exp0cUfStWTUTcMhnbA==, tarball: file:packages/vendor/draflow-nodes-0.1.0.tgz}
+    version: 0.1.0
 
   '@draflow/rules@file:packages/vendor/draflow-rules-0.1.0.tgz':
     resolution: {integrity: sha512-K/5vq6RrgFktfzN80Z7iCfCDRfPFdq80/n/5rOdhwV1SRkSqDL9z6mf+BW/tRoYxBBzUeuADgYTI7LEeJwkb8g==, tarball: file:packages/vendor/draflow-rules-0.1.0.tgz}
@@ -2110,7 +2126,13 @@ snapshots:
     dependencies:
       '@ucast/mongo2js': 2.0.0
 
+  '@draflow/core@file:packages/vendor/draflow-core-0.1.0.tgz': {}
+
   '@draflow/host-conformance@file:packages/vendor/draflow-host-conformance-0.6.0.tgz': {}
+
+  '@draflow/nodes@file:packages/vendor/draflow-nodes-0.1.0.tgz':
+    dependencies:
+      '@draflow/core': file:packages/vendor/draflow-core-0.1.0.tgz
 
   '@draflow/rules@file:packages/vendor/draflow-rules-0.1.0.tgz': {}
 

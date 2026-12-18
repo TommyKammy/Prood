@@ -602,7 +602,7 @@ describe(`I1b-04 Agent Change Set & U-02 Contracts (${targetDb})`, () => {
       await adapter.delivery.confirm({
         deliveryId: claimed!.deliveryId,
         leaseToken: "worker-1",
-        receipt: "run-cs-1",
+        receipt: "run:run-cs-1",
       }),
     ).toBe(true);
 
@@ -731,14 +731,53 @@ describe(`I1b-04 Agent Change Set & U-02 Contracts (${targetDb})`, () => {
     expect(receipt?.immutableSnapshotRef).toBe(snapshotRef);
     expect(receipt?.receiptId).toBe(ansJson.receiptId);
 
+    const reader = {
+      organization: wsId,
+      receipt: () => ({ eventKey: claimed!.eventId, revision: 1 }),
+      replayDecision: async () => ({
+        status: "matched" as const, revision: 1, comparedRevision: 1,
+        differences: [], privateEvidence: "must not leave the host",
+      }),
+    };
+    const verify = harness.workflowApprovals.verifyDraflowDecision;
+    expect(await verify(reqActor, wsId, reader, "run-cs-1")).toEqual({
+      status: "matched", revision: 1, comparedRevision: 1, differences: [],
+    });
+    expect(await verify(reqActor, wsId, reader, "unconfirmed")).toEqual({
+      status: "unavailable", reason: "missing",
+    });
+    expect(await verify(reqActor, wsId, reader, "run-cs-1", 2)).toEqual({
+      status: "unavailable", reason: "integrity",
+    });
+
     // Mutate task 0's description (unrelated field) -> should NOT block apply
     await harness.workUseCases.updateTask(reqActor, tasks[0]!.id, {
       description: "Non-subject note update",
     });
 
+    // A timeout after all writes have been staged must leave the command
+    // uncommitted. A retry with the same id must still be able to apply it.
+    const controller = new AbortController();
+    const timedOut = createDraflowHostAdapter({
+      uow: db.uow,
+      clock,
+      idGenerator: harness.idGenerator,
+      faultHooks: { beforeCommit: () => controller.abort() },
+    }, wsId);
+    const command = {
+      type: "apply", commandId: "cmd-apply-cs-1", operationId: opId, input: {},
+    } as const;
+    await expect(timedOut.commands.execute(command, controller.signal))
+      .rejects.toMatchObject({ name: "AbortError" });
+    expect(await adapter.commands.result(command, signal())).toEqual({ status: "unknown" });
+    const rolledBack = await db.uow.run(async (repos) =>
+      Promise.all(tasks.map((task) => repos.tasks.findById(task.id))),
+    );
+    expect(rolledBack.every((task) => task?.subjectContentVersion === 1)).toBe(true);
+
     // Execute host command `apply`
     const applyOutcome = await adapter.commands.execute(
-      { type: "apply", commandId: "cmd-apply-cs-1", operationId: opId, input: {} },
+      command,
       signal(),
     );
     expect(applyOutcome).toMatchObject({
@@ -746,6 +785,11 @@ describe(`I1b-04 Agent Change Set & U-02 Contracts (${targetDb})`, () => {
       replayed: false,
       data: { appliedCount: 5 },
     });
+    expect(await adapter.commands.execute(command, signal())).toMatchObject({
+      status: "succeeded", replayed: true,
+    });
+    expect(await adapter.commands.execute({ ...command, input: { changed: true } }, signal()))
+      .toEqual({ status: "refused", reason: "conflict" });
 
     // Verify all 5 tasks updated atomically and subjectContentVersion bumped
     const afterTasks = await db.uow.run(async (repos) =>
@@ -949,21 +993,38 @@ describe(`I1b-04 Agent Change Set & U-02 Contracts (${targetDb})`, () => {
     });
 
     const port = approvals.createApprovalPort(wsId);
+    const review = {
+      tenantId: wsId,
+      operationId: op.id,
+      approvalStepId: "reviewer",
+      occurrence: 1,
+      policyId: "agent-change.project-lead",
+      policyRevision: 1,
+      runId: "r-stale",
+      nodeId: "review",
+    };
+    const controller = new AbortController();
+    const interrupted = createDraflowHostAdapter({
+      uow: db.uow, idGenerator: ids, clock,
+      faultHooks: { beforeCommit: () => controller.abort() },
+    }, wsId);
+    await expect(interrupted.approvals.create(review, `apr:${op.id}`, controller.signal))
+      .rejects.toMatchObject({ name: "AbortError" });
     const created = await port.create(
-      {
-        tenantId: wsId,
-        operationId: op.id,
-        approvalStepId: "reviewer",
-        occurrence: 1,
-        policyId: "agent-change.project-lead",
-        policyRevision: 1,
-        runId: "r-stale",
-        nodeId: "review",
-      },
+      review,
       `apr:${op.id}`,
       signal(),
     );
     if (created.status !== "created") throw new Error("expected created");
+
+    const cancel = new AbortController();
+    const canceled = createDraflowHostAdapter({
+      uow: db.uow, idGenerator: ids, clock,
+      faultHooks: { beforeCommit: () => cancel.abort() },
+    }, wsId);
+    await expect(canceled.approvals.cancel(created.requestId, "cancel-stale", cancel.signal))
+      .rejects.toMatchObject({ name: "AbortError" });
+    expect(await port.query(created.requestId, signal())).toMatchObject({ status: "pending" });
 
     await approvals.answerApproval({
       workspaceId: wsId,

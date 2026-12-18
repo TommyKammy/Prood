@@ -465,6 +465,38 @@ function buildExportFilename(
   return `prood-audit-${compact}-${scope}.${format}`;
 }
 
+/** Caller has checked active workspace administrator membership. */
+export function evaluateWorkspaceAdminAudit(
+  evaluator: AuthorizationEvaluatorPort,
+  actor: AuditActorContext,
+  workspaceId: WorkspaceId,
+  auditAction: "read" | "export",
+) {
+  return evaluator.evaluate({
+    entryPoint: "api",
+    action: auditAction,
+    resourceType: "audit_log",
+    resourceId: workspaceId,
+    resourceVersion: "1",
+    workspaceId,
+    projectVisibility: "workspace",
+    projectArchived: false,
+    projectDeleted: false,
+    actorUserId: actor.userId,
+    actorType:
+      actor.actorType === "user" || actor.actorType === "anonymous"
+        ? "human"
+        : "service",
+    actorActive: true,
+    workspaceRole: "admin",
+    projectMembershipRole: null,
+    effectiveRole: "admin",
+    accessEpoch: "v1:admin:none:1",
+    expectedAccessEpoch: "v1:admin:none:1",
+    legacyAllowed: true,
+  });
+}
+
 export function createAuditUseCases(deps: AuditUseCaseDeps) {
   const viewerTokenTtlSeconds =
     deps.auditLog?.viewerTokenTtlSeconds ?? DEFAULT_VIEWER_TOKEN_TTL_SECONDS;
@@ -645,29 +677,9 @@ export function createAuditUseCases(deps: AuditUseCaseDeps) {
             },
           };
         }
-        const wsAuditResult = deps.authzEvaluator.evaluate({
-          entryPoint: "api",
-          action: auditAction,
-          resourceType: "audit_log",
-          resourceId: workspaceId,
-          resourceVersion: "1",
-          workspaceId,
-          projectVisibility: "workspace",
-          projectArchived: false,
-          projectDeleted: false,
-          actorUserId: actor.userId,
-          actorType:
-            actor.actorType === "user" || actor.actorType === "anonymous"
-              ? "human"
-              : "service",
-          actorActive: true,
-          workspaceRole: membership.role,
-          projectMembershipRole: null,
-          effectiveRole: "admin",
-          accessEpoch: "v1:admin:none:1",
-          expectedAccessEpoch: "v1:admin:none:1",
-          legacyAllowed: true,
-        });
+        const wsAuditResult = evaluateWorkspaceAdminAudit(
+          deps.authzEvaluator, actor, workspaceId, auditAction,
+        );
         const allowedProjects: AuditProjectScopeItemDto[] = [];
         let projectDeniedByDual: {
           reasonCode?: string;
