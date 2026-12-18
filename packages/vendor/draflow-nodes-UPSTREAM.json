@@ -1,13 +1,8 @@
 {
   "repository": "https://github.com/TommyKammy/Draflow.git",
-  "commit": "bebb2ba365f14d6444421152310dce26fa2a543e",
-  "pr": 175,
+  "commit": "028e57c57e24d353c4fbacc8ab1ecc95be6c8997",
   "syncedAt": "2026-12-18",
   "license": "MIT",
-  "packedWith": {
-    "node": "v24.22.2",
-    "pnpm": "10.34.9"
-  },
   "packages": [
     {
       "name": "@draflow/nodes",
@@ -17,5 +12,7 @@
       "sha256": "9e08f5af68f2a4e502f978c9ff4332a45594e0ad3ebd57b8f6e34ac39e5dbd19"
     }
   ],
-  "localPatches": []
+  "localPatches": [],
+  "release": "https://github.com/TommyKammy/Draflow/releases/tag/v0.1.0",
+  "sourceState": "Official v0.1.0 release assets verified against SHA256SUMS."
 }

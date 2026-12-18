@@ -1,26 +1,18 @@
 {
   "repository": "https://github.com/TommyKammy/Draflow.git",
-  "commit": "0f92430a63c9b29a14b38a55497dd7aa626b6e86",
-  "pr": 115,
-  "syncedAt": "2026-12-05",
+  "commit": "028e57c57e24d353c4fbacc8ab1ecc95be6c8997",
+  "syncedAt": "2026-12-18",
   "license": "MIT",
-  "packedWith": {
-    "node": "v22.23.0",
-    "pnpm": "10.34.9"
-  },
   "packages": [
     {
       "name": "@draflow/rules",
       "version": "0.1.0",
       "tarball": "draflow-rules-0.1.0.tgz",
-      "bytes": 90637,
-      "sha256": "fae6124341abd1ca5128f8284aa05439e2b5bef67e3f8797c4cb06bbdd1cc427"
+      "bytes": 90926,
+      "sha256": "857e6205d311cdfdd7dfa71b21a7b9ef0b5491c7a345bf301ce22678a06969f0"
     }
   ],
   "localPatches": [],
-  "verifiedAgainst": {
-    "commit": "bebb2ba365f14d6444421152310dce26fa2a543e",
-    "pr": 175,
-    "unpackedContentsIdentical": true
-  }
+  "release": "https://github.com/TommyKammy/Draflow/releases/tag/v0.1.0",
+  "sourceState": "Official v0.1.0 release assets verified against SHA256SUMS."
 }

@@ -1,29 +1,25 @@
 {
   "repository": "https://github.com/TommyKammy/Nobita.git",
-  "commit": "0bf531ecb19c18d1414ec15b55e8b7d31df619aa",
-  "issues": [40, 41, 42, 43, 44],
-  "prs": [45, 46, 47, 48, 49],
-  "syncedAt": "2026-12-04",
+  "commit": "a834d3b4c73e804751e0531b3e4a947e0310b5f4",
+  "syncedAt": "2026-12-18",
   "license": "MIT",
-  "packedWith": {
-    "node": "v22.23.0",
-    "pnpm": "10.34.9"
-  },
   "packages": [
     {
       "name": "@nobita/core",
       "version": "0.1.0",
       "tarball": "nobita-core-0.1.0.tgz",
-      "bytes": 221137,
-      "sha256": "3340f5e87426d5946d5ae55283232ca6011cd214b27c997631dd05fde5b73244"
+      "bytes": 219821,
+      "sha256": "1cd775f41cbced065e15efd044490d816dea5a51917dbe9b4aae0caa41ec0e2a"
     },
     {
       "name": "@nobita/element",
       "version": "0.1.0",
       "tarball": "nobita-element-0.1.0.tgz",
-      "bytes": 1066678,
-      "sha256": "a400617d8f79cb991b1bf675888187fb057fa9cb4569e55d58e04a101b4eb95f"
+      "bytes": 1082406,
+      "sha256": "f041f3f84688513a291828349d283fb01072d5eccedfccb9e217ee019fa920c7"
     }
   ],
-  "localPatches": []
+  "localPatches": [],
+  "release": "https://github.com/TommyKammy/Nobita/releases/tag/v0.1.0",
+  "sourceState": "Official v0.1.0 release assets verified against SHA256SUMS."
 }
