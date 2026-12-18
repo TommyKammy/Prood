@@ -691,7 +691,7 @@ packages:
     version: 0.1.0
 
   '@draflow/host-conformance@file:packages/vendor/draflow-host-conformance-0.6.0.tgz':
-    resolution: {integrity: sha512-Y25M2/iQnDA5UeMrAf6aLJFU6GhBJSNlNyxLfjUragIpNQGu2KcLuSaLeBWpcUUIFT4DJP9fJapttbdQc6ok5g==, tarball: file:packages/vendor/draflow-host-conformance-0.6.0.tgz}
+    resolution: {integrity: sha512-9Etq62jhrJ44M08hLrH1l9IYv4JSK4yQCY7spY+MXK1uhbh2u7IWoVYvNXYTHiY4xol3a7jJC/mHEM0xjsphsg==, tarball: file:packages/vendor/draflow-host-conformance-0.6.0.tgz}
     version: 0.6.0
 
   '@draflow/nodes@file:packages/vendor/draflow-nodes-0.1.0.tgz':
@@ -699,7 +699,7 @@ packages:
     version: 0.1.0
 
   '@draflow/rules@file:packages/vendor/draflow-rules-0.1.0.tgz':
-    resolution: {integrity: sha512-K/5vq6RrgFktfzN80Z7iCfCDRfPFdq80/n/5rOdhwV1SRkSqDL9z6mf+BW/tRoYxBBzUeuADgYTI7LEeJwkb8g==, tarball: file:packages/vendor/draflow-rules-0.1.0.tgz}
+    resolution: {integrity: sha512-+DMLbpRFAhOpBiQ5ucH1fDkGx2+MMV+Bc87xTSrnWFbMtdJslBb6YKioipY+BdLQTAKzMn+nGYsGtsx0WhB9eQ==, tarball: file:packages/vendor/draflow-rules-0.1.0.tgz}
     version: 0.1.0
 
   '@esbuild/aix-ppc64@0.25.12':
@@ -1034,11 +1034,11 @@ packages:
         optional: true
 
   '@nobita/core@file:packages/vendor/nobita-core-0.1.0.tgz':
-    resolution: {integrity: sha512-UM2vnz2lnpR4Nl/6UQ7UY1TOcCRrX4tnE1ZdCIVTnLScLXG7QyAZz+3JtoC9nMhy4DVhMBnjFno96qOP66nG0Q==, tarball: file:packages/vendor/nobita-core-0.1.0.tgz}
+    resolution: {integrity: sha512-XF0FUqVAfnuHOwkVKtyoWdzKUN8MH6wOZY3O1feFFo9zFZNL3ak3xZDunlVOQWhi6R2SHlkZoBAxehNZmncgyg==, tarball: file:packages/vendor/nobita-core-0.1.0.tgz}
     version: 0.1.0
 
   '@nobita/element@file:packages/vendor/nobita-element-0.1.0.tgz':
-    resolution: {integrity: sha512-tC2pekrruvx/6cRRIW0rObOiZhiesapkCERfA8P2QMWoYAUAnaqhGtbVLvi8Ua+IGvch9SoApSLVqXD6SLAI3Q==, tarball: file:packages/vendor/nobita-element-0.1.0.tgz}
+    resolution: {integrity: sha512-EIpeDpPIzfTW47u5dGJGurSyeXMV2gJM+KfOwbSxDuVodx1/2M9dVBCht6wXY3M30yYLNICSdj7qIoz7IiM9ow==, tarball: file:packages/vendor/nobita-element-0.1.0.tgz}
     version: 0.1.0
 
   '@noble/ciphers@2.4.0':

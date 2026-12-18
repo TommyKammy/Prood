@@ -1,26 +1,22 @@
 {
   "repository": "https://github.com/TommyKammy/Draflow.git",
-  "commit": "665b872926ae177ab844dcb99fa1c5e35159fa55",
-  "pr": 144,
-  "syncedAt": "2026-12-11",
+  "commit": "028e57c57e24d353c4fbacc8ab1ecc95be6c8997",
+  "syncedAt": "2026-12-18",
   "license": "MIT",
-  "packedWith": {
-    "node": "v22.23.0",
-    "pnpm": "10.34.9"
-  },
   "packages": [
     {
       "name": "@draflow/host-conformance",
       "version": "0.6.0",
       "tarball": "draflow-host-conformance-0.6.0.tgz",
-      "bytes": 128702,
-      "sha256": "708bde1774f9298e967fa35ce9ef92336320d77fe90715b938ae6095d0335661"
+      "bytes": 128917,
+      "sha256": "3acdf7e30be778dedf76abd001cae204ef93cd013e903d74e7a5e95753abfd8d"
     }
   ],
   "localPatches": [],
-  "verifiedAgainst": {
-    "commit": "bebb2ba365f14d6444421152310dce26fa2a543e",
-    "pr": 175,
-    "unpackedContentsIdentical": true
+  "release": "https://github.com/TommyKammy/Draflow/releases/tag/v0.1.0",
+  "sourceState": "Private test kit packed from the v0.1.0 tag. Not distributed as a release asset.",
+  "packedWith": {
+    "node": "v24.22.2",
+    "pnpm": "10.34.9"
   }
 }

@@ -50,7 +50,13 @@ done
 
 [公開テスト](../tests/integration/draflow/publication.test.mjs) は実際のOperator APIで再送、古いレビュー、HTTP許可の拒否を確認する。[再評価テスト](../tests/integration/draflow/decision-replay.test.mjs) は実際のWorkflowWorkerとProodアダプターで承認、適用、遅延再配送、同一イベントIDの内容競合、比較、権限拒否を検証する。外部通知だけをテスト応答に置き換え、比較中の呼び出し回数とタスクの不変性を確認する。
 
-## Draflow側スレッドへの引き継ぎ
+## Draflow v0.1.0 での確認結果
+
+[v0.1.0（Developer Preview）](https://github.com/TommyKammy/Draflow/releases/tag/v0.1.0) の `@draflow/core`、`@draflow/nodes`、`@draflow/rules` は公開された `SHA256SUMS` と照合して固定した。テスト専用の `@draflow/host-conformance` 0.6.0 は配布対象外のため、同じタグのソースをビルドして梱包した。4パッケージとも第10-A段階の配布物と展開後の内容は一致する。
+
+[同タグのワーカー](https://github.com/TommyKammy/Draflow/blob/v0.1.0/apps/server/src/prood-worker.mjs) は、Proodの受領記録照会と、判断記録を有効にした場合の `verifyDraflowDecision` を接続している。記録は実行前に設定する。前向きHTTP配送には引き続き[別途受信アダプターが必要](https://github.com/TommyKammy/Draflow/blob/v0.1.0/apps/server/README.md#forward-http-delivery-contract)。
+
+## 第10-A段階でのDraflow側への引き継ぎ（bebb2ba 時点）
 
 - `apps/server/src/prood-worker.mjs` は現状 `prepare` と `execute` を接続している。Proodの新しい `work.lookupBusinessReceipt` を、WorkflowWorkerでは `business.lookupReceipt`、NodeHost単独では `lookupBusinessReceipt` に接続してほしい。旧版Proodの互換経路を残す。
 - 記録対象、保管先、ビルド、保持設定をホスト側で明示できるようにし、記録用ルール評価器と稼働中ホストを使う照合経路を接続してほしい。共有台帳での複数ワーカー、原本消失、保持期限、停止・再開をDraflow側CIでも確認する。
