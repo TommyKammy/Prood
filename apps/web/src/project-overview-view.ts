@@ -2288,8 +2288,64 @@ export function renderProjectOverviewView(
     return card;
   }
 
+  function captureFocusState(): {
+    selector: string;
+    selectionStart: number | null;
+    selectionEnd: number | null;
+  } | null {
+    if (typeof document === "undefined") return null;
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement) || !root.contains(active)) return null;
+    const attr = Array.from(active.attributes).find(
+      (a) =>
+        a.name.startsWith("data-overview-") &&
+        a.name !== "data-overview-section",
+    );
+    if (!attr) return null;
+    const selector =
+      attr.value === "" || attr.value === "true"
+        ? `[${attr.name}]`
+        : `[${attr.name}="${attr.value.replace(/["\\]/g, "\\$&")}"]`;
+    let selectionStart: number | null = null;
+    let selectionEnd: number | null = null;
+    if (
+      active instanceof HTMLInputElement ||
+      active instanceof HTMLTextAreaElement
+    ) {
+      try {
+        selectionStart = active.selectionStart;
+        selectionEnd = active.selectionEnd;
+      } catch {
+        // Input types such as date/checkbox do not expose selection ranges.
+      }
+    }
+    return { selector, selectionStart, selectionEnd };
+  }
+
+  function restoreFocusState(
+    saved: ReturnType<typeof captureFocusState>,
+  ): void {
+    if (!saved || typeof document === "undefined") return;
+    const target = root.querySelector<HTMLElement>(saved.selector);
+    if (!target || (target as HTMLButtonElement).disabled) return;
+    target.focus({ preventScroll: true });
+    if (
+      saved.selectionStart !== null &&
+      saved.selectionEnd !== null &&
+      (target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement)
+    ) {
+      try {
+        target.setSelectionRange(saved.selectionStart, saved.selectionEnd);
+      } catch {
+        // Ignore input types that reject selection restoration.
+      }
+    }
+  }
+
   function render(): void {
     if (destroyed || typeof document === "undefined") return;
+    const savedFocus = captureFocusState();
     root.dataset.projectId = project.id;
     root.replaceChildren();
 
@@ -2391,6 +2447,7 @@ export function renderProjectOverviewView(
       renderPortfoliosCard(overview),
     );
     root.append(el("div", { cls: "prood-overview-grid" }, mainCol, railCol));
+    restoreFocusState(savedFocus);
   }
 
   const onOverviewRefresh = () => {
