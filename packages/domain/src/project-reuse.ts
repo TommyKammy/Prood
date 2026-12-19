@@ -3,12 +3,13 @@ import {
   type CustomFieldType,
   type CustomFieldValue,
 } from "./custom-fields.js";
-import type {
-  CustomFieldId,
-  CustomFieldOptionId,
-  SectionId,
-  StatusId,
-  WorkspaceCustomFieldId,
+import {
+  isValidEntityId,
+  type CustomFieldId,
+  type CustomFieldOptionId,
+  type SectionId,
+  type StatusId,
+  type WorkspaceCustomFieldId,
 } from "./id.js";
 import { isValidIsoDate } from "./iso-date.js";
 import {
@@ -454,6 +455,35 @@ export function planCustomFieldAdoption(
   return plan;
 }
 
+function valueContainsUserId(value: unknown): boolean {
+  if (typeof value === "string") {
+    return isValidEntityId("usr", value);
+  }
+  if (Array.isArray(value)) {
+    return value.some((entry) => typeof entry === "string" && isValidEntityId("usr", entry));
+  }
+  return false;
+}
+
+export function conditionNodeContainsUserId(node: unknown): boolean {
+  if (!node || typeof node !== "object" || Array.isArray(node)) {
+    return false;
+  }
+  const rec = node as Record<string, unknown>;
+  if (Array.isArray(rec.conditions)) {
+    return rec.conditions.some((child) => conditionNodeContainsUserId(child));
+  }
+  if (rec.kind === "clause") {
+    return (
+      valueContainsUserId(rec.value) ||
+      valueContainsUserId(rec.values) ||
+      valueContainsUserId(rec.userId) ||
+      valueContainsUserId(rec.userIds)
+    );
+  }
+  return false;
+}
+
 function remapConditionNode(
   node: unknown,
   mode: "encode" | "decode",
@@ -476,6 +506,9 @@ function remapConditionNode(
     return { ok: true, value: { ...rec, conditions: mappedConditions } };
   }
   if (rec.kind === "clause" && typeof rec.fieldId === "string") {
+    if (conditionNodeContainsUserId(rec)) {
+      return { ok: false, target: "user_condition" };
+    }
     const mappedFieldId = maps.fieldMap.get(rec.fieldId);
     if (!mappedFieldId) {
       return { ok: false, target: rec.fieldId };
@@ -545,7 +578,15 @@ export function encodeAutomationRuleForTemplate(
       fieldMap: maps.fieldKeyById,
       optionMap: maps.optionKeyById,
     });
-    if (!condRes.ok) return { ok: false, reason: `unresolved_condition_field:${condRes.target}` };
+    if (!condRes.ok) {
+      return {
+        ok: false,
+        reason:
+          condRes.target === "user_condition"
+            ? "contains_user_condition"
+            : `unresolved_condition_field:${condRes.target}`,
+      };
+    }
     def.conditions = condRes.value;
   }
 
@@ -685,7 +726,15 @@ export function decodeAndSanitizeAutomationRule(
       fieldMap: maps.fieldIdByKey,
       optionMap: maps.optionIdByKey,
     });
-    if (!condRes.ok) return { ok: false, reason: `unresolved_condition_field:${condRes.target}` };
+    if (!condRes.ok) {
+      return {
+        ok: false,
+        reason:
+          condRes.target === "user_condition"
+            ? "contains_user_condition"
+            : `unresolved_condition_field:${condRes.target}`,
+      };
+    }
     def.conditions = condRes.value;
   }
 

@@ -12,7 +12,12 @@ import {
   type CustomFieldType,
   type CustomFieldValue,
 } from "./custom-fields.js";
-import { isValidEntityId, type CustomFieldId, type WorkspaceCustomFieldId } from "./id.js";
+import {
+  isValidEntityId,
+  type CustomFieldId,
+  type CustomFieldOptionId,
+  type WorkspaceCustomFieldId,
+} from "./id.js";
 import {
   isProjectColor,
   isProjectHealthStatus,
@@ -116,6 +121,7 @@ const PROJECT_TEMPLATE_CF_OPTION_KEYS = new Set([
   "color",
   "archived",
   "position",
+  "libraryOptionId",
 ]);
 const PROJECT_TEMPLATE_CF_KEYS = new Set([
   "key",
@@ -207,6 +213,7 @@ export interface ProjectTemplateCustomFieldOptionSpec {
   color: CustomFieldOptionColor;
   archived: boolean;
   position: number;
+  libraryOptionId?: CustomFieldOptionId | null;
 }
 
 export interface ProjectTemplateCustomFieldSpec {
@@ -888,6 +895,19 @@ export function validateProjectTemplatePayload(
         ) {
           return { ok: false };
         }
+        let libraryOptionId: CustomFieldOptionId | null | undefined;
+        if (opt.libraryOptionId !== undefined) {
+          if (opt.libraryOptionId === null) {
+            libraryOptionId = null;
+          } else if (
+            typeof opt.libraryOptionId === "string" &&
+            isValidEntityId("cfo", opt.libraryOptionId)
+          ) {
+            libraryOptionId = opt.libraryOptionId as CustomFieldOptionId;
+          } else {
+            return { ok: false };
+          }
+        }
         seenOptKeys.add(optKey);
         options.push({
           key: optKey,
@@ -895,6 +915,7 @@ export function validateProjectTemplatePayload(
           color: opt.color,
           archived: opt.archived,
           position: opt.position,
+          ...(libraryOptionId !== undefined ? { libraryOptionId } : {}),
         });
       }
       seenCfKeys.add(key);

@@ -3,6 +3,7 @@ import {
   applyRelativeOffsetDays,
   computeProjectAnchorDate,
   computeRelativeOffsetDays,
+  conditionNodeContainsUserId,
   decodeAndSanitizeAutomationRule,
   diffProjectTemplateVersions,
   encodeAutomationRuleForTemplate,
@@ -226,6 +227,27 @@ describe("Phase 26 domain project-reuse helpers", () => {
     expect(decoded.definition.extraActions).toEqual([
       { type: "notify_user", recipient: "assignee" },
     ]);
+  });
+
+  it("detects and excludes automation rules with hardcoded user IDs in conditions", () => {
+    const cond = {
+      op: "and",
+      conditions: [
+        { kind: "clause", fieldId: CFD_1, operator: "eq", value: "usr_01j00000000000000000000009" },
+      ],
+    };
+    expect(conditionNodeContainsUserId(cond)).toBe(true);
+    const enc = encodeAutomationRuleForTemplate(
+      { when: "task.created", conditions: cond },
+      {
+        statusKeyById: new Map(),
+        sectionKeyById: new Map(),
+        fieldKeyById: new Map([[CFD_1, "cf_1"]]),
+        optionKeyById: new Map(),
+      },
+    );
+    expect(enc.ok).toBe(false);
+    if (!enc.ok) expect(enc.reason).toBe("contains_user_condition");
   });
 
   it("diffs two project template versions accurately", () => {

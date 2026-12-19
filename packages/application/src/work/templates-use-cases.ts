@@ -472,6 +472,15 @@ export function createTemplateUseCases(
       }
     }
 
+    const canonicalStatusKeyById = new Map<string, string>();
+    for (const [id, st] of canonicalStatusById) {
+      canonicalStatusKeyById.set(id, `st:${st.name.toLowerCase()}`);
+    }
+    const canonicalSectionKeyById = new Map<string, string>();
+    for (const [id, sec] of canonicalSectionById) {
+      canonicalSectionKeyById.set(id, `sec:${sec.name.toLowerCase()}`);
+    }
+
     const extras = await captureProjectReuseExtrasInTx(
       repos,
       actor.userId,
@@ -487,16 +496,10 @@ export function createTemplateUseCases(
         includeViewTabs: opts.includeViewTabs,
         includeDependencies: opts.includeTasks && opts.includeDependencies,
         includeAutomations: opts.includeAutomations,
+        canonicalStatusKeyById,
+        canonicalSectionKeyById,
       },
     );
-    for (const [id, st] of canonicalStatusById) {
-      const k = extras.statusKeyById.get(st.id);
-      if (k) extras.statusKeyById.set(id, k);
-    }
-    for (const [id, sec] of canonicalSectionById) {
-      const k = extras.sectionKeyById.get(sec.id);
-      if (k) extras.sectionKeyById.set(id, k);
-    }
 
     const anchorDate = opts.includeTasks ? extras.anchorDate : fallbackBaseDate;
     const taskSpecs: ProjectTemplateTaskSpec[] = [];

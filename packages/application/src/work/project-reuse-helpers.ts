@@ -2,6 +2,7 @@ import {
   applyRelativeOffsetDays,
   computeProjectAnchorDate,
   computeRelativeOffsetDays,
+  conditionNodeContainsUserId,
   decodeAndSanitizeAutomationRule,
   encodeAutomationRuleForTemplate,
   encodeViewTabLayoutForTemplate,
@@ -94,6 +95,9 @@ export function isAutomationRuleSensitive(def: Record<string, unknown>): boolean
         return true;
       }
     }
+  }
+  if (def.conditions && conditionNodeContainsUserId(def.conditions)) {
+    return true;
   }
   return false;
 }
@@ -227,11 +231,18 @@ export async function captureProjectReuseExtrasInTx(
     includeDependencies: boolean;
     includeAutomations: boolean;
     useUniqueSectionKeys?: boolean;
+    canonicalStatusKeyById?: ReadonlyMap<string, string>;
+    canonicalSectionKeyById?: ReadonlyMap<string, string>;
   },
 ): Promise<CapturedProjectReuseExtras> {
   const warnings: ProjectReuseWarning[] = [];
   const statusKeyById = new Map<string, string>();
   for (const s of statuses) statusKeyById.set(s.id, `st:${s.name.toLowerCase()}`);
+  if (opts.canonicalStatusKeyById) {
+    for (const [id, key] of opts.canonicalStatusKeyById) {
+      statusKeyById.set(id, key);
+    }
+  }
 
   const sectionKeyById = new Map<string, string>();
   for (const s of sections) {
@@ -239,6 +250,11 @@ export async function captureProjectReuseExtrasInTx(
       s.id,
       opts.useUniqueSectionKeys ? `sec:${s.id}` : `sec:${s.name.toLowerCase()}`,
     );
+  }
+  if (opts.canonicalSectionKeyById) {
+    for (const [id, key] of opts.canonicalSectionKeyById) {
+      sectionKeyById.set(id, key);
+    }
   }
 
   const fieldKeyById = new Map<string, string>();
@@ -266,6 +282,7 @@ export async function captureProjectReuseExtrasInTx(
           color: opt.color,
           archived: opt.archived,
           position: opt.position,
+          ...(def.libraryFieldId ? { libraryOptionId: opt.id } : {}),
         });
       }
       customFields.push({
@@ -465,18 +482,51 @@ export async function instantiateCustomFieldsInTx(
     const item = plan[i]!;
     if (item.warning) warnings.push(item.warning);
 
-    const lib = item.adoptLibraryFieldId
+    let lib = item.adoptLibraryFieldId
       ? libById.get(item.adoptLibraryFieldId)
       : undefined;
 
     let options: CustomFieldOptionDefinition[];
     if (lib) {
-      options = lib.options.map((o) => ({ ...o }));
+      const matchedMap = new Map<string, CustomFieldOptionId>();
+      let allMatched = true;
       for (const optSpec of item.spec.options) {
-        const matched = lib.options.find(
-          (lo) => lo.label.toLowerCase() === optSpec.label.toLowerCase(),
-        );
-        if (matched) optionIdByKey.set(optSpec.key, matched.id);
+        const matchedById = optSpec.libraryOptionId
+          ? lib.options.find((lo) => lo.id === optSpec.libraryOptionId)
+          : undefined;
+        const matched =
+          matchedById ??
+          lib.options.find(
+            (lo) => lo.label.toLowerCase() === optSpec.label.toLowerCase(),
+          );
+        if (matched) {
+          matchedMap.set(optSpec.key, matched.id);
+        } else {
+          allMatched = false;
+          break;
+        }
+      }
+      if (allMatched) {
+        options = lib.options.map((o) => ({ ...o }));
+        for (const [k, id] of matchedMap) optionIdByKey.set(k, id);
+      } else {
+        warnings.push({
+          code: "custom_field_library_option_mismatch",
+          target: item.spec.name,
+          message: `Created local field for "${item.resolvedName}" because one or more template options no longer exist in the workspace library.`,
+        });
+        lib = undefined;
+        options = item.spec.options.map((optSpec) => {
+          const newOptId = idGenerator.next("cfo");
+          optionIdByKey.set(optSpec.key, newOptId);
+          return {
+            id: newOptId,
+            label: optSpec.label,
+            color: optSpec.color,
+            archived: optSpec.archived,
+            position: optSpec.position,
+          };
+        });
       }
     } else {
       options = item.spec.options.map((optSpec) => {

@@ -616,4 +616,196 @@ describe(`Phase 26 project templates & reuse contracts (${targetDb})`, () => {
     expect(ttApply.data.subtasks[0]!.startOn).toBe("2027-04-02");
     expect(ttApply.data.subtasks[0]!.dueOn).toBe("2027-04-04");
   });
+
+  it("handles Round-2 Codex fixes: canonical duplicate section in templates, library option rename/fallback, and user-condition automation exclusion", async () => {
+    const h = await setupHarness();
+
+    const projRes = await h.work.createProject(h.adminActor, h.workspaceId, {
+      name: "Round2 Source",
+      visibility: "workspace",
+    });
+    expect(projRes.ok).toBe(true);
+    if (!projRes.ok) return;
+    const proj = projRes.data.project;
+
+    const sec1 = await h.work.createProjectSection(h.adminActor, proj.id, { name: "DupSec" });
+    const sec2 = await h.work.createProjectSection(h.adminActor, proj.id, { name: "DupSec" });
+    expect(sec1.ok && sec2.ok).toBe(true);
+    if (!sec1.ok || !sec2.ok) return;
+
+    // Saved view targets NON-canonical 2nd duplicate section
+    const tabRes = await h.work.createProjectViewTab(h.adminActor, proj.id, {
+      name: "NonCanonical Sec View",
+      viewKind: "list",
+      filters: { section: [sec2.data.section.id] },
+    });
+    expect(tabRes.ok).toBe(true);
+
+    // Workspace library select field with 2 options
+    const libRes = await h.work.createWorkspaceCustomField({
+      actor: h.adminActor,
+      workspaceId: h.workspaceId,
+      input: {
+        name: "Tier",
+        fieldType: "single_select",
+        options: [
+          { label: "Gold", color: "amber" },
+          { label: "Silver", color: "slate" },
+        ],
+      },
+    });
+    expect(libRes.ok).toBe(true);
+    if (!libRes.ok) return;
+    const libId = libRes.data.field.id;
+    const goldOpt = libRes.data.field.options.find((o) => o.label === "Gold")!;
+    const silverOpt = libRes.data.field.options.find((o) => o.label === "Silver")!;
+
+    const adopted = await h.work.createCustomField({
+      actor: h.adminActor,
+      projectId: proj.id,
+      input: { libraryFieldId: libId },
+    });
+    expect(adopted.ok).toBe(true);
+    if (!adopted.ok) return;
+
+    const userField = await h.work.createCustomField({
+      actor: h.adminActor,
+      projectId: proj.id,
+      input: { name: "Approver", fieldType: "user" },
+    });
+    expect(userField.ok).toBe(true);
+    if (!userField.ok) return;
+
+    await h.work.createTask(h.adminActor, proj.id, {
+      title: "Tiered Task",
+      sectionId: sec2.data.section.id,
+      customFields: { [adopted.data.field.id]: goldOpt.id },
+    });
+
+    // Save automation rule containing a user custom-field condition (must be flagged sensitive & excluded)
+    await h.db.uow.run(async (repos) => {
+      await repos.automation.save(
+        {
+          workspaceId: h.workspaceId,
+          project: proj.id,
+          rule: "user_cond_rule",
+          revision: 1,
+          delegation: 0,
+          actor: h.adminId,
+          enabled: true,
+          definition: {
+            when: "task.created",
+            action: { field: "description", value: "ok" },
+            conditions: {
+              op: "and",
+              conditions: [
+                {
+                  kind: "clause",
+                  fieldId: userField.data.field.id,
+                  operator: "eq",
+                  value: h.adminId,
+                },
+              ],
+            },
+          } as never,
+          createdAt: h.clock.now().toISOString(),
+          updatedAt: h.clock.now().toISOString(),
+        },
+        0,
+      );
+    });
+
+    // Preview flags the user-condition rule as sensitive
+    const preview = await h.work.previewCloneProject(h.adminActor, proj.id);
+    expect(preview.ok).toBe(true);
+    if (!preview.ok) return;
+    expect(preview.data.counts.sensitiveAutomationCount).toBe(1);
+
+    // Save template: canonical section filter retained, user-condition rule excluded, libraryOptionId stored
+    const tplRes = await h.work.createProjectTemplate(h.adminActor, h.workspaceId, {
+      name: "Round2 Template",
+      sourceProjectId: proj.id,
+      includeTasks: true,
+      includeCustomFields: true,
+      includeViewTabs: true,
+      includeAutomations: true,
+    });
+    expect(tplRes.ok).toBe(true);
+    if (!tplRes.ok) return;
+    const savedTab = tplRes.data.template.payload.viewTabs![0]!;
+    expect(savedTab.filters.section).toEqual(["sec:dupsec"]);
+    expect(tplRes.data.template.payload.automations ?? []).toHaveLength(0);
+    const savedTier = tplRes.data.template.payload.customFields!.find((f) => f.name === "Tier")!;
+    expect(savedTier.options.some((o) => o.libraryOptionId === goldOpt.id)).toBe(true);
+
+    // Rename "Gold" -> "Platinum" in workspace library while preserving ID
+    const renamed = await h.work.updateWorkspaceCustomField({
+      actor: h.adminActor,
+      workspaceId: h.workspaceId,
+      libraryFieldId: libId,
+      input: {
+        expectedVersion: libRes.data.field.version,
+        options: [
+          { id: goldOpt.id, label: "Platinum", color: "amber" },
+          { id: silverOpt.id, label: "Silver", color: "slate" },
+        ],
+      },
+    });
+    expect(renamed.ok).toBe(true);
+
+    // Apply template -> task value still maps to renamed option via libraryOptionId!
+    const appliedRenamed = await h.work.applyProjectTemplate(
+      h.adminActor,
+      h.workspaceId,
+      tplRes.data.template.id,
+      { name: "Applied Renamed Option", includeCustomFields: true, includeViewTabs: true },
+    );
+    expect(appliedRenamed.ok).toBe(true);
+    if (!appliedRenamed.ok) return;
+    const renFields = await h.work.listCustomFields({
+      actor: h.adminActor,
+      projectId: appliedRenamed.data.project.id,
+    });
+    const renTasks = await h.work.listProjectTasks(h.adminActor, appliedRenamed.data.project.id);
+    expect(renFields.ok && renTasks.ok).toBe(true);
+    if (!renFields.ok || !renTasks.ok) return;
+    const renTier = renFields.data.fields.find((f) => f.name === "Tier")!;
+    expect(renTier.libraryFieldId).toBe(libId);
+    expect(renTasks.data.tasks[0]!.customFields?.[renTier.id]).toBe(goldOpt.id);
+
+    // Remove "Gold/Platinum" from library options -> apply falls back to local field without dropping task value
+    const removed = await h.work.updateWorkspaceCustomField({
+      actor: h.adminActor,
+      workspaceId: h.workspaceId,
+      libraryFieldId: libId,
+      input: {
+        expectedVersion: renamed.ok ? renamed.data.field.version : 2,
+        options: [{ id: silverOpt.id, label: "Silver", color: "slate" }],
+      },
+    });
+    expect(removed.ok).toBe(true);
+    const appliedFallback = await h.work.applyProjectTemplate(
+      h.adminActor,
+      h.workspaceId,
+      tplRes.data.template.id,
+      { name: "Applied Fallback Local", includeCustomFields: true },
+    );
+    expect(appliedFallback.ok).toBe(true);
+    if (!appliedFallback.ok) return;
+    expect(
+      (appliedFallback.data.warnings ?? []).some(
+        (w) => w.code === "custom_field_library_option_mismatch",
+      ),
+    ).toBe(true);
+    const fbFields = await h.work.listCustomFields({
+      actor: h.adminActor,
+      projectId: appliedFallback.data.project.id,
+    });
+    const fbTasks = await h.work.listProjectTasks(h.adminActor, appliedFallback.data.project.id);
+    expect(fbFields.ok && fbTasks.ok).toBe(true);
+    if (!fbFields.ok || !fbTasks.ok) return;
+    const fbTier = fbFields.data.fields.find((f) => f.name === "Tier")!;
+    expect(fbTier.libraryFieldId).toBeNull();
+    expect(fbTasks.data.tasks[0]!.customFields?.[fbTier.id]).toBeDefined();
+  });
 });
