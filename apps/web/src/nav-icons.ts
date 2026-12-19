@@ -33,7 +33,8 @@ export type NavIconName =
   | "panel-left-open"
   | "sun"
   | "moon"
-  | "chevron-down";
+  | "chevron-down"
+  | "share";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -134,6 +135,12 @@ const ICON_PATHS: Record<NavIconName, readonly string[]> = {
   ],
   moon: ["M12.8 9.8A5.2 5.2 0 0 1 6.2 3.2a5.2 5.2 0 1 0 6.6 6.6z"],
   "chevron-down": ["M4.5 6.5 8 10l3.5-3.5"],
+  share: [
+    "M5.5 7.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4z",
+    "M1.8 13a3.7 3.7 0 0 1 7.4 0",
+    "M11.2 7a1.8 1.8 0 1 0 0-3.6",
+    "M11.4 10.1a3 3 0 0 1 2.8 2.9",
+  ],
 };
 
 /** Creates a monochrome 16px-grid SVG icon element with `aria-hidden="true"`. */

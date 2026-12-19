@@ -320,6 +320,7 @@ export interface ProjectMemberDto {
   userId: UserId;
   email: string;
   displayName: string;
+  avatarColor?: AvatarColor | null;
   workspaceRole: WorkspaceRole | null;
   projectRole: ProjectRole | null;
   effectiveRole: ProjectRole | null;
@@ -332,6 +333,20 @@ export interface ProjectMemberListResponse {
   projectId: ProjectId;
   visibility: ProjectVisibility;
   members: ProjectMemberDto[];
+  leadId?: UserId | null;
+  leadRevision?: number;
+}
+
+export interface UpdateProjectLeadRequest {
+  leadId: UserId | null;
+  expectedRevision?: number;
+}
+
+export interface UpdateProjectLeadResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  projectId: ProjectId;
+  leadId: UserId | null;
+  leadRevision: number;
 }
 
 export interface UpsertProjectMemberRequest {

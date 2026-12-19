@@ -33,6 +33,7 @@ export const HIGH_RISK_AUDIT_OPERATIONS = [
   "project.member.upsert",
   "project.member.role.update",
   "project.member.remove",
+  "project.lead.update",
   "project.visibility.update",
   "project.archive",
   "project.restore",

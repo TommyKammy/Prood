@@ -30,6 +30,8 @@ import type {
   RemoveWorkspaceMemberResponse,
   RevokeWorkspaceInvitationResponse,
   UpdateInstanceSignupPolicyRequest,
+  UpdateProjectLeadRequest,
+  UpdateProjectLeadResponse,
   UpdateProjectMemberRoleRequest,
   UpdateUserDisabledResponse,
   UpdateWorkspaceMemberRoleRequest,
@@ -246,6 +248,16 @@ export const removeProjectMember = (
   request<RemoveProjectMemberResponse>(
     `${projectPath(projectId)}/members/${encodeURIComponent(userId)}`,
     "DELETE",
+  );
+
+export const updateProjectLead = (
+  projectId: ProjectId,
+  body: UpdateProjectLeadRequest,
+) =>
+  request<UpdateProjectLeadResponse>(
+    `${projectPath(projectId)}/lead`,
+    "PATCH",
+    body,
   );
 
 export const createProjectStatus = (
