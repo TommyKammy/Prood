@@ -125,6 +125,11 @@ export interface AutomationCompoundEffectSummary {
   statusChange?: { before: StatusId | null; after: StatusId | null };
   assigneeChange?: { before: UserId | null; after: UserId | null };
   sectionChange?: { before: SectionId | null; after: SectionId | null };
+  descendantSectionChanges?: Array<{
+    taskId: TaskPublicId;
+    before: SectionId | null;
+    afterVersion: number;
+  }>;
   notifiedUserIds?: UserId[];
   skippedNotificationCount?: number;
   skippedDuplicateCommentCount?: number;

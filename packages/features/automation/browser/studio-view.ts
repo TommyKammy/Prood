@@ -149,6 +149,7 @@ interface AutomationScheduleSummary {
   cronExpr: string | null;
   nextRunAt: string | null;
   lastRunAt: string | null;
+  triggerKinds?: string[];
 }
 
 interface AutomationOptionsPayload {
@@ -1210,10 +1211,55 @@ export function createAutomationStudioView(
     statusMessage = t("automation.status.resuming");
     render();
 
+    let reviewDigest: string | undefined;
+    if (studioOptions.draflowConnected) {
+      const ruleItem = studioOptions.rules.find((r) => r.rule === trimmedRule);
+      const built = buildDefinition();
+      const defForPreview = ruleItem?.definition ?? (built.ok ? built.definition : null);
+      if (!defForPreview) {
+        busy = false;
+        statusMessage = "";
+        alertMessage = t("automation.error.resumeFailed");
+        render();
+        return;
+      }
+      const delegate = currentUserId ?? studioOptions.members[0]?.id ?? "";
+      const previewRes = await postAutomation<AutomationManageResponse>(
+        projectId,
+        trimmedRule,
+        {
+          op: "preview",
+          revision: selectedRevision,
+          delegate,
+          definition: defForPreview,
+        },
+        abortController.signal,
+      );
+      if (destroyed) return;
+      if (!previewRes.ok || !previewRes.data?.draflow?.review) {
+        busy = false;
+        statusMessage = "";
+        alertMessage =
+          previewRes.status === 409
+            ? t("automation.error.revisionConflict")
+            : previewRes.status === 422
+              ? t("automation.error.httpGrantDrift")
+              : t("automation.error.resumeFailed");
+        alertIssues = previewRes.error?.details?.issues ?? [];
+        render();
+        return;
+      }
+      reviewDigest = previewRes.data.draflow.review;
+    }
+
     const res = await postAutomation<AutomationManageResponse>(
       projectId,
       trimmedRule,
-      { op: "resume", revision: selectedRevision },
+      {
+        op: "resume",
+        revision: selectedRevision,
+        ...(reviewDigest ? { review: reviewDigest } : {}),
+      },
       abortController.signal,
     );
     if (destroyed) return;
@@ -3739,7 +3785,12 @@ export function createAutomationStudioView(
       const dueSchedules = (studioOptions.schedules ?? []).filter(
         (s) => s.kind === "due_reminder",
       );
-      const activeDue = dueSchedules.find((s) => s.enabled);
+      const activeDue = dueSchedules.find(
+        (s) =>
+          s.enabled &&
+          Array.isArray(s.triggerKinds) &&
+          s.triggerKinds.includes(dueTriggerKind),
+      );
       const schedPanel = h(
         "div",
         {

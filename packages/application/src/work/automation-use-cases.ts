@@ -133,6 +133,8 @@ export function createAutomationUseCases(
     trackedUow,
     appendOutbox,
     collectProjectTasksInTx,
+    collectSameProjectDescendantsInTx,
+    propagateSectionToLockedSameProjectDescendantsInTx,
     rebalanceSiblingsInOwnTx,
     evaluateProjectAuthz,
     checkAuditBackpressure,
@@ -398,6 +400,22 @@ export function createAutomationUseCases(
         const sec = await repos.sections.findById(compoundSectionChange.before);
         if (!sec || sec.projectId !== pr.id || sec.deletedAt !== null) {
           return false;
+        }
+      }
+      for (const dc of effect.effects?.descendantSectionChanges ?? []) {
+        const child = await repos.tasks.findById(dc.taskId);
+        if (
+          !child ||
+          child.sectionId !== compoundSectionChange.after ||
+          child.version !== dc.afterVersion
+        ) {
+          return false;
+        }
+        if (dc.before !== null) {
+          const sec = await repos.sections.findById(dc.before);
+          if (!sec || sec.projectId !== pr.id || sec.deletedAt !== null) {
+            return false;
+          }
         }
       }
     }
@@ -1072,11 +1090,34 @@ export function createAutomationUseCases(
       } else if (action.type === "move_section") {
         if (currentTask.sectionId === action.sectionId) continue;
         const prevSection = currentTask.sectionId;
+        const descendants = await collectSameProjectDescendantsInTx(
+          repos,
+          [currentTask.id],
+          project.id,
+        );
+        const idsToLock = Array.from(
+          new Set([currentTask.id, ...descendants.map((ch) => ch.id)]),
+        );
+        const lockedRows = await repos.tasks.lockByIdsForUpdate(idsToLock);
+        const lockedById = new Map(lockedRows.map((row) => [row.id, row]));
+        const beforeDescSection = new Map<TaskPublicId, SectionId | null>(
+          descendants.map((ch) => [ch.id, lockedById.get(ch.id)?.sectionId ?? ch.sectionId]),
+        );
         const updated = await repos.tasks.update(currentTask.id, {
           sectionId: action.sectionId,
           updatedAt: nowIso,
         });
         if (!updated) throw Error("Task disappeared during operation");
+        lockedById.set(updated.id, updated);
+        const movedDescendants =
+          await propagateSectionToLockedSameProjectDescendantsInTx(
+            repos,
+            [updated.id],
+            project.id,
+            updated.sectionId,
+            nowIso,
+            lockedById,
+          );
         await appendOutbox(
           repos,
           {
@@ -1096,6 +1137,9 @@ export function createAutomationUseCases(
               before: { statusId: currentTask.statusId, assigneeId: currentTask.assigneeId },
               after: { statusId: updated.statusId, assigneeId: updated.assigneeId },
               changes: { sectionId: action.sectionId },
+              ...(movedDescendants.length > 0
+                ? { propagatedTaskIds: movedDescendants.map((m) => m.taskId) }
+                : {}),
               rule: d.rule,
               revision: d.revision,
               run,
@@ -1106,6 +1150,63 @@ export function createAutomationUseCases(
           d,
           deferOpt,
         );
+        if (movedDescendants.length > 0) {
+          const prevTracked = new Map(
+            (summary.descendantSectionChanges ?? []).map((entry) => [
+              entry.taskId,
+              entry,
+            ]),
+          );
+          for (const moved of movedDescendants) {
+            const origBefore =
+              prevTracked.get(moved.taskId)?.before ??
+              beforeDescSection.get(moved.taskId) ??
+              null;
+            prevTracked.set(moved.taskId, {
+              taskId: moved.taskId,
+              before: origBefore,
+              afterVersion: moved.taskVersion,
+            });
+            const childRow = lockedById.get(moved.taskId);
+            await appendOutbox(
+              repos,
+              {
+                workspaceId: d.organization,
+                projectId: d.project,
+                eventType: "task.updated",
+                action: "task.update",
+                outcome: "succeeded",
+                actor: autoActor,
+                targetType: "task",
+                targetId: moved.taskId,
+                reasonCode: null,
+                payload: {
+                  taskId: moved.taskId,
+                  projectId: d.project,
+                  taskVersion: moved.taskVersion,
+                  before: {
+                    statusId: childRow?.statusId ?? null,
+                    assigneeId: childRow?.assigneeId ?? null,
+                  },
+                  after: {
+                    statusId: childRow?.statusId ?? null,
+                    assigneeId: childRow?.assigneeId ?? null,
+                  },
+                  changes: { sectionId: updated.sectionId },
+                  propagatedFromTaskId: updated.id,
+                  rule: d.rule,
+                  revision: d.revision,
+                  run,
+                  origin: d.proposal.origin,
+                },
+              },
+              undefined,
+              d,
+              deferOpt,
+            );
+          }
+          summary.descendantSectionChanges = Array.from(prevTracked.values());
+        }
         currentTask = updated;
         summary.sectionChange = {
           before: summary.sectionChange ? summary.sectionChange.before : prevSection,
@@ -1141,8 +1242,9 @@ export function createAutomationUseCases(
           continue;
         }
         seenNotifications.add(dedupeKey);
+        const inboxItemId = deps.idGenerator.next("ibx");
         await repos.inboxItems.create({
-          id: deps.idGenerator.next("ibx"),
+          id: inboxItemId,
           workspaceId: d.organization,
           recipientUserId,
           kind: "mention",
@@ -1154,6 +1256,25 @@ export function createAutomationUseCases(
           title: `[${d.rule}] ${currentTask.title}`.slice(0, 200),
           bodyPreview: trimmedMsg.slice(0, 200),
           createdAt: nowIso,
+        });
+        await appendOutbox(repos, {
+          workspaceId: d.organization,
+          projectId: d.project,
+          eventType: "inbox.created",
+          action: "inbox.create",
+          outcome: "succeeded",
+          actor: autoActor,
+          targetType: "inbox_item",
+          targetId: inboxItemId,
+          reasonCode: null,
+          payload: {
+            recipientUserId,
+            kind: "mention",
+            taskId: currentTask.id,
+            rule: d.rule,
+            revision: d.revision,
+            run,
+          },
         });
         const notifEv = await appendOutbox(repos, {
           workspaceId: d.organization,
@@ -2928,15 +3049,33 @@ export function createAutomationUseCases(
           .map((s) => ({ id: s.id, name: s.name }));
         const projectSchedules = (
           await repos.schedules.listByProject(projectId)
-        ).map((job) => ({
-          id: job.id,
-          name: job.name,
-          kind: job.kind,
-          enabled: job.enabled,
-          cronExpr: job.cronExpr,
-          nextRunAt: job.nextRunAt,
-          lastRunAt: job.lastRunAt,
-        }));
+        ).map((job) => {
+          let triggerKinds: string[] | undefined;
+          if (job.kind === "due_reminder") {
+            try {
+              const parsed = JSON.parse(job.configJson) as {
+                triggerKinds?: unknown;
+              };
+              if (Array.isArray(parsed.triggerKinds)) {
+                triggerKinds = parsed.triggerKinds.filter(
+                  (k): k is string => typeof k === "string",
+                );
+              }
+            } catch {
+              triggerKinds = undefined;
+            }
+          }
+          return {
+            id: job.id,
+            name: job.name,
+            kind: job.kind,
+            enabled: job.enabled,
+            cronExpr: job.cronExpr,
+            nextRunAt: job.nextRunAt,
+            lastRunAt: job.lastRunAt,
+            ...(triggerKinds ? { triggerKinds } : {}),
+          };
+        });
         return {
           ok: true as const,
           data: {
@@ -3345,8 +3484,19 @@ export function createAutomationUseCases(
               : null;
             const isDuplicate =
               dedupeKey !== null && simSeenNotifications.has(dedupeKey);
+            let recipientEligible = false;
+            if (resolvedRecipient !== null && !isDuplicate) {
+              const targetUser = await repos.users.findById(resolvedRecipient);
+              recipientEligible = Boolean(
+                targetUser &&
+                  targetUser.disabledAt === null &&
+                  canReadProject(
+                    await resolveActorProjectRole(repos, resolvedRecipient, pr),
+                  ),
+              );
+            }
             const willApply =
-              isPrepared && resolvedRecipient !== null && !isDuplicate;
+              isPrepared && resolvedRecipient !== null && !isDuplicate && recipientEligible;
             if (willApply && dedupeKey) {
               simSeenNotifications.add(dedupeKey);
               plannedNotifications += 1;
@@ -3354,12 +3504,15 @@ export function createAutomationUseCases(
             actions.push({
               type: "notify_user",
               status: willApply ? "would_apply" : "would_skip",
-              summary: resolvedRecipient
-                ? `Notify ${resolvedRecipient}: ${trimmedMsg.slice(0, 80)}`
-                : "Skipped (no assignee)",
+              summary: !resolvedRecipient
+                ? "Skipped (no assignee)"
+                : !isDuplicate && !recipientEligible
+                  ? `Skipped (ineligible recipient ${resolvedRecipient})`
+                  : `Notify ${resolvedRecipient}: ${trimmedMsg.slice(0, 80)}`,
               details: {
                 recipient: resolvedRecipient,
                 duplicate: isDuplicate,
+                eligible: recipientEligible,
               },
             });
           } else if (extra.type === "add_comment") {
@@ -3896,6 +4049,54 @@ export function createAutomationUseCases(
                 d,
               );
               currentTask = updatedSec;
+            }
+            for (const dc of effect.effects?.descendantSectionChanges ?? []) {
+              const restoredChild = await repos.tasks.update(dc.taskId, {
+                sectionId: dc.before,
+                updatedAt: nowIso,
+              });
+              if (restoredChild) {
+                await appendOutbox(
+                  repos,
+                  {
+                    workspaceId: pr.workspaceId,
+                    projectId: project,
+                    eventType: "task.updated",
+                    action: "task.update",
+                    outcome: "succeeded",
+                    actor: {
+                      actorType: "user",
+                      userId: d.proposal.delegate,
+                      channel: "automation",
+                      parentRun: run,
+                    },
+                    targetType: "task",
+                    targetId: restoredChild.id,
+                    reasonCode: null,
+                    payload: {
+                      taskId: restoredChild.id,
+                      projectId: project,
+                      taskVersion: restoredChild.version,
+                      before: {
+                        statusId: restoredChild.statusId,
+                        assigneeId: restoredChild.assigneeId,
+                      },
+                      after: {
+                        statusId: restoredChild.statusId,
+                        assigneeId: restoredChild.assigneeId,
+                      },
+                      changes: { sectionId: dc.before },
+                      rule,
+                      revision: d.revision,
+                      run,
+                      origin: d.proposal.origin,
+                      compensation: true,
+                    },
+                  },
+                  undefined,
+                  d,
+                );
+              }
             }
           }
         }

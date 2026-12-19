@@ -237,6 +237,15 @@ describe("Phase 24 automation visual contracts (UX-168..178)", () => {
     });
     if (!taskRes.ok) throw new Error("task failed");
 
+    // Child subtask in same project should move with parent on move_section and revert on undo (Codex P2 4987851414)
+    const childRes = await h.work.createTask(h.admin, h.project.id, {
+      title: "Approval Deal Subtask",
+      parentTaskId: taskRes.data.task.id,
+      statusId: todo.id,
+      sectionId: h.secA.id,
+    });
+    if (!childRes.ok) throw new Error("child task failed");
+
     // Dry-run returns beforeAfterDiff and plannedNotifications=1 (deduped)
     const sim = await h.work.simulateAutomation(
       h.admin,
@@ -267,8 +276,13 @@ describe("Phase 24 automation visual contracts (UX-168..178)", () => {
       expect(after.data.task.statusId).toBe(done.id);
       expect(after.data.task.sectionId).toBe(h.secB.id);
     }
+    const childAfter = await h.work.getTask(h.admin, childRes.data.task.id);
+    expect(childAfter.ok).toBe(true);
+    if (childAfter.ok) {
+      expect(childAfter.data.task.sectionId).toBe(h.secB.id);
+    }
 
-    // Dedup checks: 1 notification, 1 comment
+    // Dedup checks: 1 notification (+ realtime inbox.created event), 1 comment
     const inboxItems = await h.db.uow.run((r) =>
       r.inboxItems.listByRecipient({
         workspaceId: h.workspaceId,
@@ -276,6 +290,17 @@ describe("Phase 24 automation visual contracts (UX-168..178)", () => {
       }),
     );
     expect(inboxItems.filter((i) => i.taskId === taskRes.data.task.id)).toHaveLength(1);
+    const inboxEvents = await h.db.uow.run((r) =>
+      r.outbox.listByWorkspace(h.workspaceId),
+    );
+    expect(
+      inboxEvents.some(
+        (ev) =>
+          ev.eventType === "inbox.created" &&
+          ev.payload.recipientUserId === h.memberId &&
+          ev.payload.taskId === taskRes.data.task.id,
+      ),
+    ).toBe(true);
 
     const comments = await h.db.uow.run((r) =>
       r.taskComments.listByTask(taskRes.data.task.id),
@@ -308,6 +333,11 @@ describe("Phase 24 automation visual contracts (UX-168..178)", () => {
     if (restored.ok) {
       expect(restored.data.task.statusId).toBe(todo.id);
       expect(restored.data.task.sectionId).toBe(h.secA.id);
+    }
+    const childRestored = await h.work.getTask(h.admin, childRes.data.task.id);
+    expect(childRestored.ok).toBe(true);
+    if (childRestored.ok) {
+      expect(childRestored.data.task.sectionId).toBe(h.secA.id);
     }
 
     // Pause and resume (UX-171)
@@ -418,7 +448,42 @@ describe("Phase 24 automation visual contracts (UX-168..178)", () => {
     expect(opts.ok).toBe(true);
     if (opts.ok) {
       expect(opts.data.sections.some((s) => s.id === h.secB.id)).toBe(true);
-      expect(opts.data.schedules.some((j) => j.kind === "due_reminder")).toBe(true);
+      const dueJob = opts.data.schedules.find((j) => j.kind === "due_reminder");
+      expect(dueJob?.triggerKinds).toEqual(["due_today"]);
+    }
+
+    // Disabled assignee must be ineligible during dry-run notification simulation (Codex P2 4987851425)
+    await h.db.uow.run((r) =>
+      r.users.setDisabled(
+        h.memberId,
+        "2026-12-19T10:00:00.000Z",
+        "2026-12-19T10:00:00.000Z",
+      ),
+    );
+    const simDisabled = await h.work.simulateAutomation(
+      h.admin,
+      h.project.id,
+      "notify-disabled",
+      taskRes.data.task.id,
+      {
+        when: "manual",
+        apply: true,
+        action: { field: "statusId", value: done.id },
+        extraActions: [
+          {
+            type: "notify_user",
+            recipient: "assignee",
+            message: "Should be skipped for disabled user",
+          },
+        ],
+      },
+    );
+    expect(simDisabled.ok).toBe(true);
+    if (simDisabled.ok && "plannedNotifications" in simDisabled.data) {
+      expect(simDisabled.data.plannedNotifications).toBe(0);
+      expect(
+        simDisabled.data.actions.find((a) => a.type === "notify_user")?.status,
+      ).toBe("would_skip");
     }
 
     // History returns diagnostic metadata on skipped entries (UX-175)
