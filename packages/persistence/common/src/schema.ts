@@ -191,6 +191,8 @@ export interface ProjectTable {
   color: import("kysely").Generated<string | null>;
   icon: import("kysely").Generated<string | null>;
   project_status: import("kysely").Generated<string | null>;
+  source_template_id: import("kysely").Generated<string | null>;
+  source_template_version: import("kysely").Generated<number | null>;
   archived_at: string | null;
   deleted_at: import("kysely").Generated<string | null>;
   version: import("kysely").Generated<number>;
@@ -225,11 +227,27 @@ export interface ProjectTemplateTable {
   workspace_id: string;
   name: string;
   description: string;
+  visibility: import("kysely").Generated<string>;
   payload_json: string;
   version: number;
+  latest_version: import("kysely").Generated<number>;
   created_by_user_id: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface ProjectTemplateVersionTable {
+  id: string;
+  template_id: string;
+  workspace_id: string;
+  version: number;
+  name: string;
+  description: string;
+  visibility: string;
+  payload_json: string;
+  change_note: string;
+  created_by_user_id: string | null;
+  created_at: string;
 }
 
 export interface UserRecentItemTable {
@@ -1068,6 +1086,7 @@ export interface ProodDatabase {
   project_sections: ProjectSectionTable;
   task_templates: TaskTemplateTable;
   project_templates: ProjectTemplateTable;
+  project_template_versions: ProjectTemplateVersionTable;
   tasks: TaskTable;
   task_dependencies: TaskDependencyTable;
   task_comments: TaskCommentTable;

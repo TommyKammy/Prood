@@ -82,6 +82,13 @@ function toProjectRecord(row: Selectable<ProjectTable>): ProjectRecord {
     color: (row.color as ProjectColor | null) ?? null,
     icon: row.icon ?? null,
     projectStatus: (row.project_status as ProjectHealthStatus | null) ?? null,
+    sourceTemplateId: row.source_template_id
+      ? (row.source_template_id as import("@prood/domain").ProjectTemplateId)
+      : null,
+    sourceTemplateVersion:
+      row.source_template_version !== null && row.source_template_version !== undefined
+        ? Number(row.source_template_version)
+        : null,
     archivedAt: row.archived_at,
     deletedAt: row.deleted_at ?? null,
     version: Number(row.version ?? 1),
@@ -380,6 +387,12 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
               ...(input.icon !== undefined ? { icon: input.icon } : {}),
               ...(input.projectStatus !== undefined
                 ? { project_status: input.projectStatus }
+                : {}),
+              ...(input.sourceTemplateId !== undefined
+                ? { source_template_id: input.sourceTemplateId }
+                : {}),
+              ...(input.sourceTemplateVersion !== undefined
+                ? { source_template_version: input.sourceTemplateVersion }
                 : {}),
               archived_at: null,
               created_at: input.createdAt,

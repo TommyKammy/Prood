@@ -222,6 +222,12 @@ export function toProjectDto(
     color: project.color,
     icon: project.icon,
     projectStatus: project.projectStatus,
+    ...(project.sourceTemplateId !== undefined
+      ? { sourceTemplateId: project.sourceTemplateId }
+      : {}),
+    ...(project.sourceTemplateVersion !== undefined
+      ? { sourceTemplateVersion: project.sourceTemplateVersion }
+      : {}),
     archivedAt: project.archivedAt,
     deletedAt: project.deletedAt,
     version: project.version,

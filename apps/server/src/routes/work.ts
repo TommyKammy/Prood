@@ -1265,6 +1265,46 @@ export function registerWorkRoutes(
     },
   );
 
+  app.get(
+    "/api/v1/projects/:projectId/clone-preview",
+    requireSessionWithCore,
+    async (c) => {
+      const projectId = c.req.param("projectId");
+      if (!isValidEntityId("prj", projectId)) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.previewCloneProject(
+        actorResult.actor,
+        projectId,
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.get(
+    "/api/v1/projects/:projectId/template-preview",
+    requireSessionWithCore,
+    async (c) => {
+      const projectId = c.req.param("projectId");
+      if (!isValidEntityId("prj", projectId)) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.previewProjectTemplateFromProject(
+        actorResult.actor,
+        projectId,
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
   app.post(
     "/api/v1/projects/:projectId/clone",
     requireSessionWithCore,
@@ -1625,6 +1665,26 @@ export function registerWorkRoutes(
         body,
       );
       return sendWorkResult(c, result, 201);
+    },
+  );
+
+  app.get(
+    "/api/v1/project-templates/:templateId/versions",
+    requireSessionWithCore,
+    async (c) => {
+      const templateId = c.req.param("templateId");
+      if (!isValidEntityId("ptm", templateId)) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.listProjectTemplateVersions(
+        actorResult.actor,
+        templateId,
+      );
+      return sendWorkResult(c, result);
     },
   );
 

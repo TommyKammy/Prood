@@ -5,6 +5,7 @@ import type {
   ApplyTaskTemplateRequest,
   ApplyTaskTemplateResponse,
   CloneProjectRequest,
+  CloneProjectResponse,
   CreateProjectRequest,
   CreateProjectTemplateRequest,
   CreateTaskRequest,
@@ -21,8 +22,10 @@ import type {
   MoveSidebarProjectRequest,
   SidebarProjectOrderResponse,
   ProjectResponse,
+  ProjectReusePreviewResponse,
   ProjectTemplateListResponse,
   ProjectTemplateResponse,
+  ProjectTemplateVersionListResponse,
   RecordUserRecentRequest,
   TaskListResponse,
   TaskResponse,
@@ -176,8 +179,14 @@ export const deleteProject = (
     body,
   );
 
+export const previewCloneProject = (prjId: ProjectId) =>
+  req<ProjectReusePreviewResponse>(`/api/v1/projects/${prjId}/clone-preview`);
+
+export const previewProjectTemplate = (prjId: ProjectId) =>
+  req<ProjectReusePreviewResponse>(`/api/v1/projects/${prjId}/template-preview`);
+
 export const cloneProject = (prjId: ProjectId, body?: CloneProjectRequest) =>
-  req<ProjectResponse>(`/api/v1/projects/${prjId}/clone`, "POST", body ?? {});
+  req<CloneProjectResponse>(`/api/v1/projects/${prjId}/clone`, "POST", body ?? {});
 
 export const listUserFavorites = (wsId: WorkspaceId) =>
   req<UserFavoriteListResponse>(`/api/v1/workspaces/${wsId}/me/favorites`);
@@ -353,6 +362,11 @@ export const createProjectTemplate = (
     `/api/v1/workspaces/${wsId}/project-templates`,
     "POST",
     body,
+  );
+
+export const listProjectTemplateVersions = (tplId: ProjectTemplateId) =>
+  req<ProjectTemplateVersionListResponse>(
+    `/api/v1/project-templates/${tplId}/versions`,
   );
 
 export const updateProjectTemplate = (

@@ -1,6 +1,7 @@
 import type {
   ProjectTemplateRecord,
   ProjectTemplateRepository,
+  ProjectTemplateVersionRecord,
   TaskTemplateRecord,
   TaskTemplateRepository,
   UpdateTemplateRecordResult,
@@ -8,10 +9,14 @@ import type {
 import type {
   ProjectId,
   ProjectTemplateId,
+  ProjectTemplateVersionId,
+  ProjectTemplateVisibility,
+  ProjectVisibility,
   TaskTemplateId,
   UserId,
   WorkspaceId,
 } from "@prood/domain";
+import type { Selectable, Updateable } from "kysely";
 import type { ProodDatabase } from "../schema.js";
 import { type KyselyRepoContext, runQuery } from "./shared.js";
 
@@ -35,20 +40,43 @@ function mapTaskTemplateRow(
 }
 
 function mapProjectTemplateRow(
-  row: ProodDatabase["project_templates"],
+  row: Selectable<ProodDatabase["project_templates"]>,
 ): ProjectTemplateRecord {
+  const version = Number(row.version);
   return {
     id: row.id as ProjectTemplateId,
     workspaceId: row.workspace_id as WorkspaceId,
     name: row.name,
     description: row.description,
+    visibility: (row.visibility === "private" ? "private" : "workspace") as ProjectTemplateVisibility,
     payloadJson: row.payload_json,
-    version: Number(row.version),
+    version,
+    latestVersion: Number(row.latest_version ?? version),
     createdByUserId: row.created_by_user_id
       ? (row.created_by_user_id as UserId)
       : null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+function mapProjectTemplateVersionRow(
+  row: ProodDatabase["project_template_versions"],
+): ProjectTemplateVersionRecord {
+  return {
+    id: row.id as ProjectTemplateVersionId,
+    templateId: row.template_id as ProjectTemplateId,
+    workspaceId: row.workspace_id as WorkspaceId,
+    version: Number(row.version),
+    name: row.name,
+    description: row.description,
+    visibility: (row.visibility === "private" ? "private" : "workspace") as ProjectTemplateVisibility,
+    payloadJson: row.payload_json,
+    changeNote: row.change_note,
+    createdByUserId: row.created_by_user_id
+      ? (row.created_by_user_id as UserId)
+      : null,
+    createdAt: row.created_at,
   };
 }
 
@@ -259,8 +287,10 @@ export function createTemplateRepositories(ctx: KyselyRepoContext): {
               workspace_id: input.workspaceId,
               name: input.name,
               description: input.description,
+              visibility: input.visibility ?? "workspace",
               payload_json: input.payloadJson,
               version: 1,
+              latest_version: 1,
               created_by_user_id: input.createdByUserId,
               created_at: input.createdAt,
               updated_at: input.createdAt,
@@ -344,12 +374,14 @@ export function createTemplateRepositories(ctx: KyselyRepoContext): {
     async updateWithVersion(
       input,
     ): Promise<UpdateTemplateRecordResult<ProjectTemplateRecord>> {
-      const patch: Partial<ProodDatabase["project_templates"]> = {
+      const patch: Updateable<ProodDatabase["project_templates"]> = {
         version: input.expectedVersion + 1,
+        latest_version: input.expectedVersion + 1,
         updated_at: input.updatedAt,
       };
       if (input.name !== undefined) patch.name = input.name;
       if (input.description !== undefined) patch.description = input.description;
+      if (input.visibility !== undefined) patch.visibility = input.visibility;
       if (input.payloadJson !== undefined) patch.payload_json = input.payloadJson;
 
       const updated = await runQuery(
@@ -399,6 +431,89 @@ export function createTemplateRepositories(ctx: KyselyRepoContext): {
         assertActive,
       );
       return Boolean(deleted);
+    },
+
+    async createVersion(input): Promise<ProjectTemplateVersionRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("project_template_versions")
+            .values({
+              id: input.id,
+              template_id: input.templateId,
+              workspace_id: input.workspaceId,
+              version: input.version,
+              name: input.name,
+              description: input.description,
+              visibility: input.visibility,
+              payload_json: input.payloadJson,
+              change_note: input.changeNote,
+              created_by_user_id: input.createdByUserId,
+              created_at: input.createdAt,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return mapProjectTemplateVersionRow(row);
+    },
+
+    async listVersions(
+      templateId: ProjectTemplateId,
+    ): Promise<ProjectTemplateVersionRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("project_template_versions")
+            .selectAll()
+            .where("template_id", "=", templateId)
+            .orderBy("version", "desc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(mapProjectTemplateVersionRow);
+    },
+
+    async findVersion(
+      templateId: ProjectTemplateId,
+      version: number,
+    ): Promise<ProjectTemplateVersionRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("project_template_versions")
+            .selectAll()
+            .where("template_id", "=", templateId)
+            .where("version", "=", version)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? mapProjectTemplateVersionRow(row) : null;
+    },
+
+    async listDerivedProjects(
+      workspaceId: WorkspaceId,
+      templateId: ProjectTemplateId,
+    ): Promise<Array<{ projectId: ProjectId; visibility: ProjectVisibility }>> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("projects")
+            .select(["id", "visibility"])
+            .where("workspace_id", "=", workspaceId)
+            .where("source_template_id", "=", templateId)
+            .where("deleted_at", "is", null)
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map((r) => ({
+        projectId: r.id as ProjectId,
+        visibility: r.visibility as ProjectVisibility,
+      }));
     },
   };
 
