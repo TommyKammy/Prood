@@ -144,9 +144,13 @@ export function renderProjectOverviewView(
   let workspaceId = opts.workspaceId;
   let project = opts.project;
   let i18n = opts.i18n;
+  let renderedLocale = i18n.getLocale();
   let destroyed = false;
   let loadGen = 0;
   let contextGen = 0;
+  let noteSearchGen = 0;
+  let noteSearchQuery = "";
+  let noteSearchTimer: ReturnType<typeof setTimeout> | undefined;
 
   let overview: ProjectOverviewDto | null = null;
   let members: ProjectMemberListResponse | null = null;
@@ -234,14 +238,15 @@ export function renderProjectOverviewView(
       loadError = "";
       render();
     }
+    const notesUrl = noteSearchQuery.trim()
+      ? `/api/v1/workspaces/${targetWorkspaceId}/notes?q=${encodeURIComponent(noteSearchQuery.trim())}&limit=50`
+      : `/api/v1/workspaces/${targetWorkspaceId}/notes`;
     const [ovRes, memSnap, notesRes] = await Promise.all([
       apiRequest<ProjectOverviewResponse>(
         `/api/v1/projects/${targetProjectId}/overview`,
       ),
       loadProjectMembersSnapshotCached(targetProjectId).catch(() => null),
-      apiRequest<ListNotesResponse>(
-        `/api/v1/workspaces/${targetWorkspaceId}/notes`,
-      ).catch(() => null),
+      apiRequest<ListNotesResponse>(notesUrl).catch(() => null),
     ]);
     if (
       destroyed ||
@@ -332,12 +337,13 @@ export function renderProjectOverviewView(
     if (!overview || !overview.canManage || saving) return;
     const targetProjectId = project.id;
     const ctxGen = contextGen;
+    const submittedDraft = descDraft.slice(0, MAX_PROJECT_DESCRIPTION_LENGTH);
     saving = true;
     descError = "";
     render();
     const res = await updateProject(targetProjectId, {
       expectedVersion: descBaseVersion,
-      description: descDraft.slice(0, MAX_PROJECT_DESCRIPTION_LENGTH),
+      description: submittedDraft,
     });
     if (
       destroyed ||
@@ -358,10 +364,14 @@ export function renderProjectOverviewView(
       return;
     }
     project = res.data.project;
-    descEditing = false;
-    descConflict = false;
-    descDraft = project.description;
     descBaseVersion = project.version;
+    if (descDraft.slice(0, MAX_PROJECT_DESCRIPTION_LENGTH) === submittedDraft) {
+      descEditing = false;
+      descConflict = false;
+      descDraft = project.description;
+    } else {
+      descConflict = true;
+    }
     if (overview && overview.projectId === targetProjectId) {
       overview = {
         ...overview,
@@ -644,6 +654,7 @@ export function renderProjectOverviewView(
       const textarea = el("textarea", {
         cls: "prood-input prood-overview-textarea",
         val: descDraft,
+        disabled: saving,
         placeholder: t("overview.descriptionPlaceholder"),
         attrs: {
           "data-overview-desc-input": true,
@@ -1081,6 +1092,7 @@ export function renderProjectOverviewView(
         if (ov.canManage) {
           const cb = el("input", {
             type: "checkbox",
+            disabled: saving,
             attrs: { checked: goal.achieved },
             on: {
               change: () => {
@@ -1246,6 +1258,7 @@ export function renderProjectOverviewView(
         if (ov.canManage) {
           const cb = el("input", {
             type: "checkbox",
+            disabled: saving,
             attrs: { checked: crit.met },
             on: {
               change: () => {
@@ -2167,6 +2180,57 @@ export function renderProjectOverviewView(
       const linkableNotes = availableNotes.filter(
         (n) => !linkedNoteIds.has(n.id),
       );
+      const noteSearchInput = el("input", {
+        type: "search",
+        cls: "prood-input",
+        val: noteSearchQuery,
+        placeholder: t("overview.noteSearchPlaceholder"),
+        attrs: {
+          "data-overview-note-search": true,
+          "aria-label": t("overview.noteSearchPlaceholder"),
+        },
+        on: {
+          input: () => {
+            noteSearchQuery = noteSearchInput.value;
+            if (noteSearchTimer) clearTimeout(noteSearchTimer);
+            const targetWsId = workspaceId;
+            const targetProjectId = project.id;
+            const ctxGen = contextGen;
+            const query = noteSearchQuery.trim();
+            const searchGen = ++noteSearchGen;
+            noteSearchTimer = setTimeout(() => {
+              const url = query
+                ? `/api/v1/workspaces/${targetWsId}/notes?q=${encodeURIComponent(query)}&limit=50`
+                : `/api/v1/workspaces/${targetWsId}/notes`;
+              void apiRequest<ListNotesResponse>(url)
+                .then((res) => {
+                  if (
+                    destroyed ||
+                    typeof document === "undefined" ||
+                    searchGen !== noteSearchGen ||
+                    ctxGen !== contextGen ||
+                    project.id !== targetProjectId ||
+                    !res.ok
+                  ) {
+                    return;
+                  }
+                  availableNotes = res.data.notes;
+                  if (
+                    selectedNoteId &&
+                    !availableNotes.some((n) => n.id === selectedNoteId)
+                  ) {
+                    selectedNoteId = "";
+                  }
+                  render();
+                })
+                .catch(() => {});
+            }, 200);
+          },
+        },
+      });
+      card.append(
+        el("div", { cls: "prood-overview-form-row" }, noteSearchInput),
+      );
       if (linkableNotes.length > 0) {
         const noteSelect = el(
           "select",
@@ -2597,6 +2661,10 @@ export function renderProjectOverviewView(
         overview = null;
         members = null;
         availableNotes = [];
+        noteSearchQuery = "";
+        noteSearchGen += 1;
+        if (noteSearchTimer) clearTimeout(noteSearchTimer);
+        selectedNoteId = "";
         descEditing = false;
         descConflict = false;
         datesDirty = false;
@@ -2609,8 +2677,10 @@ export function renderProjectOverviewView(
       }
     },
     setI18n(nextI18n) {
-      if (nextI18n === i18n) return;
+      const nextLocale = nextI18n.getLocale();
+      if (nextI18n === i18n && nextLocale === renderedLocale) return;
       i18n = nextI18n;
+      renderedLocale = nextLocale;
       render();
     },
     refresh() {
@@ -2620,6 +2690,8 @@ export function renderProjectOverviewView(
       destroyed = true;
       loadGen += 1;
       contextGen += 1;
+      noteSearchGen += 1;
+      if (noteSearchTimer) clearTimeout(noteSearchTimer);
       if (typeof window !== "undefined") {
         window.removeEventListener("prood:overview-refresh", onOverviewRefresh);
       }

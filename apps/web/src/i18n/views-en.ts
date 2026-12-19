@@ -2397,6 +2397,7 @@ export const viewsEnMessages = {
   "overview.linkUrlPlaceholder": "https://example.com",
   "overview.linkInvalidUrl": "Enter a valid http:// or https:// URL.",
   "overview.notePickerPlaceholder": "Link a visible note...",
+  "overview.noteSearchPlaceholder": "Search notes...",
   "overview.linkNoteButton": "Link note",
   "overview.recentNotesTitle": "Recent project notes",
   "overview.portfoliosTitle": "Related portfolios & investments",

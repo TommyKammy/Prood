@@ -2390,6 +2390,7 @@ export const viewsJaMessages = {
   "overview.linkUrlPlaceholder": "https://example.com（URL）",
   "overview.linkInvalidUrl": "有効な http:// または https:// URL を入力してください。",
   "overview.notePickerPlaceholder": "閲覧可能なノートを関連付け...",
+  "overview.noteSearchPlaceholder": "ノートを検索...",
   "overview.linkNoteButton": "ノートを追加",
   "overview.recentNotesTitle": "最近のプロジェクトノート",
   "overview.portfoliosTitle": "関連ポートフォリオ・投資計画",
