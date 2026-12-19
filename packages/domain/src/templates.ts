@@ -704,6 +704,7 @@ export function validateProjectTemplatePayload(
     if (!Array.isArray(raw.tasks)) {
       return { ok: false };
     }
+    const seenTemplateTaskKeys = new Set<string>();
     for (const taskRaw of raw.tasks) {
       if (
         !isPlainRecord(taskRaw) ||
@@ -784,6 +785,18 @@ export function validateProjectTemplatePayload(
           return { ok: false };
         }
         templateTaskKey = taskRaw.templateTaskKey.trim();
+        if (seenTemplateTaskKeys.has(templateTaskKey)) {
+          return { ok: false };
+        }
+        seenTemplateTaskKeys.add(templateTaskKey);
+      }
+      for (const sub of subtasks.value) {
+        if (sub.templateTaskKey) {
+          if (seenTemplateTaskKeys.has(sub.templateTaskKey)) {
+            return { ok: false };
+          }
+          seenTemplateTaskKeys.add(sub.templateTaskKey);
+        }
       }
       let parentTaskKey: string | null | undefined;
       if (taskRaw.parentTaskKey !== undefined) {
@@ -863,6 +876,7 @@ export function validateProjectTemplatePayload(
     }
     customFields = [];
     const seenCfKeys = new Set<string>();
+    const seenOptKeys = new Set<string>();
     for (const cf of raw.customFields) {
       if (!isPlainRecord(cf) || hasExtraKeys(cf, PROJECT_TEMPLATE_CF_KEYS)) {
         return { ok: false };
@@ -892,7 +906,6 @@ export function validateProjectTemplatePayload(
         return { ok: false };
       }
       const options: ProjectTemplateCustomFieldOptionSpec[] = [];
-      const seenOptKeys = new Set<string>();
       for (const opt of cf.options) {
         if (!isPlainRecord(opt) || hasExtraKeys(opt, PROJECT_TEMPLATE_CF_OPTION_KEYS)) {
           return { ok: false };

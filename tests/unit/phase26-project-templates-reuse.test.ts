@@ -368,4 +368,76 @@ describe("Phase 26 domain project-reuse helpers", () => {
     });
     expect(reversedSub.ok).toBe(false);
   });
+
+  it("rejects duplicate templateTaskKey across tasks/subtasks and duplicate option keys across custom fields", () => {
+    const dupTaskKey = validateProjectTemplatePayload({
+      kind: "general",
+      visibility: "workspace",
+      description: "",
+      color: null,
+      icon: null,
+      projectStatus: null,
+      statuses: [{ name: "To Do", category: "todo" }],
+      sections: [],
+      tasks: [
+        {
+          templateTaskKey: "dup_key",
+          title: "Parent",
+          description: "",
+          sectionName: null,
+          statusName: "To Do",
+          statusCategory: "todo",
+          taskKind: "task",
+          progress: 0,
+          startOffsetDays: null,
+          dueOffsetDays: null,
+          subtasks: [
+            {
+              templateTaskKey: "dup_key",
+              title: "Child",
+              description: "",
+              taskKind: "task",
+              dueOffsetDays: null,
+            },
+          ],
+        },
+      ],
+    });
+    expect(dupTaskKey.ok).toBe(false);
+
+    const dupOptKey = validateProjectTemplatePayload({
+      kind: "general",
+      visibility: "workspace",
+      description: "",
+      color: null,
+      icon: null,
+      projectStatus: null,
+      statuses: [{ name: "To Do", category: "todo" }],
+      sections: [],
+      tasks: [],
+      customFields: [
+        {
+          key: "cf_1",
+          name: "Field A",
+          description: "",
+          fieldType: "single_select",
+          unit: null,
+          required: false,
+          libraryFieldId: null,
+          options: [{ key: "shared_opt", label: "Yes", color: "emerald", archived: false, position: 0 }],
+        },
+        {
+          key: "cf_2",
+          name: "Field B",
+          description: "",
+          fieldType: "single_select",
+          unit: null,
+          required: false,
+          libraryFieldId: null,
+          options: [{ key: "shared_opt", label: "No", color: "rose", archived: false, position: 0 }],
+        },
+      ],
+    });
+    expect(dupOptKey.ok).toBe(false);
+  });
 });
