@@ -41,7 +41,7 @@ export interface CsvExportTaskRow {
   dueOn: string | null;
   completedAt: string | null;
   createdAt: string;
-  customFields?: Readonly<Record<string, string>>;
+  customFields?: Readonly<Record<string, string | number>>;
 }
 
 export interface ParsedCsvImportTaskRow {

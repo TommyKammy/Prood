@@ -851,7 +851,7 @@ export class SearchPaletteController {
         return true;
       }
       if (c.operator === "between") {
-        return c.min !== undefined && c.max !== undefined;
+        return c.min !== undefined || c.max !== undefined;
       }
       if (
         c.operator === "in" ||

@@ -2071,6 +2071,24 @@ export function createScheduleView(
       }
     }
 
+    const commitCustomDateUpdate = async (
+      task: TaskDto,
+      fieldId: CustomFieldId,
+      iso: string,
+    ): Promise<void> => {
+      if (!opts.onUpdateTaskCustomField) return;
+      try {
+        const res = await opts.onUpdateTaskCustomField(task, fieldId, iso);
+        if (!res.ok) {
+          setNotice(opts.t(res.messageKey ?? "error.generic"));
+        } else {
+          setNotice("");
+        }
+      } catch {
+        setNotice(opts.t("error.generic"));
+      }
+    };
+
     let draggedTaskId: TaskPublicId | null = null;
     let draggedSourceDay: number | null = null;
 
@@ -2126,7 +2144,7 @@ export function createScheduleView(
           const task = opts.tasks.find((item) => item.id === droppedId);
           if (!task) return;
           if (activeCustomDateDef && opts.onUpdateTaskCustomField) {
-            void opts.onUpdateTaskCustomField(task, activeCustomDateDef.id, iso);
+            void commitCustomDateUpdate(task, activeCustomDateDef.id, iso);
             return;
           }
           const span = resolveTaskSpanDays(task);
@@ -2181,7 +2199,7 @@ export function createScheduleView(
                 typeof cur === "string" && /^\d{4}-\d{2}-\d{2}$/.test(cur)
                   ? isoDateToDayNumber(cur)
                   : dayNum;
-              void opts.onUpdateTaskCustomField(
+              void commitCustomDateUpdate(
                 task,
                 activeCustomDateDef.id,
                 dayNumberToIsoDate(baseDay + delta),
@@ -2240,7 +2258,7 @@ export function createScheduleView(
           sched.setAttribute("data-calendar-schedule", task.id);
           sched.addEventListener("click", () => {
             if (activeCustomDateDef && opts.onUpdateTaskCustomField) {
-              void opts.onUpdateTaskCustomField(task, activeCustomDateDef.id, todayIso);
+              void commitCustomDateUpdate(task, activeCustomDateDef.id, todayIso);
               return;
             }
             void commitScheduleUpdate(task, todayIso, todayIso);

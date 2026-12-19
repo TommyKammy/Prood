@@ -853,6 +853,13 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
               ? (params.input as { required: boolean }).required
               : libField.required;
           resolvedOptions = libField.options.map((o) => ({ ...o }));
+          if (
+            resolvedRequired &&
+            (resolvedType === "single_select" || resolvedType === "multi_select") &&
+            !resolvedOptions.some((o) => !o.archived)
+          ) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
         }
 
         const activeCount =

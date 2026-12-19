@@ -1189,12 +1189,17 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
           { customFields: activeCustomFields, members },
         );
         for (const group of groups) {
+          const isFallbackCol = group.key === "cf:__unset__";
           const cardsWrap = el("div", { cls: "prood-board-cards" });
           for (const task of group.tasks) {
             visibleTaskIds.push(task.id, ...(children.get(task.id) ?? []).map((c) => c.id));
             cardsWrap.append(card(task, group.tasks, null));
           }
-          if (group.tasks.length === 0) {
+          const linkedCount = isFallbackCol ? links.length : 0;
+          if (isFallbackCol && links.length > 0) {
+            cardsWrap.append(...links.map(linkedCard));
+          }
+          if (group.tasks.length === 0 && linkedCount === 0) {
             cardsWrap.append(el("p", { cls: "prood-count", text: t("board.empty") }));
           }
           const colEl = el(
@@ -1210,7 +1215,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
               "header",
               { cls: "prood-board-column-head" },
               el("h2", { cls: "prood-view-subtitle", text: group.label }),
-              el("span", { cls: "prood-badge", text: formatTaskCount(group.tasks.length) }),
+              el("span", { cls: "prood-badge", text: formatTaskCount(group.tasks.length + linkedCount) }),
             ),
             cardsWrap,
           );
@@ -1261,6 +1266,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
               }
               void runMutation(dragged.id, () =>
                 setTaskCustomFieldValues(dragged.id, {
+                  expectedTaskVersion: dragged.version,
                   values: { [def.id]: nextValue },
                 }).then((res) =>
                   res.ok

@@ -465,10 +465,12 @@ export function createCsvUseCases(
       const formatExportFieldValue = (
         def: (typeof activeDefs)[number],
         raw: CustomFieldValue | undefined,
-      ): string => {
+      ): string | number => {
         if (raw === undefined || raw === null) return "";
         if (def.fieldType === "boolean") return raw ? "true" : "false";
-        if (def.fieldType === "number") return String(raw);
+        if (def.fieldType === "number") {
+          return typeof raw === "number" && Number.isFinite(raw) ? raw : String(raw);
+        }
         if (def.fieldType === "single_select" && typeof raw === "string") {
           return def.options.find((o) => o.id === raw)?.label ?? raw;
         }
@@ -484,7 +486,7 @@ export function createCsvUseCases(
       };
 
       const exportRows: CsvExportTaskRow[] = taskList.tasks.map((task) => {
-        const cfRow: Record<string, string> = {};
+        const cfRow: Record<string, string | number> = {};
         for (const def of activeDefs) {
           cfRow[def.id] = formatExportFieldValue(def, task.customFields?.[def.id]);
         }
