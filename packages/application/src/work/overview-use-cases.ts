@@ -369,10 +369,27 @@ export function createOverviewUseCases(runtime: WorkRuntime) {
         });
       }
 
+      const sourceTaskListCache = new Map<ProjectId, boolean>();
       for (const placement of placements) {
         if (visibleTasks.has(placement.taskId)) continue;
         const sourceAuthz = await getProjectAuthz(placement.sourceProjectId);
         if (!sourceAuthz || !sourceAuthz.readable) continue;
+        let canListSource = sourceTaskListCache.get(placement.sourceProjectId);
+        if (canListSource === undefined) {
+          canListSource = (
+            await evaluateProjectAuthz(repos, actor, sourceAuthz.project, {
+              resourceType: "task",
+              resourceId: sourceAuthz.project.id,
+              resourceVersion: sourceAuthz.project.version,
+              action: "list",
+              legacyAllowed: true,
+              preloadedContext: sourceAuthz.preloadedContext,
+              entryPoint: "list",
+            })
+          ).allowed;
+          sourceTaskListCache.set(placement.sourceProjectId, canListSource);
+        }
+        if (!canListSource) continue;
         const allowed = (
           await evaluateProjectAuthz(repos, actor, sourceAuthz.project, {
             resourceType: "task",

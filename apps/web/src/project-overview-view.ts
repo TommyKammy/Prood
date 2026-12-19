@@ -325,7 +325,11 @@ export function renderProjectOverviewView(
       return false;
     }
     overview = res.data.overview;
-    if (savedDates) {
+    if (
+      savedDates &&
+      startDateDraft === (patch.startDate ?? "") &&
+      dueDateDraft === (patch.dueDate ?? "")
+    ) {
       datesDirty = false;
     }
     syncDraftsFromOverview(overview);
@@ -486,6 +490,10 @@ export function renderProjectOverviewView(
     }
     const targetProjectId = project.id;
     const ctxGen = contextGen;
+    const submittedHealth = composerHealth;
+    const submittedProgress = composerProgress;
+    const submittedConcerns = composerConcerns;
+    const submittedNext = composerNext;
     composerSaving = true;
     composerError = "";
     composerConflict = false;
@@ -497,10 +505,10 @@ export function renderProjectOverviewView(
       {
         action,
         revision: composerRevision,
-        health: composerHealth,
-        progress: composerProgress,
-        concerns: composerConcerns,
-        next: composerNext,
+        health: submittedHealth,
+        progress: submittedProgress,
+        concerns: submittedConcerns,
+        next: submittedNext,
         ...(composerHighlights && composerHighlights.length > 0
           ? { highlights: composerHighlights }
           : {}),
@@ -529,14 +537,22 @@ export function renderProjectOverviewView(
       action === "publish"
         ? t("overview.updatePublishedNotice")
         : t("overview.updateDraftSavedNotice");
-    if (action === "publish") {
-      composerOpen = false;
-      composerProgress = "";
-      composerConcerns = "";
-      composerNext = "";
-      composerHighlights = undefined;
-    } else if (res.data.editor) {
+    if (res.data.editor) {
       composerRevision = res.data.editor.reportRevision;
+    }
+    if (action === "publish") {
+      const unchanged =
+        composerHealth === submittedHealth &&
+        composerProgress === submittedProgress &&
+        composerConcerns === submittedConcerns &&
+        composerNext === submittedNext;
+      if (unchanged) {
+        composerOpen = false;
+        composerProgress = "";
+        composerConcerns = "";
+        composerNext = "";
+        composerHighlights = undefined;
+      }
     }
     void fetchOverview(true);
   }
@@ -865,6 +881,7 @@ export function renderProjectOverviewView(
         type: "date",
         cls: "prood-input",
         val: startDateDraft,
+        disabled: saving,
         attrs: {
           "data-overview-start-date": true,
           "aria-label": t("overview.startDate"),
@@ -881,6 +898,7 @@ export function renderProjectOverviewView(
         type: "date",
         cls: "prood-input",
         val: dueDateDraft,
+        disabled: saving,
         attrs: {
           "data-overview-due-date": true,
           "aria-label": t("overview.dueDate"),
@@ -1710,6 +1728,7 @@ export function renderProjectOverviewView(
           "select",
           {
             cls: "prood-select",
+            disabled: composerSaving,
             attrs: { "data-overview-update-health": true },
             on: {
               change: () => {
@@ -1728,18 +1747,21 @@ export function renderProjectOverviewView(
         const progressArea = el("textarea", {
           cls: "prood-input prood-overview-textarea",
           val: composerProgress,
+          disabled: composerSaving,
           attrs: { "data-overview-update-progress": true, maxlength: 4000 },
           on: { input: () => { composerProgress = progressArea.value; } },
         });
         const concernsArea = el("textarea", {
           cls: "prood-input prood-overview-textarea",
           val: composerConcerns,
+          disabled: composerSaving,
           attrs: { "data-overview-update-concerns": true, maxlength: 4000 },
           on: { input: () => { composerConcerns = concernsArea.value; } },
         });
         const nextArea = el("textarea", {
           cls: "prood-input prood-overview-textarea",
           val: composerNext,
+          disabled: composerSaving,
           attrs: { "data-overview-update-next": true, maxlength: 4000 },
           on: { input: () => { composerNext = nextArea.value; } },
         });
