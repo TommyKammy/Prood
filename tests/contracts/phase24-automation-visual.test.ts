@@ -307,7 +307,7 @@ describe("Phase 24 automation visual contracts (UX-168..178)", () => {
     );
     expect(comments.filter((c) => c.body === "Auto check done")).toHaveLength(1);
 
-    // Undo restores both statusId and sectionId
+    // Undo restores both statusId and sectionId, and history includes notification.sent (Codex P2 4988014661)
     const hist = await h.work.automationHistory(
       h.admin,
       h.project.id,
@@ -315,6 +315,9 @@ describe("Phase 24 automation visual contracts (UX-168..178)", () => {
     );
     expect(hist.ok).toBe(true);
     if (hist.ok) {
+      expect(
+        hist.data.entries.some((e) => e.event === "automation.notification.sent"),
+      ).toBe(true);
       const applied = hist.data.entries.find(
         (e) => e.rule === "visual-rule" && e.event === "automation.applied",
       );
@@ -359,6 +362,20 @@ describe("Phase 24 automation visual contracts (UX-168..178)", () => {
     expect(resumed.ok && resumed.data.enabled).toBe(true);
     if (!resumed.ok) return;
     expect(resumed.data.revision).toBe(stopped.data.revision + 1);
+
+    // History query includes automation.rule.resume (Codex P2 4988014661)
+    const ruleHist = await h.work.automationHistory(
+      h.admin,
+      h.project.id,
+      undefined,
+      "visual-rule",
+    );
+    expect(ruleHist.ok).toBe(true);
+    if (ruleHist.ok) {
+      expect(
+        ruleHist.data.entries.some((e) => e.event === "automation.rule.resume"),
+      ).toBe(true);
+    }
 
     // Preview detects self-loop warning (UX-176)
     const loopPreview = await h.work.manageAutomation(
@@ -766,5 +783,82 @@ describe("Phase 24 automation visual contracts (UX-168..178)", () => {
       { op: "resume", revision: appStop.data.revision },
     );
     expect(resumed.ok).toBe(true);
+  });
+
+  it("allows section undo when an existing child was already in the target section (Codex P2 4988014656)", async () => {
+    const h = await setupHarness();
+    const statuses = await h.db.uow.run((r) =>
+      r.statuses.listByProject(h.project.id),
+    );
+    const todo = statuses.find((s) => s.category !== "done")!;
+    const done = statuses.find((s) => s.category === "done")!;
+
+    const moveDef = {
+      when: "manual" as const,
+      apply: true,
+      reversible: true,
+      action: { field: "statusId" as const, value: done.id },
+      extraActions: [{ type: "move_section" as const, sectionId: h.secB.id }],
+    };
+    const pub = await h.work.manageAutomation(
+      h.admin,
+      h.project.id,
+      "move-unchanged-child",
+      { op: "publish", revision: 0, delegate: h.adminId, definition: moveDef },
+    );
+    expect(pub.ok).toBe(true);
+
+    const parent = await h.work.createTask(h.admin, h.project.id, {
+      title: "Parent In A",
+      statusId: todo.id,
+      sectionId: h.secA.id,
+    });
+    if (!parent.ok) throw new Error("parent failed");
+
+    // Existing same-project child already placed in target secB before the move
+    const existingChild = await h.work.createTask(h.admin, h.project.id, {
+      title: "Child Already In B",
+      parentTaskId: parent.data.task.id,
+      statusId: todo.id,
+      sectionId: h.secB.id,
+    });
+    if (!existingChild.ok) throw new Error("existingChild failed");
+
+    const runRes = await h.work.manualAutomation(
+      h.admin,
+      h.project.id,
+      "move-unchanged-child",
+      parent.data.task.id,
+    );
+    expect(runRes.ok).toBe(true);
+    await h.drainDeliveries();
+
+    const hist = await h.work.automationHistory(
+      h.admin,
+      h.project.id,
+      parent.data.task.id,
+    );
+    expect(hist.ok).toBe(true);
+    if (!hist.ok) return;
+    const applied = hist.data.entries.find(
+      (e) => e.rule === "move-unchanged-child" && e.event === "automation.applied",
+    );
+    expect(applied?.actions).toContain("undo");
+
+    const undoRes = await h.work.decideAutomation(
+      h.admin,
+      h.project.id,
+      "move-unchanged-child",
+      applied!.run!,
+      "undo",
+    );
+    expect(undoRes.ok).toBe(true);
+
+    const parentAfter = await h.work.getTask(h.admin, parent.data.task.id);
+    const childAfter = await h.work.getTask(h.admin, existingChild.data.task.id);
+    if (parentAfter.ok && childAfter.ok) {
+      expect(parentAfter.data.task.sectionId).toBe(h.secA.id);
+      expect(childAfter.data.task.sectionId).toBe(h.secB.id);
+    }
   });
 });

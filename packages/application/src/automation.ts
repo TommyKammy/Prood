@@ -125,6 +125,7 @@ export interface AutomationCompoundEffectSummary {
   statusChange?: { before: StatusId | null; after: StatusId | null };
   assigneeChange?: { before: UserId | null; after: UserId | null };
   sectionChange?: { before: SectionId | null; after: SectionId | null };
+  sectionDescendantIds?: TaskPublicId[];
   descendantSectionChanges?: Array<{
     taskId: TaskPublicId;
     before: SectionId | null;

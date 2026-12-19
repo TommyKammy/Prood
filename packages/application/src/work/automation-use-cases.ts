@@ -403,7 +403,10 @@ export function createAutomationUseCases(
         }
       }
       const trackedDescendants = effect.effects?.descendantSectionChanges ?? [];
-      const trackedIds = new Set(trackedDescendants.map((dc) => dc.taskId));
+      const snapshotIds = new Set(
+        effect.effects?.sectionDescendantIds ??
+          trackedDescendants.map((dc) => dc.taskId),
+      );
       const currentDescendants = await collectSameProjectDescendantsInTx(
         repos,
         [task.id],
@@ -411,8 +414,8 @@ export function createAutomationUseCases(
       );
       const currentIds = new Set(currentDescendants.map((ch) => ch.id));
       if (
-        currentIds.size !== trackedIds.size ||
-        currentDescendants.some((ch) => !trackedIds.has(ch.id))
+        currentIds.size !== snapshotIds.size ||
+        currentDescendants.some((ch) => !snapshotIds.has(ch.id))
       ) {
         return false;
       }
@@ -1113,6 +1116,12 @@ export function createAutomationUseCases(
           new Set([currentTask.id, ...descendants.map((ch) => ch.id)]),
         );
         const lockedRows = await repos.tasks.lockByIdsForUpdate(idsToLock);
+        summary.sectionDescendantIds = Array.from(
+          new Set([
+            ...(summary.sectionDescendantIds ?? []),
+            ...descendants.map((ch) => ch.id),
+          ]),
+        );
         const lockedById = new Map(lockedRows.map((row) => [row.id, row]));
         const beforeDescSection = new Map<TaskPublicId, SectionId | null>(
           descendants.map((ch) => [
@@ -3910,7 +3919,12 @@ export function createAutomationUseCases(
             pr.id,
           );
           const idsToLock = Array.from(
-            new Set([task.id, ...trackedIds, ...liveDesc.map((ch) => ch.id)]),
+            new Set([
+              task.id,
+              ...(effect.effects.sectionDescendantIds ?? []),
+              ...trackedIds,
+              ...liveDesc.map((ch) => ch.id),
+            ]),
           );
           const lockedRows = await repos.tasks.lockByIdsForUpdate(idsToLock);
           const lockedParent = lockedRows.find((r) => r.id === task.id);

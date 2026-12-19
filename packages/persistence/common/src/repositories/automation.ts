@@ -303,6 +303,8 @@ export function createAutomationRepositories(ctx: KyselyRepoContext) {
               "automation.rule.publish",
               "automation.rule.publish.denied",
               "automation.rule.stop",
+              "automation.rule.resume",
+              "automation.notification.sent",
             ]);
           if (sampleType) {
             query =
