@@ -373,7 +373,13 @@ export function createOverviewUseCases(runtime: WorkRuntime) {
       for (const placement of placements) {
         if (visibleTasks.has(placement.taskId)) continue;
         const sourceAuthz = await getProjectAuthz(placement.sourceProjectId);
-        if (!sourceAuthz || !sourceAuthz.readable) continue;
+        if (
+          !sourceAuthz ||
+          !sourceAuthz.readable ||
+          sourceAuthz.project.archivedAt !== null
+        ) {
+          continue;
+        }
         let canListSource = sourceTaskListCache.get(placement.sourceProjectId);
         if (canListSource === undefined) {
           canListSource = (

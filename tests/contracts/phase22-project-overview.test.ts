@@ -488,4 +488,51 @@ describe("Phase 22 project overview contracts", () => {
     expect(viewerTaskRisk?.blockerTitles).toBeUndefined();
     expect(viewerOv.data.overview.portfolios[0]?.investments).toEqual([]);
   });
+
+  it("excludes placements whose source project is archived", async () => {
+    const h = await setupHarness();
+    const srcRes = await h.work.createProject(h.admin, h.workspaceId, {
+      name: "Source Project",
+      visibility: "workspace",
+    });
+    if (!srcRes.ok) throw new Error("source project creation failed");
+    const srcProject = srcRes.data.project;
+
+    const placedTask = await h.work.createTask(h.admin, srcProject.id, {
+      title: "Cross-project Milestone",
+      taskKind: "milestone",
+      dueOn: "2026-12-10",
+    });
+    if (!placedTask.ok) throw new Error("placed task creation failed");
+
+    const addPlacement = await h.work.changeTaskPlacement(
+      h.admin,
+      placedTask.data.task.id,
+      {
+        projectId: h.project.id,
+        action: "add",
+        expectedVersion: placedTask.data.task.version,
+      },
+    );
+    expect(addPlacement.ok).toBe(true);
+
+    const beforeArchive = await h.work.getProjectOverview(h.admin, h.project.id);
+    expect(beforeArchive.ok).toBe(true);
+    if (!beforeArchive.ok) return;
+    expect(beforeArchive.data.overview.metrics.totalTasks).toBe(1);
+    expect(beforeArchive.data.overview.milestones.some((m) => m.id === placedTask.data.task.id)).toBe(true);
+    expect(beforeArchive.data.overview.risks.some((r) => r.taskId === placedTask.data.task.id)).toBe(true);
+
+    const archived = await h.work.archiveProject(h.admin, srcProject.id, {
+      expectedVersion: srcProject.version,
+    });
+    expect(archived.ok).toBe(true);
+
+    const afterArchive = await h.work.getProjectOverview(h.admin, h.project.id);
+    expect(afterArchive.ok).toBe(true);
+    if (!afterArchive.ok) return;
+    expect(afterArchive.data.overview.metrics.totalTasks).toBe(0);
+    expect(afterArchive.data.overview.milestones.some((m) => m.id === placedTask.data.task.id)).toBe(false);
+    expect(afterArchive.data.overview.risks.some((r) => r.taskId === placedTask.data.task.id)).toBe(false);
+  });
 });
