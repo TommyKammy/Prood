@@ -585,5 +585,76 @@ describe("Phase 26 domain project-reuse helpers", () => {
       ],
     });
     expect(multiDefaultTabs.ok).toBe(false);
+
+    const archivedOnlyRequired = validateProjectTemplatePayload({
+      kind: "general",
+      visibility: "workspace",
+      description: "",
+      color: null,
+      icon: null,
+      projectStatus: null,
+      statuses: [{ name: "To Do", category: "todo" }],
+      sections: [],
+      customFields: [
+        {
+          key: "cf_req_sel",
+          name: "Priority",
+          description: "",
+          fieldType: "single_select",
+          unit: null,
+          required: true,
+          libraryFieldId: null,
+          options: [
+            {
+              key: "opt_old",
+              label: "Old",
+              color: "slate",
+              archived: true,
+              position: 0,
+            },
+          ],
+        },
+      ],
+      tasks: [],
+    });
+    expect(archivedOnlyRequired.ok).toBe(false);
+
+    const unsatisfiableEnc = encodeAutomationRuleForTemplate(
+      {
+        when: "assignee.changed",
+        from: "usr_01j00000000000000000000001",
+        to: "usr_01j00000000000000000000002",
+        action: { field: "statusId", value: STS_1 },
+      },
+      {
+        statusKeyById: new Map([[STS_1, "st:done"]]),
+        sectionKeyById: new Map(),
+        fieldKeyById: new Map(),
+        optionKeyById: new Map(),
+      },
+    );
+    expect(unsatisfiableEnc.ok).toBe(false);
+    if (!unsatisfiableEnc.ok) {
+      expect(unsatisfiableEnc.reason).toBe("unsatisfiable_assignee_transition");
+    }
+
+    const unsatisfiableDec = decodeAndSanitizeAutomationRule(
+      {
+        when: "assignee.changed",
+        from: null,
+        to: null,
+        action: { field: "statusId", value: "st:done" },
+      },
+      {
+        statusIdByKey: new Map([["st:done", STS_1]]),
+        sectionIdByKey: new Map(),
+        fieldIdByKey: new Map(),
+        optionIdByKey: new Map(),
+      },
+    );
+    expect(unsatisfiableDec.ok).toBe(false);
+    if (!unsatisfiableDec.ok) {
+      expect(unsatisfiableDec.reason).toBe("unsatisfiable_assignee_transition");
+    }
   });
 });

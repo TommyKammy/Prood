@@ -568,6 +568,9 @@ export function encodeAutomationRuleForTemplate(
       def.to = null;
       stripped.add("assignee");
     }
+    if (def.from === null && def.to === null) {
+      return { ok: false, reason: "unsatisfiable_assignee_transition" };
+    }
   } else if (def.when === "custom_field.changed" && typeof def.triggerFieldId === "string") {
     const k = maps.fieldKeyById.get(def.triggerFieldId);
     if (!k) return { ok: false, reason: "unresolved_trigger_field" };
@@ -715,6 +718,10 @@ export function decodeAndSanitizeAutomationRule(
       const id = maps.statusIdByKey.get(def.to);
       if (id) def.to = id;
       else delete def.to;
+    }
+  } else if (def.when === "assignee.changed") {
+    if (def.from === null && def.to === null) {
+      return { ok: false, reason: "unsatisfiable_assignee_transition" };
     }
   } else if (def.when === "custom_field.changed" && typeof def.triggerFieldId === "string") {
     const id = maps.fieldIdByKey.get(def.triggerFieldId);

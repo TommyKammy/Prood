@@ -946,6 +946,13 @@ export function validateProjectTemplatePayload(
           ...(libraryOptionId !== undefined ? { libraryOptionId } : {}),
         });
       }
+      if (
+        cf.required &&
+        (cf.fieldType === "single_select" || cf.fieldType === "multi_select") &&
+        !options.some((o) => !o.archived)
+      ) {
+        return { ok: false };
+      }
       seenCfKeys.add(key);
       customFields.push({
         key,

@@ -969,4 +969,61 @@ describe(`Phase 26 project templates & reuse contracts (${targetDb})`, () => {
       expect(rules).toHaveLength(0);
     });
   });
+
+  it("keeps custom-field keys stable across template versions when fields are replaced", async () => {
+    const h = await setupHarness();
+    const projRes = await h.work.createProject(h.adminActor, h.workspaceId, {
+      name: "CF Key Stability Src",
+      visibility: "workspace",
+    });
+    expect(projRes.ok).toBe(true);
+    if (!projRes.ok) return;
+    const proj = projRes.data.project;
+
+    const cf1 = await h.work.createCustomField({
+      actor: h.adminActor,
+      projectId: proj.id,
+      input: { name: "Alpha", fieldType: "text" },
+    });
+    const cf2 = await h.work.createCustomField({
+      actor: h.adminActor,
+      projectId: proj.id,
+      input: { name: "Beta", fieldType: "number" },
+    });
+    expect(cf1.ok && cf2.ok).toBe(true);
+    if (!cf1.ok || !cf2.ok) return;
+
+    const tpl1 = await h.work.createProjectTemplate(h.adminActor, h.workspaceId, {
+      name: "Stable CF Keys",
+      sourceProjectId: proj.id,
+      includeCustomFields: true,
+    });
+    expect(tpl1.ok).toBe(true);
+    if (!tpl1.ok) return;
+    const v1Keys = tpl1.data.template.payload.customFields!.map((f) => f.key);
+    expect(v1Keys).toEqual([`cf:${cf1.data.field.id}`, `cf:${cf2.data.field.id}`]);
+
+    // Delete Alpha and publish v2 -> Beta keeps its original key, diff shows removal
+    await h.work.deleteCustomField({
+      actor: h.adminActor,
+      projectId: proj.id,
+      fieldId: cf1.data.field.id,
+    });
+    const tpl2 = await h.work.updateProjectTemplate(h.adminActor, tpl1.data.template.id, {
+      sourceProjectId: proj.id,
+      includeCustomFields: true,
+      expectedVersion: 1,
+    });
+    expect(tpl2.ok).toBe(true);
+    if (!tpl2.ok) return;
+    expect(tpl2.data.template.payload.customFields!.map((f) => f.key)).toEqual([
+      `cf:${cf2.data.field.id}`,
+    ]);
+    const vers = await h.work.listProjectTemplateVersions(h.adminActor, tpl1.data.template.id);
+    expect(vers.ok).toBe(true);
+    if (!vers.ok) return;
+    expect(vers.data.versions[0]!.diffFromPrevious?.customFieldsAdded).toBe(0);
+    expect(vers.data.versions[0]!.diffFromPrevious?.customFieldsRemoved).toBe(1);
+    expect(vers.data.versions[0]!.diffFromPrevious?.customFieldsChanged).toBe(0);
+  });
 });

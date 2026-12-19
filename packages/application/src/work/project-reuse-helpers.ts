@@ -275,12 +275,12 @@ export async function captureProjectReuseExtrasInTx(
     const defById = new Map(defs.map((d) => [d.id, d]));
     for (let i = 0; i < defs.length; i += 1) {
       const def = defs[i]!;
-      const fKey = `cf_${i + 1}`;
+      const fKey = `cf:${def.id}`;
       fieldKeyById.set(def.id, fKey);
       const optSpecs: ProjectTemplateCustomFieldSpec["options"] = [];
       for (let j = 0; j < def.options.length; j += 1) {
         const opt = def.options[j]!;
-        const oKey = `${fKey}_opt_${j + 1}`;
+        const oKey = `cfo:${opt.id}`;
         optionKeyById.set(opt.id, oKey);
         optSpecs.push({
           key: oKey,
