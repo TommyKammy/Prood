@@ -5502,6 +5502,66 @@ section:has([data-task-pane-subtasks]):not(:has([data-task-pane-subtask])) > h2 
   gap: 1.25rem;
 }
 
+.prood-automation-condition-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.625rem;
+  border: 1px solid var(--prood-border);
+  border-radius: 6px;
+  background: var(--prood-surface);
+}
+
+.prood-automation-condition-group[data-depth="2"],
+.prood-automation-condition-group[data-depth="3"] {
+  margin-inline-start: 0.75rem;
+  background: var(--prood-surface-subtle);
+}
+
+.prood-automation-condition-group-head,
+.prood-automation-condition-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.prood-automation-condition-row > .prood-input,
+.prood-automation-condition-row > .prood-automation-select {
+  flex: 1 1 110px;
+  min-width: 0;
+}
+
+.prood-automation-multi-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.65rem;
+}
+
+.prood-automation-trace-list {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.prood-automation-trace-item {
+  font-size: 0.8125rem;
+  color: var(--prood-fg);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+@media (max-width: 640px) {
+  .prood-automation-row-2 {
+    grid-template-columns: 1fr;
+  }
+}
+
 .prood-automation-steps {
   list-style: none;
   padding: 0;

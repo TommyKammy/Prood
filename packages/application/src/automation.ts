@@ -1,5 +1,39 @@
 import {
+  evaluateRule,
+  RULE_SCHEMA,
+  SEMANTICS_STRICT_1,
+  validateRuleDefinition,
+  type Condition as DraflowCondition,
+  type DecisionTrace,
+  type FieldSchema as DraflowFieldSchema,
+  type JsonObject,
+  type ResolvedRuleDefinition,
+} from "@draflow/rules";
+import {
+  areCustomFieldValuesEqual,
+  DEFAULT_WORKSPACE_TIMEZONE,
+  evaluateCustomFieldConditionGroup,
+  extractConditionFieldRefs,
+  formatDateInTimezone,
+  isConditionGroup,
+  isCustomFieldTriggerChangeKind,
+  isCustomFieldValueEmpty,
+  isRelativeDateActionValue,
   isValidEntityId,
+  isValidIsoDate,
+  MAX_AUTOMATION_CASCADE_DEPTH,
+  MAX_CUSTOM_FIELD_MULTI_SELECT_VALUES,
+  MAX_CUSTOM_FIELD_TEXT_VALUE_LENGTH,
+  parseCustomFieldConditionGroup,
+  type CustomFieldActionValue,
+  type CustomFieldConditionGroup,
+  type CustomFieldConditionNode,
+  type CustomFieldConditionTraceEntry,
+  type CustomFieldId,
+  type CustomFieldOptionId,
+  type CustomFieldTriggerChangeKind,
+  type CustomFieldType,
+  type CustomFieldValue,
   type ProjectId,
   type StatusId,
   type TaskPublicId,
@@ -42,9 +76,28 @@ export type CompoundAutomationAction =
       type: "create_note";
       title: string;
       body: string;
+    }
+  | {
+      type: "set_custom_field";
+      fieldId: CustomFieldId;
+      value: CustomFieldActionValue;
+    }
+  | {
+      type: "set_status";
+      statusId: StatusId | null;
+    }
+  | {
+      type: "set_assignee";
+      assigneeId: UserId | null;
     };
 
 export const MAX_COMPOUND_AUTOMATION_ACTIONS = 5;
+
+export interface AutomationCustomFieldChangeSummary {
+  fieldId: CustomFieldId;
+  before: CustomFieldValue | null;
+  after: CustomFieldValue | null;
+}
 
 export interface AutomationCompoundEffectSummary {
   commentIds: string[];
@@ -56,6 +109,10 @@ export interface AutomationCompoundEffectSummary {
   httpOk?: boolean | null;
   httpStatus?: number | null;
   httpErrorCode?: string | null;
+  customFieldChanges?: AutomationCustomFieldChangeSummary[];
+  statusChange?: { before: StatusId | null; after: StatusId | null };
+  assigneeChange?: { before: UserId | null; after: UserId | null };
+  referenceDate?: string;
 }
 
 export interface SimulatedAutomationAction {
@@ -65,7 +122,10 @@ export interface SimulatedAutomationAction {
     | "create_subtask"
     | "request_approval"
     | "create_note"
-    | "http_request";
+    | "http_request"
+    | "set_custom_field"
+    | "set_status"
+    | "set_assignee";
   status: "would_apply" | "unchanged" | "would_skip" | "denied";
   summary: string;
   details?: Record<string, unknown>;
@@ -100,14 +160,30 @@ export interface AutomationHttpExecutorPort {
   ): Promise<AutomationHttpExecutionResult>;
 }
 
+export type RuleAction =
+  | { field: TaskField; value: string | null | { event: TaskField } }
+  | {
+      field: "customField";
+      fieldId: CustomFieldId;
+      value: CustomFieldActionValue;
+    };
+
 export interface RuleDefinition {
-  when: "task.created" | "status.changed" | "assignee.changed" | "manual";
+  when:
+    | "task.created"
+    | "status.changed"
+    | "assignee.changed"
+    | "custom_field.changed"
+    | "manual";
   from?: string | null;
   to?: string | null;
+  triggerFieldId?: CustomFieldId;
+  triggerChangeKind?: CustomFieldTriggerChangeKind;
+  conditions?: CustomFieldConditionGroup;
   ifUnassigned?: boolean;
   apply?: boolean;
   reversible?: boolean;
-  action: { field: TaskField; value: string | null | { event: TaskField } };
+  action: RuleAction;
   extraActions?: CompoundAutomationAction[];
   httpRequest?: RuleHttpRequestAction;
 }
@@ -137,6 +213,9 @@ export interface Proposal {
   definition: RuleDefinition;
   ancestry: string[];
   cause: string | null;
+  referenceDate?: string;
+  customFields?: Record<string, CustomFieldValue>;
+  changedFieldIds?: CustomFieldId[];
 }
 export interface Delivery {
   organization: WorkspaceId;
@@ -156,7 +235,10 @@ export interface EffectReceipt {
   run: string;
   revision: number;
   task: TaskPublicId;
-  field: TaskField;
+  field: TaskField | "customField";
+  customFieldId?: CustomFieldId;
+  beforeValue?: CustomFieldValue | null;
+  afterValue?: CustomFieldValue | null;
   before: string | null;
   after: string | null;
   version: number;
@@ -236,6 +318,164 @@ export interface AutomationRepository {
   ): Promise<AutomationReceiptPurgeResult>;
 }
 
+export function extractRuleCustomFieldRefs(def: RuleDefinition): {
+  fieldIds: CustomFieldId[];
+  optionRefs: Array<{ fieldId: CustomFieldId; optionId: CustomFieldOptionId }>;
+} {
+  const fieldIdSet = new Set<CustomFieldId>();
+  const optionRefMap = new Map<
+    string,
+    { fieldId: CustomFieldId; optionId: CustomFieldOptionId }
+  >();
+  const addOptionRef = (fieldId: CustomFieldId, value: CustomFieldActionValue) => {
+    if (typeof value === "string" && isValidEntityId("cfo", value)) {
+      optionRefMap.set(`${fieldId}:${value}`, {
+        fieldId,
+        optionId: value as CustomFieldOptionId,
+      });
+    } else if (Array.isArray(value)) {
+      for (const item of value) {
+        if (typeof item === "string" && isValidEntityId("cfo", item)) {
+          optionRefMap.set(`${fieldId}:${item}`, {
+            fieldId,
+            optionId: item as CustomFieldOptionId,
+          });
+        }
+      }
+    }
+  };
+
+  if (def.when === "custom_field.changed" && def.triggerFieldId) {
+    fieldIdSet.add(def.triggerFieldId);
+  }
+  const condRefs = extractConditionFieldRefs(def.conditions);
+  for (const id of condRefs.fieldIds) fieldIdSet.add(id);
+  for (const ref of condRefs.optionRefs) {
+    optionRefMap.set(`${ref.fieldId}:${ref.optionId}`, ref);
+  }
+  if (def.action.field === "customField") {
+    fieldIdSet.add(def.action.fieldId);
+    addOptionRef(def.action.fieldId, def.action.value);
+  }
+  for (const extra of def.extraActions ?? []) {
+    if (extra.type === "set_custom_field") {
+      fieldIdSet.add(extra.fieldId);
+      addOptionRef(extra.fieldId, extra.value);
+    }
+  }
+  return {
+    fieldIds: Array.from(fieldIdSet),
+    optionRefs: Array.from(optionRefMap.values()),
+  };
+}
+
+/**
+ * Evaluates nested custom-field conditions by computing deterministic per-clause
+ * facts at `referenceDate` and passing the AND/OR boolean tree to `@draflow/rules`
+ * (`semanticsVersion: "strict/1"`).
+ */
+export function evaluateRuleConditionsWithDraflow(input: {
+  group: CustomFieldConditionGroup;
+  values: Readonly<Record<string, CustomFieldValue | null | undefined>>;
+  fieldsById: ReadonlyMap<
+    CustomFieldId,
+    { fieldType: CustomFieldType; name?: string }
+  >;
+  referenceDate: string;
+}): {
+  matched: boolean;
+  brokenReference: boolean;
+  trace: CustomFieldConditionTraceEntry[];
+  draflowTrace?: DecisionTrace;
+} {
+  const leafResult = evaluateCustomFieldConditionGroup(input);
+  if (leafResult.brokenReference) {
+    return {
+      matched: false,
+      brokenReference: true,
+      trace: leafResult.trace,
+    };
+  }
+
+  let seq = 0;
+  const schemaFields: Record<string, DraflowFieldSchema> = {};
+  const facts: JsonObject = {};
+
+  function toDraflowCondition(node: CustomFieldConditionNode): DraflowCondition {
+    if (isConditionGroup(node)) {
+      const children = node.conditions.map(toDraflowCondition);
+      return node.combinator === "and" ? { all: children } : { any: children };
+    }
+    seq += 1;
+    const entry = leafResult.trace[seq - 1];
+    const clauseId = entry?.clauseId ?? `c_${seq}`;
+    schemaFields[clauseId] = {
+      type: "boolean",
+      required: true,
+      nullable: false,
+    };
+    facts[clauseId] = entry?.matched === true;
+    return { field: clauseId, op: "eq", value: true };
+  }
+
+  const resolved: ResolvedRuleDefinition = {
+    definition: {
+      schema: RULE_SCHEMA,
+      schemaVersion: 1,
+      id: "prood.cf-conditions",
+      revision: 1,
+      semanticsVersion: SEMANTICS_STRICT_1,
+      inputSchema: {
+        id: "prood.cf-facts",
+        revision: 1,
+        fields: schemaFields,
+      },
+      when: toDraflowCondition(input.group),
+    },
+    contentDigest: "sha256:prood-cf-conditions",
+    dependencies: [],
+  };
+
+  const validation = validateRuleDefinition(resolved);
+  if (!validation.ok) {
+    return {
+      matched: false,
+      brokenReference: false,
+      trace: leafResult.trace,
+    };
+  }
+
+  const evaluated = evaluateRule(resolved, facts, { trace: "conditions" });
+  if (evaluated.status === "invalid") {
+    return {
+      matched: false,
+      brokenReference: false,
+      trace: leafResult.trace,
+    };
+  }
+  return {
+    matched: evaluated.status === "matched",
+    brokenReference: false,
+    trace: leafResult.trace,
+    ...(evaluated.trace ? { draflowTrace: evaluated.trace } : {}),
+  };
+}
+
+export async function resolveWorkspaceReferenceDate(
+  repos: TransactionRepositories,
+  workspaceId: WorkspaceId,
+  occurredAtIso: string,
+  pinned?: unknown,
+): Promise<string> {
+  if (typeof pinned === "string" && isValidIsoDate(pinned)) {
+    return pinned;
+  }
+  const settings = await repos.workspaceSettings.findByWorkspaceId(workspaceId);
+  const tz = settings?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE;
+  const dt = new Date(occurredAtIso);
+  return formatDateInTimezone(Number.isNaN(dt.getTime()) ? new Date() : dt, tz);
+}
+
 export function matchesTrigger(
   def: RuleDefinition,
   rule: string,
@@ -249,6 +489,35 @@ export function matchesTrigger(
     if (eventType !== "task.manual" || p.rule !== rule) return false;
   } else if (def.when === "task.created") {
     if (eventType !== "task.created") return false;
+  } else if (def.when === "custom_field.changed") {
+    if (!def.triggerFieldId) return false;
+    if (eventType !== "task.custom_fields.updated" && eventType !== "task.updated") {
+      return false;
+    }
+    const changedFieldIds = Array.isArray(p.changedFieldIds)
+      ? (p.changedFieldIds as unknown[])
+      : [];
+    if (!changedFieldIds.includes(def.triggerFieldId)) return false;
+    const beforeMap = (p.beforeCustomFields ?? undefined) as
+      | Record<string, CustomFieldValue | null | undefined>
+      | undefined;
+    const afterMap = (p.afterCustomFields ?? undefined) as
+      | Record<string, CustomFieldValue | null | undefined>
+      | undefined;
+    if (beforeMap && afterMap) {
+      const beforeVal = beforeMap[def.triggerFieldId] ?? null;
+      const afterVal = afterMap[def.triggerFieldId] ?? null;
+      // Same-value re-save MUST NEVER trigger custom_field.changed.
+      if (areCustomFieldValuesEqual(beforeVal, afterVal)) return false;
+      const kind = def.triggerChangeKind ?? "any";
+      if (kind === "set" && isCustomFieldValueEmpty(afterVal)) return false;
+      if (
+        kind === "cleared" &&
+        (isCustomFieldValueEmpty(beforeVal) || !isCustomFieldValueEmpty(afterVal))
+      ) {
+        return false;
+      }
+    }
   } else {
     if ((eventType !== "task.updated" && eventType !== "task.started") || !before || !after)
       return false;
@@ -274,7 +543,13 @@ export async function routeTaskEvent(
     !e.workspaceId ||
     !e.targetId ||
     e.outcome !== "succeeded" ||
-    !["task.created", "task.updated", "task.started", "task.manual"].includes(e.eventType)
+    ![
+      "task.created",
+      "task.updated",
+      "task.started",
+      "task.manual",
+      "task.custom_fields.updated",
+    ].includes(e.eventType)
   )
     return;
   const p = e.payload;
@@ -306,6 +581,62 @@ export async function routeTaskEvent(
   const subscriptions = manualSubscription
     ? [manualSubscription]
     : await repos.automation.rules(e.projectId);
+
+  const needsCustomFieldContext = subscriptions.some(
+    (r) =>
+      r.enabled &&
+      r.project === e.projectId &&
+      (r.definition.when === "custom_field.changed" ||
+        r.definition.conditions !== undefined ||
+        r.definition.action.field === "customField" ||
+        Boolean(
+          r.definition.extraActions?.some((a) => a.type === "set_custom_field"),
+        )),
+  );
+
+  let referenceDate: string | undefined;
+  let activeFieldsById: Map<
+    CustomFieldId,
+    { fieldType: CustomFieldType; name?: string }
+  > | null = null;
+  let customFieldValues: Record<string, CustomFieldValue> | undefined;
+
+  if (needsCustomFieldContext) {
+    referenceDate = await resolveWorkspaceReferenceDate(
+      repos,
+      e.workspaceId,
+      e.occurredAt,
+      p.referenceDate,
+    );
+    const defs = await repos.customFields.listDefinitionsByProject(e.projectId, {
+      includeDeleted: false,
+    });
+    activeFieldsById = new Map(
+      defs.map((d) => [d.id, { fieldType: d.fieldType, name: d.name }]),
+    );
+    if (p.afterCustomFields && typeof p.afterCustomFields === "object") {
+      customFieldValues = { ...(p.afterCustomFields as Record<string, CustomFieldValue>) };
+    } else {
+      const rows = await repos.customFields.listValuesByTaskIds([
+        e.targetId as TaskPublicId,
+      ]);
+      const hydrated: Record<string, CustomFieldValue> = {};
+      for (const row of rows) {
+        if (row.projectId !== e.projectId) continue;
+        if (row.textValue !== null) hydrated[row.fieldId] = row.textValue;
+        else if (row.numberValue !== null) hydrated[row.fieldId] = row.numberValue;
+        else if (row.dateValue !== null) hydrated[row.fieldId] = row.dateValue;
+        else if (row.userValue !== null) hydrated[row.fieldId] = row.userValue;
+        else if (row.boolValue !== null) hydrated[row.fieldId] = row.boolValue;
+        else if (row.optionId !== null) hydrated[row.fieldId] = row.optionId;
+        else if (row.multiOptionIds !== null && row.multiOptionIds.length > 0) {
+          hydrated[row.fieldId] = row.multiOptionIds;
+        }
+      }
+      customFieldValues = hydrated;
+    }
+  }
+
   for (const r of subscriptions) {
     if (!r.enabled || r.project !== e.projectId) continue;
     const def = r.definition;
@@ -317,6 +648,35 @@ export async function routeTaskEvent(
         !matchesTrigger({ ...def, ifUnassigned: false }, r.rule, e.eventType, p))
     )
       continue;
+
+    let reason: string | null = null;
+    if (ancestry.includes(r.rule)) {
+      reason = "cycle";
+    } else if (ancestry.length >= MAX_AUTOMATION_CASCADE_DEPTH) {
+      reason = "cycle_depth_exceeded";
+    } else if (!matches) {
+      reason = "condition";
+    } else if (
+      def.when === "custom_field.changed" &&
+      def.triggerFieldId &&
+      activeFieldsById &&
+      !activeFieldsById.has(def.triggerFieldId)
+    ) {
+      reason = "broken_field_reference";
+    } else if (def.conditions && activeFieldsById && referenceDate) {
+      const condResult = evaluateRuleConditionsWithDraflow({
+        group: def.conditions,
+        values: customFieldValues ?? {},
+        fieldsById: activeFieldsById,
+        referenceDate,
+      });
+      if (condResult.brokenReference) {
+        reason = "broken_field_reference";
+      } else if (!condResult.matched) {
+        reason = "condition";
+      }
+    }
+
     const d: Delivery = {
       organization: e.workspaceId,
       project: e.projectId,
@@ -339,12 +699,14 @@ export async function routeTaskEvent(
         definition: def,
         ancestry: [...ancestry, r.rule],
         cause,
+        ...(referenceDate ? { referenceDate } : {}),
+        ...(customFieldValues ? { customFields: customFieldValues } : {}),
+        ...(Array.isArray(p.changedFieldIds)
+          ? { changedFieldIds: p.changedFieldIds as CustomFieldId[] }
+          : {}),
       },
     };
-    await repos.automation.enqueue(
-      d,
-      ancestry.includes(r.rule) ? "cycle" : !matches ? "condition" : null,
-    );
+    await repos.automation.enqueue(d, reason);
   }
 }
 
@@ -430,11 +792,82 @@ function parseHttpRequestAction(value: unknown): RuleHttpRequestAction | null {
   };
 }
 
+function parseCustomFieldActionValue(
+  raw: unknown,
+): { ok: true; value: CustomFieldActionValue } | { ok: false } {
+  if (raw === null) return { ok: true, value: null };
+  if (isRelativeDateActionValue(raw)) {
+    return { ok: true, value: { relativeDays: raw.relativeDays } };
+  }
+  if (typeof raw === "boolean") return { ok: true, value: raw };
+  if (typeof raw === "number") {
+    if (!Number.isFinite(raw)) return { ok: false };
+    return { ok: true, value: Object.is(raw, -0) ? 0 : raw };
+  }
+  if (typeof raw === "string") {
+    if (raw.length > MAX_CUSTOM_FIELD_TEXT_VALUE_LENGTH) return { ok: false };
+    return { ok: true, value: raw };
+  }
+  if (Array.isArray(raw)) {
+    if (raw.length > MAX_CUSTOM_FIELD_MULTI_SELECT_VALUES) return { ok: false };
+    if (!raw.every((item) => typeof item === "string" && isValidEntityId("cfo", item))) {
+      return { ok: false };
+    }
+    return { ok: true, value: Array.from(new Set(raw as string[])) };
+  }
+  return { ok: false };
+}
+
 function parseCompoundAction(value: unknown): CompoundAutomationAction | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return null;
   }
   const candidate = value as Record<string, unknown>;
+  if (candidate.type === "set_custom_field") {
+    if (
+      !onlyKeys(candidate, ["type", "fieldId", "value"]) ||
+      typeof candidate.fieldId !== "string" ||
+      !isValidEntityId("cfd", candidate.fieldId) ||
+      !("value" in candidate)
+    ) {
+      return null;
+    }
+    const parsedVal = parseCustomFieldActionValue(candidate.value);
+    if (!parsedVal.ok) return null;
+    return {
+      type: "set_custom_field",
+      fieldId: candidate.fieldId as CustomFieldId,
+      value: parsedVal.value,
+    };
+  }
+  if (candidate.type === "set_status") {
+    if (
+      !onlyKeys(candidate, ["type", "statusId"]) ||
+      (candidate.statusId !== null &&
+        (typeof candidate.statusId !== "string" ||
+          !isValidEntityId("sts", candidate.statusId)))
+    ) {
+      return null;
+    }
+    return {
+      type: "set_status",
+      statusId: candidate.statusId as StatusId | null,
+    };
+  }
+  if (candidate.type === "set_assignee") {
+    if (
+      !onlyKeys(candidate, ["type", "assigneeId"]) ||
+      (candidate.assigneeId !== null &&
+        (typeof candidate.assigneeId !== "string" ||
+          !isValidEntityId("usr", candidate.assigneeId)))
+    ) {
+      return null;
+    }
+    return {
+      type: "set_assignee",
+      assigneeId: candidate.assigneeId as UserId | null,
+    };
+  }
   if (candidate.type === "add_comment") {
     if (!onlyKeys(candidate, ["type", "body"]) || typeof candidate.body !== "string") {
       return null;
@@ -535,6 +968,9 @@ export function parseRule(value: unknown): RuleDefinition | null {
       "when",
       "from",
       "to",
+      "triggerFieldId",
+      "triggerChangeKind",
+      "conditions",
       "ifUnassigned",
       "action",
       "apply",
@@ -543,27 +979,86 @@ export function parseRule(value: unknown): RuleDefinition | null {
       "httpRequest",
     ]) ||
     typeof value.when !== "string" ||
-    !["task.created", "status.changed", "assignee.changed", "manual"].includes(value.when) ||
+    ![
+      "task.created",
+      "status.changed",
+      "assignee.changed",
+      "custom_field.changed",
+      "manual",
+    ].includes(value.when) ||
     (value.apply !== undefined && typeof value.apply !== "boolean") ||
     (value.reversible !== undefined && (typeof value.reversible !== "boolean" || !value.apply)) ||
-    (value.ifUnassigned !== undefined && typeof value.ifUnassigned !== "boolean") ||
-    !onlyKeys(value.action, ["field", "value"]) ||
-    typeof value.action.field !== "string" ||
-    !["statusId", "assigneeId"].includes(value.action.field)
+    (value.ifUnassigned !== undefined && typeof value.ifUnassigned !== "boolean")
   )
     return null;
-  const action = value.action;
+
+  let parsedAction: RuleAction | null = null;
   if (
-    action.value !== null &&
-    typeof action.value !== "string" &&
-    !(onlyKeys(action.value, ["event"]) && action.value.event === action.field)
-  )
-    return null;
+    onlyKeys(value.action, ["field", "value"]) &&
+    typeof value.action.field === "string" &&
+    ["statusId", "assigneeId"].includes(value.action.field)
+  ) {
+    const field = value.action.field as TaskField;
+    const rawVal = value.action.value;
+    if (
+      rawVal === null ||
+      typeof rawVal === "string" ||
+      (onlyKeys(rawVal, ["event"]) && rawVal.event === field)
+    ) {
+      parsedAction = {
+        field,
+        value: rawVal as string | null | { event: TaskField },
+      };
+    }
+  } else if (
+    onlyKeys(value.action, ["field", "fieldId", "value"]) &&
+    value.action.field === "customField" &&
+    typeof value.action.fieldId === "string" &&
+    isValidEntityId("cfd", value.action.fieldId) &&
+    "value" in value.action
+  ) {
+    const parsedVal = parseCustomFieldActionValue(value.action.value);
+    if (parsedVal.ok) {
+      parsedAction = {
+        field: "customField",
+        fieldId: value.action.fieldId as CustomFieldId,
+        value: parsedVal.value,
+      };
+    }
+  }
+  if (!parsedAction) return null;
+
   for (const key of ["from", "to"]) {
     if (!(key in value)) continue;
     if (value.when !== "status.changed" && value.when !== "assignee.changed") return null;
     if (value[key] !== null && typeof value[key] !== "string") return null;
   }
+
+  let triggerFieldId: CustomFieldId | undefined;
+  let triggerChangeKind: CustomFieldTriggerChangeKind | undefined;
+  if (value.when === "custom_field.changed") {
+    if (
+      typeof value.triggerFieldId !== "string" ||
+      !isValidEntityId("cfd", value.triggerFieldId)
+    ) {
+      return null;
+    }
+    triggerFieldId = value.triggerFieldId as CustomFieldId;
+    if (value.triggerChangeKind !== undefined) {
+      if (!isCustomFieldTriggerChangeKind(value.triggerChangeKind)) return null;
+      triggerChangeKind = value.triggerChangeKind;
+    }
+  } else if ("triggerFieldId" in value || "triggerChangeKind" in value) {
+    return null;
+  }
+
+  let conditions: CustomFieldConditionGroup | undefined;
+  if (value.conditions !== undefined) {
+    const parsedCond = parseCustomFieldConditionGroup(value.conditions);
+    if (!parsedCond) return null;
+    conditions = parsedCond;
+  }
+
   let extraActions: CompoundAutomationAction[] | undefined;
   if (value.extraActions !== undefined) {
     if (
@@ -590,11 +1085,18 @@ export function parseRule(value: unknown): RuleDefinition | null {
   }
   const normalized: RuleDefinition = {
     ...(value as unknown as RuleDefinition),
+    action: parsedAction,
+    ...(triggerFieldId !== undefined ? { triggerFieldId } : {}),
+    ...(triggerChangeKind !== undefined ? { triggerChangeKind } : {}),
+    ...(conditions !== undefined ? { conditions } : {}),
     ...(extraActions ? { extraActions } : {}),
     ...(httpRequest ? { httpRequest } : {}),
   };
   if (!extraActions) {
     delete normalized.extraActions;
+  }
+  if (!conditions) {
+    delete normalized.conditions;
   }
   return normalized;
 }

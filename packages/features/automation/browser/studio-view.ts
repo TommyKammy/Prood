@@ -1,3 +1,23 @@
+import type { CustomFieldDefinitionDto } from "@prood/contracts";
+import {
+  getAllowedOperatorsForFieldType,
+  isRelativeDateActionValue,
+  MAX_CUSTOM_FIELD_CONDITION_CLAUSES,
+  MAX_CUSTOM_FIELD_CONDITION_DEPTH,
+  type CustomFieldActionValue,
+  type CustomFieldConditionClause,
+  type CustomFieldConditionCombinator,
+  type CustomFieldConditionGroup,
+  type CustomFieldConditionNode,
+  type CustomFieldConditionOperator,
+  type CustomFieldConditionTraceEntry,
+  type CustomFieldId,
+  type CustomFieldOptionId,
+  type CustomFieldTriggerChangeKind,
+  type CustomFieldType,
+  type CustomFieldValue,
+} from "@prood/domain";
+
 export type AutomationTranslate = (
   key: string,
   params?: Record<string, string | number>,
@@ -17,6 +37,7 @@ export interface AutomationStudioViewController {
 }
 
 export type AutomationTaskField = "statusId" | "assigneeId";
+export type AutomationActionField = AutomationTaskField | "customField";
 export type AutomationHttpMethod =
   | "GET"
   | "HEAD"
@@ -34,7 +55,15 @@ export type AutomationCompoundActionDraft =
       statusId: string | null;
     }
   | { type: "request_approval"; approverUserId: string; note: string }
-  | { type: "create_note"; title: string; body: string };
+  | { type: "create_note"; title: string; body: string }
+  | {
+      type: "set_custom_field";
+      fieldId: string;
+      value: CustomFieldActionValue;
+      dateMode: "fixed" | "relative" | "clear";
+    }
+  | { type: "set_status"; statusId: string | null }
+  | { type: "set_assignee"; assigneeId: string | null };
 
 export interface AutomationHttpRequestDraft {
   method: AutomationHttpMethod;
@@ -43,16 +72,30 @@ export interface AutomationHttpRequestDraft {
 }
 
 export interface AutomationRuleDefinitionDto {
-  when: "task.created" | "status.changed" | "assignee.changed" | "manual";
+  when:
+    | "task.created"
+    | "status.changed"
+    | "assignee.changed"
+    | "custom_field.changed"
+    | "manual";
   from?: string | null;
   to?: string | null;
+  triggerFieldId?: string;
+  triggerChangeKind?: CustomFieldTriggerChangeKind;
+  conditions?: CustomFieldConditionGroup;
   ifUnassigned?: boolean;
   apply?: boolean;
   reversible?: boolean;
-  action: {
-    field: AutomationTaskField;
-    value: string | null | { event: AutomationTaskField };
-  };
+  action:
+    | {
+        field: AutomationTaskField;
+        value: string | null | { event: AutomationTaskField };
+      }
+    | {
+        field: "customField";
+        fieldId: string;
+        value: CustomFieldActionValue;
+      };
   extraActions?: Array<
     | { type: "add_comment"; body: string }
     | {
@@ -63,6 +106,9 @@ export interface AutomationRuleDefinitionDto {
       }
     | { type: "request_approval"; approverUserId: string; note?: string }
     | { type: "create_note"; title: string; body: string }
+    | { type: "set_custom_field"; fieldId: string; value: CustomFieldActionValue }
+    | { type: "set_status"; statusId: string | null }
+    | { type: "set_assignee"; assigneeId: string | null }
   >;
   httpRequest?: AutomationHttpRequestDraft;
 }
@@ -80,11 +126,13 @@ interface AutomationRuleListItem {
 interface AutomationOptionsPayload {
   project: string;
   workspaceId: string;
+  workspaceTimezone?: string;
   manage: boolean;
   draflowConnected: boolean;
   operatorConsole?: string;
   members: Array<{ id: string; name: string }>;
   statuses: Array<{ id: string; name: string }>;
+  customFields?: CustomFieldDefinitionDto[];
   tasks: Array<{ id: string; name: string }>;
   rules: AutomationRuleListItem[];
 }
@@ -132,7 +180,10 @@ interface AutomationSimulateActionDto {
     | "create_subtask"
     | "request_approval"
     | "create_note"
-    | "http_request";
+    | "http_request"
+    | "set_custom_field"
+    | "set_status"
+    | "set_assignee";
   status: "would_apply" | "unchanged" | "would_skip" | "denied";
   summary: string;
 }
@@ -140,11 +191,14 @@ interface AutomationSimulateActionDto {
 interface AutomationSimulateResponse {
   dryRun?: boolean;
   task: string;
-  field?: AutomationTaskField;
+  field?: AutomationActionField;
+  customFieldId?: string;
   before?: string | null;
   after?: string | null;
   status: string;
   reason: string;
+  referenceDate?: string;
+  conditionTrace?: CustomFieldConditionTraceEntry[];
   actions?: AutomationSimulateActionDto[];
 }
 
@@ -161,6 +215,12 @@ interface AutomationHistoryEntryDto {
   reason: string | null;
   decision: "keep" | "undo" | null;
   actions: string[];
+  field?: AutomationActionField;
+  customFieldId?: string;
+  before?: string | null;
+  after?: string | null;
+  beforeValue?: CustomFieldValue | null;
+  afterValue?: CustomFieldValue | null;
   effects?: {
     commentIds: string[];
     subtaskIds: string[];
@@ -171,6 +231,14 @@ interface AutomationHistoryEntryDto {
     httpOk?: boolean | null;
     httpStatus?: number | null;
     httpErrorCode?: string | null;
+    customFieldChanges?: Array<{
+      fieldId: string;
+      before: CustomFieldValue | null;
+      after: CustomFieldValue | null;
+    }>;
+    statusChange?: { before: string | null; after: string | null };
+    assigneeChange?: { before: string | null; after: string | null };
+    referenceDate?: string;
   };
 }
 
@@ -309,9 +377,15 @@ export function createAutomationStudioView(
   let when: AutomationRuleDefinitionDto["when"] = "status.changed";
   let fromValue = "";
   let toValue = "";
+  let triggerFieldId = "";
+  let triggerChangeKind: CustomFieldTriggerChangeKind = "any";
+  let conditionsRoot: CustomFieldConditionGroup | null = null;
   let ifUnassigned = false;
-  let actionField: AutomationTaskField = "statusId";
+  let actionField: AutomationActionField = "statusId";
   let actionValue = "";
+  let actionCustomFieldId = "";
+  let actionCustomFieldValue: CustomFieldActionValue = null;
+  let actionDateMode: "fixed" | "relative" | "clear" = "fixed";
   let applyEnabled = true;
   let reversibleEnabled = true;
   let compoundActions: AutomationCompoundActionDraft[] = [];
@@ -349,6 +423,80 @@ export function createAutomationStudioView(
     root.querySelector(".prood-automation-status")?.replaceChildren();
   }
 
+  function customFields(): CustomFieldDefinitionDto[] {
+    return studioOptions?.customFields ?? [];
+  }
+
+  function findCustomField(id: string): CustomFieldDefinitionDto | undefined {
+    return customFields().find((f) => f.id === id);
+  }
+
+  function defaultClauseForField(
+    field: CustomFieldDefinitionDto,
+  ): CustomFieldConditionClause {
+    switch (field.fieldType) {
+      case "number":
+        return { kind: "clause", fieldId: field.id, op: "gte", value: 0 };
+      case "date":
+        return { kind: "clause", fieldId: field.id, op: "today" };
+      case "single_select":
+        return {
+          kind: "clause",
+          fieldId: field.id,
+          op: "eq",
+          ...(field.options.find((o) => !o.archived)?.id
+            ? { value: field.options.find((o) => !o.archived)!.id }
+            : {}),
+        };
+      case "multi_select": {
+        const firstOpt = field.options.find((o) => !o.archived)?.id;
+        return {
+          kind: "clause",
+          fieldId: field.id,
+          op: "contains_any",
+          optionIds: firstOpt ? [firstOpt] : [],
+        };
+      }
+      case "user": {
+        const firstMem = studioOptions?.members[0]?.id;
+        return {
+          kind: "clause",
+          fieldId: field.id,
+          op: "eq",
+          ...(firstMem ? { value: firstMem } : {}),
+        };
+      }
+      case "boolean":
+        return { kind: "clause", fieldId: field.id, op: "is_true" };
+      case "text":
+        return { kind: "clause", fieldId: field.id, op: "contains", value: "" };
+    }
+  }
+
+  function defaultValueForField(
+    field: CustomFieldDefinitionDto | undefined,
+  ): CustomFieldActionValue {
+    if (!field) return null;
+    switch (field.fieldType) {
+      case "number":
+        return 0;
+      case "boolean":
+        return true;
+      case "single_select":
+        return field.options.find((o) => !o.archived)?.id ?? null;
+      case "multi_select": {
+        const opt = field.options.find((o) => !o.archived)?.id;
+        return opt ? [opt] : [];
+      }
+      case "user":
+        return studioOptions?.members[0]?.id ?? null;
+      case "date":
+        return { relativeDays: 0 };
+      case "text":
+        return "";
+    }
+  }
+
   function resetNewRuleDraft(): void {
     ruleName = "";
     selectedRevision = 0;
@@ -356,9 +504,16 @@ export function createAutomationStudioView(
     when = "status.changed";
     fromValue = "";
     toValue = "";
+    triggerFieldId = customFields()[0]?.id ?? "";
+    triggerChangeKind = "any";
+    conditionsRoot = null;
     ifUnassigned = false;
     actionField = "statusId";
     actionValue = studioOptions?.statuses[0]?.id ?? "";
+    actionCustomFieldId = customFields()[0]?.id ?? "";
+    actionCustomFieldValue = defaultValueForField(customFields()[0]);
+    actionDateMode =
+      customFields()[0]?.fieldType === "date" ? "relative" : "fixed";
     applyEnabled = true;
     reversibleEnabled = true;
     compoundActions = [];
@@ -385,17 +540,51 @@ export function createAutomationStudioView(
         def.from === undefined ? "" : def.from === null ? "__null__" : def.from;
       toValue =
         def.to === undefined ? "" : def.to === null ? "__null__" : def.to;
+      triggerFieldId = def.triggerFieldId ?? customFields()[0]?.id ?? "";
+      triggerChangeKind = def.triggerChangeKind ?? "any";
+      conditionsRoot = def.conditions ? structuredClone(def.conditions) : null;
       ifUnassigned = Boolean(def.ifUnassigned);
       actionField = def.action.field;
-      actionValue =
-        def.action.value === null
-          ? "__null__"
-          : typeof def.action.value === "string"
-            ? def.action.value
-            : "__event__";
+      if (def.action.field === "customField") {
+        actionCustomFieldId = def.action.fieldId;
+        actionCustomFieldValue = structuredClone(def.action.value);
+        actionDateMode =
+          def.action.value === null
+            ? "clear"
+            : isRelativeDateActionValue(def.action.value)
+              ? "relative"
+              : "fixed";
+        actionValue = "";
+      } else {
+        actionValue =
+          def.action.value === null
+            ? "__null__"
+            : typeof def.action.value === "string"
+              ? def.action.value
+              : "__event__";
+      }
       applyEnabled = def.apply === true;
       reversibleEnabled = def.reversible === true;
       compoundActions = (def.extraActions ?? []).map((extra) => {
+        if (extra.type === "set_custom_field") {
+          return {
+            type: "set_custom_field",
+            fieldId: extra.fieldId,
+            value: structuredClone(extra.value),
+            dateMode:
+              extra.value === null
+                ? "clear"
+                : isRelativeDateActionValue(extra.value)
+                  ? "relative"
+                  : "fixed",
+          };
+        }
+        if (extra.type === "set_status") {
+          return { type: "set_status", statusId: extra.statusId };
+        }
+        if (extra.type === "set_assignee") {
+          return { type: "set_assignee", assigneeId: extra.assigneeId };
+        }
         if (extra.type === "add_comment") {
           return { type: "add_comment", body: extra.body };
         }
@@ -462,26 +651,51 @@ export function createAutomationStudioView(
       return { ok: false, message: t("automation.validation.ruleName") };
     }
 
-    const encodedActionValue =
-      actionValue === "__null__"
-        ? null
-        : actionValue === "__event__"
-          ? { event: actionField }
-          : actionValue || null;
-
-    const definition: AutomationRuleDefinitionDto = {
-      when,
-      action: {
-        field: actionField,
-        value: encodedActionValue,
-      },
-    };
+    let definition: AutomationRuleDefinitionDto;
+    if (actionField === "customField") {
+      if (!actionCustomFieldId || !findCustomField(actionCustomFieldId)) {
+        return { ok: false, message: t("automation.validation.customFieldRequired") };
+      }
+      definition = {
+        when,
+        action: {
+          field: "customField",
+          fieldId: actionCustomFieldId,
+          value: actionCustomFieldValue,
+        },
+      };
+    } else {
+      const encodedActionValue =
+        actionValue === "__null__"
+          ? null
+          : actionValue === "__event__"
+            ? { event: actionField }
+            : actionValue || null;
+      definition = {
+        when,
+        action: {
+          field: actionField,
+          value: encodedActionValue,
+        },
+      };
+    }
 
     if (when === "status.changed" || when === "assignee.changed") {
       const fromDecoded = decodeNullableSelect(fromValue);
       const toDecoded = decodeNullableSelect(toValue);
       if (fromDecoded !== undefined) definition.from = fromDecoded;
       if (toDecoded !== undefined) definition.to = toDecoded;
+    } else if (when === "custom_field.changed") {
+      if (!triggerFieldId || !findCustomField(triggerFieldId)) {
+        return { ok: false, message: t("automation.validation.customFieldRequired") };
+      }
+      definition.triggerFieldId = triggerFieldId;
+      if (triggerChangeKind !== "any") {
+        definition.triggerChangeKind = triggerChangeKind;
+      }
+    }
+    if (conditionsRoot && conditionsRoot.conditions.length > 0) {
+      definition.conditions = structuredClone(conditionsRoot);
     }
     if (ifUnassigned) definition.ifUnassigned = true;
     if (applyEnabled) {
@@ -494,7 +708,20 @@ export function createAutomationStudioView(
     const builtExtras: NonNullable<AutomationRuleDefinitionDto["extraActions"]> =
       [];
     for (const extra of compoundActions) {
-      if (extra.type === "add_comment") {
+      if (extra.type === "set_custom_field") {
+        if (!extra.fieldId || !findCustomField(extra.fieldId)) {
+          return { ok: false, message: t("automation.validation.customFieldRequired") };
+        }
+        builtExtras.push({
+          type: "set_custom_field",
+          fieldId: extra.fieldId,
+          value: extra.value,
+        });
+      } else if (extra.type === "set_status") {
+        builtExtras.push({ type: "set_status", statusId: extra.statusId });
+      } else if (extra.type === "set_assignee") {
+        builtExtras.push({ type: "set_assignee", assigneeId: extra.assigneeId });
+      } else if (extra.type === "add_comment") {
         const body = extra.body.trim();
         if (!body) {
           return { ok: false, message: t("automation.validation.compoundEmpty") };
@@ -977,6 +1204,714 @@ export function createAutomationStudioView(
     return select;
   }
 
+  function countClauses(group: CustomFieldConditionGroup | null): number {
+    if (!group) return 0;
+    let total = 0;
+    const walk = (node: CustomFieldConditionNode) => {
+      if ("combinator" in node) node.conditions.forEach(walk);
+      else total += 1;
+    };
+    walk(group);
+    return total;
+  }
+
+  function renderTypedCfActionValue(
+    idPrefix: string,
+    testIdPrefix: string,
+    fieldDef: CustomFieldDefinitionDto | undefined,
+    currentVal: CustomFieldActionValue,
+    dateMode: "fixed" | "relative" | "clear",
+    disabled: boolean,
+    onChange: (nextVal: CustomFieldActionValue, nextDateMode: "fixed" | "relative" | "clear") => void,
+  ): HTMLElement {
+    const wrap = h("div", { class: "prood-automation-field" });
+    if (!fieldDef) {
+      wrap.append(
+        h("span", { class: "prood-automation-hint" }, t("automation.cf.noFields")),
+      );
+      return wrap;
+    }
+    const allowClear = !fieldDef.required;
+    switch (fieldDef.fieldType) {
+      case "number": {
+        const input = h("input", {
+          id: idPrefix,
+          type: "number",
+          step: "any",
+          class: "prood-input",
+          "data-testid": testIdPrefix,
+          disabled,
+        });
+        input.value = typeof currentVal === "number" ? String(currentVal) : "";
+        input.addEventListener("input", () => {
+          const raw = input.value.trim();
+          onChange(raw === "" ? null : Number(raw), "fixed");
+          clearPreviewState();
+        });
+        wrap.append(input);
+        return wrap;
+      }
+      case "text": {
+        const input = h("input", {
+          id: idPrefix,
+          type: "text",
+          class: "prood-input",
+          maxlength: 1000,
+          "data-testid": testIdPrefix,
+          disabled,
+        });
+        input.value = typeof currentVal === "string" ? currentVal : "";
+        input.addEventListener("input", () => {
+          onChange(input.value === "" && allowClear ? null : input.value, "fixed");
+          clearPreviewState();
+        });
+        wrap.append(input);
+        return wrap;
+      }
+      case "boolean": {
+        const items: Array<{ value: string; label: string }> = [
+          ...(allowClear ? [{ value: "__null__", label: t("automation.cf.clearValue") }] : []),
+          { value: "true", label: t("automation.cf.bool.true") },
+          { value: "false", label: t("automation.cf.bool.false") },
+        ];
+        const cur =
+          currentVal === true ? "true" : currentVal === false ? "false" : "__null__";
+        wrap.append(
+          renderSelect(
+            idPrefix,
+            testIdPrefix,
+            cur,
+            items,
+            (val) => {
+              onChange(val === "__null__" ? null : val === "true", "fixed");
+              clearPreviewState();
+            },
+            disabled,
+          ),
+        );
+        return wrap;
+      }
+      case "single_select": {
+        const items: Array<{ value: string; label: string }> = [
+          ...(allowClear ? [{ value: "__null__", label: t("automation.cf.clearValue") }] : []),
+          ...fieldDef.options
+            .filter((o) => !o.archived || o.id === currentVal)
+            .map((o) => ({ value: o.id, label: o.label })),
+        ];
+        const cur = typeof currentVal === "string" ? currentVal : "__null__";
+        wrap.append(
+          renderSelect(
+            idPrefix,
+            testIdPrefix,
+            cur,
+            items,
+            (val) => {
+              onChange(val === "__null__" ? null : val, "fixed");
+              clearPreviewState();
+            },
+            disabled,
+          ),
+        );
+        return wrap;
+      }
+      case "multi_select": {
+        const selected = new Set<string>(
+          Array.isArray(currentVal) ? currentVal : [],
+        );
+        const box = h("div", {
+          class: "prood-automation-multi-options",
+          "data-testid": testIdPrefix,
+        });
+        for (const opt of fieldDef.options.filter(
+          (o) => !o.archived || selected.has(o.id),
+        )) {
+          const cb = h("input", {
+            type: "checkbox",
+            id: `${idPrefix}-${opt.id}`,
+            disabled,
+          });
+          cb.checked = selected.has(opt.id);
+          cb.addEventListener("change", () => {
+            if (cb.checked) selected.add(opt.id);
+            else selected.delete(opt.id);
+            onChange(Array.from(selected), "fixed");
+            clearPreviewState();
+          });
+          box.append(
+            h(
+              "label",
+              { for: `${idPrefix}-${opt.id}`, class: "prood-automation-check" },
+              cb,
+              h("span", {}, opt.label),
+            ),
+          );
+        }
+        wrap.append(box);
+        return wrap;
+      }
+      case "user": {
+        const items: Array<{ value: string; label: string }> = [
+          ...(allowClear ? [{ value: "__null__", label: t("automation.value.unassigned") }] : []),
+          ...(studioOptions?.members ?? []).map((m) => ({
+            value: m.id,
+            label: m.name,
+          })),
+        ];
+        const cur = typeof currentVal === "string" ? currentVal : "__null__";
+        wrap.append(
+          renderSelect(
+            idPrefix,
+            testIdPrefix,
+            cur,
+            items,
+            (val) => {
+              onChange(val === "__null__" ? null : val, "fixed");
+              clearPreviewState();
+            },
+            disabled,
+          ),
+        );
+        return wrap;
+      }
+      case "date": {
+        const modeSelect = renderSelect(
+          `${idPrefix}-mode`,
+          `${testIdPrefix}-mode`,
+          dateMode,
+          [
+            { value: "fixed", label: t("automation.cf.dateMode.fixed") },
+            { value: "relative", label: t("automation.cf.dateMode.relative") },
+            ...(allowClear
+              ? [{ value: "clear", label: t("automation.cf.dateMode.clear") }]
+              : []),
+          ],
+          (val) => {
+            const nextMode = val as "fixed" | "relative" | "clear";
+            if (nextMode === "clear") onChange(null, "clear");
+            else if (nextMode === "relative") onChange({ relativeDays: 0 }, "relative");
+            else onChange("2026-01-01", "fixed");
+            clearPreviewState();
+            render();
+          },
+          disabled,
+        );
+        wrap.append(modeSelect);
+        if (dateMode === "relative") {
+          const daysInput = h("input", {
+            id: idPrefix,
+            type: "number",
+            step: "1",
+            min: "-3650",
+            max: "3650",
+            class: "prood-input",
+            "aria-label": t("automation.cf.relativeDays"),
+            "data-testid": testIdPrefix,
+            disabled,
+          });
+          daysInput.value = isRelativeDateActionValue(currentVal)
+            ? String(currentVal.relativeDays)
+            : "0";
+          daysInput.addEventListener("input", () => {
+            const parsed = Number.parseInt(daysInput.value, 10);
+            onChange(
+              { relativeDays: Number.isInteger(parsed) ? parsed : 0 },
+              "relative",
+            );
+            clearPreviewState();
+          });
+          wrap.append(daysInput);
+        } else if (dateMode === "fixed") {
+          const dateInput = h("input", {
+            id: idPrefix,
+            type: "date",
+            class: "prood-input",
+            "data-testid": testIdPrefix,
+            disabled,
+          });
+          dateInput.value = typeof currentVal === "string" ? currentVal : "";
+          dateInput.addEventListener("input", () => {
+            onChange(dateInput.value || null, "fixed");
+            clearPreviewState();
+          });
+          wrap.append(dateInput);
+        }
+        return wrap;
+      }
+    }
+  }
+
+  function renderConditionClauseRow(
+    clause: CustomFieldConditionClause,
+    path: string,
+    canManage: boolean,
+    onRemove: () => void,
+  ): HTMLElement {
+    const disabled = !canManage || busy;
+    const fields = customFields();
+    const fieldDef = findCustomField(clause.fieldId) ?? fields[0];
+    const row = h("div", {
+      class: "prood-automation-condition-row",
+      "data-testid": `automation-condition-${path}`,
+    });
+
+    const fieldSel = renderSelect(
+      `auto-cond-field-${path}`,
+      `automation-condition-field-${path}`,
+      clause.fieldId,
+      fields.map((f) => ({ value: f.id, label: `${f.name} (${f.fieldType})` })),
+      (val) => {
+        const nextField = findCustomField(val);
+        if (!nextField) return;
+        const fresh = defaultClauseForField(nextField);
+        Object.keys(clause).forEach((k) => {
+          delete (clause as unknown as Record<string, unknown>)[k];
+        });
+        Object.assign(clause, fresh);
+        clearPreviewState();
+        render();
+      },
+      disabled,
+    );
+    fieldSel.setAttribute("aria-label", t("automation.conditions.field"));
+    row.append(fieldSel);
+
+    if (fieldDef) {
+      const ops = getAllowedOperatorsForFieldType(fieldDef.fieldType);
+      const opSel = renderSelect(
+        `auto-cond-op-${path}`,
+        `automation-condition-op-${path}`,
+        clause.op,
+        ops.map((op) => ({
+          value: op,
+          label: t(`automation.conditions.op.${op}`),
+        })),
+        (val) => {
+          const nextOp = val as CustomFieldConditionOperator;
+          const base = {
+            kind: "clause" as const,
+            fieldId: clause.fieldId,
+            op: nextOp,
+          };
+          Object.keys(clause).forEach((k) => {
+            delete (clause as unknown as Record<string, unknown>)[k];
+          });
+          if (nextOp === "in" || nextOp === "contains_any" || nextOp === "contains_all" || nextOp === "equals_set") {
+            const firstOpt = fieldDef.options.find((o) => !o.archived)?.id;
+            Object.assign(clause, base, { optionIds: firstOpt ? [firstOpt] : [] });
+          } else if (nextOp === "within_next_days" || nextOp === "past_days") {
+            Object.assign(clause, base, { days: 7 });
+          } else if (fieldDef.fieldType === "number" && !["is_empty", "is_not_empty"].includes(nextOp)) {
+            Object.assign(clause, base, {
+              value: 0,
+              ...(nextOp === "between" ? { valueTo: 0 } : {}),
+            });
+          } else if (fieldDef.fieldType === "text" && !["is_empty", "is_not_empty"].includes(nextOp)) {
+            Object.assign(clause, base, { value: "" });
+          } else if (fieldDef.fieldType === "single_select" && (nextOp === "eq" || nextOp === "neq")) {
+            Object.assign(clause, base, {
+              value: fieldDef.options.find((o) => !o.archived)?.id,
+            });
+          } else if (fieldDef.fieldType === "user" && (nextOp === "eq" || nextOp === "neq")) {
+            Object.assign(clause, base, {
+              value: studioOptions?.members[0]?.id,
+            });
+          } else {
+            Object.assign(clause, base);
+          }
+          clearPreviewState();
+          render();
+        },
+        disabled,
+      );
+      opSel.setAttribute("aria-label", t("automation.conditions.operator"));
+      row.append(opSel);
+
+      const noValueOps = new Set<CustomFieldConditionOperator>([
+        "is_empty",
+        "is_not_empty",
+        "is_true",
+        "is_false",
+        "today",
+        "before_today",
+        "after_today",
+      ]);
+
+      if (!noValueOps.has(clause.op)) {
+        if (clause.op === "within_next_days" || clause.op === "past_days") {
+          const daysInput = h("input", {
+            id: `auto-cond-days-${path}`,
+            type: "number",
+            step: "1",
+            min: "0",
+            max: "3650",
+            class: "prood-input",
+            "aria-label": t("automation.conditions.days"),
+            "data-testid": `automation-condition-days-${path}`,
+            disabled,
+          });
+          daysInput.value = clause.days !== undefined ? String(clause.days) : "7";
+          daysInput.addEventListener("input", () => {
+            const parsed = Number.parseInt(daysInput.value, 10);
+            (clause as { days?: number }).days = Number.isInteger(parsed)
+              ? Math.max(0, parsed)
+              : 0;
+            clearPreviewState();
+          });
+          row.append(daysInput);
+        } else if (
+          clause.op === "in" ||
+          clause.op === "contains_any" ||
+          clause.op === "contains_all" ||
+          clause.op === "equals_set"
+        ) {
+          const selected = new Set<string>(clause.optionIds ?? []);
+          const box = h("div", {
+            class: "prood-automation-multi-options",
+            "data-testid": `automation-condition-options-${path}`,
+          });
+          for (const opt of fieldDef.options.filter(
+            (o) => !o.archived || selected.has(o.id),
+          )) {
+            const cb = h("input", {
+              type: "checkbox",
+              id: `auto-cond-opt-${path}-${opt.id}`,
+              disabled,
+            });
+            cb.checked = selected.has(opt.id);
+            cb.addEventListener("change", () => {
+              if (cb.checked) selected.add(opt.id);
+              else selected.delete(opt.id);
+              (clause as { optionIds?: CustomFieldOptionId[] }).optionIds =
+                Array.from(selected) as CustomFieldOptionId[];
+              clearPreviewState();
+            });
+            box.append(
+              h(
+                "label",
+                {
+                  for: `auto-cond-opt-${path}-${opt.id}`,
+                  class: "prood-automation-check",
+                },
+                cb,
+                h("span", {}, opt.label),
+              ),
+            );
+          }
+          row.append(box);
+        } else if (fieldDef.fieldType === "single_select") {
+          row.append(
+            renderSelect(
+              `auto-cond-val-${path}`,
+              `automation-condition-value-${path}`,
+              typeof clause.value === "string" ? clause.value : "",
+              fieldDef.options
+                .filter((o) => !o.archived || o.id === clause.value)
+                .map((o) => ({ value: o.id, label: o.label })),
+              (val) => {
+                (clause as { value?: string }).value = val;
+                clearPreviewState();
+              },
+              disabled,
+            ),
+          );
+        } else if (fieldDef.fieldType === "user") {
+          row.append(
+            renderSelect(
+              `auto-cond-val-${path}`,
+              `automation-condition-value-${path}`,
+              typeof clause.value === "string" ? clause.value : "",
+              (studioOptions?.members ?? []).map((m) => ({
+                value: m.id,
+                label: m.name,
+              })),
+              (val) => {
+                (clause as { value?: string }).value = val;
+                clearPreviewState();
+              },
+              disabled,
+            ),
+          );
+        } else if (fieldDef.fieldType === "number") {
+          const v1 = h("input", {
+            id: `auto-cond-val-${path}`,
+            type: "number",
+            step: "any",
+            class: "prood-input",
+            "aria-label": t("automation.conditions.value"),
+            "data-testid": `automation-condition-value-${path}`,
+            disabled,
+          });
+          v1.value = typeof clause.value === "number" ? String(clause.value) : "";
+          v1.addEventListener("input", () => {
+            (clause as { value?: number }).value =
+              v1.value.trim() === "" ? undefined : Number(v1.value);
+            clearPreviewState();
+          });
+          row.append(v1);
+          if (clause.op === "between") {
+            const v2 = h("input", {
+              id: `auto-cond-val2-${path}`,
+              type: "number",
+              step: "any",
+              class: "prood-input",
+              "aria-label": t("automation.conditions.valueTo"),
+              "data-testid": `automation-condition-value-to-${path}`,
+              disabled,
+            });
+            v2.value =
+              typeof clause.valueTo === "number" ? String(clause.valueTo) : "";
+            v2.addEventListener("input", () => {
+              (clause as { valueTo?: number }).valueTo =
+                v2.value.trim() === "" ? undefined : Number(v2.value);
+              clearPreviewState();
+            });
+            row.append(v2);
+          }
+        } else if (fieldDef.fieldType === "date") {
+          const d1 = h("input", {
+            id: `auto-cond-val-${path}`,
+            type: "date",
+            class: "prood-input",
+            "aria-label": t("automation.conditions.value"),
+            "data-testid": `automation-condition-value-${path}`,
+            disabled,
+          });
+          d1.value = typeof clause.value === "string" ? clause.value : "";
+          d1.addEventListener("input", () => {
+            (clause as { value?: string }).value = d1.value || undefined;
+            clearPreviewState();
+          });
+          row.append(d1);
+          if (clause.op === "between") {
+            const d2 = h("input", {
+              id: `auto-cond-val2-${path}`,
+              type: "date",
+              class: "prood-input",
+              "aria-label": t("automation.conditions.valueTo"),
+              "data-testid": `automation-condition-value-to-${path}`,
+              disabled,
+            });
+            d2.value = typeof clause.valueTo === "string" ? clause.valueTo : "";
+            d2.addEventListener("input", () => {
+              (clause as { valueTo?: string }).valueTo = d2.value || undefined;
+              clearPreviewState();
+            });
+            row.append(d2);
+          }
+        } else if (fieldDef.fieldType === "text") {
+          const t1 = h("input", {
+            id: `auto-cond-val-${path}`,
+            type: "text",
+            class: "prood-input",
+            maxlength: 1000,
+            "aria-label": t("automation.conditions.value"),
+            "data-testid": `automation-condition-value-${path}`,
+            disabled,
+          });
+          t1.value = typeof clause.value === "string" ? clause.value : "";
+          t1.addEventListener("input", () => {
+            (clause as { value?: string }).value = t1.value;
+            clearPreviewState();
+          });
+          const cs = h("input", {
+            type: "checkbox",
+            id: `auto-cond-cs-${path}`,
+            disabled,
+          });
+          cs.checked = clause.caseSensitive === true;
+          cs.addEventListener("change", () => {
+            (clause as { caseSensitive?: boolean }).caseSensitive = cs.checked;
+            clearPreviewState();
+          });
+          row.append(
+            t1,
+            h(
+              "label",
+              { for: `auto-cond-cs-${path}`, class: "prood-automation-check" },
+              cs,
+              h("span", {}, t("automation.conditions.caseSensitive")),
+            ),
+          );
+        }
+      }
+    }
+
+    if (canManage) {
+      const rm = h(
+        "button",
+        {
+          class: "prood-btn prood-btn-ghost prood-btn-sm",
+          "data-testid": `automation-condition-remove-${path}`,
+          disabled: busy,
+        },
+        t("automation.conditions.remove"),
+      );
+      rm.addEventListener("click", onRemove);
+      row.append(rm);
+    }
+    return row;
+  }
+
+  function renderConditionGroupBox(
+    group: CustomFieldConditionGroup,
+    depth: number,
+    path: string,
+    canManage: boolean,
+    onRemove?: () => void,
+  ): HTMLElement {
+    const disabled = !canManage || busy;
+    const box = h("div", {
+      class: "prood-automation-condition-group",
+      "data-depth": String(depth),
+      "data-testid": `automation-condition-group-${path}`,
+    });
+    const head = h("div", { class: "prood-automation-condition-group-head" });
+    const combSel = renderSelect(
+      `auto-cond-comb-${path}`,
+      `automation-condition-combinator-${path}`,
+      group.combinator,
+      [
+        { value: "and", label: t("automation.conditions.and") },
+        { value: "or", label: t("automation.conditions.or") },
+      ],
+      (val) => {
+        (group as { combinator: CustomFieldConditionCombinator }).combinator =
+          val as CustomFieldConditionCombinator;
+        clearPreviewState();
+      },
+      disabled,
+    );
+    combSel.setAttribute("aria-label", t("automation.conditions.combinator"));
+    head.append(combSel);
+
+    const fields = customFields();
+    if (canManage && fields.length > 0) {
+      const canAddMore = countClauses(conditionsRoot) < MAX_CUSTOM_FIELD_CONDITION_CLAUSES && !busy;
+      const addClauseBtn = h(
+        "button",
+        {
+          class: "prood-btn prood-btn-secondary prood-btn-sm",
+          "data-testid": `automation-condition-add-${path}`,
+          disabled: !canAddMore,
+        },
+        t("automation.conditions.addClause"),
+      );
+      addClauseBtn.addEventListener("click", () => {
+        group.conditions.push(defaultClauseForField(fields[0]!));
+        clearPreviewState();
+        render();
+      });
+      head.append(addClauseBtn);
+      if (depth < MAX_CUSTOM_FIELD_CONDITION_DEPTH) {
+        const addGroupBtn = h(
+          "button",
+          {
+            class: "prood-btn prood-btn-secondary prood-btn-sm",
+            "data-testid": `automation-condition-add-group-${path}`,
+            disabled: !canAddMore,
+          },
+          t("automation.conditions.addGroup"),
+        );
+        addGroupBtn.addEventListener("click", () => {
+          group.conditions.push({
+            combinator: group.combinator === "and" ? "or" : "and",
+            conditions: [defaultClauseForField(fields[0]!)],
+          });
+          clearPreviewState();
+          render();
+        });
+        head.append(addGroupBtn);
+      }
+    }
+    if (canManage && onRemove) {
+      const rmBtn = h(
+        "button",
+        {
+          class: "prood-btn prood-btn-ghost prood-btn-sm",
+          disabled: busy,
+        },
+        t("automation.conditions.remove"),
+      );
+      rmBtn.addEventListener("click", onRemove);
+      head.append(rmBtn);
+    }
+    box.append(head);
+
+    group.conditions.forEach((child, idx) => {
+      const childPath = `${path}-${idx}`;
+      const removeChild = () => {
+        group.conditions.splice(idx, 1);
+        if (conditionsRoot && conditionsRoot.conditions.length === 0) {
+          conditionsRoot = null;
+        }
+        clearPreviewState();
+        render();
+      };
+      if ("combinator" in child) {
+        box.append(
+          renderConditionGroupBox(child, depth + 1, childPath, canManage, removeChild),
+        );
+      } else {
+        box.append(
+          renderConditionClauseRow(child, childPath, canManage, removeChild),
+        );
+      }
+    });
+    return box;
+  }
+
+  function renderConditionsEditor(canManage: boolean): HTMLElement {
+    const fs = h(
+      "fieldset",
+      {
+        class: "prood-automation-fieldset",
+        "data-testid": "automation-conditions",
+      },
+      h(
+        "legend",
+        { class: "prood-automation-legend" },
+        t("automation.conditions.heading"),
+        h("span", { class: "prood-automation-hint" }, t("automation.conditions.hint")),
+      ),
+    );
+    const fields = customFields();
+    if (fields.length === 0) {
+      fs.append(
+        h("p", { class: "prood-automation-hint" }, t("automation.cf.noFields")),
+      );
+      return fs;
+    }
+    if (conditionsRoot && conditionsRoot.conditions.length > 0) {
+      fs.append(
+        renderConditionGroupBox(conditionsRoot, 1, "root", canManage, () => {
+          conditionsRoot = null;
+          clearPreviewState();
+          render();
+        }),
+      );
+    } else if (canManage) {
+      const addFirst = h(
+        "button",
+        {
+          class: "prood-btn prood-btn-secondary prood-btn-sm",
+          "data-testid": "automation-condition-add-root",
+          disabled: busy,
+        },
+        t("automation.conditions.addClause"),
+      );
+      addFirst.addEventListener("click", () => {
+        conditionsRoot = {
+          combinator: "and",
+          conditions: [defaultClauseForField(fields[0]!)],
+        };
+        clearPreviewState();
+        render();
+      });
+      fs.append(addFirst);
+    }
+    return fs;
+  }
+
   function renderCompoundEditor(canManage: boolean): HTMLElement {
     const fieldset = h(
       "fieldset",
@@ -1032,7 +1967,75 @@ export function createAutomationStudioView(
       }
       card.append(cardHeader);
 
-      if (action.type === "add_comment") {
+      if (action.type === "set_custom_field") {
+        const cfSelectId = `auto-compound-cf-${idx}`;
+        const fields = customFields();
+        const selectedCf = findCustomField(action.fieldId) ?? fields[0];
+        card.append(
+          h("label", { for: cfSelectId, class: "prood-automation-label" }, t("automation.cf.triggerField")),
+          renderSelect(
+            cfSelectId,
+            `automation-compound-cf-field-${idx}`,
+            action.fieldId,
+            fields.map((f) => ({ value: f.id, label: `${f.name} (${f.fieldType})` })),
+            (val) => {
+              const nextCf = findCustomField(val);
+              action.fieldId = val;
+              action.value = defaultValueForField(nextCf);
+              action.dateMode =
+                nextCf?.fieldType === "date" ? "relative" : "fixed";
+              clearPreviewState();
+              render();
+            },
+            !canManage || busy,
+          ),
+          h("label", { for: `auto-compound-cf-val-${idx}`, class: "prood-automation-label" }, t("automation.action.value")),
+          renderTypedCfActionValue(
+            `auto-compound-cf-val-${idx}`,
+            `automation-compound-cf-value-${idx}`,
+            selectedCf,
+            action.value,
+            action.dateMode,
+            !canManage || busy,
+            (nextVal, nextMode) => {
+              action.value = nextVal;
+              action.dateMode = nextMode;
+            },
+          ),
+        );
+      } else if (action.type === "set_status") {
+        const stId = `auto-compound-status-${idx}`;
+        card.append(
+          h("label", { for: stId, class: "prood-automation-label" }, t("automation.field.status")),
+          renderSelect(
+            stId,
+            `automation-compound-status-${idx}`,
+            action.statusId ?? "__null__",
+            buildOptionItemsForField("statusId", false, false),
+            (val) => {
+              action.statusId = val === "__null__" ? null : val;
+              clearPreviewState();
+            },
+            !canManage || busy,
+          ),
+        );
+      } else if (action.type === "set_assignee") {
+        const asId = `auto-compound-assignee-${idx}`;
+        card.append(
+          h("label", { for: asId, class: "prood-automation-label" }, t("automation.field.assignee")),
+          renderSelect(
+            asId,
+            `automation-compound-assignee-${idx}`,
+            action.assigneeId ?? "__null__",
+            buildOptionItemsForField("assigneeId", false, false),
+            (val) => {
+              action.assigneeId = val === "__null__" ? null : val;
+              clearPreviewState();
+            },
+            !canManage || busy,
+          ),
+        );
+      } else if (action.type === "add_comment") {
         const inputId = `auto-compound-comment-${idx}`;
         const textarea = h("textarea", {
           id: inputId,
@@ -1213,6 +2216,35 @@ export function createAutomationStudioView(
         create: () => AutomationCompoundActionDraft;
       }> = [
         {
+          testId: "automation-add-set-cf",
+          label: t("automation.compound.addSetCustomField"),
+          create: () => {
+            const first = customFields()[0];
+            return {
+              type: "set_custom_field",
+              fieldId: first?.id ?? "",
+              value: defaultValueForField(first),
+              dateMode: first?.fieldType === "date" ? "relative" : "fixed",
+            };
+          },
+        },
+        {
+          testId: "automation-add-set-status",
+          label: t("automation.compound.addSetStatus"),
+          create: () => ({
+            type: "set_status",
+            statusId: studioOptions?.statuses[0]?.id ?? null,
+          }),
+        },
+        {
+          testId: "automation-add-set-assignee",
+          label: t("automation.compound.addSetAssignee"),
+          create: () => ({
+            type: "set_assignee",
+            assigneeId: studioOptions?.members[0]?.id ?? null,
+          }),
+        },
+        {
           testId: "automation-add-comment",
           label: t("automation.compound.addComment"),
           create: () => ({ type: "add_comment", body: "" }),
@@ -1292,7 +2324,9 @@ export function createAutomationStudioView(
         ["eligible", t("automation.dryRun.eligible")],
         ["unchanged", t("automation.dryRun.unchanged")],
         ["trigger-or-condition", t("automation.dryRun.condition")],
+        ["condition", t("automation.dryRun.condition")],
         ["stale-or-condition", t("automation.dryRun.stale")],
+        ["broken_field_reference", t("automation.dryRun.broken_field_reference")],
         ["permission", t("automation.dryRun.permission")],
         ["http_executor_unconfigured", t("automation.dryRun.http")],
       ]);
@@ -1343,6 +2377,52 @@ export function createAutomationStudioView(
           );
         }
         dryRunCard.append(ul);
+      }
+      if (simulationResult.referenceDate || (simulationResult.conditionTrace && simulationResult.conditionTrace.length > 0)) {
+        const traceSection = h("div", {
+          "data-testid": "automation-condition-trace",
+        });
+        if (simulationResult.referenceDate) {
+          traceSection.append(
+            h(
+              "p",
+              { class: "prood-automation-meta" },
+              t("automation.conditions.referenceDate", {
+                date: simulationResult.referenceDate,
+              }),
+            ),
+          );
+        }
+        if (simulationResult.conditionTrace && simulationResult.conditionTrace.length > 0) {
+          const traceList = h("ul", { class: "prood-automation-trace-list" });
+          for (const entry of simulationResult.conditionTrace) {
+            const label = entry.fieldName ?? entry.fieldId;
+            const actualStr =
+              entry.actual === null
+                ? "∅"
+                : Array.isArray(entry.actual)
+                  ? `[${entry.actual.join(", ")}]`
+                  : String(entry.actual);
+            traceList.append(
+              h(
+                "li",
+                { class: "prood-automation-trace-item" },
+                h(
+                  "span",
+                  {
+                    class: `prood-automation-badge prood-automation-badge-${entry.matched ? "ok" : "neutral"}`,
+                  },
+                  entry.matched ? "✓" : "✗",
+                ),
+                h("strong", {}, label),
+                h("span", {}, t(`automation.conditions.op.${entry.op}`)),
+                h("span", { class: "prood-automation-meta" }, `(${actualStr})`),
+              ),
+            );
+          }
+          traceSection.append(traceList);
+        }
+        dryRunCard.append(traceSection);
       }
       container.append(dryRunCard);
     }
@@ -1566,23 +2646,63 @@ export function createAutomationStudioView(
       );
       li.append(top);
 
-      if (entry.reason || entry.decision) {
-        li.append(
-          h(
-            "p",
-            { class: "prood-automation-meta" },
-            [
-              entry.reason ? `${t("automation.history.reason")}: ${entry.reason}` : "",
-              entry.decision ? `${t("automation.history.decision")}: ${entry.decision}` : "",
-            ]
-              .filter(Boolean)
-              .join(" · "),
-          ),
-        );
+      if (entry.reason || entry.decision || entry.before !== undefined || entry.after !== undefined) {
+        const reasonLabels = new Map([
+          ["cycle", t("automation.reason.cycle")],
+          ["cycle_depth_exceeded", t("automation.reason.cycle_depth_exceeded")],
+          ["broken_field_reference", t("automation.reason.broken_field_reference")],
+          ["condition", t("automation.reason.condition")],
+        ]);
+        const reasonText = entry.reason
+          ? (reasonLabels.get(entry.reason) ?? entry.reason)
+          : "";
+        const diffText =
+          entry.field && entry.before !== undefined && entry.after !== undefined && entry.before !== entry.after
+            ? `${entry.field === "customField" && entry.customFieldId ? (findCustomField(entry.customFieldId)?.name ?? entry.customFieldId) : entry.field}: ${entry.before ?? "∅"} → ${entry.after ?? "∅"}`
+            : "";
+        const line = [
+          diffText,
+          reasonText ? `${t("automation.history.reason")}: ${reasonText}` : "",
+          entry.decision ? `${t("automation.history.decision")}: ${entry.decision}` : "",
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        if (line) {
+          li.append(h("p", { class: "prood-automation-meta" }, line));
+        }
       }
 
       if (entry.effects) {
         const badges: HTMLElement[] = [];
+        if (entry.effects.customFieldChanges && entry.effects.customFieldChanges.length > 0) {
+          badges.push(
+            h(
+              "span",
+              { class: "prood-automation-badge prood-automation-badge-info" },
+              t("automation.effects.customFields", {
+                count: entry.effects.customFieldChanges.length,
+              }),
+            ),
+          );
+        }
+        if (entry.effects.statusChange) {
+          badges.push(
+            h(
+              "span",
+              { class: "prood-automation-badge prood-automation-badge-info" },
+              t("automation.effects.statusChanged"),
+            ),
+          );
+        }
+        if (entry.effects.assigneeChange) {
+          badges.push(
+            h(
+              "span",
+              { class: "prood-automation-badge prood-automation-badge-info" },
+              t("automation.effects.assigneeChanged"),
+            ),
+          );
+        }
         if (entry.effects.commentIds.length > 0) {
           badges.push(
             h(
@@ -1690,9 +2810,20 @@ export function createAutomationStudioView(
     );
     const conditions = [];
     if (fromValue || toValue) conditions.push(label("from") + " → " + label("to"));
+    if (when === "custom_field.changed" && triggerFieldId) {
+      conditions.push(findCustomField(triggerFieldId)?.name ?? triggerFieldId);
+    }
+    const condCount = countClauses(conditionsRoot);
+    if (condCount > 0) {
+      conditions.push(`${t("automation.conditions.heading")}: ${condCount}`);
+    }
     if (ifUnassigned) conditions.push(t("automation.summary.unassigned"));
     step(label("when"), conditions.join(" · "));
-    step(label("action-field") + " → " + label("action-value"),
+    const actionLabel =
+      actionField === "customField"
+        ? `${findCustomField(actionCustomFieldId)?.name ?? t("automation.field.customField")} → ${actionCustomFieldValue === null ? "∅" : isRelativeDateActionValue(actionCustomFieldValue) ? `${actionCustomFieldValue.relativeDays >= 0 ? "+" : ""}${actionCustomFieldValue.relativeDays}d` : String(actionCustomFieldValue)}`
+        : label("action-field") + " → " + label("action-value");
+    step(actionLabel,
       t(!applyEnabled ? "automation.summary.review" :
         reversibleEnabled ? "automation.summary.undo" : "automation.action.apply"));
     for (const action of compoundActions) step(t("automation.compound.type." + action.type));
@@ -1976,6 +3107,10 @@ export function createAutomationStudioView(
       [
         { value: "status.changed", label: t("automation.when.statusChanged") },
         { value: "assignee.changed", label: t("automation.when.assigneeChanged") },
+        {
+          value: "custom_field.changed",
+          label: t("automation.when.customFieldChanged"),
+        },
         { value: "task.created", label: t("automation.when.taskCreated") },
         { value: "manual", label: t("automation.when.manual") },
       ],
@@ -1983,6 +3118,9 @@ export function createAutomationStudioView(
         when = val as AutomationRuleDefinitionDto["when"];
         fromValue = "";
         toValue = "";
+        if (when === "custom_field.changed" && !triggerFieldId) {
+          triggerFieldId = customFields()[0]?.id ?? "";
+        }
         clearPreviewState();
         render();
       },
@@ -1990,6 +3128,66 @@ export function createAutomationStudioView(
     );
     whenSelect.setAttribute("aria-label", t("automation.when.label"));
     triggerFs.append(whenSelect);
+
+    if (when === "custom_field.changed") {
+      const fields = customFields();
+      if (fields.length === 0) {
+        triggerFs.append(
+          h("p", { class: "prood-automation-hint" }, t("automation.cf.noFields")),
+        );
+      } else {
+        triggerFs.append(
+          h(
+            "div",
+            { class: "prood-automation-row-2" },
+            h(
+              "div",
+              { class: "prood-automation-field" },
+              h(
+                "label",
+                { for: "auto-trigger-cf-field", class: "prood-automation-label" },
+                t("automation.cf.triggerField"),
+              ),
+              renderSelect(
+                "auto-trigger-cf-field",
+                "automation-trigger-cf-field",
+                triggerFieldId,
+                fields.map((f) => ({ value: f.id, label: `${f.name} (${f.fieldType})` })),
+                (val) => {
+                  triggerFieldId = val;
+                  clearPreviewState();
+                },
+                !canManage || busy,
+              ),
+            ),
+            h(
+              "div",
+              { class: "prood-automation-field" },
+              h(
+                "label",
+                { for: "auto-trigger-cf-kind", class: "prood-automation-label" },
+                t("automation.cf.changeKind"),
+              ),
+              renderSelect(
+                "auto-trigger-cf-kind",
+                "automation-trigger-cf-kind",
+                triggerChangeKind,
+                [
+                  { value: "any", label: t("automation.cf.changeKind.any") },
+                  { value: "set", label: t("automation.cf.changeKind.set") },
+                  { value: "cleared", label: t("automation.cf.changeKind.cleared") },
+                ],
+                (val) => {
+                  triggerChangeKind = val as CustomFieldTriggerChangeKind;
+                  clearPreviewState();
+                },
+                !canManage || busy,
+              ),
+            ),
+          ),
+        );
+      }
+    }
 
     if (when === "status.changed" || when === "assignee.changed") {
       const filterField: AutomationTaskField =
@@ -2059,6 +3257,9 @@ export function createAutomationStudioView(
     );
     form.append(triggerFs);
 
+    // Fieldset 1b: Custom Field Conditions (UX-157..163)
+    form.append(renderConditionsEditor(canManage));
+
     // Fieldset 2: Primary Action
     const actionFs = h(
       "fieldset",
@@ -2067,52 +3268,141 @@ export function createAutomationStudioView(
     );
     const fieldId = "auto-action-field";
     const valueId = "auto-action-value";
-    actionFs.append(
-      h(
-        "div",
-        { class: "prood-automation-row-2" },
+    const fieldItems = [
+      { value: "statusId", label: t("automation.field.status") },
+      { value: "assigneeId", label: t("automation.field.assignee") },
+      ...(customFields().length > 0
+        ? [{ value: "customField", label: t("automation.field.customField") }]
+        : []),
+    ];
+    if (actionField === "customField") {
+      const fields = customFields();
+      const selectedCf = findCustomField(actionCustomFieldId) ?? fields[0];
+      if (selectedCf && actionCustomFieldId !== selectedCf.id) {
+        actionCustomFieldId = selectedCf.id;
+      }
+      actionFs.append(
         h(
           "div",
-          { class: "prood-automation-field" },
-          h("label", { for: fieldId, class: "prood-automation-label" }, t("automation.action.field")),
-          renderSelect(
-            fieldId,
-            "automation-action-field",
-            actionField,
-            [
-              { value: "statusId", label: t("automation.field.status") },
-              { value: "assigneeId", label: t("automation.field.assignee") },
-            ],
-            (val) => {
-              actionField = val as AutomationTaskField;
-              actionValue =
-                actionField === "statusId"
-                  ? (studioOptions?.statuses[0]?.id ?? "__null__")
-                  : (studioOptions?.members[0]?.id ?? "__null__");
-              clearPreviewState();
-              render();
-            },
-            !canManage || busy,
+          { class: "prood-automation-row-2" },
+          h(
+            "div",
+            { class: "prood-automation-field" },
+            h("label", { for: fieldId, class: "prood-automation-label" }, t("automation.action.field")),
+            renderSelect(
+              fieldId,
+              "automation-action-field",
+              actionField,
+              fieldItems,
+              (val) => {
+                actionField = val as AutomationActionField;
+                if (actionField === "customField") {
+                  const first = customFields()[0];
+                  actionCustomFieldId = first?.id ?? "";
+                  actionCustomFieldValue = defaultValueForField(first);
+                  actionDateMode =
+                    first?.fieldType === "date" ? "relative" : "fixed";
+                } else {
+                  actionValue =
+                    actionField === "statusId"
+                      ? (studioOptions?.statuses[0]?.id ?? "__null__")
+                      : (studioOptions?.members[0]?.id ?? "__null__");
+                }
+                clearPreviewState();
+                render();
+              },
+              !canManage || busy,
+            ),
+          ),
+          h(
+            "div",
+            { class: "prood-automation-field" },
+            h("label", { for: "auto-action-cf-field", class: "prood-automation-label" }, t("automation.cf.triggerField")),
+            renderSelect(
+              "auto-action-cf-field",
+              "automation-action-cf-field",
+              actionCustomFieldId,
+              fields.map((f) => ({ value: f.id, label: `${f.name} (${f.fieldType})` })),
+              (val) => {
+                const nextCf = findCustomField(val);
+                actionCustomFieldId = val;
+                actionCustomFieldValue = defaultValueForField(nextCf);
+                actionDateMode =
+                  nextCf?.fieldType === "date" ? "relative" : "fixed";
+                clearPreviewState();
+                render();
+              },
+              !canManage || busy,
+            ),
           ),
         ),
+        h("label", { for: valueId, class: "prood-automation-label" }, t("automation.action.value")),
+        renderTypedCfActionValue(
+          valueId,
+          "automation-action-cf-value",
+          selectedCf,
+          actionCustomFieldValue,
+          actionDateMode,
+          !canManage || busy,
+          (nextVal, nextMode) => {
+            actionCustomFieldValue = nextVal;
+            actionDateMode = nextMode;
+          },
+        ),
+      );
+    } else {
+      actionFs.append(
         h(
           "div",
-          { class: "prood-automation-field" },
-          h("label", { for: valueId, class: "prood-automation-label" }, t("automation.action.value")),
-          renderSelect(
-            valueId,
-            "automation-action-value",
-            actionValue,
-            buildOptionItemsForField(actionField, false, true),
-            (val) => {
-              actionValue = val;
-              clearPreviewState();
-            },
-            !canManage || busy,
+          { class: "prood-automation-row-2" },
+          h(
+            "div",
+            { class: "prood-automation-field" },
+            h("label", { for: fieldId, class: "prood-automation-label" }, t("automation.action.field")),
+            renderSelect(
+              fieldId,
+              "automation-action-field",
+              actionField,
+              fieldItems,
+              (val) => {
+                actionField = val as AutomationActionField;
+                if (actionField === "customField") {
+                  const first = customFields()[0];
+                  actionCustomFieldId = first?.id ?? "";
+                  actionCustomFieldValue = defaultValueForField(first);
+                  actionDateMode =
+                    first?.fieldType === "date" ? "relative" : "fixed";
+                } else {
+                  actionValue =
+                    actionField === "statusId"
+                      ? (studioOptions?.statuses[0]?.id ?? "__null__")
+                      : (studioOptions?.members[0]?.id ?? "__null__");
+                }
+                clearPreviewState();
+                render();
+              },
+              !canManage || busy,
+            ),
+          ),
+          h(
+            "div",
+            { class: "prood-automation-field" },
+            h("label", { for: valueId, class: "prood-automation-label" }, t("automation.action.value")),
+            renderSelect(
+              valueId,
+              "automation-action-value",
+              actionValue,
+              buildOptionItemsForField(actionField, false, true),
+              (val) => {
+                actionValue = val;
+                clearPreviewState();
+              },
+              !canManage || busy,
+            ),
           ),
         ),
-      ),
-    );
+      );
+    }
 
     const applyId = "auto-apply";
     const applyBox = h("input", {

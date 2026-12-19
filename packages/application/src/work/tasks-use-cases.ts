@@ -61,7 +61,14 @@ import {
   toAppliedTaskFilterDto,
   toTaskDto,
 } from "../work-helpers.js";
-import type { Delivery } from "../automation.js";
+import {
+  areCustomFieldValuesEqual,
+  type CustomFieldValue,
+} from "@prood/domain";
+import {
+  resolveWorkspaceReferenceDate,
+  type Delivery,
+} from "../automation.js";
 import {
   applyTaskCustomFieldsInTx,
   collectCarryOverCustomFieldsInTx,
@@ -1141,21 +1148,36 @@ export function createTaskUseCases(
       creationKind: resolvedParentTaskId ? "subtask" : "create",
       rebalanced: didRebalance,
       ...(automationCause ? { automationCause } : {}),
+      afterInsertBeforeOutbox: async (createdTask) => {
+        const cfApplied = await applyTaskCustomFieldsInTx(repos, {
+          workspaceId: effectiveProject.workspaceId,
+          projectId: effectiveProject.id,
+          taskId: createdTask.id,
+          updatedBy:
+            submittedBy ?? (automationCause || skipRequiredCustomFields ? null : actor.userId),
+          values: customFields,
+          enforceAllRequired:
+            automationCause === undefined && !skipRequiredCustomFields,
+          nowIso: createdTask.createdAt,
+        });
+        if (!cfApplied.ok) {
+          throw new RollbackWorkResultError(cfApplied.failure);
+        }
+        const cfHydrated = await hydrateTasksCustomFieldsInTx(repos, [
+          { id: createdTask.id, effectiveProjectId: effectiveProject.id },
+        ]);
+        const afterCustomFields = cfHydrated.get(createdTask.id) ?? {};
+        const referenceDate =
+          Object.keys(afterCustomFields).length > 0
+            ? await resolveWorkspaceReferenceDate(
+                repos,
+                effectiveProject.workspaceId,
+                createdTask.createdAt,
+              )
+            : undefined;
+        return { afterCustomFields, ...(referenceDate ? { referenceDate } : {}) };
+      },
     });
-
-    const cfApplied = await applyTaskCustomFieldsInTx(repos, {
-      workspaceId: effectiveProject.workspaceId,
-      projectId: effectiveProject.id,
-      taskId: task.id,
-      updatedBy: submittedBy ?? (automationCause || skipRequiredCustomFields ? null : actor.userId),
-      values: customFields,
-      enforceAllRequired:
-        automationCause === undefined && !skipRequiredCustomFields,
-      nowIso: task.createdAt,
-    });
-    if (!cfApplied.ok) {
-      throw new RollbackWorkResultError(cfApplied.failure);
-    }
 
     if (assigneeId && assigneeId !== actor.userId) {
       await enqueueEmailNotificationInTx(repos, deps, {
@@ -2461,7 +2483,20 @@ export function createTaskUseCases(
             );
         }
 
+        let customFieldEventData:
+          | {
+              changedFieldIds: string[];
+              beforeCustomFields: Record<string, CustomFieldValue>;
+              afterCustomFields: Record<string, CustomFieldValue>;
+              referenceDate: string;
+            }
+          | undefined;
         if (patch.customFields !== undefined) {
+          const beforeHydrated = await hydrateTasksCustomFieldsInTx(repos, [
+            { id: updated.id, effectiveProjectId: targetProject.id },
+          ]);
+          const beforeCustomFields: Record<string, CustomFieldValue> =
+            beforeHydrated.get(updated.id) ?? {};
           const cfApplied = await applyTaskCustomFieldsInTx(repos, {
             workspaceId: targetProject.workspaceId,
             projectId: targetProject.id,
@@ -2474,6 +2509,32 @@ export function createTaskUseCases(
           if (!cfApplied.ok) {
             throw new RollbackWorkResultError(cfApplied.failure);
           }
+          const afterHydrated = await hydrateTasksCustomFieldsInTx(repos, [
+            { id: updated.id, effectiveProjectId: targetProject.id },
+          ]);
+          const afterCustomFields: Record<string, CustomFieldValue> =
+            afterHydrated.get(updated.id) ?? {};
+          const submittedKeys = isPlainObject(patch.customFields)
+            ? Object.keys(patch.customFields)
+            : [];
+          const changedFieldIds = submittedKeys.filter(
+            (fid) =>
+              !areCustomFieldValuesEqual(
+                beforeCustomFields[fid] ?? null,
+                afterCustomFields[fid] ?? null,
+              ),
+          );
+          const referenceDate = await resolveWorkspaceReferenceDate(
+            repos,
+            targetProject.workspaceId,
+            nowIso,
+          );
+          customFieldEventData = {
+            changedFieldIds,
+            beforeCustomFields,
+            afterCustomFields,
+            referenceDate,
+          };
         }
 
         const updateOutboxEvent = await appendOutbox(repos, {
@@ -2495,6 +2556,7 @@ export function createTaskUseCases(
                   before: { statusId: existing.statusId, assigneeId: existing.assigneeId },
                   after: { statusId: updated.statusId, assigneeId: updated.assigneeId },
                 }),
+            ...(customFieldEventData ? customFieldEventData : {}),
             projectId: targetProject.id,
             ...(isMovingProject ? { fromProjectId: sourceProject.id } : {}),
             ...(didRebalance ? { rebalanced: true } : {}),
