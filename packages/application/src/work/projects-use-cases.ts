@@ -1840,6 +1840,7 @@ export function createProjectUseCases(runtime: WorkRuntime) {
             includeDependencies,
             includeAutomations,
             useUniqueSectionKeys: true,
+            useUniqueStatusKeys: true,
           },
         );
         const warnings: ProjectReuseWarning[] = [...reuseExtras.warnings];

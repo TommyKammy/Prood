@@ -440,4 +440,87 @@ describe("Phase 26 domain project-reuse helpers", () => {
     });
     expect(dupOptKey.ok).toBe(false);
   });
+
+  it("rejects cyclic/self parentTaskKey chains and invalid encoded custom field values", () => {
+    const cyclic = validateProjectTemplatePayload({
+      kind: "general",
+      visibility: "workspace",
+      description: "",
+      color: null,
+      icon: null,
+      projectStatus: null,
+      statuses: [{ name: "To Do", category: "todo" }],
+      sections: [],
+      tasks: [
+        {
+          templateTaskKey: "a",
+          parentTaskKey: "b",
+          title: "A",
+          description: "",
+          sectionName: null,
+          statusName: "To Do",
+          statusCategory: "todo",
+          taskKind: "task",
+          progress: 0,
+          startOffsetDays: null,
+          dueOffsetDays: null,
+          subtasks: [],
+        },
+        {
+          templateTaskKey: "b",
+          parentTaskKey: "a",
+          title: "B",
+          description: "",
+          sectionName: null,
+          statusName: "To Do",
+          statusCategory: "todo",
+          taskKind: "task",
+          progress: 0,
+          startOffsetDays: null,
+          dueOffsetDays: null,
+          subtasks: [],
+        },
+      ],
+    });
+    expect(cyclic.ok).toBe(false);
+
+    const badDate = validateProjectTemplatePayload({
+      kind: "general",
+      visibility: "workspace",
+      description: "",
+      color: null,
+      icon: null,
+      projectStatus: null,
+      statuses: [{ name: "To Do", category: "todo" }],
+      sections: [],
+      customFields: [
+        {
+          key: "cf_date",
+          name: "Launch Date",
+          description: "",
+          fieldType: "date",
+          unit: null,
+          required: false,
+          libraryFieldId: null,
+          options: [],
+        },
+      ],
+      tasks: [
+        {
+          title: "Task with bad date",
+          description: "",
+          sectionName: null,
+          statusName: "To Do",
+          statusCategory: "todo",
+          taskKind: "task",
+          progress: 0,
+          startOffsetDays: null,
+          dueOffsetDays: null,
+          customFields: { cf_date: "not-a-date" },
+          subtasks: [],
+        },
+      ],
+    });
+    expect(badDate.ok).toBe(false);
+  });
 });

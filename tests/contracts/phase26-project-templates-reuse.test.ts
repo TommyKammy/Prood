@@ -880,4 +880,44 @@ describe(`Phase 26 project templates & reuse contracts (${targetDb})`, () => {
     const grandchild = list.data.tasks.find((t) => t.title === "Grandchild Task")!;
     expect(grandchild.parentTaskId).toBe(nested.id);
   });
+
+  it("uses unique status keys when cloning projects with case-variant status names", async () => {
+    const h = await setupHarness();
+    const projRes = await h.work.createProject(h.adminActor, h.workspaceId, {
+      name: "Case Status Src",
+      visibility: "workspace",
+    });
+    expect(projRes.ok).toBe(true);
+    if (!projRes.ok) return;
+    const proj = projRes.data.project;
+
+    const stUpper = await h.work.createProjectStatus(h.adminActor, proj.id, {
+      name: "Review",
+      category: "in_progress",
+    });
+    const stLower = await h.work.createProjectStatus(h.adminActor, proj.id, {
+      name: "review",
+      category: "in_progress",
+    });
+    expect(stUpper.ok && stLower.ok).toBe(true);
+    if (!stUpper.ok || !stLower.ok) return;
+
+    await h.work.createProjectViewTab(h.adminActor, proj.id, {
+      name: "Upper Review Only",
+      viewKind: "list",
+      filters: { status: [stUpper.data.status.id] },
+    });
+
+    const clonedRes = await h.work.cloneProject(h.adminActor, proj.id, {
+      name: "Case Status Clone",
+      includeViewTabs: true,
+    });
+    expect(clonedRes.ok).toBe(true);
+    if (!clonedRes.ok) return;
+    const upperClone = clonedRes.data.project.statuses.find((s) => s.name === "Review")!;
+    await h.db.uow.run(async (repos) => {
+      const tabs = await repos.projectViewTabs.listByProject(clonedRes.data.project.id);
+      expect(tabs[0]!.filters.status).toEqual([upperClone.id]);
+    });
+  });
 });

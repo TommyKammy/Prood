@@ -231,13 +231,19 @@ export async function captureProjectReuseExtrasInTx(
     includeDependencies: boolean;
     includeAutomations: boolean;
     useUniqueSectionKeys?: boolean;
+    useUniqueStatusKeys?: boolean;
     canonicalStatusKeyById?: ReadonlyMap<string, string>;
     canonicalSectionKeyById?: ReadonlyMap<string, string>;
   },
 ): Promise<CapturedProjectReuseExtras> {
   const warnings: ProjectReuseWarning[] = [];
   const statusKeyById = new Map<string, string>();
-  for (const s of statuses) statusKeyById.set(s.id, `st:${s.name.toLowerCase()}`);
+  for (const s of statuses) {
+    statusKeyById.set(
+      s.id,
+      opts.useUniqueStatusKeys ? `st:${s.id}` : `st:${s.name.toLowerCase()}`,
+    );
+  }
   if (opts.canonicalStatusKeyById) {
     for (const [id, key] of opts.canonicalStatusKeyById) {
       statusKeyById.set(id, key);

@@ -1,4 +1,5 @@
 import {
+  MAX_CUSTOM_FIELD_TEXT_VALUE_LENGTH,
   type CustomFieldOptionDefinition,
   type CustomFieldType,
   type CustomFieldValue,
@@ -933,16 +934,28 @@ export function sanitizeTemplateCustomFieldValue(
   value: CustomFieldValue,
   optionMap: ReadonlyMap<string, CustomFieldOptionId>,
 ): CustomFieldValue | undefined {
-  if (fieldType === "user") return undefined;
-  if (fieldType === "single_select") {
-    return typeof value === "string" ? optionMap.get(value) : undefined;
+  switch (fieldType) {
+    case "user":
+      return undefined;
+    case "text":
+      return typeof value === "string" && value.length <= MAX_CUSTOM_FIELD_TEXT_VALUE_LENGTH
+        ? value
+        : undefined;
+    case "number":
+      if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+      return Object.is(value, -0) ? 0 : value;
+    case "date":
+      return typeof value === "string" && isValidIsoDate(value) ? value : undefined;
+    case "boolean":
+      return typeof value === "boolean" ? value : undefined;
+    case "single_select":
+      return typeof value === "string" ? optionMap.get(value) : undefined;
+    case "multi_select": {
+      if (!Array.isArray(value)) return undefined;
+      const mapped = value
+        .map((v) => optionMap.get(v))
+        .filter((v): v is CustomFieldOptionId => Boolean(v));
+      return mapped.length > 0 ? mapped : undefined;
+    }
   }
-  if (fieldType === "multi_select") {
-    if (!Array.isArray(value)) return undefined;
-    const mapped = value
-      .map((v) => optionMap.get(v))
-      .filter((v): v is CustomFieldOptionId => Boolean(v));
-    return mapped.length > 0 ? mapped : undefined;
-  }
-  return value;
 }

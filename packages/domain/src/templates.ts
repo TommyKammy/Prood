@@ -7,11 +7,13 @@ import {
   MAX_CUSTOM_FIELD_NAME_LENGTH,
   MAX_CUSTOM_FIELD_OPTIONS,
   MAX_CUSTOM_FIELD_OPTION_LABEL_LENGTH,
+  MAX_CUSTOM_FIELD_TEXT_VALUE_LENGTH,
   validateCustomFieldUnit,
   type CustomFieldOptionColor,
   type CustomFieldType,
   type CustomFieldValue,
 } from "./custom-fields.js";
+import { isValidIsoDate } from "./iso-date.js";
 import {
   isValidEntityId,
   type CustomFieldId,
@@ -1053,6 +1055,78 @@ export function validateProjectTemplatePayload(
         requiresReapproval: true,
         strippedSensitiveRefs: [...auto.strippedSensitiveRefs],
       });
+    }
+  }
+
+  // Reject self-parenting and cyclic parentTaskKey chains across outer tasks and nested subtasks.
+  const parentKeyByTaskKey = new Map<string, string>();
+  for (const t of tasks) {
+    if (t.templateTaskKey && t.parentTaskKey) {
+      if (t.templateTaskKey === t.parentTaskKey) {
+        return { ok: false };
+      }
+      parentKeyByTaskKey.set(t.templateTaskKey, t.parentTaskKey);
+    }
+    for (const s of t.subtasks) {
+      if (s.templateTaskKey && t.templateTaskKey) {
+        parentKeyByTaskKey.set(s.templateTaskKey, t.templateTaskKey);
+      }
+    }
+  }
+  for (const startKey of parentKeyByTaskKey.keys()) {
+    const visited = new Set<string>([startKey]);
+    let cur = parentKeyByTaskKey.get(startKey);
+    while (cur !== undefined) {
+      if (visited.has(cur)) {
+        return { ok: false };
+      }
+      visited.add(cur);
+      cur = parentKeyByTaskKey.get(cur);
+    }
+  }
+
+  // Validate task/subtask custom field values against declared field definitions.
+  if (customFields !== undefined && customFields.length > 0) {
+    const cfByKey = new Map(customFields.map((f) => [f.key, f]));
+    const isValidEncodedValue = (
+      cf: ProjectTemplateCustomFieldSpec,
+      val: CustomFieldValue,
+    ): boolean => {
+      switch (cf.fieldType) {
+        case "text":
+          return typeof val === "string" && val.length <= MAX_CUSTOM_FIELD_TEXT_VALUE_LENGTH;
+        case "number":
+          return typeof val === "number" && Number.isFinite(val);
+        case "date":
+          return typeof val === "string" && isValidIsoDate(val);
+        case "boolean":
+          return typeof val === "boolean";
+        case "user":
+          return true; // stripped on instantiation
+        case "single_select":
+          return typeof val === "string" && cf.options.some((o) => o.key === val);
+        case "multi_select": {
+          if (!Array.isArray(val)) return false;
+          const validKeys = new Set(cf.options.map((o) => o.key));
+          return val.every((entry) => typeof entry === "string" && validKeys.has(entry));
+        }
+      }
+    };
+    const validateTaskCfMap = (cfMap: Record<string, CustomFieldValue> | undefined): boolean => {
+      if (!cfMap) return true;
+      for (const [fKey, val] of Object.entries(cfMap)) {
+        const cf = cfByKey.get(fKey);
+        if (cf && !isValidEncodedValue(cf, val)) {
+          return false;
+        }
+      }
+      return true;
+    };
+    for (const t of tasks) {
+      if (!validateTaskCfMap(t.customFields)) return { ok: false };
+      for (const s of t.subtasks) {
+        if (!validateTaskCfMap(s.customFields)) return { ok: false };
+      }
     }
   }
 
