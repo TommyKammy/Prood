@@ -2087,7 +2087,7 @@ export function createScheduleView(
       if (isToday) cell.setAttribute("data-is-today", "true");
 
       const dayNumEl = el("div", "prood-calendar-day-num", String(Number(iso.slice(8, 10))));
-      if (opts.canWrite && opts.onCalendarCreate) {
+      if (opts.canWrite && opts.onCalendarCreate && !activeCustomDateDef) {
         const add = el("button", "prood-icon-btn", "+");
         add.type = "button";
         add.setAttribute("data-calendar-add", iso);

@@ -392,6 +392,14 @@ export function createCustomFieldRepositories(ctx: KyselyRepoContext): {
       expectedVersion: number,
       position: number,
       updatedAt: string,
+      librarySync?:
+        | {
+            readonly name: string;
+            readonly description: string;
+            readonly unit: string | null;
+            readonly options: readonly CustomFieldOptionDefinition[];
+          }
+        | { readonly unlink: true },
     ): Promise<UpdateCustomFieldDefinitionResult> {
       try {
         const updated = await runQuery(
@@ -403,6 +411,16 @@ export function createCustomFieldRepositories(ctx: KyselyRepoContext): {
                 position,
                 version: expectedVersion + 1,
                 updated_at: updatedAt,
+                ...(librarySync
+                  ? "unlink" in librarySync
+                    ? { library_field_id: null }
+                    : {
+                        name: librarySync.name,
+                        description: librarySync.description,
+                        unit: librarySync.unit,
+                        options_json: JSON.stringify(librarySync.options),
+                      }
+                  : {}),
               })
               .where("id", "=", fieldId)
               .where("version", "=", expectedVersion)

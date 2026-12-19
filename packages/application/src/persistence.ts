@@ -3615,6 +3615,14 @@ export interface CustomFieldRepository {
     expectedVersion: number,
     position: number,
     updatedAt: string,
+    librarySync?:
+      | {
+          readonly name: string;
+          readonly description: string;
+          readonly unit: string | null;
+          readonly options: readonly CustomFieldOptionDefinition[];
+        }
+      | { readonly unlink: true },
   ): Promise<UpdateCustomFieldDefinitionResult>;
   reorderDefinitions(
     projectId: ProjectId,

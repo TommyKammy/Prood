@@ -265,6 +265,7 @@ export function groupTasksForView(
       }
       if (def.fieldType === "multi_select") {
         const activeOpts = def.options.filter((o) => !o.archived);
+        const optIds = new Set(activeOpts.map((o) => o.id));
         const groups: TaskViewGroup[] = activeOpts.map((o) => ({
           key: `cf:${o.id}`,
           sectionId: null,
@@ -285,7 +286,7 @@ export function groupTasksForView(
           label: unsetLabel,
           tasks: sorted.filter((task) => {
             const v = task.customFields?.[def.id];
-            return !Array.isArray(v) || v.length === 0;
+            return !Array.isArray(v) || !v.some((id) => optIds.has(id as never));
           }),
         });
         return layout.showEmptyGroups ? groups : groups.filter((g) => g.tasks.length > 0 || g.key === "cf:__unset__");

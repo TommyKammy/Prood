@@ -153,6 +153,14 @@ const HEADER_ALIASES: Readonly<Record<string, string>> = {
   createdat: "created_at",
 };
 
+/** Returns true when a normalized header name collides with a built-in CSV import column. */
+export function isBuiltInCsvHeader(header: string): boolean {
+  return Object.prototype.hasOwnProperty.call(
+    HEADER_ALIASES,
+    header.trim().toLowerCase(),
+  );
+}
+
 function parseCsvRecordsStrict(
   text: string,
 ): { ok: true; records: string[][] } | { ok: false; error: CsvImportRowError } {
@@ -315,6 +323,7 @@ function parseCsvRecordsStrict(
  */
 export function parseTasksCsv(
   rawText: string,
+  options?: { allowedExtraHeaders?: readonly string[] },
 ): { ok: true; rows: ParsedCsvImportTaskRow[] } | { ok: false; errors: CsvImportRowError[] } {
   const parsed = parseCsvRecordsStrict(rawText);
   if (!parsed.ok) {
@@ -330,7 +339,11 @@ export function parseTasksCsv(
 
   const rawHeaders = records[0]!;
   const canonicalHeaders: string[] = [];
+  const allowedExtras = new Set(
+    (options?.allowedExtraHeaders ?? []).map((h) => h.trim().toLowerCase()),
+  );
   const seenHeaders = new Set<string>();
+  const colIndex = new Map<string, number>();
   const errors: CsvImportRowError[] = [];
   const pushError = (err: CsvImportRowError): void => {
     if (errors.length < CSV_IMPORT_MAX_ERRORS) {
@@ -342,6 +355,10 @@ export function parseTasksCsv(
     const norm = rawHeaders[col]!.trim().toLowerCase();
     const mapped = HEADER_ALIASES[norm];
     if (!mapped) {
+      if (norm.startsWith("cf: ") || allowedExtras.has(norm)) {
+        canonicalHeaders.push(`__extra__:${col}`);
+        continue;
+      }
       pushError({
         row: 1,
         field: rawHeaders[col]!.trim() || `column_${col + 1}`,
@@ -364,6 +381,7 @@ export function parseTasksCsv(
       continue;
     }
     seenHeaders.add(mapped);
+    colIndex.set(mapped, col);
     canonicalHeaders.push(mapped);
   }
 
@@ -378,7 +396,6 @@ export function parseTasksCsv(
     return { ok: false, errors };
   }
 
-  const colIndex = new Map(canonicalHeaders.map((h, i) => [h, i]));
   const rows: ParsedCsvImportTaskRow[] = [];
   let dataRowCount = 0;
 

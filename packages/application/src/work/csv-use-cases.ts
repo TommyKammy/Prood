@@ -13,6 +13,7 @@ import {
   canReadProject,
   canWriteProjectTasks,
   CSV_IMPORT_MAX_BYTES,
+  isBuiltInCsvHeader,
   isValidEntityId,
   parseTasksCsv,
   serializeTasksCsv,
@@ -454,10 +455,13 @@ export function createCsvUseCases(
         userFieldIds.size > 0
           ? await repos.users.findByIds(Array.from(userFieldIds) as import("@prood/domain").UserId[])
           : new Map();
-      const extraColumns: CsvExportExtraColumn[] = activeDefs.map((def) => ({
-        key: def.id,
-        header: def.unit ? `${def.name} (${def.unit})` : def.name,
-      }));
+      const extraColumns: CsvExportExtraColumn[] = activeDefs.map((def) => {
+        const rawHeader = def.unit ? `${def.name} (${def.unit})` : def.name;
+        return {
+          key: def.id,
+          header: isBuiltInCsvHeader(rawHeader) ? `cf: ${rawHeader}` : rawHeader,
+        };
+      });
       const formatExportFieldValue = (
         def: (typeof activeDefs)[number],
         raw: CustomFieldValue | undefined,
@@ -743,7 +747,28 @@ export function createCsvUseCases(
       decodedText = decodedText.slice(1);
     }
 
-    const parsed = parseTasksCsv(decodedText);
+    const preCheck = await trackedUow.runReadOnly(async (repos) => {
+      const resolved = await resolveReadableProjectRefInTx<{
+        allowedExtraHeaders: string[];
+      }>(repos, actor, projectRef, {
+        ...options,
+        resourceType: "task",
+        action: "read",
+      });
+      if (!resolved.found) return { ok: false as const, failure: resolved.failure };
+      const defs = await repos.customFields.listDefinitionsByProject(resolved.project.id);
+      const allowedExtraHeaders = defs
+        .filter((d) => d.deletedAt === null)
+        .flatMap((d) => {
+          const base = d.unit ? `${d.name} (${d.unit})` : d.name;
+          return [base, `cf: ${base}`];
+        });
+      return { ok: true as const, allowedExtraHeaders };
+    });
+    const parsed = parseTasksCsv(
+      decodedText,
+      preCheck.ok ? { allowedExtraHeaders: preCheck.allowedExtraHeaders } : undefined,
+    );
     if (!parsed.ok) {
       return fail(400, "VALIDATION_ERROR", "error.validation", {
         details: { errors: parsed.errors },

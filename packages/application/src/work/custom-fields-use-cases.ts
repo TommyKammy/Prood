@@ -1400,11 +1400,36 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
         const maxPos = await repos.customFields.maxPositionByProject(project.id);
         const nowIso = deps.clock.now().toISOString();
         const targetVersion = params.expectedVersion ?? existing.version;
+        let librarySync:
+          | {
+              readonly name: string;
+              readonly description: string;
+              readonly unit: string | null;
+              readonly options: CustomFieldDefinitionRecord["options"];
+            }
+          | { readonly unlink: true }
+          | undefined;
+        if (existing.libraryFieldId) {
+          const lib = await repos.customFields.findWorkspaceLibraryById(
+            existing.libraryFieldId,
+          );
+          if (!lib || lib.deletedAt !== null) {
+            librarySync = { unlink: true };
+          } else {
+            librarySync = {
+              name: lib.name,
+              description: lib.description,
+              unit: lib.unit,
+              options: lib.options,
+            };
+          }
+        }
         const restored = await repos.customFields.restoreDefinition(
           existing.id,
           targetVersion,
           maxPos + 1,
           nowIso,
+          librarySync,
         );
         if (restored.kind === "not_found") {
           return fail(404, "NOT_FOUND", "error.notFound");
@@ -2030,6 +2055,22 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
         }
 
         const links = await repos.customFields.listProjectLinksByLibraryFieldId(existing.id);
+        if (
+          existing.fieldType === "single_select" ||
+          existing.fieldType === "multi_select"
+        ) {
+          const effectiveOptions = optionsPatch ?? existing.options;
+          const effectiveRequired = requiredPatch ?? existing.required;
+          const anyProjectRequired = links.some(
+            (l) => l.deletedAt === null && l.required,
+          );
+          if (
+            (effectiveRequired || anyProjectRequired) &&
+            !effectiveOptions.some((o) => !o.archived)
+          ) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+        }
         if (removedOptionIds.length > 0) {
           const removedSet = new Set(removedOptionIds);
           for (const link of links) {
@@ -2105,6 +2146,25 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
           reasonCode: null,
           payload: { libraryFieldId: existing.id, syncedProjectCount: links.length },
         });
+        for (const link of links) {
+          if (link.deletedAt !== null) continue;
+          await appendOutbox(repos, {
+            workspaceId,
+            projectId: link.projectId,
+            eventType: "project.custom_field.updated",
+            action: "project.custom_field.update",
+            outcome: "succeeded",
+            actor: params.actor,
+            targetType: "project",
+            targetId: link.id,
+            reasonCode: null,
+            payload: {
+              projectId: link.projectId,
+              fieldId: link.id,
+              libraryFieldId: existing.id,
+            },
+          });
+        }
         return {
           ok: true,
           data: {
