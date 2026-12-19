@@ -816,6 +816,40 @@ export function createScheduleView(
     const todayDay = isoDateToDayNumber(todayIso);
     let pxPerDay = scale[zoom];
     const tones = statusTones(opts.project.statuses);
+    const optionToneMap: Record<string, string> = {
+      blue: "blue",
+      green: "emerald",
+      emerald: "emerald",
+      amber: "amber",
+      red: "rose",
+      rose: "rose",
+      purple: "violet",
+      violet: "violet",
+      pink: "rose",
+      teal: "cyan",
+      cyan: "cyan",
+      indigo: "indigo",
+      gray: "slate",
+      slate: "slate",
+    };
+    const resolveBarTone = (task: TaskDto, activeColor: TimelineColor): string => {
+      if (activeColor.startsWith("cf:")) {
+        const cfId = activeColor.slice(3) as CustomFieldId;
+        const cfDef = (opts.customFields ?? []).find(
+          (f) => f.deletedAt === null && f.id === cfId,
+        );
+        const cfVal = task.customFields?.[cfId];
+        if (cfDef?.fieldType === "boolean") {
+          return cfVal === true ? "emerald" : cfVal === false ? "slate" : "neutral";
+        }
+        if (cfDef?.fieldType === "single_select" && typeof cfVal === "string") {
+          const opt = cfDef.options.find((o) => o.id === cfVal);
+          return (opt?.color && optionToneMap[opt.color]) || "blue";
+        }
+        return "neutral";
+      }
+      return (task.statusId && tones.get(task.statusId)) || "neutral";
+    };
     const statuses = new Map(opts.project.statuses.map(s => [s.id, s.name]));
     const labels = externalLabels(opts.t);
     root.dataset.timelineColor = color;
@@ -883,7 +917,7 @@ export function createScheduleView(
           setNotice("");
           render();
         },
-        color, tones, customFields: opts.customFields,
+        get color() { return color; }, tones, customFields: opts.customFields,
         setColor(next) {
           color = next;
           root.dataset.timelineColor = next;
@@ -891,7 +925,9 @@ export function createScheduleView(
             try { localStorage.setItem(opts.timelinePreferenceKey + ":color", next); }
             catch { /* Keep the selected palette for this view. */ }
           }
-          render();
+          for (const entry of barGeometry.values()) {
+            entry.bar.dataset.timelineTone = resolveBarTone(entry.task, next);
+          }
         },
         critical: showCriticalPath, criticalDays: cp.totalDurationDays,
         toggleCritical() { showCriticalPath = !showCriticalPath; render(); },
@@ -1279,41 +1315,7 @@ export function createScheduleView(
         const dates = start === end ? start : start + " – " + end;
         const kind = isMilestone ? opts.t("task.kind.milestone") : deadline ? labels.deadline(deadline) : "";
         const status = (task.statusId && statuses.get(task.statusId)) || opts.t("project.status.none");
-        if (color.startsWith("cf:")) {
-          const cfId = color.slice(3) as CustomFieldId;
-          const cfDef = (opts.customFields ?? []).find(
-            (f) => f.deletedAt === null && f.id === cfId,
-          );
-          const cfVal = task.customFields?.[cfId];
-          const optionToneMap: Record<string, string> = {
-            blue: "blue",
-            green: "emerald",
-            emerald: "emerald",
-            amber: "amber",
-            red: "rose",
-            rose: "rose",
-            purple: "violet",
-            violet: "violet",
-            pink: "rose",
-            teal: "cyan",
-            cyan: "cyan",
-            indigo: "indigo",
-            gray: "slate",
-            slate: "slate",
-          };
-          if (cfDef?.fieldType === "boolean") {
-            bar.dataset.timelineTone =
-              cfVal === true ? "emerald" : cfVal === false ? "slate" : "neutral";
-          } else if (cfDef?.fieldType === "single_select" && typeof cfVal === "string") {
-            const opt = cfDef.options.find((o) => o.id === cfVal);
-            bar.dataset.timelineTone =
-              (opt?.color && optionToneMap[opt.color]) || "blue";
-          } else {
-            bar.dataset.timelineTone = "neutral";
-          }
-        } else {
-          bar.dataset.timelineTone = (task.statusId && tones.get(task.statusId)) || "neutral";
-        }
+        bar.dataset.timelineTone = resolveBarTone(task, color);
         if (deadline) bar.classList.add("is-deadline");
         const hint = el("span", "prood-timeline-locator");
         hint.hidden = true;

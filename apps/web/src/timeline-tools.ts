@@ -219,6 +219,54 @@ export function renderTimelineTools(
   const tz = el("span", { cls: "prood-count prood-schedule-tz",
     attrs: { "data-schedule-timezone": tools.timezone, "data-schedule-today": tools.today },
     text: tools.timezone + " · " + tools.today });
+  const optionToneMap: Record<string, string> = {
+    blue: "blue", green: "emerald", emerald: "emerald", amber: "amber",
+    red: "rose", rose: "rose", purple: "violet", violet: "violet",
+    pink: "rose", teal: "cyan", cyan: "cyan", indigo: "indigo",
+    gray: "slate", slate: "slate",
+  };
+  const buildCfLegendItems = (cfDef: NonNullable<ScheduleViewOptions["customFields"]>[number]) =>
+    cfDef.fieldType === "boolean"
+      ? [
+          el("span", { text: t("board.cf.boolTrue"), attrs: { "data-timeline-tone": "emerald" } }),
+          el("span", { text: t("board.cf.boolFalse"), attrs: { "data-timeline-tone": "slate" } }),
+          el("span", { text: t("timeline.color.cfUnset"), attrs: { "data-timeline-tone": "neutral" } }),
+        ]
+      : [
+          ...cfDef.options.filter((o) => !o.archived).map((o) =>
+            el("span", {
+              text: o.label,
+              attrs: { "data-timeline-tone": (o.color && optionToneMap[o.color]) || "blue" },
+            }),
+          ),
+          el("span", { text: t("timeline.color.cfUnset"), attrs: { "data-timeline-tone": "neutral" } }),
+        ];
+  const cfToolbarLegend = el("div", {
+    cls: "prood-timeline-color-legend",
+    attrs: { "data-testid": "timeline-color-legend", hidden: true },
+  });
+  const paintToolbarLegend = (selectedColor: string) => {
+    if (!selectedColor.startsWith("cf:")) {
+      cfToolbarLegend.hidden = true;
+      cfToolbarLegend.replaceChildren();
+      return;
+    }
+    const cfDef = (tools.customFields ?? opts.customFields ?? []).find(
+      (f) => f.deletedAt === null && `cf:${f.id}` === selectedColor,
+    );
+    if (!cfDef) {
+      cfToolbarLegend.hidden = true;
+      cfToolbarLegend.replaceChildren();
+      return;
+    }
+    cfToolbarLegend.hidden = false;
+    cfToolbarLegend.setAttribute("aria-label", `${t("timeline.color.cfLegend")}: ${cfDef.name}`);
+    cfToolbarLegend.replaceChildren(
+      el("strong", { cls: "prood-muted", text: `${cfDef.name}:` }),
+      ...buildCfLegendItems(cfDef),
+    );
+  };
+
   const options = popover("options", t("list.tools.options"), "M2 5h3m3 0h6M2 11h6m3 0h3M5 3h3v4H5zM8 9h3v4H8z", panel => {
     const colorableFields = (tools.customFields ?? opts.customFields ?? []).filter(
       (f) => f.deletedAt === null && (f.fieldType === "single_select" || f.fieldType === "boolean"),
@@ -249,15 +297,9 @@ export function renderTimelineTools(
       });
     }));
     const legend = el("div", {
-      cls: "prood-timeline-legend prood-timeline-color-legend",
-      attrs: { "aria-label": t("timeline.color.cfLegend") },
+      cls: "prood-timeline-legend",
+      attrs: { hidden: tools.color !== "status" },
     });
-    const optionToneMap: Record<string, string> = {
-      blue: "blue", green: "emerald", emerald: "emerald", amber: "amber",
-      red: "rose", rose: "rose", purple: "violet", violet: "violet",
-      pink: "rose", teal: "cyan", cyan: "cyan", indigo: "indigo",
-      gray: "slate", slate: "slate",
-    };
     const paintLegend = (selectedColor: string) => {
       if (selectedColor === "status") {
         legend.hidden = false;
@@ -267,27 +309,6 @@ export function renderTimelineTools(
           })),
           el("span", { text: t("project.status.none"), attrs: { "data-timeline-tone": "neutral" } }),
         );
-      } else if (selectedColor.startsWith("cf:")) {
-        const cfDef = colorableFields.find((item) => `cf:${item.id}` === selectedColor);
-        legend.hidden = !cfDef;
-        if (!cfDef) { legend.replaceChildren(); return; }
-        if (cfDef.fieldType === "boolean") {
-          legend.replaceChildren(
-            el("span", { text: t("board.cf.boolTrue"), attrs: { "data-timeline-tone": "emerald" } }),
-            el("span", { text: t("board.cf.boolFalse"), attrs: { "data-timeline-tone": "slate" } }),
-            el("span", { text: t("timeline.color.cfUnset"), attrs: { "data-timeline-tone": "neutral" } }),
-          );
-        } else {
-          legend.replaceChildren(
-            ...cfDef.options.filter((o) => !o.archived).map((o) =>
-              el("span", {
-                text: o.label,
-                attrs: { "data-timeline-tone": (o.color && optionToneMap[o.color]) || "blue" },
-              }),
-            ),
-            el("span", { text: t("timeline.color.cfUnset"), attrs: { "data-timeline-tone": "neutral" } }),
-          );
-        }
       } else {
         legend.hidden = true;
         legend.replaceChildren();
@@ -298,6 +319,7 @@ export function renderTimelineTools(
       const next = colors[color.selectedIndex] ?? "standard";
       tools.setColor(next);
       paintLegend(next);
+      paintToolbarLegend(next);
     });
     panel.append(el("label", { cls: "prood-timeline-color" }, t("timeline.color"), color), legend,
       el("label", { cls: "prood-checkbox-row" },
@@ -307,44 +329,6 @@ export function renderTimelineTools(
       tz);
   });
   options.panel.append(tz);
-  if (tools.color.startsWith("cf:")) {
-    const cfDef = (tools.customFields ?? opts.customFields ?? []).find(
-      (f) => f.deletedAt === null && `cf:${f.id}` === tools.color,
-    );
-    if (cfDef) {
-      const optionToneMap: Record<string, string> = {
-        blue: "blue", green: "emerald", emerald: "emerald", amber: "amber",
-        red: "rose", rose: "rose", purple: "violet", violet: "violet",
-        pink: "rose", teal: "cyan", cyan: "cyan", indigo: "indigo",
-        gray: "slate", slate: "slate",
-      };
-      const items =
-        cfDef.fieldType === "boolean"
-          ? [
-              el("span", { text: t("board.cf.boolTrue"), attrs: { "data-timeline-tone": "emerald" } }),
-              el("span", { text: t("board.cf.boolFalse"), attrs: { "data-timeline-tone": "slate" } }),
-              el("span", { text: t("timeline.color.cfUnset"), attrs: { "data-timeline-tone": "neutral" } }),
-            ]
-          : [
-              ...cfDef.options.filter((o) => !o.archived).map((o) =>
-                el("span", {
-                  text: o.label,
-                  attrs: { "data-timeline-tone": (o.color && optionToneMap[o.color]) || "blue" },
-                }),
-              ),
-              el("span", { text: t("timeline.color.cfUnset"), attrs: { "data-timeline-tone": "neutral" } }),
-            ];
-      host.append(
-        el(
-          "div",
-          {
-            cls: "prood-timeline-legend prood-timeline-color-legend",
-            attrs: { "data-testid": "timeline-color-legend", "aria-label": `${t("timeline.color.cfLegend")}: ${cfDef.name}` },
-          },
-          el("strong", { cls: "prood-muted", text: `${cfDef.name}:` }),
-          ...items,
-        ),
-      );
-    }
-  }
+  paintToolbarLegend(tools.color);
+  host.append(cfToolbarLegend);
 }
