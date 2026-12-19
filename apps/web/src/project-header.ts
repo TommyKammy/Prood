@@ -306,6 +306,26 @@ export class ProjectHeader {
     if (this.shareDialog?.isOpen() || this.shareLoading || this.current !== opts) return;
     this.shareLoading = true;
     const projectId = opts.project.id;
+    const returnAvatarId = returnFocusTo?.getAttribute("data-header-member-avatar");
+    const returnOverflow = returnFocusTo?.hasAttribute("data-header-members-overflow") ?? false;
+    const resolveReturnFocus = (): HTMLElement | null => {
+      const container = this.headerEl;
+      if (!container || !container.isConnected) return null;
+      if (returnAvatarId) {
+        const avatar = container.querySelector<HTMLElement>(
+          `[data-header-member-avatar="${CSS.escape(returnAvatarId)}"]`,
+        );
+        if (avatar) return avatar;
+      }
+      if (returnOverflow) {
+        const overflow = container.querySelector<HTMLElement>("[data-header-members-overflow]");
+        if (overflow) return overflow;
+      }
+      return (
+        container.querySelector<HTMLElement>("[data-header-share]") ??
+        container.querySelector<HTMLElement>("[data-project-actions]")
+      );
+    };
     void import("./project-share-dialog.js")
       .then((mod) => {
         this.shareLoading = false;
@@ -318,6 +338,7 @@ export class ProjectHeader {
           initialSnapshot:
             this.memberProjectId === projectId ? this.memberSnapshot : null,
           returnFocusTo,
+          resolveReturnFocus,
           onChanged: () => {
             invalidateProjectMembersCache(projectId);
             if (currentOpts.onShareChanged) currentOpts.onShareChanged();

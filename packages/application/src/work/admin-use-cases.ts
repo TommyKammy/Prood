@@ -497,6 +497,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
     actor: AuditActorContext,
     projectId: ProjectId,
     deniedEventType: string,
+    forUpdate = false,
   ): Promise<
     | { ok: true; project: ProjectRecord }
     | { ok: false; failure: WorkFailure }
@@ -504,7 +505,9 @@ export function createAdminUseCases(runtime: WorkRuntime) {
     if (!isValidEntityId("prj", projectId)) {
       return { ok: false, failure: fail<unknown>(404, "NOT_FOUND", "error.notFound") };
     }
-    const project = await repos.projects.findById(projectId);
+    const project = forUpdate && repos.projects.findByIdForUpdate
+      ? await repos.projects.findByIdForUpdate(projectId)
+      : await repos.projects.findById(projectId);
     if (!project) {
       return { ok: false, failure: fail<unknown>(404, "NOT_FOUND", "error.notFound") };
     }
@@ -3054,6 +3057,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           actor,
           projectId,
           "project.member.updated",
+          true,
         );
         if (!resolved.ok) {
           return resolved.failure;
@@ -3168,6 +3172,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           actor,
           projectId,
           "project.member.updated",
+          true,
         );
         if (!resolved.ok) {
           return resolved.failure;
@@ -3274,6 +3279,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           actor,
           projectId,
           "project.member.updated",
+          true,
         );
         if (!resolved.ok) {
           return resolved.failure;

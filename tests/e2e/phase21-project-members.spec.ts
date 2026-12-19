@@ -107,7 +107,8 @@ test("Phase 21: header avatars, tooltip, popover, lead, sharing dialog, and revo
     await expect(overflowBtn).toBeFocused();
 
     // Viewer sees read-only sharing dialog without add section or email exposure
-    await viewerPage.locator(`[data-header-share="${project.id}"]`).click();
+    const viewerShareBtn = viewerPage.locator(`[data-header-share="${project.id}"]`);
+    await viewerShareBtn.click();
     const viewerDialog = viewerPage.locator(`[data-project-share-dialog="${project.id}"]`);
     await expect(viewerDialog).toBeVisible();
     await expect(viewerDialog.locator("[data-share-add-section]")).toHaveCount(0);
@@ -115,6 +116,7 @@ test("Phase 21: header avatars, tooltip, popover, lead, sharing dialog, and revo
     expect(await viewerDialog.textContent()).not.toContain("@example.com");
     await viewerPage.keyboard.press("Escape");
     await expect(viewerDialog).toBeHidden();
+    await expect(viewerShareBtn).toBeFocused();
 
     // UX-139, UX-140, UX-141: Admin opens share dialog, sets lead, searches & adds ws1
     const shareBtn = page.locator(`[data-header-share="${project.id}"]`);
@@ -143,6 +145,7 @@ test("Phase 21: header avatars, tooltip, popover, lead, sharing dialog, and revo
     await dialog.locator(`[data-share-member-remove-confirm="${ws1Id}"]`).click();
     await expect(dialog.locator(`[data-share-inherited-row="${ws1Id}"]`)).toBeVisible();
     await page.keyboard.press("Escape");
+    await expect(shareBtn).toBeFocused();
 
     // Lead avatar appears first in header
     await expect(stack.locator("[data-header-member-avatar]").first()).toHaveAttribute(

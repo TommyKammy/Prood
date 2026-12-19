@@ -89,9 +89,13 @@ export function createPlanningUseCases(runtime: WorkRuntime, create: CreateTaskI
     projectPlanning(actor: AuditActorContext, id: string, change?: { body: unknown }) {
       return runWorkTx<PlanningResponse>(trackedUow, async repos => {
         if (!actor.userId || !isValidEntityId("prj", id)) return missing();
-        // Serialize form publication with field removal before checking the routing.
-        const project = change && isPlainObject(change.body) && change.body.action === "form"
-          ? await repos.projects.findByIdForUpdate(id) : await repos.projects.findById(id);
+        // Serialize form publication with field removal and profile lead changes with membership updates.
+        const project =
+          change &&
+          isPlainObject(change.body) &&
+          (change.body.action === "form" || change.body.action === "profile")
+            ? await repos.projects.findByIdForUpdate(id)
+            : await repos.projects.findById(id);
         if (!project || project.deletedAt) return missing();
         const permissions = await access(repos, actor, project);
         if (!permissions) return missing();

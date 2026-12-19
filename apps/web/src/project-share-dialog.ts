@@ -32,6 +32,7 @@ export interface ProjectShareDialogOptions {
   canManage: boolean;
   initialSnapshot?: ProjectMemberListResponse | null;
   returnFocusTo?: HTMLElement | null;
+  resolveReturnFocus?: () => HTMLElement | null;
   onChanged: () => void;
   onSnapshot?: (snapshot: ProjectMemberListResponse) => void;
   onClose: () => void;
@@ -157,8 +158,12 @@ export function openProjectShareDialog(
           body.replaceChildren();
           dialog.remove();
           opts.onClose();
-          if (opts.returnFocusTo && opts.returnFocusTo.isConnected) {
-            opts.returnFocusTo.focus({ preventScroll: true });
+          const target =
+            opts.returnFocusTo && opts.returnFocusTo.isConnected
+              ? opts.returnFocusTo
+              : (opts.resolveReturnFocus?.() ?? null);
+          if (target && target.isConnected) {
+            target.focus({ preventScroll: true });
           }
         },
       },
