@@ -156,9 +156,13 @@ export function renderTimelineView(options: ScheduleViewOptions): HTMLElement {
     customFields: options.customFields,
     onUpdateTaskCustomField: async (task, fieldId, value) => {
       const res = await setTaskCustomFieldValues(task.id, {
+        expectedTaskVersion: task.version,
         values: { [fieldId]: value },
       });
       if (!res.ok) {
+        if (res.status === 409) {
+          await options.onRefresh?.();
+        }
         return { ok: false, messageKey: res.messageKey };
       }
       await options.onRefresh?.();

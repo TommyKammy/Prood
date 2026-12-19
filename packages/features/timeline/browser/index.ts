@@ -2031,6 +2031,7 @@ export function createScheduleView(
     const linkedByDay = new Map<number, TaskPlacementDto[]>();
     const undated: TaskPlacementDto[] = [];
     for (const link of opts.placements ?? []) {
+      if (activeCustomDateDef) { undated.push(link); continue; }
       const span = resolveTaskSpanDays(link);
       if (!span) { undated.push(link); continue; }
       const end = Math.min(span.endDay, gridStartDay + totalCells - 1);
