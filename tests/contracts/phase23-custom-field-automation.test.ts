@@ -500,4 +500,320 @@ describe("Phase 23 custom-field automation contracts", () => {
     });
     expect(optRename.ok).toBe(true);
   });
+
+  it("handles Codex P2 fixes: canonical empty clears, compound cascade versions, recurrence, null undo, sequential dry-run, and copyTask carry-over", async () => {
+    const h = await setupHarness();
+    const statuses = await h.db.uow.run((r) =>
+      r.statuses.listByProject(h.project.id),
+    );
+    const todoStatus = statuses.find((s) => s.category !== "done")!;
+    const doneStatus = statuses.find((s) => s.category === "done")!;
+
+    const tagsRes = await h.work.createCustomField({
+      actor: h.admin,
+      projectId: h.project.id,
+      input: {
+        name: "Tags",
+        fieldType: "multi_select",
+        options: [
+          { label: "Alpha", color: "blue" },
+          { label: "Beta", color: "green" },
+        ],
+      },
+    });
+    const scoreRes = await h.work.createCustomField({
+      actor: h.admin,
+      projectId: h.project.id,
+      input: { name: "Score", fieldType: "number" },
+    });
+    const flagRes = await h.work.createCustomField({
+      actor: h.admin,
+      projectId: h.project.id,
+      input: { name: "Tier", fieldType: "text" },
+    });
+    if (!tagsRes.ok || !scoreRes.ok || !flagRes.ok) {
+      throw new Error("Failed to create fields");
+    }
+    const tagsId = tagsRes.data.field.id;
+    const alphaOpt = tagsRes.data.field.options[0]!.id;
+    const scoreId = scoreRes.data.field.id;
+    const tierId = flagRes.data.field.id;
+
+    // 1. Canonical empty-array clear: already-empty -> skipped/unchanged; populated -> applied & undoable
+    expect(
+      (
+        await h.work.manageAutomation(h.admin, h.project.id, "clear-tags", {
+          op: "publish",
+          revision: 0,
+          delegate: h.adminId,
+          definition: {
+            when: "manual",
+            apply: true,
+            reversible: true,
+            action: { field: "customField", fieldId: tagsId, value: [] },
+          },
+        })
+      ).ok,
+    ).toBe(true);
+
+    const emptyTask = await h.work.createTask(h.admin, h.project.id, {
+      title: "Empty Tags Task",
+    });
+    if (!emptyTask.ok) throw new Error("emptyTask failed");
+    const runEmpty = await h.work.manualAutomation(
+      h.admin,
+      h.project.id,
+      "clear-tags",
+      emptyTask.data.task.id,
+    );
+    expect(runEmpty.ok).toBe(true);
+    await h.drainDeliveries();
+    const emptyHist = await h.work.automationHistory(
+      h.admin,
+      h.project.id,
+      emptyTask.data.task.id,
+    );
+    expect(emptyHist.ok).toBe(true);
+    if (emptyHist.ok) {
+      expect(emptyHist.data.entries.find((e) => e.rule === "clear-tags")?.reason).toBe(
+        "unchanged",
+      );
+    }
+
+    const filledTask = await h.work.createTask(h.admin, h.project.id, {
+      title: "Filled Tags Task",
+    });
+    if (!filledTask.ok) throw new Error("filledTask failed");
+    await h.work.setTaskCustomFieldValues({
+      actor: h.admin,
+      taskId: filledTask.data.task.id,
+      input: { values: { [tagsId]: [alphaOpt] } },
+    });
+    const runFilled = await h.work.manualAutomation(
+      h.admin,
+      h.project.id,
+      "clear-tags",
+      filledTask.data.task.id,
+    );
+    expect(runFilled.ok).toBe(true);
+    await h.drainDeliveries();
+    const filledHist = await h.work.automationHistory(
+      h.admin,
+      h.project.id,
+      filledTask.data.task.id,
+    );
+    expect(filledHist.ok).toBe(true);
+    if (filledHist.ok) {
+      const applied = filledHist.data.entries.find(
+        (e) => e.rule === "clear-tags" && e.event === "automation.applied",
+      );
+      expect(applied?.actions).toContain("undo");
+      const undoRes = await h.work.decideAutomation(
+        h.admin,
+        h.project.id,
+        "clear-tags",
+        applied!.run!,
+        "undo",
+      );
+      expect(undoRes.ok).toBe(true);
+    }
+
+    // 2. Compound cascade uses final task version + 3. Compound set_status triggers recurrence
+    expect(
+      (
+        await h.work.manageAutomation(h.admin, h.project.id, "compound-primary", {
+          op: "publish",
+          revision: 0,
+          delegate: h.adminId,
+          definition: {
+            when: "manual",
+            apply: true,
+            action: { field: "customField", fieldId: scoreId, value: 42 },
+            extraActions: [
+              { type: "set_custom_field", fieldId: tierId, value: "Gold" },
+              { type: "set_status", statusId: doneStatus.id },
+            ],
+          },
+        })
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await h.work.manageAutomation(h.admin, h.project.id, "downstream-score", {
+          op: "publish",
+          revision: 0,
+          delegate: h.adminId,
+          definition: {
+            when: "custom_field.changed",
+            triggerFieldId: scoreId,
+            apply: true,
+            action: { field: "assigneeId", value: h.adminId },
+          },
+        })
+      ).ok,
+    ).toBe(true);
+
+    const recTask = await h.work.createTask(h.admin, h.project.id, {
+      title: "Recurring Compound Task",
+      statusId: todoStatus.id,
+    });
+    if (!recTask.ok) throw new Error("recTask failed");
+    const recRes = await h.work.upsertTaskRecurrence(h.admin, recTask.data.task.id, {
+      frequency: "daily",
+      interval: 1,
+      endMode: "max_occurrences",
+      maxOccurrences: 3,
+      enabled: true,
+    });
+    expect(recRes.ok).toBe(true);
+    expect(
+      (
+        await h.work.manualAutomation(
+          h.admin,
+          h.project.id,
+          "compound-primary",
+          recTask.data.task.id,
+        )
+      ).ok,
+    ).toBe(true);
+    await h.drainDeliveries();
+
+    const recAfter = await h.work.getTask(h.admin, recTask.data.task.id);
+    expect(recAfter.ok).toBe(true);
+    if (recAfter.ok) {
+      expect(recAfter.data.task.statusId).toBe(doneStatus.id);
+      expect(recAfter.data.task.assigneeId).toBe(h.adminId);
+    }
+    const allTasks = await h.db.uow.run((r) =>
+      r.tasks.listByProject(h.project.id),
+    );
+    expect(
+      allTasks.filter((t) => t.title === "Recurring Compound Task").length,
+    ).toBeGreaterThanOrEqual(2);
+
+    // 4. Undo preserves null compound statusId / assigneeId results
+    expect(
+      (
+        await h.work.manageAutomation(h.admin, h.project.id, "set-then-clear-status", {
+          op: "publish",
+          revision: 0,
+          delegate: h.adminId,
+          definition: {
+            when: "manual",
+            apply: true,
+            reversible: true,
+            action: { field: "statusId", value: doneStatus.id },
+            extraActions: [{ type: "set_status", statusId: null }],
+          },
+        })
+      ).ok,
+    ).toBe(true);
+    const nullTask = await h.work.createTask(h.admin, h.project.id, {
+      title: "Null Compound Undo",
+      statusId: todoStatus.id,
+    });
+    if (!nullTask.ok) throw new Error("nullTask failed");
+    expect(
+      (
+        await h.work.manualAutomation(
+          h.admin,
+          h.project.id,
+          "set-then-clear-status",
+          nullTask.data.task.id,
+        )
+      ).ok,
+    ).toBe(true);
+    await h.drainDeliveries();
+    const nullHist = await h.work.automationHistory(
+      h.admin,
+      h.project.id,
+      nullTask.data.task.id,
+    );
+    expect(nullHist.ok).toBe(true);
+    if (nullHist.ok) {
+      const applied = nullHist.data.entries.find(
+        (e) => e.rule === "set-then-clear-status" && e.event === "automation.applied",
+      );
+      expect(applied?.actions).toContain("undo");
+      const undoRes = await h.work.decideAutomation(
+        h.admin,
+        h.project.id,
+        "set-then-clear-status",
+        applied!.run!,
+        "undo",
+      );
+      expect(undoRes.ok).toBe(true);
+      const restored = await h.work.getTask(h.admin, nullTask.data.task.id);
+      expect(restored.ok && restored.data.task.statusId).toBe(todoStatus.id);
+    }
+
+    // 5. Dry-run simulates compound actions against sequential working state
+    const simTask = await h.work.createTask(h.admin, h.project.id, {
+      title: "Sim Sequential Task",
+      statusId: todoStatus.id,
+    });
+    if (!simTask.ok) throw new Error("simTask failed");
+    await h.work.setTaskCustomFieldValues({
+      actor: h.admin,
+      taskId: simTask.data.task.id,
+      input: { values: { [scoreId]: 0 } },
+    });
+    const simRes = await h.work.simulateAutomation(
+      h.admin,
+      h.project.id,
+      "sim-seq",
+      simTask.data.task.id,
+      {
+        when: "manual",
+        apply: true,
+        action: { field: "customField", fieldId: scoreId, value: 1 },
+        extraActions: [{ type: "set_custom_field", fieldId: scoreId, value: 0 }],
+      },
+    );
+    expect(simRes.ok).toBe(true);
+    if (simRes.ok) {
+      const extraSim = simRes.data.actions.find((a) => a.type === "set_custom_field");
+      expect(extraSim?.status).toBe("would_apply");
+      expect(extraSim?.details?.before).toBe(1);
+      expect(extraSim?.details?.after).toBe(0);
+    }
+
+    // 6. copyTask applies carried custom fields before routing task.created
+    expect(
+      (
+        await h.work.manageAutomation(h.admin, h.project.id, "created-vip", {
+          op: "publish",
+          revision: 0,
+          delegate: h.adminId,
+          definition: {
+            when: "task.created",
+            conditions: {
+              combinator: "and",
+              conditions: [
+                { kind: "clause", fieldId: tierId, op: "eq", value: "VIP" },
+              ],
+            },
+            apply: true,
+            action: { field: "assigneeId", value: h.adminId },
+          },
+        })
+      ).ok,
+    ).toBe(true);
+    const srcTask = await h.work.createTask(h.admin, h.project.id, {
+      title: "VIP Source Task",
+      customFields: { [tierId]: "VIP" },
+    });
+    if (!srcTask.ok) throw new Error("srcTask failed");
+    const copiedRes = await h.work.copyTask(h.admin, srcTask.data.task.id, {
+      title: "VIP Copied Task",
+    });
+    expect(copiedRes.ok).toBe(true);
+    if (!copiedRes.ok) return;
+    await h.drainDeliveries();
+    const copiedAfter = await h.work.getTask(h.admin, copiedRes.data.task.id);
+    expect(copiedAfter.ok).toBe(true);
+    if (copiedAfter.ok) {
+      expect(copiedAfter.data.task.assigneeId).toBe(h.adminId);
+    }
+  });
 });

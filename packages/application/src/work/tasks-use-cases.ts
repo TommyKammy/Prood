@@ -3306,32 +3306,52 @@ export function createTaskUseCases(
           creationKind: "copy",
           copiedFromTaskId: sourceTask.id,
           rebalanced: didRebalance,
+          ...(targetProject.id === sourceProject.id
+            ? {
+                afterInsertBeforeOutbox: async (createdTask) => {
+                  const carriedCustomFields = await collectCarryOverCustomFieldsInTx(
+                    repos,
+                    {
+                      workspaceId: targetProject.workspaceId,
+                      projectId: targetProject.id,
+                      sourceTaskId: sourceTask.id,
+                    },
+                  );
+                  if (Object.keys(carriedCustomFields).length === 0) {
+                    return undefined;
+                  }
+                  const cfApplied = await applyTaskCustomFieldsInTx(repos, {
+                    workspaceId: targetProject.workspaceId,
+                    projectId: targetProject.id,
+                    taskId: createdTask.id,
+                    updatedBy: null,
+                    values: carriedCustomFields,
+                    enforceAllRequired: false,
+                    nowIso: createdTask.createdAt,
+                  });
+                  if (!cfApplied.ok) {
+                    throw new RollbackWorkResultError(cfApplied.failure);
+                  }
+                  const cfHydrated = await hydrateTasksCustomFieldsInTx(repos, [
+                    { id: createdTask.id, effectiveProjectId: targetProject.id },
+                  ]);
+                  const afterCustomFields = cfHydrated.get(createdTask.id) ?? {};
+                  const referenceDate =
+                    Object.keys(afterCustomFields).length > 0
+                      ? await resolveWorkspaceReferenceDate(
+                          repos,
+                          targetProject.workspaceId,
+                          createdTask.createdAt,
+                        )
+                      : undefined;
+                  return {
+                    afterCustomFields,
+                    ...(referenceDate ? { referenceDate } : {}),
+                  };
+                },
+              }
+            : {}),
         });
-
-        if (targetProject.id === sourceProject.id) {
-          const carriedCustomFields = await collectCarryOverCustomFieldsInTx(
-            repos,
-            {
-              workspaceId: targetProject.workspaceId,
-              projectId: targetProject.id,
-              sourceTaskId: sourceTask.id,
-            },
-          );
-          if (Object.keys(carriedCustomFields).length > 0) {
-            const cfApplied = await applyTaskCustomFieldsInTx(repos, {
-              workspaceId: targetProject.workspaceId,
-              projectId: targetProject.id,
-              taskId: task.id,
-              updatedBy: null,
-              values: carriedCustomFields,
-              enforceAllRequired: false,
-              nowIso: task.createdAt,
-            });
-            if (!cfApplied.ok) {
-              throw new RollbackWorkResultError(cfApplied.failure);
-            }
-          }
-        }
 
         if (task.assigneeId && task.assigneeId !== actor.userId) {
           await enqueueEmailNotificationInTx(repos, deps, {

@@ -3,6 +3,7 @@ import {
   matchesTrigger,
   parseRule,
   resolveWorkspaceReferenceDate,
+  routeTaskEvent,
   type AutomationCompoundEffectSummary,
   type AutomationCustomFieldChangeSummary,
   type CompoundAutomationAction,
@@ -51,6 +52,7 @@ import {
 import type { IdGenerator } from "../id.js";
 import type {
   CustomFieldDefinitionRecord,
+  OutboxEventRecord,
   ProjectRecord,
   TaskRecord,
   TransactionRepositories,
@@ -199,11 +201,66 @@ export function createAutomationUseCases(
   function resolveCustomFieldActionValue(
     actionValue: CustomFieldActionValue,
     referenceDate: string,
+    def?: CustomFieldDefinitionRecord,
   ): CustomFieldValue | null {
-    if (isRelativeDateActionValue(actionValue)) {
-      return addIsoDays(referenceDate, actionValue.relativeDays);
+    const rawValue = isRelativeDateActionValue(actionValue)
+      ? addIsoDays(referenceDate, actionValue.relativeDays)
+      : actionValue;
+    if (def) {
+      const validated = validateCustomFieldValue({
+        fieldType: def.fieldType,
+        required: def.required,
+        options: def.options,
+        rawValue,
+      });
+      if (validated.ok) {
+        return validated.cleared ? null : (validated.value ?? null);
+      }
+      return null;
     }
-    return actionValue;
+    if (rawValue === null || rawValue === "") return null;
+    if (Array.isArray(rawValue) && rawValue.length === 0) return null;
+    if (typeof rawValue === "number" && Object.is(rawValue, -0)) return 0;
+    return rawValue;
+  }
+
+  async function maybeTriggerRecurrenceOnStatusCompleteInTx(
+    repos: TransactionRepositories,
+    automationActor: AuditActorContext,
+    project: ProjectRecord,
+    prevTask: TaskRecord,
+    updatedTask: TaskRecord,
+    nowIso: string,
+    didRebalance: boolean,
+    d: Delivery,
+  ): Promise<void> {
+    if (
+      prevTask.deletedAt !== null ||
+      updatedTask.deletedAt !== null ||
+      prevTask.completedAt !== null ||
+      updatedTask.statusId === null ||
+      updatedTask.statusId === prevTask.statusId ||
+      !triggerTaskRecurrenceOnCompleteInTx
+    ) {
+      return;
+    }
+    const nextStatus = await repos.statuses.findById(updatedTask.statusId);
+    if (nextStatus?.category !== "done") return;
+    const prevStatus =
+      prevTask.statusId !== null
+        ? await repos.statuses.findById(prevTask.statusId)
+        : null;
+    if (prevStatus?.category !== "done") {
+      await triggerTaskRecurrenceOnCompleteInTx(
+        repos,
+        automationActor,
+        project,
+        updatedTask,
+        nowIso,
+        didRebalance,
+        d,
+      );
+    }
   }
 
   async function canUndoReceiptInTx(
@@ -283,10 +340,11 @@ export function createAutomationUseCases(
       }
     }
     const expectedStatusAfter =
-      compoundStatusChange?.after ??
-      (primaryChanged && effect.field === "statusId"
-        ? (effect.after as StatusId | null)
-        : undefined);
+      compoundStatusChange !== undefined
+        ? compoundStatusChange.after
+        : primaryChanged && effect.field === "statusId"
+          ? (effect.after as StatusId | null)
+          : undefined;
     const restoreStatusBefore =
       primaryChanged && effect.field === "statusId"
         ? (effect.before as StatusId | null)
@@ -304,10 +362,11 @@ export function createAutomationUseCases(
       return false;
     }
     const expectedAssigneeAfter =
-      compoundAssigneeChange?.after ??
-      (primaryChanged && effect.field === "assigneeId"
-        ? (effect.after as UserId | null)
-        : undefined);
+      compoundAssigneeChange !== undefined
+        ? compoundAssigneeChange.after
+        : primaryChanged && effect.field === "assigneeId"
+          ? (effect.after as UserId | null)
+          : undefined;
     const restoreAssigneeBefore =
       primaryChanged && effect.field === "assigneeId"
         ? (effect.before as UserId | null)
@@ -525,6 +584,7 @@ export function createAutomationUseCases(
         customFieldAfterValue = resolveCustomFieldActionValue(
           p.definition.action.value,
           referenceDate!,
+          cfMap.byId.get(customFieldId),
         );
         value = serializeActionDisplay(customFieldAfterValue);
       }
@@ -746,6 +806,11 @@ export function createAutomationUseCases(
     extraActions: readonly CompoundAutomationAction[],
     initialCfValues?: Record<string, CustomFieldValue>,
     referenceDate?: string,
+    options?: {
+      cfById?: ReadonlyMap<CustomFieldId, CustomFieldDefinitionRecord>;
+      deferRoute?: OutboxEventRecord[];
+      didRebalance?: boolean;
+    },
   ): Promise<{ summary: AutomationCompoundEffectSummary; latestVersion: number }> {
     const summary: AutomationCompoundEffectSummary = {
       commentIds: [],
@@ -766,6 +831,10 @@ export function createAutomationUseCases(
       ? { ...initialCfValues }
       : {};
     let cfHydrated = initialCfValues !== undefined;
+    let activeCfById = options?.cfById;
+    const deferOpt = options?.deferRoute
+      ? { deferRoute: options.deferRoute }
+      : undefined;
 
     for (const action of extraActions) {
       if (action.type === "set_custom_field") {
@@ -776,6 +845,9 @@ export function createAutomationUseCases(
           Object.assign(cfWorking, hyd.get(currentTask.id) ?? {});
           cfHydrated = true;
         }
+        if (!activeCfById) {
+          activeCfById = (await loadActiveCustomFieldMap(repos, project.id)).byId;
+        }
         const beforeVal = cfWorking[action.fieldId] ?? null;
         const resolvedRefDate =
           referenceDate ??
@@ -783,6 +855,7 @@ export function createAutomationUseCases(
         const afterVal = resolveCustomFieldActionValue(
           action.value,
           resolvedRefDate,
+          activeCfById.get(action.fieldId),
         );
         if (areCustomFieldValuesEqual(beforeVal, afterVal)) continue;
         const applied = await applyTaskCustomFieldsInTx(repos, {
@@ -835,6 +908,7 @@ export function createAutomationUseCases(
           },
           undefined,
           d,
+          deferOpt,
         );
         if (afterVal === null) delete cfWorking[action.fieldId];
         else cfWorking[action.fieldId] = afterVal;
@@ -846,8 +920,9 @@ export function createAutomationUseCases(
         });
       } else if (action.type === "set_status") {
         if (currentTask.statusId === action.statusId) continue;
-        const prevStatus = currentTask.statusId;
-        const updated = await repos.tasks.update(currentTask.id, {
+        const prevTask = currentTask;
+        const prevStatus = prevTask.statusId;
+        const updated = await repos.tasks.update(prevTask.id, {
           statusId: action.statusId,
           updatedAt: nowIso,
         });
@@ -868,7 +943,7 @@ export function createAutomationUseCases(
               taskId: updated.id,
               projectId: d.project,
               taskVersion: updated.version,
-              before: { statusId: prevStatus, assigneeId: currentTask.assigneeId },
+              before: { statusId: prevStatus, assigneeId: prevTask.assigneeId },
               after: { statusId: updated.statusId, assigneeId: updated.assigneeId },
               changes: { statusId: action.statusId },
               rule: d.rule,
@@ -878,6 +953,17 @@ export function createAutomationUseCases(
             },
           },
           undefined,
+          d,
+          deferOpt,
+        );
+        await maybeTriggerRecurrenceOnStatusCompleteInTx(
+          repos,
+          autoActor,
+          project,
+          prevTask,
+          updated,
+          nowIso,
+          options?.didRebalance ?? false,
           d,
         );
         currentTask = updated;
@@ -920,6 +1006,7 @@ export function createAutomationUseCases(
           },
           undefined,
           d,
+          deferOpt,
         );
         if (
           updated.assigneeId !== null &&
@@ -1147,6 +1234,7 @@ export function createAutomationUseCases(
       beforeCustomFields: Record<string, CustomFieldValue>;
       referenceDate?: string;
     },
+    deferRoute?: OutboxEventRecord[],
   ) {
     const nowIso = deps.clock.now().toISOString();
     const automationActor: AuditActorContext = {
@@ -1155,6 +1243,7 @@ export function createAutomationUseCases(
       channel: "automation",
       parentRun: run,
     };
+    const deferOpt = deferRoute ? { deferRoute } : undefined;
     if (field === "customField") {
       if (!cfMeta) throw Error("Missing custom field metadata");
       const applied = await applyTaskCustomFieldsInTx(repos, {
@@ -1206,6 +1295,7 @@ export function createAutomationUseCases(
         },
         undefined,
         d,
+        deferOpt,
       );
       return updated.version;
     }
@@ -1244,6 +1334,7 @@ export function createAutomationUseCases(
       },
       undefined,
       d,
+      deferOpt,
     );
     if (
       !undo &&
@@ -1261,34 +1352,17 @@ export function createAutomationUseCases(
         taskId: task.id,
       });
     }
-    if (
-      !undo &&
-      field === "statusId" &&
-      task.deletedAt === null &&
-      updated.deletedAt === null &&
-      task.completedAt === null &&
-      updated.statusId !== null &&
-      updated.statusId !== task.statusId &&
-      triggerTaskRecurrenceOnCompleteInTx
-    ) {
-      const nextStatus = await repos.statuses.findById(updated.statusId);
-      if (nextStatus?.category === "done") {
-        const prevStatus =
-          task.statusId !== null
-            ? await repos.statuses.findById(task.statusId)
-            : null;
-        if (prevStatus?.category !== "done") {
-          await triggerTaskRecurrenceOnCompleteInTx(
-            repos,
-            automationActor,
-            project,
-            updated,
-            nowIso,
-            didRebalance,
-            d,
-          );
-        }
-      }
+    if (!undo && field === "statusId") {
+      await maybeTriggerRecurrenceOnStatusCompleteInTx(
+        repos,
+        automationActor,
+        project,
+        task,
+        updated,
+        nowIso,
+        didRebalance,
+        d,
+      );
     }
     return updated.version;
   }
@@ -2220,6 +2294,8 @@ export function createAutomationUseCases(
                     (!primaryChanges && !hasExtraActions && !hasHttpRequest)
                   ? "skipped"
                   : "applied";
+            const deferredTaskEvents: OutboxEventRecord[] | undefined =
+              outcome === "applied" && hasExtraActions ? [] : undefined;
             let version =
               outcome === "applied" && primaryChanges
                 ? await change(
@@ -2240,6 +2316,7 @@ export function createAutomationUseCases(
                           referenceDate,
                         }
                       : undefined,
+                    deferredTaskEvents,
                   )
                 : (task?.version ?? 0);
             const postPrimaryCfValues: Record<string, CustomFieldValue> = {
@@ -2270,9 +2347,27 @@ export function createAutomationUseCases(
                   def.extraActions!,
                   ruleUsesCustomFields(def) ? postPrimaryCfValues : undefined,
                   referenceDate,
+                  {
+                    cfById: evaluation.cfById,
+                    deferRoute: deferredTaskEvents,
+                    didRebalance: attempt > 0,
+                  },
                 );
                 effects = extraResult.summary;
                 version = Math.max(version, extraResult.latestVersion);
+                if (deferredTaskEvents && deferredTaskEvents.length > 0) {
+                  for (const ev of deferredTaskEvents) {
+                    await routeTaskEvent(
+                      repos,
+                      {
+                        ...ev,
+                        payload: { ...ev.payload, taskVersion: version },
+                      },
+                      undefined,
+                      d,
+                    );
+                  }
+                }
               } else {
                 effects = {
                   commentIds: [],
@@ -2756,12 +2851,30 @@ export function createAutomationUseCases(
             pendingApprovers.add(item.approverUserId);
           }
         }
+        const simCfWorking: Record<string, CustomFieldValue> = {
+          ...result.currentCfValues,
+        };
+        let simStatusId: StatusId | null = task.statusId;
+        let simAssigneeId: UserId | null = task.assigneeId;
+        if (isPrepared && primaryChanges) {
+          if (field === "customField" && result.customFieldId) {
+            if (result.customFieldAfterValue === null) {
+              delete simCfWorking[result.customFieldId];
+            } else {
+              simCfWorking[result.customFieldId] = result.customFieldAfterValue;
+            }
+          } else if (field === "statusId") {
+            simStatusId = result.value as StatusId | null;
+          } else if (field === "assigneeId") {
+            simAssigneeId = result.value as UserId | null;
+          }
+        }
         for (const extra of def.extraActions ?? []) {
           if (extra.type === "set_custom_field") {
             const cfDef = result.cfById?.get(extra.fieldId);
-            const curVal = result.currentCfValues[extra.fieldId] ?? null;
+            const curVal = simCfWorking[extra.fieldId] ?? null;
             const nextVal = result.referenceDate
-              ? resolveCustomFieldActionValue(extra.value, result.referenceDate)
+              ? resolveCustomFieldActionValue(extra.value, result.referenceDate, cfDef)
               : null;
             const changes = !areCustomFieldValuesEqual(curVal, nextVal);
             actions.push({
@@ -2778,8 +2891,12 @@ export function createAutomationUseCases(
                 after: isPrepared ? nextVal : curVal,
               },
             });
+            if (isPrepared && changes) {
+              if (nextVal === null) delete simCfWorking[extra.fieldId];
+              else simCfWorking[extra.fieldId] = nextVal;
+            }
           } else if (extra.type === "set_status") {
-            const changes = task.statusId !== extra.statusId;
+            const changes = simStatusId !== extra.statusId;
             actions.push({
               type: "set_status",
               status: !isPrepared
@@ -2787,14 +2904,17 @@ export function createAutomationUseCases(
                 : changes
                   ? "would_apply"
                   : "unchanged",
-              summary: `statusId: ${task.statusId ?? "none"} -> ${isPrepared ? (extra.statusId ?? "none") : (task.statusId ?? "none")}`,
+              summary: `statusId: ${simStatusId ?? "none"} -> ${isPrepared ? (extra.statusId ?? "none") : (simStatusId ?? "none")}`,
               details: {
-                before: task.statusId,
-                after: isPrepared ? extra.statusId : task.statusId,
+                before: simStatusId,
+                after: isPrepared ? extra.statusId : simStatusId,
               },
             });
+            if (isPrepared && changes) {
+              simStatusId = extra.statusId;
+            }
           } else if (extra.type === "set_assignee") {
-            const changes = task.assigneeId !== extra.assigneeId;
+            const changes = simAssigneeId !== extra.assigneeId;
             actions.push({
               type: "set_assignee",
               status: !isPrepared
@@ -2802,12 +2922,15 @@ export function createAutomationUseCases(
                 : changes
                   ? "would_apply"
                   : "unchanged",
-              summary: `assigneeId: ${task.assigneeId ?? "none"} -> ${isPrepared ? (extra.assigneeId ?? "none") : (task.assigneeId ?? "none")}`,
+              summary: `assigneeId: ${simAssigneeId ?? "none"} -> ${isPrepared ? (extra.assigneeId ?? "none") : (simAssigneeId ?? "none")}`,
               details: {
-                before: task.assigneeId,
-                after: isPrepared ? extra.assigneeId : task.assigneeId,
+                before: simAssigneeId,
+                after: isPrepared ? extra.assigneeId : simAssigneeId,
               },
             });
+            if (isPrepared && changes) {
+              simAssigneeId = extra.assigneeId;
+            }
           } else if (extra.type === "add_comment") {
             actions.push({
               type: "add_comment",
