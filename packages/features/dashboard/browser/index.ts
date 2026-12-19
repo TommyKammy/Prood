@@ -14,6 +14,7 @@ import {
   createDefaultDashboardWidgets,
   type DashboardAssigneeBreakdownItemDto,
   type DashboardCompletionBreakdownItemDto,
+  type DashboardCustomFieldSummaryDto,
   type DashboardDueBucketBreakdownItemDto,
   type DashboardLayoutResponse,
   type DashboardStatusBreakdownItemDto,
@@ -22,6 +23,7 @@ import {
   type ProjectDashboardSummaryDto,
   type ProjectDashboardSummaryResponse,
 } from "@prood/contracts";
+import { formatCustomFieldNumber } from "@prood/domain";
 
 echarts.use([
   BarChart,
@@ -44,6 +46,7 @@ export interface DashboardDrilldownFilters {
   completion: "all" | "incomplete" | "completed";
   includeSubtasks: boolean;
   asOfDate: string;
+  cf?: string[];
 }
 
 export interface DashboardViewOptions {
@@ -405,6 +408,8 @@ export function createDashboardView(
         return t("dashboard.completion.title");
       case "assignee_chart":
         return t("dashboard.assignee.title");
+      case "custom_field_chart":
+        return t("dashboard.cf.title");
     }
   }
 
@@ -438,6 +443,142 @@ export function createDashboardView(
   ): string {
     if (entry.assigneeId === null) return t("dashboard.assignee.unassigned");
     return entry.displayName ?? entry.assigneeId;
+  }
+
+  function renderCustomFieldAnalytics(
+    currentSummary: ProjectDashboardSummaryDto,
+  ): HTMLElement | null {
+    const summaries = currentSummary.customFieldSummaries;
+    if (!summaries || summaries.length === 0) return null;
+
+    const section = h("section", {
+      class: "prood-dashboard-cf-analytics",
+      "data-testid": "dashboard-cf-analytics",
+      "aria-label": t("dashboard.cf.title"),
+    });
+    section.append(
+      h("h3", { class: "prood-section-title" }, text(t("dashboard.cf.title"))),
+    );
+    const gridWrap = h("div", { class: "prood-dashboard-cf-grid" });
+
+    for (const cf of summaries) {
+      gridWrap.append(renderCustomFieldCard(cf, currentSummary));
+    }
+    section.append(gridWrap);
+    return section;
+  }
+
+  function renderCustomFieldCard(
+    cf: DashboardCustomFieldSummaryDto,
+    currentSummary: ProjectDashboardSummaryDto,
+  ): HTMLElement {
+    const card = h("article", {
+      class: "prood-dashboard-cf-card",
+      "data-testid": "dashboard-cf-card",
+      "data-cf-id": cf.fieldId,
+    });
+    const head = h(
+      "div",
+      { class: "prood-dashboard-cf-head" },
+      h("strong", { class: "prood-dashboard-cf-name" }, text(cf.name)),
+      cf.unit
+        ? h("span", { class: "prood-cf-unit-pill" }, text(cf.unit))
+        : null,
+      h(
+        "span",
+        {
+          class: "prood-cf-scope-badge",
+          "data-scope": cf.libraryFieldId ? "library" : "project",
+        },
+        text(
+          cf.libraryFieldId
+            ? t("cf.scope.library")
+            : t("cf.scope.project"),
+        ),
+      ),
+    );
+    card.append(head);
+
+    if (cf.fieldType === "number" && cf.numeric) {
+      const noVals = cf.populatedCount === 0;
+      const fmt = (val: number | null) =>
+        noVals || val === null
+          ? t("dashboard.cf.noValues")
+          : formatCustomFieldNumber(val, cf.unit);
+      const metrics = h(
+        "dl",
+        { class: "prood-dashboard-cf-metrics" },
+        ...(
+          [
+            ["dashboard.cf.sum", fmt(cf.numeric.sum)],
+            ["dashboard.cf.avg", fmt(cf.numeric.avg)],
+            ["dashboard.cf.min", fmt(cf.numeric.min)],
+            ["dashboard.cf.max", fmt(cf.numeric.max)],
+          ] as const
+        ).map(([labelKey, value]) =>
+          h(
+            "div",
+            { class: "prood-dashboard-cf-metric" },
+            h("dt", {}, text(t(labelKey))),
+            h("dd", {}, text(value)),
+          ),
+        ),
+      );
+      card.append(metrics);
+    } else if (cf.buckets && cf.buckets.length > 0) {
+      const maxCount = Math.max(1, ...cf.buckets.map((b) => b.count));
+      const list = h("div", { class: "prood-dashboard-cf-bars" });
+      for (const bucket of cf.buckets) {
+        const pct = Math.round((bucket.count / maxCount) * 100);
+        const btn = h(
+          "button",
+          {
+            class: "prood-dashboard-cf-bar-row",
+            "data-dashboard-cf-drill": bucket.cfFilter ?? `${cf.fieldId}:${bucket.key}`,
+            "aria-label": `${bucket.label}: ${bucket.count}`,
+          },
+          h("span", { class: "prood-dashboard-cf-bar-label" }, text(bucket.label)),
+          h(
+            "span",
+            { class: "prood-dashboard-cf-bar-track", "aria-hidden": "true" },
+            (() => {
+              const fill = h("span", { class: "prood-dashboard-cf-bar-fill" });
+              fill.style.width = `${pct}%`;
+              return fill;
+            })(),
+          ),
+          h("span", { class: "prood-dashboard-cf-bar-count" }, text(String(bucket.count))),
+        );
+        btn.addEventListener("click", () => {
+          applyDrill({
+            status: "",
+            assignee: "",
+            dueBucket: "",
+            completion: "all",
+            includeSubtasks: currentSummary.includeSubtasks,
+            asOfDate: currentSummary.asOfDate,
+            cf: [bucket.cfFilter ?? `${cf.fieldId}:${bucket.key}`],
+          });
+        });
+        list.append(btn);
+      }
+      card.append(list);
+    }
+
+    card.append(
+      h(
+        "p",
+        { class: "prood-dashboard-cf-coverage prood-muted" },
+        text(
+          t("dashboard.cf.denominator", {
+            populated: cf.populatedCount,
+            total: cf.totalCount,
+            empty: cf.emptyCount,
+          }),
+        ),
+      ),
+    );
+    return card;
   }
 
   function buildWidget(
@@ -575,6 +716,10 @@ export function createDashboardView(
         renderA11yList(title, "completion", items, (item) => item.label),
       );
       scheduleChart(chartEl, "pie", items);
+    } else if (widget.type === "custom_field_chart") {
+      const cfSection = renderCustomFieldAnalytics(currentSummary);
+      if (cfSection) content.append(cfSection);
+      else content.append(h("p", { class: "prood-muted" }, text(t("dashboard.cf.noValues"))));
     } else {
       const items = assigneeItems(currentSummary);
       for (let index = 0; index < items.length; index += 1) {
@@ -719,6 +864,10 @@ export function createDashboardView(
       });
       root.append(gridEl);
       mountGrid(summary);
+      const cfAnalytics = renderCustomFieldAnalytics(summary);
+      if (cfAnalytics) {
+        root.append(cfAnalytics);
+      }
     }
     updateStatus();
   }

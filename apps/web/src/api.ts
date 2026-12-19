@@ -270,6 +270,9 @@ export function searchWorkspace(
   if (input.types && input.types.length > 0) q.set("types", input.types.join(","));
   if (input.projectId !== undefined) q.set("projectId", input.projectId ?? "workspace");
   if (input.limit !== undefined) q.set("limit", String(input.limit));
+  if (input.cfFilters && input.cfFilters.length > 0) {
+    q.set("cfFilters", JSON.stringify(input.cfFilters));
+  }
   return req<WorkspaceSearchResponse>(
     `/api/v1/workspaces/${wsId}/search?${q.toString()}`,
   );

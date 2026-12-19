@@ -8,7 +8,7 @@ import type { I18nInstance, MessageKey } from "./i18n/messages.js";
 import { createTask, type TaskFilterState } from "./api.js";
 import { projectPendingMoves } from "./task-list/pending-moves.js";
 import { computeSectionReorderNeighbors, groupTasksForView, normalizeViewLayout } from "./workspace/task-view-model.js";
-import { bulkEditProjectTasks, createTaskDependency, deleteTaskDependency, reorderProjectSection, reorderTask, updateProjectSection } from "./task-api.js";
+import { bulkEditProjectTasks, createTaskDependency, deleteTaskDependency, reorderProjectSection, reorderTask, setTaskCustomFieldValues, updateProjectSection } from "./task-api.js";
 import { renderFilterBar } from "./task-list.js";
 
 export type ScheduleViewMode = "timeline" | "calendar";
@@ -153,6 +153,21 @@ export function renderTimelineView(options: ScheduleViewOptions): HTMLElement {
       options.i18n.t(key as MessageKey, params),
     onSelectTask: options.onSelectTask,
     onTaskUpdated: options.onTaskUpdated,
+    customFields: options.customFields,
+    onUpdateTaskCustomField: async (task, fieldId, value) => {
+      const res = await setTaskCustomFieldValues(task.id, {
+        expectedTaskVersion: task.version,
+        values: { [fieldId]: value },
+      });
+      if (!res.ok) {
+        if (res.status === 409) {
+          await options.onRefresh?.();
+        }
+        return { ok: false, messageKey: res.messageKey };
+      }
+      await options.onRefresh?.();
+      return { ok: true };
+    },
     completion: projectCompletion(options.project, undefined, options.feedback, options.filters?.completion === "incomplete"),
     copyTaskLink: id => {
       const url = new URL(location.pathname, location.origin);

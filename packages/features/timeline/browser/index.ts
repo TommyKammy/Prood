@@ -2,6 +2,7 @@ import { timelineActions, type TimelineActions } from "./actions.js";
 import { axisRange, type DayRange } from "./axis-range.js";
 import { scale, zoomOrder, renderAxis, panDays, type TimelineZoomLevel } from "./axis.js";
 import type {
+  CustomFieldDefinitionDto,
   ProjectDependenciesResponse,
   ProjectDto,
   TaskDependencyDto,
@@ -20,7 +21,7 @@ import { barWidthPx, compactTracks, compactDrop } from "./compact.js";
 import { actionSpace, externalLabels, labelGap, needsExternalLabel, statusTones, taskName, type TimelineColor } from "./bar-labels.js";
 import { timelineRows, timelineDrop, type TimelineGroup, type TimelineMove } from "./rows.js";
 import { MAX_BULK_TASK_IDS } from "@prood/domain";
-import type { LocaleCode, SectionId, TaskPublicId } from "@prood/domain";
+import type { CustomFieldId, LocaleCode, SectionId, TaskPublicId } from "@prood/domain";
 import {
   computeCriticalPath,
   dayNumberToIsoDate,
@@ -55,6 +56,7 @@ export interface TimelineTools {
   color: TimelineColor;
   setColor(value: TimelineColor): void;
   tones: ReturnType<typeof statusTones>;
+  customFields?: readonly CustomFieldDefinitionDto[];
   critical: boolean;
   criticalDays: number;
   toggleCritical(): void;
@@ -74,6 +76,12 @@ export interface ScheduleViewOptions extends TimelineActions {
   t: (key: string, params?: Record<string, string | number>) => string;
   onSelectTask: (taskId: TaskPublicId) => void;
   onTaskUpdated: (task: TaskDto) => void | Promise<void>;
+  customFields?: readonly CustomFieldDefinitionDto[];
+  onUpdateTaskCustomField?: (
+    task: TaskDto,
+    fieldId: CustomFieldId,
+    value: string | null,
+  ) => Promise<{ ok: boolean; messageKey?: string }>;
   onShiftSchedules?: (tasks: readonly TaskDto[], days: number) => Promise<{ ok: boolean; code?: string }>;
   onCreateTask?: (projectId: ProjectDto["id"], task: CellTask) => Promise<
     { ok: true; data: TaskResponse } | { ok: false; messageKey: string }
@@ -250,6 +258,7 @@ export function createScheduleView(
   let trayExpanded = false;
   let compact = false;
   let color: TimelineColor = "standard";
+  let calendarDateField: "dueOn" | CustomFieldId = "dueOn";
   function restoreTree() {
     collapsedParents.clear();
     compact = false;
@@ -257,7 +266,9 @@ export function createScheduleView(
     if (!opts.timelinePreferenceKey) return;
     try {
       const saved = localStorage.getItem(opts.timelinePreferenceKey + ":color");
-      if (saved === "status" || saved === "none") color = saved;
+      if (saved === "status" || saved === "none" || (saved && saved.startsWith("cf:"))) {
+        color = saved as TimelineColor;
+      }
       compact = localStorage.getItem(opts.timelinePreferenceKey + ":layout") === "compact";
       const ids: unknown = JSON.parse(localStorage.getItem(opts.timelinePreferenceKey + ":collapsed") ?? "[]");
       if (Array.isArray(ids)) for (const id of ids) {
@@ -805,6 +816,40 @@ export function createScheduleView(
     const todayDay = isoDateToDayNumber(todayIso);
     let pxPerDay = scale[zoom];
     const tones = statusTones(opts.project.statuses);
+    const optionToneMap: Record<string, string> = {
+      blue: "blue",
+      green: "emerald",
+      emerald: "emerald",
+      amber: "amber",
+      red: "rose",
+      rose: "rose",
+      purple: "violet",
+      violet: "violet",
+      pink: "rose",
+      teal: "cyan",
+      cyan: "cyan",
+      indigo: "indigo",
+      gray: "slate",
+      slate: "slate",
+    };
+    const resolveBarTone = (task: TaskDto, activeColor: TimelineColor): string => {
+      if (activeColor.startsWith("cf:")) {
+        const cfId = activeColor.slice(3) as CustomFieldId;
+        const cfDef = (opts.customFields ?? []).find(
+          (f) => f.deletedAt === null && f.id === cfId,
+        );
+        const cfVal = task.customFields?.[cfId];
+        if (cfDef?.fieldType === "boolean") {
+          return cfVal === true ? "emerald" : cfVal === false ? "slate" : "neutral";
+        }
+        if (cfDef?.fieldType === "single_select" && typeof cfVal === "string") {
+          const opt = cfDef.options.find((o) => o.id === cfVal);
+          return (opt?.color && optionToneMap[opt.color]) || "blue";
+        }
+        return "neutral";
+      }
+      return (task.statusId && tones.get(task.statusId)) || "neutral";
+    };
     const statuses = new Map(opts.project.statuses.map(s => [s.id, s.name]));
     const labels = externalLabels(opts.t);
     root.dataset.timelineColor = color;
@@ -872,13 +917,16 @@ export function createScheduleView(
           setNotice("");
           render();
         },
-        color, tones,
+        get color() { return color; }, tones, customFields: opts.customFields,
         setColor(next) {
           color = next;
           root.dataset.timelineColor = next;
           if (opts.timelinePreferenceKey) {
             try { localStorage.setItem(opts.timelinePreferenceKey + ":color", next); }
             catch { /* Keep the selected palette for this view. */ }
+          }
+          for (const entry of barGeometry.values()) {
+            entry.bar.dataset.timelineTone = resolveBarTone(entry.task, next);
           }
         },
         critical: showCriticalPath, criticalDays: cp.totalDurationDays,
@@ -1267,7 +1315,7 @@ export function createScheduleView(
         const dates = start === end ? start : start + " – " + end;
         const kind = isMilestone ? opts.t("task.kind.milestone") : deadline ? labels.deadline(deadline) : "";
         const status = (task.statusId && statuses.get(task.statusId)) || opts.t("project.status.none");
-        bar.dataset.timelineTone = (task.statusId && tones.get(task.statusId)) || "neutral";
+        bar.dataset.timelineTone = resolveBarTone(task, color);
         if (deadline) bar.classList.add("is-deadline");
         const hint = el("span", "prood-timeline-locator");
         hint.hidden = true;
@@ -1920,7 +1968,51 @@ export function createScheduleView(
     const tzBadge = el("span", "prood-count prood-schedule-tz", `${tz} · ${todayIso}`);
     tzBadge.setAttribute("data-schedule-timezone", tz);
     tzBadge.setAttribute("data-schedule-today", todayIso);
-    toolbar.append(navGroup, tzBadge);
+
+    const dateFields = (opts.customFields ?? []).filter(
+      (f) => f.deletedAt === null && f.fieldType === "date",
+    );
+    if (
+      calendarDateField !== "dueOn" &&
+      !dateFields.some((f) => f.id === calendarDateField)
+    ) {
+      calendarDateField = "dueOn";
+    }
+    const activeCustomDateDef =
+      calendarDateField === "dueOn"
+        ? undefined
+        : dateFields.find((f) => f.id === calendarDateField);
+    const dateFieldWrap = el("div", "prood-calendar-date-field-bar");
+    if (dateFields.length > 0) {
+      const dfSelect = el("select", "prood-select prood-select-compact");
+      dfSelect.setAttribute("data-testid", "calendar-date-field-select");
+      dfSelect.setAttribute("aria-label", opts.t("calendar.dateField.label"));
+      const dueOpt = el("option", undefined, opts.t("calendar.dateField.dueOn"));
+      dueOpt.value = "dueOn";
+      dueOpt.selected = calendarDateField === "dueOn";
+      dfSelect.append(dueOpt);
+      for (const df of dateFields) {
+        const opt = el("option", undefined, df.name);
+        opt.value = df.id;
+        opt.selected = calendarDateField === df.id;
+        dfSelect.append(opt);
+      }
+      dfSelect.addEventListener("change", () => {
+        calendarDateField = dfSelect.value === "dueOn" ? "dueOn" : (dfSelect.value as CustomFieldId);
+        render();
+      });
+      dateFieldWrap.append(dfSelect);
+      if (activeCustomDateDef) {
+        const ind = el(
+          "span",
+          "prood-calendar-date-field-indicator",
+          opts.t("calendar.dateField.indicator", { name: activeCustomDateDef.name }),
+        );
+        ind.setAttribute("data-testid", "calendar-date-field-indicator");
+        dateFieldWrap.append(ind);
+      }
+    }
+    toolbar.append(navGroup, dateFieldWrap, tzBadge);
 
     bodyHost.replaceChildren();
     const gridWrap = el("div", "prood-calendar-wrap");
@@ -1941,6 +2033,7 @@ export function createScheduleView(
     const linkedByDay = new Map<number, TaskPlacementDto[]>();
     const undated: TaskPlacementDto[] = [];
     for (const link of opts.placements ?? []) {
+      if (activeCustomDateDef) { undated.push(link); continue; }
       const span = resolveTaskSpanDays(link);
       if (!span) { undated.push(link); continue; }
       const end = Math.min(span.endDay, gridStartDay + totalCells - 1);
@@ -1953,7 +2046,18 @@ export function createScheduleView(
     const tasksByDay = new Map<number, TaskDto[]>();
     const unscheduled: TaskDto[] = [];
     for (const task of opts.tasks) {
-      const span = resolveTaskSpanDays(task);
+      let span: { startDay: number; endDay: number } | null;
+      if (activeCustomDateDef) {
+        const rawDate = task.customFields?.[activeCustomDateDef.id];
+        if (typeof rawDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+          const dn = isoDateToDayNumber(rawDate);
+          span = { startDay: dn, endDay: dn };
+        } else {
+          span = null;
+        }
+      } else {
+        span = resolveTaskSpanDays(task);
+      }
       if (!span) {
         unscheduled.push(task);
         continue;
@@ -1969,6 +2073,24 @@ export function createScheduleView(
         bucket.push(task);
       }
     }
+
+    const commitCustomDateUpdate = async (
+      task: TaskDto,
+      fieldId: CustomFieldId,
+      iso: string,
+    ): Promise<void> => {
+      if (!opts.onUpdateTaskCustomField) return;
+      try {
+        const res = await opts.onUpdateTaskCustomField(task, fieldId, iso);
+        if (!res.ok) {
+          setNotice(opts.t(res.messageKey ?? "error.generic"));
+        } else {
+          setNotice("");
+        }
+      } catch {
+        setNotice(opts.t("error.generic"));
+      }
+    };
 
     let draggedTaskId: TaskPublicId | null = null;
     let draggedSourceDay: number | null = null;
@@ -1986,7 +2108,7 @@ export function createScheduleView(
       if (isToday) cell.setAttribute("data-is-today", "true");
 
       const dayNumEl = el("div", "prood-calendar-day-num", String(Number(iso.slice(8, 10))));
-      if (opts.canWrite && opts.onCalendarCreate) {
+      if (opts.canWrite && opts.onCalendarCreate && !activeCustomDateDef) {
         const add = el("button", "prood-icon-btn", "+");
         add.type = "button";
         add.setAttribute("data-calendar-add", iso);
@@ -2024,6 +2146,10 @@ export function createScheduleView(
           if (!droppedId) return;
           const task = opts.tasks.find((item) => item.id === droppedId);
           if (!task) return;
+          if (activeCustomDateDef && opts.onUpdateTaskCustomField) {
+            void commitCustomDateUpdate(task, activeCustomDateDef.id, iso);
+            return;
+          }
           const span = resolveTaskSpanDays(task);
           if (!span) {
             void commitScheduleUpdate(task, iso, iso);
@@ -2070,6 +2196,19 @@ export function createScheduleView(
           if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") {
             ev.preventDefault();
             const delta = ev.key === "ArrowRight" ? 1 : -1;
+            if (activeCustomDateDef && opts.onUpdateTaskCustomField) {
+              const cur = task.customFields?.[activeCustomDateDef.id];
+              const baseDay =
+                typeof cur === "string" && /^\d{4}-\d{2}-\d{2}$/.test(cur)
+                  ? isoDateToDayNumber(cur)
+                  : dayNum;
+              void commitCustomDateUpdate(
+                task,
+                activeCustomDateDef.id,
+                dayNumberToIsoDate(baseDay + delta),
+              );
+              return;
+            }
             const shifted = shiftTaskDates(task, delta, "move");
             if (shifted) {
               void commitScheduleUpdate(task, shifted.startOn, shifted.dueOn);
@@ -2121,6 +2260,10 @@ export function createScheduleView(
           sched.type = "button";
           sched.setAttribute("data-calendar-schedule", task.id);
           sched.addEventListener("click", () => {
+            if (activeCustomDateDef && opts.onUpdateTaskCustomField) {
+              void commitCustomDateUpdate(task, activeCustomDateDef.id, todayIso);
+              return;
+            }
             void commitScheduleUpdate(task, todayIso, todayIso);
           });
           row.append(sched);

@@ -23,6 +23,11 @@ export const CSV_EXPORT_COLUMNS = [
   "created_at",
 ] as const;
 
+export interface CsvExportExtraColumn {
+  key: string;
+  header: string;
+}
+
 export interface CsvExportTaskRow {
   issueKey: string | null;
   title: string;
@@ -36,6 +41,7 @@ export interface CsvExportTaskRow {
   dueOn: string | null;
   completedAt: string | null;
   createdAt: string;
+  customFields?: Readonly<Record<string, string | number>>;
 }
 
 export interface ParsedCsvImportTaskRow {
@@ -94,25 +100,34 @@ export function formatCsvCell(value: string | number | null | undefined): string
 /**
  * Serializes exported task rows into RFC 4180 CSV with CRLF line endings.
  */
-export function serializeTasksCsv(rows: readonly CsvExportTaskRow[]): string {
-  const lines: string[] = [CSV_EXPORT_COLUMNS.join(",")];
+export function serializeTasksCsv(
+  rows: readonly CsvExportTaskRow[],
+  extraColumns: readonly CsvExportExtraColumn[] = [],
+): string {
+  const headerCells = [
+    ...CSV_EXPORT_COLUMNS,
+    ...extraColumns.map((col) => formatCsvCell(col.header)),
+  ];
+  const lines: string[] = [headerCells.join(",")];
   for (const row of rows) {
-    lines.push(
-      [
-        formatCsvCell(row.issueKey ?? ""),
-        formatCsvCell(row.title),
-        formatCsvCell(row.description),
-        formatCsvCell(row.status),
-        formatCsvCell(row.section),
-        formatCsvCell(row.taskKind),
-        formatCsvCell(row.progress),
-        formatCsvCell(row.assignee),
-        formatCsvCell(row.startOn ?? ""),
-        formatCsvCell(row.dueOn ?? ""),
-        formatCsvCell(row.completedAt ?? ""),
-        formatCsvCell(row.createdAt),
-      ].join(","),
-    );
+    const cells = [
+      formatCsvCell(row.issueKey ?? ""),
+      formatCsvCell(row.title),
+      formatCsvCell(row.description),
+      formatCsvCell(row.status),
+      formatCsvCell(row.section),
+      formatCsvCell(row.taskKind),
+      formatCsvCell(row.progress),
+      formatCsvCell(row.assignee),
+      formatCsvCell(row.startOn ?? ""),
+      formatCsvCell(row.dueOn ?? ""),
+      formatCsvCell(row.completedAt ?? ""),
+      formatCsvCell(row.createdAt),
+    ];
+    for (const col of extraColumns) {
+      cells.push(formatCsvCell(row.customFields?.[col.key] ?? ""));
+    }
+    lines.push(cells.join(","));
   }
   return `${lines.join("\r\n")}\r\n`;
 }
@@ -137,6 +152,14 @@ const HEADER_ALIASES: Readonly<Record<string, string>> = {
   created_at: "created_at",
   createdat: "created_at",
 };
+
+/** Returns true when a normalized header name collides with a built-in CSV import column. */
+export function isBuiltInCsvHeader(header: string): boolean {
+  return Object.prototype.hasOwnProperty.call(
+    HEADER_ALIASES,
+    header.trim().toLowerCase(),
+  );
+}
 
 function parseCsvRecordsStrict(
   text: string,
@@ -300,6 +323,7 @@ function parseCsvRecordsStrict(
  */
 export function parseTasksCsv(
   rawText: string,
+  options?: { allowedExtraHeaders?: readonly string[] },
 ): { ok: true; rows: ParsedCsvImportTaskRow[] } | { ok: false; errors: CsvImportRowError[] } {
   const parsed = parseCsvRecordsStrict(rawText);
   if (!parsed.ok) {
@@ -315,7 +339,11 @@ export function parseTasksCsv(
 
   const rawHeaders = records[0]!;
   const canonicalHeaders: string[] = [];
+  const allowedExtras = new Set(
+    (options?.allowedExtraHeaders ?? []).map((h) => h.trim().toLowerCase()),
+  );
   const seenHeaders = new Set<string>();
+  const colIndex = new Map<string, number>();
   const errors: CsvImportRowError[] = [];
   const pushError = (err: CsvImportRowError): void => {
     if (errors.length < CSV_IMPORT_MAX_ERRORS) {
@@ -327,6 +355,10 @@ export function parseTasksCsv(
     const norm = rawHeaders[col]!.trim().toLowerCase();
     const mapped = HEADER_ALIASES[norm];
     if (!mapped) {
+      if (norm.startsWith("cf: ") || allowedExtras.has(norm)) {
+        canonicalHeaders.push(`__extra__:${col}`);
+        continue;
+      }
       pushError({
         row: 1,
         field: rawHeaders[col]!.trim() || `column_${col + 1}`,
@@ -349,6 +381,7 @@ export function parseTasksCsv(
       continue;
     }
     seenHeaders.add(mapped);
+    colIndex.set(mapped, col);
     canonicalHeaders.push(mapped);
   }
 
@@ -363,7 +396,6 @@ export function parseTasksCsv(
     return { ok: false, errors };
   }
 
-  const colIndex = new Map(canonicalHeaders.map((h, i) => [h, i]));
   const rows: ParsedCsvImportTaskRow[] = [];
   let dataRowCount = 0;
 

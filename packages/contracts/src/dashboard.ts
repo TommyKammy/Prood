@@ -1,9 +1,12 @@
 import type {
+  CustomFieldId,
+  CustomFieldType,
   StatusCategory,
   StatusId,
   TaskCompletionFilter,
   TaskDueBucket,
   UserId,
+  WorkspaceCustomFieldId,
 } from "@prood/domain";
 
 /** Fixed, browser-safe widget whitelist for the project dashboard. */
@@ -13,6 +16,7 @@ export const DASHBOARD_WIDGET_TYPES = [
   "due_bucket_chart",
   "completion_chart",
   "assignee_chart",
+  "custom_field_chart",
 ] as const;
 
 export type DashboardWidgetType = (typeof DASHBOARD_WIDGET_TYPES)[number];
@@ -52,6 +56,7 @@ export interface DashboardTaskFilterDto {
   includeUnassigned?: boolean;
   dueBuckets?: TaskDueBucket[];
   completion?: TaskCompletionFilter;
+  cf?: string[];
 }
 
 export interface DashboardWidgetLayoutDto {
@@ -108,6 +113,31 @@ export interface DashboardAssigneeBreakdownItemDto {
   filter: DashboardTaskFilterDto;
 }
 
+export interface DashboardCustomFieldBucketDto {
+  key: string;
+  label: string;
+  count: number;
+  cfFilter?: string;
+}
+
+export interface DashboardCustomFieldSummaryDto {
+  fieldId: CustomFieldId;
+  libraryFieldId: WorkspaceCustomFieldId | null;
+  name: string;
+  fieldType: CustomFieldType;
+  unit: string | null;
+  populatedCount: number;
+  emptyCount: number;
+  totalCount: number;
+  numeric?: {
+    sum: number;
+    avg: number | null;
+    min: number | null;
+    max: number | null;
+  };
+  buckets?: DashboardCustomFieldBucketDto[];
+}
+
 export interface ProjectDashboardSummaryDto {
   projectId: string;
   workspaceId: string;
@@ -121,6 +151,7 @@ export interface ProjectDashboardSummaryDto {
   byDueBucket: DashboardDueBucketBreakdownItemDto[];
   byCompletion: DashboardCompletionBreakdownItemDto[];
   byAssignee: DashboardAssigneeBreakdownItemDto[];
+  customFieldSummaries?: DashboardCustomFieldSummaryDto[];
 }
 
 export interface ProjectDashboardSummaryResponse {

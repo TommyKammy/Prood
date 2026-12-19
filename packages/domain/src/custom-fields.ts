@@ -26,6 +26,7 @@ export const MAX_CUSTOM_FIELD_OPTION_LABEL_LENGTH = 60;
 export const MAX_CUSTOM_FIELD_TEXT_VALUE_LENGTH = 1000;
 export const MAX_CUSTOM_FIELD_MULTI_SELECT_VALUES = 25;
 export const MAX_CUSTOM_FIELD_FILTER_CLAUSES = 10;
+export const MAX_CUSTOM_FIELD_UNIT_LENGTH = 16;
 
 export const CUSTOM_FIELD_OPTION_COLORS = [
   "slate",
@@ -94,6 +95,46 @@ export function validateCustomFieldName(value: unknown): string | null {
     return null;
   }
   return trimmed;
+}
+
+/** Validates and normalizes an optional numeric unit label (e.g. "JPY", "hrs", "%"). */
+export function validateCustomFieldUnit(
+  fieldType: CustomFieldType,
+  rawUnit: unknown,
+): { ok: true; unit: string | null } | { ok: false } {
+  if (rawUnit === undefined || rawUnit === null || rawUnit === "") {
+    return { ok: true, unit: null };
+  }
+  if (typeof rawUnit !== "string") {
+    return { ok: false };
+  }
+  const trimmed = rawUnit.trim();
+  if (trimmed.length === 0) {
+    return { ok: true, unit: null };
+  }
+  if (fieldType !== "number") {
+    return { ok: false };
+  }
+  if (
+    trimmed.length > MAX_CUSTOM_FIELD_UNIT_LENGTH ||
+    /[\u0000-\u001F\u007F]/.test(trimmed)
+  ) {
+    return { ok: false };
+  }
+  return { ok: true, unit: trimmed };
+}
+
+/** Formats a numeric custom field value with locale grouping and optional unit suffix. */
+export function formatCustomFieldNumber(
+  value: number,
+  unit?: string | null,
+  locale = "en-US",
+): string {
+  const safeVal = Object.is(value, -0) ? 0 : value;
+  const formatted = new Intl.NumberFormat(locale, {
+    maximumFractionDigits: 6,
+  }).format(safeVal);
+  return unit ? `${formatted} ${unit}` : formatted;
 }
 
 /** Validates and trims a custom field description (defaults to `""`). */

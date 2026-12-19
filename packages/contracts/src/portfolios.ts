@@ -1,5 +1,6 @@
 import type {
   CustomFieldId,
+  CustomFieldType,
   SectionId,
   PortfolioColor,
   PortfolioId,
@@ -9,6 +10,7 @@ import type {
   TaskDueBucket,
   TaskPublicId,
   UserId,
+  WorkspaceCustomFieldId,
   WorkspaceId,
   WorkspaceRole,
 } from "@prood/domain";
@@ -150,6 +152,37 @@ export interface PortfolioSummaryTotalsDto {
   statusBreakdown: Record<ProjectHealthStatus | "unset", number>;
 }
 
+export interface PortfolioCustomFieldProjectBreakdownDto {
+  projectId: ProjectId;
+  projectName: string;
+  fieldId: CustomFieldId;
+  populatedCount: number;
+  emptyCount: number;
+  totalCount: number;
+  sum?: number;
+  avg?: number | null;
+}
+
+export interface PortfolioCustomFieldRollupDto {
+  rollupKey: string;
+  libraryFieldId: WorkspaceCustomFieldId | null;
+  scope: "library" | "project";
+  name: string;
+  fieldType: CustomFieldType;
+  unit: string | null;
+  populatedCount: number;
+  emptyCount: number;
+  totalCount: number;
+  numeric?: {
+    sum: number;
+    avg: number | null;
+    min: number | null;
+    max: number | null;
+  };
+  buckets?: Array<{ key: string; label: string; count: number }>;
+  projects: PortfolioCustomFieldProjectBreakdownDto[];
+}
+
 export interface PortfolioRollupResponse {
   detail?: PortfolioReviewTask[];
   contractVersion: typeof CONTRACT_VERSION;
@@ -158,6 +191,7 @@ export interface PortfolioRollupResponse {
   includeSubtasks: boolean;
   totals: PortfolioSummaryTotalsDto;
   projects: PortfolioProjectRollupDto[];
+  customFieldRollups?: PortfolioCustomFieldRollupDto[];
 }
 
 export interface UserCapacityDto {

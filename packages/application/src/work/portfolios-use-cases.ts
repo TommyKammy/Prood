@@ -7,6 +7,8 @@ import {
   CONTRACT_VERSION,
   type DeletePortfolioResponse,
   type MemberWorkloadDto,
+  type PortfolioCustomFieldProjectBreakdownDto,
+  type PortfolioCustomFieldRollupDto,
   type PortfolioDto, type PortfolioReviewTask,
   type PortfolioListResponse,
   type PortfolioProjectRollupDto,
@@ -21,8 +23,12 @@ import {
 } from "@prood/contracts";
 import {
   canReadProject, addDaysToIsoDate,
+  aggregateCategoricalFieldValues,
+  aggregateNumericFieldValues,
+  resolveCrossProjectFieldKey,
   computeCapacityUtilization, workloadHours, matchesTaskDueFilter,
   getTaskDueWeekBounds,
+  type CustomFieldValue,
   type ResolvedTaskFilter,
   DEFAULT_TASK_HOURS,
   DEFAULT_USER_WEEKLY_CAPACITY_HOURS,
@@ -1375,6 +1381,222 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
           statusBreakdown,
         };
 
+        // Cross-project custom field rollup (UX-184): deduplicate multi-homed tasks
+        // and isolate same-name project-local fields via resolveCrossProjectFieldKey.
+        const customFieldRollups: PortfolioCustomFieldRollupDto[] = [];
+        if (visibleProjects.length > 0) {
+          const visIds = visibleProjects.map((p) => p.id);
+          const allDefs = repos.customFields.listDefinitionsByProjectIds
+            ? (await repos.customFields.listDefinitionsByProjectIds(visIds)).filter(
+                (d) =>
+                  d.deletedAt === null &&
+                  (d.fieldType === "number" ||
+                    d.fieldType === "single_select" ||
+                    d.fieldType === "multi_select" ||
+                    d.fieldType === "boolean"),
+              )
+            : [];
+          if (allDefs.length > 0) {
+            const taskEntriesByProject = new Map<
+              ProjectId,
+              Array<{ id: import("@prood/domain").TaskPublicId; effectiveProjectId: ProjectId }>
+            >();
+            const placedByProject = new Map<
+              ProjectId,
+              Array<{ id: import("@prood/domain").TaskPublicId; effectiveProjectId: ProjectId }>
+            >();
+            const uniqueTasksById = new Map<
+              import("@prood/domain").TaskPublicId,
+              { id: import("@prood/domain").TaskPublicId; effectiveProjectId: ProjectId }
+            >();
+            const visibleProjectIdSet = new Set(visIds);
+            for (const proj of visibleProjects) {
+              const pTasks = await repos.tasks.listFilteredByProject(
+                proj.id,
+                resolvedFilter.filter,
+              );
+              const list: Array<{
+                id: import("@prood/domain").TaskPublicId;
+                effectiveProjectId: ProjectId;
+              }> = [];
+              for (const t of pTasks) {
+                const entry = { id: t.id, effectiveProjectId: proj.id };
+                list.push(entry);
+                if (!uniqueTasksById.has(t.id)) {
+                  uniqueTasksById.set(t.id, entry);
+                }
+              }
+              taskEntriesByProject.set(proj.id, list);
+
+              // Track multi-homed placements from other visible projects for shared library fields.
+              const placements = await repos.tasks.listPlacements(proj.id, resolvedFilter.filter);
+              const placedList: Array<{
+                id: import("@prood/domain").TaskPublicId;
+                effectiveProjectId: ProjectId;
+              }> = [];
+              for (const p of placements) {
+                if (p.sourceProjectId === proj.id) continue;
+                if (!visibleProjectIdSet.has(p.sourceProjectId)) continue;
+                const entry = { id: p.taskId, effectiveProjectId: p.sourceProjectId };
+                placedList.push(entry);
+                if (!uniqueTasksById.has(p.taskId)) {
+                  uniqueTasksById.set(p.taskId, entry);
+                }
+              }
+              placedByProject.set(proj.id, placedList);
+            }
+            const { hydrateTasksCustomFieldsInTx } = await import("../work-helpers.js");
+            const hydratedMap = await hydrateTasksCustomFieldsInTx(
+              repos,
+              Array.from(uniqueTasksById.values()),
+            );
+            const projectById = new Map(visibleProjects.map((p) => [p.id, p]));
+            const libDefByProject = new Map<string, (typeof allDefs)[number]>();
+            for (const def of allDefs) {
+              if (def.libraryFieldId) {
+                libDefByProject.set(`${def.projectId}:${def.libraryFieldId}`, def);
+              }
+            }
+            const groups = new Map<
+              string,
+              {
+                rollupKey: string;
+                defs: typeof allDefs;
+              }
+            >();
+            for (const def of allDefs) {
+              const rollupKey = resolveCrossProjectFieldKey({
+                id: def.id,
+                libraryFieldId: def.libraryFieldId ?? null,
+                fieldType: def.fieldType,
+                unit: def.unit ?? null,
+              });
+              const g = groups.get(rollupKey);
+              if (g) {
+                g.defs.push(def);
+              } else {
+                groups.set(rollupKey, { rollupKey, defs: [def] });
+              }
+            }
+            for (const { rollupKey, defs } of groups.values()) {
+              const primary = defs[0]!;
+              const seenTaskIds = new Set<string>();
+              const combinedValues: (CustomFieldValue | null | undefined)[] = [];
+              const projectBreakdowns: PortfolioCustomFieldProjectBreakdownDto[] = [];
+              for (const def of defs) {
+                const proj = projectById.get(def.projectId);
+                if (!proj) continue;
+                const pTasks = taskEntriesByProject.get(def.projectId) ?? [];
+                const pValues: (CustomFieldValue | null | undefined)[] = [];
+                const seenInProject = new Set<string>();
+                for (const t of pTasks) {
+                  seenInProject.add(t.id);
+                  const val = hydratedMap.get(t.id)?.[def.id];
+                  pValues.push(val);
+                  if (!seenTaskIds.has(t.id)) {
+                    seenTaskIds.add(t.id);
+                    combinedValues.push(val);
+                  }
+                }
+                // For shared library fields, also include tasks multi-homed into this project
+                // from another visible project using the source project's linked library field id.
+                if (def.libraryFieldId) {
+                  for (const placed of placedByProject.get(def.projectId) ?? []) {
+                    if (seenInProject.has(placed.id)) continue;
+                    const srcDef = libDefByProject.get(
+                      `${placed.effectiveProjectId}:${def.libraryFieldId}`,
+                    );
+                    if (!srcDef) continue;
+                    seenInProject.add(placed.id);
+                    const val = hydratedMap.get(placed.id)?.[srcDef.id];
+                    pValues.push(val);
+                    if (!seenTaskIds.has(placed.id)) {
+                      seenTaskIds.add(placed.id);
+                      combinedValues.push(val);
+                    }
+                  }
+                }
+                if (def.fieldType === "number") {
+                  const pAgg = aggregateNumericFieldValues(
+                    pValues.map((v) => (typeof v === "number" ? v : null)),
+                  );
+                  projectBreakdowns.push({
+                    projectId: proj.id,
+                    projectName: proj.name,
+                    fieldId: def.id,
+                    populatedCount: pAgg.populatedCount,
+                    emptyCount: pAgg.emptyCount,
+                    totalCount: pAgg.totalCount,
+                    sum: pAgg.sum,
+                    avg: pAgg.avg,
+                  });
+                } else {
+                  const populated = pValues.filter(
+                    (v) =>
+                      v !== null &&
+                      v !== undefined &&
+                      (!Array.isArray(v) || v.length > 0),
+                  ).length;
+                  projectBreakdowns.push({
+                    projectId: proj.id,
+                    projectName: proj.name,
+                    fieldId: def.id,
+                    populatedCount: populated,
+                    emptyCount: pValues.length - populated,
+                    totalCount: pValues.length,
+                  });
+                }
+              }
+              if (primary.fieldType === "number") {
+                const agg = aggregateNumericFieldValues(
+                  combinedValues.map((v) => (typeof v === "number" ? v : null)),
+                );
+                customFieldRollups.push({
+                  rollupKey,
+                  libraryFieldId: primary.libraryFieldId ?? null,
+                  scope: primary.libraryFieldId ? "library" : "project",
+                  name: primary.name,
+                  fieldType: primary.fieldType,
+                  unit: primary.unit ?? null,
+                  populatedCount: agg.populatedCount,
+                  emptyCount: agg.emptyCount,
+                  totalCount: agg.totalCount,
+                  numeric: {
+                    sum: agg.sum,
+                    avg: agg.avg,
+                    min: agg.min,
+                    max: agg.max,
+                  },
+                  projects: projectBreakdowns,
+                });
+              } else if (
+                primary.fieldType === "single_select" ||
+                primary.fieldType === "multi_select" ||
+                primary.fieldType === "boolean"
+              ) {
+                const agg = aggregateCategoricalFieldValues({
+                  fieldType: primary.fieldType,
+                  values: combinedValues,
+                  options: primary.options,
+                });
+                customFieldRollups.push({
+                  rollupKey,
+                  libraryFieldId: primary.libraryFieldId ?? null,
+                  scope: primary.libraryFieldId ? "library" : "project",
+                  name: primary.name,
+                  fieldType: primary.fieldType,
+                  unit: null,
+                  populatedCount: agg.populatedCount,
+                  emptyCount: agg.emptyCount,
+                  totalCount: agg.totalCount,
+                  buckets: agg.buckets,
+                  projects: projectBreakdowns,
+                });
+              }
+            }
+          }
+        }
+
         return {
           ok: true,
           data: {
@@ -1390,6 +1612,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
             includeSubtasks: resolvedFilter.filter.includeSubtasks,
             totals,
             projects: projectRollups,
+            ...(customFieldRollups.length > 0 ? { customFieldRollups } : {}),
             ...(params.review && metric && { detail }),
           },
         };

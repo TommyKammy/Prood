@@ -43,6 +43,7 @@ export const PUBLIC_ENTITY_PREFIXES = [
   "cex",
   "cfd",
   "cfo",
+  "wcf",
   "ptf",
   "cyc",
   "ghw",
@@ -105,6 +106,7 @@ export type TaskRecurrenceId = EntityId<"rcr">;
 export type CsvExportId = EntityId<"cex">;
 export type CustomFieldId = EntityId<"cfd">;
 export type CustomFieldOptionId = EntityId<"cfo">;
+export type WorkspaceCustomFieldId = EntityId<"wcf">;
 export type PortfolioId = EntityId<"ptf">;
 export type CycleId = EntityId<"cyc">;
 export type GithubWebhookId = EntityId<"ghw">;

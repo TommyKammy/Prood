@@ -19,6 +19,7 @@ import type {
   WorkloadPeriod,
 } from "@prood/contracts";
 import {
+  formatCustomFieldNumber,
   getTaskDueWeekBounds, canWriteProjectTasks,
   MAX_CAPACITY_HOURS,
   MAX_CAPACITY_TASKS,
@@ -1380,6 +1381,96 @@ export class PortfoliosViewController {
         open: id => this.onOpenTask?.(id), select: id => this.onSelectProject?.(id),
         inspect: (metric, ids, origin) => this.inspect(metric, ids, origin),
       });
+      const cfRollups = this.rollup.customFieldRollups;
+      if (cfRollups && cfRollups.length > 0) {
+        const cfSection = el(
+          "section",
+          {
+            cls: "prood-portfolio-cf-rollup",
+            attrs: { "data-testid": "portfolio-cf-rollup" },
+          },
+          el("h3", { cls: "prood-view-subtitle", text: t("portfolio.cf.title") }),
+          el(
+            "div",
+            { cls: "prood-portfolio-cf-table-wrap" },
+            el(
+              "table",
+              { cls: "prood-table prood-portfolio-cf-table" },
+              el("caption", { cls: "prood-sr-only", text: t("portfolio.cf.caption") }),
+              el(
+                "thead",
+                {},
+                el(
+                  "tr",
+                  {},
+                  el("th", { attrs: { scope: "col" }, text: t("portfolio.cf.colField") }),
+                  el("th", { attrs: { scope: "col" }, text: t("portfolio.cf.colScope") }),
+                  el("th", { attrs: { scope: "col" }, text: t("portfolio.cf.colSummary") }),
+                  el("th", { attrs: { scope: "col" }, text: t("portfolio.cf.colCoverage") }),
+                  el("th", { attrs: { scope: "col" }, text: t("portfolio.cf.breakdown") }),
+                ),
+              ),
+              el(
+                "tbody",
+                {},
+                ...cfRollups.map((rollup) => {
+                  const summaryText =
+                    rollup.fieldType === "number" && rollup.numeric
+                      ? rollup.populatedCount === 0
+                        ? t("dashboard.cf.noValues")
+                        : `${t("dashboard.cf.sum")}: ${formatCustomFieldNumber(rollup.numeric.sum, rollup.unit)} · ${t("dashboard.cf.avg")}: ${rollup.numeric.avg !== null ? formatCustomFieldNumber(rollup.numeric.avg, rollup.unit) : "—"}`
+                      : (rollup.buckets ?? [])
+                          .map((b) => `${b.label}: ${b.count}`)
+                          .join(" · ") || t("dashboard.cf.noValues");
+                  const details = el(
+                    "details",
+                    { cls: "prood-portfolio-cf-details" },
+                    el("summary", { text: t("portfolio.cf.breakdown") }),
+                    el(
+                      "ul",
+                      { cls: "prood-portfolio-cf-breakdown-list" },
+                      ...rollup.projects.map((p) => {
+                        const pText =
+                          rollup.fieldType === "number"
+                            ? p.populatedCount === 0
+                              ? `${p.projectName}: ${t("dashboard.cf.noValues")} (${p.populatedCount}/${p.totalCount})`
+                              : `${p.projectName}: ${formatCustomFieldNumber(p.sum ?? 0, rollup.unit)} (${p.populatedCount}/${p.totalCount})`
+                            : `${p.projectName}: ${p.populatedCount}/${p.totalCount}`;
+                        return el("li", { text: pText });
+                      }),
+                    ),
+                  );
+                  return el(
+                    "tr",
+                    { attrs: { "data-portfolio-cf-row": rollup.rollupKey } },
+                    el(
+                      "td",
+                      {},
+                      el("strong", { text: rollup.name }),
+                      rollup.unit
+                        ? el("span", { cls: "prood-cf-unit-pill prood-ml-xs", text: rollup.unit })
+                        : null,
+                    ),
+                    el(
+                      "td",
+                      {},
+                      el("span", {
+                        cls: "prood-cf-scope-badge",
+                        attrs: { "data-scope": rollup.scope },
+                        text: rollup.scope === "library" ? t("cf.scope.library") : t("cf.scope.project"),
+                      }),
+                    ),
+                    el("td", { text: summaryText }),
+                    el("td", { text: `${rollup.populatedCount}/${rollup.totalCount}` }),
+                    el("td", {}, details),
+                  );
+                }),
+              ),
+            ),
+          ),
+        );
+        body = el("div", { cls: "prood-stack" }, body, cfSection);
+      }
     }
 
     return el(

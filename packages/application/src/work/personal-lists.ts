@@ -1,5 +1,11 @@
 import { CONTRACT_VERSION, type PersonalListsResponse } from "@prood/contracts";
-import { isTaskDueFilter, TASK_DUE_QUICK_FILTERS, isValidEntityId, type AuditActorContext } from "@prood/domain";
+import {
+  isTaskDueFilter,
+  TASK_DUE_QUICK_FILTERS,
+  isValidEntityId,
+  validateCustomFieldSearchClauses,
+  type AuditActorContext,
+} from "@prood/domain";
 import { fail, isPlainObject, type WorkRuntime, type WorkUseCaseResult } from "./shared.js";
 
 const widgets = new Set(["metrics", "tasks", "projects", "approvals", "search", "saved", "load", "completedWeek"]);
@@ -39,6 +45,9 @@ function valid(kind: string, items: unknown[]) {
     if (!isPlainObject(item) || !text(item.name) || !item.name.trim() || !text(item.due) || !text(item.completion)) return false;
     if (item.due && !isTaskDueFilter(item.due)) return false;
     if (kind === "search") {
+      if (item.cfFilters !== undefined && !validateCustomFieldSearchClauses(item.cfFilters).ok) {
+        return false;
+      }
       return text(item.query, 2048) && text(item.assignee, 128) && text(item.project, 128) && text(item.filter)
         && ["all", "task", "project", "note"].includes(item.filter)
         && ["", "completed", "incomplete"].includes(item.completion);

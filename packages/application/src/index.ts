@@ -25,6 +25,7 @@ export * from "./draflow-adapter.js";
 export * from "./draflow-decisions.js";
 export {
   evaluateProjectAuthzInTx,
+  hydrateTasksCustomFieldsInTx,
   resolveActorProjectRole,
   resolveTaskEffectiveProject,
   type EvaluateProjectAuthzInput,

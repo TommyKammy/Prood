@@ -4,6 +4,7 @@ import {
   projectTabSettingsMigration,
   taskBookmarkMigration,
   projectOverviewsMigration,
+  workspaceCustomFieldLibraryMigration,
   automationMigration,
   backfillV11Data,
   backfillV13Data,
@@ -1890,4 +1891,5 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
   projectTabSettingsMigration,
   taskBookmarkMigration,
   projectOverviewsMigration,
+  workspaceCustomFieldLibraryMigration,
 ];

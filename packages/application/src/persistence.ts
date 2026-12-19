@@ -3484,13 +3484,46 @@ export interface CsvExportJobRepository {
   ): Promise<number>;
 }
 
+export interface WorkspaceCustomFieldRecord {
+  readonly id: import("@prood/domain").WorkspaceCustomFieldId;
+  readonly workspaceId: WorkspaceId;
+  readonly name: string;
+  readonly description: string;
+  readonly fieldType: CustomFieldType;
+  readonly unit: string | null;
+  readonly required: boolean;
+  readonly options: CustomFieldOptionDefinition[];
+  readonly version: number;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly deletedAt: string | null;
+}
+
+export interface UpdateWorkspaceCustomFieldInput {
+  readonly expectedVersion: number;
+  readonly name?: string;
+  readonly description?: string;
+  readonly unit?: string | null;
+  readonly required?: boolean;
+  readonly options?: readonly CustomFieldOptionDefinition[];
+  readonly updatedAt: string;
+}
+
+export type UpdateWorkspaceCustomFieldResult =
+  | { readonly kind: "updated"; readonly field: WorkspaceCustomFieldRecord }
+  | { readonly kind: "not_found" }
+  | { readonly kind: "version_conflict" }
+  | { readonly kind: "duplicate_name" };
+
 export interface CustomFieldDefinitionRecord {
   readonly id: CustomFieldId;
   readonly workspaceId: WorkspaceId;
   readonly projectId: ProjectId;
+  readonly libraryFieldId?: import("@prood/domain").WorkspaceCustomFieldId | null;
   readonly name: string;
   readonly description: string;
   readonly fieldType: CustomFieldType;
+  readonly unit?: string | null;
   readonly required: boolean;
   readonly options: CustomFieldOptionDefinition[];
   readonly position: number;
@@ -3535,6 +3568,7 @@ export interface UpdateCustomFieldDefinitionInput {
   readonly expectedVersion: number;
   readonly name?: string;
   readonly description?: string;
+  readonly unit?: string | null;
   readonly required?: boolean;
   readonly options?: readonly CustomFieldOptionDefinition[];
   readonly updatedAt: string;
@@ -3581,6 +3615,14 @@ export interface CustomFieldRepository {
     expectedVersion: number,
     position: number,
     updatedAt: string,
+    librarySync?:
+      | {
+          readonly name: string;
+          readonly description: string;
+          readonly unit: string | null;
+          readonly options: readonly CustomFieldOptionDefinition[];
+        }
+      | { readonly unlink: true },
   ): Promise<UpdateCustomFieldDefinitionResult>;
   reorderDefinitions(
     projectId: ProjectId,
@@ -3594,6 +3636,45 @@ export interface CustomFieldRepository {
   listValuesByTaskIds(
     taskIds: readonly TaskPublicId[],
   ): Promise<TaskCustomFieldValueRecord[]>;
+  listWorkspaceLibrary(
+    workspaceId: WorkspaceId,
+    options?: { readonly includeDeleted?: boolean },
+  ): Promise<WorkspaceCustomFieldRecord[]>;
+  findWorkspaceLibraryById(
+    libraryFieldId: import("@prood/domain").WorkspaceCustomFieldId,
+    options?: { readonly includeDeleted?: boolean; readonly forUpdate?: boolean },
+  ): Promise<WorkspaceCustomFieldRecord | null>;
+  createWorkspaceLibrary(
+    input: Omit<WorkspaceCustomFieldRecord, "deletedAt">,
+  ): Promise<WorkspaceCustomFieldRecord | "duplicate_name">;
+  updateWorkspaceLibrary(
+    libraryFieldId: import("@prood/domain").WorkspaceCustomFieldId,
+    input: UpdateWorkspaceCustomFieldInput,
+  ): Promise<UpdateWorkspaceCustomFieldResult>;
+  softDeleteWorkspaceLibrary(
+    libraryFieldId: import("@prood/domain").WorkspaceCustomFieldId,
+    expectedVersion: number,
+    deletedAt: string,
+  ): Promise<UpdateWorkspaceCustomFieldResult>;
+  listProjectLinksByLibraryFieldId(
+    libraryFieldId: import("@prood/domain").WorkspaceCustomFieldId,
+    options?: { readonly forUpdate?: boolean },
+  ): Promise<CustomFieldDefinitionRecord[]>;
+  unlinkProjectDefinitionsByLibraryFieldId(
+    libraryFieldId: import("@prood/domain").WorkspaceCustomFieldId,
+    updatedAt: string,
+  ): Promise<number>;
+  syncProjectDefinitionsFromLibrary(
+    libraryFieldId: import("@prood/domain").WorkspaceCustomFieldId,
+    patch: {
+      readonly name: string;
+      readonly description: string;
+      readonly unit: string | null;
+      readonly options: readonly CustomFieldOptionDefinition[];
+    },
+    updatedAt: string,
+  ): Promise<number | "duplicate_name">;
+  countValuesByFieldId(fieldId: CustomFieldId): Promise<number>;
   upsertTaskFieldValue(
     input: UpsertTaskCustomFieldValueInput,
   ): Promise<TaskCustomFieldValueRecord>;

@@ -1,6 +1,7 @@
 import type { CustomFieldDefinitionDto, ProjectDto, UpdateCustomFieldOptionInput } from "@prood/contracts";
 import {
   CUSTOM_FIELD_TYPES, CUSTOM_FIELD_OPTION_COLORS, MAX_CUSTOM_FIELD_OPTIONS,
+  MAX_CUSTOM_FIELD_UNIT_LENGTH,
   type CustomFieldType, type CustomFieldOptionColor,
 } from "@prood/domain";
 import { el } from "./dom.js";
@@ -15,6 +16,7 @@ export function fieldDraft(field?: Field) {
   return {
     name: field?.name ?? "", description: field?.description ?? "",
     type: field?.fieldType ?? "text" as CustomFieldType, required: !!field?.required,
+    unit: field?.unit ?? "",
     options: (field?.options ?? []).map(({ id, label, color, archived }) =>
       ({ id, label, color, archived })) as UpdateCustomFieldOptionInput[],
   };
@@ -45,13 +47,21 @@ export function fieldForm(args: {
 }) {
   const { project, t, field } = args;
   const draft = args.draft ?? fieldDraft(field);
+  const isLibraryManaged = Boolean(field?.libraryFieldId);
   const form = el("form", { cls: "prood-cf-form",
     attrs: field ? { "data-cf-edit-form": field.id } : { "data-cf-create-form": true } });
   const name = el("input", { cls: "prood-input", val: draft.name, required: true,
+    disabled: isLibraryManaged,
     attrs: { "data-cf-name": true, maxlength: 80 } });
   const type = el("select", { cls: "prood-select", disabled: !!field, attrs: { "data-cf-type": true } },
     ...CUSTOM_FIELD_TYPES.map(v => el("option", { val: v, text: t(`settings.customFieldsType.${v}`), selected: v === draft.type })));
+  const unit = el("input", { cls: "prood-input", val: draft.unit,
+    disabled: isLibraryManaged,
+    placeholder: t("cf.unit.placeholder"),
+    attrs: { "data-testid": "cf-unit-input", "data-cf-unit": true, maxlength: MAX_CUSTOM_FIELD_UNIT_LENGTH } });
+  const unitWrap = el("label", { cls: "prood-cf-label" }, t("cf.unit.label"), unit);
   const description = el("textarea", { cls: "prood-input", val: draft.description,
+    disabled: isLibraryManaged,
     attrs: { "data-cf-description": true, rows: 2, maxlength: 400 } });
   const required = el("input", { type: "checkbox", checked: draft.required, attrs: { "data-cf-required": true } });
   const options = el("div", { cls: "prood-cf-options" });
@@ -61,8 +71,15 @@ export function fieldForm(args: {
     text: field ? t("action.save") : t("cf.add") });
   const controls = el("fieldset", { disabled: args.disabled });
   const label = (title: string, control: HTMLElement) => el("label", { cls: "prood-cf-label" }, title, control);
-  controls.append(el("div", { cls: "prood-cf-pair" },
-    label(t("settings.customFieldsName"), name), label(t("settings.customFieldsType"), type)),
+  if (isLibraryManaged) {
+    controls.append(
+      el("p", { cls: "prood-muted prood-cf-managed-hint", text: t("cf.library.managedHint") }),
+    );
+  }
+  controls.append(
+    el("div", { cls: "prood-cf-pair" },
+      label(t("settings.customFieldsName"), name), label(t("settings.customFieldsType"), type)),
+    unitWrap,
     label(t("cf.description"), description), options,
     el("label", { cls: "prood-checkbox-row" }, required, t("settings.customFieldsRequired")),
     error, el("div", { cls: "prood-cf-actions" }, args.cancel && el("button", {
@@ -70,11 +87,15 @@ export function fieldForm(args: {
     }), submit));
   form.append(controls);
   const needsOptions = () => draft.type === "single_select" || draft.type === "multi_select";
+  const syncUnitVisibility = () => { unitWrap.hidden = draft.type !== "number"; };
+  syncUnitVisibility();
   function sync() {
     draft.name = name.value;
     draft.description = description.value;
+    draft.unit = unit.value;
     draft.required = required.checked;
     draft.type = type.value as CustomFieldType;
+    syncUnitVisibility();
     args.onInput?.();
   }
   form.oninput = sync;
@@ -89,10 +110,11 @@ export function fieldForm(args: {
     options.append(el("strong", { text: t("cf.options") }));
     list.forEach((item, index) => {
       const text = el("input", { val: item.label, cls: "prood-input", placeholder: t("cf.option"),
+        disabled: isLibraryManaged,
         attrs: { maxlength: 60, "data-cf-option": index, "aria-label": t("cf.option") + " " + (index + 1),
           ...(!index && !field ? { "data-cf-options": true } : {}) } });
       text.oninput = () => { item.label = text.value; };
-      const color = el("select", { cls: "prood-select", attrs: { "aria-label": t("cf.color"),
+      const color = el("select", { cls: "prood-select", disabled: isLibraryManaged, attrs: { "aria-label": t("cf.color"),
         "data-cf-color": item.color ?? "slate" } },
         ...CUSTOM_FIELD_OPTION_COLORS.map(c => el("option", {
           val: c, text: t(`cf.${c}`), selected: c === (item.color ?? "slate"),
@@ -110,13 +132,13 @@ export function fieldForm(args: {
       }
       options.append(el("div", { cls: "prood-cf-option", attrs: { "data-retired": String(!!item.archived) } },
         text, color,
-        el("button", { cls: "prood-icon-btn", text: "↑", disabled: index === 0,
+        el("button", { cls: "prood-icon-btn", text: "↑", disabled: isLibraryManaged || index === 0,
           attrs: { "aria-label": t("settings.customFieldsMoveUp") }, on: { click: () => move(-1) } }),
-        el("button", { cls: "prood-icon-btn", text: "↓", disabled: index === list.length - 1,
+        el("button", { cls: "prood-icon-btn", text: "↓", disabled: isLibraryManaged || index === list.length - 1,
           attrs: { "aria-label": t("settings.customFieldsMoveDown") }, on: { click: () => move(1) } }),
         el("button", { cls: "prood-btn-secondary prood-btn-compact",
           text: item.id ? t(item.archived ? "cf.restore" : "cf.archive") : t("cf.remove"),
-          disabled: !item.id && list.length === 1,
+          disabled: isLibraryManaged || (!item.id && list.length === 1),
           on: { click: () => {
             // Persisted options are retired, never dropped from the update payload.
             if (item.id) item.archived = !item.archived;
@@ -125,14 +147,16 @@ export function fieldForm(args: {
           } },
         })));
     });
-    const add = el("button", { cls: "prood-btn-secondary prood-btn-compact",
-      text: "+ " + t("cf.addOption"), attrs: { "data-cf-add-option": true },
-      disabled: list.length >= MAX_CUSTOM_FIELD_OPTIONS, on: { click: () => {
-        list.push({ label: "", color: CUSTOM_FIELD_OPTION_COLORS[(list.length + 3) % CUSTOM_FIELD_OPTION_COLORS.length] });
-        sync(); paintOptions();
-        options.querySelector<HTMLInputElement>(`[data-cf-option="${list.length - 1}"]`)?.focus();
-      } } });
-    options.append(add);
+    if (!isLibraryManaged) {
+      const add = el("button", { cls: "prood-btn-secondary prood-btn-compact",
+        text: "+ " + t("cf.addOption"), attrs: { "data-cf-add-option": true },
+        disabled: list.length >= MAX_CUSTOM_FIELD_OPTIONS, on: { click: () => {
+          list.push({ label: "", color: CUSTOM_FIELD_OPTION_COLORS[(list.length + 3) % CUSTOM_FIELD_OPTION_COLORS.length] });
+          sync(); paintOptions();
+          options.querySelector<HTMLInputElement>(`[data-cf-option="${list.length - 1}"]`)?.focus();
+        } } });
+      options.append(add);
+    }
     if (field) options.append(el("small", { text: t("cf.archiveHelp") }));
   }
   paintOptions();
@@ -148,13 +172,16 @@ export function fieldForm(args: {
     if (!field && choices.length === 1) {
       choices = choices[0]!.label.split(/[,、]/).map(label => ({ ...choices[0], label: label.trim() }));
     }
-    if (needsOptions() && (!choices.some(o => !o.archived) || choices.some(o => !o.label) ||
+    if (!isLibraryManaged && needsOptions() && (!choices.some(o => !o.archived) || choices.some(o => !o.label) ||
         choices.length > MAX_CUSTOM_FIELD_OPTIONS ||
         new Set(choices.map(o => o.label.toLowerCase())).size !== choices.length)) {
       error.textContent = t("cf.optionError");
       return;
     }
-    const data = { ...values, ...(needsOptions() ? { options: choices } : {}) };
+    const unitPatch = draft.type === "number" ? { unit: draft.unit.trim() || null } : {};
+    const data = isLibraryManaged
+      ? { required: draft.required }
+      : { ...values, ...unitPatch, ...(needsOptions() ? { options: choices } : {}) };
     controls.disabled = true;
     args.busy?.(true);
     const res = field ? await updateCustomField(project.id, field.id, { ...data, expectedVersion: field.version })

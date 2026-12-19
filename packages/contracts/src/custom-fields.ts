@@ -6,6 +6,7 @@ import type {
   CustomFieldValue,
   ProjectId,
   TaskPublicId,
+  WorkspaceCustomFieldId,
   WorkspaceId,
 } from "@prood/domain";
 import type { CONTRACT_VERSION } from "./index.js";
@@ -22,9 +23,11 @@ export interface CustomFieldDefinitionDto {
   id: CustomFieldId;
   workspaceId: WorkspaceId;
   projectId: ProjectId;
+  libraryFieldId?: WorkspaceCustomFieldId | null;
   name: string;
   description: string;
   fieldType: CustomFieldType;
+  unit?: string | null;
   required: boolean;
   options: CustomFieldOptionDto[];
   position: number;
@@ -32,6 +35,67 @@ export interface CustomFieldDefinitionDto {
   deletedAt: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface WorkspaceCustomFieldUsageDto {
+  projectId: ProjectId;
+  projectName: string;
+  fieldId: CustomFieldId;
+  valueCount: number;
+}
+
+export interface WorkspaceCustomFieldDto {
+  id: WorkspaceCustomFieldId;
+  workspaceId: WorkspaceId;
+  name: string;
+  description: string;
+  fieldType: CustomFieldType;
+  unit: string | null;
+  required: boolean;
+  options: CustomFieldOptionDto[];
+  version: number;
+  linkedProjectCount: number;
+  deletedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateWorkspaceCustomFieldRequest {
+  name: string;
+  description?: string;
+  fieldType: CustomFieldType;
+  unit?: string | null;
+  required?: boolean;
+  options?: CreateCustomFieldOptionInput[];
+}
+
+export interface UpdateWorkspaceCustomFieldRequest {
+  expectedVersion: number;
+  name?: string;
+  description?: string;
+  unit?: string | null;
+  required?: boolean;
+  options?: UpdateCustomFieldOptionInput[];
+}
+
+export interface WorkspaceCustomFieldListResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  workspaceId: WorkspaceId;
+  fields: WorkspaceCustomFieldDto[];
+}
+
+export interface WorkspaceCustomFieldResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  field: WorkspaceCustomFieldDto;
+}
+
+export interface WorkspaceCustomFieldImpactResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  field: WorkspaceCustomFieldDto;
+  linkedProjects: WorkspaceCustomFieldUsageDto[];
+  totalLinkedProjects: number;
+  totalValueCount: number;
+  automationRuleCount: number;
 }
 
 export type CustomFieldValueDto = CustomFieldValue;
@@ -49,9 +113,11 @@ export interface UpdateCustomFieldOptionInput {
 }
 
 export interface CreateCustomFieldRequest {
-  name: string;
+  libraryFieldId?: WorkspaceCustomFieldId | null;
+  name?: string;
   description?: string;
-  fieldType: CustomFieldType;
+  fieldType?: CustomFieldType;
+  unit?: string | null;
   required?: boolean;
   options?: CreateCustomFieldOptionInput[];
 }
@@ -60,6 +126,7 @@ export interface UpdateCustomFieldRequest {
   expectedVersion: number;
   name?: string;
   description?: string;
+  unit?: string | null;
   required?: boolean;
   options?: UpdateCustomFieldOptionInput[];
 }

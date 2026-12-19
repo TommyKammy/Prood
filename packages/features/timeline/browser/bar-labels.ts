@@ -1,6 +1,7 @@
 import type { ProjectStatusDto, TaskDto } from "@prood/contracts";
+import type { CustomFieldId } from "@prood/domain";
 
-export type TimelineColor = "standard" | "status" | "none";
+export type TimelineColor = "standard" | "status" | "none" | `cf:${CustomFieldId}`;
 
 // CSS leaves 12 px between the bar and text for the dependency elbow.
 export const labelGap = 12;

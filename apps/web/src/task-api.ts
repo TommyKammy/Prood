@@ -9,6 +9,7 @@ import type {
   CompleteProjectCycleResponse,
   CopyTaskRequest,
   CreateCustomFieldRequest,
+  CreateWorkspaceCustomFieldRequest,
   CreateDueChangeRequestBody,
   CreatePortfolioRequest,
   CreateProjectCycleRequest,
@@ -76,12 +77,16 @@ import type {
   TaskResponse,
   TriageListResponse,
   UpdateCustomFieldRequest,
+  UpdateWorkspaceCustomFieldRequest,
   UpdateProjectSectionRequest,
   UpdateTaskCommentRequest,
   UpdateTaskRequest,
   UploadAttachmentResponse,
   UpsertTaskRecurrenceRequest,
   WithdrawDueChangeRequestBody,
+  WorkspaceCustomFieldImpactResponse,
+  WorkspaceCustomFieldListResponse,
+  WorkspaceCustomFieldResponse,
 } from "@prood/contracts";
 import type {
   AttachmentId,
@@ -96,6 +101,7 @@ import type {
   TaskDependencyId,
   TaskPublicId,
   UserId,
+  WorkspaceCustomFieldId,
   WorkspaceId,
 } from "@prood/domain";
 import { apiRequest, type ApiCallResult } from "./api.js";
@@ -215,6 +221,64 @@ export const setTaskCustomFieldValues = (
     `${taskPath(taskId)}/custom-fields`,
     "PUT",
     body,
+  );
+
+export const listWorkspaceCustomFields = (
+  workspaceId: WorkspaceId,
+  includeDeleted = false,
+) =>
+  apiRequest<WorkspaceCustomFieldListResponse>(
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/custom-fields${
+      includeDeleted ? "?includeDeleted=true" : ""
+    }`,
+  );
+
+export const createWorkspaceCustomField = (
+  workspaceId: WorkspaceId,
+  body: CreateWorkspaceCustomFieldRequest,
+) =>
+  apiRequest<WorkspaceCustomFieldResponse>(
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/custom-fields`,
+    "POST",
+    body,
+  );
+
+export const updateWorkspaceCustomField = (
+  workspaceId: WorkspaceId,
+  libraryFieldId: WorkspaceCustomFieldId,
+  body: UpdateWorkspaceCustomFieldRequest,
+) =>
+  apiRequest<WorkspaceCustomFieldResponse>(
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/custom-fields/${encodeURIComponent(libraryFieldId)}`,
+    "PATCH",
+    body,
+  );
+
+export const deleteWorkspaceCustomField = (
+  workspaceId: WorkspaceId,
+  libraryFieldId: WorkspaceCustomFieldId,
+  opts?: { expectedVersion?: number; unlinkProjects?: boolean },
+) => {
+  const params = new URLSearchParams();
+  if (opts?.expectedVersion !== undefined) {
+    params.set("expectedVersion", String(opts.expectedVersion));
+  }
+  if (opts?.unlinkProjects) {
+    params.set("unlinkProjects", "true");
+  }
+  const qs = params.toString();
+  return apiRequest<WorkspaceCustomFieldResponse>(
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/custom-fields/${encodeURIComponent(libraryFieldId)}${qs ? `?${qs}` : ""}`,
+    "DELETE",
+  );
+};
+
+export const getWorkspaceCustomFieldImpact = (
+  workspaceId: WorkspaceId,
+  libraryFieldId: WorkspaceCustomFieldId,
+) =>
+  apiRequest<WorkspaceCustomFieldImpactResponse>(
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/custom-fields/${encodeURIComponent(libraryFieldId)}/impact`,
   );
 
 export const createProjectSection = (

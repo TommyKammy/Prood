@@ -5,6 +5,7 @@ import {
   createDefaultDashboardLayout,
   type DashboardAssigneeBreakdownItemDto,
   type DashboardCompletionBreakdownItemDto,
+  type DashboardCustomFieldSummaryDto,
   type DashboardDueBucketBreakdownItemDto,
   type DashboardLayoutDto,
   type DashboardLayoutResponse,
@@ -16,9 +17,12 @@ import {
 import {
   DEFAULT_WORKSPACE_TIMEZONE,
   TASK_DUE_BUCKETS,
+  aggregateCategoricalFieldValues,
+  aggregateNumericFieldValues,
   canReadProject,
   resolveTaskFilter,
   type AuditActorContext,
+  type CustomFieldValue,
   type ProjectId,
   type ResolvedTaskFilter,
   type StatusId,
@@ -27,6 +31,7 @@ import {
 } from "@prood/domain";
 import {
   evaluateProjectAuthzInTx,
+  hydrateTasksCustomFieldsInTx,
   resolveActorProjectRole,
   type AuthorizationEvaluatorPort,
   type Clock,
@@ -269,6 +274,80 @@ export function createDashboardUseCases(deps: DashboardUseCaseDeps) {
           filter: { ...baseFilter, includeUnassigned: true },
         });
 
+        const activeCustomFields = (
+          await repos.customFields.listDefinitionsByProject(project.id)
+        ).filter(
+          (f) =>
+            f.deletedAt === null &&
+            (f.fieldType === "number" ||
+              f.fieldType === "single_select" ||
+              f.fieldType === "multi_select" ||
+              f.fieldType === "boolean"),
+        );
+        const customFieldSummaries: DashboardCustomFieldSummaryDto[] = [];
+        if (activeCustomFields.length > 0) {
+          const allProjectTasks = await repos.tasks.listFilteredByProject(
+            project.id,
+            filter,
+          );
+          const hydrated = await hydrateTasksCustomFieldsInTx(
+            repos,
+            allProjectTasks.map((t) => ({ id: t.id, effectiveProjectId: project.id })),
+          );
+          for (const def of activeCustomFields) {
+            const vals: (CustomFieldValue | null | undefined)[] = allProjectTasks.map(
+              (t) => hydrated.get(t.id)?.[def.id],
+            );
+            if (def.fieldType === "number") {
+              const agg = aggregateNumericFieldValues(
+                vals.map((v) => (typeof v === "number" ? v : null)),
+              );
+              customFieldSummaries.push({
+                fieldId: def.id,
+                libraryFieldId: def.libraryFieldId ?? null,
+                name: def.name,
+                fieldType: def.fieldType,
+                unit: def.unit ?? null,
+                populatedCount: agg.populatedCount,
+                emptyCount: agg.emptyCount,
+                totalCount: agg.totalCount,
+                numeric: {
+                  sum: agg.sum,
+                  avg: agg.avg,
+                  min: agg.min,
+                  max: agg.max,
+                },
+              });
+            } else if (
+              def.fieldType === "single_select" ||
+              def.fieldType === "multi_select" ||
+              def.fieldType === "boolean"
+            ) {
+              const agg = aggregateCategoricalFieldValues({
+                fieldType: def.fieldType,
+                values: vals,
+                options: def.options,
+              });
+              customFieldSummaries.push({
+                fieldId: def.id,
+                libraryFieldId: def.libraryFieldId ?? null,
+                name: def.name,
+                fieldType: def.fieldType,
+                unit: null,
+                populatedCount: agg.populatedCount,
+                emptyCount: agg.emptyCount,
+                totalCount: agg.totalCount,
+                buckets: agg.buckets.map((b) => ({
+                  key: b.key,
+                  label: b.label,
+                  count: b.count,
+                  cfFilter: `${def.id}:${b.key}`,
+                })),
+              });
+            }
+          }
+        }
+
         const summary: ProjectDashboardSummaryDto = {
           projectId: project.id,
           workspaceId: project.workspaceId,
@@ -282,6 +361,7 @@ export function createDashboardUseCases(deps: DashboardUseCaseDeps) {
           byDueBucket,
           byCompletion,
           byAssignee,
+          ...(customFieldSummaries.length > 0 ? { customFieldSummaries } : {}),
         };
         return {
           ok: true,

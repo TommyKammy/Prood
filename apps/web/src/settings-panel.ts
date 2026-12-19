@@ -22,7 +22,10 @@ import {
 } from "@prood/domain";
 import { renderAdminSettingsSection } from "./admin-settings-section.js";
 import { renderApprovalDelegationsSection } from "./approval-delegations-section.js";
-import { renderCustomFieldsSettingsSection } from "./custom-fields-settings-section.js";
+import {
+  renderCustomFieldsSettingsSection,
+  renderWorkspaceCustomFieldsSection,
+} from "./custom-fields-settings-section.js";
 import { alertBanner, el, fieldGroup } from "./dom.js";
 import type { I18nInstance } from "./i18n/messages.js";
 import { createNavIcon, type NavIconName } from "./nav-icons.js";
@@ -615,7 +618,17 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
         text: opts.project ? message : t("settings.projectSelectPrompt"),
       }));
     }
-    return layout();
+    return layout(
+      opts.workspaceId
+        ? () =>
+            renderWorkspaceCustomFieldsSection({
+              workspaceId: opts.workspaceId!,
+              workspaceRole: opts.workspaceRole,
+              i18n: opts.i18n,
+              onChanged: () => opts.onCustomFieldsChanged?.(),
+            })
+        : undefined,
+    );
   }
 
   const devInfo = opts.devSettings;
@@ -1045,14 +1058,30 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
 
 
   const project = opts.project;
-  return layout(() => renderCustomFieldsSettingsSection({
-    project,
-    ...(opts.userId ? { userId: opts.userId } : {}),
-    i18n: opts.i18n,
-    canManage:
-      canManage &&
-      project.archivedAt == null &&
-      project.deletedAt == null,
-    onChanged: opts.onCustomFieldsChanged,
-  }));
+  return layout(() => {
+    const wrap = el("div", { cls: "prood-stack" });
+    wrap.append(
+      renderCustomFieldsSettingsSection({
+        project,
+        ...(opts.userId ? { userId: opts.userId } : {}),
+        i18n: opts.i18n,
+        canManage:
+          canManage &&
+          project.archivedAt == null &&
+          project.deletedAt == null,
+        onChanged: opts.onCustomFieldsChanged,
+      }),
+    );
+    if (opts.workspaceId) {
+      wrap.append(
+        renderWorkspaceCustomFieldsSection({
+          workspaceId: opts.workspaceId,
+          workspaceRole: opts.workspaceRole,
+          i18n: opts.i18n,
+          onChanged: () => opts.onCustomFieldsChanged?.(),
+        }),
+      );
+    }
+    return wrap;
+  });
 }

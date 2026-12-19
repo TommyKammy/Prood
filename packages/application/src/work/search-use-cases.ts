@@ -13,12 +13,17 @@ import {
   isTaskCompleted,
   isTaskDueFilter,
   matchesTaskDueFilter,
+  matchesCustomFieldSearchClauses,
+  validateCustomFieldSearchClauses,
   canReadProject,
   formatIssueKey,
   isValidEntityId,
   normalizeSearchText,
   parseIssueKey,
   type AuditActorContext,
+  type CustomFieldId,
+  type CustomFieldSearchClause,
+  type CustomFieldValue,
   type NoteId,
   type ProjectId,
   type ProjectRole,
@@ -33,6 +38,7 @@ import type {
   TransactionRepositories,
 } from "../persistence.js";
 import {
+  hydrateTasksCustomFieldsInTx,
   resolveActorProjectRole,
   resolveTaskEffectiveProject,
 } from "../work-helpers.js";
@@ -211,6 +217,7 @@ export function createSearchUseCases(runtime: WorkRuntime) {
         assignee?: string;
         completion?: string;
         due?: string;
+        cfFilters?: unknown;
       },
     ): Promise<WorkUseCaseResult<WorkspaceSearchResponse>> {
       if (!actor.userId) {
@@ -228,13 +235,18 @@ export function createSearchUseCases(runtime: WorkRuntime) {
           : DEFAULT_SEARCH_LIMIT;
       const size = Math.min(Math.max(rawLimit, 1), MAX_SEARCH_LIMIT);
       const { offset = 0, assignee, completion, due } = input;
+      const cfValidation = validateCustomFieldSearchClauses(input.cfFilters);
+      if (!cfValidation.ok) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const cfClauses: CustomFieldSearchClause[] = cfValidation.clauses;
       if (!Number.isSafeInteger(offset) || offset < 0 ||
           (assignee && assignee !== "me" && assignee !== "none" && !isValidEntityId("usr", assignee)) ||
           (completion && completion !== "completed" && completion !== "incomplete") ||
           (due && !isTaskDueFilter(due))) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
-      const taskOnly = Boolean(assignee || completion || due);
+      const taskOnly = Boolean(assignee || completion || due || cfClauses.length > 0);
       const limit = offset + size + 1;
 
       let types: WorkspaceSearchEntityType[];
@@ -343,15 +355,37 @@ export function createSearchUseCases(runtime: WorkRuntime) {
         const settings = due ? await repos.workspaceSettings.findByWorkspaceId(workspaceId) : null;
         const today = due ? formatDateInTimezone(deps.clock.now(), settings?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE) : "";
         const doneStatuses = new Map<ProjectId, Set<string>>();
+        const cfDefsByProject = new Map<
+          ProjectId,
+          import("../persistence.js").CustomFieldDefinitionRecord[]
+        >();
+        if (cfClauses.length > 0 && searchableProjectIds.length > 0) {
+          const allProjectDefs = repos.customFields.listDefinitionsByProjectIds
+            ? await repos.customFields.listDefinitionsByProjectIds(searchableProjectIds)
+            : [];
+          for (const d of allProjectDefs) {
+            if (d.deletedAt !== null) continue;
+            const arr = cfDefsByProject.get(d.projectId);
+            if (arr) arr.push(d);
+            else cfDefsByProject.set(d.projectId, [d]);
+          }
+        }
         const resolveTaskItem = async (
           task: TaskRecord,
+          preResolved?: {
+            effective?: Awaited<ReturnType<typeof resolveTaskEffectiveProject>>;
+            cfMap?: Map<TaskPublicId, Record<CustomFieldId, CustomFieldValue>>;
+          },
         ): Promise<WorkspaceSearchItemDto | null> => {
           if (workspaceRootOnly) {
             return null;
           }
           if (assignee && task.assigneeId !== (assignee === "none" ? null : assignee === "me" ? actor.userId : assignee)) return null;
           if (isTaskDueFilter(due) && !matchesTaskDueFilter(task.dueOn, today, due)) return null;
-          const effective = await resolveTaskEffectiveProject(repos, task);
+          const effective =
+            preResolved && "effective" in preResolved
+              ? preResolved.effective
+              : await resolveTaskEffectiveProject(repos, task);
           const entry = effective
             ? allowedProjectMap.get(effective.project.id)
             : undefined;
@@ -360,6 +394,33 @@ export function createSearchUseCases(runtime: WorkRuntime) {
           }
           if (scope && !scope.includes(task.id, entry.project.id)) {
             return null;
+          }
+          if (cfClauses.length > 0) {
+            let defs = cfDefsByProject.get(entry.project.id);
+            if (!defs) {
+              defs = (
+                await repos.customFields.listDefinitionsByProject(entry.project.id)
+              ).filter((d) => d.deletedAt === null);
+              cfDefsByProject.set(entry.project.id, defs);
+            }
+            const taskCfVals = preResolved?.cfMap
+              ? (preResolved.cfMap.get(task.id) ?? {})
+              : ((await hydrateTasksCustomFieldsInTx(repos, [
+                  { id: task.id, effectiveProjectId: entry.project.id },
+                ])).get(task.id) ?? {});
+            if (
+              !matchesCustomFieldSearchClauses(
+                taskCfVals,
+                defs.map((d) => ({
+                  id: d.id,
+                  libraryFieldId: d.libraryFieldId ?? null,
+                  fieldType: d.fieldType,
+                })),
+                cfClauses,
+              )
+            ) {
+              return null;
+            }
           }
           if (completion) {
             const id = entry.project.id;
@@ -501,6 +562,34 @@ export function createSearchUseCases(runtime: WorkRuntime) {
             ).map(task => task.id) : [];
             const details = detailIds.length
               ? await repos.tasks.searchDetailMatches(workspaceId, detailIds, trimmedQuery) : [];
+            // Batch-hydrate custom fields once per page when cfFilters are active.
+            const effectiveByTask = new Map<
+              TaskPublicId,
+              Awaited<ReturnType<typeof resolveTaskEffectiveProject>>
+            >();
+            let pageCfMap:
+              | Map<TaskPublicId, Record<CustomFieldId, CustomFieldValue>>
+              | undefined;
+            if (cfClauses.length > 0) {
+              const hydrateTargets: Array<{
+                id: TaskPublicId;
+                effectiveProjectId: ProjectId;
+              }> = [];
+              for (const task of tasks) {
+                const eff = await resolveTaskEffectiveProject(repos, task);
+                effectiveByTask.set(task.id, eff);
+                if (eff && allowedProjectMap.has(eff.project.id)) {
+                  hydrateTargets.push({
+                    id: task.id,
+                    effectiveProjectId: eff.project.id,
+                  });
+                }
+              }
+              pageCfMap =
+                hydrateTargets.length > 0
+                  ? await hydrateTasksCustomFieldsInTx(repos, hydrateTargets)
+                  : new Map();
+            }
             for (const task of tasks) {
               if (visibleTextTasks >= limit) break;
               const matchField = classifyTextMatch(
@@ -508,7 +597,12 @@ export function createSearchUseCases(runtime: WorkRuntime) {
                 normalizeSearchText(task.description),
                 queryNorm,
               );
-              const item = await resolveTaskItem(task);
+              const item = await resolveTaskItem(
+                task,
+                pageCfMap
+                  ? { effective: effectiveByTask.get(task.id), cfMap: pageCfMap }
+                  : undefined,
+              );
               if (item) {
                 if (!matchField) {
                   const hit = details.find(row => row.taskId === task.id &&

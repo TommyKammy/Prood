@@ -784,6 +784,17 @@ describe("@prood/server Web-Standard app", () => {
             deleteTaskFieldValue: async () => undefined,
             deleteAllValuesForTask: async () => undefined,
             deleteOptionValuesForRemovedOptions: async () => undefined,
+            listWorkspaceLibrary: async () => [],
+            findWorkspaceLibraryById: async () => null,
+            createWorkspaceLibrary: async () => {
+              throw new Error("not implemented");
+            },
+            updateWorkspaceLibrary: async () => ({ kind: "not_found" }),
+            softDeleteWorkspaceLibrary: async () => ({ kind: "not_found" }),
+            listProjectLinksByLibraryFieldId: async () => [],
+            unlinkProjectDefinitionsByLibraryFieldId: async () => 0,
+            syncProjectDefinitionsFromLibrary: async () => 0,
+            countValuesByFieldId: async () => 0,
           },
           portfolios: {
             listPortfoliosByWorkspace: async () => [],
