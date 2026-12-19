@@ -84,6 +84,7 @@ export * from "./notes.js";
 export * from "./portfolio-insights.js";
 export * from "./investment-workflow.js";
 export * from "./portfolios.js";
+export * from "./project-overview.js";
 export * from "./profile.js";
 export * from "./search.js";
 export * from "./timeline.js";

@@ -27,6 +27,7 @@ export const TASK_KIND_SET = new Set(["task", "milestone"]);
 export const PROJECT_VIEW_SET = new Set<ShellView>([
   "list",
   "board",
+  "overview",
   "timeline",
   "calendar",
   "dashboard",
@@ -38,6 +39,7 @@ export const PROJECT_VIEW_SET = new Set<ShellView>([
 export const HEADER_NAV_VIEWS: readonly ShellView[] = [
   "list",
   "board",
+  "overview",
   "timeline",
   "calendar",
   "dashboard",
@@ -75,6 +77,7 @@ export const isScheduleView = (
 export const isTaskPaneView = (view: ShellView): boolean =>
   view === "list" ||
   view === "board" ||
+  view === "overview" ||
   view === "home" ||
   view === "my-tasks" ||
   view === "inbox" ||

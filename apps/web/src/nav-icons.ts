@@ -23,6 +23,7 @@ export type NavIconName =
   | "plus"
   | "list"
   | "board"
+  | "overview"
   | "timeline"
   | "calendar"
   | "dashboard"
@@ -92,6 +93,12 @@ const ICON_PATHS: Record<NavIconName, readonly string[]> = {
   plus: ["M8 3.2v9.6", "M3.2 8h9.6"],
   list: ["M3 4h10", "M3 8h10", "M3 12h10"],
   board: ["M2.8 3h2.8v10H2.8z", "M6.6 3h2.8v6.5H6.6z", "M10.4 3h2.8v8.5h-2.8z"],
+  overview: [
+    "M2.8 3h10.4v10H2.8z",
+    "M5.2 6h5.6",
+    "M5.2 8.5h5.6",
+    "M5.2 11h3.4",
+  ],
   timeline: ["M2.5 4.5h6.5", "M5.5 8h7.5", "M4 11.5h6"],
   calendar: [
     "M2.8 4h10.4v9H2.8z",

@@ -24,6 +24,7 @@ export * from "./locale.js";
 export * from "./notifications.js";
 export * from "./profile.js";
 export * from "./project-lifecycle.js";
+export * from "./project-overview.js";
 export * from "./project-sections.js";
 export * from "./recurrence.js";
 export * from "./schedule.js";

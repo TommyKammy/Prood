@@ -302,6 +302,12 @@ export class ProjectHeader {
     });
   }
 
+  openShareDialog(returnFocusTo: HTMLElement | null = null): void {
+    const opts = this.current;
+    if (!opts) return;
+    this.openShare(opts, returnFocusTo);
+  }
+
   private openShare(opts: HeaderOptions, returnFocusTo: HTMLElement | null): void {
     if (this.shareDialog?.isOpen() || this.shareLoading || this.current !== opts) return;
     this.shareLoading = true;

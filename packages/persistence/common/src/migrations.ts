@@ -470,3 +470,16 @@ export const taskBookmarkMigration: MigrationDefinition = {
     "CREATE INDEX task_timeline_bookmarks_task ON task_timeline_bookmarks(task_id)",
   ],
 };
+
+export const projectOverviewsMigration: MigrationDefinition = {
+  version: 60,
+  name: "0060_project_overviews",
+  statements: [
+    `CREATE TABLE project_overviews (
+      project_id TEXT NOT NULL PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+      revision INTEGER NOT NULL CHECK (revision > 0),
+      content_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`,
+  ],
+};

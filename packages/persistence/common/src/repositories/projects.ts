@@ -11,6 +11,8 @@ import type {
   CreateProjectViewTabInput,
   DeleteProjectViewTabResult,
   ProjectMembershipRecord,
+  ProjectOverviewContentRecord,
+  ProjectOverviewRecord,
   ProjectRecord,
   ProjectRepository,
   ProjectSectionRecord,
@@ -265,6 +267,65 @@ function toProjectViewTabRecord(
 export function createProjectRepositories(ctx: KyselyRepoContext) {
   const { executor, mapError, assertActive, driver } = ctx;
   const projects: ProjectRepository = {
+    async readOverview(projectId: ProjectId): Promise<ProjectOverviewRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("project_overviews")
+            .selectAll()
+            .where("project_id", "=", projectId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (!row) return null;
+      return {
+        projectId: row.project_id as ProjectId,
+        revision: row.revision,
+        content: JSON.parse(row.content_json) as ProjectOverviewContentRecord,
+        updatedAt: row.updated_at,
+      };
+    },
+
+    async saveOverview(input): Promise<ProjectOverviewRecord | null> {
+      const json = JSON.stringify(input.content);
+      const row = await runQuery(
+        () =>
+          input.expectedRevision === 0
+            ? executor
+                .insertInto("project_overviews")
+                .values({
+                  project_id: input.projectId,
+                  revision: 1,
+                  content_json: json,
+                  updated_at: input.updatedAt,
+                })
+                .onConflict((oc) => oc.column("project_id").doNothing())
+                .returningAll()
+                .executeTakeFirst()
+            : executor
+                .updateTable("project_overviews")
+                .set({
+                  revision: input.expectedRevision + 1,
+                  content_json: json,
+                  updated_at: input.updatedAt,
+                })
+                .where("project_id", "=", input.projectId)
+                .where("revision", "=", input.expectedRevision)
+                .returningAll()
+                .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (!row) return null;
+      return {
+        projectId: row.project_id as ProjectId,
+        revision: row.revision,
+        content: JSON.parse(row.content_json) as ProjectOverviewContentRecord,
+        updatedAt: row.updated_at,
+      };
+    },
+
     async listSidebarOrder(workspaceId, userId) {
       // Upgrade tests can read a pre-v45 database before finishing migrations.
       if (ctx.schemaCapabilities?.hasSidebarProjectOrder === false) return [];

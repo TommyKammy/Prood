@@ -15,6 +15,7 @@ export const shellJaMessages = {
   "nav.portfolios": "ポートフォリオ",
   "nav.list": "一覧",
   "nav.board": "ボード",
+  "nav.overview": "概要",
   "nav.timeline": "タイムライン",
   "nav.calendar": "カレンダー",
   "nav.dashboard": "ダッシュボード",

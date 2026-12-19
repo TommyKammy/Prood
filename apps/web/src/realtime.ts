@@ -480,6 +480,7 @@ function dispatchDashboardRefresh(): void {
     const EventCtor = window.Event ?? Event;
     window.dispatchEvent(new EventCtor("prood:dashboard-refresh"));
     window.dispatchEvent(new EventCtor("prood:knowledge-refresh"));
+    window.dispatchEvent(new EventCtor("prood:overview-refresh"));
   }
 }
 
@@ -660,6 +661,9 @@ export function createShellRealtimeController(
         ev.eventType === "user_capacity.updated"
       ) {
         dispatchPortfoliosRefresh();
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new (window.Event ?? Event)("prood:overview-refresh"));
+        }
         return;
       }
       if (

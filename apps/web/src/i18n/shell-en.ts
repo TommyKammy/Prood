@@ -14,6 +14,7 @@ export const shellEnMessages = {
   "nav.portfolios": "Portfolios",
   "nav.list": "List",
   "nav.board": "Board",
+  "nav.overview": "Overview",
   "nav.timeline": "Timeline",
   "nav.calendar": "Calendar",
   "nav.dashboard": "Dashboard",

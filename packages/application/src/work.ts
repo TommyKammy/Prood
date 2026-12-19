@@ -1,3 +1,4 @@
+import { createOverviewUseCases } from "./work/overview-use-cases.js";
 import { createPlanningUseCases } from "./work/planning.js";
 import { createAdminUseCases } from "./work/admin-use-cases.js";
 import { createAutomationUseCases } from "./work/automation-use-cases.js";
@@ -99,6 +100,7 @@ export function createWorkUseCases(deps: WorkUseCaseDeps) {
     ...createUserNavigationUseCases(runtime),
     ...createCustomFieldUseCases(runtime),
     ...createPortfolioUseCases(runtime),
+    ...createOverviewUseCases(runtime),
     ...createPlanningUseCases(runtime, createTaskInTx),
     ...createProfileUseCases(runtime),
     ...createDevFlowUseCases(

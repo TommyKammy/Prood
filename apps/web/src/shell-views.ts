@@ -6,6 +6,7 @@ export const SHELL_VIEWS = [
   "portfolios",
   "list",
   "board",
+  "overview",
   "timeline",
   "calendar",
   "dashboard",
