@@ -2395,6 +2395,7 @@ export const viewsJaMessages = {
   "overview.portfoliosTitle": "関連ポートフォリオ・投資計画",
   "overview.portfoliosEmpty": "紐付いているポートフォリオはありません。",
   "overview.openPortfolio": "ポートフォリオを開く",
+  "overview.portfolioArchived": "アーカイブ済み",
   "overview.invApprovedLabel": "承認済み計画",
   "overview.invCurrentLabel": "現在見込み",
   "overview.invQuarter": "四半期: {quarter}（{stage}）",

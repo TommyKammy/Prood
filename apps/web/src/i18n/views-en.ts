@@ -2402,6 +2402,7 @@ export const viewsEnMessages = {
   "overview.portfoliosTitle": "Related portfolios & investments",
   "overview.portfoliosEmpty": "Not linked to any portfolio yet.",
   "overview.openPortfolio": "Open portfolio",
+  "overview.portfolioArchived": "Archived",
   "overview.invApprovedLabel": "Approved plan",
   "overview.invCurrentLabel": "Current outlook",
   "overview.invQuarter": "Quarter: {quarter} ({stage})",

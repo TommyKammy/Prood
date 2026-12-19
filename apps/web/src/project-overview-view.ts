@@ -188,6 +188,7 @@ export function renderProjectOverviewView(
     | Array<{ taskId: TaskPublicId; section: "progress" | "concerns" | "next" }>
     | undefined = undefined;
   let composerError = "";
+  let composerConflict = false;
   let composerNotice = "";
   let composerSaving = false;
 
@@ -425,6 +426,7 @@ export function renderProjectOverviewView(
     composerOpen = true;
     composerLoading = true;
     composerError = "";
+    composerConflict = false;
     composerNotice = "";
     render();
     const res = await apiRequest<PlanningResponse>(
@@ -476,6 +478,7 @@ export function renderProjectOverviewView(
     const ctxGen = contextGen;
     composerSaving = true;
     composerError = "";
+    composerConflict = false;
     composerNotice = "";
     render();
     const res = await apiRequest<PlanningResponse>(
@@ -503,8 +506,12 @@ export function renderProjectOverviewView(
     }
     composerSaving = false;
     if (!res.ok) {
-      composerError =
-        res.status === 409 ? t("overview.conflict") : t("overview.saveError");
+      if (res.status === 409) {
+        composerConflict = true;
+        composerError = "";
+      } else {
+        composerError = t("overview.saveError");
+      }
       render();
       return;
     }
@@ -1176,23 +1183,34 @@ export function renderProjectOverviewView(
             attrs: { "data-overview-goal-add": true },
             on: {
               click: () => {
-                const title = goalTitleDraft.trim();
+                const submittedTitle = goalTitleDraft;
+                const submittedDetail = goalDetailDraft;
+                const title = submittedTitle.trim();
                 if (!title) return;
+                const targetProjectId = project.id;
+                const ctxGen = contextGen;
                 const next = [
                   ...ov.goals,
                   {
                     id: makeItemId("gol"),
                     title,
-                    detail: goalDetailDraft.trim(),
+                    detail: submittedDetail.trim(),
                     achieved: false,
                   },
                 ];
                 void saveOverviewContent({ goals: next }).then((ok) => {
-                  if (ok) {
-                    goalTitleDraft = "";
-                    goalDetailDraft = "";
-                    render();
+                  if (
+                    !ok ||
+                    destroyed ||
+                    typeof document === "undefined" ||
+                    ctxGen !== contextGen ||
+                    project.id !== targetProjectId
+                  ) {
+                    return;
                   }
+                  if (goalTitleDraft === submittedTitle) goalTitleDraft = "";
+                  if (goalDetailDraft === submittedDetail) goalDetailDraft = "";
+                  render();
                 });
               },
             },
@@ -1332,23 +1350,38 @@ export function renderProjectOverviewView(
             attrs: { "data-overview-criterion-add": true },
             on: {
               click: () => {
-                const text = criterionTextDraft.trim();
+                const submittedText = criterionTextDraft;
+                const submittedTarget = criterionTargetDraft;
+                const text = submittedText.trim();
                 if (!text) return;
+                const targetProjectId = project.id;
+                const ctxGen = contextGen;
                 const next = [
                   ...ov.successCriteria,
                   {
                     id: makeItemId("crt"),
                     text,
-                    target: criterionTargetDraft.trim(),
+                    target: submittedTarget.trim(),
                     met: false,
                   },
                 ];
                 void saveOverviewContent({ successCriteria: next }).then((ok) => {
-                  if (ok) {
-                    criterionTextDraft = "";
-                    criterionTargetDraft = "";
-                    render();
+                  if (
+                    !ok ||
+                    destroyed ||
+                    typeof document === "undefined" ||
+                    ctxGen !== contextGen ||
+                    project.id !== targetProjectId
+                  ) {
+                    return;
                   }
+                  if (criterionTextDraft === submittedText) {
+                    criterionTextDraft = "";
+                  }
+                  if (criterionTargetDraft === submittedTarget) {
+                    criterionTargetDraft = "";
+                  }
+                  render();
                 });
               },
             },
@@ -1598,6 +1631,51 @@ export function renderProjectOverviewView(
         cls: "prood-overview-composer",
         attrs: { "data-overview-update-composer": true },
       });
+      if (composerConflict) {
+        box.append(
+          el(
+            "div",
+            {
+              cls: "prood-overview-conflict-banner",
+              attrs: { role: "alert", "data-overview-update-conflict": true },
+            },
+            el("span", { text: t("overview.conflict") }),
+            el("button", {
+              type: "button",
+              cls: "prood-btn-secondary prood-btn-compact",
+              text: t("overview.reloadKeepDraft"),
+              attrs: { "data-overview-update-reload": true },
+              on: {
+                click: () => {
+                  const targetProjectId = project.id;
+                  const ctxGen = contextGen;
+                  void apiRequest<PlanningResponse>(
+                    `/api/v1/projects/${targetProjectId}/planning`,
+                  ).then((res) => {
+                    if (
+                      destroyed ||
+                      typeof document === "undefined" ||
+                      ctxGen !== contextGen ||
+                      project.id !== targetProjectId
+                    ) {
+                      return;
+                    }
+                    if (!res.ok || !res.data.editor) {
+                      composerError = t("overview.loadError");
+                      render();
+                      return;
+                    }
+                    composerRevision = res.data.editor.reportRevision;
+                    composerConflict = false;
+                    composerError = "";
+                    render();
+                  });
+                },
+              },
+            }),
+          ),
+        );
+      }
       if (composerError) {
         box.append(
           el("div", {
@@ -1685,6 +1763,7 @@ export function renderProjectOverviewView(
                 click: () => {
                   composerOpen = false;
                   composerError = "";
+                  composerConflict = false;
                   render();
                 },
               },
@@ -2029,13 +2108,17 @@ export function renderProjectOverviewView(
             attrs: { "data-overview-link-add": true },
             on: {
               click: () => {
-                const title = linkTitleDraft.trim();
-                const url = linkUrlDraft.trim();
+                const submittedTitle = linkTitleDraft;
+                const submittedUrl = linkUrlDraft;
+                const title = submittedTitle.trim();
+                const url = submittedUrl.trim();
                 if (!title || !isSafeExternalHttpUrl(url)) {
                   linkError = t("overview.linkInvalidUrl");
                   render();
                   return;
                 }
+                const targetProjectId = project.id;
+                const ctxGen = contextGen;
                 const next: ProjectOverviewResourceInput[] = [
                   ...toResourceInputs(ov),
                   {
@@ -2047,12 +2130,19 @@ export function renderProjectOverviewView(
                   },
                 ];
                 void saveOverviewContent({ resources: next }).then((ok) => {
-                  if (ok) {
-                    linkTitleDraft = "";
-                    linkUrlDraft = "";
-                    linkError = "";
-                    render();
+                  if (
+                    !ok ||
+                    destroyed ||
+                    typeof document === "undefined" ||
+                    ctxGen !== contextGen ||
+                    project.id !== targetProjectId
+                  ) {
+                    return;
                   }
+                  if (linkTitleDraft === submittedTitle) linkTitleDraft = "";
+                  if (linkUrlDraft === submittedUrl) linkUrlDraft = "";
+                  linkError = "";
+                  render();
                 });
               },
             },
@@ -2111,10 +2201,13 @@ export function renderProjectOverviewView(
               attrs: { "data-overview-note-add": true },
               on: {
                 click: () => {
+                  const submittedNoteId = selectedNoteId;
                   const chosen = linkableNotes.find(
-                    (n) => n.id === selectedNoteId,
+                    (n) => n.id === submittedNoteId,
                   );
                   if (!chosen) return;
+                  const targetProjectId = project.id;
+                  const ctxGen = contextGen;
                   const next: ProjectOverviewResourceInput[] = [
                     ...toResourceInputs(ov),
                     {
@@ -2126,10 +2219,17 @@ export function renderProjectOverviewView(
                     },
                   ];
                   void saveOverviewContent({ resources: next }).then((ok) => {
-                    if (ok) {
-                      selectedNoteId = "";
-                      render();
+                    if (
+                      !ok ||
+                      destroyed ||
+                      typeof document === "undefined" ||
+                      ctxGen !== contextGen ||
+                      project.id !== targetProjectId
+                    ) {
+                      return;
                     }
+                    if (selectedNoteId === submittedNoteId) selectedNoteId = "";
+                    render();
                   });
                 },
               },
@@ -2255,20 +2355,35 @@ export function renderProjectOverviewView(
       const main = el(
         "div",
         { cls: "prood-overview-row-main" },
-        el(
-          "button",
-          {
-            type: "button",
-            cls: "prood-overview-link-btn",
-            attrs: { "data-overview-portfolio-open": p.id },
-            on: { click: () => opts.onOpenPortfolio(p.id) },
-          },
-          el("span", {
-            cls: "prood-overview-portfolio-dot",
-            attrs: { style: `background: ${portfolioColorVar(p.color)}` },
-          }),
-          p.name,
-        ),
+        p.archivedAt
+          ? el(
+              "div",
+              { cls: "prood-overview-reasons" },
+              el("span", {
+                cls: "prood-overview-portfolio-dot",
+                attrs: { style: `background: ${portfolioColorVar(p.color)}` },
+              }),
+              el("span", { text: p.name }),
+              el("span", {
+                cls: "prood-overview-badge",
+                attrs: { "data-overview-portfolio-archived": p.id },
+                text: t("overview.portfolioArchived"),
+              }),
+            )
+          : el(
+              "button",
+              {
+                type: "button",
+                cls: "prood-overview-link-btn",
+                attrs: { "data-overview-portfolio-open": p.id },
+                on: { click: () => opts.onOpenPortfolio(p.id) },
+              },
+              el("span", {
+                cls: "prood-overview-portfolio-dot",
+                attrs: { style: `background: ${portfolioColorVar(p.color)}` },
+              }),
+              p.name,
+            ),
       );
       for (const inv of p.investments) {
         main.append(renderInvestmentSummary(inv));
@@ -2488,6 +2603,7 @@ export function renderProjectOverviewView(
         composerOpen = false;
         composerLoading = false;
         composerSaving = false;
+        composerConflict = false;
         composerHighlights = undefined;
         void fetchOverview(false);
       }

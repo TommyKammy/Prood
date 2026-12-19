@@ -153,23 +153,42 @@ export function createOverviewUseCases(runtime: WorkRuntime) {
     return deps.uow.runReadOnly ? deps.uow.runReadOnly(fn) : deps.uow.run(fn);
   }
 
-  async function canActorReadProject(
+  async function canActorReadAggregateProject(
     repos: TransactionRepositories,
     actor: AuditActorContext,
     project: ProjectRecord,
   ): Promise<boolean> {
     const ctx = await resolveActorProjectContext(repos, actor.userId, project);
     if (!ctx || !canReadProject(ctx.role)) return false;
-    return (
-      await evaluateProjectAuthz(repos, actor, project, {
-        resourceType: "project",
-        resourceId: project.id,
-        resourceVersion: project.version,
-        action: "read",
-        legacyAllowed: true,
-        preloadedContext: ctx.preloadedContext,
-      })
-    ).allowed;
+    const projAggregate = await evaluateProjectAuthz(repos, actor, project, {
+      resourceType: "project",
+      resourceId: project.id,
+      resourceVersion: project.version,
+      action: "aggregate",
+      legacyAllowed: true,
+      entryPoint: "aggregate",
+      preloadedContext: ctx.preloadedContext,
+    });
+    if (!projAggregate.allowed) return false;
+    const projRead = await evaluateProjectAuthz(repos, actor, project, {
+      resourceType: "project",
+      resourceId: project.id,
+      resourceVersion: project.version,
+      action: "read",
+      legacyAllowed: true,
+      preloadedContext: ctx.preloadedContext,
+    });
+    if (!projRead.allowed) return false;
+    const taskAggregate = await evaluateProjectAuthz(repos, actor, project, {
+      resourceType: "task",
+      resourceId: project.id,
+      resourceVersion: project.version,
+      action: "aggregate",
+      legacyAllowed: true,
+      entryPoint: "aggregate",
+      preloadedContext: ctx.preloadedContext,
+    });
+    return taskAggregate.allowed;
   }
 
   async function canActorReadNote(
@@ -617,7 +636,7 @@ export function createOverviewUseCases(runtime: WorkRuntime) {
         includeArchived: true,
       });
       for (const p of wsProjects) {
-        if (await canActorReadProject(repos, actor, p)) {
+        if (await canActorReadAggregateProject(repos, actor, p)) {
           set.add(p.id);
         }
       }
