@@ -9022,6 +9022,9 @@ button.prood-portfolios-kpi strong { color: var(--prood-accent); text-decoration
 }
 
 [data-timeline-color^="cf:"] .prood-timeline-bar[data-timeline-tone] {
+  --tl-fill: var(--tl-tone, var(--prood-accent));
+}
+[data-timeline-color^="cf:"] .prood-timeline-bar[data-timeline-tone]:not(.is-milestone) {
   background: var(--tl-tone, var(--prood-accent));
   border-color: var(--tl-tone, var(--prood-accent));
 }

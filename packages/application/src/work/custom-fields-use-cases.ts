@@ -2285,6 +2285,24 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
           reasonCode: null,
           payload: { libraryFieldId: existing.id, unlinkedCount: links.length },
         });
+        for (const link of links) {
+          await appendOutbox(repos, {
+            workspaceId,
+            projectId: link.projectId,
+            eventType: "project.custom_field.updated",
+            action: "project.custom_field.update",
+            outcome: "succeeded",
+            actor: params.actor,
+            targetType: "project",
+            targetId: link.id,
+            reasonCode: null,
+            payload: {
+              projectId: link.projectId,
+              fieldId: link.id,
+              libraryFieldId: existing.id,
+            },
+          });
+        }
         return {
           ok: true,
           data: {

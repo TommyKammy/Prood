@@ -631,6 +631,10 @@ export class SearchPaletteController {
             this.filter = choice.value;
             if (choice.value !== "task") {
               this.assignee.value = this.due.value = this.completion.value = "";
+              if (this.cfClauses.length > 0) {
+                this.cfClauses = [];
+                this.renderCfBuilder();
+              }
             }
             this.syncLabels();
             void this.executeSearch();
