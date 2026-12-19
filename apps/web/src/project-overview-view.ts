@@ -238,8 +238,10 @@ export function renderProjectOverviewView(
       loadError = "";
       render();
     }
-    const notesUrl = noteSearchQuery.trim()
-      ? `/api/v1/workspaces/${targetWorkspaceId}/notes?q=${encodeURIComponent(noteSearchQuery.trim())}&limit=50`
+    const capturedNoteSearchGen = noteSearchGen;
+    const capturedNoteQuery = noteSearchQuery.trim();
+    const notesUrl = capturedNoteQuery
+      ? `/api/v1/workspaces/${targetWorkspaceId}/notes?q=${encodeURIComponent(capturedNoteQuery)}&limit=50`
       : `/api/v1/workspaces/${targetWorkspaceId}/notes`;
     const [ovRes, memSnap, notesRes] = await Promise.all([
       apiRequest<ProjectOverviewResponse>(
@@ -265,7 +267,12 @@ export function renderProjectOverviewView(
     loadError = "";
     overview = ovRes.data.overview;
     if (memSnap) members = memSnap;
-    if (notesRes && notesRes.ok) {
+    if (
+      notesRes &&
+      notesRes.ok &&
+      capturedNoteSearchGen === noteSearchGen &&
+      capturedNoteQuery === noteSearchQuery.trim()
+    ) {
       availableNotes = notesRes.data.notes;
     }
     syncDraftsFromOverview(overview);

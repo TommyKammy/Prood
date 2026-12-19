@@ -1231,7 +1231,7 @@ export function createOverviewUseCases(runtime: WorkRuntime) {
             typeof item.description !== "string" ||
             item.description.length > MAX_OVERVIEW_ITEM_DETAIL ||
             typeof item.title !== "string" ||
-            item.title.length > MAX_OVERVIEW_ITEM_TITLE
+            Array.from(item.title).length > MAX_OVERVIEW_ITEM_TITLE
           ) {
             return fail(400, "VALIDATION_ERROR", "error.validation");
           }

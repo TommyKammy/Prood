@@ -707,4 +707,51 @@ describe("Phase 22 project overview contracts", () => {
     expect(afterRestore.data.overview.goals.some((g) => g.id === "g_arch")).toBe(true);
     expect(afterRestore.data.overview.resources.some((r) => r.noteId === note1Id)).toBe(true);
   });
+
+  it("validates resource titles by Unicode code points when linking notes", async () => {
+    const h = await setupHarness();
+    const emojiTitle = "🚀".repeat(150); // 150 code points, 300 UTF-16 code units
+    const overLimitTitle = "🚀".repeat(201); // 201 code points
+    const noteId = h.idGenerator.next("not");
+    await h.db.uow.run(async (repos) => {
+      await repos.notes.create({
+        id: noteId,
+        workspaceId: h.workspaceId,
+        projectId: h.project.id,
+        title: emojiTitle,
+        icon: null,
+        docJson: JSON.stringify({ type: "doc", content: [] }),
+        searchText: "rocket",
+        createdBy: h.adminId,
+        createdAt: h.nowIso,
+      });
+    });
+
+    const saved = await h.work.updateProjectOverview(h.admin, h.project.id, {
+      expectedRevision: 0,
+      startDate: null,
+      dueDate: null,
+      goals: [],
+      successCriteria: [],
+      resources: [
+        { id: "rn_emoji", kind: "note", title: emojiTitle, noteId, description: "" },
+      ],
+    });
+    expect(saved.ok).toBe(true);
+    if (!saved.ok) return;
+    expect(saved.data.overview.resources.find((r) => r.id === "rn_emoji")?.title).toBe(emojiTitle);
+
+    const rejected = await h.work.updateProjectOverview(h.admin, h.project.id, {
+      expectedRevision: saved.data.overview.revision,
+      startDate: null,
+      dueDate: null,
+      goals: [],
+      successCriteria: [],
+      resources: [
+        { id: "rn_over", kind: "note", title: overLimitTitle, noteId, description: "" },
+      ],
+    });
+    expect(rejected.ok).toBe(false);
+    if (!rejected.ok) expect(rejected.status).toBe(400);
+  });
 });
