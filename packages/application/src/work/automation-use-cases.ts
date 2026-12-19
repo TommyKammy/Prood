@@ -29,21 +29,26 @@ import {
 } from "../draflow-publication.js";
 import {
   addIsoDays,
+  analyzeAutomationRuleConflicts,
   areCustomFieldValuesEqual,
   canManageProject,
   canReadProject,
   canWriteProjectTasks,
+  inspectDraflowRuleCapabilities,
   isRelativeDateActionValue,
   isValidEntityId,
   normalizeSearchText,
   validateConditionGroupAgainstFields,
   validateCustomFieldValue,
   type AuditActorContext,
+  type AutomationConflictWarning,
   type CustomFieldActionValue,
   type CustomFieldConditionTraceEntry,
   type CustomFieldId,
   type CustomFieldValue,
+  type DraflowRuleCapabilities,
   type ProjectId,
+  type SectionId,
   type StatusId,
   type TaskPublicId,
   type UserId,
@@ -128,6 +133,8 @@ export function createAutomationUseCases(
     trackedUow,
     appendOutbox,
     collectProjectTasksInTx,
+    collectSameProjectDescendantsInTx,
+    propagateSectionToLockedSameProjectDescendantsInTx,
     rebalanceSiblingsInOwnTx,
     evaluateProjectAuthz,
     checkAuditBackpressure,
@@ -282,10 +289,12 @@ export function createAutomationUseCases(
     const compoundCfChanges = effect.effects?.customFieldChanges ?? [];
     const compoundStatusChange = effect.effects?.statusChange;
     const compoundAssigneeChange = effect.effects?.assigneeChange;
+    const compoundSectionChange = effect.effects?.sectionChange;
     const hasCompoundChanges =
       compoundCfChanges.length > 0 ||
       Boolean(compoundStatusChange) ||
-      Boolean(compoundAssigneeChange);
+      Boolean(compoundAssigneeChange) ||
+      Boolean(compoundSectionChange);
     if (
       !d.proposal.definition.reversible ||
       (!primaryChanged && !hasCompoundChanges) ||
@@ -383,6 +392,33 @@ export function createAutomationUseCases(
     ) {
       return false;
     }
+    if (compoundSectionChange !== undefined) {
+      if (task.sectionId !== compoundSectionChange.after) {
+        return false;
+      }
+      if (compoundSectionChange.before !== null) {
+        const sec = await repos.sections.findById(compoundSectionChange.before);
+        if (!sec || sec.projectId !== pr.id || sec.deletedAt !== null) {
+          return false;
+        }
+      }
+      for (const dc of effect.effects?.descendantSectionChanges ?? []) {
+        const child = await repos.tasks.findById(dc.taskId);
+        if (
+          !child ||
+          child.sectionId !== compoundSectionChange.after ||
+          child.version !== dc.afterVersion
+        ) {
+          return false;
+        }
+        if (dc.before !== null) {
+          const sec = await repos.sections.findById(dc.before);
+          if (!sec || sec.projectId !== pr.id || sec.deletedAt !== null) {
+            return false;
+          }
+        }
+      }
+    }
     return true;
   }
 
@@ -436,6 +472,28 @@ export function createAutomationUseCases(
       } else if (action.type === "set_assignee") {
         if (!(await allowedValue(repos, project, "assigneeId", action.assigneeId))) {
           return false;
+        }
+      } else if (action.type === "move_section") {
+        if (action.sectionId !== null) {
+          if (!isValidEntityId("sec", action.sectionId)) return false;
+          const sec = await repos.sections.findById(action.sectionId);
+          if (!sec || sec.projectId !== project.id || sec.deletedAt !== null) {
+            return false;
+          }
+        }
+      } else if (action.type === "notify_user") {
+        if (action.recipient !== "assignee") {
+          if (!isValidEntityId("usr", action.recipient)) return false;
+          const targetUser = await repos.users.findById(action.recipient);
+          if (
+            !targetUser ||
+            targetUser.disabledAt !== null ||
+            !canReadProject(
+              await resolveActorProjectRole(repos, action.recipient, project),
+            )
+          ) {
+            return false;
+          }
         }
       } else if (action.type === "create_subtask") {
         if (
@@ -835,6 +893,8 @@ export function createAutomationUseCases(
     const deferOpt = options?.deferRoute
       ? { deferRoute: options.deferRoute }
       : undefined;
+    const seenCommentBodies = new Set<string>();
+    const seenNotifications = new Set<string>();
 
     for (const action of extraActions) {
       if (action.type === "set_custom_field") {
@@ -1027,7 +1087,234 @@ export function createAutomationUseCases(
           before: summary.assigneeChange ? summary.assigneeChange.before : prevAssignee,
           after: updated.assigneeId,
         };
+      } else if (action.type === "move_section") {
+        if (currentTask.sectionId === action.sectionId) continue;
+        const prevSection = currentTask.sectionId;
+        const descendants = await collectSameProjectDescendantsInTx(
+          repos,
+          [currentTask.id],
+          project.id,
+        );
+        const idsToLock = Array.from(
+          new Set([currentTask.id, ...descendants.map((ch) => ch.id)]),
+        );
+        const lockedRows = await repos.tasks.lockByIdsForUpdate(idsToLock);
+        const lockedById = new Map(lockedRows.map((row) => [row.id, row]));
+        const beforeDescSection = new Map<TaskPublicId, SectionId | null>(
+          descendants.map((ch) => [ch.id, lockedById.get(ch.id)?.sectionId ?? ch.sectionId]),
+        );
+        const updated = await repos.tasks.update(currentTask.id, {
+          sectionId: action.sectionId,
+          updatedAt: nowIso,
+        });
+        if (!updated) throw Error("Task disappeared during operation");
+        lockedById.set(updated.id, updated);
+        const movedDescendants =
+          await propagateSectionToLockedSameProjectDescendantsInTx(
+            repos,
+            [updated.id],
+            project.id,
+            updated.sectionId,
+            nowIso,
+            lockedById,
+          );
+        await appendOutbox(
+          repos,
+          {
+            workspaceId: d.organization,
+            projectId: d.project,
+            eventType: "task.updated",
+            action: "task.update",
+            outcome: "succeeded",
+            actor: autoActor,
+            targetType: "task",
+            targetId: updated.id,
+            reasonCode: null,
+            payload: {
+              taskId: updated.id,
+              projectId: d.project,
+              taskVersion: updated.version,
+              before: { statusId: currentTask.statusId, assigneeId: currentTask.assigneeId },
+              after: { statusId: updated.statusId, assigneeId: updated.assigneeId },
+              changes: { sectionId: action.sectionId },
+              ...(movedDescendants.length > 0
+                ? { propagatedTaskIds: movedDescendants.map((m) => m.taskId) }
+                : {}),
+              rule: d.rule,
+              revision: d.revision,
+              run,
+              origin: d.proposal.origin,
+            },
+          },
+          undefined,
+          d,
+          deferOpt,
+        );
+        if (movedDescendants.length > 0) {
+          const prevTracked = new Map(
+            (summary.descendantSectionChanges ?? []).map((entry) => [
+              entry.taskId,
+              entry,
+            ]),
+          );
+          for (const moved of movedDescendants) {
+            const origBefore =
+              prevTracked.get(moved.taskId)?.before ??
+              beforeDescSection.get(moved.taskId) ??
+              null;
+            prevTracked.set(moved.taskId, {
+              taskId: moved.taskId,
+              before: origBefore,
+              afterVersion: moved.taskVersion,
+            });
+            const childRow = lockedById.get(moved.taskId);
+            await appendOutbox(
+              repos,
+              {
+                workspaceId: d.organization,
+                projectId: d.project,
+                eventType: "task.updated",
+                action: "task.update",
+                outcome: "succeeded",
+                actor: autoActor,
+                targetType: "task",
+                targetId: moved.taskId,
+                reasonCode: null,
+                payload: {
+                  taskId: moved.taskId,
+                  projectId: d.project,
+                  taskVersion: moved.taskVersion,
+                  before: {
+                    statusId: childRow?.statusId ?? null,
+                    assigneeId: childRow?.assigneeId ?? null,
+                  },
+                  after: {
+                    statusId: childRow?.statusId ?? null,
+                    assigneeId: childRow?.assigneeId ?? null,
+                  },
+                  changes: { sectionId: updated.sectionId },
+                  propagatedFromTaskId: updated.id,
+                  rule: d.rule,
+                  revision: d.revision,
+                  run,
+                  origin: d.proposal.origin,
+                },
+              },
+              undefined,
+              d,
+              deferOpt,
+            );
+          }
+          summary.descendantSectionChanges = Array.from(prevTracked.values());
+        }
+        currentTask = updated;
+        summary.sectionChange = {
+          before: summary.sectionChange ? summary.sectionChange.before : prevSection,
+          after: updated.sectionId,
+        };
+      } else if (action.type === "notify_user") {
+        const recipientUserId =
+          action.recipient === "assignee"
+            ? currentTask.assigneeId
+            : action.recipient;
+        if (!recipientUserId) {
+          summary.skippedNotificationCount =
+            (summary.skippedNotificationCount ?? 0) + 1;
+          continue;
+        }
+        const trimmedMsg = action.message.trim();
+        const dedupeKey = `${recipientUserId}\0${trimmedMsg}`;
+        if (seenNotifications.has(dedupeKey)) {
+          summary.skippedNotificationCount =
+            (summary.skippedNotificationCount ?? 0) + 1;
+          continue;
+        }
+        const targetUser = await repos.users.findById(recipientUserId);
+        if (
+          !targetUser ||
+          targetUser.disabledAt !== null ||
+          !canReadProject(
+            await resolveActorProjectRole(repos, recipientUserId, project),
+          )
+        ) {
+          summary.skippedNotificationCount =
+            (summary.skippedNotificationCount ?? 0) + 1;
+          continue;
+        }
+        seenNotifications.add(dedupeKey);
+        const inboxItemId = deps.idGenerator.next("ibx");
+        await repos.inboxItems.create({
+          id: inboxItemId,
+          workspaceId: d.organization,
+          recipientUserId,
+          kind: "mention",
+          actorUserId: d.proposal.delegate,
+          projectId: d.project,
+          taskId: currentTask.id,
+          commentId: null,
+          approvalId: null,
+          title: `[${d.rule}] ${currentTask.title}`.slice(0, 200),
+          bodyPreview: trimmedMsg.slice(0, 200),
+          createdAt: nowIso,
+        });
+        await appendOutbox(repos, {
+          workspaceId: d.organization,
+          projectId: d.project,
+          eventType: "inbox.created",
+          action: "inbox.create",
+          outcome: "succeeded",
+          actor: autoActor,
+          targetType: "inbox_item",
+          targetId: inboxItemId,
+          reasonCode: null,
+          payload: {
+            recipientUserId,
+            kind: "mention",
+            taskId: currentTask.id,
+            rule: d.rule,
+            revision: d.revision,
+            run,
+          },
+        });
+        const notifEv = await appendOutbox(repos, {
+          workspaceId: d.organization,
+          projectId: d.project,
+          eventType: "automation.notification.sent",
+          action: "automation.notify",
+          outcome: "succeeded",
+          actor: autoActor,
+          targetType: "task",
+          targetId: currentTask.id,
+          reasonCode: null,
+          payload: {
+            taskId: currentTask.id,
+            projectId: d.project,
+            recipientUserId,
+            message: trimmedMsg.slice(0, 200),
+            rule: d.rule,
+            revision: d.revision,
+            run,
+            origin: d.proposal.origin,
+          },
+        });
+        await enqueueEmailNotificationInTx(repos, deps, {
+          workspaceId: d.organization,
+          projectId: d.project,
+          recipientUserId,
+          kind: "mention",
+          sourceEventId: notifEv.eventId,
+          taskId: currentTask.id,
+        });
+        if (!summary.notifiedUserIds) summary.notifiedUserIds = [];
+        summary.notifiedUserIds.push(recipientUserId);
       } else if (action.type === "add_comment") {
+        const normalizedBody = action.body.trim();
+        if (seenCommentBodies.has(normalizedBody)) {
+          summary.skippedDuplicateCommentCount =
+            (summary.skippedDuplicateCommentCount ?? 0) + 1;
+          continue;
+        }
+        seenCommentBodies.add(normalizedBody);
         const commentId = deps.idGenerator.next("cmt");
         await repos.taskComments.create({
           id: commentId,
@@ -1389,6 +1676,8 @@ export function createAutomationUseCases(
         draflowReviewDigest?: string | null;
         httpGrantCheckedAt?: string | null;
         workflow?: DraflowWorkflowDocument;
+        conflicts?: AutomationConflictWarning[];
+        draflowCapabilities?: DraflowRuleCapabilities;
         draflow?: {
           connected: boolean;
           workflowId: string;
@@ -1403,7 +1692,7 @@ export function createAutomationUseCases(
       if (
         !/^[A-Za-z0-9_-]{1,80}$/.test(rule) ||
         typeof op !== "string" ||
-        !["preview", "check_grants", "publish", "stop"].includes(op) ||
+        !["preview", "check_grants", "publish", "stop", "resume"].includes(op) ||
         Object.keys(command).some(
           (k) =>
             ![
@@ -1428,9 +1717,10 @@ export function createAutomationUseCases(
       }
 
       const stop = op === "stop";
+      const resume = op === "resume";
       const checkGrants = op === "check_grants";
       const preview = op === "preview";
-      if (op === "publish") {
+      if (op === "publish" || op === "resume") {
         const blocked = await checkAuditBackpressure<never>(
           "automation.rule.manage",
         );
@@ -1495,15 +1785,14 @@ export function createAutomationUseCases(
         ) {
           return fail<never>(404, "NOT_FOUND", "error.notFound");
         }
-        const prior = (await repos.automation.rules(projectId)).find(
-          (r) => r.rule === rule,
-        );
+        const projectRules = await repos.automation.rules(projectId);
+        const prior = projectRules.find((r) => r.rule === rule);
         const expected = prior?.revision ?? 0;
         if (
           (!checkGrants || command.revision !== undefined) &&
           command.revision !== expected
         ) {
-          if (op === "publish" || op === "stop") {
+          if (op === "publish" || op === "stop" || op === "resume") {
             await appendOutbox(repos, {
               workspaceId: project.workspaceId,
               projectId,
@@ -1530,11 +1819,32 @@ export function createAutomationUseCases(
             },
           });
         }
-        if (stop && !prior) {
+        if ((stop || resume) && !prior) {
           return fail<never>(404, "NOT_FOUND", "error.notFound");
         }
-        const definition = stop ? prior!.definition : parseRule(command.definition);
-        if (
+        if (resume && prior!.enabled) {
+          return fail<never>(409, "CONFLICT", "error.conflict", {
+            currentVersion: expected,
+          });
+        }
+        const definition = stop || resume ? prior!.definition : parseRule(command.definition);
+        if (resume) {
+          const priorDelegateUser = await repos.users.findById(prior!.actor);
+          const priorDelegateRole = await resolveActorProjectRole(
+            repos,
+            prior!.actor,
+            project,
+          );
+          if (
+            !priorDelegateUser ||
+            priorDelegateUser.disabledAt !== null ||
+            !canWriteProjectTasks(priorDelegateRole) ||
+            !definition ||
+            !(await validCandidates(repos, project, definition, prior!.actor))
+          ) {
+            return fail<never>(400, "VALIDATION_ERROR", "error.validation");
+          }
+        } else if (
           !definition ||
           (!stop &&
             (command.delegate !== actor.userId ||
@@ -1558,7 +1868,7 @@ export function createAutomationUseCases(
           return fail<never>(400, "VALIDATION_ERROR", "error.validation");
         }
 
-        const delegate = stop ? prior!.actor : actor.userId;
+        const delegate = stop || resume ? prior!.actor : actor.userId;
         const visibleDelegate =
           !stop ||
           canReadProject(
@@ -1597,6 +1907,103 @@ export function createAutomationUseCases(
             }
           }
         }
+        const conflicts = preview
+          ? analyzeAutomationRuleConflicts(
+              {
+                rule,
+                revision: expected + 1,
+                enabled: true,
+                when: definition.when,
+                ...(definition.from !== undefined ? { from: definition.from } : {}),
+                ...(definition.to !== undefined ? { to: definition.to } : {}),
+                ...(definition.triggerFieldId !== undefined
+                  ? { triggerFieldId: definition.triggerFieldId }
+                  : {}),
+                ...(definition.triggerChangeKind !== undefined
+                  ? { triggerChangeKind: definition.triggerChangeKind }
+                  : {}),
+                ...(definition.dueTriggerKind !== undefined
+                  ? { dueTriggerKind: definition.dueTriggerKind }
+                  : {}),
+                ...(definition.conditions !== undefined
+                  ? { conditions: definition.conditions }
+                  : {}),
+                action:
+                  definition.action.field === "customField"
+                    ? {
+                        field: "customField" as const,
+                        fieldId: definition.action.fieldId,
+                        value: definition.action.value,
+                      }
+                    : {
+                        field: definition.action.field,
+                        value: definition.action.value,
+                      },
+                extraActions: definition.extraActions,
+                httpRequest: definition.httpRequest,
+              },
+              projectRules.map((r) => ({
+                rule: r.rule,
+                revision: r.revision,
+                enabled: r.enabled,
+                when: r.definition.when,
+                ...(r.definition.from !== undefined ? { from: r.definition.from } : {}),
+                ...(r.definition.to !== undefined ? { to: r.definition.to } : {}),
+                ...(r.definition.triggerFieldId !== undefined
+                  ? { triggerFieldId: r.definition.triggerFieldId }
+                  : {}),
+                ...(r.definition.triggerChangeKind !== undefined
+                  ? { triggerChangeKind: r.definition.triggerChangeKind }
+                  : {}),
+                ...(r.definition.dueTriggerKind !== undefined
+                  ? { dueTriggerKind: r.definition.dueTriggerKind }
+                  : {}),
+                ...(r.definition.conditions !== undefined
+                  ? { conditions: r.definition.conditions }
+                  : {}),
+                action:
+                  r.definition.action.field === "customField"
+                    ? {
+                        field: "customField" as const,
+                        fieldId: r.definition.action.fieldId,
+                        value: r.definition.action.value,
+                      }
+                    : {
+                        field: r.definition.action.field,
+                        value: r.definition.action.value,
+                      },
+                extraActions: r.definition.extraActions,
+                httpRequest: r.definition.httpRequest,
+              })),
+            )
+          : undefined;
+        const draflowCapabilities = preview
+          ? inspectDraflowRuleCapabilities({
+              rule,
+              revision: expected + 1,
+              enabled: true,
+              when: definition.when,
+              ...(definition.dueTriggerKind !== undefined
+                ? { dueTriggerKind: definition.dueTriggerKind }
+                : {}),
+              ...(definition.conditions !== undefined
+                ? { conditions: definition.conditions }
+                : {}),
+              action:
+                definition.action.field === "customField"
+                  ? {
+                      field: "customField" as const,
+                      fieldId: definition.action.fieldId,
+                      value: definition.action.value,
+                    }
+                  : {
+                      field: definition.action.field,
+                      value: definition.action.value,
+                    },
+              extraActions: definition.extraActions,
+              httpRequest: definition.httpRequest,
+            })
+          : undefined;
         return {
           ok: true as const,
           data: {
@@ -1609,6 +2016,8 @@ export function createAutomationUseCases(
             delegate,
             delegateName,
             labels,
+            ...(conflicts ? { conflicts } : {}),
+            ...(draflowCapabilities ? { draflowCapabilities } : {}),
           },
         };
       });
@@ -1627,6 +2036,8 @@ export function createAutomationUseCases(
         delegate,
         delegateName,
         labels,
+        conflicts,
+        draflowCapabilities,
       } = prepared.data;
       const baseData = {
         project: projectId,
@@ -1673,6 +2084,8 @@ export function createAutomationUseCases(
             data: {
               ...baseData,
               workflow,
+              ...(conflicts ? { conflicts } : {}),
+              ...(draflowCapabilities ? { draflowCapabilities } : {}),
               draflow: {
                 connected: false,
                 workflowId: workflow.id,
@@ -1726,6 +2139,8 @@ export function createAutomationUseCases(
             data: {
               ...baseData,
               workflow,
+              ...(conflicts ? { conflicts } : {}),
+              ...(draflowCapabilities ? { draflowCapabilities } : {}),
               draflow: {
                 connected: true,
                 workflowId: comparison.workflowId,
@@ -2400,7 +2815,9 @@ export function createAutomationUseCases(
                 effects.noteIds.length === 0 &&
                 !(effects.customFieldChanges && effects.customFieldChanges.length > 0) &&
                 !effects.statusChange &&
-                !effects.assigneeChange
+                !effects.assigneeChange &&
+                !effects.sectionChange &&
+                !(effects.notifiedUserIds && effects.notifiedUserIds.length > 0)
               ) {
                 // Match simulateAutomation: when neither the primary field nor any
                 // compound action mutated state (e.g. only skipped duplicate approvals),
@@ -2623,6 +3040,42 @@ export function createAutomationUseCases(
         const wsSettings = await repos.workspaceSettings.findByWorkspaceId(
           project.workspaceId,
         );
+        const activeSections = (
+          await repos.sections.listByProject(projectId, {
+            includeUnsectioned: false,
+          })
+        )
+          .filter((s) => s.deletedAt === null)
+          .map((s) => ({ id: s.id, name: s.name }));
+        const projectSchedules = (
+          await repos.schedules.listByProject(projectId)
+        ).map((job) => {
+          let triggerKinds: string[] | undefined;
+          if (job.kind === "due_reminder") {
+            try {
+              const parsed = JSON.parse(job.configJson) as {
+                triggerKinds?: unknown;
+              };
+              if (Array.isArray(parsed.triggerKinds)) {
+                triggerKinds = parsed.triggerKinds.filter(
+                  (k): k is string => typeof k === "string",
+                );
+              }
+            } catch {
+              triggerKinds = undefined;
+            }
+          }
+          return {
+            id: job.id,
+            name: job.name,
+            kind: job.kind,
+            enabled: job.enabled,
+            cronExpr: job.cronExpr,
+            nextRunAt: job.nextRunAt,
+            lastRunAt: job.lastRunAt,
+            ...(triggerKinds ? { triggerKinds } : {}),
+          };
+        });
         return {
           ok: true as const,
           data: {
@@ -2638,6 +3091,8 @@ export function createAutomationUseCases(
               id: s.id,
               name: s.name,
             })),
+            sections: activeSections,
+            schedules: projectSchedules,
             customFields: activeCfDefs.map(toCustomFieldDefinitionDto),
             tasks: (await collectProjectTasksInTx(repos, projectId)).map((t) => ({
               id: t.id,
@@ -2707,23 +3162,39 @@ export function createAutomationUseCases(
                 eventType: "task.manual",
                 payload: { rule, ...fields, taskVersion: task.version },
               }
-            : def.when === "custom_field.changed" && def.triggerFieldId
-              ? {
-                  eventType: "task.custom_fields.updated",
-                  payload: {
-                    ...fields,
-                    taskVersion: task.version,
-                    changedFieldIds: [def.triggerFieldId],
-                  },
-                }
-              : (
-                  await repos.automation.events(
-                    projectId,
-                    id,
-                    undefined,
-                    def.when === "task.created" ? "task.created" : "task.updated",
-                  )
-                )[0];
+            : def.when === "due.approaching"
+              ? task.dueOn
+                ? {
+                    eventType:
+                      def.dueTriggerKind === "due_before_1h"
+                        ? "task.due.before_1h"
+                        : def.dueTriggerKind === "due_overdue"
+                          ? "task.due.overdue"
+                          : "task.due.today",
+                    payload: {
+                      ...fields,
+                      taskVersion: task.version,
+                      dueOn: task.dueOn,
+                    },
+                  }
+                : undefined
+              : def.when === "custom_field.changed" && def.triggerFieldId
+                ? {
+                    eventType: "task.custom_fields.updated",
+                    payload: {
+                      ...fields,
+                      taskVersion: task.version,
+                      changedFieldIds: [def.triggerFieldId],
+                    },
+                  }
+                : (
+                    await repos.automation.events(
+                      projectId,
+                      id,
+                      undefined,
+                      def.when === "task.created" ? "task.created" : "task.updated",
+                    )
+                  )[0];
         if (!sample || !matchesTrigger(def, rule, sample.eventType, sample.payload)) {
           const skipBefore =
             def.action.field === "customField"
@@ -2741,9 +3212,14 @@ export function createAutomationUseCases(
               before: skipBefore,
               after: skipBefore,
               status: "skipped" as const,
-              reason: "trigger-or-condition",
+              reason:
+                def.when === "due.approaching" && !task.dueOn
+                  ? "no_due_date"
+                  : "trigger-or-condition",
               ...(simRefDate ? { referenceDate: simRefDate } : {}),
               actions: [] as SimulatedAutomationAction[],
+              beforeAfterDiff: [],
+              plannedNotifications: 0,
             },
           };
         }
@@ -2856,6 +3332,28 @@ export function createAutomationUseCases(
         };
         let simStatusId: StatusId | null = task.statusId;
         let simAssigneeId: UserId | null = task.assigneeId;
+        let simSectionId: SectionId | null = task.sectionId;
+        const simSeenComments = new Set<string>();
+        const simSeenNotifications = new Set<string>();
+        let plannedNotifications = 0;
+        const beforeAfterDiff: Array<{
+          target: string;
+          label: string;
+          before: string | null;
+          after: string | null;
+          changed: boolean;
+        }> = [
+          {
+            target:
+              field === "customField" && result.customFieldId
+                ? `customField:${result.customFieldId}`
+                : field,
+            label: fieldDisplay,
+            before: before ?? null,
+            after: isPrepared ? (after ?? null) : (before ?? null),
+            changed: isPrepared && primaryChanges,
+          },
+        ];
         if (isPrepared && primaryChanges) {
           if (field === "customField" && result.customFieldId) {
             if (result.customFieldAfterValue === null) {
@@ -2895,6 +3393,13 @@ export function createAutomationUseCases(
               if (nextVal === null) delete simCfWorking[extra.fieldId];
               else simCfWorking[extra.fieldId] = nextVal;
             }
+            beforeAfterDiff.push({
+              target: `customField:${extra.fieldId}`,
+              label: cfDef?.name ?? extra.fieldId,
+              before: serializeActionDisplay(curVal),
+              after: serializeActionDisplay(isPrepared ? nextVal : curVal),
+              changed: isPrepared && changes,
+            });
           } else if (extra.type === "set_status") {
             const changes = simStatusId !== extra.statusId;
             actions.push({
@@ -2909,6 +3414,13 @@ export function createAutomationUseCases(
                 before: simStatusId,
                 after: isPrepared ? extra.statusId : simStatusId,
               },
+            });
+            beforeAfterDiff.push({
+              target: "statusId",
+              label: "statusId",
+              before: simStatusId,
+              after: isPrepared ? extra.statusId : simStatusId,
+              changed: isPrepared && changes,
             });
             if (isPrepared && changes) {
               simStatusId = extra.statusId;
@@ -2928,13 +3440,89 @@ export function createAutomationUseCases(
                 after: isPrepared ? extra.assigneeId : simAssigneeId,
               },
             });
+            beforeAfterDiff.push({
+              target: "assigneeId",
+              label: "assigneeId",
+              before: simAssigneeId,
+              after: isPrepared ? extra.assigneeId : simAssigneeId,
+              changed: isPrepared && changes,
+            });
             if (isPrepared && changes) {
               simAssigneeId = extra.assigneeId;
             }
+          } else if (extra.type === "move_section") {
+            const changes = simSectionId !== extra.sectionId;
+            actions.push({
+              type: "move_section",
+              status: !isPrepared
+                ? "would_skip"
+                : changes
+                  ? "would_apply"
+                  : "unchanged",
+              summary: `sectionId: ${simSectionId ?? "none"} -> ${isPrepared ? (extra.sectionId ?? "none") : (simSectionId ?? "none")}`,
+              details: {
+                before: simSectionId,
+                after: isPrepared ? extra.sectionId : simSectionId,
+              },
+            });
+            beforeAfterDiff.push({
+              target: "sectionId",
+              label: "sectionId",
+              before: simSectionId,
+              after: isPrepared ? extra.sectionId : simSectionId,
+              changed: isPrepared && changes,
+            });
+            if (isPrepared && changes) {
+              simSectionId = extra.sectionId;
+            }
+          } else if (extra.type === "notify_user") {
+            const resolvedRecipient =
+              extra.recipient === "assignee" ? simAssigneeId : extra.recipient;
+            const trimmedMsg = extra.message.trim();
+            const dedupeKey = resolvedRecipient
+              ? `${resolvedRecipient}\0${trimmedMsg}`
+              : null;
+            const isDuplicate =
+              dedupeKey !== null && simSeenNotifications.has(dedupeKey);
+            let recipientEligible = false;
+            if (resolvedRecipient !== null && !isDuplicate) {
+              const targetUser = await repos.users.findById(resolvedRecipient);
+              recipientEligible = Boolean(
+                targetUser &&
+                  targetUser.disabledAt === null &&
+                  canReadProject(
+                    await resolveActorProjectRole(repos, resolvedRecipient, pr),
+                  ),
+              );
+            }
+            const willApply =
+              isPrepared && resolvedRecipient !== null && !isDuplicate && recipientEligible;
+            if (willApply && dedupeKey) {
+              simSeenNotifications.add(dedupeKey);
+              plannedNotifications += 1;
+            }
+            actions.push({
+              type: "notify_user",
+              status: willApply ? "would_apply" : "would_skip",
+              summary: !resolvedRecipient
+                ? "Skipped (no assignee)"
+                : !isDuplicate && !recipientEligible
+                  ? `Skipped (ineligible recipient ${resolvedRecipient})`
+                  : `Notify ${resolvedRecipient}: ${trimmedMsg.slice(0, 80)}`,
+              details: {
+                recipient: resolvedRecipient,
+                duplicate: isDuplicate,
+                eligible: recipientEligible,
+              },
+            });
           } else if (extra.type === "add_comment") {
+            const normalizedBody = extra.body.trim();
+            const isDuplicate = simSeenComments.has(normalizedBody);
+            const willApply = isPrepared && !isDuplicate;
+            if (willApply) simSeenComments.add(normalizedBody);
             actions.push({
               type: "add_comment",
-              status: isPrepared ? "would_apply" : "would_skip",
+              status: willApply ? "would_apply" : "would_skip",
               summary: extra.body.slice(0, 120),
             });
           } else if (extra.type === "create_subtask") {
@@ -3029,6 +3617,8 @@ export function createAutomationUseCases(
             ...(result.referenceDate ? { referenceDate: result.referenceDate } : {}),
             ...(result.conditionTrace ? { conditionTrace: result.conditionTrace } : {}),
             actions,
+            beforeAfterDiff,
+            plannedNotifications,
           },
         };
       });
@@ -3119,6 +3709,44 @@ export function createAutomationUseCases(
               }
             }
           }
+          const diagnostic =
+            e.eventType === "automation.skipped" ||
+            e.eventType === "automation.denied" ||
+            e.eventType === "automation.rule.publish.denied" ||
+            e.eventType === "automation.http.failed"
+              ? {
+                  category:
+                    e.reasonCode === "cycle" ||
+                    e.reasonCode === "cycle_depth_exceeded"
+                      ? "cycle"
+                      : e.reasonCode === "broken_field_reference"
+                        ? "broken_reference"
+                        : e.reasonCode === "stale-or-condition"
+                          ? "stale"
+                          : e.reasonCode === "permission"
+                            ? "permission"
+                            : e.reasonCode === "condition"
+                              ? "condition"
+                              : e.eventType === "automation.http.failed"
+                                ? "http"
+                                : "other",
+                  safeNextAction:
+                    e.reasonCode === "cycle" ||
+                    e.reasonCode === "cycle_depth_exceeded"
+                      ? "automation.diag.fixCycle"
+                      : e.reasonCode === "broken_field_reference"
+                        ? "automation.diag.fixFieldRef"
+                        : e.reasonCode === "stale-or-condition"
+                          ? "automation.diag.reviewTask"
+                          : e.reasonCode === "permission"
+                            ? "automation.diag.checkPermission"
+                            : e.reasonCode === "condition"
+                              ? "automation.diag.checkCondition"
+                              : e.eventType === "automation.http.failed"
+                                ? "automation.diag.checkHttp"
+                                : "automation.diag.inspectRule",
+                }
+              : undefined;
           entries.push({
             event: e.eventType,
             task: e.targetType === "task" ? e.targetId : null,
@@ -3130,6 +3758,7 @@ export function createAutomationUseCases(
             origin: e.payload.origin ?? null,
             run,
             reason: e.reasonCode,
+            ...(diagnostic ? { diagnostic } : {}),
             decision: receipt ? receipt.decision : null,
             actions,
             ...(receipt
@@ -3369,6 +3998,106 @@ export function createAutomationUseCases(
               true,
               false,
             );
+            const refreshed = await repos.tasks.findById(currentTask.id);
+            if (refreshed) currentTask = refreshed;
+          }
+          const compoundSectionChange = effect.effects?.sectionChange;
+          if (compoundSectionChange !== undefined) {
+            const updatedSec = await repos.tasks.update(currentTask.id, {
+              sectionId: compoundSectionChange.before,
+              updatedAt: nowIso,
+            });
+            if (updatedSec) {
+              await appendOutbox(
+                repos,
+                {
+                  workspaceId: pr.workspaceId,
+                  projectId: project,
+                  eventType: "task.updated",
+                  action: "task.update",
+                  outcome: "succeeded",
+                  actor: {
+                    actorType: "user",
+                    userId: d.proposal.delegate,
+                    channel: "automation",
+                    parentRun: run,
+                  },
+                  targetType: "task",
+                  targetId: updatedSec.id,
+                  reasonCode: null,
+                  payload: {
+                    taskId: updatedSec.id,
+                    projectId: project,
+                    taskVersion: updatedSec.version,
+                    before: {
+                      statusId: currentTask.statusId,
+                      assigneeId: currentTask.assigneeId,
+                    },
+                    after: {
+                      statusId: updatedSec.statusId,
+                      assigneeId: updatedSec.assigneeId,
+                    },
+                    changes: { sectionId: compoundSectionChange.before },
+                    rule,
+                    revision: d.revision,
+                    run,
+                    origin: d.proposal.origin,
+                    compensation: true,
+                  },
+                },
+                undefined,
+                d,
+              );
+              currentTask = updatedSec;
+            }
+            for (const dc of effect.effects?.descendantSectionChanges ?? []) {
+              const restoredChild = await repos.tasks.update(dc.taskId, {
+                sectionId: dc.before,
+                updatedAt: nowIso,
+              });
+              if (restoredChild) {
+                await appendOutbox(
+                  repos,
+                  {
+                    workspaceId: pr.workspaceId,
+                    projectId: project,
+                    eventType: "task.updated",
+                    action: "task.update",
+                    outcome: "succeeded",
+                    actor: {
+                      actorType: "user",
+                      userId: d.proposal.delegate,
+                      channel: "automation",
+                      parentRun: run,
+                    },
+                    targetType: "task",
+                    targetId: restoredChild.id,
+                    reasonCode: null,
+                    payload: {
+                      taskId: restoredChild.id,
+                      projectId: project,
+                      taskVersion: restoredChild.version,
+                      before: {
+                        statusId: restoredChild.statusId,
+                        assigneeId: restoredChild.assigneeId,
+                      },
+                      after: {
+                        statusId: restoredChild.statusId,
+                        assigneeId: restoredChild.assigneeId,
+                      },
+                      changes: { sectionId: dc.before },
+                      rule,
+                      revision: d.revision,
+                      run,
+                      origin: d.proposal.origin,
+                      compensation: true,
+                    },
+                  },
+                  undefined,
+                  d,
+                );
+              }
+            }
           }
         }
         await appendOutbox(repos, {

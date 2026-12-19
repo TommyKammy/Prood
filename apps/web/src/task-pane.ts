@@ -39,6 +39,7 @@ import {
 } from "./task-api.js";
 import { TaskPaneApprovalsSection } from "./task-pane/approvals-section.js";
 import { TaskPaneAttachmentsSection } from "./task-pane/attachments-section.js";
+import { TaskPaneAutomationSection } from "./task-pane/automation-section.js";
 import { TaskPaneCommentsSection } from "./task-pane/comments-section.js";
 import { TaskPaneDependenciesSection } from "./task-pane/dependencies-section.js";
 import { TaskPaneDevFlowSection } from "./task-pane/dev-flow-section.js";
@@ -220,6 +221,7 @@ export class TaskPaneController {
   private readonly dueChangeSection: TaskPaneDueChangeSection;
   private readonly customFieldsSection: TaskPaneCustomFieldsSection;
   private readonly recurrenceSection: TaskPaneRecurrenceSection;
+  private readonly automationSection: TaskPaneAutomationSection;
   private readonly subtasksSection: TaskPaneSubtasksSection;
 
   constructor(options: TaskPaneOptions) {
@@ -300,6 +302,7 @@ export class TaskPaneController {
     this.dueChangeSection = new TaskPaneDueChangeSection(host);
     this.customFieldsSection = new TaskPaneCustomFieldsSection(host);
     this.recurrenceSection = new TaskPaneRecurrenceSection(host);
+    this.automationSection = new TaskPaneAutomationSection(host);
     this.subtasksSection = new TaskPaneSubtasksSection(host);
 
     this.renderLoading();
@@ -423,6 +426,7 @@ export class TaskPaneController {
       this.refreshSections(true);
       void this.customFieldsSection.load(true);
       void this.recurrenceSection.load();
+      void this.automationSection.load();
       void this.dependenciesSection.load();
       void this.devFlowSection.load();
       this.ensureCyclesLoaded(true);
@@ -2132,6 +2136,7 @@ export class TaskPaneController {
           }),
           el("div", { attrs: { "data-task-pane-deps": true } }),
         ),
+        el("div", { attrs: { "data-task-pane-automation": true } }),
         disclosure(
           "fields",
           this.t("taskPane.moreFields"),
@@ -2233,6 +2238,7 @@ export class TaskPaneController {
     this.renderBanners();
     this.customFieldsSection.render();
     this.recurrenceSection.render();
+    this.automationSection.render();
     this.dependenciesSection.render();
     this.devFlowSection.render();
     this.subtasksSection.render();
