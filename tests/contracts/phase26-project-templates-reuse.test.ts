@@ -245,7 +245,7 @@ describe(`Phase 26 project templates & reuse contracts (${targetDb})`, () => {
             when: "status.changed",
             to: src.statuses[0]!.id,
             action: { field: "assigneeId", value: h.adminId },
-            httpRequest: { url: "https://example.com/hook", credentialRef: "cred_1" },
+            httpRequest: { method: "POST", url: "https://example.com/hook", credentialRef: "cred_1" },
           } as never,
           createdAt: h.clock.now().toISOString(),
           updatedAt: h.clock.now().toISOString(),
@@ -918,6 +918,55 @@ describe(`Phase 26 project templates & reuse contracts (${targetDb})`, () => {
     await h.db.uow.run(async (repos) => {
       const tabs = await repos.projectViewTabs.listByProject(clonedRes.data.project.id);
       expect(tabs[0]!.filters.status).toEqual([upperClone.id]);
+    });
+  });
+
+  it("skips malformed automation rule definitions with a warning instead of persisting them", async () => {
+    const h = await setupHarness();
+    const tplRes = await h.work.createProjectTemplate(h.adminActor, h.workspaceId, {
+      name: "Invalid Automation Template",
+      visibility: "workspace",
+      payload: {
+        kind: "general",
+        visibility: "workspace",
+        description: "",
+        color: null,
+        icon: null,
+        projectStatus: null,
+        statuses: [{ name: "To Do", category: "todo" }],
+        sections: [{ name: "Main" }],
+        tasks: [],
+        automations: [
+          {
+            ruleKey: "bad_rule",
+            definition: {},
+            requiresReapproval: true,
+            strippedSensitiveRefs: [],
+          },
+        ],
+      },
+    });
+    expect(tplRes.ok).toBe(true);
+    if (!tplRes.ok) return;
+
+    const applied = await h.work.applyProjectTemplate(
+      h.adminActor,
+      h.workspaceId,
+      tplRes.data.template.id,
+      { name: "Applied Bad Automation", includeAutomations: true },
+    );
+    expect(applied.ok).toBe(true);
+    if (!applied.ok) return;
+    expect(
+      (applied.data.warnings ?? []).some(
+        (w) => w.code === "automation_skipped_invalid_definition",
+      ),
+    ).toBe(true);
+    expect(applied.data.createdAutomationRuleCount).toBe(0);
+
+    await h.db.uow.run(async (repos) => {
+      const rules = await repos.automation.rules(applied.data.project.id);
+      expect(rules).toHaveLength(0);
     });
   });
 });

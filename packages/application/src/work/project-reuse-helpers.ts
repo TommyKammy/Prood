@@ -45,7 +45,7 @@ import type {
   TaskRecord,
   TransactionRepositories,
 } from "../index.js";
-import type { RuleDefinition } from "../automation.js";
+import { parseRule } from "../automation.js";
 import type { WorkRuntime } from "./shared.js";
 
 export function extractRawValueFromRecord(
@@ -786,6 +786,15 @@ export async function instantiatePausedAutomationsInTx(
       });
       continue;
     }
+    const parsedRule = parseRule(decoded.definition);
+    if (!parsedRule) {
+      warnings.push({
+        code: "automation_skipped_invalid_definition",
+        target: autoSpec.ruleKey,
+        message: `Skipped rule "${autoSpec.ruleKey}" (invalid automation rule definition).`,
+      });
+      continue;
+    }
     const saved = await repos.automation.save(
       {
         workspaceId,
@@ -795,7 +804,7 @@ export async function instantiatePausedAutomationsInTx(
         delegation: 0,
         actor: actor.userId,
         enabled: false,
-        definition: decoded.definition as unknown as RuleDefinition,
+        definition: parsedRule,
         draflowWorkflowId: null,
         draflowRevision: null,
         draflowReviewDigest: null,
