@@ -1236,6 +1236,9 @@ export function createOverviewUseCases(runtime: WorkRuntime) {
         if (hiddenPreservedResources.length > 0) {
           resources.push(...hiddenPreservedResources);
         }
+        if (resources.length > MAX_OVERVIEW_RESOURCES) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
 
         const nowIso = deps.clock.now().toISOString();
         const saved = await repos.projects.saveOverview({
