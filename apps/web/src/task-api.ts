@@ -529,8 +529,8 @@ const memberCache = new Map<
   ProjectId,
   {
     expiresAt: number;
-    promise: Promise<ProjectMemberDto[]>;
-    value?: ProjectMemberDto[];
+    promise: Promise<ProjectMemberListResponse | null>;
+    value?: ProjectMemberListResponse;
   }
 >();
 const boundRefreshDocs = new WeakSet<Document>();
@@ -543,15 +543,27 @@ function bindAdminRefreshInvalidation(): void {
   });
 }
 
+/** Returns cached project members snapshot and whether the TTL entry is still fresh. */
+export function peekProjectMembersSnapshotCached(
+  projectId: ProjectId,
+): { snapshot: ProjectMemberListResponse; fresh: boolean } | null {
+  const existing = memberCache.get(projectId);
+  if (!existing?.value) return null;
+  return {
+    snapshot: existing.value,
+    fresh: existing.expiresAt > Date.now(),
+  };
+}
+
 /** Returns cached project members and whether the TTL entry is still fresh. */
 export function peekProjectMembersCached(
   projectId: ProjectId,
 ): { members: ProjectMemberDto[]; fresh: boolean } | null {
-  const existing = memberCache.get(projectId);
-  if (!existing?.value) return null;
+  const existing = peekProjectMembersSnapshotCached(projectId);
+  if (!existing) return null;
   return {
-    members: existing.value,
-    fresh: existing.expiresAt > Date.now(),
+    members: existing.snapshot.members,
+    fresh: existing.fresh,
   };
 }
 
@@ -561,38 +573,47 @@ export function invalidateProjectMembersCache(projectId?: ProjectId): void {
   else memberCache.clear();
 }
 
-/** Shares one short-lived member-candidate request between the filter bar and TaskPane. */
-export function loadProjectMembersCached(
+/** Shares one short-lived project members snapshot request (members, visibility, leadId). */
+export function loadProjectMembersSnapshotCached(
   projectId: ProjectId,
-): Promise<ProjectMemberDto[]> {
+): Promise<ProjectMemberListResponse | null> {
   bindAdminRefreshInvalidation();
   const now = Date.now();
   const existing = memberCache.get(projectId);
   if (existing && existing.expiresAt > now) return existing.promise;
   const entry: {
     expiresAt: number;
-    promise: Promise<ProjectMemberDto[]>;
-    value?: ProjectMemberDto[];
+    promise: Promise<ProjectMemberListResponse | null>;
+    value?: ProjectMemberListResponse;
   } = {
     expiresAt: now + MEMBER_CACHE_TTL_MS,
-    promise: Promise.resolve([]),
+    promise: Promise.resolve(null),
   };
   const loading = listProjectMembers(projectId)
-    .then((res) => (res.ok ? res.data.members : []))
-    .catch(() => [])
-    .then((members) => {
-      if (members.length === 0) {
+    .then((res) => (res.ok ? res.data : null))
+    .catch(() => null)
+    .then((snapshot) => {
+      if (!snapshot) {
         if (memberCache.get(projectId) === entry) {
           memberCache.delete(projectId);
         }
       } else {
-        entry.value = members;
+        entry.value = snapshot;
       }
-      return members;
+      return snapshot;
     });
   entry.promise = loading;
   memberCache.set(projectId, entry);
   return loading;
+}
+
+/** Shares one short-lived member-candidate request between the filter bar and TaskPane. */
+export function loadProjectMembersCached(
+  projectId: ProjectId,
+): Promise<ProjectMemberDto[]> {
+  return loadProjectMembersSnapshotCached(projectId).then(
+    (snapshot) => snapshot?.members ?? [],
+  );
 }
 
 export const getTaskRecurrence = (taskId: TaskPublicId) =>

@@ -17,6 +17,7 @@ import type {
   CreateWorkspaceRequest,
   IssuePasswordResetTokenRequest,
   UpdateInstanceSignupPolicyRequest,
+  UpdateProjectLeadRequest,
   UpdateProjectMemberRoleRequest,
   UpdateWorkspaceMemberRoleRequest,
   UpsertProjectMemberRequest,
@@ -681,6 +682,37 @@ export function registerAdminRoutes(
         actorResult.actor,
         projectId,
         userId as UserId,
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.patch(
+    "/api/v1/projects/:projectId/lead",
+    requireSessionWithCore,
+    async (c) => {
+      noStore(c);
+      if (!workUseCases) {
+        return unavailable(c);
+      }
+      const projectId = c.req.param("projectId");
+      if (!isValidEntityId("prj", projectId)) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const body = await parseJsonBody<
+        UpdateProjectLeadRequest & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases.updateProjectLead(
+        actorResult.actor,
+        projectId,
+        body,
       );
       return sendWorkResult(c, result);
     },

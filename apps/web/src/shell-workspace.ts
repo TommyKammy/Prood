@@ -1206,6 +1206,8 @@ export class ShellWorkspaceRuntime {
           canManage: !this.savingProjectSettings && !this.projEditDirty &&
             (this.activeDevSettings?.canManage ??
               (activeMembership?.role === "admin" || activeProject.myRole === "admin")),
+          currentUserId: user.id,
+          workspaceRole: activeMembership?.role ?? null,
           favorite: this.favorites.some(
             item => item.targetType === "project" && item.targetId === activeProject.id,
           ),
@@ -1213,6 +1215,12 @@ export class ShellWorkspaceRuntime {
           onSettings: () => this.switchView("settings"),
           onSaved: () => {
             if (this.activeWorkspaceId === activeProject.workspaceId && this.activeProjectId === activeProject.id) {
+              void this.loadWorkspaceData(activeProject.workspaceId, true);
+            }
+          },
+          onShareChanged: () => {
+            invalidateProjectMembersCache(activeProject.id);
+            if (this.activeWorkspaceId === activeProject.workspaceId) {
               void this.loadWorkspaceData(activeProject.workspaceId, true);
             }
           },
@@ -4207,6 +4215,8 @@ export class ShellWorkspaceRuntime {
     const customViewTabId = options?.customViewTabId ?? null;
     this.cancelPendingProjectMutations();
     this.guard.invalidateProject();
+    this.projectHeader.reset();
+    invalidateProjectMembersCache();
     this.clearProjectViewTabs();
     this.tasks = [];
     this.placements = [];

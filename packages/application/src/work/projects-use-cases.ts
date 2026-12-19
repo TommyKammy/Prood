@@ -47,6 +47,7 @@ import type {
   TransactionRepositories,
 } from "../persistence.js";
 import { resolveActorProjectRole } from "../work-helpers.js";
+import { clearInvalidProjectLeadInTx } from "./planning.js";
 import {
   fail,
   isPlainObject,
@@ -910,6 +911,10 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           nextVisibility !== project.visibility
         ) {
           changes.push("visibility");
+          const leadCleared = await clearInvalidProjectLeadInTx(repos, updated);
+          if (leadCleared === "cleared") {
+            changes.push("leadId");
+          }
         }
         if (colorParsed.value !== undefined && colorParsed.value !== project.color) {
           changes.push("color");

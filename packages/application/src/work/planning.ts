@@ -12,6 +12,46 @@ import type { CreateTaskInTxFn } from "./tasks-use-cases.js";
 type Reference = Pick<ReportHighlight, "taskId" | "section">;
 type StoredReport = Omit<WeeklyReport, "highlights"> & { highlights?: Reference[] };
 export type Reports = { profile?: PortfolioProfile; draft: StoredReport | null; published: StoredReport[] };
+
+/** Clears `profile.leadId` when the referenced user can no longer write tasks in `project`. */
+export async function clearInvalidProjectLeadInTx(
+  repos: TransactionRepositories,
+  project: ProjectRecord,
+  targetUserId?: UserId,
+): Promise<"unchanged" | "cleared" | "conflict"> {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const [reports] = await repos.portfolios.planning([project.id], "reports");
+    if (!reports) return "unchanged";
+    const data = (reports.content as Reports | undefined) ?? { draft: null, published: [] };
+    const currentLeadId = data.profile?.leadId ?? null;
+    if (!currentLeadId || (targetUserId !== undefined && currentLeadId !== targetUserId)) {
+      return "unchanged";
+    }
+    const leadUser = await repos.users.findById(currentLeadId);
+    const leadContext =
+      leadUser && leadUser.disabledAt == null
+        ? await resolveActorProjectContext(repos, currentLeadId, project)
+        : null;
+    if (leadContext && canWriteProjectTasks(leadContext.role)) {
+      return "unchanged";
+    }
+    const nextData: Reports = {
+      ...data,
+      profile: {
+        priority: data.profile?.priority ?? null,
+        leadId: null,
+      },
+    };
+    const saved = await repos.portfolios.savePlan({
+      projectId: project.id,
+      kind: "reports",
+      revision: reports.revision,
+      content: nextData,
+    });
+    if (saved) return "cleared";
+  }
+  return "conflict";
+}
 type Routing = { sectionId?: SectionId; fieldId?: CustomFieldId; fieldVersion?: number };
 export type Publication = { publisher: UserId; form: RequestForm | null; routing?: Routing };
 
@@ -32,7 +72,7 @@ const invalid = () => fail(400, "VALIDATION_ERROR", "error.validation");
 const conflict = () => fail(409, "VERSION_CONFLICT", "error.versionConflict");
 
 export function createPlanningUseCases(runtime: WorkRuntime, create: CreateTaskInTxFn) {
-  const { deps, trackedUow, evaluateProjectAuthz } = runtime;
+  const { deps, trackedUow, evaluateProjectAuthz, appendOutbox } = runtime;
   async function access(repos: TransactionRepositories, actor: AuditActorContext, project: ProjectRecord) {
     const context = await resolveActorProjectContext(repos, actor.userId, project);
     if (!context || !canReadProject(context.role)) return null;
@@ -158,6 +198,23 @@ export function createPlanningUseCases(runtime: WorkRuntime, create: CreateTaskI
             if (!await repos.portfolios.savePlan({ projectId: id, kind: "reports", revision: reportRevision,
               content: data })) return conflict();
             reportRevision++;
+            await appendOutbox(repos, {
+              workspaceId: project.workspaceId,
+              projectId: project.id,
+              eventType: "project.updated",
+              action: "project.profile.update",
+              outcome: "succeeded",
+              actor,
+              targetType: "project",
+              targetId: project.id,
+              reasonCode: null,
+              payload: {
+                projectId: project.id,
+                changes: ["profile", "leadId"],
+                leadId,
+                priority,
+              },
+            });
           } else if (body.action === "draft" || body.action === "publish") {
             if (body.revision !== reportRevision) return conflict();
             if (!isProjectHealthStatus(body.health) || !valid(body.progress, 4000) ||

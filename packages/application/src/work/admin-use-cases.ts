@@ -28,6 +28,8 @@ import {
   type RemoveWorkspaceMemberResponse,
   type RevokeWorkspaceInvitationResponse,
   type UpdateInstanceSignupPolicyRequest,
+  type UpdateProjectLeadRequest,
+  type UpdateProjectLeadResponse,
   type UpdateProjectMemberRoleRequest,
   type UpdateUserDisabledResponse,
   type UpdateWorkspaceMemberRoleRequest,
@@ -82,7 +84,8 @@ import type {
   WorkspaceInvitationRecord,
   WorkspaceMembershipRecord,
 } from "../persistence.js";
-import { resolveActorProjectRole } from "../work-helpers.js";
+import { resolveActorProjectContext, resolveActorProjectRole } from "../work-helpers.js";
+import { clearInvalidProjectLeadInTx, type Reports } from "./planning.js";
 import { toUserOutOfOfficeDto } from "./profile-use-cases.js";
 import {
   fail,
@@ -347,6 +350,7 @@ function toProjectMemberDto(input: {
     userId: input.user.id,
     email: input.user.email,
     displayName: input.user.displayName,
+    avatarColor: input.user.avatarColor ?? null,
     workspaceRole: input.workspaceRole,
     projectRole: input.projectRole,
     effectiveRole,
@@ -2864,11 +2868,159 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           }
           return a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0;
         });
+        const [reports] = await repos.portfolios.planning([project.id], "reports");
+        const rawLeadId = (reports?.content as Reports | undefined)?.profile?.leadId ?? null;
+        const leadId =
+          rawLeadId && members.some((member) => member.userId === rawLeadId && member.assignable)
+            ? rawLeadId
+            : null;
         return ok({
           contractVersion: CONTRACT_VERSION,
           projectId: project.id,
           visibility: project.visibility,
           members,
+          leadId,
+          ...(canManageProject(actorRole) ? { leadRevision: reports?.revision ?? 0 } : {}),
+        });
+      });
+    },
+
+    async updateProjectLead(
+      actor: AuditActorContext,
+      projectId: ProjectId,
+      input: UpdateProjectLeadRequest,
+    ): Promise<WorkUseCaseResult<UpdateProjectLeadResponse>> {
+      if (!isValidEntityId("prj", projectId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (
+        !isPlainObject(input) ||
+        Object.keys(input).some((key) => key !== "leadId" && key !== "expectedRevision")
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const { leadId, expectedRevision } = input;
+      if (leadId !== null && (typeof leadId !== "string" || !isValidEntityId("usr", leadId))) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        expectedRevision !== undefined &&
+        (typeof expectedRevision !== "number" ||
+          !Number.isInteger(expectedRevision) ||
+          expectedRevision < 0)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const blocked = await checkAuditBackpressure<UpdateProjectLeadResponse>(
+        "project.lead.update",
+      );
+      if (blocked) return blocked;
+      return runWorkTx<UpdateProjectLeadResponse>(trackedUow, async (repos) => {
+        const project = await repos.projects.findByIdIncludingLifecycle(
+          projectId,
+          true,
+        );
+        if (!project) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const role = await resolveActorProjectRole(repos, actor.userId, project);
+        const readAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "read",
+          legacyAllowed: canReadProject(role) && role !== null,
+        });
+        if (!readAuthz.allowed || role === null || project.deletedAt !== null) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const adminAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "admin",
+          legacyAllowed: canManageProject(role),
+        });
+        if (!adminAuthz.allowed) {
+          await appendOutbox(repos, {
+            workspaceId: project.workspaceId,
+            projectId: project.id,
+            eventType: "project.updated",
+            action: "project.lead.update",
+            outcome: "denied",
+            actor,
+            targetType: "project",
+            targetId: project.id,
+            reasonCode: adminAuthz.deniedByDualEnforcement
+              ? "ACCESSKIT_DUAL_DENY"
+              : "FORBIDDEN",
+            payload: { projectId: project.id },
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        if (project.archivedAt !== null) {
+          return fail(409, "CONFLICT", "error.projectArchived");
+        }
+        if (leadId !== null) {
+          const leadUser = await repos.users.findById(leadId);
+          if (!isActiveUser(leadUser)) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+          const leadContext = await resolveActorProjectContext(repos, leadId, project);
+          if (!leadContext || !canWriteProjectTasks(leadContext.role)) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+        }
+        const [reports] = await repos.portfolios.planning([project.id], "reports");
+        const reportRevision = reports?.revision ?? 0;
+        if (expectedRevision !== undefined && expectedRevision !== reportRevision) {
+          return fail(409, "VERSION_CONFLICT", "error.conflict", {
+            currentVersion: reportRevision,
+          });
+        }
+        const data = (reports?.content as Reports | undefined) ?? {
+          draft: null,
+          published: [],
+        };
+        const nextData: Reports = {
+          ...data,
+          profile: {
+            priority: data.profile?.priority ?? null,
+            leadId,
+          },
+        };
+        const saved = await repos.portfolios.savePlan({
+          projectId: project.id,
+          kind: "reports",
+          revision: reportRevision,
+          content: nextData,
+        });
+        if (!saved) {
+          return fail(409, "VERSION_CONFLICT", "error.conflict", {
+            currentVersion: reportRevision,
+          });
+        }
+        await appendOutbox(repos, {
+          workspaceId: project.workspaceId,
+          projectId: project.id,
+          eventType: "project.updated",
+          action: "project.lead.update",
+          outcome: "succeeded",
+          actor,
+          targetType: "project",
+          targetId: project.id,
+          reasonCode: null,
+          payload: {
+            projectId: project.id,
+            changes: ["leadId"],
+            leadId,
+          },
+        });
+        return ok({
+          contractVersion: CONTRACT_VERSION,
+          projectId: project.id,
+          leadId,
+          leadRevision: reportRevision + 1,
         });
       });
     },
@@ -3043,6 +3195,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           role,
           createdAt: nowIso,
         });
+        await clearInvalidProjectLeadInTx(repos, project, targetUserId);
         await appendOutbox(repos, {
           workspaceId: project.workspaceId,
           projectId: project.id,
@@ -3134,6 +3287,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         await repos.projects.deleteMembership(project.id, targetUserId);
+        await clearInvalidProjectLeadInTx(repos, project, targetUserId);
         await appendOutbox(repos, {
           workspaceId: project.workspaceId,
           projectId: project.id,

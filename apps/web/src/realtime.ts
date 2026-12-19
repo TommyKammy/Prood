@@ -235,6 +235,7 @@ export interface SavedFocusState {
   sectionMenuId?: string;
   sidebarPopover?: string;
   projectMenu?: { project: string; view: string };
+  projectMembersPopover?: { project: string; view: string };
   selector: string;
   selectionStart: number | null;
   selectionEnd: number | null;
@@ -318,6 +319,15 @@ export function captureFocusState(root: HTMLElement): SavedFocusState | null {
     if (header?.dataset.projectHeader && header.dataset.headerView) {
       saved.projectMenu = { project: header.dataset.projectHeader, view: header.dataset.headerView };
     }
+    const membersHeader = active
+      .closest("#prood-project-members-popover:popover-open")
+      ?.closest<HTMLElement>("[data-project-header]");
+    if (membersHeader?.dataset.projectHeader && membersHeader.dataset.headerView) {
+      saved.projectMembersPopover = {
+        project: membersHeader.dataset.projectHeader,
+        view: membersHeader.dataset.headerView,
+      };
+    }
     const section = active.closest<HTMLElement>("[data-section-menu]:popover-open")?.dataset.sectionMenu ??
       active.closest<HTMLElement>('[data-section-actions][aria-expanded="true"]')?.dataset.sectionActions;
     if (section) saved.sectionMenuId = section;
@@ -384,6 +394,18 @@ export function restoreFocusState(
         header.dataset.headerView !== state.projectMenu.view) return;
     const trigger = header.querySelector<HTMLButtonElement>("[data-project-actions]");
     if (trigger && !header.querySelector(":popover-open")) {
+      trigger.focus({ preventScroll: true });
+      trigger.click();
+    }
+  }
+  if (state.projectMembersPopover) {
+    const header = root.querySelector<HTMLElement>("[data-project-header]");
+    if (header?.dataset.projectHeader !== state.projectMembersPopover.project ||
+        header.dataset.headerView !== state.projectMembersPopover.view) return;
+    const trigger = header.querySelector<HTMLButtonElement>(
+      "[data-header-members-overflow], [data-header-member-avatar]",
+    );
+    if (trigger && !header.querySelector("#prood-project-members-popover:popover-open")) {
       trigger.focus({ preventScroll: true });
       trigger.click();
     }
@@ -708,8 +730,7 @@ export function createShellRealtimeController(
         if (
           typeof document !== "undefined" &&
           ev.eventType !== "project.archived" &&
-          ev.eventType !== "project.deleted" &&
-          !(ev.eventType === "project.updated" && ev.projectId === null)
+          ev.eventType !== "project.deleted"
         ) {
           const EventCtor = document.defaultView?.Event ?? Event;
           document.dispatchEvent(new EventCtor("prood:admin-refresh"));
