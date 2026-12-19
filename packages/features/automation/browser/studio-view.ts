@@ -1,9 +1,17 @@
 import type { CustomFieldDefinitionDto } from "@prood/contracts";
 import {
+  analyzeAutomationRuleConflicts,
+  AUTOMATION_RULE_TEMPLATES,
   getAllowedOperatorsForFieldType,
+  inspectDraflowRuleCapabilities,
   isRelativeDateActionValue,
   MAX_CUSTOM_FIELD_CONDITION_CLAUSES,
   MAX_CUSTOM_FIELD_CONDITION_DEPTH,
+  resolveAutomationTemplate,
+  type AutomationConflictWarning,
+  type AutomationDueTriggerKind,
+  type AutomationRuleSummaryForAnalysis,
+  type AutomationTemplateId,
   type CustomFieldActionValue,
   type CustomFieldConditionClause,
   type CustomFieldConditionCombinator,
@@ -16,6 +24,10 @@ import {
   type CustomFieldTriggerChangeKind,
   type CustomFieldType,
   type CustomFieldValue,
+  type DraflowRuleCapabilities,
+  type SectionId,
+  type StatusId,
+  type UserId,
 } from "@prood/domain";
 
 export type AutomationTranslate = (
@@ -63,7 +75,9 @@ export type AutomationCompoundActionDraft =
       dateMode: "fixed" | "relative" | "clear";
     }
   | { type: "set_status"; statusId: string | null }
-  | { type: "set_assignee"; assigneeId: string | null };
+  | { type: "set_assignee"; assigneeId: string | null }
+  | { type: "move_section"; sectionId: string | null }
+  | { type: "notify_user"; recipient: string; message: string };
 
 export interface AutomationHttpRequestDraft {
   method: AutomationHttpMethod;
@@ -77,11 +91,13 @@ export interface AutomationRuleDefinitionDto {
     | "status.changed"
     | "assignee.changed"
     | "custom_field.changed"
+    | "due.approaching"
     | "manual";
   from?: string | null;
   to?: string | null;
   triggerFieldId?: string;
   triggerChangeKind?: CustomFieldTriggerChangeKind;
+  dueTriggerKind?: AutomationDueTriggerKind;
   conditions?: CustomFieldConditionGroup;
   ifUnassigned?: boolean;
   apply?: boolean;
@@ -109,6 +125,8 @@ export interface AutomationRuleDefinitionDto {
     | { type: "set_custom_field"; fieldId: string; value: CustomFieldActionValue }
     | { type: "set_status"; statusId: string | null }
     | { type: "set_assignee"; assigneeId: string | null }
+    | { type: "move_section"; sectionId: string | null }
+    | { type: "notify_user"; recipient: string; message: string }
   >;
   httpRequest?: AutomationHttpRequestDraft;
 }
@@ -123,6 +141,18 @@ interface AutomationRuleListItem {
   httpGrantCheckedAt?: string | null;
 }
 
+interface AutomationScheduleSummary {
+  id: string;
+  name: string;
+  kind: string;
+  enabled: boolean;
+  version?: number;
+  cronExpr: string | null;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  triggerKinds?: string[];
+}
+
 interface AutomationOptionsPayload {
   project: string;
   workspaceId: string;
@@ -132,6 +162,8 @@ interface AutomationOptionsPayload {
   operatorConsole?: string;
   members: Array<{ id: string; name: string }>;
   statuses: Array<{ id: string; name: string }>;
+  sections?: Array<{ id: string; name: string }>;
+  schedules?: AutomationScheduleSummary[];
   customFields?: CustomFieldDefinitionDto[];
   tasks: Array<{ id: string; name: string }>;
   rules: AutomationRuleListItem[];
@@ -163,6 +195,9 @@ interface AutomationManageResponse {
   revision: number;
   enabled: boolean;
   definition: AutomationRuleDefinitionDto;
+  workflow?: Record<string, unknown>;
+  conflicts?: AutomationConflictWarning[];
+  draflowCapabilities?: DraflowRuleCapabilities;
   draflow?: {
     connected: boolean;
     workflowId: string;
@@ -183,9 +218,19 @@ interface AutomationSimulateActionDto {
     | "http_request"
     | "set_custom_field"
     | "set_status"
-    | "set_assignee";
+    | "set_assignee"
+    | "move_section"
+    | "notify_user";
   status: "would_apply" | "unchanged" | "would_skip" | "denied";
   summary: string;
+}
+
+interface AutomationSimulateDiffRow {
+  target: string;
+  label: string;
+  before: string | null;
+  after: string | null;
+  changed: boolean;
 }
 
 interface AutomationSimulateResponse {
@@ -200,6 +245,8 @@ interface AutomationSimulateResponse {
   referenceDate?: string;
   conditionTrace?: CustomFieldConditionTraceEntry[];
   actions?: AutomationSimulateActionDto[];
+  beforeAfterDiff?: AutomationSimulateDiffRow[];
+  plannedNotifications?: number;
 }
 
 interface AutomationHistoryEntryDto {
@@ -213,6 +260,7 @@ interface AutomationHistoryEntryDto {
   origin: string | null;
   run: string | null;
   reason: string | null;
+  diagnostic?: { category: string; safeNextAction: string };
   decision: "keep" | "undo" | null;
   actions: string[];
   field?: AutomationActionField;
@@ -238,6 +286,10 @@ interface AutomationHistoryEntryDto {
     }>;
     statusChange?: { before: string | null; after: string | null };
     assigneeChange?: { before: string | null; after: string | null };
+    sectionChange?: { before: string | null; after: string | null };
+    notifiedUserIds?: string[];
+    skippedNotificationCount?: number;
+    skippedDuplicateCommentCount?: number;
     referenceDate?: string;
   };
 }
@@ -379,6 +431,30 @@ export function createAutomationStudioView(
   let toValue = "";
   let triggerFieldId = "";
   let triggerChangeKind: CustomFieldTriggerChangeKind = "any";
+  let dueTriggerKind: AutomationDueTriggerKind | "" = "due_today";
+  const ALL_DUE_TRIGGER_KINDS: readonly AutomationDueTriggerKind[] = [
+    "due_before_1h",
+    "due_today",
+    "due_overdue",
+  ];
+  function getCoveredDueTriggerKinds(): Set<AutomationDueTriggerKind> {
+    const covered = new Set<AutomationDueTriggerKind>();
+    for (const s of studioOptions?.schedules ?? []) {
+      if (s.kind !== "due_reminder" || !s.enabled || !Array.isArray(s.triggerKinds)) {
+        continue;
+      }
+      for (const tk of s.triggerKinds) {
+        if (
+          tk === "due_before_1h" ||
+          tk === "due_today" ||
+          tk === "due_overdue"
+        ) {
+          covered.add(tk);
+        }
+      }
+    }
+    return covered;
+  }
   let conditionsRoot: CustomFieldConditionGroup | null = null;
   let ifUnassigned = false;
   let actionField: AutomationActionField = "statusId";
@@ -398,6 +474,9 @@ export function createAutomationStudioView(
 
   // Phase 9–10 review & dry-run state
   let previewData: AutomationManageResponse["draflow"] | null = null;
+  let previewWorkflow: Record<string, unknown> | null = null;
+  let previewConflicts: AutomationConflictWarning[] | null = null;
+  let previewCapabilities: DraflowRuleCapabilities | null = null;
   let previewDigest: string | null = null;
   let previewSignature: string | null = null;
   let simulationResult: AutomationSimulateResponse | null = null;
@@ -417,6 +496,9 @@ export function createAutomationStudioView(
     previewDigest = null;
     previewSignature = null;
     previewData = null;
+    previewWorkflow = null;
+    previewConflicts = null;
+    previewCapabilities = null;
     simulationResult = null;
     statusMessage = "";
     root.querySelector(".prood-automation-review-panels")?.replaceChildren();
@@ -506,6 +588,7 @@ export function createAutomationStudioView(
     toValue = "";
     triggerFieldId = customFields()[0]?.id ?? "";
     triggerChangeKind = "any";
+    dueTriggerKind = "due_today";
     conditionsRoot = null;
     ifUnassigned = false;
     actionField = "statusId";
@@ -542,6 +625,8 @@ export function createAutomationStudioView(
         def.to === undefined ? "" : def.to === null ? "__null__" : def.to;
       triggerFieldId = def.triggerFieldId ?? customFields()[0]?.id ?? "";
       triggerChangeKind = def.triggerChangeKind ?? "any";
+      dueTriggerKind =
+        def.when === "due.approaching" ? (def.dueTriggerKind ?? "") : "due_today";
       conditionsRoot = def.conditions ? structuredClone(def.conditions) : null;
       ifUnassigned = Boolean(def.ifUnassigned);
       actionField = def.action.field;
@@ -584,6 +669,16 @@ export function createAutomationStudioView(
         }
         if (extra.type === "set_assignee") {
           return { type: "set_assignee", assigneeId: extra.assigneeId };
+        }
+        if (extra.type === "move_section") {
+          return { type: "move_section", sectionId: extra.sectionId };
+        }
+        if (extra.type === "notify_user") {
+          return {
+            type: "notify_user",
+            recipient: extra.recipient,
+            message: extra.message,
+          };
         }
         if (extra.type === "add_comment") {
           return { type: "add_comment", body: extra.body };
@@ -693,6 +788,10 @@ export function createAutomationStudioView(
       if (triggerChangeKind !== "any") {
         definition.triggerChangeKind = triggerChangeKind;
       }
+    } else if (when === "due.approaching") {
+      if (dueTriggerKind) {
+        definition.dueTriggerKind = dueTriggerKind;
+      }
     }
     if (conditionsRoot && conditionsRoot.conditions.length > 0) {
       definition.conditions = structuredClone(conditionsRoot);
@@ -721,6 +820,18 @@ export function createAutomationStudioView(
         builtExtras.push({ type: "set_status", statusId: extra.statusId });
       } else if (extra.type === "set_assignee") {
         builtExtras.push({ type: "set_assignee", assigneeId: extra.assigneeId });
+      } else if (extra.type === "move_section") {
+        builtExtras.push({ type: "move_section", sectionId: extra.sectionId });
+      } else if (extra.type === "notify_user") {
+        const message = extra.message.trim();
+        if (!message) {
+          return { ok: false, message: t("automation.validation.compoundEmpty") };
+        }
+        builtExtras.push({
+          type: "notify_user",
+          recipient: extra.recipient || "assignee",
+          message,
+        });
       } else if (extra.type === "add_comment") {
         const body = extra.body.trim();
         if (!body) {
@@ -914,6 +1025,9 @@ export function createAutomationStudioView(
     }
 
     previewData = previewRes.data.draflow ?? null;
+    previewWorkflow = previewRes.data.workflow ?? null;
+    previewConflicts = previewRes.data.conflicts ?? null;
+    previewCapabilities = previewRes.data.draflowCapabilities ?? null;
     previewDigest = previewRes.data.draflow?.review ?? null;
     previewSignature = signatureFor(trimmedRule, selectedRevision, built.definition);
     simulationResult = simRes?.ok ? simRes.data : null;
@@ -1112,6 +1226,290 @@ export function createAutomationStudioView(
       revision: res.data.revision,
     });
     await loadAll(true);
+  }
+
+  async function runResume(): Promise<void> {
+    if (busy || !studioOptions?.manage || selectedRevision === 0 || selectedEnabled) return;
+    const trimmedRule = ruleName.trim();
+    if (!trimmedRule) return;
+    busy = true;
+    alertMessage = "";
+    alertIssues = [];
+    statusMessage = t("automation.status.resuming");
+    render();
+
+    let reviewDigest: string | undefined;
+    if (studioOptions.draflowConnected) {
+      const previewRes = await postAutomation<AutomationManageResponse>(
+        projectId,
+        trimmedRule,
+        {
+          op: "preview_resume",
+          revision: selectedRevision,
+        },
+        abortController.signal,
+      );
+      if (destroyed) return;
+      if (!previewRes.ok || !previewRes.data?.draflow?.review) {
+        busy = false;
+        statusMessage = "";
+        alertMessage =
+          previewRes.status === 409
+            ? t("automation.error.revisionConflict")
+            : previewRes.status === 422
+              ? t("automation.error.httpGrantDrift")
+              : t("automation.error.resumeFailed");
+        alertIssues = previewRes.error?.details?.issues ?? [];
+        render();
+        return;
+      }
+      reviewDigest = previewRes.data.draflow.review;
+    }
+
+    const res = await postAutomation<AutomationManageResponse>(
+      projectId,
+      trimmedRule,
+      {
+        op: "resume",
+        revision: selectedRevision,
+        ...(reviewDigest ? { review: reviewDigest } : {}),
+      },
+      abortController.signal,
+    );
+    if (destroyed) return;
+    busy = false;
+
+    if (!res.ok || !res.data) {
+      statusMessage = "";
+      alertMessage =
+        res.status === 409
+          ? t("automation.error.revisionConflict")
+          : t("automation.error.resumeFailed");
+      render();
+      return;
+    }
+
+    selectedRevision = res.data.revision;
+    selectedEnabled = res.data.enabled;
+    clearPreviewState();
+    statusMessage = t("automation.status.resumed", {
+      rule: res.data.rule,
+      revision: res.data.revision,
+    });
+    await loadAll(true);
+  }
+
+  function duplicateCurrentDraft(): void {
+    const base = ruleName.trim() || "rule";
+    const existingNames = new Set((studioOptions?.rules ?? []).map((r) => r.rule));
+    let nextName = `${base}_copy`.slice(0, 80);
+    let suffix = 2;
+    while (existingNames.has(nextName)) {
+      const tail = `_copy${suffix}`;
+      nextName = `${base.slice(0, 80 - tail.length)}${tail}`;
+      suffix += 1;
+    }
+    ruleName = nextName;
+    selectedRevision = 0;
+    selectedEnabled = false;
+    clearPreviewState();
+    statusMessage = t("automation.status.duplicated", { rule: nextName });
+    render();
+    root.querySelector<HTMLInputElement>("#auto-rule-name")?.focus();
+  }
+
+  async function enableDueReminderSchedule(): Promise<void> {
+    if (busy || !studioOptions?.manage) return;
+    const coveredTriggers = getCoveredDueTriggerKinds();
+    const uncoveredTriggers = ALL_DUE_TRIGGER_KINDS.filter(
+      (tk) => !coveredTriggers.has(tk),
+    );
+    if (uncoveredTriggers.length === 0) return;
+    busy = true;
+    alertMessage = "";
+    statusMessage = t("automation.schedule.enabling");
+    render();
+    try {
+      const baseName = "Due date automation reminders";
+      const allSchedules = studioOptions?.schedules ?? [];
+      const sameName = allSchedules.find((s) => s.name === baseName);
+      let res: Response;
+      if (
+        sameName &&
+        !sameName.enabled &&
+        sameName.kind === "due_reminder" &&
+        typeof sameName.version === "number"
+      ) {
+        res = await fetch(
+          `/api/v1/projects/${encodeURIComponent(projectId)}/schedules/${encodeURIComponent(sameName.id)}`,
+          {
+            method: "PATCH",
+            credentials: "same-origin",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              expectedVersion: sameName.version,
+              enabled: true,
+              config: {
+                kind: "due_reminder",
+                triggerKinds: uncoveredTriggers,
+              },
+            }),
+            signal: abortController.signal,
+          },
+        );
+      } else {
+        const existingNames = new Set(allSchedules.map((s) => s.name));
+        let candidateName = baseName;
+        let suffix = 2;
+        while (existingNames.has(candidateName)) {
+          candidateName = `${baseName} (${suffix})`;
+          suffix += 1;
+        }
+        res = await fetch(
+          `/api/v1/projects/${encodeURIComponent(projectId)}/schedules`,
+          {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              name: candidateName,
+              kind: "due_reminder",
+              enabled: true,
+              misfirePolicy: "fire_once",
+              config: {
+                kind: "due_reminder",
+                triggerKinds: uncoveredTriggers,
+              },
+            }),
+            signal: abortController.signal,
+          },
+        );
+      }
+      if (destroyed) return;
+      busy = false;
+      if (!res.ok) {
+        statusMessage = "";
+        alertMessage = t("automation.schedule.enableFailed");
+        render();
+        return;
+      }
+      statusMessage = t("automation.schedule.enabled");
+      await loadAll(true);
+    } catch {
+      if (destroyed) return;
+      busy = false;
+      statusMessage = "";
+      alertMessage = t("automation.schedule.enableFailed");
+      render();
+    }
+  }
+
+  function applyTemplate(templateId: AutomationTemplateId): void {
+    if (!studioOptions) return;
+    const resolved = resolveAutomationTemplate(templateId, {
+      customFields: customFields(),
+      statuses: studioOptions.statuses.map((s) => ({
+        id: s.id as StatusId,
+        name: s.name,
+      })),
+      sections: (studioOptions.sections ?? []).map((s) => ({
+        id: s.id as SectionId,
+        name: s.name,
+      })),
+      members: studioOptions.members.map((m) => ({
+        id: m.id as UserId,
+        name: m.name,
+      })),
+      currentUserId: currentUserId as UserId | null,
+    });
+    const existingNames = new Set(studioOptions.rules.map((r) => r.rule));
+    let candidateName = resolved.suggestedRuleId;
+    let i = 2;
+    while (existingNames.has(candidateName)) {
+      candidateName = `${resolved.suggestedRuleId}_${i}`;
+      i += 1;
+    }
+    loadRuleIntoDraft({
+      rule: candidateName,
+      revision: 0,
+      enabled: false,
+      definition: resolved.draft as unknown as AutomationRuleDefinitionDto,
+    });
+    statusMessage =
+      resolved.unresolvedRefs.length > 0
+        ? t("automation.template.appliedWithWarnings", {
+            count: resolved.unresolvedRefs.length,
+          })
+        : t("automation.template.applied");
+    render();
+    root.querySelector<HTMLInputElement>("#auto-rule-name")?.focus();
+  }
+
+  function computeLiveConflicts(): AutomationConflictWarning[] {
+    if (!studioOptions) return [];
+    const candidate: AutomationRuleSummaryForAnalysis = {
+      rule: ruleName.trim() || "__draft__",
+      revision: selectedRevision + 1,
+      enabled: true,
+      when,
+      ...(when === "status.changed" || when === "assignee.changed"
+        ? {
+            ...(fromValue ? { from: fromValue === "__null__" ? null : fromValue } : {}),
+            ...(toValue ? { to: toValue === "__null__" ? null : toValue } : {}),
+          }
+        : {}),
+      ...(when === "custom_field.changed" && triggerFieldId
+        ? { triggerFieldId: triggerFieldId as CustomFieldId, triggerChangeKind }
+        : {}),
+      ...(when === "due.approaching" && dueTriggerKind ? { dueTriggerKind } : {}),
+      ...(conditionsRoot ? { conditions: conditionsRoot } : {}),
+      action:
+        actionField === "customField" && actionCustomFieldId
+          ? {
+              field: "customField",
+              fieldId: actionCustomFieldId as CustomFieldId,
+              value: actionCustomFieldValue,
+            }
+          : {
+              field: actionField === "customField" ? "statusId" : actionField,
+              value:
+                actionValue === "__null__"
+                  ? null
+                  : actionValue === "__event__"
+                    ? { event: actionField }
+                    : actionValue || null,
+            },
+      extraActions: compoundActions as unknown as AutomationRuleSummaryForAnalysis["extraActions"],
+      ...(httpEnabled ? { httpRequest: { method: httpMethod, url: httpUrl } } : {}),
+    };
+    const existing: AutomationRuleSummaryForAnalysis[] = [];
+    for (const r of studioOptions.rules) {
+      const def = r.definition;
+      if (!def) continue;
+      existing.push({
+        rule: r.rule,
+        revision: r.revision,
+        enabled: r.enabled,
+        when: def.when,
+        ...(def.from !== undefined ? { from: def.from } : {}),
+        ...(def.to !== undefined ? { to: def.to } : {}),
+        ...(def.triggerFieldId
+          ? { triggerFieldId: def.triggerFieldId as CustomFieldId }
+          : {}),
+        ...(def.dueTriggerKind ? { dueTriggerKind: def.dueTriggerKind } : {}),
+        action:
+          def.action.field === "customField"
+            ? {
+                field: "customField",
+                fieldId: def.action.fieldId as CustomFieldId,
+                value: def.action.value,
+              }
+            : { field: def.action.field, value: def.action.value },
+        extraActions: def.extraActions as unknown as AutomationRuleSummaryForAnalysis["extraActions"],
+        httpRequest: def.httpRequest,
+      });
+    }
+    return analyzeAutomationRuleConflicts(candidate, existing);
   }
 
   async function runHistoryDecision(
@@ -1949,6 +2347,55 @@ export function createAutomationStudioView(
         ),
       );
       if (canManage) {
+        const moveControls = h("div", { class: "prood-automation-compound-controls" });
+        const upBtn = h(
+          "button",
+          {
+            class: "prood-btn prood-btn-ghost prood-btn-sm",
+            "data-testid": `automation-compound-up-${idx}`,
+            "aria-label": t("automation.compound.moveUp", { index: idx + 1 }),
+            disabled: busy || idx === 0,
+          },
+          "↑",
+        );
+        upBtn.addEventListener("click", () => {
+          if (idx <= 0) return;
+          const next = [...compoundActions];
+          const [item] = next.splice(idx, 1);
+          next.splice(idx - 1, 0, item!);
+          compoundActions = next;
+          clearPreviewState();
+          render();
+          root
+            .querySelector<HTMLButtonElement>(
+              `[data-testid="automation-compound-up-${Math.max(0, idx - 1)}"]`,
+            )
+            ?.focus();
+        });
+        const downBtn = h(
+          "button",
+          {
+            class: "prood-btn prood-btn-ghost prood-btn-sm",
+            "data-testid": `automation-compound-down-${idx}`,
+            "aria-label": t("automation.compound.moveDown", { index: idx + 1 }),
+            disabled: busy || idx >= compoundActions.length - 1,
+          },
+          "↓",
+        );
+        downBtn.addEventListener("click", () => {
+          if (idx >= compoundActions.length - 1) return;
+          const next = [...compoundActions];
+          const [item] = next.splice(idx, 1);
+          next.splice(idx + 1, 0, item!);
+          compoundActions = next;
+          clearPreviewState();
+          render();
+          root
+            .querySelector<HTMLButtonElement>(
+              `[data-testid="automation-compound-down-${Math.min(compoundActions.length - 1, idx + 1)}"]`,
+            )
+            ?.focus();
+        });
         const removeBtn = h(
           "button",
           {
@@ -1963,7 +2410,8 @@ export function createAutomationStudioView(
           clearPreviewState();
           render();
         });
-        cardHeader.append(removeBtn);
+        moveControls.append(upBtn, downBtn, removeBtn);
+        cardHeader.append(moveControls);
       }
       card.append(cardHeader);
 
@@ -2034,6 +2482,69 @@ export function createAutomationStudioView(
             },
             !canManage || busy,
           ),
+        );
+      } else if (action.type === "move_section") {
+        const secId = `auto-compound-section-${idx}`;
+        const secOptions = [
+          { value: "__null__", label: t("automation.value.none") },
+          ...(studioOptions?.sections ?? []).map((s) => ({
+            value: s.id,
+            label: s.name,
+          })),
+        ];
+        card.append(
+          h("label", { for: secId, class: "prood-automation-label" }, t("automation.compound.targetSection")),
+          renderSelect(
+            secId,
+            `automation-compound-section-${idx}`,
+            action.sectionId ?? "__null__",
+            secOptions,
+            (val) => {
+              action.sectionId = val === "__null__" ? null : val;
+              clearPreviewState();
+            },
+            !canManage || busy,
+          ),
+        );
+      } else if (action.type === "notify_user") {
+        const recId = `auto-compound-notify-rec-${idx}`;
+        const msgId = `auto-compound-notify-msg-${idx}`;
+        const recOptions = [
+          { value: "assignee", label: t("automation.compound.notifyAssignee") },
+          ...(studioOptions?.members ?? []).map((m) => ({
+            value: m.id,
+            label: m.name,
+          })),
+        ];
+        const msgInput = h("textarea", {
+          id: msgId,
+          class: "prood-input prood-automation-textarea",
+          rows: 2,
+          maxlength: 500,
+          placeholder: t("automation.compound.notifyPlaceholder"),
+          "data-testid": `automation-compound-notify-message-${idx}`,
+          disabled: !canManage || busy,
+        });
+        msgInput.value = action.message;
+        msgInput.addEventListener("input", () => {
+          action.message = msgInput.value;
+          clearPreviewState();
+        });
+        card.append(
+          h("label", { for: recId, class: "prood-automation-label" }, t("automation.compound.notifyRecipient")),
+          renderSelect(
+            recId,
+            `automation-compound-notify-recipient-${idx}`,
+            action.recipient,
+            recOptions,
+            (val) => {
+              action.recipient = val;
+              clearPreviewState();
+            },
+            !canManage || busy,
+          ),
+          h("label", { for: msgId, class: "prood-automation-label" }, t("automation.compound.notifyMessage")),
+          msgInput,
         );
       } else if (action.type === "add_comment") {
         const inputId = `auto-compound-comment-${idx}`;
@@ -2245,6 +2756,23 @@ export function createAutomationStudioView(
           }),
         },
         {
+          testId: "automation-add-move-section",
+          label: t("automation.compound.addMoveSection"),
+          create: () => ({
+            type: "move_section",
+            sectionId: studioOptions?.sections?.[0]?.id ?? null,
+          }),
+        },
+        {
+          testId: "automation-add-notify-user",
+          label: t("automation.compound.addNotifyUser"),
+          create: () => ({
+            type: "notify_user",
+            recipient: "assignee",
+            message: "",
+          }),
+        },
+        {
           testId: "automation-add-comment",
           label: t("automation.compound.addComment"),
           create: () => ({ type: "add_comment", body: "" }),
@@ -2423,6 +2951,72 @@ export function createAutomationStudioView(
           traceSection.append(traceList);
         }
         dryRunCard.append(traceSection);
+      }
+      if (
+        simulationResult.beforeAfterDiff &&
+        simulationResult.beforeAfterDiff.length > 0
+      ) {
+        const diffTable = h(
+          "table",
+          {
+            class: "prood-automation-diff-table",
+            "data-testid": "automation-dry-run-diff",
+          },
+          h("caption", { class: "visually-hidden" }, t("automation.dryRun.diffCaption")),
+          h(
+            "thead",
+            {},
+            h(
+              "tr",
+              {},
+              h("th", { scope: "col" }, t("automation.dryRun.colField")),
+              h("th", { scope: "col" }, t("automation.dryRun.colBefore")),
+              h("th", { scope: "col" }, t("automation.dryRun.colAfter")),
+              h("th", { scope: "col" }, t("automation.dryRun.colStatus")),
+            ),
+          ),
+        );
+        const tbody = h("tbody");
+        for (const row of simulationResult.beforeAfterDiff) {
+          tbody.append(
+            h(
+              "tr",
+              {},
+              h("th", { scope: "row" }, row.label),
+              h("td", {}, row.before ?? "∅"),
+              h("td", {}, row.after ?? "∅"),
+              h(
+                "td",
+                {},
+                h(
+                  "span",
+                  {
+                    class: `prood-automation-badge prood-automation-badge-${row.changed ? "ok" : "neutral"}`,
+                  },
+                  row.changed
+                    ? t("automation.dryRun.changed")
+                    : t("automation.dryRun.unchanged"),
+                ),
+              ),
+            ),
+          );
+        }
+        diffTable.append(tbody);
+        dryRunCard.append(diffTable);
+      }
+      if (
+        simulationResult.plannedNotifications !== undefined &&
+        simulationResult.plannedNotifications > 0
+      ) {
+        dryRunCard.append(
+          h(
+            "p",
+            { class: "prood-automation-meta" },
+            t("automation.dryRun.plannedNotifications", {
+              count: simulationResult.plannedNotifications,
+            }),
+          ),
+        );
       }
       container.append(dryRunCard);
     }
@@ -2618,6 +3212,8 @@ export function createAutomationStudioView(
       ["task.created", t("automation.history.created")],
       ["automation.rule.publish", t("automation.history.published")],
       ["automation.rule.stop", t("automation.history.stopped")],
+      ["automation.rule.resume", t("automation.history.resumed")],
+      ["automation.notification.sent", t("automation.history.notified")],
       ["automation.applied", t("automation.history.applied")],
       ["automation.denied", t("automation.history.denied")],
       ["automation.skipped", t("automation.history.skipped")],
@@ -2670,6 +3266,18 @@ export function createAutomationStudioView(
         if (line) {
           li.append(h("p", { class: "prood-automation-meta" }, line));
         }
+      }
+      if (entry.diagnostic) {
+        li.append(
+          h(
+            "p",
+            {
+              class: "prood-automation-diag",
+              "data-testid": "automation-history-diagnostic",
+            },
+            t(entry.diagnostic.safeNextAction),
+          ),
+        );
       }
 
       if (entry.effects) {
@@ -3024,7 +3632,86 @@ export function createAutomationStudioView(
       });
       ruleBar.append(newBtn);
     }
+    if (canManage) {
+      const dupBtn = h(
+        "button",
+        {
+          class: "prood-btn prood-btn-ghost prood-btn-sm",
+          "data-testid": "automation-btn-duplicate",
+          disabled: busy,
+        },
+        t("automation.btn.duplicate"),
+      );
+      dupBtn.addEventListener("click", () => {
+        duplicateCurrentDraft();
+      });
+      ruleBar.append(dupBtn);
+    }
     if (ruleBar.childElementCount) root.append(ruleBar);
+
+    // UX-170: Template gallery (native <details>, no heading inside <summary>)
+    if (canManage) {
+      const tplDetails = h(
+        "details",
+        {
+          class: "prood-automation-templates",
+          "data-testid": "automation-template-gallery",
+        },
+        h("summary", { class: "prood-automation-templates-summary" }, t("automation.template.heading")),
+      );
+      const tplGrid = h("div", { class: "prood-automation-template-grid" });
+      for (const tpl of AUTOMATION_RULE_TEMPLATES) {
+        const preview = resolveAutomationTemplate(tpl.id, {
+          customFields: customFields(),
+          statuses: studioOptions.statuses.map((s) => ({
+            id: s.id as StatusId,
+            name: s.name,
+          })),
+          sections: (studioOptions.sections ?? []).map((s) => ({
+            id: s.id as SectionId,
+            name: s.name,
+          })),
+          members: studioOptions.members.map((m) => ({
+            id: m.id as UserId,
+            name: m.name,
+          })),
+          currentUserId: currentUserId as UserId | null,
+        });
+        const card = h(
+          "article",
+          { class: "prood-automation-template-card" },
+          h("h4", { class: "prood-automation-template-title" }, t(tpl.nameKey)),
+          h("p", { class: "prood-automation-meta" }, t(tpl.descriptionKey)),
+        );
+        if (preview.unresolvedRefs.length > 0) {
+          card.append(
+            h(
+              "p",
+              { class: "prood-automation-template-warn" },
+              t("automation.template.unresolved", {
+                items: preview.unresolvedRefs.map((u) => u.detail).join(", "),
+              }),
+            ),
+          );
+        }
+        const applyBtn = h(
+          "button",
+          {
+            class: "prood-btn prood-btn-secondary prood-btn-sm",
+            "data-testid": `automation-template-apply-${tpl.id}`,
+            disabled: busy,
+          },
+          t("automation.template.apply"),
+        );
+        applyBtn.addEventListener("click", () => {
+          applyTemplate(tpl.id);
+        });
+        card.append(h("footer", {}, applyBtn));
+        tplGrid.append(card);
+      }
+      tplDetails.append(tplGrid);
+      root.append(tplDetails);
+    }
 
     // Main 2-column layout: Form (left) + Summary and review (right)
     const layout = h("div", { class: "prood-automation-layout" });
@@ -3111,6 +3798,10 @@ export function createAutomationStudioView(
           value: "custom_field.changed",
           label: t("automation.when.customFieldChanged"),
         },
+        {
+          value: "due.approaching",
+          label: t("automation.when.dueApproaching"),
+        },
         { value: "task.created", label: t("automation.when.taskCreated") },
         { value: "manual", label: t("automation.when.manual") },
       ],
@@ -3128,6 +3819,100 @@ export function createAutomationStudioView(
     );
     whenSelect.setAttribute("aria-label", t("automation.when.label"));
     triggerFs.append(whenSelect);
+
+    if (when === "due.approaching") {
+      const dueKindSelect = renderSelect(
+        "auto-trigger-due-kind",
+        "automation-trigger-due-kind",
+        dueTriggerKind,
+        [
+          { value: "", label: t("automation.due.all") },
+          { value: "due_before_1h", label: t("automation.due.before1h") },
+          { value: "due_today", label: t("automation.due.today") },
+          { value: "due_overdue", label: t("automation.due.overdue") },
+        ],
+        (val) => {
+          dueTriggerKind = val as AutomationDueTriggerKind | "";
+          clearPreviewState();
+          render();
+        },
+        !canManage || busy,
+      );
+      const dueSchedules = (studioOptions.schedules ?? []).filter(
+        (s) => s.kind === "due_reminder" && s.enabled,
+      );
+      const coveredTriggers = getCoveredDueTriggerKinds();
+      const requiredTriggers: readonly AutomationDueTriggerKind[] = dueTriggerKind
+        ? [dueTriggerKind]
+        : ALL_DUE_TRIGGER_KINDS;
+      const missingTriggers = requiredTriggers.filter(
+        (tk) => !coveredTriggers.has(tk),
+      );
+      const activeDue =
+        missingTriggers.length === 0
+          ? dueSchedules.find(
+              (s) =>
+                Array.isArray(s.triggerKinds) &&
+                s.triggerKinds.includes(requiredTriggers[0]!),
+            )
+          : undefined;
+      const schedPanel = h(
+        "div",
+        {
+          class: "prood-automation-schedule-panel",
+          "data-testid": "automation-schedule-panel",
+        },
+        h(
+          "label",
+          { for: "auto-trigger-due-kind", class: "prood-automation-label" },
+          t("automation.due.kindLabel"),
+        ),
+        dueKindSelect,
+        h(
+          "p",
+          { class: "prood-automation-meta" },
+          t("automation.due.timezoneHint", {
+            tz: studioOptions.workspaceTimezone ?? "UTC",
+          }),
+        ),
+      );
+      if (activeDue) {
+        schedPanel.append(
+          h(
+            "p",
+            { class: "prood-automation-meta" },
+            t("automation.due.scheduleActive", {
+              name: activeDue.name,
+              next: activeDue.nextRunAt ?? "—",
+            }),
+          ),
+        );
+      } else {
+        schedPanel.append(
+          h(
+            "p",
+            { class: "prood-automation-template-warn" },
+            t("automation.due.scheduleMissing"),
+          ),
+        );
+        if (canManage) {
+          const enableBtn = h(
+            "button",
+            {
+              class: "prood-btn prood-btn-secondary prood-btn-sm",
+              "data-testid": "automation-enable-due-schedule",
+              disabled: busy,
+            },
+            t("automation.due.enableSchedule"),
+          );
+          enableBtn.addEventListener("click", () => {
+            void enableDueReminderSchedule();
+          });
+          schedPanel.append(enableBtn);
+        }
+      }
+      triggerFs.append(schedPanel);
+    }
 
     if (when === "custom_field.changed") {
       const fields = customFields();
@@ -3678,12 +4463,175 @@ export function createAutomationStudioView(
         });
         btnBar.append(stopBtn);
       }
+      if (selectedRevision > 0 && !selectedEnabled) {
+        const resumeBtn = h(
+          "button",
+          {
+            class: "prood-btn prood-btn-secondary",
+            "data-testid": "automation-btn-resume",
+            disabled: busy,
+          },
+          t("automation.btn.resume"),
+        );
+        resumeBtn.addEventListener("click", () => {
+          void runResume();
+        });
+        btnBar.append(resumeBtn);
+      }
+      // UX-169: Live visual branch flow summary card
+      const condCount = conditionsRoot?.conditions.length ?? 0;
+      const incompleteWarning =
+        (when === "custom_field.changed" && !triggerFieldId) ||
+        (actionField === "customField" && !actionCustomFieldId);
+      const branchCard = h(
+        "article",
+        {
+          class: "prood-automation-flow-card",
+          "data-testid": "automation-branch-flow",
+        },
+        h("h3", { class: "prood-automation-card-title" }, t("automation.flow.heading")),
+        h(
+          "ol",
+          { class: "prood-automation-flow-steps" },
+          h(
+            "li",
+            { class: "prood-automation-flow-step" },
+            h("span", { class: "prood-automation-badge prood-automation-badge-info" }, "1"),
+            h("span", {}, `${t("automation.flow.trigger")}: ${when}`),
+          ),
+          h(
+            "li",
+            { class: "prood-automation-flow-step" },
+            h("span", { class: "prood-automation-badge prood-automation-badge-neutral" }, "2"),
+            h(
+              "span",
+              {},
+              condCount > 0
+                ? t("automation.flow.conditionsCount", {
+                    count: condCount,
+                    combinator: (conditionsRoot?.combinator ?? "and").toUpperCase(),
+                  })
+                : t("automation.flow.conditionsAlways"),
+            ),
+          ),
+          h(
+            "li",
+            { class: "prood-automation-flow-step" },
+            h(
+              "span",
+              {
+                class: `prood-automation-badge prood-automation-badge-${incompleteWarning ? "danger" : "ok"}`,
+              },
+              incompleteWarning ? "⚠" : "3",
+            ),
+            h(
+              "span",
+              {},
+              incompleteWarning
+                ? t("automation.flow.incomplete")
+                : t("automation.flow.actionsCount", {
+                    count: 1 + compoundActions.length,
+                  }),
+            ),
+          ),
+        ),
+      );
+      sideCol.append(branchCard);
+
+      // UX-176: Live + preview conflict/cycle warnings
+      const activeConflicts = previewConflicts ?? computeLiveConflicts();
+      if (activeConflicts.length > 0) {
+        const conflictCard = h(
+          "article",
+          {
+            class: "prood-automation-card prood-automation-conflict-card",
+            "data-testid": "automation-conflict-warnings",
+            role: "status",
+          },
+          h("h3", { class: "prood-automation-card-title" }, t("automation.conflict.heading")),
+        );
+        const ul = h("ul", { class: "prood-automation-grant-list" });
+        for (const w of activeConflicts) {
+          ul.append(
+            h(
+              "li",
+              {},
+              h(
+                "span",
+                {
+                  class: `prood-automation-badge prood-automation-badge-${w.severity === "error" ? "danger" : "neutral"}`,
+                },
+                w.kind,
+              ),
+              ` ${t(w.messageKey, {
+                rules: w.rules.join(", "),
+                target: w.target ?? "",
+                path: (w.cyclePath ?? []).join(" → "),
+              })}`,
+            ),
+          );
+        }
+        conflictCard.append(ul);
+        sideCol.append(conflictCard);
+      }
+
       controls.append(
         h("p", { class: "prood-automation-hint" }, t("automation.controls.hint")),
         btnBar,
       );
+      if (selectedRevision > 0 && !selectedEnabled) {
+        controls.append(
+          h("p", { class: "prood-automation-hint" }, t("automation.rule.pausedHint")),
+        );
+      }
       sideCol.append(controls);
       if (simulationResult || previewData) sideCol.append(renderReviewPanels());
+
+      // UX-178: Draflow capability boundary & compiled JSON inspector
+      const cap =
+        previewCapabilities ??
+        inspectDraflowRuleCapabilities({
+          rule: ruleName.trim() || "__draft__",
+          revision: selectedRevision + 1,
+          enabled: selectedEnabled,
+          when,
+          ...(when === "due.approaching" && dueTriggerKind ? { dueTriggerKind } : {}),
+          ...(conditionsRoot ? { conditions: conditionsRoot } : {}),
+          action:
+            actionField === "customField"
+              ? {
+                  field: "customField",
+                  fieldId: actionCustomFieldId as CustomFieldId,
+                  value: actionCustomFieldValue,
+                }
+              : { field: actionField, value: actionValue || null },
+          extraActions: compoundActions as unknown as AutomationRuleSummaryForAnalysis["extraActions"],
+          ...(httpEnabled ? { httpRequest: { method: httpMethod, url: httpUrl } } : {}),
+        });
+      const inspector = h(
+        "details",
+        {
+          class: "prood-automation-card prood-automation-inspector",
+          "data-testid": "automation-draflow-inspector",
+        },
+        h("summary", {}, t("automation.draflow.inspector")),
+        h(
+          "p",
+          { class: "prood-automation-meta" },
+          t("automation.draflow.capabilities", {
+            nodes: cap.compiledNodeTypes.join(", "),
+            determinism: cap.determinism,
+          }),
+        ),
+        previewWorkflow
+          ? h(
+              "pre",
+              { class: "prood-automation-json" },
+              JSON.stringify(previewWorkflow, null, 2),
+            )
+          : null,
+      );
+      sideCol.append(inspector);
     }
 
     layout.append(form, sideCol);
