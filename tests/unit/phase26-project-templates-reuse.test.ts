@@ -522,5 +522,68 @@ describe("Phase 26 domain project-reuse helpers", () => {
       ],
     });
     expect(badDate.ok).toBe(false);
+
+    const unresolvedParent = validateProjectTemplatePayload({
+      kind: "general",
+      visibility: "workspace",
+      description: "",
+      color: null,
+      icon: null,
+      projectStatus: null,
+      statuses: [{ name: "To Do", category: "todo" }],
+      sections: [],
+      tasks: [
+        {
+          templateTaskKey: "child",
+          parentTaskKey: "missing_parent",
+          title: "Orphan",
+          description: "",
+          sectionName: null,
+          statusName: "To Do",
+          statusCategory: "todo",
+          taskKind: "task",
+          progress: 0,
+          startOffsetDays: null,
+          dueOffsetDays: null,
+          subtasks: [],
+        },
+      ],
+    });
+    expect(unresolvedParent.ok).toBe(false);
+
+    const multiDefaultTabs = validateProjectTemplatePayload({
+      kind: "general",
+      visibility: "workspace",
+      description: "",
+      color: null,
+      icon: null,
+      projectStatus: null,
+      statuses: [{ name: "To Do", category: "todo" }],
+      sections: [],
+      tasks: [],
+      viewTabs: [
+        {
+          key: "tab_a",
+          name: "Tab A",
+          viewKind: "list",
+          icon: null,
+          position: 0,
+          isDefault: true,
+          filters: {},
+          layout: {},
+        },
+        {
+          key: "tab_b",
+          name: "Tab B",
+          viewKind: "board",
+          icon: null,
+          position: 1,
+          isDefault: true,
+          filters: {},
+          layout: {},
+        },
+      ],
+    });
+    expect(multiDefaultTabs.ok).toBe(false);
   });
 });

@@ -2551,6 +2551,13 @@ export function createTemplateUseCases(
                 if (s.templateTaskKey) keySet.add(s.templateTaskKey);
               }
             }
+            for (const t of pendingTasks) {
+              if (t.parentTaskKey && !keySet.has(t.parentTaskKey)) {
+                throw new RollbackWorkResultError(
+                  fail(400, "VALIDATION_ERROR", "error.validation"),
+                );
+              }
+            }
             const emittedKeys = new Set<string>();
             while (pendingTasks.length > 0) {
               let progressed = false;

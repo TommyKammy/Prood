@@ -967,6 +967,7 @@ export function validateProjectTemplatePayload(
     }
     viewTabs = [];
     const seenTabKeys = new Set<string>();
+    let hasDefaultTab = false;
     for (const tab of raw.viewTabs) {
       if (!isPlainRecord(tab) || hasExtraKeys(tab, PROJECT_TEMPLATE_VIEW_TAB_KEYS)) {
         return { ok: false };
@@ -982,10 +983,14 @@ export function validateProjectTemplatePayload(
         !iconRes.ok ||
         typeof tab.position !== "number" || !Number.isInteger(tab.position) || tab.position < 0 ||
         typeof tab.isDefault !== "boolean" ||
+        (tab.isDefault && hasDefaultTab) ||
         !isPlainRecord(tab.filters ?? {}) ||
         !layout
       ) {
         return { ok: false };
+      }
+      if (tab.isDefault) {
+        hasDefaultTab = true;
       }
       seenTabKeys.add(key);
       viewTabs.push({
@@ -1058,9 +1063,19 @@ export function validateProjectTemplatePayload(
     }
   }
 
-  // Reject self-parenting and cyclic parentTaskKey chains across outer tasks and nested subtasks.
+  // Reject unresolved parentTaskKey references, self-parenting, and cyclic chains across outer tasks and nested subtasks.
+  const allTemplateTaskKeys = new Set<string>();
+  for (const t of tasks) {
+    if (t.templateTaskKey) allTemplateTaskKeys.add(t.templateTaskKey);
+    for (const s of t.subtasks) {
+      if (s.templateTaskKey) allTemplateTaskKeys.add(s.templateTaskKey);
+    }
+  }
   const parentKeyByTaskKey = new Map<string, string>();
   for (const t of tasks) {
+    if (t.parentTaskKey && !allTemplateTaskKeys.has(t.parentTaskKey)) {
+      return { ok: false };
+    }
     if (t.templateTaskKey && t.parentTaskKey) {
       if (t.templateTaskKey === t.parentTaskKey) {
         return { ok: false };
