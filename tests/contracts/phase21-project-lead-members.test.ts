@@ -323,10 +323,24 @@ describe("Phase 21 project lead and members contracts", () => {
       expect(adminReadAfter.data.leadId).toBeNull();
     }
 
-    // Re-open, set inherited WS member as lead (no explicit membership), then privatize -> clears leadId
+    // Re-open, set inherited WS member as lead (no explicit membership), then upsert as viewer -> clears stored leadId
     await h.work.updateProject(h.adminActor, h.project.id, {
       visibility: "workspace",
     });
+    await h.work.updateProjectLead(h.adminActor, h.project.id, { leadId: h.memberId });
+    const upsertedViewer = await h.work.upsertProjectMember(h.adminActor, h.project.id, {
+      userId: h.memberId,
+      role: "viewer",
+    });
+    expect(upsertedViewer.ok).toBe(true);
+    const planAfterUpsert = await h.work.projectPlanning(h.adminActor, h.project.id);
+    expect(planAfterUpsert.ok).toBe(true);
+    if (planAfterUpsert.ok) {
+      expect(planAfterUpsert.data.editor?.profile?.leadId).toBeNull();
+    }
+    await h.work.removeProjectMember(h.adminActor, h.project.id, h.memberId);
+
+    // Re-set inherited WS member as lead (no explicit membership), then privatize -> clears leadId
     await h.work.updateProjectLead(h.adminActor, h.project.id, { leadId: h.memberId });
     await h.work.updateProject(h.adminActor, h.project.id, {
       visibility: "private",

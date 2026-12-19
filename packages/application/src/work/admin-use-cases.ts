@@ -3085,6 +3085,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           role,
           createdAt: nowIso,
         });
+        await clearInvalidProjectLeadInTx(repos, project, targetUserId);
         await appendOutbox(repos, {
           workspaceId: project.workspaceId,
           projectId: project.id,
