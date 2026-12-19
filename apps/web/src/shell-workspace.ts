@@ -33,6 +33,7 @@ import {
   type ProjectHealthStatus,
   type ProjectId,
   type ProjectTemplateId,
+  type ProjectTemplateVisibility,
   type ProjectViewKind,
   type ProjectViewTabId,
   type ProjectVisibility,
@@ -271,6 +272,7 @@ export class ShellWorkspaceRuntime {
   private newProjectEnableDev = false;
   private newProjectPrefix = "";
   private newProjectTemplateId: ProjectTemplateId | "" = "";
+  private newProjectBaseDate = "";
   private creatingProject = false;
   private newProjectError = "";
 
@@ -329,6 +331,8 @@ export class ShellWorkspaceRuntime {
   private taskTemplateNameDraft = "";
   private taskTemplateTitleDraft = "";
   private projectTemplateNameDraft = "";
+  private projectTemplateVisibilityDraft: ProjectTemplateVisibility = "workspace";
+  private projectTemplateChangeNoteDraft = "";
 
   private searchPalette: SearchPaletteController | null = null;
   private searchPalettePromise: Promise<SearchPaletteController | null> | null =
@@ -1434,6 +1438,42 @@ export class ShellWorkspaceRuntime {
                 this.cloneIncludeTasks = include;
               },
               onCloneProject: () => void this.handleCloneActiveProject(),
+              onProjectCloned: (res) => {
+                const wsId = this.activeWorkspaceId;
+                if (!wsId) return;
+                this.guard.bumpOp("workspaceData");
+                const hasUnsavedTaskDraft = this.taskPane?.hasUnsavedChanges() ?? false;
+                if (!hasUnsavedTaskDraft) {
+                  this.resetProjectScopedState({ preserveView: true });
+                  this.activeProjectId = res.project.id;
+                }
+                const s = res.summary;
+                this.projectSettingsNotice = s
+                  ? this.host.i18n.t("reuse.cloneSummary", {
+                      sections: s.createdSectionCount,
+                      tasks: s.createdTaskCount,
+                      deps: s.createdDependencyCount,
+                      fields: s.createdCustomFieldCount,
+                      tabs: s.createdViewTabCount,
+                      rules: s.createdAutomationRuleCount,
+                    })
+                  : this.host.i18n.t("settings.projectCloned");
+                void this.loadWorkspaceData(wsId);
+              },
+              onProjectTemplateUpdated: () => {
+                const wsId = this.activeWorkspaceId;
+                if (wsId) {
+                  void this.refreshTemplates(wsId, this.activeProjectId);
+                }
+              },
+              projectTemplateVisibilityDraft: this.projectTemplateVisibilityDraft,
+              onProjectTemplateVisibilityDraftChange: (v) => {
+                this.projectTemplateVisibilityDraft = v;
+              },
+              projectTemplateChangeNoteDraft: this.projectTemplateChangeNoteDraft,
+              onProjectTemplateChangeNoteDraftChange: (v) => {
+                this.projectTemplateChangeNoteDraft = v;
+              },
               onArchiveProject: () => void this.handleArchiveActiveProject(),
               onRestoreProject: () =>
                 activeProject
@@ -2144,6 +2184,10 @@ export class ShellWorkspaceRuntime {
       selectedProjectTemplateId: this.newProjectTemplateId,
       onProjectTemplateChange: (tplId) => {
         this.newProjectTemplateId = tplId;
+      },
+      newProjectBaseDate: this.newProjectBaseDate,
+      onNewProjectBaseDateChange: (baseDate) => {
+        this.newProjectBaseDate = baseDate;
       },
     });
   }
@@ -3498,6 +3542,8 @@ export class ShellWorkspaceRuntime {
     this.taskTemplateNameDraft = "";
     this.taskTemplateTitleDraft = "";
     this.projectTemplateNameDraft = "";
+    this.projectTemplateVisibilityDraft = "workspace";
+    this.projectTemplateChangeNoteDraft = "";
     this.selectedTaskTemplateId = "";
     this.templateNotice = "";
     this.templateError = "";
@@ -3604,6 +3650,7 @@ export class ShellWorkspaceRuntime {
     this.newProjectName = "";
     this.newProjectPrefix = "";
     this.newProjectTemplateId = "";
+    this.newProjectBaseDate = "";
     this.newProjectEnableDev = false;
     this.newProjectVisibility = "workspace";
   }
@@ -4946,6 +4993,7 @@ export class ShellWorkspaceRuntime {
           {
             name,
             visibility: this.newProjectVisibility,
+            ...(this.newProjectBaseDate ? { baseDate: this.newProjectBaseDate } : {}),
           },
         );
         if (
@@ -5700,6 +5748,7 @@ export class ShellWorkspaceRuntime {
         !this.projectTemplates.some((t) => t.id === this.newProjectTemplateId)
       ) {
         this.newProjectTemplateId = "";
+    this.newProjectBaseDate = "";
       }
     }
     if (this.activeView === "settings" || (composerOpen && taskRes.ok)) {
@@ -5836,10 +5885,13 @@ export class ShellWorkspaceRuntime {
     this.clearFeedback();
     this.render();
 
+    const changeNote = this.projectTemplateChangeNoteDraft.trim();
     const res = await createProjectTemplate(workspaceId, {
       name,
+      visibility: this.projectTemplateVisibilityDraft,
       sourceProjectId: project.id,
       includeTasks: true,
+      ...(changeNote ? { changeNote } : {}),
     });
     if (
       !this.guard.isCurrent(token) ||
@@ -5854,6 +5906,8 @@ export class ShellWorkspaceRuntime {
       return;
     }
     this.projectTemplateNameDraft = "";
+    this.projectTemplateVisibilityDraft = "workspace";
+    this.projectTemplateChangeNoteDraft = "";
     this.templateNotice = this.host.i18n.t("settings.projectTemplateSaved");
     await this.refreshTemplates(workspaceId, this.activeProjectId);
   }
@@ -5889,6 +5943,7 @@ export class ShellWorkspaceRuntime {
     );
     if (this.newProjectTemplateId === templateId) {
       this.newProjectTemplateId = "";
+    this.newProjectBaseDate = "";
     }
     this.templateNotice = this.host.i18n.t("settings.projectTemplateDeleted");
     this.render();

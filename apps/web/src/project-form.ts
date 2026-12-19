@@ -21,6 +21,8 @@ export interface NewProjectFormOptions {
   projectTemplates?: ProjectTemplateDto[];
   selectedTemplateId?: ProjectTemplateId | "";
   onTemplateChange?: (templateId: ProjectTemplateId | "") => void;
+  baseDate?: string;
+  onBaseDateChange?: (baseDate: string) => void;
   onNameChange: (name: string) => void;
   onVisibilityChange: (visibility: ProjectVisibility) => void;
   onDevToggle: (enabled: boolean) => void;
@@ -163,6 +165,7 @@ export function renderNewProjectForm(
   }
 
   let templateRow: HTMLElement | null = null;
+  let templatePreviewSlot: HTMLElement | null = null;
   const projectTemplates = opts.projectTemplates ?? [];
   if (!isPendingDevRetry && projectTemplates.length > 0 && opts.onTemplateChange) {
     const selectedTemplateId = opts.selectedTemplateId ?? "";
@@ -187,14 +190,95 @@ export function renderNewProjectForm(
         }),
       ),
     );
+    const previewSlot = el("div", {
+      cls: "prood-reuse-template-preview",
+      attrs: { "data-testid": "new-project-template-preview", hidden: true },
+    });
+    const renderTemplatePreview = (tplId: ProjectTemplateId | "") => {
+      const tpl = tplId ? projectTemplates.find((item) => item.id === tplId) : undefined;
+      if (!tpl) {
+        previewSlot.hidden = true;
+        previewSlot.replaceChildren();
+        return;
+      }
+      const p = tpl.payload;
+      const subtaskCount = p.tasks.reduce((sum, task) => sum + task.subtasks.length, 0);
+      const baseDateInput = el("input", {
+        id: "prood-new-project-base-date",
+        type: "date",
+        cls: "prood-input",
+        val: opts.baseDate ?? "",
+        disabled: opts.creating,
+        attrs: { "data-new-project-base-date": true },
+        on: {
+          change: () => opts.onBaseDateChange?.(baseDateInput.value),
+          input: () => opts.onBaseDateChange?.(baseDateInput.value),
+        },
+      });
+      const metrics: Array<[string, number]> = [
+        [t("reuse.count.sections"), p.sections.length],
+        [t("reuse.count.tasks"), p.tasks.length + subtaskCount],
+        [t("reuse.count.dependencies"), p.dependencies?.length ?? 0],
+        [t("reuse.count.customFields"), p.customFields?.length ?? 0],
+        [t("reuse.count.viewTabs"), p.viewTabs?.length ?? 0],
+        [t("reuse.count.automations"), p.automations?.length ?? 0],
+      ];
+      previewSlot.replaceChildren(
+        ...[
+          el(
+            "div",
+            { cls: "prood-reuse-meta-row" },
+            el("span", {
+              cls: "prood-reuse-badge is-accent",
+              text: `v${tpl.latestVersion ?? tpl.version}`,
+            }),
+            el("span", {
+              cls: "prood-reuse-badge",
+              text: t(`reuse.templateVisibility.${tpl.visibility ?? "workspace"}`),
+            }),
+          ),
+          el(
+            "dl",
+            { cls: "prood-reuse-preview-grid" },
+            ...metrics.map(([label, value]) =>
+              el(
+                "div",
+                { cls: "prood-reuse-metric" },
+                el("dt", { text: label }),
+                el("dd", { text: String(value) }),
+              ),
+            ),
+          ),
+          (p.automations?.length ?? 0) > 0
+            ? el("p", {
+                cls: "prood-reuse-warning",
+                attrs: { "data-testid": "new-project-paused-automation-notice" },
+                text: t("reuse.pausedAutomationNotice"),
+              })
+            : null,
+          fieldGroup(
+            "prood-new-project-base-date",
+            t("reuse.baseDateLabel"),
+            baseDateInput,
+            "prood-field",
+            el("span", { cls: "prood-count", text: t("reuse.baseDateHint") }),
+          ),
+        ].filter((node): node is HTMLDivElement | HTMLDListElement | HTMLParagraphElement => node !== null),
+      );
+      previewSlot.hidden = false;
+    };
+    renderTemplatePreview(selectedTemplateId);
     templateSelect.addEventListener("change", () => {
-      opts.onTemplateChange?.((templateSelect.value as ProjectTemplateId | "") || "");
+      const nextId = (templateSelect.value as ProjectTemplateId | "") || "";
+      renderTemplatePreview(nextId);
+      opts.onTemplateChange?.(nextId);
     });
     templateRow = fieldGroup(
       "prood-new-project-template",
       t("newProject.templateLabel"),
       templateSelect,
     );
+    templatePreviewSlot = previewSlot;
   }
 
   let composing = false;
@@ -225,6 +309,7 @@ export function renderNewProjectForm(
       visSelect,
     ),
     templateRow,
+    templatePreviewSlot,
     devToggleRow
       ? el(
           "details",

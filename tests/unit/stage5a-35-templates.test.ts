@@ -118,6 +118,7 @@ function makeProjectTemplate(
     workspaceId: WS_ID,
     name: "Sprint Starter",
     description: "Standard 2-week sprint structure",
+    visibility: "workspace",
     payload: {
       kind: "general",
       visibility: "workspace",
@@ -134,6 +135,7 @@ function makeProjectTemplate(
       tasks: [],
     },
     version: 1,
+    latestVersion: 1,
     createdByUserId: USR_1,
     createdAt: "2026-12-01T00:00:00.000Z",
     updatedAt: "2026-12-01T00:00:00.000Z",

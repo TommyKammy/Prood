@@ -1,4 +1,5 @@
 import type {
+  CloneProjectResponse,
   ProjectDevSettingsResponse,
   ProjectDto,
   ProjectTemplateDto,
@@ -8,11 +9,13 @@ import type {
 import {
   MAX_PROJECT_DESCRIPTION_LENGTH,
   MAX_PROJECT_NAME_LENGTH,
+  MAX_TEMPLATE_CHANGE_NOTE_LENGTH,
   MAX_TEMPLATE_NAME_LENGTH,
   PROJECT_HEALTH_STATUSES,
   type ProjectColor,
   type ProjectHealthStatus,
   type ProjectTemplateId,
+  type ProjectTemplateVisibility,
   type ProjectVisibility,
   type StatusId,
   type TaskTemplateId,
@@ -20,6 +23,7 @@ import {
   type WorkspaceId,
   type WorkspaceRole,
 } from "@prood/domain";
+import { previewProjectTemplate } from "./api.js";
 import { renderAdminSettingsSection } from "./admin-settings-section.js";
 import { renderApprovalDelegationsSection } from "./approval-delegations-section.js";
 import {
@@ -30,6 +34,11 @@ import { alertBanner, el, fieldGroup } from "./dom.js";
 import type { I18nInstance } from "./i18n/messages.js";
 import { createNavIcon, type NavIconName } from "./nav-icons.js";
 import { projectColorPicker } from "./project-color-picker.js";
+import {
+  openCloneProjectDialog,
+  openTemplateVersionsDialog,
+  renderReusePreviewBox,
+} from "./project-reuse-dialogs.js";
 import { renderProfileOooSection } from "./profile-ooo-section.js";
 import { canWriteProject } from "./project-permissions.js";
 
@@ -85,6 +94,12 @@ export interface SettingsPanelOptions {
   cloneIncludeTasks?: boolean;
   onCloneIncludeTasksChange?: (includeTasks: boolean) => void;
   onCloneProject?: () => void;
+  onProjectCloned?: (res: CloneProjectResponse) => void;
+  onProjectTemplateUpdated?: () => void;
+  projectTemplateVisibilityDraft?: ProjectTemplateVisibility;
+  onProjectTemplateVisibilityDraftChange?: (v: ProjectTemplateVisibility) => void;
+  projectTemplateChangeNoteDraft?: string;
+  onProjectTemplateChangeNoteDraftChange?: (v: string) => void;
   onArchiveProject?: () => void;
   onRestoreProject?: () => void;
   deleteConfirmArmed?: boolean;
@@ -423,6 +438,24 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
                 "div",
                 { cls: "prood-template-row-meta" },
                 el("span", { cls: "prood-template-row-title", text: tpl.name }),
+                el(
+                  "div",
+                  { cls: "prood-reuse-meta-row" },
+                  el("span", {
+                    cls: "prood-reuse-badge is-accent",
+                    text: `v${tpl.latestVersion ?? tpl.version}`,
+                  }),
+                  el("span", {
+                    cls: "prood-reuse-badge",
+                    text: t(`reuse.templateVisibility.${tpl.visibility ?? "workspace"}`),
+                  }),
+                  el("span", {
+                    cls: "prood-reuse-badge",
+                    text: t("reuse.templateDerivedCount", {
+                      count: tpl.derivedProjectCount ?? 0,
+                    }),
+                  }),
+                ),
                 tpl.description
                   ? el("span", {
                       cls: "prood-template-row-desc",
@@ -430,20 +463,41 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
                     })
                   : null,
               ),
-              canDeleteWsTemplate(tpl.createdByUserId) &&
-                opts.onDeleteProjectTemplate
-                ? el("button", {
-                    type: "button",
-                    cls: "prood-btn-secondary",
-                    disabled: Boolean(opts.savingTemplate),
-                    attrs: { "data-delete-project-template": tpl.id },
-                    text: t("settings.deleteTemplateButton"),
-                    on: {
-                      click: () =>
-                        opts.onDeleteProjectTemplate?.(tpl.id, tpl.version),
-                    },
-                  })
-                : null,
+              el(
+                "div",
+                { cls: "prood-reuse-inline-row" },
+                el("button", {
+                  type: "button",
+                  cls: "prood-btn-secondary",
+                  disabled: Boolean(opts.savingTemplate),
+                  attrs: { "data-template-versions-btn": tpl.id },
+                  text: t("reuse.templateVersionsBtn"),
+                  on: {
+                    click: () =>
+                      openTemplateVersionsDialog({
+                        template: tpl,
+                        activeProject: opts.project,
+                        canEdit: canDeleteWsTemplate(tpl.createdByUserId),
+                        i18n: opts.i18n,
+                        onUpdated: () => opts.onProjectTemplateUpdated?.(),
+                      }),
+                  },
+                }),
+                canDeleteWsTemplate(tpl.createdByUserId) &&
+                  opts.onDeleteProjectTemplate
+                  ? el("button", {
+                      type: "button",
+                      cls: "prood-btn-secondary",
+                      disabled: Boolean(opts.savingTemplate),
+                      attrs: { "data-delete-project-template": tpl.id },
+                      text: t("settings.deleteTemplateButton"),
+                      on: {
+                        click: () =>
+                          opts.onDeleteProjectTemplate?.(tpl.id, tpl.version),
+                      },
+                    })
+                  : null,
+              ),
             ),
           ),
         )
@@ -470,6 +524,79 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
         input: () => opts.onProjectTemplateNameDraftChange?.(ptNameInput.value),
       },
     });
+    const activeVis = opts.projectTemplateVisibilityDraft ?? "workspace";
+    const ptVisSelect = el(
+      "select",
+      {
+        id: "prood-project-tpl-visibility",
+        cls: "prood-select",
+        disabled: Boolean(opts.savingTemplate),
+        attrs: { "data-testid": "project-template-visibility" },
+      },
+      el("option", {
+        val: "workspace",
+        text: t("reuse.templateVisibility.workspace"),
+        selected: activeVis === "workspace",
+      }),
+      el("option", {
+        val: "private",
+        text: t("reuse.templateVisibility.private"),
+        selected: activeVis === "private",
+      }),
+    );
+    ptVisSelect.value = activeVis;
+    ptVisSelect.addEventListener("change", () =>
+      opts.onProjectTemplateVisibilityDraftChange?.(
+        ptVisSelect.value as ProjectTemplateVisibility,
+      ),
+    );
+    const ptChangeNoteInput = el("input", {
+      id: "prood-project-tpl-note",
+      type: "text",
+      cls: "prood-input",
+      val: opts.projectTemplateChangeNoteDraft ?? "",
+      placeholder: t("reuse.templateChangeNotePlaceholder"),
+      disabled: Boolean(opts.savingTemplate),
+      attrs: {
+        maxlength: MAX_TEMPLATE_CHANGE_NOTE_LENGTH,
+        "data-testid": "project-template-change-note",
+      },
+      on: {
+        input: () =>
+          opts.onProjectTemplateChangeNoteDraftChange?.(ptChangeNoteInput.value),
+      },
+    });
+    const previewSlot = el("div", {
+      attrs: { "data-testid": "template-save-preview-slot" },
+    });
+    const activePrj = opts.project;
+    const previewBtn = el("button", {
+      type: "button",
+      cls: "prood-btn-secondary",
+      disabled: Boolean(opts.savingTemplate),
+      attrs: { "data-testid": "template-preview-btn" },
+      text: t("reuse.previewBtn"),
+      on: {
+        click: () => {
+          previewBtn.disabled = true;
+          previewSlot.textContent = t("reuse.previewLoading");
+          void previewProjectTemplate(activePrj.id).then((res) => {
+            previewBtn.disabled = Boolean(opts.savingTemplate);
+            if (!previewSlot.isConnected) return;
+            if (!res.ok) {
+              const banner = alertBanner(
+                t(res.messageKey as Parameters<typeof t>[0]),
+              );
+              previewSlot.replaceChildren(...(banner ? [banner] : []));
+              return;
+            }
+            previewSlot.replaceChildren(
+              renderReusePreviewBox(opts.i18n, res.data, "template-save-preview"),
+            );
+          });
+        },
+      },
+    });
     templatesSection.appendChild(
       el(
         "form",
@@ -488,15 +615,31 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
           t("settings.projectTemplateName"),
           ptNameInput,
         ),
-        el("button", {
-          type: "submit",
-          cls: "prood-btn-primary",
-          disabled: Boolean(opts.savingTemplate),
-          attrs: { "data-project-template-submit": true },
-          text: t("settings.projectTemplateSaveCurrent"),
-        }),
+        fieldGroup(
+          "prood-project-tpl-visibility",
+          t("reuse.templateVisibilityLabel"),
+          ptVisSelect,
+        ),
+        fieldGroup(
+          "prood-project-tpl-note",
+          t("reuse.templateChangeNoteLabel"),
+          ptChangeNoteInput,
+        ),
+        el(
+          "div",
+          { cls: "prood-reuse-inline-row" },
+          previewBtn,
+          el("button", {
+            type: "submit",
+            cls: "prood-btn-primary",
+            disabled: Boolean(opts.savingTemplate),
+            attrs: { "data-project-template-submit": true },
+            text: t("settings.projectTemplateSaveCurrent"),
+          }),
+        ),
       ),
     );
+    templatesSection.appendChild(previewSlot);
   }
 
   const tplBanner = alertBanner(
@@ -796,6 +939,23 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
             attrs: { "data-proj-clone-btn": true },
             text: t("settings.projectCloneButton"),
             on: { click: () => opts.onCloneProject?.() },
+          })
+        : null,
+      opts.onProjectCloned && opts.project
+        ? el("button", {
+            type: "button",
+            cls: "prood-btn-secondary",
+            disabled: !canClone,
+            attrs: { "data-testid": "open-clone-dialog-btn" },
+            text: t("reuse.openCloneDialog"),
+            on: {
+              click: () =>
+                openCloneProjectDialog({
+                  project: opts.project!,
+                  i18n: opts.i18n,
+                  onCloned: (res) => opts.onProjectCloned?.(res),
+                }),
+            },
           })
         : null,
       canManage &&

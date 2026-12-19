@@ -1,5 +1,19 @@
 import type { ProjectVisibility, StatusCategory } from "./access.js";
 import {
+  isCustomFieldOptionColor,
+  isCustomFieldType,
+  MAX_CUSTOM_FIELDS_PER_PROJECT,
+  MAX_CUSTOM_FIELD_DESCRIPTION_LENGTH,
+  MAX_CUSTOM_FIELD_NAME_LENGTH,
+  MAX_CUSTOM_FIELD_OPTIONS,
+  MAX_CUSTOM_FIELD_OPTION_LABEL_LENGTH,
+  validateCustomFieldUnit,
+  type CustomFieldOptionColor,
+  type CustomFieldType,
+  type CustomFieldValue,
+} from "./custom-fields.js";
+import { isValidEntityId, type CustomFieldId, type WorkspaceCustomFieldId } from "./id.js";
+import {
   isProjectColor,
   isProjectHealthStatus,
   isValidProjectIcon,
@@ -8,6 +22,18 @@ import {
   type ProjectHealthStatus,
 } from "./project-lifecycle.js";
 import { isTaskKind, isValidTaskProgress, type TaskKind } from "./task-kind.js";
+import {
+  isProjectViewKind,
+  LIST_COLUMN_WIDTHS,
+  MAX_PROJECT_VIEW_TABS,
+  MAX_PROJECT_VIEW_TAB_NAME_LENGTH,
+  normalizeProjectViewIcon,
+  sanitizeProjectViewLayout,
+  type CustomFieldColumn,
+  type ProjectTabLayout,
+  type ProjectViewKind,
+  type ProjectViewLayout,
+} from "./ui-preferences.js";
 
 export const MAX_TEMPLATE_NAME_LENGTH = 120;
 export const MAX_TEMPLATE_DESCRIPTION_LENGTH = 4000;
@@ -16,9 +42,22 @@ export const MAX_TASK_TEMPLATE_SUBTASKS = 30;
 export const MAX_PROJECT_TEMPLATE_SECTIONS = 50;
 export const MAX_PROJECT_TEMPLATE_STATUSES = 20;
 export const MAX_PROJECT_TEMPLATE_TASKS = 100;
+export const MAX_PROJECT_TEMPLATE_DEPENDENCIES = 200;
+export const MAX_PROJECT_TEMPLATE_AUTOMATIONS = 50;
+export const MAX_TEMPLATE_CHANGE_NOTE_LENGTH = 300;
 export const MAX_TASK_TEMPLATES_PER_SCOPE = 100;
 export const MAX_PROJECT_TEMPLATES_PER_WORKSPACE = 100;
 export const MAX_TEMPLATE_OFFSET_DAYS = 3650;
+
+export const PROJECT_TEMPLATE_VISIBILITIES = ["workspace", "private"] as const;
+export type ProjectTemplateVisibility =
+  (typeof PROJECT_TEMPLATE_VISIBILITIES)[number];
+
+export function isProjectTemplateVisibility(
+  value: unknown,
+): value is ProjectTemplateVisibility {
+  return value === "workspace" || value === "private";
+}
 
 const VALID_STATUS_CATEGORIES = new Set<StatusCategory>([
   "todo",
@@ -38,15 +77,19 @@ const TASK_TEMPLATE_PAYLOAD_KEYS = new Set([
 ]);
 
 const TASK_TEMPLATE_SUBTASK_KEYS = new Set([
+  "templateTaskKey",
   "title",
   "description",
   "taskKind",
+  "startOffsetDays",
   "dueOffsetDays",
 ]);
 
 const PROJECT_TEMPLATE_STATUS_KEYS = new Set(["name", "category"]);
 const PROJECT_TEMPLATE_SECTION_KEYS = new Set(["name"]);
 const PROJECT_TEMPLATE_TASK_KEYS = new Set([
+  "templateTaskKey",
+  "parentTaskKey",
   "title",
   "description",
   "sectionName",
@@ -54,9 +97,51 @@ const PROJECT_TEMPLATE_TASK_KEYS = new Set([
   "statusCategory",
   "taskKind",
   "progress",
+  "estimateHours",
   "startOffsetDays",
   "dueOffsetDays",
+  "customFields",
   "subtasks",
+]);
+
+const PROJECT_TEMPLATE_DEP_KEYS = new Set(["blockerKey", "blockedKey"]);
+const PROJECT_TEMPLATE_CF_OPTION_KEYS = new Set([
+  "key",
+  "label",
+  "color",
+  "archived",
+  "position",
+]);
+const PROJECT_TEMPLATE_CF_KEYS = new Set([
+  "key",
+  "name",
+  "description",
+  "fieldType",
+  "unit",
+  "required",
+  "libraryFieldId",
+  "options",
+]);
+const PROJECT_TEMPLATE_VIEW_TAB_KEYS = new Set([
+  "key",
+  "name",
+  "viewKind",
+  "icon",
+  "position",
+  "isDefault",
+  "filters",
+  "layout",
+]);
+const PROJECT_TEMPLATE_SHARED_TAB_LAYOUT_KEYS = new Set([
+  "order",
+  "hidden",
+  "defaultKey",
+]);
+const PROJECT_TEMPLATE_AUTOMATION_KEYS = new Set([
+  "ruleKey",
+  "definition",
+  "requiresReapproval",
+  "strippedSensitiveRefs",
 ]);
 
 const PROJECT_TEMPLATE_PAYLOAD_KEYS = new Set([
@@ -69,12 +154,19 @@ const PROJECT_TEMPLATE_PAYLOAD_KEYS = new Set([
   "statuses",
   "sections",
   "tasks",
+  "dependencies",
+  "customFields",
+  "viewTabs",
+  "sharedTabLayout",
+  "automations",
 ]);
 
 export interface TaskTemplateSubtaskSpec {
+  templateTaskKey?: string;
   title: string;
   description: string;
   taskKind: TaskKind;
+  startOffsetDays?: number | null;
   dueOffsetDays: number | null;
 }
 
@@ -98,7 +190,51 @@ export interface ProjectTemplateSectionSpec {
   name: string;
 }
 
+export interface ProjectTemplateDependencySpec {
+  blockerKey: string;
+  blockedKey: string;
+}
+
+export interface ProjectTemplateCustomFieldOptionSpec {
+  key: string;
+  label: string;
+  color: CustomFieldOptionColor;
+  archived: boolean;
+  position: number;
+}
+
+export interface ProjectTemplateCustomFieldSpec {
+  key: string;
+  name: string;
+  description: string;
+  fieldType: CustomFieldType;
+  unit: string | null;
+  required: boolean;
+  libraryFieldId: WorkspaceCustomFieldId | null;
+  options: ProjectTemplateCustomFieldOptionSpec[];
+}
+
+export interface ProjectTemplateViewTabSpec {
+  key: string;
+  name: string;
+  viewKind: ProjectViewKind;
+  icon: string | null;
+  position: number;
+  isDefault: boolean;
+  filters: Record<string, unknown>;
+  layout: ProjectViewLayout;
+}
+
+export interface ProjectTemplateAutomationSpec {
+  ruleKey: string;
+  definition: Record<string, unknown>;
+  requiresReapproval: true;
+  strippedSensitiveRefs: string[];
+}
+
 export interface ProjectTemplateTaskSpec {
+  templateTaskKey?: string;
+  parentTaskKey?: string | null;
   title: string;
   description: string;
   sectionName: string | null;
@@ -106,8 +242,10 @@ export interface ProjectTemplateTaskSpec {
   statusCategory: StatusCategory | null;
   taskKind: TaskKind;
   progress: number;
+  estimateHours?: number | null;
   startOffsetDays: number | null;
   dueOffsetDays: number | null;
+  customFields?: Record<string, CustomFieldValue>;
   subtasks: TaskTemplateSubtaskSpec[];
 }
 
@@ -121,6 +259,11 @@ export interface ProjectTemplatePayload {
   statuses: ProjectTemplateStatusSpec[];
   sections: ProjectTemplateSectionSpec[];
   tasks: ProjectTemplateTaskSpec[];
+  dependencies?: ProjectTemplateDependencySpec[];
+  customFields?: ProjectTemplateCustomFieldSpec[];
+  viewTabs?: ProjectTemplateViewTabSpec[];
+  sharedTabLayout?: ProjectTabLayout | null;
+  automations?: ProjectTemplateAutomationSpec[];
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -202,14 +345,24 @@ function parseSubtaskSpecList(
     if (!isTaskKind(taskKind)) {
       return { ok: false };
     }
+    const startOffset = parseOptionalOffsetDays(item.startOffsetDays);
     const dueOffset = parseOptionalOffsetDays(item.dueOffsetDays);
-    if (!dueOffset.ok) {
+    if (!startOffset.ok || !dueOffset.ok) {
       return { ok: false };
     }
+    let templateTaskKey: string | undefined;
+    if (item.templateTaskKey !== undefined) {
+      if (typeof item.templateTaskKey !== "string" || !item.templateTaskKey.trim() || item.templateTaskKey.length > 80) {
+        return { ok: false };
+      }
+      templateTaskKey = item.templateTaskKey.trim();
+    }
     out.push({
+      ...(templateTaskKey ? { templateTaskKey } : {}),
       title,
       description,
       taskKind,
+      ...(item.startOffsetDays !== undefined ? { startOffsetDays: startOffset.value } : {}),
       dueOffsetDays: dueOffset.value,
     });
   }
@@ -281,6 +434,121 @@ export function validateTaskTemplatePayload(
 /**
  * Validates and normalizes a ProjectTemplate payload stored as JSON.
  */
+function sanitizeTemplateViewLayout(raw: unknown): ProjectViewLayout | null {
+  if (raw === undefined) {
+    return {};
+  }
+  if (!isPlainRecord(raw)) {
+    return null;
+  }
+  const baseSource: Record<string, unknown> = { ...raw };
+  const rawCustomColumns = baseSource.customColumns;
+  const rawBoardCardFields = baseSource.boardCardFields;
+  const rawGroupByFieldId = baseSource.groupByFieldId;
+  const wasCustomFieldGroupBy = baseSource.groupBy === "custom_field";
+  delete baseSource.customColumns;
+  delete baseSource.boardCardFields;
+  delete baseSource.groupByFieldId;
+  if (wasCustomFieldGroupBy) {
+    baseSource.groupBy = "section";
+  }
+
+  const base = sanitizeProjectViewLayout(baseSource);
+  if (!base) {
+    return null;
+  }
+
+  if (rawCustomColumns !== undefined) {
+    if (
+      !Array.isArray(rawCustomColumns) ||
+      rawCustomColumns.length > MAX_CUSTOM_FIELDS_PER_PROJECT
+    ) {
+      return null;
+    }
+    const seen = new Set<string>();
+    const columns: CustomFieldColumn[] = [];
+    for (const col of rawCustomColumns) {
+      if (
+        !isPlainRecord(col) ||
+        Object.keys(col).some((k) => k !== "id" && k !== "width" && k !== "slot") ||
+        typeof col.id !== "string"
+      ) {
+        return null;
+      }
+      const key = col.id.trim();
+      if (
+        !key ||
+        key.length > 80 ||
+        seen.has(key) ||
+        typeof col.width !== "number" ||
+        !Number.isInteger(col.width) ||
+        col.width < 96 ||
+        col.width > 480
+      ) {
+        return null;
+      }
+      if (
+        col.slot !== undefined &&
+        (typeof col.slot !== "number" ||
+          !Number.isInteger(col.slot) ||
+          col.slot < 0 ||
+          col.slot >= Object.keys(LIST_COLUMN_WIDTHS).length)
+      ) {
+        return null;
+      }
+      seen.add(key);
+      columns.push({
+        id: key as CustomFieldId,
+        width: col.width,
+        ...(col.slot !== undefined ? { slot: col.slot } : {}),
+      });
+    }
+    base.customColumns = columns;
+  }
+
+  if (rawBoardCardFields !== undefined) {
+    if (!Array.isArray(rawBoardCardFields) || rawBoardCardFields.length > 10) {
+      return null;
+    }
+    const seen = new Set<string>();
+    const fields: CustomFieldId[] = [];
+    for (const entry of rawBoardCardFields) {
+      if (typeof entry !== "string") {
+        return null;
+      }
+      const key = entry.trim();
+      if (!key || key.length > 80) {
+        return null;
+      }
+      if (!seen.has(key)) {
+        seen.add(key);
+        fields.push(key as CustomFieldId);
+      }
+    }
+    base.boardCardFields = fields;
+  }
+
+  if (rawGroupByFieldId !== undefined) {
+    if (rawGroupByFieldId === null) {
+      base.groupByFieldId = null;
+    } else if (typeof rawGroupByFieldId === "string") {
+      const key = rawGroupByFieldId.trim();
+      if (!key || key.length > 80) {
+        return null;
+      }
+      base.groupByFieldId = key as CustomFieldId;
+    } else {
+      return null;
+    }
+  }
+
+  if (wasCustomFieldGroupBy) {
+    base.groupBy = "custom_field";
+  }
+
+  return base;
+}
+
 export function validateProjectTemplatePayload(
   raw: unknown,
 ): { ok: true; value: ProjectTemplatePayload } | { ok: false } {
@@ -453,7 +721,55 @@ export function validateProjectTemplatePayload(
       if (totalTaskRows > MAX_PROJECT_TEMPLATE_TASKS) {
         return { ok: false };
       }
+      let templateTaskKey: string | undefined;
+      if (taskRaw.templateTaskKey !== undefined) {
+        if (typeof taskRaw.templateTaskKey !== "string" || !taskRaw.templateTaskKey.trim() || taskRaw.templateTaskKey.length > 80) {
+          return { ok: false };
+        }
+        templateTaskKey = taskRaw.templateTaskKey.trim();
+      }
+      let parentTaskKey: string | null | undefined;
+      if (taskRaw.parentTaskKey !== undefined) {
+        if (taskRaw.parentTaskKey === null) {
+          parentTaskKey = null;
+        } else if (typeof taskRaw.parentTaskKey === "string" && taskRaw.parentTaskKey.trim() && taskRaw.parentTaskKey.length <= 80) {
+          parentTaskKey = taskRaw.parentTaskKey.trim();
+        } else {
+          return { ok: false };
+        }
+      }
+      let estimateHours: number | null | undefined;
+      if (taskRaw.estimateHours !== undefined) {
+        if (taskRaw.estimateHours === null) {
+          estimateHours = null;
+        } else if (typeof taskRaw.estimateHours === "number" && Number.isFinite(taskRaw.estimateHours) && taskRaw.estimateHours >= 0 && taskRaw.estimateHours <= 10000) {
+          estimateHours = taskRaw.estimateHours;
+        } else {
+          return { ok: false };
+        }
+      }
+      let taskCustomFields: Record<string, CustomFieldValue> | undefined;
+      if (taskRaw.customFields !== undefined) {
+        if (!isPlainRecord(taskRaw.customFields)) return { ok: false };
+        const cleanCf: Record<string, CustomFieldValue> = {};
+        for (const [k, v] of Object.entries(taskRaw.customFields)) {
+          if (!k || k.length > 80) return { ok: false };
+          if (
+            typeof v === "string" ||
+            (typeof v === "number" && Number.isFinite(v)) ||
+            typeof v === "boolean" ||
+            (Array.isArray(v) && v.every((entry) => typeof entry === "string"))
+          ) {
+            cleanCf[k] = v as CustomFieldValue;
+          } else {
+            return { ok: false };
+          }
+        }
+        taskCustomFields = cleanCf;
+      }
       tasks.push({
+        ...(templateTaskKey ? { templateTaskKey } : {}),
+        ...(parentTaskKey !== undefined ? { parentTaskKey } : {}),
         title,
         description: taskDesc,
         sectionName,
@@ -461,9 +777,207 @@ export function validateProjectTemplatePayload(
         statusCategory: statusCategory.value,
         taskKind,
         progress,
+        ...(estimateHours !== undefined ? { estimateHours } : {}),
         startOffsetDays: startOffset.value,
         dueOffsetDays: dueOffset.value,
+        ...(taskCustomFields ? { customFields: taskCustomFields } : {}),
         subtasks: subtasks.value,
+      });
+    }
+  }
+
+  let dependencies: ProjectTemplateDependencySpec[] | undefined;
+  if (raw.dependencies !== undefined) {
+    if (!Array.isArray(raw.dependencies) || raw.dependencies.length > MAX_PROJECT_TEMPLATE_DEPENDENCIES) {
+      return { ok: false };
+    }
+    dependencies = [];
+    for (const dep of raw.dependencies) {
+      if (!isPlainRecord(dep) || hasExtraKeys(dep, PROJECT_TEMPLATE_DEP_KEYS)) {
+        return { ok: false };
+      }
+      if (
+        typeof dep.blockerKey !== "string" || !dep.blockerKey.trim() || dep.blockerKey.length > 80 ||
+        typeof dep.blockedKey !== "string" || !dep.blockedKey.trim() || dep.blockedKey.length > 80
+      ) {
+        return { ok: false };
+      }
+      dependencies.push({
+        blockerKey: dep.blockerKey.trim(),
+        blockedKey: dep.blockedKey.trim(),
+      });
+    }
+  }
+
+  let customFields: ProjectTemplateCustomFieldSpec[] | undefined;
+  if (raw.customFields !== undefined) {
+    if (!Array.isArray(raw.customFields) || raw.customFields.length > MAX_CUSTOM_FIELDS_PER_PROJECT) {
+      return { ok: false };
+    }
+    customFields = [];
+    const seenCfKeys = new Set<string>();
+    for (const cf of raw.customFields) {
+      if (!isPlainRecord(cf) || hasExtraKeys(cf, PROJECT_TEMPLATE_CF_KEYS)) {
+        return { ok: false };
+      }
+      const key = typeof cf.key === "string" ? cf.key.trim() : "";
+      const name = typeof cf.name === "string" ? cf.name.trim() : "";
+      const desc = cf.description === undefined ? "" : typeof cf.description === "string" ? cf.description.trim() : null;
+      if (
+        !key || key.length > 80 || seenCfKeys.has(key) ||
+        !name || name.length > MAX_CUSTOM_FIELD_NAME_LENGTH ||
+        desc === null || desc.length > MAX_CUSTOM_FIELD_DESCRIPTION_LENGTH ||
+        !isCustomFieldType(cf.fieldType) ||
+        typeof cf.required !== "boolean"
+      ) {
+        return { ok: false };
+      }
+      const unitCheck = validateCustomFieldUnit(cf.fieldType, cf.unit);
+      if (!unitCheck.ok) return { ok: false };
+      let libraryFieldId: WorkspaceCustomFieldId | null = null;
+      if (cf.libraryFieldId !== undefined && cf.libraryFieldId !== null) {
+        if (typeof cf.libraryFieldId !== "string" || !isValidEntityId("wcf", cf.libraryFieldId)) {
+          return { ok: false };
+        }
+        libraryFieldId = cf.libraryFieldId as WorkspaceCustomFieldId;
+      }
+      if (!Array.isArray(cf.options) || cf.options.length > MAX_CUSTOM_FIELD_OPTIONS) {
+        return { ok: false };
+      }
+      const options: ProjectTemplateCustomFieldOptionSpec[] = [];
+      const seenOptKeys = new Set<string>();
+      for (const opt of cf.options) {
+        if (!isPlainRecord(opt) || hasExtraKeys(opt, PROJECT_TEMPLATE_CF_OPTION_KEYS)) {
+          return { ok: false };
+        }
+        const optKey = typeof opt.key === "string" ? opt.key.trim() : "";
+        const optLabel = typeof opt.label === "string" ? opt.label.trim() : "";
+        if (
+          !optKey || optKey.length > 80 || seenOptKeys.has(optKey) ||
+          !optLabel || optLabel.length > MAX_CUSTOM_FIELD_OPTION_LABEL_LENGTH ||
+          !isCustomFieldOptionColor(opt.color) ||
+          typeof opt.archived !== "boolean" ||
+          typeof opt.position !== "number" || !Number.isInteger(opt.position) || opt.position < 0
+        ) {
+          return { ok: false };
+        }
+        seenOptKeys.add(optKey);
+        options.push({
+          key: optKey,
+          label: optLabel,
+          color: opt.color,
+          archived: opt.archived,
+          position: opt.position,
+        });
+      }
+      seenCfKeys.add(key);
+      customFields.push({
+        key,
+        name,
+        description: desc,
+        fieldType: cf.fieldType,
+        unit: unitCheck.unit,
+        required: cf.required,
+        libraryFieldId,
+        options,
+      });
+    }
+  }
+
+  let viewTabs: ProjectTemplateViewTabSpec[] | undefined;
+  if (raw.viewTabs !== undefined) {
+    if (!Array.isArray(raw.viewTabs) || raw.viewTabs.length > MAX_PROJECT_VIEW_TABS) {
+      return { ok: false };
+    }
+    viewTabs = [];
+    const seenTabKeys = new Set<string>();
+    for (const tab of raw.viewTabs) {
+      if (!isPlainRecord(tab) || hasExtraKeys(tab, PROJECT_TEMPLATE_VIEW_TAB_KEYS)) {
+        return { ok: false };
+      }
+      const key = typeof tab.key === "string" ? tab.key.trim() : "";
+      const name = typeof tab.name === "string" ? tab.name.trim() : "";
+      const iconRes = normalizeProjectViewIcon(tab.icon ?? null);
+      const layout = sanitizeTemplateViewLayout(tab.layout ?? {});
+      if (
+        !key || key.length > 80 || seenTabKeys.has(key) ||
+        !name || name.length > MAX_PROJECT_VIEW_TAB_NAME_LENGTH ||
+        !isProjectViewKind(tab.viewKind) ||
+        !iconRes.ok ||
+        typeof tab.position !== "number" || !Number.isInteger(tab.position) || tab.position < 0 ||
+        typeof tab.isDefault !== "boolean" ||
+        !isPlainRecord(tab.filters ?? {}) ||
+        !layout
+      ) {
+        return { ok: false };
+      }
+      seenTabKeys.add(key);
+      viewTabs.push({
+        key,
+        name,
+        viewKind: tab.viewKind,
+        icon: iconRes.icon,
+        position: tab.position,
+        isDefault: tab.isDefault,
+        filters: isPlainRecord(tab.filters) ? tab.filters : {},
+        layout,
+      });
+    }
+  }
+
+  let sharedTabLayout: ProjectTabLayout | null | undefined;
+  if (raw.sharedTabLayout !== undefined) {
+    if (raw.sharedTabLayout === null) {
+      sharedTabLayout = null;
+    } else {
+      if (!isPlainRecord(raw.sharedTabLayout) || hasExtraKeys(raw.sharedTabLayout, PROJECT_TEMPLATE_SHARED_TAB_LAYOUT_KEYS)) {
+        return { ok: false };
+      }
+      const order = raw.sharedTabLayout.order;
+      const hidden = raw.sharedTabLayout.hidden;
+      const defaultKey = raw.sharedTabLayout.defaultKey;
+      if (
+        !Array.isArray(order) || !order.every((k) => typeof k === "string" && k.length <= 80) ||
+        !Array.isArray(hidden) || !hidden.every((k) => typeof k === "string" && k.length <= 80) ||
+        (defaultKey !== null && (typeof defaultKey !== "string" || defaultKey.length > 80))
+      ) {
+        return { ok: false };
+      }
+      sharedTabLayout = {
+        order: [...order],
+        hidden: [...hidden],
+        defaultKey: defaultKey ?? null,
+      };
+    }
+  }
+
+  let automations: ProjectTemplateAutomationSpec[] | undefined;
+  if (raw.automations !== undefined) {
+    if (!Array.isArray(raw.automations) || raw.automations.length > MAX_PROJECT_TEMPLATE_AUTOMATIONS) {
+      return { ok: false };
+    }
+    automations = [];
+    const seenRuleKeys = new Set<string>();
+    for (const auto of raw.automations) {
+      if (!isPlainRecord(auto) || hasExtraKeys(auto, PROJECT_TEMPLATE_AUTOMATION_KEYS)) {
+        return { ok: false };
+      }
+      const ruleKey = typeof auto.ruleKey === "string" ? auto.ruleKey.trim() : "";
+      if (
+        !ruleKey || ruleKey.length > 100 || seenRuleKeys.has(ruleKey) ||
+        !isPlainRecord(auto.definition) ||
+        auto.requiresReapproval !== true ||
+        !Array.isArray(auto.strippedSensitiveRefs) ||
+        !auto.strippedSensitiveRefs.every((s) => typeof s === "string")
+      ) {
+        return { ok: false };
+      }
+      seenRuleKeys.add(ruleKey);
+      automations.push({
+        ruleKey,
+        definition: auto.definition,
+        requiresReapproval: true,
+        strippedSensitiveRefs: [...auto.strippedSensitiveRefs],
       });
     }
   }
@@ -480,6 +994,11 @@ export function validateProjectTemplatePayload(
       statuses,
       sections,
       tasks,
+      ...(dependencies !== undefined ? { dependencies } : {}),
+      ...(customFields !== undefined ? { customFields } : {}),
+      ...(viewTabs !== undefined ? { viewTabs } : {}),
+      ...(sharedTabLayout !== undefined ? { sharedTabLayout } : {}),
+      ...(automations !== undefined ? { automations } : {}),
     },
   };
 }

@@ -39,6 +39,7 @@ export const PUBLIC_ENTITY_PREFIXES = [
   "sec",
   "ttm",
   "ptm",
+  "ptv",
   "rcr",
   "cex",
   "cfd",
@@ -102,6 +103,7 @@ export function unsectionedGroupId(projectId: ProjectId): SectionId {
 }
 export type TaskTemplateId = EntityId<"ttm">;
 export type ProjectTemplateId = EntityId<"ptm">;
+export type ProjectTemplateVersionId = EntityId<"ptv">;
 export type TaskRecurrenceId = EntityId<"rcr">;
 export type CsvExportId = EntityId<"cex">;
 export type CustomFieldId = EntityId<"cfd">;

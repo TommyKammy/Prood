@@ -11,6 +11,9 @@ import {
   type ProjectTemplateDto,
   type ProjectTemplateListResponse,
   type ProjectTemplateResponse,
+  type ProjectTemplateVersionDto,
+  type ProjectTemplateVersionListResponse,
+  type ProjectReusePreviewResponse,
   type TaskDto,
   type TaskTemplateDto,
   type TaskTemplateListResponse,
@@ -26,11 +29,13 @@ import {
   canonicalizeIdempotencyPayload,
   compareSortOrder,
   DEFAULT_WORKSPACE_TIMEZONE,
+  diffProjectTemplateVersions,
   generateInitialSortOrders,
   getZonedDateTimeParts,
   isoDateToDayNumber,
   isProjectColor,
   isProjectHealthStatus,
+  isProjectTemplateVisibility,
   isValidEntityId,
   isValidIsoDate,
   isValidProjectIcon,
@@ -40,6 +45,7 @@ import {
   MAX_PROJECT_TEMPLATE_TASKS,
   MAX_PROJECT_TEMPLATES_PER_WORKSPACE,
   MAX_TASK_TEMPLATES_PER_SCOPE,
+  MAX_TEMPLATE_CHANGE_NOTE_LENGTH,
   MAX_TEMPLATE_DESCRIPTION_LENGTH,
   MAX_TEMPLATE_NAME_LENGTH,
   MAX_TEMPLATE_OFFSET_DAYS,
@@ -47,21 +53,29 @@ import {
   validateProjectTemplatePayload,
   validateTaskTemplatePayload,
   type AuditActorContext,
+  type CustomFieldId,
+  type CustomFieldOptionId,
   type ProjectColor,
   type ProjectHealthStatus,
   type ProjectId,
+  type ProjectReuseWarning,
   type ProjectTemplateId,
   type ProjectTemplatePayload,
   type ProjectTemplateTaskSpec,
+  type ProjectTemplateVisibility,
+  type SectionId,
   type StatusId,
   type TaskPublicId,
   type TaskTemplateId,
   type TaskTemplatePayload,
+  type UserId,
   type WorkspaceId,
 } from "@prood/domain";
 import type {
+  ProjectRecord,
   ProjectStatusRecord,
   ProjectTemplateRecord,
+  ProjectTemplateVersionRecord,
   TaskRecord,
   TaskTemplateRecord,
   TransactionRepositories,
@@ -86,6 +100,17 @@ import {
   type WorkRuntime,
   type WorkUseCaseResult,
 } from "./shared.js";
+import {
+  buildProjectReusePreviewInTx,
+  captureProjectReuseExtrasInTx,
+  computeProjectAnchorDate,
+  computeRelativeOffsetDays,
+  instantiateCustomFieldsInTx,
+  instantiateDependenciesInTx,
+  instantiatePausedAutomationsInTx,
+  instantiateViewTabsAndSharedLayoutInTx,
+  writeTaskCustomFieldValuesInTx,
+} from "./project-reuse-helpers.js";
 import type { CreateTaskInTxFn } from "./tasks-use-cases.js";
 
 const CREATE_TASK_TEMPLATE_KEYS = new Set([
@@ -112,14 +137,28 @@ const APPLY_TASK_TEMPLATE_KEYS = new Set([
 const CREATE_PROJECT_TEMPLATE_KEYS = new Set([
   "name",
   "description",
+  "visibility",
   "payload",
   "sourceProjectId",
   "includeTasks",
+  "includeCustomFields",
+  "includeViewTabs",
+  "includeDependencies",
+  "includeAutomations",
+  "changeNote",
 ]);
 const UPDATE_PROJECT_TEMPLATE_KEYS = new Set([
   "name",
   "description",
+  "visibility",
   "payload",
+  "sourceProjectId",
+  "includeTasks",
+  "includeCustomFields",
+  "includeViewTabs",
+  "includeDependencies",
+  "includeAutomations",
+  "changeNote",
   "expectedVersion",
 ]);
 const APPLY_PROJECT_TEMPLATE_KEYS = new Set([
@@ -130,6 +169,11 @@ const APPLY_PROJECT_TEMPLATE_KEYS = new Set([
   "icon",
   "projectStatus",
   "baseDate",
+  "templateVersion",
+  "includeCustomFields",
+  "includeViewTabs",
+  "includeDependencies",
+  "includeAutomations",
 ]);
 const DELETE_TEMPLATE_KEYS = new Set(["expectedVersion"]);
 
@@ -174,18 +218,32 @@ function toTaskTemplateDto(record: TaskTemplateRecord): TaskTemplateDto {
 
 function toProjectTemplateDto(
   record: ProjectTemplateRecord,
+  derivedProjectCount?: number,
 ): ProjectTemplateDto {
   return {
     id: record.id,
     workspaceId: record.workspaceId,
     name: record.name,
     description: record.description,
+    visibility: record.visibility ?? "workspace",
     payload: JSON.parse(record.payloadJson) as ProjectTemplatePayload,
     version: record.version,
+    latestVersion: record.latestVersion ?? record.version,
+    ...(derivedProjectCount !== undefined ? { derivedProjectCount } : {}),
     createdByUserId: record.createdByUserId,
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
   };
+}
+
+function canViewProjectTemplate(
+  template: ProjectTemplateRecord,
+  actorUserId: UserId | null,
+  wsRole: "admin" | "member" | "viewer",
+): boolean {
+  if (template.visibility !== "private") return true;
+  if (wsRole === "admin") return true;
+  return actorUserId !== null && template.createdByUserId === actorUserId;
 }
 
 function clampOffsetDays(
@@ -237,6 +295,304 @@ export function createTemplateUseCases(
       ok: true,
       value: getZonedDateTimeParts(deps.clock.now(), timeZone).isoDate,
     };
+  }
+
+  async function countReadableDerivedProjectsInTx(
+    repos: TransactionRepositories,
+    actorUserId: UserId | null,
+    wsRole: "admin" | "member" | "viewer",
+    workspaceId: WorkspaceId,
+    templateId: ProjectTemplateId,
+    membershipMap?: Map<ProjectId, { role: string }>,
+  ): Promise<{ total: number; readable: number }> {
+    const derived =
+      (await repos.projectTemplates.listDerivedProjects?.(
+        workspaceId,
+        templateId,
+      )) ?? [];
+    if (derived.length === 0) {
+      return { total: 0, readable: 0 };
+    }
+    if (wsRole === "admin") {
+      return { total: derived.length, readable: derived.length };
+    }
+    let resolvedMap = membershipMap;
+    if (!resolvedMap && actorUserId && repos.projects.listMembershipsForUserInWorkspace) {
+      resolvedMap = await repos.projects.listMembershipsForUserInWorkspace(
+        workspaceId,
+        actorUserId,
+      );
+    }
+    let readable = 0;
+    for (const d of derived) {
+      if (d.visibility === "workspace") {
+        readable += 1;
+      } else if (actorUserId) {
+        if (resolvedMap) {
+          if (resolvedMap.has(d.projectId)) readable += 1;
+        } else {
+          const m = await repos.projects.findMembership(d.projectId, actorUserId);
+          if (m) readable += 1;
+        }
+      }
+    }
+    return { total: derived.length, readable };
+  }
+
+  async function snapshotProjectPayloadInTx(
+    repos: TransactionRepositories,
+    actor: AuditActorContext,
+    workspaceId: WorkspaceId,
+    sourceProject: ProjectRecord,
+    nowDate: Date,
+    opts: {
+      includeTasks: boolean;
+      includeCustomFields: boolean;
+      includeViewTabs: boolean;
+      includeDependencies: boolean;
+      includeAutomations: boolean;
+    },
+  ): Promise<WorkUseCaseResult<ProjectTemplatePayload>> {
+    const sourceRole = await resolveActorProjectRole(
+      repos,
+      actor.userId,
+      sourceProject,
+    );
+    const sourcePrjReadAuthz = await evaluateProjectAuthz(
+      repos,
+      actor,
+      sourceProject,
+      {
+        resourceType: "project",
+        resourceId: sourceProject.id,
+        resourceVersion: sourceProject.version,
+        action: "read",
+        legacyAllowed: canReadProject(sourceRole),
+      },
+    );
+    if (!sourcePrjReadAuthz.allowed) {
+      return fail(404, "NOT_FOUND", "error.notFound");
+    }
+
+    const allStatuses = await repos.statuses.listByProject(sourceProject.id);
+    const allSections = (await repos.sections.listByProject(sourceProject.id))
+      .filter((s) => s.deletedAt === null)
+      .sort((a, b) => compareSortOrder(a.sortOrder, b.sortOrder));
+    const dedupedStatuses: ProjectStatusRecord[] = [];
+    const seenStatusLower = new Set<string>();
+    const canonicalStatusById = new Map<string, ProjectStatusRecord>();
+    const firstStatusByLower = new Map<string, ProjectStatusRecord>();
+    for (const st of allStatuses) {
+      const lower = st.name.trim().toLowerCase();
+      if (!seenStatusLower.has(lower)) {
+        seenStatusLower.add(lower);
+        dedupedStatuses.push(st);
+        firstStatusByLower.set(lower, st);
+      }
+      canonicalStatusById.set(st.id, firstStatusByLower.get(lower)!);
+    }
+    const openFallbackStatus =
+      dedupedStatuses.find((s) => s.category !== "done") ?? null;
+
+    const dedupedSections: typeof allSections = [];
+    const seenSectionLower = new Set<string>();
+    const canonicalSectionById = new Map<string, (typeof allSections)[number]>();
+    const firstSectionByLower = new Map<string, (typeof allSections)[number]>();
+    for (const sec of allSections) {
+      const lower = sec.name.trim().toLowerCase();
+      if (!seenSectionLower.has(lower)) {
+        seenSectionLower.add(lower);
+        dedupedSections.push(sec);
+        firstSectionByLower.set(lower, sec);
+      }
+      canonicalSectionById.set(sec.id, firstSectionByLower.get(lower)!);
+    }
+
+    const wsSettings = await repos.workspaceSettings.findByWorkspaceId(workspaceId);
+    const timeZone = wsSettings?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE;
+    const fallbackBaseDate = getZonedDateTimeParts(nowDate, timeZone).isoDate;
+
+    let activeTasks: TaskRecord[] = [];
+    const taskKeyById = new Map<string, string>();
+    const topLevel: TaskRecord[] = [];
+    const childrenByParent = new Map<string, TaskRecord[]>();
+
+    if (opts.includeTasks) {
+      const sourceTaskReadAuthz = await evaluateProjectAuthz(
+        repos,
+        actor,
+        sourceProject,
+        {
+          resourceType: "task",
+          resourceId: sourceProject.id,
+          resourceVersion: sourceProject.version,
+          action: "read",
+          legacyAllowed: true,
+        },
+      );
+      if (!sourceTaskReadAuthz.allowed) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      const allTasks = await runtime.collectProjectTasksInTx(
+        repos,
+        sourceProject.id,
+      );
+      activeTasks = allTasks.filter((t) => t.deletedAt === null);
+      if (activeTasks.length > MAX_PROJECT_TEMPLATE_TASKS) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      for (const task of activeTasks) {
+        if (task.parentTaskId === null) {
+          topLevel.push(task);
+        } else {
+          const list = childrenByParent.get(task.parentTaskId) ?? [];
+          list.push(task);
+          childrenByParent.set(task.parentTaskId, list);
+        }
+      }
+      topLevel.sort((a, b) => compareSortOrder(a.sortOrder, b.sortOrder));
+      let serializedCount = 0;
+      for (let i = 0; i < topLevel.length; i += 1) {
+        const task = topLevel[i]!;
+        const rootKey = `t_${i + 1}`;
+        taskKeyById.set(task.id, rootKey);
+        const children = (childrenByParent.get(task.id) ?? []).sort((a, b) =>
+          compareSortOrder(a.sortOrder, b.sortOrder),
+        );
+        if (children.some((child) => childrenByParent.has(child.id))) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        for (let j = 0; j < children.length; j += 1) {
+          taskKeyById.set(children[j]!.id, `${rootKey}_s_${j + 1}`);
+        }
+        serializedCount += 1 + children.length;
+      }
+      if (serializedCount !== activeTasks.length) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+    }
+
+    const extras = await captureProjectReuseExtrasInTx(
+      repos,
+      actor.userId,
+      workspaceId,
+      sourceProject.id,
+      dedupedStatuses,
+      dedupedSections,
+      activeTasks,
+      taskKeyById,
+      fallbackBaseDate,
+      {
+        includeCustomFields: opts.includeCustomFields,
+        includeViewTabs: opts.includeViewTabs,
+        includeDependencies: opts.includeTasks && opts.includeDependencies,
+        includeAutomations: opts.includeAutomations,
+      },
+    );
+    for (const [id, st] of canonicalStatusById) {
+      const k = extras.statusKeyById.get(st.id);
+      if (k) extras.statusKeyById.set(id, k);
+    }
+    for (const [id, sec] of canonicalSectionById) {
+      const k = extras.sectionKeyById.get(sec.id);
+      if (k) extras.sectionKeyById.set(id, k);
+    }
+
+    const anchorDate = opts.includeTasks ? extras.anchorDate : fallbackBaseDate;
+    const taskSpecs: ProjectTemplateTaskSpec[] = [];
+    if (opts.includeTasks) {
+      for (const task of topLevel) {
+        const rawSt = task.statusId
+          ? canonicalStatusById.get(task.statusId)
+          : undefined;
+        const effectiveSt =
+          rawSt?.category === "done" ? openFallbackStatus : rawSt;
+        const sec = task.sectionId
+          ? canonicalSectionById.get(task.sectionId)
+          : undefined;
+        const children = (childrenByParent.get(task.id) ?? []).sort((a, b) =>
+          compareSortOrder(a.sortOrder, b.sortOrder),
+        );
+        const startOffset =
+          computeRelativeOffsetDays(task.startOn, anchorDate) ??
+          clampOffsetDays(task.startOn, fallbackBaseDate);
+        const dueOffset =
+          computeRelativeOffsetDays(task.dueOn, anchorDate) ??
+          clampOffsetDays(task.dueOn, fallbackBaseDate);
+        const taskCustomFields = extras.taskValuesByTaskId.get(task.id);
+        taskSpecs.push({
+          templateTaskKey: taskKeyById.get(task.id)!,
+          title: task.title,
+          description: task.description,
+          sectionName: sec ? sec.name : null,
+          statusName: effectiveSt ? effectiveSt.name : null,
+          statusCategory: effectiveSt
+            ? effectiveSt.category
+            : rawSt?.category === "done"
+              ? "todo"
+              : null,
+          taskKind: task.taskKind,
+          progress: 0,
+          ...(task.estimateHours !== null && task.estimateHours !== undefined
+            ? { estimateHours: task.estimateHours }
+            : {}),
+          startOffsetDays:
+            startOffset !== null && dueOffset !== null && startOffset > dueOffset
+              ? dueOffset
+              : startOffset,
+          dueOffsetDays: dueOffset,
+          ...(taskCustomFields && Object.keys(taskCustomFields).length > 0
+            ? { customFields: taskCustomFields }
+            : {}),
+          subtasks: children.map((child) => ({
+            templateTaskKey: taskKeyById.get(child.id)!,
+            title: child.title,
+            description: child.description,
+            taskKind: child.taskKind,
+            startOffsetDays:
+              computeRelativeOffsetDays(child.startOn, anchorDate) ??
+              clampOffsetDays(child.startOn, fallbackBaseDate),
+            dueOffsetDays:
+              computeRelativeOffsetDays(child.dueOn, anchorDate) ??
+              clampOffsetDays(child.dueOn, fallbackBaseDate),
+          })),
+        });
+      }
+    }
+
+    const built = validateProjectTemplatePayload({
+      kind: "general",
+      visibility: sourceProject.visibility,
+      description: sourceProject.description,
+      color: sourceProject.color,
+      icon: sourceProject.icon,
+      projectStatus: sourceProject.projectStatus,
+      statuses: dedupedStatuses.map((s) => ({
+        name: s.name,
+        category: s.category,
+      })),
+      sections: dedupedSections.map((s) => ({ name: s.name })),
+      tasks: taskSpecs,
+      ...(opts.includeDependencies && extras.dependencies.length > 0
+        ? { dependencies: extras.dependencies }
+        : {}),
+      ...(opts.includeCustomFields && extras.customFields.length > 0
+        ? { customFields: extras.customFields }
+        : {}),
+      ...(opts.includeViewTabs && extras.viewTabs.length > 0
+        ? { viewTabs: extras.viewTabs }
+        : {}),
+      ...(opts.includeViewTabs && extras.sharedTabLayout !== null
+        ? { sharedTabLayout: extras.sharedTabLayout }
+        : {}),
+      ...(opts.includeAutomations && extras.automations.length > 0
+        ? { automations: extras.automations }
+        : {}),
+    });
+    if (!built.ok) {
+      return fail(400, "VALIDATION_ERROR", "error.validation");
+    }
+    return { ok: true, data: built.value };
   }
 
   return {
@@ -1161,6 +1517,133 @@ export function createTemplateUseCases(
       throw new Error("Template apply retry budget exceeded");
     },
 
+    async previewProjectTemplateFromProject(
+      actor: AuditActorContext,
+      projectId: ProjectId,
+    ): Promise<WorkUseCaseResult<ProjectReusePreviewResponse>> {
+      if (!isValidEntityId("prj", projectId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      const runRead = trackedUow.runReadOnly ?? trackedUow.run;
+      return runRead(async (repos) => {
+        const project = await repos.projects.findById(projectId);
+        if (!project || project.deletedAt !== null) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const role = await resolveActorProjectRole(repos, actor.userId, project);
+        const authz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "read",
+          legacyAllowed: canReadProject(role),
+        });
+        if (!authz.allowed) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const wsMembership = actor.userId
+          ? await repos.memberships.findByWorkspaceAndUser(
+              project.workspaceId,
+              actor.userId,
+            )
+          : null;
+        if (!wsMembership || wsMembership.role === "viewer") {
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        const preview = await buildProjectReusePreviewInTx(
+          repos,
+          actor.userId,
+          project.workspaceId,
+          project.id,
+        );
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            projectId: project.id,
+            projectName: project.name,
+            ...preview,
+          },
+        };
+      });
+    },
+
+    async listProjectTemplateVersions(
+      actor: AuditActorContext,
+      templateId: ProjectTemplateId,
+    ): Promise<WorkUseCaseResult<ProjectTemplateVersionListResponse>> {
+      if (!isValidEntityId("ptm", templateId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      const runRead = trackedUow.runReadOnly ?? trackedUow.run;
+      return runRead(async (repos) => {
+        const template = await repos.projectTemplates.findById(templateId);
+        if (!template) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const wsMembership = actor.userId
+          ? await repos.memberships.findByWorkspaceAndUser(
+              template.workspaceId,
+              actor.userId,
+            )
+          : null;
+        if (!wsMembership) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (!canViewProjectTemplate(template, actor.userId, wsMembership.role)) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
+        const rawVersions: ProjectTemplateVersionRecord[] =
+          (await repos.projectTemplates.listVersions?.(template.id)) ?? [];
+        const sortedAsc = [...rawVersions].sort((a, b) => a.version - b.version);
+        const versionsAsc: ProjectTemplateVersionDto[] = [];
+        let prevEntry: { payload: ProjectTemplatePayload; visibility: string } | null = null;
+        for (const v of sortedAsc) {
+          const parsedPayload = JSON.parse(v.payloadJson) as ProjectTemplatePayload;
+          versionsAsc.push({
+            id: v.id,
+            templateId: v.templateId,
+            version: v.version,
+            name: v.name,
+            description: v.description,
+            visibility: v.visibility,
+            payload: parsedPayload,
+            changeNote: v.changeNote,
+            diffFromPrevious: prevEntry
+              ? diffProjectTemplateVersions(prevEntry, {
+                  payload: parsedPayload,
+                  visibility: v.visibility,
+                })
+              : null,
+            createdByUserId: v.createdByUserId,
+            createdAt: v.createdAt,
+          });
+          prevEntry = { payload: parsedPayload, visibility: v.visibility };
+        }
+        const versions = versionsAsc.reverse();
+
+        const { total, readable } = await countReadableDerivedProjectsInTx(
+          repos,
+          actor.userId,
+          wsMembership.role,
+          template.workspaceId,
+          template.id,
+        );
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            template: toProjectTemplateDto(template, readable),
+            versions,
+            totalDerivedProjectCount: total,
+            readableDerivedProjectCount: readable,
+          },
+        };
+      });
+    },
+
     async listProjectTemplates(
       actor: AuditActorContext,
       workspaceId: WorkspaceId,
@@ -1177,11 +1660,35 @@ export function createTemplateUseCases(
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const rows = await repos.projectTemplates.listByWorkspace(workspaceId);
+        const visibleRows = rows.filter((row) =>
+          canViewProjectTemplate(row, actor.userId, wsMembership.role),
+        );
+        const membershipMap =
+          wsMembership.role !== "admin" &&
+          actor.userId &&
+          repos.projects.listMembershipsForUserInWorkspace
+            ? await repos.projects.listMembershipsForUserInWorkspace(
+                workspaceId,
+                actor.userId,
+              )
+            : undefined;
+        const templates: ProjectTemplateDto[] = [];
+        for (const row of visibleRows) {
+          const { readable } = await countReadableDerivedProjectsInTx(
+            repos,
+            actor.userId,
+            wsMembership.role,
+            workspaceId,
+            row.id,
+            membershipMap,
+          );
+          templates.push(toProjectTemplateDto(row, readable));
+        }
         return {
           ok: true,
           data: {
             contractVersion: CONTRACT_VERSION,
-            templates: rows.map(toProjectTemplateDto),
+            templates,
           },
         };
       });
@@ -1213,16 +1720,34 @@ export function createTemplateUseCases(
       if (description.length > MAX_TEMPLATE_DESCRIPTION_LENGTH) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
+      const visibility: ProjectTemplateVisibility =
+        input.visibility === undefined ? "workspace" : input.visibility;
+      if (!isProjectTemplateVisibility(visibility)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (input.changeNote !== undefined && typeof input.changeNote !== "string") {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const changeNote =
+        typeof input.changeNote === "string" ? input.changeNote.trim() : "";
+      if (changeNote.length > MAX_TEMPLATE_CHANGE_NOTE_LENGTH) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
       const hasPayload = input.payload !== undefined;
       const hasSource = input.sourceProjectId !== undefined;
       if (hasPayload === hasSource) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
-      if (
-        input.includeTasks !== undefined &&
-        typeof input.includeTasks !== "boolean"
-      ) {
-        return fail(400, "VALIDATION_ERROR", "error.validation");
+      for (const flag of [
+        input.includeTasks,
+        input.includeCustomFields,
+        input.includeViewTabs,
+        input.includeDependencies,
+        input.includeAutomations,
+      ]) {
+        if (flag !== undefined && typeof flag !== "boolean") {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
       }
       if (
         hasSource &&
@@ -1267,173 +1792,22 @@ export function createTemplateUseCases(
           if (!sourceProject || sourceProject.workspaceId !== workspaceId) {
             return fail(404, "NOT_FOUND", "error.notFound");
           }
-          const sourceRole = await resolveActorProjectRole(
-            repos,
-            actor.userId,
-            sourceProject,
-          );
-          const sourcePrjReadAuthz = await evaluateProjectAuthz(
+          const snapRes = await snapshotProjectPayloadInTx(
             repos,
             actor,
+            workspaceId,
             sourceProject,
+            nowDate,
             {
-              resourceType: "project",
-              resourceId: sourceProject.id,
-              resourceVersion: sourceProject.version,
-              action: "read",
-              legacyAllowed: canReadProject(sourceRole),
+              includeTasks: input.includeTasks === true,
+              includeCustomFields: input.includeCustomFields ?? true,
+              includeViewTabs: input.includeViewTabs ?? true,
+              includeDependencies: input.includeDependencies ?? true,
+              includeAutomations: input.includeAutomations ?? true,
             },
           );
-          if (!sourcePrjReadAuthz.allowed) {
-            return fail(404, "NOT_FOUND", "error.notFound");
-          }
-
-          const allStatuses = await repos.statuses.listByProject(sourceProject.id);
-          const allSections = (
-            await repos.sections.listByProject(sourceProject.id)
-          )
-            .filter((s) => s.deletedAt === null)
-            .sort((a, b) => compareSortOrder(a.sortOrder, b.sortOrder));
-          const dedupedStatuses: ProjectStatusRecord[] = [];
-          const seenStatusLower = new Set<string>();
-          const canonicalStatusById = new Map<string, ProjectStatusRecord>();
-          const firstStatusByLower = new Map<string, ProjectStatusRecord>();
-          for (const st of allStatuses) {
-            const lower = st.name.trim().toLowerCase();
-            if (!seenStatusLower.has(lower)) {
-              seenStatusLower.add(lower);
-              dedupedStatuses.push(st);
-              firstStatusByLower.set(lower, st);
-            }
-            canonicalStatusById.set(st.id, firstStatusByLower.get(lower)!);
-          }
-          const openFallbackStatus =
-            dedupedStatuses.find((s) => s.category !== "done") ?? null;
-
-          const dedupedSections: typeof allSections = [];
-          const seenSectionLower = new Set<string>();
-          const canonicalSectionById = new Map<string, (typeof allSections)[number]>();
-          const firstSectionByLower = new Map<string, (typeof allSections)[number]>();
-          for (const sec of allSections) {
-            const lower = sec.name.trim().toLowerCase();
-            if (!seenSectionLower.has(lower)) {
-              seenSectionLower.add(lower);
-              dedupedSections.push(sec);
-              firstSectionByLower.set(lower, sec);
-            }
-            canonicalSectionById.set(sec.id, firstSectionByLower.get(lower)!);
-          }
-
-          const taskSpecs: ProjectTemplateTaskSpec[] = [];
-          if (input.includeTasks) {
-            const sourceTaskReadAuthz = await evaluateProjectAuthz(
-              repos,
-              actor,
-              sourceProject,
-              {
-                resourceType: "task",
-                resourceId: sourceProject.id,
-                resourceVersion: sourceProject.version,
-                action: "read",
-                legacyAllowed: true,
-              },
-            );
-            if (!sourceTaskReadAuthz.allowed) {
-              return fail(404, "NOT_FOUND", "error.notFound");
-            }
-            const wsSettings = await repos.workspaceSettings.findByWorkspaceId(
-              workspaceId,
-            );
-            const timeZone = wsSettings?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE;
-            const baseDate = getZonedDateTimeParts(nowDate, timeZone).isoDate;
-            const allTasks = await runtime.collectProjectTasksInTx(
-              repos,
-              sourceProject.id,
-            );
-            const activeTasks = allTasks.filter((t) => t.deletedAt === null);
-            if (activeTasks.length > MAX_PROJECT_TEMPLATE_TASKS) {
-              return fail(400, "VALIDATION_ERROR", "error.validation");
-            }
-            const topLevel = activeTasks
-              .filter((t) => t.parentTaskId === null)
-              .sort((a, b) => compareSortOrder(a.sortOrder, b.sortOrder));
-            const childrenByParent = new Map<string, TaskRecord[]>();
-            for (const task of activeTasks) {
-              if (task.parentTaskId) {
-                const list = childrenByParent.get(task.parentTaskId) ?? [];
-                list.push(task);
-                childrenByParent.set(task.parentTaskId, list);
-              }
-            }
-            let serializedCount = 0;
-            for (const task of topLevel) {
-              const rawSt = task.statusId
-                ? canonicalStatusById.get(task.statusId)
-                : undefined;
-              const effectiveSt =
-                rawSt?.category === "done" ? openFallbackStatus : rawSt;
-              const sec = task.sectionId
-                ? canonicalSectionById.get(task.sectionId)
-                : undefined;
-              const children = (childrenByParent.get(task.id) ?? []).sort((a, b) =>
-                compareSortOrder(a.sortOrder, b.sortOrder),
-              );
-              if (children.some((child) => childrenByParent.has(child.id))) {
-                return fail(400, "VALIDATION_ERROR", "error.validation");
-              }
-              serializedCount += 1 + children.length;
-              const startOffset = clampOffsetDays(task.startOn, baseDate);
-              const dueOffset = clampOffsetDays(task.dueOn, baseDate);
-              taskSpecs.push({
-                title: task.title,
-                description: task.description,
-                sectionName: sec ? sec.name : null,
-                statusName: effectiveSt ? effectiveSt.name : null,
-                statusCategory: effectiveSt
-                  ? effectiveSt.category
-                  : rawSt?.category === "done"
-                    ? "todo"
-                    : null,
-                taskKind: task.taskKind,
-                progress: 0,
-                startOffsetDays:
-                  startOffset !== null &&
-                  dueOffset !== null &&
-                  startOffset > dueOffset
-                    ? dueOffset
-                    : startOffset,
-                dueOffsetDays: dueOffset,
-                subtasks: children.map((child) => ({
-                  title: child.title,
-                  description: child.description,
-                  taskKind: child.taskKind,
-                  dueOffsetDays: clampOffsetDays(child.dueOn, baseDate),
-                })),
-              });
-            }
-            if (serializedCount !== activeTasks.length) {
-              return fail(400, "VALIDATION_ERROR", "error.validation");
-            }
-          }
-
-          const built = validateProjectTemplatePayload({
-            kind: "general",
-            visibility: sourceProject.visibility,
-            description: sourceProject.description,
-            color: sourceProject.color,
-            icon: sourceProject.icon,
-            projectStatus: sourceProject.projectStatus,
-            statuses: dedupedStatuses.map((s) => ({
-              name: s.name,
-              category: s.category,
-            })),
-            sections: dedupedSections.map((s) => ({ name: s.name })),
-            tasks: taskSpecs,
-          });
-          if (!built.ok) {
-            return fail(400, "VALIDATION_ERROR", "error.validation");
-          }
-          normalizedPayload = built.value;
+          if (!snapRes.ok) return snapRes;
+          normalizedPayload = snapRes.data;
         }
 
         const created = await repos.projectTemplates.create({
@@ -1441,7 +1815,22 @@ export function createTemplateUseCases(
           workspaceId,
           name,
           description,
+          visibility,
           payloadJson: JSON.stringify(normalizedPayload!),
+          createdByUserId: actor.userId,
+          createdAt: nowIso,
+        });
+
+        await repos.projectTemplates.createVersion?.({
+          id: deps.idGenerator.next("ptv"),
+          templateId: created.id,
+          workspaceId,
+          version: 1,
+          name: created.name,
+          description: created.description,
+          visibility: created.visibility ?? visibility,
+          payloadJson: created.payloadJson,
+          changeNote: changeNote || "Initial version",
           createdByUserId: actor.userId,
           createdAt: nowIso,
         });
@@ -1459,6 +1848,8 @@ export function createTemplateUseCases(
           payload: {
             templateId: created.id,
             name: created.name,
+            visibility: created.visibility ?? visibility,
+            version: 1,
             sourceProjectId: input.sourceProjectId ?? null,
           },
         });
@@ -1467,7 +1858,7 @@ export function createTemplateUseCases(
           ok: true,
           data: {
             contractVersion: CONTRACT_VERSION,
-            template: toProjectTemplateDto(created),
+            template: toProjectTemplateDto(created, 0),
           },
         };
       });
@@ -1491,10 +1882,15 @@ export function createTemplateUseCases(
       if (!expectedVersion.ok) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
+      if (input.payload !== undefined && input.sourceProjectId !== undefined) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
       if (
         input.name === undefined &&
         input.description === undefined &&
-        input.payload === undefined
+        input.visibility === undefined &&
+        input.payload === undefined &&
+        input.sourceProjectId === undefined
       ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
@@ -1518,6 +1914,52 @@ export function createTemplateUseCases(
           return fail(400, "VALIDATION_ERROR", "error.validation");
         }
       }
+      let nextVisibility: ProjectTemplateVisibility | undefined;
+      if (input.visibility !== undefined) {
+        if (!isProjectTemplateVisibility(input.visibility)) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        nextVisibility = input.visibility;
+      }
+      if (input.changeNote !== undefined && typeof input.changeNote !== "string") {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const changeNote =
+        typeof input.changeNote === "string" ? input.changeNote.trim() : "";
+      if (changeNote.length > MAX_TEMPLATE_CHANGE_NOTE_LENGTH) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      for (const flag of [
+        input.includeTasks,
+        input.includeCustomFields,
+        input.includeViewTabs,
+        input.includeDependencies,
+        input.includeAutomations,
+      ]) {
+        if (flag !== undefined && typeof flag !== "boolean") {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+      }
+      const sourceProjectId: ProjectId | undefined =
+        input.sourceProjectId !== undefined
+          ? typeof input.sourceProjectId === "string" &&
+            isValidEntityId("prj", input.sourceProjectId)
+            ? input.sourceProjectId
+            : undefined
+          : undefined;
+      if (input.sourceProjectId !== undefined && !sourceProjectId) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const includeTasks: boolean | undefined =
+        typeof input.includeTasks === "boolean" ? input.includeTasks : undefined;
+      const includeCustomFields: boolean | undefined =
+        typeof input.includeCustomFields === "boolean" ? input.includeCustomFields : undefined;
+      const includeViewTabs: boolean | undefined =
+        typeof input.includeViewTabs === "boolean" ? input.includeViewTabs : undefined;
+      const includeDependencies: boolean | undefined =
+        typeof input.includeDependencies === "boolean" ? input.includeDependencies : undefined;
+      const includeAutomations: boolean | undefined =
+        typeof input.includeAutomations === "boolean" ? input.includeAutomations : undefined;
       let nextPayloadJson: string | undefined;
       if (input.payload !== undefined) {
         const parsed = validateProjectTemplatePayload(input.payload);
@@ -1559,13 +2001,44 @@ export function createTemplateUseCases(
           });
         }
 
-        const nowIso = deps.clock.now().toISOString();
+        const nowDate = deps.clock.now();
+        const nowIso = nowDate.toISOString();
+
+        if (!nextPayloadJson && sourceProjectId) {
+          const sourceProject = await repos.projects.findById(sourceProjectId);
+          if (
+            !sourceProject ||
+            sourceProject.workspaceId !== existing.workspaceId
+          ) {
+            return fail(404, "NOT_FOUND", "error.notFound");
+          }
+          const snapRes = await snapshotProjectPayloadInTx(
+            repos,
+            actor,
+            existing.workspaceId,
+            sourceProject,
+            nowDate,
+            {
+              includeTasks: includeTasks ?? true,
+              includeCustomFields: includeCustomFields ?? true,
+              includeViewTabs: includeViewTabs ?? true,
+              includeDependencies: includeDependencies ?? true,
+              includeAutomations: includeAutomations ?? true,
+            },
+          );
+          if (!snapRes.ok) return snapRes;
+          nextPayloadJson = JSON.stringify(snapRes.data);
+        }
+
         const upd = await repos.projectTemplates.updateWithVersion({
           id: existing.id,
           expectedVersion: existing.version,
           ...(nextName !== undefined ? { name: nextName } : {}),
           ...(nextDescription !== undefined
             ? { description: nextDescription }
+            : {}),
+          ...(nextVisibility !== undefined
+            ? { visibility: nextVisibility }
             : {}),
           ...(nextPayloadJson !== undefined
             ? { payloadJson: nextPayloadJson }
@@ -1580,6 +2053,20 @@ export function createTemplateUseCases(
               });
         }
 
+        await repos.projectTemplates.createVersion?.({
+          id: deps.idGenerator.next("ptv"),
+          templateId: upd.record.id,
+          workspaceId: existing.workspaceId,
+          version: upd.record.version,
+          name: upd.record.name,
+          description: upd.record.description,
+          visibility: upd.record.visibility ?? "workspace",
+          payloadJson: upd.record.payloadJson,
+          changeNote: changeNote || `Version ${upd.record.version}`,
+          createdByUserId: actor.userId,
+          createdAt: nowIso,
+        });
+
         await appendOutbox(repos, {
           workspaceId: existing.workspaceId,
           projectId: null,
@@ -1590,14 +2077,27 @@ export function createTemplateUseCases(
           targetType: "project_template",
           targetId: existing.id,
           reasonCode: null,
-          payload: { templateId: existing.id, version: upd.record.version },
+          payload: {
+            templateId: existing.id,
+            version: upd.record.version,
+            visibility: upd.record.visibility ?? "workspace",
+            sourceProjectId: input.sourceProjectId ?? null,
+          },
         });
+
+        const { readable } = await countReadableDerivedProjectsInTx(
+          repos,
+          actor.userId,
+          wsMembership.role,
+          existing.workspaceId,
+          existing.id,
+        );
 
         return {
           ok: true,
           data: {
             contractVersion: CONTRACT_VERSION,
-            template: toProjectTemplateDto(upd.record),
+            template: toProjectTemplateDto(upd.record, readable),
           },
         };
       });
@@ -1757,6 +2257,28 @@ export function createTemplateUseCases(
           overrideStatus = input.projectStatus;
         }
       }
+      if (
+        input.templateVersion !== undefined &&
+        (typeof input.templateVersion !== "number" ||
+          !Number.isSafeInteger(input.templateVersion) ||
+          input.templateVersion < 1)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      for (const flag of [
+        input.includeCustomFields,
+        input.includeViewTabs,
+        input.includeDependencies,
+        input.includeAutomations,
+      ]) {
+        if (flag !== undefined && typeof flag !== "boolean") {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+      }
+      const includeCustomFields = input.includeCustomFields ?? true;
+      const includeViewTabs = input.includeViewTabs ?? true;
+      const includeDependencies = input.includeDependencies ?? true;
+      const includeAutomations = input.includeAutomations ?? true;
 
       const blocked = await checkAuditBackpressure<ApplyProjectTemplateResponse>(
         "project.template.apply",
@@ -1797,6 +2319,25 @@ export function createTemplateUseCases(
             if (!template || template.workspaceId !== workspaceId) {
               return fail(404, "NOT_FOUND", "error.notFound");
             }
+            if (
+              !canViewProjectTemplate(template, actor.userId, wsMembership.role)
+            ) {
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
+
+            let appliedTemplateVersion = template.latestVersion ?? template.version;
+            let rawPayloadJson = template.payloadJson;
+            if (input.templateVersion !== undefined) {
+              const versionRec = await repos.projectTemplates.findVersion?.(
+                template.id,
+                input.templateVersion,
+              );
+              if (!versionRec) {
+                return fail(404, "NOT_FOUND", "error.notFound");
+              }
+              appliedTemplateVersion = versionRec.version;
+              rawPayloadJson = versionRec.payloadJson;
+            }
 
             const baseDateRes = await resolveBaseIsoDateInTx(
               repos,
@@ -1807,9 +2348,7 @@ export function createTemplateUseCases(
               return fail(400, "VALIDATION_ERROR", "error.validation");
             }
             const baseDate = baseDateRes.value;
-            const payload = JSON.parse(
-              template.payloadJson,
-            ) as ProjectTemplatePayload;
+            const payload = JSON.parse(rawPayloadJson) as ProjectTemplatePayload;
 
             const nowIso = deps.clock.now().toISOString();
             const createdProject = await repos.projects.create({
@@ -1829,6 +2368,8 @@ export function createTemplateUseCases(
                 overrideStatus !== undefined
                   ? overrideStatus
                   : payload.projectStatus,
+              sourceTemplateId: template.id,
+              sourceTemplateVersion: appliedTemplateVersion,
               createdAt: nowIso,
             });
 
@@ -1849,19 +2390,20 @@ export function createTemplateUseCases(
                     { name: "Done", category: "done" as const },
                   ];
             const createdStatuses: ProjectStatusRecord[] = [];
+            const statusIdByKey = new Map<string, StatusId>();
             for (let i = 0; i < statusSpecs.length; i += 1) {
               const spec = statusSpecs[i]!;
-              createdStatuses.push(
-                await repos.statuses.create({
-                  id: deps.idGenerator.next("sts"),
-                  workspaceId,
-                  projectId: createdProject.id,
-                  name: spec.name,
-                  category: spec.category,
-                  position: i,
-                  createdAt: nowIso,
-                }),
-              );
+              const createdSt = await repos.statuses.create({
+                id: deps.idGenerator.next("sts"),
+                workspaceId,
+                projectId: createdProject.id,
+                name: spec.name,
+                category: spec.category,
+                position: i,
+                createdAt: nowIso,
+              });
+              createdStatuses.push(createdSt);
+              statusIdByKey.set(`st:${spec.name.toLowerCase()}`, createdSt.id);
             }
 
             const statusByLowerName = new Map(
@@ -1869,6 +2411,7 @@ export function createTemplateUseCases(
             );
 
             const sectionIdByLowerName = new Map<string, string>();
+            const sectionIdByKey = new Map<string, SectionId>();
             if (payload.sections.length > 0) {
               const sortOrders = generateInitialSortOrders(
                 payload.sections.length,
@@ -1886,6 +2429,10 @@ export function createTemplateUseCases(
                 });
                 sectionIdByLowerName.set(
                   secSpec.name.toLowerCase(),
+                  createdSec.id,
+                );
+                sectionIdByKey.set(
+                  `sec:${secSpec.name.toLowerCase()}`,
                   createdSec.id,
                 );
               }
@@ -1906,10 +2453,33 @@ export function createTemplateUseCases(
                 kind: createdProject.kind,
                 visibility: createdProject.visibility,
                 templateId: template.id,
+                templateVersion: appliedTemplateVersion,
               },
             });
 
+            const warnings: ProjectReuseWarning[] = [];
+            const cfResult =
+              includeCustomFields && payload.customFields?.length
+                ? await instantiateCustomFieldsInTx(
+                    repos,
+                    deps.idGenerator,
+                    workspaceId,
+                    createdProject.id,
+                    payload.customFields,
+                    nowIso,
+                  )
+                : {
+                    fieldIdByKey: new Map<string, CustomFieldId>(),
+                    optionIdByKey: new Map<string, CustomFieldOptionId>(),
+                    fieldTypeByKey: new Map(),
+                    createdCount: 0,
+                    linkedLibraryCount: 0,
+                    warnings: [] as ProjectReuseWarning[],
+                  };
+            warnings.push(...cfResult.warnings);
+
             let createdTaskCount = 0;
+            const taskIdByKey = new Map<string, TaskPublicId>();
             if (payload.tasks.length > 0) {
               const destTaskWriteAuthz = await evaluateProjectAuthz(
                 repos,
@@ -1929,7 +2499,10 @@ export function createTemplateUseCases(
                 );
               }
             }
-            for (const taskSpec of payload.tasks) {
+
+            // Support both legacy nested subtasks[] and optional flat parentTaskKey ordering.
+            const pendingTasks = [...payload.tasks];
+            const resolveTaskIds = (taskSpec: ProjectTemplateTaskSpec) => {
               let mappedStatusId: StatusId | null = null;
               if (taskSpec.statusName) {
                 const byName = statusByLowerName.get(
@@ -1951,6 +2524,39 @@ export function createTemplateUseCases(
                     taskSpec.sectionName.toLowerCase(),
                   ) ?? null)
                 : null;
+              return { mappedStatusId, mappedSectionId };
+            };
+
+            const flatOrdered: ProjectTemplateTaskSpec[] = [];
+            const keySet = new Set(
+              pendingTasks
+                .map((t) => t.templateTaskKey)
+                .filter((k): k is string => Boolean(k)),
+            );
+            const emittedKeys = new Set<string>();
+            while (pendingTasks.length > 0) {
+              let progressed = false;
+              for (let i = 0; i < pendingTasks.length; i += 1) {
+                const candidate = pendingTasks[i]!;
+                const parentKey = candidate.parentTaskKey;
+                if (!parentKey || !keySet.has(parentKey) || emittedKeys.has(parentKey)) {
+                  flatOrdered.push(candidate);
+                  if (candidate.templateTaskKey) {
+                    emittedKeys.add(candidate.templateTaskKey);
+                  }
+                  pendingTasks.splice(i, 1);
+                  i -= 1;
+                  progressed = true;
+                }
+              }
+              if (!progressed) {
+                flatOrdered.push(...pendingTasks);
+                break;
+              }
+            }
+
+            for (const taskSpec of flatOrdered) {
+              const { mappedStatusId, mappedSectionId } = resolveTaskIds(taskSpec);
               const startOn =
                 taskSpec.startOffsetDays !== null
                   ? addDaysToIsoDate(baseDate, taskSpec.startOffsetDays)
@@ -1959,18 +2565,28 @@ export function createTemplateUseCases(
                 taskSpec.dueOffsetDays !== null
                   ? addDaysToIsoDate(baseDate, taskSpec.dueOffsetDays)
                   : null;
+              const parentId =
+                taskSpec.parentTaskKey && taskIdByKey.has(taskSpec.parentTaskKey)
+                  ? taskIdByKey.get(taskSpec.parentTaskKey)!
+                  : null;
 
               const rootRes = await createTaskInTx(
                 repos,
                 actor,
                 { kind: "projectId", projectId: createdProject.id },
                 {
+                  ...(parentId
+                    ? { parentTaskId: parentId, inheritParentProject: true }
+                    : {}),
                   title: taskSpec.title,
                   description: taskSpec.description,
                   statusId: mappedStatusId,
                   sectionId: mappedSectionId as never,
                   taskKind: taskSpec.taskKind,
                   progress: taskSpec.progress,
+                  ...(taskSpec.estimateHours !== undefined
+                    ? { estimateHours: taskSpec.estimateHours }
+                    : {}),
                   startOn,
                   dueOn,
                 },
@@ -1980,8 +2596,30 @@ export function createTemplateUseCases(
                 throw new RollbackWorkResultError(rootRes);
               }
               createdTaskCount += 1;
+              if (taskSpec.templateTaskKey) {
+                taskIdByKey.set(taskSpec.templateTaskKey, rootRes.data.task.id);
+              }
+              if (includeCustomFields && taskSpec.customFields) {
+                await writeTaskCustomFieldValuesInTx(
+                  repos,
+                  actor.userId,
+                  workspaceId,
+                  createdProject.id,
+                  rootRes.data.task.id,
+                  taskSpec.customFields,
+                  cfResult.fieldIdByKey,
+                  cfResult.optionIdByKey,
+                  cfResult.fieldTypeByKey,
+                  nowIso,
+                );
+              }
 
               for (const subSpec of taskSpec.subtasks) {
+                const subStartOn =
+                  subSpec.startOffsetDays !== undefined &&
+                  subSpec.startOffsetDays !== null
+                    ? addDaysToIsoDate(baseDate, subSpec.startOffsetDays)
+                    : null;
                 const subDueOn =
                   subSpec.dueOffsetDays !== null
                     ? addDaysToIsoDate(baseDate, subSpec.dueOffsetDays)
@@ -1996,6 +2634,7 @@ export function createTemplateUseCases(
                     title: subSpec.title,
                     description: subSpec.description,
                     taskKind: subSpec.taskKind,
+                    startOn: subStartOn,
                     dueOn: subDueOn,
                   },
                   { didRebalance, skipRequiredCustomFields: true },
@@ -2004,8 +2643,65 @@ export function createTemplateUseCases(
                   throw new RollbackWorkResultError(subRes);
                 }
                 createdTaskCount += 1;
+                if (subSpec.templateTaskKey) {
+                  taskIdByKey.set(subSpec.templateTaskKey, subRes.data.task.id);
+                }
               }
             }
+
+            const depResult =
+              includeDependencies && payload.dependencies?.length
+                ? await instantiateDependenciesInTx(
+                    repos,
+                    deps.idGenerator,
+                    actor.userId,
+                    workspaceId,
+                    taskIdByKey,
+                    payload.dependencies,
+                    nowIso,
+                  )
+                : { createdCount: 0, skippedCount: 0, warnings: [] as ProjectReuseWarning[] };
+            warnings.push(...depResult.warnings);
+
+            const viewTabResult =
+              includeViewTabs && payload.viewTabs?.length
+                ? await instantiateViewTabsAndSharedLayoutInTx(
+                    repos,
+                    deps.idGenerator,
+                    actor.userId,
+                    workspaceId,
+                    createdProject.id,
+                    payload.viewTabs,
+                    payload.sharedTabLayout,
+                    {
+                      statusIdByKey,
+                      sectionIdByKey,
+                      fieldIdByKey: cfResult.fieldIdByKey,
+                      optionIdByKey: cfResult.optionIdByKey,
+                    },
+                    nowIso,
+                  )
+                : { createdCount: 0, copiedSharedTabLayout: false };
+
+            const autoResult =
+              includeAutomations && payload.automations?.length
+                ? await instantiatePausedAutomationsInTx(
+                    repos,
+                    appendOutbox,
+                    actor,
+                    workspaceId,
+                    createdProject.id,
+                    payload.automations,
+                    {
+                      statusIdByKey,
+                      sectionIdByKey,
+                      fieldIdByKey: cfResult.fieldIdByKey,
+                      optionIdByKey: cfResult.optionIdByKey,
+                    },
+                    nowIso,
+                  )
+                : { createdCount: 0, pausedRuleIds: [] as string[], warnings: [] as ProjectReuseWarning[] };
+            warnings.push(...autoResult.warnings);
 
             await appendOutbox(repos, {
               workspaceId,
@@ -2019,9 +2715,14 @@ export function createTemplateUseCases(
               reasonCode: null,
               payload: {
                 templateId: template.id,
+                templateVersion: appliedTemplateVersion,
                 projectId: createdProject.id,
                 createdSectionCount: payload.sections.length,
                 createdTaskCount,
+                createdDependencyCount: depResult.createdCount,
+                createdViewTabCount: viewTabResult.createdCount,
+                createdCustomFieldCount: cfResult.createdCount,
+                createdAutomationRuleCount: autoResult.createdCount,
               },
             });
 
@@ -2042,8 +2743,16 @@ export function createTemplateUseCases(
                   ns ? toDevProjectSettingsDto(ns, prefixes) : null,
                   "admin",
                 ),
+                appliedTemplateVersion,
                 createdSectionCount: payload.sections.length,
                 createdTaskCount,
+                createdDependencyCount: depResult.createdCount,
+                skippedDependencyCount: depResult.skippedCount,
+                createdViewTabCount: viewTabResult.createdCount,
+                createdCustomFieldCount: cfResult.createdCount,
+                createdAutomationRuleCount: autoResult.createdCount,
+                pausedAutomationRuleIds: autoResult.pausedRuleIds,
+                warnings,
               },
             };
           });

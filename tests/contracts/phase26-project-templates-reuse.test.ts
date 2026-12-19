@@ -1,0 +1,432 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  createRealtimeHub,
+  createSystemIdGenerator,
+  createWorkUseCases,
+} from "@prood/application";
+import type { DbDriverKind } from "@prood/contracts";
+import type { AuditActorContext, UserId } from "@prood/domain";
+import type { KyselyBackedDatabaseClient } from "@prood/persistence-common";
+import {
+  createPostgresDatabase,
+  createPostgresSchema,
+  dropPostgresSchema,
+} from "@prood/persistence-postgres";
+import { createSqliteDatabase } from "@prood/persistence-sqlite";
+
+const targetDb = (process.env.PROOD_TEST_DB as DbDriverKind | undefined) ?? "sqlite";
+if (targetDb !== "sqlite" && targetDb !== "postgres") {
+  throw new Error(
+    `PROOD_TEST_DB must be "sqlite" or "postgres" (received: ${String(targetDb)})`,
+  );
+}
+
+const cleanups: Array<() => Promise<void>> = [];
+
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    await cleanups.pop()!();
+  }
+});
+
+async function setupHarness() {
+  let db: KyselyBackedDatabaseClient;
+  if (targetDb === "sqlite") {
+    const dir = mkdtempSync(join(tmpdir(), "prood-p26-sqlite-"));
+    db = createSqliteDatabase({ filePath: join(dir, "prood.sqlite") });
+    cleanups.push(async () => {
+      await db.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+  } else {
+    const connectionString = process.env.DATABASE_URL;
+    if (!connectionString) throw new Error("DATABASE_URL is required for postgres tests");
+    const schemaName = `prood_p26_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    await createPostgresSchema(connectionString, schemaName);
+    db = createPostgresDatabase({ connectionString, schema: schemaName });
+    cleanups.push(async () => {
+      await db.close();
+      await dropPostgresSchema(connectionString, schemaName);
+    });
+  }
+
+  const migrated = await db.migrate();
+  const idGenerator = createSystemIdGenerator();
+  const clock = { now: () => new Date("2026-12-20T09:00:00.000Z") };
+  const realtimeHub = createRealtimeHub();
+  const work = createWorkUseCases({
+    uow: db.uow,
+    idGenerator,
+    clock,
+    realtimeHub,
+  });
+
+  const workspaceId = idGenerator.next("wks");
+  const adminId = idGenerator.next("usr");
+  const memberId = idGenerator.next("usr");
+
+  await db.uow.run(async (repos) => {
+    const nowIso = clock.now().toISOString();
+    await repos.workspaces.create({
+      id: workspaceId,
+      slug: "phase26-ws",
+      name: "Phase 26 WS",
+      createdAt: nowIso,
+    });
+    for (const [id, email, name, role] of [
+      [adminId, "admin@p26.test", "Admin", "admin"],
+      [memberId, "member@p26.test", "Member", "member"],
+    ] as const) {
+      await repos.users.create({
+        id,
+        email,
+        displayName: name,
+        isInstanceAdmin: false,
+        createdAt: nowIso,
+      });
+      await repos.memberships.create({
+        id: idGenerator.next("mbr"),
+        workspaceId,
+        userId: id,
+        role,
+        createdAt: nowIso,
+      });
+    }
+  });
+
+  const makeActor = (userId: UserId): AuditActorContext => ({
+    userId,
+    actorType: "user",
+    channel: "web",
+  });
+
+  return {
+    db,
+    migrated,
+    work,
+    idGenerator,
+    clock,
+    workspaceId,
+    adminId,
+    memberId,
+    adminActor: makeActor(adminId),
+    memberActor: makeActor(memberId),
+  };
+}
+
+describe(`Phase 26 project templates & reuse contracts (${targetDb})`, () => {
+  it("migrates to v62, previews clone, and clones custom fields, deps, shared tabs, and paused automations safely", async () => {
+    const h = await setupHarness();
+    expect(h.migrated.currentVersion).toBe(62);
+
+    const srcRes = await h.work.createProject(h.adminActor, h.workspaceId, {
+      name: "Source Blueprint",
+      visibility: "workspace",
+    });
+    expect(srcRes.ok).toBe(true);
+    if (!srcRes.ok) return;
+    const src = srcRes.data.project;
+
+    const otherRes = await h.work.createProject(h.adminActor, h.workspaceId, {
+      name: "External Project",
+      visibility: "workspace",
+    });
+    expect(otherRes.ok).toBe(true);
+    if (!otherRes.ok) return;
+
+    const secRes = await h.work.createProjectSection(h.adminActor, src.id, { name: "Build" });
+    expect(secRes.ok).toBe(true);
+    if (!secRes.ok) return;
+
+    // Workspace custom field library entry adopted into source project
+    const libRes = await h.work.createWorkspaceCustomField({
+      actor: h.adminActor,
+      workspaceId: h.workspaceId,
+      input: {
+        name: "Budget",
+        fieldType: "number",
+        unit: "USD",
+      },
+    });
+    expect(libRes.ok).toBe(true);
+    if (!libRes.ok) return;
+
+    const cfNumRes = await h.work.createCustomField({
+      actor: h.adminActor,
+      projectId: src.id,
+      input: {
+        libraryFieldId: libRes.data.field.id,
+      },
+    });
+    expect(cfNumRes.ok).toBe(true);
+    if (!cfNumRes.ok) return;
+
+    const cfUserRes = await h.work.createCustomField({
+      actor: h.adminActor,
+      projectId: src.id,
+      input: {
+        name: "Reviewer",
+        fieldType: "user",
+      },
+    });
+    expect(cfUserRes.ok).toBe(true);
+    if (!cfUserRes.ok) return;
+
+    const t1Res = await h.work.createTask(h.adminActor, src.id, {
+      title: "Design",
+      sectionId: secRes.data.section.id,
+      assigneeId: h.adminId,
+      startOn: "2026-12-10",
+      dueOn: "2026-12-12",
+      customFields: {
+        [cfNumRes.data.field.id]: 1200,
+        [cfUserRes.data.field.id]: h.adminId,
+      },
+    });
+    const t2Res = await h.work.createTask(h.adminActor, src.id, {
+      title: "Implement",
+      sectionId: secRes.data.section.id,
+      startOn: "2026-12-13",
+      dueOn: "2026-12-15",
+    });
+    const extTaskRes = await h.work.createTask(h.adminActor, otherRes.data.project.id, {
+      title: "External",
+    });
+    expect(t1Res.ok && t2Res.ok && extTaskRes.ok).toBe(true);
+    if (!t1Res.ok || !t2Res.ok || !extTaskRes.ok) return;
+
+    // Intra-project + external dependencies
+    await h.work.createTaskDependency(h.adminActor, t1Res.data.task.id, {
+      type: "blocks",
+      targetTaskId: t2Res.data.task.id,
+    });
+    await h.work.createTaskDependency(h.adminActor, extTaskRes.data.task.id, {
+      type: "blocks",
+      targetTaskId: t2Res.data.task.id,
+    });
+
+    // Shared view tab + shared & personal layouts
+    const tabRes = await h.work.createProjectViewTab(h.adminActor, src.id, {
+      name: "Board CF",
+      viewKind: "board",
+      layout: {
+        groupBy: "custom_field",
+        groupByFieldId: cfNumRes.data.field.id,
+        boardCardFields: [cfNumRes.data.field.id],
+      },
+    });
+    expect(tabRes.ok).toBe(true);
+    if (!tabRes.ok) return;
+
+    await h.db.uow.run(async (repos) => {
+      await repos.projectViewTabs.saveLayout(src.id, null, {
+        order: ["list", tabRes.data.tab.id],
+        hidden: [],
+        defaultKey: tabRes.data.tab.id,
+      });
+      await repos.projectViewTabs.saveLayout(src.id, h.adminId, {
+        order: ["board", "list"],
+        hidden: ["timeline"],
+        defaultKey: "board",
+      });
+      await repos.automation.save(
+        {
+          workspaceId: h.workspaceId,
+          project: src.id,
+          rule: "auto_done",
+          revision: 1,
+          delegation: 1,
+          actor: h.adminId,
+          enabled: true,
+          definition: {
+            when: "status.changed",
+            to: src.statuses[0]!.id,
+            action: { field: "assigneeId", value: h.adminId },
+            httpRequest: { url: "https://example.com/hook", credentialRef: "cred_1" },
+          } as never,
+          createdAt: h.clock.now().toISOString(),
+          updatedAt: h.clock.now().toISOString(),
+        },
+        0,
+      );
+    });
+
+    const preview = await h.work.previewCloneProject(h.adminActor, src.id);
+    expect(preview.ok).toBe(true);
+    if (!preview.ok) return;
+    expect(preview.data.counts.tasksCount).toBe(2);
+    expect(preview.data.counts.dependenciesCount).toBe(1);
+    expect(preview.data.counts.customFieldsCount).toBe(2);
+    expect(preview.data.counts.libraryLinkedFieldsCount).toBe(1);
+    expect(preview.data.counts.viewTabsCount).toBe(1);
+    expect(preview.data.counts.automationRulesCount).toBe(1);
+    expect(preview.data.counts.sensitiveAutomationCount).toBe(1);
+    expect(preview.data.excludedItems).toContain("personalLayouts");
+    expect(preview.data.excludedItems).toContain("httpCredentialsAndDelegations");
+
+    const clonedRes = await h.work.cloneProject(h.adminActor, src.id, {
+      name: "Cloned Blueprint",
+      baseDate: "2027-02-01",
+      includeTasks: true,
+      includeDependencies: true,
+      includeCustomFields: true,
+      includeViewTabs: true,
+      includeAutomations: true,
+    });
+    expect(clonedRes.ok).toBe(true);
+    if (!clonedRes.ok) return;
+    const cloned = clonedRes.data.project;
+
+    // Tasks shifted by baseDate, assignee stripped, number CF copied, user CF stripped
+    const clonedTasks = await h.work.listProjectTasks(h.adminActor, cloned.id);
+    expect(clonedTasks.ok).toBe(true);
+    if (!clonedTasks.ok) return;
+    const design = clonedTasks.data.tasks.find((t) => t.title === "Design")!;
+    const impl = clonedTasks.data.tasks.find((t) => t.title === "Implement")!;
+    expect(design.startOn).toBe("2027-02-01");
+    expect(design.dueOn).toBe("2027-02-03");
+    expect(impl.startOn).toBe("2027-02-04");
+    expect(design.assigneeId).toBeNull();
+
+    const clonedFields = await h.work.listCustomFields({
+      actor: h.adminActor,
+      projectId: cloned.id,
+    });
+    expect(clonedFields.ok).toBe(true);
+    if (!clonedFields.ok) return;
+    const clonedBudget = clonedFields.data.fields.find((f) => f.name === "Budget")!;
+    const clonedReviewer = clonedFields.data.fields.find((f) => f.name === "Reviewer")!;
+    expect(clonedBudget.libraryFieldId).toBe(libRes.data.field.id);
+    expect(design.customFields?.[clonedBudget.id]).toBe(1200);
+    expect(design.customFields?.[clonedReviewer.id]).toBeUndefined();
+
+    // Shared layout copied, personal layout NOT copied, custom field layout key remapped
+    await h.db.uow.run(async (repos) => {
+      const clonedTabs = await repos.projectViewTabs.listByProject(cloned.id);
+      expect(clonedTabs).toHaveLength(1);
+      expect(clonedTabs[0]!.layout.groupByFieldId).toBe(clonedBudget.id);
+      const layouts = await repos.projectViewTabs.readLayouts(cloned.id, h.adminId);
+      expect(layouts.shared?.defaultKey).toBe(clonedTabs[0]!.id);
+      expect(layouts.personal).toBeNull();
+
+      // Only intra-project dependency copied
+      const deps = await repos.taskDependencies.listByTaskIds(h.workspaceId, [design.id, impl.id]);
+      expect(deps).toHaveLength(1);
+      expect(deps[0]!.blockerTaskId).toBe(design.id);
+      expect(deps[0]!.blockedTaskId).toBe(impl.id);
+
+      // Automation rule copied paused with stripped sensitive refs & delegation=0
+      const rules = await repos.automation.rules(cloned.id);
+      expect(rules).toHaveLength(1);
+      expect(rules[0]!.enabled).toBe(false);
+      expect(rules[0]!.delegation).toBe(0);
+      const def = rules[0]!.definition as unknown as Record<string, unknown>;
+      expect((def.httpRequest as Record<string, unknown>)?.credentialRef).toBeUndefined();
+      expect((def.action as Record<string, unknown>)?.value).toBeNull();
+    });
+  });
+
+  it("supports private template visibility, versioning with diffs, pinned version apply, and readable derived counts", async () => {
+    const h = await setupHarness();
+
+    const srcRes = await h.work.createProject(h.memberActor, h.workspaceId, {
+      name: "Member Template Src",
+      visibility: "workspace",
+    });
+    expect(srcRes.ok).toBe(true);
+    if (!srcRes.ok) return;
+    const src = srcRes.data.project;
+    await h.work.createProjectSection(h.memberActor, src.id, { name: "Phase A" });
+    await h.work.createTask(h.memberActor, src.id, { title: "Kickoff" });
+
+    // Private template created by member -> invisible to other non-admin, visible to creator & admin
+    const privRes = await h.work.createProjectTemplate(h.memberActor, h.workspaceId, {
+      name: "Private Blueprint",
+      visibility: "private",
+      sourceProjectId: src.id,
+      includeTasks: true,
+      changeNote: "Initial draft",
+    });
+    expect(privRes.ok).toBe(true);
+    if (!privRes.ok) return;
+    const tpl = privRes.data.template;
+    expect(tpl.visibility).toBe("private");
+    expect(tpl.latestVersion).toBe(1);
+
+    // Admin can see private template; update visibility to workspace for sharing
+    const adminList = await h.work.listProjectTemplates(h.adminActor, h.workspaceId);
+    expect(adminList.ok && adminList.data.templates.some((t) => t.id === tpl.id)).toBe(true);
+
+    // Apply v1 into a private derived project owned by admin
+    const derivedPriv = await h.work.applyProjectTemplate(
+      h.adminActor,
+      h.workspaceId,
+      tpl.id,
+      { name: "Derived Private", visibility: "private" },
+    );
+    expect(derivedPriv.ok).toBe(true);
+    if (!derivedPriv.ok) return;
+    expect(derivedPriv.data.project.sourceTemplateId).toBe(tpl.id);
+    expect(derivedPriv.data.project.sourceTemplateVersion).toBe(1);
+    expect(derivedPriv.data.createdTaskCount).toBe(1);
+
+    // Modify source project & publish v2
+    await h.work.createProjectSection(h.memberActor, src.id, { name: "Phase B" });
+    await h.work.createTask(h.memberActor, src.id, { title: "Launch" });
+
+    const v2Res = await h.work.updateProjectTemplate(h.memberActor, tpl.id, {
+      visibility: "workspace",
+      sourceProjectId: src.id,
+      includeTasks: true,
+      changeNote: "Added Phase B and Launch",
+      expectedVersion: 1,
+    });
+    expect(v2Res.ok).toBe(true);
+    if (!v2Res.ok) return;
+    expect(v2Res.data.template.latestVersion).toBe(2);
+
+    // Check version history, diff, and readable derived count privacy
+    const memberVers = await h.work.listProjectTemplateVersions(h.memberActor, tpl.id);
+    expect(memberVers.ok).toBe(true);
+    if (!memberVers.ok) return;
+    expect(memberVers.data.versions).toHaveLength(2);
+    expect(memberVers.data.versions[0]!.version).toBe(2);
+    expect(memberVers.data.versions[0]!.changeNote).toBe("Added Phase B and Launch");
+    expect(memberVers.data.versions[0]!.diffFromPrevious?.sectionsAdded).toBe(1);
+    expect(memberVers.data.versions[0]!.diffFromPrevious?.tasksAdded).toBe(1);
+    expect(memberVers.data.versions[0]!.diffFromPrevious?.visibilityChanged).toBe(true);
+    expect(memberVers.data.totalDerivedProjectCount).toBe(1);
+    expect(memberVers.data.readableDerivedProjectCount).toBe(0);
+
+    // Non-destructive guarantee: v1 derived project still has only 1 task
+    const derivedTasks = await h.work.listProjectTasks(h.adminActor, derivedPriv.data.project.id);
+    expect(derivedTasks.ok && derivedTasks.data.tasks.length).toBe(1);
+
+    // Pinning templateVersion: 1 creates project from v1 snapshot, not v2
+    const pinnedV1 = await h.work.applyProjectTemplate(
+      h.memberActor,
+      h.workspaceId,
+      tpl.id,
+      { name: "Pinned V1", templateVersion: 1 },
+    );
+    expect(pinnedV1.ok).toBe(true);
+    if (!pinnedV1.ok) return;
+    expect(pinnedV1.data.project.sourceTemplateVersion).toBe(1);
+    expect(pinnedV1.data.createdTaskCount).toBe(1);
+
+    // Applying latest creates project from v2 snapshot
+    const latestV2 = await h.work.applyProjectTemplate(
+      h.memberActor,
+      h.workspaceId,
+      tpl.id,
+      { name: "Latest V2" },
+    );
+    expect(latestV2.ok).toBe(true);
+    if (!latestV2.ok) return;
+    expect(latestV2.data.project.sourceTemplateVersion).toBe(2);
+    expect(latestV2.data.createdTaskCount).toBe(2);
+  });
+});

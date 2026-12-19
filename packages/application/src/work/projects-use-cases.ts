@@ -9,6 +9,7 @@ import {
   type MoveSidebarProjectRequest,
   type SidebarProjectOrderResponse,
   type ProjectResponse,
+  type ProjectReusePreviewResponse,
   type ProjectViewTabFilterDto,
   type UpdateProjectRequest,
 } from "@prood/contracts";
@@ -22,6 +23,7 @@ import {
   isProjectColor,
   isProjectHealthStatus,
   isValidEntityId,
+  isValidIsoDate,
   isValidProjectIcon,
   isValidProjectKind,
   isValidProjectVisibility,
@@ -33,6 +35,7 @@ import {
   type ProjectColor,
   type ProjectHealthStatus,
   type ProjectId,
+  type ProjectReuseWarning,
   type ProjectRole,
   type SectionId,
   type StatusId,
@@ -48,6 +51,17 @@ import type {
 } from "../persistence.js";
 import { resolveActorProjectRole } from "../work-helpers.js";
 import { clearInvalidProjectLeadInTx } from "./planning.js";
+import {
+  applyRelativeOffsetDays,
+  buildProjectReusePreviewInTx,
+  captureProjectReuseExtrasInTx,
+  computeRelativeOffsetDays,
+  instantiateCustomFieldsInTx,
+  instantiateDependenciesInTx,
+  instantiatePausedAutomationsInTx,
+  instantiateViewTabsAndSharedLayoutInTx,
+  writeTaskCustomFieldValuesInTx,
+} from "./project-reuse-helpers.js";
 import {
   fail,
   isPlainObject,
@@ -88,6 +102,10 @@ const CLONE_PROJECT_KEYS = new Set([
   "includeSections",
   "includeTasks",
   "includeViewTabs",
+  "includeCustomFields",
+  "includeDependencies",
+  "includeAutomations",
+  "baseDate",
 ]);
 
 function hasUnknownKeys(
@@ -164,56 +182,6 @@ function topologicallyOrderCloneTasks(tasks: readonly TaskRecord[]): TaskRecord[
     visit(task);
   }
   return ordered;
-}
-
-function remapClonedViewTabFilters(
-  filters: ProjectViewTabFilterDto,
-  statusMap: ReadonlyMap<StatusId, StatusId>,
-  sectionMap: ReadonlyMap<SectionId, SectionId>,
-): ProjectViewTabFilterDto {
-  const next: ProjectViewTabFilterDto = { ...filters };
-  if (filters.status) {
-    const mapped = filters.status
-      .map((entry) =>
-        isValidEntityId("sts", entry) ? statusMap.get(entry) : entry,
-      )
-      .filter((entry): entry is string => typeof entry === "string");
-    if (mapped.length > 0) {
-      next.status = mapped;
-    } else {
-      delete next.status;
-    }
-  }
-  if (filters.section) {
-    const mapped = filters.section
-      .map((entry) =>
-        isValidEntityId("sec", entry) ? sectionMap.get(entry) : entry,
-      )
-      .filter((entry): entry is string => typeof entry === "string");
-    if (mapped.length > 0) {
-      next.section = mapped;
-    } else {
-      delete next.section;
-    }
-  }
-  if (filters.assignee) {
-    const sanitized = filters.assignee.filter((entry) => !isValidEntityId("usr", entry));
-    if (sanitized.length > 0) {
-      next.assignee = sanitized;
-    } else {
-      delete next.assignee;
-    }
-  }
-  if (filters.createdBy) {
-    const sanitized = filters.createdBy.filter((entry) => !isValidEntityId("usr", entry));
-    if (sanitized.length > 0) {
-      next.createdBy = sanitized;
-    } else {
-      delete next.createdBy;
-    }
-  }
-  delete next.cf;
-  return next;
 }
 
 class CloneDestTaskWriteDeniedError extends Error {
@@ -1476,6 +1444,60 @@ export function createProjectUseCases(runtime: WorkRuntime) {
       });
     },
 
+    async previewCloneProject(
+      actor: AuditActorContext,
+      sourceProjectId: ProjectId,
+    ): Promise<WorkUseCaseResult<ProjectReusePreviewResponse>> {
+      if (!isValidEntityId("prj", sourceProjectId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      const runRead = trackedUow.runReadOnly ?? trackedUow.run;
+      return runRead(async (repos) => {
+        const source = await repos.projects.findByIdIncludingLifecycle(
+          sourceProjectId,
+          false,
+        );
+        if (!source || source.deletedAt !== null) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const role = await resolveActorProjectRole(repos, actor.userId, source);
+        const readAuthz = await evaluateProjectAuthz(repos, actor, source, {
+          resourceType: "project",
+          resourceId: source.id,
+          resourceVersion: source.version,
+          action: "read",
+          legacyAllowed: canReadProject(role) && role !== null,
+        });
+        if (!readAuthz.allowed || role === null) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const wsMembership = actor.userId
+          ? await repos.memberships.findByWorkspaceAndUser(
+              source.workspaceId,
+              actor.userId,
+            )
+          : null;
+        if (!wsMembership || wsMembership.role === "viewer") {
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        const preview = await buildProjectReusePreviewInTx(
+          repos,
+          actor.userId,
+          source.workspaceId,
+          source.id,
+        );
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            projectId: source.id,
+            projectName: source.name,
+            ...preview,
+          },
+        };
+      });
+    },
+
     async cloneProject(
       actor: AuditActorContext,
       sourceProjectId: ProjectId,
@@ -1526,7 +1548,19 @@ export function createProjectUseCases(runtime: WorkRuntime) {
         (input?.includeTasks !== undefined &&
           typeof input.includeTasks !== "boolean") ||
         (input?.includeViewTabs !== undefined &&
-          typeof input.includeViewTabs !== "boolean")
+          typeof input.includeViewTabs !== "boolean") ||
+        (input?.includeCustomFields !== undefined &&
+          typeof input.includeCustomFields !== "boolean") ||
+        (input?.includeDependencies !== undefined &&
+          typeof input.includeDependencies !== "boolean") ||
+        (input?.includeAutomations !== undefined &&
+          typeof input.includeAutomations !== "boolean")
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        input?.baseDate !== undefined &&
+        (typeof input.baseDate !== "string" || !isValidIsoDate(input.baseDate))
       ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
@@ -1534,6 +1568,10 @@ export function createProjectUseCases(runtime: WorkRuntime) {
       const includeSections = input?.includeSections ?? true;
       const includeTasks = input?.includeTasks ?? false;
       const includeViewTabs = input?.includeViewTabs ?? true;
+      const includeCustomFields = input?.includeCustomFields ?? true;
+      const includeDependencies = (input?.includeDependencies ?? true) && includeTasks;
+      const includeAutomations = input?.includeAutomations ?? false;
+      const requestedBaseDate = input?.baseDate;
       const blocked =
         await checkAuditBackpressure<ProjectResponse>("project.clone");
       if (blocked) return blocked;
@@ -1761,10 +1799,12 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           statusMap.set(st.id, createdStatus.id);
         }
 
+        const sourceSectionsList = includeSections
+          ? await repos.sections.listByProject(source.id)
+          : [];
         const sectionMap = new Map<SectionId, SectionId>();
         if (includeSections) {
-          const sourceSections = await repos.sections.listByProject(source.id);
-          for (const sec of sourceSections) {
+          for (const sec of sourceSectionsList) {
             const createdSection = await repos.sections.create({
               id: deps.idGenerator.next("sec"),
               workspaceId: source.workspaceId,
@@ -1778,7 +1818,62 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           }
         }
 
+        const taskKeyBySourceId = new Map<string, string>();
+        const activeSourceTasks = sourceTasks.filter((t) => t.deletedAt === null);
+        for (let i = 0; i < activeSourceTasks.length; i += 1) {
+          taskKeyBySourceId.set(activeSourceTasks[i]!.id, `t_${i + 1}`);
+        }
+        const reuseExtras = await captureProjectReuseExtrasInTx(
+          repos,
+          actor.userId,
+          source.workspaceId,
+          source.id,
+          sourceStatuses,
+          sourceSectionsList,
+          activeSourceTasks,
+          taskKeyBySourceId,
+          requestedBaseDate ?? nowIso.slice(0, 10),
+          {
+            includeCustomFields,
+            includeViewTabs,
+            includeDependencies,
+            includeAutomations,
+          },
+        );
+        const warnings: ProjectReuseWarning[] = [...reuseExtras.warnings];
+
+        const cfInst = includeCustomFields
+          ? await instantiateCustomFieldsInTx(
+              repos,
+              deps.idGenerator,
+              source.workspaceId,
+              cloned.id,
+              reuseExtras.customFields,
+              nowIso,
+            )
+          : {
+              fieldIdByKey: new Map(),
+              optionIdByKey: new Map(),
+              fieldTypeByKey: new Map(),
+              createdCount: 0,
+              linkedLibraryCount: 0,
+              warnings: [],
+            };
+        warnings.push(...cfInst.warnings);
+
+        const statusIdByKey = new Map<string, StatusId>();
+        for (const [oldId, key] of reuseExtras.statusKeyById) {
+          const nextId = statusMap.get(oldId as StatusId);
+          if (nextId) statusIdByKey.set(key, nextId);
+        }
+        const sectionIdByKey = new Map<string, SectionId>();
+        for (const [oldId, key] of reuseExtras.sectionKeyById) {
+          const nextId = sectionMap.get(oldId as SectionId);
+          if (nextId) sectionIdByKey.set(key, nextId);
+        }
+
         let clonedTasksCount = 0;
+        const clonedTaskIdByKey = new Map<string, TaskPublicId>();
         if (includeTasks && sourceTasks.length > 0) {
           const destTaskWriteAuthz = await evaluateProjectAuthz(
             repos,
@@ -1853,6 +1948,18 @@ export function createProjectUseCases(runtime: WorkRuntime) {
             const mappedSectionId = task.sectionId
               ? (sectionMap.get(task.sectionId) ?? null)
               : null;
+            const shiftedStart = requestedBaseDate
+              ? applyRelativeOffsetDays(
+                  requestedBaseDate,
+                  computeRelativeOffsetDays(task.startOn, reuseExtras.anchorDate),
+                )
+              : task.startOn;
+            const shiftedDue = requestedBaseDate
+              ? applyRelativeOffsetDays(
+                  requestedBaseDate,
+                  computeRelativeOffsetDays(task.dueOn, reuseExtras.anchorDate),
+                )
+              : task.dueOn;
             const createdTask = await repos.tasks.create({
               id: deps.idGenerator.next("tsk"),
               workspaceId: source.workspaceId,
@@ -1868,8 +1975,8 @@ export function createProjectUseCases(runtime: WorkRuntime) {
               assigneeId: null,
               createdBy: actor.userId,
               estimateHours: task.estimateHours,
-              startOn: task.startOn,
-              dueOn: task.dueOn,
+              startOn: shiftedStart,
+              dueOn: shiftedDue,
               position: 0,
               sortOrder: freshSortOrderBySourceId.get(task.id) ?? task.sortOrder,
               taskKind: task.taskKind,
@@ -1877,35 +1984,77 @@ export function createProjectUseCases(runtime: WorkRuntime) {
               createdAt: nowIso,
             });
             taskMap.set(task.id, createdTask.id);
+            const tKey = taskKeyBySourceId.get(task.id);
+            if (tKey) clonedTaskIdByKey.set(tKey, createdTask.id);
+            if (includeCustomFields) {
+              await writeTaskCustomFieldValuesInTx(
+                repos,
+                actor.userId,
+                source.workspaceId,
+                cloned.id,
+                createdTask.id,
+                reuseExtras.taskValuesByTaskId.get(task.id),
+                cfInst.fieldIdByKey,
+                cfInst.optionIdByKey,
+                cfInst.fieldTypeByKey,
+                nowIso,
+              );
+            }
             clonedTasksCount += 1;
           }
         }
 
-        let clonedViewTabsCount = 0;
-        if (includeViewTabs) {
-          const sourceTabs = await repos.projectViewTabs.listByProject(source.id);
-          for (const tab of sourceTabs) {
-            await repos.projectViewTabs.create({
-              id: deps.idGenerator.next("vtb"),
-              workspaceId: source.workspaceId,
-              projectId: cloned.id,
-              name: tab.name,
-              viewKind: tab.viewKind,
-              filters: remapClonedViewTabFilters(
-                tab.filters,
-                statusMap,
-                sectionMap,
-              ),
-              icon: tab.icon,
-              layout: tab.layout,
-              position: tab.position,
-              isDefault: tab.isDefault,
-              createdBy: actor.userId,
-              createdAt: nowIso,
-            });
-            clonedViewTabsCount += 1;
-          }
-        }
+        const depInst = includeDependencies
+          ? await instantiateDependenciesInTx(
+              repos,
+              deps.idGenerator,
+              actor.userId,
+              source.workspaceId,
+              clonedTaskIdByKey,
+              reuseExtras.dependencies,
+              nowIso,
+            )
+          : { createdCount: 0, skippedCount: 0, warnings: [] };
+        warnings.push(...depInst.warnings);
+
+        const viewInst = includeViewTabs
+          ? await instantiateViewTabsAndSharedLayoutInTx(
+              repos,
+              deps.idGenerator,
+              actor.userId,
+              source.workspaceId,
+              cloned.id,
+              reuseExtras.viewTabs,
+              reuseExtras.sharedTabLayout,
+              {
+                statusIdByKey,
+                sectionIdByKey,
+                fieldIdByKey: cfInst.fieldIdByKey,
+                optionIdByKey: cfInst.optionIdByKey,
+              },
+              nowIso,
+            )
+          : { createdCount: 0, copiedSharedTabLayout: false };
+        const clonedViewTabsCount = viewInst.createdCount;
+
+        const autoInst = includeAutomations
+          ? await instantiatePausedAutomationsInTx(
+              repos,
+              appendOutbox,
+              actor,
+              source.workspaceId,
+              cloned.id,
+              reuseExtras.automations,
+              {
+                statusIdByKey,
+                sectionIdByKey,
+                fieldIdByKey: cfInst.fieldIdByKey,
+                optionIdByKey: cfInst.optionIdByKey,
+              },
+              nowIso,
+            )
+          : { createdCount: 0, pausedRuleIds: [], warnings: [] };
+        warnings.push(...autoInst.warnings);
 
         await appendOutbox(repos, {
           workspaceId: source.workspaceId,
@@ -1926,6 +2075,9 @@ export function createProjectUseCases(runtime: WorkRuntime) {
             includedSectionsCount: sectionMap.size,
             includedTasksCount: clonedTasksCount,
             includedViewTabsCount: clonedViewTabsCount,
+            includedCustomFieldsCount: cfInst.createdCount,
+            includedDependenciesCount: depInst.createdCount,
+            includedAutomationsCount: autoInst.createdCount,
           },
         });
 
@@ -1934,6 +2086,19 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           data: {
             contractVersion: CONTRACT_VERSION,
             project: toProjectDto(cloned, clonedStatuses, null, "admin"),
+            summary: {
+              createdSectionCount: sectionMap.size,
+              createdTaskCount: clonedTasksCount,
+              createdDependencyCount: depInst.createdCount,
+              skippedDependencyCount: depInst.skippedCount,
+              createdViewTabCount: clonedViewTabsCount,
+              copiedSharedTabLayout: viewInst.copiedSharedTabLayout,
+              createdCustomFieldCount: cfInst.createdCount,
+              linkedLibraryFieldCount: cfInst.linkedLibraryCount,
+              createdAutomationRuleCount: autoInst.createdCount,
+              pausedAutomationRuleIds: autoInst.pausedRuleIds,
+              warnings,
+            },
           },
         };
       });

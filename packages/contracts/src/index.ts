@@ -23,6 +23,9 @@ import type {
   ProjectRole,
   ProjectTemplateId,
   ProjectTemplatePayload,
+  ProjectTemplateVersionDiff,
+  ProjectTemplateVersionId,
+  ProjectTemplateVisibility,
   ProjectVisibility,
   RecurrenceEndMode,
   RecurrenceFrequency,
@@ -474,6 +477,8 @@ export interface ProjectDto {
   color: ProjectColor | null;
   icon: string | null;
   projectStatus: ProjectHealthStatus | null;
+  sourceTemplateId?: ProjectTemplateId | null;
+  sourceTemplateVersion?: number | null;
   archivedAt: string | null;
   deletedAt: string | null;
   version: number;
@@ -531,6 +536,7 @@ export interface UpdateDevProjectSettingsRequest {
 export interface ProjectResponse {
   contractVersion: typeof CONTRACT_VERSION;
   project: ProjectDto;
+  summary?: ProjectInstantiationSummaryDto;
 }
 
 export interface ProjectListResponse {
@@ -583,7 +589,56 @@ export interface CloneProjectRequest {
   includeSections?: boolean;
   includeTasks?: boolean;
   includeViewTabs?: boolean;
+  includeCustomFields?: boolean;
+  includeDependencies?: boolean;
+  includeAutomations?: boolean;
+  baseDate?: string;
 }
+
+export interface ProjectReuseWarningDto {
+  code: string;
+  target?: string;
+  message?: string;
+}
+
+export interface ProjectReuseCountsDto {
+  statusesCount: number;
+  sectionsCount: number;
+  tasksCount: number;
+  subtasksCount: number;
+  dependenciesCount: number;
+  viewTabsCount: number;
+  hasSharedTabLayout: boolean;
+  customFieldsCount: number;
+  libraryLinkedFieldsCount: number;
+  automationRulesCount: number;
+  sensitiveAutomationCount: number;
+}
+
+export interface ProjectReusePreviewResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  projectId: ProjectId;
+  projectName: string;
+  counts: ProjectReuseCountsDto;
+  excludedItems: string[];
+  warnings: ProjectReuseWarningDto[];
+}
+
+export interface ProjectInstantiationSummaryDto {
+  createdSectionCount: number;
+  createdTaskCount: number;
+  createdDependencyCount: number;
+  skippedDependencyCount: number;
+  createdViewTabCount: number;
+  copiedSharedTabLayout: boolean;
+  createdCustomFieldCount: number;
+  linkedLibraryFieldCount: number;
+  createdAutomationRuleCount: number;
+  pausedAutomationRuleIds: string[];
+  warnings: ProjectReuseWarningDto[];
+}
+
+export type CloneProjectResponse = ProjectResponse;
 
 export interface DeleteProjectResponse {
   contractVersion: typeof CONTRACT_VERSION;
@@ -1217,8 +1272,11 @@ export interface ProjectTemplateDto {
   workspaceId: WorkspaceId;
   name: string;
   description: string;
+  visibility: ProjectTemplateVisibility;
   payload: ProjectTemplatePayload;
   version: number;
+  latestVersion: number;
+  derivedProjectCount?: number;
   createdByUserId: UserId | null;
   createdAt: string;
   updatedAt: string;
@@ -1227,15 +1285,29 @@ export interface ProjectTemplateDto {
 export interface CreateProjectTemplateRequest {
   name: string;
   description?: string;
+  visibility?: ProjectTemplateVisibility;
   payload?: ProjectTemplatePayload;
   sourceProjectId?: ProjectId;
   includeTasks?: boolean;
+  includeCustomFields?: boolean;
+  includeViewTabs?: boolean;
+  includeDependencies?: boolean;
+  includeAutomations?: boolean;
+  changeNote?: string;
 }
 
 export interface UpdateProjectTemplateRequest {
   name?: string;
   description?: string;
+  visibility?: ProjectTemplateVisibility;
   payload?: ProjectTemplatePayload;
+  sourceProjectId?: ProjectId;
+  includeTasks?: boolean;
+  includeCustomFields?: boolean;
+  includeViewTabs?: boolean;
+  includeDependencies?: boolean;
+  includeAutomations?: boolean;
+  changeNote?: string;
   expectedVersion?: number;
 }
 
@@ -1247,6 +1319,35 @@ export interface ApplyProjectTemplateRequest {
   icon?: string | null;
   projectStatus?: ProjectHealthStatus | null;
   baseDate?: string;
+  templateVersion?: number;
+  includeCustomFields?: boolean;
+  includeViewTabs?: boolean;
+  includeDependencies?: boolean;
+  includeAutomations?: boolean;
+}
+
+export type ProjectTemplateVersionDiffDto = ProjectTemplateVersionDiff;
+
+export interface ProjectTemplateVersionDto {
+  id: ProjectTemplateVersionId;
+  templateId: ProjectTemplateId;
+  version: number;
+  name: string;
+  description: string;
+  visibility: ProjectTemplateVisibility;
+  payload: ProjectTemplatePayload;
+  changeNote: string;
+  diffFromPrevious: ProjectTemplateVersionDiffDto | null;
+  createdByUserId: UserId | null;
+  createdAt: string;
+}
+
+export interface ProjectTemplateVersionListResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  template: ProjectTemplateDto;
+  versions: ProjectTemplateVersionDto[];
+  totalDerivedProjectCount: number;
+  readableDerivedProjectCount: number;
 }
 
 export interface ProjectTemplateResponse {
@@ -1268,8 +1369,16 @@ export interface DeleteProjectTemplateResponse {
 export interface ApplyProjectTemplateResponse {
   contractVersion: typeof CONTRACT_VERSION;
   project: ProjectDto;
+  appliedTemplateVersion?: number;
   createdSectionCount: number;
   createdTaskCount: number;
+  createdDependencyCount?: number;
+  skippedDependencyCount?: number;
+  createdViewTabCount?: number;
+  createdCustomFieldCount?: number;
+  createdAutomationRuleCount?: number;
+  pausedAutomationRuleIds?: string[];
+  warnings?: ProjectReuseWarningDto[];
 }
 
 export interface TaskRecurrenceDto {

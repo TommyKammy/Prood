@@ -510,3 +510,32 @@ export const workspaceCustomFieldLibraryMigration: MigrationDefinition = {
     `CREATE INDEX idx_custom_field_defs_library ON custom_field_definitions (library_field_id) WHERE library_field_id IS NOT NULL`,
   ],
 };
+
+export const projectTemplateVersioningMigration: MigrationDefinition = {
+  version: 62,
+  name: "0062_project_template_versioning",
+  statements: [
+    `ALTER TABLE project_templates ADD COLUMN visibility TEXT NOT NULL DEFAULT 'workspace' CHECK (visibility IN ('workspace', 'private'))`,
+    `ALTER TABLE project_templates ADD COLUMN latest_version INTEGER NOT NULL DEFAULT 1 CHECK (latest_version >= 1)`,
+    `UPDATE project_templates SET latest_version = version`,
+    `CREATE TABLE project_template_versions (
+      id TEXT NOT NULL PRIMARY KEY,
+      template_id TEXT NOT NULL REFERENCES project_templates(id) ON DELETE CASCADE,
+      workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      version INTEGER NOT NULL CHECK (version >= 1),
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      visibility TEXT NOT NULL DEFAULT 'workspace' CHECK (visibility IN ('workspace', 'private')),
+      payload_json TEXT NOT NULL,
+      change_note TEXT NOT NULL DEFAULT '',
+      created_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL,
+      UNIQUE (template_id, version)
+    )`,
+    `CREATE INDEX idx_project_template_versions_tpl ON project_template_versions (template_id, version DESC)`,
+    `INSERT INTO project_template_versions (id, template_id, workspace_id, version, name, description, visibility, payload_json, change_note, created_by_user_id, created_at) SELECT 'ptv_' || substr(id, 5), id, workspace_id, version, name, description, visibility, payload_json, '', created_by_user_id, updated_at FROM project_templates`,
+    `ALTER TABLE projects ADD COLUMN source_template_id TEXT REFERENCES project_templates(id) ON DELETE SET NULL`,
+    `ALTER TABLE projects ADD COLUMN source_template_version INTEGER`,
+    `CREATE INDEX idx_projects_source_template ON projects (workspace_id, source_template_id) WHERE source_template_id IS NOT NULL`,
+  ],
+};

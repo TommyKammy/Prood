@@ -5,6 +5,7 @@ import {
   taskBookmarkMigration,
   projectOverviewsMigration,
   workspaceCustomFieldLibraryMigration,
+  projectTemplateVersioningMigration,
   automationMigration,
   backfillV11Data,
   backfillV13Data,
@@ -2099,4 +2100,5 @@ export const SQLITE_MIGRATIONS: readonly MigrationDefinition[] = [
   taskBookmarkMigration,
   projectOverviewsMigration,
   workspaceCustomFieldLibraryMigration,
+  projectTemplateVersioningMigration,
 ];

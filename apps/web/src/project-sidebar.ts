@@ -89,6 +89,8 @@ export interface ProjectSidebarOptions {
   projectTemplates?: import("@prood/contracts").ProjectTemplateDto[];
   selectedProjectTemplateId?: import("@prood/domain").ProjectTemplateId | "";
   onProjectTemplateChange?: NewProjectFormOptions["onTemplateChange"];
+  newProjectBaseDate?: string;
+  onNewProjectBaseDateChange?: NewProjectFormOptions["onBaseDateChange"];
 }
 
 type Section = "projects" | "favorites" | "tasks";
@@ -674,6 +676,8 @@ export function renderProjectSidebar(
         projectTemplates: opts.projectTemplates,
         selectedTemplateId: opts.selectedProjectTemplateId,
         onTemplateChange: opts.onProjectTemplateChange,
+        baseDate: opts.newProjectBaseDate,
+        onBaseDateChange: opts.onNewProjectBaseDateChange,
         onNameChange: opts.onNameChange,
         onVisibilityChange: opts.onVisibilityChange,
         onDevToggle: opts.onDevToggle,

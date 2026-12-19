@@ -219,6 +219,8 @@ export interface ProjectRecord {
   color: ProjectColor | null;
   icon: string | null;
   projectStatus: ProjectHealthStatus | null;
+  sourceTemplateId?: ProjectTemplateId | null;
+  sourceTemplateVersion?: number | null;
   archivedAt: string | null;
   deletedAt: string | null;
   version: number;
@@ -928,6 +930,8 @@ export interface CreateProjectInput {
   color?: ProjectColor | null;
   icon?: string | null;
   projectStatus?: ProjectHealthStatus | null;
+  sourceTemplateId?: ProjectTemplateId | null;
+  sourceTemplateVersion?: number | null;
   createdAt: string;
 }
 
@@ -3260,11 +3264,27 @@ export interface ProjectTemplateRecord {
   readonly workspaceId: WorkspaceId;
   readonly name: string;
   readonly description: string;
+  readonly visibility: import("@prood/domain").ProjectTemplateVisibility;
   readonly payloadJson: string;
   readonly version: number;
+  readonly latestVersion: number;
   readonly createdByUserId: UserId | null;
   readonly createdAt: string;
   readonly updatedAt: string;
+}
+
+export interface ProjectTemplateVersionRecord {
+  readonly id: import("@prood/domain").ProjectTemplateVersionId;
+  readonly templateId: ProjectTemplateId;
+  readonly workspaceId: WorkspaceId;
+  readonly version: number;
+  readonly name: string;
+  readonly description: string;
+  readonly visibility: import("@prood/domain").ProjectTemplateVisibility;
+  readonly payloadJson: string;
+  readonly changeNote: string;
+  readonly createdByUserId: UserId | null;
+  readonly createdAt: string;
 }
 
 export type UpdateTemplateRecordResult<T> =
@@ -3311,6 +3331,7 @@ export interface ProjectTemplateRepository {
     workspaceId: WorkspaceId;
     name: string;
     description: string;
+    visibility?: import("@prood/domain").ProjectTemplateVisibility;
     payloadJson: string;
     createdByUserId: UserId | null;
     createdAt: string;
@@ -3324,10 +3345,33 @@ export interface ProjectTemplateRepository {
     expectedVersion: number;
     name?: string;
     description?: string;
+    visibility?: import("@prood/domain").ProjectTemplateVisibility;
     payloadJson?: string;
     updatedAt: string;
   }): Promise<UpdateTemplateRecordResult<ProjectTemplateRecord>>;
   deleteById(id: ProjectTemplateId): Promise<boolean>;
+  createVersion?(input: {
+    id: import("@prood/domain").ProjectTemplateVersionId;
+    templateId: ProjectTemplateId;
+    workspaceId: WorkspaceId;
+    version: number;
+    name: string;
+    description: string;
+    visibility: import("@prood/domain").ProjectTemplateVisibility;
+    payloadJson: string;
+    changeNote: string;
+    createdByUserId: UserId | null;
+    createdAt: string;
+  }): Promise<ProjectTemplateVersionRecord>;
+  listVersions?(templateId: ProjectTemplateId): Promise<ProjectTemplateVersionRecord[]>;
+  findVersion?(
+    templateId: ProjectTemplateId,
+    version: number,
+  ): Promise<ProjectTemplateVersionRecord | null>;
+  listDerivedProjects?(
+    workspaceId: WorkspaceId,
+    templateId: ProjectTemplateId,
+  ): Promise<Array<{ projectId: ProjectId; visibility: ProjectVisibility }>>;
 }
 
 export interface TaskRecurrenceRecord {
