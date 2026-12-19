@@ -1245,7 +1245,52 @@ export interface WorkspaceMembershipRepository {
   listSummariesForUser(userId: UserId): Promise<WorkspaceMembershipSummary[]>;
 }
 
+export interface ProjectOverviewGoalRecord {
+  id: string;
+  title: string;
+  detail: string;
+  achieved: boolean;
+}
+
+export interface ProjectOverviewCriterionRecord {
+  id: string;
+  text: string;
+  target: string;
+  met: boolean;
+}
+
+export interface ProjectOverviewResourceRecord {
+  id: string;
+  kind: "link" | "note";
+  title: string;
+  url?: string;
+  noteId?: NoteId;
+  description: string;
+}
+
+export interface ProjectOverviewContentRecord {
+  startDate: string | null;
+  dueDate: string | null;
+  goals: ProjectOverviewGoalRecord[];
+  successCriteria: ProjectOverviewCriterionRecord[];
+  resources: ProjectOverviewResourceRecord[];
+}
+
+export interface ProjectOverviewRecord {
+  projectId: ProjectId;
+  revision: number;
+  content: ProjectOverviewContentRecord;
+  updatedAt: string;
+}
+
 export interface ProjectRepository {
+  readOverview(projectId: ProjectId): Promise<ProjectOverviewRecord | null>;
+  saveOverview(input: {
+    projectId: ProjectId;
+    expectedRevision: number;
+    content: ProjectOverviewContentRecord;
+    updatedAt: string;
+  }): Promise<ProjectOverviewRecord | null>;
   listSidebarOrder(workspaceId: WorkspaceId, userId: UserId): Promise<ProjectId[]>;
   saveSidebarOrder(workspaceId: WorkspaceId, userId: UserId, ids: readonly ProjectId[]): Promise<void>;
   create(input: CreateProjectInput): Promise<ProjectRecord>;

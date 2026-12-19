@@ -77,6 +77,16 @@ export function registerPortfolioRoutes(
       return sendWorkResult(c, await workUseCases!.investmentComparison(actor.actor,
         c.req.param("workspaceId"), c.req.param("portfolioId"), c.req.param("quarter"), c.req.query("revision"), change));
     });
+  app.on(["GET", "PUT"], "/api/v1/projects/:projectId/overview", requireSessionWithCore, async c => {
+    c.header("Cache-Control", "private, no-store");
+    const actor = await resolveActorOrRespond(c, c.get("session"));
+    if (!actor.ok) return actor.response;
+    if (c.req.method === "PUT") {
+      const body = await parseJsonBody(c);
+      return sendWorkResult(c, await workUseCases!.updateProjectOverview(actor.actor, c.req.param("projectId"), body));
+    }
+    return sendWorkResult(c, await workUseCases!.getProjectOverview(actor.actor, c.req.param("projectId")));
+  });
   app.on(["GET", "PUT"], "/api/v1/projects/:projectId/planning", requireSessionWithCore, async c => {
     c.header("Cache-Control", "private, no-store");
     const actor = await resolveActorOrRespond(c, c.get("session"));

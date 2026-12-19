@@ -255,6 +255,8 @@ describe("@prood/server Web-Standard app", () => {
             pruneOldest: async () => 0,
           },
           projects: {
+            readOverview: async () => null,
+            saveOverview: async () => null,
             listSidebarOrder: async () => [],
             saveSidebarOrder: async () => {},
             create: async () => {

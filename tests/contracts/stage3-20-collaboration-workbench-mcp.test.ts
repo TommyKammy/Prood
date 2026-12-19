@@ -2169,7 +2169,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       const srcDb = createSqliteDatabase({ filePath: srcPath });
       await srcDb.migrate({ targetVersion: 17 });
       const upgraded = await srcDb.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59], currentVersion: 59 });
+      expect(upgraded).toEqual({ appliedVersions: [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60], currentVersion: 60 });
       await seed(srcDb);
 
       const backup = await backupSqliteDatabase({
@@ -2208,7 +2208,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       });
       await srcDb.migrate({ targetVersion: 17 });
       const upgraded = await srcDb.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59], currentVersion: 59 });
+      expect(upgraded).toEqual({ appliedVersions: [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60], currentVersion: 60 });
       await seed(srcDb);
 
       const pgTmpDir = mkdtempSync(join(tmpdir(), "prood-20-pg-bak-"));

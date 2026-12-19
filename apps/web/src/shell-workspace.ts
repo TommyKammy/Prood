@@ -79,6 +79,7 @@ import {
 } from "./api.js";
 import type { AuditViewerController } from "./audit-viewer.js";
 import type { DevFlowViewController } from "./dev-flow-view.js";
+import type { ProjectOverviewViewController } from "./project-overview-view.js";
 import type { PortfoliosViewController } from "./portfolios-view.js";
 import type {
   disposeAutomationView,
@@ -339,6 +340,7 @@ export class ShellWorkspaceRuntime {
   private auditViewer: AuditViewerController | null = null;
   private portfoliosCtrl: PortfoliosViewController | null = null;
   private devFlowCtrl: DevFlowViewController | null = null;
+  private overviewCtrl: ProjectOverviewViewController | null = null;
   private renderTaskListFn: typeof renderTaskListView | null = null;
   private resetTaskListStateFn: (() => void) | null = null;
   private renderBoardFn: typeof renderBoardView | null = null;
@@ -663,6 +665,8 @@ export class ShellWorkspaceRuntime {
     this.portfoliosCtrl = null;
     this.devFlowCtrl?.destroy();
     this.devFlowCtrl = null;
+    this.overviewCtrl?.destroy();
+    this.overviewCtrl = null;
     this.host.loginFormEl = null;
   }
 
@@ -761,6 +765,8 @@ export class ShellWorkspaceRuntime {
     this.portfoliosCtrl = null;
     this.devFlowCtrl?.destroy();
     this.devFlowCtrl = null;
+    this.overviewCtrl?.destroy();
+    this.overviewCtrl = null;
     this.viewTabs = [];
     this.tabSettings = this.tabUndo = undefined;
     this.pendingTabs = undefined;
@@ -1600,6 +1606,12 @@ export class ShellWorkspaceRuntime {
         if (activeProject && this.activeWorkspaceId) {
           content.appendChild(
             this.mountDevFlowView(activeProject, user.id) ?? loadingEl(t),
+          );
+        }
+      } else if (this.activeView === "overview") {
+        if (activeProject && this.activeWorkspaceId) {
+          content.appendChild(
+            this.mountOverviewView(activeProject, user.id) ?? loadingEl(t),
           );
         }
       } else if (this.activeView === "dashboard") {
@@ -2531,6 +2543,7 @@ export class ShellWorkspaceRuntime {
     if (view === "audit") return this.ensureAuditViewer();
     if (view === "portfolios") return this.ensurePortfoliosView();
     if (view === "dev-flow") return this.ensureDevFlowView();
+    if (view === "overview") return this.ensureOverviewView();
     if (view === "board") return this.ensureBoard();
     if (view === "automation") return this.ensureAutomation();
     if (view === "dashboard") return this.ensureDashboard();
@@ -3151,6 +3164,95 @@ export class ShellWorkspaceRuntime {
     return this.devFlowCtrl.element;
   }
 
+  private ensureOverviewView(): Promise<void> {
+    if (this.overviewCtrl) {
+      const proj =
+        this.projects.find((p) => p.id === this.activeProjectId) ?? null;
+      if (this.activeWorkspaceId && proj && this.host.sessionProfile) {
+        this.overviewCtrl.setContext({
+          workspaceId: this.activeWorkspaceId,
+          project: proj,
+          userId: this.host.sessionProfile.user.id,
+        });
+        this.overviewCtrl.refresh();
+      }
+      return Promise.resolve();
+    }
+    return this.loadLazy("ov", async () => {
+      const [mod] = await Promise.all([
+        import("./project-overview-view.js"),
+        this.host.ensureViewMessages(),
+      ]);
+      ensureViewsStylesheet();
+      const proj =
+        this.projects.find((p) => p.id === this.activeProjectId) ?? null;
+      if (
+        this.activeView !== "overview" ||
+        !this.activeWorkspaceId ||
+        !proj ||
+        !this.host.sessionProfile ||
+        this.overviewCtrl
+      ) {
+        return;
+      }
+      const wsId = this.activeWorkspaceId;
+      this.overviewCtrl = mod.renderProjectOverviewView({
+        i18n: this.host.i18n,
+        workspaceId: wsId,
+        project: proj,
+        userId: this.host.sessionProfile.user.id,
+        onOpenTask: (taskId) => void this.openTaskPane(taskId),
+        onOpenMilestoneInTimeline: (taskId) => {
+          this.highlightedTaskId = taskId;
+          this.switchView("timeline");
+          void this.openTaskPane(taskId);
+        },
+        onDrilldownTasks: (filters) => this.setTaskFilters(filters, true),
+        onOpenNote: (noteId, projectId) =>
+          void this.selectSearchNote({ id: noteId, projectId }),
+        onOpenPortfolio: (portfolioId) => {
+          const targetWs = this.activeWorkspaceId;
+          this.switchView("portfolios");
+          void this.ensurePortfoliosView().then(() => {
+            if (
+              this.activeView === "portfolios" &&
+              this.activeWorkspaceId === targetWs
+            ) {
+              this.portfoliosCtrl?.restoreRoute(
+                new URLSearchParams({ portfolio: portfolioId }),
+              );
+            }
+          });
+        },
+        onOpenShareDialog: (opener) => this.projectHeader.openShareDialog(opener),
+        onProjectUpdated: () => {
+          if (this.activeWorkspaceId === wsId) {
+            void this.loadWorkspaceData(wsId, true);
+          }
+        },
+      });
+    });
+  }
+
+  private mountOverviewView(
+    project: ProjectDto,
+    userId: UserId,
+  ): HTMLElement | null {
+    if (!this.overviewCtrl) {
+      void this.ensureOverviewView();
+      return null;
+    }
+    if (this.activeWorkspaceId) {
+      this.overviewCtrl.setContext({
+        workspaceId: this.activeWorkspaceId,
+        project,
+        userId,
+      });
+    }
+    this.overviewCtrl.setI18n(this.host.i18n);
+    return this.overviewCtrl.element;
+  }
+
   private async selectSearchNote(item: Pick<WorkspaceSearchItemDto, "id" | "projectId">): Promise<void> {
     if (this.taskPane?.hasUnsavedChanges()) return;
     if (this.deferMyTaskLeave(() => void this.selectSearchNote(item))) return;
@@ -3524,6 +3626,8 @@ export class ShellWorkspaceRuntime {
     this.portfoliosCtrl = null;
     this.devFlowCtrl?.destroy();
     this.devFlowCtrl = null;
+    this.overviewCtrl?.destroy();
+    this.overviewCtrl = null;
     this.disposeTaskPane();
     this.activeTaskId = null;
     this.taskFilters = { ...DEFAULT_TASK_FILTERS };

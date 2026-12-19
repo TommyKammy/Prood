@@ -61,7 +61,17 @@ export const PROJECT_VIEW_KINDS = [
   "notes",
 ] as const;
 
-export const PROJECT_TAB_KEYS = [...PROJECT_VIEW_KINDS, "automation", "dev-flow"] as const;
+export const PROJECT_TAB_KEYS = [
+  "list",
+  "board",
+  "timeline",
+  "overview",
+  "calendar",
+  "dashboard",
+  "notes",
+  "automation",
+  "dev-flow",
+] as const;
 export type ProjectTabLayout = {
   order: string[];
   hidden: string[];

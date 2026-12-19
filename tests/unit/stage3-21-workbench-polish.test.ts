@@ -650,7 +650,10 @@ describe("renderProjectViewTabs", () => {
     const { bar, i18n, tabs } = renderTabs();
     expect(
       bar.querySelectorAll("[data-builtin-view-tab]"),
-    ).toHaveLength(8);
+    ).toHaveLength(9);
+    expect(
+      bar.querySelector('[data-builtin-view-tab="overview"]'),
+    ).toBeTruthy();
     expect(
       bar.querySelector('[data-builtin-view-tab="automation"]'),
     ).not.toBeNull();

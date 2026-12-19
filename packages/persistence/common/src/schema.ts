@@ -1050,6 +1050,12 @@ export interface ProodDatabase {
   oauthConsent: OAuthConsentTable;
   projects: ProjectTable;
   project_memberships: ProjectMembershipTable;
+  project_overviews: {
+    project_id: string;
+    revision: number;
+    content_json: string;
+    updated_at: string;
+  };
   project_statuses: ProjectStatusTable;
   project_tab_settings: {
     project_id: string;
