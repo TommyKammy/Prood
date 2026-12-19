@@ -611,7 +611,6 @@ export function renderProjectOverviewView(
               attrs: { "data-overview-desc-reload": true },
               on: {
                 click: () => {
-                  const savedDraft = descDraft;
                   const targetProjectId = project.id;
                   const ctxGen = contextGen;
                   void apiRequest<ProjectOverviewResponse>(
@@ -628,7 +627,6 @@ export function renderProjectOverviewView(
                     }
                     overview = res.data.overview;
                     descBaseVersion = res.data.overview.projectVersion;
-                    descDraft = savedDraft;
                     descConflict = false;
                     descError = "";
                     render();
@@ -1696,7 +1694,14 @@ export function renderProjectOverviewView(
                       render();
                       return;
                     }
+                    const validHighlights = res.data.editor.draft?.highlights?.map(
+                      ({ taskId, section }) => ({ taskId, section }),
+                    );
                     composerRevision = res.data.editor.reportRevision;
+                    composerHighlights =
+                      validHighlights && validHighlights.length > 0
+                        ? validHighlights
+                        : undefined;
                     composerConflict = false;
                     composerError = "";
                     render();

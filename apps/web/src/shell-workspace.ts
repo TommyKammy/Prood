@@ -3204,6 +3204,7 @@ export class ShellWorkspaceRuntime {
         onOpenTask: (taskId) => void this.openTaskPane(taskId),
         onOpenMilestoneInTimeline: (taskId) => {
           this.highlightedTaskId = taskId;
+          this.taskFilters = { ...DEFAULT_TASK_FILTERS };
           this.switchView("timeline");
           void this.openTaskPane(taskId);
         },
