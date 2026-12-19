@@ -146,6 +146,7 @@ export function renderProjectOverviewView(
   let i18n = opts.i18n;
   let destroyed = false;
   let loadGen = 0;
+  let contextGen = 0;
 
   let overview: ProjectOverviewDto | null = null;
   let members: ProjectMemberListResponse | null = null;
@@ -183,6 +184,9 @@ export function renderProjectOverviewView(
   let composerProgress = "";
   let composerConcerns = "";
   let composerNext = "";
+  let composerHighlights:
+    | Array<{ taskId: TaskPublicId; section: "progress" | "concerns" | "next" }>
+    | undefined = undefined;
   let composerError = "";
   let composerNotice = "";
   let composerSaving = false;
@@ -270,12 +274,14 @@ export function renderProjectOverviewView(
     resources?: ProjectOverviewResourceInput[];
   }): Promise<boolean> {
     if (!overview || !overview.canManage || saving) return false;
+    const targetProjectId = project.id;
+    const ctxGen = contextGen;
     saving = true;
     saveError = "";
     overviewConflict = false;
     render();
     const res = await apiRequest<ProjectOverviewResponse>(
-      `/api/v1/projects/${project.id}/overview`,
+      `/api/v1/projects/${targetProjectId}/overview`,
       "PUT",
       {
         expectedRevision: overview.revision,
@@ -292,7 +298,14 @@ export function renderProjectOverviewView(
         resources: patch.resources ?? toResourceInputs(overview),
       },
     );
-    if (destroyed || typeof document === "undefined") return false;
+    if (
+      destroyed ||
+      typeof document === "undefined" ||
+      ctxGen !== contextGen ||
+      project.id !== targetProjectId
+    ) {
+      return false;
+    }
     saving = false;
     if (!res.ok) {
       if (res.status === 409) {
@@ -312,14 +325,23 @@ export function renderProjectOverviewView(
 
   async function saveDescription(): Promise<void> {
     if (!overview || !overview.canManage || saving) return;
+    const targetProjectId = project.id;
+    const ctxGen = contextGen;
     saving = true;
     descError = "";
     render();
-    const res = await updateProject(project.id, {
+    const res = await updateProject(targetProjectId, {
       expectedVersion: descBaseVersion,
       description: descDraft.slice(0, MAX_PROJECT_DESCRIPTION_LENGTH),
     });
-    if (destroyed || typeof document === "undefined") return;
+    if (
+      destroyed ||
+      typeof document === "undefined" ||
+      ctxGen !== contextGen ||
+      project.id !== targetProjectId
+    ) {
+      return;
+    }
     saving = false;
     if (!res.ok) {
       if (res.status === 409) {
@@ -335,25 +357,36 @@ export function renderProjectOverviewView(
     descConflict = false;
     descDraft = project.description;
     descBaseVersion = project.version;
-    overview = {
-      ...overview,
-      description: project.description,
-      projectVersion: project.version,
-    };
+    if (overview && overview.projectId === targetProjectId) {
+      overview = {
+        ...overview,
+        description: project.description,
+        projectVersion: project.version,
+      };
+    }
     opts.onProjectUpdated();
     render();
   }
 
   async function saveProjectStatus(nextStatus: ProjectHealthStatus | null): Promise<void> {
     if (!overview || !overview.canManage || saving) return;
+    const targetProjectId = project.id;
+    const ctxGen = contextGen;
     saving = true;
     saveError = "";
     render();
-    const res = await updateProject(project.id, {
+    const res = await updateProject(targetProjectId, {
       expectedVersion: overview.projectVersion,
       projectStatus: nextStatus,
     });
-    if (destroyed || typeof document === "undefined") return;
+    if (
+      destroyed ||
+      typeof document === "undefined" ||
+      ctxGen !== contextGen ||
+      project.id !== targetProjectId
+    ) {
+      return;
+    }
     saving = false;
     if (!res.ok) {
       if (res.status === 409) {
@@ -365,14 +398,16 @@ export function renderProjectOverviewView(
       return;
     }
     project = res.data.project;
-    overview = {
-      ...overview,
-      projectVersion: project.version,
-      statusSummary: {
-        ...overview.statusSummary,
-        projectStatus: project.projectStatus,
-      },
-    };
+    if (overview && overview.projectId === targetProjectId) {
+      overview = {
+        ...overview,
+        projectVersion: project.version,
+        statusSummary: {
+          ...overview.statusSummary,
+          projectStatus: project.projectStatus,
+        },
+      };
+    }
     if (!descEditing) {
       descBaseVersion = project.version;
     }
@@ -381,15 +416,24 @@ export function renderProjectOverviewView(
   }
 
   async function openStatusComposer(): Promise<void> {
+    const targetProjectId = project.id;
+    const ctxGen = contextGen;
     composerOpen = true;
     composerLoading = true;
     composerError = "";
     composerNotice = "";
     render();
     const res = await apiRequest<PlanningResponse>(
-      `/api/v1/projects/${project.id}/planning`,
+      `/api/v1/projects/${targetProjectId}/planning`,
     );
-    if (destroyed || typeof document === "undefined") return;
+    if (
+      destroyed ||
+      typeof document === "undefined" ||
+      ctxGen !== contextGen ||
+      project.id !== targetProjectId
+    ) {
+      return;
+    }
     composerLoading = false;
     if (!res.ok || !res.data.editor) {
       composerError = t("overview.loadError");
@@ -403,11 +447,16 @@ export function renderProjectOverviewView(
       composerProgress = ed.draft.progress;
       composerConcerns = ed.draft.concerns;
       composerNext = ed.draft.next;
+      composerHighlights = ed.draft.highlights?.map(({ taskId, section }) => ({
+        taskId,
+        section,
+      }));
     } else {
       composerHealth = overview?.statusSummary.projectStatus ?? "on_track";
       composerProgress = "";
       composerConcerns = "";
       composerNext = "";
+      composerHighlights = undefined;
     }
     render();
   }
@@ -419,12 +468,14 @@ export function renderProjectOverviewView(
       render();
       return;
     }
+    const targetProjectId = project.id;
+    const ctxGen = contextGen;
     composerSaving = true;
     composerError = "";
     composerNotice = "";
     render();
     const res = await apiRequest<PlanningResponse>(
-      `/api/v1/projects/${project.id}/planning`,
+      `/api/v1/projects/${targetProjectId}/planning`,
       "PUT",
       {
         action,
@@ -433,9 +484,19 @@ export function renderProjectOverviewView(
         progress: composerProgress,
         concerns: composerConcerns,
         next: composerNext,
+        ...(composerHighlights && composerHighlights.length > 0
+          ? { highlights: composerHighlights }
+          : {}),
       },
     );
-    if (destroyed || typeof document === "undefined") return;
+    if (
+      destroyed ||
+      typeof document === "undefined" ||
+      ctxGen !== contextGen ||
+      project.id !== targetProjectId
+    ) {
+      return;
+    }
     composerSaving = false;
     if (!res.ok) {
       composerError =
@@ -452,6 +513,7 @@ export function renderProjectOverviewView(
       composerProgress = "";
       composerConcerns = "";
       composerNext = "";
+      composerHighlights = undefined;
     } else if (res.data.editor) {
       composerRevision = res.data.editor.reportRevision;
     }
@@ -513,10 +575,20 @@ export function renderProjectOverviewView(
               on: {
                 click: () => {
                   const savedDraft = descDraft;
+                  const targetProjectId = project.id;
+                  const ctxGen = contextGen;
                   void apiRequest<ProjectOverviewResponse>(
-                    `/api/v1/projects/${project.id}/overview`,
+                    `/api/v1/projects/${targetProjectId}/overview`,
                   ).then((res) => {
-                    if (destroyed || typeof document === "undefined" || !res.ok) return;
+                    if (
+                      destroyed ||
+                      typeof document === "undefined" ||
+                      ctxGen !== contextGen ||
+                      project.id !== targetProjectId ||
+                      !res.ok
+                    ) {
+                      return;
+                    }
                     overview = res.data.overview;
                     descBaseVersion = res.data.overview.projectVersion;
                     descDraft = savedDraft;
@@ -2336,6 +2408,10 @@ export function renderProjectOverviewView(
       workspaceId = ctx.workspaceId;
       project = ctx.project;
       if (changedProject || changedWorkspace) {
+        contextGen += 1;
+        saving = false;
+        saveError = "";
+        overviewConflict = false;
         overview = null;
         members = null;
         availableNotes = [];
@@ -2343,6 +2419,9 @@ export function renderProjectOverviewView(
         descConflict = false;
         datesDirty = false;
         composerOpen = false;
+        composerLoading = false;
+        composerSaving = false;
+        composerHighlights = undefined;
         void fetchOverview(false);
       }
     },
@@ -2357,6 +2436,7 @@ export function renderProjectOverviewView(
     destroy() {
       destroyed = true;
       loadGen += 1;
+      contextGen += 1;
       if (typeof window !== "undefined") {
         window.removeEventListener("prood:overview-refresh", onOverviewRefresh);
       }

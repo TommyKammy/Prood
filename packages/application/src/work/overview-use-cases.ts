@@ -93,12 +93,21 @@ function defaultOverviewContent(): ProjectOverviewContentRecord {
   };
 }
 
-function summarizeInvestmentSnapshot(snapshot: InvestmentSnapshot): {
+function summarizeInvestmentSnapshot(
+  snapshot: InvestmentSnapshot,
+  preferredScenarioId?: string | null,
+): {
   cost: number | null;
   days: number | null;
   scenarioName: string | null;
 } {
-  const targetId = snapshot.plan.recommended ?? snapshot.plan.baseline;
+  const validPreferred =
+    preferredScenarioId &&
+    snapshot.plan.scenarios.some((s) => s.id === preferredScenarioId)
+      ? preferredScenarioId
+      : null;
+  const targetId =
+    validPreferred ?? snapshot.plan.recommended ?? snapshot.plan.baseline;
   const scenario = snapshot.plan.scenarios.find((s) => s.id === targetId) ?? null;
   const result = snapshot.results.find((r) => r.id === targetId) ?? null;
   let totalDays: number | null = null;
@@ -657,7 +666,7 @@ export function createOverviewUseCases(runtime: WorkRuntime) {
             }
             const currentSummary = summarizeInvestmentSnapshot(latest);
             const approvedSummary = approvedSnap
-              ? summarizeInvestmentSnapshot(approvedSnap)
+              ? summarizeInvestmentSnapshot(approvedSnap, flow.adopted)
               : null;
             investments.push({
               quarter: flow.quarter,
@@ -1072,6 +1081,41 @@ export function createOverviewUseCases(runtime: WorkRuntime) {
           } | null
         >([[project.id, { project, readable: true, preloadedContext: ctx.preloadedContext }]]);
 
+        const existingOverview = await repos.projects.readOverview(projectId);
+        const hiddenPreservedResources: ProjectOverviewResourceRecord[] = [];
+        const hiddenResourceIds = new Set<string>();
+        if (existingOverview && existingOverview.revision === expectedRevision) {
+          const existingNoteIds = Array.from(
+            new Set(
+              existingOverview.content.resources
+                .filter((r) => r.kind === "note" && r.noteId)
+                .map((r) => r.noteId as NoteId),
+            ),
+          );
+          const existingNotes =
+            existingNoteIds.length > 0
+              ? await repos.notes.findByIds(existingNoteIds)
+              : [];
+          const existingNoteById = new Map(existingNotes.map((n) => [n.id, n]));
+          for (const storedRes of existingOverview.content.resources) {
+            if (storedRes.kind !== "note" || !storedRes.noteId) continue;
+            const note = existingNoteById.get(storedRes.noteId);
+            const readable = note
+              ? await canActorReadNote(
+                  repos,
+                  actor,
+                  note,
+                  project.workspaceId,
+                  projectAuthzCache,
+                )
+              : false;
+            if (!readable) {
+              hiddenPreservedResources.push(storedRes);
+              hiddenResourceIds.add(storedRes.id);
+            }
+          }
+        }
+
         const resources: ProjectOverviewResourceRecord[] = [];
         const resourceIds = new Set<string>();
         for (const item of body.resources) {
@@ -1085,6 +1129,7 @@ export function createOverviewUseCases(runtime: WorkRuntime) {
             typeof item.id !== "string" ||
             !ITEM_ID_REGEX.test(item.id) ||
             resourceIds.has(item.id) ||
+            hiddenResourceIds.has(item.id) ||
             typeof item.description !== "string" ||
             item.description.length > MAX_OVERVIEW_ITEM_DETAIL ||
             typeof item.title !== "string" ||
@@ -1135,6 +1180,10 @@ export function createOverviewUseCases(runtime: WorkRuntime) {
           } else {
             return fail(400, "VALIDATION_ERROR", "error.validation");
           }
+        }
+
+        if (hiddenPreservedResources.length > 0) {
+          resources.push(...hiddenPreservedResources);
         }
 
         const nowIso = deps.clock.now().toISOString();

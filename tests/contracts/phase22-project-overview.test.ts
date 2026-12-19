@@ -336,7 +336,8 @@ describe("Phase 22 project overview contracts", () => {
     });
     if (!ptf.ok) throw new Error("portfolio failed");
 
-    const plan = newInvestmentPlan(h.adminId, () => h.idGenerator.next("tsk").slice(4, 16));
+    let scnSeq = 0;
+    const plan = newInvestmentPlan(h.adminId, () => `scn_${++scnSeq}`);
     plan.budget = 10_000_000;
     plan.roles = [{ name: "Eng", capacity: [20, 20, 20] }];
     plan.items = [
@@ -350,8 +351,21 @@ describe("Phase 22 project overview contracts", () => {
         cost: 3_000_000,
         days: [[5, 5, 5]],
       },
+      {
+        id: "itm_2",
+        name: "Optional Add-on",
+        proposer: "PM",
+        benefit: "Extras",
+        projectId: h.project.id,
+        fixed: false,
+        cost: 500_000,
+        days: [[1, 1, 1]],
+      },
     ];
-    plan.recommended = plan.baseline;
+    // Recommended is scenario B (3.5M), while approver adopts scenario A (3.0M)!
+    plan.scenarios[1]!.selected = ["itm_2"];
+    plan.recommended = plan.scenarios[1]!.id;
+    const adoptedScenarioId = plan.scenarios[0]!.id;
     const snap1 = {
       revision: 1,
       quarter: "2026-Q4",
@@ -389,7 +403,7 @@ describe("Phase 22 project overview contracts", () => {
           applicant: h.adminId,
           reviewer: h.adminId,
           approver: h.adminId,
-          adopted: plan.baseline,
+          adopted: adoptedScenarioId,
           history: [],
           links: [{ item: "itm_1", project: h.project.id }],
           schedules: [],
@@ -415,11 +429,47 @@ describe("Phase 22 project overview contracts", () => {
     expect(adminTaskRisk?.blockerTitles).toContain("SECRET BLOCKER TASK");
     expect(adminOv.portfolios[0]?.investments[0]).toMatchObject({
       quarter: "2026-Q4",
+      approvedScenarioName: "A",
       approvedCost: 3_000_000,
-      currentCost: 4_200_000,
+      currentScenarioName: "B",
+      currentCost: 4_700_000,
       approvedDays: 15,
-      currentDays: 15,
+      currentDays: 18,
     });
+
+    // Grant member project-admin role on public project (no access to private project).
+    // Saving a goal with filtered resources: [] must preserve the hidden secret note link.
+    await h.db.uow.run(async (repos) => {
+      await repos.projects.upsertMembership({
+        id: h.idGenerator.next("mbr"),
+        projectId: h.project.id,
+        userId: h.memberId,
+        role: "admin",
+        createdAt: h.nowIso,
+      });
+    });
+    const memberRead = await h.work.getProjectOverview(h.member, h.project.id);
+    expect(memberRead.ok).toBe(true);
+    if (!memberRead.ok) return;
+    expect(memberRead.data.overview.resources).toEqual([]);
+    const memberUpdate = await h.work.updateProjectOverview(h.member, h.project.id, {
+      expectedRevision: memberRead.data.overview.revision,
+      startDate: null,
+      dueDate: null,
+      goals: [{ id: "g_mem", title: "Member Goal", detail: "", achieved: false }],
+      successCriteria: [],
+      resources: [],
+    });
+    expect(memberUpdate.ok).toBe(true);
+    if (memberUpdate.ok) {
+      expect(memberUpdate.data.overview.resources).toEqual([]);
+    }
+    const adminAfter = await h.work.getProjectOverview(h.admin, h.project.id);
+    expect(adminAfter.ok).toBe(true);
+    if (adminAfter.ok) {
+      expect(adminAfter.data.overview.resources.some((r) => r.noteId === secretNoteId)).toBe(true);
+      expect(adminAfter.data.overview.goals.some((g) => g.id === "g_mem")).toBe(true);
+    }
 
     // Viewer sees NO secret note, NO secret blocker title, NO investment amounts
     const viewerOv = await h.work.getProjectOverview(h.viewer, h.project.id);
