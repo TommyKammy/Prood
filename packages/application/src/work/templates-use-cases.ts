@@ -454,7 +454,7 @@ export function createTemplateUseCases(
       let serializedCount = 0;
       for (let i = 0; i < topLevel.length; i += 1) {
         const task = topLevel[i]!;
-        const rootKey = `t_${i + 1}`;
+        const rootKey = `t_${task.id.slice(4)}`;
         taskKeyById.set(task.id, rootKey);
         const children = (childrenByParent.get(task.id) ?? []).sort((a, b) =>
           compareSortOrder(a.sortOrder, b.sortOrder),
@@ -463,7 +463,7 @@ export function createTemplateUseCases(
           return fail(400, "VALIDATION_ERROR", "error.validation");
         }
         for (let j = 0; j < children.length; j += 1) {
-          taskKeyById.set(children[j]!.id, `${rootKey}_s_${j + 1}`);
+          taskKeyById.set(children[j]!.id, `t_${children[j]!.id.slice(4)}`);
         }
         serializedCount += 1 + children.length;
       }
@@ -544,18 +544,24 @@ export function createTemplateUseCases(
           ...(taskCustomFields && Object.keys(taskCustomFields).length > 0
             ? { customFields: taskCustomFields }
             : {}),
-          subtasks: children.map((child) => ({
-            templateTaskKey: taskKeyById.get(child.id)!,
-            title: child.title,
-            description: child.description,
-            taskKind: child.taskKind,
-            startOffsetDays:
-              computeRelativeOffsetDays(child.startOn, anchorDate) ??
-              clampOffsetDays(child.startOn, fallbackBaseDate),
-            dueOffsetDays:
-              computeRelativeOffsetDays(child.dueOn, anchorDate) ??
-              clampOffsetDays(child.dueOn, fallbackBaseDate),
-          })),
+          subtasks: children.map((child) => {
+            const childCustomFields = extras.taskValuesByTaskId.get(child.id);
+            return {
+              templateTaskKey: taskKeyById.get(child.id)!,
+              title: child.title,
+              description: child.description,
+              taskKind: child.taskKind,
+              startOffsetDays:
+                computeRelativeOffsetDays(child.startOn, anchorDate) ??
+                clampOffsetDays(child.startOn, fallbackBaseDate),
+              dueOffsetDays:
+                computeRelativeOffsetDays(child.dueOn, anchorDate) ??
+                clampOffsetDays(child.dueOn, fallbackBaseDate),
+              ...(childCustomFields && Object.keys(childCustomFields).length > 0
+                ? { customFields: childCustomFields }
+                : {}),
+            };
+          }),
         });
       }
     }
@@ -1425,6 +1431,11 @@ export function createTemplateUseCases(
 
             const subtasks: TaskDto[] = [];
             for (const subSpec of payload.subtasks) {
+              const subStartOn =
+                subSpec.startOffsetDays !== undefined &&
+                subSpec.startOffsetDays !== null
+                  ? addDaysToIsoDate(baseDate, subSpec.startOffsetDays)
+                  : null;
               const subDueOn =
                 subSpec.dueOffsetDays !== null
                   ? addDaysToIsoDate(baseDate, subSpec.dueOffsetDays)
@@ -1439,6 +1450,7 @@ export function createTemplateUseCases(
                   title: subSpec.title,
                   description: subSpec.description,
                   taskKind: subSpec.taskKind,
+                  startOn: subStartOn,
                   dueOn: subDueOn,
                 },
                 { didRebalance, skipRequiredCustomFields: true },
@@ -1555,6 +1567,7 @@ export function createTemplateUseCases(
           actor.userId,
           project.workspaceId,
           project.id,
+          runtime.collectProjectTasksInTx,
         );
         return {
           ok: true,
@@ -2646,6 +2659,20 @@ export function createTemplateUseCases(
                 if (subSpec.templateTaskKey) {
                   taskIdByKey.set(subSpec.templateTaskKey, subRes.data.task.id);
                 }
+                if (includeCustomFields && subSpec.customFields) {
+                  await writeTaskCustomFieldValuesInTx(
+                    repos,
+                    actor.userId,
+                    workspaceId,
+                    createdProject.id,
+                    subRes.data.task.id,
+                    subSpec.customFields,
+                    cfResult.fieldIdByKey,
+                    cfResult.optionIdByKey,
+                    cfResult.fieldTypeByKey,
+                    nowIso,
+                  );
+                }
               }
             }
 
@@ -2664,14 +2691,15 @@ export function createTemplateUseCases(
             warnings.push(...depResult.warnings);
 
             const viewTabResult =
-              includeViewTabs && payload.viewTabs?.length
+              includeViewTabs &&
+              ((payload.viewTabs?.length ?? 0) > 0 || Boolean(payload.sharedTabLayout))
                 ? await instantiateViewTabsAndSharedLayoutInTx(
                     repos,
                     deps.idGenerator,
                     actor.userId,
                     workspaceId,
                     createdProject.id,
-                    payload.viewTabs,
+                    payload.viewTabs ?? [],
                     payload.sharedTabLayout,
                     {
                       statusIdByKey,

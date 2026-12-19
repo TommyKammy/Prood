@@ -173,12 +173,20 @@ export function remapViewTabFilters(
   for (const [key, value] of Object.entries(filters)) {
     if (key === "statusId" || key === "status") {
       if (typeof value === "string") {
-        const mapped = maps.statusMap.get(value);
-        if (mapped) next[key] = mapped;
+        if (value === "none") {
+          next[key] = value;
+        } else {
+          const mapped = maps.statusMap.get(value);
+          if (mapped) next[key] = mapped;
+        }
       } else if (Array.isArray(value)) {
         const mappedList = value
-          .map((item) => (typeof item === "string" ? maps.statusMap.get(item) : undefined))
-          .filter((item): item is StatusId => Boolean(item));
+          .map((item) => {
+            if (typeof item !== "string") return undefined;
+            if (item === "none") return item;
+            return maps.statusMap.get(item);
+          })
+          .filter((item): item is StatusId | "none" => Boolean(item));
         if (mappedList.length > 0) next[key] = mappedList;
       }
       continue;

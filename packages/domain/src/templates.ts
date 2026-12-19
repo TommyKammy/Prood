@@ -85,6 +85,11 @@ const TASK_TEMPLATE_SUBTASK_KEYS = new Set([
   "dueOffsetDays",
 ]);
 
+const PROJECT_TEMPLATE_SUBTASK_KEYS = new Set([
+  ...TASK_TEMPLATE_SUBTASK_KEYS,
+  "customFields",
+]);
+
 const PROJECT_TEMPLATE_STATUS_KEYS = new Set(["name", "category"]);
 const PROJECT_TEMPLATE_SECTION_KEYS = new Set(["name"]);
 const PROJECT_TEMPLATE_TASK_KEYS = new Set([
@@ -168,6 +173,7 @@ export interface TaskTemplateSubtaskSpec {
   taskKind: TaskKind;
   startOffsetDays?: number | null;
   dueOffsetDays: number | null;
+  customFields?: Record<string, CustomFieldValue>;
 }
 
 export interface TaskTemplatePayload {
@@ -314,8 +320,35 @@ function parseOptionalStatusCategory(
   return { ok: true, value: value as StatusCategory };
 }
 
+function parseTemplateCustomFieldValues(
+  raw: unknown,
+): { ok: true; value: Record<string, CustomFieldValue> | undefined } | { ok: false } {
+  if (raw === undefined) {
+    return { ok: true, value: undefined };
+  }
+  if (!isPlainRecord(raw)) {
+    return { ok: false };
+  }
+  const cleanCf: Record<string, CustomFieldValue> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (!k || k.length > 80) return { ok: false };
+    if (
+      typeof v === "string" ||
+      (typeof v === "number" && Number.isFinite(v)) ||
+      typeof v === "boolean" ||
+      (Array.isArray(v) && v.every((entry) => typeof entry === "string"))
+    ) {
+      cleanCf[k] = v as CustomFieldValue;
+    } else {
+      return { ok: false };
+    }
+  }
+  return { ok: true, value: cleanCf };
+}
+
 function parseSubtaskSpecList(
   raw: unknown,
+  allowCustomFields = false,
 ): { ok: true; value: TaskTemplateSubtaskSpec[] } | { ok: false } {
   if (raw === undefined) {
     return { ok: true, value: [] };
@@ -323,9 +356,12 @@ function parseSubtaskSpecList(
   if (!Array.isArray(raw) || raw.length > MAX_TASK_TEMPLATE_SUBTASKS) {
     return { ok: false };
   }
+  const allowedKeys = allowCustomFields
+    ? PROJECT_TEMPLATE_SUBTASK_KEYS
+    : TASK_TEMPLATE_SUBTASK_KEYS;
   const out: TaskTemplateSubtaskSpec[] = [];
   for (const item of raw) {
-    if (!isPlainRecord(item) || hasExtraKeys(item, TASK_TEMPLATE_SUBTASK_KEYS)) {
+    if (!isPlainRecord(item) || hasExtraKeys(item, allowedKeys)) {
       return { ok: false };
     }
     const title = typeof item.title === "string" ? item.title.trim() : "";
@@ -357,6 +393,12 @@ function parseSubtaskSpecList(
       }
       templateTaskKey = item.templateTaskKey.trim();
     }
+    const cfRes = allowCustomFields
+      ? parseTemplateCustomFieldValues(item.customFields)
+      : ({ ok: true, value: undefined } as const);
+    if (!cfRes.ok) {
+      return { ok: false };
+    }
     out.push({
       ...(templateTaskKey ? { templateTaskKey } : {}),
       title,
@@ -364,6 +406,7 @@ function parseSubtaskSpecList(
       taskKind,
       ...(item.startOffsetDays !== undefined ? { startOffsetDays: startOffset.value } : {}),
       dueOffsetDays: dueOffset.value,
+      ...(cfRes.value !== undefined ? { customFields: cfRes.value } : {}),
     });
   }
   return { ok: true, value: out };
@@ -699,7 +742,7 @@ export function validateProjectTemplatePayload(
       const progress = taskRaw.progress === undefined ? 0 : taskRaw.progress;
       const startOffset = parseOptionalOffsetDays(taskRaw.startOffsetDays);
       const dueOffset = parseOptionalOffsetDays(taskRaw.dueOffsetDays);
-      const subtasks = parseSubtaskSpecList(taskRaw.subtasks);
+      const subtasks = parseSubtaskSpecList(taskRaw.subtasks, true);
       if (
         !statusCategory.ok ||
         !isTaskKind(taskKind) ||
@@ -748,25 +791,9 @@ export function validateProjectTemplatePayload(
           return { ok: false };
         }
       }
-      let taskCustomFields: Record<string, CustomFieldValue> | undefined;
-      if (taskRaw.customFields !== undefined) {
-        if (!isPlainRecord(taskRaw.customFields)) return { ok: false };
-        const cleanCf: Record<string, CustomFieldValue> = {};
-        for (const [k, v] of Object.entries(taskRaw.customFields)) {
-          if (!k || k.length > 80) return { ok: false };
-          if (
-            typeof v === "string" ||
-            (typeof v === "number" && Number.isFinite(v)) ||
-            typeof v === "boolean" ||
-            (Array.isArray(v) && v.every((entry) => typeof entry === "string"))
-          ) {
-            cleanCf[k] = v as CustomFieldValue;
-          } else {
-            return { ok: false };
-          }
-        }
-        taskCustomFields = cleanCf;
-      }
+      const cfRes = parseTemplateCustomFieldValues(taskRaw.customFields);
+      if (!cfRes.ok) return { ok: false };
+      const taskCustomFields = cfRes.value;
       tasks.push({
         ...(templateTaskKey ? { templateTaskKey } : {}),
         ...(parentTaskKey !== undefined ? { parentTaskKey } : {}),

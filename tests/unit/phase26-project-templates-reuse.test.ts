@@ -114,11 +114,13 @@ describe("Phase 26 domain project-reuse helpers", () => {
     expect(decoded.boardCardFields).toEqual([CFD_2]);
   });
 
-  it("remaps view tab filters while stripping assignees", () => {
+  it("remaps view tab filters while stripping assignees and preserving none sentinels", () => {
     const out = remapViewTabFilters(
       {
-        statusId: "st:todo",
-        sectionId: "sec:alpha",
+        status: ["st:todo", "none"],
+        statusId: "none",
+        section: ["sec:alpha", "none"],
+        assignee: ["me", "unassigned", "usr_01j00000000000000000000001"],
         assigneeId: "usr_01j00000000000000000000001",
         cfFilters: [{ fieldId: "cf_1", op: "eq", value: "cf_1_opt_1" }],
       },
@@ -129,8 +131,10 @@ describe("Phase 26 domain project-reuse helpers", () => {
         optionMap: new Map([["cf_1_opt_1", CFO_1]]),
       },
     );
-    expect(out.statusId).toBe(STS_1);
-    expect(out.sectionId).toBe(SEC_1);
+    expect(out.status).toEqual([STS_1, "none"]);
+    expect(out.statusId).toBe("none");
+    expect(out.section).toEqual([SEC_1, "none"]);
+    expect(out.assignee).toEqual(["me", "unassigned"]);
     expect(out.assigneeId).toBeUndefined();
     expect(out.cfFilters).toEqual([{ fieldId: CFD_1, op: "eq", value: CFO_1 }]);
   });

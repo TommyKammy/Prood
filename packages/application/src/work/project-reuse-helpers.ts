@@ -103,6 +103,10 @@ export async function buildProjectReusePreviewInTx(
   actorUserId: UserId | null,
   workspaceId: WorkspaceId,
   projectId: ProjectId,
+  collectProjectTasksInTx?: (
+    repos: TransactionRepositories,
+    projectId: ProjectId,
+  ) => Promise<TaskRecord[]>,
 ): Promise<{
   counts: ProjectReuseCountsDto;
   excludedItems: string[];
@@ -112,7 +116,9 @@ export async function buildProjectReusePreviewInTx(
     await Promise.all([
       repos.statuses.listByProject(projectId),
       repos.sections.listByProject(projectId),
-      repos.tasks.listByProject(projectId),
+      collectProjectTasksInTx
+        ? collectProjectTasksInTx(repos, projectId)
+        : repos.tasks.listByProject(projectId),
       repos.projectViewTabs.listByProject(projectId),
       repos.customFields.listDefinitionsByProject(projectId),
       repos.automation.rules(projectId),
@@ -220,6 +226,7 @@ export async function captureProjectReuseExtrasInTx(
     includeViewTabs: boolean;
     includeDependencies: boolean;
     includeAutomations: boolean;
+    useUniqueSectionKeys?: boolean;
   },
 ): Promise<CapturedProjectReuseExtras> {
   const warnings: ProjectReuseWarning[] = [];
@@ -227,7 +234,12 @@ export async function captureProjectReuseExtrasInTx(
   for (const s of statuses) statusKeyById.set(s.id, `st:${s.name.toLowerCase()}`);
 
   const sectionKeyById = new Map<string, string>();
-  for (const s of sections) sectionKeyById.set(s.id, `sec:${s.name.toLowerCase()}`);
+  for (const s of sections) {
+    sectionKeyById.set(
+      s.id,
+      opts.useUniqueSectionKeys ? `sec:${s.id}` : `sec:${s.name.toLowerCase()}`,
+    );
+  }
 
   const fieldKeyById = new Map<string, string>();
   const optionKeyById = new Map<string, string>();

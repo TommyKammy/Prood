@@ -429,4 +429,191 @@ describe(`Phase 26 project templates & reuse contracts (${targetDb})`, () => {
     expect(latestV2.data.project.sourceTemplateVersion).toBe(2);
     expect(latestV2.data.createdTaskCount).toBe(2);
   });
+
+  it("handles Codex regression fixes: inherited subtask preview, duplicate sections on clone, subtask custom fields, built-in shared tab layout, stable task diff keys, and task template subtask startOffsetDays", async () => {
+    const h = await setupHarness();
+
+    // 1. Project with built-in shared tab layout only + duplicate section names + inherited subtask with CF + dep
+    const projRes = await h.work.createProject(h.adminActor, h.workspaceId, {
+      name: "Edge Cases Source",
+      visibility: "workspace",
+    });
+    expect(projRes.ok).toBe(true);
+    if (!projRes.ok) return;
+    const proj = projRes.data.project;
+
+    const sec1 = await h.work.createProjectSection(h.adminActor, proj.id, { name: "Sprint" });
+    const sec2 = await h.work.createProjectSection(h.adminActor, proj.id, { name: "Sprint" });
+    expect(sec1.ok && sec2.ok).toBe(true);
+    if (!sec1.ok || !sec2.ok) return;
+
+    const cfRes = await h.work.createCustomField({
+      actor: h.adminActor,
+      projectId: proj.id,
+      input: { name: "Points", fieldType: "number" },
+    });
+    expect(cfRes.ok).toBe(true);
+    if (!cfRes.ok) return;
+
+    const root = await h.work.createTask(h.adminActor, proj.id, {
+      title: "Parent",
+      sectionId: sec1.data.section.id,
+    });
+    expect(root.ok).toBe(true);
+    if (!root.ok) return;
+
+    const sub = await h.work.createTask(h.adminActor, proj.id, {
+      title: "Child",
+      parentTaskId: root.data.task.id,
+      inheritParentProject: true,
+      customFields: { [cfRes.data.field.id]: 5 },
+    });
+    expect(sub.ok).toBe(true);
+    if (!sub.ok) return;
+
+    await h.work.createTaskDependency(h.adminActor, root.data.task.id, {
+      type: "blocks",
+      targetTaskId: sub.data.task.id,
+    });
+
+    // Save built-in shared tab layout (no custom view tabs)
+    await h.db.uow.run(async (repos) => {
+      await repos.projectViewTabs.saveLayout(proj.id, null, {
+        order: ["board", "list", "timeline"],
+        hidden: ["timeline"],
+        defaultKey: "board",
+      });
+    });
+
+    // View targeting first duplicate-named section
+    const tabRes = await h.work.createProjectViewTab(h.adminActor, proj.id, {
+      name: "First Sprint",
+      viewKind: "list",
+      filters: { section: [sec1.data.section.id], status: ["none"] },
+    });
+    expect(tabRes.ok).toBe(true);
+
+    // Preview must collect inherited subtask and count root->subtask dep as internal
+    const prev = await h.work.previewCloneProject(h.adminActor, proj.id);
+    expect(prev.ok).toBe(true);
+    if (!prev.ok) return;
+    expect(prev.data.counts.tasksCount).toBe(1);
+    expect(prev.data.counts.subtasksCount).toBe(1);
+    expect(prev.data.counts.dependenciesCount).toBe(1);
+
+    // Clone keeps distinct section mapping for duplicate names and preserves status:["none"]
+    const clonedRes = await h.work.cloneProject(h.adminActor, proj.id, {
+      name: "Edge Cases Clone",
+      includeTasks: true,
+      includeViewTabs: true,
+      includeCustomFields: true,
+      includeDependencies: true,
+    });
+    expect(clonedRes.ok).toBe(true);
+    if (!clonedRes.ok) return;
+    await h.db.uow.run(async (repos) => {
+      const clonedTasks = await repos.tasks.listByProject(clonedRes.data.project.id);
+      const clonedParent = clonedTasks.find((t) => t.title === "Parent")!;
+      const clonedTabs = await repos.projectViewTabs.listByProject(clonedRes.data.project.id);
+      expect(clonedTabs[0]!.filters.section).toEqual([clonedParent.sectionId]);
+      expect(clonedTabs[0]!.filters.status).toEqual(["none"]);
+    });
+
+    // Template snapshot preserves subtask customFields AND built-in shared tab layout (without custom tabs)
+    const tplRes = await h.work.createProjectTemplate(h.adminActor, h.workspaceId, {
+      name: "Edge Template",
+      sourceProjectId: proj.id,
+      includeTasks: true,
+      includeCustomFields: true,
+      includeViewTabs: true,
+    });
+    expect(tplRes.ok).toBe(true);
+    if (!tplRes.ok) return;
+    expect(tplRes.data.template.payload.tasks[0]!.subtasks[0]!.customFields).toBeDefined();
+
+    // Apply template with viewTabs stripped -> built-in sharedTabLayout still applied
+    const noCustomTabsPayload = { ...tplRes.data.template.payload };
+    delete noCustomTabsPayload.viewTabs;
+    const builtinTpl = await h.work.createProjectTemplate(h.adminActor, h.workspaceId, {
+      name: "Builtin Layout Tpl",
+      payload: noCustomTabsPayload,
+    });
+    expect(builtinTpl.ok).toBe(true);
+    if (!builtinTpl.ok) return;
+    const applied = await h.work.applyProjectTemplate(
+      h.adminActor,
+      h.workspaceId,
+      builtinTpl.data.template.id,
+      { name: "Applied Builtin Layout", includeCustomFields: true, includeViewTabs: true },
+    );
+    expect(applied.ok).toBe(true);
+    if (!applied.ok) return;
+    await h.db.uow.run(async (repos) => {
+      const layouts = await repos.projectViewTabs.readLayouts(applied.data.project.id, h.adminId);
+      expect(layouts.shared?.defaultKey).toBe("board");
+      expect(layouts.shared?.hidden).toContain("timeline");
+    });
+    const appliedFields = await h.work.listCustomFields({
+      actor: h.adminActor,
+      projectId: applied.data.project.id,
+    });
+    const appliedTasks = await h.work.listProjectTasks(h.adminActor, applied.data.project.id, {
+      includeSubtasks: ["true"],
+    });
+    expect(appliedFields.ok && appliedTasks.ok).toBe(true);
+    if (!appliedFields.ok || !appliedTasks.ok) return;
+    const ptsField = appliedFields.data.fields.find((f) => f.name === "Points")!;
+    const appliedChild = appliedTasks.data.tasks.find((t) => t.title === "Child")!;
+    expect(appliedChild.customFields?.[ptsField.id]).toBe(5);
+
+    // Replace only root task with a new task -> stable task keys report +1 added / -1 removed
+    await h.work.deleteTask(h.adminActor, root.data.task.id);
+    await h.work.createTask(h.adminActor, proj.id, { title: "Replacement Root" });
+    const v2Tpl = await h.work.updateProjectTemplate(h.adminActor, tplRes.data.template.id, {
+      sourceProjectId: proj.id,
+      includeTasks: true,
+      expectedVersion: 1,
+    });
+    expect(v2Tpl.ok).toBe(true);
+    const vers = await h.work.listProjectTemplateVersions(h.adminActor, tplRes.data.template.id);
+    expect(vers.ok).toBe(true);
+    if (!vers.ok) return;
+    expect(vers.data.versions[0]!.diffFromPrevious?.tasksAdded).toBeGreaterThanOrEqual(1);
+    expect(vers.data.versions[0]!.diffFromPrevious?.tasksRemoved).toBeGreaterThanOrEqual(1);
+
+    // Task template subtask startOffsetDays applied relative to baseDate
+    const taskTpl = await h.work.createTaskTemplate(h.adminActor, h.workspaceId, {
+      name: "Sub Start Template",
+      payload: {
+        title: "Root TT",
+        description: "",
+        taskKind: "task",
+        progress: 0,
+        statusCategory: "todo",
+        startOffsetDays: 0,
+        dueOffsetDays: 5,
+        subtasks: [
+          {
+            title: "Sub TT",
+            description: "",
+            taskKind: "task",
+            startOffsetDays: 1,
+            dueOffsetDays: 3,
+          },
+        ],
+      },
+    });
+    expect(taskTpl.ok).toBe(true);
+    if (!taskTpl.ok) return;
+    const ttApply = await h.work.applyTaskTemplate(
+      h.adminActor,
+      proj.id,
+      taskTpl.data.template.id,
+      { baseDate: "2027-04-01" },
+    );
+    expect(ttApply.ok).toBe(true);
+    if (!ttApply.ok) return;
+    expect(ttApply.data.subtasks[0]!.startOn).toBe("2027-04-02");
+    expect(ttApply.data.subtasks[0]!.dueOn).toBe("2027-04-04");
+  });
 });

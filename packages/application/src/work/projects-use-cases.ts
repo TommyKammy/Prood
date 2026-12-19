@@ -1485,6 +1485,7 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           actor.userId,
           source.workspaceId,
           source.id,
+          runtime.collectProjectTasksInTx,
         );
         return {
           ok: true,
@@ -1838,6 +1839,7 @@ export function createProjectUseCases(runtime: WorkRuntime) {
             includeViewTabs,
             includeDependencies,
             includeAutomations,
+            useUniqueSectionKeys: true,
           },
         );
         const warnings: ProjectReuseWarning[] = [...reuseExtras.warnings];
