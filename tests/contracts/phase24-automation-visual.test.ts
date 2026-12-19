@@ -860,5 +860,86 @@ describe("Phase 24 automation visual contracts (UX-168..178)", () => {
       expect(parentAfter.data.task.sectionId).toBe(h.secA.id);
       expect(childAfter.data.task.sectionId).toBe(h.secB.id);
     }
+
+    // move_section followed by create_subtask in the same run must still allow undo (Codex P2 4988056007)
+    const moveAndSubtaskDef = {
+      when: "manual" as const,
+      apply: true,
+      reversible: true,
+      action: { field: "statusId" as const, value: done.id },
+      extraActions: [
+        { type: "move_section" as const, sectionId: h.secB.id },
+        { type: "create_subtask" as const, title: "Follow-up Subtask" },
+      ],
+    };
+    const msPub = await h.work.manageAutomation(
+      h.admin,
+      h.project.id,
+      "move-then-subtask",
+      {
+        op: "publish",
+        revision: 0,
+        delegate: h.adminId,
+        definition: moveAndSubtaskDef,
+      },
+    );
+    expect(msPub.ok).toBe(true);
+    const msParent = await h.work.createTask(h.admin, h.project.id, {
+      title: "Parent For Subtask Rule",
+      statusId: todo.id,
+      sectionId: h.secA.id,
+    });
+    if (!msParent.ok) throw new Error("msParent failed");
+    const msRun = await h.work.manualAutomation(
+      h.admin,
+      h.project.id,
+      "move-then-subtask",
+      msParent.data.task.id,
+    );
+    expect(msRun.ok).toBe(true);
+    await h.drainDeliveries();
+
+    const msHist = await h.work.automationHistory(
+      h.admin,
+      h.project.id,
+      msParent.data.task.id,
+    );
+    expect(msHist.ok).toBe(true);
+    if (!msHist.ok) return;
+    const msApplied = msHist.data.entries.find(
+      (e) => e.rule === "move-then-subtask" && e.event === "automation.applied",
+    );
+    expect(msApplied?.actions).toContain("undo");
+    const msUndo = await h.work.decideAutomation(
+      h.admin,
+      h.project.id,
+      "move-then-subtask",
+      msApplied!.run!,
+      "undo",
+    );
+    expect(msUndo.ok).toBe(true);
+    const msParentAfter = await h.work.getTask(h.admin, msParent.data.task.id);
+    if (msParentAfter.ok) {
+      expect(msParentAfter.data.task.sectionId).toBe(h.secA.id);
+    }
+
+    // automationOptions includes schedule version for re-enabling disabled schedules (Codex P2 4988056011)
+    const createdSched = await h.work.createScheduledJob(h.admin, h.project.id, {
+      name: "Due date automation reminders",
+      kind: "due_reminder",
+      enabled: false,
+      misfirePolicy: "fire_once",
+      config: { kind: "due_reminder", triggerKinds: ["due_today"] },
+    });
+    expect(createdSched.ok).toBe(true);
+    const optsWithVer = await h.work.automationOptions(h.admin, h.project.id);
+    expect(optsWithVer.ok).toBe(true);
+    if (optsWithVer.ok) {
+      const schedEntry = optsWithVer.data.schedules.find(
+        (s) => s.name === "Due date automation reminders",
+      );
+      expect(schedEntry?.version).toBe(1);
+      expect(schedEntry?.enabled).toBe(false);
+    }
   });
 });

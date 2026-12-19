@@ -146,6 +146,7 @@ interface AutomationScheduleSummary {
   name: string;
   kind: string;
   enabled: boolean;
+  version?: number;
   cronExpr: string | null;
   nextRunAt: string | null;
   lastRunAt: string | null;
@@ -1329,25 +1330,61 @@ export function createAutomationStudioView(
     statusMessage = t("automation.schedule.enabling");
     render();
     try {
-      const res = await fetch(
-        `/api/v1/projects/${encodeURIComponent(projectId)}/schedules`,
-        {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            name: "Due date automation reminders",
-            kind: "due_reminder",
-            enabled: true,
-            misfirePolicy: "fire_once",
-            config: {
+      const baseName = "Due date automation reminders";
+      const allSchedules = studioOptions?.schedules ?? [];
+      const sameName = allSchedules.find((s) => s.name === baseName);
+      let res: Response;
+      if (
+        sameName &&
+        !sameName.enabled &&
+        sameName.kind === "due_reminder" &&
+        typeof sameName.version === "number"
+      ) {
+        res = await fetch(
+          `/api/v1/projects/${encodeURIComponent(projectId)}/schedules/${encodeURIComponent(sameName.id)}`,
+          {
+            method: "PATCH",
+            credentials: "same-origin",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              expectedVersion: sameName.version,
+              enabled: true,
+              config: {
+                kind: "due_reminder",
+                triggerKinds: uncoveredTriggers,
+              },
+            }),
+            signal: abortController.signal,
+          },
+        );
+      } else {
+        const existingNames = new Set(allSchedules.map((s) => s.name));
+        let candidateName = baseName;
+        let suffix = 2;
+        while (existingNames.has(candidateName)) {
+          candidateName = `${baseName} (${suffix})`;
+          suffix += 1;
+        }
+        res = await fetch(
+          `/api/v1/projects/${encodeURIComponent(projectId)}/schedules`,
+          {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              name: candidateName,
               kind: "due_reminder",
-              triggerKinds: uncoveredTriggers,
-            },
-          }),
-          signal: abortController.signal,
-        },
-      );
+              enabled: true,
+              misfirePolicy: "fire_once",
+              config: {
+                kind: "due_reminder",
+                triggerKinds: uncoveredTriggers,
+              },
+            }),
+            signal: abortController.signal,
+          },
+        );
+      }
       if (destroyed) return;
       busy = false;
       if (!res.ok) {

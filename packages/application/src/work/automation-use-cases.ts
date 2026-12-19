@@ -1529,6 +1529,14 @@ export function createAutomationUseCases(
         summary.noteIds.push(createdNote.id);
       }
     }
+    if (summary.sectionChange !== undefined && summary.subtaskIds.length > 0) {
+      summary.sectionDescendantIds = Array.from(
+        new Set([
+          ...(summary.sectionDescendantIds ?? []),
+          ...(summary.subtaskIds as TaskPublicId[]),
+        ]),
+      );
+    }
     return { summary, latestVersion: currentTask.version };
   }
 
@@ -3103,6 +3111,7 @@ export function createAutomationUseCases(
             name: job.name,
             kind: job.kind,
             enabled: job.enabled,
+            version: job.version,
             cronExpr: job.cronExpr,
             nextRunAt: job.nextRunAt,
             lastRunAt: job.lastRunAt,

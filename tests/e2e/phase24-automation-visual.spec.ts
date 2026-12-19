@@ -147,17 +147,57 @@ test("uses template gallery, keyboard-reordered cards, dry-run diff, pause/resum
   await expect(page.locator('[data-testid="automation-trigger-due-kind"]')).toHaveValue("");
   await expect(page.locator('[data-testid="automation-enable-due-schedule"]')).toBeVisible();
 
-  const schedCreateReqPromise = page.waitForRequest(
-    (req) =>
-      req.url().includes(`/api/v1/projects/${project.id}/schedules`) &&
-      req.method() === "POST",
+  const schedCreateResPromise = page.waitForResponse(
+    (res) =>
+      res.url().includes(`/api/v1/projects/${project.id}/schedules`) &&
+      res.request().method() === "POST",
   );
   await page.click('[data-testid="automation-enable-due-schedule"]');
-  const schedCreateReq = await schedCreateReqPromise;
-  const schedBody = schedCreateReq.postDataJSON() as {
+  const schedCreateRes = await schedCreateResPromise;
+  const schedBody = schedCreateRes.request().postDataJSON() as {
     config?: { triggerKinds?: string[] };
   };
   expect(schedBody.config?.triggerKinds).toEqual(["due_before_1h", "due_overdue"]);
+  expect(schedCreateRes.status()).toBe(201);
+  const listJobsRes = await api<{
+    jobs: Array<{ id: string; name: string; version: number }>;
+  }>(server.baseURL, `/api/v1/projects/${project.id}/schedules`, {
+    jar: adminJar,
+  });
+  expect(listJobsRes.status).toBe(200);
+  const createdJob = listJobsRes.data.jobs.find(
+    (j) => j.name === "Due date automation reminders",
+  );
+  expect(createdJob).toBeTruthy();
+
+  // Codex P2 4988056011: Re-enable disabled "Due date automation reminders" via PATCH instead of POST 409
+  const disableRes = await api(
+    server.baseURL,
+    `/api/v1/projects/${project.id}/schedules/${createdJob!.id}`,
+    {
+      method: "PATCH",
+      jar: adminJar,
+      json: { expectedVersion: createdJob!.version, enabled: false },
+    },
+  );
+  expect(disableRes.status).toBe(200);
+  await page.goto(`/?workspace=${workspaceId}&project=${project.id}&view=automation`);
+  await page.locator('[data-testid="automation-studio"]').waitFor();
+  await page.click('[data-testid="automation-rule-item-wildcard_due"]');
+  const patchResPromise = page.waitForResponse(
+    (res) =>
+      res.url().includes(`/api/v1/projects/${project.id}/schedules/${createdJob!.id}`) &&
+      res.request().method() === "PATCH",
+  );
+  await page.click('[data-testid="automation-enable-due-schedule"]');
+  const patchRes = await patchResPromise;
+  expect(patchRes.status()).toBe(200);
+  const patchBody = patchRes.request().postDataJSON() as {
+    enabled?: boolean;
+    config?: { triggerKinds?: string[] };
+  };
+  expect(patchBody.enabled).toBe(true);
+  expect(patchBody.config?.triggerKinds).toEqual(["due_before_1h", "due_overdue"]);
 
   // Narrow viewport sanity check (375px)
   await page.setViewportSize({ width: 375, height: 812 });
