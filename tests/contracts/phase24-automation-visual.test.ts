@@ -595,4 +595,176 @@ describe("Phase 24 automation visual contracts (UX-168..178)", () => {
       expect(childAfterUndo.data.task.sectionId).toBeNull();
     }
   });
+
+  it("rejects section undo when new descendants appear and previews resume with original delegate (Codex P2 4987968208, 4987968215)", async () => {
+    const h = await setupHarness();
+    const statuses = await h.db.uow.run((r) =>
+      r.statuses.listByProject(h.project.id),
+    );
+    const todo = statuses.find((s) => s.category !== "done")!;
+    const done = statuses.find((s) => s.category === "done")!;
+
+    // 1. Section undo must reject structural drift when a new subtask is added after move_section
+    const moveDef = {
+      when: "manual" as const,
+      apply: true,
+      reversible: true,
+      action: { field: "statusId" as const, value: done.id },
+      extraActions: [{ type: "move_section" as const, sectionId: h.secB.id }],
+    };
+    const movePub = await h.work.manageAutomation(
+      h.admin,
+      h.project.id,
+      "move-drift",
+      { op: "publish", revision: 0, delegate: h.adminId, definition: moveDef },
+    );
+    expect(movePub.ok).toBe(true);
+
+    const parent = await h.work.createTask(h.admin, h.project.id, {
+      title: "Parent Drift",
+      statusId: todo.id,
+      sectionId: h.secA.id,
+    });
+    if (!parent.ok) throw new Error("parent failed");
+
+    const runRes = await h.work.manualAutomation(
+      h.admin,
+      h.project.id,
+      "move-drift",
+      parent.data.task.id,
+    );
+    expect(runRes.ok).toBe(true);
+    await h.drainDeliveries();
+
+    // Add a new same-project subtask after the move (inherits secB, parent version unchanged)
+    const lateChild = await h.work.createTask(h.admin, h.project.id, {
+      title: "Late Subtask",
+      parentTaskId: parent.data.task.id,
+      statusId: todo.id,
+    });
+    if (!lateChild.ok) throw new Error("lateChild failed");
+    expect(lateChild.data.task.sectionId).toBe(h.secB.id);
+
+    const hist = await h.work.automationHistory(
+      h.admin,
+      h.project.id,
+      parent.data.task.id,
+    );
+    expect(hist.ok).toBe(true);
+    if (!hist.ok) return;
+    const applied = hist.data.entries.find(
+      (e) => e.rule === "move-drift" && e.event === "automation.applied",
+    );
+    expect(applied?.run).toBeTruthy();
+    expect(applied?.actions).not.toContain("undo");
+
+    const undoRes = await h.work.decideAutomation(
+      h.admin,
+      h.project.id,
+      "move-drift",
+      applied!.run!,
+      "undo",
+    );
+    expect(undoRes.ok).toBe(false);
+    if (!undoRes.ok) {
+      expect(undoRes.status).toBe(409);
+    }
+    const parentAfter = await h.work.getTask(h.admin, parent.data.task.id);
+    const childAfter = await h.work.getTask(h.admin, lateChild.data.task.id);
+    if (parentAfter.ok && childAfter.ok) {
+      expect(parentAfter.data.task.sectionId).toBe(h.secB.id);
+      expect(childAfter.data.task.sectionId).toBe(h.secB.id);
+    }
+
+    // 2. preview_resume validates the stored delegate rather than the resuming manager
+    const manager2Id = h.idGenerator.next("usr");
+    await h.db.uow.run(async (repos) => {
+      const nowIso = h.clock.now().toISOString();
+      await repos.users.create({
+        id: manager2Id,
+        email: "manager2@p24.test",
+        displayName: "Manager Two",
+        isInstanceAdmin: false,
+        createdAt: nowIso,
+      });
+      await repos.memberships.create({
+        id: h.idGenerator.next("mbr"),
+        workspaceId: h.workspaceId,
+        userId: manager2Id,
+        role: "admin",
+        createdAt: nowIso,
+      });
+    });
+    const manager2: AuditActorContext = {
+      userId: manager2Id,
+      actorType: "user",
+      channel: "web",
+    };
+
+    const approvalDef = {
+      when: "manual" as const,
+      apply: true,
+      action: { field: "statusId" as const, value: done.id },
+      extraActions: [
+        { type: "request_approval" as const, approverUserId: manager2Id },
+      ],
+    };
+    const appPub = await h.work.manageAutomation(
+      h.admin,
+      h.project.id,
+      "approval-resume",
+      { op: "publish", revision: 0, delegate: h.adminId, definition: approvalDef },
+    );
+    expect(appPub.ok).toBe(true);
+    if (!appPub.ok) return;
+
+    const appStop = await h.work.manageAutomation(
+      h.admin,
+      h.project.id,
+      "approval-resume",
+      { op: "stop", revision: appPub.data.revision },
+    );
+    expect(appStop.ok).toBe(true);
+    if (!appStop.ok) return;
+
+    // Regular preview using manager2 as delegate fails validation (approver === delegate)
+    const selfPreview = await h.work.manageAutomation(
+      manager2,
+      h.project.id,
+      "approval-resume",
+      {
+        op: "preview",
+        revision: appStop.data.revision,
+        delegate: manager2Id,
+        definition: approvalDef,
+      },
+    );
+    expect(selfPreview.ok).toBe(false);
+    if (!selfPreview.ok) {
+      expect(selfPreview.status).toBe(400);
+    }
+
+    // preview_resume validates against the original delegate (h.adminId) and succeeds
+    const resumePreview = await h.work.manageAutomation(
+      manager2,
+      h.project.id,
+      "approval-resume",
+      {
+        op: "preview_resume",
+        revision: appStop.data.revision,
+      },
+    );
+    expect(resumePreview.ok).toBe(true);
+    if (resumePreview.ok) {
+      expect(resumePreview.data.delegate).toBe(h.adminId);
+    }
+
+    const resumed = await h.work.manageAutomation(
+      manager2,
+      h.project.id,
+      "approval-resume",
+      { op: "resume", revision: appStop.data.revision },
+    );
+    expect(resumed.ok).toBe(true);
+  });
 });

@@ -2490,6 +2490,7 @@ export const viewsJaMessages = {
   "overview.status.dropped": "中止",
   "automation.when.dueApproaching": "期限が近づいたとき",
   "automation.due.kindLabel": "期限リマインダーのタイミング",
+  "automation.due.all": "すべての期限リマインダー（1時間前・当日・超過）",
   "automation.due.before1h": "期限1時間前",
   "automation.due.today": "期限当日",
   "automation.due.overdue": "期限超過",

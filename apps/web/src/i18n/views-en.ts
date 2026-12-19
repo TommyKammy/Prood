@@ -2497,6 +2497,7 @@ export const viewsEnMessages = {
   "overview.status.dropped": "Dropped",
   "automation.when.dueApproaching": "Due date approaching",
   "automation.due.kindLabel": "Due reminder timing",
+  "automation.due.all": "All due reminders (1h before, today, overdue)",
   "automation.due.before1h": "1 hour before due",
   "automation.due.today": "Due today",
   "automation.due.overdue": "Overdue",

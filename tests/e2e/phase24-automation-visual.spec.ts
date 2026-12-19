@@ -99,6 +99,66 @@ test("uses template gallery, keyboard-reordered cards, dry-run diff, pause/resum
   await page.click('[data-testid="automation-btn-duplicate"]');
   await expect(page.locator('[data-testid="automation-rule-name"]')).toHaveValue(/copy/);
 
+  // Codex P2 4987968219: Wildcard due.approaching rule preserves omitted dueTriggerKind on round trip
+  const meRes = await api<{ user: { id: string } }>(
+    server.baseURL,
+    "/api/v1/me",
+    { jar: adminJar },
+  );
+  expect(meRes.status).toBe(200);
+  const adminUserId = meRes.data.user.id;
+  const wildcardDef = {
+    when: "due.approaching",
+    apply: true,
+    action: { field: "statusId", value: project.statuses[0]!.id },
+  };
+  const wildcardPub = await api(
+    server.baseURL,
+    `/api/v1/projects/${project.id}/automation/wildcard_due`,
+    {
+      method: "POST",
+      jar: adminJar,
+      json: { op: "publish", revision: 0, delegate: adminUserId, definition: wildcardDef },
+    },
+  );
+  expect(wildcardPub.status).toBe(200);
+
+  // Codex P2 4987968213: Existing due_today schedule must not be duplicated when enabling remaining triggers
+  const partialSched = await api(
+    server.baseURL,
+    `/api/v1/projects/${project.id}/schedules`,
+    {
+      method: "POST",
+      jar: adminJar,
+      json: {
+        name: "Existing Today Reminder",
+        kind: "due_reminder",
+        enabled: true,
+        misfirePolicy: "fire_once",
+        config: { kind: "due_reminder", triggerKinds: ["due_today"] },
+      },
+    },
+  );
+  expect(partialSched.status).toBe(201);
+
+  await page.goto(`/?workspace=${workspaceId}&project=${project.id}&view=automation`);
+  await page.locator('[data-testid="automation-studio"]').waitFor();
+  await page.click('[data-testid="automation-rule-item-wildcard_due"]');
+  await expect(page.locator('[data-testid="automation-trigger-due-kind"]')).toHaveValue("");
+  await expect(page.locator('[data-testid="automation-enable-due-schedule"]')).toBeVisible();
+
+  const schedCreateReqPromise = page.waitForRequest(
+    (req) =>
+      req.url().includes(`/api/v1/projects/${project.id}/schedules`) &&
+      req.method() === "POST",
+  );
+  await page.click('[data-testid="automation-enable-due-schedule"]');
+  const schedCreateReq = await schedCreateReqPromise;
+  const schedBody = schedCreateReq.postDataJSON() as {
+    config?: { triggerKinds?: string[] };
+  };
+  expect(schedBody.config?.triggerKinds).toEqual(["due_before_1h", "due_overdue"]);
+
   // Narrow viewport sanity check (375px)
   await page.setViewportSize({ width: 375, height: 812 });
   await expect(page.locator('[data-testid="automation-studio"]')).toBeVisible();

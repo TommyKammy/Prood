@@ -402,7 +402,21 @@ export function createAutomationUseCases(
           return false;
         }
       }
-      for (const dc of effect.effects?.descendantSectionChanges ?? []) {
+      const trackedDescendants = effect.effects?.descendantSectionChanges ?? [];
+      const trackedIds = new Set(trackedDescendants.map((dc) => dc.taskId));
+      const currentDescendants = await collectSameProjectDescendantsInTx(
+        repos,
+        [task.id],
+        pr.id,
+      );
+      const currentIds = new Set(currentDescendants.map((ch) => ch.id));
+      if (
+        currentIds.size !== trackedIds.size ||
+        currentDescendants.some((ch) => !trackedIds.has(ch.id))
+      ) {
+        return false;
+      }
+      for (const dc of trackedDescendants) {
         const child = await repos.tasks.findById(dc.taskId);
         if (
           !child ||
@@ -1696,7 +1710,7 @@ export function createAutomationUseCases(
       if (
         !/^[A-Za-z0-9_-]{1,80}$/.test(rule) ||
         typeof op !== "string" ||
-        !["preview", "check_grants", "publish", "stop", "resume"].includes(op) ||
+        !["preview", "preview_resume", "check_grants", "publish", "stop", "resume"].includes(op) ||
         Object.keys(command).some(
           (k) =>
             ![
@@ -1722,6 +1736,7 @@ export function createAutomationUseCases(
 
       const stop = op === "stop";
       const resume = op === "resume";
+      const previewResume = op === "preview_resume";
       const checkGrants = op === "check_grants";
       const preview = op === "preview";
       if (op === "publish" || op === "resume") {
@@ -1754,7 +1769,7 @@ export function createAutomationUseCases(
 
       // Tx 1: Authorize, validate inputs & revision, and compile Draflow workflow
       // graph without holding a DB transaction across external Draflow HTTP I/O.
-      const isReadOnlyManageOp = preview || checkGrants;
+      const isReadOnlyManageOp = preview || previewResume || checkGrants;
       const runManagePrep = isReadOnlyManageOp
         ? trackedUow.runReadOnly
         : trackedUow.run;
@@ -1823,16 +1838,19 @@ export function createAutomationUseCases(
             },
           });
         }
-        if ((stop || resume) && !prior) {
+        if ((stop || resume || previewResume) && !prior) {
           return fail<never>(404, "NOT_FOUND", "error.notFound");
         }
-        if (resume && prior!.enabled) {
+        if ((resume || previewResume) && prior!.enabled) {
           return fail<never>(409, "CONFLICT", "error.conflict", {
             currentVersion: expected,
           });
         }
-        const definition = stop || resume ? prior!.definition : parseRule(command.definition);
-        if (resume) {
+        const definition =
+          stop || resume || previewResume
+            ? prior!.definition
+            : parseRule(command.definition);
+        if (resume || previewResume) {
           const priorDelegateUser = await repos.users.findById(prior!.actor);
           const priorDelegateRole = await resolveActorProjectRole(
             repos,
@@ -1872,7 +1890,7 @@ export function createAutomationUseCases(
           return fail<never>(400, "VALIDATION_ERROR", "error.validation");
         }
 
-        const delegate = stop || resume ? prior!.actor : actor.userId;
+        const delegate = stop || resume || previewResume ? prior!.actor : actor.userId;
         const visibleDelegate =
           !stop ||
           canReadProject(
@@ -1911,8 +1929,9 @@ export function createAutomationUseCases(
             }
           }
         }
-        const conflicts = preview
-          ? analyzeAutomationRuleConflicts(
+        const conflicts =
+          preview || previewResume
+            ? analyzeAutomationRuleConflicts(
               {
                 rule,
                 revision: expected + 1,
@@ -1981,8 +2000,9 @@ export function createAutomationUseCases(
               })),
             )
           : undefined;
-        const draflowCapabilities = preview
-          ? inspectDraflowRuleCapabilities({
+        const draflowCapabilities =
+          preview || previewResume
+            ? inspectDraflowRuleCapabilities({
               rule,
               revision: expected + 1,
               enabled: true,
@@ -2058,7 +2078,7 @@ export function createAutomationUseCases(
       const hasHttpRequest = Boolean(definition.httpRequest);
 
       // Read-only Phase 9–10 preview / HTTP grant inspection (outside DB tx)
-      if (preview || checkGrants) {
+      if (preview || previewResume || checkGrants) {
         if (!draflowPort) {
           const unconfiguredIssues: DraflowHttpGrantIssue[] = hasHttpRequest
             ? [
@@ -3879,12 +3899,31 @@ export function createAutomationUseCases(
         const compoundStatusChange = effect.effects?.statusChange;
         const compoundAssigneeChange = effect.effects?.assigneeChange;
 
+        let undoTask = task;
+        if (decision === "undo" && effect.effects?.sectionChange !== undefined) {
+          const trackedIds = (effect.effects.descendantSectionChanges ?? []).map(
+            (dc) => dc.taskId,
+          );
+          const liveDesc = await collectSameProjectDescendantsInTx(
+            repos,
+            [task.id],
+            pr.id,
+          );
+          const idsToLock = Array.from(
+            new Set([task.id, ...trackedIds, ...liveDesc.map((ch) => ch.id)]),
+          );
+          const lockedRows = await repos.tasks.lockByIdsForUpdate(idsToLock);
+          const lockedParent = lockedRows.find((r) => r.id === task.id);
+          if (lockedParent) {
+            undoTask = lockedParent;
+          }
+        }
         const undoValid =
           decision === "undo"
             ? await canUndoReceiptInTx(
                 repos,
                 pr,
-                task,
+                undoTask,
                 d,
                 effect,
                 currentCfValues,
@@ -3898,7 +3937,7 @@ export function createAutomationUseCases(
           return fail(409, "CONFLICT", "error.conflict");
         if (decision === "undo") {
           const nowIso = deps.clock.now().toISOString();
-          let currentTask = task;
+          let currentTask = undoTask;
           // Revert custom field values (compound + primary) in one atomic map
           const restoreCfPatch: Record<string, CustomFieldValue | null> = {};
           for (const ch of [...compoundCfChanges].reverse()) {

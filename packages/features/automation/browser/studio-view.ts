@@ -430,7 +430,30 @@ export function createAutomationStudioView(
   let toValue = "";
   let triggerFieldId = "";
   let triggerChangeKind: CustomFieldTriggerChangeKind = "any";
-  let dueTriggerKind: AutomationDueTriggerKind = "due_today";
+  let dueTriggerKind: AutomationDueTriggerKind | "" = "due_today";
+  const ALL_DUE_TRIGGER_KINDS: readonly AutomationDueTriggerKind[] = [
+    "due_before_1h",
+    "due_today",
+    "due_overdue",
+  ];
+  function getCoveredDueTriggerKinds(): Set<AutomationDueTriggerKind> {
+    const covered = new Set<AutomationDueTriggerKind>();
+    for (const s of studioOptions?.schedules ?? []) {
+      if (s.kind !== "due_reminder" || !s.enabled || !Array.isArray(s.triggerKinds)) {
+        continue;
+      }
+      for (const tk of s.triggerKinds) {
+        if (
+          tk === "due_before_1h" ||
+          tk === "due_today" ||
+          tk === "due_overdue"
+        ) {
+          covered.add(tk);
+        }
+      }
+    }
+    return covered;
+  }
   let conditionsRoot: CustomFieldConditionGroup | null = null;
   let ifUnassigned = false;
   let actionField: AutomationActionField = "statusId";
@@ -601,7 +624,8 @@ export function createAutomationStudioView(
         def.to === undefined ? "" : def.to === null ? "__null__" : def.to;
       triggerFieldId = def.triggerFieldId ?? customFields()[0]?.id ?? "";
       triggerChangeKind = def.triggerChangeKind ?? "any";
-      dueTriggerKind = def.dueTriggerKind ?? "due_today";
+      dueTriggerKind =
+        def.when === "due.approaching" ? (def.dueTriggerKind ?? "") : "due_today";
       conditionsRoot = def.conditions ? structuredClone(def.conditions) : null;
       ifUnassigned = Boolean(def.ifUnassigned);
       actionField = def.action.field;
@@ -764,7 +788,9 @@ export function createAutomationStudioView(
         definition.triggerChangeKind = triggerChangeKind;
       }
     } else if (when === "due.approaching") {
-      definition.dueTriggerKind = dueTriggerKind;
+      if (dueTriggerKind) {
+        definition.dueTriggerKind = dueTriggerKind;
+      }
     }
     if (conditionsRoot && conditionsRoot.conditions.length > 0) {
       definition.conditions = structuredClone(conditionsRoot);
@@ -1213,25 +1239,12 @@ export function createAutomationStudioView(
 
     let reviewDigest: string | undefined;
     if (studioOptions.draflowConnected) {
-      const ruleItem = studioOptions.rules.find((r) => r.rule === trimmedRule);
-      const built = buildDefinition();
-      const defForPreview = ruleItem?.definition ?? (built.ok ? built.definition : null);
-      if (!defForPreview) {
-        busy = false;
-        statusMessage = "";
-        alertMessage = t("automation.error.resumeFailed");
-        render();
-        return;
-      }
-      const delegate = currentUserId ?? studioOptions.members[0]?.id ?? "";
       const previewRes = await postAutomation<AutomationManageResponse>(
         projectId,
         trimmedRule,
         {
-          op: "preview",
+          op: "preview_resume",
           revision: selectedRevision,
-          delegate,
-          definition: defForPreview,
         },
         abortController.signal,
       );
@@ -1306,6 +1319,11 @@ export function createAutomationStudioView(
 
   async function enableDueReminderSchedule(): Promise<void> {
     if (busy || !studioOptions?.manage) return;
+    const coveredTriggers = getCoveredDueTriggerKinds();
+    const uncoveredTriggers = ALL_DUE_TRIGGER_KINDS.filter(
+      (tk) => !coveredTriggers.has(tk),
+    );
+    if (uncoveredTriggers.length === 0) return;
     busy = true;
     alertMessage = "";
     statusMessage = t("automation.schedule.enabling");
@@ -1324,7 +1342,7 @@ export function createAutomationStudioView(
             misfirePolicy: "fire_once",
             config: {
               kind: "due_reminder",
-              triggerKinds: ["due_before_1h", "due_today", "due_overdue"],
+              triggerKinds: uncoveredTriggers,
             },
           }),
           signal: abortController.signal,
@@ -1406,7 +1424,7 @@ export function createAutomationStudioView(
       ...(when === "custom_field.changed" && triggerFieldId
         ? { triggerFieldId: triggerFieldId as CustomFieldId, triggerChangeKind }
         : {}),
-      ...(when === "due.approaching" ? { dueTriggerKind } : {}),
+      ...(when === "due.approaching" && dueTriggerKind ? { dueTriggerKind } : {}),
       ...(conditionsRoot ? { conditions: conditionsRoot } : {}),
       action:
         actionField === "customField" && actionCustomFieldId
@@ -3771,26 +3789,36 @@ export function createAutomationStudioView(
         "automation-trigger-due-kind",
         dueTriggerKind,
         [
+          { value: "", label: t("automation.due.all") },
           { value: "due_before_1h", label: t("automation.due.before1h") },
           { value: "due_today", label: t("automation.due.today") },
           { value: "due_overdue", label: t("automation.due.overdue") },
         ],
         (val) => {
-          dueTriggerKind = val as AutomationDueTriggerKind;
+          dueTriggerKind = val as AutomationDueTriggerKind | "";
           clearPreviewState();
           render();
         },
         !canManage || busy,
       );
       const dueSchedules = (studioOptions.schedules ?? []).filter(
-        (s) => s.kind === "due_reminder",
+        (s) => s.kind === "due_reminder" && s.enabled,
       );
-      const activeDue = dueSchedules.find(
-        (s) =>
-          s.enabled &&
-          Array.isArray(s.triggerKinds) &&
-          s.triggerKinds.includes(dueTriggerKind),
+      const coveredTriggers = getCoveredDueTriggerKinds();
+      const requiredTriggers: readonly AutomationDueTriggerKind[] = dueTriggerKind
+        ? [dueTriggerKind]
+        : ALL_DUE_TRIGGER_KINDS;
+      const missingTriggers = requiredTriggers.filter(
+        (tk) => !coveredTriggers.has(tk),
       );
+      const activeDue =
+        missingTriggers.length === 0
+          ? dueSchedules.find(
+              (s) =>
+                Array.isArray(s.triggerKinds) &&
+                s.triggerKinds.includes(requiredTriggers[0]!),
+            )
+          : undefined;
       const schedPanel = h(
         "div",
         {
@@ -4530,7 +4558,7 @@ export function createAutomationStudioView(
           revision: selectedRevision + 1,
           enabled: selectedEnabled,
           when,
-          ...(when === "due.approaching" ? { dueTriggerKind } : {}),
+          ...(when === "due.approaching" && dueTriggerKind ? { dueTriggerKind } : {}),
           ...(conditionsRoot ? { conditions: conditionsRoot } : {}),
           action:
             actionField === "customField"
