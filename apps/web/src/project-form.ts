@@ -194,6 +194,7 @@ export function renderNewProjectForm(
       cls: "prood-reuse-template-preview",
       attrs: { "data-testid": "new-project-template-preview", hidden: true },
     });
+    let currentBaseDate = opts.baseDate ?? "";
     const renderTemplatePreview = (tplId: ProjectTemplateId | "") => {
       const tpl = tplId ? projectTemplates.find((item) => item.id === tplId) : undefined;
       if (!tpl) {
@@ -207,12 +208,18 @@ export function renderNewProjectForm(
         id: "prood-new-project-base-date",
         type: "date",
         cls: "prood-input",
-        val: opts.baseDate ?? "",
+        val: currentBaseDate,
         disabled: opts.creating,
         attrs: { "data-new-project-base-date": true },
         on: {
-          change: () => opts.onBaseDateChange?.(baseDateInput.value),
-          input: () => opts.onBaseDateChange?.(baseDateInput.value),
+          change: () => {
+            currentBaseDate = baseDateInput.value;
+            opts.onBaseDateChange?.(currentBaseDate);
+          },
+          input: () => {
+            currentBaseDate = baseDateInput.value;
+            opts.onBaseDateChange?.(currentBaseDate);
+          },
         },
       });
       const metrics: Array<[string, number]> = [

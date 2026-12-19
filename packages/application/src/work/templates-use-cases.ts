@@ -2544,11 +2544,13 @@ export function createTemplateUseCases(
             };
 
             const flatOrdered: ProjectTemplateTaskSpec[] = [];
-            const keySet = new Set(
-              pendingTasks
-                .map((t) => t.templateTaskKey)
-                .filter((k): k is string => Boolean(k)),
-            );
+            const keySet = new Set<string>();
+            for (const t of pendingTasks) {
+              if (t.templateTaskKey) keySet.add(t.templateTaskKey);
+              for (const s of t.subtasks) {
+                if (s.templateTaskKey) keySet.add(s.templateTaskKey);
+              }
+            }
             const emittedKeys = new Set<string>();
             while (pendingTasks.length > 0) {
               let progressed = false;
@@ -2559,6 +2561,11 @@ export function createTemplateUseCases(
                   flatOrdered.push(candidate);
                   if (candidate.templateTaskKey) {
                     emittedKeys.add(candidate.templateTaskKey);
+                  }
+                  for (const s of candidate.subtasks) {
+                    if (s.templateTaskKey) {
+                      emittedKeys.add(s.templateTaskKey);
+                    }
                   }
                   pendingTasks.splice(i, 1);
                   i -= 1;

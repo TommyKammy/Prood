@@ -808,4 +808,76 @@ describe(`Phase 26 project templates & reuse contracts (${targetDb})`, () => {
     expect(fbTier.libraryFieldId).toBeNull();
     expect(fbTasks.data.tasks[0]!.customFields?.[fbTier.id]).toBeDefined();
   });
+
+  it("orders flat tasks after nested subtask parents regardless of payload array order", async () => {
+    const h = await setupHarness();
+    const tplRes = await h.work.createProjectTemplate(h.adminActor, h.workspaceId, {
+      name: "Mixed Nesting Order",
+      payload: {
+        kind: "general",
+        visibility: "workspace",
+        description: "",
+        color: null,
+        icon: null,
+        projectStatus: null,
+        statuses: [{ name: "To Do", category: "todo" }],
+        sections: [],
+        tasks: [
+          {
+            templateTaskKey: "grandchild",
+            parentTaskKey: "sub_1",
+            title: "Grandchild Task",
+            description: "",
+            sectionName: null,
+            statusName: "To Do",
+            statusCategory: "todo",
+            taskKind: "task",
+            progress: 0,
+            startOffsetDays: null,
+            dueOffsetDays: null,
+            subtasks: [],
+          },
+          {
+            templateTaskKey: "root_1",
+            title: "Outer Root",
+            description: "",
+            sectionName: null,
+            statusName: "To Do",
+            statusCategory: "todo",
+            taskKind: "task",
+            progress: 0,
+            startOffsetDays: null,
+            dueOffsetDays: null,
+            subtasks: [
+              {
+                templateTaskKey: "sub_1",
+                title: "Nested Subtask",
+                description: "",
+                taskKind: "task",
+                dueOffsetDays: null,
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(tplRes.ok).toBe(true);
+    if (!tplRes.ok) return;
+    const applied = await h.work.applyProjectTemplate(
+      h.adminActor,
+      h.workspaceId,
+      tplRes.data.template.id,
+      { name: "Applied Mixed Order" },
+    );
+    expect(applied.ok).toBe(true);
+    if (!applied.ok) return;
+    const list = await h.work.listProjectTasks(h.adminActor, applied.data.project.id, {
+      includeSubtasks: ["true"],
+    });
+    expect(list.ok).toBe(true);
+    if (!list.ok) return;
+    const nested = list.data.tasks.find((t) => t.title === "Nested Subtask")!;
+    const grandchild = list.data.tasks.find((t) => t.title === "Grandchild Task")!;
+    expect(grandchild.parentTaskId).toBe(nested.id);
+  });
 });

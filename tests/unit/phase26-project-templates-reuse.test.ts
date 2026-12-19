@@ -297,4 +297,75 @@ describe("Phase 26 domain project-reuse helpers", () => {
     expect(diff.dependenciesAdded).toBe(1);
     expect(diff.visibilityChanged).toBe(true);
   });
+
+  it("aligns estimateHours limit with tasks contract and rejects reversed subtask date ranges", () => {
+    const validHighEstimate = validateProjectTemplatePayload({
+      kind: "general",
+      visibility: "workspace",
+      description: "",
+      color: null,
+      icon: null,
+      projectStatus: null,
+      statuses: [{ name: "To Do", category: "todo" }],
+      sections: [],
+      tasks: [
+        {
+          title: "Large Estimate",
+          description: "",
+          sectionName: null,
+          statusName: "To Do",
+          statusCategory: "todo",
+          taskKind: "task",
+          progress: 0,
+          estimateHours: 100000,
+          startOffsetDays: 0,
+          dueOffsetDays: 2,
+          subtasks: [
+            {
+              title: "Valid sub",
+              description: "",
+              taskKind: "task",
+              startOffsetDays: 0,
+              dueOffsetDays: 1,
+            },
+          ],
+        },
+      ],
+    });
+    expect(validHighEstimate.ok).toBe(true);
+
+    const reversedSub = validateProjectTemplatePayload({
+      kind: "general",
+      visibility: "workspace",
+      description: "",
+      color: null,
+      icon: null,
+      projectStatus: null,
+      statuses: [{ name: "To Do", category: "todo" }],
+      sections: [],
+      tasks: [
+        {
+          title: "Parent",
+          description: "",
+          sectionName: null,
+          statusName: "To Do",
+          statusCategory: "todo",
+          taskKind: "task",
+          progress: 0,
+          startOffsetDays: 0,
+          dueOffsetDays: 5,
+          subtasks: [
+            {
+              title: "Reversed sub",
+              description: "",
+              taskKind: "task",
+              startOffsetDays: 5,
+              dueOffsetDays: 2,
+            },
+          ],
+        },
+      ],
+    });
+    expect(reversedSub.ok).toBe(false);
+  });
 });

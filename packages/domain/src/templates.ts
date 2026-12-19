@@ -393,6 +393,13 @@ function parseSubtaskSpecList(
     if (!startOffset.ok || !dueOffset.ok) {
       return { ok: false };
     }
+    if (
+      startOffset.value !== null &&
+      dueOffset.value !== null &&
+      startOffset.value > dueOffset.value
+    ) {
+      return { ok: false };
+    }
     let templateTaskKey: string | undefined;
     if (item.templateTaskKey !== undefined) {
       if (typeof item.templateTaskKey !== "string" || !item.templateTaskKey.trim() || item.templateTaskKey.length > 80) {
@@ -792,7 +799,13 @@ export function validateProjectTemplatePayload(
       if (taskRaw.estimateHours !== undefined) {
         if (taskRaw.estimateHours === null) {
           estimateHours = null;
-        } else if (typeof taskRaw.estimateHours === "number" && Number.isFinite(taskRaw.estimateHours) && taskRaw.estimateHours >= 0 && taskRaw.estimateHours <= 10000) {
+        } else if (
+          typeof taskRaw.estimateHours === "number" &&
+          Number.isFinite(taskRaw.estimateHours) &&
+          taskRaw.estimateHours >= 0 &&
+          taskRaw.estimateHours <= 100000 &&
+          Number(taskRaw.estimateHours.toFixed(2)) === taskRaw.estimateHours
+        ) {
           estimateHours = taskRaw.estimateHours;
         } else {
           return { ok: false };
