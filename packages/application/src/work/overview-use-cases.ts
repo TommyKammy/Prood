@@ -191,46 +191,97 @@ export function createOverviewUseCases(runtime: WorkRuntime) {
     return taskAggregate.allowed;
   }
 
-  async function canActorReadNote(
+  type PreloadedProjectContext = NonNullable<
+    Awaited<ReturnType<typeof resolveActorProjectContext>>
+  >["preloadedContext"];
+
+  type CachedProjectAuthz =
+    | {
+        project: ProjectRecord;
+        readable: true;
+        preloadedContext: PreloadedProjectContext;
+      }
+    | {
+        project: ProjectRecord;
+        readable: false;
+        preloadedContext: null;
+      };
+
+  async function resolveProjectAuthzCached(
     repos: TransactionRepositories,
     actor: AuditActorContext,
-    note: NoteRecord,
     workspaceId: ProjectRecord["workspaceId"],
-    projectCache: Map<ProjectId, { project: ProjectRecord; readable: boolean; preloadedContext: NonNullable<Awaited<ReturnType<typeof resolveActorProjectContext>>>["preloadedContext"] } | null>,
-  ): Promise<boolean> {
-    if (note.deletedAt !== null || note.workspaceId !== workspaceId) return false;
-    if (note.projectId === null) {
-      return true;
-    }
-    let cached = projectCache.get(note.projectId);
+    pid: ProjectId,
+    projectCache: Map<ProjectId, CachedProjectAuthz | null>,
+  ): Promise<CachedProjectAuthz | null> {
+    let cached = projectCache.get(pid);
     if (cached === undefined) {
-      const targetProject = await repos.projects.findByIdIncludingLifecycle(note.projectId);
-      if (!targetProject || targetProject.deletedAt !== null || targetProject.workspaceId !== workspaceId) {
+      const target = await repos.projects.findByIdIncludingLifecycle(pid);
+      if (!target || target.deletedAt !== null || target.workspaceId !== workspaceId) {
         cached = null;
       } else {
-        const ctx = await resolveActorProjectContext(repos, actor.userId, targetProject);
+        const ctx = await resolveActorProjectContext(repos, actor.userId, target);
         if (!ctx || !canReadProject(ctx.role)) {
-          cached = null;
+          cached = {
+            project: target,
+            readable: false,
+            preloadedContext: null,
+          };
         } else {
-          const readProj = await evaluateProjectAuthz(repos, actor, targetProject, {
+          const readProj = await evaluateProjectAuthz(repos, actor, target, {
             resourceType: "project",
-            resourceId: targetProject.id,
-            resourceVersion: targetProject.version,
+            resourceId: target.id,
+            resourceVersion: target.version,
             action: "read",
             legacyAllowed: true,
             preloadedContext: ctx.preloadedContext,
           });
-          cached = {
-            project: targetProject,
-            readable: readProj.allowed,
-            preloadedContext: ctx.preloadedContext,
-          };
+          cached = readProj.allowed
+            ? {
+                project: target,
+                readable: true,
+                preloadedContext: ctx.preloadedContext,
+              }
+            : {
+                project: target,
+                readable: false,
+                preloadedContext: null,
+              };
         }
       }
-      projectCache.set(note.projectId, cached);
+      projectCache.set(pid, cached);
     }
-    if (!cached || !cached.readable) return false;
-    return (
+    return cached;
+  }
+
+  async function classifyActorNoteAccess(
+    repos: TransactionRepositories,
+    actor: AuditActorContext,
+    note: NoteRecord | undefined,
+    workspaceId: ProjectRecord["workspaceId"],
+    projectCache: Map<ProjectId, CachedProjectAuthz | null>,
+    hasWorkspaceMembership: () => Promise<boolean>,
+  ): Promise<"readable" | "hidden" | "stale"> {
+    if (!note || note.deletedAt !== null || note.workspaceId !== workspaceId) {
+      return "stale";
+    }
+    if (note.projectId === null) {
+      return (await hasWorkspaceMembership()) ? "readable" : "hidden";
+    }
+    const cached = await resolveProjectAuthzCached(
+      repos,
+      actor,
+      workspaceId,
+      note.projectId,
+      projectCache,
+    );
+    if (!cached) {
+      return "stale";
+    }
+    if (cached.project.archivedAt !== null || !cached.readable) {
+      return "hidden";
+    }
+    const allowed = (
       await evaluateProjectAuthz(repos, actor, cached.project, {
         resourceType: "note",
         resourceId: note.id,
@@ -240,6 +291,7 @@ export function createOverviewUseCases(runtime: WorkRuntime) {
         preloadedContext: cached.preloadedContext,
       })
     ).allowed;
+    return allowed ? "readable" : "hidden";
   }
 
   async function buildOverviewInTx(
@@ -289,47 +341,25 @@ export function createOverviewUseCases(runtime: WorkRuntime) {
       })
     ).allowed;
 
-    const projectAuthzCache = new Map<
-      ProjectId,
-      {
-        project: ProjectRecord;
-        readable: boolean;
-        preloadedContext: NonNullable<Awaited<ReturnType<typeof resolveActorProjectContext>>>["preloadedContext"];
-      } | null
-    >([[project.id, { project, readable: true, preloadedContext }]]);
+    const projectAuthzCache = new Map<ProjectId, CachedProjectAuthz | null>([
+      [project.id, { project, readable: true, preloadedContext }],
+    ]);
 
-    const getProjectAuthz = async (pid: ProjectId) => {
-      let cached = projectAuthzCache.get(pid);
-      if (cached === undefined) {
-        const target = await repos.projects.findByIdIncludingLifecycle(pid);
-        if (!target || target.deletedAt !== null || target.workspaceId !== workspaceId) {
-          cached = null;
-        } else {
-          const ctx = await resolveActorProjectContext(repos, actor.userId, target);
-          if (!ctx || !canReadProject(ctx.role)) {
-            cached = null;
-          } else {
-            const readAllowed = (
-              await evaluateProjectAuthz(repos, actor, target, {
-                resourceType: "project",
-                resourceId: target.id,
-                resourceVersion: target.version,
-                action: "read",
-                legacyAllowed: true,
-                preloadedContext: ctx.preloadedContext,
-              })
-            ).allowed;
-            cached = {
-              project: target,
-              readable: readAllowed,
-              preloadedContext: ctx.preloadedContext,
-            };
-          }
-        }
-        projectAuthzCache.set(pid, cached);
+    const getProjectAuthz = (pid: ProjectId) =>
+      resolveProjectAuthzCached(repos, actor, workspaceId, pid, projectAuthzCache);
+
+    let wsMembershipPromise:
+      | ReturnType<typeof repos.memberships.findByWorkspaceAndUser>
+      | undefined;
+    const getWsMembership = () => {
+      if (wsMembershipPromise === undefined) {
+        wsMembershipPromise = actor.userId
+          ? repos.memberships.findByWorkspaceAndUser(workspaceId, actor.userId)
+          : Promise.resolve(null);
       }
-      return cached;
+      return wsMembershipPromise;
     };
+    const hasWorkspaceMembership = async () => (await getWsMembership()) !== null;
 
     if (canListTasks) {
       const [nativeTasks, placements] = await Promise.all([
@@ -574,14 +604,15 @@ export function createOverviewUseCases(runtime: WorkRuntime) {
       } else if (item.kind === "note" && item.noteId) {
         const note = noteById.get(item.noteId);
         if (!note) continue;
-        const canRead = await canActorReadNote(
+        const access = await classifyActorNoteAccess(
           repos,
           actor,
           note,
           workspaceId,
           projectAuthzCache,
+          hasWorkspaceMembership,
         );
-        if (!canRead) continue;
+        if (access !== "readable") continue;
         resources.push({
           id: item.id,
           kind: "note",
@@ -603,7 +634,14 @@ export function createOverviewUseCases(runtime: WorkRuntime) {
     const recentNotes: ProjectOverviewRecentNoteDto[] = [];
     for (const note of rawRecentNotes) {
       if (
-        await canActorReadNote(repos, actor, note, workspaceId, projectAuthzCache)
+        (await classifyActorNoteAccess(
+          repos,
+          actor,
+          note,
+          workspaceId,
+          projectAuthzCache,
+          hasWorkspaceMembership,
+        )) === "readable"
       ) {
         recentNotes.push({
           id: note.id,
@@ -617,9 +655,7 @@ export function createOverviewUseCases(runtime: WorkRuntime) {
     // 6. Related portfolios & authorized investment plans.
     const [allPortfolios, wsMembership] = await Promise.all([
       repos.portfolios.listPortfoliosByWorkspace(workspaceId),
-      actor.userId
-        ? repos.memberships.findByWorkspaceAndUser(workspaceId, actor.userId)
-        : Promise.resolve(null),
+      getWsMembership(),
     ]);
     const portfolioLinks =
       allPortfolios.length > 0
@@ -1129,14 +1165,20 @@ export function createOverviewUseCases(runtime: WorkRuntime) {
           return fail(409, "CONFLICT", "error.projectArchived");
         }
 
-        const projectAuthzCache = new Map<
-          ProjectId,
-          {
-            project: ProjectRecord;
-            readable: boolean;
-            preloadedContext: typeof ctx.preloadedContext;
-          } | null
-        >([[project.id, { project, readable: true, preloadedContext: ctx.preloadedContext }]]);
+        const projectAuthzCache = new Map<ProjectId, CachedProjectAuthz | null>([
+          [project.id, { project, readable: true, preloadedContext: ctx.preloadedContext }],
+        ]);
+        let wsMembershipPromise:
+          | ReturnType<typeof repos.memberships.findByWorkspaceAndUser>
+          | undefined;
+        const hasWorkspaceMembership = async () => {
+          if (wsMembershipPromise === undefined) {
+            wsMembershipPromise = actor.userId
+              ? repos.memberships.findByWorkspaceAndUser(project.workspaceId, actor.userId)
+              : Promise.resolve(null);
+          }
+          return (await wsMembershipPromise) !== null;
+        };
 
         const existingOverview = await repos.projects.readOverview(projectId);
         const hiddenPreservedResources: ProjectOverviewResourceRecord[] = [];
@@ -1157,16 +1199,15 @@ export function createOverviewUseCases(runtime: WorkRuntime) {
           for (const storedRes of existingOverview.content.resources) {
             if (storedRes.kind !== "note" || !storedRes.noteId) continue;
             const note = existingNoteById.get(storedRes.noteId);
-            const readable = note
-              ? await canActorReadNote(
-                  repos,
-                  actor,
-                  note,
-                  project.workspaceId,
-                  projectAuthzCache,
-                )
-              : false;
-            if (!readable) {
+            const access = await classifyActorNoteAccess(
+              repos,
+              actor,
+              note,
+              project.workspaceId,
+              projectAuthzCache,
+              hasWorkspaceMembership,
+            );
+            if (access === "hidden") {
               hiddenPreservedResources.push(storedRes);
               hiddenResourceIds.add(storedRes.id);
             }
@@ -1217,13 +1258,14 @@ export function createOverviewUseCases(runtime: WorkRuntime) {
             const note = await repos.notes.findById(item.noteId as NoteId);
             if (
               !note ||
-              !(await canActorReadNote(
+              (await classifyActorNoteAccess(
                 repos,
                 actor,
                 note,
                 project.workspaceId,
                 projectAuthzCache,
-              ))
+                hasWorkspaceMembership,
+              )) !== "readable"
             ) {
               return fail(404, "NOT_FOUND", "error.notFound");
             }

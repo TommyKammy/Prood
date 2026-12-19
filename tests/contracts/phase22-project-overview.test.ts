@@ -10,6 +10,7 @@ import {
 import type { DbDriverKind, ProjectOverviewResponse } from "@prood/contracts";
 import {
   compareInvestments,
+  MAX_OVERVIEW_RESOURCES,
   newInvestmentPlan,
   type AuditActorContext,
   type UserId,
@@ -534,5 +535,176 @@ describe("Phase 22 project overview contracts", () => {
     expect(afterArchive.data.overview.metrics.totalTasks).toBe(0);
     expect(afterArchive.data.overview.milestones.some((m) => m.id === placedTask.data.task.id)).toBe(false);
     expect(afterArchive.data.overview.risks.some((r) => r.taskId === placedTask.data.task.id)).toBe(false);
+  });
+
+  it("releases resource slots for deleted notes instead of preserving them forever", async () => {
+    const h = await setupHarness();
+    const deletedNoteId = h.idGenerator.next("not");
+    await h.db.uow.run(async (repos) => {
+      await repos.notes.create({
+        id: deletedNoteId,
+        workspaceId: h.workspaceId,
+        projectId: h.project.id,
+        title: "Temp Note",
+        icon: null,
+        docJson: JSON.stringify({ type: "doc", content: [] }),
+        searchText: "temp",
+        createdBy: h.adminId,
+        createdAt: h.nowIso,
+      });
+    });
+
+    const initialLinks = Array.from({ length: MAX_OVERVIEW_RESOURCES - 1 }, (_, i) => ({
+      id: `lnk_${i}`,
+      kind: "link" as const,
+      title: `Link ${i}`,
+      url: `https://example.com/${i}`,
+      description: "",
+    }));
+    const saved = await h.work.updateProjectOverview(h.admin, h.project.id, {
+      expectedRevision: 0,
+      startDate: null,
+      dueDate: null,
+      goals: [],
+      successCriteria: [],
+      resources: [
+        ...initialLinks,
+        { id: "rn_del", kind: "note", title: "Temp Note", noteId: deletedNoteId, description: "" },
+      ],
+    });
+    expect(saved.ok).toBe(true);
+    if (!saved.ok) return;
+
+    await h.db.uow.run(async (repos) => {
+      await repos.notes.softDelete({
+        id: deletedNoteId,
+        updatedBy: h.adminId,
+        deletedAt: h.nowIso,
+      });
+    });
+
+    const afterDelete = await h.work.getProjectOverview(h.admin, h.project.id);
+    expect(afterDelete.ok).toBe(true);
+    if (!afterDelete.ok) return;
+    expect(afterDelete.data.overview.resources).toHaveLength(MAX_OVERVIEW_RESOURCES - 1);
+    expect(afterDelete.data.overview.resources.some((r) => r.noteId === deletedNoteId)).toBe(false);
+
+    // Replacing the freed slot up to MAX_OVERVIEW_RESOURCES must succeed and drop the stale deleted note.
+    const nextSave = await h.work.updateProjectOverview(h.admin, h.project.id, {
+      expectedRevision: afterDelete.data.overview.revision,
+      startDate: null,
+      dueDate: null,
+      goals: [],
+      successCriteria: [],
+      resources: [
+        ...initialLinks,
+        {
+          id: "rn_replacement",
+          kind: "link",
+          title: "Replacement Link",
+          url: "https://example.com/replacement",
+          description: "",
+        },
+      ],
+    });
+    expect(nextSave.ok).toBe(true);
+    if (!nextSave.ok) return;
+    expect(nextSave.data.overview.resources).toHaveLength(MAX_OVERVIEW_RESOURCES);
+
+    const rawOverview = await h.db.uow.run((repos) => repos.projects.readOverview(h.project.id));
+    expect(rawOverview?.content.resources).toHaveLength(MAX_OVERVIEW_RESOURCES);
+    expect(rawOverview?.content.resources.some((r) => r.noteId === deletedNoteId)).toBe(false);
+  });
+
+  it("hides linked notes from archived source projects and restores them on unarchive", async () => {
+    const h = await setupHarness();
+    const srcRes = await h.work.createProject(h.admin, h.workspaceId, {
+      name: "Archived Notes Source",
+      visibility: "workspace",
+    });
+    if (!srcRes.ok) throw new Error("source project creation failed");
+    const srcProject = srcRes.data.project;
+
+    const note1Id = h.idGenerator.next("not");
+    const note2Id = h.idGenerator.next("not");
+    await h.db.uow.run(async (repos) => {
+      for (const [id, title] of [
+        [note1Id, "Linked Note"],
+        [note2Id, "Unlinked Note"],
+      ] as const) {
+        await repos.notes.create({
+          id,
+          workspaceId: h.workspaceId,
+          projectId: srcProject.id,
+          title,
+          icon: null,
+          docJson: JSON.stringify({ type: "doc", content: [] }),
+          searchText: title.toLowerCase(),
+          createdBy: h.adminId,
+          createdAt: h.nowIso,
+        });
+      }
+    });
+
+    const linked = await h.work.updateProjectOverview(h.admin, h.project.id, {
+      expectedRevision: 0,
+      startDate: null,
+      dueDate: null,
+      goals: [],
+      successCriteria: [],
+      resources: [
+        { id: "rn_src1", kind: "note", title: "Linked Note", noteId: note1Id, description: "" },
+      ],
+    });
+    expect(linked.ok).toBe(true);
+    if (!linked.ok) return;
+    expect(linked.data.overview.resources.some((r) => r.noteId === note1Id)).toBe(true);
+
+    const archived = await h.work.archiveProject(h.admin, srcProject.id, {
+      expectedVersion: srcProject.version,
+    });
+    expect(archived.ok).toBe(true);
+    if (!archived.ok) return;
+
+    const whileArchived = await h.work.getProjectOverview(h.admin, h.project.id);
+    expect(whileArchived.ok).toBe(true);
+    if (!whileArchived.ok) return;
+    expect(whileArchived.data.overview.resources).toEqual([]);
+
+    // Cannot newly link a note from an archived source project.
+    const linkArchived = await h.work.updateProjectOverview(h.admin, h.project.id, {
+      expectedRevision: whileArchived.data.overview.revision,
+      startDate: null,
+      dueDate: null,
+      goals: [],
+      successCriteria: [],
+      resources: [
+        { id: "rn_src2", kind: "note", title: "Unlinked Note", noteId: note2Id, description: "" },
+      ],
+    });
+    expect(linkArchived.ok).toBe(false);
+    if (!linkArchived.ok) expect(linkArchived.status).toBe(404);
+
+    // Unrelated edit while source project is archived must preserve the hidden link.
+    const unrelatedEdit = await h.work.updateProjectOverview(h.admin, h.project.id, {
+      expectedRevision: whileArchived.data.overview.revision,
+      startDate: null,
+      dueDate: null,
+      goals: [{ id: "g_arch", title: "Unrelated Goal", detail: "", achieved: false }],
+      successCriteria: [],
+      resources: [],
+    });
+    expect(unrelatedEdit.ok).toBe(true);
+
+    const restored = await h.work.restoreProject(h.admin, srcProject.id, {
+      expectedVersion: archived.data.project.version,
+    });
+    expect(restored.ok).toBe(true);
+
+    const afterRestore = await h.work.getProjectOverview(h.admin, h.project.id);
+    expect(afterRestore.ok).toBe(true);
+    if (!afterRestore.ok) return;
+    expect(afterRestore.data.overview.goals.some((g) => g.id === "g_arch")).toBe(true);
+    expect(afterRestore.data.overview.resources.some((r) => r.noteId === note1Id)).toBe(true);
   });
 });
