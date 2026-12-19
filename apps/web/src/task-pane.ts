@@ -807,6 +807,7 @@ export class TaskPaneController {
     this.attachmentsReady = this.attachmentsSection.load();
     this.fieldsReady = this.customFieldsSection.load();
     void this.recurrenceSection.load();
+    void this.automationSection.load();
     void this.dependenciesSection.load();
     void this.devFlowSection.load();
     this.ensureCyclesLoaded();

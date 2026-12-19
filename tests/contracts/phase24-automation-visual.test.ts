@@ -509,5 +509,90 @@ describe("Phase 24 automation visual contracts (UX-168..178)", () => {
       expect(simRes.data.status).toBe("skipped");
       expect(simRes.data.reason).toBe("no_due_date");
     }
+
+    // Two move_section actions on an unsectioned parent + child must preserve null original section on undo (Codex P2 4987891375)
+    const unsecParent = await h.work.createTask(h.admin, h.project.id, {
+      title: "Unsectioned Parent",
+      statusId: todo.id,
+      sectionId: null,
+    });
+    if (!unsecParent.ok) throw new Error("unsecParent failed");
+    const unsecChild = await h.work.createTask(h.admin, h.project.id, {
+      title: "Unsectioned Child",
+      parentTaskId: unsecParent.data.task.id,
+      statusId: todo.id,
+      sectionId: null,
+    });
+    if (!unsecChild.ok) throw new Error("unsecChild failed");
+
+    const doubleMoveDef = {
+      when: "manual" as const,
+      apply: true,
+      reversible: true,
+      action: { field: "statusId" as const, value: done.id },
+      extraActions: [
+        { type: "move_section" as const, sectionId: h.secA.id },
+        { type: "move_section" as const, sectionId: h.secB.id },
+      ],
+    };
+    const dmPrev = await h.work.manageAutomation(h.admin, h.project.id, "double-move", {
+      op: "preview",
+      revision: 0,
+      delegate: h.adminId,
+      definition: doubleMoveDef,
+    });
+    expect(dmPrev.ok).toBe(true);
+    if (!dmPrev.ok) return;
+    const dmPub = await h.work.manageAutomation(h.admin, h.project.id, "double-move", {
+      op: "publish",
+      revision: 0,
+      delegate: h.adminId,
+      definition: doubleMoveDef,
+    });
+    expect(dmPub.ok).toBe(true);
+    const dmRun = await h.work.manualAutomation(
+      h.admin,
+      h.project.id,
+      "double-move",
+      unsecParent.data.task.id,
+    );
+    expect(dmRun.ok).toBe(true);
+    if (!dmRun.ok) return;
+    await h.drainDeliveries();
+
+    const childAfterDoubleMove = await h.work.getTask(h.admin, unsecChild.data.task.id);
+    expect(childAfterDoubleMove.ok).toBe(true);
+    if (childAfterDoubleMove.ok) {
+      expect(childAfterDoubleMove.data.task.sectionId).toBe(h.secB.id);
+    }
+
+    const dmHist = await h.work.automationHistory(
+      h.admin,
+      h.project.id,
+      unsecParent.data.task.id,
+    );
+    expect(dmHist.ok).toBe(true);
+    if (!dmHist.ok) return;
+    const dmApplied = dmHist.data.entries.find(
+      (e) => e.rule === "double-move" && e.event === "automation.applied",
+    );
+    expect(dmApplied?.actions).toContain("undo");
+    const dmUndo = await h.work.decideAutomation(
+      h.admin,
+      h.project.id,
+      "double-move",
+      dmApplied!.run!,
+      "undo",
+    );
+    expect(dmUndo.ok).toBe(true);
+
+    const parentAfterUndo = await h.work.getTask(h.admin, unsecParent.data.task.id);
+    const childAfterUndo = await h.work.getTask(h.admin, unsecChild.data.task.id);
+    expect(parentAfterUndo.ok).toBe(true);
+    expect(childAfterUndo.ok).toBe(true);
+    if (parentAfterUndo.ok && childAfterUndo.ok) {
+      expect(parentAfterUndo.data.task.sectionId).toBeNull();
+      expect(childAfterUndo.data.task.sectionId).toBeNull();
+    }
   });
 });

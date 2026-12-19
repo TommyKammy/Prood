@@ -102,6 +102,31 @@ describe("Phase 24 automation visual domain helpers (UX-168..178)", () => {
       ],
     );
     expect(cycle.some((w) => w.kind === "cycle" && w.severity === "error")).toBe(true);
+
+    // 16-rule clique must remain bounded and fast (Codex P2 4987891379)
+    const cliqueOthers = Array.from({ length: 15 }, (_, i) => ({
+      rule: `status_rule_${String(i).padStart(2, "0")}`,
+      revision: 1,
+      enabled: true,
+      when: "status.changed" as const,
+      action: { field: "statusId" as const, value: STS_DONE },
+    }));
+    const t0 = performance.now();
+    const cliqueWarnings = analyzeAutomationRuleConflicts(
+      {
+        rule: "status_candidate",
+        revision: 1,
+        enabled: true,
+        when: "status.changed",
+        action: { field: "statusId", value: STS_TODO },
+      },
+      cliqueOthers,
+    );
+    const elapsedMs = performance.now() - t0;
+    const cycleWarnings = cliqueWarnings.filter((w) => w.kind === "cycle");
+    expect(cycleWarnings.length).toBeGreaterThan(0);
+    expect(cycleWarnings.length).toBeLessThanOrEqual(10);
+    expect(elapsedMs).toBeLessThan(500);
   });
 
   it("resolves all 6 templates and reports unresolved refs when project lacks fields (UX-170)", () => {

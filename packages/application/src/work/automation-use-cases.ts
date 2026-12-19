@@ -1101,7 +1101,10 @@ export function createAutomationUseCases(
         const lockedRows = await repos.tasks.lockByIdsForUpdate(idsToLock);
         const lockedById = new Map(lockedRows.map((row) => [row.id, row]));
         const beforeDescSection = new Map<TaskPublicId, SectionId | null>(
-          descendants.map((ch) => [ch.id, lockedById.get(ch.id)?.sectionId ?? ch.sectionId]),
+          descendants.map((ch) => [
+            ch.id,
+            lockedById.has(ch.id) ? lockedById.get(ch.id)!.sectionId : ch.sectionId,
+          ]),
         );
         const updated = await repos.tasks.update(currentTask.id, {
           sectionId: action.sectionId,
@@ -1158,10 +1161,11 @@ export function createAutomationUseCases(
             ]),
           );
           for (const moved of movedDescendants) {
+            const existing = prevTracked.get(moved.taskId);
             const origBefore =
-              prevTracked.get(moved.taskId)?.before ??
-              beforeDescSection.get(moved.taskId) ??
-              null;
+              existing !== undefined
+                ? existing.before
+                : (beforeDescSection.get(moved.taskId) ?? null);
             prevTracked.set(moved.taskId, {
               taskId: moved.taskId,
               before: origBefore,

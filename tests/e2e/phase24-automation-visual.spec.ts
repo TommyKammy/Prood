@@ -103,9 +103,16 @@ test("uses template gallery, keyboard-reordered cards, dry-run diff, pause/resum
   await page.setViewportSize({ width: 375, height: 812 });
   await expect(page.locator('[data-testid="automation-studio"]')).toBeVisible();
 
-  // UX-177: Open task pane and verify automation history section renders
+  // UX-177: Open task pane and verify automation history loads on first open (Codex P2 4987891370)
   await page.setViewportSize({ width: 1280, height: 800 });
+  const historyResPromise = page.waitForResponse(
+    (res) =>
+      res.url().includes(`/api/v1/projects/${project.id}/automation/_`) &&
+      res.request().method() === "POST" &&
+      (res.request().postData() ?? "").includes('"op":"history"'),
+  );
   await page.goto(`/?workspace=${workspaceId}&project=${project.id}&view=list&task=${task.id}`);
+  await historyResPromise;
   await page.locator('[data-testid="task-pane-automation"]').waitFor();
   await page.click('[data-testid="task-pane-automation"] summary');
   await expect(page.locator('[data-testid="task-pane-automation-studio-link"]')).toBeVisible();

@@ -319,27 +319,60 @@ export function analyzeAutomationRuleConflicts(
 
   const start = candidate.rule;
   const maxDepth = MAX_AUTOMATION_CASCADE_DEPTH + 1;
-  const dfs = (current: string, path: string[]) => {
-    if (path.length > maxDepth) return;
-    const nextNodes = edges.get(current) ?? [];
-    for (const nxt of nextNodes) {
-      if (nxt === start && path.length >= 2) {
-        const cyclePath = [...path, start];
-        addWarning({
-          kind: "cycle",
-          severity: "error",
-          rules: [...new Set(path)].sort(),
-          cyclePath,
-          target: triggerTargetForRule(byName.get(start)!) ?? undefined,
-          messageKey: "automation.conflict.cycle",
-        });
-        continue;
+  const MAX_CYCLE_WARNINGS = 10;
+  const reverseEdges = new Map<string, string[]>();
+  for (const [src, targets] of edges) {
+    for (const dst of targets) {
+      let preds = reverseEdges.get(dst);
+      if (!preds) {
+        preds = [];
+        reverseEdges.set(dst, preds);
       }
-      if (path.includes(nxt)) continue;
-      dfs(nxt, [...path, nxt]);
+      preds.push(src);
     }
-  };
-  dfs(start, [start]);
+  }
+  for (const preds of reverseEdges.values()) {
+    preds.sort();
+  }
+  const distToStart = new Map<string, number>([[start, 0]]);
+  const nextHopToStart = new Map<string, string>();
+  const revQueue: string[] = [start];
+  for (let head = 0; head < revQueue.length; head++) {
+    const curr = revQueue[head]!;
+    const dist = distToStart.get(curr)!;
+    if (dist >= maxDepth - 1) continue;
+    for (const prev of reverseEdges.get(curr) ?? []) {
+      if (distToStart.has(prev)) continue;
+      distToStart.set(prev, dist + 1);
+      nextHopToStart.set(prev, curr);
+      revQueue.push(prev);
+    }
+  }
+  let cycleWarnings = 0;
+  for (const nxt of edges.get(start) ?? []) {
+    if (cycleWarnings >= MAX_CYCLE_WARNINGS) break;
+    const dist = distToStart.get(nxt);
+    if (dist === undefined || 1 + dist > maxDepth) continue;
+    const path: string[] = [start];
+    let cur: string | undefined = nxt;
+    while (cur !== undefined && cur !== start) {
+      path.push(cur);
+      cur = nextHopToStart.get(cur);
+    }
+    const cyclePath = [...path, start];
+    const beforeCount = warnings.length;
+    addWarning({
+      kind: "cycle",
+      severity: "error",
+      rules: [...new Set(path)].sort(),
+      cyclePath,
+      target: triggerTargetForRule(byName.get(start)!) ?? undefined,
+      messageKey: "automation.conflict.cycle",
+    });
+    if (warnings.length > beforeCount) {
+      cycleWarnings += 1;
+    }
+  }
 
   return warnings;
 }
