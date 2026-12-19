@@ -23,6 +23,11 @@ export const CSV_EXPORT_COLUMNS = [
   "created_at",
 ] as const;
 
+export interface CsvExportExtraColumn {
+  key: string;
+  header: string;
+}
+
 export interface CsvExportTaskRow {
   issueKey: string | null;
   title: string;
@@ -36,6 +41,7 @@ export interface CsvExportTaskRow {
   dueOn: string | null;
   completedAt: string | null;
   createdAt: string;
+  customFields?: Readonly<Record<string, string>>;
 }
 
 export interface ParsedCsvImportTaskRow {
@@ -94,25 +100,34 @@ export function formatCsvCell(value: string | number | null | undefined): string
 /**
  * Serializes exported task rows into RFC 4180 CSV with CRLF line endings.
  */
-export function serializeTasksCsv(rows: readonly CsvExportTaskRow[]): string {
-  const lines: string[] = [CSV_EXPORT_COLUMNS.join(",")];
+export function serializeTasksCsv(
+  rows: readonly CsvExportTaskRow[],
+  extraColumns: readonly CsvExportExtraColumn[] = [],
+): string {
+  const headerCells = [
+    ...CSV_EXPORT_COLUMNS,
+    ...extraColumns.map((col) => formatCsvCell(col.header)),
+  ];
+  const lines: string[] = [headerCells.join(",")];
   for (const row of rows) {
-    lines.push(
-      [
-        formatCsvCell(row.issueKey ?? ""),
-        formatCsvCell(row.title),
-        formatCsvCell(row.description),
-        formatCsvCell(row.status),
-        formatCsvCell(row.section),
-        formatCsvCell(row.taskKind),
-        formatCsvCell(row.progress),
-        formatCsvCell(row.assignee),
-        formatCsvCell(row.startOn ?? ""),
-        formatCsvCell(row.dueOn ?? ""),
-        formatCsvCell(row.completedAt ?? ""),
-        formatCsvCell(row.createdAt),
-      ].join(","),
-    );
+    const cells = [
+      formatCsvCell(row.issueKey ?? ""),
+      formatCsvCell(row.title),
+      formatCsvCell(row.description),
+      formatCsvCell(row.status),
+      formatCsvCell(row.section),
+      formatCsvCell(row.taskKind),
+      formatCsvCell(row.progress),
+      formatCsvCell(row.assignee),
+      formatCsvCell(row.startOn ?? ""),
+      formatCsvCell(row.dueOn ?? ""),
+      formatCsvCell(row.completedAt ?? ""),
+      formatCsvCell(row.createdAt),
+    ];
+    for (const col of extraColumns) {
+      cells.push(formatCsvCell(row.customFields?.[col.key] ?? ""));
+    }
+    lines.push(cells.join(","));
   }
   return `${lines.join("\r\n")}\r\n`;
 }

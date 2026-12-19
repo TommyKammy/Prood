@@ -6,6 +6,8 @@ import type {
   TaskPlacementDto,
 } from "@prood/contracts";
 import {
+  aggregateNumericFieldValues,
+  formatCustomFieldNumber,
   type StatusId,
   type TaskKind,
   type TaskPublicId,
@@ -2010,6 +2012,132 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     bodies.push(tbody);
   }
 
+  const hasNumericCfColumn = columns.shown.some((c) => c.field.fieldType === "number");
+  let cfFooter: HTMLElement | null = null;
+  if (hasNumericCfColumn) {
+    type AggMode = "sum" | "avg" | "min" | "max";
+    const aggKey = `prood:list-cf-agg:${project.id}`;
+    let aggMode: AggMode = "sum";
+    try {
+      const saved = localStorage.getItem(aggKey);
+      if (saved === "sum" || saved === "avg" || saved === "min" || saved === "max") {
+        aggMode = saved;
+      }
+    } catch { /* optional */ }
+    const displayedTasks = (() => {
+      const seen = new Set<string>();
+      const out: TaskDto[] = [];
+      for (const task of tasks) {
+        if (!opts.filters?.includeSubtasks && task.parentTaskId !== null) continue;
+        if (seen.has(task.id)) continue;
+        seen.add(task.id);
+        out.push(task);
+      }
+      return out;
+    })();
+    const modeSelect = el(
+      "select",
+      {
+        cls: "prood-select prood-select-compact",
+        attrs: {
+          "data-testid": "list-cf-footer-mode",
+          "aria-label": t("list.cfFooter.mode"),
+        },
+      },
+      ...(["sum", "avg", "min", "max"] as const).map((m) =>
+        el("option", {
+          val: m,
+          selected: m === aggMode,
+          text: t(`list.cfFooter.${m}` as MessageKey),
+        }),
+      ),
+    );
+    const cellNodes = new Map<string, HTMLElement>();
+    const paintFooterValues = () => {
+      for (const col of columns.prefs.visible) {
+        const def = col.field;
+        if (!def || def.fieldType !== "number") continue;
+        const cell = cellNodes.get(def.id);
+        if (!cell) continue;
+        const agg = aggregateNumericFieldValues(
+          displayedTasks.map((task) => {
+            const v = task.customFields?.[def.id];
+            return typeof v === "number" ? v : null;
+          }),
+        );
+        const val =
+          agg.populatedCount === 0
+            ? null
+            : aggMode === "sum"
+              ? agg.sum
+              : aggMode === "avg"
+                ? agg.avg
+                : aggMode === "min"
+                  ? agg.min
+                  : agg.max;
+        const formatted = val === null ? "—" : formatCustomFieldNumber(val, def.unit);
+        cell.replaceChildren(
+          el("strong", {
+            cls: "prood-list-cf-footer-val",
+            attrs: { "data-list-cf-agg": def.id },
+            text: formatted,
+          }),
+          el("span", {
+            cls: "prood-muted prood-list-cf-footer-meta",
+            attrs: {
+              title: `${t("list.cfFooter.scope", { populated: agg.populatedCount, total: agg.totalCount })} · ${t("list.cfFooter.emptyCount", { empty: agg.emptyCount })}`,
+            },
+            text: `${agg.populatedCount}/${agg.totalCount}`,
+          }),
+        );
+      }
+    };
+    modeSelect.addEventListener("change", () => {
+      aggMode = modeSelect.value as AggMode;
+      try { localStorage.setItem(aggKey, aggMode); } catch { /* optional */ }
+      paintFooterValues();
+    });
+    const footerCells: HTMLElement[] = [
+      el("th", { cls: "prood-col-select", attrs: { scope: "row", "aria-label": t("list.cfFooter.caption") } }),
+    ];
+    let placedModeSelect = false;
+    for (const col of columns.prefs.visible) {
+      const def = col.field;
+      if (def && def.fieldType === "number") {
+        const td = el("td", {
+          cls: "prood-list-cf-footer-cell",
+          attrs: { "data-list-cf-footer-col": def.id },
+        });
+        cellNodes.set(def.id, td);
+        footerCells.push(td);
+      } else if (!placedModeSelect) {
+        placedModeSelect = true;
+        footerCells.push(
+          el(
+            "td",
+            { cls: "prood-list-cf-footer-label" },
+            el("span", { cls: "prood-muted", text: t("list.cfFooter.mode") }),
+            modeSelect,
+          ),
+        );
+      } else {
+        footerCells.push(el("td", { cls: "prood-list-cf-footer-spacer" }));
+      }
+    }
+    if (columns.available) {
+      footerCells.push(el("td", { cls: "prood-cf-end" }));
+    }
+    cfFooter = el(
+      "tfoot",
+      {
+        cls: "prood-list-cf-footer",
+        attrs: { "data-testid": "list-cf-footer" },
+      },
+      el("tr", {}, ...footerCells),
+    );
+    paintFooterValues();
+  }
+
   const linkedRows = layout.groupBy !== "section" && placements.length
     ? el("tbody", {}, ...placements.map(placementRow)) : null;
   const table = el(
@@ -2023,6 +2151,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     el("thead", {}, el("tr", {}, ...headCells)),
     ...bodies,
     linkedRows,
+    cfFooter,
   );
 
   sizeListTable(table, columns.prefs, columns.available);

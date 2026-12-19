@@ -1,10 +1,13 @@
 import type {
+  CustomFieldDefinitionDto,
   ProjectDto,
+  ProjectMemberDto,
   ProjectSectionDto,
   ProjectViewLayoutDto,
   TaskDto,
 } from "@prood/contracts";
 import type {
+  CustomFieldId,
   ProjectViewColumnId,
   ProjectViewGroupBy,
   ProjectViewSortBy,
@@ -31,6 +34,8 @@ const LIST_DATA_COLUMN_SET = new Set<string>(DEFAULT_LIST_DATA_COLUMNS);
 
 export interface NormalizedViewLayout {
   groupBy: ProjectViewGroupBy;
+  groupByFieldId?: CustomFieldId | null;
+  boardCardFields?: CustomFieldId[];
   subGroupBy: ProjectViewSubGroupBy;
   sortBy: ProjectViewSortBy;
   sortDir: ProjectViewSortDir;
@@ -47,6 +52,7 @@ export interface TaskViewGroup {
   section: ProjectSectionDto | null;
   label: string;
   tasks: TaskDto[];
+  optionColor?: string | null;
 }
 
 export function normalizeViewLayout(
@@ -55,6 +61,12 @@ export function normalizeViewLayout(
 ): NormalizedViewLayout {
   return {
     groupBy: layout?.groupBy ?? defaultGroupBy,
+    ...(layout?.groupByFieldId !== undefined
+      ? { groupByFieldId: layout.groupByFieldId }
+      : {}),
+    ...(layout?.boardCardFields
+      ? { boardCardFields: [...layout.boardCardFields] }
+      : {}),
     subGroupBy: layout?.subGroupBy ?? "none",
     sortBy: layout?.sortBy ?? "manual",
     sortDir: layout?.sortDir ?? "asc",
@@ -206,9 +218,140 @@ export function groupTasksForView(
   asOfDate?: string,
   workspaceTimezone?: string | null,
   unsectionedGroup?: ProjectSectionDto,
+  extra?: {
+    customFields?: readonly CustomFieldDefinitionDto[];
+    members?: readonly ProjectMemberDto[];
+  },
 ): TaskViewGroup[] {
   const { t } = i18n;
   const sorted = sortTasksForView(tasks, project, layout.sortBy, layout.sortDir);
+
+  if (layout.groupBy === "custom_field" && layout.groupByFieldId) {
+    const def = (extra?.customFields ?? []).find(
+      (f) => f.deletedAt === null && f.id === layout.groupByFieldId,
+    );
+    if (
+      def &&
+      (def.fieldType === "single_select" ||
+        def.fieldType === "multi_select" ||
+        def.fieldType === "boolean" ||
+        def.fieldType === "user")
+    ) {
+      const unsetLabel = t("board.cf.unset");
+      if (def.fieldType === "single_select") {
+        const activeOpts = def.options.filter((o) => !o.archived);
+        const optIds = new Set(activeOpts.map((o) => o.id));
+        const groups: TaskViewGroup[] = activeOpts.map((o) => ({
+          key: `cf:${o.id}`,
+          sectionId: null,
+          statusId: null,
+          section: null,
+          label: o.label,
+          optionColor: o.color ?? null,
+          tasks: sorted.filter((task) => task.customFields?.[def.id] === o.id),
+        }));
+        groups.push({
+          key: "cf:__unset__",
+          sectionId: null,
+          statusId: null,
+          section: null,
+          label: unsetLabel,
+          tasks: sorted.filter((task) => {
+            const v = task.customFields?.[def.id];
+            return typeof v !== "string" || !optIds.has(v as never);
+          }),
+        });
+        return layout.showEmptyGroups ? groups : groups.filter((g) => g.tasks.length > 0 || g.key === "cf:__unset__");
+      }
+      if (def.fieldType === "multi_select") {
+        const activeOpts = def.options.filter((o) => !o.archived);
+        const groups: TaskViewGroup[] = activeOpts.map((o) => ({
+          key: `cf:${o.id}`,
+          sectionId: null,
+          statusId: null,
+          section: null,
+          label: o.label,
+          optionColor: o.color ?? null,
+          tasks: sorted.filter((task) => {
+            const v = task.customFields?.[def.id];
+            return Array.isArray(v) && v.includes(o.id);
+          }),
+        }));
+        groups.push({
+          key: "cf:__unset__",
+          sectionId: null,
+          statusId: null,
+          section: null,
+          label: unsetLabel,
+          tasks: sorted.filter((task) => {
+            const v = task.customFields?.[def.id];
+            return !Array.isArray(v) || v.length === 0;
+          }),
+        });
+        return layout.showEmptyGroups ? groups : groups.filter((g) => g.tasks.length > 0 || g.key === "cf:__unset__");
+      }
+      if (def.fieldType === "boolean") {
+        const groups: TaskViewGroup[] = [
+          {
+            key: "cf:true",
+            sectionId: null,
+            statusId: null,
+            section: null,
+            label: t("board.cf.boolTrue"),
+            tasks: sorted.filter((task) => task.customFields?.[def.id] === true),
+          },
+          {
+            key: "cf:false",
+            sectionId: null,
+            statusId: null,
+            section: null,
+            label: t("board.cf.boolFalse"),
+            tasks: sorted.filter((task) => task.customFields?.[def.id] === false),
+          },
+          {
+            key: "cf:__unset__",
+            sectionId: null,
+            statusId: null,
+            section: null,
+            label: unsetLabel,
+            tasks: sorted.filter((task) => typeof task.customFields?.[def.id] !== "boolean"),
+          },
+        ];
+        return layout.showEmptyGroups ? groups : groups.filter((g) => g.tasks.length > 0 || g.key === "cf:__unset__");
+      }
+      // user field
+      const memberName = new Map(
+        (extra?.members ?? []).map((m) => [m.userId, m.displayName]),
+      );
+      const userIds = Array.from(
+        new Set(
+          sorted
+            .map((task) => task.customFields?.[def.id])
+            .filter((v): v is string => typeof v === "string" && v.length > 0),
+        ),
+      );
+      const groups: TaskViewGroup[] = userIds.map((uid) => ({
+        key: `cf:${uid}`,
+        sectionId: null,
+        statusId: null,
+        section: null,
+        label: memberName.get(uid as never) ?? uid,
+        tasks: sorted.filter((task) => task.customFields?.[def.id] === uid),
+      }));
+      groups.push({
+        key: "cf:__unset__",
+        sectionId: null,
+        statusId: null,
+        section: null,
+        label: unsetLabel,
+        tasks: sorted.filter((task) => {
+          const v = task.customFields?.[def.id];
+          return typeof v !== "string" || v.length === 0;
+        }),
+      });
+      return groups;
+    }
+  }
 
   if (layout.groupBy === "none") {
     return [

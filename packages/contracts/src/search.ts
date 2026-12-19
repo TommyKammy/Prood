@@ -1,4 +1,9 @@
-import type { NoteId, ProjectId, TaskPublicId } from "@prood/domain";
+import type {
+  CustomFieldSearchClause,
+  NoteId,
+  ProjectId,
+  TaskPublicId,
+} from "@prood/domain";
 import type { CONTRACT_VERSION } from "./index.js";
 
 export type WorkspaceSearchEntityType = "task" | "note" | "project";
@@ -46,4 +51,5 @@ export interface WorkspaceSearchQuery {
   assignee?: string;
   completion?: string;
   due?: string;
+  cfFilters?: CustomFieldSearchClause[];
 }

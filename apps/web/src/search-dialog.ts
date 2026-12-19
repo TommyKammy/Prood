@@ -1,13 +1,40 @@
 import type {
+  CustomFieldDefinitionDto,
   ProjectDto,
   TaskSearchItemDto,
+  WorkspaceCustomFieldDto,
   WorkspaceSearchEntityType,
   WorkspaceSearchItemDto,
   WorkspaceSearchMatchField,
 } from "@prood/contracts";
-import { TASK_DUE_FILTERS } from "@prood/domain";
-import { loadProjectMembersCached } from "./task-api.js";
-import type { ProjectId, WorkspaceId } from "@prood/domain";
+import {
+  TASK_DUE_FILTERS,
+  type CustomFieldId,
+  type CustomFieldSearchClause,
+  type CustomFieldSearchOperator,
+  type CustomFieldType,
+  type ProjectId,
+  type WorkspaceCustomFieldId,
+  type WorkspaceId,
+} from "@prood/domain";
+
+const OPERATORS_BY_FIELD_TYPE: Record<
+  CustomFieldType,
+  readonly CustomFieldSearchOperator[]
+> = {
+  number: ["eq", "neq", "gt", "gte", "lt", "lte", "between", "is_empty", "is_not_empty"],
+  date: ["eq", "before", "after", "between", "is_empty", "is_not_empty"],
+  text: ["contains", "eq", "neq", "is_empty", "is_not_empty"],
+  single_select: ["eq", "neq", "is_empty", "is_not_empty"],
+  multi_select: ["contains_any", "contains_all", "is_empty", "is_not_empty"],
+  boolean: ["is_true", "is_false", "is_empty", "is_not_empty"],
+  user: ["eq", "neq", "is_empty", "is_not_empty"],
+};
+import {
+  listCustomFields,
+  listWorkspaceCustomFields,
+  loadProjectMembersCached,
+} from "./task-api.js";
 import { searchTasks, searchWorkspace } from "./api.js";
 import { createCopyControl } from "./clipboard.js";
 import { el } from "./dom.js";
@@ -85,9 +112,256 @@ export class SearchPaletteController {
   private nextOffset?: number;
   private restoreOpener?: () => void;
   private memberSeq = 0;
+  private cfLibrary: WorkspaceCustomFieldDto[] = [];
+  private cfProjectFields: CustomFieldDefinitionDto[] = [];
+  private cfClauses: CustomFieldSearchClause[] = [];
+  private cfBuilderEl = el("div", { cls: "prood-search-cf-builder", attrs: { "data-testid": "search-cf-builder" } });
+  private cfLoadSeq = 0;
 
   private get taskOnly() {
-    return !!(this.due.value || this.completion.value || this.assignee.value);
+    return !!(this.due.value || this.completion.value || this.assignee.value || this.cfClauses.length > 0);
+  }
+
+  private get availableSearchFields(): Array<{
+    key: string;
+    label: string;
+    fieldType: CustomFieldType;
+    libraryFieldId?: WorkspaceCustomFieldId;
+    fieldId?: CustomFieldId;
+    options: Array<{ id: string; label: string }>;
+  }> {
+    const items: Array<{
+      key: string;
+      label: string;
+      fieldType: CustomFieldType;
+      libraryFieldId?: WorkspaceCustomFieldId;
+      fieldId?: CustomFieldId;
+      options: Array<{ id: string; label: string }>;
+    }> = [];
+    for (const lf of this.cfLibrary) {
+      if (lf.deletedAt) continue;
+      items.push({
+        key: `lib:${lf.id}`,
+        label: lf.name,
+        fieldType: lf.fieldType,
+        libraryFieldId: lf.id,
+        options: lf.options.filter((o) => !o.archived).map((o) => ({ id: o.id, label: o.label })),
+      });
+    }
+    for (const pf of this.cfProjectFields) {
+      if (pf.deletedAt) continue;
+      items.push({
+        key: `prj:${pf.id}`,
+        label: pf.name,
+        fieldType: pf.fieldType,
+        fieldId: pf.id,
+        options: pf.options.filter((o) => !o.archived).map((o) => ({ id: o.id, label: o.label })),
+      });
+    }
+    return items;
+  }
+
+  private loadSearchFields() {
+    const seq = ++this.cfLoadSeq;
+    const { workspaceId } = this.callbacks.getContext();
+    const projectId = this.project.value;
+    if (!workspaceId) return;
+    void Promise.all([
+      listWorkspaceCustomFields(workspaceId),
+      projectId ? listCustomFields(projectId as ProjectId) : Promise.resolve(null),
+    ]).then(([libRes, prjRes]) => {
+      if (seq !== this.cfLoadSeq) return;
+      this.cfLibrary = libRes.ok ? libRes.data.fields : [];
+      this.cfProjectFields = prjRes && prjRes.ok ? prjRes.data.fields : [];
+      this.renderCfBuilder();
+    }).catch(() => {});
+  }
+
+  private renderCfBuilder() {
+    const { t } = this.callbacks.getContext().i18n;
+    const available = this.availableSearchFields;
+    const addBtn = el("button", {
+      type: "button",
+      cls: "prood-btn-secondary prood-btn-compact",
+      text: t("search.cf.addFilter"),
+      attrs: { "data-testid": "search-cf-add" },
+      disabled: available.length === 0,
+      on: {
+        click: () => {
+          const first = available[0];
+          if (!first) return;
+          const ops = OPERATORS_BY_FIELD_TYPE[first.fieldType];
+          this.cfClauses.push({
+            ...(first.libraryFieldId ? { libraryFieldId: first.libraryFieldId } : { fieldId: first.fieldId }),
+            operator: ops[0]!,
+          });
+          this.filter = "task";
+          this.syncLabels();
+          this.renderCfBuilder();
+          void this.executeSearch();
+        },
+      },
+    });
+    const rows = this.cfClauses.map((clause, idx) => {
+      const selectedKey = clause.libraryFieldId ? `lib:${clause.libraryFieldId}` : `prj:${clause.fieldId ?? ""}`;
+      const fieldMeta = available.find((f) => f.key === selectedKey) ?? available[0];
+      const fieldType: CustomFieldType = fieldMeta?.fieldType ?? "text";
+      const ops = OPERATORS_BY_FIELD_TYPE[fieldType];
+      const fieldSel = el(
+        "select",
+        {
+          cls: "prood-select prood-select-compact",
+          attrs: { "aria-label": t("search.cf.field"), "data-search-cf-field": idx },
+        },
+        ...available.map((f) =>
+          el("option", {
+            val: f.key,
+            selected: f.key === selectedKey,
+            text: `${f.label} (${f.libraryFieldId ? t("cf.scope.library") : t("cf.scope.project")})`,
+          }),
+        ),
+      );
+      fieldSel.onchange = () => {
+        const nextMeta = available.find((f) => f.key === fieldSel.value);
+        if (!nextMeta) return;
+        const nextOps = OPERATORS_BY_FIELD_TYPE[nextMeta.fieldType];
+        this.cfClauses[idx] = {
+          ...(nextMeta.libraryFieldId ? { libraryFieldId: nextMeta.libraryFieldId } : { fieldId: nextMeta.fieldId }),
+          operator: nextOps[0]!,
+        };
+        this.renderCfBuilder();
+        void this.executeSearch();
+      };
+      const opSel = el(
+        "select",
+        {
+          cls: "prood-select prood-select-compact",
+          attrs: { "aria-label": t("search.cf.operator"), "data-search-cf-op": idx },
+        },
+        ...ops.map((op) =>
+          el("option", {
+            val: op,
+            selected: op === clause.operator,
+            text: t(`search.cf.op.${op}` as MessageKey),
+          }),
+        ),
+      );
+      opSel.onchange = () => {
+        clause.operator = opSel.value as CustomFieldSearchOperator;
+        this.renderCfBuilder();
+        void this.executeSearch();
+      };
+      const noValueOp =
+        clause.operator === "is_empty" ||
+        clause.operator === "is_not_empty" ||
+        clause.operator === "is_true" ||
+        clause.operator === "is_false";
+      const inputs: HTMLElement[] = [];
+      if (!noValueOp) {
+        const isArrayOp =
+          clause.operator === "in" ||
+          clause.operator === "not_in" ||
+          clause.operator === "contains_any" ||
+          clause.operator === "contains_all";
+        if (fieldType === "single_select" || fieldType === "multi_select") {
+          const curOpt = isArrayOp
+            ? (clause.values?.[0] ?? "")
+            : (clause.value !== undefined ? String(clause.value) : "");
+          const optSel = el(
+            "select",
+            {
+              cls: "prood-select prood-select-compact",
+              attrs: { "aria-label": t("search.cf.value"), "data-search-cf-val": idx },
+            },
+            el("option", { val: "", text: "—" }),
+            ...(fieldMeta?.options ?? []).map((o) =>
+              el("option", { val: o.id, selected: curOpt === o.id, text: o.label }),
+            ),
+          );
+          optSel.onchange = () => {
+            if (isArrayOp) {
+              clause.values = optSel.value ? [optSel.value] : undefined;
+              delete clause.value;
+            } else {
+              clause.value = optSel.value || undefined;
+              delete clause.values;
+            }
+            void this.executeSearch();
+          };
+          inputs.push(optSel);
+        } else {
+          const inputType = fieldType === "number" ? "number" : fieldType === "date" ? "date" : "text";
+          const isBetween = clause.operator === "between";
+          const firstVal = isBetween ? clause.min : clause.value;
+          const valInput = el("input", {
+            type: inputType,
+            cls: "prood-input prood-input-compact",
+            val: firstVal !== undefined ? String(firstVal) : "",
+            placeholder: isBetween ? t("search.cf.min") : t("search.cf.value"),
+            attrs: { "aria-label": isBetween ? t("search.cf.min") : t("search.cf.value"), "data-search-cf-val": idx },
+          });
+          valInput.onchange = () => {
+            const parsed =
+              valInput.value === ""
+                ? undefined
+                : fieldType === "number"
+                  ? Number(valInput.value)
+                  : valInput.value;
+            if (isBetween) {
+              clause.min = parsed;
+              delete clause.value;
+            } else {
+              clause.value = parsed;
+              delete clause.min;
+              delete clause.max;
+            }
+            void this.executeSearch();
+          };
+          inputs.push(valInput);
+          if (isBetween) {
+            const val2Input = el("input", {
+              type: inputType,
+              cls: "prood-input prood-input-compact",
+              val: clause.max !== undefined ? String(clause.max) : "",
+              placeholder: t("search.cf.max"),
+              attrs: { "aria-label": t("search.cf.max"), "data-search-cf-val-to": idx },
+            });
+            val2Input.onchange = () => {
+              clause.max =
+                val2Input.value === ""
+                  ? undefined
+                  : fieldType === "number"
+                    ? Number(val2Input.value)
+                    : val2Input.value;
+              void this.executeSearch();
+            };
+            inputs.push(val2Input);
+          }
+        }
+      }
+      const removeBtn = el("button", {
+        type: "button",
+        cls: "prood-icon-btn",
+        text: "×",
+        attrs: { "aria-label": t("search.cf.remove"), "data-search-cf-remove": idx },
+        on: {
+          click: () => {
+            this.cfClauses.splice(idx, 1);
+            this.renderCfBuilder();
+            void this.executeSearch();
+          },
+        },
+      });
+      return el(
+        "div",
+        { cls: "prood-search-cf-row", attrs: { "data-testid": "search-cf-row" } },
+        fieldSel,
+        opSel,
+        ...inputs,
+        removeBtn,
+      );
+    });
+    this.cfBuilderEl.replaceChildren(...rows, addBtn);
   }
 
   // The palette can open before workspace projects arrive. Preserve the scoped
@@ -121,6 +395,7 @@ export class SearchPaletteController {
         if (input === this.project) {
           this.scopeCheckbox.checked = false;
           members(commonAssignee());
+          this.loadSearchFields();
         }
         if (this.taskOnly) this.filter = "task";
         this.syncLabels();
@@ -154,14 +429,17 @@ export class SearchPaletteController {
         option("incomplete", t("filter.completionIncomplete")), option("completed", t("filter.completionCompleted"))));
     this.syncProjects("");
     members();
+    this.loadSearchFields();
     this.scopeCheckbox.onchange = () => {
       this.project.value = this.scopeCheckbox.checked ? this.callbacks.getContext().activeProjectId ?? "" : "";
       members(commonAssignee());
+      this.loadSearchFields();
       void this.executeSearch();
     };
     const snapshot = () => ({
       query: this.searchInput.value.trim(), filter: this.filter, project: this.project.value,
       assignee: this.assignee.value, due: this.due.value, completion: this.completion.value,
+      ...(this.cfClauses.length > 0 ? { cfFilters: this.cfClauses.map((c) => ({ ...c })) } : {}),
     });
     const name = el("input", { cls: "prood-input", placeholder: t("search.saveName"),
       attrs: { "data-search-name": true, maxlength: 60, "aria-label": t("search.saveName") } });
@@ -192,6 +470,9 @@ export class SearchPaletteController {
           members(s.assignee);
           this.due.value = s.due;
           this.completion.value = s.completion;
+          this.cfClauses = Array.isArray(s.cfFilters) ? s.cfFilters.map((c) => ({ ...c })) : [];
+          this.loadSearchFields();
+          this.renderCfBuilder();
           this.details.open = true;
           this.syncLabels();
           void this.executeSearch();
@@ -212,6 +493,7 @@ export class SearchPaletteController {
       if (event.key === "Enter" && !isImeComposing(event)) { event.preventDefault(); save(); }
     };
     this.details.replaceChildren(el("summary", { text: t("search.details") }), fields,
+      this.cfBuilderEl,
       el("div", { cls: "prood-save-line" }, name, el("button", { cls: "prood-btn-secondary",
         text: t("action.save"), attrs: { title: t("personal.save"), "data-save-search": true }, on: { click: save } })),
       saved);
@@ -489,6 +771,9 @@ export class SearchPaletteController {
     this.activeIndex = -1;
     this.resultsList.replaceChildren();
     this.statusEl.textContent = "";
+    this.cfClauses = [];
+    this.cfLibrary = [];
+    this.cfProjectFields = [];
     this.syncLabels();
     if (this.element.open) {
       this.close();
@@ -556,10 +841,33 @@ export class SearchPaletteController {
     const types: WorkspaceSearchEntityType[] = this.filter === "all" ? ["task", "note", "project"] : [this.filter];
     const scoped = this.scopeCheckbox.checked;
     const projectId = ((scoped ? activeProjectId : this.project.value) || undefined) as ProjectId | undefined;
+    const activeCfFilters = this.cfClauses.filter((c) => {
+      if (
+        c.operator === "is_empty" ||
+        c.operator === "is_not_empty" ||
+        c.operator === "is_true" ||
+        c.operator === "is_false"
+      ) {
+        return true;
+      }
+      if (c.operator === "between") {
+        return c.min !== undefined && c.max !== undefined;
+      }
+      if (
+        c.operator === "in" ||
+        c.operator === "not_in" ||
+        c.operator === "contains_any" ||
+        c.operator === "contains_all"
+      ) {
+        return Array.isArray(c.values) && c.values.length > 0;
+      }
+      return c.value !== undefined && c.value !== "";
+    });
     const res = await searchWorkspace(workspaceId, {
       query, types, projectId: projectId || undefined,
       limit: offset ? 100 : 20, offset,
       assignee: this.assignee.value, due: this.due.value, completion: this.completion.value,
+      ...(activeCfFilters.length > 0 ? { cfFilters: activeCfFilters } : {}),
     });
     const latestCtx = this.callbacks.getContext();
     if (

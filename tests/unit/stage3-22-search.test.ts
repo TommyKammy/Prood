@@ -21,6 +21,7 @@ const apiMocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../../apps/web/src/api.js", () => ({
+  apiRequest: vi.fn(async () => ({ ok: true, data: { fields: [] } })),
   searchWorkspace: apiMocks.searchWorkspace,
   searchTasks: apiMocks.searchTasks,
 }));

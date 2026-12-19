@@ -17,9 +17,11 @@ import {
   parseTasksCsv,
   serializeTasksCsv,
   type AuditActorContext,
+  type CsvExportExtraColumn,
   type CsvExportId,
   type CsvExportTaskRow,
   type CsvImportRowError,
+  type CustomFieldValue,
   type WorkspaceId,
 } from "@prood/domain";
 import type { CsvExportJobRecord } from "../persistence.js";
@@ -420,10 +422,11 @@ export function createCsvUseCases(
         return fail(409, "CONFLICT", "error.conflict");
       }
 
-      const [taskList, statuses, sections] = await Promise.all([
+      const [taskList, statuses, sections, customFieldDefs] = await Promise.all([
         buildProjectTaskListInTx(repos, project),
         repos.statuses.listByProject(project.id),
         repos.sections.listByProject(project.id),
+        repos.customFields.listDefinitionsByProject(project.id),
       ]);
 
       const statusNameById = new Map(statuses.map((s) => [s.id, s.name]));
@@ -435,24 +438,72 @@ export function createCsvUseCases(
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
 
-      const exportRows: CsvExportTaskRow[] = taskList.tasks.map((task) => ({
-        issueKey: task.issueKey,
-        title: task.title,
-        description: task.description,
-        status: task.statusId ? (statusNameById.get(task.statusId) ?? "") : "",
-        section: task.sectionId
-          ? (sectionNameById.get(task.sectionId) ?? "")
-          : "",
-        taskKind: task.taskKind,
-        progress: task.progress,
-        assignee: task.assigneeDisplayName ?? "",
-        startOn: task.startOn,
-        dueOn: task.dueOn,
-        completedAt: task.completedAt,
-        createdAt: task.createdAt,
+      const activeDefs = customFieldDefs.filter((d) => d.deletedAt === null);
+      const userFieldIds = new Set<string>();
+      for (const task of taskList.tasks) {
+        for (const def of activeDefs) {
+          if (def.fieldType === "user") {
+            const val = task.customFields?.[def.id];
+            if (typeof val === "string" && val.length > 0) {
+              userFieldIds.add(val);
+            }
+          }
+        }
+      }
+      const userMap =
+        userFieldIds.size > 0
+          ? await repos.users.findByIds(Array.from(userFieldIds) as import("@prood/domain").UserId[])
+          : new Map();
+      const extraColumns: CsvExportExtraColumn[] = activeDefs.map((def) => ({
+        key: def.id,
+        header: def.unit ? `${def.name} (${def.unit})` : def.name,
       }));
+      const formatExportFieldValue = (
+        def: (typeof activeDefs)[number],
+        raw: CustomFieldValue | undefined,
+      ): string => {
+        if (raw === undefined || raw === null) return "";
+        if (def.fieldType === "boolean") return raw ? "true" : "false";
+        if (def.fieldType === "number") return String(raw);
+        if (def.fieldType === "single_select" && typeof raw === "string") {
+          return def.options.find((o) => o.id === raw)?.label ?? raw;
+        }
+        if (def.fieldType === "multi_select" && Array.isArray(raw)) {
+          return raw
+            .map((id) => def.options.find((o) => o.id === id)?.label ?? id)
+            .join("; ");
+        }
+        if (def.fieldType === "user" && typeof raw === "string") {
+          return userMap.get(raw as import("@prood/domain").UserId)?.displayName ?? raw;
+        }
+        return String(raw);
+      };
 
-      const csvPayload = serializeTasksCsv(exportRows);
+      const exportRows: CsvExportTaskRow[] = taskList.tasks.map((task) => {
+        const cfRow: Record<string, string> = {};
+        for (const def of activeDefs) {
+          cfRow[def.id] = formatExportFieldValue(def, task.customFields?.[def.id]);
+        }
+        return {
+          issueKey: task.issueKey,
+          title: task.title,
+          description: task.description,
+          status: task.statusId ? (statusNameById.get(task.statusId) ?? "") : "",
+          section: task.sectionId
+            ? (sectionNameById.get(task.sectionId) ?? "")
+            : "",
+          taskKind: task.taskKind,
+          progress: task.progress,
+          assignee: task.assigneeDisplayName ?? "",
+          startOn: task.startOn,
+          dueOn: task.dueOn,
+          completedAt: task.completedAt,
+          createdAt: task.createdAt,
+          ...(activeDefs.length > 0 ? { customFields: cfRow } : {}),
+        };
+      });
+
+      const csvPayload = serializeTasksCsv(exportRows, extraColumns);
       const byteCount = new TextEncoder().encode(csvPayload).byteLength;
       const readyJob = await repos.csvExportJobs.markReady({
         id: job.id,

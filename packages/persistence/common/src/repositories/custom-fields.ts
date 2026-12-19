@@ -4,7 +4,10 @@ import type {
   TaskCustomFieldValueRecord,
   UpdateCustomFieldDefinitionInput,
   UpdateCustomFieldDefinitionResult,
+  UpdateWorkspaceCustomFieldInput,
+  UpdateWorkspaceCustomFieldResult,
   UpsertTaskCustomFieldValueInput,
+  WorkspaceCustomFieldRecord,
 } from "@prood/application";
 import type {
   CustomFieldId,
@@ -14,6 +17,7 @@ import type {
   ProjectId,
   TaskPublicId,
   UserId,
+  WorkspaceCustomFieldId,
   WorkspaceId,
 } from "@prood/domain";
 import { sql } from "kysely";
@@ -49,6 +53,25 @@ function parseMultiOptionIdsJson(
   }
 }
 
+function mapWorkspaceLibraryRow(
+  row: ProodDatabase["workspace_custom_fields"],
+): WorkspaceCustomFieldRecord {
+  return {
+    id: row.id as WorkspaceCustomFieldId,
+    workspaceId: row.workspace_id as WorkspaceId,
+    name: row.name,
+    description: row.description,
+    fieldType: row.field_type as CustomFieldType,
+    unit: row.unit ?? null,
+    required: Number(row.required) === 1,
+    options: parseOptionsJson(row.options_json),
+    version: Number(row.version),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    deletedAt: row.deleted_at,
+  };
+}
+
 function mapDefinitionRow(
   row: ProodDatabase["custom_field_definitions"],
 ): CustomFieldDefinitionRecord {
@@ -56,9 +79,13 @@ function mapDefinitionRow(
     id: row.id as CustomFieldId,
     workspaceId: row.workspace_id as WorkspaceId,
     projectId: row.project_id as ProjectId,
+    libraryFieldId: row.library_field_id
+      ? (row.library_field_id as WorkspaceCustomFieldId)
+      : null,
     name: row.name,
     description: row.description,
     fieldType: row.field_type as CustomFieldType,
+    unit: row.unit ?? null,
     required: Number(row.required) === 1,
     options: parseOptionsJson(row.options_json),
     position: Number(row.position),
@@ -259,9 +286,11 @@ export function createCustomFieldRepositories(ctx: KyselyRepoContext): {
                 id: input.id,
                 workspace_id: input.workspaceId,
                 project_id: input.projectId,
+                library_field_id: input.libraryFieldId ?? null,
                 name: input.name,
                 description: input.description,
                 field_type: input.fieldType,
+                unit: input.unit ?? null,
                 required: input.required ? 1 : 0,
                 options_json: JSON.stringify(input.options),
                 position: input.position,
@@ -298,6 +327,7 @@ export function createCustomFieldRepositories(ctx: KyselyRepoContext): {
                 ...(input.description !== undefined
                   ? { description: input.description }
                   : {}),
+                ...(input.unit !== undefined ? { unit: input.unit } : {}),
                 ...(input.required !== undefined
                   ? { required: input.required ? 1 : 0 }
                   : {}),
@@ -727,6 +757,257 @@ export function createCustomFieldRepositories(ctx: KyselyRepoContext): {
           assertActive,
         );
       }
+    },
+
+    async listWorkspaceLibrary(
+      workspaceId: WorkspaceId,
+      options?: { readonly includeDeleted?: boolean },
+    ): Promise<WorkspaceCustomFieldRecord[]> {
+      if (!(await hasCustomFieldTables(ctx))) return [];
+      const rows = await runQuery(
+        () => {
+          let query = executor
+            .selectFrom("workspace_custom_fields")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId);
+          if (!options?.includeDeleted) {
+            query = query.where("deleted_at", "is", null);
+          }
+          return query
+            .orderBy("name", "asc")
+            .orderBy("id", "asc")
+            .execute();
+        },
+        mapError,
+        assertActive,
+      );
+      return rows.map(mapWorkspaceLibraryRow);
+    },
+
+    async findWorkspaceLibraryById(
+      libraryFieldId: WorkspaceCustomFieldId,
+      options?: { readonly includeDeleted?: boolean },
+    ): Promise<WorkspaceCustomFieldRecord | null> {
+      if (!(await hasCustomFieldTables(ctx))) return null;
+      const row = await runQuery(
+        () => {
+          let query = executor
+            .selectFrom("workspace_custom_fields")
+            .selectAll()
+            .where("id", "=", libraryFieldId);
+          if (!options?.includeDeleted) {
+            query = query.where("deleted_at", "is", null);
+          }
+          return query.executeTakeFirst();
+        },
+        mapError,
+        assertActive,
+      );
+      return row ? mapWorkspaceLibraryRow(row) : null;
+    },
+
+    async createWorkspaceLibrary(
+      input: Omit<WorkspaceCustomFieldRecord, "deletedAt">,
+    ): Promise<WorkspaceCustomFieldRecord | "duplicate_name"> {
+      try {
+        const row = await runQuery(
+          () =>
+            executor
+              .insertInto("workspace_custom_fields")
+              .values({
+                id: input.id,
+                workspace_id: input.workspaceId,
+                name: input.name,
+                description: input.description,
+                field_type: input.fieldType,
+                unit: input.unit,
+                required: input.required ? 1 : 0,
+                options_json: JSON.stringify(input.options),
+                version: input.version,
+                deleted_at: null,
+                created_at: input.createdAt,
+                updated_at: input.updatedAt,
+              })
+              .returningAll()
+              .executeTakeFirstOrThrow(),
+          mapError,
+          assertActive,
+        );
+        return mapWorkspaceLibraryRow(row);
+      } catch (error) {
+        if (isPersistenceError(error) && error.code === "UNIQUE_VIOLATION") {
+          return "duplicate_name";
+        }
+        throw error;
+      }
+    },
+
+    async updateWorkspaceLibrary(
+      libraryFieldId: WorkspaceCustomFieldId,
+      input: UpdateWorkspaceCustomFieldInput,
+    ): Promise<UpdateWorkspaceCustomFieldResult> {
+      try {
+        const updated = await runQuery(
+          () =>
+            executor
+              .updateTable("workspace_custom_fields")
+              .set({
+                ...(input.name !== undefined ? { name: input.name } : {}),
+                ...(input.description !== undefined
+                  ? { description: input.description }
+                  : {}),
+                ...(input.unit !== undefined ? { unit: input.unit } : {}),
+                ...(input.required !== undefined
+                  ? { required: input.required ? 1 : 0 }
+                  : {}),
+                ...(input.options !== undefined
+                  ? { options_json: JSON.stringify(input.options) }
+                  : {}),
+                version: input.expectedVersion + 1,
+                updated_at: input.updatedAt,
+              })
+              .where("id", "=", libraryFieldId)
+              .where("version", "=", input.expectedVersion)
+              .where("deleted_at", "is", null)
+              .returningAll()
+              .executeTakeFirst(),
+          mapError,
+          assertActive,
+        );
+        if (updated) {
+          return { kind: "updated", field: mapWorkspaceLibraryRow(updated) };
+        }
+        const existing = await this.findWorkspaceLibraryById(libraryFieldId);
+        return existing ? { kind: "version_conflict" } : { kind: "not_found" };
+      } catch (error) {
+        if (isPersistenceError(error) && error.code === "UNIQUE_VIOLATION") {
+          return { kind: "duplicate_name" };
+        }
+        throw error;
+      }
+    },
+
+    async softDeleteWorkspaceLibrary(
+      libraryFieldId: WorkspaceCustomFieldId,
+      expectedVersion: number,
+      deletedAt: string,
+    ): Promise<UpdateWorkspaceCustomFieldResult> {
+      const updated = await runQuery(
+        () =>
+          executor
+            .updateTable("workspace_custom_fields")
+            .set({
+              deleted_at: deletedAt,
+              version: expectedVersion + 1,
+              updated_at: deletedAt,
+            })
+            .where("id", "=", libraryFieldId)
+            .where("version", "=", expectedVersion)
+            .where("deleted_at", "is", null)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (updated) {
+        return { kind: "updated", field: mapWorkspaceLibraryRow(updated) };
+      }
+      const existing = await this.findWorkspaceLibraryById(libraryFieldId);
+      return existing ? { kind: "version_conflict" } : { kind: "not_found" };
+    },
+
+    async listProjectLinksByLibraryFieldId(
+      libraryFieldId: WorkspaceCustomFieldId,
+    ): Promise<CustomFieldDefinitionRecord[]> {
+      if (!(await hasCustomFieldTables(ctx))) return [];
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("custom_field_definitions")
+            .selectAll()
+            .where("library_field_id", "=", libraryFieldId)
+            .where("deleted_at", "is", null)
+            .orderBy("project_id", "asc")
+            .orderBy("id", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(mapDefinitionRow);
+    },
+
+    async unlinkProjectDefinitionsByLibraryFieldId(
+      libraryFieldId: WorkspaceCustomFieldId,
+      updatedAt: string,
+    ): Promise<number> {
+      const res = await runQuery(
+        () =>
+          executor
+            .updateTable("custom_field_definitions")
+            .set({
+              library_field_id: null,
+              version: sql<number>`version + 1`,
+              updated_at: updatedAt,
+            })
+            .where("library_field_id", "=", libraryFieldId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(res.numUpdatedRows ?? 0);
+    },
+
+    async syncProjectDefinitionsFromLibrary(
+      libraryFieldId: WorkspaceCustomFieldId,
+      patch: {
+        readonly name: string;
+        readonly description: string;
+        readonly unit: string | null;
+        readonly options: readonly CustomFieldOptionDefinition[];
+      },
+      updatedAt: string,
+    ): Promise<number | "duplicate_name"> {
+      try {
+        const res = await runQuery(
+          () =>
+            executor
+              .updateTable("custom_field_definitions")
+              .set({
+                name: patch.name,
+                description: patch.description,
+                unit: patch.unit,
+                options_json: JSON.stringify(patch.options),
+                version: sql<number>`version + 1`,
+                updated_at: updatedAt,
+              })
+              .where("library_field_id", "=", libraryFieldId)
+              .where("deleted_at", "is", null)
+              .executeTakeFirst(),
+          mapError,
+          assertActive,
+        );
+        return Number(res.numUpdatedRows ?? 0);
+      } catch (error) {
+        if (isPersistenceError(error) && error.code === "UNIQUE_VIOLATION") {
+          return "duplicate_name";
+        }
+        throw error;
+      }
+    },
+
+    async countValuesByFieldId(fieldId: CustomFieldId): Promise<number> {
+      if (!(await hasCustomFieldTables(ctx))) return 0;
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_custom_field_values")
+            .select(sql<number>`count(*)`.as("cnt"))
+            .where("field_id", "=", fieldId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(row?.cnt ?? 0);
     },
   };
 

@@ -130,6 +130,7 @@ export const PROJECT_VIEW_GROUP_BY_VALUES = [
   "status",
   "assignee",
   "due",
+  "custom_field",
   "none",
 ] as const;
 
@@ -209,6 +210,8 @@ const PROJECT_VIEW_LAYOUT_KEYS = /*#__PURE__*/ new Set<string>([
   "columnOrder",
   "columnWidths",
   "customColumns",
+  "boardCardFields",
+  "groupByFieldId",
   "subtasksExpanded",
   "showEmptyGroups",
 ]);
@@ -246,6 +249,8 @@ export function parseCustomColumns(value: unknown): CustomFieldColumn[] | null {
 
 export interface ProjectViewLayout {
   customColumns?: CustomFieldColumn[];
+  boardCardFields?: CustomFieldId[];
+  groupByFieldId?: CustomFieldId | null;
   groupBy?: ProjectViewGroupBy;
   subGroupBy?: ProjectViewSubGroupBy;
   sortBy?: ProjectViewSortBy;
@@ -391,6 +396,37 @@ export function sanitizeProjectViewLayout(
     const parsed = parseCustomColumns(source.customColumns);
     if (!parsed) return null;
     layout.customColumns = parsed;
+  }
+
+  if (source.boardCardFields !== undefined) {
+    if (!Array.isArray(source.boardCardFields) || source.boardCardFields.length > 10) {
+      return null;
+    }
+    const unique: CustomFieldId[] = [];
+    const seen = new Set<string>();
+    for (const entry of source.boardCardFields) {
+      if (typeof entry !== "string" || !isValidEntityId("cfd", entry)) {
+        return null;
+      }
+      if (!seen.has(entry)) {
+        seen.add(entry);
+        unique.push(entry as CustomFieldId);
+      }
+    }
+    layout.boardCardFields = unique;
+  }
+
+  if (source.groupByFieldId !== undefined) {
+    if (source.groupByFieldId === null) {
+      layout.groupByFieldId = null;
+    } else if (
+      typeof source.groupByFieldId === "string" &&
+      isValidEntityId("cfd", source.groupByFieldId)
+    ) {
+      layout.groupByFieldId = source.groupByFieldId as CustomFieldId;
+    } else {
+      return null;
+    }
   }
 
   if (source.subtasksExpanded !== undefined) {

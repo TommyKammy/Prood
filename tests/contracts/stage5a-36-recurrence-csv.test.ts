@@ -1159,9 +1159,9 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
 
     async function seedRecurrenceAndExport(db: KyselyBackedDatabaseClient) {
       const upgraded = await db.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60], currentVersion: 60 });
+      expect(upgraded).toEqual({ appliedVersions: [38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61], currentVersion: 61 });
       const rerun = await db.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 60 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 61 });
 
       const wksId = idGen.next("wks");
       const prjId = idGen.next("prj");
@@ -1286,7 +1286,7 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
         encryptionKey: keyMaterial,
         nextEpoch: idGen.next("epc"),
       });
-      expect(bak.schemaVersion).toBe(60);
+      expect(bak.schemaVersion).toBe(61);
       await srcDb.close();
 
       await restoreSqliteDatabase({
@@ -1339,7 +1339,7 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
         outputPath: bakPath,
         encryptionKey: keyMaterial,
       });
-      expect(exported.schemaVersion).toBe(60);
+      expect(exported.schemaVersion).toBe(61);
       await srcDb.close();
 
       const dstDb = createPostgresDatabase({

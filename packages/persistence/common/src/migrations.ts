@@ -483,3 +483,30 @@ export const projectOverviewsMigration: MigrationDefinition = {
     )`,
   ],
 };
+
+export const workspaceCustomFieldLibraryMigration: MigrationDefinition = {
+  version: 61,
+  name: "0061_workspace_custom_field_library",
+  statements: [
+    `CREATE TABLE workspace_custom_fields (
+      id TEXT NOT NULL PRIMARY KEY,
+      workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      field_type TEXT NOT NULL,
+      unit TEXT,
+      required INTEGER NOT NULL DEFAULT 0 CHECK (required IN (0, 1)),
+      options_json TEXT NOT NULL DEFAULT '[]',
+      version INTEGER NOT NULL DEFAULT 1,
+      deleted_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`,
+    `CREATE UNIQUE INDEX idx_workspace_custom_fields_ws_name ON workspace_custom_fields (workspace_id, LOWER(name)) WHERE deleted_at IS NULL`,
+    `CREATE INDEX idx_workspace_custom_fields_ws ON workspace_custom_fields (workspace_id, deleted_at)`,
+    `ALTER TABLE custom_field_definitions ADD COLUMN library_field_id TEXT REFERENCES workspace_custom_fields(id)`,
+    `ALTER TABLE custom_field_definitions ADD COLUMN unit TEXT`,
+    `CREATE UNIQUE INDEX idx_custom_field_defs_project_library ON custom_field_definitions (project_id, library_field_id) WHERE library_field_id IS NOT NULL AND deleted_at IS NULL`,
+    `CREATE INDEX idx_custom_field_defs_library ON custom_field_definitions (library_field_id) WHERE library_field_id IS NOT NULL`,
+  ],
+};

@@ -7,7 +7,10 @@ import type {
   TaskPlacementDto,
 } from "@prood/contracts";
 import {
+  formatCustomFieldNumber,
   PROJECT_VIEW_SUB_GROUP_BY_VALUES,
+  type CustomFieldId,
+  type CustomFieldValue,
   type ProjectViewSubGroupBy,
   type SectionId,
   type StatusId,
@@ -26,7 +29,9 @@ import {
   deleteProjectSection,
   getTask,
   loadProjectMembersCached,
+  peekProjectMembersCached,
   reorderTask,
+  setTaskCustomFieldValues,
   updateProjectSection,
   updateTask,
 } from "./task-api.js";
@@ -88,6 +93,7 @@ const boardViewState = {
   confirmingDeleteSectionId: null as SectionId | null,
   addSectionOpen: false,
   addSectionDraft: "",
+  cardFieldsPanelOpen: false,
   busy: false,
   completionView: "",
   latestBoardElement: null as HTMLElement | null,
@@ -105,6 +111,7 @@ export function resetBoardViewState(): void {
   boardViewState.confirmingDeleteSectionId = null;
   boardViewState.addSectionOpen = false;
   boardViewState.addSectionDraft = "";
+  boardViewState.cardFieldsPanelOpen = false;
   boardViewState.busy = false;
   boardViewState.latestBoardElement = null;
   boardViewState.rerenderLatest = null;
@@ -125,6 +132,7 @@ function getBoardState(
     boardViewState.confirmingDeleteSectionId = null;
     boardViewState.addSectionOpen = false;
     boardViewState.addSectionDraft = "";
+    boardViewState.cardFieldsPanelOpen = false;
     boardViewState.busy = false;
   }
   const sectionIds = new Set(sections.map((s) => s.id));
@@ -309,10 +317,31 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
   let sections = [...(opts.sections ?? [])].sort(compareSections);
   const defaultGroupBy: "section" | "status" =
     sections.length > 0 ? "section" : "status";
-  let activeGroupBy: "section" | "status" =
-    opts.layout?.groupBy === "section" || opts.layout?.groupBy === "status"
+  const activeCustomFields = (opts.customFields ?? []).filter(
+    (f) => f.deletedAt === null && f.projectId === project.id,
+  );
+  const groupableCustomFields = activeCustomFields.filter(
+    (f) =>
+      f.fieldType === "single_select" ||
+      f.fieldType === "multi_select" ||
+      f.fieldType === "boolean" ||
+      f.fieldType === "user",
+  );
+  let activeGroupBy: "section" | "status" | "custom_field" =
+    opts.layout?.groupBy === "section" ||
+    opts.layout?.groupBy === "status" ||
+    (opts.layout?.groupBy === "custom_field" && groupableCustomFields.length > 0)
       ? opts.layout.groupBy
       : defaultGroupBy;
+  let activeGroupByFieldId: CustomFieldId | null =
+    activeGroupBy === "custom_field"
+      ? (groupableCustomFields.find((f) => f.id === opts.layout?.groupByFieldId)?.id ??
+          groupableCustomFields[0]?.id ??
+          null)
+      : (opts.layout?.groupByFieldId ?? null);
+  let activeCardFields: CustomFieldId[] = (opts.layout?.boardCardFields ?? []).filter(
+    (id) => activeCustomFields.some((f) => f.id === id),
+  );
   let activeSubGroupBy: ProjectViewSubGroupBy =
     opts.layout?.subGroupBy && opts.layout.subGroupBy !== activeGroupBy
       ? opts.layout.subGroupBy
@@ -324,6 +353,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
   // Hidden siblings cannot be used as reliable reorder neighbors.
   const canMove = canWrite && !filtered;
   let dragTaskId: TaskPublicId | null = null;
+  let dragSourceCfKey: string | null = null;
   let boardEl: HTMLElement | null = null;
 
   const conflictText = el("span");
@@ -832,6 +862,49 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
         : null,
     );
 
+    if (activeCardFields.length > 0) {
+      const members = peekProjectMembersCached(project.id)?.members;
+      const cfList = el("div", {
+        cls: "prood-board-card-cf-list",
+        attrs: { "data-testid": "board-card-cf-list" },
+      });
+      for (const fid of activeCardFields) {
+        const def = activeCustomFields.find((f) => f.id === fid);
+        if (!def) continue;
+        const raw = task.customFields?.[def.id];
+        let display = t("board.cf.unset");
+        let isUnset = false;
+        if (raw === null || raw === undefined || raw === "" || (Array.isArray(raw) && raw.length === 0)) {
+          isUnset = true;
+        } else if (def.fieldType === "number" && typeof raw === "number") {
+          display = formatCustomFieldNumber(raw, def.unit);
+        } else if (def.fieldType === "boolean" && typeof raw === "boolean") {
+          display = raw ? t("board.cf.boolTrue") : t("board.cf.boolFalse");
+        } else if (def.fieldType === "single_select" && typeof raw === "string") {
+          display = def.options.find((o) => o.id === raw)?.label ?? raw;
+        } else if (def.fieldType === "multi_select" && Array.isArray(raw)) {
+          display = raw
+            .map((oid) => def.options.find((o) => o.id === oid)?.label ?? oid)
+            .join(", ");
+        } else if (def.fieldType === "user" && typeof raw === "string") {
+          display = members?.find((m) => m.userId === raw)?.displayName ?? raw;
+        } else {
+          display = String(raw);
+        }
+        const badgeText = `${def.name}: ${display}`;
+        cfList.append(
+          el("span", {
+            cls: isUnset
+              ? "prood-board-card-cf-badge is-unset"
+              : "prood-board-card-cf-badge",
+            attrs: { title: badgeText, "data-board-cf-badge": def.id },
+            text: badgeText,
+          }),
+        );
+      }
+      cardEl.append(cfList);
+    }
+
     if (canWrite) {
       const meta = cardEl.querySelector<HTMLElement>(".prood-board-card-meta")!;
       const label = t("board.editMeta");
@@ -899,12 +972,15 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     if (canMove && !byCompletion) {
       cardEl.addEventListener("dragstart", (event) => {
         dragTaskId = task.id;
+        dragSourceCfKey =
+          cardEl.closest("[data-board-column]")?.getAttribute("data-board-column") ?? null;
         event.dataTransfer?.setData("text/plain", task.id);
         if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
         cardEl.classList.add("is-dragging");
       });
       cardEl.addEventListener("dragend", () => {
         dragTaskId = null;
+        dragSourceCfKey = null;
         cardEl.classList.remove("is-dragging");
       });
     }
@@ -1014,19 +1090,21 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       );
       return;
     }
-    const subGroups = subGroupTasksForView(
-      columnTasks,
-      project,
-      {
-        groupBy: activeGroupBy,
-        subGroupBy: activeSubGroupBy,
-        sortBy: "manual",
-        sortDir: "asc",
-      },
-      i18n,
-      opts.asOfDate,
-      opts.workspaceTimezone,
-    );
+    const subGroups = activeGroupBy === "custom_field"
+      ? null
+      : subGroupTasksForView(
+          columnTasks,
+          project,
+          {
+            groupBy: activeGroupBy,
+            subGroupBy: activeSubGroupBy,
+            sortBy: "manual",
+            sortDir: "asc",
+          },
+          i18n,
+          opts.asOfDate,
+          opts.workspaceTimezone,
+        );
     if (!subGroups) {
       for (const task of columnTasks) {
         visibleTaskIds.push(task.id, ...(children.get(task.id) ?? []).map((child) => child.id));
@@ -1084,6 +1162,116 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
           el("header", { cls: "prood-board-column-head" },
             el("h2", { cls: "prood-view-subtitle", text: t(done ? "filter.completionCompleted" : "filter.completionIncomplete") }),
             el("span", { cls: "prood-badge", text: formatTaskCount(count) })), cards));
+      }
+    } else if (activeGroupBy === "custom_field" && activeGroupByFieldId) {
+      const def = groupableCustomFields.find((f) => f.id === activeGroupByFieldId);
+      const members = peekProjectMembersCached(project.id)?.members;
+      if (def) {
+        const groups = groupTasksForView(
+          boardTasks,
+          project,
+          sections,
+          normalizeViewLayout(
+            {
+              ...(opts.layout ?? {}),
+              groupBy: "custom_field",
+              groupByFieldId: def.id,
+              sortBy: "manual",
+              sortDir: "asc",
+              showEmptyGroups: activeShowEmptyGroups,
+            },
+            "section",
+          ),
+          i18n,
+          opts.asOfDate,
+          opts.workspaceTimezone,
+          opts.unsectioned,
+          { customFields: activeCustomFields, members },
+        );
+        for (const group of groups) {
+          const cardsWrap = el("div", { cls: "prood-board-cards" });
+          for (const task of group.tasks) {
+            visibleTaskIds.push(task.id, ...(children.get(task.id) ?? []).map((c) => c.id));
+            cardsWrap.append(card(task, group.tasks, null));
+          }
+          if (group.tasks.length === 0) {
+            cardsWrap.append(el("p", { cls: "prood-count", text: t("board.empty") }));
+          }
+          const colEl = el(
+            "section",
+            {
+              cls: "prood-board-column",
+              attrs: {
+                "data-board-column": group.key,
+                ...(group.optionColor ? { "data-cf-tone": group.optionColor } : {}),
+              },
+            },
+            el(
+              "header",
+              { cls: "prood-board-column-head" },
+              el("h2", { cls: "prood-view-subtitle", text: group.label }),
+              el("span", { cls: "prood-badge", text: formatTaskCount(group.tasks.length) }),
+            ),
+            cardsWrap,
+          );
+          if (canMove) {
+            colEl.addEventListener("dragover", (event) => {
+              if (!dragTaskId) return;
+              event.preventDefault();
+              if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+              colEl.classList.add("is-drop-target");
+            });
+            colEl.addEventListener("dragleave", (event) => {
+              if (event.target === colEl) colEl.classList.remove("is-drop-target");
+            });
+            colEl.addEventListener("drop", (event) => {
+              event.preventDefault();
+              colEl.classList.remove("is-drop-target");
+              const draggedId =
+                dragTaskId ?? (event.dataTransfer?.getData("text/plain") as TaskPublicId);
+              const fromKey = dragSourceCfKey;
+              dragTaskId = null;
+              dragSourceCfKey = null;
+              const dragged = boardTasks.find((item) => item.id === draggedId);
+              if (!dragged) return;
+              const targetToken = group.key.slice(3); // after "cf:"
+              if (targetToken === "__unset__" && def.required) {
+                showError(t("board.cf.requiredDropBlocked"));
+                return;
+              }
+              let nextValue: CustomFieldValue | null = null;
+              if (targetToken === "__unset__") {
+                nextValue = def.fieldType === "multi_select" ? [] : null;
+              } else if (def.fieldType === "boolean") {
+                nextValue = targetToken === "true";
+              } else if (def.fieldType === "multi_select") {
+                const curRaw = dragged.customFields?.[def.id];
+                const cur = Array.isArray(curRaw) ? [...curRaw] : [];
+                const fromToken = fromKey?.startsWith("cf:") ? fromKey.slice(3) : null;
+                const filteredCur =
+                  fromToken && fromToken !== "__unset__" && fromToken !== targetToken
+                    ? cur.filter((id) => id !== fromToken)
+                    : cur;
+                if (!filteredCur.includes(targetToken as never)) {
+                  filteredCur.push(targetToken as never);
+                }
+                nextValue = filteredCur;
+              } else {
+                nextValue = targetToken as CustomFieldValue;
+              }
+              void runMutation(dragged.id, () =>
+                setTaskCustomFieldValues(dragged.id, {
+                  values: { [def.id]: nextValue },
+                }).then((res) =>
+                  res.ok
+                    ? { ok: true, data: { contractVersion: res.data.contractVersion, task: dragged } }
+                    : res,
+                ),
+              );
+            });
+          }
+          next.push(colEl);
+        }
       }
     } else if (activeGroupBy === "section") {
       const groups = groupTasksForView(
@@ -1490,6 +1678,8 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     opts.onLayoutChange?.({
       ...(opts.layout ?? {}),
       groupBy: activeGroupBy,
+      groupByFieldId: activeGroupBy === "custom_field" ? activeGroupByFieldId : null,
+      boardCardFields: [...activeCardFields],
       subGroupBy: activeSubGroupBy,
       showEmptyGroups: activeShowEmptyGroups,
     });
@@ -1500,7 +1690,150 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       option.disabled = option.value !== "none" && option.value === activeGroupBy;
     }
     subGroupSelect.value = activeSubGroupBy;
+    groupFieldSelect.hidden = activeGroupBy !== "custom_field" || byCompletion;
+    subGroupSelect.disabled = byCompletion || activeGroupBy === "custom_field";
   };
+
+  const groupFieldSelect = el(
+    "select",
+    {
+      cls: "prood-select prood-select-compact",
+      attrs: {
+        "data-testid": "board-group-field-select",
+        "aria-label": t("board.cf.groupByLabel"),
+      },
+      on: {
+        change: () => {
+          activeGroupByFieldId = (groupFieldSelect.value || null) as CustomFieldId | null;
+          emitBoardLayout();
+          renderColumns();
+        },
+      },
+    },
+    ...groupableCustomFields.map((f) =>
+      el("option", {
+        val: f.id,
+        selected: f.id === activeGroupByFieldId,
+        text: f.name,
+      }),
+    ),
+  );
+
+  groupFieldSelect.hidden = activeGroupBy !== "custom_field" || byCompletion;
+
+  const cardFieldsPanel = el("div", {
+    cls: "prood-board-card-fields-panel",
+    attrs: { "data-testid": "board-card-fields-panel" },
+  });
+  cardFieldsPanel.hidden = !boardState.cardFieldsPanelOpen;
+  const cardFieldsBtn = el(
+    "button",
+    {
+      type: "button",
+      cls: "prood-list-tool",
+      attrs: {
+        "data-testid": "board-card-fields-btn",
+        "aria-expanded": String(boardState.cardFieldsPanelOpen),
+      },
+      text: t("board.cardFields.button"),
+      on: {
+        click: () => {
+          boardState.cardFieldsPanelOpen = !boardState.cardFieldsPanelOpen;
+          cardFieldsPanel.hidden = !boardState.cardFieldsPanelOpen;
+          cardFieldsBtn.setAttribute("aria-expanded", String(boardState.cardFieldsPanelOpen));
+          if (boardState.cardFieldsPanelOpen) renderCardFieldsPanel();
+        },
+      },
+    },
+  );
+  function renderCardFieldsPanel(): void {
+    cardFieldsPanel.replaceChildren(
+      el("strong", { cls: "prood-label", text: t("board.cardFields.heading") }),
+    );
+    if (activeCustomFields.length === 0) {
+      cardFieldsPanel.append(el("p", { cls: "prood-muted", text: t("board.cardFields.empty") }));
+      return;
+    }
+    const orderedIds = [
+      ...activeCardFields,
+      ...activeCustomFields.map((f) => f.id).filter((id) => !activeCardFields.includes(id)),
+    ];
+    for (const fid of orderedIds) {
+      const def = activeCustomFields.find((f) => f.id === fid);
+      if (!def) continue;
+      const selectedIdx = activeCardFields.indexOf(fid);
+      const checked = selectedIdx >= 0;
+      const cb = el("input", {
+        type: "checkbox",
+        checked,
+        attrs: { "data-cf-card-toggle": fid },
+        on: {
+          change: () => {
+            if (cb.checked) {
+              if (!activeCardFields.includes(fid)) activeCardFields.push(fid);
+            } else {
+              activeCardFields = activeCardFields.filter((id) => id !== fid);
+            }
+            emitBoardLayout();
+            renderColumns();
+            queueMicrotask(() => {
+              if (cardFieldsPanel.isConnected && boardState.cardFieldsPanelOpen) {
+                renderCardFieldsPanel();
+              }
+            });
+          },
+        },
+      });
+      const row = el(
+        "div",
+        { cls: "prood-board-card-field-row" },
+        el("label", { cls: "prood-checkbox-row" }, cb, el("span", { text: def.name })),
+        checked
+          ? el(
+              "span",
+              { cls: "prood-row prood-row-gap-xs" },
+              el("button", {
+                type: "button",
+                cls: "prood-icon-btn",
+                disabled: selectedIdx === 0,
+                attrs: { "data-cf-card-up": fid, "aria-label": t("board.cardFields.moveUp") },
+                text: "↑",
+                on: {
+                  click: () => {
+                    if (selectedIdx <= 0) return;
+                    const tmp = activeCardFields[selectedIdx - 1]!;
+                    activeCardFields[selectedIdx - 1] = fid;
+                    activeCardFields[selectedIdx] = tmp;
+                    emitBoardLayout();
+                    renderCardFieldsPanel();
+                    renderColumns();
+                  },
+                },
+              }),
+              el("button", {
+                type: "button",
+                cls: "prood-icon-btn",
+                disabled: selectedIdx >= activeCardFields.length - 1,
+                attrs: { "data-cf-card-down": fid, "aria-label": t("board.cardFields.moveDown") },
+                text: "↓",
+                on: {
+                  click: () => {
+                    if (selectedIdx < 0 || selectedIdx >= activeCardFields.length - 1) return;
+                    const tmp = activeCardFields[selectedIdx + 1]!;
+                    activeCardFields[selectedIdx + 1] = fid;
+                    activeCardFields[selectedIdx] = tmp;
+                    emitBoardLayout();
+                    renderCardFieldsPanel();
+                    renderColumns();
+                  },
+                },
+              }),
+            )
+          : null,
+      );
+      cardFieldsPanel.append(row);
+    }
+  }
 
   const subGroupSelect = el(
     "select",
@@ -1559,8 +1892,18 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
             renderColumns();
             return;
           }
-          const value = groupSelect.value === "section" ? "section" : "status";
+          const raw = groupSelect.value;
+          const value: "section" | "status" | "custom_field" =
+            raw === "section"
+              ? "section"
+              : raw === "custom_field"
+                ? "custom_field"
+                : "status";
           activeGroupBy = value;
+          if (value === "custom_field" && !activeGroupByFieldId && groupableCustomFields[0]) {
+            activeGroupByFieldId = groupableCustomFields[0].id;
+            groupFieldSelect.value = activeGroupByFieldId;
+          }
           if (activeSubGroupBy === value) {
             activeSubGroupBy = "none";
           }
@@ -1582,8 +1925,17 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     }),
   );
 
+  if (groupableCustomFields.length > 0) {
+    groupSelect.append(
+      el("option", {
+        val: "custom_field",
+        selected: activeGroupBy === "custom_field",
+        text: t("list.groupBy.custom_field"),
+      }),
+    );
+  }
   groupSelect.append(el("option", { val: "completion", selected: byCompletion, text: t("filter.completion") }));
-  subGroupSelect.disabled = byCompletion;
+  syncSubGroupDisabledOptions();
   const getHint = () => !canWrite ? t("board.readOnly") : byCompletion ? t("complete.groupHint") :
     filtered ? t("board.filteredHint") : t("board.dragHint");
   const hint = el("p", { cls: "prood-notice", text: getHint() });
@@ -1639,6 +1991,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       { cls: "prood-toolbar-item" },
       el("span", { cls: "prood-label", text: t("board.groupByLabel") }),
       groupSelect,
+      groupFieldSelect,
     ),
     el(
       "label",
@@ -1646,6 +1999,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       el("span", { cls: "prood-label", text: t("board.subGroupByLabel") }),
       subGroupSelect,
     ),
+    activeCustomFields.length > 0 ? cardFieldsBtn : null,
     el(
       "label",
       { cls: "prood-checkbox-row prood-toolbar-item" },
@@ -1667,6 +2021,9 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       : null,
   );
 
+  if (boardState.cardFieldsPanelOpen) {
+    renderCardFieldsPanel();
+  }
   renderColumns();
 
   boardEl = el(
@@ -1680,6 +2037,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       boardToolbar,
     ),
     opts.onFiltersChange ? filterPanel : null,
+    activeCustomFields.length > 0 ? cardFieldsPanel : null,
     filtered ? el("div", { cls: "prood-board-active-filters" },
       chips,
       el("button", {
