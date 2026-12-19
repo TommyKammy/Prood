@@ -804,7 +804,7 @@ export function createCustomFieldRepositories(ctx: KyselyRepoContext): {
 
     async findWorkspaceLibraryById(
       libraryFieldId: WorkspaceCustomFieldId,
-      options?: { readonly includeDeleted?: boolean },
+      options?: { readonly includeDeleted?: boolean; readonly forUpdate?: boolean },
     ): Promise<WorkspaceCustomFieldRecord | null> {
       if (!(await hasCustomFieldTables(ctx))) return null;
       const row = await runQuery(
@@ -815,6 +815,9 @@ export function createCustomFieldRepositories(ctx: KyselyRepoContext): {
             .where("id", "=", libraryFieldId);
           if (!options?.includeDeleted) {
             query = query.where("deleted_at", "is", null);
+          }
+          if (options?.forUpdate && driver === "postgres") {
+            query = query.forUpdate();
           }
           return query.executeTakeFirst();
         },

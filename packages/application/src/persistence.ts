@@ -3642,7 +3642,7 @@ export interface CustomFieldRepository {
   ): Promise<WorkspaceCustomFieldRecord[]>;
   findWorkspaceLibraryById(
     libraryFieldId: import("@prood/domain").WorkspaceCustomFieldId,
-    options?: { readonly includeDeleted?: boolean },
+    options?: { readonly includeDeleted?: boolean; readonly forUpdate?: boolean },
   ): Promise<WorkspaceCustomFieldRecord | null>;
   createWorkspaceLibrary(
     input: Omit<WorkspaceCustomFieldRecord, "deletedAt">,

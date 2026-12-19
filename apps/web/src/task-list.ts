@@ -2014,6 +2014,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
 
   const hasNumericCfColumn = columns.shown.some((c) => c.field.fieldType === "number");
   let cfFooter: HTMLElement | null = null;
+  let refreshCfFooter: ((visibleIds?: ReadonlySet<string>) => void) | null = null;
   if (hasNumericCfColumn) {
     type AggMode = "sum" | "avg" | "min" | "max";
     const aggKey = `prood:list-cf-agg:${project.id}`;
@@ -2053,14 +2054,19 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       ),
     );
     const cellNodes = new Map<string, HTMLElement>();
-    const paintFooterValues = () => {
+    let lastVisibleIds: ReadonlySet<string> | undefined;
+    const paintFooterValues = (visibleIds?: ReadonlySet<string>) => {
+      lastVisibleIds = visibleIds;
+      const scopeTasks = visibleIds
+        ? displayedTasks.filter((task) => visibleIds.has(task.id))
+        : displayedTasks;
       for (const col of columns.prefs.visible) {
         const def = col.field;
         if (!def || def.fieldType !== "number") continue;
         const cell = cellNodes.get(def.id);
         if (!cell) continue;
         const agg = aggregateNumericFieldValues(
-          displayedTasks.map((task) => {
+          scopeTasks.map((task) => {
             const v = task.customFields?.[def.id];
             return typeof v === "number" ? v : null;
           }),
@@ -2092,10 +2098,11 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         );
       }
     };
+    refreshCfFooter = paintFooterValues;
     modeSelect.addEventListener("change", () => {
       aggMode = modeSelect.value as AggMode;
       try { localStorage.setItem(aggKey, aggMode); } catch { /* optional */ }
-      paintFooterValues();
+      paintFooterValues(lastVisibleIds);
     });
     const footerCells: HTMLElement[] = [
       el("th", { cls: "prood-col-select", attrs: { scope: "row", "aria-label": t("list.cfFooter.caption") } }),
@@ -2366,6 +2373,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       countEl.textContent = searching ? formatTaskCount(count) : summary;
       countEl.dataset.taskCount = String(count);
     }
+    refreshCfFooter?.(query ? new Set(visibleTaskIds) : undefined);
     paintSelection();
     opts.onVisibleTaskIdsChange?.([...visibleTaskIds]);
   };

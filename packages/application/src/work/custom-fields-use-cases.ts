@@ -832,7 +832,9 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
         let resolvedOptions = options;
         if (libraryFieldId !== null) {
           const libField =
-            await repos.customFields.findWorkspaceLibraryById(libraryFieldId);
+            await repos.customFields.findWorkspaceLibraryById(libraryFieldId, {
+              forUpdate: true,
+            });
           if (!libField || libField.workspaceId !== project.workspaceId) {
             return fail(404, "NOT_FOUND", "error.notFound");
           }
@@ -1419,10 +1421,19 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
         if (existing.libraryFieldId) {
           const lib = await repos.customFields.findWorkspaceLibraryById(
             existing.libraryFieldId,
+            { forUpdate: true },
           );
           if (!lib || lib.deletedAt !== null) {
             librarySync = { unlink: true };
           } else {
+            if (
+              existing.required &&
+              (existing.fieldType === "single_select" ||
+                existing.fieldType === "multi_select") &&
+              !lib.options.some((o) => !o.archived)
+            ) {
+              return fail(400, "VALIDATION_ERROR", "error.validation");
+            }
             librarySync = {
               name: lib.name,
               description: lib.description,
@@ -2029,7 +2040,9 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
         if (!membership || membership.role !== "admin") {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
-        const existing = await repos.customFields.findWorkspaceLibraryById(libraryFieldId);
+        const existing = await repos.customFields.findWorkspaceLibraryById(libraryFieldId, {
+          forUpdate: true,
+        });
         if (!existing || existing.workspaceId !== workspaceId) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
@@ -2206,7 +2219,9 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
         if (!membership || membership.role !== "admin") {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
-        const existing = await repos.customFields.findWorkspaceLibraryById(libraryFieldId);
+        const existing = await repos.customFields.findWorkspaceLibraryById(libraryFieldId, {
+          forUpdate: true,
+        });
         if (!existing || existing.workspaceId !== workspaceId) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }

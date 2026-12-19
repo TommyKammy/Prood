@@ -1769,14 +1769,18 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       if (!def) continue;
       const selectedIdx = activeCardFields.indexOf(fid);
       const checked = selectedIdx >= 0;
+      const atLimit = !checked && activeCardFields.length >= 10;
       const cb = el("input", {
         type: "checkbox",
         checked,
+        disabled: atLimit,
         attrs: { "data-cf-card-toggle": fid },
         on: {
           change: () => {
             if (cb.checked) {
-              if (!activeCardFields.includes(fid)) activeCardFields.push(fid);
+              if (!activeCardFields.includes(fid) && activeCardFields.length < 10) {
+                activeCardFields.push(fid);
+              }
             } else {
               activeCardFields = activeCardFields.filter((id) => id !== fid);
             }

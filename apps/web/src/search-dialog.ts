@@ -118,6 +118,33 @@ export class SearchPaletteController {
   private cfBuilderEl = el("div", { cls: "prood-search-cf-builder", attrs: { "data-testid": "search-cf-builder" } });
   private cfLoadSeq = 0;
 
+  private getActiveCfFilters(): CustomFieldSearchClause[] {
+    return this.cfClauses
+      .filter((c) => {
+        if (
+          c.operator === "is_empty" ||
+          c.operator === "is_not_empty" ||
+          c.operator === "is_true" ||
+          c.operator === "is_false"
+        ) {
+          return true;
+        }
+        if (c.operator === "between") {
+          return c.min !== undefined || c.max !== undefined;
+        }
+        if (
+          c.operator === "in" ||
+          c.operator === "not_in" ||
+          c.operator === "contains_any" ||
+          c.operator === "contains_all"
+        ) {
+          return Array.isArray(c.values) && c.values.length > 0;
+        }
+        return c.value !== undefined && c.value !== "";
+      })
+      .map((c) => ({ ...c }));
+  }
+
   private get taskOnly() {
     return !!(this.due.value || this.completion.value || this.assignee.value || this.cfClauses.length > 0);
   }
@@ -436,11 +463,14 @@ export class SearchPaletteController {
       this.loadSearchFields();
       void this.executeSearch();
     };
-    const snapshot = () => ({
-      query: this.searchInput.value.trim(), filter: this.filter, project: this.project.value,
-      assignee: this.assignee.value, due: this.due.value, completion: this.completion.value,
-      ...(this.cfClauses.length > 0 ? { cfFilters: this.cfClauses.map((c) => ({ ...c })) } : {}),
-    });
+    const snapshot = () => {
+      const cfFilters = this.getActiveCfFilters();
+      return {
+        query: this.searchInput.value.trim(), filter: this.filter, project: this.project.value,
+        assignee: this.assignee.value, due: this.due.value, completion: this.completion.value,
+        ...(cfFilters.length > 0 ? { cfFilters } : {}),
+      };
+    };
     const name = el("input", { cls: "prood-input", placeholder: t("search.saveName"),
       attrs: { "data-search-name": true, maxlength: 60, "aria-label": t("search.saveName") } });
     const saved = el("div", { cls: "prood-saved-tabs", attrs: { "aria-label": t("search.saved") } });
@@ -841,28 +871,7 @@ export class SearchPaletteController {
     const types: WorkspaceSearchEntityType[] = this.filter === "all" ? ["task", "note", "project"] : [this.filter];
     const scoped = this.scopeCheckbox.checked;
     const projectId = ((scoped ? activeProjectId : this.project.value) || undefined) as ProjectId | undefined;
-    const activeCfFilters = this.cfClauses.filter((c) => {
-      if (
-        c.operator === "is_empty" ||
-        c.operator === "is_not_empty" ||
-        c.operator === "is_true" ||
-        c.operator === "is_false"
-      ) {
-        return true;
-      }
-      if (c.operator === "between") {
-        return c.min !== undefined || c.max !== undefined;
-      }
-      if (
-        c.operator === "in" ||
-        c.operator === "not_in" ||
-        c.operator === "contains_any" ||
-        c.operator === "contains_all"
-      ) {
-        return Array.isArray(c.values) && c.values.length > 0;
-      }
-      return c.value !== undefined && c.value !== "";
-    });
+    const activeCfFilters = this.getActiveCfFilters();
     const res = await searchWorkspace(workspaceId, {
       query, types, projectId: projectId || undefined,
       limit: offset ? 100 : 20, offset,
