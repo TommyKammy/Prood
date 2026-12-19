@@ -111,7 +111,9 @@ export interface ProjectOverviewInvestmentSummaryDto {
   approvedCost: number | null;
   currentCost: number | null;
   approvedDays: number | null;
+  approvedDaysIncomplete?: boolean;
   currentDays: number | null;
+  currentDaysIncomplete?: boolean;
   approvedScenarioName: string | null;
   currentScenarioName: string | null;
   budget: number | null;

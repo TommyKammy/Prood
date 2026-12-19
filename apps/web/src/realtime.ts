@@ -661,6 +661,9 @@ export function createShellRealtimeController(
         ev.eventType === "user_capacity.updated"
       ) {
         dispatchPortfoliosRefresh();
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new (window.Event ?? Event)("prood:overview-refresh"));
+        }
         return;
       }
       if (

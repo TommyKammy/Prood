@@ -276,6 +276,8 @@ export function renderProjectOverviewView(
     if (!overview || !overview.canManage || saving) return false;
     const targetProjectId = project.id;
     const ctxGen = contextGen;
+    const savedDates =
+      patch.startDate !== undefined || patch.dueDate !== undefined;
     saving = true;
     saveError = "";
     overviewConflict = false;
@@ -317,7 +319,9 @@ export function renderProjectOverviewView(
       return false;
     }
     overview = res.data.overview;
-    datesDirty = false;
+    if (savedDates) {
+      datesDirty = false;
+    }
     syncDraftsFromOverview(overview);
     render();
     return true;
@@ -2171,6 +2175,12 @@ export function renderProjectOverviewView(
     inv: ProjectOverviewInvestmentSummaryDto,
   ): HTMLElement {
     const unset = t("overview.invUnset");
+    const fmtDays = (days: number | null, incomplete?: boolean) => {
+      if (days !== null) {
+        return ` / ${t("overview.invDays", { days: incomplete ? `${days}+?` : days })}`;
+      }
+      return incomplete ? ` / ${t("overview.invDays", { days: "?" })}` : "";
+    };
     return el(
       "div",
       {
@@ -2197,7 +2207,7 @@ export function renderProjectOverviewView(
           el("span", {
             cls: "prood-overview-inv-val",
             text: inv.approvedRevision
-              ? `${formatYen(inv.approvedCost, unset)}${inv.approvedDays !== null ? ` / ${t("overview.invDays", { days: inv.approvedDays })}` : ""}`
+              ? `${formatYen(inv.approvedCost, unset)}${fmtDays(inv.approvedDays, inv.approvedDaysIncomplete)}`
               : unset,
           }),
         ),
@@ -2210,7 +2220,7 @@ export function renderProjectOverviewView(
           }),
           el("span", {
             cls: "prood-overview-inv-val",
-            text: `${formatYen(inv.currentCost, unset)}${inv.currentDays !== null ? ` / ${t("overview.invDays", { days: inv.currentDays })}` : ""}`,
+            text: `${formatYen(inv.currentCost, unset)}${fmtDays(inv.currentDays, inv.currentDaysIncomplete)}`,
           }),
         ),
       ),

@@ -44,7 +44,10 @@ import type {
   ProjectRecord,
   TransactionRepositories,
 } from "../persistence.js";
-import { resolveActorProjectContext } from "../work-helpers.js";
+import {
+  resolveActorProjectContext,
+  resolveTaskEffectiveProject,
+} from "../work-helpers.js";
 import type { Reports } from "./planning.js";
 import {
   fail,
@@ -99,6 +102,7 @@ function summarizeInvestmentSnapshot(
 ): {
   cost: number | null;
   days: number | null;
+  daysIncomplete: boolean;
   scenarioName: string | null;
 } {
   const validPreferred =
@@ -111,9 +115,9 @@ function summarizeInvestmentSnapshot(
   const scenario = snapshot.plan.scenarios.find((s) => s.id === targetId) ?? null;
   const result = snapshot.results.find((r) => r.id === targetId) ?? null;
   let totalDays: number | null = null;
+  let hasMissing = false;
   if (result && result.months.length > 0) {
     let sum = 0;
-    let hasMissing = false;
     for (const m of result.months) {
       if (m.missing > 0) hasMissing = true;
       sum += Math.round(m.demand * 100);
@@ -123,6 +127,7 @@ function summarizeInvestmentSnapshot(
   return {
     cost: result?.cost ?? null,
     days: totalDays,
+    daysIncomplete: hasMissing,
     scenarioName: scenario?.name ?? null,
   };
 }
@@ -676,7 +681,13 @@ export function createOverviewUseCases(runtime: WorkRuntime) {
               approvedCost: approvedSummary?.cost ?? null,
               currentCost: currentSummary.cost,
               approvedDays: approvedSummary?.days ?? null,
+              ...(approvedSummary?.daysIncomplete
+                ? { approvedDaysIncomplete: true }
+                : {}),
               currentDays: currentSummary.days,
+              ...(currentSummary.daysIncomplete
+                ? { currentDaysIncomplete: true }
+                : {}),
               approvedScenarioName: approvedSummary?.scenarioName ?? null,
               currentScenarioName: currentSummary.scenarioName,
               budget: latest.plan.budget,
@@ -720,7 +731,11 @@ export function createOverviewUseCases(runtime: WorkRuntime) {
         } else {
           const blockerTask = await repos.tasks.findById(dep.blockerTaskId);
           if (!blockerTask || blockerTask.deletedAt !== null) continue;
-          const blockerProjId = blockerTask.projectId;
+          const resolvedBlocker = await resolveTaskEffectiveProject(
+            repos,
+            blockerTask,
+          );
+          const blockerProjId = resolvedBlocker?.project.id ?? blockerTask.projectId;
           const blockerProjAuthz = blockerProjId
             ? await getProjectAuthz(blockerProjId)
             : null;
