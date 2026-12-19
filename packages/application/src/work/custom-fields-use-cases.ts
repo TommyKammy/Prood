@@ -1418,6 +1418,7 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
             }
           | { readonly unlink: true }
           | undefined;
+        let removedOptionIds: CustomFieldOptionId[] = [];
         if (existing.libraryFieldId) {
           const lib = await repos.customFields.findWorkspaceLibraryById(
             existing.libraryFieldId,
@@ -1434,6 +1435,10 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
             ) {
               return fail(400, "VALIDATION_ERROR", "error.validation");
             }
+            const nextOptionIds = new Set(lib.options.map((o) => o.id));
+            removedOptionIds = existing.options
+              .filter((o) => !nextOptionIds.has(o.id))
+              .map((o) => o.id);
             librarySync = {
               name: lib.name,
               description: lib.description,
@@ -1462,6 +1467,14 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
         if (restored.kind === "duplicate_name") {
           throw new RollbackWorkResultError(
             fail(409, "CONFLICT", "error.customFieldDuplicateName"),
+          );
+        }
+
+        if (removedOptionIds.length > 0) {
+          await repos.customFields.deleteOptionValuesForRemovedOptions(
+            existing.id,
+            removedOptionIds,
+            nowIso,
           );
         }
 

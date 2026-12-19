@@ -492,4 +492,150 @@ describe(`Phase 25 custom fields cross-view contracts (${targetDb})`, () => {
     expect(csvText).toContain("100");
     expect(csvText).toContain("0");
   });
+
+  it("cleans up removed option values when restoring a soft-deleted library-linked select field", async () => {
+    const h = await setupHarness();
+    const proj = await h.work.createProject(h.adminActor, h.workspaceId, {
+      name: "Restore Options Project",
+      visibility: "workspace",
+    });
+    expect(proj.ok).toBe(true);
+    if (!proj.ok) return;
+
+    const libSingle = await h.work.createWorkspaceCustomField({
+      actor: h.adminActor,
+      workspaceId: h.workspaceId,
+      input: {
+        name: "Stage",
+        fieldType: "single_select",
+        options: [
+          { label: "Alpha", color: "blue" },
+          { label: "Beta", color: "green" },
+        ],
+      },
+    });
+    expect(libSingle.ok).toBe(true);
+    if (!libSingle.ok) return;
+    const singleAlpha = libSingle.data.field.options[0]!;
+    const singleBeta = libSingle.data.field.options[1]!;
+
+    const libMulti = await h.work.createWorkspaceCustomField({
+      actor: h.adminActor,
+      workspaceId: h.workspaceId,
+      input: {
+        name: "Tags",
+        fieldType: "multi_select",
+        options: [
+          { label: "Core", color: "blue" },
+          { label: "Temp", color: "amber" },
+        ],
+      },
+    });
+    expect(libMulti.ok).toBe(true);
+    if (!libMulti.ok) return;
+    const multiCore = libMulti.data.field.options[0]!;
+    const multiTemp = libMulti.data.field.options[1]!;
+
+    const adoptSingle = await h.work.createCustomField({
+      actor: h.adminActor,
+      projectId: proj.data.project.id,
+      input: { libraryFieldId: libSingle.data.field.id, required: false },
+    });
+    const adoptMulti = await h.work.createCustomField({
+      actor: h.adminActor,
+      projectId: proj.data.project.id,
+      input: { libraryFieldId: libMulti.data.field.id, required: false },
+    });
+    expect(adoptSingle.ok && adoptMulti.ok).toBe(true);
+    if (!adoptSingle.ok || !adoptMulti.ok) return;
+
+    const task = await h.work.createTask(h.adminActor, proj.data.project.id, {
+      title: "Option cleanup task",
+    });
+    expect(task.ok).toBe(true);
+    if (!task.ok) return;
+
+    const setRes = await h.work.setTaskCustomFieldValues({
+      actor: h.adminActor,
+      taskId: task.data.task.id,
+      input: {
+        values: {
+          [adoptSingle.data.field.id]: singleBeta.id,
+          [adoptMulti.data.field.id]: [multiCore.id, multiTemp.id],
+        },
+      },
+    });
+    expect(setRes.ok).toBe(true);
+
+    // Soft-delete both linked fields (with reviewed removalGuard since values exist)
+    const singlePreview = await h.work.listCustomFields({
+      actor: h.adminActor,
+      projectId: proj.data.project.id,
+      usageFor: adoptSingle.data.field.id,
+    });
+    const multiPreview = await h.work.listCustomFields({
+      actor: h.adminActor,
+      projectId: proj.data.project.id,
+      usageFor: adoptMulti.data.field.id,
+    });
+    expect(singlePreview.ok && multiPreview.ok).toBe(true);
+    if (!singlePreview.ok || !multiPreview.ok) return;
+
+    const delSingle = await h.work.deleteCustomField({
+      actor: h.adminActor,
+      projectId: proj.data.project.id,
+      fieldId: adoptSingle.data.field.id,
+      expectedVersion: adoptSingle.data.field.version,
+      removalGuard: singlePreview.data.removal!.guard,
+    });
+    const delMulti = await h.work.deleteCustomField({
+      actor: h.adminActor,
+      projectId: proj.data.project.id,
+      fieldId: adoptMulti.data.field.id,
+      expectedVersion: adoptMulti.data.field.version,
+      removalGuard: multiPreview.data.removal!.guard,
+    });
+    expect(delSingle.ok && delMulti.ok).toBe(true);
+    if (!delSingle.ok || !delMulti.ok) return;
+
+    // Remove Beta and Temp from the library while both project fields are soft-deleted
+    const updSingle = await h.work.updateWorkspaceCustomField({
+      actor: h.adminActor,
+      workspaceId: h.workspaceId,
+      libraryFieldId: libSingle.data.field.id,
+      input: {
+        expectedVersion: libSingle.data.field.version,
+        options: [{ id: singleAlpha.id, label: "Alpha", color: "blue" }],
+      },
+    });
+    const updMulti = await h.work.updateWorkspaceCustomField({
+      actor: h.adminActor,
+      workspaceId: h.workspaceId,
+      libraryFieldId: libMulti.data.field.id,
+      input: {
+        expectedVersion: libMulti.data.field.version,
+        options: [{ id: multiCore.id, label: "Core", color: "blue" }],
+      },
+    });
+    expect(updSingle.ok && updMulti.ok).toBe(true);
+
+    // Restore both linked fields — stale removed option IDs must be cleaned up atomically
+    const restSingle = await h.work.restoreCustomField({
+      actor: h.adminActor,
+      projectId: proj.data.project.id,
+      fieldId: adoptSingle.data.field.id,
+    });
+    const restMulti = await h.work.restoreCustomField({
+      actor: h.adminActor,
+      projectId: proj.data.project.id,
+      fieldId: adoptMulti.data.field.id,
+    });
+    expect(restSingle.ok && restMulti.ok).toBe(true);
+
+    const hydrated = await h.work.getTask(h.adminActor, task.data.task.id);
+    expect(hydrated.ok).toBe(true);
+    if (!hydrated.ok) return;
+    expect(hydrated.data.task.customFields?.[adoptSingle.data.field.id]).toBeUndefined();
+    expect(hydrated.data.task.customFields?.[adoptMulti.data.field.id]).toEqual([multiCore.id]);
+  });
 });
