@@ -8,6 +8,7 @@ import type {
   WorkspaceSearchMatchField,
 } from "@prood/contracts";
 import {
+  MAX_CUSTOM_FIELD_SEARCH_CLAUSES,
   TASK_DUE_FILTERS,
   type CustomFieldId,
   type CustomFieldSearchClause,
@@ -207,14 +208,16 @@ export class SearchPaletteController {
   private renderCfBuilder() {
     const { t } = this.callbacks.getContext().i18n;
     const available = this.availableSearchFields;
+    const atLimit = this.cfClauses.length >= MAX_CUSTOM_FIELD_SEARCH_CLAUSES;
     const addBtn = el("button", {
       type: "button",
       cls: "prood-btn-secondary prood-btn-compact",
       text: t("search.cf.addFilter"),
       attrs: { "data-testid": "search-cf-add" },
-      disabled: available.length === 0,
+      disabled: available.length === 0 || atLimit,
       on: {
         click: () => {
+          if (this.cfClauses.length >= MAX_CUSTOM_FIELD_SEARCH_CLAUSES) return;
           const first = available[0];
           if (!first) return;
           const ops = OPERATORS_BY_FIELD_TYPE[first.fieldType];
@@ -231,22 +234,33 @@ export class SearchPaletteController {
     });
     const rows = this.cfClauses.map((clause, idx) => {
       const selectedKey = clause.libraryFieldId ? `lib:${clause.libraryFieldId}` : `prj:${clause.fieldId ?? ""}`;
-      const fieldMeta = available.find((f) => f.key === selectedKey) ?? available[0];
+      const fieldMeta = available.find((f) => f.key === selectedKey);
+      const isUnavailable = !fieldMeta;
       const fieldType: CustomFieldType = fieldMeta?.fieldType ?? "text";
-      const ops = OPERATORS_BY_FIELD_TYPE[fieldType];
+      const ops = isUnavailable ? [clause.operator] : OPERATORS_BY_FIELD_TYPE[fieldType];
+      const fieldOptions = available.map((f) =>
+        el("option", {
+          val: f.key,
+          selected: f.key === selectedKey,
+          text: `${f.label} (${f.libraryFieldId ? t("cf.scope.library") : t("cf.scope.project")})`,
+        }),
+      );
+      if (isUnavailable) {
+        fieldOptions.unshift(
+          el("option", {
+            val: selectedKey,
+            selected: true,
+            text: `${t("search.cf.unavailable")} (${clause.libraryFieldId ? t("cf.scope.library") : t("cf.scope.project")})`,
+          }),
+        );
+      }
       const fieldSel = el(
         "select",
         {
           cls: "prood-select prood-select-compact",
           attrs: { "aria-label": t("search.cf.field"), "data-search-cf-field": idx },
         },
-        ...available.map((f) =>
-          el("option", {
-            val: f.key,
-            selected: f.key === selectedKey,
-            text: `${f.label} (${f.libraryFieldId ? t("cf.scope.library") : t("cf.scope.project")})`,
-          }),
-        ),
+        ...fieldOptions,
       );
       fieldSel.onchange = () => {
         const nextMeta = available.find((f) => f.key === fieldSel.value);
@@ -263,6 +277,7 @@ export class SearchPaletteController {
         "select",
         {
           cls: "prood-select prood-select-compact",
+          disabled: isUnavailable,
           attrs: { "aria-label": t("search.cf.operator"), "data-search-cf-op": idx },
         },
         ...ops.map((op) =>
@@ -284,7 +299,7 @@ export class SearchPaletteController {
         clause.operator === "is_true" ||
         clause.operator === "is_false";
       const inputs: HTMLElement[] = [];
-      if (!noValueOp) {
+      if (!noValueOp && !isUnavailable) {
         const isArrayOp =
           clause.operator === "in" ||
           clause.operator === "not_in" ||

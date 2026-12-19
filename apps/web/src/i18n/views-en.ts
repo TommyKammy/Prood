@@ -2638,6 +2638,7 @@ export const viewsEnMessages = {
   "search.cf.addFilter": "+ Field filter",
   "search.cf.remove": "Remove filter",
   "search.cf.field": "Field",
+  "search.cf.unavailable": "Unavailable field",
   "search.cf.operator": "Condition",
   "search.cf.value": "Value",
   "search.cf.min": "Min",

@@ -2087,7 +2087,10 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
             .filter((id) => !nextIds.has(id));
         }
 
-        const links = await repos.customFields.listProjectLinksByLibraryFieldId(existing.id);
+        const links = await repos.customFields.listProjectLinksByLibraryFieldId(
+          existing.id,
+          { forUpdate: true },
+        );
         if (
           existing.fieldType === "single_select" ||
           existing.fieldType === "multi_select"
@@ -2238,7 +2241,10 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
         if (!existing || existing.workspaceId !== workspaceId) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        const links = await repos.customFields.listProjectLinksByLibraryFieldId(existing.id);
+        const links = await repos.customFields.listProjectLinksByLibraryFieldId(
+          existing.id,
+          { forUpdate: true },
+        );
         if (links.length > 0 && !params.unlinkProjects) {
           return fail(409, "CONFLICT", "error.customFieldLibraryInUse", {
             details: { linkedProjectCount: links.length },

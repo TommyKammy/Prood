@@ -939,18 +939,22 @@ export function createCustomFieldRepositories(ctx: KyselyRepoContext): {
 
     async listProjectLinksByLibraryFieldId(
       libraryFieldId: WorkspaceCustomFieldId,
+      options?: { readonly forUpdate?: boolean },
     ): Promise<CustomFieldDefinitionRecord[]> {
       if (!(await hasCustomFieldTables(ctx))) return [];
       const rows = await runQuery(
-        () =>
-          executor
+        () => {
+          const query = executor
             .selectFrom("custom_field_definitions")
             .selectAll()
             .where("library_field_id", "=", libraryFieldId)
             .where("deleted_at", "is", null)
             .orderBy("project_id", "asc")
-            .orderBy("id", "asc")
-            .execute(),
+            .orderBy("id", "asc");
+          return driver === "postgres" && options?.forUpdate
+            ? query.forUpdate().execute()
+            : query.execute();
+        },
         mapError,
         assertActive,
       );

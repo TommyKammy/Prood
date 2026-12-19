@@ -3658,6 +3658,7 @@ export interface CustomFieldRepository {
   ): Promise<UpdateWorkspaceCustomFieldResult>;
   listProjectLinksByLibraryFieldId(
     libraryFieldId: import("@prood/domain").WorkspaceCustomFieldId,
+    options?: { readonly forUpdate?: boolean },
   ): Promise<CustomFieldDefinitionRecord[]>;
   unlinkProjectDefinitionsByLibraryFieldId(
     libraryFieldId: import("@prood/domain").WorkspaceCustomFieldId,

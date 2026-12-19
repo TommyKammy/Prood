@@ -2631,6 +2631,7 @@ export const viewsJaMessages = {
   "search.cf.addFilter": "+ 項目条件",
   "search.cf.remove": "条件を削除",
   "search.cf.field": "項目",
+  "search.cf.unavailable": "利用できない項目",
   "search.cf.operator": "条件",
   "search.cf.value": "値",
   "search.cf.min": "下限",
