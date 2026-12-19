@@ -15,6 +15,7 @@ import {
   evaluateCustomFieldConditionGroup,
   extractConditionFieldRefs,
   formatDateInTimezone,
+  isAutomationDueTriggerKind,
   isConditionGroup,
   isCustomFieldTriggerChangeKind,
   isCustomFieldValueEmpty,
@@ -25,6 +26,7 @@ import {
   MAX_CUSTOM_FIELD_MULTI_SELECT_VALUES,
   MAX_CUSTOM_FIELD_TEXT_VALUE_LENGTH,
   parseCustomFieldConditionGroup,
+  type AutomationDueTriggerKind,
   type CustomFieldActionValue,
   type CustomFieldConditionGroup,
   type CustomFieldConditionNode,
@@ -35,6 +37,7 @@ import {
   type CustomFieldType,
   type CustomFieldValue,
   type ProjectId,
+  type SectionId,
   type StatusId,
   type TaskPublicId,
   type UserId,
@@ -89,6 +92,15 @@ export type CompoundAutomationAction =
   | {
       type: "set_assignee";
       assigneeId: UserId | null;
+    }
+  | {
+      type: "move_section";
+      sectionId: SectionId | null;
+    }
+  | {
+      type: "notify_user";
+      recipient: "assignee" | UserId;
+      message: string;
     };
 
 export const MAX_COMPOUND_AUTOMATION_ACTIONS = 5;
@@ -112,6 +124,10 @@ export interface AutomationCompoundEffectSummary {
   customFieldChanges?: AutomationCustomFieldChangeSummary[];
   statusChange?: { before: StatusId | null; after: StatusId | null };
   assigneeChange?: { before: UserId | null; after: UserId | null };
+  sectionChange?: { before: SectionId | null; after: SectionId | null };
+  notifiedUserIds?: UserId[];
+  skippedNotificationCount?: number;
+  skippedDuplicateCommentCount?: number;
   referenceDate?: string;
 }
 
@@ -125,7 +141,9 @@ export interface SimulatedAutomationAction {
     | "http_request"
     | "set_custom_field"
     | "set_status"
-    | "set_assignee";
+    | "set_assignee"
+    | "move_section"
+    | "notify_user";
   status: "would_apply" | "unchanged" | "would_skip" | "denied";
   summary: string;
   details?: Record<string, unknown>;
@@ -174,11 +192,13 @@ export interface RuleDefinition {
     | "status.changed"
     | "assignee.changed"
     | "custom_field.changed"
+    | "due.approaching"
     | "manual";
   from?: string | null;
   to?: string | null;
   triggerFieldId?: CustomFieldId;
   triggerChangeKind?: CustomFieldTriggerChangeKind;
+  dueTriggerKind?: AutomationDueTriggerKind;
   conditions?: CustomFieldConditionGroup;
   ifUnassigned?: boolean;
   apply?: boolean;
@@ -489,6 +509,15 @@ export function matchesTrigger(
     if (eventType !== "task.manual" || p.rule !== rule) return false;
   } else if (def.when === "task.created") {
     if (eventType !== "task.created") return false;
+  } else if (def.when === "due.approaching") {
+    const map: Record<string, AutomationDueTriggerKind | undefined> = {
+      "task.due.before_1h": "due_before_1h",
+      "task.due.today": "due_today",
+      "task.due.overdue": "due_overdue",
+    };
+    const actualKind = map[eventType];
+    if (!actualKind) return false;
+    if (def.dueTriggerKind && def.dueTriggerKind !== actualKind) return false;
   } else if (def.when === "custom_field.changed") {
     if (!def.triggerFieldId) return false;
     if (eventType !== "task.custom_fields.updated" && eventType !== "task.updated") {
@@ -549,6 +578,9 @@ export async function routeTaskEvent(
       "task.started",
       "task.manual",
       "task.custom_fields.updated",
+      "task.due.before_1h",
+      "task.due.today",
+      "task.due.overdue",
     ].includes(e.eventType)
   )
     return;
@@ -868,6 +900,40 @@ function parseCompoundAction(value: unknown): CompoundAutomationAction | null {
       assigneeId: candidate.assigneeId as UserId | null,
     };
   }
+  if (candidate.type === "move_section") {
+    if (
+      !onlyKeys(candidate, ["type", "sectionId"]) ||
+      (candidate.sectionId !== null &&
+        (typeof candidate.sectionId !== "string" ||
+          !isValidEntityId("sec", candidate.sectionId)))
+    ) {
+      return null;
+    }
+    return {
+      type: "move_section",
+      sectionId: candidate.sectionId as SectionId | null,
+    };
+  }
+  if (candidate.type === "notify_user") {
+    if (
+      !onlyKeys(candidate, ["type", "recipient", "message"]) ||
+      typeof candidate.recipient !== "string" ||
+      (candidate.recipient !== "assignee" &&
+        !isValidEntityId("usr", candidate.recipient)) ||
+      typeof candidate.message !== "string"
+    ) {
+      return null;
+    }
+    const message = candidate.message.trim();
+    if (!message || message.length > 500) {
+      return null;
+    }
+    return {
+      type: "notify_user",
+      recipient: candidate.recipient as "assignee" | UserId,
+      message,
+    };
+  }
   if (candidate.type === "add_comment") {
     if (!onlyKeys(candidate, ["type", "body"]) || typeof candidate.body !== "string") {
       return null;
@@ -970,6 +1036,7 @@ export function parseRule(value: unknown): RuleDefinition | null {
       "to",
       "triggerFieldId",
       "triggerChangeKind",
+      "dueTriggerKind",
       "conditions",
       "ifUnassigned",
       "action",
@@ -984,6 +1051,7 @@ export function parseRule(value: unknown): RuleDefinition | null {
       "status.changed",
       "assignee.changed",
       "custom_field.changed",
+      "due.approaching",
       "manual",
     ].includes(value.when) ||
     (value.apply !== undefined && typeof value.apply !== "boolean") ||
@@ -1052,6 +1120,16 @@ export function parseRule(value: unknown): RuleDefinition | null {
     return null;
   }
 
+  let dueTriggerKind: AutomationDueTriggerKind | undefined;
+  if (value.when === "due.approaching") {
+    if (value.dueTriggerKind !== undefined) {
+      if (!isAutomationDueTriggerKind(value.dueTriggerKind)) return null;
+      dueTriggerKind = value.dueTriggerKind;
+    }
+  } else if ("dueTriggerKind" in value) {
+    return null;
+  }
+
   let conditions: CustomFieldConditionGroup | undefined;
   if (value.conditions !== undefined) {
     const parsedCond = parseCustomFieldConditionGroup(value.conditions);
@@ -1088,6 +1166,7 @@ export function parseRule(value: unknown): RuleDefinition | null {
     action: parsedAction,
     ...(triggerFieldId !== undefined ? { triggerFieldId } : {}),
     ...(triggerChangeKind !== undefined ? { triggerChangeKind } : {}),
+    ...(dueTriggerKind !== undefined ? { dueTriggerKind } : {}),
     ...(conditions !== undefined ? { conditions } : {}),
     ...(extraActions ? { extraActions } : {}),
     ...(httpRequest ? { httpRequest } : {}),

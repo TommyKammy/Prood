@@ -246,6 +246,9 @@ export function compileRuleToDraflowWorkflow(
       ...(validated.triggerChangeKind !== undefined
         ? { triggerChangeKind: validated.triggerChangeKind }
         : {}),
+      ...(validated.dueTriggerKind !== undefined
+        ? { dueTriggerKind: validated.dueTriggerKind }
+        : {}),
       ...(validated.conditions !== undefined
         ? { conditions: validated.conditions }
         : {}),

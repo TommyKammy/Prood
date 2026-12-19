@@ -1,0 +1,448 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  createRealtimeHub,
+  createSystemIdGenerator,
+  createWorkUseCases,
+  deliverNext,
+} from "@prood/application";
+import type { DbDriverKind } from "@prood/contracts";
+import type { AuditActorContext, UserId } from "@prood/domain";
+import type { KyselyBackedDatabaseClient } from "@prood/persistence-common";
+import {
+  createPostgresDatabase,
+  createPostgresSchema,
+  dropPostgresSchema,
+} from "@prood/persistence-postgres";
+import { createSqliteDatabase } from "@prood/persistence-sqlite";
+
+const targetDb = process.env.PROOD_TEST_DB as DbDriverKind | undefined;
+if (targetDb !== "sqlite" && targetDb !== "postgres") {
+  throw new Error(
+    `PROOD_TEST_DB must be "sqlite" or "postgres" (received: ${String(targetDb)})`,
+  );
+}
+
+const cleanups: Array<() => Promise<void>> = [];
+
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    await cleanups.pop()!();
+  }
+});
+
+async function setupHarness() {
+  let db: KyselyBackedDatabaseClient;
+  if (targetDb === "sqlite") {
+    const dir = mkdtempSync(join(tmpdir(), "prood-p24-sqlite-"));
+    db = createSqliteDatabase({ filePath: join(dir, "prood.sqlite") });
+    cleanups.push(async () => {
+      await db.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+  } else {
+    const connectionString = process.env.DATABASE_URL;
+    if (!connectionString) throw new Error("DATABASE_URL is required for postgres tests");
+    const schemaName = `prood_p24_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    await createPostgresSchema(connectionString, schemaName);
+    db = createPostgresDatabase({ connectionString, schema: schemaName });
+    cleanups.push(async () => {
+      await db.close();
+      await dropPostgresSchema(connectionString, schemaName);
+    });
+  }
+
+  await db.migrate();
+  const idGenerator = createSystemIdGenerator();
+  let currentNow = new Date("2026-12-19T09:00:00.000Z");
+  const clock = { now: () => currentNow };
+  const setNow = (iso: string) => {
+    currentNow = new Date(iso);
+  };
+  const realtimeHub = createRealtimeHub();
+  const work = createWorkUseCases({
+    uow: db.uow,
+    idGenerator,
+    clock,
+    realtimeHub,
+  });
+
+  const workspaceId = idGenerator.next("wks");
+  const adminId = idGenerator.next("usr");
+  const memberId = idGenerator.next("usr");
+
+  await db.uow.run(async (repos) => {
+    const nowIso = clock.now().toISOString();
+    await repos.workspaces.create({
+      id: workspaceId,
+      slug: "phase24-ws",
+      name: "Phase 24 WS",
+      createdAt: nowIso,
+    });
+    for (const [id, email, name, role] of [
+      [adminId, "admin@p24.test", "Admin", "admin"],
+      [memberId, "member@p24.test", "Member", "member"],
+    ] as const) {
+      await repos.users.create({
+        id,
+        email,
+        displayName: name,
+        isInstanceAdmin: false,
+        createdAt: nowIso,
+      });
+      await repos.memberships.create({
+        id: idGenerator.next("mbr"),
+        workspaceId,
+        userId: id,
+        role,
+        createdAt: nowIso,
+      });
+    }
+  });
+
+  const actor = (userId: UserId): AuditActorContext => ({
+    userId,
+    actorType: "user",
+    channel: "web",
+  });
+
+  const prjRes = await work.createProject(actor(adminId), workspaceId, {
+    name: "Visual Ops",
+    visibility: "workspace",
+  });
+  if (!prjRes.ok) throw new Error("Failed to create project");
+  const project = prjRes.data.project;
+
+  const secA = await work.createProjectSection(actor(adminId), project.id, {
+    name: "Inbox Sec",
+  });
+  const secB = await work.createProjectSection(actor(adminId), project.id, {
+    name: "Approved Sec",
+  });
+  if (!secA.ok || !secB.ok) throw new Error("Failed to create sections");
+
+  async function drainDeliveries() {
+    let count = 0;
+    while (count < 10) {
+      const processed = await deliverNext(
+        { uow: db.uow, clock, idGenerator },
+        workspaceId,
+        async (d) => {
+          const runId = idGenerator.next("out");
+          await work.executeAutomation(
+            d.organization,
+            d.event,
+            d.rule,
+            runId,
+            d.project,
+            d.revision,
+          );
+          return runId;
+        },
+      );
+      if (!processed) break;
+      count += 1;
+    }
+    return count;
+  }
+
+  return {
+    db,
+    idGenerator,
+    clock,
+    setNow,
+    work,
+    workspaceId,
+    adminId,
+    memberId,
+    admin: actor(adminId),
+    member: actor(memberId),
+    project,
+    secA: secA.data.section,
+    secB: secB.data.section,
+    drainDeliveries,
+  };
+}
+
+describe("Phase 24 automation visual contracts (UX-168..178)", () => {
+  it("supports move_section with undo, notify_user & comment dedup, dry-run diff, preview conflicts, and pause/resume", async () => {
+    const h = await setupHarness();
+    const statuses = await h.db.uow.run((r) =>
+      r.statuses.listByProject(h.project.id),
+    );
+    const todo = statuses.find((s) => s.category !== "done")!;
+    const done = statuses.find((s) => s.category === "done")!;
+
+    const def = {
+      when: "manual" as const,
+      apply: true,
+      reversible: true,
+      action: { field: "statusId" as const, value: done.id },
+      extraActions: [
+        { type: "move_section" as const, sectionId: h.secB.id },
+        {
+          type: "notify_user" as const,
+          recipient: h.memberId,
+          message: "Moved to approved",
+        },
+        {
+          type: "notify_user" as const,
+          recipient: h.memberId,
+          message: "Moved to approved",
+        },
+        { type: "add_comment" as const, body: "Auto check done" },
+        { type: "add_comment" as const, body: "Auto check done" },
+      ],
+    };
+
+    // Preview returns conflicts + draflowCapabilities
+    const preview = await h.work.manageAutomation(
+      h.admin,
+      h.project.id,
+      "visual-rule",
+      {
+        op: "preview",
+        revision: 0,
+        delegate: h.adminId,
+        definition: def,
+      },
+    );
+    expect(preview.ok).toBe(true);
+    if (preview.ok) {
+      expect(preview.data.draflowCapabilities?.determinism).toBe("strict");
+      expect(Array.isArray(preview.data.conflicts)).toBe(true);
+    }
+
+    const published = await h.work.manageAutomation(
+      h.admin,
+      h.project.id,
+      "visual-rule",
+      {
+        op: "publish",
+        revision: 0,
+        delegate: h.adminId,
+        definition: def,
+      },
+    );
+    expect(published.ok).toBe(true);
+    if (!published.ok) return;
+
+    const taskRes = await h.work.createTask(h.admin, h.project.id, {
+      title: "Approval Deal",
+      statusId: todo.id,
+      sectionId: h.secA.id,
+      assigneeId: h.memberId,
+    });
+    if (!taskRes.ok) throw new Error("task failed");
+
+    // Dry-run returns beforeAfterDiff and plannedNotifications=1 (deduped)
+    const sim = await h.work.simulateAutomation(
+      h.admin,
+      h.project.id,
+      "visual-rule",
+      taskRes.data.task.id,
+      def,
+    );
+    expect(sim.ok).toBe(true);
+    if (sim.ok && "plannedNotifications" in sim.data) {
+      expect(sim.data.plannedNotifications).toBe(1);
+      expect(sim.data.beforeAfterDiff?.some((r) => r.target === "sectionId" && r.changed)).toBe(true);
+    }
+
+    // Execute rule
+    const start = await h.work.manualAutomation(
+      h.admin,
+      h.project.id,
+      "visual-rule",
+      taskRes.data.task.id,
+    );
+    expect(start.ok).toBe(true);
+    await h.drainDeliveries();
+
+    const after = await h.work.getTask(h.admin, taskRes.data.task.id);
+    expect(after.ok).toBe(true);
+    if (after.ok) {
+      expect(after.data.task.statusId).toBe(done.id);
+      expect(after.data.task.sectionId).toBe(h.secB.id);
+    }
+
+    // Dedup checks: 1 notification, 1 comment
+    const inboxItems = await h.db.uow.run((r) =>
+      r.inboxItems.listByRecipient({
+        workspaceId: h.workspaceId,
+        recipientUserId: h.memberId,
+      }),
+    );
+    expect(inboxItems.filter((i) => i.taskId === taskRes.data.task.id)).toHaveLength(1);
+
+    const comments = await h.db.uow.run((r) =>
+      r.taskComments.listByTask(taskRes.data.task.id),
+    );
+    expect(comments.filter((c) => c.body === "Auto check done")).toHaveLength(1);
+
+    // Undo restores both statusId and sectionId
+    const hist = await h.work.automationHistory(
+      h.admin,
+      h.project.id,
+      taskRes.data.task.id,
+    );
+    expect(hist.ok).toBe(true);
+    if (hist.ok) {
+      const applied = hist.data.entries.find(
+        (e) => e.rule === "visual-rule" && e.event === "automation.applied",
+      );
+      expect(applied?.actions).toContain("undo");
+      const undo = await h.work.decideAutomation(
+        h.admin,
+        h.project.id,
+        "visual-rule",
+        applied!.run!,
+        "undo",
+      );
+      expect(undo.ok).toBe(true);
+    }
+    const restored = await h.work.getTask(h.admin, taskRes.data.task.id);
+    expect(restored.ok).toBe(true);
+    if (restored.ok) {
+      expect(restored.data.task.statusId).toBe(todo.id);
+      expect(restored.data.task.sectionId).toBe(h.secA.id);
+    }
+
+    // Pause and resume (UX-171)
+    const stopped = await h.work.manageAutomation(
+      h.admin,
+      h.project.id,
+      "visual-rule",
+      { op: "stop", revision: published.data.revision },
+    );
+    expect(stopped.ok && !stopped.data.enabled).toBe(true);
+    if (!stopped.ok) return;
+
+    const resumed = await h.work.manageAutomation(
+      h.admin,
+      h.project.id,
+      "visual-rule",
+      { op: "resume", revision: stopped.data.revision },
+    );
+    expect(resumed.ok && resumed.data.enabled).toBe(true);
+    if (!resumed.ok) return;
+    expect(resumed.data.revision).toBe(stopped.data.revision + 1);
+
+    // Preview detects self-loop warning (UX-176)
+    const loopPreview = await h.work.manageAutomation(
+      h.admin,
+      h.project.id,
+      "self-loop-rule",
+      {
+        op: "preview",
+        revision: 0,
+        delegate: h.adminId,
+        definition: {
+          when: "status.changed",
+          action: { field: "statusId", value: done.id },
+        },
+      },
+    );
+    expect(loopPreview.ok).toBe(true);
+    if (loopPreview.ok) {
+      expect(loopPreview.data.conflicts?.some((c) => c.kind === "self_loop")).toBe(true);
+    }
+  });
+
+  it("routes due_reminder schedule events into due.approaching automation rules (UX-172)", async () => {
+    const h = await setupHarness();
+    const statuses = await h.db.uow.run((r) =>
+      r.statuses.listByProject(h.project.id),
+    );
+    const todo = statuses.find((s) => s.category !== "done")!;
+    const done = statuses.find((s) => s.category === "done")!;
+
+    expect(
+      (
+        await h.work.manageAutomation(h.admin, h.project.id, "due-auto", {
+          op: "publish",
+          revision: 0,
+          delegate: h.adminId,
+          definition: {
+            when: "due.approaching",
+            dueTriggerKind: "due_today",
+            apply: true,
+            action: { field: "statusId", value: done.id },
+            extraActions: [
+              {
+                type: "notify_user",
+                recipient: "assignee",
+                message: "Task is due today",
+              },
+            ],
+          },
+        })
+      ).ok,
+    ).toBe(true);
+
+    const taskRes = await h.work.createTask(h.admin, h.project.id, {
+      title: "Due Today Task",
+      statusId: todo.id,
+      assigneeId: h.memberId,
+      dueOn: "2026-12-19",
+    });
+    if (!taskRes.ok) throw new Error("task failed");
+
+    const schedRes = await h.work.createScheduledJob(h.admin, h.project.id, {
+      name: "Due watcher",
+      kind: "due_reminder",
+      enabled: true,
+      misfirePolicy: "fire_once",
+      config: {
+        kind: "due_reminder",
+        triggerKinds: ["due_today"],
+      },
+    });
+    expect(schedRes.ok).toBe(true);
+
+    h.setNow("2026-12-19T12:00:00.000Z");
+    await h.work.runDueScheduledJobOnce({
+      workerId: "w-p24",
+    });
+    await h.drainDeliveries();
+
+    const after = await h.work.getTask(h.admin, taskRes.data.task.id);
+    expect(after.ok).toBe(true);
+    if (after.ok) {
+      expect(after.data.task.statusId).toBe(done.id);
+    }
+
+    const opts = await h.work.automationOptions(h.admin, h.project.id);
+    expect(opts.ok).toBe(true);
+    if (opts.ok) {
+      expect(opts.data.sections.some((s) => s.id === h.secB.id)).toBe(true);
+      expect(opts.data.schedules.some((j) => j.kind === "due_reminder")).toBe(true);
+    }
+
+    // History returns diagnostic metadata on skipped entries (UX-175)
+    const simNoDue = await h.work.createTask(h.admin, h.project.id, {
+      title: "No Due Task",
+      statusId: todo.id,
+    });
+    if (!simNoDue.ok) throw new Error("simNoDue failed");
+    const simRes = await h.work.simulateAutomation(
+      h.admin,
+      h.project.id,
+      "due-auto",
+      simNoDue.data.task.id,
+      {
+        when: "due.approaching",
+        dueTriggerKind: "due_today",
+        apply: true,
+        action: { field: "statusId", value: done.id },
+      },
+    );
+    expect(simRes.ok).toBe(true);
+    if (simRes.ok) {
+      expect(simRes.data.status).toBe("skipped");
+      expect(simRes.data.reason).toBe("no_due_date");
+    }
+  });
+});

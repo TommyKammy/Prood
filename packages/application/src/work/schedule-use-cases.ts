@@ -1384,6 +1384,8 @@ export function createScheduleUseCases(
                       payload: {
                         taskId: task.id,
                         projectId: project.id,
+                        taskVersion: task.version,
+                        statusId: task.statusId,
                         title: task.title,
                         dueOn: task.dueOn,
                         assigneeId: task.assigneeId,
