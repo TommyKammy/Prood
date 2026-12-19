@@ -26,6 +26,7 @@ import {
   needsRebalance,
   normalizeDevPrefix,
   type AuditActorContext,
+  type CustomFieldValue,
   type CycleId,
   type LocaleCode,
   type ProjectId,
@@ -230,6 +231,12 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
       rebalanced?: boolean;
       automationCause?: Delivery;
       extraPayload?: Record<string, unknown>;
+      afterInsertBeforeOutbox?: (
+        task: TaskRecord,
+      ) => Promise<{
+        afterCustomFields?: Record<string, CustomFieldValue>;
+        referenceDate?: string;
+      } | void>;
     },
   ): Promise<{
     task: TaskRecord;
@@ -322,6 +329,10 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
       ? formatIssueKey(issueKeyView.currentPrefix, issueKeyView.issueNumber)
       : null;
 
+    const hookPayload = params.afterInsertBeforeOutbox
+      ? await params.afterInsertBeforeOutbox(task)
+      : undefined;
+
     const event = await appendOutbox(
       repos,
       {
@@ -353,6 +364,13 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
           assigneeId: task.assigneeId,
           taskKind: task.taskKind,
           progress: task.progress,
+          ...(hookPayload?.afterCustomFields &&
+          Object.keys(hookPayload.afterCustomFields).length > 0
+            ? { afterCustomFields: hookPayload.afterCustomFields }
+            : {}),
+          ...(hookPayload?.referenceDate
+            ? { referenceDate: hookPayload.referenceDate }
+            : {}),
           ...(params.extraPayload ?? {}),
         },
       },

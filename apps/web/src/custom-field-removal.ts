@@ -76,8 +76,25 @@ export function removeProjectField(project: ProjectDto, field: Field, t: T,
     if (blockers.length) {
       box.heading.textContent = t("cf.blocked", { name: field.name });
       dialog.setAttribute("aria-label", box.heading.textContent);
-      body.replaceChildren(...blockers.map(reason =>
-        el("p", { text: t(`cf.block.${reason}`), attrs: { "data-cf-blocker": reason } })), buttons);
+      const blockerNodes: HTMLElement[] = blockers.map((reason) =>
+        el("p", { text: t(`cf.block.${reason}`), attrs: { "data-cf-blocker": reason } }),
+      );
+      if (blockers.includes("automation") && removal.automationRules && removal.automationRules.length > 0) {
+        blockerNodes.push(
+          el("strong", { text: t("cf.affectedRules") }),
+          el(
+            "ul",
+            { cls: "prood-cf-linked" },
+            ...removal.automationRules.map((item) =>
+              el("li", {
+                text: `${item.rule} (#${item.revision})`,
+                attrs: { "data-cf-automation-rule": item.rule },
+              }),
+            ),
+          ),
+        );
+      }
+      body.replaceChildren(...blockerNodes, buttons);
       if (linked) buttons.before(views);
     } else {
       body.prepend(el("p", { text: t("cf.deleted") }));

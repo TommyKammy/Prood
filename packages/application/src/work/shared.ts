@@ -317,6 +317,7 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
     },
     manualSubscription?: Subscription,
     cause?: Delivery,
+    options?: { deferRoute?: OutboxEventRecord[] },
   ): Promise<OutboxEventRecord> {
     const nowIso = deps.clock.now().toISOString();
     const event = await repos.outbox.append({
@@ -365,7 +366,11 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
       });
       pendingRealtimeWorkspaces.get(repos)?.add(params.workspaceId);
     }
-    await routeTaskEvent(repos, event, manualSubscription, cause);
+    if (options?.deferRoute) {
+      options.deferRoute.push(event);
+    } else {
+      await routeTaskEvent(repos, event, manualSubscription, cause);
+    }
     return event;
   }
 

@@ -7,7 +7,13 @@ import {
   noOpNode,
 } from "@draflow/nodes";
 import type { ProjectId, WorkspaceId } from "@prood/domain";
-import { parseRule, type RuleDefinition } from "./automation.js";
+import {
+  evaluateRuleConditionsWithDraflow,
+  parseRule,
+  type RuleDefinition,
+} from "./automation.js";
+
+export { evaluateRuleConditionsWithDraflow };
 
 /**
  * Read-only representation of Draflow `draflow/v1` workflow JSON
@@ -177,7 +183,10 @@ export function compileRuleToDraflowWorkflow(
       id: "business_action",
       type: "draflow.noOp",
       typeVersion: 1,
-      name: `Prood action (${validated.action.field})`,
+      name:
+        validated.action.field === "customField"
+          ? `Prood action (customField:${validated.action.fieldId})`
+          : `Prood action (${validated.action.field})`,
       position: { x: 240, y: 0 },
       parameters: {},
     },
@@ -231,10 +240,22 @@ export function compileRuleToDraflowWorkflow(
       when: validated.when,
       ...(validated.from !== undefined ? { from: validated.from } : {}),
       ...(validated.to !== undefined ? { to: validated.to } : {}),
+      ...(validated.triggerFieldId !== undefined
+        ? { triggerFieldId: validated.triggerFieldId }
+        : {}),
+      ...(validated.triggerChangeKind !== undefined
+        ? { triggerChangeKind: validated.triggerChangeKind }
+        : {}),
+      ...(validated.conditions !== undefined
+        ? { conditions: validated.conditions }
+        : {}),
       ifUnassigned: validated.ifUnassigned === true,
       apply: validated.apply === true,
       reversible: validated.reversible === true,
       actionField: validated.action.field,
+      ...(validated.action.field === "customField"
+        ? { actionFieldId: validated.action.fieldId }
+        : {}),
       actionValue: validated.action.value,
       extraActionCount: validated.extraActions?.length ?? 0,
       extraActionTypes: (validated.extraActions ?? []).map((a) => a.type),

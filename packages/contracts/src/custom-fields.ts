@@ -87,7 +87,9 @@ export interface CustomFieldDefinitionListResponse {
     canUndoRequired: boolean;
     filterViews: { id: string; name: string; version: number }[];
     canClearFilters: boolean;
-    blockers: ("required" | "form" | "filter")[];
+    blockers: ("required" | "form" | "filter" | "automation")[];
+    /** Active automation rules referencing this field when blocked by `automation`. */
+    automationRules?: Array<{ rule: string; revision: number }>;
     /** Binds confirmation to the exact usage reviewed, without exposing task or editor IDs. */
     guard: string;
   };

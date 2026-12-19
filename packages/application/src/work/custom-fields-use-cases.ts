@@ -6,6 +6,7 @@ import {
   type TaskCustomFieldValuesResponse,
 } from "@prood/contracts";
 import {
+  areCustomFieldValuesEqual,
   canManageProject,
   canReadProject,
   canWriteProjectTasks,
@@ -29,6 +30,10 @@ import {
   validateCustomFieldOptions,
   validateCustomFieldValue,
 } from "@prood/domain";
+import {
+  extractRuleCustomFieldRefs,
+  resolveWorkspaceReferenceDate,
+} from "../automation.js";
 import type {
   CustomFieldDefinitionRecord,
   ProjectRecord,
@@ -507,6 +512,15 @@ async function removalImpact(repos: TransactionRepositories, project: ProjectRec
   const filterViews = affected.map(({ id, name, version }) => ({ id, name, version }))
     .sort((a, b) => a.id.localeCompare(b.id));
   if (affected.length) blockers.push("filter");
+  const automationRules = (await repos.automation.rules(project.id))
+    .filter(
+      (r) =>
+        r.enabled &&
+        extractRuleCustomFieldRefs(r.definition).fieldIds.includes(field.id),
+    )
+    .map((r) => ({ rule: r.rule, revision: r.revision }))
+    .sort((a, b) => a.rule.localeCompare(b.rule));
+  if (automationRules.length > 0) blockers.push("automation");
   const sharedColumn = tabs.some(tab => tab.layout.customColumns?.some(col => col.id === field.id));
   const level = sharedColumn ? "shared" : tasks.length === 0 ? "unused"
     : tasks.length === 1 && actor.userId && tasks[0]?.updatedBy === actor.userId ? "personal" : "shared";
@@ -517,10 +531,22 @@ async function removalImpact(repos: TransactionRepositories, project: ProjectRec
     level === "unused" && blockers.length === 1 && !!actor.userId &&
     await repos.customFields.wasCreatedBy(field.id, actor.userId, field.createdAt);
   const snapshot = [project.id, field.id, field.version, actor.userId, sharedColumn, blockers, filterViews,
-    tasks.sort((a, b) => a.id.localeCompare(b.id))];
+    automationRules, tasks.sort((a, b) => a.id.localeCompare(b.id))];
   const hash = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(snapshot)));
   const guard = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
-  return { tasks, affected, removal: { level, sharedColumn, blockers, guard, filterViews, canUndoRequired } } as const;
+  return {
+    tasks,
+    affected,
+    removal: {
+      level,
+      sharedColumn,
+      blockers,
+      guard,
+      filterViews,
+      canUndoRequired,
+      ...(automationRules.length > 0 ? { automationRules } : {}),
+    },
+  } as const;
 }
 
 /**
@@ -923,6 +949,25 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
           !effectiveOptions.some((o) => !o.archived)
         ) {
           return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+
+        if (removedOptionIds.length > 0) {
+          const removedSet = new Set(removedOptionIds);
+          const blockingRules = (await repos.automation.rules(project.id))
+            .filter(
+              (r) =>
+                r.enabled &&
+                extractRuleCustomFieldRefs(r.definition).optionRefs.some(
+                  (ref) => ref.fieldId === existing.id && removedSet.has(ref.optionId),
+                ),
+            )
+            .map((r) => ({ rule: r.rule, revision: r.revision }))
+            .sort((a, b) => a.rule.localeCompare(b.rule));
+          if (blockingRules.length > 0) {
+            return fail(409, "CONFLICT", "error.customFieldOptionUsedByAutomation", {
+              details: { automationRules: blockingRules },
+            });
+          }
         }
 
         const nowIso = deps.clock.now().toISOString();
@@ -1462,6 +1507,12 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
         }
 
         const nowIso = deps.clock.now().toISOString();
+        const beforeHydrated = await hydrateTasksCustomFieldsInTx(repos, [
+          { id: task.id, effectiveProjectId: effectiveProject.id },
+        ]);
+        const beforeCustomFields: Record<string, CustomFieldValue> =
+          beforeHydrated.get(task.id) ?? {};
+
         const applied = await applyTaskCustomFieldsInTx(repos, {
           workspaceId: task.workspaceId,
           projectId: effectiveProject.id,
@@ -1483,6 +1534,18 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
         ]);
         const finalValues: Record<string, CustomFieldValue> =
           hydrated.get(task.id) ?? {};
+        const changedFieldIds = Object.keys(rawValues).filter(
+          (fieldId) =>
+            !areCustomFieldValuesEqual(
+              beforeCustomFields[fieldId] ?? null,
+              finalValues[fieldId] ?? null,
+            ),
+        );
+        const referenceDate = await resolveWorkspaceReferenceDate(
+          repos,
+          task.workspaceId,
+          nowIso,
+        );
 
         await appendOutbox(repos, {
           workspaceId: task.workspaceId,
@@ -1497,7 +1560,14 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
           payload: {
             taskId: task.id,
             projectId: effectiveProject.id,
+            taskVersion: updatedTask?.version ?? task.version,
+            statusId: updatedTask?.statusId ?? task.statusId,
+            assigneeId: updatedTask?.assigneeId ?? task.assigneeId,
             fieldIds: Object.keys(rawValues),
+            changedFieldIds,
+            beforeCustomFields,
+            afterCustomFields: finalValues,
+            referenceDate,
           },
         });
 
