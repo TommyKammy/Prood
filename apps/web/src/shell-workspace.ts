@@ -953,6 +953,12 @@ export class ShellWorkspaceRuntime {
           this.activeProjectId === listViewport.dataset.listScroll &&
           this.projects.some(p => p.id === this.activeProjectId && canWriteProject(p)) &&
           deferRender(listViewport, "shell", resume)) return;
+      const boardEl = root.querySelector<HTMLElement>("[data-board-project]");
+      if (boardEl && this.activeView === "board" &&
+          boardEl.dataset.boardProject === this.activeProjectId &&
+          this.projects.some(p => p.id === this.activeProjectId) &&
+          (!tabs || tabs.dataset.tabView === viewKey) &&
+          deferRender(boardEl, "shell", resume)) return;
     }
     const listScroll = listViewport && {
       project: listViewport.dataset.listScroll,

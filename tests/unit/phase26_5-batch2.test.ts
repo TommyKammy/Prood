@@ -12,8 +12,10 @@ import type {
 } from "@prood/domain";
 import { createI18n } from "@prood/web/i18n";
 import { jaMessages } from "../../apps/web/src/i18n/ja.js";
+import { deferRender } from "../../apps/web/src/render-session.js";
 import { renderBoardView, resetBoardViewState } from "../../apps/web/src/task-board.js";
 import { renderTaskListView } from "../../apps/web/src/task-list.js";
+import { moveToEditor } from "../../apps/web/src/task-list/keyboard.js";
 import { resetTaskListState } from "../../apps/web/src/task-list/state.js";
 
 const WS = "wks_01J00000000000000000000001" as WorkspaceId;
@@ -169,17 +171,35 @@ describe("Phase 26.5 Batch 2: UX-190b task pane, UX-190c list click, UX-190f boa
       expect(onSelectTask).not.toHaveBeenCalled();
       const inputAfterDbl = listEl.querySelector<HTMLInputElement>(`[data-inline-title-input="${TSK_1}"]`);
       expect(inputAfterDbl).not.toBeNull();
-      inputAfterDbl!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      inputAfterDbl!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
 
       // keyboard activation (detail === 0) opens immediately without 220ms lag
       onSelectTask.mockClear();
-      titleBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 }));
+      const activeTitleBtn = listEl.querySelector<HTMLButtonElement>(`[data-inline-edit-title="${TSK_1}"]`)!;
+      activeTitleBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 }));
       expect(onSelectTask).toHaveBeenCalledWith(TSK_1);
 
       // F2 enters inline edit
       const row = listEl.querySelector<HTMLElement>(`[data-task-row="${TSK_1}"]`)!;
       row.dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true }));
+      const inputAfterF2 = listEl.querySelector<HTMLInputElement>(`[data-inline-title-input="${TSK_1}"]`);
+      expect(inputAfterF2).not.toBeNull();
+      inputAfterF2!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+
+      // moveToEditor (Tab / Shift+Tab cell navigation) enters inline title edit instead of opening Task Detail
+      onSelectTask.mockClear();
+      const reopenedTitleBtn = listEl.querySelector<HTMLButtonElement>(`[data-inline-edit-title="${TSK_1}"]`)!;
+      const titleCell = reopenedTitleBtn.closest("td, th") as HTMLTableCellElement;
+      const nextCell = titleCell.nextElementSibling as HTMLTableCellElement;
+      const origGetClientRects = HTMLElement.prototype.getClientRects;
+      HTMLElement.prototype.getClientRects = () => ([{}] as unknown as DOMRectList);
+      try {
+        expect(moveToEditor(nextCell, true)).toBe(true);
+      } finally {
+        HTMLElement.prototype.getClientRects = origGetClientRects;
+      }
       expect(listEl.querySelector(`[data-inline-title-input="${TSK_1}"]`)).not.toBeNull();
+      expect(onSelectTask).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }
@@ -229,6 +249,18 @@ describe("Phase 26.5 Batch 2: UX-190b task pane, UX-190c list click, UX-190f boa
     const note = board.querySelector("[data-board-subtask-note]");
     expect(note).not.toBeNull();
     expect(note?.textContent).toContain("サブタスク除く");
+
+    // Board root carries project id and holds shell renders while a board popover menu is open
+    expect(board.getAttribute("data-board-project")).toBe(PRJ);
+    const liveCardMenuPanel = board.querySelector(`[data-board-card-menu-panel="${TSK_1}"]`)!;
+    const resume = vi.fn();
+    expect(deferRender(board, "shell", resume)).toBe(false);
+    const openEvent = Object.assign(new window.Event("beforetoggle"), { newState: "open" });
+    liveCardMenuPanel.dispatchEvent(openEvent);
+    expect(deferRender(board, "shell", resume)).toBe(true);
+    const closeEvent = Object.assign(new window.Event("beforetoggle"), { newState: "closed" });
+    liveCardMenuPanel.dispatchEvent(closeEvent);
+    expect(deferRender(board, "shell", resume)).toBe(false);
   });
 
   it("keeps popover menu hidden until open and defines collapsed task-pane rules safely", () => {

@@ -1353,8 +1353,14 @@ export function createAutomationStudioView(
     } else {
       const copySuffix = " (copy)";
       const maxBase = MAX_AUTOMATION_RULE_DISPLAY_NAME_LENGTH - copySuffix.length;
-      const chars = Array.from(trimmedDisplay);
-      nextDisplay = `${chars.slice(0, maxBase).join("")}${copySuffix}`;
+      let base = "";
+      let utf16Length = 0;
+      for (const ch of trimmedDisplay) {
+        if (utf16Length + ch.length > maxBase) break;
+        base += ch;
+        utf16Length += ch.length;
+      }
+      nextDisplay = `${base}${copySuffix}`;
       nextName = deriveAutomationRuleSlug(nextDisplay, existingNames);
     }
     editingExistingRule = null;

@@ -675,14 +675,24 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     );
   }
 
+  const openPopovers = new Set<HTMLElement>();
+  let releasePopoverHold: (() => void) | null = null;
   function bindBoardPopover(
     trigger: HTMLButtonElement,
     menu: HTMLElement,
   ): () => void {
-    let releaseHold: (() => void) | null = null;
+    const startHolding = () => {
+      openPopovers.add(menu);
+      const holdTarget = menu.closest<HTMLElement>("[data-board-project]") ?? boardEl ?? menu;
+      const release = holdRender(holdTarget, "menu");
+      if (release) releasePopoverHold = release;
+    };
     const stopHolding = () => {
-      releaseHold?.();
-      releaseHold = null;
+      openPopovers.delete(menu);
+      if (openPopovers.size === 0) {
+        releasePopoverHold?.();
+        releasePopoverHold = null;
+      }
     };
     const close = () => {
       if (typeof menu.hidePopover === "function" && menu.matches(":popover-open")) {
@@ -729,7 +739,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       const isOpen = state === "open";
       trigger.setAttribute("aria-expanded", String(isOpen));
       if (isOpen) {
-        if (!releaseHold) releaseHold = holdRender(menu, "menu") ?? null;
+        startHolding();
       } else {
         stopHolding();
       }
@@ -2254,7 +2264,10 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
   const excludedSubtaskCount = opts.tasks.filter((item) => item.parentTaskId !== null).length;
   boardEl = el(
     "section",
-    { cls: "prood-panel prood-board", attrs: { "aria-label": project.name } },
+    {
+      cls: "prood-panel prood-board",
+      attrs: { "aria-label": project.name, "data-board-project": project.id },
+    },
     el(
       "div",
       { cls: "prood-view-header" },

@@ -23,7 +23,13 @@ export function moveToEditor(cell: HTMLTableCellElement, back: boolean): boolean
         triggers + "," + standardEditors + ",[data-inline-start-input],[data-inline-due-input],[data-cf-input]");
       if (!control || control.matches(":disabled") || !control.getClientRects().length) continue;
       control.focus();
-      if (control.isConnected && control.matches(triggers)) control.click();
+      if (control.isConnected) {
+        if (control.matches("[data-inline-edit-title]")) {
+          control.dispatchEvent(new CustomEvent("prood-edit-title"));
+        } else if (control.matches(triggers)) {
+          control.click();
+        }
+      }
       return true;
     }
   }
