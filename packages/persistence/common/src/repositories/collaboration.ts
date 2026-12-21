@@ -780,16 +780,15 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
                 ]),
               );
             }
-            const rankExpr = rankByMatch
-              ? trimmed.length > 0
+            const rankExpr =
+              rankByMatch && trimmed.length > 0
                 ? sql<number>`CASE
                   WHEN ${sql.ref("search_title_norm")} = ${normQuery} THEN 0
                   WHEN ${sql.ref("search_title_norm")} LIKE ${prefixPattern} ESCAPE '\\' THEN 1
                   WHEN ${sql.ref("search_title_norm")} LIKE ${likePattern} ESCAPE '\\' THEN 2
                   ELSE 3
                 END`
-                : sql<number>`0`
-              : null;
+                : null;
             if (input.before) {
               const { updatedAt, id, matchRank } = input.before;
               if (rankExpr !== null && matchRank !== undefined) {

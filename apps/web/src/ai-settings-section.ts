@@ -15,6 +15,7 @@ import {
   type AiExecutionOutcome,
   type AiProviderKind,
   type AiPurpose,
+  type UserId,
   type WorkspaceId,
   type WorkspaceRole,
 } from "@prood/domain";
@@ -31,6 +32,7 @@ import {
 } from "./i18n/messages.js";
 
 export interface AiSettingsSectionOptions {
+  userId?: UserId;
   workspaceId: WorkspaceId;
   workspaceRole: WorkspaceRole | null;
   i18n: I18nInstance;
@@ -126,8 +128,13 @@ class AiSettingsController {
   matchesScope(opts: AiSettingsSectionOptions): boolean {
     return (
       this.opts.workspaceId === opts.workspaceId &&
-      this.opts.workspaceRole === opts.workspaceRole
+      this.opts.workspaceRole === opts.workspaceRole &&
+      (this.opts.userId ?? "") === (opts.userId ?? "")
     );
+  }
+
+  dispose(): void {
+    this.loadSeq += 1;
   }
 
   sync(opts: AiSettingsSectionOptions): void {
@@ -508,7 +515,7 @@ class AiSettingsController {
       this.renderState();
       const seq = ++this.loadSeq;
       const res = await updateWorkspaceAiSettings(this.opts.workspaceId, payload);
-      if (seq !== this.loadSeq || !this.element.isConnected) return;
+      if (seq !== this.loadSeq) return;
       this.saving = false;
       if (!res.ok) {
         this.error = translateApiError(this.opts.i18n, res.messageKey);
@@ -642,7 +649,7 @@ class AiSettingsController {
   private async load(): Promise<void> {
     const seq = ++this.loadSeq;
     const settingsRes = await getWorkspaceAiSettings(this.opts.workspaceId);
-    if (seq !== this.loadSeq || !this.element.isConnected) return;
+    if (seq !== this.loadSeq) return;
     if (!settingsRes.ok || !settingsRes.data?.availability) {
       this.error = settingsRes.ok
         ? this.opts.i18n.t("ai.settings.disabledNotice")
@@ -658,7 +665,7 @@ class AiSettingsController {
     this.renderState();
     if (this.data.isAdminView) {
       const execRes = await listAiExecutions(this.opts.workspaceId, 20);
-      if (seq !== this.loadSeq || !this.element.isConnected) return;
+      if (seq !== this.loadSeq) return;
       if (execRes.ok) {
         this.executions = execRes.data.executions;
         this.renderExecutions();
@@ -683,10 +690,11 @@ export function renderAiSettingsSection(
     return new AiSettingsController(opts).element;
   }
   const existing = cachedAiSections.get(doc);
-  if (existing && existing.element.isConnected && existing.matchesScope(opts)) {
+  if (existing && existing.matchesScope(opts)) {
     existing.sync(opts);
     return existing.element;
   }
+  existing?.dispose();
   const next = new AiSettingsController(opts);
   cachedAiSections.set(doc, next);
   return next.element;

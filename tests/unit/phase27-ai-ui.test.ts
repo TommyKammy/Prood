@@ -497,6 +497,19 @@ describe("Phase 27: Workspace AI Settings UI", () => {
     expect(section.querySelector<HTMLInputElement>("[data-ai-base-url]")!.value).toBe(
       "https://blocked.example.test/v1",
     );
+
+    // Detaching and re-rendering the same scope (e.g. ShellWorkspaceRuntime.render()) retains drafts.
+    document.body.replaceChildren();
+    const rerendered = renderAiSettingsSection({
+      workspaceId: WS,
+      workspaceRole: "admin",
+      i18n,
+    });
+    document.body.replaceChildren(rerendered);
+    expect(rerendered).toBe(section);
+    expect(rerendered.querySelector<HTMLInputElement>("[data-ai-base-url]")!.value).toBe(
+      "https://blocked.example.test/v1",
+    );
   });
 });
 
@@ -878,6 +891,94 @@ describe("Phase 27: UX-199 Search Palette AI Assist", () => {
     expect(searchUrls.at(-1)).toContain("types=note");
     expect(searchUrls.at(-1)).toContain(`projectId=${PRJ_A}`);
     expect(palette.element.textContent).toContain("Architecture Spec");
+  });
+
+  it("invalidates in-flight Ask AI response when the search query changes to another nonempty query", async () => {
+    installDom();
+    const i18n = createI18n({ locale: "en", catalogs: { en: enMessages } });
+    const deferred: { resolve: ((res: Response) => void) | null } = { resolve: null };
+
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const url = String(input);
+      if (url.endsWith("/ai/search-assist")) {
+        return new Promise<Response>((resolve) => {
+          deferred.resolve = resolve;
+        });
+      }
+      return new Response(JSON.stringify({ contractVersion: CONTRACT_VERSION, items: [] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const palette = new SearchPaletteController({
+      getContext: () => ({
+        workspaceId: WS,
+        activeProjectId: PRJ_A,
+        projects: [makeProject(PRJ_A, "Atlas")],
+        aiSearchAssistEnabled: true,
+        i18n,
+      }),
+      onSelectItem: vi.fn(),
+    });
+    document.body.replaceChildren(palette.element);
+    palette.open();
+
+    const input = palette.element.querySelector<HTMLInputElement>("[data-search-input]")!;
+    input.value = "Atlas";
+    palette.element.querySelector<HTMLButtonElement>("[data-search-ai-trigger]")!.click();
+
+    // Change query to Beta while Atlas Ask AI is still in flight.
+    input.value = "Beta";
+    input.dispatchEvent(new window!.Event("input"));
+
+    deferred.resolve?.(
+      new Response(
+        JSON.stringify({
+          contractVersion: CONTRACT_VERSION,
+          execution: {
+            id: "aix_01J00000000000000000000004" as AiExecutionId,
+            workspaceId: WS,
+            projectId: PRJ_A,
+            actorUserId: USR_1,
+            purpose: "search_assist",
+            model: "gpt-4.1-mini",
+            targetType: "workspace",
+            targetId: WS,
+            outcome: "succeeded",
+            promptTokens: 10,
+            completionTokens: 5,
+            totalTokens: 15,
+            estimatedCostMicros: 50,
+            resultNoteId: null,
+            resultProposalId: null,
+            errorCode: null,
+            createdAt: "2026-12-21T08:00:00.000Z",
+          },
+          proposal: {
+            id: "aip_01J00000000000000000000004" as AiProposalId,
+            workspaceId: WS,
+            projectId: PRJ_A,
+            actorUserId: USR_1,
+            purpose: "search_assist",
+            sourceType: "workspace",
+            sourceId: WS,
+            title: "Search assist",
+            content: { query: "Atlas", answer: "STALE ATLAS ANSWER", citations: [] },
+            status: "pending",
+            savedNoteId: null,
+            createdAt: "2026-12-21T08:00:00.000Z",
+            updatedAt: "2026-12-21T08:00:00.000Z",
+          },
+        }),
+        { status: 201, headers: { "content-type": "application/json" } },
+      ),
+    );
+    await flush();
+
+    expect(palette.element.querySelector("[data-search-ai-answer]")).toBeNull();
+    expect(palette.element.textContent).not.toContain("STALE ATLAS ANSWER");
   });
 });
 

@@ -669,7 +669,7 @@ export function createSearchUseCases(runtime: WorkRuntime) {
               query: trimmedQuery,
               ...(hasScopeFilter && !trimmedQuery ? { allowEmptyQuery: true } : {}),
               limit: notePageSize,
-              orderByMatchRank: true,
+              orderByMatchRank: Boolean(trimmedQuery),
               ...(noteCursor ? { before: noteCursor } : {}),
             });
             if (notes.length === 0) break;

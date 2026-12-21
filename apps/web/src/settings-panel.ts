@@ -163,6 +163,7 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
   const createAiSection = opts.workspaceId
     ? () =>
         renderAiSettingsSection({
+          ...(opts.userId ? { userId: opts.userId } : {}),
           workspaceId: opts.workspaceId!,
           workspaceRole: opts.workspaceRole,
           i18n: opts.i18n,

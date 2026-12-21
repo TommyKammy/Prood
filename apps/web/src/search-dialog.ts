@@ -1032,10 +1032,16 @@ export class SearchPaletteController {
       query,
       ...(scopedProjectId ? { projectId: scopedProjectId } : {}),
     });
+    const latestCtx = this.callbacks.getContext();
+    const latestProjectId = this.scopeCheckbox.checked
+      ? latestCtx.activeProjectId
+      : ((this.project.value || null) as ProjectId | null);
     if (
       seq !== this.aiSeq ||
       !this.element.open ||
-      this.callbacks.getContext().workspaceId !== startWorkspaceId
+      latestCtx.workspaceId !== startWorkspaceId ||
+      this.searchInput.value.trim() !== query ||
+      latestProjectId !== scopedProjectId
     ) {
       return;
     }
@@ -1198,8 +1204,8 @@ export class SearchPaletteController {
     this.items = [];
     this.activeIndex = -1;
     this.renderResults();
+    this.resetAiAssist();
     if (!this.searchInput.value.trim()) {
-      this.resetAiAssist();
       void this.executeSearch();
       return;
     }
