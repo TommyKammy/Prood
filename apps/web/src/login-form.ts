@@ -22,6 +22,7 @@ export interface LoginAuthProfile {
   localPasswordLoginEnabled: boolean;
   oidcLoginPath: string | null;
   breakGlassEnabled: boolean;
+  bootstrapRequired?: boolean;
 }
 
 const BaseElement =
@@ -111,6 +112,9 @@ export class ProodLoginFormElement extends BaseElement {
           oidcLoginPath:
             typeof data.oidcLoginPath === "string" ? data.oidcLoginPath : null,
           breakGlassEnabled: data.breakGlassEnabled,
+          ...(typeof data.bootstrapRequired === "boolean"
+            ? { bootstrapRequired: data.bootstrapRequired }
+            : {}),
         };
         this.render();
       }
@@ -192,6 +196,10 @@ export class ProodLoginFormElement extends BaseElement {
     if (typeof document === "undefined") return;
     this.initMode();
     const { t } = this.i18n;
+    if (this.authProfile?.bootstrapRequired === false && this.mode === "bootstrap") {
+      this.mode = "sign-in";
+      this.noticeMessage = t("error.bootstrapAlreadyInitialized");
+    }
     this.replaceChildren();
     this.emailInputEl = null;
     this.passwordInputEl = null;
@@ -212,13 +220,17 @@ export class ProodLoginFormElement extends BaseElement {
       return;
     }
 
+    const visibleModes =
+      this.authProfile?.bootstrapRequired === false && this.mode !== "bootstrap"
+        ? AUTH_MODES.filter((mode) => mode !== "bootstrap")
+        : AUTH_MODES;
     const tabs = el(
       "div",
       {
         cls: "prood-auth-mode-tabs",
         attrs: { role: "tablist", "aria-label": t("auth.modeLabel") },
       },
-      ...AUTH_MODES.map((mode) =>
+      ...visibleModes.map((mode) =>
         el("button", {
           type: "button",
           cls:

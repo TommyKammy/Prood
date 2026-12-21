@@ -112,6 +112,7 @@ test("Japanese board keeps the add action on one line and copies IDs without ope
     const task = await createTask(server, jar, project.id, { title: "設計を確認" });
     await login(page, server.baseURL);
     await page.click("[data-nav-view=settings]");
+    await page.click('[data-settings-category="profile"]');
     await page.click("[data-locale-toggle]");
     await expect(page.locator("html")).toHaveAttribute("lang", "ja");
     await page.setViewportSize({ width: 390, height: 840 });
@@ -131,6 +132,7 @@ test("Japanese board keeps the add action on one line and copies IDs without ope
         writeText: async (text: string) => { document.body.dataset.copiedId = text; },
       } });
     });
+    await card.locator("[data-board-card-menu]").click();
     await card.locator('[data-copy-kind="id"]').click();
     await expect(page.locator("body")).toHaveAttribute("data-copied-id", task.id);
     await expect(page.locator("[data-task-pane]")).toHaveCount(0);

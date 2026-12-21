@@ -521,7 +521,10 @@ test("Timeline toolbar keeps filters across views, protects manual order and cre
   await expect(page.locator("[data-task-row]")).toHaveCount(1);
   await expect(page.locator("[data-task-row]")).toHaveAttribute("data-task-row", first.id);
   await page.locator("[data-nav-view=calendar]").click();
-  await expect(page.locator("[data-task-filter=dueBucket]")).toHaveValue("today");
+  await expect(page.locator("[data-calendar-tool=filter] b")).toHaveText("1");
+  await page.locator("[data-calendar-tool=filter]").click();
+  await expect(page.locator("[data-quick-filter=today]")).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Escape");
   await page.locator("[data-nav-view=timeline]").click();
   await page.locator("[data-timeline-clear]").click();
   await expect(rows).toHaveCount(2);
@@ -2468,32 +2471,38 @@ test("Timeline & Calendar: lazy load, critical path, SVG deps, drag & IME-safe k
       "data-calendar-day",
       expectedToday,
     );
-    await expect(page1.locator(`[data-calendar-task='${taskA.id}']`)).toHaveCount(5);
+    const multiBars = page1.locator(`.prood-calendar-span-bar[data-calendar-task='${taskA.id}']`);
+    const barCount = await multiBars.count();
+    expect(barCount).toBeGreaterThanOrEqual(1);
+    expect(barCount).toBeLessThanOrEqual(2);
+    await expect(
+      page1.locator(`.prood-calendar-span-bar[data-calendar-task='${taskA.id}'][data-calendar-span-start='${d0}']`),
+    ).toHaveCount(1);
 
-    // Multi-day Calendar occurrence drag: dragging Day 3 of Milestone A onto Day 4 shifts by +1 day (not +3)
-    const dA3 = addDaysToIsoDate(d0, 2);
-    const dA4 = addDaysToIsoDate(d0, 3);
+    // Multi-day Calendar span bar drag: dragging start of Milestone A (left edge = d0) onto Day 2 shifts by +1 day
     const dAShiftedStart = addDaysToIsoDate(d0, 1);
     await page1
-      .locator(`[data-calendar-task='${taskA.id}'][data-calendar-task-day='${dA3}']`)
-      .dragTo(page1.locator(`[data-calendar-day='${dA4}']`));
+      .locator(`.prood-calendar-span-bar[data-calendar-task='${taskA.id}'][data-calendar-span-start='${d0}']`)
+      .dragTo(page1.locator(`[data-calendar-day='${dAShiftedStart}']`), {
+        sourcePosition: { x: 10, y: 10 },
+      });
     await expect(
-      page1.locator(`[data-calendar-task='${taskA.id}'][data-calendar-task-day='${d0}']`),
+      page1.locator(`.prood-calendar-span-bar[data-calendar-task='${taskA.id}'][data-calendar-span-start='${d0}']`),
     ).toHaveCount(0);
     await expect(
       page1.locator(
-        `[data-calendar-task='${taskA.id}'][data-calendar-task-day='${dAShiftedStart}']`,
+        `.prood-calendar-span-bar[data-calendar-task='${taskA.id}'][data-calendar-span-start='${dAShiftedStart}']`,
       ),
     ).toHaveCount(1);
-    // Shift Milestone A back by -1 day via keyboard arrow on the focused chip
+    // Shift Milestone A back by -1 day via keyboard arrow on the focused span bar
     await page1
       .locator(
-        `[data-calendar-task='${taskA.id}'][data-calendar-task-day='${dAShiftedStart}']`,
+        `.prood-calendar-span-bar[data-calendar-task='${taskA.id}'][data-calendar-span-start='${dAShiftedStart}']`,
       )
       .focus();
     await page1.keyboard.press("ArrowLeft");
     await expect(
-      page1.locator(`[data-calendar-task='${taskA.id}'][data-calendar-task-day='${d0}']`),
+      page1.locator(`.prood-calendar-span-bar[data-calendar-task='${taskA.id}'][data-calendar-span-start='${d0}']`),
     ).toHaveCount(1);
 
     // Verify 15a filter bar parity: mark taskD completed via its project's done status, then filter completion=open
@@ -2521,7 +2530,8 @@ test("Timeline & Calendar: lazy load, critical path, SVG deps, drag & IME-safe k
     );
     expect(completeD.status).toBe(200);
 
-    await page1.locator("[data-task-filter='completion']").selectOption("incomplete");
+    await page1.locator("[data-calendar-tool='filter']").click();
+    await page1.locator("[data-quick-filter='incomplete']").click();
     await expect(page1.locator(`[data-calendar-task='${taskD.id}']`)).toHaveCount(0);
     await expect(page1.locator(`[data-calendar-task='${taskA.id}']`).first()).toBeVisible();
 

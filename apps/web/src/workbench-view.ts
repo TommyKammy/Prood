@@ -30,7 +30,7 @@ export interface WorkbenchViewOptions {
   userId?: string | null;
   i18n: I18nInstance;
   onOpenTask: (taskId: TaskPublicId) => void;
-  onNavigate?: (view: WorkbenchNavigateTarget, filter?: "today" | "overdue" | "unread" | "completedWeek") => void;
+  onNavigate?: (view: WorkbenchNavigateTarget, filter?: "today" | "overdue" | "unread" | "approvals" | "completedWeek") => void;
   myTasksState?: MyTasksState;
   onMyTasksChange?: (state: MyTasksState) => void;
   inboxFilter?: InboxFilter;
@@ -41,7 +41,7 @@ export interface WorkbenchViewOptions {
   projects?: readonly ProjectDto[];
   favoriteProjectIds?: readonly ProjectId[];
   onFollowUp?: (item: import("@prood/contracts").InboxItemDto) => void;
-  onCreateTask?: (date: string) => void;
+  onCreateTask?: (date?: string, origin?: "home" | "inbox") => void;
   onAddMyTask?: (date?: string) => void;
   hasUnsavedTask?: (id: TaskPublicId) => boolean;
 }

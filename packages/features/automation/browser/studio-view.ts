@@ -2,9 +2,11 @@ import type { CustomFieldDefinitionDto } from "@prood/contracts";
 import {
   analyzeAutomationRuleConflicts,
   AUTOMATION_RULE_TEMPLATES,
+  deriveAutomationRuleSlug,
   getAllowedOperatorsForFieldType,
   inspectDraflowRuleCapabilities,
   isRelativeDateActionValue,
+  MAX_AUTOMATION_RULE_DISPLAY_NAME_LENGTH,
   MAX_CUSTOM_FIELD_CONDITION_CLAUSES,
   MAX_CUSTOM_FIELD_CONDITION_DEPTH,
   resolveAutomationTemplate,
@@ -86,6 +88,7 @@ export interface AutomationHttpRequestDraft {
 }
 
 export interface AutomationRuleDefinitionDto {
+  displayName?: string;
   when:
     | "task.created"
     | "status.changed"
@@ -424,9 +427,11 @@ export function createAutomationStudioView(
 
   // Form draft state
   let ruleName = "";
+  let ruleDisplayName = "";
+  let editingExistingRule: string | null = null;
   let selectedRevision = 0;
   let selectedEnabled = false;
-  let when: AutomationRuleDefinitionDto["when"] = "status.changed";
+  let when: AutomationRuleDefinitionDto["when"] = "task.created";
   let fromValue = "";
   let toValue = "";
   let triggerFieldId = "";
@@ -581,9 +586,11 @@ export function createAutomationStudioView(
 
   function resetNewRuleDraft(): void {
     ruleName = "";
+    ruleDisplayName = "";
+    editingExistingRule = null;
     selectedRevision = 0;
     selectedEnabled = false;
-    when = "status.changed";
+    when = "task.created";
     fromValue = "";
     toValue = "";
     triggerFieldId = customFields()[0]?.id ?? "";
@@ -614,6 +621,8 @@ export function createAutomationStudioView(
 
   function loadRuleIntoDraft(item: AutomationRuleListItem): void {
     ruleName = item.rule;
+    ruleDisplayName = item.definition?.displayName?.trim() || item.rule;
+    editingExistingRule = item.revision > 0 ? item.rule : null;
     selectedRevision = item.revision;
     selectedEnabled = item.enabled;
     const def = item.definition;
@@ -740,7 +749,22 @@ export function createAutomationStudioView(
     invalidRuleName = false;
     invalidHttpUrl = false;
 
-    const trimmedRule = ruleName.trim();
+    const trimmedDisplay = ruleDisplayName.trim();
+    if (!trimmedDisplay || trimmedDisplay.length > MAX_AUTOMATION_RULE_DISPLAY_NAME_LENGTH) {
+      invalidRuleName = true;
+      return { ok: false, message: t("automation.validation.ruleName") };
+    }
+    const existingOtherSlugs = new Set(
+      (studioOptions?.rules ?? [])
+        .filter((r) => r.rule !== editingExistingRule)
+        .map((r) => r.rule),
+    );
+    if (!/^[A-Za-z0-9_-]{1,80}$/.test(ruleName.trim())) {
+      ruleName = deriveAutomationRuleSlug(trimmedDisplay, existingOtherSlugs);
+    } else {
+      ruleName = ruleName.trim();
+    }
+    const trimmedRule = ruleName;
     if (!/^[A-Za-z0-9_-]{1,80}$/.test(trimmedRule)) {
       invalidRuleName = true;
       return { ok: false, message: t("automation.validation.ruleName") };
@@ -773,6 +797,10 @@ export function createAutomationStudioView(
           value: encodedActionValue,
         },
       };
+    }
+
+    if (trimmedDisplay !== trimmedRule) {
+      definition.displayName = trimmedDisplay;
     }
 
     if (when === "status.changed" || when === "assignee.changed") {
@@ -956,6 +984,9 @@ export function createAutomationStudioView(
       if (updated) {
         selectedRevision = updated.revision;
         selectedEnabled = updated.enabled;
+        if (updated.revision > 0) {
+          editingExistingRule = updated.rule;
+        }
       }
     }
     if (!destroyed) {
@@ -1179,11 +1210,13 @@ export function createAutomationStudioView(
       return;
     }
 
+    editingExistingRule = res.data.rule;
+    ruleName = res.data.rule;
     selectedRevision = res.data.revision;
     selectedEnabled = res.data.enabled;
     clearPreviewState();
     statusMessage = t("automation.status.published", {
-      rule: res.data.rule,
+      rule: ruleDisplayName.trim() || res.data.rule,
       revision: res.data.revision,
     });
     await loadAll(true);
@@ -1222,7 +1255,7 @@ export function createAutomationStudioView(
     selectedEnabled = false;
     clearPreviewState();
     statusMessage = t("automation.status.stopped", {
-      rule: res.data.rule,
+      rule: ruleDisplayName.trim() || res.data.rule,
       revision: res.data.revision,
     });
     await loadAll(true);
@@ -1289,31 +1322,48 @@ export function createAutomationStudioView(
       return;
     }
 
+    editingExistingRule = res.data.rule;
+    ruleName = res.data.rule;
     selectedRevision = res.data.revision;
     selectedEnabled = res.data.enabled;
     clearPreviewState();
     statusMessage = t("automation.status.resumed", {
-      rule: res.data.rule,
+      rule: ruleDisplayName.trim() || res.data.rule,
       revision: res.data.revision,
     });
     await loadAll(true);
   }
 
   function duplicateCurrentDraft(): void {
-    const base = ruleName.trim() || "rule";
     const existingNames = new Set((studioOptions?.rules ?? []).map((r) => r.rule));
-    let nextName = `${base}_copy`.slice(0, 80);
-    let suffix = 2;
-    while (existingNames.has(nextName)) {
-      const tail = `_copy${suffix}`;
-      nextName = `${base.slice(0, 80 - tail.length)}${tail}`;
-      suffix += 1;
+    const trimmedDisplay = ruleDisplayName.trim();
+    const trimmedSlug = ruleName.trim();
+    let nextDisplay: string;
+    let nextName: string;
+    if (!trimmedDisplay || trimmedDisplay === trimmedSlug) {
+      const base = trimmedSlug || "rule";
+      nextName = `${base}_copy`.slice(0, 80);
+      let suffix = 2;
+      while (existingNames.has(nextName)) {
+        const tail = `_copy${suffix}`;
+        nextName = `${base.slice(0, 80 - tail.length)}${tail}`;
+        suffix += 1;
+      }
+      nextDisplay = nextName;
+    } else {
+      const copySuffix = " (copy)";
+      const maxBase = MAX_AUTOMATION_RULE_DISPLAY_NAME_LENGTH - copySuffix.length;
+      const chars = Array.from(trimmedDisplay);
+      nextDisplay = `${chars.slice(0, maxBase).join("")}${copySuffix}`;
+      nextName = deriveAutomationRuleSlug(nextDisplay, existingNames);
     }
+    editingExistingRule = null;
     ruleName = nextName;
+    ruleDisplayName = nextDisplay;
     selectedRevision = 0;
     selectedEnabled = false;
     clearPreviewState();
-    statusMessage = t("automation.status.duplicated", { rule: nextName });
+    statusMessage = t("automation.status.duplicated", { rule: nextDisplay });
     render();
     root.querySelector<HTMLInputElement>("#auto-rule-name")?.focus();
   }
@@ -3607,7 +3657,7 @@ export function createAutomationStudioView(
           "data-testid": `automation-rule-item-${r.rule}`,
           "aria-pressed": isSelected ? "true" : "false",
         },
-        `${r.rule} (v${r.revision}${r.enabled ? "" : ` · ${t("automation.rule.stopped")}`})`,
+        `${r.definition?.displayName?.trim() || r.rule} (v${r.revision}${r.enabled ? "" : ` · ${t("automation.rule.stopped")}`})`,
       );
       pill.addEventListener("click", () => {
         loadRuleIntoDraft(r);
@@ -3752,23 +3802,41 @@ export function createAutomationStudioView(
 
     const ruleInputId = "auto-rule-name";
     const ruleHintId = "auto-rule-name-hint";
+    const slugHint = h("span", {
+      class: "prood-automation-hint prood-mono",
+      "data-testid": "automation-rule-slug",
+      hidden: !(ruleName && ruleDisplayName.trim() !== ruleName),
+    }, ruleName ? t("automation.rule.slugLabel", { slug: ruleName }) : "");
     const ruleInput = h("input", {
       id: ruleInputId,
       type: "text",
       class: "prood-input",
-      maxlength: 80,
+      maxlength: MAX_AUTOMATION_RULE_DISPLAY_NAME_LENGTH,
       placeholder: t("automation.rule.namePlaceholder"),
       "data-testid": "automation-rule-name",
       "aria-describedby": ruleHintId,
       ...(invalidRuleName ? { "aria-invalid": "true" } : {}),
       disabled: !canManage || busy,
     });
-    ruleInput.value = ruleName;
+    ruleInput.value = ruleDisplayName;
     ruleInput.addEventListener("input", () => {
-      ruleName = ruleInput.value;
-      const existing = studioOptions?.rules.find((r) => r.rule === ruleName.trim());
-      selectedRevision = existing?.revision ?? 0;
-      selectedEnabled = existing?.enabled ?? false;
+      ruleDisplayName = ruleInput.value;
+      const trimmed = ruleDisplayName.trim();
+      if (editingExistingRule) {
+        ruleName = editingExistingRule;
+      } else {
+        ruleName = trimmed
+          ? deriveAutomationRuleSlug(
+              trimmed,
+              new Set((studioOptions?.rules ?? []).map((r) => r.rule)),
+            )
+          : "";
+        selectedRevision = 0;
+        selectedEnabled = false;
+      }
+      const showSlug = Boolean(ruleName && trimmed !== ruleName);
+      slugHint.hidden = !showSlug;
+      slugHint.textContent = showSlug ? t("automation.rule.slugLabel", { slug: ruleName }) : "";
       invalidRuleName = false;
       ruleInput.removeAttribute("aria-invalid");
       for (const pill of ruleBar.querySelectorAll("button[aria-pressed]")) {
@@ -3784,6 +3852,7 @@ export function createAutomationStudioView(
         h("span", { id: ruleHintId, class: "prood-automation-hint" }, t("automation.rule.nameHint")),
       ),
       ruleInput,
+      slugHint,
     ));
 
     const whenId = "auto-when";
@@ -4478,6 +4547,37 @@ export function createAutomationStudioView(
         });
         btnBar.append(resumeBtn);
       }
+      const formatTriggerLabel = (kind: AutomationRuleDefinitionDto["when"]): string => {
+        switch (kind) {
+          case "status.changed": return t("automation.when.statusChanged");
+          case "assignee.changed": return t("automation.when.assigneeChanged");
+          case "custom_field.changed": return t("automation.when.customFieldChanged");
+          case "due.approaching": return t("automation.when.dueApproaching");
+          case "task.created": return t("automation.when.taskCreated");
+          case "manual": return t("automation.when.manual");
+        }
+      };
+      const formatConflictKind = (kind: AutomationConflictWarning["kind"]): string =>
+        t(`automation.conflict.kind.${kind}`);
+      const formatConflictTarget = (target: string | undefined): string => {
+        if (!target) return "";
+        if (target === "statusId") return t("automation.field.status");
+        if (target === "assigneeId") return t("automation.field.assignee");
+        if (target === "sectionId") return t("taskPane.section");
+        if (target.startsWith("customField:")) {
+          const cfId = target.slice("customField:".length);
+          return findCustomField(cfId)?.name ?? t("automation.field.customField");
+        }
+        return target;
+      };
+      const formatConflictRule = (slug: string): string => {
+        if (slug === "__draft__" || (ruleName.trim() && slug === ruleName.trim())) {
+          return ruleDisplayName.trim() || t("automation.rule.draftName");
+        }
+        const found = studioOptions?.rules.find((r) => r.rule === slug);
+        return found?.definition?.displayName?.trim() || slug;
+      };
+
       // UX-169: Live visual branch flow summary card
       const condCount = conditionsRoot?.conditions.length ?? 0;
       const incompleteWarning =
@@ -4497,7 +4597,7 @@ export function createAutomationStudioView(
             "li",
             { class: "prood-automation-flow-step" },
             h("span", { class: "prood-automation-badge prood-automation-badge-info" }, "1"),
-            h("span", {}, `${t("automation.flow.trigger")}: ${when}`),
+            h("span", {}, `${t("automation.flow.trigger")}: ${formatTriggerLabel(when)}`),
           ),
           h(
             "li",
@@ -4561,12 +4661,12 @@ export function createAutomationStudioView(
                 {
                   class: `prood-automation-badge prood-automation-badge-${w.severity === "error" ? "danger" : "neutral"}`,
                 },
-                w.kind,
+                formatConflictKind(w.kind),
               ),
               ` ${t(w.messageKey, {
-                rules: w.rules.join(", "),
-                target: w.target ?? "",
-                path: (w.cyclePath ?? []).join(" → "),
+                rules: w.rules.map(formatConflictRule).join(", "),
+                target: formatConflictTarget(w.target),
+                path: (w.cyclePath ?? []).map(formatConflictRule).join(" → "),
               })}`,
             ),
           );

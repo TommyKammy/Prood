@@ -278,8 +278,20 @@ export function createApp(deps: AppDeps): Hono {
   const enterpriseBreakGlassEnabled = Boolean(
     deps.enterpriseBreakGlassEnabled,
   );
-  app.get("/api/v1/auth/profile", (c) => {
+  app.get("/api/v1/auth/profile", async (c) => {
     c.header("Cache-Control", "no-store");
+    let bootstrapRequired: boolean | undefined =
+      authProfile === "enterprise" ? false : undefined;
+    if (authProfile === "standalone" && deps.uow) {
+      try {
+        const activeAdmins = await deps.uow.run((repos) =>
+          repos.users.countActiveInstanceAdmins(),
+        );
+        bootstrapRequired = activeAdmins === 0;
+      } catch {
+        bootstrapRequired = undefined;
+      }
+    }
     const info: AuthProfileInfo = {
       contractVersion: CONTRACT_VERSION,
       profile: authProfile,
@@ -288,6 +300,7 @@ export function createApp(deps: AppDeps): Hono {
         authProfile === "enterprise" ? "/api/auth/enterprise/login" : null,
       breakGlassEnabled:
         authProfile === "enterprise" && enterpriseBreakGlassEnabled,
+      ...(bootstrapRequired !== undefined ? { bootstrapRequired } : {}),
     };
     return c.json(info, 200);
   });

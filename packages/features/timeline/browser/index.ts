@@ -1,4 +1,5 @@
 import { timelineActions, type TimelineActions } from "./actions.js";
+import { packCalendarWeekSpans, type CalendarSpanInput, type CalendarWeekSegment } from "./calendar-spans.js";
 import { axisRange, type DayRange } from "./axis-range.js";
 import { scale, zoomOrder, renderAxis, panDays, type TimelineZoomLevel } from "./axis.js";
 import type {
@@ -41,6 +42,7 @@ import {
 
 export type ScheduleViewMode = "timeline" | "calendar";
 export type { TimelineZoomLevel } from "./axis.js";
+export { packCalendarWeekSpans, type CalendarSpanInput, type CalendarWeekSegment } from "./calendar-spans.js";
 export type TimelineSort = "manual" | "start" | "due" | "assignee";
 export interface TimelineTools {
   today: string;
@@ -89,6 +91,7 @@ export interface ScheduleViewOptions extends TimelineActions {
   timelinePreferenceKey?: string;
   selectedTaskId?: TaskPublicId | null;
   renderToolbar?: (toolbar: HTMLElement, tools: TimelineTools) => void;
+  renderCalendarTools?: (toolbar: HTMLElement, signal: AbortSignal) => void;
   sectionControl?: HTMLElement;
   getTimelineGroups?: (move: TimelineMove | null, sort: TimelineSort, tasks: readonly TaskDto[]) => readonly TimelineGroup[];
   onReorder?: (id: TaskPublicId, placement: TimelineMove["placement"]) => Promise<{ ok: boolean; code?: string }>;
@@ -1915,12 +1918,13 @@ export function createScheduleView(
   function renderCalendar(): void {
     const todayIso = currentTodayIso();
     const tz = effectiveTimezone(opts.workspaceTimezone);
-    toolbar.className = "prood-schedule-toolbar";
+    toolbarEvents = new AbortController();
+    toolbar.className = "prood-schedule-toolbar prood-list-toolbar";
     const monthStr = `${String(calendarYear).padStart(4, "0")}-${String(calendarMonth).padStart(2, "0")}`;
 
     toolbar.replaceChildren();
     const navGroup = el("div", "prood-schedule-toolbar-group");
-    const prevBtn = el("button", "prood-btn", opts.t("calendar.prevMonth"));
+    const prevBtn = el("button", "prood-list-tool prood-schedule-nav-btn", opts.t("calendar.prevMonth"));
     prevBtn.type = "button";
     prevBtn.setAttribute("data-calendar-nav", "prev");
     prevBtn.addEventListener("click", () => {
@@ -1940,7 +1944,7 @@ export function createScheduleView(
     );
     heading.setAttribute("data-calendar-month", monthStr);
 
-    const todayBtn = el("button", "prood-btn", opts.t("schedule.today"));
+    const todayBtn = el("button", "prood-list-tool prood-schedule-nav-btn", opts.t("schedule.today"));
     todayBtn.type = "button";
     todayBtn.setAttribute("data-calendar-nav", "today");
     todayBtn.addEventListener("click", () => {
@@ -1950,7 +1954,7 @@ export function createScheduleView(
       render();
     });
 
-    const nextBtn = el("button", "prood-btn", opts.t("calendar.nextMonth"));
+    const nextBtn = el("button", "prood-list-tool prood-schedule-nav-btn", opts.t("calendar.nextMonth"));
     nextBtn.type = "button";
     nextBtn.setAttribute("data-calendar-nav", "next");
     nextBtn.addEventListener("click", () => {
@@ -1982,6 +1986,7 @@ export function createScheduleView(
       calendarDateField === "dueOn"
         ? undefined
         : dateFields.find((f) => f.id === calendarDateField);
+    const rightGroup = el("div", "prood-schedule-toolbar-group prood-schedule-toolbar-right");
     const dateFieldWrap = el("div", "prood-calendar-date-field-bar");
     if (dateFields.length > 0) {
       const dfSelect = el("select", "prood-select prood-select-compact");
@@ -2011,36 +2016,53 @@ export function createScheduleView(
         ind.setAttribute("data-testid", "calendar-date-field-indicator");
         dateFieldWrap.append(ind);
       }
+      rightGroup.append(dateFieldWrap);
     }
-    toolbar.append(navGroup, dateFieldWrap, tzBadge);
+    rightGroup.append(tzBadge);
+    opts.renderCalendarTools?.(rightGroup, toolbarEvents.signal);
+    toolbar.append(navGroup, rightGroup);
 
     bodyHost.replaceChildren();
     const gridWrap = el("div", "prood-calendar-wrap");
     const grid = el("div", "prood-calendar-grid");
     grid.setAttribute("role", "grid");
 
+    const weekdaysRow = el("div", "prood-calendar-weekdays");
     for (const wd of formatWeekdayLabels(opts.locale)) {
-      grid.append(el("div", "prood-calendar-weekday", wd));
+      weekdaysRow.append(el("div", "prood-calendar-weekday", wd));
     }
+    grid.append(weekdaysRow);
 
     const firstWeekday = weekdayOfCivilDate(calendarYear, calendarMonth, 1);
     const firstOfMonthDay = isoDateToDayNumber(`${monthStr}-01`);
     const gridStartDay = firstOfMonthDay - firstWeekday;
     const totalDaysInMonth = daysInCivilMonth(calendarYear, calendarMonth);
     const totalCells = firstWeekday + totalDaysInMonth > 35 ? 42 : 35;
+    const weekCount = totalCells / 7;
 
-    // Index scheduled tasks by day within the visible grid
+    type MultiDayEntry =
+      | { kind: "task"; task: TaskDto }
+      | { kind: "linked"; link: TaskPlacementDto };
+
+    // Separate multi-day spans (week bars) from single-day chips (inside day cells).
+    const multiDayItems: CalendarSpanInput<MultiDayEntry>[] = [];
     const linkedByDay = new Map<number, TaskPlacementDto[]>();
     const undated: TaskPlacementDto[] = [];
     for (const link of opts.placements ?? []) {
       if (activeCustomDateDef) { undated.push(link); continue; }
       const span = resolveTaskSpanDays(link);
       if (!span) { undated.push(link); continue; }
-      const end = Math.min(span.endDay, gridStartDay + totalCells - 1);
-      for (let day = Math.max(gridStartDay, span.startDay); day <= end; day++) {
-        const bucket = linkedByDay.get(day) ?? [];
+      if (span.endDay > span.startDay) {
+        multiDayItems.push({
+          id: `lnk:${link.taskId}`,
+          item: { kind: "linked", link },
+          startDay: span.startDay,
+          endDay: span.endDay,
+        });
+      } else if (span.startDay >= gridStartDay && span.startDay < gridStartDay + totalCells) {
+        const bucket = linkedByDay.get(span.startDay) ?? [];
         bucket.push(link);
-        linkedByDay.set(day, bucket);
+        linkedByDay.set(span.startDay, bucket);
       }
     }
     const tasksByDay = new Map<number, TaskDto[]>();
@@ -2062,13 +2084,18 @@ export function createScheduleView(
         unscheduled.push(task);
         continue;
       }
-      const clampedStart = Math.max(span.startDay, gridStartDay);
-      const clampedEnd = Math.min(span.endDay, gridStartDay + totalCells - 1);
-      for (let d = clampedStart; d <= clampedEnd; d += 1) {
-        let bucket = tasksByDay.get(d);
+      if (span.endDay > span.startDay) {
+        multiDayItems.push({
+          id: `tsk:${task.id}`,
+          item: { kind: "task", task },
+          startDay: span.startDay,
+          endDay: span.endDay,
+        });
+      } else if (span.startDay >= gridStartDay && span.startDay < gridStartDay + totalCells) {
+        let bucket = tasksByDay.get(span.startDay);
         if (!bucket) {
           bucket = [];
-          tasksByDay.set(d, bucket);
+          tasksByDay.set(span.startDay, bucket);
         }
         bucket.push(task);
       }
@@ -2095,136 +2122,261 @@ export function createScheduleView(
     let draggedTaskId: TaskPublicId | null = null;
     let draggedSourceDay: number | null = null;
 
-    for (let i = 0; i < totalCells; i += 1) {
-      const dayNum = gridStartDay + i;
-      const iso = dayNumberToIsoDate(dayNum);
-      const inCurrentMonth = iso.startsWith(monthStr);
-      const isToday = iso === todayIso;
-      const cell = el(
-        "div",
-        `prood-calendar-day${inCurrentMonth ? "" : " is-outside"}${isToday ? " is-today" : ""}`,
-      );
-      cell.setAttribute("data-calendar-day", iso);
-      if (isToday) cell.setAttribute("data-is-today", "true");
-
-      const dayNumEl = el("div", "prood-calendar-day-num", String(Number(iso.slice(8, 10))));
-      if (opts.canWrite && opts.onCalendarCreate && !activeCustomDateDef) {
-        const add = el("button", "prood-icon-btn", "+");
-        add.type = "button";
-        add.setAttribute("data-calendar-add", iso);
-        add.setAttribute("aria-label", opts.t("calendar.addDate", { date: iso }));
-        add.title = add.getAttribute("aria-label")!;
-        add.onclick = () => opts.onCalendarCreate?.(iso);
-        cell.append(add);
+    const handleDropOnDay = (ev: DragEvent, dayNum: number, iso: string): void => {
+      const droppedId =
+        (ev.dataTransfer?.getData("text/plain") as TaskPublicId | "") ||
+        draggedTaskId;
+      const rawDay = ev.dataTransfer?.getData("application/x-prood-calendar-day");
+      const parsedDay = rawDay ? Number(rawDay) : NaN;
+      const sourceDay =
+        draggedSourceDay !== null
+          ? draggedSourceDay
+          : Number.isFinite(parsedDay)
+            ? parsedDay
+            : null;
+      draggedTaskId = null;
+      draggedSourceDay = null;
+      if (!droppedId) return;
+      const task = opts.tasks.find((item) => item.id === droppedId);
+      if (!task) return;
+      if (activeCustomDateDef && opts.onUpdateTaskCustomField) {
+        void commitCustomDateUpdate(task, activeCustomDateDef.id, iso);
+        return;
       }
-      cell.append(dayNumEl);
+      const span = resolveTaskSpanDays(task);
+      if (!span) {
+        void commitScheduleUpdate(task, iso, iso);
+        return;
+      }
+      const delta = dayNum - (sourceDay ?? span.startDay);
+      if (delta === 0) return;
+      const shifted = shiftTaskDates(task, delta, "move");
+      if (shifted) {
+        void commitScheduleUpdate(task, shifted.startOn, shifted.dueOn);
+      }
+    };
 
-      if (opts.canWrite) {
-        cell.addEventListener("dragover", (ev) => {
+    const resolveDayOffset = (target: HTMLElement, clientX: number, spanCols: number): number => {
+      if (spanCols <= 1) return 0;
+      const rect = target.getBoundingClientRect();
+      if (!rect || rect.width <= 0) return 0;
+      const ratio = (clientX - rect.left) / rect.width;
+      return Math.max(0, Math.min(spanCols - 1, Math.floor(ratio * spanCols)));
+    };
+
+    const bindTaskKeydown = (chip: HTMLButtonElement, task: TaskDto, fallbackDay: number): void => {
+      chip.addEventListener("keydown", (ev: KeyboardEvent) => {
+        if (isImeComposingKey(ev)) return;
+        if (!opts.canWrite) return;
+        if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") {
           ev.preventDefault();
-          cell.classList.add("is-drop-target");
-        });
-        cell.addEventListener("dragleave", () => {
-          cell.classList.remove("is-drop-target");
-        });
-        cell.addEventListener("drop", (ev) => {
-          ev.preventDefault();
-          cell.classList.remove("is-drop-target");
-          const droppedId =
-            (ev.dataTransfer?.getData("text/plain") as TaskPublicId | "") ||
-            draggedTaskId;
-          const rawDay = ev.dataTransfer?.getData("application/x-prood-calendar-day");
-          const parsedDay = rawDay ? Number(rawDay) : NaN;
-          const sourceDay =
-            draggedSourceDay !== null
-              ? draggedSourceDay
-              : Number.isFinite(parsedDay)
-                ? parsedDay
-                : null;
-          draggedTaskId = null;
-          draggedSourceDay = null;
-          if (!droppedId) return;
-          const task = opts.tasks.find((item) => item.id === droppedId);
-          if (!task) return;
+          const delta = ev.key === "ArrowRight" ? 1 : -1;
           if (activeCustomDateDef && opts.onUpdateTaskCustomField) {
-            void commitCustomDateUpdate(task, activeCustomDateDef.id, iso);
+            const cur = task.customFields?.[activeCustomDateDef.id];
+            const baseDay =
+              typeof cur === "string" && /^\d{4}-\d{2}-\d{2}$/.test(cur)
+                ? isoDateToDayNumber(cur)
+                : fallbackDay;
+            void commitCustomDateUpdate(
+              task,
+              activeCustomDateDef.id,
+              dayNumberToIsoDate(baseDay + delta),
+            );
             return;
           }
-          const span = resolveTaskSpanDays(task);
-          if (!span) {
-            void commitScheduleUpdate(task, iso, iso);
-            return;
-          }
-          const delta = dayNum - (sourceDay ?? span.startDay);
-          if (delta === 0) return;
           const shifted = shiftTaskDates(task, delta, "move");
           if (shifted) {
             void commitScheduleUpdate(task, shifted.startOn, shifted.dueOn);
           }
-        });
-      }
+        }
+      });
+    };
 
-      const dayTasks = tasksByDay.get(dayNum) ?? [];
-      const list = el("div", "prood-calendar-day-tasks");
-      for (const task of dayTasks) {
-        const isMilestone = task.taskKind === "milestone";
-        const baseLabel = task.issueKey ? `${task.issueKey} ${task.title}` : task.title;
-        const completed = opts.completion?.(task).completed ?? !!task.completedAt;
-        const chip = el(
-          "button",
-          `prood-calendar-chip${isMilestone ? " is-milestone" : ""}${completed ? " is-completed" : ""}`,
-          isMilestone ? `◆ ${baseLabel}` : baseLabel,
+    for (let w = 0; w < weekCount; w += 1) {
+      const weekStartDay = gridStartDay + w * 7;
+      const lanes = packCalendarWeekSpans(multiDayItems, weekStartDay);
+      const weekEl = el("div", "prood-calendar-week");
+      weekEl.setAttribute("data-calendar-week", String(w));
+      const daysRow = el("div", "prood-calendar-week-days");
+
+      for (let dIdx = 0; dIdx < 7; dIdx += 1) {
+        const dayNum = weekStartDay + dIdx;
+        const iso = dayNumberToIsoDate(dayNum);
+        const inCurrentMonth = iso.startsWith(monthStr);
+        const isToday = iso === todayIso;
+        const cell = el(
+          "div",
+          `prood-calendar-day${inCurrentMonth ? "" : " is-outside"}${isToday ? " is-today" : ""}`,
         );
-        chip.type = "button";
-        if (completed) chip.setAttribute("aria-label", opts.t("timeline.completed") + " · " + chip.textContent);
-        chip.setAttribute("data-calendar-task", task.id);
-        chip.setAttribute("data-task-kind", task.taskKind);
-        chip.setAttribute("data-calendar-task-day", iso);
+        cell.setAttribute("data-calendar-day", iso);
+        if (isToday) cell.setAttribute("data-is-today", "true");
+
+        const dayHead = el("div", "prood-calendar-day-head");
+        const dayNumEl = el("div", "prood-calendar-day-num", String(Number(iso.slice(8, 10))));
+        dayHead.append(dayNumEl);
+        if (opts.canWrite && opts.onCalendarCreate && !activeCustomDateDef) {
+          const add = el("button", "prood-icon-btn", "+");
+          add.type = "button";
+          add.setAttribute("data-calendar-add", iso);
+          add.setAttribute("aria-label", opts.t("calendar.addDate", { date: iso }));
+          add.title = add.getAttribute("aria-label")!;
+          add.onclick = () => opts.onCalendarCreate?.(iso);
+          dayHead.append(add);
+        }
+        cell.append(dayHead);
+
+        if (lanes.length > 0) {
+          const spacer = el("div", "prood-calendar-span-spacer");
+          spacer.setAttribute("aria-hidden", "true");
+          for (let l = 0; l < lanes.length; l += 1) {
+            spacer.append(el("div", "prood-calendar-span-slot"));
+          }
+          cell.append(spacer);
+        }
+
         if (opts.canWrite) {
-          chip.draggable = true;
-          chip.addEventListener("dragstart", (ev) => {
-            draggedTaskId = task.id;
-            draggedSourceDay = dayNum;
-            ev.dataTransfer?.setData("text/plain", task.id);
-            ev.dataTransfer?.setData("application/x-prood-calendar-day", String(dayNum));
+          cell.addEventListener("dragover", (ev) => {
+            ev.preventDefault();
+            cell.classList.add("is-drop-target");
+          });
+          cell.addEventListener("dragleave", (ev) => {
+            if (ev.relatedTarget instanceof Node && cell.contains(ev.relatedTarget)) return;
+            cell.classList.remove("is-drop-target");
+          });
+          cell.addEventListener("drop", (ev) => {
+            ev.preventDefault();
+            cell.classList.remove("is-drop-target");
+            handleDropOnDay(ev, dayNum, iso);
           });
         }
-        chip.addEventListener("click", () => opts.onSelectTask(task.id));
-        chip.addEventListener("keydown", (ev: KeyboardEvent) => {
-          if (isImeComposingKey(ev)) return;
-          if (!opts.canWrite) return;
-          if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") {
-            ev.preventDefault();
-            const delta = ev.key === "ArrowRight" ? 1 : -1;
-            if (activeCustomDateDef && opts.onUpdateTaskCustomField) {
-              const cur = task.customFields?.[activeCustomDateDef.id];
-              const baseDay =
-                typeof cur === "string" && /^\d{4}-\d{2}-\d{2}$/.test(cur)
-                  ? isoDateToDayNumber(cur)
-                  : dayNum;
-              void commitCustomDateUpdate(
-                task,
-                activeCustomDateDef.id,
-                dayNumberToIsoDate(baseDay + delta),
-              );
-              return;
-            }
-            const shifted = shiftTaskDates(task, delta, "move");
-            if (shifted) {
-              void commitScheduleUpdate(task, shifted.startOn, shifted.dueOn);
-            }
+
+        const dayTasks = tasksByDay.get(dayNum) ?? [];
+        const list = el("div", "prood-calendar-day-tasks");
+        for (const task of dayTasks) {
+          const isMilestone = task.taskKind === "milestone";
+          const baseLabel = task.issueKey ? `${task.issueKey} ${task.title}` : task.title;
+          const completed = opts.completion?.(task).completed ?? !!task.completedAt;
+          const chip = el(
+            "button",
+            `prood-calendar-chip${isMilestone ? " is-milestone" : ""}${completed ? " is-completed" : ""}`,
+            isMilestone ? `◆ ${baseLabel}` : baseLabel,
+          );
+          chip.type = "button";
+          if (completed) chip.setAttribute("aria-label", opts.t("timeline.completed") + " · " + chip.textContent);
+          chip.setAttribute("data-calendar-task", task.id);
+          chip.setAttribute("data-task-kind", task.taskKind);
+          chip.setAttribute("data-calendar-task-day", iso);
+          if (opts.canWrite) {
+            chip.draggable = true;
+            chip.addEventListener("dragstart", (ev) => {
+              draggedTaskId = task.id;
+              draggedSourceDay = dayNum;
+              ev.dataTransfer?.setData("text/plain", task.id);
+              ev.dataTransfer?.setData("application/x-prood-calendar-day", String(dayNum));
+            });
           }
-        });
-        list.append(chip);
+          chip.addEventListener("click", () => opts.onSelectTask(task.id));
+          bindTaskKeydown(chip, task, dayNum);
+          list.append(chip);
+        }
+        for (const link of linkedByDay.get(dayNum) ?? []) {
+          const chip = linkedButton(link, "prood-calendar-chip");
+          chip.dataset.calendarTask = link.taskId;
+          chip.dataset.calendarTaskDay = iso;
+          list.append(chip);
+        }
+        cell.append(list);
+        daysRow.append(cell);
       }
-      for (const link of linkedByDay.get(dayNum) ?? []) {
-        const chip = linkedButton(link, "prood-calendar-chip");
-        chip.dataset.calendarTask = link.taskId;
-        chip.dataset.calendarTaskDay = iso;
-        list.append(chip);
+
+      weekEl.append(daysRow);
+
+      if (lanes.length > 0) {
+        const spansLayer = el("div", "prood-calendar-week-spans");
+        for (const lane of lanes) {
+          const laneEl = el("div", "prood-calendar-span-lane");
+          for (const seg of lane) {
+            const segStartIso = dayNumberToIsoDate(seg.segStartDay);
+            const segEndIso = dayNumberToIsoDate(seg.segEndDay);
+            let bar: HTMLButtonElement;
+            if (seg.item.kind === "task") {
+              const task = seg.item.task;
+              const isMilestone = task.taskKind === "milestone";
+              const baseLabel = task.issueKey ? `${task.issueKey} ${task.title}` : task.title;
+              const completed = opts.completion?.(task).completed ?? !!task.completedAt;
+              bar = el(
+                "button",
+                `prood-calendar-chip prood-calendar-span-bar${isMilestone ? " is-milestone" : ""}${completed ? " is-completed" : ""}`,
+                isMilestone ? `◆ ${baseLabel}` : baseLabel,
+              );
+              bar.type = "button";
+              if (completed) {
+                bar.setAttribute("aria-label", opts.t("timeline.completed") + " · " + bar.textContent);
+              }
+              bar.setAttribute("data-calendar-task", task.id);
+              bar.setAttribute("data-task-kind", task.taskKind);
+              bar.addEventListener("click", () => opts.onSelectTask(task.id));
+              bindTaskKeydown(bar, task, seg.segStartDay);
+              if (opts.canWrite) {
+                bar.draggable = true;
+                bar.addEventListener("dragstart", (ev) => {
+                  const offset = resolveDayOffset(bar, ev.clientX, seg.colSpan);
+                  const srcDay = seg.segStartDay + offset;
+                  draggedTaskId = task.id;
+                  draggedSourceDay = srcDay;
+                  ev.dataTransfer?.setData("text/plain", task.id);
+                  ev.dataTransfer?.setData("application/x-prood-calendar-day", String(srcDay));
+                });
+              }
+            } else {
+              bar = linkedButton(seg.item.link, "prood-calendar-chip prood-calendar-span-bar");
+              bar.dataset.calendarTask = seg.item.link.taskId;
+            }
+            bar.setAttribute("data-calendar-task-day", segStartIso);
+            bar.setAttribute("data-calendar-span-start", segStartIso);
+            bar.setAttribute("data-calendar-span-end", segEndIso);
+            bar.setAttribute("data-col-start", String(seg.colStart));
+            bar.setAttribute("data-col-span", String(seg.colSpan));
+            if (seg.continuesLeft) bar.setAttribute("data-continues-left", "true");
+            if (seg.continuesRight) bar.setAttribute("data-continues-right", "true");
+            if (opts.canWrite) {
+              let highlightedCell: HTMLElement | null = null;
+              const clearHighlight = () => {
+                highlightedCell?.classList.remove("is-drop-target");
+                highlightedCell = null;
+              };
+              bar.addEventListener("dragover", (ev) => {
+                ev.preventDefault();
+                const offset = resolveDayOffset(bar, ev.clientX, seg.colSpan);
+                const hoverIso = dayNumberToIsoDate(seg.segStartDay + offset);
+                const targetCell = grid.querySelector<HTMLElement>(`[data-calendar-day="${hoverIso}"]`);
+                if (highlightedCell !== targetCell) {
+                  highlightedCell?.classList.remove("is-drop-target");
+                  highlightedCell = targetCell;
+                  highlightedCell?.classList.add("is-drop-target");
+                }
+              });
+              bar.addEventListener("dragleave", (ev) => {
+                if (ev.relatedTarget instanceof Node && bar.contains(ev.relatedTarget)) return;
+                clearHighlight();
+              });
+              bar.addEventListener("drop", (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                clearHighlight();
+                const offset = resolveDayOffset(bar, ev.clientX, seg.colSpan);
+                const dropDay = seg.segStartDay + offset;
+                handleDropOnDay(ev, dropDay, dayNumberToIsoDate(dropDay));
+              });
+            }
+            laneEl.append(bar);
+          }
+          spansLayer.append(laneEl);
+        }
+        weekEl.append(spansLayer);
       }
-      cell.append(list);
-      grid.append(cell);
+
+      grid.append(weekEl);
     }
 
     gridWrap.append(grid);
@@ -2324,6 +2476,9 @@ export function createScheduleView(
       "data-timeline-today",
       "data-timeline-critical-toggle",
       "data-calendar-nav",
+      "data-calendar-tool",
+      "data-calendar-clear",
+      "data-shortcuts-trigger",
       "data-timeline-schedule",
       "data-calendar-schedule",
     ] as const;

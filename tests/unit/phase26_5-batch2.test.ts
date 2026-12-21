@@ -1,0 +1,250 @@
+import { readFileSync } from "node:fs";
+import { Window } from "happy-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ProjectDto, ProjectSectionDto, TaskDto } from "@prood/contracts";
+import type {
+  ProjectId,
+  SectionId,
+  StatusId,
+  TaskPublicId,
+  UserId,
+  WorkspaceId,
+} from "@prood/domain";
+import { createI18n } from "@prood/web/i18n";
+import { jaMessages } from "../../apps/web/src/i18n/ja.js";
+import { renderBoardView, resetBoardViewState } from "../../apps/web/src/task-board.js";
+import { renderTaskListView } from "../../apps/web/src/task-list.js";
+import { resetTaskListState } from "../../apps/web/src/task-list/state.js";
+
+const WS = "wks_01J00000000000000000000001" as WorkspaceId;
+const PRJ = "prj_01J00000000000000000000001" as ProjectId;
+const STS_TODO = "sts_01J00000000000000000000001" as StatusId;
+const SEC_1 = "sec_01J00000000000000000000001" as SectionId;
+const TSK_1 = "tsk_01J00000000000000000000001" as TaskPublicId;
+const TSK_SUB = "tsk_01J00000000000000000000002" as TaskPublicId;
+const USR = "usr_01J00000000000000000000001" as UserId;
+
+function makeProject(): ProjectDto {
+  return {
+    id: PRJ,
+    workspaceId: WS,
+    name: "Polish",
+    description: "",
+    kind: "standard",
+    visibility: "workspace",
+    myRole: "admin",
+    color: "blue",
+    icon: null,
+    projectStatus: null,
+    version: 1,
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+    archivedAt: null,
+    deletedAt: null,
+    devSettings: null,
+    statuses: [
+      { id: STS_TODO, name: "To Do", category: "todo", position: 0 },
+    ],
+  } as unknown as ProjectDto;
+}
+
+function makeSection(): ProjectSectionDto {
+  return {
+    id: SEC_1,
+    workspaceId: WS,
+    projectId: PRJ,
+    name: "Backlog",
+    sortOrder: "a0",
+    version: 1,
+    createdBy: USR,
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+    deletedAt: null,
+  } as ProjectSectionDto;
+}
+
+function makeTask(id: TaskPublicId, title: string, parentTaskId: TaskPublicId | null = null): TaskDto {
+  return {
+    id,
+    workspaceId: WS,
+    projectId: PRJ,
+    effectiveProjectId: PRJ,
+    sectionId: SEC_1,
+    statusId: STS_TODO,
+    parentTaskId,
+    assigneeId: USR,
+    assigneeDisplayName: "Admin",
+    creatorId: USR,
+    createdBy: USR,
+    title,
+    description: "",
+    issueKey: null,
+    branchName: null,
+    taskKind: "task",
+    triageState: "none",
+    triageSnoozedUntil: null,
+    triageMergedIntoTaskId: null,
+    approvalStatus: null,
+    progress: 0,
+    estimateHours: null,
+    actualHours: null,
+    loggedHours: 0,
+    startOn: null,
+    dueOn: null,
+    completedAt: null,
+    cycleId: null,
+    sortOrder: id === TSK_1 ? "a0" : "a1",
+    position: id === TSK_1 ? 0 : 1,
+    version: 1,
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+    deletedAt: null,
+    customFields: {},
+  } as unknown as TaskDto;
+}
+
+function installHappyDom(): Window {
+  const win = new Window({ url: "http://127.0.0.1:3000/" });
+  vi.stubGlobal("window", win);
+  vi.stubGlobal("document", win.document);
+  vi.stubGlobal("HTMLElement", win.HTMLElement);
+  vi.stubGlobal("HTMLButtonElement", win.HTMLButtonElement);
+  vi.stubGlobal("HTMLInputElement", win.HTMLInputElement);
+  vi.stubGlobal("HTMLSelectElement", win.HTMLSelectElement);
+  vi.stubGlobal("HTMLTextAreaElement", win.HTMLTextAreaElement);
+  vi.stubGlobal("MouseEvent", win.MouseEvent);
+  vi.stubGlobal("CustomEvent", win.CustomEvent);
+  vi.stubGlobal("KeyboardEvent", win.KeyboardEvent);
+  vi.stubGlobal("Node", win.Node);
+  vi.stubGlobal("Element", win.Element);
+  return win;
+}
+
+afterEach(() => {
+  resetBoardViewState();
+  resetTaskListState();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("Phase 26.5 Batch 2: UX-190b task pane, UX-190c list click, UX-190f board menus", () => {
+  it("opens task detail on single-click of list title and edits inline on dblclick, F2, or menu", () => {
+    vi.useFakeTimers();
+    try {
+      installHappyDom();
+      const i18n = createI18n({ locale: "ja", catalogs: { ja: jaMessages } });
+      const onSelectTask = vi.fn();
+      const listEl = renderTaskListView({
+        project: makeProject(),
+        tasks: [makeTask(TSK_1, "First task")],
+        sections: [makeSection()],
+        i18n,
+        draftTitle: "",
+        draftStatusId: "",
+        creating: false,
+        createError: "",
+        createNotice: "",
+        loadError: "",
+        highlightedTaskId: null,
+        selectedTaskId: null,
+        onDraftChange: () => {},
+        onSubmitCreate: () => {},
+        onSelectTask,
+        onRefresh: () => {},
+      });
+      document.body.appendChild(listEl);
+
+      const titleBtn = listEl.querySelector<HTMLButtonElement>(`[data-inline-edit-title="${TSK_1}"]`)!;
+      expect(titleBtn).not.toBeNull();
+      titleBtn.click();
+      vi.advanceTimersByTime(250);
+      expect(onSelectTask).toHaveBeenCalledWith(TSK_1);
+      expect(listEl.querySelector(`[data-inline-title-input="${TSK_1}"]`)).toBeNull();
+
+      // dblclick cancels pending single-click open and enters inline edit
+      onSelectTask.mockClear();
+      titleBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+      titleBtn.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 }));
+      vi.advanceTimersByTime(250);
+      expect(onSelectTask).not.toHaveBeenCalled();
+      const inputAfterDbl = listEl.querySelector<HTMLInputElement>(`[data-inline-title-input="${TSK_1}"]`);
+      expect(inputAfterDbl).not.toBeNull();
+      inputAfterDbl!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+
+      // keyboard activation (detail === 0) opens immediately without 220ms lag
+      onSelectTask.mockClear();
+      titleBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 }));
+      expect(onSelectTask).toHaveBeenCalledWith(TSK_1);
+
+      // F2 enters inline edit
+      const row = listEl.querySelector<HTMLElement>(`[data-task-row="${TSK_1}"]`)!;
+      row.dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true }));
+      expect(listEl.querySelector(`[data-inline-title-input="${TSK_1}"]`)).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("moves board card copy/move actions into card menu, section rename/delete into section menu with impact confirmation, and notes excluded subtasks", () => {
+    installHappyDom();
+    const i18n = createI18n({ locale: "ja", catalogs: { ja: jaMessages } });
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+
+    const board = renderBoardView({
+      project: makeProject(),
+      tasks: [
+        makeTask(TSK_1, "Parent task"),
+        makeTask(TSK_SUB, "Child task", TSK_1),
+      ],
+      sections: [makeSection()],
+      i18n,
+      selectedTaskId: null,
+      layout: { groupBy: "section" },
+      onSelectTask: () => {},
+      onRefresh: () => {},
+    });
+    host.appendChild(board);
+
+    // Card copy control is inside the popover menu panel, not the visible card meta row
+    const meta = board.querySelector(".prood-board-card-meta")!;
+    expect(meta.querySelector(".prood-copy-btn")).toBeNull();
+    const cardMenuPanel = board.querySelector(`[data-board-card-menu-panel="${TSK_1}"]`)!;
+    expect(cardMenuPanel.querySelector(".prood-copy-btn")).not.toBeNull();
+    expect(cardMenuPanel.querySelector(`[data-board-move-up="${TSK_1}"]`)).not.toBeNull();
+
+    // Section header uses menu trigger instead of permanent delete X icon
+    const head = board.querySelector(".prood-board-column-head")!;
+    expect(head.querySelector(`[data-board-section-menu="${SEC_1}"]`)).not.toBeNull();
+    expect(head.querySelector(".prood-icon-btn-danger")).toBeNull();
+
+    // Clicking delete opens inline impact confirmation box showing count
+    board.querySelector<HTMLButtonElement>(`[data-board-delete-section="${SEC_1}"]`)!.click();
+    const confirmBox = host.querySelector(`[data-board-delete-confirm-box="${SEC_1}"]`);
+    expect(confirmBox).not.toBeNull();
+    expect(confirmBox?.textContent).toContain("Backlog");
+    expect(confirmBox?.textContent).toContain("1");
+
+    // Subtask excluded note is displayed
+    const note = board.querySelector("[data-board-subtask-note]");
+    expect(note).not.toBeNull();
+    expect(note?.textContent).toContain("サブタスク除く");
+  });
+
+  it("keeps popover menu hidden until open and defines collapsed task-pane rules safely", () => {
+    const css = readFileSync("apps/web/src/styles-views.css", "utf8");
+    expect(css).toContain(".prood-board-menu:popover-open");
+    expect(css).toContain(".prood-pane-description[data-pane-desc-empty=\"true\"]");
+    expect(css).toContain("@media (hover: hover) and (pointer: fine) and (min-width: 681px)");
+    expect(css).toContain('.prood-task-pane[data-composer-expanded="true"] timeline-kit::part(composer)');
+    const boardMenuRule = css.match(/\.prood-board-menu\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(boardMenuRule).not.toContain("display: flex");
+
+    const paneSrc = readFileSync("apps/web/src/task-pane.ts", "utf8");
+    expect(paneSrc).toContain("descGroup.dataset.paneDescEmpty");
+
+    const commentsSrc = readFileSync("apps/web/src/task-pane/comments-section.ts", "utf8");
+    expect(commentsSrc).toContain("ensureComposerCollapseSheet");
+    expect(commentsSrc).toContain("dataset.composerExpanded");
+  });
+});

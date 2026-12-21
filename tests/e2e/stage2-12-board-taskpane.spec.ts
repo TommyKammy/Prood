@@ -221,12 +221,14 @@ test("1. TaskPane edits, subtasks, copy, Board reorder/move, reload persistence"
 
   const beforeOrder = await columnCardIds(page, statusTodo);
   expect(beforeOrder).toContain(boardBId);
+  await page.locator(`[data-board-card-menu="${boardBId}"]`).click();
   await page.locator(`[data-board-move-up="${boardBId}"]`).click();
   await expect
     .poll(async () => (await columnCardIds(page, statusTodo)).indexOf(boardBId))
     .toBe(beforeOrder.indexOf(boardBId) - 1);
   const reordered = await columnCardIds(page, statusTodo);
 
+  await page.locator(`[data-board-card-menu="${boardAId}"]`).click();
   await page
     .locator(`[data-board-move-status="${boardAId}"]`)
     .selectOption(statusInProgress);

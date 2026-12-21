@@ -36,6 +36,7 @@ async function save(page: Page, operation: () => Promise<unknown>, status = 200)
 }
 
 test("mixed tab drag, keyboard, default, hide, URL and undo survive reload", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
   const { server, url, project } = await setup(page);
   try {
     await page.click("[data-add-view-tab]");

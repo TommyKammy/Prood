@@ -295,6 +295,7 @@ test("Phase 22 Overview covers UX-144..155 including lazy load, conflicts, isola
     await toggleSidebarTheme(viewer);
     await expect(viewer.locator("html")).toHaveAttribute("data-theme", "dark");
     await viewer.click("[data-nav-view=settings]");
+    await viewer.click('[data-settings-category="profile"]');
     await viewer.click("[data-locale-toggle]");
     await viewer.goto(`${server.baseURL}/?workspace=${ws.id}&project=${proj.id}&view=overview`);
     await expect(viewer.locator('[data-overview-section="description"]')).toContainText(

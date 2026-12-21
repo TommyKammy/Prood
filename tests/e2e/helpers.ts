@@ -62,6 +62,11 @@ export const VIEWER_EMAIL = "e2e-viewer@example.com";
 export const USER_PASSWORD = "e2e-member-password-123";
 
 export async function toggleSidebarTheme(page: Page): Promise<void> {
+  const direct = page.locator("[data-sidebar-footer] [data-theme-toggle]");
+  if (await direct.isVisible()) {
+    await direct.click();
+    return;
+  }
   await page.locator("[data-sidebar-account-toggle]").click();
   await page.locator("[data-sidebar-account-menu] [data-theme-toggle]").click();
 }

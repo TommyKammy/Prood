@@ -872,7 +872,9 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
     document.body.appendChild(mount);
     mount.replaceChildren(renderWith([t1, t2]));
 
-    mount.querySelector<HTMLButtonElement>(`[data-inline-edit-title="${t1.id}"]`)?.click();
+    mount.querySelector<HTMLButtonElement>(`[data-inline-edit-title="${t1.id}"]`)?.dispatchEvent(
+      new win.MouseEvent("dblclick", { bubbles: true }) as unknown as MouseEvent,
+    );
     const inputBefore = mount.querySelector<HTMLInputElement>(
       `[data-inline-title-input="${t1.id}"]`,
     );
@@ -913,7 +915,9 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
 
     // Fresh server render uses new title; Escape discards any new edit draft
     mount.replaceChildren(renderWith([{ ...t1, title: "Edited title", version: 2 }, t2]));
-    mount.querySelector<HTMLButtonElement>(`[data-inline-edit-title="${t1.id}"]`)?.click();
+    mount.querySelector<HTMLButtonElement>(`[data-inline-edit-title="${t1.id}"]`)?.dispatchEvent(
+      new win.MouseEvent("dblclick", { bubbles: true }) as unknown as MouseEvent,
+    );
     const reopened = mount.querySelector<HTMLInputElement>(
       `[data-inline-title-input="${t1.id}"]`,
     );
@@ -923,7 +927,9 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
     reopened!.dispatchEvent(
       new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true }) as unknown as KeyboardEvent,
     );
-    mount.querySelector<HTMLButtonElement>(`[data-inline-edit-title="${t1.id}"]`)?.click();
+    mount.querySelector<HTMLButtonElement>(`[data-inline-edit-title="${t1.id}"]`)?.dispatchEvent(
+      new win.MouseEvent("dblclick", { bubbles: true }) as unknown as MouseEvent,
+    );
     expect(
       mount.querySelector<HTMLInputElement>(`[data-inline-title-input="${t1.id}"]`)?.value,
     ).toBe("Edited title");

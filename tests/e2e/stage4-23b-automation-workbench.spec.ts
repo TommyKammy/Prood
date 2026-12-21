@@ -240,6 +240,7 @@ test("keeps the draft while exploring history and invalidates outdated test resu
   await expect(control("http-enabled")).toBeHidden();
   await expect(control("btn-stop")).toBeHidden();
   await control("rule-name").fill("draft_check");
+  await control("when").selectOption("status.changed");
   await control("to").selectOption(project.statuses[1]!.id);
   await expect(control("summary")).toContainText(project.statuses[1]!.name);
   await control("when").focus();

@@ -177,6 +177,7 @@ export interface ListViewLocalState {
   csvNotice: string;
   csvError: string;
   rerenderLatest: ((focusSelector?: string) => void) | null;
+  pendingOpenTimer: ReturnType<typeof setTimeout> | null;
 }
 
 export type RunListMutation = (
@@ -232,6 +233,10 @@ export function resetTaskListState(): void {
     activeListState.fieldToast?.remove();
     activeListState.toolbarCleanup?.();
     activeListState.toolbarCleanup = null;
+    if (activeListState.pendingOpenTimer !== null) {
+      clearTimeout(activeListState.pendingOpenTimer);
+      activeListState.pendingOpenTimer = null;
+    }
     activeListState.rerenderLatest = null;
   }
   listGenerationCounter += 1;
@@ -312,6 +317,7 @@ export function getListState(
       lastFieldSave: new Map(),
       customCellDrafts: new Map(),
       pendingCreateSubmit: false,
+      pendingOpenTimer: null,
       csvBusy: false,
       csvNotice: "",
       csvError: "",
@@ -379,6 +385,10 @@ export function getListState(
 }
 
 export function clearEditModes(state: ListViewLocalState): void {
+  if (state.pendingOpenTimer !== null) {
+    clearTimeout(state.pendingOpenTimer);
+    state.pendingOpenTimer = null;
+  }
   if (state.editingTitleTaskId) {
     state.titleDrafts.delete(state.editingTitleTaskId);
   }

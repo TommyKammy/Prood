@@ -66,8 +66,12 @@
   color: var(--prood-muted);
 }
 
-.prood-sidebar-account-menu [data-theme-toggle-variant="icon"]::after {
+.prood-sidebar-footer [data-theme-toggle-variant="icon"]::after {
   content: attr(aria-label);
+}
+
+.prood-sidebar.is-collapsed .prood-sidebar-footer [data-theme-toggle-variant="icon"]::after {
+  content: none;
 }
 
 .prood-sidebar.is-collapsed .prood-sidebar-footer {
@@ -85,5 +89,5 @@
 
 .prood-mobile-drawer .prood-sidebar-utility-nav {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(6.5rem, 1fr));
 }

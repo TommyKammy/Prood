@@ -1,6 +1,6 @@
 import { copyTextToClipboard } from "./clipboard.js";
 import { projectCompletion } from "./task-completion.js";
-import { renderTimelineTools, sectionControl } from "./timeline-tools.js";
+import { renderCalendarTools, renderTimelineTools, sectionControl } from "./timeline-tools.js";
 import type { CustomFieldDefinitionDto, ProjectDto, ProjectSectionDto, TaskPlacementDto, TaskDto } from "@prood/contracts";
 import type { TaskPublicId } from "@prood/domain";
 import { el } from "./dom.js";
@@ -9,7 +9,6 @@ import { createTask, type TaskFilterState } from "./api.js";
 import { projectPendingMoves } from "./task-list/pending-moves.js";
 import { computeSectionReorderNeighbors, groupTasksForView, normalizeViewLayout } from "./workspace/task-view-model.js";
 import { bulkEditProjectTasks, createTaskDependency, deleteTaskDependency, reorderProjectSection, reorderTask, setTaskCustomFieldValues, updateProjectSection } from "./task-api.js";
-import { renderFilterBar } from "./task-list.js";
 
 export type ScheduleViewMode = "timeline" | "calendar";
 
@@ -32,6 +31,7 @@ export interface ScheduleViewOptions {
   filters?: TaskFilterState;
   onFiltersChange?: (filters: TaskFilterState) => void;
   onResetFilters?: () => void;
+  onOpenShortcuts?: () => void;
   onSelectTask: (taskId: TaskPublicId) => void;
   onTaskUpdated: (task: TaskDto) => void | Promise<void>;
   onRefresh?: () => void | Promise<void>;
@@ -203,6 +203,7 @@ export function renderTimelineView(options: ScheduleViewOptions): HTMLElement {
     timelinePreferenceKey: options.timelinePreferenceKey,
     selectedTaskId: options.selectedTaskId,
     renderToolbar: (host, tools) => renderTimelineTools(host, options, tools),
+    renderCalendarTools: (host, signal) => renderCalendarTools(host, options, signal),
     sectionControl: options.mode === "timeline" && options.canWrite && !options.sectionsLoadError
       ? sectionControl(options) : undefined,
     getTimelineGroups: (move, sortBy, tasks) => groupTasksForView(
@@ -239,20 +240,10 @@ export function renderTimelineView(options: ScheduleViewOptions): HTMLElement {
     controller.update(featureOpts);
   }
   observeCriticalPath(controller.element, options.i18n);
-  if (options.mode === "timeline") {
-    return el("div", {
-      cls: "prood-schedule-shell",
-      attrs: { "data-timeline-project": options.project.id },
-    }, controller.element);
-  }
-  const filterBar = renderFilterBar({
-    customFields: options.customFields,
-    project: options.project,
-    sections: options.sections,
-    i18n: options.i18n,
-    filters: options.filters,
-    onFiltersChange: options.onFiltersChange,
-    onResetFilters: options.onResetFilters,
-  });
-  return el("div", { cls: "prood-schedule-shell" }, filterBar, controller.element);
+  return el("div", {
+    cls: "prood-schedule-shell",
+    ...(options.mode === "timeline"
+      ? { attrs: { "data-timeline-project": options.project.id } }
+      : {}),
+  }, controller.element);
 }

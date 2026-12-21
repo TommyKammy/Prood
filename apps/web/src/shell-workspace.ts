@@ -1319,7 +1319,8 @@ export class ShellWorkspaceRuntime {
               projects: this.sidebarProjects(),
               favoriteProjectIds: this.favoriteProjectIds(),
               ...(this.projects.some(canWriteProject) ? {
-                onCreateTask: (today: string) => this.openQuickCreate("task", today, "home"),
+                onCreateTask: (today?: string, origin: "home" | "inbox" = "home") =>
+                  this.openQuickCreate("task", today || undefined, origin),
                 onFollowUp: item => this.openQuickCreate("task", undefined, "inbox", item),
                 onAddMyTask: (dueOn?: string) => this.openQuickCreate("task", dueOn, "my-tasks"),
               } : {}),
@@ -1617,6 +1618,7 @@ export class ShellWorkspaceRuntime {
               onFiltersChange: (filters) => this.setTaskFilters(filters),
               onResetFilters: () =>
                 this.setTaskFilters({ ...DEFAULT_TASK_FILTERS }),
+              onOpenShortcuts: () => this.openShortcutsDialog(),
               onSelectTask: (taskId) => void this.openTaskPane(taskId),
               onTaskUpdated: (task) => this.handlePaneTaskSaved(task),
               onRefresh: () => {
@@ -5017,6 +5019,7 @@ export class ShellWorkspaceRuntime {
           name,
           visibility: this.newProjectVisibility,
           kind: "general",
+          locale: this.host.i18n.getLocale(),
         });
         if (
           !this.guard.isCurrent(token) ||
@@ -5287,7 +5290,7 @@ export class ShellWorkspaceRuntime {
       projects: this.sidebarProjects(),
       workspaceWrite: role === "admin" || role === "member",
       activeProjectId: source?.projectId ?? this.activeProjectId,
-      assignToMe: !!source || this.activeView === "my-tasks" || (!!dueOn && origin !== "calendar"),
+      assignToMe: !!source || this.activeView === "my-tasks" || origin === "inbox" || (!!dueOn && origin !== "calendar"),
       ...(source && { sourceHref: sourceUrl.href, noticeId: source.id }),
       ...(origin && { origin }),
       ...(initialDue && { dueOn: initialDue }),

@@ -541,6 +541,7 @@ test("Stage 3 PR 21: sidebar width/collapse/theme/locale persist in the DB and r
     );
 
     await firstPage.locator('[data-nav-view="settings"]').click();
+    await firstPage.locator('[data-settings-category="profile"]').click();
     await firstPage.locator("[data-locale-toggle]").click();
     await expect(firstPage.locator("html")).toHaveAttribute("lang", "ja");
     await firstPage.locator('[data-nav-view="list"]').click();

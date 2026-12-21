@@ -2,7 +2,6 @@ import type {
   ListNotesResponse,
   NoteSummaryDto,
   PlanningResponse,
-  PortfolioDto,
   ProjectDto,
   ProjectMemberListResponse,
   ProjectOverviewCriterionDto,
@@ -99,25 +98,18 @@ function riskReasonClass(reason: ProjectOverviewRiskReason): string {
   return "is-accent";
 }
 
-function portfolioColorVar(color: PortfolioDto["color"] | string | null): string {
-  switch (color) {
-    case "blue":
-      return "var(--prood-proj-blue)";
-    case "indigo":
-      return "var(--prood-proj-indigo)";
-    case "violet":
-      return "var(--prood-proj-violet)";
-    case "emerald":
-      return "var(--prood-proj-emerald)";
-    case "amber":
-      return "var(--prood-proj-amber)";
-    case "rose":
-      return "var(--prood-proj-rose)";
-    case "cyan":
-      return "var(--prood-proj-cyan)";
-    default:
-      return "var(--prood-proj-slate)";
-  }
+function renderDateRange(start: string | null, due: string | null): HTMLElement {
+  return el(
+    "span",
+    { cls: "prood-overview-date-range" },
+    el("span", { cls: "prood-date-token", text: start ?? "—" }),
+    el("span", {
+      cls: "prood-date-arrow",
+      attrs: { "aria-hidden": "true" },
+      text: "→",
+    }),
+    el("span", { cls: "prood-date-token", text: due ?? "—" }),
+  );
 }
 
 function formatYen(amount: number | null, unsetLabel: string): string {
@@ -951,12 +943,12 @@ export function renderProjectOverviewView(
       );
     } else {
       explicitBox.append(
-        el("span", {
-          text:
-            ov.dates.explicitStartDate || ov.dates.explicitDueDate
-              ? `${ov.dates.explicitStartDate ?? "—"} → ${ov.dates.explicitDueDate ?? "—"}`
-              : t("overview.datesUnset"),
-        }),
+        ov.dates.explicitStartDate || ov.dates.explicitDueDate
+          ? renderDateRange(
+              ov.dates.explicitStartDate,
+              ov.dates.explicitDueDate,
+            )
+          : el("span", { text: t("overview.datesUnset") }),
       );
     }
 
@@ -970,12 +962,12 @@ export function renderProjectOverviewView(
         cls: "prood-overview-subbox-label",
         text: t("overview.inferredDatesLabel"),
       }),
-      el("span", {
-        text:
-          ov.dates.inferredStartDate || ov.dates.inferredDueDate
-            ? `${ov.dates.inferredStartDate ?? "—"} → ${ov.dates.inferredDueDate ?? "—"}`
-            : t("overview.datesUnset"),
-      }),
+      ov.dates.inferredStartDate || ov.dates.inferredDueDate
+        ? renderDateRange(
+            ov.dates.inferredStartDate,
+            ov.dates.inferredDueDate,
+          )
+        : el("span", { text: t("overview.datesUnset") }),
     );
     datesGrid.append(explicitBox, inferredBox);
 
@@ -1939,11 +1931,8 @@ export function renderProjectOverviewView(
               attrs: { "data-overview-lead-id": lead.userId },
             },
             el("span", {
-              cls: "prood-overview-avatar",
+              cls: `prood-overview-avatar prood-avatar-tone--${resolveAvatarColor(lead.avatarColor, lead.userId)}`,
               text: avatarInitials(lead.displayName),
-              attrs: {
-                style: `background: ${portfolioColorVar(resolveAvatarColor(lead.avatarColor, lead.userId))}`,
-              },
             }),
             el(
               "div",
@@ -1992,11 +1981,8 @@ export function renderProjectOverviewView(
               attrs: { "data-overview-member-id": m.userId },
             },
             el("span", {
-              cls: "prood-overview-avatar",
+              cls: `prood-overview-avatar prood-avatar-tone--${resolveAvatarColor(m.avatarColor, m.userId)}`,
               text: avatarInitials(m.displayName),
-              attrs: {
-                style: `background: ${portfolioColorVar(resolveAvatarColor(m.avatarColor, m.userId))}`,
-              },
             }),
             el(
               "div",
@@ -2458,8 +2444,11 @@ export function renderProjectOverviewView(
               "div",
               { cls: "prood-overview-reasons" },
               el("span", {
-                cls: "prood-overview-portfolio-dot",
-                attrs: { style: `background: ${portfolioColorVar(p.color)}` },
+                cls: "prood-overview-portfolio-dot prood-project-color-dot",
+                attrs: {
+                  "data-project-color": p.color ?? "slate",
+                  "aria-hidden": "true",
+                },
               }),
               el("span", { text: p.name }),
               el("span", {
@@ -2477,8 +2466,11 @@ export function renderProjectOverviewView(
                 on: { click: () => opts.onOpenPortfolio(p.id) },
               },
               el("span", {
-                cls: "prood-overview-portfolio-dot",
-                attrs: { style: `background: ${portfolioColorVar(p.color)}` },
+                cls: "prood-overview-portfolio-dot prood-project-color-dot",
+                attrs: {
+                  "data-project-color": p.color ?? "slate",
+                  "aria-hidden": "true",
+                },
               }),
               p.name,
             ),

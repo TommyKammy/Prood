@@ -228,7 +228,7 @@ test("Stage 4.5 Exit: Section List -> Board move -> Bulk edit -> Task Detail ove
   const task2Id = (await row2.getAttribute("data-task-row"))!;
 
   // 2b. List inline title edit round-trip
-  await adminPage.locator(`[data-inline-edit-title="${task1Id}"]`).click();
+  await adminPage.locator(`[data-inline-edit-title="${task1Id}"]`).dblclick();
   await adminPage
     .locator(`[data-inline-title-input="${task1Id}"]`)
     .fill("Exit Task One Edited");
@@ -236,7 +236,7 @@ test("Stage 4.5 Exit: Section List -> Board move -> Bulk edit -> Task Detail ove
   await expect(
     adminPage.locator(`[data-task-row="${task1Id}"]`),
   ).toContainText("Exit Task One Edited");
-  await adminPage.locator(`[data-inline-edit-title="${task1Id}"]`).click();
+  await adminPage.locator(`[data-inline-edit-title="${task1Id}"]`).dblclick();
   await adminPage
     .locator(`[data-inline-title-input="${task1Id}"]`)
     .fill("Exit Task One");
@@ -258,6 +258,7 @@ test("Stage 4.5 Exit: Section List -> Board move -> Bulk edit -> Task Detail ove
       `[data-board-column="${backlogSec.id}"] [data-board-card="${task1Id}"]`,
     ),
   ).toBeVisible();
+  await adminPage.locator(`[data-board-card-menu="${task1Id}"]`).click();
   await adminPage
     .locator(`[data-board-move-section="${task1Id}"]`)
     .selectOption(doingSec.id);

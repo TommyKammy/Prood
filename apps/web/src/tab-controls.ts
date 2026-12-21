@@ -189,19 +189,44 @@ export function attachTabControls(opts: Options, layout: ProjectTabLayout, row: 
   trigger.setAttribute("data-tab-grip", "");
 }
 
-export function tabOverflow(opts: Options, layout: ProjectTabLayout, rows: Row[], bar: HTMLElement) {
+export interface TabOverflowHandle {
+  trigger: HTMLButtonElement;
+  setOverflow(clippedKeys: readonly string[]): void;
+}
+
+export function tabOverflow(
+  opts: Options,
+  layout: ProjectTabLayout,
+  rows: Row[],
+  bar: HTMLElement,
+): TabOverflowHandle {
   const { t } = opts.i18n;
   const title = t("viewTabs.manage");
-  const trigger = el("button", { cls: "prood-tab-tool", text: "•••",
-    attrs: { "data-views-more": true, "aria-label": title, title } });
+  const fullLabel = el("span", { cls: "prood-tab-more-full", text: "•••" });
+  const compactLabel = el("span", { cls: "prood-tab-more-compact", text: "•••" });
+  const trigger = el(
+    "button",
+    {
+      type: "button",
+      cls: "prood-tab-tool",
+      attrs: { "data-views-more": true, "aria-label": title, title },
+    },
+    fullLabel,
+    compactLabel,
+  );
   const { menu, action } = popover(bar, title, trigger);
   menu.classList.add("prood-tab-overflow");
   const { settings, onSaveLayout: save } = opts;
   const busy = opts.loading || opts.submitting;
-  menu.append(el("small", { text: title }));
+  const header = el("small", { text: title });
+  menu.append(header);
+  const choiceEls = new Map<string, HTMLElement>();
   for (const { key, name, select } of rows) {
     const hidden = layout.hidden.includes(key);
-    const item = el("div", { cls: "prood-tab-choice" });
+    const item = el("div", {
+      cls: "prood-tab-choice",
+      attrs: { "data-tab-choice-key": key },
+    });
     const link = action("data-tab-open", key, name, select);
     link.title = name;
     if (hidden) link.classList.add("is-hidden-tab");
@@ -217,6 +242,7 @@ export function tabOverflow(opts: Options, layout: ProjectTabLayout, rows: Row[]
       toggle.setAttribute("aria-pressed", String(!hidden));
       item.append(toggle);
     }
+    choiceEls.set(key, item);
     menu.append(item);
   }
   if (save && settings) {
@@ -241,5 +267,29 @@ export function tabOverflow(opts: Options, layout: ProjectTabLayout, rows: Row[]
     }
   }
   bar.append(menu);
-  return trigger;
+  const setOverflow = (clippedKeys: readonly string[]) => {
+    const count = clippedKeys.length;
+    const clippedSet = new Set(clippedKeys);
+    if (count > 0) {
+      const fullText = `${t("viewTabs.moreCount", { count })} ▾`;
+      const compactText = `${t("viewTabs.moreCountCompact", { count })} ▾`;
+      trigger.classList.add("is-has-overflow");
+      trigger.setAttribute("data-overflow-count", String(count));
+      trigger.setAttribute("aria-label", `${t("viewTabs.moreCount", { count })} · ${title}`);
+      fullLabel.textContent = fullText;
+      compactLabel.textContent = compactText;
+      header.textContent = `${t("viewTabs.offscreen")} (${count})`;
+    } else {
+      trigger.classList.remove("is-has-overflow");
+      trigger.removeAttribute("data-overflow-count");
+      trigger.setAttribute("aria-label", title);
+      fullLabel.textContent = "•••";
+      compactLabel.textContent = "•••";
+      header.textContent = title;
+    }
+    for (const [key, item] of choiceEls) {
+      item.classList.toggle("is-offscreen-tab", clippedSet.has(key));
+    }
+  };
+  return { trigger, setOverflow };
 }

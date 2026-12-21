@@ -81,6 +81,7 @@ const CREATE_PROJECT_KEYS = new Set([
   "color",
   "icon",
   "projectStatus",
+  "locale",
 ]);
 
 const UPDATE_PROJECT_KEYS = new Set([
@@ -198,11 +199,27 @@ class CloneDestTaskWriteDeniedError extends Error {
   }
 }
 
+export function defaultProjectStatusSeeds(locale?: string) {
+  if (locale && /^ja(?:[-_]|$)/i.test(locale.trim())) {
+    return [
+      { name: "未着手", category: "todo" as const, position: 0 },
+      { name: "進行中", category: "in_progress" as const, position: 1 },
+      { name: "完了", category: "done" as const, position: 2 },
+    ];
+  }
+  return [
+    { name: "To Do", category: "todo" as const, position: 0 },
+    { name: "In Progress", category: "in_progress" as const, position: 1 },
+    { name: "Done", category: "done" as const, position: 2 },
+  ];
+}
+
 /** Use the standard creator membership, statuses and project event in a caller-owned transaction. */
 export async function insertProjectInTx(
   { deps, appendOutbox }: WorkRuntime, repos: TransactionRepositories, actor: AuditActorContext,
   workspaceId: WorkspaceId, fields: Pick<ProjectRecord, "kind" | "visibility" | "name" | "description"> &
     Partial<Pick<ProjectRecord, "color" | "icon" | "projectStatus">>,
+  locale?: string,
 ) {
   const nowIso = deps.clock.now().toISOString();
   const project = await repos.projects.create({
@@ -221,11 +238,7 @@ export async function insertProjectInTx(
   });
 
   const defaultStatuses: ProjectStatusRecord[] = [];
-  const seeds = [
-    { name: "To Do", category: "todo" as const, position: 0 },
-    { name: "In Progress", category: "in_progress" as const, position: 1 },
-    { name: "Done", category: "done" as const, position: 2 },
-  ];
+  const seeds = defaultProjectStatusSeeds(locale);
   for (const seed of seeds) {
     defaultStatuses.push(
       await repos.statuses.create({
@@ -406,6 +419,21 @@ export function createProjectUseCases(runtime: WorkRuntime) {
       if (description.length > MAX_PROJECT_DESCRIPTION_LENGTH) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
+      let locale: string | undefined;
+      if (input.locale !== undefined) {
+        if (typeof input.locale !== "string") {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        const trimmedLocale = input.locale.trim();
+        if (
+          !trimmedLocale ||
+          trimmedLocale.length > 35 ||
+          !/^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*$/.test(trimmedLocale)
+        ) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        locale = trimmedLocale;
+      }
       const colorParsed = parseOptionalNullableColor(input.color);
       const iconParsed = parseOptionalNullableIcon(input.icon);
       const statusParsed = parseOptionalNullableProjectStatus(
@@ -453,7 +481,7 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           ...(statusParsed.value !== undefined
             ? { projectStatus: statusParsed.value }
             : {}),
-        });
+        }, locale);
 
         return {
           ok: true,

@@ -169,8 +169,15 @@ export function bindListNavigation(table: HTMLElement, options: ListNavigation) 
       else fields[next]?.focus();
     } else if (key === "F2" && canWrite) {
       handle();
-      if (target.matches(editButton)) target.click();
-      else row.querySelector<HTMLElement>("[data-inline-edit-title]")?.click();
+      if (target.matches("[data-inline-edit-title]")) {
+        target.dispatchEvent(new CustomEvent("prood-edit-title"));
+      } else if (target.matches(editButton)) {
+        target.click();
+      } else {
+        row.querySelector<HTMLElement>("[data-inline-edit-title]")?.dispatchEvent(
+          new CustomEvent("prood-edit-title"),
+        );
+      }
     }
   });
 }

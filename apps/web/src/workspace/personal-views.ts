@@ -2,7 +2,7 @@ import { TASK_DUE_QUICK_FILTERS } from "@prood/domain";
 import type { InboxFilter, MyTasksState } from "../workbench-view.js";
 import type { ShellView } from "../shell-views.js";
 
-export type HomeFilter = "today" | "overdue" | "unread" | "completedWeek" | "saved";
+export type HomeFilter = "today" | "overdue" | "unread" | "approvals" | "completedWeek" | "saved";
 const storageKey = (user: string, workspace: string) => "prood:my-tasks:" + user + ":" + workspace;
 const params = ["myDue", "myCompletion", "myGroup", "mySort"] as const;
 
@@ -36,6 +36,7 @@ export class PersonalViews {
     this.key = storageKey(user, workspace);
     const inbox = query.get("inboxFilter");
     this.inbox = shortcut === "saved" ? "saved" : shortcut === "unread" ? "unread"
+      : shortcut === "approvals" ? "approvals"
       : inbox === "saved" || inbox === "unread" || inbox === "approvals" || inbox === "archived" ? inbox : "all";
     if (params.some(name => query.has(name))) {
       this.myTasks = parseState(query);

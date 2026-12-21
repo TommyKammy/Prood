@@ -34,6 +34,7 @@ test("quarterly investment compares fixed work and monthly capacity, preserves v
     const grid = cards(page);
     await click("close");
     await page.click("[data-nav-view=settings]");
+    await page.click('[data-settings-category="profile"]');
     await page.click("[data-locale-toggle]");
     await expect(page.locator("html")).toHaveAttribute("lang","ja");
     await page.goto(url);

@@ -239,7 +239,7 @@ test("PR 30 & PR 31 real-browser interactions: sidebar collapse/prefs, modals, C
     .getAttribute("data-task-row"))!;
 
   const title = adminPage.locator(`[data-inline-edit-title="${taskA1Id}"]`);
-  await title.click();
+  await title.dblclick();
   const titleInput = adminPage.locator(`[data-inline-title-input="${taskA1Id}"]`);
   await expect(titleInput).toBeFocused();
   const caret = await titleInput.evaluate((input: HTMLInputElement) => [input.selectionStart, input.selectionEnd]);
@@ -459,6 +459,7 @@ test("PR 30 & PR 31 real-browser interactions: sidebar collapse/prefs, modals, C
   ).toBeVisible();
 
   // Swap Task A1 up ahead of Task A2 on Board and confirm after reload
+  await adminPage.locator(`[data-board-card-menu="${taskA1Id}"]`).click();
   await adminPage.locator(`[data-board-move-up="${taskA1Id}"]`).click();
   await expect
     .poll(async () => {
@@ -757,7 +758,7 @@ test("List commits on a neighboring cell click and accepts three titles before t
   await adminPage.locator(`[data-project-id="${target.id}"]`).click();
   const row = adminPage.locator(`[data-task-row="${original.id}"]`);
   const title = row.locator("[data-inline-edit-title]");
-  await title.click();
+  await title.dblclick();
   await row.locator("[data-inline-title-input]").fill("変更済み");
   let releasePatch!: () => void;
   const patchGate = new Promise<void>((resolve) => { releasePatch = resolve; });
@@ -1289,7 +1290,7 @@ test("List keeps compact row actions stable, places the caret and returns focus 
       return range.getBoundingClientRect().right - button.getBoundingClientRect().left;
     }, prefix.length);
     const before = (await title.boundingBox())!;
-    await title.click({ position: { x: Math.round(x), y: 13 } });
+    await title.dblclick({ position: { x: Math.round(x), y: 13 } });
     await expect(input).toBeFocused();
     expect(Math.abs((await input.boundingBox())!.x - before.x)).toBeLessThanOrEqual(1);
     await page.keyboard.insertText("の");

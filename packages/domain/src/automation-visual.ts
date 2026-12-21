@@ -923,3 +923,52 @@ export function inspectDraflowRuleCapabilities(
     notes,
   };
 }
+
+export const MAX_AUTOMATION_RULE_DISPLAY_NAME_LENGTH = 120;
+
+const ASCII_RULE_SLUG_RE = /^[A-Za-z0-9_-]{1,80}$/;
+
+function fnv1a32(input: string): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+}
+
+/**
+ * Derives a deterministic, URL-safe ASCII automation rule slug from a human-readable
+ * (including Japanese/UTF-8) rule name. Valid ASCII slugs are preserved verbatim.
+ */
+export function deriveAutomationRuleSlug(
+  input: string,
+  existingSlugs?: ReadonlySet<string>,
+): string {
+  const trimmed = input.trim();
+  if (!trimmed) return "";
+  let base: string;
+  if (ASCII_RULE_SLUG_RE.test(trimmed)) {
+    base = trimmed;
+  } else {
+    const ascii = trimmed
+      .normalize("NFKC")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 48)
+      .replace(/-+$/, "");
+    const hash = fnv1a32(trimmed).toString(36).padStart(7, "0");
+    base = (ascii ? `${ascii}-${hash}` : `rule-${hash}`).slice(0, 80);
+  }
+  if (!existingSlugs || !existingSlugs.has(base)) {
+    return base;
+  }
+  let suffix = 2;
+  let candidate = `${base.slice(0, 80 - String(suffix).length - 1)}-${suffix}`;
+  while (existingSlugs.has(candidate)) {
+    suffix += 1;
+    candidate = `${base.slice(0, 80 - String(suffix).length - 1)}-${suffix}`;
+  }
+  return candidate;
+}

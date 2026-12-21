@@ -34,6 +34,7 @@ import { alertBanner, el, fieldGroup } from "./dom.js";
 import type { I18nInstance } from "./i18n/messages.js";
 import { createNavIcon, type NavIconName } from "./nav-icons.js";
 import { projectColorPicker } from "./project-color-picker.js";
+import { projectIconPicker } from "./project-icon-picker.js";
 import {
   openCloneProjectDialog,
   openTemplateVersionsDialog,
@@ -659,7 +660,6 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
   let lifecycle: HTMLElement | null = null;
 
   function layout(createCustomFields?: () => HTMLElement) {
-    if (languageSection) general.appendChild(languageSection);
     const nav = el("nav", {
       cls: "prood-settings-nav",
       attrs: { "aria-label": t("nav.settings") },
@@ -671,6 +671,8 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
     });
     const body = el("div", { cls: "prood-settings-body" });
     const pages = new Map<string, { button: HTMLButtonElement; panel: HTMLElement }>();
+    let currentNavContainer: HTMLElement = nav;
+    let currentPickerContainer: HTMLElement = picker;
 
     // Keep forms mounted across category changes so switching never submits or drops a draft.
     function select(id: string) {
@@ -717,19 +719,63 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
         el("span", { text: title }),
       );
       pages.set(id, { button, panel });
-      nav.appendChild(button);
-      picker.appendChild(el("option", { val: id, text: title }));
+      currentNavContainer.appendChild(button);
+      currentPickerContainer.appendChild(el("option", { val: id, text: title }));
       body.appendChild(panel);
     }
 
-    page("general", t("settings.general"), "settings", general);
-    page("profile", t("settings.profileNav"), "calendar", profileOooSection);
-    if (delegationsSection) page("approvals", t("settings.approvalsNav"), "audit", delegationsSection);
-    if (createCustomFields) page("fields", t("settings.customFieldsTitle"), "list");
-    page("templates", t("settings.templatesTitle"), "notes", templatesSection);
-    page("development", t("settings.development"), "dev-flow", wsSection, projSection);
-    if (adminSection) page("admin", t("settings.management"), "invite", adminSection);
-    if (lifecycle) page("actions", t("settings.actions"), "portfolios", lifecycle);
+    function scope(
+      scopeId: "project" | "personal" | "workspace",
+      label: string,
+      addPages: () => void,
+    ) {
+      const headingId = `prood-settings-scope-${scopeId}`;
+      const group = el(
+        "div",
+        {
+          cls: "prood-settings-nav-group",
+          attrs: {
+            role: "group",
+            "aria-labelledby": headingId,
+            "data-settings-scope": scopeId,
+          },
+        },
+        el("p", { id: headingId, cls: "prood-settings-scope-label", text: label }),
+      );
+      const optgroup = el("optgroup", { attrs: { label } });
+      const prevNav = currentNavContainer;
+      const prevPicker = currentPickerContainer;
+      currentNavContainer = group;
+      currentPickerContainer = optgroup;
+      addPages();
+      currentNavContainer = prevNav;
+      currentPickerContainer = prevPicker;
+      if (group.querySelector("button")) {
+        nav.appendChild(group);
+        picker.appendChild(optgroup);
+      }
+    }
+
+    scope("project", t("settings.scope.project"), () => {
+      page("general", t("settings.general"), "settings", general);
+      if (createCustomFields) page("fields", t("settings.customFieldsTitle"), "list");
+      page("templates", t("settings.templatesTitle"), "notes", templatesSection);
+      page("development", t("settings.development"), "dev-flow", wsSection, projSection);
+      if (lifecycle) page("actions", t("settings.actions"), "portfolios", lifecycle);
+    });
+    scope("personal", t("settings.scope.personal"), () => {
+      page(
+        "profile",
+        t("settings.profileNav"),
+        "calendar",
+        profileOooSection,
+        ...(languageSection ? [languageSection] : []),
+      );
+      if (delegationsSection) page("approvals", t("settings.approvalsNav"), "audit", delegationsSection);
+    });
+    scope("workspace", t("settings.scope.workspace"), () => {
+      if (adminSection) page("admin", t("settings.management"), "invite", adminSection);
+    });
     select(opts.category && pages.has(opts.category) ? opts.category : "general");
 
     return el(
@@ -838,19 +884,12 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
       color => opts.onProjectGeneralDraftChange?.({ color }),
     );
 
-    const iconInput = el("input", {
-      id: "prood-proj-edit-icon",
-      type: "text",
-      cls: "prood-input",
-      disabled: !generalEditable,
-      placeholder: t("settings.projectIconPlaceholder"),
-      val: draft.icon,
-      attrs: { maxlength: 32, "data-proj-edit-icon": true },
-      on: {
-        input: () =>
-          opts.onProjectGeneralDraftChange?.({ icon: iconInput.value }),
-      },
-    });
+    const iconPicker = projectIconPicker(
+      t,
+      draft.icon,
+      !generalEditable,
+      (icon) => opts.onProjectGeneralDraftChange?.({ icon }),
+    );
 
     const visibilitySelect = el(
       "select",
@@ -1050,7 +1089,7 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
           t("settings.appearance"),
           t("settings.appearanceHelp"),
           palette,
-          fieldGroup("prood-proj-edit-icon", t("settings.projectIconLabel"), iconInput),
+          iconPicker,
         ),
       ),
     );
