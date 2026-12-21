@@ -250,6 +250,8 @@ test("Phase 27: Admin AI Gateway settings, live propagation, and UX-198..202 flo
     // 5. UX-200: Preview creates 0 notes; Discard leaves 0; Insert & Undo persist; Save as new note works.
     await page.goto(`${server.baseURL}/?workspace=${ws.id}&project=${project.id}&view=notes`);
     await page.locator("[data-knowledge-create], button:has-text('New note')").first().click();
+    await expect(page.locator("nobita-editor")).toBeVisible();
+    await expect.poll(() => listNotesCount(server, jar, ws.id)).toBe(2);
     const initialNotesCount = await listNotesCount(server, jar, ws.id);
     await page.locator("[data-knowledge-ai-draft-btn]").click();
     await page.locator("[data-knowledge-ai-prompt]").fill("Draft meeting notes for Alpha");
