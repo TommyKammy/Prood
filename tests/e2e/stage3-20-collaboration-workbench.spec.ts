@@ -273,7 +273,8 @@ test("Collaboration workbench: lazy load, comment IME/SSE inbox, revocation, app
     const home = adminPage.locator("[data-workbench-view='home']");
     await expect(home.locator("[data-home-create-task]")).toBeVisible();
     await expect(home.locator("[data-workbench-kpi]")).toHaveCount(4);
-    await expect(home.locator("[data-home-tasks], .prood-workbench-section.is-empty")).toHaveCount(0);
+    await expect(home.locator("[data-home-tasks]")).toHaveCount(0);
+    await expect(home.locator(".prood-home-empty-card.is-empty")).toHaveCount(1);
     await expect(home.locator("[data-workbench-project]")).toHaveCount(2);
     const favoriteToggle = adminPage.locator(`[data-project-favorite-toggle="${collabProject.id}"]`);
     await favoriteToggle.click();
