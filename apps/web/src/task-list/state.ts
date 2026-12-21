@@ -178,6 +178,7 @@ export interface ListViewLocalState {
   csvError: string;
   rerenderLatest: ((focusSelector?: string) => void) | null;
   pendingOpenTimer: ReturnType<typeof setTimeout> | null;
+  lastTitleClick: { taskId: TaskPublicId; at: number } | null;
 }
 
 export type RunListMutation = (
@@ -237,6 +238,7 @@ export function resetTaskListState(): void {
       clearTimeout(activeListState.pendingOpenTimer);
       activeListState.pendingOpenTimer = null;
     }
+    activeListState.lastTitleClick = null;
     activeListState.rerenderLatest = null;
   }
   listGenerationCounter += 1;
@@ -318,6 +320,7 @@ export function getListState(
       customCellDrafts: new Map(),
       pendingCreateSubmit: false,
       pendingOpenTimer: null,
+      lastTitleClick: null,
       csvBusy: false,
       csvNotice: "",
       csvError: "",

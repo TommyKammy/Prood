@@ -200,6 +200,36 @@ describe("Phase 26.5 Batch 2: UX-190b task pane, UX-190c list click, UX-190f boa
       }
       expect(listEl.querySelector(`[data-inline-title-input="${TSK_1}"]`)).not.toBeNull();
       expect(onSelectTask).not.toHaveBeenCalled();
+
+      // Slow native double-click (> 220ms, within 500ms) still enters inline edit
+      // even if openTaskPane replaced the title button at 220ms.
+      listEl.querySelector<HTMLInputElement>(`[data-inline-title-input="${TSK_1}"]`)!
+        .dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      const slowTitleBtn1 = listEl.querySelector<HTMLButtonElement>(`[data-inline-edit-title="${TSK_1}"]`)!;
+      slowTitleBtn1.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+      vi.advanceTimersByTime(320);
+      const rerenderedList = renderTaskListView({
+        project: makeProject(),
+        tasks: [makeTask(TSK_1, "First task")],
+        sections: [makeSection()],
+        i18n,
+        draftTitle: "",
+        draftStatusId: "",
+        creating: false,
+        createError: "",
+        createNotice: "",
+        loadError: "",
+        highlightedTaskId: null,
+        selectedTaskId: TSK_1,
+        onDraftChange: () => {},
+        onSubmitCreate: () => {},
+        onSelectTask,
+        onRefresh: () => {},
+      });
+      document.body.replaceChildren(rerenderedList);
+      const slowTitleBtn2 = rerenderedList.querySelector<HTMLButtonElement>(`[data-inline-edit-title="${TSK_1}"]`)!;
+      slowTitleBtn2.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+      expect(rerenderedList.querySelector(`[data-inline-title-input="${TSK_1}"]`)).not.toBeNull();
     } finally {
       vi.useRealTimers();
     }
@@ -266,6 +296,9 @@ describe("Phase 26.5 Batch 2: UX-190b task pane, UX-190c list click, UX-190f boa
   it("keeps popover menu hidden until open and defines collapsed task-pane rules safely", () => {
     const css = readFileSync("apps/web/src/styles-views.css", "utf8");
     expect(css).toContain(".prood-board-menu:popover-open");
+    expect(css).toContain(
+      ".prood-pane-extras > section:not(:has(input, details, ul, [data-task-pane-subtask], .prood-attachment-item, [role=alert], .prood-notice))",
+    );
     expect(css).toContain(".prood-pane-description[data-pane-desc-empty=\"true\"]");
     expect(css).toContain("@media (hover: hover) and (pointer: fine) and (min-width: 681px)");
     expect(css).toContain('.prood-task-pane[data-composer-expanded="true"] timeline-kit::part(composer)');

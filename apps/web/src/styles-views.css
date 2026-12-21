@@ -2635,7 +2635,7 @@ section:has([data-task-pane-subtasks]):not(:has([data-task-pane-subtask])) > h2 
 .prood-pane-extras > section:not(:has([data-task-pane-subtask], .prood-attachment-item, .prood-dep-list)) > h2,
 .prood-pane-extras > section:not(:has(.prood-dep-list)) [data-task-pane-deps] > .prood-count,
 .prood-pane-extras [data-task-pane-attachments] > .prood-count,
-.prood-pane-extras > section:not(:has(input, details, ul, .prood-attachment-item, [role=alert], .prood-notice)) { display: none; }
+.prood-pane-extras > section:not(:has(input, details, ul, [data-task-pane-subtask], .prood-attachment-item, [role=alert], .prood-notice)) { display: none; }
 .prood-pane-extras > :is([open], :has(details[open], ul, .prood-attachment-item, [role=alert], .prood-notice)) {
   flex-basis: 100%;
   min-width: 0;

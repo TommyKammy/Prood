@@ -971,6 +971,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         }
       };
       const startEdit = (caret?: number) => {
+        state.lastTitleClick = null;
         cancelPendingOpen();
         if (!canWrite) return;
         clearEditModes(state);
@@ -993,15 +994,27 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
                   const mouse = event as MouseEvent;
                   if (!opts.onSelectTask) return;
                   if (!canWrite || mouse.detail === 0) {
+                    state.lastTitleClick = null;
                     cancelPendingOpen();
                     opts.onSelectTask(task.id);
                     return;
                   }
                   if (mouse.detail >= 2) {
+                    state.lastTitleClick = null;
                     cancelPendingOpen();
                     return;
                   }
+                  const now = Date.now();
+                  if (
+                    state.lastTitleClick &&
+                    state.lastTitleClick.taskId === task.id &&
+                    now - state.lastTitleClick.at <= 500
+                  ) {
+                    startEdit(titleCaret(mouse));
+                    return;
+                  }
                   cancelPendingOpen();
+                  state.lastTitleClick = { taskId: task.id, at: now };
                   const openTask = opts.onSelectTask;
                   state.pendingOpenTimer = setTimeout(() => {
                     state.pendingOpenTimer = null;
@@ -1013,6 +1026,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
                 dblclick: (event) => {
                   if (!canWrite) return;
                   event.stopPropagation();
+                  if (state.editingTitleTaskId === task.id) return;
                   const caret = titleCaret(event as MouseEvent);
                   startEdit(caret);
                 },
