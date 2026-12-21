@@ -268,12 +268,39 @@ describe("Phase 26.5 Batch 2: UX-190b task pane, UX-190c list click, UX-190f boa
     expect(head.querySelector(`[data-board-section-menu="${SEC_1}"]`)).not.toBeNull();
     expect(head.querySelector(".prood-icon-btn-danger")).toBeNull();
 
-    // Clicking delete opens inline impact confirmation box showing count
+    // Clicking delete opens inline impact confirmation box showing full active task count (including subtasks in section)
     board.querySelector<HTMLButtonElement>(`[data-board-delete-section="${SEC_1}"]`)!.click();
     const confirmBox = host.querySelector(`[data-board-delete-confirm-box="${SEC_1}"]`);
     expect(confirmBox).not.toBeNull();
     expect(confirmBox?.textContent).toContain("Backlog");
-    expect(confirmBox?.textContent).toContain("1");
+    expect(confirmBox?.textContent).toContain("2");
+
+    // When filters are active, delete confirmation warns that hidden tasks are also affected instead of showing a misleading count
+    resetBoardViewState();
+    const filteredBoard = renderBoardView({
+      project: makeProject(),
+      tasks: [makeTask(TSK_1, "Parent task")],
+      sections: [makeSection()],
+      filters: {
+        status: STS_TODO,
+        assignee: "",
+        dueBucket: "",
+        completion: "all",
+        includeSubtasks: false,
+        asOfDate: "",
+      },
+      i18n,
+      selectedTaskId: null,
+      layout: { groupBy: "section" },
+      onSelectTask: () => {},
+      onRefresh: () => {},
+    });
+    host.appendChild(filteredBoard);
+    filteredBoard.querySelector<HTMLButtonElement>(`[data-board-delete-section="${SEC_1}"]`)!.click();
+    const filteredConfirmBox = filteredBoard.querySelector(`[data-board-delete-confirm-box="${SEC_1}"]`);
+    expect(filteredConfirmBox?.textContent).toContain("Backlog");
+    expect(filteredConfirmBox?.textContent).toContain("フィルターで非表示になっているタスクも含め");
+    filteredBoard.remove();
 
     // Subtask excluded note is displayed
     const note = board.querySelector("[data-board-subtask-note]");

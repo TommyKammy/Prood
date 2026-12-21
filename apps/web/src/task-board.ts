@@ -1651,10 +1651,25 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
                 el("p", {
                   id: `prood-board-del-${sec.id}`,
                   cls: "prood-board-delete-confirm-text",
-                  text: t("board.column.deleteImpact", {
-                    name: sec.name,
-                    count: columnTasks.length,
-                  }),
+                  text: filtered
+                    ? t("board.column.deleteImpactFiltered", { name: sec.name })
+                    : t("board.column.deleteImpact", {
+                        name: sec.name,
+                        count: (() => {
+                          const byId = new Map(opts.tasks.map((item) => [item.id, item]));
+                          for (const item of boardTasks) byId.set(item.id, item);
+                          let count = 0;
+                          for (const item of byId.values()) {
+                            if (
+                              item.sectionId === sec.id &&
+                              (item.projectId === project.id || item.projectId === null)
+                            ) {
+                              count += 1;
+                            }
+                          }
+                          return count;
+                        })(),
+                      }),
                 }),
                 el(
                   "div",

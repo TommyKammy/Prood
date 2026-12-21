@@ -903,6 +903,7 @@ export const viewsEnMessages = {
   "board.column.delete": "Delete section",
   "board.column.actionsMenu": "Section actions",
   "board.column.deleteImpact": "Delete \"{name}\"? Its {count} task(s) will move to No section.",
+  "board.column.deleteImpactFiltered": "Delete \"{name}\"? All tasks in this section—including tasks hidden by active filters—will move to No section.",
   "board.countExcludesSubtasks": "(excl. subtasks)",
   "filter.label": "Task filters",
   "filter.status": "Status",

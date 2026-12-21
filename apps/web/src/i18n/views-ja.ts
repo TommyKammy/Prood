@@ -893,6 +893,7 @@ export const viewsJaMessages = {
   "board.column.delete": "セクションを削除",
   "board.column.actionsMenu": "セクションの操作",
   "board.column.deleteImpact": "「{name}」を削除しますか？中の {count} 件のタスクは「セクションなし」へ移動します。",
+  "board.column.deleteImpactFiltered": "「{name}」を削除しますか？フィルターで非表示になっているタスクも含め、このセクション内のすべてのタスクが「セクションなし」へ移動します。",
   "board.countExcludesSubtasks": "（サブタスク除く）",
   "filter.label": "タスクフィルター",
   "filter.status": "ステータス",
