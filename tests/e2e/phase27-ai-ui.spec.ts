@@ -35,6 +35,7 @@ function attachErrorCollectors(page: Page): string[] {
 
 interface MockGatewayMode {
   failMode?: "none" | "invalid_rule" | "provider_error";
+  calls?: number;
 }
 
 function createMockLlmGateway(mode: MockGatewayMode = {}): LlmGatewayPort {
@@ -43,6 +44,7 @@ function createMockLlmGateway(mode: MockGatewayMode = {}): LlmGatewayPort {
       // Allow test mock URL without outbound DNS resolution.
     },
     async completeChat(request) {
+      mode.calls = (mode.calls ?? 0) + 1;
       if (mode.failMode === "provider_error") {
         throw new Error("Mock AI gateway outage");
       }
@@ -153,7 +155,8 @@ async function enableAiInSettings(page: Page, server: E2EServer, wsId: string, p
 test("Phase 27: Admin AI Gateway settings, live propagation, and UX-198..202 flows", async ({
   page,
 }) => {
-  const server = await startE2EServer({ llmGateway: createMockLlmGateway() });
+  const gatewayMode: MockGatewayMode = { calls: 0 };
+  const server = await startE2EServer({ llmGateway: createMockLlmGateway(gatewayMode) });
   const errors = attachErrorCollectors(page);
 
   try {
@@ -205,11 +208,14 @@ test("Phase 27: Admin AI Gateway settings, live propagation, and UX-198..202 flo
     await expect(page.locator("[data-task-pane-ai-open-note]")).toHaveCount(0);
     expect(await listNotesCount(server, jar, ws.id)).toBe(0);
 
+    const callsBeforeSaveSummary = gatewayMode.calls ?? 0;
     await page.locator("[data-task-pane-ai-save-note]").click();
     await expect(page.locator("[data-task-pane-ai-open-note]")).toBeVisible();
+    expect(gatewayMode.calls).toBe(callsBeforeSaveSummary);
     expect(await listNotesCount(server, jar, ws.id)).toBe(1);
     await page.locator("[data-task-pane-ai-open-note]").click();
     await expect(page.locator("[data-knowledge-ai-draft-btn]")).toBeVisible();
+    await expect(page.locator("nobita-editor")).toContainText("AI Task Alpha is on track");
 
     // 4. UX-199: Chip removal + apply filters, and citation click navigation.
     await page.locator("[data-search-trigger], [data-open-search]").first().click();
@@ -223,6 +229,14 @@ test("Phase 27: Admin AI Gateway settings, live propagation, and UX-198..202 flo
     await expect(page.locator("[data-search-completion]")).toHaveValue("incomplete");
     await expect(page.locator("[data-search-due]")).toHaveValue("");
     await expect(page.locator("[data-search-project]")).toHaveValue(project.id);
+
+    // Filter-only query ("AI Project notes") executes search end-to-end after clearing keyword.
+    await page.locator("[data-search-input]").fill("AI Project notes");
+    await page.locator("[data-search-ai-trigger]").click();
+    await expect(page.locator("[data-search-ai-apply-filters]")).toBeVisible();
+    await page.locator("[data-search-ai-apply-filters]").click();
+    await expect(page.locator("[data-search-input]")).toHaveValue("");
+    await expect(page.locator("[data-search-dialog]")).toContainText("AI Summary");
 
     // Query matching real task title returns backend citation and clicking opens task pane.
     await page.locator("[data-search-input]").fill("AI Task Alpha");
@@ -262,8 +276,10 @@ test("Phase 27: Admin AI Gateway settings, live propagation, and UX-198..202 flo
     await page.locator("[data-knowledge-ai-prompt]").fill("Draft meeting notes for Beta");
     await page.locator("[data-knowledge-ai-generate]").click();
     await expect(page.locator("[data-knowledge-ai-preview]")).toContainText("Drafted note line one");
+    const callsBeforeSaveDraft = gatewayMode.calls ?? 0;
     await page.locator("[data-knowledge-ai-save-new]").click();
     await expect.poll(() => listNotesCount(server, jar, ws.id)).toBe(initialNotesCount + 1);
+    expect(gatewayMode.calls).toBe(callsBeforeSaveDraft);
 
     // 6. UX-201: AI rule draft loads paused & publish disabled; New rule unblocks; Preview enables Publish.
     await page.goto(`${server.baseURL}/?workspace=${ws.id}&project=${project.id}&view=automation`);

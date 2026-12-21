@@ -1,9 +1,35 @@
+import type { NoteResponse } from "@prood/contracts";
 import type { NoteId, ProjectId } from "@prood/domain";
 import { generateAiTaskSummary } from "../ai-api.js";
+import { apiRequest } from "../api.js";
 import { copyTextToClipboard } from "../clipboard.js";
 import { el } from "../dom.js";
 import { translateApiError } from "../i18n/messages.js";
-import type { TaskPaneSectionHost } from "./types.js";
+import { idempotencyKey, type TaskPaneSectionHost } from "./types.js";
+
+function makeNobitaId(prefix: string, index: number): string {
+  if (typeof globalThis.crypto?.randomUUID === "function") {
+    return `${prefix}${globalThis.crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
+  }
+  return `${prefix}${Date.now().toString(36)}${index.toString(36)}`;
+}
+
+function buildPlainTextNoteDocJson(title: string, body: string): string {
+  const lines = body.replace(/\r\n?/g, "\n").split("\n");
+  const blocks = (lines.length > 0 ? lines : [""]).map((line, i) => ({
+    id: makeNobitaId("b", i),
+    type: "paragraph",
+    text: [{ text: line }],
+    props: {},
+    children: [],
+  }));
+  return JSON.stringify({
+    version: 1,
+    id: makeNobitaId("d", 0),
+    title,
+    blocks,
+  });
+}
 
 /**
  * Manages the collapsible AI Task Summary panel inside Task Detail (UX-198).
@@ -122,7 +148,7 @@ export class TaskPaneAiSummarySection {
           const ke = ev as KeyboardEvent;
           if (ke.key === "Enter" && !ke.isComposing) {
             ke.preventDefault();
-            void this.runGenerate(false);
+            void this.runGenerate();
           }
         },
       },
@@ -139,7 +165,7 @@ export class TaskPaneAiSummarySection {
           ? t("ai.taskSummary.regenerate")
           : t("ai.taskSummary.generate"),
       on: {
-        click: () => void this.runGenerate(false),
+        click: () => void this.runGenerate(),
       },
     });
 
@@ -238,7 +264,7 @@ export class TaskPaneAiSummarySection {
                     ? t("ai.taskSummary.savingNote")
                     : t("ai.taskSummary.saveAsNote"),
                   on: {
-                    click: () => void this.runGenerate(true),
+                    click: () => void this.saveSummaryAsNote(),
                   },
                 })
               : null,
@@ -270,30 +296,25 @@ export class TaskPaneAiSummarySection {
     );
   }
 
-  private async runGenerate(saveAsNewNote: boolean): Promise<void> {
+  private async runGenerate(): Promise<void> {
     const workspaceId = this.host.opts.workspaceId;
     if (!workspaceId || !this.enabled || this.loading || this.savingNote) return;
     const seq = ++this.seq;
     this.error = "";
     this.notice = "";
-    if (saveAsNewNote) {
-      this.savingNote = true;
-    } else {
-      this.savedNote = null;
-      this.loading = true;
-    }
+    this.savedNote = null;
+    this.loading = true;
     this.render();
 
     const trimmedInstructions = this.instructions.trim();
     const res = await generateAiTaskSummary(workspaceId, {
       taskId: this.host.opts.taskId,
       ...(trimmedInstructions ? { instructions: trimmedInstructions } : {}),
-      saveAsNewNote: Boolean(saveAsNewNote),
+      saveAsNewNote: false,
     });
     if (seq !== this.seq || this.host.isDestroyed()) return;
 
     this.loading = false;
-    this.savingNote = false;
     if (!res.ok) {
       this.error = translateApiError(this.host.opts.i18n, res.messageKey);
       this.render();
@@ -306,16 +327,60 @@ export class TaskPaneAiSummarySection {
     this.summary = summaryText;
     this.model = res.data.execution.model;
     this.totalTokens = res.data.execution.totalTokens;
-    if (res.data.createdNote) {
-      this.savedNote = {
-        id: res.data.createdNote.id,
-        title: res.data.createdNote.title,
-        projectId: res.data.createdNote.projectId,
-      };
-      this.notice = this.host.t("ai.taskSummary.savedAsNote", {
-        title: res.data.createdNote.title,
-      });
+    this.render();
+  }
+
+  private async saveSummaryAsNote(): Promise<void> {
+    const workspaceId = this.host.opts.workspaceId;
+    if (
+      !workspaceId ||
+      !this.summary ||
+      this.loading ||
+      this.savingNote ||
+      !this.host.canWrite()
+    ) {
+      return;
     }
+    const seq = ++this.seq;
+    this.savingNote = true;
+    this.error = "";
+    this.notice = "";
+    this.render();
+
+    const projectId =
+      this.host.getProject?.()?.id ?? this.host.opts.project?.id ?? null;
+    const taskTitle =
+      this.host.getState?.()?.task.title?.trim() || this.host.opts.taskId;
+    const title = `${taskTitle} — ${this.host.t("ai.taskSummary.title")}`.slice(
+      0,
+      180,
+    );
+    const res = await apiRequest<NoteResponse>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/notes`,
+      "POST",
+      {
+        projectId,
+        title,
+        docJson: buildPlainTextNoteDocJson(title, this.summary),
+      },
+      idempotencyKey(),
+    );
+    if (seq !== this.seq || this.host.isDestroyed()) return;
+
+    this.savingNote = false;
+    if (!res.ok) {
+      this.error = translateApiError(this.host.opts.i18n, res.messageKey);
+      this.render();
+      return;
+    }
+    this.savedNote = {
+      id: res.data.note.id,
+      title: res.data.note.title,
+      projectId: res.data.note.projectId,
+    };
+    this.notice = this.host.t("ai.taskSummary.savedAsNote", {
+      title: res.data.note.title,
+    });
     this.render();
   }
 }

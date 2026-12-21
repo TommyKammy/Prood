@@ -207,6 +207,23 @@ describe("Phase 27: AI availability & pure helpers", () => {
     expect(kw).toEqual(
       expect.objectContaining({ value: "確認する ありがとう ともだち" }),
     );
+
+    const hagakiChips = extractSuggestedSearchFilters("未完了 タスク はがき", []);
+    expect(hagakiChips.find((c) => c.kind === "keyword")).toEqual(
+      expect.objectContaining({ value: "はがき" }),
+    );
+
+    const ninjinChips = extractSuggestedSearchFilters("未完了 タスク にんじん", []);
+    expect(ninjinChips.find((c) => c.kind === "keyword")).toEqual(
+      expect.objectContaining({ value: "にんじん" }),
+    );
+
+    const gluedChips = extractSuggestedSearchFilters("Atlasの認証タスク", [
+      makeProject(PRJ_A, "Atlas"),
+    ]);
+    expect(gluedChips.find((c) => c.kind === "keyword")).toEqual(
+      expect.objectContaining({ value: "認証" }),
+    );
   });
 
   it("parses JA/EN status update draft sections safely across Markdown variants and prose", () => {
@@ -495,13 +512,32 @@ describe("Phase 27: UX-198 Task Pane AI Summary", () => {
     document.body.replaceChildren(root);
 
     let destroyed = false;
-    const sentBodies: Array<Record<string, unknown>> = [];
+    const sentAiBodies: Array<Record<string, unknown>> = [];
+    const sentNoteBodies: Array<Record<string, unknown>> = [];
     let mode: "ok" | "error" | "deferred" = "ok";
     const deferred: { resolve: ((res: Response) => void) | null } = { resolve: null };
 
-    const fetchMock = vi.fn(async (_input: string | URL, init?: RequestInit) => {
+    const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const url = String(input);
       const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
-      sentBodies.push(body);
+      if (url.endsWith("/notes") && init?.method === "POST") {
+        sentNoteBodies.push(body);
+        return new Response(
+          JSON.stringify({
+            contractVersion: CONTRACT_VERSION,
+            note: {
+              id: NOT_1,
+              workspaceId: WS,
+              projectId: (body.projectId as ProjectId | null) ?? null,
+              title: String(body.title ?? "Summary Note"),
+              docJson: String(body.docJson ?? ""),
+              version: 1,
+            },
+          }),
+          { status: 201, headers: { "content-type": "application/json" } },
+        );
+      }
+      sentAiBodies.push(body);
       if (mode === "error") {
         return new Response(
           JSON.stringify({ error: { messageKey: "error.ai.budgetExceeded" } }),
@@ -530,7 +566,7 @@ describe("Phase 27: UX-198 Task Pane AI Summary", () => {
             completionTokens: 20,
             totalTokens: 50,
             estimatedCostMicros: 300,
-            resultNoteId: body.saveAsNewNote ? NOT_1 : null,
+            resultNoteId: null,
             resultProposalId: null,
             errorCode: null,
             createdAt: "2026-12-21T08:00:00.000Z",
@@ -546,13 +582,10 @@ describe("Phase 27: UX-198 Task Pane AI Summary", () => {
             title: "Task summary",
             content: { summary: "要約結果テキスト" },
             status: "pending",
-            savedNoteId: body.saveAsNewNote ? NOT_1 : null,
+            savedNoteId: null,
             createdAt: "2026-12-21T08:00:00.000Z",
             updatedAt: "2026-12-21T08:00:00.000Z",
           },
-          ...(body.saveAsNewNote
-            ? { createdNote: { id: NOT_1, title: "Summary Note", projectId: PRJ_A } }
-            : {}),
         }),
         { status: 201, headers: { "content-type": "application/json" } },
       );
@@ -564,11 +597,14 @@ describe("Phase 27: UX-198 Task Pane AI Summary", () => {
       opts: {
         taskId: TSK_1,
         workspaceId: WS,
+        project: makeProject(PRJ_A, "Atlas"),
         aiTaskSummaryEnabled: true,
         i18n,
         onOpenNote,
       },
       t: i18n.t,
+      getProject: () => makeProject(PRJ_A, "Atlas"),
+      getState: () => ({ task: { title: "Task One" } }),
       canWrite: () => true,
       isDestroyed: () => destroyed,
     } as unknown as TaskPaneSectionHost;
@@ -580,15 +616,19 @@ describe("Phase 27: UX-198 Task Pane AI Summary", () => {
     root.querySelector<HTMLButtonElement>("[data-task-pane-ai-generate]")!.click();
     await flush();
 
-    expect(sentBodies[0]!.saveAsNewNote).toBe(false);
+    expect(sentAiBodies).toHaveLength(1);
+    expect(sentAiBodies[0]!.saveAsNewNote).toBe(false);
     expect(root.querySelector("[data-task-pane-ai-summary-text]")?.textContent).toBe(
       "要約結果テキスト",
     );
 
-    // Save as note explicitly sends saveAsNewNote=true and exposes Open note action.
+    // Save as note persists the reviewed preview directly via /notes without regenerating via LLM.
     root.querySelector<HTMLButtonElement>("[data-task-pane-ai-save-note]")!.click();
     await flush();
-    expect(sentBodies[1]!.saveAsNewNote).toBe(true);
+    expect(sentAiBodies).toHaveLength(1);
+    expect(sentNoteBodies).toHaveLength(1);
+    expect(sentNoteBodies[0]!.projectId).toBe(PRJ_A);
+    expect(String(sentNoteBodies[0]!.docJson)).toContain("要約結果テキスト");
     root.querySelector<HTMLButtonElement>("[data-task-pane-ai-open-note]")!.click();
     expect(onOpenNote).toHaveBeenCalledWith(NOT_1, PRJ_A);
 
@@ -736,6 +776,108 @@ describe("Phase 27: UX-199 Search Palette AI Assist", () => {
       expect.objectContaining({ entityType: "note", id: NOT_1, title: "仕様ノート" }),
     );
     expect(palette.element.querySelector("[data-search-ai-answer]")).toBeNull();
+  });
+
+  it("executes filter-only search for project+entity chips without keyword (e.g. 'Atlas notes')", async () => {
+    installDom();
+    const i18n = createI18n({ locale: "en", catalogs: { en: enMessages } });
+    const searchUrls: string[] = [];
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const url = String(input);
+      if (url.endsWith("/ai/search-assist")) {
+        return new Response(
+          JSON.stringify({
+            contractVersion: CONTRACT_VERSION,
+            execution: {
+              id: "aix_01J00000000000000000000003" as AiExecutionId,
+              workspaceId: WS,
+              projectId: PRJ_A,
+              actorUserId: USR_1,
+              purpose: "search_assist",
+              model: "gpt-4.1-mini",
+              targetType: "workspace",
+              targetId: WS,
+              outcome: "succeeded",
+              promptTokens: 20,
+              completionTokens: 10,
+              totalTokens: 30,
+              estimatedCostMicros: 100,
+              resultNoteId: null,
+              resultProposalId: null,
+              errorCode: null,
+              createdAt: "2026-12-21T08:00:00.000Z",
+            },
+            proposal: {
+              id: "aip_01J00000000000000000000003" as AiProposalId,
+              workspaceId: WS,
+              projectId: PRJ_A,
+              actorUserId: USR_1,
+              purpose: "search_assist",
+              sourceType: "workspace",
+              sourceId: WS,
+              title: "Search assist",
+              content: { query: "Atlas notes", answer: "Here are the Atlas notes.", citations: [] },
+              status: "pending",
+              savedNoteId: null,
+              createdAt: "2026-12-21T08:00:00.000Z",
+              updatedAt: "2026-12-21T08:00:00.000Z",
+            },
+          }),
+          { status: 201, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/search?")) {
+        searchUrls.push(url);
+        return new Response(
+          JSON.stringify({
+            contractVersion: CONTRACT_VERSION,
+            items: [
+              {
+                entityType: "note",
+                id: NOT_1,
+                projectId: PRJ_A,
+                title: "Architecture Spec",
+                snippet: "",
+                matchField: "title_match",
+                updatedAt: "2026-12-21T08:00:00.000Z",
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ contractVersion: CONTRACT_VERSION, items: [] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const palette = new SearchPaletteController({
+      getContext: () => ({
+        workspaceId: WS,
+        activeProjectId: PRJ_A,
+        projects: [makeProject(PRJ_A, "Atlas")],
+        aiSearchAssistEnabled: true,
+        i18n,
+      }),
+      onSelectItem: vi.fn(),
+    });
+    document.body.replaceChildren(palette.element);
+    palette.open();
+
+    const input = palette.element.querySelector<HTMLInputElement>("[data-search-input]")!;
+    input.value = "Atlas notes";
+    palette.element.querySelector<HTMLButtonElement>("[data-search-ai-trigger]")!.click();
+    await flush();
+
+    palette.element.querySelector<HTMLButtonElement>("[data-search-ai-apply-filters]")!.click();
+    await flush();
+
+    expect(input.value).toBe("");
+    expect(searchUrls.at(-1)).toContain("types=note");
+    expect(searchUrls.at(-1)).toContain(`projectId=${PRJ_A}`);
+    expect(palette.element.textContent).toContain("Architecture Spec");
   });
 });
 

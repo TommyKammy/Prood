@@ -2012,6 +2012,7 @@ export interface NoteRepository {
     allowedProjectIds: readonly ProjectId[];
     projectId?: ProjectId | null;
     query: string;
+    allowEmptyQuery?: boolean;
     limit?: number;
     orderByMatchRank?: boolean;
     before?: { updatedAt: string; id: NoteId; matchRank?: number };

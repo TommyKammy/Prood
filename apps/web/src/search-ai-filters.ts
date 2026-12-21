@@ -17,6 +17,8 @@ interface PatternRule {
   apply: () => DistributiveOmit<SuggestedSearchFilterChip, "id">;
 }
 
+const SENTINEL = "\u0000";
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -29,7 +31,7 @@ function buildProjectNamePattern(name: string): RegExp {
 }
 
 function stripMatchedPhrase(text: string, pattern: RegExp): string {
-  return text.replace(pattern, " ");
+  return text.replace(pattern, SENTINEL);
 }
 
 /**
@@ -119,14 +121,27 @@ export function extractSuggestedSearchFilters(
     }
   }
 
-  // Clean up dangling Japanese particles / English connectors left after phrase stripping.
-  const cleanedKeyword = residual
+  // Strip Japanese particles ONLY where adjacent to removed filter sentinels or standalone,
+  // never trimming hiragana characters off real keywords like "はがき" or "にんじん".
+  let cleaned = residual.replace(
+    /(?:\u0000|\s|^)(?:のにある|にある|のある)(?=\u0000|\s|$)/g,
+    SENTINEL,
+  );
+  let prev = "";
+  while (cleaned !== prev) {
+    prev = cleaned;
+    cleaned = cleaned
+      .replace(/\u0000[のでをはがにへとも]+(?=\u0000|\s|$)/g, SENTINEL)
+      .replace(/(?:^|\s)[のでをはがにへとも]+(?=\u0000)/g, " ");
+  }
+  // Strip glued "の" right after a stripped phrase when followed by a non-hiragana word start (e.g. "Atlasの認証").
+  cleaned = cleaned.replace(/\u0000の(?=[^\u3040-\u309F\s\u0000])/g, " ");
+
+  const cleanedKeyword = cleaned
+    .replaceAll(SENTINEL, " ")
     .replace(/\b(?:in|of|for|with|from|the|a|an|all|show|find|list|me)\b/gi, " ")
-    .replace(/(?:のにある|にある|のある)/g, " ")
     .split(/[\s、。・,:;]+/)
     .filter((tok) => tok.length > 0 && !/^(?:の|を|は|が|で|と|も|に|へ)$/.test(tok))
-    .map((tok) => tok.replace(/^[のをはがでに]+|[のをはがでに]+$/g, ""))
-    .filter((tok) => tok.length > 0)
     .join(" ")
     .trim();
 

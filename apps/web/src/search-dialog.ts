@@ -170,6 +170,13 @@ export class SearchPaletteController {
       .map((c) => ({ ...c }));
   }
 
+  private get hasActiveFilter(): boolean {
+    const projectId = this.scopeCheckbox.checked
+      ? this.callbacks.getContext().activeProjectId
+      : this.project.value;
+    return this.taskOnly || Boolean(projectId) || this.filter !== "all";
+  }
+
   private get taskOnly() {
     return !!(this.due.value || this.completion.value || this.assignee.value || this.cfClauses.length > 0);
   }
@@ -223,8 +230,10 @@ export class SearchPaletteController {
       projectId ? listCustomFields(projectId as ProjectId) : Promise.resolve(null),
     ]).then(([libRes, prjRes]) => {
       if (seq !== this.cfLoadSeq) return;
-      this.cfLibrary = libRes.ok ? libRes.data.fields : [];
-      this.cfProjectFields = prjRes && prjRes.ok ? prjRes.data.fields : [];
+      this.cfLibrary =
+        libRes.ok && Array.isArray(libRes.data?.fields) ? libRes.data.fields : [];
+      this.cfProjectFields =
+        prjRes && prjRes.ok && Array.isArray(prjRes.data?.fields) ? prjRes.data.fields : [];
       this.renderCfBuilder();
     }).catch(() => {});
   }
@@ -1231,7 +1240,7 @@ export class SearchPaletteController {
       this.activeIndex = -1;
       this.renderResults();
     }
-    if (!workspaceId || (!query && !this.taskOnly)) {
+    if (!workspaceId || (!query && !this.hasActiveFilter)) {
       this.statusEl.textContent = t("search.emptyPrompt");
       return;
     }

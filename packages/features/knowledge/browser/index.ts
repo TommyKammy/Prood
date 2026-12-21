@@ -1,5 +1,5 @@
 import { icon, noteLibrary } from "./library.js";
-import { createBlock, docToJSON, parseDoc, type Doc, type PageInfo } from "@nobita/core";
+import { createBlock, createDoc, docToJSON, parseDoc, type Doc, type PageInfo } from "@nobita/core";
 import {
   defineNobitaEditor,
   type MediaUrlKind,
@@ -424,7 +424,7 @@ export function createKnowledgeView(
     aiUndoHost.replaceChildren(bar);
   };
 
-  const runAiDraft = async (saveAsNewNote: boolean) => {
+  const runAiDraft = async () => {
     const prompt = aiPromptDraft.trim();
     if (!prompt || aiGenerating || !options.aiNoteDraftEnabled || !options.canWrite) return;
     const seq = ++aiSeq;
@@ -444,7 +444,7 @@ export function createKnowledgeView(
           projectId: targetProjectId,
           ...(aiTitleDraft.trim() ? { title: aiTitleDraft.trim() } : {}),
           prompt,
-          saveAsNewNote: Boolean(saveAsNewNote),
+          saveAsNewNote: false,
         }),
       },
     );
@@ -455,20 +455,58 @@ export function createKnowledgeView(
       renderAiDraftPanel();
       return;
     }
-    if (saveAsNewNote && res.data.createdNote) {
-      aiPreviewBody = "";
-      aiPreviewTitle = "";
-      aiPanelOpen = false;
-      renderAiDraftPanel();
-      await loadNotesList();
-      if (destroyed || seq !== aiSeq) return;
-      await openNote(res.data.createdNote.id);
-      return;
-    }
     const content = res.data.proposal.content;
     aiPreviewBody = typeof content.body === "string" ? content.body : "";
     aiPreviewTitle = typeof content.title === "string" ? content.title : aiTitleDraft.trim();
     renderAiDraftPanel();
+  };
+
+  const saveAiPreviewAsNewNote = async () => {
+    if (!aiPreviewBody || aiGenerating || !options.canWrite) return;
+    const seq = ++aiSeq;
+    aiGenerating = true;
+    aiError = "";
+    renderAiDraftPanel();
+    const targetProjectId = activeNote
+      ? activeNote.projectId
+      : scopeMode === "project"
+        ? options.projectId
+        : null;
+    const title =
+      aiPreviewTitle.trim() ||
+      aiTitleDraft.trim() ||
+      options.t("knowledge.untitledNote");
+    const lines = aiPreviewBody.replace(/\r\n?/g, "\n").split("\n");
+    const blocks = lines.map((line) => createBlock("paragraph", { text: line }));
+    const docJson = docToJSON(createDoc({ title, blocks }));
+    const res = await fetchJson<NoteResponse>(
+      `/api/v1/workspaces/${encodeURIComponent(options.workspaceId)}/notes`,
+      {
+        method: "POST",
+        headers: {
+          "Idempotency-Key": newIdempotencyKey(),
+        },
+        body: JSON.stringify({
+          projectId: targetProjectId,
+          title,
+          docJson,
+        }),
+      },
+    );
+    if (destroyed || seq !== aiSeq) return;
+    aiGenerating = false;
+    if (!res.ok) {
+      aiError = translateError(res.messageKey);
+      renderAiDraftPanel();
+      return;
+    }
+    aiPreviewBody = "";
+    aiPreviewTitle = "";
+    aiPanelOpen = false;
+    renderAiDraftPanel();
+    await loadNotesList();
+    if (destroyed || seq !== aiSeq) return;
+    await openNote(res.data.note.id);
   };
 
   const insertAiPreviewIntoActiveNote = () => {
@@ -579,7 +617,7 @@ export function createKnowledgeView(
     generateBtn.type = "button";
     generateBtn.disabled = aiGenerating;
     generateBtn.setAttribute("data-knowledge-ai-generate", "true");
-    generateBtn.addEventListener("click", () => void runAiDraft(false));
+    generateBtn.addEventListener("click", () => void runAiDraft());
     actions.append(generateBtn);
 
     panel.append(titleInput, promptInput, actions);
@@ -612,7 +650,7 @@ export function createKnowledgeView(
       saveNewBtn.type = "button";
       saveNewBtn.disabled = aiGenerating;
       saveNewBtn.setAttribute("data-knowledge-ai-save-new", "true");
-      saveNewBtn.addEventListener("click", () => void runAiDraft(true));
+      saveNewBtn.addEventListener("click", () => void saveAiPreviewAsNewNote());
       const discardBtn = el(
         "button",
         "prood-btn-secondary prood-btn-compact",

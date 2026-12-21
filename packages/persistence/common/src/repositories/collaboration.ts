@@ -725,6 +725,7 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
       allowedProjectIds: readonly ProjectId[];
       projectId?: ProjectId | null;
       query: string;
+      allowEmptyQuery?: boolean;
       limit?: number;
       orderByMatchRank?: boolean;
       before?: { updatedAt: string; id: NoteId; matchRank?: number };
@@ -732,7 +733,7 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
       const rawLimit = input.limit ?? 50;
       const limit = Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 0;
       const trimmed = input.query.trim();
-      if (limit <= 0 || !trimmed) return [];
+      if (limit <= 0 || (!trimmed && !input.allowEmptyQuery)) return [];
       const uniqueAllowed = Array.from(new Set(input.allowedProjectIds));
       const normQuery = normalizeSearchText(trimmed);
       const prefixPattern = escapeSqlPrefixPattern(normQuery);
@@ -766,24 +767,28 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
             } else {
               qb = qb.where("project_id", "is", null);
             }
-            if (ftsMatch !== null) {
-              qb = qb.where(
-                sql<boolean>`notes.rowid IN (SELECT rowid FROM notes_fts WHERE notes_fts MATCH ${ftsMatch})`,
+            if (trimmed.length > 0) {
+              if (ftsMatch !== null) {
+                qb = qb.where(
+                  sql<boolean>`notes.rowid IN (SELECT rowid FROM notes_fts WHERE notes_fts MATCH ${ftsMatch})`,
+                );
+              }
+              qb = qb.where((eb) =>
+                eb.or([
+                  sql<boolean>`${eb.ref("search_title_norm")} LIKE ${likePattern} ESCAPE '\\'`,
+                  sql<boolean>`${eb.ref("search_body_norm")} LIKE ${likePattern} ESCAPE '\\'`,
+                ]),
               );
             }
-            qb = qb.where((eb) =>
-              eb.or([
-                sql<boolean>`${eb.ref("search_title_norm")} LIKE ${likePattern} ESCAPE '\\'`,
-                sql<boolean>`${eb.ref("search_body_norm")} LIKE ${likePattern} ESCAPE '\\'`,
-              ]),
-            );
             const rankExpr = rankByMatch
-              ? sql<number>`CASE
-                WHEN ${sql.ref("search_title_norm")} = ${normQuery} THEN 0
-                WHEN ${sql.ref("search_title_norm")} LIKE ${prefixPattern} ESCAPE '\\' THEN 1
-                WHEN ${sql.ref("search_title_norm")} LIKE ${likePattern} ESCAPE '\\' THEN 2
-                ELSE 3
-              END`
+              ? trimmed.length > 0
+                ? sql<number>`CASE
+                  WHEN ${sql.ref("search_title_norm")} = ${normQuery} THEN 0
+                  WHEN ${sql.ref("search_title_norm")} LIKE ${prefixPattern} ESCAPE '\\' THEN 1
+                  WHEN ${sql.ref("search_title_norm")} LIKE ${likePattern} ESCAPE '\\' THEN 2
+                  ELSE 3
+                END`
+                : sql<number>`0`
               : null;
             if (input.before) {
               const { updatedAt, id, matchRank } = input.before;

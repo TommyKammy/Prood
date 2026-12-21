@@ -304,7 +304,12 @@ export function createSearchUseCases(runtime: WorkRuntime) {
           scopedProject = candidate;
         }
 
-        if (!trimmedQuery && !taskOnly) {
+        const hasScopeFilter =
+          projectFilter !== undefined ||
+          (input.types !== undefined &&
+            input.types.length > 0 &&
+            types.length < 3);
+        if (!trimmedQuery && !taskOnly && !hasScopeFilter) {
           return { kind: "ok" as const, items: [] as WorkspaceSearchItemDto[] };
         }
 
@@ -340,11 +345,13 @@ export function createSearchUseCases(runtime: WorkRuntime) {
           selected.push(item);
         };
 
-        if (trimmedQuery && !taskOnly && types.includes("project")) {
+        if (!taskOnly && types.includes("project") && (trimmedQuery || hasScopeFilter)) {
           for (const { project } of readableProjects) {
             if (projectFilter !== undefined && project.id !== projectFilter) continue;
             if (project.archivedAt || project.deletedAt) continue;
-            const matchField = classifyTextMatch(normalizeSearchText(project.name), "", queryNorm);
+            const matchField = queryNorm
+              ? classifyTextMatch(normalizeSearchText(project.name), "", queryNorm)
+              : "title_match";
             if (matchField) pushItem({
               entityType: "project", id: project.id, projectId: project.id,
               title: project.name, snippet: "", updatedAt: project.updatedAt, matchField,
@@ -627,8 +634,9 @@ export function createSearchUseCases(runtime: WorkRuntime) {
             if (tasks.length < pageSize) break;
             const last = tasks[tasks.length - 1]!;
             const lastTitleNorm = normalizeSearchText(last.title);
-            const lastMatchRank =
-              lastTitleNorm === queryNorm
+            const lastMatchRank = !queryNorm
+              ? 0
+              : lastTitleNorm === queryNorm
                 ? 0
                 : lastTitleNorm.startsWith(queryNorm)
                   ? 1
@@ -659,6 +667,7 @@ export function createSearchUseCases(runtime: WorkRuntime) {
                   ? { projectId: scopedProject.id }
                   : {}),
               query: trimmedQuery,
+              ...(hasScopeFilter && !trimmedQuery ? { allowEmptyQuery: true } : {}),
               limit: notePageSize,
               orderByMatchRank: true,
               ...(noteCursor ? { before: noteCursor } : {}),
@@ -666,11 +675,13 @@ export function createSearchUseCases(runtime: WorkRuntime) {
             if (notes.length === 0) break;
             for (const note of notes) {
               if (visibleNotes >= limit) break;
-              const matchField = classifyTextMatch(
-                normalizeSearchText(note.title),
-                normalizeSearchText(note.searchText),
-                queryNorm,
-              );
+              const matchField = queryNorm
+                ? classifyTextMatch(
+                    normalizeSearchText(note.title),
+                    normalizeSearchText(note.searchText),
+                    queryNorm,
+                  )
+                : "title_match";
               if (!matchField) continue;
               const item = await resolveNoteItem(note, matchField);
               if (item) {
@@ -686,7 +697,7 @@ export function createSearchUseCases(runtime: WorkRuntime) {
             noteCursor = {
               updatedAt: lastNote.updatedAt,
               id: lastNote.id,
-              matchRank: computeTitleMatchRank(lastNote.title, queryNorm),
+              matchRank: queryNorm ? computeTitleMatchRank(lastNote.title, queryNorm) : 0,
             };
           }
         }
