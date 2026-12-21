@@ -28,9 +28,11 @@ import {
   type UserId,
   type WorkspaceId,
 } from "@prood/domain";
-import { apiRequest, updateProject, type TaskFilterState } from "./api.js";
+import { generateAiNoteDraft } from "./ai-api.js";
+import { apiRequest, listProjectTasks, updateProject, type TaskFilterState } from "./api.js";
 import { el } from "./dom.js";
-import type { I18nInstance, MessageKey } from "./i18n/messages.js";
+import { translateApiError, type I18nInstance, type MessageKey } from "./i18n/messages.js";
+import { parseStatusUpdateDraftSections } from "./overview-ai-draft.js";
 import {
   avatarInitials,
   partitionProjectMembers,
@@ -54,6 +56,7 @@ export interface ProjectOverviewViewOptions {
   onOpenPortfolio: (portfolioId: PortfolioId) => void;
   onOpenShareDialog: (opener: HTMLElement) => void;
   onProjectUpdated: () => void;
+  aiNoteDraftEnabled?: boolean;
 }
 
 export interface ProjectOverviewViewController {
@@ -62,6 +65,7 @@ export interface ProjectOverviewViewController {
     workspaceId: WorkspaceId;
     project: ProjectDto;
     userId: UserId;
+    aiNoteDraftEnabled?: boolean;
   }): void;
   setI18n(i18n: I18nInstance): void;
   refresh(): void;
@@ -135,6 +139,7 @@ export function renderProjectOverviewView(
 ): ProjectOverviewViewController {
   let workspaceId = opts.workspaceId;
   let project = opts.project;
+  let aiNoteDraftEnabled = Boolean(opts.aiNoteDraftEnabled);
   let i18n = opts.i18n;
   let renderedLocale = i18n.getLocale();
   let destroyed = false;
@@ -187,6 +192,21 @@ export function renderProjectOverviewView(
   let composerConflict = false;
   let composerNotice = "";
   let composerSaving = false;
+  let aiDraftLoading = false;
+  let aiDraftError = "";
+  let aiDraftBody = "";
+  let aiDraftEvidence: Array<{ id: TaskPublicId; issueKey: string | null; title: string }> = [];
+  let aiDraftEvidenceFailed = false;
+  let aiDraftSeq = 0;
+
+  function resetOverviewAiDraft(): void {
+    aiDraftSeq += 1;
+    aiDraftLoading = false;
+    aiDraftError = "";
+    aiDraftBody = "";
+    aiDraftEvidence = [];
+    aiDraftEvidenceFailed = false;
+  }
 
   // UX-152 Resources add form state
   let linkTitleDraft = "";
@@ -441,6 +461,7 @@ export function renderProjectOverviewView(
     composerError = "";
     composerConflict = false;
     composerNotice = "";
+    resetOverviewAiDraft();
     render();
     const res = await apiRequest<PlanningResponse>(
       `/api/v1/projects/${targetProjectId}/planning`,
@@ -497,6 +518,7 @@ export function renderProjectOverviewView(
     composerError = "";
     composerConflict = false;
     composerNotice = "";
+    resetOverviewAiDraft();
     render();
     const res = await apiRequest<PlanningResponse>(
       `/api/v1/projects/${targetProjectId}/planning`,
@@ -551,6 +573,7 @@ export function renderProjectOverviewView(
         composerConcerns = "";
         composerNext = "";
         composerHighlights = undefined;
+        resetOverviewAiDraft();
       }
     }
     void fetchOverview(true);
@@ -1769,6 +1792,208 @@ export function renderProjectOverviewView(
           attrs: { "data-overview-update-next": true, maxlength: 4000 },
           on: { input: () => { composerNext = nextArea.value; } },
         });
+        const runOverviewAiDraft = async () => {
+          if (aiDraftLoading || !aiNoteDraftEnabled) return;
+          const targetProjectId = project.id;
+          const targetWorkspaceId = workspaceId;
+          const ctxGen = contextGen;
+          const seq = ++aiDraftSeq;
+          aiDraftLoading = true;
+          aiDraftError = "";
+          aiDraftBody = "";
+          aiDraftEvidence = [];
+          aiDraftEvidenceFailed = false;
+          render();
+
+          const tasksRes = await listProjectTasks(targetProjectId);
+          if (
+            destroyed ||
+            ctxGen !== contextGen ||
+            seq !== aiDraftSeq ||
+            project.id !== targetProjectId
+          ) {
+            return;
+          }
+          const evidence: Array<{ id: TaskPublicId; issueKey: string | null; title: string }> = [];
+          const seenIds = new Set<TaskPublicId>();
+          const pushTask = (task: { id: TaskPublicId; issueKey: string | null; title: string }) => {
+            if (seenIds.has(task.id) || evidence.length >= 10) return;
+            seenIds.add(task.id);
+            evidence.push({ id: task.id, issueKey: task.issueKey, title: task.title });
+          };
+          let evidenceFetchFailed = false;
+          if (tasksRes.ok) {
+            const byId = new Map(tasksRes.data.tasks.map((task) => [task.id, task]));
+            for (const risk of ov.risks) {
+              if (risk.taskId) {
+                const match = byId.get(risk.taskId);
+                if (match) pushTask(match);
+              }
+            }
+            for (const milestone of ov.milestones) {
+              const match = byId.get(milestone.id);
+              if (match) pushTask(match);
+            }
+            const sorted = [...tasksRes.data.tasks].sort((a, b) =>
+              a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0,
+            );
+            for (const task of sorted) pushTask(task);
+          } else {
+            evidenceFetchFailed = true;
+          }
+
+          const isJa = i18n.getLocale().toLowerCase().startsWith("ja");
+          const prompt = isJa
+            ? `プロジェクト「${project.name}」の週次ステータス更新の下書きを作成してください。以下の3見出しのみを使って簡潔に記載してください: 「進捗:」「懸念:」「次の一手:」。`
+            : `Draft a concise weekly status update for project "${project.name}". Use only these three section headings: "Progress:", "Concerns:", and "Next Steps:".`;
+
+          const res = await generateAiNoteDraft(targetWorkspaceId, {
+            projectId: targetProjectId,
+            title: t("ai.overview.draftTitle", { project: project.name }),
+            prompt,
+            ...(evidence.length > 0 ? { sourceTaskIds: evidence.map((e) => e.id) } : {}),
+            saveAsNewNote: false,
+          });
+          if (
+            destroyed ||
+            ctxGen !== contextGen ||
+            seq !== aiDraftSeq ||
+            project.id !== targetProjectId
+          ) {
+            return;
+          }
+          aiDraftLoading = false;
+          if (!res.ok) {
+            aiDraftError = translateApiError(i18n, res.messageKey);
+            render();
+            return;
+          }
+          const content = res.data.proposal.content;
+          aiDraftBody = typeof content.body === "string" ? content.body : "";
+          aiDraftEvidence = evidence;
+          aiDraftEvidenceFailed = evidenceFetchFailed;
+          render();
+        };
+
+        const renderEvidenceBlock = (): HTMLElement => {
+          if (aiDraftEvidenceFailed) {
+            return el("p", {
+              cls: "prood-auth-feedback",
+              attrs: { role: "status", "data-overview-ai-evidence-warning": true },
+              text: t("ai.overview.evidenceFetchWarning"),
+            });
+          }
+          if (aiDraftEvidence.length === 0) {
+            return el("p", {
+              cls: "prood-count",
+              attrs: { "data-overview-ai-no-evidence": true },
+              text: t("ai.overview.noEvidenceNote"),
+            });
+          }
+          return el(
+            "div",
+            { cls: "prood-stack", attrs: { "data-overview-ai-evidence-list": true } },
+            el("span", { cls: "prood-ai-meta", text: t("ai.overview.evidenceTitle") }),
+            el(
+              "div",
+              { cls: "prood-ai-citations" },
+              ...aiDraftEvidence.map((item) =>
+                el("button", {
+                  type: "button",
+                  cls: "prood-ai-citation-btn",
+                  attrs: { "data-overview-ai-evidence-task": item.id },
+                  text: item.issueKey ? `${item.issueKey} ${item.title}` : item.title,
+                  on: { click: () => opts.onOpenTask(item.id) },
+                }),
+              ),
+            ),
+          );
+        };
+
+        if (aiNoteDraftEnabled) {
+          box.append(
+            el(
+              "div",
+              { cls: "prood-ai-actions" },
+              el("button", {
+                type: "button",
+                cls: "prood-btn-secondary prood-btn-compact",
+                disabled: composerSaving || aiDraftLoading,
+                attrs: { "data-overview-ai-draft-btn": true },
+                text: aiDraftLoading ? t("ai.overview.generating") : t("ai.overview.button"),
+                on: { click: () => void runOverviewAiDraft() },
+              }),
+            ),
+          );
+          if (aiDraftError) {
+            box.append(
+              el("p", {
+                cls: "prood-auth-feedback",
+                attrs: { role: "alert", "data-overview-ai-draft-error": true },
+                text: aiDraftError,
+              }),
+            );
+          }
+          if (aiDraftBody) {
+            box.append(
+              el(
+                "section",
+                {
+                  cls: "prood-ai-panel",
+                  attrs: { "data-overview-ai-draft-preview": true },
+                },
+                el("h3", { cls: "prood-ai-title", text: t("ai.overview.previewTitle") }),
+                el("p", { cls: "prood-ai-meta", text: t("ai.overview.humanPublishNote") }),
+                el("div", { cls: "prood-ai-preview", text: aiDraftBody }),
+                renderEvidenceBlock(),
+                el(
+                  "div",
+                  { cls: "prood-ai-actions" },
+                  el("button", {
+                    type: "button",
+                    cls: "prood-btn-primary prood-btn-compact",
+                    disabled: composerSaving || aiDraftLoading,
+                    attrs: { "data-overview-ai-draft-apply": true },
+                    text: t("ai.overview.applyToForm"),
+                    on: {
+                      click: () => {
+                        const parsed = parseStatusUpdateDraftSections(aiDraftBody);
+                        if (!parsed.progress && !parsed.concerns && !parsed.next) {
+                          const raw = aiDraftBody.trim();
+                          if (raw) composerProgress = raw;
+                        } else {
+                          if (parsed.progress) composerProgress = parsed.progress;
+                          if (parsed.concerns) composerConcerns = parsed.concerns;
+                          if (parsed.next) composerNext = parsed.next;
+                        }
+                        composerNotice = t("ai.overview.appliedNotice");
+                        aiDraftBody = "";
+                        // Keep evidence links visible until publish, cancel, or discard.
+                        render();
+                      },
+                    },
+                  }),
+                  el("button", {
+                    type: "button",
+                    cls: "prood-btn-secondary prood-btn-compact",
+                    disabled: composerSaving || aiDraftLoading,
+                    attrs: { "data-overview-ai-draft-discard": true },
+                    text: t("ai.overview.discard"),
+                    on: {
+                      click: () => {
+                        resetOverviewAiDraft();
+                        render();
+                      },
+                    },
+                  }),
+                ),
+              ),
+            );
+          } else if (aiDraftEvidence.length > 0 || aiDraftEvidenceFailed) {
+            box.append(renderEvidenceBlock());
+          }
+        }
+
         box.append(
           el("label", { cls: "prood-overview-field" }, t("overview.updateHealth"), healthSelect),
           el("label", { cls: "prood-overview-field" }, t("overview.updateSummary"), progressArea),
@@ -1803,6 +2028,7 @@ export function renderProjectOverviewView(
                   composerOpen = false;
                   composerError = "";
                   composerConflict = false;
+                  resetOverviewAiDraft();
                   render();
                 },
               },
@@ -2677,9 +2903,16 @@ export function renderProjectOverviewView(
     setContext(ctx) {
       const changedProject = ctx.project.id !== project.id;
       const changedWorkspace = ctx.workspaceId !== workspaceId;
+      const nextAiEnabled =
+        ctx.aiNoteDraftEnabled !== undefined
+          ? Boolean(ctx.aiNoteDraftEnabled)
+          : aiNoteDraftEnabled;
+      const changedAi = nextAiEnabled !== aiNoteDraftEnabled;
       workspaceId = ctx.workspaceId;
       project = ctx.project;
+      aiNoteDraftEnabled = nextAiEnabled;
       if (changedProject || changedWorkspace) {
+        resetOverviewAiDraft();
         contextGen += 1;
         saving = false;
         saveError = "";
@@ -2700,6 +2933,11 @@ export function renderProjectOverviewView(
         composerConflict = false;
         composerHighlights = undefined;
         void fetchOverview(false);
+      } else if (changedAi) {
+        if (!nextAiEnabled) {
+          resetOverviewAiDraft();
+        }
+        render();
       }
     },
     setI18n(nextI18n) {

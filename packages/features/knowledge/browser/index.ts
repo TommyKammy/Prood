@@ -1,5 +1,5 @@
 import { icon, noteLibrary } from "./library.js";
-import { docToJSON, type Doc, type PageInfo } from "@nobita/core";
+import { createBlock, docToJSON, parseDoc, type Doc, type PageInfo } from "@nobita/core";
 import {
   defineNobitaEditor,
   type MediaUrlKind,
@@ -10,6 +10,7 @@ import {
 } from "@nobita/element";
 import { ja as nobitaJa } from "@nobita/element/locales/ja";
 import type {
+  AiGenerationResponse,
   DeleteNoteResponse,
   ListNoteRevisionsResponse,
   ListNotesResponse,
@@ -44,6 +45,7 @@ export interface KnowledgeViewOptions {
   onOpenTask?: (taskId: TaskPublicId) => void;
   /** Bypass the library for an explicit search result or deep link. */
   initialNoteId?: NoteId;
+  aiNoteDraftEnabled?: boolean;
 }
 
 export interface KnowledgeViewController {
@@ -311,6 +313,7 @@ export function createKnowledgeView(
     errorText = statusText = "";
     deleteArmed = false;
     historyOpen = false;
+    resetAiDraftState(true);
     renderHistory();
     renderStatus();
     renderBanners();
@@ -318,7 +321,325 @@ export function createKnowledgeView(
     const previous = noteListHost.querySelector<HTMLButtonElement>(`[data-knowledge-note-id="${CSS.escape(current.id)}"]`);
     (previous ?? searchInput).focus();
   });
-  toolbar.append(back, statusBadge, historyBtn, saveBtn, deleteBtn);
+  const aiDraftBtn = el("button", "prood-btn-secondary prood-btn-compact");
+  aiDraftBtn.type = "button";
+  aiDraftBtn.textContent = options.t("ai.noteDraft.button");
+  aiDraftBtn.setAttribute("data-knowledge-ai-draft-btn", "true");
+  aiDraftBtn.setAttribute("aria-expanded", "false");
+  aiDraftBtn.hidden = !(options.aiNoteDraftEnabled && options.canWrite);
+
+  const aiDraftHost = el("div", "prood-knowledge-ai-host");
+  aiDraftHost.hidden = true;
+  const aiUndoHost = el("div", "prood-knowledge-ai-undo-host");
+  aiUndoHost.hidden = true;
+
+  let aiPanelOpen = false;
+  let aiGenerating = false;
+  let aiError = "";
+  let aiPromptDraft = "";
+  let aiTitleDraft = "";
+  let aiPreviewBody = "";
+  let aiPreviewTitle = "";
+  let aiSeq = 0;
+  let preInsertSnapshot: { noteId: NoteId; docJson: string } | null = null;
+
+  const translateError = (messageKey?: string): string => {
+    if (messageKey) {
+      const translated = options.t(messageKey);
+      if (translated && translated !== messageKey) {
+        return translated;
+      }
+    }
+    return options.t("error.generic");
+  };
+
+  const clearPreInsertSnapshot = () => {
+    if (!preInsertSnapshot) return;
+    preInsertSnapshot = null;
+    renderAiUndoBar();
+  };
+
+  const resetAiDraftState = (closePanel = false) => {
+    aiSeq += 1;
+    aiGenerating = false;
+    aiError = "";
+    aiPreviewBody = "";
+    aiPreviewTitle = "";
+    preInsertSnapshot = null;
+    if (closePanel) {
+      aiPanelOpen = false;
+    }
+    renderAiUndoBar();
+    renderAiDraftPanel();
+  };
+
+  const renderAiUndoBar = () => {
+    if (
+      !preInsertSnapshot ||
+      !activeNote ||
+      activeNote.id !== preInsertSnapshot.noteId ||
+      !options.canWrite
+    ) {
+      aiUndoHost.hidden = true;
+      aiUndoHost.replaceChildren();
+      return;
+    }
+    aiUndoHost.hidden = false;
+    const bar = el("div", "prood-ai-undo-bar");
+    bar.setAttribute("data-knowledge-ai-undo-bar", "true");
+    bar.setAttribute("role", "status");
+    const msg = el("span", undefined, options.t("ai.noteDraft.insertedNotice"));
+    const undoBtn = el("button", "prood-btn-secondary prood-btn-compact", options.t("ai.noteDraft.undoInsert"));
+    undoBtn.type = "button";
+    undoBtn.setAttribute("data-knowledge-ai-undo", "true");
+    undoBtn.addEventListener("click", () => {
+      if (
+        !preInsertSnapshot ||
+        !editorEl ||
+        !activeNote ||
+        activeNote.id !== preInsertSnapshot.noteId ||
+        conflictCurrentVersion !== null
+      ) {
+        return;
+      }
+      const snapshot = preInsertSnapshot.docJson;
+      preInsertSnapshot = null;
+      const restored = parseDoc(snapshot);
+      applyingRemoteDoc = true;
+      editorEl.doc = restored;
+      queueMicrotask(() => {
+        applyingRemoteDoc = false;
+      });
+      pendingDoc = restored;
+      dirty = true;
+      clearSaveTimer();
+      saveTimer = setTimeout(() => {
+        void flushSave();
+      }, 800);
+      showToast(options.t("ai.noteDraft.undoneNotice"));
+      renderStatus();
+      renderAiUndoBar();
+    });
+    bar.append(msg, undoBtn);
+    aiUndoHost.replaceChildren(bar);
+  };
+
+  const runAiDraft = async (saveAsNewNote: boolean) => {
+    const prompt = aiPromptDraft.trim();
+    if (!prompt || aiGenerating || !options.aiNoteDraftEnabled || !options.canWrite) return;
+    const seq = ++aiSeq;
+    aiGenerating = true;
+    aiError = "";
+    renderAiDraftPanel();
+    const targetProjectId = activeNote
+      ? activeNote.projectId
+      : scopeMode === "project"
+        ? options.projectId
+        : null;
+    const res = await fetchJson<AiGenerationResponse>(
+      `/api/v1/workspaces/${encodeURIComponent(options.workspaceId)}/ai/note-draft`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          projectId: targetProjectId,
+          ...(aiTitleDraft.trim() ? { title: aiTitleDraft.trim() } : {}),
+          prompt,
+          saveAsNewNote: Boolean(saveAsNewNote),
+        }),
+      },
+    );
+    if (destroyed || seq !== aiSeq) return;
+    aiGenerating = false;
+    if (!res.ok) {
+      aiError = translateError(res.messageKey);
+      renderAiDraftPanel();
+      return;
+    }
+    if (saveAsNewNote && res.data.createdNote) {
+      aiPreviewBody = "";
+      aiPreviewTitle = "";
+      aiPanelOpen = false;
+      renderAiDraftPanel();
+      await loadNotesList();
+      if (destroyed || seq !== aiSeq) return;
+      await openNote(res.data.createdNote.id);
+      return;
+    }
+    const content = res.data.proposal.content;
+    aiPreviewBody = typeof content.body === "string" ? content.body : "";
+    aiPreviewTitle = typeof content.title === "string" ? content.title : aiTitleDraft.trim();
+    renderAiDraftPanel();
+  };
+
+  const insertAiPreviewIntoActiveNote = () => {
+    if (
+      !aiPreviewBody ||
+      !editorEl ||
+      !activeNote ||
+      !options.canWrite ||
+      aiGenerating ||
+      conflictCurrentVersion !== null
+    ) {
+      return;
+    }
+    const rawCurrent = pendingDoc ?? editorEl.doc;
+    let currentDoc: Doc;
+    try {
+      currentDoc =
+        typeof rawCurrent === "string"
+          ? parseDoc(rawCurrent)
+          : rawCurrent
+            ? parseDoc(docToJSON(rawCurrent))
+            : parseDoc(activeNote.docJson);
+    } catch {
+      currentDoc = parseDoc(activeNote.docJson);
+    }
+    preInsertSnapshot = { noteId: activeNote.id, docJson: docToJSON(currentDoc) };
+    const lines = aiPreviewBody.replace(/\r\n?/g, "\n").split("\n");
+    const newBlocks = lines.map((line) => createBlock("paragraph", { text: line }));
+    const nextDoc: Doc = {
+      ...currentDoc,
+      blocks: [...currentDoc.blocks, ...newBlocks],
+    };
+    applyingRemoteDoc = true;
+    editorEl.doc = nextDoc;
+    queueMicrotask(() => {
+      applyingRemoteDoc = false;
+    });
+    pendingDoc = nextDoc;
+    dirty = true;
+    aiPreviewBody = "";
+    aiPreviewTitle = "";
+    aiPanelOpen = false;
+    renderAiDraftPanel();
+    renderAiUndoBar();
+    renderStatus();
+    clearSaveTimer();
+    saveTimer = setTimeout(() => {
+      void flushSave();
+    }, 800);
+  };
+
+  const renderAiDraftPanel = () => {
+    aiDraftBtn.setAttribute("aria-expanded", String(aiPanelOpen));
+    if (!aiPanelOpen || !options.aiNoteDraftEnabled || !options.canWrite) {
+      aiDraftHost.hidden = true;
+      aiDraftHost.replaceChildren();
+      return;
+    }
+    aiDraftHost.hidden = false;
+    const panel = el("section", "prood-ai-panel");
+    panel.setAttribute("data-knowledge-ai-draft-panel", "true");
+    const header = el("div", "prood-ai-header");
+    const titleEl = el("h2", "prood-ai-title", options.t("ai.noteDraft.title"));
+    const closeBtn = el("button", "prood-btn-secondary prood-btn-compact", options.t("action.close"));
+    closeBtn.type = "button";
+    closeBtn.addEventListener("click", () => {
+      aiPanelOpen = false;
+      renderAiDraftPanel();
+    });
+    header.append(titleEl, closeBtn);
+    panel.append(header);
+
+    if (aiError) {
+      const err = el("p", "prood-auth-feedback", aiError);
+      err.setAttribute("role", "alert");
+      err.setAttribute("data-knowledge-ai-error", "true");
+      panel.append(err);
+    }
+
+    const titleInput = el("input", "prood-input prood-input-compact");
+    titleInput.type = "text";
+    titleInput.value = aiTitleDraft;
+    titleInput.placeholder = options.t("ai.noteDraft.titlePlaceholder");
+    titleInput.setAttribute("data-knowledge-ai-title", "true");
+    titleInput.setAttribute("aria-label", options.t("ai.noteDraft.titleLabel"));
+    titleInput.disabled = aiGenerating;
+    titleInput.addEventListener("input", () => {
+      aiTitleDraft = titleInput.value;
+    });
+
+    const promptInput = el("textarea", "prood-input");
+    promptInput.rows = 3;
+    promptInput.value = aiPromptDraft;
+    promptInput.placeholder = options.t("ai.noteDraft.promptPlaceholder");
+    promptInput.setAttribute("data-knowledge-ai-prompt", "true");
+    promptInput.setAttribute("aria-label", options.t("ai.noteDraft.promptLabel"));
+    promptInput.disabled = aiGenerating;
+    promptInput.addEventListener("input", () => {
+      aiPromptDraft = promptInput.value;
+    });
+
+    const actions = el("div", "prood-ai-actions");
+    const generateBtn = el(
+      "button",
+      "prood-btn-primary prood-btn-compact",
+      aiGenerating ? options.t("ai.noteDraft.generating") : options.t("ai.noteDraft.generate"),
+    );
+    generateBtn.type = "button";
+    generateBtn.disabled = aiGenerating;
+    generateBtn.setAttribute("data-knowledge-ai-generate", "true");
+    generateBtn.addEventListener("click", () => void runAiDraft(false));
+    actions.append(generateBtn);
+
+    panel.append(titleInput, promptInput, actions);
+
+    if (aiPreviewBody) {
+      const previewLabel = el("span", "prood-ai-meta", options.t("ai.noteDraft.previewTitle"));
+      const previewTitleEl = aiPreviewTitle
+        ? el("strong", "prood-ai-title", aiPreviewTitle)
+        : null;
+      const previewBox = el("div", "prood-ai-preview", aiPreviewBody);
+      previewBox.setAttribute("data-knowledge-ai-preview", "true");
+      const previewActions = el("div", "prood-ai-actions");
+      if (activeNote) {
+        const insertBtn = el(
+          "button",
+          "prood-btn-primary prood-btn-compact",
+          options.t("ai.noteDraft.insert"),
+        );
+        insertBtn.type = "button";
+        insertBtn.disabled = aiGenerating || conflictCurrentVersion !== null;
+        insertBtn.setAttribute("data-knowledge-ai-insert", "true");
+        insertBtn.addEventListener("click", insertAiPreviewIntoActiveNote);
+        previewActions.append(insertBtn);
+      }
+      const saveNewBtn = el(
+        "button",
+        "prood-btn-secondary prood-btn-compact",
+        options.t("ai.noteDraft.saveAsNew"),
+      );
+      saveNewBtn.type = "button";
+      saveNewBtn.disabled = aiGenerating;
+      saveNewBtn.setAttribute("data-knowledge-ai-save-new", "true");
+      saveNewBtn.addEventListener("click", () => void runAiDraft(true));
+      const discardBtn = el(
+        "button",
+        "prood-btn-secondary prood-btn-compact",
+        options.t("ai.noteDraft.discard"),
+      );
+      discardBtn.type = "button";
+      discardBtn.setAttribute("data-knowledge-ai-discard", "true");
+      discardBtn.addEventListener("click", () => {
+        aiPreviewBody = "";
+        aiPreviewTitle = "";
+        renderAiDraftPanel();
+      });
+      previewActions.append(saveNewBtn, discardBtn);
+      panel.append(previewLabel);
+      if (previewTitleEl) panel.append(previewTitleEl);
+      panel.append(previewBox, previewActions);
+    }
+
+    aiDraftHost.replaceChildren(panel);
+  };
+
+  aiDraftBtn.addEventListener("click", () => {
+    aiPanelOpen = !aiPanelOpen;
+    renderAiDraftPanel();
+  });
+
+  toolbar.append(back, statusBadge, aiDraftBtn, historyBtn, saveBtn, deleteBtn);
 
   const bannerHost = el("div", "prood-knowledge-banners");
   const toastHost = el("div", "prood-knowledge-toast-host");
@@ -330,7 +651,7 @@ export function createKnowledgeView(
   const bodyRow = el("div", "prood-knowledge-body-row");
   bodyRow.append(editorHost, historyHost);
   mainPane.hidden = true;
-  mainPane.append(toolbar, bodyRow);
+  mainPane.append(toolbar, aiDraftHost, aiUndoHost, bodyRow);
   const layout = el("div", "prood-knowledge-layout");
   layout.append(sidebar, mainPane);
   root.append(bannerHost, toastHost, layout);
@@ -602,6 +923,7 @@ export function createKnowledgeView(
       dirty = true;
       errorText = "";
       statusText = "";
+      clearPreInsertSnapshot();
       renderStatus();
       if (conflictCurrentVersion === null) {
         clearSaveTimer();
@@ -701,6 +1023,7 @@ export function createKnowledgeView(
     deleteArmed = false;
     conflictCurrentVersion = null;
     errorText = "";
+    resetAiDraftState(false);
     const res = await fetchJson<NoteResponse>(
       `/api/v1/notes/${encodeURIComponent(noteId)}`,
     );
@@ -1042,6 +1365,7 @@ export function createKnowledgeView(
     pendingDoc = null;
     dirty = false;
     conflictCurrentVersion = null;
+    resetAiDraftState(false);
     applyAuthorizedPages(created.resolvedPages);
     notes = [created, ...notes.filter((n) => n.id !== created.id)];
     statusText = options.t("knowledge.savedVersion", { version: created.version });
@@ -1096,6 +1420,7 @@ export function createKnowledgeView(
     dirty = false;
     conflictCurrentVersion = null;
     errorText = "";
+    clearPreInsertSnapshot();
     preservedDrafts.delete(draftKey(options.workspaceId, noteId));
     applyAuthorizedPages(activeNote.resolvedPages);
     statusText = options.t("knowledge.restoredVersion", { version: activeNote.version });
@@ -1144,6 +1469,7 @@ export function createKnowledgeView(
     editorEl = null;
     editorHost.replaceChildren();
     historyOpen = false;
+    resetAiDraftState(true);
     renderNoteList();
     renderHistory();
     renderStatus();
@@ -1264,6 +1590,7 @@ export function createKnowledgeView(
             activeNote = res.data.note;
             conflictCurrentVersion = null;
             errorText = "";
+            clearPreInsertSnapshot();
             statusText = options.t("knowledge.savedVersion", {
               version: activeNote.version,
             });
@@ -1346,6 +1673,8 @@ export function createKnowledgeView(
       // (e.g. switching to List/Board/Settings or switching project/workspace).
       preserveAndFlushCurrentDraft();
       destroyed = true;
+      aiSeq += 1;
+      preInsertSnapshot = null;
       if (toastTimer !== null) clearTimeout(toastTimer);
       if (searchTimer !== null) clearTimeout(searchTimer);
       themeObserver?.disconnect();

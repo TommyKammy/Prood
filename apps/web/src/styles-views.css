@@ -9903,3 +9903,213 @@ dialog.prood-reuse-dialog::backdrop {
     grid-template-columns: 1fr;
   }
 }
+
+/* Phase 27: AI Features UI Integration */
+.prood-ai-panel[hidden],
+.prood-search-ai-bar [hidden],
+[data-search-ai-trigger][hidden],
+[data-task-pane-ai-summary-host][hidden],
+.prood-knowledge-ai-host[hidden],
+.prood-knowledge-ai-undo-host[hidden],
+[data-knowledge-ai-draft-btn][hidden] {
+  display: none;
+}
+
+.prood-ai-panel {
+  border: 1px solid var(--prood-border);
+  border-radius: var(--prood-radius-md);
+  background: var(--prood-surface-subtle);
+  padding: 0.75rem 0.9rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.prood-ai-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.prood-ai-title {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--prood-fg);
+}
+
+.prood-ai-meta {
+  font-size: 0.75rem;
+  color: var(--prood-muted);
+}
+
+.prood-ai-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.prood-ai-preview {
+  margin: 0;
+  padding: 0.6rem 0.75rem;
+  border-radius: var(--prood-radius-sm);
+  border: 1px solid var(--prood-border);
+  background: var(--prood-surface);
+  color: var(--prood-fg);
+  font-size: 0.85rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 16rem;
+  overflow-y: auto;
+}
+
+.prood-ai-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  align-items: center;
+}
+
+.prood-ai-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.15rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid var(--prood-border-strong, var(--prood-border));
+  background: var(--prood-surface);
+  color: var(--prood-fg);
+  font-size: 0.75rem;
+}
+
+.prood-ai-chip-remove {
+  border: 0;
+  background: transparent;
+  color: var(--prood-muted);
+  cursor: pointer;
+  padding: 0 0.15rem;
+  line-height: 1;
+  font-size: 0.85rem;
+}
+
+.prood-ai-chip-remove:hover,
+.prood-ai-chip-remove:focus-visible {
+  color: var(--prood-fg);
+}
+
+.prood-ai-citations {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.prood-ai-citation-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.2rem 0.5rem;
+  border-radius: var(--prood-radius-sm);
+  border: 1px solid var(--prood-border);
+  background: var(--prood-surface);
+  color: var(--prood-fg);
+  font-size: 0.75rem;
+  cursor: pointer;
+  text-align: left;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.prood-ai-citation-btn:hover,
+.prood-ai-citation-btn:focus-visible {
+  border-color: var(--prood-accent);
+  color: var(--prood-accent);
+}
+
+.prood-ai-usage-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.65rem;
+}
+
+.prood-ai-usage-card {
+  border: 1px solid var(--prood-border);
+  border-radius: var(--prood-radius-md);
+  background: var(--prood-surface);
+  padding: 0.65rem 0.8rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.prood-ai-usage-value {
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: var(--prood-fg);
+}
+
+.prood-ai-executions-wrap {
+  overflow-x: auto;
+}
+
+.prood-ai-executions-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+
+.prood-ai-executions-table th,
+.prood-ai-executions-table td {
+  text-align: left;
+  padding: 0.4rem 0.55rem;
+  border-bottom: 1px solid var(--prood-border);
+  white-space: nowrap;
+}
+
+.prood-ai-undo-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.45rem 0.75rem;
+  border-radius: var(--prood-radius-sm);
+  border: 1px solid var(--prood-border);
+  background: var(--prood-surface-subtle);
+  font-size: 0.8rem;
+}
+
+.prood-task-pane-ai-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.prood-search-ai-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-inline: 0.1rem;
+}
+
+@media (max-width: 680px) {
+  .prood-ai-usage-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (forced-colors: active) {
+  .prood-ai-panel,
+  .prood-ai-preview,
+  .prood-ai-undo-bar,
+  .prood-ai-chip,
+  .prood-ai-citation-btn,
+  .prood-ai-usage-card {
+    border: 1px solid CanvasText;
+  }
+}

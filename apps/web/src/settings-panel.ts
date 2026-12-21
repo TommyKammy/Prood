@@ -4,6 +4,7 @@ import type {
   ProjectDto,
   ProjectTemplateDto,
   TaskTemplateDto,
+  WorkspaceAiPublicAvailabilityDto,
   WorkspaceSettingsDto,
 } from "@prood/contracts";
 import {
@@ -25,6 +26,7 @@ import {
 } from "@prood/domain";
 import { previewProjectTemplate } from "./api.js";
 import { renderAdminSettingsSection } from "./admin-settings-section.js";
+import { renderAiSettingsSection } from "./ai-settings-section.js";
 import { renderApprovalDelegationsSection } from "./approval-delegations-section.js";
 import {
   renderCustomFieldsSettingsSection,
@@ -124,6 +126,7 @@ export interface SettingsPanelOptions {
   onDeleteProjectTemplate?: (id: ProjectTemplateId, expectedVersion: number) => void;
   onCustomFieldsChanged?: (clearedFilters?: boolean) => void;
   onSelectLocale?: (locale: "en" | "ja") => void;
+  onAiAvailabilityChanged?: (availability: WorkspaceAiPublicAvailabilityDto) => void;
 }
 
 function settingsRow(title: string, description: string, ...fields: HTMLElement[]) {
@@ -156,6 +159,15 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
         onRefreshSession: opts.onRefreshSession,
         onReloadWorkspace: opts.onReloadWorkspace,
       })
+    : null;
+  const createAiSection = opts.workspaceId
+    ? () =>
+        renderAiSettingsSection({
+          workspaceId: opts.workspaceId!,
+          workspaceRole: opts.workspaceRole,
+          i18n: opts.i18n,
+          onAvailabilityChanged: opts.onAiAvailabilityChanged,
+        })
     : null;
   const delegationsSection = opts.workspaceId
     ? renderApprovalDelegationsSection({
@@ -681,6 +693,9 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
       if (id === "fields" && panel && !panel.hasChildNodes() && createCustomFields) {
         panel.appendChild(createCustomFields());
       }
+      if (id === "ai" && panel && !panel.hasChildNodes() && createAiSection) {
+        panel.appendChild(createAiSection());
+      }
       for (const [key, { button, panel }] of pages) {
         panel.hidden = key !== id;
         if (key === id) button.setAttribute("aria-current", "page");
@@ -774,6 +789,7 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
       if (delegationsSection) page("approvals", t("settings.approvalsNav"), "audit", delegationsSection);
     });
     scope("workspace", t("settings.scope.workspace"), () => {
+      if (createAiSection) page("ai", t("settings.aiNav"), "automation");
       if (adminSection) page("admin", t("settings.management"), "invite", adminSection);
     });
     select(opts.category && pages.has(opts.category) ? opts.category : "general");

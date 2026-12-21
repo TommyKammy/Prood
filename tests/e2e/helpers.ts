@@ -118,6 +118,10 @@ export interface StartE2EServerOptions {
    * Optional AccessKit enforcement mode (`"off" | "shadow" | "dual"`).
    */
   accessKitMode?: AccessKitMode;
+  /**
+   * Optional LLM gateway mock for AI UI E2E tests (Phase 27).
+   */
+  llmGateway?: import("@prood/application").LlmGatewayPort;
 }
 
 export interface E2EServer {
@@ -371,6 +375,7 @@ export async function startE2EServer(
     mcpAuth: auth,
     mcpHandler,
     ...(authzEvaluator ? { authzEvaluator } : {}),
+    ...(options.llmGateway ? { llmGateway: options.llmGateway } : {}),
     aiSecretCipher: createAiSecretCipher(AUTH_SECRET),
     ...(auditHarness ? { auditLog: auditHarness.auditLog } : {}),
     attachmentStorage,
