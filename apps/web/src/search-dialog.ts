@@ -807,7 +807,7 @@ export class SearchPaletteController {
         overdue: "ai.search.chipDueOverdue",
         today: "ai.search.chipDueToday",
         this_week: "ai.search.chipDueThisWeek",
-        no_due: "ai.search.chipDueNoDue",
+        none: "ai.search.chipDueNoDue",
       } as const;
       return t(map[chip.value]);
     }

@@ -224,6 +224,11 @@ describe("Phase 27: AI availability & pure helpers", () => {
     expect(gluedChips.find((c) => c.kind === "keyword")).toEqual(
       expect.objectContaining({ value: "認証" }),
     );
+
+    const noDueChips = extractSuggestedSearchFilters("期限なし タスク", []);
+    expect(noDueChips.find((c) => c.kind === "due")).toEqual(
+      expect.objectContaining({ id: "due:none", value: "none" }),
+    );
   });
 
   it("parses JA/EN status update draft sections safely across Markdown variants and prose", () => {

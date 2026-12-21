@@ -3,7 +3,7 @@ import type { ProjectId } from "@prood/domain";
 
 export type SuggestedSearchFilterChip =
   | { id: string; kind: "completion"; value: "completed" | "incomplete" }
-  | { id: string; kind: "due"; value: "overdue" | "today" | "this_week" | "no_due" }
+  | { id: string; kind: "due"; value: "overdue" | "today" | "this_week" | "none" }
   | { id: string; kind: "entityType"; value: WorkspaceSearchEntityType }
   | { id: string; kind: "projectId"; value: ProjectId; label: string }
   | { id: string; kind: "keyword"; value: string };
@@ -86,7 +86,7 @@ export function extractSuggestedSearchFilters(
     },
     {
       pattern: /(?:期限なし|期限未設定|\bno\s+due(?:\s+date)?\b)/gi,
-      apply: () => ({ kind: "due", value: "no_due" }),
+      apply: () => ({ kind: "due", value: "none" }),
     },
     {
       pattern: /(?:今週|\bthis\s+week\b)/gi,

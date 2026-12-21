@@ -104,6 +104,7 @@ class AiSettingsController {
   private monitoringSeq = 0;
   private lastMonitoringAt = 0;
   private disposed = false;
+  private loading = false;
   private saving = false;
   private notice = "";
   private error = "";
@@ -152,7 +153,10 @@ class AiSettingsController {
       this.renderHeading();
       this.renderState();
     }
-    if (this.data && !this.saving && Date.now() - this.lastMonitoringAt > 1_000) {
+    if (!this.data && !this.loading && !this.saving) {
+      this.error = "";
+      void this.load();
+    } else if (this.data && !this.saving && Date.now() - this.lastMonitoringAt > 1_000) {
       void this.refreshMonitoring();
     }
   }
@@ -683,28 +687,35 @@ class AiSettingsController {
 
   private async load(): Promise<void> {
     const seq = ++this.loadSeq;
+    this.loading = true;
     this.lastMonitoringAt = Date.now();
-    const settingsRes = await getWorkspaceAiSettings(this.opts.workspaceId);
-    if (this.disposed || seq !== this.loadSeq) return;
-    if (!settingsRes.ok || !settingsRes.data?.availability) {
-      this.error = settingsRes.ok
-        ? this.opts.i18n.t("ai.settings.disabledNotice")
-        : translateApiError(this.opts.i18n, settingsRes.messageKey);
-      this.renderState();
-      return;
-    }
-    this.data = settingsRes.data;
-    if (settingsRes.data.settings) {
-      this.draft = draftFromSettings(settingsRes.data.settings);
-    }
-    // Render settings form immediately without waiting for execution history.
-    this.renderState();
-    if (this.data.isAdminView) {
-      const execRes = await listAiExecutions(this.opts.workspaceId, 20);
+    try {
+      const settingsRes = await getWorkspaceAiSettings(this.opts.workspaceId);
       if (this.disposed || seq !== this.loadSeq) return;
-      if (execRes.ok) {
-        this.executions = execRes.data.executions;
-        this.renderExecutions();
+      if (!settingsRes.ok || !settingsRes.data?.availability) {
+        this.error = settingsRes.ok
+          ? this.opts.i18n.t("ai.settings.disabledNotice")
+          : translateApiError(this.opts.i18n, settingsRes.messageKey);
+        this.renderState();
+        return;
+      }
+      this.data = settingsRes.data;
+      if (settingsRes.data.settings) {
+        this.draft = draftFromSettings(settingsRes.data.settings);
+      }
+      // Render settings form immediately without waiting for execution history.
+      this.renderState();
+      if (this.data.isAdminView) {
+        const execRes = await listAiExecutions(this.opts.workspaceId, 20);
+        if (this.disposed || seq !== this.loadSeq) return;
+        if (execRes.ok) {
+          this.executions = execRes.data.executions;
+          this.renderExecutions();
+        }
+      }
+    } finally {
+      if (seq === this.loadSeq) {
+        this.loading = false;
       }
     }
   }

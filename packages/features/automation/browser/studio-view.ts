@@ -1224,7 +1224,7 @@ export function createAutomationStudioView(
   }
 
   async function runCheckGrants(): Promise<void> {
-    if (busy || !studioOptions?.manage) return;
+    if (busy || aiRuleGenerating || !studioOptions?.manage) return;
     const built = buildDefinition();
     if (!built.ok) {
       alertMessage = built.message;
@@ -1384,7 +1384,7 @@ export function createAutomationStudioView(
   }
 
   async function runStop(): Promise<void> {
-    if (busy || !studioOptions?.manage || selectedRevision === 0) return;
+    if (busy || aiRuleGenerating || !studioOptions?.manage || selectedRevision === 0) return;
     const trimmedRule = ruleName.trim();
     if (!trimmedRule) return;
     busy = true;
@@ -1423,7 +1423,7 @@ export function createAutomationStudioView(
   }
 
   async function runResume(): Promise<void> {
-    if (busy || !studioOptions?.manage || selectedRevision === 0 || selectedEnabled) return;
+    if (busy || aiRuleGenerating || !studioOptions?.manage || selectedRevision === 0 || selectedEnabled) return;
     const trimmedRule = ruleName.trim();
     if (!trimmedRule) return;
     busy = true;
@@ -4722,7 +4722,7 @@ export function createAutomationStudioView(
         {
           class: "prood-btn prood-btn-secondary",
           "data-testid": "automation-btn-check-grants",
-          disabled: busy,
+          disabled: busy || aiRuleGenerating,
         },
         t("automation.btn.checkGrants"),
       );
@@ -4753,7 +4753,7 @@ export function createAutomationStudioView(
             "data-testid": "automation-btn-stop",
             id: "auto-stop",
             hidden: !selectedEnabled,
-            disabled: busy,
+            disabled: busy || aiRuleGenerating,
           },
           t("automation.btn.stop"),
         );
@@ -4768,7 +4768,7 @@ export function createAutomationStudioView(
           {
             class: "prood-btn prood-btn-secondary",
             "data-testid": "automation-btn-resume",
-            disabled: busy,
+            disabled: busy || aiRuleGenerating,
           },
           t("automation.btn.resume"),
         );
