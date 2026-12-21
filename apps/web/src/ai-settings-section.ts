@@ -96,10 +96,14 @@ class AiSettingsController {
   readonly element: HTMLElement;
   private readonly headingHost: HTMLElement;
   private readonly body: HTMLElement;
+  private readonly usageHost: HTMLElement;
   private readonly executionsHost: HTMLElement;
   private opts: AiSettingsSectionOptions;
   private renderedLocale: string;
   private loadSeq = 0;
+  private monitoringSeq = 0;
+  private lastMonitoringAt = 0;
+  private disposed = false;
   private saving = false;
   private notice = "";
   private error = "";
@@ -116,6 +120,7 @@ class AiSettingsController {
     });
     this.headingHost = el("div");
     this.body = el("div", { cls: "prood-stack" });
+    this.usageHost = el("div", { cls: "prood-stack" });
     this.executionsHost = el("div", { cls: "prood-stack" });
     this.element.append(this.headingHost, this.body);
     this.renderHeading();
@@ -134,7 +139,9 @@ class AiSettingsController {
   }
 
   dispose(): void {
+    this.disposed = true;
     this.loadSeq += 1;
+    this.monitoringSeq += 1;
   }
 
   sync(opts: AiSettingsSectionOptions): void {
@@ -144,6 +151,65 @@ class AiSettingsController {
       this.renderedLocale = nextLocale;
       this.renderHeading();
       this.renderState();
+    }
+    if (this.data && !this.saving && Date.now() - this.lastMonitoringAt > 1_000) {
+      void this.refreshMonitoring();
+    }
+  }
+
+  private renderUsage(): void {
+    const { t } = this.opts.i18n;
+    const usage = this.data?.usage;
+    if (!usage) {
+      this.usageHost.replaceChildren();
+      return;
+    }
+    this.usageHost.replaceChildren(
+      el("h3", { cls: "prood-view-subtitle", text: t("ai.settings.usageTitle") }),
+      el(
+        "div",
+        { cls: "prood-ai-usage-grid", attrs: { "data-ai-usage-summary": true } },
+        el(
+          "div",
+          { cls: "prood-ai-usage-card" },
+          el("span", { cls: "prood-count", text: t("ai.settings.usageExecutions") }),
+          el("span", { cls: "prood-ai-usage-value", text: String(usage.executionCount) }),
+        ),
+        el(
+          "div",
+          { cls: "prood-ai-usage-card" },
+          el("span", { cls: "prood-count", text: t("ai.settings.usageTokens") }),
+          el("span", { cls: "prood-ai-usage-value", text: usage.totalTokens.toLocaleString() }),
+        ),
+        el(
+          "div",
+          { cls: "prood-ai-usage-card" },
+          el("span", { cls: "prood-count", text: t("ai.settings.usageCost") }),
+          el("span", {
+            cls: "prood-ai-usage-value",
+            text: formatUsdFromMicros(usage.estimatedCostMicros),
+          }),
+        ),
+      ),
+    );
+  }
+
+  private async refreshMonitoring(): Promise<void> {
+    if (this.disposed || !this.data?.isAdminView) return;
+    const seq = ++this.monitoringSeq;
+    this.lastMonitoringAt = Date.now();
+    const [settingsRes, execRes] = await Promise.all([
+      getWorkspaceAiSettings(this.opts.workspaceId),
+      listAiExecutions(this.opts.workspaceId, 20),
+    ]);
+    if (this.disposed || seq !== this.monitoringSeq) return;
+    if (settingsRes.ok && settingsRes.data?.usage && this.data) {
+      this.data = { ...this.data, usage: settingsRes.data.usage };
+      this.renderUsage();
+    }
+    if (execRes.ok) {
+      this.executions = execRes.data.executions;
+      this.renderExecutions();
     }
   }
 
@@ -609,47 +675,17 @@ class AiSettingsController {
     );
 
     this.body.append(form);
-
-    if (this.data.usage) {
-      const usage = this.data.usage;
-      this.body.append(
-        el("h3", { cls: "prood-view-subtitle", text: t("ai.settings.usageTitle") }),
-        el(
-          "div",
-          { cls: "prood-ai-usage-grid", attrs: { "data-ai-usage-summary": true } },
-          el(
-            "div",
-            { cls: "prood-ai-usage-card" },
-            el("span", { cls: "prood-count", text: t("ai.settings.usageExecutions") }),
-            el("span", { cls: "prood-ai-usage-value", text: String(usage.executionCount) }),
-          ),
-          el(
-            "div",
-            { cls: "prood-ai-usage-card" },
-            el("span", { cls: "prood-count", text: t("ai.settings.usageTokens") }),
-            el("span", { cls: "prood-ai-usage-value", text: usage.totalTokens.toLocaleString() }),
-          ),
-          el(
-            "div",
-            { cls: "prood-ai-usage-card" },
-            el("span", { cls: "prood-count", text: t("ai.settings.usageCost") }),
-            el("span", {
-              cls: "prood-ai-usage-value",
-              text: formatUsdFromMicros(usage.estimatedCostMicros),
-            }),
-          ),
-        ),
-      );
-    }
-
+    this.renderUsage();
+    this.body.append(this.usageHost);
     this.renderExecutions();
     this.body.append(this.executionsHost);
   }
 
   private async load(): Promise<void> {
     const seq = ++this.loadSeq;
+    this.lastMonitoringAt = Date.now();
     const settingsRes = await getWorkspaceAiSettings(this.opts.workspaceId);
-    if (seq !== this.loadSeq) return;
+    if (this.disposed || seq !== this.loadSeq) return;
     if (!settingsRes.ok || !settingsRes.data?.availability) {
       this.error = settingsRes.ok
         ? this.opts.i18n.t("ai.settings.disabledNotice")
@@ -665,7 +701,7 @@ class AiSettingsController {
     this.renderState();
     if (this.data.isAdminView) {
       const execRes = await listAiExecutions(this.opts.workspaceId, 20);
-      if (seq !== this.loadSeq) return;
+      if (this.disposed || seq !== this.loadSeq) return;
       if (execRes.ok) {
         this.executions = execRes.data.executions;
         this.renderExecutions();

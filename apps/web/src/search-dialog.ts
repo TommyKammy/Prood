@@ -469,6 +469,7 @@ export class SearchPaletteController {
       input.onchange = () => {
         if (input === this.project) {
           this.scopeCheckbox.checked = false;
+          this.resetAiAssist();
           members(commonAssignee());
           this.loadSearchFields();
         }
@@ -508,6 +509,7 @@ export class SearchPaletteController {
     this.loadSearchFields();
     this.scopeCheckbox.onchange = () => {
       this.project.value = this.scopeCheckbox.checked ? this.callbacks.getContext().activeProjectId ?? "" : "";
+      this.resetAiAssist();
       members(commonAssignee());
       this.loadSearchFields();
       void this.executeSearch();
@@ -1036,13 +1038,14 @@ export class SearchPaletteController {
     const latestProjectId = this.scopeCheckbox.checked
       ? latestCtx.activeProjectId
       : ((this.project.value || null) as ProjectId | null);
+    if (seq !== this.aiSeq) return;
     if (
-      seq !== this.aiSeq ||
       !this.element.open ||
       latestCtx.workspaceId !== startWorkspaceId ||
       this.searchInput.value.trim() !== query ||
       latestProjectId !== scopedProjectId
     ) {
+      this.resetAiAssist();
       return;
     }
     this.aiLoading = false;

@@ -979,6 +979,21 @@ describe("Phase 27: UX-199 Search Palette AI Assist", () => {
 
     expect(palette.element.querySelector("[data-search-ai-answer]")).toBeNull();
     expect(palette.element.textContent).not.toContain("STALE ATLAS ANSWER");
+
+    // Changing project scope while Ask AI is pending resets aiLoading and re-enables trigger.
+    input.value = "Atlas";
+    const trigger = palette.element.querySelector<HTMLButtonElement>("[data-search-ai-trigger]")!;
+    trigger.click();
+    expect(trigger.disabled).toBe(true);
+    const projectSelect = palette.element.querySelector<HTMLSelectElement>("[data-search-project]")!;
+    projectSelect.value = PRJ_A;
+    projectSelect.dispatchEvent(new window!.Event("change"));
+    expect(trigger.disabled).toBe(false);
+    deferred.resolve?.(
+      new Response(JSON.stringify({}), { status: 201, headers: { "content-type": "application/json" } }),
+    );
+    await flush();
+    expect(trigger.disabled).toBe(false);
   });
 });
 

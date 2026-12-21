@@ -1379,6 +1379,13 @@ export class ShellWorkspaceRuntime {
                 }
               },
               onAiAvailabilityChanged: (availability) => {
+                if (
+                  !this.activeWorkspaceId ||
+                  this.activeWorkspaceId !== availability.workspaceId ||
+                  this.host.sessionProfile?.user.id !== user.id
+                ) {
+                  return;
+                }
                 this.aiAvailability = availability;
                 this.syncAiAvailabilityTargets();
                 if (this.activeView !== "settings") {
