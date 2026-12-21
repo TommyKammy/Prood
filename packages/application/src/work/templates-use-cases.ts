@@ -87,6 +87,7 @@ import {
   resolveTaskEffectiveProject,
   toTaskDto,
 } from "../work-helpers.js";
+import { defaultProjectStatusSeeds } from "./projects-use-cases.js";
 import {
   fail,
   IdempotencyRaceRollbackError,
@@ -2400,11 +2401,7 @@ export function createTemplateUseCases(
             const statusSpecs =
               payload.statuses.length > 0
                 ? payload.statuses
-                : [
-                    { name: "To Do", category: "todo" as const },
-                    { name: "In Progress", category: "in_progress" as const },
-                    { name: "Done", category: "done" as const },
-                  ];
+                : defaultProjectStatusSeeds();
             const createdStatuses: ProjectStatusRecord[] = [];
             const statusIdByKey = new Map<string, StatusId>();
             for (let i = 0; i < statusSpecs.length; i += 1) {

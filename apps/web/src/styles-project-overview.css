@@ -422,6 +422,24 @@
   flex-shrink: 0;
 }
 
+.prood-overview-avatar:not([class*="prood-avatar-tone--"]) {
+  background: var(--prood-proj-slate, #475569);
+}
+
+.prood-overview-date-range {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem;
+  font-size: 0.84rem;
+  color: var(--prood-fg);
+}
+
+.prood-date-token {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
 .prood-overview-member-info {
   display: flex;
   flex-direction: column;
@@ -480,7 +498,7 @@
   overflow-wrap: anywhere;
 }
 
-.prood-overview-portfolio-dot {
+.prood-overview-portfolio-dot.prood-project-color-dot {
   display: inline-block;
   width: 0.6rem;
   height: 0.6rem;

@@ -913,6 +913,7 @@ describe(`Stage 5C PR 43 (5C-02) Enterprise IdP & MCP External Token Verificatio
       localPasswordLoginEnabled: true,
       oidcLoginPath: null,
       breakGlassEnabled: false,
+      bootstrapRequired: true,
     });
 
     const asMetaRes = await fetch(
@@ -978,6 +979,7 @@ describe(`Stage 5C PR 43 (5C-02) Enterprise IdP & MCP External Token Verificatio
       localPasswordLoginEnabled: false,
       oidcLoginPath: "/api/auth/enterprise/login",
       breakGlassEnabled: false,
+      bootstrapRequired: false,
     });
 
     // Protected resource metadata points to external AS & advertises MCP scopes; local AS metadata is disabled

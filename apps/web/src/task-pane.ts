@@ -2103,21 +2103,34 @@ export class TaskPaneController {
           dated:task.loggedHours ?? 0,unknown:Math.round((task.actualHours-(task.loggedHours ?? 0))*100)/100,
         })})) : null,
       this.renderMemberships(task),
-      fieldGroup("prood-task-pane-description", this.t("taskPane.description"), description, "prood-field prood-pane-description"),
+      (() => {
+        const descGroup = fieldGroup(
+          "prood-task-pane-description",
+          this.t("taskPane.description"),
+          description,
+          "prood-field prood-pane-description",
+        );
+        const syncDescEmpty = () => {
+          descGroup.dataset.paneDescEmpty = String(description.value.trim() === "");
+        };
+        syncDescEmpty();
+        description.addEventListener("input", syncDescEmpty);
+        return descGroup;
+      })(),
       typeof location !== "undefined" && task.description?.startsWith(location.origin + "/?workspace=") ?
         el("a", { text: this.t("personal.source"), attrs: {
           href: task.description, target: "_blank", rel: "noopener noreferrer", "data-task-source": true,
         } }) : null,
       el(
-        "section",
-        { cls: "prood-task-pane-section", attrs: { "data-subtask-drop": subtaskForm ? task.id : undefined } },
-        el("h2", { cls: "prood-view-subtitle", text: this.t("taskPane.subtasks") }),
-        subtaskList,
-        subtaskForm,
-      ),
-      el(
         "div",
         { cls: "prood-pane-extras" },
+        el(
+          "section",
+          { cls: "prood-task-pane-section", attrs: { "data-subtask-drop": subtaskForm ? task.id : undefined } },
+          el("h2", { cls: "prood-view-subtitle", text: this.t("taskPane.subtasks") }),
+          subtaskList,
+          subtaskForm,
+        ),
         el(
           "section",
           { cls: "prood-task-pane-section" },

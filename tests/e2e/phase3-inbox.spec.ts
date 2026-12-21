@@ -88,6 +88,7 @@ test("Inbox preserves unread state across archive, reload and restore and synchr
 
     await toggleSidebarTheme(page);
     await page.locator('[data-nav-view="settings"]').click();
+    await page.locator('[data-settings-category="profile"]').click();
     await page.locator("[data-locale-toggle]").click();
     await expect(page.locator("html")).toHaveAttribute("lang", "ja");
     await page.setViewportSize({ width: 375, height: 730 });

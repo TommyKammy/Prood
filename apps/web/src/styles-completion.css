@@ -139,6 +139,9 @@ button.prood-check[aria-busy=true]:enabled::after { opacity: 0; }
   .prood-view-tabs[data-project-view-tabs] { margin-block-end: .35rem; padding-block-end: .25rem; gap: .25rem; }
   .prood-view-tabs .prood-view-tab { padding-inline: .4rem; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
   .prood-view-tabs .prood-view-tab-icon { display: none; }
+  .prood-view-tabs .prood-tab-more-full { display: none; }
+  .prood-view-tabs .prood-tab-more-compact { display: inline; }
+  .prood-view-tabs .prood-tab-scroll-btn { inline-size: 22px; block-size: 36px; }
   .prood-list-panel .prood-list-toolbar [data-list-tool] > span,
   .prood-list-panel [data-list-add] > span { display: none; }
   .prood-list-panel .prood-list-toolbar .prood-list-tool { min-width: 44px; min-height: 44px; padding: .25rem; }
@@ -182,7 +185,7 @@ button.prood-check[aria-busy=true]:enabled::after { opacity: 0; }
   .prood-list-panel .prood-list-title-line [data-inline-edit-title] { white-space: normal; overflow-wrap: anywhere; text-align: start; height: auto; }
   .prood-list-panel [data-task-row] .prood-list-title-line .prood-row-actions { opacity: 1; }
   .prood-list-panel [data-task-row] :is([data-list-row-actions], [data-inline-edit-title]) { min-height: 44px; }
-  .prood-list-panel [data-task-row] [data-list-row-actions] { min-width: 44px; }
+  .prood-list-panel [data-task-row] :is([data-list-row-actions], .prood-list-open) { min-width: 44px; min-height: 44px; }
   .prood-list-panel [data-task-row] .prood-leading-controls:not(:has([data-subtask-toggle])) { grid-template-columns: 1.5rem 0 44px; }
 }
 @media (prefers-reduced-motion: reduce) {

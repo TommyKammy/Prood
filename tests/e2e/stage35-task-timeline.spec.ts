@@ -456,6 +456,7 @@ test("Stage 3.5 — TaskPane <timeline-kit>: strict CSP, permissions, edit/delet
 
     // 9. Switch to Japanese locale via Settings while TaskPane stays preserved and verify live `dictionary: ja` re-render!
     await pageA.locator('[data-nav-view="settings"]').click();
+    await pageA.locator('[data-settings-category="profile"]').click();
     await pageA.locator("[data-locale-toggle]").click();
     await pageA.locator('[data-nav-view="list"]').click();
     await expect(timelineA.locator("[part~='list']")).toContainText(

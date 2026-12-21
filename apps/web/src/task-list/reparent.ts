@@ -189,7 +189,17 @@ export function createReparentControls(
       on: { toggle: () => {
         if (!menu.matches(":popover-open")) menu.remove();
       } },
-    }, toggleSelection ? action : null, toggleSelection && container.querySelector(`[data-inline-add-subtask="${task.id}"]`) ? el("button", {
+    }, toggleSelection ? el("button", {
+      cls: "prood-popover-item",
+      attrs: { role: "menuitem", "data-list-edit-title": task.id },
+      text: t("list.editTitle"),
+      on: { click: () => {
+        menu.remove();
+        container.querySelector<HTMLElement>(`[data-inline-edit-title="${task.id}"]`)?.dispatchEvent(
+          new CustomEvent("prood-edit-title"),
+        );
+      } },
+    }) : null, toggleSelection ? action : null, toggleSelection && container.querySelector(`[data-inline-add-subtask="${task.id}"]`) ? el("button", {
       cls: "prood-popover-item", attrs: { role: "menuitem", "data-list-add-child": true },
       text: t("taskPane.addSubtask"), on: { click: () => {
         menu.remove();

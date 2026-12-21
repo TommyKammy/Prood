@@ -93,7 +93,6 @@ export function renderSidebarFooter(opts: ProjectSidebarOptions): HTMLElement | 
       t("sidebar.inviteMember"),
     ),
     opts.onSelectView && navigation("audit"),
-    opts.themeToggle,
     opts.localeToggle,
     opts.onSignOut && el(
       "button",
@@ -113,11 +112,12 @@ export function renderSidebarFooter(opts: ProjectSidebarOptions): HTMLElement | 
   return el(
     "div",
     { cls: "prood-sidebar-footer", attrs: { "data-sidebar-footer": true } },
-    opts.onSelectView && el(
+    (opts.onSelectView || opts.themeToggle) && el(
       "nav",
       { cls: "prood-sidebar-utility-nav", attrs: { "aria-label": t("sidebar.utilities") } },
-      navigation("trash"),
-      navigation("settings"),
+      opts.onSelectView && navigation("trash"),
+      opts.onSelectView && navigation("settings"),
+      opts.themeToggle,
     ),
     trigger,
     menu,

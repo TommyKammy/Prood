@@ -961,20 +961,80 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     });
     function showTitle() {
       titleText.title = currentTitle;
-      titleText.replaceChildren(canWrite ? el("button", {
-        cls: "prood-list-edit-value",
-        text: currentTitle,
-        attrs: {
-          "data-inline-edit-title": task.id,
-          "aria-label": t("list.editTitle") + ": " + currentTitle,
-        },
-        on: { click: event => {
-          const caret = titleCaret(event as MouseEvent);
-          clearEditModes(state);
-          state.editingTitleTaskId = task.id;
-          editTitle(caret);
-        } },
-      }) : currentTitle);
+      const openOrEditLabel = opts.onSelectTask
+        ? t("aria.taskRow", { title: currentTitle })
+        : currentTitle;
+      const cancelPendingOpen = () => {
+        if (state.pendingOpenTimer !== null) {
+          clearTimeout(state.pendingOpenTimer);
+          state.pendingOpenTimer = null;
+        }
+      };
+      const startEdit = (caret?: number) => {
+        state.lastTitleClick = null;
+        cancelPendingOpen();
+        if (!canWrite) return;
+        clearEditModes(state);
+        state.editingTitleTaskId = task.id;
+        editTitle(caret);
+      };
+      titleText.replaceChildren(
+        canWrite || opts.onSelectTask
+          ? el("button", {
+              type: "button",
+              cls: "prood-list-edit-value",
+              text: currentTitle,
+              attrs: {
+                "data-inline-edit-title": task.id,
+                "aria-label": openOrEditLabel,
+                title: currentTitle,
+              },
+              on: {
+                click: (event) => {
+                  const mouse = event as MouseEvent;
+                  if (!opts.onSelectTask) return;
+                  if (!canWrite || mouse.detail === 0) {
+                    state.lastTitleClick = null;
+                    cancelPendingOpen();
+                    opts.onSelectTask(task.id);
+                    return;
+                  }
+                  if (mouse.detail >= 2) {
+                    state.lastTitleClick = null;
+                    cancelPendingOpen();
+                    return;
+                  }
+                  const now = Date.now();
+                  if (
+                    state.lastTitleClick &&
+                    state.lastTitleClick.taskId === task.id &&
+                    now - state.lastTitleClick.at <= 500
+                  ) {
+                    startEdit(titleCaret(mouse));
+                    return;
+                  }
+                  cancelPendingOpen();
+                  state.lastTitleClick = { taskId: task.id, at: now };
+                  const openTask = opts.onSelectTask;
+                  state.pendingOpenTimer = setTimeout(() => {
+                    state.pendingOpenTimer = null;
+                    if (titleText.isConnected && isListStateCurrent(state)) {
+                      openTask(task.id);
+                    }
+                  }, 220);
+                },
+                dblclick: (event) => {
+                  if (!canWrite) return;
+                  event.stopPropagation();
+                  if (state.editingTitleTaskId === task.id) return;
+                  const caret = titleCaret(event as MouseEvent);
+                  startEdit(caret);
+                },
+                "prood-edit-title": () => startEdit(),
+              },
+            })
+          : currentTitle,
+      );
     }
     function editTitle(caret?: number) {
       const input = el("input", {
@@ -1554,7 +1614,13 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     const openTask = opts.onSelectTask ? el("button", {
       cls: "prood-icon-btn prood-list-open",
       attrs: { "data-list-open-task": task.id, "aria-label": t("aria.taskRow", { title: task.title }), title: t("aria.taskRow", { title: task.title }) },
-      on: { click: () => opts.onSelectTask?.(task.id) },
+      on: { click: () => {
+        if (state.pendingOpenTimer !== null) {
+          clearTimeout(state.pendingOpenTimer);
+          state.pendingOpenTimer = null;
+        }
+        opts.onSelectTask?.(task.id);
+      } },
     }) : null;
     addSubtaskBtn?.classList.add("prood-list-subtask-add");
     titleLine.append(el("span", { cls: "prood-row-actions" },

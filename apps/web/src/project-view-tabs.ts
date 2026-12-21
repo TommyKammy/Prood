@@ -150,6 +150,133 @@ function tabButton(
   );
 }
 
+export interface TabItemBounds {
+  key: string;
+  left: number;
+  right: number;
+}
+
+/**
+ * Computes which tab keys are partially or fully clipped outside the visible
+ * horizontal bounds of the tab list container (allowing a 2px subpixel tolerance).
+ */
+export function computeOverflowTabs(
+  listRect: { left: number; right: number },
+  items: readonly TabItemBounds[],
+): string[] {
+  if (listRect.right <= listRect.left) return [];
+  const clipped: string[] = [];
+  for (const item of items) {
+    if (item.left < listRect.left - 2 || item.right > listRect.right + 2) {
+      clipped.push(item.key);
+    }
+  }
+  return clipped;
+}
+
+function attachTabOverflowSync(
+  scroller: HTMLElement,
+  list: HTMLElement,
+  controls: HTMLElement,
+  prevBtn: HTMLButtonElement,
+  nextBtn: HTMLButtonElement,
+  setOverflow: (clippedKeys: readonly string[]) => void,
+): void {
+  if (typeof document === "undefined") return;
+  let observer: ResizeObserver | null = null;
+  let initializedActive = false;
+  let wasConnected = scroller.isConnected;
+
+  const update = () => {
+    if (scroller.isConnected) {
+      wasConnected = true;
+    } else if (wasConnected) {
+      observer?.disconnect();
+      observer = null;
+      return;
+    } else {
+      return;
+    }
+    const clientWidth = list.clientWidth;
+    const scrollWidth = list.scrollWidth;
+    if (clientWidth <= 0) return;
+
+    const isRtl =
+      typeof getComputedStyle === "function" &&
+      getComputedStyle(list).direction === "rtl";
+    const maxScroll = Math.max(0, scrollWidth - clientWidth);
+    const offset = isRtl ? Math.abs(list.scrollLeft) : list.scrollLeft;
+    const hasLeading = offset > 2;
+    const hasTrailing = offset < maxScroll - 2;
+    const canScrollLeft = isRtl ? hasTrailing : hasLeading;
+    const canScrollRight = isRtl ? hasLeading : hasTrailing;
+    const hasAnyOverflow = canScrollLeft || canScrollRight;
+    scroller.dataset.overflowLeft = String(canScrollLeft);
+    scroller.dataset.overflowRight = String(canScrollRight);
+    controls.hidden = !hasAnyOverflow;
+    prevBtn.hidden = !hasAnyOverflow;
+    nextBtn.hidden = !hasAnyOverflow;
+    prevBtn.disabled = !canScrollLeft;
+    nextBtn.disabled = !canScrollRight;
+
+    const listRect = list.getBoundingClientRect();
+    const items: TabItemBounds[] = [];
+    for (const itemEl of list.querySelectorAll<HTMLElement>("[data-tab-key]")) {
+      const key = itemEl.dataset.tabKey;
+      if (!key) continue;
+      const rect = itemEl.getBoundingClientRect();
+      items.push({ key, left: rect.left, right: rect.right });
+    }
+    setOverflow(computeOverflowTabs({ left: listRect.left, right: listRect.right }, items));
+  };
+
+  const scrollStep = (dir: -1 | 1) => {
+    const delta = dir * Math.max(120, Math.round(list.clientWidth * 0.7));
+    if (typeof list.scrollBy === "function") {
+      list.scrollBy({ left: delta, behavior: "smooth" });
+    } else {
+      list.scrollLeft += delta;
+    }
+  };
+  prevBtn.addEventListener("click", () => scrollStep(-1));
+  nextBtn.addEventListener("click", () => scrollStep(1));
+  list.addEventListener("scroll", update, { passive: true });
+
+  const scheduleInitial = () => {
+    if (!scroller.isConnected) {
+      if (wasConnected) {
+        observer?.disconnect();
+        observer = null;
+      }
+      return;
+    }
+    wasConnected = true;
+    if (!initializedActive) {
+      initializedActive = true;
+      const activeBtn = list.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+      if (activeBtn && list.clientWidth > 0 && list.scrollWidth > list.clientWidth + 2) {
+        const listRect = list.getBoundingClientRect();
+        const activeRect = activeBtn.getBoundingClientRect();
+        if (activeRect.left < listRect.left - 2 || activeRect.right > listRect.right + 2) {
+          activeBtn.scrollIntoView?.({ inline: "nearest", block: "nearest" });
+        }
+      }
+    }
+    update();
+  };
+
+  if (typeof ResizeObserver !== "undefined") {
+    observer = new ResizeObserver(() => update());
+    observer.observe(scroller);
+    observer.observe(list);
+  }
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(scheduleInitial);
+  } else {
+    queueMicrotask(scheduleInitial);
+  }
+}
+
 /**
  * Renders the project view tab bar. Loaded only after authentication so none
  * of this markup or copy enters the eager shell critical path.
@@ -299,9 +426,52 @@ export function renderProjectViewTabs(
 
   }
 
-  bar.prepend(list);
+  const prevBtn = el("button", {
+    type: "button",
+    cls: "prood-tab-scroll-btn is-prev",
+    attrs: {
+      "data-tab-scroll": "prev",
+      tabindex: "-1",
+      "aria-label": t("viewTabs.scrollLeft"),
+      title: t("viewTabs.scrollLeft"),
+      hidden: true,
+      disabled: true,
+    },
+    text: "‹",
+  });
+  const nextBtn = el("button", {
+    type: "button",
+    cls: "prood-tab-scroll-btn is-next",
+    attrs: {
+      "data-tab-scroll": "next",
+      tabindex: "-1",
+      "aria-label": t("viewTabs.scrollRight"),
+      title: t("viewTabs.scrollRight"),
+      hidden: true,
+      disabled: true,
+    },
+    text: "›",
+  });
+  const fadeBox = el("div", { cls: "prood-view-tab-fade-box" }, list);
+  const scrollControls = el(
+    "div",
+    { cls: "prood-tab-scroll-controls", attrs: { hidden: true } },
+    prevBtn,
+    nextBtn,
+  );
+  const scroller = el(
+    "div",
+    {
+      cls: "prood-view-tab-scroller",
+      attrs: { "data-overflow-left": "false", "data-overflow-right": "false" },
+    },
+    fadeBox,
+    scrollControls,
+  );
+  bar.prepend(scroller);
   const more = tabOverflow(opts, layout, rows, bar);
-  bar.append(more);
+  bar.append(more.trigger);
+  attachTabOverflowSync(scroller, list, scrollControls, prevBtn, nextBtn, more.setOverflow);
   if (opts.notice) bar.append(el("span", {
     cls: "prood-tab-notice", attrs: { role: "status" }, text: opts.notice,
   }));
@@ -320,7 +490,7 @@ export function renderProjectViewTabs(
       text: opts.formOpen ? "×" : "+",
       on: { click: opts.onToggleForm },
     });
-    bar.insertBefore(addButton, more);
+    bar.insertBefore(addButton, more.trigger);
 
     if (opts.formOpen) {
       const submitButton = el("button", {

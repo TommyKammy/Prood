@@ -330,5 +330,113 @@ export function renderTimelineTools(
   });
   options.panel.append(tz);
   paintToolbarLegend(tools.color);
+  if (opts.onOpenShortcuts) {
+    right.append(el("button", {
+      type: "button",
+      cls: "prood-list-tool prood-shortcuts-btn",
+      attrs: {
+        "data-shortcuts-trigger": true,
+        "aria-label": t("shortcuts.open"),
+        title: t("shortcuts.open"),
+      },
+      text: "?",
+      on: { click: () => opts.onOpenShortcuts?.() },
+    }));
+  }
   host.append(cfToolbarLegend);
+}
+
+export function renderCalendarTools(
+  host: HTMLElement,
+  opts: ScheduleViewOptions,
+  signal: AbortSignal,
+): void {
+  const { t } = opts.i18n;
+  let opened: { button: HTMLButtonElement; panel: HTMLElement } | undefined;
+  function close(restore = false) {
+    if (!opened) return;
+    opened.button.setAttribute("aria-expanded", "false");
+    opened.panel.hidden = true;
+    if (restore) opened.button.focus();
+    opened = undefined;
+  }
+
+  if (opts.onFiltersChange) {
+    const filters = {
+      ...opts,
+      onFiltersChange: (next: NonNullable<ScheduleViewOptions["filters"]>) => {
+        close(true);
+        opts.onFiltersChange?.(next);
+      },
+      onResetFilters: () => {
+        close(true);
+        opts.onResetFilters?.();
+      },
+    };
+    const chips = renderActiveFilterChips({ ...filters, tasks: [...opts.tasks] });
+    const panel = el("div", {
+      cls: "prood-list-popover",
+      attrs: { "data-list-panel": "filter", hidden: true, "aria-label": t("list.tools.filters"), role: "group" },
+    });
+    const filterBtn = el("button", {
+      type: "button",
+      cls: "prood-list-tool",
+      attrs: { "data-calendar-tool": "filter", "aria-expanded": "false", title: t("list.tools.filters") },
+      on: {
+        click: () => {
+          const same = opened?.panel === panel;
+          close();
+          if (same) return;
+          panel.replaceChildren();
+          const bar = renderFilterBar(filters, "submit");
+          if (!chips) bar.querySelector("[data-task-filter-reset]")?.remove();
+          panel.append(renderQuickFilterPills(filters), ...(chips ? [chips] : []), bar);
+          panel.hidden = false;
+          filterBtn.setAttribute("aria-expanded", "true");
+          opened = { button: filterBtn, panel };
+          const focus = panel.querySelector<HTMLElement>("input:not([hidden]), select, button:not([hidden])");
+          focus?.focus({ preventScroll: true });
+        },
+      },
+    }, makeSvgIcon("M2 4h12M4 8h8M6 12h4"), el("span", { text: t("list.tools.filters") }));
+    if (chips) {
+      filterBtn.append(el("b", { text: String(chips.childElementCount) }));
+    }
+    const wrap = el("div", { cls: "prood-tool-wrap" }, filterBtn, panel);
+    host.append(wrap);
+    if (chips) {
+      host.append(el("button", {
+        type: "button",
+        cls: "prood-list-tool",
+        text: "×",
+        attrs: { "data-calendar-clear": true, title: t("filter.reset"), "aria-label": t("filter.reset") },
+        on: { click: filters.onResetFilters },
+      }));
+    }
+
+    document.addEventListener("pointerdown", (ev) => {
+      if (opened && !opened.button.parentElement?.contains(ev.target as Node)) close();
+    }, { signal, capture: true });
+    document.addEventListener("keydown", (ev) => {
+      if (opened && ev.key === "Escape" && !isImeComposing(ev)) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        close(true);
+      }
+    }, { signal, capture: true });
+  }
+
+  if (opts.onOpenShortcuts) {
+    host.append(el("button", {
+      type: "button",
+      cls: "prood-list-tool prood-shortcuts-btn",
+      attrs: {
+        "data-shortcuts-trigger": true,
+        "aria-label": t("shortcuts.open"),
+        title: t("shortcuts.open"),
+      },
+      text: "?",
+      on: { click: () => opts.onOpenShortcuts?.() },
+    }));
+  }
 }

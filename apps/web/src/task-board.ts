@@ -23,6 +23,7 @@ import { appendInlineAssigneeSelectOptions } from "./assignee-options.js";
 import type { I18nInstance, MessageKey } from "./i18n/messages.js";
 import { completionControl, completionMark, completionSummary, projectCompletion } from "./task-completion.js";
 import { canWriteProject } from "./project-permissions.js";
+import { holdRender } from "./render-session.js";
 import { isImeComposing } from "./ime.js";
 import {
   createProjectSection,
@@ -674,6 +675,113 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     );
   }
 
+  const openPopovers = new Set<HTMLElement>();
+  let releasePopoverHold: (() => void) | null = null;
+  function bindBoardPopover(
+    trigger: HTMLButtonElement,
+    menu: HTMLElement,
+  ): () => void {
+    const startHolding = () => {
+      openPopovers.add(menu);
+      const holdTarget = menu.closest<HTMLElement>("[data-board-project]") ?? boardEl ?? menu;
+      const release = holdRender(holdTarget, "menu");
+      if (release) releasePopoverHold = release;
+    };
+    const stopHolding = () => {
+      openPopovers.delete(menu);
+      if (openPopovers.size === 0) {
+        releasePopoverHold?.();
+        releasePopoverHold = null;
+      }
+    };
+    const close = () => {
+      if (typeof menu.hidePopover === "function" && menu.matches(":popover-open")) {
+        menu.hidePopover();
+      }
+      stopHolding();
+    };
+    const isMenuRole = menu.getAttribute("role") === "menu";
+    const menuItems = () =>
+      Array.from(
+        menu.querySelectorAll<HTMLElement>(
+          isMenuRole ? '[role="menuitem"]:not(:disabled)' : "button:not(:disabled), select:not(:disabled)",
+        ),
+      );
+    const open = () => {
+      if (typeof menu.showPopover !== "function") return;
+      if (menu.matches(":popover-open")) {
+        close();
+        return;
+      }
+      const rect = trigger.getBoundingClientRect();
+      menu.showPopover();
+      const vw = typeof innerWidth === "number" ? innerWidth : 1024;
+      const vh = typeof innerHeight === "number" ? innerHeight : 768;
+      menu.style.left =
+        Math.max(8, Math.min(rect.left, vw - menu.offsetWidth - 8)) + "px";
+      menu.style.top =
+        Math.max(8, Math.min(rect.bottom + 4, vh - menu.offsetHeight - 8)) + "px";
+      trigger.setAttribute("aria-expanded", "true");
+      menuItems()[0]?.focus({ preventScroll: true });
+    };
+    let dismissing = false;
+    trigger.addEventListener("pointerdown", () => {
+      dismissing = typeof menu.matches === "function" && menu.matches(":popover-open");
+    });
+    trigger.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (dismissing && event.detail) close();
+      else open();
+      dismissing = false;
+    });
+    menu.addEventListener("beforetoggle", (event) => {
+      const state = (event as ToggleEvent).newState;
+      const isOpen = state === "open";
+      trigger.setAttribute("aria-expanded", String(isOpen));
+      if (isOpen) {
+        startHolding();
+      } else {
+        stopHolding();
+      }
+    });
+    menu.addEventListener("click", (event) => event.stopPropagation());
+    menu.addEventListener("focusout", (event) => {
+      const next = (event as FocusEvent).relatedTarget;
+      if (next instanceof Node && (menu.contains(next) || trigger.contains(next))) return;
+      if (next && typeof menu.matches === "function" && menu.matches(":popover-open")) {
+        close();
+      }
+    });
+    menu.addEventListener("keydown", (event) => {
+      if (isImeComposing(event)) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+        trigger.focus();
+        return;
+      }
+      if (!isMenuRole) return;
+      const items = menuItems();
+      if (items.length === 0) return;
+      const idx = items.indexOf(document.activeElement as HTMLElement);
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        items[(idx + 1 + items.length) % items.length]?.focus({ preventScroll: true });
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        items[(idx - 1 + items.length) % items.length]?.focus({ preventScroll: true });
+      } else if (event.key === "Home") {
+        event.preventDefault();
+        items[0]?.focus({ preventScroll: true });
+      } else if (event.key === "End") {
+        event.preventDefault();
+        items[items.length - 1]?.focus({ preventScroll: true });
+      }
+    });
+    return close;
+  }
+
   function card(
     task: TaskDto,
     columnTasks: TaskDto[],
@@ -689,6 +797,161 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     const childMatches = children.get(task.id) ?? [];
     const copyTarget = `prood-board-id-${task.id}`;
     const isOverdueDue = !control.completed && Boolean(task.dueOn && task.dueOn < todayIso);
+    const cardMenuTrigger = el("button", {
+      type: "button",
+      cls: "prood-icon-btn prood-board-card-menu-btn",
+      attrs: {
+        "data-board-card-menu": task.id,
+        "aria-label": `${t("board.card.actionsMenu")} · ${task.title}`,
+        title: t("board.card.actionsMenu"),
+        "aria-haspopup": "true",
+        "aria-expanded": "false",
+      },
+      text: "⋯",
+    });
+    const cardMenuPanel = el(
+      "div",
+      {
+        cls: "prood-board-menu",
+        attrs: {
+          popover: "auto",
+          role: "group",
+          "data-board-card-menu-panel": task.id,
+          "aria-label": t("board.card.actionsMenu"),
+        },
+      },
+      el("span", { id: copyTarget, attrs: { hidden: true }, text: task.id }),
+      createCopyControl({
+        targetId: copyTarget,
+        buttonText: t("action.copyId"),
+        screenReaderSuffix: task.title,
+        copyKind: "id",
+      }),
+      canMove && !byCompletion
+        ? el(
+            "div",
+            { cls: "prood-board-menu-actions" },
+            el("div", { cls: "prood-board-menu-row" },
+              el("button", {
+                type: "button",
+                cls: "prood-btn-secondary prood-btn-compact",
+                attrs: {
+                  "data-board-move-up": task.id,
+                  "aria-label": t("board.card.moveUp"),
+                },
+                disabled: index <= 0 || (activeGroupBy === "section" && sectionsBlocked),
+                text: `↑ ${t("board.card.moveUp")}`,
+                on: {
+                  click: () => {
+                    closeCardMenu();
+                    moveWithinColumn(task, "up", groupSectionId, columnTasks);
+                  },
+                },
+              }),
+              el("button", {
+                type: "button",
+                cls: "prood-btn-secondary prood-btn-compact",
+                attrs: {
+                  "data-board-move-down": task.id,
+                  "aria-label": t("board.card.moveDown"),
+                },
+                disabled:
+                  index < 0 ||
+                  index >= columnTasks.length - 1 ||
+                  (activeGroupBy === "section" && sectionsBlocked),
+                text: `↓ ${t("board.card.moveDown")}`,
+                on: {
+                  click: () => {
+                    closeCardMenu();
+                    moveWithinColumn(task, "down", groupSectionId, columnTasks);
+                  },
+                },
+              }),
+            ),
+            el(
+              "label",
+              { cls: "prood-board-menu-field" },
+              el("span", { cls: "prood-label", text: t("board.card.moveStatus") }),
+              el(
+                "select",
+                {
+                  cls: "prood-select prood-select-compact",
+                  attrs: {
+                    "data-board-move-status": task.id,
+                    "aria-label": t("board.card.moveStatus"),
+                  },
+                  on: {
+                    change: (event) => {
+                      const value = (event.target as HTMLSelectElement).value;
+                      closeCardMenu();
+                      moveToStatus(
+                        task,
+                        value === "none" ? null : (value as StatusId),
+                        null,
+                      );
+                    },
+                  },
+                },
+                el("option", {
+                  val: "none",
+                  text: t("taskPane.statusNone"),
+                  selected: task.statusId === null,
+                }),
+                ...project.statuses.map((status) =>
+                  el("option", {
+                    val: status.id,
+                    text: status.name,
+                    selected: task.statusId === status.id,
+                  }),
+                ),
+              ),
+            ),
+            sections.length > 0
+              ? el(
+                  "label",
+                  { cls: "prood-board-menu-field" },
+                  el("span", { cls: "prood-label", text: t("board.card.moveSection") }),
+                  el(
+                    "select",
+                    {
+                      cls: "prood-select prood-select-compact",
+                      disabled: sectionsBlocked,
+                      attrs: {
+                        "data-board-move-section": task.id,
+                        "aria-label": t("board.card.moveSection"),
+                      },
+                      on: {
+                        change: (event) => {
+                          const value = (event.target as HTMLSelectElement).value;
+                          closeCardMenu();
+                          moveToSection(
+                            task,
+                            value === "none" ? null : (value as SectionId),
+                            null,
+                          );
+                        },
+                      },
+                    },
+                    el("option", {
+                      val: "none",
+                      text: opts.unsectioned?.name || t("sections.noSection"),
+                      selected: task.sectionId === null,
+                    }),
+                    ...sections.map((sec) =>
+                      el("option", {
+                        val: sec.id,
+                        text: sec.name,
+                        selected: task.sectionId === sec.id,
+                      }),
+                    ),
+                  ),
+                )
+              : null,
+          )
+        : null,
+    );
+    const closeCardMenu = bindBoardPopover(cardMenuTrigger, cardMenuPanel);
+
     const cardEl = el(
       "article",
       {
@@ -714,12 +977,18 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
           ? el("code", { cls: "prood-key-badge", text: task.issueKey })
           : null,
       ),
-      el("div", { cls: "prood-card-title-line" }, check, el("button", {
-        cls: "prood-board-card-title",
-        text: task.title,
-        attrs: { "data-board-open": task.id, "aria-label": t("board.card.open", { title: task.title }) },
-        on: { click: () => opts.onSelectTask(task.id) },
-      })),
+      el(
+        "div",
+        { cls: "prood-card-title-line" },
+        check,
+        el("button", {
+          cls: "prood-board-card-title",
+          text: task.title,
+          attrs: { "data-board-open": task.id, "aria-label": t("board.card.open", { title: task.title }) },
+          on: { click: () => opts.onSelectTask(task.id) },
+        }),
+        cardMenuTrigger,
+      ),
       !control.completed && task.progress > 0
         ? renderTaskProgressBar(task.progress, "prood-board-progress")
         : null,
@@ -738,13 +1007,6 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
               text: task.dueOn,
             })
           : null,
-        el("span", { id: copyTarget, attrs: { hidden: true }, text: task.id }),
-        createCopyControl({
-          targetId: copyTarget,
-          buttonText: t("action.copyId"),
-          screenReaderSuffix: task.title,
-          copyKind: "id",
-        }),
       ),
       childMatches.length > 0
         ? el("div", { cls: "prood-board-matches" },
@@ -760,106 +1022,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
             }, completionMark(completion(child).completed, t), child.title)),
           )
         : null,
-      canMove && !byCompletion
-        ? el(
-            "div",
-            { cls: "prood-board-card-actions" },
-            el("button", {
-              cls: "prood-btn-secondary prood-btn-compact",
-              attrs: {
-                "data-board-move-up": task.id,
-                "aria-label": t("board.card.moveUp"),
-              },
-              disabled: index <= 0 || (activeGroupBy === "section" && sectionsBlocked),
-              text: "↑",
-              on: {
-                click: () => moveWithinColumn(task, "up", groupSectionId, columnTasks),
-              },
-            }),
-            el("button", {
-              cls: "prood-btn-secondary prood-btn-compact",
-              attrs: {
-                "data-board-move-down": task.id,
-                "aria-label": t("board.card.moveDown"),
-              },
-              disabled:
-                index < 0 ||
-                index >= columnTasks.length - 1 ||
-                (activeGroupBy === "section" && sectionsBlocked),
-              text: "↓",
-              on: {
-                click: () => moveWithinColumn(task, "down", groupSectionId, columnTasks),
-              },
-            }),
-            el(
-              "select",
-              {
-                cls: "prood-select prood-select-compact",
-                attrs: {
-                  "data-board-move-status": task.id,
-                  "aria-label": t("board.card.moveStatus"),
-                },
-                on: {
-                  change: (event) => {
-                    const value = (event.target as HTMLSelectElement).value;
-                    moveToStatus(
-                      task,
-                      value === "none" ? null : (value as StatusId),
-                      null,
-                    );
-                  },
-                },
-              },
-              el("option", {
-                val: "none",
-                text: t("taskPane.statusNone"),
-                selected: task.statusId === null,
-              }),
-              ...project.statuses.map((status) =>
-                el("option", {
-                  val: status.id,
-                  text: status.name,
-                  selected: task.statusId === status.id,
-                }),
-              ),
-            ),
-            sections.length > 0
-              ? el(
-                  "select",
-                  {
-                    cls: "prood-select prood-select-compact",
-                    disabled: sectionsBlocked,
-                    attrs: {
-                      "data-board-move-section": task.id,
-                      "aria-label": t("board.card.moveSection"),
-                    },
-                    on: {
-                      change: (event) => {
-                        const value = (event.target as HTMLSelectElement).value;
-                        moveToSection(
-                          task,
-                          value === "none" ? null : (value as SectionId),
-                          null,
-                        );
-                      },
-                    },
-                  },
-                  el("option", {
-                    val: "none",
-                    text: opts.unsectioned?.name || t("sections.noSection"),
-                    selected: task.sectionId === null,
-                  }),
-                  ...sections.map((sec) =>
-                    el("option", {
-                      val: sec.id,
-                      text: sec.name,
-                      selected: task.sectionId === sec.id,
-                    }),
-                  ),
-                )
-              : null,
-          )
-        : null,
+      cardMenuPanel,
     );
 
     if (activeCardFields.length > 0) {
@@ -966,7 +1129,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     }
     cardEl.addEventListener("click", (event) => {
       const target = event.target as Element | null;
-      if (target?.closest("button, select, input, a")) return;
+      if (target?.closest("button, select, input, a, [data-board-card-menu-panel]")) return;
       opts.onSelectTask(task.id);
     });
     if (canMove && !byCompletion) {
@@ -1399,83 +1562,156 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
           headTitle = el("h2", { cls: "prood-view-subtitle", text: group.label });
         }
 
-        const secControls =
-          canWrite && !sectionsBlocked && sec && boardState.renamingSectionId !== sec.id
+        let secControls: HTMLElement | null = null;
+        if (canWrite && !sectionsBlocked && sec && boardState.renamingSectionId !== sec.id) {
+          const secMenuTrigger = el("button", {
+            type: "button",
+            cls: "prood-icon-btn prood-board-section-menu-btn",
+            attrs: {
+              "data-board-section-menu": sec.id,
+              "aria-label": `${t("board.column.actionsMenu")}: ${sec.name}`,
+              title: t("board.column.actionsMenu"),
+              "aria-haspopup": "menu",
+              "aria-expanded": "false",
+            },
+            text: "⋯",
+          });
+          const secMenuPanel = el(
+            "div",
+            {
+              cls: "prood-board-menu",
+              attrs: {
+                popover: "auto",
+                role: "menu",
+                "data-board-section-menu-panel": sec.id,
+                "aria-label": `${t("board.column.actionsMenu")}: ${sec.name}`,
+              },
+            },
+            el("button", {
+              type: "button",
+              cls: "prood-popover-item",
+              attrs: {
+                role: "menuitem",
+                "data-board-rename-section": sec.id,
+                "aria-label": `${t("board.column.rename")}: ${sec.name}`,
+              },
+              text: t("board.column.rename"),
+              on: {
+                click: () => {
+                  closeSecMenu();
+                  boardState.renamingSectionId = sec.id;
+                  boardState.confirmingDeleteSectionId = null;
+                  renderColumns();
+                },
+              },
+            }),
+            el("hr"),
+            el("button", {
+              type: "button",
+              cls: "prood-popover-item is-danger",
+              attrs: {
+                role: "menuitem",
+                "data-board-delete-section": sec.id,
+                "aria-label": `${t("board.column.delete")}: ${sec.name}`,
+              },
+              text: t("board.column.delete"),
+              on: {
+                click: () => {
+                  closeSecMenu();
+                  boardState.confirmingDeleteSectionId = sec.id;
+                  renderColumns();
+                  boardEl?.querySelector<HTMLButtonElement>(
+                    `[data-board-cancel-delete-section="${sec.id}"]`,
+                  )?.focus({ preventScroll: true });
+                },
+              },
+            }),
+          );
+          const closeSecMenu = bindBoardPopover(secMenuTrigger, secMenuPanel);
+          secControls = el(
+            "div",
+            { cls: "prood-board-section-actions" },
+            secMenuTrigger,
+            secMenuPanel,
+          );
+        }
+
+        const deleteConfirmBox =
+          canWrite && !sectionsBlocked && sec && boardState.confirmingDeleteSectionId === sec.id
             ? el(
                 "div",
-                { cls: "prood-board-section-actions" },
-                el("button", {
-                  type: "button",
-                  cls: "prood-icon-btn",
+                {
+                  cls: "prood-board-delete-confirm",
                   attrs: {
-                    "data-board-rename-section": sec.id,
-                    "aria-label": `${t("board.column.rename")}: ${sec.name}`,
-                    title: t("board.column.rename"),
+                    role: "alertdialog",
+                    "aria-labelledby": `prood-board-del-${sec.id}`,
+                    "data-board-delete-confirm-box": sec.id,
                   },
-                  text: "✎",
-                  on: {
-                    click: () => {
-                      boardState.renamingSectionId = sec.id;
-                      boardState.confirmingDeleteSectionId = null;
-                      renderColumns();
-                    },
-                  },
+                },
+                el("p", {
+                  id: `prood-board-del-${sec.id}`,
+                  cls: "prood-board-delete-confirm-text",
+                  text: filtered
+                    ? t("board.column.deleteImpactFiltered", { name: sec.name })
+                    : t("board.column.deleteImpact", {
+                        name: sec.name,
+                        count: (() => {
+                          const byId = new Map(opts.tasks.map((item) => [item.id, item]));
+                          for (const item of boardTasks) byId.set(item.id, item);
+                          let count = 0;
+                          for (const item of byId.values()) {
+                            if (
+                              item.sectionId === sec.id &&
+                              (item.projectId === project.id || item.projectId === null)
+                            ) {
+                              count += 1;
+                            }
+                          }
+                          return count;
+                        })(),
+                      }),
                 }),
-                boardState.confirmingDeleteSectionId === sec.id
-                  ? el(
-                      "span",
-                      { cls: "prood-board-section-actions" },
-                      el("button", {
-                        type: "button",
-                        cls: "prood-btn-danger prood-btn-compact",
-                        attrs: { "data-board-confirm-delete-section": sec.id },
-                        text: t("sections.confirmDelete"),
-                        on: {
-                          click: () => {
-                            boardState.confirmingDeleteSectionId = null;
-                            void runSectionAction(
-                              () =>
-                                deleteProjectSection(project.id, sec.id, {
-                                  expectedVersion: sec.version,
-                                }),
-                              () => {
-                                sections = sections.filter(
-                                  (item) => item.id !== sec.id,
-                                );
-                              },
+                el(
+                  "div",
+                  { cls: "prood-board-delete-confirm-actions" },
+                  el("button", {
+                    type: "button",
+                    cls: "prood-btn-danger prood-btn-compact",
+                    attrs: { "data-board-confirm-delete-section": sec.id },
+                    text: t("sections.confirmDelete"),
+                    on: {
+                      click: () => {
+                        boardState.confirmingDeleteSectionId = null;
+                        void runSectionAction(
+                          () =>
+                            deleteProjectSection(project.id, sec.id, {
+                              expectedVersion: sec.version,
+                            }),
+                          () => {
+                            sections = sections.filter(
+                              (item) => item.id !== sec.id,
                             );
                           },
-                        },
-                      }),
-                      el("button", {
-                        type: "button",
-                        cls: "prood-btn-secondary prood-btn-compact",
-                        attrs: { "data-board-cancel-delete-section": sec.id },
-                        text: t("action.cancel"),
-                        on: {
-                          click: () => {
-                            boardState.confirmingDeleteSectionId = null;
-                            renderColumns();
-                          },
-                        },
-                      }),
-                    )
-                  : el("button", {
-                      type: "button",
-                      cls: "prood-icon-btn prood-icon-btn-danger",
-                      attrs: {
-                        "data-board-delete-section": sec.id,
-                        "aria-label": `${t("board.column.delete")}: ${sec.name}`,
-                        title: t("board.column.delete"),
+                        );
                       },
-                      text: "×",
-                      on: {
-                        click: () => {
-                          boardState.confirmingDeleteSectionId = sec.id;
-                          renderColumns();
-                        },
+                    },
+                  }),
+                  el("button", {
+                    type: "button",
+                    cls: "prood-btn-secondary prood-btn-compact",
+                    attrs: { "data-board-cancel-delete-section": sec.id },
+                    text: t("action.cancel"),
+                    on: {
+                      click: () => {
+                        boardState.confirmingDeleteSectionId = null;
+                        renderColumns();
+                        boardEl?.querySelector<HTMLButtonElement>(
+                          `[data-board-section-menu="${sec.id}"]`,
+                        )?.focus({ preventScroll: true });
                       },
-                    }),
+                    },
+                  }),
+                ),
               )
             : null;
 
@@ -1495,6 +1731,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
             }),
             secControls,
           ),
+          deleteConfirmBox,
           cardsWrap,
           canWrite && !sectionsBlocked
             ? quickAddForm(group.key, undefined, group.sectionId)
@@ -1910,6 +2147,9 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
                 ? "custom_field"
                 : "status";
           activeGroupBy = value;
+          if (value !== "section") {
+            boardState.confirmingDeleteSectionId = null;
+          }
           if (value === "custom_field" && !activeGroupByFieldId && groupableCustomFields[0]) {
             activeGroupByFieldId = groupableCustomFields[0].id;
             groupFieldSelect.value = activeGroupByFieldId;
@@ -2019,7 +2259,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     opts.onOpenShortcuts
       ? el("button", {
           type: "button",
-          cls: "prood-icon-btn",
+          cls: "prood-list-tool prood-shortcuts-btn",
           attrs: {
             "data-shortcuts-trigger": true,
             "aria-label": t("shortcuts.open"),
@@ -2036,14 +2276,29 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
   }
   renderColumns();
 
+  const excludedSubtaskCount = opts.tasks.filter((item) => item.parentTaskId !== null).length;
   boardEl = el(
     "section",
-    { cls: "prood-panel prood-board", attrs: { "aria-label": project.name } },
+    {
+      cls: "prood-panel prood-board",
+      attrs: { "aria-label": project.name, "data-board-project": project.id },
+    },
     el(
       "div",
       { cls: "prood-view-header" },
       opts.projectHeader ?? el("h1", { cls: "prood-view-title", text: project.name }),
-      completionSummary(project, filtered ? opts.tasks : boardTasks, links, i18n),
+      el(
+        "span",
+        { cls: "prood-board-summary-wrap" },
+        completionSummary(project, filtered ? opts.tasks : boardTasks, links, i18n),
+        !filtered && excludedSubtaskCount > 0
+          ? el("span", {
+              cls: "prood-count prood-board-subtask-note",
+              attrs: { "data-board-subtask-note": true },
+              text: t("board.countExcludesSubtasks"),
+            })
+          : null,
+      ),
       boardToolbar,
     ),
     opts.onFiltersChange ? filterPanel : null,

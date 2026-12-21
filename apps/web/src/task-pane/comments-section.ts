@@ -17,6 +17,35 @@ async function loadTaskTimelineFeature() {
   return import("@prood/feature-task-timeline/browser");
 }
 
+const composerCollapseRoots = new WeakSet<ShadowRoot>();
+
+function ensureComposerCollapseSheet(root: ShadowRoot): void {
+  if (
+    composerCollapseRoots.has(root) ||
+    typeof CSSStyleSheet === "undefined" ||
+    !("adoptedStyleSheets" in root)
+  ) {
+    return;
+  }
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(`
+    [data-prood-collapsed="true"] :is(.audience-static, .audience-field, .audience-hint, .composer-actions) {
+      display: none !important;
+    }
+    [data-prood-collapsed="true"] .composer-text {
+      height: var(--timeline-composer-min-height, 1.8rem);
+      min-height: var(--timeline-composer-min-height, 1.8rem);
+      overflow: hidden;
+    }
+    [data-prood-collapsed="true"] .composer-form {
+      padding: 0.35rem 0.6rem;
+      gap: 0;
+    }
+  `);
+  root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
+  composerCollapseRoots.add(root);
+}
+
 /** Manages the lazy-loaded TimelineKit comments/activity view and edit/delete action panels. */
 export class TaskPaneCommentsSection {
   private commentError = "";
@@ -188,6 +217,63 @@ export class TaskPaneCommentsSection {
             attrs: { "data-task-pane-mention-host": true },
           });
           slot.insertAdjacentElement("afterend", host);
+          const shadow = container.getRootNode();
+          if (typeof ShadowRoot !== "undefined" && shadow instanceof ShadowRoot) {
+            ensureComposerCollapseSheet(shadow);
+          }
+          let pointerInside = false;
+          const syncComposerExpanded = () => {
+            if (signal.aborted || this.host.isDestroyed()) return;
+            const hasNotice = Boolean(
+              container
+                .querySelector(".submission-notice:not([hidden])")
+                ?.textContent?.trim(),
+            );
+            const expanded =
+              pointerInside ||
+              container.matches(":focus-within") ||
+              textarea.value.trim().length > 0 ||
+              hasNotice;
+            container.dataset.proodCollapsed = expanded ? "false" : "true";
+            this.host.element.dataset.composerExpanded = String(expanded);
+          };
+          const clearPointer = () => {
+            if (!pointerInside) return;
+            pointerInside = false;
+            queueMicrotask(syncComposerExpanded);
+          };
+          container.addEventListener("pointerdown", () => {
+            pointerInside = true;
+          }, { signal });
+          if (typeof window !== "undefined") {
+            window.addEventListener("pointerup", clearPointer, { signal });
+            window.addEventListener("pointercancel", clearPointer, { signal });
+          }
+          container.addEventListener("focusin", syncComposerExpanded, { signal });
+          container.addEventListener(
+            "focusout",
+            (event) => {
+              const next = (event as FocusEvent).relatedTarget;
+              if (next instanceof Node && container.contains(next)) return;
+              queueMicrotask(syncComposerExpanded);
+            },
+            { signal },
+          );
+          textarea.addEventListener("input", syncComposerExpanded, { signal });
+          const form = container.querySelector("form");
+          form?.addEventListener("reset", () => queueMicrotask(syncComposerExpanded), { signal });
+          form?.addEventListener("submit", () => queueMicrotask(syncComposerExpanded), { signal });
+          syncComposerExpanded();
+          const noticeObserver =
+            typeof MutationObserver !== "undefined"
+              ? new MutationObserver(() => queueMicrotask(syncComposerExpanded))
+              : null;
+          noticeObserver?.observe(container, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ["hidden"],
+          });
           const resize = new ResizeObserver(() => {
             this.host.element.style.setProperty("--prood-composer-height", container.clientHeight + "px");
           });
@@ -200,8 +286,10 @@ export class TaskPaneCommentsSection {
               this.host.isDeleted() || !this.host.canWrite(),
           });
           signal.addEventListener("abort", () => {
+            noticeObserver?.disconnect();
             resize.disconnect();
             this.host.element.style.removeProperty("--prood-composer-height");
+            delete this.host.element.dataset.composerExpanded;
             this.composerMention?.destroy();
             this.composerMention = null;
             host.remove();

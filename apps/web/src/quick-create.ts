@@ -168,9 +168,10 @@ export class QuickCreate {
       this.dialog = undefined;
       // Realtime updates can replace the original opener while this modal stays mounted.
       const opener = opts.origin === "calendar" ? `[data-calendar-add="${opts.dueOn}"]`
-        : opts.origin === "inbox" ? `[data-inbox-follow="${opts.noticeId}"]`
-        : opts.origin === "home" ? "[data-home-create-task]"
-        : opts.origin === "my-tasks" ? "[data-my-add]" : "[data-quick-create]";
+        : opts.origin === "inbox"
+          ? (opts.noticeId ? `[data-inbox-follow="${opts.noticeId}"]` : "[data-inbox-empty-create-task]")
+          : opts.origin === "home" ? "[data-home-create-task]"
+            : opts.origin === "my-tasks" ? "[data-my-add]" : "[data-quick-create]";
       host.querySelector<HTMLElement>(opener)?.focus({ preventScroll: true });
     };
     close.onclick = cancel.onclick = dismiss;

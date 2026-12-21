@@ -60,13 +60,13 @@ export interface WorkbenchViewOptions extends MyTaskActions {
   locale: LocaleCode;
   t: (key: string, params?: Record<string, string | number>) => string;
   onOpenTask: (taskId: TaskPublicId) => void;
-  onNavigate?: (view: WorkbenchNavigateTarget, filter?: "today" | "overdue" | "unread" | "completedWeek") => void;
+  onNavigate?: (view: WorkbenchNavigateTarget, filter?: "today" | "overdue" | "unread" | "approvals" | "completedWeek") => void;
   inboxFilter?: InboxFilter;
   onInboxFilterChange?: (filter: InboxFilter) => void;
   onOpenProject?: (projectId: ProjectId) => void;
   projects?: readonly ProjectDto[];
   favoriteProjectIds?: readonly ProjectId[];
-  onCreateTask?: (date: string) => void;
+  onCreateTask?: (date?: string, origin?: "home" | "inbox") => void;
 }
 
 export interface WorkbenchViewController {
@@ -699,11 +699,12 @@ class WorkbenchController implements WorkbenchViewController {
     key: "overdue" | "today" | "approvals" | "unread",
     label: string,
     count: number | null,
+    hasLocalApprovals = false,
   ): HTMLElement {
     // Task approvals on Home and delegated workflow requests in Inbox are
     // different sets. Keep this metric anchored to the exact rows it counts.
     const navigate = key === "approvals"
-      ? count !== null && count > 0 ? () => {
+      ? (count !== null && count > 0) || hasLocalApprovals ? () => {
           if (!this.showApprovalRows) {
             const preview = this.element.querySelector<HTMLDetailsElement>("[data-approval-preview]");
             if (preview) preview.open = true;
@@ -712,7 +713,9 @@ class WorkbenchController implements WorkbenchViewController {
             this.opts.investmentQueue?.querySelector<HTMLElement>("[data-investment-notice]");
           section?.focus({ preventScroll: true });
           section?.scrollIntoView?.({ block: "nearest" });
-        } : null
+        } : count === 0 && this.opts.onNavigate
+          ? () => this.opts.onNavigate?.("inbox", "approvals")
+          : null
       : this.opts.onNavigate
         ? () => this.opts.onNavigate?.(key === "unread" ? "inbox" : "my-tasks", key)
         : null;
@@ -828,7 +831,8 @@ class WorkbenchController implements WorkbenchViewController {
     const unknown = pendingState === "loading" || pendingState === "error";
     const investmentCount = unknown ? 0 : Number(pendingState ?? 0);
     const combined = this.homeMetric("approvals",unknown || investmentCount ? t("wf.attention") : pendingTitle,
-      unknown ? null : home.pendingApprovalsForMe.length + investmentCount);
+      unknown ? null : home.pendingApprovalsForMe.length + investmentCount,
+      home.pendingApprovalsForMe.length > 0);
     if (unknown || investmentCount) combined.append(el("small",{
       text:t("wf.taskApprovals") + " " + home.pendingApprovalsForMe.length + " · " + t("inv.workflow") + " " +
         (unknown ? "—" : investmentCount),
@@ -838,10 +842,50 @@ class WorkbenchController implements WorkbenchViewController {
       this.homeMetric("today", t("workbench.home.today"), today.length),
       combined,
       this.homeMetric("unread", t("workbench.home.unread"), home.unreadInboxCount));
-    const mine = hasTasks ? el("div", { cls: "prood-home-column", attrs: { "data-home-tasks": true } },
-      tasks(t("workbench.home.todayTasks"), today),
-      tasks(t("workbench.home.overdue"), home.myOverdueTasks),
-      tasks(t("workbench.home.upcoming"), upcoming)) : null;
+    const emptyTasks = el(
+      "div",
+      { cls: "prood-empty-state", attrs: { "data-home-empty-tasks": true } },
+      el("p", { cls: "prood-workbench-empty-desc", text: t("workbench.home.emptyTasksDesc") }),
+      el(
+        "div",
+        { cls: "prood-empty-actions" },
+        this.opts.onCreateTask
+          ? el("button", {
+              type: "button",
+              cls: "prood-btn-primary prood-btn-compact",
+              attrs: { "data-home-empty-create-task": true },
+              text: `+ ${t("workbench.home.createTask")}`,
+              on: { click: () => this.opts.onCreateTask?.(home.asOfDate, "home") },
+            })
+          : null,
+        this.opts.onNavigate
+          ? el("button", {
+              type: "button",
+              cls: "prood-btn-secondary prood-btn-compact",
+              attrs: { "data-home-open-my-tasks": true },
+              text: t("workbench.home.openMyTasks"),
+              on: { click: () => this.opts.onNavigate?.("my-tasks") },
+            })
+          : null,
+      ),
+    );
+    const mine = hasTasks
+      ? el("div", { cls: "prood-home-column", attrs: { "data-home-tasks": true } },
+          tasks(t("workbench.home.todayTasks"), today),
+          tasks(t("workbench.home.overdue"), home.myOverdueTasks),
+          tasks(t("workbench.home.upcoming"), upcoming))
+      : el("div", { cls: "prood-home-column" },
+          el(
+            "section",
+            { cls: "prood-workbench-section is-empty prood-home-empty-card" },
+            el(
+              "div",
+              { cls: "prood-workbench-section-head" },
+              el("h2", { cls: "prood-view-subtitle", text: t("workbench.home.emptyTasksTitle") }),
+              el("span", { cls: "prood-section-count", text: "0" }),
+            ),
+            el("div", { cls: "prood-workbench-section-body" }, emptyTasks),
+          ));
     const projectCard = this.section(t(favorites.length ? "workbench.home.favorites" : "workbench.home.projects"),
       shownProjects.map(project => this.projectRow(project)), t("workbench.home.noProjects"), "prood-home-projects");
     const requested = approvals(t("workbench.home.myRequests"), home.myRequestedApprovals);
@@ -1059,16 +1103,67 @@ class WorkbenchController implements WorkbenchViewController {
       ];
     }
     const hasQueue = this.opts.investmentQueue && !this.opts.investmentQueue.hidden;
+    const renderInboxEmpty = (emptyText: string) => el(
+      "div",
+      { cls: "prood-empty-state", attrs: { "data-inbox-empty-cta": true } },
+      el("p", { cls: "prood-workbench-empty prood-workbench-empty-desc", text: emptyText }),
+      el("p", { cls: "prood-count", text: t("workbench.inbox.emptyHint") }),
+      el(
+        "div",
+        { cls: "prood-empty-actions" },
+        this.inboxFilter !== "all"
+          ? el("button", {
+              type: "button",
+              cls: "prood-btn-secondary prood-btn-compact",
+              attrs: { "data-inbox-empty-view-all": true },
+              text: t("workbench.inbox.viewAll"),
+              on: { click: () => this.selectInboxFilter("all") },
+            })
+          : null,
+        this.opts.onNavigate
+          ? el("button", {
+              type: "button",
+              cls: "prood-btn-secondary prood-btn-compact",
+              attrs: { "data-inbox-empty-my-tasks": true },
+              text: t("workbench.home.openMyTasks"),
+              on: { click: () => this.opts.onNavigate?.("my-tasks") },
+            })
+          : null,
+        this.opts.onCreateTask
+          ? el("button", {
+              type: "button",
+              cls: "prood-btn-primary prood-btn-compact",
+              attrs: { "data-inbox-empty-create-task": true },
+              text: `+ ${t("workbench.home.createTask")}`,
+              on: { click: () => this.opts.onCreateTask?.(undefined, "inbox") },
+            })
+          : null,
+      ),
+    );
     if (!approvals) {
+      const emptyKey = this.inboxFilter === "saved" ? "personal.empty" : archived ? "workbench.inbox.emptyArchived"
+        : this.inboxFilter === "unread" ? "workbench.inbox.emptyUnread" : hasQueue ? "wf.noOther" : "workbench.inbox.empty";
+      const title = archived ? labels.archived : t("workbench.inbox.notifications");
       return [
         toolbar,
-        this.section(
-          archived ? labels.archived : t("workbench.inbox.notifications"),
-          items.map(item => this.inboxRow(item, bookmarks.has(item.id))),
-          t(this.inboxFilter === "saved" ? "personal.empty" : archived ? "workbench.inbox.emptyArchived"
-            : this.inboxFilter === "unread" ? "workbench.inbox.emptyUnread" : hasQueue ? "wf.noOther" : "workbench.inbox.empty"),
-          "prood-inbox-notifications",
-        ),
+        items.length > 0
+          ? this.section(
+              title,
+              items.map(item => this.inboxRow(item, bookmarks.has(item.id))),
+              "",
+              "prood-inbox-notifications",
+            )
+          : el(
+              "section",
+              { cls: "prood-workbench-section is-empty prood-inbox-notifications" },
+              el(
+                "div",
+                { cls: "prood-workbench-section-head" },
+                el("h2", { cls: "prood-view-subtitle", text: title }),
+                el("span", { cls: "prood-section-count", text: "0" }),
+              ),
+              el("div", { cls: "prood-workbench-section-body" }, renderInboxEmpty(t(emptyKey))),
+            ),
       ];
     }
     return [
@@ -1090,7 +1185,21 @@ class WorkbenchController implements WorkbenchViewController {
               ...approvalRequests.map((item) => this.approvalRequestRow(item)),
             ),
           )
-        : this.section(t("workbench.inbox.approvalsTitle"), [], t(hasQueue ? "wf.noOtherApprovals" : "workbench.inbox.emptyApprovals")),
+        : el(
+            "section",
+            { cls: "prood-workbench-section is-empty" },
+            el(
+              "div",
+              { cls: "prood-workbench-section-head" },
+              el("h2", { cls: "prood-view-subtitle", text: t("workbench.inbox.approvalsTitle") }),
+              el("span", { cls: "prood-section-count", text: "0" }),
+            ),
+            el(
+              "div",
+              { cls: "prood-workbench-section-body" },
+              renderInboxEmpty(t(hasQueue ? "wf.noOtherApprovals" : "workbench.inbox.emptyApprovals")),
+            ),
+          ),
       this.opts.workspaceRole === "admin" && workspaceApprovals.length > 0
         ? el(
             "section",

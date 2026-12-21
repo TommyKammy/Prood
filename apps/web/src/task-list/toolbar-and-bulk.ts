@@ -566,6 +566,19 @@ export function buildListToolbar(params: {
     right.insertBefore(input, searchButton);
   }
   renderSearch();
+  if (params.onOpenShortcuts) {
+    right.append(el("button", {
+      type: "button",
+      cls: "prood-list-tool prood-shortcuts-btn",
+      attrs: {
+        "data-shortcuts-trigger": true,
+        "aria-label": t("shortcuts.open"),
+        title: t("shortcuts.open"),
+      },
+      text: "?",
+      on: { click: () => params.onOpenShortcuts?.() },
+    }));
+  }
   toolbar.append(right);
   if (state.toolbarPanel) open(state.toolbarPanel, true);
   return toolbar;

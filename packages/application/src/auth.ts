@@ -21,6 +21,7 @@ export interface AuthProfileInfo {
   localPasswordLoginEnabled: boolean;
   oidcLoginPath: string | null;
   breakGlassEnabled: boolean;
+  bootstrapRequired?: boolean;
 }
 
 export interface AuthSessionInfo {

@@ -23,6 +23,7 @@ import {
   isValidEntityId,
   isValidIsoDate,
   MAX_AUTOMATION_CASCADE_DEPTH,
+  MAX_AUTOMATION_RULE_DISPLAY_NAME_LENGTH,
   MAX_CUSTOM_FIELD_MULTI_SELECT_VALUES,
   MAX_CUSTOM_FIELD_TEXT_VALUE_LENGTH,
   parseCustomFieldConditionGroup,
@@ -193,6 +194,7 @@ export type RuleAction =
     };
 
 export interface RuleDefinition {
+  displayName?: string;
   when:
     | "task.created"
     | "status.changed"
@@ -1037,6 +1039,7 @@ function parseCompoundAction(value: unknown): CompoundAutomationAction | null {
 export function parseRule(value: unknown): RuleDefinition | null {
   if (
     !onlyKeys(value, [
+      "displayName",
       "when",
       "from",
       "to",
@@ -1065,6 +1068,20 @@ export function parseRule(value: unknown): RuleDefinition | null {
     (value.ifUnassigned !== undefined && typeof value.ifUnassigned !== "boolean")
   )
     return null;
+
+  let displayName: string | undefined;
+  if (value.displayName !== undefined) {
+    if (typeof value.displayName !== "string") return null;
+    const trimmedName = value.displayName.trim();
+    if (
+      !trimmedName ||
+      trimmedName.length > MAX_AUTOMATION_RULE_DISPLAY_NAME_LENGTH ||
+      /[\u0000-\u001f\u007f]/.test(trimmedName)
+    ) {
+      return null;
+    }
+    displayName = trimmedName;
+  }
 
   let parsedAction: RuleAction | null = null;
   if (
@@ -1169,6 +1186,7 @@ export function parseRule(value: unknown): RuleDefinition | null {
   }
   const normalized: RuleDefinition = {
     ...(value as unknown as RuleDefinition),
+    ...(displayName !== undefined ? { displayName } : {}),
     action: parsedAction,
     ...(triggerFieldId !== undefined ? { triggerFieldId } : {}),
     ...(triggerChangeKind !== undefined ? { triggerChangeKind } : {}),
@@ -1177,6 +1195,9 @@ export function parseRule(value: unknown): RuleDefinition | null {
     ...(extraActions ? { extraActions } : {}),
     ...(httpRequest ? { httpRequest } : {}),
   };
+  if (displayName === undefined) {
+    delete normalized.displayName;
+  }
   if (!extraActions) {
     delete normalized.extraActions;
   }

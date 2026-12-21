@@ -566,6 +566,7 @@ export interface CreateProjectRequest {
   color?: ProjectColor | null;
   icon?: string | null;
   projectStatus?: ProjectHealthStatus | null;
+  locale?: LocaleCode;
 }
 
 export interface UpdateProjectRequest {

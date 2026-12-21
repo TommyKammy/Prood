@@ -237,6 +237,7 @@ export function compileRuleToDraflowWorkflow(
       proodWorkspaceId: input.workspaceId,
       proodProjectId: input.projectId,
       proodRuleId: input.ruleId,
+      ...(validated.displayName !== undefined ? { displayName: validated.displayName } : {}),
       when: validated.when,
       ...(validated.from !== undefined ? { from: validated.from } : {}),
       ...(validated.to !== undefined ? { to: validated.to } : {}),

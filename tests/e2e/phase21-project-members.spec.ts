@@ -156,6 +156,7 @@ test("Phase 21: header avatars, tooltip, popover, lead, sharing dialog, and revo
     // Dark mode + Japanese + narrow 375px layout check
     await toggleSidebarTheme(page);
     await page.click("[data-nav-view=settings]");
+    await page.click('[data-settings-category="profile"]');
     await page.click("[data-locale-toggle]");
     await expect(page.locator("html")).toHaveAttribute("lang", "ja");
     await page.goto(projectUrl);
