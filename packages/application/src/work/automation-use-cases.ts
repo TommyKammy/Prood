@@ -77,6 +77,7 @@ import { enqueueEmailNotificationInTx } from "./notification-use-cases.js";
 import {
   autoFollowInTx,
   isRecipientInAppKindEnabledInTx,
+  notifyTaskFollowersInTx,
 } from "./task-followers-use-cases.js";
 import type { TriggerTaskRecurrenceOnCompleteFn } from "./recurrence-use-cases.js";
 import {
@@ -1008,7 +1009,7 @@ export function createAutomationUseCases(
           updatedAt: nowIso,
         });
         if (!updated) throw Error("Task disappeared during operation");
-        await appendOutbox(
+        const statusUpdateEv = await appendOutbox(
           repos,
           {
             workspaceId: d.organization,
@@ -1037,6 +1038,32 @@ export function createAutomationUseCases(
           d,
           deferOpt,
         );
+        if (updated.statusId !== prevStatus && updated.statusId !== null) {
+          const nextSt = await repos.statuses.findById(updated.statusId);
+          const prevSt =
+            prevStatus !== null ? await repos.statuses.findById(prevStatus) : null;
+          const transitionedToDone =
+            prevSt?.category !== "done" && nextSt?.category === "done";
+          await notifyTaskFollowersInTx(repos, deps, {
+            workspaceId: d.organization,
+            project,
+            task: {
+              id: updated.id,
+              version: updated.version,
+              title: updated.title,
+            },
+            actor: autoActor,
+            kind: transitionedToDone ? "task_completed" : "status_changed",
+            emailKind: null,
+            title: transitionedToDone
+              ? `Completed: ${updated.title}`
+              : `Status changed: ${updated.title}`,
+            bodyPreview: nextSt?.name ?? "",
+            sourceEventId: statusUpdateEv.eventId,
+            entryPoint: "system",
+            appendOutbox: (r, ev) => appendOutbox(r, ev, undefined, d, deferOpt),
+          });
+        }
         await maybeTriggerRecurrenceOnStatusCompleteInTx(
           repos,
           autoActor,
@@ -1731,6 +1758,34 @@ export function createAutomationUseCases(
       });
     }
     if (!undo && field === "statusId") {
+      if (updated.statusId !== task.statusId && updated.statusId !== null) {
+        const nextSt = await repos.statuses.findById(updated.statusId);
+        const prevSt =
+          task.statusId !== null
+            ? await repos.statuses.findById(task.statusId)
+            : null;
+        const transitionedToDone =
+          prevSt?.category !== "done" && nextSt?.category === "done";
+        await notifyTaskFollowersInTx(repos, deps, {
+          workspaceId: d.organization,
+          project,
+          task: {
+            id: updated.id,
+            version: updated.version,
+            title: updated.title,
+          },
+          actor: automationActor,
+          kind: transitionedToDone ? "task_completed" : "status_changed",
+          emailKind: null,
+          title: transitionedToDone
+            ? `Completed: ${updated.title}`
+            : `Status changed: ${updated.title}`,
+          bodyPreview: nextSt?.name ?? "",
+          sourceEventId: updateEvent.eventId,
+          entryPoint: "system",
+          appendOutbox: (r, ev) => appendOutbox(r, ev, undefined, d, deferOpt),
+        });
+      }
       await maybeTriggerRecurrenceOnStatusCompleteInTx(
         repos,
         automationActor,

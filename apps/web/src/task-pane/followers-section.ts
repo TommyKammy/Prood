@@ -180,6 +180,12 @@ export class TaskPaneFollowersSection {
       );
       if (this.host.isDestroyed() || mut !== this.mutationSeq) return;
       if (res.ok && Array.isArray(res.data?.followers)) {
+        // Invalidate any load that started before or during this mutation so
+        // stale pre-mutation GET responses cannot overwrite the saved state.
+        this.loadSeq += 1;
+        this.loading = false;
+        this.loadError = "";
+        this.loaded = true;
         this.followers = res.data.followers;
         this.isFollowing = Boolean(res.data.isFollowing);
       } else if (!res.ok) {
@@ -249,6 +255,10 @@ export class TaskPaneFollowersSection {
       const res = await addTaskFollower(this.host.opts.taskId, userId, wsId);
       if (this.host.isDestroyed() || mut !== this.mutationSeq) return;
       if (res.ok && Array.isArray(res.data?.followers)) {
+        this.loadSeq += 1;
+        this.loading = false;
+        this.loadError = "";
+        this.loaded = true;
         this.followers = res.data.followers;
         this.isFollowing = Boolean(res.data.isFollowing);
         this.setBannerNotice(this.host.t("taskPane.followerAdded"));
@@ -278,6 +288,10 @@ export class TaskPaneFollowersSection {
       const res = await removeTaskFollower(this.host.opts.taskId, userId, wsId);
       if (this.host.isDestroyed() || mut !== this.mutationSeq) return;
       if (res.ok && Array.isArray(res.data?.followers)) {
+        this.loadSeq += 1;
+        this.loading = false;
+        this.loadError = "";
+        this.loaded = true;
         this.followers = res.data.followers;
         this.isFollowing = Boolean(res.data.isFollowing);
         this.setBannerNotice(this.host.t("taskPane.followerRemoved"));

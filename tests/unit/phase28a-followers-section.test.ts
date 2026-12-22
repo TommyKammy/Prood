@@ -262,4 +262,142 @@ describe("TaskPaneFollowersSection", () => {
     expect(followBtn().disabled).toBe(false);
     expect(followBtn().getAttribute("aria-pressed")).toBe("true");
   });
+
+  it("ignores overlapping loads started during a pending mutation", async () => {
+    const i18n = createI18n();
+    let resolveMutation!: (res: Response) => void;
+    let resolveOverlappingLoad!: (res: Response) => void;
+    let getCount = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url.includes("/followers/me") && method === "PUT") {
+          return new Promise<Response>((resolve) => {
+            resolveMutation = resolve;
+          });
+        }
+        if (url.includes("/followers")) {
+          getCount += 1;
+          if (getCount === 1) {
+            return jsonResponse({
+              contractVersion: CONTRACT_VERSION,
+              isFollowing: true,
+              followers: [
+                {
+                  userId,
+                  displayName: "Alice",
+                  email: "alice@example.com",
+                  source: "manual",
+                  createdAt: "2026-12-22T00:00:00.000Z",
+                },
+              ],
+            });
+          }
+          return new Promise<Response>((resolve) => {
+            resolveOverlappingLoad = resolve;
+          });
+        }
+        return jsonResponse({});
+      }),
+    );
+
+    const root = document.createElement("div");
+    const container = document.createElement("div");
+    container.setAttribute("data-task-pane-followers", "");
+    root.append(container);
+    document.body.append(root);
+
+    const host: TaskPaneSectionHost = {
+      element: root,
+      opts: {
+        taskId,
+        project,
+        projects: [project],
+        i18n,
+        canWrite: true,
+        currentUserId: userId,
+        workspaceId: wsId,
+        onClose: vi.fn(),
+        onTaskSaved: vi.fn(),
+        onTaskDeleted: vi.fn(),
+        onOpenTask: vi.fn(),
+        onCopyCreated: vi.fn(),
+        onSubtaskCreated: vi.fn(),
+      },
+      t: (key, params) => i18n.t(key as never, params),
+      getProject: () => project,
+      getState: () => ({
+        task,
+        baseVersion: 1,
+        isDirty: false,
+        remoteUpdate: false,
+        deleted: false,
+        conflictCurrentVersion: null,
+      }),
+      canWrite: () => true,
+      isDeleted: () => false,
+      isDestroyed: () => false,
+      isDraftDirty: () => false,
+      isSaving: () => false,
+      setError: vi.fn(),
+      setNotice: vi.fn(),
+      renderBanners: vi.fn(),
+      refreshTimeline: vi.fn(),
+      syncFromServer: vi.fn(async () => {}),
+    };
+
+    const section = new TaskPaneFollowersSection(host);
+    onTestFinished(() => section.destroy());
+    await section.load();
+
+    const followBtn = () =>
+      root.querySelector<HTMLButtonElement>("[data-task-pane-follow-toggle]")!;
+    expect(followBtn().getAttribute("aria-pressed")).toBe("true");
+
+    // Start unfollow mutation (captures mutationSeq).
+    followBtn().click();
+    await vi.waitFor(() => expect(resolveMutation).toBeTypeOf("function"));
+
+    // Start an overlapping realtime-style load while mutation is still pending.
+    const overlappingLoad = section.load();
+    await vi.waitFor(() =>
+      expect(resolveOverlappingLoad).toBeTypeOf("function"),
+    );
+
+    // Mutation completes first with authoritative unfollowed state.
+    resolveMutation(
+      jsonResponse({
+        contractVersion: CONTRACT_VERSION,
+        isFollowing: false,
+        followers: [],
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(followBtn().getAttribute("aria-pressed")).toBe("false"),
+    );
+
+    // Overlapping pre-mutation GET resolves later and must NOT overwrite state.
+    resolveOverlappingLoad(
+      jsonResponse({
+        contractVersion: CONTRACT_VERSION,
+        isFollowing: true,
+        followers: [
+          {
+            userId,
+            displayName: "Alice",
+            email: "alice@example.com",
+            source: "manual",
+            createdAt: "2026-12-22T00:00:00.000Z",
+          },
+        ],
+      }),
+    );
+    await overlappingLoad;
+
+    expect(followBtn().getAttribute("aria-pressed")).toBe("false");
+    expect(root.querySelectorAll("[data-task-pane-follower-chip]")).toHaveLength(0);
+  });
 });

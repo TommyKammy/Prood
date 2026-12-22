@@ -1203,6 +1203,13 @@ describe(`Phase 28 PR-A: Followers, Inbox Kinds, Filtering & Due-Soon (${targetD
     });
     expect(autoTask.ok).toBe(true);
     if (!autoTask.ok) return;
+    const autoFollowRes = await h.work.setMyTaskFollow(
+      humanActor(submitter),
+      autoTask.data.task.id,
+      { following: true },
+      { workspaceId: wsId },
+    );
+    expect(autoFollowRes.ok).toBe(true);
     const manualRun = await h.work.manualAutomation(
       humanActor(admin),
       proj.data.project.id,
@@ -1266,6 +1273,15 @@ describe(`Phase 28 PR-A: Followers, Inbox Kinds, Filtering & Due-Soon (${targetD
           (f) => f.userId === assignee && f.source === "approval",
         ),
       ).toBe(true);
+    }
+    const submitterAutoInbox = await h.work.listInbox(humanActor(submitter), wsId);
+    expect(submitterAutoInbox.ok).toBe(true);
+    if (submitterAutoInbox.ok) {
+      expect(
+        submitterAutoInbox.data.items.filter(
+          (i) => i.taskId === autoTask.data.task.id && i.kind === "task_completed",
+        ),
+      ).toHaveLength(1);
     }
   });
 
