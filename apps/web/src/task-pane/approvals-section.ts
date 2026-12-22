@@ -30,6 +30,10 @@ export class TaskPaneApprovalsSection {
 
   constructor(private readonly host: TaskPaneSectionHost) {}
 
+  getPendingCount(): number {
+    return this.approvals.filter((a) => a.status === "pending").length;
+  }
+
   hasUnsavedChanges(): boolean {
     const hasDecisionNote = Array.from(
       this.approvalDecisionNotes.values(),
@@ -388,6 +392,7 @@ export class TaskPaneApprovalsSection {
       hostEl.closest("details")?.setAttribute("open", "");
     }
     hostEl.toggleAttribute("data-needs-action", pending);
+    this.host.onSectionMetaChanged?.();
   }
 
   private async submitApprovalRequest(): Promise<void> {

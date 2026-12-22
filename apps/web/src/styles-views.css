@@ -2239,6 +2239,8 @@ dialog.prood-search-dialog::backdrop {
   inset-block: 0;
   inset-inline-end: 0;
   z-index: 40;
+  container-type: inline-size;
+  container-name: task-pane;
   inline-size: min(var(--prood-task-pane-width), 94vw);
   max-block-size: 100dvh;
   overflow-y: auto;
@@ -2466,13 +2468,54 @@ dialog.prood-search-dialog::backdrop {
 }
 .prood-pane-properties {
   display: grid;
-  gap: .25rem;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.35rem 0.75rem;
+}
+@container task-pane (min-width: 440px) {
+  .prood-pane-properties[data-task-pane-primary-grid="true"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 .prood-pane-properties > .prood-field {
   display: grid;
-  grid-template-columns: min(7rem, 30%) minmax(0, 1fr) auto;
+  grid-template-columns: min(6.25rem, 36%) minmax(0, 1fr) auto;
   align-items: center;
   min-width: 0;
+}
+.prood-pane-properties > .prood-pane-effort {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.15rem;
+  min-width: 0;
+}
+.prood-pane-effort-inputs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.4rem;
+  min-width: 0;
+}
+.prood-pane-effort-inputs > .prood-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+}
+.prood-pane-effort-inputs .prood-label {
+  font-size: 0.72rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.prood-pane-effort-inputs .prood-input {
+  width: 100%;
+  min-width: 0;
+  padding-inline: 0.35rem;
+  font-variant-numeric: tabular-nums;
+}
+.prood-pane-effort > #prood-actual-summary {
+  font-size: 0.72rem;
+  line-height: 1.25;
 }
 .prood-pane-properties .prood-label { color: var(--prood-muted); font-weight: 400; }
 .prood-pane-properties .prood-select { grid-column: 2 / -1; }
@@ -2628,8 +2671,10 @@ section:has([data-task-pane-subtasks]):not(:has([data-task-pane-subtask])) > h2 
 .prood-pane-extras {
   display: flex;
   flex-wrap: wrap;
-  gap: .15rem .9rem;
+  gap: 0.35rem 0.5rem;
   align-items: center;
+  padding-top: 0.35rem;
+  border-top: 1px solid var(--prood-border-subtle);
 }
 .prood-pane-extras > section { padding: 0; border: 0; gap: .2rem; }
 .prood-pane-extras > section:not(:has([data-task-pane-subtask], .prood-attachment-item, .prood-dep-list)) > h2,
@@ -2649,9 +2694,43 @@ section:has([data-task-pane-subtasks]):not(:has([data-task-pane-subtask])) > h2 
 .prood-pane-file, .prood-pane-extras summary {
   cursor: pointer;
   color: var(--prood-muted);
-  font-size: .8125rem;
-  line-height: 1.9rem;
-  border-radius: var(--prood-radius-md);
+  font-size: 0.78rem;
+  line-height: 1.5;
+  padding: 0.2rem 0.55rem;
+  border: 1px solid var(--prood-border);
+  border-radius: 999px;
+  background: var(--prood-surface-subtle);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  list-style: none;
+}
+.prood-pane-extras summary::-webkit-details-marker {
+  display: none;
+}
+.prood-pane-group[open] > summary,
+.prood-pane-group[data-has-items="true"] > summary {
+  color: var(--prood-fg);
+  border-color: var(--prood-border-strong);
+  background: var(--prood-surface);
+}
+.prood-pane-group-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 1.15rem;
+  block-size: 1.1rem;
+  padding-inline: 0.3rem;
+  border-radius: 999px;
+  background: var(--prood-accent-tint);
+  color: var(--prood-accent-tint-fg);
+  font-size: 0.6875rem;
+  font-weight: 650;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.prood-pane-group-badge[hidden] {
+  display: none;
 }
 .prood-task-pane :is(input, textarea)::placeholder { color: var(--prood-muted); }
 .prood-pane-file { position: relative; }
@@ -2690,6 +2769,9 @@ section:has([data-task-pane-subtasks]):not(:has([data-task-pane-subtask])) > h2 
 .prood-pane-discussion {
   display: flex;
   gap: 1.2rem;
+  margin-top: 0.75rem;
+  padding-top: 0.35rem;
+  border-top: 2px solid var(--prood-border);
   border-bottom: 1px solid var(--prood-border);
 }
 .prood-pane-discussion button {
@@ -8400,8 +8482,38 @@ dialog.prood-shortcuts-dialog::backdrop {
   display: grid;
   gap: .25rem;
   border-block: 1px solid var(--prood-border);
-  padding-block: .5rem;
-  font-size: .875rem;
+  padding-block: .4rem;
+  font-size: .8125rem;
+}
+.prood-memberships[data-memberships-single="true"] {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.6rem;
+  padding-block: 0.3rem;
+}
+.prood-memberships[data-memberships-single="true"] .prood-membership {
+  gap: 0.35rem;
+}
+.prood-memberships[data-memberships-single="true"] .prood-membership:first-child {
+  order: 2;
+  margin-inline-start: auto;
+}
+.prood-memberships[data-memberships-single="true"] .prood-membership:first-child > span:first-child {
+  position: absolute;
+  clip-path: inset(50%);
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+}
+.prood-memberships[data-memberships-single="true"] .prood-membership:nth-child(2) {
+  order: 1;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.prood-memberships[data-memberships-single="true"] .prood-membership span:nth-child(2) {
+  max-width: none;
+  flex: none;
 }
 .prood-membership, .prood-placement-hint {
   display: flex;
@@ -8842,7 +8954,11 @@ button.prood-portfolios-kpi strong { color: var(--prood-accent); text-decoration
 .work-history footer { flex-wrap:wrap; }
 .work-entry { display:grid; gap:1rem; }
 .work-entry label { justify-content:space-between; }
-.task-work-log { margin:.35rem 0 .8rem; font-size:.875rem; }
+.task-work-log {
+  margin: 0;
+  font-size: 0.78rem;
+  gap: 0.35rem;
+}
 
 .wf-money { display:grid; gap:.2rem; }
 .wf-costs { display:grid; gap:.85rem; grid-template-columns:repeat(auto-fit,minmax(min(10rem,100%),1fr)); }
@@ -9375,6 +9491,16 @@ button.prood-portfolios-kpi strong { color: var(--prood-accent); text-decoration
   font-size: 0.8125rem;
   font-weight: 600;
   min-block-size: 1.75rem;
+}
+.prood-pane-extras .prood-task-automation {
+  margin-block-start: 0;
+  border-top: 0;
+  padding-block-start: 0;
+}
+.prood-pane-extras .prood-task-automation summary {
+  font-size: 0.78rem;
+  font-weight: 400;
+  min-block-size: 0;
 }
 .prood-task-automation-body {
   margin-block-start: 0.4rem;
@@ -10117,18 +10243,22 @@ dialog.prood-reuse-dialog::backdrop {
 /* Phase 28 PR-A: Task Followers & Inbox Category / Notification Prefs */
 .prood-pane-followers {
   display: flex;
-  flex-direction: column;
-  gap: 0.4rem;
-  padding: 0.55rem 0.7rem;
-  border: 1px solid var(--prood-border);
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.5rem;
+  padding: 0.35rem 0.55rem;
+  border: 1px solid var(--prood-border-subtle);
   border-radius: var(--prood-radius-sm);
-  background: var(--prood-surface);
+  background: var(--prood-surface-subtle);
 }
 
 .prood-pane-followers-head {
   display: flex;
   align-items: center;
-  gap: 0.45rem;
+  gap: 0.4rem;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .prood-pane-followers-label {
@@ -10153,8 +10283,16 @@ dialog.prood-reuse-dialog::backdrop {
 .prood-pane-followers-list {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.35rem;
+  gap: 0.3rem;
   align-items: center;
+  width: auto;
+  flex: 0 1 auto;
+}
+.prood-pane-followers-list:has(.prood-follower-chip) {
+  width: 100%;
+}
+.prood-pane-followers-list:empty {
+  display: none;
 }
 
 .prood-follower-chip {
@@ -10298,6 +10436,28 @@ dialog.prood-reuse-dialog::backdrop {
   background: var(--prood-surface);
   color: var(--prood-fg);
   font-weight: 600;
+}
+
+.prood-pane-description[data-pane-desc-empty="true"][data-pane-desc-editing="false"]:not(:focus-within) > .prood-desc-header {
+  opacity: 0.72;
+  transition: opacity var(--prood-dur, 120ms) var(--prood-ease-out, ease-out);
+}
+
+.prood-pane-description[data-pane-desc-empty="true"][data-pane-desc-editing="false"]:not(:focus-within) > .prood-desc-header:hover {
+  opacity: 1;
+}
+
+.prood-pane-description[data-pane-desc-empty="true"][data-pane-desc-editing="false"]:not(:focus-within) .prood-desc-preview {
+  min-height: 2rem;
+  padding: 0.3rem 0.55rem;
+  border-style: dashed;
+  border-color: var(--prood-border);
+  background: transparent;
+}
+
+.prood-pane-description[data-pane-desc-empty="true"][data-pane-desc-editing="false"]:not(:focus-within) .prood-desc-preview:hover {
+  background: var(--prood-surface-subtle);
+  border-color: var(--prood-border-strong);
 }
 
 .prood-desc-preview {

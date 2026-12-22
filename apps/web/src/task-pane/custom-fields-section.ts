@@ -42,6 +42,19 @@ export class TaskPaneCustomFieldsSection {
 
   constructor(private readonly host: TaskPaneSectionHost) {}
 
+  getFilledCount(): number {
+    const saved = this.host.getState()?.task.customFields;
+    if (!saved) return 0;
+    let count = 0;
+    for (const def of this.definitions) {
+      const val = saved[def.id];
+      if (val === undefined || val === null || val === "") continue;
+      if (Array.isArray(val) && val.length === 0) continue;
+      count += 1;
+    }
+    return count;
+  }
+
   resetDraft(): void {
     this.error = "";
     this.notice = "";
@@ -155,6 +168,7 @@ export class TaskPaneCustomFieldsSection {
       slot.replaceChildren(
         el("p", { cls: "prood-muted", text: t("auth.loading") }),
       );
+      this.host.onSectionMetaChanged?.();
       return;
     }
 
@@ -166,6 +180,7 @@ export class TaskPaneCustomFieldsSection {
           text: t("taskPane.customFields.empty"),
         }),
       );
+      this.host.onSectionMetaChanged?.();
       return;
     }
 
@@ -442,6 +457,7 @@ export class TaskPaneCustomFieldsSection {
     slot.replaceChildren(
       ...nodes.filter((n): n is HTMLElement => n !== null),
     );
+    this.host.onSectionMetaChanged?.();
   }
 
   private async handleSave(): Promise<void> {
