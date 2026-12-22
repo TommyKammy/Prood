@@ -314,7 +314,11 @@ export class TaskPaneFollowersSection {
     if (!container) return;
     const preservedFocus =
       this.pendingFocusSelector ?? this.captureFocusSelector(container);
-    this.pendingFocusSelector = null;
+    // Keep pendingFocusSelector across disabled busy renders so focus returns
+    // to the target control once the mutation finishes.
+    if (!this.busy) {
+      this.pendingFocusSelector = null;
+    }
 
     const t = this.host.t;
     const canEdit = this.host.canWrite() && !this.host.isDeleted();
@@ -489,6 +493,7 @@ export class TaskPaneFollowersSection {
       const target = container.querySelector<HTMLElement>(preservedFocus);
       if (target && !target.hasAttribute("disabled")) {
         target.focus({ preventScroll: true });
+        this.pendingFocusSelector = null;
       }
     }
   }

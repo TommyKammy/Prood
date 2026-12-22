@@ -1375,5 +1375,95 @@ describe(`Phase 28 PR-A: Followers, Inbox Kinds, Filtering & Due-Soon (${targetD
       expect(dueItems).toHaveLength(1);
       expect(dueItems[0]!.bodyPreview).toBe("2026-12-30");
     }
+
+    // Clearing status to null notifies active followers with status_changed
+    const cleared = await h.work.updateTask(
+      humanActor(admin),
+      created.data.task.id,
+      { statusId: null, expectedVersion: updated.ok ? updated.data.task.version : 1 },
+    );
+    expect(cleared.ok).toBe(true);
+    const afterClearInbox = await h.work.listInbox(humanActor(follower), wsId);
+    expect(afterClearInbox.ok).toBe(true);
+    if (afterClearInbox.ok) {
+      expect(
+        afterClearInbox.data.items.filter(
+          (i) => i.taskId === created.data.task.id && i.kind === "status_changed",
+        ),
+      ).toHaveLength(1);
+    }
+
+    // Primary automation assignee action auto-follows the new assignee
+    const autoAssignee = await h.seedUser("auto-primary-assignee@example.com", "Primary Assignee");
+    await h.db.uow.run(async (repos) => {
+      await repos.memberships.create({
+        id: h.idGenerator.next("mbr"),
+        workspaceId: wsId,
+        userId: autoAssignee,
+        role: "member",
+        createdAt: h.clock.now().toISOString(),
+      });
+    });
+    const pubPrimary = await h.work.manageAutomation(
+      humanActor(admin),
+      proj.data.project.id,
+      "codex-primary-assign",
+      {
+        op: "publish",
+        revision: 0,
+        delegate: admin,
+        definition: {
+          when: "manual",
+          apply: true,
+          reversible: true,
+          action: { field: "assigneeId", value: autoAssignee },
+        },
+      },
+    );
+    expect(pubPrimary.ok).toBe(true);
+    const primaryTask = await h.work.createTask(humanActor(admin), proj.data.project.id, {
+      title: "Primary assign target",
+    });
+    expect(primaryTask.ok).toBe(true);
+    if (!primaryTask.ok) return;
+    const runPrimary = await h.work.manualAutomation(
+      humanActor(admin),
+      proj.data.project.id,
+      "codex-primary-assign",
+      primaryTask.data.task.id,
+    );
+    expect(runPrimary.ok).toBe(true);
+    for (let i = 0; i < 6; i++) {
+      const processed = await deliverNext(
+        { uow: h.db.uow, clock: h.clock, idGenerator: h.idGenerator },
+        wsId,
+        async (d) => {
+          const runId = h.idGenerator.next("out");
+          await h.work.executeAutomation(
+            d.organization,
+            d.event,
+            d.rule,
+            runId,
+            d.project,
+            d.revision,
+          );
+          return runId;
+        },
+      );
+      if (!processed) break;
+    }
+    const primaryFollowers = await h.work.listTaskFollowers(
+      humanActor(autoAssignee),
+      primaryTask.data.task.id,
+      { workspaceId: wsId },
+    );
+    expect(primaryFollowers.ok).toBe(true);
+    if (primaryFollowers.ok) {
+      expect(
+        primaryFollowers.data.followers.some(
+          (f) => f.userId === autoAssignee && f.source === "assignee",
+        ),
+      ).toBe(true);
+    }
   });
 });

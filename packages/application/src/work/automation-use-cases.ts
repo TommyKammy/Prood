@@ -1745,6 +1745,21 @@ export function createAutomationUseCases(
       !undo &&
       field === "assigneeId" &&
       updated.assigneeId !== null &&
+      updated.assigneeId !== task.assigneeId
+    ) {
+      await autoFollowInTx(repos, {
+        taskId: updated.id,
+        workspaceId: d.organization,
+        userId: updated.assigneeId,
+        source: "assignee",
+        addedByUserId: d.proposal.delegate,
+        nowIso,
+      });
+    }
+    if (
+      !undo &&
+      field === "assigneeId" &&
+      updated.assigneeId !== null &&
       updated.assigneeId !== task.assigneeId &&
       updated.assigneeId !== d.proposal.delegate
     ) {

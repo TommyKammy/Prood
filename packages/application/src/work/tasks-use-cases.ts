@@ -2737,14 +2737,15 @@ export function createTaskUseCases(
               sourceEventId: updateOutboxEvent.eventId,
               appendOutbox,
             });
-          } else if (
-            updated.statusId !== existing.statusId &&
-            updated.statusId !== null
-          ) {
+          } else if (updated.statusId !== existing.statusId) {
             const st =
-              nextStatusRecord ??
-              prefetchedTargetStatuses?.find((s) => s.id === updated.statusId) ??
-              (await repos.statuses.findById(updated.statusId));
+              updated.statusId === null
+                ? null
+                : (nextStatusRecord ??
+                  prefetchedTargetStatuses?.find(
+                    (s) => s.id === updated.statusId,
+                  ) ??
+                  (await repos.statuses.findById(updated.statusId)));
             await notifyTaskFollowersInTx(repos, deps, {
               workspaceId: targetProject.workspaceId,
               project: targetProject,

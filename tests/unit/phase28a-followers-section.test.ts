@@ -400,4 +400,106 @@ describe("TaskPaneFollowersSection", () => {
     expect(followBtn().getAttribute("aria-pressed")).toBe("false");
     expect(root.querySelectorAll("[data-task-pane-follower-chip]")).toHaveLength(0);
   });
+
+  it("restores keyboard focus to the follow toggle after a mutation completes", async () => {
+    const i18n = createI18n();
+    let resolveMutation!: (res: Response) => void;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url.includes("/followers/me") && method === "PUT") {
+          return new Promise<Response>((resolve) => {
+            resolveMutation = resolve;
+          });
+        }
+        if (url.includes("/followers")) {
+          return jsonResponse({
+            contractVersion: CONTRACT_VERSION,
+            isFollowing: false,
+            followers: [],
+          });
+        }
+        return jsonResponse({});
+      }),
+    );
+
+    const root = document.createElement("div");
+    const container = document.createElement("div");
+    container.setAttribute("data-task-pane-followers", "");
+    root.append(container);
+    document.body.append(root);
+
+    const host: TaskPaneSectionHost = {
+      element: root,
+      opts: {
+        taskId,
+        project,
+        projects: [project],
+        i18n,
+        canWrite: true,
+        currentUserId: userId,
+        workspaceId: wsId,
+        onClose: vi.fn(),
+        onTaskSaved: vi.fn(),
+        onTaskDeleted: vi.fn(),
+        onOpenTask: vi.fn(),
+        onCopyCreated: vi.fn(),
+        onSubtaskCreated: vi.fn(),
+      },
+      t: (key, params) => i18n.t(key as never, params),
+      getProject: () => project,
+      getState: () => ({
+        task,
+        baseVersion: 1,
+        isDirty: false,
+        remoteUpdate: false,
+        deleted: false,
+        conflictCurrentVersion: null,
+      }),
+      canWrite: () => true,
+      isDeleted: () => false,
+      isDestroyed: () => false,
+      isDraftDirty: () => false,
+      isSaving: () => false,
+      setError: vi.fn(),
+      setNotice: vi.fn(),
+      renderBanners: vi.fn(),
+      refreshTimeline: vi.fn(),
+      syncFromServer: vi.fn(async () => {}),
+    };
+
+    const section = new TaskPaneFollowersSection(host);
+    onTestFinished(() => section.destroy());
+    await section.load();
+
+    const followBtn = () =>
+      root.querySelector<HTMLButtonElement>("[data-task-pane-follow-toggle]")!;
+    followBtn().focus();
+    followBtn().click();
+    await vi.waitFor(() => expect(resolveMutation).toBeTypeOf("function"));
+    expect(followBtn().disabled).toBe(true);
+
+    resolveMutation(
+      jsonResponse({
+        contractVersion: CONTRACT_VERSION,
+        isFollowing: true,
+        followers: [
+          {
+            userId,
+            displayName: "Alice",
+            email: "alice@example.com",
+            source: "manual",
+            createdAt: "2026-12-22T00:00:00.000Z",
+          },
+        ],
+      }),
+    );
+    await vi.waitFor(() => {
+      expect(followBtn().disabled).toBe(false);
+      expect(followBtn().getAttribute("aria-pressed")).toBe("true");
+    });
+    expect(document.activeElement).toBe(followBtn());
+  });
 });
