@@ -10363,6 +10363,10 @@ dialog.prood-reuse-dialog::backdrop {
   padding-inline-start: 0.15rem;
 }
 
+.prood-md-list .prood-md-checklist {
+  padding-inline-start: 1.25rem;
+}
+
 .prood-md-check {
   display: flex;
   align-items: flex-start;

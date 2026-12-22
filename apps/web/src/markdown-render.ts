@@ -19,13 +19,96 @@ export interface RenderMarkdownOptions {
 }
 
 const MAX_BLOCKQUOTE_DEPTH = 16;
+const MAX_LIST_DEPTH = 16;
 const HEADING_LINE_RE = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+[ \t]*)?$/;
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const HR_RE = /^ {0,3}(?:(\*[ \t]*){3,}|(-[ \t]*){3,}|(_[ \t]*){3,})$/;
 const QUOTE_RE = /^ {0,3}>/;
 const UL_ITEM_RE = /^ {0,3}[-*+][ \t]+(.*)$/;
-const CHECKLIST_ITEM_RE = /^ {0,3}[-*+][ \t]+\[([ xX])\][ \t]+(.*)$/;
 const OL_ITEM_RE = /^ {0,3}\d+[.)][ \t]+(.*)$/;
+const LIST_ITEM_PARSE_RE =
+  /^([ \t]*)(?:([-*+])[ \t]+(?:\[([ xX])\][ \t]+)?|(\d+)[.)][ \t]+)(.*)$/;
+const ESCAPABLE_PUNCT_RE = /^[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]$/;
+
+interface ParsedListItem {
+  indent: number;
+  kind: "ul" | "ol";
+  checklist: boolean;
+  checked: boolean;
+  content: string;
+}
+
+interface ListFrame {
+  indent: number;
+  kind: "ul" | "ol";
+  listEl: HTMLUListElement | HTMLOListElement;
+  lastLi: HTMLLIElement | null;
+}
+
+function computeIndentWidth(prefix: string): number {
+  let width = 0;
+  for (const ch of prefix) {
+    width += ch === "\t" ? 4 - (width % 4) : 1;
+  }
+  return width;
+}
+
+function parseListItem(line: string): ParsedListItem | null {
+  if (HR_RE.test(line)) return null;
+  const match = LIST_ITEM_PARSE_RE.exec(line);
+  if (!match) return null;
+  const indent = computeIndentWidth(match[1] ?? "");
+  const isUl = match[2] !== undefined;
+  const checkState = match[3];
+  return {
+    indent,
+    kind: isUl ? "ul" : "ol",
+    checklist: isUl && checkState !== undefined,
+    checked: isUl && checkState !== undefined && checkState.toLowerCase() === "x",
+    content: match[5] ?? "",
+  };
+}
+
+function createListElement(kind: "ul" | "ol"): HTMLUListElement | HTMLOListElement {
+  if (kind === "ol") {
+    const ol = document.createElement("ol");
+    ol.className = "prood-md-list prood-md-ol";
+    return ol;
+  }
+  const ul = document.createElement("ul");
+  ul.className = "prood-md-list";
+  return ul;
+}
+
+function createListItemElement(
+  item: ParsedListItem,
+  lineIdx: number,
+  options: RenderMarkdownOptions,
+): HTMLLIElement {
+  const li = document.createElement("li");
+  if (item.checklist) {
+    li.className = item.checked ? "prood-md-check is-checked" : "prood-md-check";
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.className = "prood-md-checkbox";
+    checkbox.checked = item.checked;
+    checkbox.setAttribute("data-md-checklist-line", String(lineIdx));
+    const interactive = Boolean(options.onToggleChecklist) && !options.readonly;
+    checkbox.disabled = !interactive;
+    if (interactive) {
+      checkbox.addEventListener("change", () => {
+        options.onToggleChecklist?.(lineIdx, checkbox.checked);
+      });
+    }
+    const labelSpan = document.createElement("span");
+    labelSpan.className = "prood-md-check-label";
+    appendInlineNodes(labelSpan, item.content, options);
+    li.append(checkbox, labelSpan);
+  } else {
+    appendInlineNodes(li, item.content, options);
+  }
+  return li;
+}
 
 /**
  * Pure DOM Markdown renderer safe under strict CSP (no `innerHTML`, no inline
@@ -152,71 +235,74 @@ function renderMarkdownInternal(
       continue;
     }
 
-    // Unordered list / GFM Checklist
-    if (UL_ITEM_RE.test(line)) {
-      const ul = document.createElement("ul");
-      let isChecklist = false;
-      ul.className = "prood-md-list";
-      while (i < lines.length) {
-        const listLine = lines[i]!;
-        const checkMatch = CHECKLIST_ITEM_RE.exec(listLine);
-        if (checkMatch) {
-          isChecklist = true;
-          const lineIdx = i;
-          const checked = checkMatch[1]!.toLowerCase() === "x";
-          const li = document.createElement("li");
-          li.className = checked ? "prood-md-check is-checked" : "prood-md-check";
-          const checkbox = document.createElement("input");
-          checkbox.type = "checkbox";
-          checkbox.className = "prood-md-checkbox";
-          checkbox.checked = checked;
-          checkbox.setAttribute("data-md-checklist-line", String(lineIdx));
-          const interactive = Boolean(options.onToggleChecklist) && !options.readonly;
-          checkbox.disabled = !interactive;
-          if (interactive) {
-            checkbox.addEventListener("change", () => {
-              options.onToggleChecklist?.(lineIdx, checkbox.checked);
-            });
-          }
-          const labelSpan = document.createElement("span");
-          labelSpan.className = "prood-md-check-label";
-          appendInlineNodes(labelSpan, checkMatch[2]!, options);
-          li.append(checkbox, labelSpan);
-          ul.append(li);
-          i += 1;
-          continue;
-        }
-        const ulMatch = UL_ITEM_RE.exec(listLine);
-        if (ulMatch) {
-          const li = document.createElement("li");
-          appendInlineNodes(li, ulMatch[1]!, options);
-          ul.append(li);
-          i += 1;
-          continue;
-        }
-        break;
-      }
-      if (isChecklist) {
-        ul.classList.add("prood-md-checklist");
-      }
-      root.append(ul);
-      continue;
-    }
+    // Unordered, checklist, and ordered lists (with nested hierarchy)
+    if (UL_ITEM_RE.test(line) || OL_ITEM_RE.test(line)) {
+      const firstItem = parseListItem(line);
+      if (firstItem) {
+        const rootListEl = createListElement(firstItem.kind);
+        const stack: ListFrame[] = [
+          {
+            indent: firstItem.indent,
+            kind: firstItem.kind,
+            listEl: rootListEl,
+            lastLi: null,
+          },
+        ];
 
-    // Ordered list
-    if (OL_ITEM_RE.test(line)) {
-      const ol = document.createElement("ol");
-      ol.className = "prood-md-list prood-md-ol";
-      while (i < lines.length) {
-        const olMatch = OL_ITEM_RE.exec(lines[i]!);
-        if (!olMatch) break;
-        const li = document.createElement("li");
-        appendInlineNodes(li, olMatch[1]!, options);
-        ol.append(li);
-        i += 1;
+        while (i < lines.length) {
+          const item = parseListItem(lines[i]!);
+          if (!item) break;
+
+          // Unwind deeper frames when indentation decreases.
+          while (stack.length > 1 && item.indent < stack[stack.length - 1]!.indent) {
+            stack.pop();
+          }
+
+          let top = stack[stack.length - 1]!;
+          if (item.indent > top.indent && top.lastLi && stack.length < MAX_LIST_DEPTH) {
+            const nestedEl = createListElement(item.kind);
+            top.lastLi.append(nestedEl);
+            top = {
+              indent: item.indent,
+              kind: item.kind,
+              listEl: nestedEl,
+              lastLi: null,
+            };
+            stack.push(top);
+          } else if (item.kind !== top.kind) {
+            if (stack.length === 1) {
+              // Top-level list kind changed; let the outer loop start a new list.
+              break;
+            }
+            stack.pop();
+            const parent = stack[stack.length - 1]!;
+            if (parent.lastLi && item.indent > parent.indent) {
+              const siblingEl = createListElement(item.kind);
+              parent.lastLi.append(siblingEl);
+              top = {
+                indent: item.indent,
+                kind: item.kind,
+                listEl: siblingEl,
+                lastLi: null,
+              };
+              stack.push(top);
+            } else {
+              top = parent;
+            }
+          }
+
+          if (item.checklist && top.kind === "ul") {
+            top.listEl.classList.add("prood-md-checklist");
+          }
+          const li = createListItemElement(item, i, options);
+          top.listEl.append(li);
+          top.lastLi = li;
+          i += 1;
+        }
+
+        root.append(rootListEl);
+        continue;
       }
-      root.append(ol);
-      continue;
     }
 
     // Paragraph (gather consecutive non-block lines with guaranteed progress)
@@ -264,7 +350,7 @@ export function toggleMarkdownChecklistLine(
   if (typeof target !== "string") {
     return markdown;
   }
-  const match = /^( {0,3}[-*+][ \t]+)\[[ xX]\]([ \t]+.*)$/.exec(target);
+  const match = /^([ \t]*[-*+][ \t]+)\[[ xX]\]([ \t]+.*)$/.exec(target);
   if (!match) {
     return markdown;
   }
@@ -422,10 +508,16 @@ function appendInlineNodes(
   while (i < text.length) {
     const ch = text[i]!;
 
-    // Backslash escape
+    // Backslash escape (CommonMark: ASCII punctuation only)
     if (ch === "\\" && i + 1 < text.length) {
-      buffer += text[i + 1]!;
-      i += 2;
+      const next = text[i + 1]!;
+      if (ESCAPABLE_PUNCT_RE.test(next)) {
+        buffer += next;
+        i += 2;
+        continue;
+      }
+      buffer += ch;
+      i += 1;
       continue;
     }
 

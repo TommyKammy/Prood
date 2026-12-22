@@ -66,8 +66,9 @@ export interface TaskReactionsStoreOptions {
 
 /**
  * Shared reaction state store for a task and all of its non-deleted comments.
- * Loads both scopes in a single GET request and guards against stale
- * overlapping responses by incrementing `loadSeq` on every mutation apply.
+ * Loads both scopes in a single GET request and tracks per-scope mutation
+ * sequence counters so an authoritative mutation only overrides its own scope
+ * while still allowing an overlapping GET to populate unrelated scopes.
  */
 export class TaskReactionsStore {
   private taskReactions: TaskReactionSummaryDto[] = [];
@@ -75,6 +76,8 @@ export class TaskReactionsStore {
   private loaded = false;
   private loadError = false;
   private loadSeq = 0;
+  private taskMutationSeq = 0;
+  private commentMutationSeqs = new Map<string, number>();
   private busyKeys = new Set<string>();
   private listeners = new Set<() => void>();
 
@@ -116,6 +119,8 @@ export class TaskReactionsStore {
   async load(): Promise<void> {
     if (this.opts.isDestroyed() || this.opts.isDeleted()) return;
     const seq = ++this.loadSeq;
+    const startTaskMutationSeq = this.taskMutationSeq;
+    const startCommentMutationSeqs = new Map(this.commentMutationSeqs);
     const res = await fetchTaskReactions(
       this.opts.taskId,
       this.opts.getWorkspaceId(),
@@ -126,15 +131,26 @@ export class TaskReactionsStore {
       this.notify();
       return;
     }
-    this.taskReactions = Array.isArray(res.data.taskReactions)
-      ? res.data.taskReactions
-      : [];
+    if (this.taskMutationSeq === startTaskMutationSeq) {
+      this.taskReactions = Array.isArray(res.data.taskReactions)
+        ? res.data.taskReactions
+        : [];
+    }
     const nextComments = new Map<string, TaskReactionSummaryDto[]>();
     if (res.data.commentReactions && typeof res.data.commentReactions === "object") {
       for (const [id, list] of Object.entries(res.data.commentReactions)) {
-        if (Array.isArray(list) && list.length > 0) {
+        const currentSeq = this.commentMutationSeqs.get(id) ?? 0;
+        const startSeq = startCommentMutationSeqs.get(id) ?? 0;
+        if (currentSeq === startSeq && Array.isArray(list) && list.length > 0) {
           nextComments.set(id, list);
         }
+      }
+    }
+    for (const [id, existing] of this.commentReactions.entries()) {
+      const currentSeq = this.commentMutationSeqs.get(id) ?? 0;
+      const startSeq = startCommentMutationSeqs.get(id) ?? 0;
+      if (currentSeq !== startSeq && existing.length > 0) {
+        nextComments.set(id, existing);
       }
     }
     this.commentReactions = nextComments;
@@ -164,11 +180,12 @@ export class TaskReactionsStore {
         this.opts.onError?.(this.opts.t("reactions.retry"));
         return false;
       }
-      // Invalidate any overlapping stale GET before applying authoritative server state.
-      this.loadSeq += 1;
+      // Advance only the task scope counter so a pending GET still populates comments.
+      this.taskMutationSeq += 1;
       this.taskReactions = res.data.reactions;
-      this.loaded = true;
-      this.loadError = false;
+      if (this.loaded) {
+        this.loadError = false;
+      }
       return true;
     } finally {
       this.busyKeys.delete(key);
@@ -212,14 +229,19 @@ export class TaskReactionsStore {
         this.opts.onError?.(this.opts.t("reactions.retry"));
         return false;
       }
-      this.loadSeq += 1;
+      // Advance only this comment's scope counter so a pending GET still populates task and other comments.
+      this.commentMutationSeqs.set(
+        commentId,
+        (this.commentMutationSeqs.get(commentId) ?? 0) + 1,
+      );
       if (res.data.reactions.length > 0) {
         this.commentReactions.set(commentId, res.data.reactions);
       } else {
         this.commentReactions.delete(commentId);
       }
-      this.loaded = true;
-      this.loadError = false;
+      if (this.loaded) {
+        this.loadError = false;
+      }
       return true;
     } finally {
       this.busyKeys.delete(commentId);

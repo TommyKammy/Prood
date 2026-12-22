@@ -1,7 +1,10 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TaskPublicId, WorkspaceId } from "@prood/domain";
-import { renderMarkdownToElement } from "../../apps/web/src/markdown-render.js";
+import {
+  renderMarkdownToElement,
+  toggleMarkdownChecklistLine,
+} from "../../apps/web/src/markdown-render.js";
 import {
   applyMarkdownLinePrefix,
   applyMarkdownWrap,
@@ -204,6 +207,131 @@ describe("Phase 28 PR-B frontend DOM & UX", () => {
     viewerBar.destroy();
     bar.element.remove();
     siblingBtn.remove();
+  });
+
+  it("preserves backslashes before non-escapable characters while unescaping ASCII punctuation", () => {
+    const el = renderMarkdownToElement(
+      "Path C:\\Users\\alice and LaTeX \\alpha and escaped \\*star\\* and \\\\slash\\\\ and \\@mention",
+    );
+    expect(el.textContent).toBe(
+      "Path C:\\Users\\alice and LaTeX \\alpha and escaped *star* and \\slash\\ and @mention",
+    );
+  });
+
+  it("renders nested unordered, ordered, and checklist hierarchies and toggles nested checklists", () => {
+    const md = [
+      "- Parent",
+      "  - Child",
+      "    - Grandchild",
+      "  1. Ordered child",
+      "- Sibling",
+      "",
+      "- [ ] Top check",
+      "  - [ ] Nested check",
+    ].join("\n");
+    const el = renderMarkdownToElement(md);
+    const rootLists = Array.from(el.children).filter(
+      (n) => n.tagName === "UL" || n.tagName === "OL",
+    );
+    expect(rootLists).toHaveLength(2);
+    const firstList = rootLists[0]!;
+    const topItems = Array.from(firstList.children);
+    expect(topItems).toHaveLength(2);
+    expect(topItems[0]!.firstChild?.textContent).toBe("Parent");
+    expect(topItems[1]!.textContent).toBe("Sibling");
+
+    const nestedUl = topItems[0]!.querySelector(":scope > ul");
+    expect(nestedUl).not.toBeNull();
+    expect(nestedUl!.querySelector(":scope > li > ul > li")?.textContent).toBe(
+      "Grandchild",
+    );
+    const nestedOl = topItems[0]!.querySelector(":scope > ol");
+    expect(nestedOl).not.toBeNull();
+    expect(nestedOl!.textContent).toBe("Ordered child");
+
+    const checkList = rootLists[1]!;
+    expect(checkList.querySelector(":scope > li > ul > li input[type='checkbox']")).not.toBeNull();
+    const toggled = toggleMarkdownChecklistLine(md, 7, true);
+    expect(toggled).toContain("  - [x] Nested check");
+  });
+
+  it("preserves unrelated reaction scopes when a mutation resolves during a pending load", async () => {
+    let resolveSlowGet!: (res: Response) => void;
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        const isComment = url.includes("/comments/cmt_1/");
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              contractVersion: 1,
+              taskId: "tsk_1",
+              emoji: isComment ? "heart" : "thumbs_up",
+              reacted: true,
+              reactions: [
+                {
+                  emoji: isComment ? "heart" : "thumbs_up",
+                  count: 1,
+                  reactedByMe: true,
+                  sampleUsers: [{ id: "usr_1", displayName: "Alice" }],
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+      return new Promise<Response>((resolve) => {
+        resolveSlowGet = resolve;
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const store = new TaskReactionsStore({
+      taskId: "tsk_1" as TaskPublicId,
+      getWorkspaceId: () => "wks_1" as WorkspaceId,
+      canWrite: () => true,
+      isDeleted: () => false,
+      isDestroyed: () => false,
+      t,
+    });
+
+    const slowLoad = store.load();
+    await store.toggleTaskReaction("thumbs_up");
+    await store.toggleCommentReaction("cmt_1" as any, "heart");
+    expect(store.isLoaded()).toBe(false);
+    resolveSlowGet(
+      new Response(
+        JSON.stringify({
+          contractVersion: 1,
+          taskId: "tsk_1",
+          taskReactions: [],
+          commentReactions: {
+            cmt_1: [],
+            cmt_2: [
+              {
+                emoji: "rocket",
+                count: 2,
+                reactedByMe: false,
+                sampleUsers: [{ id: "usr_2", displayName: "Bob" }],
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    await slowLoad;
+    expect(store.isLoaded()).toBe(true);
+
+    // Mutated scopes keep their authoritative mutation results.
+    expect(store.getTaskReactions().map((r) => r.emoji)).toEqual(["thumbs_up"]);
+    expect(store.getCommentReactions("cmt_1" as any).map((r) => r.emoji)).toEqual([
+      "heart",
+    ]);
+    // Unrelated scope still receives the pending GET response!
+    expect(store.getCommentReactions("cmt_2" as any).map((r) => r.emoji)).toEqual([
+      "rocket",
+    ]);
   });
 
   it("shows retry button on initial load failure and recovers on click", async () => {
