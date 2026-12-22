@@ -1134,7 +1134,11 @@ class WorkbenchController implements WorkbenchViewController {
     return el("div", { cls: "prood-workbench-task prood-workbench-project-row" }, ...content);
   }
 
-  private selectInboxFilter(filter: InboxFilter, fromRoute = false): void {
+  private selectInboxFilter(
+    filter: InboxFilter,
+    fromRoute = false,
+    forceReload = false,
+  ): void {
     if (!fromRoute && (this.busy || this.inboxFilter === filter)) return;
     const previousScope = inboxScope(this.inboxFilter);
     this.inboxFilter = filter;
@@ -1144,7 +1148,12 @@ class WorkbenchController implements WorkbenchViewController {
     this.error = "";
     if (!fromRoute) this.opts.onInboxFilterChange?.(filter);
     const scope = inboxScope(filter);
-    if (scope !== previousScope || this.data?.mode !== "inbox" || scope !== this.data.scope) {
+    if (
+      forceReload ||
+      scope !== previousScope ||
+      this.data?.mode !== "inbox" ||
+      scope !== this.data.scope
+    ) {
       // Changing scope supersedes in-flight requests, including a pending archive.
       void this.load();
     } else {
@@ -1512,11 +1521,12 @@ class WorkbenchController implements WorkbenchViewController {
               on: {
                 click: () => {
                   const categoryChanged = this.inboxCategory !== "all";
+                  if (this.busy) return;
                   this.inboxCategory = "all";
                   if (categoryChanged) this.opts.onInboxCategoryChange?.("all");
                   if (this.inboxFilter !== "all") {
-                    this.selectInboxFilter("all");
-                  } else {
+                    this.selectInboxFilter("all", false, categoryChanged);
+                  } else if (categoryChanged) {
                     void this.load();
                   }
                 },

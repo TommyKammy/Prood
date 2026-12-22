@@ -269,4 +269,36 @@ describe("Inbox notifications", () => {
       button('[data-inbox-category="directed"]').getAttribute("aria-pressed"),
     ).toBe("true");
   });
+
+  it("reloads inbox data when View All clears a non-all category from Unread", async () => {
+    const requestedUrls: string[] = [];
+    const { root, button, filter } = await mount((url) => {
+      requestedUrls.push(url);
+      if (url.includes("category=directed")) {
+        return list([], 0);
+      }
+      return list([item], 1);
+    });
+
+    filter("unread").click();
+    button('[data-inbox-category="directed"]').click();
+    await vi.waitFor(() =>
+      expect(root.querySelector("[data-inbox-empty-view-all]")).toBeTruthy(),
+    );
+
+    const beforeCount = requestedUrls.length;
+    button("[data-inbox-empty-view-all]").click();
+    await vi.waitFor(() =>
+      expect(requestedUrls.length).toBeGreaterThan(beforeCount),
+    );
+    expect(requestedUrls.at(-1)).not.toContain("category=directed");
+    await vi.waitFor(() => {
+      expect(root.querySelector("[data-workbench-retry]")).toBeNull();
+      expect(root.querySelector("[data-inbox-item]")).toBeTruthy();
+    });
+    expect(filter("all").getAttribute("aria-pressed")).toBe("true");
+    expect(
+      button('[data-inbox-category="all"]').getAttribute("aria-pressed"),
+    ).toBe("true");
+  });
 });
