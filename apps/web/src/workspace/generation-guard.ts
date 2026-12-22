@@ -21,7 +21,8 @@ export type WorkspaceOperationKey =
   | "viewLayoutSave"
   | "taskPane"
   | "noteNavigation"
-  | "routeNavigation";
+  | "routeNavigation"
+  | "unreadCount";
 
 export interface AuthoritySnapshot {
   readonly userId: string;
@@ -104,6 +105,7 @@ export class WorkspaceGenerationGuard {
     taskPane: 0,
     noteNavigation: 0,
     routeNavigation: 0,
+    unreadCount: 0,
   };
 
   begin(
@@ -177,6 +179,10 @@ export class WorkspaceGenerationGuard {
     return this.opSeqs[opKey];
   }
 
+  getSessionGeneration(): number {
+    return this.session;
+  }
+
   invalidateProjectMutations(): void {
     this.opSeqs.createTask += 1;
     this.opSeqs.applyTaskTemplate += 1;
@@ -211,6 +217,7 @@ export class WorkspaceGenerationGuard {
     this.opSeqs.projectData += 1;
     this.opSeqs.taskPane += 1;
     this.opSeqs.noteNavigation += 1;
+    this.opSeqs.unreadCount += 1;
   }
 
   invalidateSession(): void {
