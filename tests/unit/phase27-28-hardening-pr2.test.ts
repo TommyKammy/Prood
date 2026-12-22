@@ -519,4 +519,98 @@ describe("Hardening PR-2: Unit regressions", () => {
       message: "DB down during due_soon",
     });
   });
+
+  it("Workbench inbox follows nextCursor/hasMore so older unread notifications remain reachable", async () => {
+    const wsId = "wks_00000000000000000000000001";
+    const fetchedUrls: string[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const url = String(input);
+      fetchedUrls.push(url);
+      if (url.includes("cursor=2026-12-23T00%3A00%3A00.000Z%7Cibx_page1")) {
+        return new Response(
+          JSON.stringify({
+            contractVersion: 1,
+            workspaceId: wsId,
+            unreadCount: 1,
+            hasMore: false,
+            nextCursor: null,
+            items: [
+              {
+                id: "ibx_older_unread",
+                workspaceId: wsId,
+                projectId: "prj_1",
+                recipientUserId: "usr_1",
+                actorUserId: "usr_2",
+                actorDisplayName: "Alice",
+                kind: "mention",
+                category: "directed",
+                taskId: "tsk_older",
+                commentId: null,
+                approvalId: null,
+                title: "Older unread task",
+                bodyPreview: "Ping",
+                readAt: null,
+                archivedAt: null,
+                createdAt: "2026-12-22T00:00:00.000Z",
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          contractVersion: 1,
+          workspaceId: wsId,
+          unreadCount: 1,
+          hasMore: true,
+          nextCursor: "2026-12-23T00:00:00.000Z|ibx_page1",
+          items: [
+            {
+              id: "ibx_page1",
+              workspaceId: wsId,
+              projectId: "prj_1",
+              recipientUserId: "usr_1",
+              actorUserId: "usr_2",
+              actorDisplayName: "Alice",
+              kind: "comment",
+              category: "following",
+              taskId: "tsk_1",
+              commentId: null,
+              approvalId: null,
+              title: "Recent read task",
+              bodyPreview: "Hi",
+              readAt: "2026-12-23T00:01:00.000Z",
+              archivedAt: null,
+              createdAt: "2026-12-23T00:00:00.000Z",
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    const view = createWorkbenchView({
+      mode: "inbox",
+      workspaceId: wsId,
+      inboxFilter: "unread",
+      locale: "en",
+      t: (k: string) => k,
+      onOpenTask: () => {},
+      onNavigateMode: () => {},
+    } as never);
+    document.body.append(view.element);
+
+    await vi.waitFor(() => {
+      expect(view.element.textContent).toContain("Older unread task");
+    });
+    expect(
+      fetchedUrls.some(
+        (u) =>
+          u.includes("limit=200") &&
+          u.includes("cursor=2026-12-23T00%3A00%3A00.000Z%7Cibx_page1"),
+      ),
+    ).toBe(true);
+    view.destroy();
+  });
 });

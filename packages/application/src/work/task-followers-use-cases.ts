@@ -1065,8 +1065,19 @@ async function processDueSoonCandidateInTx(
   },
 ): Promise<number> {
   const taskRecord = await repos.tasks.findById(candidate.taskId);
-  if (!taskRecord || taskRecord.deletedAt !== null) {
+  if (
+    !taskRecord ||
+    taskRecord.deletedAt !== null ||
+    taskRecord.completedAt !== null ||
+    taskRecord.dueOn !== candidate.dueOn
+  ) {
     return 0;
+  }
+  if (taskRecord.statusId !== null) {
+    const status = await repos.statuses.findById(taskRecord.statusId);
+    if (status?.category === "done") {
+      return 0;
+    }
   }
   const resolved = await resolveTaskEffectiveProject(repos, taskRecord);
   if (!resolved || resolved.project.workspaceId !== workspaceId) {
@@ -1079,15 +1090,15 @@ async function processDueSoonCandidateInTx(
     return 0;
   }
   const followerIds =
-    await repos.taskFollowers.listFollowingUserIdsByTask(candidate.taskId);
+    await repos.taskFollowers.listFollowingUserIdsByTask(taskRecord.id);
   const recipients: UserId[] = [];
-  if (candidate.assigneeId) {
+  if (taskRecord.assigneeId) {
     const assigneeFollow = await repos.taskFollowers.find(
-      candidate.taskId,
-      candidate.assigneeId,
+      taskRecord.id,
+      taskRecord.assigneeId,
     );
     if (assigneeFollow?.state !== "unfollowed") {
-      recipients.push(candidate.assigneeId);
+      recipients.push(taskRecord.assigneeId);
     }
   }
   recipients.push(...followerIds);
@@ -1099,19 +1110,19 @@ async function processDueSoonCandidateInTx(
     workspaceId,
     project: resolved.project,
     task: {
-      id: candidate.taskId,
-      version: candidate.version,
-      title: candidate.title,
-      dueOn: candidate.dueOn,
+      id: taskRecord.id,
+      version: taskRecord.version,
+      title: taskRecord.title,
+      dueOn: taskRecord.dueOn,
     },
     actor: SYSTEM_DUE_SOON_ACTOR,
     kind: "due_soon",
     emailKind: null,
     recipientUserIds: recipients,
-    title: candidate.title,
-    bodyPreview: candidate.dueOn,
+    title: taskRecord.title,
+    bodyPreview: taskRecord.dueOn,
     dedupeKeyForUser: (userId) =>
-      `due_soon:${candidate.taskId}:${candidate.dueOn}:${userId}`,
+      `due_soon:${taskRecord.id}:${taskRecord.dueOn}:${userId}`,
     entryPoint: "worker",
   });
   return res.createdInboxCount;

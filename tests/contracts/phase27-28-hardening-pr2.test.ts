@@ -604,6 +604,54 @@ describe("Hardening PR-2: Contract regressions", () => {
     expect(third.createdCount).toBe(0);
   });
 
+  it("Due-soon revalidates task completion and due date inside write transaction", async () => {
+    const h = await setupHarness();
+    const tDone = await h.work.createTask(humanActor(h.adminId), h.projectId, {
+      title: "Completed before write",
+      statusId: h.todoStatusId,
+      assigneeId: h.memberId,
+      dueOn: "2026-12-23",
+    });
+    const tPostponed = await h.work.createTask(humanActor(h.adminId), h.projectId, {
+      title: "Postponed before write",
+      statusId: h.todoStatusId,
+      assigneeId: h.memberId,
+      dueOn: "2026-12-23",
+    });
+    expect(tDone.ok && tPostponed.ok).toBe(true);
+    if (!tDone.ok || !tPostponed.ok) return;
+
+    const origRunReadOnly = h.db.uow.runReadOnly!.bind(h.db.uow);
+    let readCallCount = 0;
+    const raceUow = {
+      ...h.db.uow,
+      async runReadOnly<T>(fn: Parameters<typeof h.db.uow.run>[0]): Promise<T> {
+        const res = await origRunReadOnly(fn);
+        readCallCount += 1;
+        // Call 1 is listAllWorkspaceTimezones(); call 2 is listDueSoonCandidateTasks().
+        if (readCallCount === 2) {
+          await h.work.moveTask(humanActor(h.adminId), tDone.data.task.id, {
+            expectedVersion: tDone.data.task.version,
+            statusId: h.doneStatusId,
+            projectId: h.projectId,
+          });
+          await h.work.updateTask(humanActor(h.adminId), tPostponed.data.task.id, {
+            expectedVersion: tPostponed.data.task.version,
+            dueOn: "2026-12-30",
+          });
+        }
+        return res as T;
+      },
+    };
+
+    const sweep = await runDueSoonNotifications(
+      { idGenerator: h.ids, clock: h.clock },
+      raceUow,
+    );
+    expect(sweep.scannedTasks).toBe(2);
+    expect(sweep.createdCount).toBe(0);
+  });
+
   it("Inbox API paginates with cursor/limit and scopes markAllInboxRead by category", async () => {
     const h = await setupHarness();
     const taskRes = await h.work.createTask(humanActor(h.adminId), h.projectId, {
