@@ -10334,6 +10334,7 @@ dialog.prood-reuse-dialog::backdrop {
 
 .prood-md-p {
   margin: 0;
+  white-space: pre-line;
 }
 
 .prood-md-h {

@@ -319,13 +319,46 @@ function ensureCommentMarkdownSheet(root: ShadowRoot | null): void {
       line-height: 1.5;
       word-break: break-word;
     }
-    .prood-md-p { margin: 0; }
+    .prood-md-p { margin: 0; white-space: pre-line; }
     .prood-md-h { margin: 0.25rem 0 0.1rem; font-weight: 600; }
     .prood-md-h1 { font-size: 1.05rem; }
     .prood-md-h2 { font-size: 0.98rem; }
     .prood-md-h3 { font-size: 0.92rem; }
     .prood-md-list { margin: 0; padding-inline-start: 1.25rem; }
     .prood-md-checklist { list-style: none; padding-inline-start: 0.15rem; }
+    .prood-md-list .prood-md-checklist { padding-inline-start: 1.25rem; }
+    .prood-md-table-wrap { overflow-x: auto; max-width: 100%; }
+    .prood-md-table { width: 100%; border-collapse: collapse; font-size: 0.88em; }
+    .prood-md-table th, .prood-md-table td {
+      border: 1px solid var(--prood-border, var(--timeline-border, GrayText));
+      padding: 0.3rem 0.5rem;
+      vertical-align: top;
+    }
+    .prood-md-table th {
+      background: var(--prood-surface-subtle, var(--timeline-background, Canvas));
+      font-weight: 600;
+      text-align: start;
+    }
+    .prood-md-align-left { text-align: left; }
+    .prood-md-align-center { text-align: center; }
+    .prood-md-align-right { text-align: right; }
+    .prood-comment-expand-btn {
+      color: var(--prood-fg, var(--timeline-text, CanvasText));
+      background: transparent;
+      border: 0;
+      padding: 0.15rem 0;
+      font: inherit;
+      font-size: 0.8rem;
+      font-weight: 600;
+      text-decoration: underline;
+      cursor: pointer;
+      align-self: flex-start;
+    }
+    .prood-comment-expand-btn:focus-visible {
+      outline: 2px solid var(--prood-accent, var(--timeline-accent, Highlight));
+      outline-offset: 2px;
+      border-radius: 3px;
+    }
     .prood-md-check { display: flex; align-items: flex-start; gap: 0.4rem; }
     .prood-md-check.is-checked .prood-md-check-label { text-decoration: line-through; opacity: 0.7; }
     .prood-md-pre {

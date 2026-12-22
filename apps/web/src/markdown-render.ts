@@ -495,7 +495,7 @@ function renderMarkdownInternal(
     p.className = "prood-md-p";
     paraLines.forEach((pLine, idx) => {
       if (idx > 0) {
-        p.append(document.createElement("br"));
+        p.append(document.createTextNode("\n"));
       }
       appendInlineNodes(p, pLine, options);
     });

@@ -453,6 +453,12 @@ describe("Phase 28 PR-B frontend DOM & UX", () => {
     vi.resetModules();
   });
 
+  it("preserves literal newlines in multi-line Markdown paragraphs", () => {
+    const el = renderMarkdownToElement("Line 1\nLine 2");
+    expect(el.textContent).toBe("Line 1\nLine 2");
+    expect(el.querySelectorAll("br")).toHaveLength(0);
+  });
+
   it("shows retry button on initial load failure and recovers on click", async () => {
     let calls = 0;
     vi.stubGlobal(

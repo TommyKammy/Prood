@@ -222,21 +222,52 @@ export class TaskPaneCommentsSection {
           this.composerResetPreview?.();
         },
         renderCommentBody: ({ commentId, body, readonly }) => {
+          const COMMENT_PREVIEW_CODE_POINTS = 2000;
           const wrap = el("div", {
             cls: "prood-comment-body-wrap",
             attrs: { "data-comment-body": commentId },
           });
-          wrap.append(
-            renderMarkdownToElement(body, {
+          const resolveMentionTitle = (id: string) => {
+            const match = this.mentionMembers.find(
+              (m) => m.email.toLowerCase() === id || m.userId.toLowerCase() === id,
+            );
+            return match?.displayName ?? undefined;
+          };
+          const renderBody = (source: string) =>
+            renderMarkdownToElement(source, {
               readonly: true,
-              resolveMentionTitle: (id) => {
-                const match = this.mentionMembers.find(
-                  (m) => m.email.toLowerCase() === id || m.userId.toLowerCase() === id,
-                );
-                return match?.displayName ?? undefined;
+              resolveMentionTitle,
+            });
+          const codePoints =
+            body.length > COMMENT_PREVIEW_CODE_POINTS ? Array.from(body) : null;
+          if (codePoints && codePoints.length > COMMENT_PREVIEW_CODE_POINTS) {
+            const truncatedBody = `${codePoints.slice(0, COMMENT_PREVIEW_CODE_POINTS).join("")}…`;
+            let expanded = false;
+            const bodyHost = el("div", { cls: "prood-comment-md-body" });
+            bodyHost.replaceChildren(renderBody(truncatedBody));
+            const toggleBtn = el("button", {
+              type: "button",
+              cls: "prood-comment-expand-btn",
+              text: this.host.t("comments.showFullText"),
+              attrs: {
+                "data-comment-expand": "true",
+                "aria-expanded": "false",
               },
-            }),
-          );
+              on: {
+                click: () => {
+                  expanded = !expanded;
+                  bodyHost.replaceChildren(renderBody(expanded ? body : truncatedBody));
+                  toggleBtn.setAttribute("aria-expanded", String(expanded));
+                  toggleBtn.textContent = this.host.t(
+                    expanded ? "comments.showLess" : "comments.showFullText",
+                  );
+                },
+              },
+            });
+            wrap.append(bodyHost, toggleBtn);
+          } else {
+            wrap.append(renderBody(body));
+          }
           let reactionBar: ReactionBarView | null = null;
           if (this.reactionsStore) {
             reactionBar = new ReactionBarView({

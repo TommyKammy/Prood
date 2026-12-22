@@ -2956,6 +2956,8 @@ export const viewsEnMessages = {
   "error.ai.providerUnavailable": "The AI provider is currently unavailable.",
   "error.ai.rateLimited": "Too many AI requests. Wait a moment and try again.",
   "error.ai.timeout": "The AI request timed out. Try again.",
+  "comments.showFullText": "Show full text",
+  "comments.showLess": "Show less",
 } as const;
 
 export type ViewMessageKey = keyof typeof viewsEnMessages;

@@ -2949,4 +2949,6 @@ export const viewsJaMessages = {
   "error.ai.providerUnavailable": "AI プロバイダーに接続できません。",
   "error.ai.rateLimited": "AI リクエストの上限に達しました。しばらく待って再試行してください。",
   "error.ai.timeout": "AI リクエストがタイムアウトしました。再試行してください。",
+  "comments.showFullText": "全文を表示",
+  "comments.showLess": "折りたたむ",
 } satisfies Record<ViewMessageKey, string>;

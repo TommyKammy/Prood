@@ -364,8 +364,10 @@ test("Stage 3.5 — TaskPane <timeline-kit>: strict CSP, permissions, edit/delet
       .locator("[part~='entry-action']")
       .filter({ hasText: "Edit" })
       .first();
-    // Focus the button right before Edit ("Show less"), then press Tab so browser enters keyboard modality (:focus-visible).
-    await timelineA.locator("button").filter({ hasText: /Show less/i }).first().focus();
+    // Verify "Show less" stays visible, then focus the button right before Edit (reaction add trigger)
+    // and press Tab so browser enters keyboard modality (:focus-visible).
+    await expect(timelineA.locator("button").filter({ hasText: /Show less/i }).first()).toBeVisible();
+    await timelineA.locator("[data-reaction-add]").first().focus();
     // macOS WebKit uses Option+Tab to include buttons in keyboard navigation.
     await pageA.keyboard.press(browserName === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab");
     await expect(editBtn).toBeFocused();
