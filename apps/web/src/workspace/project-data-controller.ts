@@ -102,6 +102,7 @@ export class ProjectDataController {
   projects: ProjectDto[] = [];
   workspaceSettings: WorkspaceSettingsDto | null = null;
   aiAvailability: WorkspaceAiPublicAvailabilityDto | null = null;
+  private aiAvailabilitySeq = 0;
   tasks: TaskDto[] = [];
   placements: TaskPlacementDto[] = [];
   boardParents: TaskDto[] = [];
@@ -171,6 +172,7 @@ export class ProjectDataController {
   clearWorkspaceData(): void {
     this.projects = [];
     this.workspaceSettings = null;
+    this.aiAvailabilitySeq += 1;
     this.aiAvailability = null;
     this.clearProjectDataFields();
     this.clearActiveProjectSnapshot();
@@ -178,13 +180,24 @@ export class ProjectDataController {
     this.workspaceLoadError = "";
   }
 
+  setAiAvailability(availability: WorkspaceAiPublicAvailabilityDto | null): void {
+    this.aiAvailabilitySeq += 1;
+    this.aiAvailability = availability;
+  }
+
   async refreshAiAvailability(workspaceId: WorkspaceId): Promise<void> {
     const d = this.deps;
     if (d.getActiveWorkspaceId() !== workspaceId) return;
+    const seq = ++this.aiAvailabilitySeq;
     const res = await apiRequest<WorkspaceAiSettingsResponse>(
       `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/ai/settings`,
     );
-    if (d.getActiveWorkspaceId() !== workspaceId) return;
+    if (
+      seq !== this.aiAvailabilitySeq ||
+      d.getActiveWorkspaceId() !== workspaceId
+    ) {
+      return;
+    }
     if (res.ok) {
       this.aiAvailability = res.data.availability;
     } else if (res.status === 401 || res.status === 403 || res.status === 404) {
@@ -314,13 +327,15 @@ export class ProjectDataController {
           return null;
         }
       }
-      return Promise.all([
+      const aiSeq = ++this.aiAvailabilitySeq;
+      const [projRes, wsSettingsRes, aiSettingsRes] = await Promise.all([
         listProjects(workspaceId),
         getWorkspaceSettings(workspaceId),
         apiRequest<WorkspaceAiSettingsResponse>(
           `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/ai/settings`,
         ),
       ]);
+      return { projRes, wsSettingsRes, aiSettingsRes, aiSeq };
     };
     const [workspace] = await Promise.all([
       snapshot(),
@@ -329,7 +344,7 @@ export class ProjectDataController {
       d.ensureActiveView(),
     ]);
     if (!workspace) return;
-    const [projRes, wsSettingsRes, aiSettingsRes] = workspace;
+    const { projRes, wsSettingsRes, aiSettingsRes, aiSeq } = workspace;
     if (!d.guard.isCurrent(token) || d.getActiveWorkspaceId() !== workspaceId) {
       return;
     }
@@ -382,16 +397,18 @@ export class ProjectDataController {
         translateApiError(d.getI18n(), wsSettingsRes.messageKey),
       );
     }
-    if (aiSettingsRes.ok) {
-      this.aiAvailability = aiSettingsRes.data.availability;
-    } else if (
-      aiSettingsRes.status === 401 ||
-      aiSettingsRes.status === 403 ||
-      aiSettingsRes.status === 404
-    ) {
-      this.aiAvailability = null;
+    if (aiSeq === this.aiAvailabilitySeq) {
+      if (aiSettingsRes.ok) {
+        this.aiAvailability = aiSettingsRes.data.availability;
+      } else if (
+        aiSettingsRes.status === 401 ||
+        aiSettingsRes.status === 403 ||
+        aiSettingsRes.status === 404
+      ) {
+        this.aiAvailability = null;
+      }
+      d.syncAiAvailabilityTargets();
     }
-    d.syncAiAvailabilityTargets();
 
     const supersededByNewerProjectOp =
       silent && d.guard.getOpSeq("projectData") !== projectSeqBefore;

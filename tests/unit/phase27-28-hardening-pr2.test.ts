@@ -12,6 +12,7 @@ import { createWorkbenchView } from "../../packages/features/workbench/browser/i
 import { createShellRealtimeController } from "../../apps/web/src/realtime.js";
 import { TaskPaneFollowersSection } from "../../apps/web/src/task-pane/followers-section.js";
 import { createProodWorker } from "../../apps/worker/src/worker.js";
+import { ProjectDataController } from "../../apps/web/src/workspace/project-data-controller.js";
 
 class MockEventSource {
   static instances: MockEventSource[] = [];
@@ -612,5 +613,70 @@ describe("Hardening PR-2: Unit regressions", () => {
       ),
     ).toBe(true);
     view.destroy();
+  });
+
+  it("ProjectDataController guards refreshAiAvailability against out-of-order responses and transient errors", async () => {
+    const wsId = "wks_00000000000000000000000001" as WorkspaceId;
+    const syncAiAvailabilityTargets = vi.fn();
+    const ctrl = new ProjectDataController({
+      getActiveWorkspaceId: () => wsId,
+      syncAiAvailabilityTargets,
+    } as never);
+
+    const pending: Array<(res: Response) => void> = [];
+    vi.stubGlobal(
+      "fetch",
+      () =>
+        new Promise<Response>((resolve) => {
+          pending.push(resolve);
+        }),
+    );
+
+    const p1 = ctrl.refreshAiAvailability(wsId);
+    const p2 = ctrl.refreshAiAvailability(wsId);
+    // Resolve newer request first (AI disabled), then older stale request (AI enabled).
+    pending[1]!(
+      new Response(
+        JSON.stringify({
+          contractVersion: 1,
+          availability: {
+            workspaceId: wsId,
+            enabled: false,
+            configuredPurposes: [],
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    await p2;
+    expect(ctrl.aiAvailability?.enabled).toBe(false);
+
+    pending[0]!(
+      new Response(
+        JSON.stringify({
+          contractVersion: 1,
+          availability: {
+            workspaceId: wsId,
+            enabled: true,
+            configuredPurposes: ["note_draft"],
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    await p1;
+    expect(ctrl.aiAvailability?.enabled).toBe(false);
+    expect(syncAiAvailabilityTargets).toHaveBeenCalledTimes(1);
+
+    // Transient 503 preserves current availability; 403 clears it.
+    const p3 = ctrl.refreshAiAvailability(wsId);
+    pending[2]!(new Response("{}", { status: 503 }));
+    await p3;
+    expect(ctrl.aiAvailability?.enabled).toBe(false);
+
+    const p4 = ctrl.refreshAiAvailability(wsId);
+    pending[3]!(new Response("{}", { status: 403 }));
+    await p4;
+    expect(ctrl.aiAvailability).toBeNull();
   });
 });

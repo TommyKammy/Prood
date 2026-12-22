@@ -147,7 +147,7 @@ export class WorkspaceUtilityHost {
         ) {
           return;
         }
-        d.data.aiAvailability = availability;
+        d.data.setAiAvailability(availability);
         d.syncAiAvailabilityTargets();
         if (d.getActiveView() !== "settings") {
           d.render();
