@@ -178,6 +178,23 @@ export class ProjectDataController {
     this.workspaceLoadError = "";
   }
 
+  async refreshAiAvailability(workspaceId: WorkspaceId): Promise<void> {
+    const d = this.deps;
+    if (d.getActiveWorkspaceId() !== workspaceId) return;
+    const res = await apiRequest<WorkspaceAiSettingsResponse>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/ai/settings`,
+    );
+    if (d.getActiveWorkspaceId() !== workspaceId) return;
+    if (res.ok) {
+      this.aiAvailability = res.data.availability;
+    } else if (res.status === 401 || res.status === 403 || res.status === 404) {
+      this.aiAvailability = null;
+    } else {
+      return;
+    }
+    d.syncAiAvailabilityTargets();
+  }
+
   invalidateSectionCache(projectId?: ProjectId): void {
     if (projectId) {
       this.sectionCache.delete(projectId);
@@ -365,7 +382,15 @@ export class ProjectDataController {
         translateApiError(d.getI18n(), wsSettingsRes.messageKey),
       );
     }
-    this.aiAvailability = aiSettingsRes.ok ? aiSettingsRes.data.availability : null;
+    if (aiSettingsRes.ok) {
+      this.aiAvailability = aiSettingsRes.data.availability;
+    } else if (
+      aiSettingsRes.status === 401 ||
+      aiSettingsRes.status === 403 ||
+      aiSettingsRes.status === 404
+    ) {
+      this.aiAvailability = null;
+    }
     d.syncAiAvailabilityTargets();
 
     const supersededByNewerProjectOp =

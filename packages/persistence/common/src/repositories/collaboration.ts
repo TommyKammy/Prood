@@ -1998,13 +1998,19 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
     async listDueSoonCandidateTasks(
       workspaceId: WorkspaceId,
       dueDates: readonly string[],
+      options?: {
+        limit?: number;
+        after?: { dueOn: string; taskId: TaskPublicId };
+      },
     ): Promise<DueSoonCandidateTaskRecord[]> {
       if (dueDates.length === 0) {
         return [];
       }
+      const limit = Math.max(1, Math.min(options?.limit ?? 50, 200));
+      const after = options?.after;
       const rows = await runQuery(
-        () =>
-          executor
+        () => {
+          let qb = executor
             .selectFrom("tasks as t")
             .leftJoin("projects as p", "p.id", "t.project_id")
             .leftJoin("project_statuses as s", "s.id", "t.status_id")
@@ -2037,9 +2043,48 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
                 eb("s.category", "!=", "done"),
               ]),
             )
+            .where(
+              sql<boolean>`(
+                (t.assignee_id IS NOT NULL
+                  AND NOT EXISTS (
+                    SELECT 1 FROM task_followers af
+                    WHERE af.task_id = t.id AND af.user_id = t.assignee_id AND af.state = 'unfollowed'
+                  )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM inbox_items ii
+                    WHERE ii.workspace_id = t.workspace_id
+                      AND ii.recipient_user_id = t.assignee_id
+                      AND ii.dedupe_key = ('due_soon:' || t.id || ':' || t.due_on || ':' || t.assignee_id)
+                  ))
+                OR EXISTS (
+                  SELECT 1 FROM task_followers f
+                  WHERE f.task_id = t.id AND f.state = 'following'
+                    AND NOT EXISTS (
+                      SELECT 1 FROM inbox_items ii
+                      WHERE ii.workspace_id = t.workspace_id
+                        AND ii.recipient_user_id = f.user_id
+                        AND ii.dedupe_key = ('due_soon:' || t.id || ':' || t.due_on || ':' || f.user_id)
+                    )
+                )
+              )`,
+            );
+          if (after) {
+            qb = qb.where((eb) =>
+              eb.or([
+                eb("t.due_on", ">", after.dueOn),
+                eb.and([
+                  eb("t.due_on", "=", after.dueOn),
+                  eb("t.id", ">", after.taskId),
+                ]),
+              ]),
+            );
+          }
+          return qb
             .orderBy("t.due_on", "asc")
             .orderBy("t.id", "asc")
-            .execute(),
+            .limit(limit)
+            .execute();
+        },
         mapError,
         assertActive,
       );

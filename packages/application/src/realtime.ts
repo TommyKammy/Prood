@@ -86,6 +86,7 @@ export const REALTIME_EVENT_TYPES = new Set<string>([
   "task.custom_fields.updated",
   "workspace.member.updated",
   "workspace.settings.updated",
+  "ai.settings.updated",
   "note.created",
   "note.updated",
   "note.deleted",
@@ -742,6 +743,7 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
 
           if (
             ev.eventType === "workspace.settings.updated" ||
+            ev.eventType === "ai.settings.updated" ||
             ev.eventType === "workspace.member.updated" ||
             ev.eventType === "portfolio.created" ||
             ev.eventType === "portfolio.updated" ||
@@ -947,7 +949,8 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
                 : undefined;
             let authorizedProjectId = access.project.id;
             if (
-              (ev.eventType === "task.reaction.updated" ||
+              (ev.eventType === "task.followers.updated" ||
+                ev.eventType === "task.reaction.updated" ||
                 ev.eventType === "task.comment.reaction.updated") &&
               taskId
             ) {

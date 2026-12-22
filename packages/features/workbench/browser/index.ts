@@ -1233,10 +1233,19 @@ class WorkbenchController implements WorkbenchViewController {
     this.inboxInAppKinds = { ...next };
     this.render();
     const base = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}`;
+    const patch: Partial<InAppNotificationKindsConfig> = {};
+    if (prev) {
+      for (const key of Object.keys(next) as Array<keyof InAppNotificationKindsConfig>) {
+        if (prev[key] !== next[key]) {
+          patch[key] = next[key];
+        }
+      }
+    }
+    const payload = prev ? (Object.keys(patch).length > 0 ? patch : next) : next;
     const res = await request<NotificationPreferencesResponse>(
       `${base}/notifications/preferences`,
       "PATCH",
-      { inAppKinds: next },
+      { inAppKinds: payload },
     );
     if (
       this.destroyed ||
@@ -2813,6 +2822,7 @@ class WorkbenchController implements WorkbenchViewController {
     const result = await request<MarkAllInboxReadResponse>(
       `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/inbox/read-all`,
       "POST",
+      this.inboxCategory !== "all" ? { category: this.inboxCategory } : undefined,
     );
     if (result.ok) this.signalInboxChange(workspaceId, result.data.unreadCount);
     if (this.destroyed || this.opts.workspaceId !== workspaceId || this.data?.mode !== "inbox") return;

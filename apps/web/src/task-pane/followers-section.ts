@@ -264,6 +264,10 @@ export class TaskPaneFollowersSection {
         this.setBannerNotice(this.host.t("taskPane.followerAdded"));
       } else if (!res.ok) {
         this.setBannerError(this.host.t("error.generic"));
+        if (!this.loaded || this.loading) {
+          this.loading = false;
+          void this.load();
+        }
       }
     } finally {
       if (!this.host.isDestroyed() && mut === this.mutationSeq) {
@@ -297,6 +301,10 @@ export class TaskPaneFollowersSection {
         this.setBannerNotice(this.host.t("taskPane.followerRemoved"));
       } else if (!res.ok) {
         this.setBannerError(this.host.t("error.generic"));
+        if (!this.loaded || this.loading) {
+          this.loading = false;
+          void this.load();
+        }
       }
     } finally {
       if (!this.host.isDestroyed() && mut === this.mutationSeq) {

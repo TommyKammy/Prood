@@ -198,9 +198,83 @@ function isEmailLocalPart(value: string): boolean {
  * nested/repeated regex quantifiers, so hostile inputs cannot trigger
  * catastrophic backtracking.
  */
+function stripMarkdownCodeRegions(body: string): string {
+  const text = normalizeMarkdownNewlines(body);
+  if (!text.includes("`") && !text.includes("~~~")) {
+    return text;
+  }
+  const lines = text.split("\n");
+  const out: string[] = [];
+  let fence: { char: "`" | "~"; len: number; quoteDepth: number } | null = null;
+
+  for (const line of lines) {
+    const bq = stripBlockquotePrefix(line, 0);
+    if (fence) {
+      if (bq.depth < fence.quoteDepth) {
+        fence = null;
+      } else {
+        if (
+          bq.depth === fence.quoteDepth &&
+          isFenceClosingLine(line, bq.contentStart, fence.char, fence.len) !== -1
+        ) {
+          fence = null;
+        }
+        out.push(" ");
+        continue;
+      }
+    }
+    const open = isFenceOpeningLine(line, bq.contentStart);
+    if (open) {
+      fence = { char: open.char, len: open.len, quoteDepth: bq.depth };
+      out.push(" ");
+      continue;
+    }
+    if (!line.includes("`")) {
+      out.push(line);
+      continue;
+    }
+    let cleaned = "";
+    let i = 0;
+    const unmatchedTicks = new Set<number>();
+    while (i < line.length) {
+      const ch = line[i]!;
+      if (ch === "\\" && i + 1 < line.length) {
+        cleaned += ch + line[i + 1]!;
+        i += 2;
+        continue;
+      }
+      if (ch === "`") {
+        let tickLen = 0;
+        while (i + tickLen < line.length && line[i + tickLen] === "`") {
+          tickLen += 1;
+        }
+        if (!unmatchedTicks.has(tickLen)) {
+          const codeEnd = findInlineCodeEndOnLine(line, i, line.length);
+          if (codeEnd !== -1) {
+            cleaned += " ";
+            i = codeEnd;
+            continue;
+          }
+          unmatchedTicks.add(tickLen);
+        }
+        cleaned += line.slice(i, i + tickLen);
+        i += tickLen;
+        continue;
+      }
+      cleaned += ch;
+      i += 1;
+    }
+    out.push(cleaned);
+  }
+  return out.join("\n");
+}
+
 export function extractMentionIdentifiers(body: string): string[] {
+  if (typeof body !== "string" || !body.includes("@")) {
+    return [];
+  }
   const found = new Set<string>();
-  for (const span of findMentionSpans(body)) {
+  for (const span of findMentionSpans(stripMarkdownCodeRegions(body))) {
     found.add(span.identifier);
   }
   return Array.from(found);

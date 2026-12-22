@@ -18,6 +18,7 @@ export interface WorkspaceRealtimeBridgeCallbacks {
   reloadWorkspace: (workspaceId: WorkspaceId) => void;
   reloadProject: (projectId: ProjectId) => void;
   refreshSession: () => void;
+  refreshAiAvailability?: (workspaceId: WorkspaceId) => void;
   formatTaskNotice: (title: string) => string;
   onTaskChange: (event: RealtimeChangeEventDto) => "reload" | undefined;
   onResync: () => void;
@@ -91,6 +92,7 @@ export class WorkspaceRealtimeBridge {
             reloadWorkspace: this.callbacks.reloadWorkspace,
             reloadProject: this.callbacks.reloadProject,
             refreshSession: this.callbacks.refreshSession,
+            refreshAiAvailability: this.callbacks.refreshAiAvailability,
             formatTaskNotice: this.callbacks.formatTaskNotice,
             onTaskChange: this.callbacks.onTaskChange,
             onResync: this.callbacks.onResync,

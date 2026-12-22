@@ -39,6 +39,7 @@ import {
   isRelativeDateActionValue,
   isValidEntityId,
   normalizeSearchText,
+  stripMarkdownForSnippet,
   validateConditionGroupAgainstFields,
   validateCustomFieldValue,
   type AuditActorContext,
@@ -1434,7 +1435,7 @@ export function createAutomationUseCases(
           mentionedUserIds: [],
           createdAt: nowIso,
         });
-        await appendOutbox(repos, {
+        const commentOutbox = await appendOutbox(repos, {
           workspaceId: d.organization,
           projectId: d.project,
           eventType: "task.comment.created",
@@ -1453,6 +1454,25 @@ export function createAutomationUseCases(
             run,
             origin: d.proposal.origin,
           },
+        });
+        await notifyTaskFollowersInTx(repos, deps, {
+          workspaceId: d.organization,
+          project,
+          task: {
+            id: task.id,
+            version: task.version,
+            title: task.title,
+            dueOn: task.dueOn,
+          },
+          actor: autoActor,
+          kind: "comment",
+          emailKind: null,
+          commentId,
+          title: `New comment on ${task.title}`,
+          bodyPreview: stripMarkdownForSnippet(action.body).slice(0, 200),
+          sourceEventId: commentOutbox.eventId,
+          entryPoint: "worker",
+          appendOutbox,
         });
         summary.commentIds.push(commentId);
       } else if (action.type === "create_subtask") {

@@ -493,6 +493,7 @@ export function createApp(deps: AppDeps): Hono {
           ...(deps.auditBackpressure
             ? { auditBackpressure: deps.auditBackpressure }
             : {}),
+          ...(deps.realtimeHub ? { realtimeHub: deps.realtimeHub } : {}),
         })
       : null;
 

@@ -463,6 +463,7 @@ export interface ShellRealtimeBridgeHost {
   reloadWorkspace(workspaceId: WorkspaceId): void;
   reloadProject(projectId: ProjectId): void;
   refreshSession(): void;
+  refreshAiAvailability?(workspaceId: WorkspaceId): void;
   formatTaskNotice(title: string): string;
   /** Returning "reload" refetches the project snapshot (e.g. active filters). */
   onTaskChange?(event: RealtimeChangeEventDto): "reload" | undefined;
@@ -637,6 +638,17 @@ export function createShellRealtimeController(
     },
     onChange: (ev) => {
       host.pushPendingEvent(ev);
+      if (ev.eventType.startsWith("inbox.")) {
+        dispatchWorkbenchRefresh();
+        return;
+      }
+      if (ev.eventType === "ai.settings.updated") {
+        const wsId = host.getActiveWorkspaceId();
+        if (wsId) {
+          host.refreshAiAvailability?.(wsId);
+        }
+        return;
+      }
       if (ev.eventType.startsWith("project.view_tab.")) {
         dispatchViewTabsRefresh();
         return;

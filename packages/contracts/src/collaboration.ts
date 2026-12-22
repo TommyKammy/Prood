@@ -4,6 +4,7 @@ import type {
   ApprovalOperationId,
   ApprovalSnapshotId,
   EventId,
+  InboxCategoryFilter,
   InboxItemId,
   InboxItemKind,
   InboxNotificationCategory,
@@ -224,6 +225,12 @@ export interface InboxUnreadCountResponse {
 
 export interface InboxListResponse extends InboxUnreadCountResponse {
   items: InboxItemDto[];
+  nextCursor?: string | null;
+  hasMore?: boolean;
+}
+
+export interface MarkAllInboxReadRequest {
+  category?: InboxCategoryFilter;
 }
 
 export interface InboxItemResponse {

@@ -549,6 +549,125 @@ async function hydrateFollowersResponse(
   return { isFollowing, followers };
 }
 
+export async function notifyTaskTransitionInTx(
+  repos: TransactionRepositories,
+  deps: {
+    idGenerator: IdGenerator;
+    clock: Clock;
+    authzEvaluator?: AuthorizationEvaluatorPort;
+  },
+  input: {
+    workspaceId: WorkspaceId;
+    project: ProjectRecord;
+    before: Pick<TaskRecord, "id" | "version" | "title" | "statusId" | "assigneeId" | "dueOn">;
+    after: Pick<TaskRecord, "id" | "version" | "title" | "statusId" | "assigneeId" | "dueOn">;
+    wasCompleted: boolean;
+    isNowCompleted: boolean;
+    nextStatusName?: string | null;
+    actor: AuditActorContext;
+    sourceEventId: string;
+    nowIso: string;
+    entryPoint?: "system" | "web" | "api" | "worker";
+    appendOutbox: WorkRuntime["appendOutbox"];
+  },
+): Promise<void> {
+  const { project, before, after, actor, sourceEventId, nowIso, appendOutbox } = input;
+  const entryPoint = input.entryPoint ?? "api";
+
+  if (after.assigneeId && after.assigneeId !== before.assigneeId) {
+    await autoFollowInTx(repos, {
+      taskId: after.id,
+      workspaceId: input.workspaceId,
+      userId: after.assigneeId,
+      source: "assignee",
+      addedByUserId: actor.userId,
+      nowIso,
+    });
+    if (after.assigneeId !== actor.userId) {
+      await notifyTaskRecipientsInTx(repos, deps, {
+        workspaceId: input.workspaceId,
+        project,
+        task: {
+          id: after.id,
+          version: after.version,
+          title: after.title,
+          dueOn: after.dueOn,
+        },
+        actor,
+        kind: "task_assigned",
+        emailKind: "task_assigned",
+        recipientUserIds: [after.assigneeId],
+        title: `Assigned: ${after.title}`,
+        bodyPreview: after.title,
+        sourceEventId,
+        entryPoint,
+        appendOutbox,
+      });
+    }
+  }
+
+  if (!input.wasCompleted && input.isNowCompleted) {
+    await notifyTaskFollowersInTx(repos, deps, {
+      workspaceId: input.workspaceId,
+      project,
+      task: {
+        id: after.id,
+        version: after.version,
+        title: after.title,
+        dueOn: after.dueOn,
+      },
+      actor,
+      kind: "task_completed",
+      emailKind: null,
+      title: `Completed: ${after.title}`,
+      bodyPreview: input.nextStatusName ?? "",
+      sourceEventId,
+      entryPoint,
+      appendOutbox,
+    });
+  } else if (after.statusId !== before.statusId) {
+    await notifyTaskFollowersInTx(repos, deps, {
+      workspaceId: input.workspaceId,
+      project,
+      task: {
+        id: after.id,
+        version: after.version,
+        title: after.title,
+        dueOn: after.dueOn,
+      },
+      actor,
+      kind: "status_changed",
+      emailKind: null,
+      title: `Status changed: ${after.title}`,
+      bodyPreview: input.nextStatusName ?? "",
+      sourceEventId,
+      entryPoint,
+      appendOutbox,
+    });
+  }
+
+  if (after.dueOn !== before.dueOn) {
+    await notifyTaskFollowersInTx(repos, deps, {
+      workspaceId: input.workspaceId,
+      project,
+      task: {
+        id: after.id,
+        version: after.version,
+        title: after.title,
+        dueOn: after.dueOn,
+      },
+      actor,
+      kind: "due_changed",
+      emailKind: null,
+      title: `Due date changed: ${after.title}`,
+      bodyPreview: after.dueOn ?? "",
+      sourceEventId,
+      entryPoint,
+      appendOutbox,
+    });
+  }
+}
+
 export function createTaskFollowersUseCases(runtime: WorkRuntime) {
   const {
     deps,
@@ -690,32 +809,36 @@ export function createTaskFollowersUseCases(runtime: WorkRuntime) {
         if (!resolved.ok) return resolved.result;
         const { task, effectiveProject: project } = resolved.ctx;
         const nowIso = deps.clock.now().toISOString();
-        if (input.following) {
-          await repos.taskFollowers.upsertFollow({
-            taskId: task.id,
+        const existingFollow = await repos.taskFollowers.find(task.id, actor.userId!);
+        const desiredState = input.following ? "following" : "unfollowed";
+        if (existingFollow?.state !== desiredState) {
+          if (input.following) {
+            await repos.taskFollowers.upsertFollow({
+              taskId: task.id,
+              workspaceId: project.workspaceId,
+              userId: actor.userId!,
+              source: "manual",
+              addedByUserId: actor.userId!,
+              nowIso,
+            });
+          } else {
+            await repos.taskFollowers.setUnfollowed({
+              taskId: task.id,
+              workspaceId: project.workspaceId,
+              userId: actor.userId!,
+              addedByUserId: actor.userId!,
+              nowIso,
+            });
+          }
+          await emitFollowersUpdated(repos, {
             workspaceId: project.workspaceId,
-            userId: actor.userId!,
-            source: "manual",
-            addedByUserId: actor.userId!,
-            nowIso,
-          });
-        } else {
-          await repos.taskFollowers.setUnfollowed({
+            projectId: project.id,
+            actor,
             taskId: task.id,
-            workspaceId: project.workspaceId,
-            userId: actor.userId!,
-            addedByUserId: actor.userId!,
-            nowIso,
+            targetUserId: actor.userId!,
+            state: desiredState,
           });
         }
-        await emitFollowersUpdated(repos, {
-          workspaceId: project.workspaceId,
-          projectId: project.id,
-          actor,
-          taskId: task.id,
-          targetUserId: actor.userId!,
-          state: input.following ? "following" : "unfollowed",
-        });
         const { isFollowing, followers } = await hydrateFollowersResponse(
           repos,
           deps,
@@ -791,22 +914,25 @@ export function createTaskFollowersUseCases(runtime: WorkRuntime) {
         }
 
         const nowIso = deps.clock.now().toISOString();
-        await repos.taskFollowers.upsertFollow({
-          taskId: task.id,
-          workspaceId: project.workspaceId,
-          userId: targetUserId,
-          source: "manual",
-          addedByUserId: actor.userId!,
-          nowIso,
-        });
-        await emitFollowersUpdated(repos, {
-          workspaceId: project.workspaceId,
-          projectId: project.id,
-          actor,
-          taskId: task.id,
-          targetUserId,
-          state: "following",
-        });
+        const existingFollow = await repos.taskFollowers.find(task.id, targetUserId);
+        if (existingFollow?.state !== "following") {
+          await repos.taskFollowers.upsertFollow({
+            taskId: task.id,
+            workspaceId: project.workspaceId,
+            userId: targetUserId,
+            source: "manual",
+            addedByUserId: actor.userId!,
+            nowIso,
+          });
+          await emitFollowersUpdated(repos, {
+            workspaceId: project.workspaceId,
+            projectId: project.id,
+            actor,
+            taskId: task.id,
+            targetUserId,
+            state: "following",
+          });
+        }
         const { isFollowing, followers } = await hydrateFollowersResponse(
           repos,
           deps,
@@ -871,7 +997,10 @@ export function createTaskFollowersUseCases(runtime: WorkRuntime) {
         }
 
         const nowIso = deps.clock.now().toISOString();
-        if (targetUserId === actor.userId || existingFollow !== null) {
+        if (
+          (targetUserId === actor.userId || existingFollow !== null) &&
+          existingFollow?.state !== "unfollowed"
+        ) {
           await repos.taskFollowers.setUnfollowed({
             taskId: task.id,
             workspaceId: project.workspaceId,
@@ -919,19 +1048,100 @@ export interface DueSoonSweepResult {
  * `due_reminder` emails) for incomplete tasks due today or tomorrow in each
  * workspace's configured timezone.
  */
+async function processDueSoonCandidateInTx(
+  repos: TransactionRepositories,
+  deps: {
+    idGenerator: IdGenerator;
+    clock: Clock;
+    authzEvaluator?: AuthorizationEvaluatorPort;
+  },
+  workspaceId: WorkspaceId,
+  candidate: {
+    taskId: TaskPublicId;
+    version: number;
+    title: string;
+    assigneeId: UserId | null;
+    dueOn: string;
+  },
+): Promise<number> {
+  const taskRecord = await repos.tasks.findById(candidate.taskId);
+  if (!taskRecord || taskRecord.deletedAt !== null) {
+    return 0;
+  }
+  const resolved = await resolveTaskEffectiveProject(repos, taskRecord);
+  if (!resolved || resolved.project.workspaceId !== workspaceId) {
+    return 0;
+  }
+  if (
+    resolved.project.deletedAt !== null ||
+    resolved.project.archivedAt !== null
+  ) {
+    return 0;
+  }
+  const followerIds =
+    await repos.taskFollowers.listFollowingUserIdsByTask(candidate.taskId);
+  const recipients: UserId[] = [];
+  if (candidate.assigneeId) {
+    const assigneeFollow = await repos.taskFollowers.find(
+      candidate.taskId,
+      candidate.assigneeId,
+    );
+    if (assigneeFollow?.state !== "unfollowed") {
+      recipients.push(candidate.assigneeId);
+    }
+  }
+  recipients.push(...followerIds);
+  if (recipients.length === 0) {
+    return 0;
+  }
+
+  const res = await notifyTaskRecipientsInTx(repos, deps, {
+    workspaceId,
+    project: resolved.project,
+    task: {
+      id: candidate.taskId,
+      version: candidate.version,
+      title: candidate.title,
+      dueOn: candidate.dueOn,
+    },
+    actor: SYSTEM_DUE_SOON_ACTOR,
+    kind: "due_soon",
+    emailKind: null,
+    recipientUserIds: recipients,
+    title: candidate.title,
+    bodyPreview: candidate.dueOn,
+    dedupeKeyForUser: (userId) =>
+      `due_soon:${candidate.taskId}:${candidate.dueOn}:${userId}`,
+    entryPoint: "worker",
+  });
+  return res.createdInboxCount;
+}
+
 export async function runDueSoonNotifications(
   deps: {
     idGenerator: IdGenerator;
     clock: Clock;
     authzEvaluator?: AuthorizationEvaluatorPort;
     realtimeHub?: RealtimeHub;
+    onWorkspaceError?: (workspaceId: WorkspaceId, err: unknown) => void;
   },
   uow: UnitOfWork,
 ): Promise<DueSoonSweepResult> {
+  const BATCH_SIZE = 25;
   const now = deps.clock.now();
-  const notifiedWorkspaces = new Set<WorkspaceId>();
   let createdCount = 0;
   let scannedTasks = 0;
+
+  const reportWorkspaceError = (workspaceId: WorkspaceId, err: unknown): void => {
+    if (deps.onWorkspaceError) {
+      deps.onWorkspaceError(workspaceId, err);
+    } else {
+      console.error(
+        `[due-soon] Failed sweep for workspace ${workspaceId}:`,
+        err,
+      );
+    }
+  };
 
   const runRead = uow.runReadOnly ?? uow.run;
   const workspaces = await runRead((repos) =>
@@ -939,91 +1149,85 @@ export async function runDueSoonNotifications(
   );
 
   for (const ws of workspaces) {
-    let todayIso: string;
     try {
-      const tz = ws.timezone || DEFAULT_WORKSPACE_TIMEZONE;
-      todayIso = getZonedDateTimeParts(now, tz).isoDate;
-    } catch {
-      todayIso = getZonedDateTimeParts(now, DEFAULT_WORKSPACE_TIMEZONE).isoDate;
-    }
-    const tomorrowIso = addDaysToIsoDate(todayIso, 1);
+      let todayIso: string;
+      try {
+        const tz = ws.timezone || DEFAULT_WORKSPACE_TIMEZONE;
+        todayIso = getZonedDateTimeParts(now, tz).isoDate;
+      } catch {
+        todayIso = getZonedDateTimeParts(now, DEFAULT_WORKSPACE_TIMEZONE).isoDate;
+      }
+      const tomorrowIso = addDaysToIsoDate(todayIso, 1);
 
-    const wsRes = await uow.run(async (repos) => {
-      let wsCreated = 0;
-      const candidates = await repos.taskFollowers.listDueSoonCandidateTasks(
-        ws.workspaceId,
-        [todayIso, tomorrowIso],
-      );
+      let after: { dueOn: string; taskId: TaskPublicId } | undefined;
+      while (true) {
+        const candidates = await runRead((repos) =>
+          repos.taskFollowers.listDueSoonCandidateTasks(
+            ws.workspaceId,
+            [todayIso, tomorrowIso],
+            { limit: BATCH_SIZE, ...(after ? { after } : {}) },
+          ),
+        );
+        if (candidates.length === 0) {
+          break;
+        }
+        const last = candidates[candidates.length - 1]!;
+        const nextAfter =
+          candidates.length === BATCH_SIZE
+            ? { dueOn: last.dueOn, taskId: last.taskId }
+            : undefined;
 
-      for (const candidate of candidates) {
-        const taskRecord = await repos.tasks.findById(candidate.taskId);
-        if (!taskRecord || taskRecord.deletedAt !== null) {
-          continue;
-        }
-        const resolved = await resolveTaskEffectiveProject(repos, taskRecord);
-        if (!resolved || resolved.project.workspaceId !== ws.workspaceId) {
-          continue;
-        }
-        if (
-          resolved.project.deletedAt !== null ||
-          resolved.project.archivedAt !== null
-        ) {
-          continue;
-        }
-        const followerIds =
-          await repos.taskFollowers.listFollowingUserIdsByTask(candidate.taskId);
-        const recipients: UserId[] = [];
-        if (candidate.assigneeId) {
-          const assigneeFollow = await repos.taskFollowers.find(
-            candidate.taskId,
-            candidate.assigneeId,
-          );
-          if (assigneeFollow?.state !== "unfollowed") {
-            recipients.push(candidate.assigneeId);
+        let batchCreated = 0;
+        try {
+          batchCreated = await uow.run(async (repos) => {
+            let wsCreated = 0;
+            for (const candidate of candidates) {
+              wsCreated += await processDueSoonCandidateInTx(
+                repos,
+                deps,
+                ws.workspaceId,
+                candidate,
+              );
+            }
+            return wsCreated;
+          });
+        } catch (batchErr) {
+          if (candidates.length === 1) {
+            reportWorkspaceError(ws.workspaceId, batchErr);
+          } else {
+            // Isolate a persistently failing task by retrying each candidate in its own transaction.
+            for (const candidate of candidates) {
+              try {
+                batchCreated += await uow.run((repos) =>
+                  processDueSoonCandidateInTx(
+                    repos,
+                    deps,
+                    ws.workspaceId,
+                    candidate,
+                  ),
+                );
+              } catch (taskErr) {
+                reportWorkspaceError(ws.workspaceId, taskErr);
+              }
+            }
           }
         }
-        recipients.push(...followerIds);
-        if (recipients.length === 0) {
-          continue;
+
+        scannedTasks += candidates.length;
+        createdCount += batchCreated;
+        if (batchCreated > 0 && deps.realtimeHub) {
+          deps.realtimeHub.notify(ws.workspaceId);
         }
-
-        const res = await notifyTaskRecipientsInTx(repos, deps, {
-          workspaceId: ws.workspaceId,
-          project: resolved.project,
-          task: {
-            id: candidate.taskId,
-            version: candidate.version,
-            title: candidate.title,
-            dueOn: candidate.dueOn,
-          },
-          actor: SYSTEM_DUE_SOON_ACTOR,
-          kind: "due_soon",
-          emailKind: null,
-          recipientUserIds: recipients,
-          title: candidate.title,
-          bodyPreview: candidate.dueOn,
-          dedupeKeyForUser: (userId) =>
-            `due_soon:${candidate.taskId}:${candidate.dueOn}:${userId}`,
-          entryPoint: "worker",
-        });
-        wsCreated += res.createdInboxCount;
+        if (!nextAfter) {
+          break;
+        }
+        after = nextAfter;
       }
-
-      return { wsScanned: candidates.length, wsCreated };
-    });
-
-    scannedTasks += wsRes.wsScanned;
-    createdCount += wsRes.wsCreated;
-    if (wsRes.wsCreated > 0) {
-      notifiedWorkspaces.add(ws.workspaceId);
+    } catch (err) {
+      reportWorkspaceError(ws.workspaceId, err);
     }
   }
 
-  if (deps.realtimeHub && notifiedWorkspaces.size > 0) {
-    for (const wsId of notifiedWorkspaces) {
-      deps.realtimeHub.notify(wsId);
-    }
-  }
   return { createdCount, scannedTasks };
 }
 

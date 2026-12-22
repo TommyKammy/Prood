@@ -30,7 +30,11 @@ import type { ProodShellElement } from "../shell.js";
 import { invalidateProjectMembersCache } from "../task-api.js";
 import type { renderBoardView } from "../task-board.js";
 import type { renderTaskListView } from "../task-list.js";
-import type { renderAutomationView, disposeAutomationView } from "../automation-view.js";
+import type {
+  renderAutomationView,
+  disposeAutomationView,
+  syncAutomationViewAiAvailability,
+} from "../automation-view.js";
 import type { renderDashboardView } from "../dashboard-view.js";
 import type { renderTimelineView } from "../timeline-view.js";
 import type { WorkspaceGenerationGuard } from "./generation-guard.js";
@@ -127,6 +131,7 @@ export class ProjectViewsHost {
   private renderDashboardFn: typeof renderDashboardView | null = null;
   private renderAutomationFn: typeof renderAutomationView | null = null;
   private disposeAutomationFn: typeof disposeAutomationView | null = null;
+  private syncAutomationAiFn: typeof syncAutomationViewAiAvailability | null = null;
   private renderKnowledgeFn:
     | typeof import("../knowledge-view.js")["renderKnowledgeView"]
     | null = null;
@@ -178,6 +183,7 @@ export class ProjectViewsHost {
       await mod.ensureAutomationFeature();
       this.renderAutomationFn = mod.renderAutomationView;
       this.disposeAutomationFn = mod.disposeAutomationView;
+      this.syncAutomationAiFn = mod.syncAutomationViewAiAvailability;
     });
   }
 
@@ -392,6 +398,12 @@ export class ProjectViewsHost {
         });
       }
     }
+    this.syncAutomationAiFn?.(
+      Boolean(
+        availability?.enabled &&
+          availability.configuredPurposes.includes("automation_rule_draft"),
+      ),
+    );
     d.syncSearchPaletteLabels();
   }
 

@@ -837,12 +837,28 @@ export function registerCollaborationRoutes(
         }
         category = rawCategory;
       }
+      const rawLimit = c.req.query("limit");
+      let limit: number | undefined;
+      if (rawLimit !== undefined && rawLimit !== "") {
+        if (!/^\d+$/.test(rawLimit)) {
+          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+        }
+        const parsedLimit = Number(rawLimit);
+        if (!Number.isSafeInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 200) {
+          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+        }
+        limit = parsedLimit;
+      }
+      const rawCursor = c.req.query("cursor");
+      const cursor = rawCursor !== undefined && rawCursor !== "" ? rawCursor : undefined;
       const result = await workUseCases!.listInbox(
         resolved.actor,
         resolved.workspaceId,
         {
           archived: archived === "true",
           ...(category !== undefined ? { category } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+          ...(cursor !== undefined ? { cursor } : {}),
         },
       );
       return sendWorkResult(c, result);
@@ -857,9 +873,30 @@ export function registerCollaborationRoutes(
       if (!resolved.ok) {
         return resolved.response;
       }
+      let category: InboxCategoryFilter | undefined;
+      const rawText = await c.req.text();
+      if (rawText.trim().length > 0) {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(rawText);
+        } catch {
+          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+        }
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+        }
+        const rawCategory = (parsed as Record<string, unknown>).category;
+        if (rawCategory !== undefined) {
+          if (!isValidInboxCategoryFilter(rawCategory)) {
+            return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+          }
+          category = rawCategory;
+        }
+      }
       const result = await workUseCases!.markAllInboxRead(
         resolved.actor,
         resolved.workspaceId,
+        category !== undefined ? { category } : undefined,
       );
       return sendWorkResult(c, result);
     },

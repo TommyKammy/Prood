@@ -91,7 +91,7 @@ import {
   toTaskDto,
 } from "../work-helpers.js";
 import type { IssueKeyHelpers } from "./issue-keys-use-cases.js";
-import { enqueueEmailNotificationInTx } from "./notification-use-cases.js";
+import { notifyTaskTransitionInTx } from "./task-followers-use-cases.js";
 import type { TriggerTaskRecurrenceOnCompleteFn } from "./recurrence-use-cases.js";
 import {
   fail,
@@ -1687,21 +1687,26 @@ export function createDevFlowUseCases(
                 },
               },
             });
-            if (
-              updated.assigneeId &&
-              updated.assigneeId !== existing.assigneeId &&
-              updated.assigneeId !== actor.userId
-            ) {
-              await enqueueEmailNotificationInTx(repos, deps, {
-                workspaceId: project.workspaceId,
-                projectId: project.id,
-                recipientUserId: updated.assigneeId,
-                kind: "task_assigned",
-                sourceEventId: updateOutboxEvent.eventId,
-                taskId: updated.id,
-                taskVersion: updated.version,
-              });
-            }
+            const triageNextStatusName =
+              (!wasCompleted && isNowCompleted) || updated.statusId !== existing.statusId
+                ? updated.statusId
+                  ? ((await repos.statuses.findById(updated.statusId))?.name ?? null)
+                  : null
+                : null;
+            await notifyTaskTransitionInTx(repos, deps, {
+              workspaceId: project.workspaceId,
+              project,
+              before: existing,
+              after: updated,
+              wasCompleted,
+              isNowCompleted,
+              nextStatusName: triageNextStatusName,
+              actor,
+              sourceEventId: updateOutboxEvent.eventId,
+              nowIso,
+              entryPoint: "api",
+              appendOutbox,
+            });
 
             await appendOutbox(repos, {
               workspaceId: project.workspaceId,
@@ -2907,7 +2912,7 @@ export function createDevFlowUseCases(
             );
           }
 
-          await appendOutbox(repos, {
+          const ghOutboxEvent = await appendOutbox(repos, {
             workspaceId: project.workspaceId,
             projectId: project.id,
             eventType: "task.updated",
@@ -2936,6 +2941,20 @@ export function createDevFlowUseCases(
                 assigneeId: updatedTask.assigneeId,
               },
             },
+          });
+          await notifyTaskTransitionInTx(repos, deps, {
+            workspaceId: project.workspaceId,
+            project,
+            before: task,
+            after: updatedTask,
+            wasCompleted,
+            isNowCompleted,
+            nextStatusName: targetStatus.name,
+            actor: webhookActor,
+            sourceEventId: ghOutboxEvent.eventId,
+            nowIso,
+            entryPoint: "api",
+            appendOutbox,
           });
         }
 

@@ -825,11 +825,17 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     }
   }
 
-  async function runDueSoonNotificationsCore(): Promise<DueSoonSweepResult> {
-    return runDueSoonNotifications(
+  async function runDueSoonNotificationsCore(coreOpts?: {
+    rethrowOnWorkspaceError?: boolean;
+  }): Promise<DueSoonSweepResult> {
+    const workspaceErrors: unknown[] = [];
+    const result = await runDueSoonNotifications(
       {
         idGenerator,
         clock,
+        onWorkspaceError: (_ws, error) => {
+          workspaceErrors.push(error);
+        },
         ...(options.authzEvaluator
           ? { authzEvaluator: options.authzEvaluator }
           : {}),
@@ -837,6 +843,18 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       },
       options.uow,
     );
+    if (workspaceErrors.length > 0) {
+      if (coreOpts?.rethrowOnWorkspaceError) {
+        for (const err of workspaceErrors.slice(1)) {
+          reportError(err, "due_soon");
+        }
+        throw workspaceErrors[0];
+      }
+      for (const err of workspaceErrors) {
+        reportError(err, "due_soon");
+      }
+    }
+    return result;
   }
 
   async function runDueSoonNotificationsOnce(): Promise<DueSoonSweepResult> {
@@ -1044,7 +1062,7 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       }
       dueSoonInFlight = true;
       const task = runPhase("due_soon", () =>
-        runDueSoonNotificationsCore(),
+        runDueSoonNotificationsCore({ rethrowOnWorkspaceError: true }),
       ).finally(() => {
         dueSoonInFlight = false;
       });

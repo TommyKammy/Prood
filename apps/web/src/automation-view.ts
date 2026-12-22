@@ -11,6 +11,7 @@ export interface AutomationViewController {
   element: HTMLElement;
   destroy(): void;
   handleRealtimeEvent(): void;
+  setAiRuleDraftEnabled(enabled: boolean): void;
 }
 
 type AutomationFeatureModule = Awaited<ReturnType<typeof loadFeature>>;
@@ -47,6 +48,16 @@ export function disposeAutomationView(): void {
 }
 
 /**
+ * Updates the mounted Automation Studio's AI draft availability in place
+ * without tearing down unsaved rule drafts.
+ */
+export function syncAutomationViewAiAvailability(enabled: boolean): void {
+  const next = Boolean(enabled);
+  controllerAiEnabled = next;
+  controller?.setAiRuleDraftEnabled(next);
+}
+
+/**
  * Loads the Automation Studio lazily only when the Automation tab is opened.
  * The eager shell never links `@prood/feature-automation/browser`.
  */
@@ -80,8 +91,7 @@ export function renderAutomationView(
     controllerProjectId !== options.projectId ||
     controllerWorkspaceId !== nextWorkspaceId ||
     controllerUserId !== options.currentUserId ||
-    controllerLocale !== nextLocale ||
-    controllerAiEnabled !== nextAiEnabled
+    controllerLocale !== nextLocale
   ) {
     disposeController();
     controller = featureModule.createAutomationStudioView(options);
@@ -91,6 +101,10 @@ export function renderAutomationView(
     controllerLocale = nextLocale;
     controllerAiEnabled = nextAiEnabled;
     return controller.element;
+  }
+  if (controllerAiEnabled !== nextAiEnabled) {
+    controllerAiEnabled = nextAiEnabled;
+    controller.setAiRuleDraftEnabled(nextAiEnabled);
   }
   return controller.element;
 }
