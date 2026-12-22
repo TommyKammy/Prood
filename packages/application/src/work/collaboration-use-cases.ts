@@ -318,7 +318,7 @@ function truncate(value: string, maxLength: number): string {
 }
 
 function preview(value: string, maxLength = 200): string {
-  return truncate(value.replace(/\s+/g, " ").trim(), maxLength);
+  return truncate(stripMarkdownForSnippet(value), maxLength);
 }
 
 function compareNullableIsoDate(a: string | null, b: string | null): number {
@@ -771,10 +771,16 @@ export function createCollaborationUseCases(
     filter: "active" | "unread" | "archived",
     visit?: (record: InboxItemRecord, projectId: ProjectId | null) => void,
     kinds?: readonly InboxItemKind[],
+    options?: {
+      startCursor?: { createdAt: string; id: InboxItemId };
+      maxVisible?: number;
+    },
   ): Promise<number> {
     if (!actor.userId) return 0;
     const pageSize = 500;
-    let cursor: { createdAt: string; id: InboxItemId } | undefined;
+    let cursor: { createdAt: string; id: InboxItemId } | undefined =
+      options?.startCursor;
+    const maxVisible = options?.maxVisible;
     let count = 0;
     while (true) {
       const page = await repos.inboxItems.listByRecipient({
@@ -802,6 +808,9 @@ export function createCollaborationUseCases(
         if (access.visible) {
           count++;
           visit?.(record, access.projectId);
+          if (maxVisible !== undefined && count >= maxVisible) {
+            return count;
+          }
         }
       }
       if (page.length < pageSize) {
@@ -819,6 +828,10 @@ export function createCollaborationUseCases(
     workspaceId: WorkspaceId,
     filter: "active" | "unread" | "archived",
     kinds?: readonly InboxItemKind[],
+    options?: {
+      startCursor?: { createdAt: string; id: InboxItemId };
+      maxVisible?: number;
+    },
   ) {
     const visible: Array<{ record: InboxItemRecord; projectId: ProjectId | null }> = [];
     await scanVisibleInbox(
@@ -830,6 +843,7 @@ export function createCollaborationUseCases(
         visible.push({ record, projectId });
       },
       kinds,
+      options,
     );
     return visible;
   }
@@ -912,7 +926,7 @@ export function createCollaborationUseCases(
           },
         });
       }
-      const unreadCount = await scanVisibleInbox(repos, actor, workspaceId, "unread");
+      const unreadCount = await scanVisibleInbox(repos, actor, workspaceId, "unread", undefined, undefined, { maxVisible: 1000 });
       return {
         ok: true,
         data: {
@@ -3512,7 +3526,7 @@ export function createCollaborationUseCases(
           data: {
             contractVersion: CONTRACT_VERSION,
             workspaceId,
-            unreadCount: await scanVisibleInbox(repos, actor, workspaceId, "unread"),
+            unreadCount: await scanVisibleInbox(repos, actor, workspaceId, "unread", undefined, undefined, { maxVisible: 1000 }),
           },
         };
       });
@@ -3521,12 +3535,36 @@ export function createCollaborationUseCases(
     async listInbox(
       actor: AuditActorContext,
       workspaceId: WorkspaceId,
-      options?: { archived?: boolean; category?: InboxCategoryFilter },
+      options?: {
+        archived?: boolean;
+        category?: InboxCategoryFilter;
+        limit?: number;
+        cursor?: string;
+      },
     ): Promise<WorkUseCaseResult<InboxListResponse>> {
       const category = options?.category ?? "all";
       if (!isValidInboxCategoryFilter(category)) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
+      let startCursor: { createdAt: string; id: InboxItemId } | undefined;
+      if (options?.cursor !== undefined && options.cursor !== "") {
+        const sepIdx = options.cursor.lastIndexOf("|");
+        if (sepIdx <= 0) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        const createdAt = options.cursor.slice(0, sepIdx);
+        const id = options.cursor.slice(sepIdx + 1);
+        if (!createdAt || !isValidEntityId("ibx", id)) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        startCursor = { createdAt, id: id as InboxItemId };
+      }
+      const limit =
+        options?.limit !== undefined
+          ? Math.max(1, Math.min(Math.floor(options.limit), 200))
+          : options?.cursor !== undefined
+            ? 100
+            : 1000;
       const kinds =
         category === "directed"
           ? DIRECTED_INBOX_KINDS
@@ -3548,14 +3586,22 @@ export function createCollaborationUseCases(
           workspaceId,
           options?.archived ? "archived" : "active",
           kinds,
+          { ...(startCursor ? { startCursor } : {}), maxVisible: limit + 1 },
         );
+        const hasMore = visible.length > limit;
+        const pageItems = hasMore ? visible.slice(0, limit) : visible;
+        const lastVisible = pageItems[pageItems.length - 1];
+        const nextCursor =
+          hasMore && lastVisible
+            ? `${lastVisible.record.createdAt}|${lastVisible.record.id}`
+            : null;
         const names = await userDisplayNames(
           repos,
-          visible
+          pageItems
             .map(({ record }) => record.actorUserId)
             .filter((id): id is UserId => id !== null),
         );
-        const items = visible.map(({ record, projectId }) =>
+        const items = pageItems.map(({ record, projectId }) =>
           toInboxDto(record, names, projectId),
         );
         return {
@@ -3564,9 +3610,19 @@ export function createCollaborationUseCases(
             contractVersion: CONTRACT_VERSION,
             workspaceId,
             items,
+            nextCursor,
+            hasMore,
             unreadCount:
-              options?.archived || category !== "all"
-                ? await scanVisibleInbox(repos, actor, workspaceId, "unread")
+              options?.archived || category !== "all" || startCursor !== undefined || hasMore
+                ? await scanVisibleInbox(
+                    repos,
+                    actor,
+                    workspaceId,
+                    "unread",
+                    undefined,
+                    undefined,
+                    { maxVisible: 1000 },
+                  )
                 : items.filter((item) => item.readAt === null).length,
           },
         };
@@ -3627,7 +3683,18 @@ export function createCollaborationUseCases(
     async markAllInboxRead(
       actor: AuditActorContext,
       workspaceId: WorkspaceId,
+      options?: { category?: InboxCategoryFilter },
     ): Promise<WorkUseCaseResult<MarkAllInboxReadResponse>> {
+      const category = options?.category ?? "all";
+      if (!isValidInboxCategoryFilter(category)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const kinds =
+        category === "directed"
+          ? DIRECTED_INBOX_KINDS
+          : category === "following"
+            ? FOLLOWING_INBOX_KINDS
+            : undefined;
       return trackedUow.run(async (repos) => {
         const context = await resolveWorkspaceContextInTx(
           repos,
@@ -3642,7 +3709,13 @@ export function createCollaborationUseCases(
         }
         // Only mark currently visible unread items as read so revoked private
         // project notifications are never mutated or leaked via updatedCount.
-        const unread = await visibleInboxItems(repos, actor, workspaceId, "unread");
+        const unread = await visibleInboxItems(
+          repos,
+          actor,
+          workspaceId,
+          "unread",
+          kinds,
+        );
         const visibleUnreadIds = unread.map(({ record }) => record.id);
         const updatedCount =
           visibleUnreadIds.length > 0
@@ -3667,11 +3740,18 @@ export function createCollaborationUseCases(
             payload: {
               recipientUserId: actor.userId,
               updatedCount,
+              ...(category !== "all" ? { category } : {}),
             },
           });
         }
         const unreadCount = await scanVisibleInbox(
-          repos, actor, workspaceId, "unread",
+          repos,
+          actor,
+          workspaceId,
+          "unread",
+          undefined,
+          undefined,
+          { maxVisible: 1000 },
         );
         return {
           ok: true,

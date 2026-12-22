@@ -25,6 +25,7 @@ import {
   type WorkRuntime,
   type WorkUseCaseResult,
 } from "./shared.js";
+import { notifyTaskTransitionInTx } from "./task-followers-use-cases.js";
 
 export function createTaskStartUseCase(runtime: WorkRuntime) {
   const {
@@ -369,7 +370,7 @@ export function createTaskStartUseCase(runtime: WorkRuntime) {
               customFieldsByTaskId.get(updated.id),
             );
 
-            await appendOutbox(repos, {
+            const startOutboxEvent = await appendOutbox(repos, {
               workspaceId: locked.effectiveProject.workspaceId,
               projectId: locked.effectiveProject.id,
               eventType: "task.started",
@@ -399,6 +400,23 @@ export function createTaskStartUseCase(runtime: WorkRuntime) {
                 statusId: updated.statusId,
                 reopened: transition.reopened,
               },
+            });
+            const nextStatusRecord = updated.statusId
+              ? await repos.statuses.findById(updated.statusId)
+              : null;
+            await notifyTaskTransitionInTx(repos, deps, {
+              workspaceId: locked.effectiveProject.workspaceId,
+              project: locked.effectiveProject,
+              before: locked.task,
+              after: updated,
+              wasCompleted: locked.task.completedAt !== null,
+              isNowCompleted: updated.completedAt !== null,
+              nextStatusName: nextStatusRecord?.name ?? null,
+              actor,
+              sourceEventId: startOutboxEvent.eventId,
+              nowIso,
+              entryPoint: "api",
+              appendOutbox,
             });
 
             return {

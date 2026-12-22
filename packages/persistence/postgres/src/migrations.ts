@@ -1956,4 +1956,12 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
       `CREATE INDEX IF NOT EXISTS idx_task_comment_reactions_comment ON task_comment_reactions (comment_id, emoji, created_at)`,
     ],
   },
+  {
+    version: 65,
+    name: "0065_inbox_comment_index_and_deleted_preview_scrub",
+    statements: [
+      `CREATE INDEX IF NOT EXISTS idx_inbox_items_comment_id ON inbox_items (comment_id)`,
+      `UPDATE inbox_items SET body_preview = '' WHERE comment_id IS NOT NULL AND body_preview != '' AND comment_id IN (SELECT id FROM task_comments WHERE deleted_at IS NOT NULL)`,
+    ],
+  },
 ];

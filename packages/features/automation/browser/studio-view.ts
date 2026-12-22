@@ -50,6 +50,7 @@ export interface AutomationStudioViewController {
   element: HTMLElement;
   destroy(): void;
   handleRealtimeEvent(): void;
+  setAiRuleDraftEnabled(enabled: boolean): void;
 }
 
 export type AutomationTaskField = "statusId" | "assigneeId";
@@ -417,6 +418,7 @@ export function createAutomationStudioView(
   let busy = false;
   let loading = true;
   let loadError: string | null = null;
+  let aiRuleDraftEnabled = Boolean(options.aiRuleDraftEnabled);
   let aiRulePrompt = "";
   let aiRuleGenerating = false;
   let aiRuleError = "";
@@ -661,7 +663,7 @@ export function createAutomationStudioView(
   async function runAiRuleDraft(): Promise<void> {
     const wsId = options.workspaceId;
     const prompt = aiRulePrompt.trim();
-    if (!wsId || !options.aiRuleDraftEnabled || !studioOptions?.manage || !prompt || aiRuleGenerating || busy) {
+    if (!wsId || !aiRuleDraftEnabled || !studioOptions?.manage || !prompt || aiRuleGenerating || busy) {
       return;
     }
     const seq = ++aiDraftSeq;
@@ -3977,7 +3979,7 @@ export function createAutomationStudioView(
       );
     }
 
-    if (canManage && options.aiRuleDraftEnabled && options.workspaceId) {
+    if (canManage && aiRuleDraftEnabled && options.workspaceId) {
       const aiBox = h(
         "section",
         {
@@ -5005,5 +5007,17 @@ export function createAutomationStudioView(
       root.textContent = "";
     },
     handleRealtimeEvent,
+    setAiRuleDraftEnabled(enabled: boolean): void {
+      const next = Boolean(enabled);
+      if (aiRuleDraftEnabled === next) return;
+      aiRuleDraftEnabled = next;
+      if (!next) {
+        aiDraftSeq += 1;
+        aiRuleGenerating = false;
+      }
+      if (!destroyed) {
+        render();
+      }
+    },
   };
 }

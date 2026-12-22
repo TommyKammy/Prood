@@ -387,6 +387,49 @@ class WorkbenchController implements WorkbenchViewController {
     return ["load", "saved"].filter(id => widgets.includes(id)).join(",");
   }
 
+  private async fetchAllInboxPages(
+    base: string,
+    initialQs: URLSearchParams,
+  ): Promise<ApiResult<InboxListResponse>> {
+    const suffix = initialQs.toString() ? `?${initialQs.toString()}` : "";
+    const first = await request<InboxListResponse>(`${base}/inbox${suffix}`);
+    if (!first.ok || !first.data.hasMore || !first.data.nextCursor) {
+      return first;
+    }
+    const items = [...first.data.items];
+    const seenIds = new Set(items.map(item => item.id));
+    const seenCursors = new Set<string>();
+    let nextCursor: string | null = first.data.nextCursor;
+    let hasMore = Boolean(first.data.hasMore);
+    const MAX_FOLLOWUP_PAGES = 50;
+    for (let page = 0; page < MAX_FOLLOWUP_PAGES && hasMore && nextCursor; page += 1) {
+      if (seenCursors.has(nextCursor)) break;
+      seenCursors.add(nextCursor);
+      const pageQs = new URLSearchParams(initialQs);
+      pageQs.set("limit", "200");
+      pageQs.set("cursor", nextCursor);
+      const next = await request<InboxListResponse>(`${base}/inbox?${pageQs.toString()}`);
+      if (!next.ok) return next;
+      for (const item of next.data.items) {
+        if (!seenIds.has(item.id)) {
+          seenIds.add(item.id);
+          items.push(item);
+        }
+      }
+      hasMore = Boolean(next.data.hasMore);
+      nextCursor = next.data.nextCursor ?? null;
+    }
+    return {
+      ok: true,
+      data: {
+        ...first.data,
+        items,
+        hasMore,
+        nextCursor,
+      },
+    };
+  }
+
   private async fetchMode(mode: WorkbenchMode): Promise<ApiResult<ModeData>> {
     const base = `/api/v1/workspaces/${encodeURIComponent(this.opts.workspaceId)}`;
     if (mode === "home") {
@@ -394,8 +437,8 @@ class WorkbenchController implements WorkbenchViewController {
       const [res, load, current, archived] = await Promise.all([
         request<HomeSummaryResponse>(base + "/home"),
         extras.includes("load") && request<{ totalOpenTasks: number }>(base + "/workload?period=this_week&includeSubtasks=true"),
-        extras.includes("saved") && request<InboxListResponse>(base + "/inbox"),
-        extras.includes("saved") && request<InboxListResponse>(base + "/inbox?archived=true"),
+        extras.includes("saved") && this.fetchAllInboxPages(base, new URLSearchParams()),
+        extras.includes("saved") && this.fetchAllInboxPages(base, new URLSearchParams({ archived: "true" })),
       ]);
       return res.ok ? { ok: true, data: { mode, home: res.data, extras,
         load: load && load.ok ? load.data.totalOpenTasks : undefined,
@@ -413,13 +456,12 @@ class WorkbenchController implements WorkbenchViewController {
         const qs = new URLSearchParams();
         if (scope === "archived") qs.set("archived", "true");
         if (this.inboxCategory !== "all") qs.set("category", this.inboxCategory);
-        const suffix = qs.toString() ? `?${qs.toString()}` : "";
-        const res = await request<InboxListResponse>(`${base}/inbox${suffix}`);
+        const res = await this.fetchAllInboxPages(base, qs);
         if (!res.ok) return res;
         if (scope === "saved") {
           const archQs = new URLSearchParams({ archived: "true" });
           if (this.inboxCategory !== "all") archQs.set("category", this.inboxCategory);
-          const archived = await request<InboxListResponse>(`${base}/inbox?${archQs.toString()}`);
+          const archived = await this.fetchAllInboxPages(base, archQs);
           if (!archived.ok) return archived;
           res.data.items = [...res.data.items, ...archived.data.items];
         }
@@ -1233,10 +1275,19 @@ class WorkbenchController implements WorkbenchViewController {
     this.inboxInAppKinds = { ...next };
     this.render();
     const base = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}`;
+    const patch: Partial<InAppNotificationKindsConfig> = {};
+    if (prev) {
+      for (const key of Object.keys(next) as Array<keyof InAppNotificationKindsConfig>) {
+        if (prev[key] !== next[key]) {
+          patch[key] = next[key];
+        }
+      }
+    }
+    const payload = prev ? (Object.keys(patch).length > 0 ? patch : next) : next;
     const res = await request<NotificationPreferencesResponse>(
       `${base}/notifications/preferences`,
       "PATCH",
-      { inAppKinds: next },
+      { inAppKinds: payload },
     );
     if (
       this.destroyed ||
@@ -2813,6 +2864,7 @@ class WorkbenchController implements WorkbenchViewController {
     const result = await request<MarkAllInboxReadResponse>(
       `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/inbox/read-all`,
       "POST",
+      this.inboxCategory !== "all" ? { category: this.inboxCategory } : undefined,
     );
     if (result.ok) this.signalInboxChange(workspaceId, result.data.unreadCount);
     if (this.destroyed || this.opts.workspaceId !== workspaceId || this.data?.mode !== "inbox") return;

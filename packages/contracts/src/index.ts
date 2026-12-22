@@ -1116,6 +1116,7 @@ export type RealtimeChangeKind =
   | "project.view_tab.deleted"
   | "workspace.member.updated"
   | "workspace.settings.updated"
+  | "ai.settings.updated"
   | "note.created"
   | "note.updated"
   | "note.deleted"

@@ -653,6 +653,8 @@ export class ShellWorkspaceRuntime {
         void this.loadWorkspaceData(workspaceId, true),
       reloadProject: (projectId) => void this.loadProjectData(projectId),
       refreshSession: () => void this.host.refreshSession(),
+      refreshAiAvailability: (workspaceId) =>
+        void this.data.refreshAiAvailability(workspaceId),
       formatTaskNotice: (title) =>
         this.host.i18n.t("realtime.taskUpdated", { title }),
       onTaskChange: (event) => {

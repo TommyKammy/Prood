@@ -2343,6 +2343,10 @@ export interface TaskFollowerRepository {
   listDueSoonCandidateTasks(
     workspaceId: WorkspaceId,
     dueDates: readonly string[],
+    options?: {
+      limit?: number;
+      after?: { dueOn: string; taskId: TaskPublicId };
+    },
   ): Promise<DueSoonCandidateTaskRecord[]>;
 }
 

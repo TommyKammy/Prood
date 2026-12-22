@@ -82,7 +82,7 @@ import {
   notifyTaskRecipientsInTx,
   resolveReadableMentionedUsersInTx,
 } from "./task-followers-use-cases.js";
-import { extractMentionIdentifiers } from "@prood/domain";
+import { stripMarkdownForSnippet } from "@prood/domain";
 import type { TriggerTaskRecurrenceOnCompleteFn } from "./recurrence-use-cases.js";
 import {
   fail,
@@ -139,6 +139,7 @@ export type CreateTaskInTxFn = (
     bypassWriteAuthz?: boolean;
     submittedBy?: UserId;
     skipMediaValidation?: boolean;
+    skipMentionNotifications?: boolean;
   },
 ) => Promise<WorkUseCaseResult<TaskResponse>>;
 
@@ -608,6 +609,7 @@ export function createTaskUseCases(
     bypassWriteAuthz = false,
     submittedBy?: UserId,
     skipMediaValidation = false,
+    skipMentionNotifications = false,
   ): Promise<WorkUseCaseResult<TaskResponse>> {
     const {
       title,
@@ -1264,7 +1266,7 @@ export function createTaskUseCases(
           nowIso: task.createdAt,
         });
       }
-      if (mentionedIds.length > 0) {
+      if (mentionedIds.length > 0 && !skipMentionNotifications) {
         await notifyTaskRecipientsInTx(repos, deps, {
           workspaceId: effectiveProject.workspaceId,
           project: effectiveProject,
@@ -1274,7 +1276,7 @@ export function createTaskUseCases(
           emailKind: "mention",
           recipientUserIds: mentionedIds,
           title: `Mentioned in ${task.title}`,
-          bodyPreview: task.description.slice(0, 200),
+          bodyPreview: stripMarkdownForSnippet(task.description).slice(0, 200),
           sourceEventId: `task.created:${task.id}`,
           appendOutbox,
         });
@@ -1344,6 +1346,7 @@ export function createTaskUseCases(
       bypassWriteAuthz?: boolean;
       submittedBy?: UserId;
       skipMediaValidation?: boolean;
+      skipMentionNotifications?: boolean;
     },
   ): Promise<WorkUseCaseResult<TaskResponse>> {
     const validated = validateCreateTaskInput(
@@ -1365,6 +1368,7 @@ export function createTaskUseCases(
       options?.bypassWriteAuthz ?? false,
       options?.submittedBy,
       options?.skipMediaValidation ?? false,
+      options?.skipMentionNotifications ?? false,
     );
   }
 
@@ -2827,20 +2831,27 @@ export function createTaskUseCases(
             });
           }
 
-          if (updated.description !== existing.description && updated.description) {
-            const prevMentions = new Set(
-              extractMentionIdentifiers(existing.description ?? ""),
+          if (updated.description !== existing.description && updated.description && updated.description.includes("@")) {
+            const prevUserIds = new Set(
+              existing.description && existing.description.includes("@")
+                ? await resolveReadableMentionedUsersInTx(
+                    repos,
+                    targetProject.workspaceId,
+                    targetProject,
+                    existing.description,
+                    { task: existing, authzEvaluator: deps.authzEvaluator },
+                  )
+                : [],
             );
-            const nextMentions = extractMentionIdentifiers(updated.description);
-            const addedMentions = nextMentions.filter((m) => !prevMentions.has(m));
-            if (addedMentions.length > 0) {
-              const mentionedUsers = await resolveReadableMentionedUsersInTx(
-                repos,
-                targetProject.workspaceId,
-                targetProject,
-                addedMentions.map((m) => `@${m}`).join(" "),
-                { task: updated, authzEvaluator: deps.authzEvaluator },
-              );
+            const nextUserIds = await resolveReadableMentionedUsersInTx(
+              repos,
+              targetProject.workspaceId,
+              targetProject,
+              updated.description,
+              { task: updated, authzEvaluator: deps.authzEvaluator },
+            );
+            const mentionedUsers = nextUserIds.filter((uid) => !prevUserIds.has(uid));
+            if (mentionedUsers.length > 0) {
               for (const mentionedUserId of mentionedUsers) {
                 await autoFollowInTx(repos, {
                   taskId: updated.id,
@@ -2851,26 +2862,24 @@ export function createTaskUseCases(
                   nowIso,
                 });
               }
-              if (mentionedUsers.length > 0) {
-                await notifyTaskRecipientsInTx(repos, deps, {
-                  workspaceId: targetProject.workspaceId,
-                  project: targetProject,
-                  task: {
-                    id: updated.id,
-                    version: updated.version,
-                    title: updated.title,
-                    dueOn: updated.dueOn,
-                  },
-                  actor,
-                  kind: "mention",
-                  emailKind: "mention",
-                  recipientUserIds: mentionedUsers,
-                  title: `Mentioned in ${updated.title}`,
-                  bodyPreview: updated.description.slice(0, 200),
-                  sourceEventId: updateOutboxEvent.eventId,
-                  appendOutbox,
-                });
-              }
+              await notifyTaskRecipientsInTx(repos, deps, {
+                workspaceId: targetProject.workspaceId,
+                project: targetProject,
+                task: {
+                  id: updated.id,
+                  version: updated.version,
+                  title: updated.title,
+                  dueOn: updated.dueOn,
+                },
+                actor,
+                kind: "mention",
+                emailKind: "mention",
+                recipientUserIds: mentionedUsers,
+                title: `Mentioned in ${updated.title}`,
+                bodyPreview: stripMarkdownForSnippet(updated.description).slice(0, 200),
+                sourceEventId: updateOutboxEvent.eventId,
+                appendOutbox,
+              });
             }
           }
         }

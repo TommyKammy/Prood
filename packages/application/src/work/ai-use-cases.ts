@@ -70,6 +70,7 @@ import type { AuditBackpressureGuard } from "../audit-backpressure.js";
 import type { IdGenerator } from "../id.js";
 import type { AuthorizationEvaluatorPort } from "../authz-port.js";
 import type { Clock } from "../index.js";
+import type { RealtimeHub } from "../realtime.js";
 import type {
   AiExecutionLogRecord,
   AiProposalRecord,
@@ -98,6 +99,7 @@ export interface AiUseCasesDeps {
   readonly aiNoteCreator?: AiNoteCreatorPort;
   readonly authzEvaluator?: AuthorizationEvaluatorPort;
   readonly auditBackpressure?: AuditBackpressureGuard;
+  readonly realtimeHub?: RealtimeHub;
 }
 
 const MAX_SOURCE_TASKS = 10;
@@ -489,7 +491,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
     },
   ): Promise<void> {
     const nowIso = deps.clock.now().toISOString();
-    await repos.outbox.append({
+    const event = await repos.outbox.append({
       id: deps.idGenerator.next("out"),
       eventId: deps.idGenerator.next("evt"),
       schemaVersion: OUTBOX_SCHEMA_VERSION,
@@ -512,6 +514,24 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
       },
       occurredAt: nowIso,
     });
+    if (
+      input.outcome === "succeeded" &&
+      input.eventType === "ai.settings.updated"
+    ) {
+      // Emit a secret-free workspace-level realtime event so non-admin
+      // sessions refresh public AI availability without leaking baseUrlOrigin.
+      await repos.realtimeEvents.append({
+        workspaceId: input.workspaceId,
+        projectId: null,
+        eventId: event.eventId,
+        eventType: "ai.settings.updated",
+        targetType: "workspace",
+        targetId: input.workspaceId,
+        payload: { workspaceId: input.workspaceId },
+        occurredAt: event.occurredAt,
+        createdAt: event.createdAt,
+      });
+    }
   }
 
   async function recordFailedExecution(input: {
@@ -1375,7 +1395,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
       }
 
       // Phase 3: atomic upsert + outbox audit.
-      return deps.uow.run(async (repos) => {
+      const result = await deps.uow.run(async (repos) => {
         const membership = await repos.memberships.findByWorkspaceAndUser(
           workspaceId,
           actorUserId,
@@ -1561,6 +1581,10 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
           },
         };
       });
+      if (result.ok) {
+        deps.realtimeHub?.notify(workspaceId);
+      }
+      return result;
     },
 
     async generateTaskSummary(
@@ -2134,8 +2158,14 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
             };
           }
           sourceProjectIdSet.add(effective.project.id);
+          const taskStatus = task.statusId
+            ? await repos.statuses.findById(task.statusId)
+            : null;
+          const statusLabel = taskStatus
+            ? `${sanitizeAiText(taskStatus.name, 60)} (${taskStatus.category})`
+            : "none";
           taskSnippets.push(
-            `[Task ${task.id}] ${sanitizeAiText(task.title, 200)}\n${sanitizeAiText(task.description, 1500)}`,
+            `[Task ${task.id}] ${sanitizeAiText(task.title, 200)} | status: ${statusLabel} | kind: ${task.taskKind} | start: ${task.startOn ?? "none"} | due: ${task.dueOn ?? "none"} | completed: ${task.completedAt ?? "none"} | progress: ${task.progress}%\n${sanitizeAiText(task.description, 1500)}`,
           );
         }
 
