@@ -47,6 +47,9 @@ import type {
   GithubWebhookId,
   InboxItemId,
   InboxItemKind,
+  TaskFollowerSource,
+  TaskFollowerState,
+  InAppNotificationKindsConfig,
   InvitationId,
   LocaleCode,
   MembershipId,
@@ -775,6 +778,7 @@ export interface InboxItemRecord {
   bodyPreview: string;
   readAt: string | null;
   archivedAt: string | null;
+  dedupeKey?: string | null;
   createdAt: string;
 }
 
@@ -790,7 +794,39 @@ export interface CreateInboxItemInput {
   approvalId: TaskApprovalId | null;
   title: string;
   bodyPreview: string;
+  dedupeKey?: string | null;
   createdAt: string;
+}
+
+export interface TaskFollowerRecord {
+  taskId: TaskPublicId;
+  workspaceId: WorkspaceId;
+  userId: UserId;
+  state: TaskFollowerState;
+  source: TaskFollowerSource;
+  addedByUserId: UserId | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpsertTaskFollowerInput {
+  taskId: TaskPublicId;
+  workspaceId: WorkspaceId;
+  userId: UserId;
+  source: TaskFollowerSource;
+  addedByUserId: UserId | null;
+  nowIso: string;
+}
+
+export interface DueSoonCandidateTaskRecord {
+  taskId: TaskPublicId;
+  workspaceId: WorkspaceId;
+  projectId: ProjectId | null;
+  parentTaskId: TaskPublicId | null;
+  title: string;
+  dueOn: string;
+  assigneeId: UserId | null;
+  version: number;
 }
 
 export interface IssueKeyNamespaceRecord {
@@ -2247,11 +2283,13 @@ export interface TaskApprovalRepository {
 
 export interface InboxItemRepository {
   create(input: CreateInboxItemInput): Promise<InboxItemRecord>;
+  createIfAbsent(input: CreateInboxItemInput): Promise<InboxItemRecord | null>;
   findById(id: InboxItemId): Promise<InboxItemRecord | null>;
   listByRecipient(input: {
     workspaceId: WorkspaceId;
     recipientUserId: UserId;
     filter?: "active" | "archived" | "unread";
+    kinds?: readonly InboxItemKind[];
     cursor?: {
       createdAt: string;
       id: InboxItemId;
@@ -2279,6 +2317,28 @@ export interface InboxItemRepository {
     ids: readonly InboxItemId[];
     readAt: string;
   }): Promise<number>;
+}
+
+export interface TaskFollowerRepository {
+  listByTask(taskId: TaskPublicId): Promise<TaskFollowerRecord[]>;
+  find(taskId: TaskPublicId, userId: UserId): Promise<TaskFollowerRecord | null>;
+  autoFollowIfAbsent(input: UpsertTaskFollowerInput): Promise<boolean>;
+  upsertFollow(input: UpsertTaskFollowerInput): Promise<TaskFollowerRecord>;
+  setUnfollowed(input: {
+    taskId: TaskPublicId;
+    workspaceId: WorkspaceId;
+    userId: UserId;
+    addedByUserId: UserId | null;
+    nowIso: string;
+  }): Promise<void>;
+  listFollowingUserIdsByTask(taskId: TaskPublicId): Promise<UserId[]>;
+  listAllWorkspaceTimezones(): Promise<
+    Array<{ workspaceId: WorkspaceId; timezone: string }>
+  >;
+  listDueSoonCandidateTasks(
+    workspaceId: WorkspaceId,
+    dueDates: readonly string[],
+  ): Promise<DueSoonCandidateTaskRecord[]>;
 }
 
 export interface ApprovalPolicyRepository {
@@ -2890,6 +2950,7 @@ export interface UserNotificationPreferencesRecord {
   digestHour: number;
   contentPolicy: EmailContentPolicy;
   enabledKinds: EmailNotificationKindsConfig;
+  inAppKinds: InAppNotificationKindsConfig;
   bouncedAt: string | null;
   bounceReason: string | null;
   bounceCount: number;
@@ -2904,6 +2965,7 @@ export interface UpsertNotificationPreferencesInput {
   digestHour: number;
   contentPolicy: EmailContentPolicy;
   enabledKinds: EmailNotificationKindsConfig;
+  inAppKinds: InAppNotificationKindsConfig;
   bouncedAt?: string | null;
   bounceReason?: string | null;
   bounceCount?: number;
@@ -4150,6 +4212,7 @@ export interface TransactionRepositories {
   readonly workflowDeliveries: WorkflowDeliveryRepository;
   readonly workflowCommands: WorkflowCommandRepository;
   readonly inboxItems: InboxItemRepository;
+  readonly taskFollowers: TaskFollowerRepository;
   readonly dashboard: DashboardRepository;
   readonly issueKeys: IssueKeyRepository;
   readonly outbox: OutboxRepository;

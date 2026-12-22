@@ -35,6 +35,8 @@ export interface WorkbenchViewOptions {
   onMyTasksChange?: (state: MyTasksState) => void;
   inboxFilter?: InboxFilter;
   onInboxFilterChange?: (filter: InboxFilter) => void;
+  inboxCategory?: import("@prood/domain").InboxCategoryFilter;
+  onInboxCategoryChange?: (category: import("@prood/domain").InboxCategoryFilter) => void;
   onInvestmentRoute?: (key: string|null) => void;
   onDelivery?: (project: ProjectId,create: boolean)=>void;
   onOpenProject?: (projectId: ProjectId) => void;
@@ -285,6 +287,8 @@ export function renderWorkbenchView(options: WorkbenchViewOptions): HTMLElement 
     ...(options.onMyTasksChange && { onMyTasksChange: options.onMyTasksChange }),
     ...(options.inboxFilter && { inboxFilter: options.inboxFilter }),
     ...(options.onInboxFilterChange && { onInboxFilterChange: options.onInboxFilterChange }),
+    ...(options.inboxCategory && { inboxCategory: options.inboxCategory }),
+    ...(options.onInboxCategoryChange && { onInboxCategoryChange: options.onInboxCategoryChange }),
     ...(options.projects ? { projects: options.projects } : {}),
     ...(options.favoriteProjectIds ? { favoriteProjectIds: options.favoriteProjectIds } : {}),
     ...(options.onCreateTask ? { onCreateTask: options.onCreateTask } : {}),

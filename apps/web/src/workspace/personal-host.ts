@@ -147,6 +147,11 @@ export class WorkbenchHost {
         this.personalViews.inbox = filter;
         d.syncUrlState();
       },
+      inboxCategory: this.personalViews.inboxCategory,
+      onInboxCategoryChange: (category) => {
+        this.personalViews.inboxCategory = category;
+        d.syncUrlState();
+      },
       projects: d.getSidebarProjects(),
       favoriteProjectIds: d.getFavoriteProjectIds(),
       ...(d.getProjects().some(canWriteProject)

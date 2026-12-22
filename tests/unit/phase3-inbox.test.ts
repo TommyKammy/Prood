@@ -12,6 +12,7 @@ const item: InboxItemDto = {
   actorUserId: null,
   actorDisplayName: "Alice",
   kind: "mention",
+  category: "directed",
   projectId: null,
   taskId: "tsk_00000000000000000000000001" as InboxItemDto["taskId"],
   commentId: null,
@@ -197,5 +198,107 @@ describe("Inbox notifications", () => {
     expect(counts.at(-1)).toBe(0);
     expect(root.querySelector("[data-workbench-notice]")).toBeNull();
     expect(button("[data-inbox-filter]").disabled).toBe(false);
+  });
+
+  it("renders localized labels for all Phase 28A inbox notification kinds", async () => {
+    const extraKinds = [
+      ["task_assigned", "directed", "Assigned: Ship release", "Task assigned"],
+      ["comment", "following", "Commented on Ship release", "Comment"],
+      ["due_changed", "following", "Due date changed: Ship release", "Due date changed"],
+      ["task_completed", "following", "Completed: Ship release", "Task completed"],
+      ["status_changed", "following", "Status changed: Ship release", "Status changed"],
+      ["due_soon", "following", "Ship release", "Due soon"],
+    ] as const;
+    const items: InboxItemDto[] = extraKinds.map(([kind, category, title], idx) => ({
+      ...item,
+      id: `ibx_0000000000000000000000001${idx}` as InboxItemDto["id"],
+      kind,
+      category,
+      title,
+    }));
+    const { root } = await mount(() => list(items, items.length));
+    for (const [, , , label] of extraKinds) {
+      expect(root.textContent).toContain(label);
+    }
+    expect(root.querySelector('[data-inbox-category="all"]')).toBeTruthy();
+    expect(root.querySelector('[data-inbox-category="directed"]')).toBeTruthy();
+    expect(root.querySelector('[data-inbox-category="following"]')).toBeTruthy();
+  });
+
+  it("dismisses notification settings on outside pointerdown without detaching the clicked control", async () => {
+    const { root, button } = await mount((url) => {
+      if (url.includes("/notifications/preferences")) {
+        return response({
+          contractVersion: CONTRACT_VERSION,
+          preferences: {
+            inAppKinds: {
+              mention: true,
+              approval_requested: true,
+              approval_decided: true,
+              task_assigned: true,
+              comment: true,
+              due_changed: true,
+              task_completed: true,
+              status_changed: true,
+              due_soon: true,
+            },
+          },
+        });
+      }
+      return list([item]);
+    });
+    button("[data-inbox-prefs-toggle]").click();
+    await vi.waitFor(() =>
+      expect(root.querySelector("[data-inbox-notification-prefs]")).toBeTruthy(),
+    );
+    const openToggle = button("[data-inbox-prefs-toggle]");
+    expect(openToggle.getAttribute("aria-expanded")).toBe("true");
+
+    const directed = button('[data-inbox-category="directed"]');
+    directed.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true, cancelable: true }),
+    );
+    // Popover closes immediately while the pressed button stays connected.
+    expect(root.querySelector("[data-inbox-notification-prefs]")).toBeNull();
+    expect(openToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(directed.isConnected).toBe(true);
+
+    // Subsequent click on the same element triggers the category change on the first click.
+    directed.click();
+    expect(
+      button('[data-inbox-category="directed"]').getAttribute("aria-pressed"),
+    ).toBe("true");
+  });
+
+  it("reloads inbox data when View All clears a non-all category from Unread", async () => {
+    const requestedUrls: string[] = [];
+    const { root, button, filter } = await mount((url) => {
+      requestedUrls.push(url);
+      if (url.includes("category=directed")) {
+        return list([], 0);
+      }
+      return list([item], 1);
+    });
+
+    filter("unread").click();
+    button('[data-inbox-category="directed"]').click();
+    await vi.waitFor(() =>
+      expect(root.querySelector("[data-inbox-empty-view-all]")).toBeTruthy(),
+    );
+
+    const beforeCount = requestedUrls.length;
+    button("[data-inbox-empty-view-all]").click();
+    await vi.waitFor(() =>
+      expect(requestedUrls.length).toBeGreaterThan(beforeCount),
+    );
+    expect(requestedUrls.at(-1)).not.toContain("category=directed");
+    await vi.waitFor(() => {
+      expect(root.querySelector("[data-workbench-retry]")).toBeNull();
+      expect(root.querySelector("[data-inbox-item]")).toBeTruthy();
+    });
+    expect(filter("all").getAttribute("aria-pressed")).toBe("true");
+    expect(
+      button('[data-inbox-category="all"]').getAttribute("aria-pressed"),
+    ).toBe("true");
   });
 });

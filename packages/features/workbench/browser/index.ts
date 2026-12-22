@@ -1,5 +1,19 @@
 import { homeSettings } from "./home-settings.js";
-import { formatDateInTimezone } from "@prood/domain";
+import {
+  DIRECTED_INBOX_KINDS,
+  FOLLOWING_INBOX_KINDS,
+  formatDateInTimezone,
+  getInboxItemCategory,
+  type InAppNotificationKindsConfig,
+  type InboxCategoryFilter,
+  type InboxItemKind,
+  type LocaleCode,
+  type ProjectId,
+  type TaskPublicId,
+  type UserId,
+  type WorkspaceId,
+  type WorkspaceRole,
+} from "@prood/domain";
 import { compareNullableDate, el, request, type ApiResult } from "./shared.js";
 import { MyTasksList, type MyTaskActions } from "./my-tasks.js";
 export type { MyTasksState } from "./my-tasks.js";
@@ -19,6 +33,7 @@ import type {
   MarkAllInboxReadResponse,
   MarkInboxReadResponse,
   MyTasksResponse,
+  NotificationPreferencesResponse,
   PendingApprovalRequestDto,
   ProjectDto,
   PurgeTrashResponse,
@@ -32,14 +47,6 @@ import type {
   WorkspaceMemberDto,
   WorkspaceMemberListResponse,
 } from "@prood/contracts";
-import type {
-  LocaleCode,
-  ProjectId,
-  TaskPublicId,
-  UserId,
-  WorkspaceId,
-  WorkspaceRole,
-} from "@prood/domain";
 
 export type WorkbenchMode = "home" | "my-tasks" | "inbox" | "trash";
 export type WorkbenchNavigateTarget = "inbox" | "my-tasks";
@@ -63,6 +70,8 @@ export interface WorkbenchViewOptions extends MyTaskActions {
   onNavigate?: (view: WorkbenchNavigateTarget, filter?: "today" | "overdue" | "unread" | "approvals" | "completedWeek") => void;
   inboxFilter?: InboxFilter;
   onInboxFilterChange?: (filter: InboxFilter) => void;
+  inboxCategory?: InboxCategoryFilter;
+  onInboxCategoryChange?: (category: InboxCategoryFilter) => void;
   onOpenProject?: (projectId: ProjectId) => void;
   projects?: readonly ProjectDto[];
   favoriteProjectIds?: readonly ProjectId[];
@@ -88,6 +97,7 @@ type ModeData =
       mode: "inbox";
       inbox: InboxListResponse;
       scope: InboxScope;
+      category: InboxCategoryFilter;
       approvalRequests: PendingApprovalRequestDto[];
       workspaceApprovals: PendingApprovalRequestDto[];
       workspaceMembers: WorkspaceMemberDto[];
@@ -114,6 +124,10 @@ const INBOX_KIND_KEYS: Record<InboxItemDto["kind"], string> = {
   approval_requested: "workbench.inbox.kind.approvalRequested",
   approval_decided: "workbench.inbox.kind.approvalDecided",
   task_assigned: "workbench.inbox.kind.taskAssigned",
+  due_changed: "workbench.inbox.kind.dueChanged",
+  task_completed: "workbench.inbox.kind.taskCompleted",
+  status_changed: "workbench.inbox.kind.statusChanged",
+  due_soon: "workbench.inbox.kind.dueSoon",
 };
 
 function formatDateTime(locale: LocaleCode, value: string): string {
@@ -142,6 +156,62 @@ class WorkbenchController implements WorkbenchViewController {
   private notice = "";
   private busy = false;
   private inboxFilter: InboxFilter = "all";
+  private inboxCategory: InboxCategoryFilter = "all";
+  private inboxPrefsOpen = false;
+  private inboxPrefsLoading = false;
+  private inboxPrefsSaving = false;
+  private inboxPrefsSeq = 0;
+  private inboxInAppKinds: InAppNotificationKindsConfig | null = null;
+  private inboxPrefsError = "";
+  private inboxPrefsDismissAttached = false;
+
+  private readonly onInboxPrefsKeydown = (ev: KeyboardEvent): void => {
+    if (ev.key === "Escape" && this.inboxPrefsOpen) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.closeInboxPrefs(true);
+    }
+  };
+
+  private readonly onInboxPrefsPointerDown = (ev: PointerEvent): void => {
+    if (!this.inboxPrefsOpen) return;
+    const target = ev.target as Node | null;
+    if (!target) return;
+    const popover = this.element.querySelector("[data-inbox-notification-prefs]");
+    const toggle = this.element.querySelector("[data-inbox-prefs-toggle]");
+    if (popover?.contains(target) || toggle?.contains(target)) return;
+    // Remove only the popover so the pressed control remains attached and
+    // still receives its subsequent click event on the first click.
+    this.inboxPrefsOpen = false;
+    this.syncInboxPrefsDismissListeners();
+    popover?.remove();
+    toggle?.setAttribute("aria-expanded", "false");
+  };
+
+  private syncInboxPrefsDismissListeners(): void {
+    if (typeof document === "undefined") return;
+    if (this.inboxPrefsOpen && !this.inboxPrefsDismissAttached) {
+      document.addEventListener("keydown", this.onInboxPrefsKeydown, true);
+      document.addEventListener("pointerdown", this.onInboxPrefsPointerDown, true);
+      this.inboxPrefsDismissAttached = true;
+    } else if (!this.inboxPrefsOpen && this.inboxPrefsDismissAttached) {
+      document.removeEventListener("keydown", this.onInboxPrefsKeydown, true);
+      document.removeEventListener("pointerdown", this.onInboxPrefsPointerDown, true);
+      this.inboxPrefsDismissAttached = false;
+    }
+  }
+
+  private closeInboxPrefs(restoreFocus: boolean): void {
+    this.inboxPrefsOpen = false;
+    this.syncInboxPrefsDismissListeners();
+    if (restoreFocus) {
+      this.pendingFocus = {
+        kind: "selector",
+        selector: "[data-inbox-prefs-toggle]",
+      };
+    }
+    this.render();
+  }
   private expandedDueChanges = new Set<string>();
   private expandedChangeSets = new Set<string>();
   private loadingChangeSets = new Set<string>();
@@ -170,6 +240,7 @@ class WorkbenchController implements WorkbenchViewController {
   constructor(options: WorkbenchViewOptions) {
     this.opts = options;
     this.inboxFilter = options.inboxFilter ?? "all";
+    this.inboxCategory = options.inboxCategory ?? "all";
     this.element = el("section", {
       cls: "prood-workbench",
       attrs: { "data-workbench-view": options.mode },
@@ -207,6 +278,14 @@ class WorkbenchController implements WorkbenchViewController {
       this.notice = "";
       this.busy = false;
       this.inboxFilter = next.inboxFilter ?? "all";
+      this.inboxCategory = next.inboxCategory ?? "all";
+      this.inboxPrefsSeq += 1;
+      this.inboxPrefsOpen = false;
+      this.inboxPrefsLoading = false;
+      this.inboxPrefsSaving = false;
+      this.inboxInAppKinds = null;
+      this.inboxPrefsError = "";
+      this.syncInboxPrefsDismissListeners();
       this.expandedDueChanges.clear();
       this.expandedChangeSets.clear();
       this.loadingChangeSets.clear();
@@ -226,9 +305,34 @@ class WorkbenchController implements WorkbenchViewController {
       this.loading = true;
       queueMicrotask(() => { if (this.refreshDeferred) this.refresh(); });
     }
-    if (next.mode === "inbox" && next.inboxFilter && next.inboxFilter !== this.inboxFilter) {
-      this.selectInboxFilter(next.inboxFilter, true);
-      return;
+    if (next.mode === "inbox") {
+      const nextFilter = next.inboxFilter;
+      const nextCategory = next.inboxCategory;
+      const filterChanged = Boolean(nextFilter && nextFilter !== this.inboxFilter);
+      const categoryChanged = Boolean(
+        nextCategory && nextCategory !== this.inboxCategory,
+      );
+      if (filterChanged || categoryChanged) {
+        const previousScope = inboxScope(this.inboxFilter);
+        if (filterChanged && nextFilter) this.inboxFilter = nextFilter;
+        if (categoryChanged && nextCategory) this.inboxCategory = nextCategory;
+        this.inboxPrefsOpen = false;
+        this.syncInboxPrefsDismissListeners();
+        this.notice = "";
+        this.error = "";
+        const scope = inboxScope(this.inboxFilter);
+        if (
+          categoryChanged ||
+          scope !== previousScope ||
+          this.data?.mode !== "inbox" ||
+          scope !== this.data.scope
+        ) {
+          void this.load();
+        } else {
+          this.render();
+        }
+        return;
+      }
     }
     if (roleChanged || (this.data?.mode === "home" && this.data.extras !== this.homeExtras())) {
       void this.load(true);
@@ -257,6 +361,8 @@ class WorkbenchController implements WorkbenchViewController {
 
   destroy(): void {
     this.destroyed = true;
+    this.inboxPrefsOpen = false;
+    this.syncInboxPrefsDismissListeners();
     this.myTasks.destroy();
     this.seq += 1;
     if (typeof window !== "undefined") {
@@ -304,19 +410,24 @@ class WorkbenchController implements WorkbenchViewController {
     if (mode === "inbox") {
       const scope = inboxScope(this.inboxFilter);
       if (scope !== "approvals") {
-        const res = await request<InboxListResponse>(
-          `${base}/inbox${scope === "archived" ? "?archived=true" : ""}`,
-        );
+        const qs = new URLSearchParams();
+        if (scope === "archived") qs.set("archived", "true");
+        if (this.inboxCategory !== "all") qs.set("category", this.inboxCategory);
+        const suffix = qs.toString() ? `?${qs.toString()}` : "";
+        const res = await request<InboxListResponse>(`${base}/inbox${suffix}`);
         if (!res.ok) return res;
         if (scope === "saved") {
-          const archived = await request<InboxListResponse>(`${base}/inbox?archived=true`);
+          const archQs = new URLSearchParams({ archived: "true" });
+          if (this.inboxCategory !== "all") archQs.set("category", this.inboxCategory);
+          const archived = await request<InboxListResponse>(`${base}/inbox?${archQs.toString()}`);
           if (!archived.ok) return archived;
           res.data.items = [...res.data.items, ...archived.data.items];
         }
+        const category = this.inboxCategory;
         return {
           ok: true,
           data: {
-            mode, scope, inbox: res.data,
+            mode, scope, category, inbox: res.data,
             approvalRequests: [], workspaceApprovals: [], workspaceMembers: [],
           },
         };
@@ -343,7 +454,7 @@ class WorkbenchController implements WorkbenchViewController {
       return {
         ok: true,
         data: {
-          mode, scope,
+          mode, scope, category: this.inboxCategory,
           inbox: { ...inboxRes.data, items: [] },
           approvalRequests: approvalRes.data.items,
           workspaceApprovals: wsApprovalsRes?.data.items ?? [],
@@ -449,6 +560,11 @@ class WorkbenchController implements WorkbenchViewController {
       "data-inbox-restore",
       "data-inbox-open",
       "data-inbox-filter",
+      "data-inbox-category",
+      "data-inbox-prefs-toggle",
+      "data-inbox-prefs-close",
+      "data-inbox-prefs-preset",
+      "data-inbox-pref-kind",
       "data-inbox-read-all",
       "data-workbench-refresh",
       "data-home-create-task",
@@ -1018,20 +1134,247 @@ class WorkbenchController implements WorkbenchViewController {
     return el("div", { cls: "prood-workbench-task prood-workbench-project-row" }, ...content);
   }
 
-  private selectInboxFilter(filter: InboxFilter, fromRoute = false): void {
+  private selectInboxFilter(
+    filter: InboxFilter,
+    fromRoute = false,
+    forceReload = false,
+  ): void {
     if (!fromRoute && (this.busy || this.inboxFilter === filter)) return;
     const previousScope = inboxScope(this.inboxFilter);
     this.inboxFilter = filter;
+    this.inboxPrefsOpen = false;
+    this.syncInboxPrefsDismissListeners();
     this.notice = "";
     this.error = "";
     if (!fromRoute) this.opts.onInboxFilterChange?.(filter);
     const scope = inboxScope(filter);
-    if (scope !== previousScope || this.data?.mode !== "inbox" || scope !== this.data.scope) {
+    if (
+      forceReload ||
+      scope !== previousScope ||
+      this.data?.mode !== "inbox" ||
+      scope !== this.data.scope
+    ) {
       // Changing scope supersedes in-flight requests, including a pending archive.
       void this.load();
     } else {
       this.render();
     }
+  }
+
+  private selectInboxCategory(category: InboxCategoryFilter, fromRoute = false): void {
+    if (!fromRoute && (this.busy || this.inboxCategory === category)) return;
+    this.inboxCategory = category;
+    this.inboxPrefsOpen = false;
+    this.syncInboxPrefsDismissListeners();
+    this.notice = "";
+    this.error = "";
+    if (!fromRoute) this.opts.onInboxCategoryChange?.(category);
+    void this.load();
+  }
+
+  private async toggleInboxPrefs(): Promise<void> {
+    this.inboxPrefsOpen = !this.inboxPrefsOpen;
+    this.inboxPrefsError = "";
+    this.syncInboxPrefsDismissListeners();
+    if (this.inboxPrefsOpen) {
+      this.pendingFocus = {
+        kind: "selector",
+        selector: this.inboxInAppKinds
+          ? '[data-inbox-prefs-preset="all"]'
+          : "[data-inbox-prefs-close]",
+      };
+    } else {
+      this.pendingFocus = {
+        kind: "selector",
+        selector: "[data-inbox-prefs-toggle]",
+      };
+    }
+    this.render();
+    if (this.inboxPrefsOpen && !this.inboxInAppKinds && !this.inboxPrefsLoading) {
+      const workspaceId = this.opts.workspaceId;
+      const seq = ++this.inboxPrefsSeq;
+      this.inboxPrefsLoading = true;
+      this.render();
+      const base = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}`;
+      const res = await request<NotificationPreferencesResponse>(
+        `${base}/notifications/preferences`,
+      );
+      if (
+        this.destroyed ||
+        this.opts.workspaceId !== workspaceId ||
+        seq !== this.inboxPrefsSeq
+      ) {
+        return;
+      }
+      this.inboxPrefsLoading = false;
+      if (res.ok) {
+        this.inboxInAppKinds = { ...res.data.preferences.inAppKinds };
+        if (this.inboxPrefsOpen) {
+          this.pendingFocus = {
+            kind: "selector",
+            selector: '[data-inbox-prefs-preset="all"]',
+          };
+        }
+      } else {
+        this.inboxPrefsError = this.alertMessage(res);
+      }
+      this.render();
+    }
+  }
+
+  private async saveInboxInAppKinds(next: InAppNotificationKindsConfig): Promise<void> {
+    if (this.inboxPrefsSaving) return;
+    const restoreSelector = this.captureFocusedSelector();
+    const workspaceId = this.opts.workspaceId;
+    const seq = ++this.inboxPrefsSeq;
+    this.inboxPrefsSaving = true;
+    this.inboxPrefsError = "";
+    const prev = this.inboxInAppKinds;
+    this.inboxInAppKinds = { ...next };
+    this.render();
+    const base = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}`;
+    const res = await request<NotificationPreferencesResponse>(
+      `${base}/notifications/preferences`,
+      "PATCH",
+      { inAppKinds: next },
+    );
+    if (
+      this.destroyed ||
+      this.opts.workspaceId !== workspaceId ||
+      seq !== this.inboxPrefsSeq
+    ) {
+      return;
+    }
+    this.inboxPrefsSaving = false;
+    if (res.ok) {
+      this.inboxInAppKinds = { ...res.data.preferences.inAppKinds };
+      this.notice = this.opts.t("workbench.inbox.prefsSaved");
+    } else {
+      this.inboxInAppKinds = prev;
+      this.inboxPrefsError = this.alertMessage(res);
+    }
+    if (restoreSelector && this.inboxPrefsOpen) {
+      this.pendingFocus = { kind: "selector", selector: restoreSelector };
+    }
+    this.render();
+  }
+
+  private applyInboxPrefsPreset(preset: "all" | "directed_due" | "directed_only"): void {
+    const base: InAppNotificationKindsConfig = {
+      mention: true,
+      comment: preset === "all",
+      approval_requested: true,
+      approval_decided: true,
+      task_assigned: true,
+      due_changed: preset === "all",
+      task_completed: preset === "all",
+      status_changed: preset === "all",
+      due_soon: preset !== "directed_only",
+    };
+    void this.saveInboxInAppKinds(base);
+  }
+
+  private renderInboxPrefsPopover(): HTMLElement {
+    const { t } = this.opts;
+    const kinds = this.inboxInAppKinds;
+    const kindRow = (kind: InboxItemKind) => {
+      const checked = kinds ? kinds[kind] : true;
+      return el(
+        "label",
+        { cls: "prood-inbox-prefs-item" },
+        el("input", {
+          type: "checkbox",
+          disabled: this.inboxPrefsSaving || !kinds,
+          attrs: {
+            "data-inbox-pref-kind": kind,
+            ...(checked ? { checked: true } : {}),
+          },
+          on: {
+            change: (ev) => {
+              if (!this.inboxInAppKinds) return;
+              const target = ev.currentTarget as HTMLInputElement;
+              void this.saveInboxInAppKinds({
+                ...this.inboxInAppKinds,
+                [kind]: target.checked,
+              });
+            },
+          },
+        }),
+        el("span", { text: t(INBOX_KIND_KEYS[kind]) }),
+      );
+    };
+    return el(
+      "div",
+      {
+        cls: "prood-inbox-prefs-popover",
+        attrs: {
+          role: "dialog",
+          "aria-label": t("workbench.inbox.prefsTitle"),
+          "data-inbox-notification-prefs": true,
+        },
+      },
+      el(
+        "div",
+        { cls: "prood-inbox-prefs-head" },
+        el("strong", { text: t("workbench.inbox.prefsTitle") }),
+        el("button", {
+          type: "button",
+          cls: "prood-btn-secondary prood-btn-compact",
+          attrs: { "data-inbox-prefs-close": true },
+          text: t("workbench.inbox.prefsClose"),
+          on: { click: () => this.closeInboxPrefs(true) },
+        }),
+      ),
+      this.inboxPrefsError
+        ? el("p", { cls: "prood-auth-feedback", attrs: { role: "alert" }, text: this.inboxPrefsError })
+        : null,
+      this.inboxPrefsLoading
+        ? el("p", { cls: "prood-count", text: t("auth.loading") })
+        : el(
+            "div",
+            { cls: "prood-inbox-prefs-body" },
+            el(
+              "div",
+              { cls: "prood-inbox-prefs-presets" },
+              el("button", {
+                type: "button",
+                cls: "prood-btn-secondary prood-btn-compact",
+                disabled: this.inboxPrefsSaving || !kinds,
+                attrs: { "data-inbox-prefs-preset": "all" },
+                text: t("workbench.inbox.prefsPresetAll"),
+                on: { click: () => this.applyInboxPrefsPreset("all") },
+              }),
+              el("button", {
+                type: "button",
+                cls: "prood-btn-secondary prood-btn-compact",
+                disabled: this.inboxPrefsSaving || !kinds,
+                attrs: { "data-inbox-prefs-preset": "directed_due" },
+                text: t("workbench.inbox.prefsPresetDirectedDue"),
+                on: { click: () => this.applyInboxPrefsPreset("directed_due") },
+              }),
+              el("button", {
+                type: "button",
+                cls: "prood-btn-secondary prood-btn-compact",
+                disabled: this.inboxPrefsSaving || !kinds,
+                attrs: { "data-inbox-prefs-preset": "directed_only" },
+                text: t("workbench.inbox.prefsPresetDirectedOnly"),
+                on: { click: () => this.applyInboxPrefsPreset("directed_only") },
+              }),
+            ),
+            el(
+              "div",
+              { cls: "prood-inbox-prefs-group" },
+              el("span", { cls: "prood-inbox-prefs-group-title", text: t("workbench.inbox.prefsSectionDirected") }),
+              ...DIRECTED_INBOX_KINDS.map(kindRow),
+            ),
+            el(
+              "div",
+              { cls: "prood-inbox-prefs-group" },
+              el("span", { cls: "prood-inbox-prefs-group-title", text: t("workbench.inbox.prefsSectionFollowing") }),
+              ...FOLLOWING_INBOX_KINDS.map(kindRow),
+            ),
+          ),
+    );
   }
 
   private renderInbox(state: Extract<ModeData, { mode: "inbox" }>): Array<Node | null> {
@@ -1040,11 +1383,14 @@ class WorkbenchController implements WorkbenchViewController {
     const archived = this.inboxFilter === "archived";
     const approvals = this.inboxFilter === "approvals";
     const bookmarks = new Set(personalIds(this.opts, "inbox-saved").read());
+    const categoryFiltered = this.inboxCategory === "all"
+      ? data.items
+      : data.items.filter(item => (item.category ?? getInboxItemCategory(item.kind)) === this.inboxCategory);
     const items = this.inboxFilter === "saved"
-      ? data.items.filter(item => bookmarks.has(item.id))
+      ? categoryFiltered.filter(item => bookmarks.has(item.id))
       : this.inboxFilter === "unread"
-      ? data.items.filter(item => item.readAt === null)
-      : data.items;
+      ? categoryFiltered.filter(item => item.readAt === null)
+      : categoryFiltered;
     const labels = {
       all: t("workbench.inbox.filterAll"),
       unread: t("workbench.inbox.filterUnread"),
@@ -1052,44 +1398,99 @@ class WorkbenchController implements WorkbenchViewController {
       approvals: t("workbench.inbox.filterApprovals"),
       archived: t("workbench.inbox.filterArchived"),
     };
+    const categoryLabels: Record<InboxCategoryFilter, string> = {
+      all: t("workbench.inbox.category.all"),
+      directed: t("workbench.inbox.category.directed"),
+      following: t("workbench.inbox.category.following"),
+    };
     const toolbar = el(
       "div",
-      { cls: "prood-inbox-toolbar" },
+      { cls: "prood-inbox-toolbar-wrap" },
       el(
         "div",
-        { cls: "prood-workbench-filters", attrs: { role: "group", "aria-label": t("workbench.inbox.title") } },
-        ...(["all", "unread", "saved", "approvals", "archived"] as const).filter(filter => filter !== "saved" || this.opts.userId).map(filter =>
-          el(
-            "button",
-            {
-              cls: "prood-workbench-filter" + (this.inboxFilter === filter ? " is-active" : ""),
-              disabled: this.busy,
-              attrs: {
-                "data-inbox-filter": filter,
-                "aria-pressed": String(this.inboxFilter === filter),
+        { cls: "prood-inbox-toolbar" },
+        el(
+          "div",
+          { cls: "prood-workbench-filters", attrs: { role: "group", "aria-label": t("workbench.inbox.title") } },
+          ...(["all", "unread", "saved", "approvals", "archived"] as const).filter(filter => filter !== "saved" || this.opts.userId).map(filter =>
+            el(
+              "button",
+              {
+                cls: "prood-workbench-filter" + (this.inboxFilter === filter ? " is-active" : ""),
+                disabled: this.busy,
+                attrs: {
+                  "data-inbox-filter": filter,
+                  "aria-pressed": String(this.inboxFilter === filter),
+                },
+                on: { click: () => this.selectInboxFilter(filter) },
               },
-              on: { click: () => this.selectInboxFilter(filter) },
-            },
-            labels[filter],
-            filter === "unread" && el("span", {
-              attrs: {
-                "data-inbox-unread-count": data.unreadCount,
-                title: t("workbench.inbox.unreadCount", { count: data.unreadCount }),
-              },
-              text: String(data.unreadCount),
-            }),
+              labels[filter],
+              filter === "unread" && el("span", {
+                attrs: {
+                  "data-inbox-unread-count": data.unreadCount,
+                  title: t("workbench.inbox.unreadCount", { count: data.unreadCount }),
+                },
+                text: String(data.unreadCount),
+              }),
+            ),
           ),
         ),
+        !archived && !approvals && this.inboxFilter !== "saved" && el("button", {
+          cls: "prood-btn-secondary prood-btn-compact",
+          text: t("workbench.inbox.markAllRead"),
+          attrs: { "data-inbox-read-all": true },
+          disabled: this.busy || state.scope !== "active" || data.unreadCount === 0,
+          on: { click: () => void this.markAllInboxRead() },
+        }),
       ),
-      !archived && !approvals && this.inboxFilter !== "saved" && el("button", {
-        cls: "prood-btn-secondary prood-btn-compact",
-        text: t("workbench.inbox.markAllRead"),
-        attrs: { "data-inbox-read-all": true },
-        disabled: this.busy || state.scope !== "active" || data.unreadCount === 0,
-        on: { click: () => void this.markAllInboxRead() },
-      }),
+      !approvals
+        ? el(
+            "div",
+            { cls: "prood-inbox-secondary-bar" },
+            el(
+              "div",
+              {
+                cls: "prood-workbench-filters prood-inbox-category-filters",
+                attrs: { role: "group", "aria-label": t("workbench.inbox.categoryLabel") },
+              },
+              ...(["all", "directed", "following"] as const).map((cat) =>
+                el("button", {
+                  type: "button",
+                  cls:
+                    "prood-workbench-filter" +
+                    (this.inboxCategory === cat ? " is-active" : ""),
+                  disabled: this.busy,
+                  attrs: {
+                    "data-inbox-category": cat,
+                    "aria-pressed": String(this.inboxCategory === cat),
+                  },
+                  text: categoryLabels[cat],
+                  on: { click: () => this.selectInboxCategory(cat) },
+                }),
+              ),
+            ),
+            el(
+              "div",
+              { cls: "prood-inbox-prefs-wrap" },
+              el("button", {
+                type: "button",
+                cls: "prood-btn-secondary prood-btn-compact",
+                attrs: {
+                  "data-inbox-prefs-toggle": true,
+                  "aria-expanded": String(this.inboxPrefsOpen),
+                },
+                text: t("workbench.inbox.prefsButton"),
+                on: { click: () => void this.toggleInboxPrefs() },
+              }),
+              this.inboxPrefsOpen ? this.renderInboxPrefsPopover() : null,
+            ),
+          )
+        : null,
     );
-    if (state.scope !== inboxScope(this.inboxFilter)) {
+    if (
+      state.scope !== inboxScope(this.inboxFilter) ||
+      (!approvals && state.category !== this.inboxCategory)
+    ) {
       return [
         toolbar,
         this.loading
@@ -1111,13 +1512,25 @@ class WorkbenchController implements WorkbenchViewController {
       el(
         "div",
         { cls: "prood-empty-actions" },
-        this.inboxFilter !== "all"
+        this.inboxFilter !== "all" || this.inboxCategory !== "all"
           ? el("button", {
               type: "button",
               cls: "prood-btn-secondary prood-btn-compact",
               attrs: { "data-inbox-empty-view-all": true },
               text: t("workbench.inbox.viewAll"),
-              on: { click: () => this.selectInboxFilter("all") },
+              on: {
+                click: () => {
+                  const categoryChanged = this.inboxCategory !== "all";
+                  if (this.busy) return;
+                  this.inboxCategory = "all";
+                  if (categoryChanged) this.opts.onInboxCategoryChange?.("all");
+                  if (this.inboxFilter !== "all") {
+                    this.selectInboxFilter("all", false, categoryChanged);
+                  } else if (categoryChanged) {
+                    void this.load();
+                  }
+                },
+              },
             })
           : null,
         this.opts.onNavigate
@@ -2213,6 +2626,16 @@ class WorkbenchController implements WorkbenchViewController {
     let preview = item.bodyPreview;
     if (item.kind === "mention") {
       title = title.replace(/^Mentioned in /, "");
+    } else if (item.kind === "task_assigned") {
+      title = title.replace(/^Assigned: /, "");
+    } else if (item.kind === "comment") {
+      title = title.replace(/^Commented on /, "");
+    } else if (item.kind === "due_changed") {
+      title = title.replace(/^Due date changed: /, "");
+    } else if (item.kind === "task_completed") {
+      title = title.replace(/^Completed: /, "");
+    } else if (item.kind === "status_changed") {
+      title = title.replace(/^Status changed: /, "");
     } else if (item.kind === "approval_requested") {
       title = title.replace(/^Approval requested: /, "");
     } else if (item.kind === "approval_decided") {

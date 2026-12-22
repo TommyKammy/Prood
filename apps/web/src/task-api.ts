@@ -18,6 +18,8 @@ import type {
   CustomFieldDefinitionResponse,
   CreateTaskCommentRequest,
   CreateTaskDependencyRequest,
+  TaskFollowerListResponse,
+  TaskFollowerMutationResponse,
   DecideTaskApprovalRequest,
   DecideTriageRequest,
   DecideTriageResponse,
@@ -1079,3 +1081,59 @@ export const getWorkspaceWorkload = (
     `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/workload${suffix}`,
   );
 };
+
+export function listTaskFollowers(
+  taskId: TaskPublicId,
+  workspaceId?: WorkspaceId,
+) {
+  const qs = workspaceId
+    ? `?workspaceId=${encodeURIComponent(workspaceId)}`
+    : "";
+  return apiRequest<TaskFollowerListResponse>(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/followers${qs}`,
+  );
+}
+
+export function setMyTaskFollow(
+  taskId: TaskPublicId,
+  following: boolean,
+  workspaceId?: WorkspaceId,
+) {
+  const qs = workspaceId
+    ? `?workspaceId=${encodeURIComponent(workspaceId)}`
+    : "";
+  return apiRequest<TaskFollowerMutationResponse>(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/followers/me${qs}`,
+    "PUT",
+    { following },
+  );
+}
+
+export function addTaskFollower(
+  taskId: TaskPublicId,
+  userId: UserId,
+  workspaceId?: WorkspaceId,
+) {
+  const qs = workspaceId
+    ? `?workspaceId=${encodeURIComponent(workspaceId)}`
+    : "";
+  return apiRequest<TaskFollowerMutationResponse>(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/followers${qs}`,
+    "POST",
+    { userId },
+  );
+}
+
+export function removeTaskFollower(
+  taskId: TaskPublicId,
+  userId: UserId,
+  workspaceId?: WorkspaceId,
+) {
+  const qs = workspaceId
+    ? `?workspaceId=${encodeURIComponent(workspaceId)}`
+    : "";
+  return apiRequest<TaskFollowerMutationResponse>(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/followers/${encodeURIComponent(userId)}${qs}`,
+    "DELETE",
+  );
+}

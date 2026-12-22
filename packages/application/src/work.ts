@@ -24,6 +24,7 @@ import {
   type WorkUseCaseResult,
 } from "./work/shared.js";
 import { createTaskStartUseCase } from "./work/task-start-use-case.js";
+import { createTaskFollowersUseCases } from "./work/task-followers-use-cases.js";
 import { createTaskUseCases } from "./work/tasks-use-cases.js";
 import { createBulkTaskUseCases } from "./work/bulk-tasks-use-cases.js";
 import { createCsvUseCases } from "./work/csv-use-cases.js";
@@ -42,6 +43,10 @@ export type {
   RunDueScheduledJobInput,
   RunDueScheduledJobResult,
 } from "./work/schedule-use-cases.js";
+export {
+  runDueSoonNotifications,
+  type DueSoonSweepResult,
+} from "./work/task-followers-use-cases.js";
 export {
   enqueueEmailNotificationInTx,
   type EmailSendResult,
@@ -95,6 +100,7 @@ export function createWorkUseCases(deps: WorkUseCaseDeps) {
     ...createTaskDependencyUseCases(runtime),
     ...createIssueKeyUseCases(runtime),
     ...createTaskStartUseCase(runtime),
+    ...createTaskFollowersUseCases(runtime),
     ...createCollaborationUseCases(runtime, issueKeyHelpers),
     ...createUiPreferencesUseCases(runtime),
     ...createUserNavigationUseCases(runtime),

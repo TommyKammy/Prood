@@ -4,6 +4,7 @@ import type {
   WorkflowApprovalUseCases,
 } from "@prood/application";
 import type {
+  AddTaskFollowerRequest,
   AnswerApprovalRequestBody,
   CreateApprovalDelegationBody,
   CreateDueChangeRequestBody,
@@ -11,13 +12,21 @@ import type {
   DecideTaskApprovalRequest,
   ReassignApprovalRequestBody,
   RequestTaskApprovalRequest,
+  SetMyTaskFollowRequest,
   SetPersonalTaskPriorityRequest,
   SubmitTaskTimelineCommentRequest,
   TaskBookmarkChange,
   UpdateTaskCommentRequest,
   WithdrawDueChangeRequestBody,
 } from "@prood/contracts";
-import { isValidEntityId, type AuditActorContext, type TrashItemType, type WorkspaceId } from "@prood/domain";
+import {
+  isValidEntityId,
+  isValidInboxCategoryFilter,
+  type AuditActorContext,
+  type InboxCategoryFilter,
+  type TrashItemType,
+  type WorkspaceId,
+} from "@prood/domain";
 import {
   errorBody,
   parseJsonBody,
@@ -191,6 +200,115 @@ export function registerCollaborationRoutes(
           ...(body.expectedVersion !== undefined
             ? { expectedVersion: body.expectedVersion }
             : {}),
+        },
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  // Task followers ----------------------------------------------------------
+
+  app.get(
+    "/api/v1/tasks/:taskRef/followers",
+    requireSessionWithCore,
+    async (c) => {
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.listTaskFollowers(
+        actorResult.actor,
+        c.req.param("taskRef"),
+        {
+          ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
+        },
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.put(
+    "/api/v1/tasks/:taskRef/followers/me",
+    requireSessionWithCore,
+    async (c) => {
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      const body = await parseJsonBody<
+        SetMyTaskFollowRequest & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.setMyTaskFollow(
+        actorResult.actor,
+        c.req.param("taskRef"),
+        body,
+        {
+          ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
+        },
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.post(
+    "/api/v1/tasks/:taskRef/followers",
+    requireSessionWithCore,
+    async (c) => {
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      const body = await parseJsonBody<
+        AddTaskFollowerRequest & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.addTaskFollower(
+        actorResult.actor,
+        c.req.param("taskRef"),
+        body,
+        {
+          ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
+        },
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.delete(
+    "/api/v1/tasks/:taskRef/followers/:userId",
+    requireSessionWithCore,
+    async (c) => {
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.removeTaskFollower(
+        actorResult.actor,
+        c.req.param("taskRef"),
+        c.req.param("userId"),
+        {
+          ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
         },
       );
       return sendWorkResult(c, result);
@@ -568,10 +686,21 @@ export function registerCollaborationRoutes(
       if (archived !== undefined && archived !== "true" && archived !== "false") {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
+      const rawCategory = c.req.query("category");
+      let category: InboxCategoryFilter | undefined;
+      if (rawCategory !== undefined && rawCategory !== "") {
+        if (!isValidInboxCategoryFilter(rawCategory)) {
+          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+        }
+        category = rawCategory;
+      }
       const result = await workUseCases!.listInbox(
         resolved.actor,
         resolved.workspaceId,
-        { archived: archived === "true" },
+        {
+          archived: archived === "true",
+          ...(category !== undefined ? { category } : {}),
+        },
       );
       return sendWorkResult(c, result);
     },

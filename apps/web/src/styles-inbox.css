@@ -10,12 +10,14 @@
   justify-content: space-between;
 }
 
-.prood-inbox-toolbar .prood-workbench-filters {
+.prood-inbox-toolbar .prood-workbench-filters,
+.prood-inbox-toolbar-wrap .prood-workbench-filters {
   flex-wrap: wrap;
   min-width: 0;
 }
 
-.prood-inbox-toolbar .prood-workbench-filter {
+.prood-inbox-toolbar .prood-workbench-filter,
+.prood-inbox-toolbar-wrap .prood-workbench-filter {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;

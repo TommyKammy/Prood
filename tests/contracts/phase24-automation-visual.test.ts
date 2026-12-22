@@ -289,7 +289,11 @@ describe("Phase 24 automation visual contracts (UX-168..178)", () => {
         recipientUserId: h.memberId,
       }),
     );
-    expect(inboxItems.filter((i) => i.taskId === taskRes.data.task.id)).toHaveLength(1);
+    expect(
+      inboxItems.filter(
+        (i) => i.taskId === taskRes.data.task.id && i.kind === "mention",
+      ),
+    ).toHaveLength(1);
     const inboxEvents = await h.db.uow.run((r) =>
       r.outbox.listByWorkspace(h.workspaceId),
     );
@@ -298,7 +302,8 @@ describe("Phase 24 automation visual contracts (UX-168..178)", () => {
         (ev) =>
           ev.eventType === "inbox.created" &&
           ev.payload.recipientUserId === h.memberId &&
-          ev.payload.taskId === taskRes.data.task.id,
+          ev.payload.taskId === taskRes.data.task.id &&
+          ev.payload.kind === "mention",
       ),
     ).toBe(true);
 

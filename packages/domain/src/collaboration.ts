@@ -20,7 +20,104 @@ export type InboxItemKind =
   | "comment"
   | "approval_requested"
   | "approval_decided"
-  | "task_assigned";
+  | "task_assigned"
+  | "due_changed"
+  | "task_completed"
+  | "status_changed"
+  | "due_soon";
+
+export const INBOX_ITEM_KINDS: readonly InboxItemKind[] = [
+  "mention",
+  "comment",
+  "approval_requested",
+  "approval_decided",
+  "task_assigned",
+  "due_changed",
+  "task_completed",
+  "status_changed",
+  "due_soon",
+];
+
+const INBOX_ITEM_KIND_SET = /*#__PURE__*/ new Set<string>(INBOX_ITEM_KINDS);
+
+export function isValidInboxItemKind(value: unknown): value is InboxItemKind {
+  return typeof value === "string" && INBOX_ITEM_KIND_SET.has(value);
+}
+
+export type InboxNotificationCategory = "directed" | "following";
+
+export type InboxCategoryFilter = "all" | "directed" | "following";
+
+export const DIRECTED_INBOX_KINDS: readonly InboxItemKind[] = [
+  "mention",
+  "task_assigned",
+  "approval_requested",
+  "approval_decided",
+];
+
+export const FOLLOWING_INBOX_KINDS: readonly InboxItemKind[] = [
+  "comment",
+  "due_changed",
+  "task_completed",
+  "status_changed",
+  "due_soon",
+];
+
+const DIRECTED_INBOX_KIND_SET = /*#__PURE__*/ new Set<string>(
+  DIRECTED_INBOX_KINDS,
+);
+
+export function isValidInboxCategoryFilter(
+  value: unknown,
+): value is InboxCategoryFilter {
+  return value === "all" || value === "directed" || value === "following";
+}
+
+export function getInboxItemCategory(
+  kind: InboxItemKind,
+): InboxNotificationCategory {
+  return DIRECTED_INBOX_KIND_SET.has(kind) ? "directed" : "following";
+}
+
+export type InAppNotificationKindsConfig = Record<InboxItemKind, boolean>;
+
+export const DEFAULT_IN_APP_NOTIFICATION_KINDS: Readonly<InAppNotificationKindsConfig> = {
+  mention: true,
+  comment: true,
+  approval_requested: true,
+  approval_decided: true,
+  task_assigned: true,
+  due_changed: true,
+  task_completed: true,
+  status_changed: true,
+  due_soon: true,
+};
+
+export function normalizeInAppNotificationKinds(
+  raw: unknown,
+): InAppNotificationKindsConfig {
+  const result: InAppNotificationKindsConfig = {
+    ...DEFAULT_IN_APP_NOTIFICATION_KINDS,
+  };
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const record = raw as Record<string, unknown>;
+    for (const kind of INBOX_ITEM_KINDS) {
+      if (typeof record[kind] === "boolean") {
+        result[kind] = record[kind];
+      }
+    }
+  }
+  return result;
+}
+
+export type TaskFollowerSource =
+  | "creator"
+  | "assignee"
+  | "mention"
+  | "approval"
+  | "manual";
+
+export type TaskFollowerState = "following" | "unfollowed";
 
 export type TrashItemType = "task" | "note";
 

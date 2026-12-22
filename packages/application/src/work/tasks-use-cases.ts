@@ -75,7 +75,13 @@ import {
   resolveCustomFieldFiltersInTx,
 } from "./custom-fields-use-cases.js";
 import type { IssueKeyHelpers } from "./issue-keys-use-cases.js";
-import { enqueueEmailNotificationInTx } from "./notification-use-cases.js";
+import {
+  autoFollowInTx,
+  notifyTaskFollowersInTx,
+  notifyTaskRecipientsInTx,
+  resolveReadableMentionedUsersInTx,
+} from "./task-followers-use-cases.js";
+import { extractMentionIdentifiers } from "@prood/domain";
 import type { TriggerTaskRecurrenceOnCompleteFn } from "./recurrence-use-cases.js";
 import {
   fail,
@@ -1179,16 +1185,75 @@ export function createTaskUseCases(
       },
     });
 
-    if (assigneeId && assigneeId !== actor.userId) {
-      await enqueueEmailNotificationInTx(repos, deps, {
-        workspaceId: effectiveProject.workspaceId,
-        projectId: effectiveProject.id,
-        recipientUserId: assigneeId,
-        kind: "task_assigned",
-        sourceEventId: `task.created:${task.id}`,
+    const creatorFollowerUserId = task.createdBy ?? submittedBy ?? actor.userId;
+    await autoFollowInTx(repos, {
+      taskId: task.id,
+      workspaceId: effectiveProject.workspaceId,
+      userId: creatorFollowerUserId,
+      source: "creator",
+      addedByUserId: creatorFollowerUserId,
+      nowIso: task.createdAt,
+    });
+    if (assigneeId) {
+      await autoFollowInTx(repos, {
         taskId: task.id,
-        taskVersion: task.version,
+        workspaceId: effectiveProject.workspaceId,
+        userId: assigneeId,
+        source: "assignee",
+        addedByUserId: actor.userId,
+        nowIso: task.createdAt,
       });
+    }
+
+    if (assigneeId && assigneeId !== actor.userId) {
+      await notifyTaskRecipientsInTx(repos, deps, {
+        workspaceId: effectiveProject.workspaceId,
+        project: effectiveProject,
+        task: { id: task.id, version: task.version, title: task.title, dueOn: task.dueOn },
+        actor,
+        kind: "task_assigned",
+        emailKind: "task_assigned",
+        recipientUserIds: [assigneeId],
+        title: `Assigned: ${task.title}`,
+        bodyPreview: task.title,
+        sourceEventId: `task.created:${task.id}`,
+        appendOutbox,
+      });
+    }
+
+    if (task.description) {
+      const mentionedIds = await resolveReadableMentionedUsersInTx(
+        repos,
+        effectiveProject.workspaceId,
+        effectiveProject,
+        task.description,
+        { task, authzEvaluator: deps.authzEvaluator },
+      );
+      for (const mentionedUserId of mentionedIds) {
+        await autoFollowInTx(repos, {
+          taskId: task.id,
+          workspaceId: effectiveProject.workspaceId,
+          userId: mentionedUserId,
+          source: "mention",
+          addedByUserId: actor.userId,
+          nowIso: task.createdAt,
+        });
+      }
+      if (mentionedIds.length > 0) {
+        await notifyTaskRecipientsInTx(repos, deps, {
+          workspaceId: effectiveProject.workspaceId,
+          project: effectiveProject,
+          task: { id: task.id, version: task.version, title: task.title, dueOn: task.dueOn },
+          actor,
+          kind: "mention",
+          emailKind: "mention",
+          recipientUserIds: mentionedIds,
+          title: `Mentioned in ${task.title}`,
+          bodyPreview: task.description.slice(0, 200),
+          sourceEventId: `task.created:${task.id}`,
+          appendOutbox,
+        });
+      }
     }
 
     const [assigneeNames, customFieldsByTaskId] = await Promise.all([
@@ -2600,20 +2665,167 @@ export function createTaskUseCases(
           sectionId: updated.sectionId,
         });
 
+        if (updated.assigneeId && updated.assigneeId !== existing.assigneeId) {
+          await autoFollowInTx(repos, {
+            taskId: updated.id,
+            workspaceId: targetProject.workspaceId,
+            userId: updated.assigneeId,
+            source: "assignee",
+            addedByUserId: actor.userId,
+            nowIso,
+          });
+        }
+
         if (
           updated.assigneeId &&
           updated.assigneeId !== existing.assigneeId &&
           updated.assigneeId !== actor.userId
         ) {
-          await enqueueEmailNotificationInTx(repos, deps, {
+          await notifyTaskRecipientsInTx(repos, deps, {
             workspaceId: targetProject.workspaceId,
-            projectId: targetProject.id,
-            recipientUserId: updated.assigneeId,
+            project: targetProject,
+            task: {
+              id: updated.id,
+              version: updated.version,
+              title: updated.title,
+              dueOn: updated.dueOn,
+            },
+            actor,
             kind: "task_assigned",
+            emailKind: "task_assigned",
+            recipientUserIds: [updated.assigneeId],
+            title: `Assigned: ${updated.title}`,
+            bodyPreview: updated.title,
             sourceEventId: updateOutboxEvent.eventId,
-            taskId: updated.id,
-            taskVersion: updated.version,
+            appendOutbox,
           });
+        }
+
+        let isCompletionTransition = false;
+        let nextStatusRecord: ProjectStatusRecord | null = null;
+        if (existing.deletedAt === null && updated.deletedAt === null) {
+          const prevCompletedAt = existing.completedAt !== null;
+          const nextCompletedAt = updated.completedAt !== null;
+          if (!prevCompletedAt && (nextCompletedAt || updated.statusId !== existing.statusId)) {
+            if (updated.statusId !== null) {
+              nextStatusRecord =
+                prefetchedTargetStatuses?.find((s) => s.id === updated.statusId) ??
+                (await repos.statuses.findById(updated.statusId));
+            }
+            const prevStatus =
+              existing.statusId !== null
+                ? (prefetchedTargetStatuses?.find((s) => s.id === existing.statusId) ??
+                  (await repos.statuses.findById(existing.statusId)))
+                : null;
+            const wasDone = prevStatus?.category === "done";
+            const isNowDone = nextCompletedAt || nextStatusRecord?.category === "done";
+            if (!wasDone && isNowDone) {
+              isCompletionTransition = true;
+            }
+          }
+
+          if (isCompletionTransition) {
+            await notifyTaskFollowersInTx(repos, deps, {
+              workspaceId: targetProject.workspaceId,
+              project: targetProject,
+              task: { id: updated.id, version: updated.version, title: updated.title },
+              actor,
+              kind: "task_completed",
+              emailKind: null,
+              title: `Completed: ${updated.title}`,
+              bodyPreview: nextStatusRecord?.name ?? "",
+              sourceEventId: updateOutboxEvent.eventId,
+              appendOutbox,
+            });
+          } else if (updated.statusId !== existing.statusId) {
+            const st =
+              updated.statusId === null
+                ? null
+                : (nextStatusRecord ??
+                  prefetchedTargetStatuses?.find(
+                    (s) => s.id === updated.statusId,
+                  ) ??
+                  (await repos.statuses.findById(updated.statusId)));
+            await notifyTaskFollowersInTx(repos, deps, {
+              workspaceId: targetProject.workspaceId,
+              project: targetProject,
+              task: { id: updated.id, version: updated.version, title: updated.title },
+              actor,
+              kind: "status_changed",
+              emailKind: null,
+              title: `Status changed: ${updated.title}`,
+              bodyPreview: st?.name ?? "",
+              sourceEventId: updateOutboxEvent.eventId,
+              appendOutbox,
+            });
+          }
+
+          if (updated.dueOn !== existing.dueOn) {
+            await notifyTaskFollowersInTx(repos, deps, {
+              workspaceId: targetProject.workspaceId,
+              project: targetProject,
+              task: {
+                id: updated.id,
+                version: updated.version,
+                title: updated.title,
+                dueOn: updated.dueOn,
+              },
+              actor,
+              kind: "due_changed",
+              emailKind: null,
+              title: `Due date changed: ${updated.title}`,
+              bodyPreview: updated.dueOn ?? "",
+              sourceEventId: updateOutboxEvent.eventId,
+              appendOutbox,
+            });
+          }
+
+          if (updated.description !== existing.description && updated.description) {
+            const prevMentions = new Set(
+              extractMentionIdentifiers(existing.description ?? ""),
+            );
+            const nextMentions = extractMentionIdentifiers(updated.description);
+            const addedMentions = nextMentions.filter((m) => !prevMentions.has(m));
+            if (addedMentions.length > 0) {
+              const mentionedUsers = await resolveReadableMentionedUsersInTx(
+                repos,
+                targetProject.workspaceId,
+                targetProject,
+                addedMentions.map((m) => `@${m}`).join(" "),
+                { task: updated, authzEvaluator: deps.authzEvaluator },
+              );
+              for (const mentionedUserId of mentionedUsers) {
+                await autoFollowInTx(repos, {
+                  taskId: updated.id,
+                  workspaceId: targetProject.workspaceId,
+                  userId: mentionedUserId,
+                  source: "mention",
+                  addedByUserId: actor.userId,
+                  nowIso,
+                });
+              }
+              if (mentionedUsers.length > 0) {
+                await notifyTaskRecipientsInTx(repos, deps, {
+                  workspaceId: targetProject.workspaceId,
+                  project: targetProject,
+                  task: {
+                    id: updated.id,
+                    version: updated.version,
+                    title: updated.title,
+                    dueOn: updated.dueOn,
+                  },
+                  actor,
+                  kind: "mention",
+                  emailKind: "mention",
+                  recipientUserIds: mentionedUsers,
+                  title: `Mentioned in ${updated.title}`,
+                  bodyPreview: updated.description.slice(0, 200),
+                  sourceEventId: updateOutboxEvent.eventId,
+                  appendOutbox,
+                });
+              }
+            }
+          }
         }
 
         let nextRecurringTask: TaskResponse["nextRecurringTask"] = null;
@@ -3353,16 +3565,37 @@ export function createTaskUseCases(
             : {}),
         });
 
-        if (task.assigneeId && task.assigneeId !== actor.userId) {
-          await enqueueEmailNotificationInTx(repos, deps, {
-            workspaceId: targetProject.workspaceId,
-            projectId: targetProject.id,
-            recipientUserId: task.assigneeId,
-            kind: "task_assigned",
-            sourceEventId: deps.idGenerator.next("evt"),
+        await autoFollowInTx(repos, {
+          taskId: task.id,
+          workspaceId: targetProject.workspaceId,
+          userId: actor.userId,
+          source: "creator",
+          addedByUserId: actor.userId,
+          nowIso: task.createdAt,
+        });
+        if (task.assigneeId) {
+          await autoFollowInTx(repos, {
             taskId: task.id,
-            taskVersion: task.version,
-            dueOn: task.dueOn,
+            workspaceId: targetProject.workspaceId,
+            userId: task.assigneeId,
+            source: "assignee",
+            addedByUserId: actor.userId,
+            nowIso: task.createdAt,
+          });
+        }
+        if (task.assigneeId && task.assigneeId !== actor.userId) {
+          await notifyTaskRecipientsInTx(repos, deps, {
+            workspaceId: targetProject.workspaceId,
+            project: targetProject,
+            task: { id: task.id, version: task.version, title: task.title, dueOn: task.dueOn },
+            actor,
+            kind: "task_assigned",
+            emailKind: "task_assigned",
+            recipientUserIds: [task.assigneeId],
+            title: `Assigned: ${task.title}`,
+            bodyPreview: task.title,
+            sourceEventId: deps.idGenerator.next("evt"),
+            appendOutbox,
           });
         }
 

@@ -59,6 +59,10 @@ import {
 import type { IssueKeyHelpers } from "./issue-keys-use-cases.js";
 import { enqueueEmailNotificationInTx } from "./notification-use-cases.js";
 import {
+  autoFollowInTx,
+  notifyTaskRecipientsInTx,
+} from "./task-followers-use-cases.js";
+import {
   fail,
   isPlainObject,
   RebalanceRequiredRetryError,
@@ -1287,15 +1291,31 @@ export function createScheduleUseCases(
                     },
                   );
                   if (task.assigneeId) {
-                    await enqueueEmailNotificationInTx(repos, deps, {
-                      workspaceId: project.workspaceId,
-                      projectId: project.id,
-                      recipientUserId: task.assigneeId,
-                      kind: "task_assigned",
-                      sourceEventId: deps.idGenerator.next("evt"),
+                    await autoFollowInTx(repos, {
                       taskId: task.id,
-                      taskVersion: task.version,
-                      dueOn: task.dueOn,
+                      workspaceId: project.workspaceId,
+                      userId: task.assigneeId,
+                      source: "assignee",
+                      addedByUserId: scheduleActor.userId,
+                      nowIso: task.createdAt,
+                    });
+                    await notifyTaskRecipientsInTx(repos, deps, {
+                      workspaceId: project.workspaceId,
+                      project,
+                      task: {
+                        id: task.id,
+                        version: task.version,
+                        title: task.title,
+                        dueOn: task.dueOn,
+                      },
+                      actor: scheduleActor,
+                      kind: "task_assigned",
+                      emailKind: "task_assigned",
+                      recipientUserIds: [task.assigneeId],
+                      title: `Assigned: ${task.title}`,
+                      bodyPreview: task.title,
+                      sourceEventId: deps.idGenerator.next("evt"),
+                      entryPoint: "system",
                     });
                   }
                   const formattedKey = issueKey

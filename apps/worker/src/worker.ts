@@ -6,6 +6,7 @@ import {
   createWorkflowApprovalUseCases,
   evaluateAuditBackpressure,
   resolveAuditBackpressurePolicyFromEnv,
+  runDueSoonNotifications,
   type AiExecutionStats,
   type AttachmentGcResult,
   type AttachmentStoragePort,
@@ -14,6 +15,7 @@ import {
   type AutomationDeliveryStats,
   type Clock,
   type Delivery,
+  type DueSoonSweepResult,
   type EmailNotificationStats,
   type EmailTransportPort,
   type IdGenerator,
@@ -45,6 +47,7 @@ export type WorkerPhase =
   | "schedule"
   | "email"
   | "retention"
+  | "due_soon"
   | "attachment_gc"
   | "approval_expiry"
   | "poll";
@@ -114,6 +117,8 @@ export interface ProodWorkerOptions {
   retentionIntervalMs?: number;
   retentionWindows?: RetentionWindows;
   retentionEnabled?: boolean;
+  dueSoonEnabled?: boolean;
+  dueSoonIntervalMs?: number;
   /**
    * Optional outbox sink (Retraced in 13b). When omitted the worker never
    * claims outbox rows, so an unconfigured integration cannot consume or fail
@@ -181,6 +186,7 @@ export interface ProodWorker {
   runApprovalExpiryOnce(): Promise<number>;
   runSchedulesOnce(): Promise<number>;
   runEmailNotificationsOnce(): Promise<ProcessEmailNotificationsResult>;
+  runDueSoonNotificationsOnce(): Promise<DueSoonSweepResult>;
   getHealth(): WorkerHealthSnapshot;
   getMetrics(): Promise<ProodWorkerMetrics>;
 }
@@ -348,6 +354,12 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     DEFAULT_RETENTION_INTERVAL_MS,
     "retentionIntervalMs",
   );
+  const dueSoonEnabled = options.dueSoonEnabled ?? true;
+  const dueSoonIntervalMs = positiveInt(
+    options.dueSoonIntervalMs,
+    60_000,
+    "dueSoonIntervalMs",
+  );
   const retentionEnabled = options.retentionEnabled ?? true;
   const workerId =
     options.workerId?.trim() ||
@@ -444,6 +456,8 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
   let retentionTimer: ReturnType<typeof setInterval> | undefined;
   let retentionInFlight = false;
+  let dueSoonTimer: ReturnType<typeof setInterval> | undefined;
+  let dueSoonInFlight = false;
   const inFlight = new Set<Promise<void>>();
 
   function reportError(error: unknown, phase: WorkerPhase): void {
@@ -811,6 +825,29 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     }
   }
 
+  async function runDueSoonNotificationsCore(): Promise<DueSoonSweepResult> {
+    return runDueSoonNotifications(
+      {
+        idGenerator,
+        clock,
+        ...(options.authzEvaluator
+          ? { authzEvaluator: options.authzEvaluator }
+          : {}),
+        ...(options.realtimeHub ? { realtimeHub: options.realtimeHub } : {}),
+      },
+      options.uow,
+    );
+  }
+
+  async function runDueSoonNotificationsOnce(): Promise<DueSoonSweepResult> {
+    try {
+      return await runDueSoonNotificationsCore();
+    } catch (error) {
+      reportError(error, "due_soon");
+      return { createdCount: 0, scannedTasks: 0 };
+    }
+  }
+
   async function runRetentionCore(): Promise<RetentionPurgeResult> {
     const nowIso = clock.now().toISOString();
     const result = await retentionPurge.purge({ nowIso });
@@ -997,6 +1034,24 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     }, retentionIntervalMs);
   }
 
+  function scheduleDueSoon(): void {
+    if (!dueSoonEnabled) {
+      return;
+    }
+    dueSoonTimer = setInterval(() => {
+      if (!running || dueSoonInFlight) {
+        return;
+      }
+      dueSoonInFlight = true;
+      const task = runPhase("due_soon", () =>
+        runDueSoonNotificationsCore(),
+      ).finally(() => {
+        dueSoonInFlight = false;
+      });
+      track(task);
+    }, dueSoonIntervalMs);
+  }
+
   async function start(): Promise<void> {
     if (running) {
       return;
@@ -1004,10 +1059,17 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     running = true;
     schedulePoll(0);
     scheduleRetention();
+    scheduleDueSoon();
   }
 
   async function stop(): Promise<void> {
-    if (!running && inFlight.size === 0 && pollTimer === undefined) {
+    if (
+      !running &&
+      inFlight.size === 0 &&
+      pollTimer === undefined &&
+      retentionTimer === undefined &&
+      dueSoonTimer === undefined
+    ) {
       return;
     }
     running = false;
@@ -1018,6 +1080,10 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     if (retentionTimer !== undefined) {
       clearInterval(retentionTimer);
       retentionTimer = undefined;
+    }
+    if (dueSoonTimer !== undefined) {
+      clearInterval(dueSoonTimer);
+      dueSoonTimer = undefined;
     }
     await Promise.allSettled([...inFlight]);
   }
@@ -1033,6 +1099,7 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     runApprovalExpiryOnce,
     runSchedulesOnce,
     runEmailNotificationsOnce,
+    runDueSoonNotificationsOnce,
     getHealth,
     getMetrics,
   };

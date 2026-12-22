@@ -258,14 +258,15 @@ describe(`Stage 3 Independent Review Hardening (${targetDb})`, () => {
     const before = await work.listInbox(memberActor, wsId);
     expect(before.ok).toBe(true);
     if (!before.ok) throw new Error("expected inbox");
-    expect(before.data.items).toHaveLength(1);
-    expect(before.data.unreadCount).toBe(1);
+    // Public task emits task_assigned (on create) + approval_requested (on requestTaskApproval).
+    expect(before.data.items).toHaveLength(2);
+    expect(before.data.unreadCount).toBe(2);
 
     const markedAll = await work.markAllInboxRead(memberActor, wsId);
     expect(markedAll.ok).toBe(true);
     if (!markedAll.ok) throw new Error("expected markAllInboxRead");
-    // Only the 1 visible item is marked read and counted; the revoked private item is neither mutated nor leaked.
-    expect(markedAll.data.updatedCount).toBe(1);
+    // Only the 2 visible public items are marked read and counted; the revoked private items are neither mutated nor leaked.
+    expect(markedAll.data.updatedCount).toBe(2);
     expect(markedAll.data.unreadCount).toBe(0);
 
     const rawRows = await db.kysely
@@ -273,10 +274,13 @@ describe(`Stage 3 Independent Review Hardening (${targetDb})`, () => {
       .select(["task_id", "read_at"])
       .where("recipient_user_id", "=", memberId)
       .execute();
-    const pubRow = rawRows.find((r) => r.task_id === pubTask.data.task.id);
-    const privRow = rawRows.find((r) => r.task_id === privTask.data.task.id);
-    expect(pubRow?.read_at).not.toBeNull();
-    expect(privRow?.read_at).toBeNull();
+    expect(rawRows).toHaveLength(4);
+    const pubRows = rawRows.filter((r) => r.task_id === pubTask.data.task.id);
+    const privRows = rawRows.filter((r) => r.task_id === privTask.data.task.id);
+    expect(pubRows).toHaveLength(2);
+    expect(privRows).toHaveLength(2);
+    expect(pubRows.every((r) => r.read_at !== null)).toBe(true);
+    expect(privRows.every((r) => r.read_at === null)).toBe(true);
   });
 
   it("uses runReadOnly (zero write transactions) across all PR 20 and PR 21 read use cases and hides issueKey in Trash after general-project move", async () => {

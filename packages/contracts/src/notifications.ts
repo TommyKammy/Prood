@@ -6,6 +6,8 @@ import type {
   EmailNotificationKind,
   EmailNotificationKindsConfig,
   EmailSuppressionReason,
+  InAppNotificationKindsConfig,
+  InboxItemKind,
   ProjectId,
   TaskPublicId,
   UserId,
@@ -20,6 +22,7 @@ export interface NotificationPreferencesDto {
   readonly digestHour: number;
   readonly contentPolicy: EmailContentPolicy;
   readonly enabledKinds: EmailNotificationKindsConfig;
+  readonly inAppKinds: InAppNotificationKindsConfig;
   readonly bouncedAt: string | null;
   readonly bounceReason: string | null;
   readonly bounceCount: number;
@@ -32,6 +35,7 @@ export interface UpdateNotificationPreferencesRequest {
   readonly digestHour?: number;
   readonly contentPolicy?: EmailContentPolicy;
   readonly enabledKinds?: Partial<Record<EmailNotificationKind, boolean>>;
+  readonly inAppKinds?: Partial<Record<InboxItemKind, boolean>>;
   readonly deliveryStopped?: boolean;
 }
 

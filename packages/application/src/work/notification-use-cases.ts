@@ -15,9 +15,11 @@ import {
   DEFAULT_EMAIL_DELIVERY_MODE,
   DEFAULT_EMAIL_DIGEST_HOUR,
   DEFAULT_EMAIL_NOTIFICATION_KINDS,
+  DEFAULT_IN_APP_NOTIFICATION_KINDS,
   DEFAULT_MAX_SOFT_BOUNCES,
   DEFAULT_WORKSPACE_TIMEZONE,
   EMAIL_NOTIFICATION_KINDS,
+  INBOX_ITEM_KINDS,
   formatIssueKey,
   getZonedDateTimeParts,
   isValidDigestHour,
@@ -113,6 +115,7 @@ function defaultPreferences(
     digestHour: DEFAULT_EMAIL_DIGEST_HOUR,
     contentPolicy: DEFAULT_EMAIL_CONTENT_POLICY,
     enabledKinds: { ...DEFAULT_EMAIL_NOTIFICATION_KINDS },
+    inAppKinds: { ...DEFAULT_IN_APP_NOTIFICATION_KINDS },
     bouncedAt: null,
     bounceReason: null,
     bounceCount: 0,
@@ -131,6 +134,7 @@ function toPreferencesDto(
     digestHour: record.digestHour,
     contentPolicy: record.contentPolicy,
     enabledKinds: { ...record.enabledKinds },
+    inAppKinds: { ...record.inAppKinds },
     bouncedAt: record.bouncedAt,
     bounceReason: record.bounceReason,
     bounceCount: record.bounceCount,
@@ -275,6 +279,7 @@ export async function enqueueEmailNotificationInTx(
     triggerKind?: string | null;
     dueOn?: string | null;
     approvalDecision?: string | null;
+    dedupeKeyOverride?: string | null;
   },
 ): Promise<EmailNotificationRecord | null> {
   if (!repos.notifications) {
@@ -311,16 +316,18 @@ export async function enqueueEmailNotificationInTx(
     ).toISOString();
   }
 
-  const dedupeKey = buildEmailDedupeKey({
-    kind: input.kind,
-    recipientUserId: input.recipientUserId,
-    sourceEventId: input.sourceEventId,
-    taskId: input.taskId ?? null,
-    taskVersion: input.taskVersion ?? null,
-    commentId: input.commentId ?? null,
-    approvalId: input.approvalId ?? null,
-    slotKey: input.slotKey ?? null,
-  });
+  const dedupeKey =
+    input.dedupeKeyOverride ??
+    buildEmailDedupeKey({
+      kind: input.kind,
+      recipientUserId: input.recipientUserId,
+      sourceEventId: input.sourceEventId,
+      taskId: input.taskId ?? null,
+      taskVersion: input.taskVersion ?? null,
+      commentId: input.commentId ?? null,
+      approvalId: input.approvalId ?? null,
+      slotKey: input.slotKey ?? null,
+    });
 
   const payload: Record<string, unknown> = {
     ...(input.taskId ? { taskRef: input.taskId } : {}),
@@ -598,6 +605,7 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
         "digestHour",
         "contentPolicy",
         "enabledKinds",
+        "inAppKinds",
         "deliveryStopped",
       ]);
       if (Object.keys(input).some((k) => !allowedKeys.has(k))) {
@@ -638,6 +646,17 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
           }
         }
       }
+      if (input.inAppKinds !== undefined) {
+        if (!isPlainObject(input.inAppKinds)) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        const validInAppKindSet = new Set<string>(INBOX_ITEM_KINDS);
+        for (const [k, v] of Object.entries(input.inAppKinds)) {
+          if (!validInAppKindSet.has(k) || typeof v !== "boolean") {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+        }
+      }
 
       const userId = actor.userId;
       return trackedUow.run(async (repos) => {
@@ -662,6 +681,10 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
         const mergedKinds = {
           ...base.enabledKinds,
           ...(input.enabledKinds ?? {}),
+        };
+        const mergedInAppKinds = {
+          ...base.inAppKinds,
+          ...(input.inAppKinds ?? {}),
         };
         const nextDeliveryStopped =
           input.deliveryStopped !== undefined
@@ -691,6 +714,7 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
           digestHour: input.digestHour ?? base.digestHour,
           contentPolicy: input.contentPolicy ?? base.contentPolicy,
           enabledKinds: mergedKinds,
+          inAppKinds: mergedInAppKinds,
           ...(clearingBounce
             ? { bouncedAt: null, bounceReason: null, bounceCount: 0 }
             : {}),

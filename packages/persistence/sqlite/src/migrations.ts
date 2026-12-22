@@ -2101,4 +2101,71 @@ export const SQLITE_MIGRATIONS: readonly MigrationDefinition[] = [
   projectOverviewsMigration,
   workspaceCustomFieldLibraryMigration,
   projectTemplateVersioningMigration,
+  {
+    version: 63,
+    name: "0063_task_followers_and_inbox_kinds",
+    disableForeignKeys: true,
+    statements: [
+      `CREATE TABLE inbox_items_v63 (
+        id TEXT NOT NULL PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        recipient_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('mention', 'comment', 'approval_requested', 'approval_decided', 'task_assigned', 'due_changed', 'task_completed', 'status_changed', 'due_soon')),
+        actor_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+        task_id TEXT REFERENCES tasks(id) ON DELETE CASCADE,
+        comment_id TEXT,
+        approval_id TEXT,
+        title TEXT NOT NULL,
+        body_preview TEXT NOT NULL DEFAULT '',
+        read_at TEXT,
+        archived_at TEXT,
+        dedupe_key TEXT,
+        created_at TEXT NOT NULL
+      )`,
+      `INSERT INTO inbox_items_v63 (
+        id, workspace_id, recipient_user_id, kind, actor_user_id, project_id,
+        task_id, comment_id, approval_id, title, body_preview, read_at,
+        archived_at, dedupe_key, created_at
+      )
+      SELECT
+        id, workspace_id, recipient_user_id, kind, actor_user_id, project_id,
+        task_id, comment_id, approval_id, title, body_preview, read_at,
+        archived_at, NULL, created_at
+      FROM inbox_items`,
+      `DROP TABLE inbox_items`,
+      `ALTER TABLE inbox_items_v63 RENAME TO inbox_items`,
+      `CREATE INDEX IF NOT EXISTS inbox_items_recipient_idx ON inbox_items (recipient_user_id, workspace_id, read_at, created_at)`,
+      `CREATE INDEX IF NOT EXISTS inbox_items_recipient_order_idx ON inbox_items (recipient_user_id, workspace_id, created_at DESC, id DESC)`,
+      `CREATE INDEX IF NOT EXISTS inbox_items_task_idx ON inbox_items (task_id, created_at, id)`,
+      `CREATE INDEX IF NOT EXISTS inbox_items_workspace_idx ON inbox_items (workspace_id, created_at, id)`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_inbox_items_ws_dedupe ON inbox_items (workspace_id, dedupe_key) WHERE dedupe_key IS NOT NULL`,
+      `ALTER TABLE user_notification_preferences ADD COLUMN in_app_kinds_json TEXT`,
+      `CREATE TABLE IF NOT EXISTS task_followers (
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        state TEXT NOT NULL DEFAULT 'following' CHECK (state IN ('following', 'unfollowed')),
+        source TEXT NOT NULL CHECK (source IN ('creator', 'assignee', 'mention', 'approval', 'manual')),
+        added_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (task_id, user_id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_task_followers_user_ws ON task_followers (workspace_id, user_id, state)`,
+      `CREATE INDEX IF NOT EXISTS idx_task_followers_task_state ON task_followers (task_id, state)`,
+      `INSERT INTO task_followers (task_id, workspace_id, user_id, state, source, added_by_user_id, created_at, updated_at)
+       SELECT t.id, t.workspace_id, t.created_by, 'following', 'creator', t.created_by, t.created_at, t.created_at
+       FROM tasks t
+       INNER JOIN users u ON u.id = t.created_by
+       WHERE t.deleted_at IS NULL AND t.created_by IS NOT NULL
+       ON CONFLICT (task_id, user_id) DO NOTHING`,
+      `INSERT INTO task_followers (task_id, workspace_id, user_id, state, source, added_by_user_id, created_at, updated_at)
+       SELECT t.id, t.workspace_id, t.assignee_id, 'following', 'assignee', t.created_by, t.created_at, t.created_at
+       FROM tasks t
+       INNER JOIN users u ON u.id = t.assignee_id
+       WHERE t.deleted_at IS NULL AND t.assignee_id IS NOT NULL
+       ON CONFLICT (task_id, user_id) DO NOTHING`,
+    ],
+  },
 ];

@@ -89,7 +89,8 @@ test("review and decide from the personal queue, then track delivery against the
     await reviewer.goto(base + "&view=inbox");
     const review = reviewer.locator("[data-investment-notice=review]");
     await expect(review).toBeVisible();
-    await expect(reviewer.locator(".prood-inbox-notifications")).toContainText("No other notifications");
+    await expect(reviewer.locator(".prood-inbox-notifications")).toContainText("Task assigned");
+    await expect(reviewer.locator(".prood-inbox-notifications")).toContainText("公開確認");
     await reviewer.click("[data-inbox-filter=unread]");
     await expect(review).toHaveCount(0);
     await reviewer.click("[data-inbox-filter=approvals]");

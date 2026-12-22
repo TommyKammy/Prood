@@ -114,6 +114,12 @@ import {
 } from "../work-helpers.js";
 import { enqueueEmailNotificationInTx } from "./notification-use-cases.js";
 import {
+  autoFollowInTx,
+  isRecipientInAppKindEnabledInTx,
+  notifyTaskFollowersInTx,
+  notifyTaskRecipientsInTx,
+} from "./task-followers-use-cases.js";
+import {
   createWorkRuntime,
   fail,
   RebalanceRequiredRetryError,
@@ -1650,22 +1656,30 @@ export function createWorkflowApprovalUseCases(
     // D1 unified inbox: notify the requester when a workflow approval finishes.
     const inboxItemId = deps.idGenerator.next("ibx");
     const inboxTaskId = isChangeSet ? null : approval.taskId;
-    await repos.inboxItems.create({
-      id: inboxItemId,
-      workspaceId: approval.workspaceId,
-      recipientUserId: approval.requestedBy,
-      kind: "approval_decided",
-      actorUserId: decidedBy,
-      projectId,
-      taskId: inboxTaskId,
-      commentId: null,
-      approvalId: approval.id,
-      title: isChangeSet
-        ? `Approval ${result}: Agent change set`
-        : `Approval ${result}: ${taskTitle}`,
-      bodyPreview: approval.requestNote || (isChangeSet ? "Agent change set" : taskTitle),
-      createdAt: decidedAtIso,
-    });
+    const approvalDecidedInAppEnabled = await isRecipientInAppKindEnabledInTx(
+      repos,
+      approval.workspaceId,
+      approval.requestedBy,
+      "approval_decided",
+    );
+    if (approvalDecidedInAppEnabled) {
+      await repos.inboxItems.create({
+        id: inboxItemId,
+        workspaceId: approval.workspaceId,
+        recipientUserId: approval.requestedBy,
+        kind: "approval_decided",
+        actorUserId: decidedBy,
+        projectId,
+        taskId: inboxTaskId,
+        commentId: null,
+        approvalId: approval.id,
+        title: isChangeSet
+          ? `Approval ${result}: Agent change set`
+          : `Approval ${result}: ${taskTitle}`,
+        bodyPreview: approval.requestNote || (isChangeSet ? "Agent change set" : taskTitle),
+        createdAt: decidedAtIso,
+      });
+    }
     await enqueueEmailNotificationInTx(repos, deps, {
       workspaceId: approval.workspaceId,
       projectId,
@@ -1697,20 +1711,22 @@ export function createWorkflowApprovalUseCases(
       },
       occurredAt: decidedAtIso,
     });
-    await appendRealtimeInTx(repos, notifyWorkspace, {
-      workspaceId: approval.workspaceId,
-      projectId,
-      eventType: "inbox.created",
-      targetType: "inbox_item",
-      targetId: inboxItemId,
-      payload: {
-        recipientUserId: approval.requestedBy,
-        kind: "approval_decided",
-        taskId: inboxTaskId,
-        approvalId: approval.id,
-      },
-      occurredAt: decidedAtIso,
-    });
+    if (approvalDecidedInAppEnabled) {
+      await appendRealtimeInTx(repos, notifyWorkspace, {
+        workspaceId: approval.workspaceId,
+        projectId,
+        eventType: "inbox.created",
+        targetType: "inbox_item",
+        targetId: inboxItemId,
+        payload: {
+          recipientUserId: approval.requestedBy,
+          kind: "approval_decided",
+          taskId: inboxTaskId,
+          approvalId: approval.id,
+        },
+        occurredAt: decidedAtIso,
+      });
+    }
 
     return { receipt, decision };
   }
@@ -2141,21 +2157,40 @@ export function createWorkflowApprovalUseCases(
                       : "Agent change set"
                     : taskTitle);
                 for (const assigneeId of assignees) {
+                  if (inboxTaskId) {
+                    await autoFollowInTx(repos, {
+                      taskId: inboxTaskId,
+                      workspaceId,
+                      userId: assigneeId,
+                      source: "approval",
+                      addedByUserId: operation.requesterUserId,
+                      nowIso,
+                    });
+                  }
                   const inboxItemId = deps.idGenerator.next("ibx");
-                  await repos.inboxItems.create({
-                    id: inboxItemId,
-                    workspaceId,
-                    recipientUserId: assigneeId,
-                    kind: "approval_requested",
-                    actorUserId: operation.requesterUserId,
-                    projectId,
-                    taskId: inboxTaskId,
-                    commentId: null,
-                    approvalId,
-                    title: inboxTitle,
-                    bodyPreview: inboxPreview,
-                    createdAt: nowIso,
-                  });
+                  const approvalReqInAppEnabled =
+                    await isRecipientInAppKindEnabledInTx(
+                      repos,
+                      workspaceId,
+                      assigneeId,
+                      "approval_requested",
+                    );
+                  if (approvalReqInAppEnabled) {
+                    await repos.inboxItems.create({
+                      id: inboxItemId,
+                      workspaceId,
+                      recipientUserId: assigneeId,
+                      kind: "approval_requested",
+                      actorUserId: operation.requesterUserId,
+                      projectId,
+                      taskId: inboxTaskId,
+                      commentId: null,
+                      approvalId,
+                      title: inboxTitle,
+                      bodyPreview: inboxPreview,
+                      createdAt: nowIso,
+                    });
+                  }
                   await enqueueEmailNotificationInTx(repos, deps, {
                     workspaceId,
                     projectId,
@@ -2165,20 +2200,22 @@ export function createWorkflowApprovalUseCases(
                     taskId: inboxTaskId,
                     approvalId,
                   });
-                  await appendRealtimeInTx(repos, notifyWorkspace, {
-                    workspaceId,
-                    projectId,
-                    eventType: "inbox.created",
-                    targetType: "inbox_item",
-                    targetId: inboxItemId,
-                    payload: {
-                      recipientUserId: assigneeId,
-                      kind: "approval_requested",
-                      taskId: inboxTaskId,
-                      approvalId,
-                    },
-                    occurredAt: nowIso,
-                  });
+                  if (approvalReqInAppEnabled) {
+                    await appendRealtimeInTx(repos, notifyWorkspace, {
+                      workspaceId,
+                      projectId,
+                      eventType: "inbox.created",
+                      targetType: "inbox_item",
+                      targetId: inboxItemId,
+                      payload: {
+                        recipientUserId: assigneeId,
+                        kind: "approval_requested",
+                        taskId: inboxTaskId,
+                        approvalId,
+                      },
+                      occurredAt: nowIso,
+                    });
+                  }
                 }
 
                 return {
@@ -2928,21 +2965,40 @@ export function createWorkflowApprovalUseCases(
                     ? `Agent: ${linkedOperation.agentId}`
                     : "Agent change set"
                   : taskTitle);
+              if (inboxTaskId !== null) {
+                await autoFollowInTx(repos, {
+                  taskId: inboxTaskId,
+                  workspaceId: approval.workspaceId,
+                  userId: input.toUserId,
+                  source: "approval",
+                  addedByUserId: input.actorUserId,
+                  nowIso,
+                });
+              }
               const inboxItemId = deps.idGenerator.next("ibx");
-              await repos.inboxItems.create({
-                id: inboxItemId,
-                workspaceId: approval.workspaceId,
-                recipientUserId: input.toUserId,
-                kind: "approval_requested",
-                actorUserId: input.actorUserId,
-                projectId,
-                taskId: inboxTaskId,
-                commentId: null,
-                approvalId: approval.id,
-                title: inboxTitle,
-                bodyPreview: inboxPreview,
-                createdAt: nowIso,
-              });
+              const reassignInAppEnabled =
+                await isRecipientInAppKindEnabledInTx(
+                  repos,
+                  approval.workspaceId,
+                  input.toUserId,
+                  "approval_requested",
+                );
+              if (reassignInAppEnabled) {
+                await repos.inboxItems.create({
+                  id: inboxItemId,
+                  workspaceId: approval.workspaceId,
+                  recipientUserId: input.toUserId,
+                  kind: "approval_requested",
+                  actorUserId: input.actorUserId,
+                  projectId,
+                  taskId: inboxTaskId,
+                  commentId: null,
+                  approvalId: approval.id,
+                  title: inboxTitle,
+                  bodyPreview: inboxPreview,
+                  createdAt: nowIso,
+                });
+              }
               await enqueueEmailNotificationInTx(repos, deps, {
                 workspaceId: approval.workspaceId,
                 projectId,
@@ -2952,20 +3008,22 @@ export function createWorkflowApprovalUseCases(
                 taskId: inboxTaskId,
                 approvalId: approval.id,
               });
-              await appendRealtimeInTx(repos, notifyWorkspace, {
-                workspaceId: approval.workspaceId,
-                projectId,
-                eventType: "inbox.created",
-                targetType: "inbox_item",
-                targetId: inboxItemId,
-                payload: {
-                  recipientUserId: input.toUserId,
-                  kind: "approval_requested",
-                  taskId: inboxTaskId,
-                  approvalId: approval.id,
-                },
-                occurredAt: nowIso,
-              });
+              if (reassignInAppEnabled) {
+                await appendRealtimeInTx(repos, notifyWorkspace, {
+                  workspaceId: approval.workspaceId,
+                  projectId,
+                  eventType: "inbox.created",
+                  targetType: "inbox_item",
+                  targetId: inboxItemId,
+                  payload: {
+                    recipientUserId: input.toUserId,
+                    kind: "approval_requested",
+                    taskId: inboxTaskId,
+                    approvalId: approval.id,
+                  },
+                  occurredAt: nowIso,
+                });
+              }
 
               return {
                 result: { status: "moved" as const, replayed: false },
@@ -3653,9 +3711,10 @@ export function createWorkflowApprovalUseCases(
                 updatedAt: nowIso,
               });
 
+              const dueChangedEventId = deps.idGenerator.next("evt");
               await repos.outbox.append({
                 id: deps.idGenerator.next("out"),
-                eventId: deps.idGenerator.next("evt"),
+                eventId: dueChangedEventId,
                 schemaVersion: 1,
                 workspaceId,
                 projectId: resolved.project.id,
@@ -3695,6 +3754,30 @@ export function createWorkflowApprovalUseCases(
                 },
                 occurredAt: nowIso,
               });
+
+              if (updatedTask.dueOn !== task.dueOn) {
+                await notifyTaskFollowersInTx(repos, deps, {
+                  workspaceId,
+                  project: resolved.project,
+                  task: {
+                    id: updatedTask.id,
+                    version: updatedTask.version,
+                    title: updatedTask.title,
+                    dueOn: updatedTask.dueOn,
+                  },
+                  actor: {
+                    userId: actorUserId,
+                    actorType: "user",
+                    channel: "web",
+                  },
+                  kind: "due_changed",
+                  emailKind: null,
+                  title: `Due date changed: ${updatedTask.title}`,
+                  bodyPreview: updatedTask.dueOn ?? "",
+                  sourceEventId: dueChangedEventId,
+                  entryPoint: "web",
+                });
+              }
 
               const outcome: WorkflowExecuteOutcome = {
                 status: "committed",
@@ -4696,48 +4779,62 @@ export function createWorkflowApprovalUseCases(
                           });
                           await routeTaskEvent(repos, taskUpdatedEvent);
                         }
+                        const effProj = effectiveProjectMap.get(change.taskId)!;
+                        let changeSetNextStatus:
+                          | Awaited<ReturnType<typeof repos.statuses.findById>>
+                          | undefined;
+                        let changeSetPrevStatus:
+                          | Awaited<ReturnType<typeof repos.statuses.findById>>
+                          | undefined;
+                        if (
+                          change.hasStatusChange &&
+                          updatedTask.statusId !== beforeTask.statusId
+                        ) {
+                          changeSetNextStatus =
+                            updatedTask.statusId !== null
+                              ? await repos.statuses.findById(
+                                  updatedTask.statusId,
+                                )
+                              : null;
+                          changeSetPrevStatus =
+                            beforeTask.statusId !== null
+                              ? await repos.statuses.findById(
+                                  beforeTask.statusId,
+                                )
+                              : null;
+                        }
                         if (
                           change.hasStatusChange &&
                           beforeTask.deletedAt === null &&
                           updatedTask.deletedAt === null &&
                           beforeTask.completedAt === null &&
                           updatedTask.statusId !== null &&
-                          updatedTask.statusId !== beforeTask.statusId
+                          updatedTask.statusId !== beforeTask.statusId &&
+                          changeSetNextStatus?.category === "done" &&
+                          changeSetPrevStatus?.category !== "done"
                         ) {
-                          const nextStatus = await repos.statuses.findById(
-                            updatedTask.statusId,
+                          const didRebalance =
+                            rebalancedKeys.has(
+                              `${effProj.id}:${updatedTask.parentTaskId ?? "root"}`,
+                            ) || rebalancedKeys.has(`${effProj.id}:root`);
+                          await triggerTaskRecurrenceOnCompleteInTx(
+                            repos,
+                            {
+                              userId: actorUserId,
+                              actorType: "user",
+                              channel: "system",
+                            },
+                            effProj,
+                            updatedTask,
+                            nowIso,
+                            didRebalance,
                           );
-                          if (nextStatus?.category === "done") {
-                            const prevStatus =
-                              beforeTask.statusId !== null
-                                ? await repos.statuses.findById(
-                                    beforeTask.statusId,
-                                  )
-                                : null;
-                            if (prevStatus?.category !== "done") {
-                              const effProj = effectiveProjectMap.get(change.taskId)!;
-                              const didRebalance =
-                                rebalancedKeys.has(
-                                  `${effProj.id}:${updatedTask.parentTaskId ?? "root"}`,
-                                ) || rebalancedKeys.has(`${effProj.id}:root`);
-                              await triggerTaskRecurrenceOnCompleteInTx(
-                                repos,
-                                {
-                                  userId: actorUserId,
-                                  actorType: "user",
-                                  channel: "system",
-                                },
-                                effProj,
-                                updatedTask,
-                                nowIso,
-                                didRebalance,
-                              );
-                            }
-                          }
                         }
+                        const changeSetAppliedEventId =
+                          deps.idGenerator.next("evt");
                         await repos.outbox.append({
                           id: deps.idGenerator.next("out"),
-                          eventId: deps.idGenerator.next("evt"),
+                          eventId: changeSetAppliedEventId,
                           schemaVersion: 1,
                           workspaceId,
                           projectId: effProjectId,
@@ -4775,6 +4872,103 @@ export function createWorkflowApprovalUseCases(
                           },
                           occurredAt: nowIso,
                         });
+                        if (
+                          change.hasAssigneeChange &&
+                          updatedTask.assigneeId !== null &&
+                          updatedTask.assigneeId !== beforeTask.assigneeId
+                        ) {
+                          await autoFollowInTx(repos, {
+                            taskId: updatedTask.id,
+                            workspaceId,
+                            userId: updatedTask.assigneeId,
+                            source: "assignee",
+                            addedByUserId: actorUserId,
+                            nowIso,
+                          });
+                          if (updatedTask.assigneeId !== actorUserId) {
+                            await notifyTaskRecipientsInTx(repos, deps, {
+                              workspaceId,
+                              project: effProj,
+                              task: {
+                                id: updatedTask.id,
+                                version: updatedTask.version,
+                                title: updatedTask.title,
+                                dueOn: updatedTask.dueOn,
+                              },
+                              actor: {
+                                userId: actorUserId,
+                                actorType: "user",
+                                channel: "system",
+                              },
+                              kind: "task_assigned",
+                              emailKind: "task_assigned",
+                              recipientUserIds: [updatedTask.assigneeId],
+                              title: `Assigned: ${updatedTask.title}`,
+                              bodyPreview: updatedTask.title,
+                              sourceEventId: changeSetAppliedEventId,
+                              entryPoint: "system",
+                            });
+                          }
+                        }
+                        if (
+                          change.hasDueOnChange &&
+                          updatedTask.dueOn !== beforeTask.dueOn
+                        ) {
+                          await notifyTaskFollowersInTx(repos, deps, {
+                            workspaceId,
+                            project: effProj,
+                            task: {
+                              id: updatedTask.id,
+                              version: updatedTask.version,
+                              title: updatedTask.title,
+                              dueOn: updatedTask.dueOn,
+                            },
+                            actor: {
+                              userId: actorUserId,
+                              actorType: "user",
+                              channel: "system",
+                            },
+                            kind: "due_changed",
+                            emailKind: null,
+                            title: `Due date changed: ${updatedTask.title}`,
+                            bodyPreview: updatedTask.dueOn ?? "",
+                            sourceEventId: changeSetAppliedEventId,
+                            entryPoint: "system",
+                          });
+                        }
+                        if (
+                          change.hasStatusChange &&
+                          updatedTask.statusId !== beforeTask.statusId
+                        ) {
+                          const transitionedToDone =
+                            beforeTask.completedAt === null &&
+                            changeSetNextStatus?.category === "done" &&
+                            changeSetPrevStatus?.category !== "done";
+                          await notifyTaskFollowersInTx(repos, deps, {
+                            workspaceId,
+                            project: effProj,
+                            task: {
+                              id: updatedTask.id,
+                              version: updatedTask.version,
+                              title: updatedTask.title,
+                            },
+                            actor: {
+                              userId: actorUserId,
+                              actorType: "user",
+                              channel: "system",
+                            },
+                            kind: transitionedToDone
+                              ? "task_completed"
+                              : "status_changed",
+                            emailKind: null,
+                            title: transitionedToDone
+                              ? `Completed: ${updatedTask.title}`
+                              : `Status changed: ${updatedTask.title}`,
+                            bodyPreview: changeSetNextStatus?.name ?? "",
+                            sourceEventId: changeSetAppliedEventId,
+                            entryPoint: "system",
+                          });
+                        }
                       }
 
                       await repos.approvalOperations.updateState({
@@ -4963,9 +5157,10 @@ export function createWorkflowApprovalUseCases(
                       updatedAt: nowIso,
                     });
 
+                    const dueChangedEventId = deps.idGenerator.next("evt");
                     await repos.outbox.append({
                       id: deps.idGenerator.next("out"),
-                      eventId: deps.idGenerator.next("evt"),
+                      eventId: dueChangedEventId,
                       schemaVersion: 1,
                       workspaceId,
                       projectId: resolved.project.id,
@@ -5005,6 +5200,30 @@ export function createWorkflowApprovalUseCases(
                       },
                       occurredAt: nowIso,
                     });
+
+                    if (updatedTask.dueOn !== task.dueOn) {
+                      await notifyTaskFollowersInTx(repos, deps, {
+                        workspaceId,
+                        project: resolved.project,
+                        task: {
+                          id: updatedTask.id,
+                          version: updatedTask.version,
+                          title: updatedTask.title,
+                          dueOn: updatedTask.dueOn,
+                        },
+                        actor: {
+                          userId: actorUserId,
+                          actorType: "user",
+                          channel: "system",
+                        },
+                        kind: "due_changed",
+                        emailKind: null,
+                        title: `Due date changed: ${updatedTask.title}`,
+                        bodyPreview: updatedTask.dueOn ?? "",
+                        sourceEventId: dueChangedEventId,
+                        entryPoint: "system",
+                      });
+                    }
 
                     return saveOutcome({
                       status: "succeeded",

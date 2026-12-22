@@ -6,10 +6,12 @@ import type {
   EventId,
   InboxItemId,
   InboxItemKind,
+  InboxNotificationCategory,
   NoteId,
   ProjectId,
   TaskApprovalId,
   TaskCommentId,
+  TaskFollowerSource,
   TaskPublicId,
   TrashItemType,
   UserId,
@@ -167,6 +169,7 @@ export interface InboxItemDto {
   workspaceId: WorkspaceId;
   recipientUserId: UserId;
   kind: InboxItemKind;
+  category: InboxNotificationCategory;
   actorUserId: UserId | null;
   actorDisplayName?: string | null;
   projectId: ProjectId | null;
@@ -178,6 +181,37 @@ export interface InboxItemDto {
   readAt: string | null;
   archivedAt?: string | null;
   createdAt: string;
+}
+
+export interface TaskFollowerDto {
+  taskId: TaskPublicId;
+  userId: UserId;
+  displayName: string;
+  email: string;
+  source: TaskFollowerSource;
+  createdAt: string;
+}
+
+export interface TaskFollowerListResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  taskId: TaskPublicId;
+  isFollowing: boolean;
+  followers: TaskFollowerDto[];
+}
+
+export interface AddTaskFollowerRequest {
+  userId: UserId;
+}
+
+export interface SetMyTaskFollowRequest {
+  following: boolean;
+}
+
+export interface TaskFollowerMutationResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  taskId: TaskPublicId;
+  isFollowing: boolean;
+  followers: TaskFollowerDto[];
 }
 
 export interface InboxUnreadCountResponse {

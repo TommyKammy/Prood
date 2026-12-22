@@ -8,6 +8,7 @@ import type {
   CreateNoteRevisionInput,
   CreateTaskCommentInput,
   CreateUploadingAttachmentInput,
+  DueSoonCandidateTaskRecord,
   InboxItemRecord,
   InboxItemRepository,
   NoteRecord,
@@ -17,12 +18,15 @@ import type {
   SoftDeleteNoteResult,
   TaskCommentRecord,
   TaskCommentRepository,
+  TaskFollowerRecord,
+  TaskFollowerRepository,
   TaskTimelineRepository,
   TimelineCommentSubmissionRecord,
   TimelineCursorRecord,
   UpdateNoteRecordInput,
   UpdateNoteRecordResult,
   UpdateTaskCommentResult,
+  UpsertTaskFollowerInput,
 } from "@prood/application";
 import {
   normalizeSearchText,
@@ -36,6 +40,8 @@ import {
   type ProjectId,
   type TaskApprovalId,
   type TaskCommentId,
+  type TaskFollowerSource,
+  type TaskFollowerState,
   type TaskPublicId,
   type UserId,
   type WorkspaceId,
@@ -45,6 +51,7 @@ import type {
   NoteRevisionTable,
   NoteTable,
   TaskCommentTable,
+  TaskFollowerTable,
 } from "../schema.js";
 
 function parseMentionedUserIds(raw: string): UserId[] {
@@ -76,6 +83,21 @@ function toTaskCommentRecord(
   };
 }
 
+function toTaskFollowerRecord(
+  row: import("kysely").Selectable<TaskFollowerTable>,
+): TaskFollowerRecord {
+  return {
+    taskId: row.task_id as TaskPublicId,
+    workspaceId: row.workspace_id as WorkspaceId,
+    userId: row.user_id as UserId,
+    state: row.state as TaskFollowerState,
+    source: row.source as TaskFollowerSource,
+    addedByUserId: (row.added_by_user_id as UserId | null) ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
 function toInboxItemRecord(
   row: import("kysely").Selectable<InboxItemTable>,
 ): InboxItemRecord {
@@ -93,6 +115,7 @@ function toInboxItemRecord(
     bodyPreview: row.body_preview,
     readAt: row.read_at ?? null,
     archivedAt: row.archived_at ?? null,
+    dedupeKey: row.dedupe_key ?? null,
     createdAt: row.created_at,
   };
 }
@@ -1286,6 +1309,7 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
               title: input.title,
               body_preview: input.bodyPreview,
               read_at: null,
+              ...(input.dedupeKey ? { dedupe_key: input.dedupeKey } : {}),
               created_at: input.createdAt,
             })
             .returningAll()
@@ -1294,6 +1318,46 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
         assertActive,
       );
       return toInboxItemRecord(row);
+    },
+
+    async createIfAbsent(
+      input: CreateInboxItemInput,
+    ): Promise<InboxItemRecord | null> {
+      if (!input.dedupeKey) {
+        return inboxItems.create(input);
+      }
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("inbox_items")
+            .values({
+              id: input.id,
+              workspace_id: input.workspaceId,
+              recipient_user_id: input.recipientUserId,
+              kind: input.kind,
+              actor_user_id: input.actorUserId,
+              project_id: input.projectId,
+              task_id: input.taskId,
+              comment_id: input.commentId,
+              approval_id: input.approvalId,
+              title: input.title,
+              body_preview: input.bodyPreview,
+              read_at: null,
+              ...(input.dedupeKey ? { dedupe_key: input.dedupeKey } : {}),
+              created_at: input.createdAt,
+            })
+            .onConflict((oc) =>
+              oc
+                .columns(["workspace_id", "dedupe_key"])
+                .where(sql<boolean>`dedupe_key IS NOT NULL`)
+                .doNothing(),
+            )
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toInboxItemRecord(row) : null;
     },
 
     async findById(id: InboxItemId): Promise<InboxItemRecord | null> {
@@ -1322,6 +1386,9 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
             .where("archived_at", input.filter === "archived" ? "is not" : "is", null);
           if (input.filter === "unread") {
             qb = qb.where("read_at", "is", null);
+          }
+          if (input.kinds && input.kinds.length > 0) {
+            qb = qb.where("kind", "in", [...input.kinds]);
           }
           if (input.cursor !== undefined) {
             const cursorCreatedAt = input.cursor.createdAt;
@@ -1745,11 +1812,233 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
     },
   };
 
+  const taskFollowers: TaskFollowerRepository = {
+    async listByTask(taskId: TaskPublicId): Promise<TaskFollowerRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_followers")
+            .selectAll()
+            .where("task_id", "=", taskId)
+            .where("state", "=", "following")
+            .orderBy("created_at", "asc")
+            .orderBy("user_id", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toTaskFollowerRecord);
+    },
+
+    async find(
+      taskId: TaskPublicId,
+      userId: UserId,
+    ): Promise<TaskFollowerRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_followers")
+            .selectAll()
+            .where("task_id", "=", taskId)
+            .where("user_id", "=", userId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toTaskFollowerRecord(row) : null;
+    },
+
+    async autoFollowIfAbsent(input: UpsertTaskFollowerInput): Promise<boolean> {
+      const inserted = await runQuery(
+        () =>
+          executor
+            .insertInto("task_followers")
+            .values({
+              task_id: input.taskId,
+              workspace_id: input.workspaceId,
+              user_id: input.userId,
+              state: "following",
+              source: input.source,
+              added_by_user_id: input.addedByUserId,
+              created_at: input.nowIso,
+              updated_at: input.nowIso,
+            })
+            .onConflict((oc) =>
+              oc.columns(["task_id", "user_id"]).doNothing(),
+            )
+            .returning(["task_id"])
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return inserted !== undefined;
+    },
+
+    async upsertFollow(
+      input: UpsertTaskFollowerInput,
+    ): Promise<TaskFollowerRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("task_followers")
+            .values({
+              task_id: input.taskId,
+              workspace_id: input.workspaceId,
+              user_id: input.userId,
+              state: "following",
+              source: input.source,
+              added_by_user_id: input.addedByUserId,
+              created_at: input.nowIso,
+              updated_at: input.nowIso,
+            })
+            .onConflict((oc) =>
+              oc.columns(["task_id", "user_id"]).doUpdateSet({
+                state: "following",
+                source: input.source,
+                added_by_user_id: input.addedByUserId,
+                updated_at: input.nowIso,
+              }),
+            )
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toTaskFollowerRecord(row);
+    },
+
+    async setUnfollowed(input): Promise<void> {
+      await runQuery(
+        () =>
+          executor
+            .insertInto("task_followers")
+            .values({
+              task_id: input.taskId,
+              workspace_id: input.workspaceId,
+              user_id: input.userId,
+              state: "unfollowed",
+              source: "manual",
+              added_by_user_id: input.addedByUserId,
+              created_at: input.nowIso,
+              updated_at: input.nowIso,
+            })
+            .onConflict((oc) =>
+              oc.columns(["task_id", "user_id"]).doUpdateSet({
+                state: "unfollowed",
+                added_by_user_id: input.addedByUserId,
+                updated_at: input.nowIso,
+              }),
+            )
+            .execute(),
+        mapError,
+        assertActive,
+      );
+    },
+
+    async listFollowingUserIdsByTask(taskId: TaskPublicId): Promise<UserId[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_followers")
+            .select("user_id")
+            .where("task_id", "=", taskId)
+            .where("state", "=", "following")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map((row) => row.user_id as UserId);
+    },
+
+    async listAllWorkspaceTimezones(): Promise<
+      Array<{ workspaceId: WorkspaceId; timezone: string }>
+    > {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("workspaces as w")
+            .leftJoin("workspace_settings as ws", "ws.workspace_id", "w.id")
+            .select(["w.id as workspace_id", "ws.timezone as timezone"])
+            .orderBy("w.id", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map((row) => ({
+        workspaceId: row.workspace_id as WorkspaceId,
+        timezone: row.timezone ?? "UTC",
+      }));
+    },
+
+    async listDueSoonCandidateTasks(
+      workspaceId: WorkspaceId,
+      dueDates: readonly string[],
+    ): Promise<DueSoonCandidateTaskRecord[]> {
+      if (dueDates.length === 0) {
+        return [];
+      }
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("tasks as t")
+            .leftJoin("projects as p", "p.id", "t.project_id")
+            .leftJoin("project_statuses as s", "s.id", "t.status_id")
+            .select([
+              "t.id as task_id",
+              "t.workspace_id as workspace_id",
+              "t.project_id as project_id",
+              "t.parent_task_id as parent_task_id",
+              "t.title as title",
+              "t.due_on as due_on",
+              "t.assignee_id as assignee_id",
+              "t.version as version",
+            ])
+            .where("t.workspace_id", "=", workspaceId)
+            .where("t.deleted_at", "is", null)
+            .where("t.completed_at", "is", null)
+            .where("t.due_on", "in", [...dueDates])
+            .where((eb) =>
+              eb.or([
+                eb("t.project_id", "is", null),
+                eb.and([
+                  eb("p.deleted_at", "is", null),
+                  eb("p.archived_at", "is", null),
+                ]),
+              ]),
+            )
+            .where((eb) =>
+              eb.or([
+                eb("s.category", "is", null),
+                eb("s.category", "!=", "done"),
+              ]),
+            )
+            .orderBy("t.due_on", "asc")
+            .orderBy("t.id", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows
+        .filter((row): row is typeof row & { due_on: string } => row.due_on !== null)
+        .map((row) => ({
+          taskId: row.task_id as TaskPublicId,
+          workspaceId: row.workspace_id as WorkspaceId,
+          projectId: (row.project_id as ProjectId | null) ?? null,
+          parentTaskId: (row.parent_task_id as TaskPublicId | null) ?? null,
+          title: row.title,
+          dueOn: row.due_on,
+          assigneeId: (row.assignee_id as UserId | null) ?? null,
+          version: Number(row.version),
+        }));
+    },
+  };
+
   return {
     attachments,
     notes,
     taskComments,
     taskTimeline,
     inboxItems,
+    taskFollowers,
   };
 }

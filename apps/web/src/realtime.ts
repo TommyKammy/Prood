@@ -652,7 +652,10 @@ export function createShellRealtimeController(
         dispatchTemplatesRefresh();
         return;
       }
-      if (ev.eventType.startsWith("task_recurrence.")) {
+      if (
+        ev.eventType.startsWith("task_recurrence.") ||
+        ev.eventType === "task.followers.updated"
+      ) {
         host.onTaskChange?.(ev);
         return;
       }

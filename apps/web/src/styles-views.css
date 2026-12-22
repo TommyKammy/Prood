@@ -10113,3 +10113,170 @@ dialog.prood-reuse-dialog::backdrop {
     border: 1px solid CanvasText;
   }
 }
+
+/* Phase 28 PR-A: Task Followers & Inbox Category / Notification Prefs */
+.prood-pane-followers {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--prood-border);
+  border-radius: var(--prood-radius-sm);
+  background: var(--prood-surface);
+}
+
+.prood-pane-followers-head {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.prood-pane-followers-label {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--prood-muted);
+}
+
+.prood-pane-followers-actions {
+  margin-inline-start: auto;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.prood-btn-secondary.is-active {
+  background: var(--prood-accent-tint);
+  color: var(--prood-accent-tint-fg);
+  border-color: var(--prood-accent);
+}
+
+.prood-pane-followers-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  align-items: center;
+}
+
+.prood-follower-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.15rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid var(--prood-border);
+  background: var(--prood-surface-subtle);
+  font-size: 0.78rem;
+}
+
+.prood-follower-chip-remove {
+  border: 0;
+  background: transparent;
+  color: var(--prood-muted);
+  cursor: pointer;
+  min-width: 1.35rem;
+  min-height: 1.35rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  padding: 0;
+  font-size: 0.9rem;
+  line-height: 1;
+}
+
+.prood-follower-chip-remove:hover {
+  color: var(--prood-fg);
+  background: var(--prood-surface-subtle);
+}
+
+.prood-follower-chip-remove:focus-visible {
+  outline: 2px solid var(--prood-accent);
+  outline-offset: 1px;
+}
+
+.prood-inbox-toolbar-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.prood-inbox-secondary-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.prood-inbox-prefs-wrap {
+  position: relative;
+}
+
+.prood-inbox-prefs-popover {
+  position: absolute;
+  inset-inline-end: 0;
+  top: calc(100% + 0.35rem);
+  z-index: 40;
+  min-width: 17rem;
+  max-width: calc(100vw - 2rem);
+  padding: 0.75rem;
+  border: 1px solid var(--prood-border);
+  border-radius: var(--prood-radius-md);
+  background: var(--prood-surface);
+  box-shadow: 0 8px 24px var(--prood-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.prood-inbox-prefs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.prood-inbox-prefs-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.prood-inbox-prefs-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.prood-inbox-prefs-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.prood-inbox-prefs-group-title {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--prood-muted);
+}
+
+.prood-inbox-prefs-item {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+@media (forced-colors: active) {
+  .prood-pane-followers,
+  .prood-follower-chip,
+  .prood-inbox-prefs-popover {
+    border: 1px solid CanvasText;
+  }
+  .prood-btn-secondary.is-active {
+    border: 2px solid Highlight;
+    color: HighlightText;
+    background: Highlight;
+  }
+}

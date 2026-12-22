@@ -74,6 +74,12 @@ import {
 } from "./custom-fields-use-cases.js";
 import type { IssueKeyHelpers } from "./issue-keys-use-cases.js";
 import { enqueueEmailNotificationInTx } from "./notification-use-cases.js";
+import {
+  autoFollowInTx,
+  isRecipientInAppKindEnabledInTx,
+  notifyTaskFollowersInTx,
+  notifyTaskRecipientsInTx,
+} from "./task-followers-use-cases.js";
 import type { TriggerTaskRecurrenceOnCompleteFn } from "./recurrence-use-cases.js";
 import {
   fail,
@@ -1004,7 +1010,7 @@ export function createAutomationUseCases(
           updatedAt: nowIso,
         });
         if (!updated) throw Error("Task disappeared during operation");
-        await appendOutbox(
+        const statusUpdateEv = await appendOutbox(
           repos,
           {
             workspaceId: d.organization,
@@ -1033,6 +1039,37 @@ export function createAutomationUseCases(
           d,
           deferOpt,
         );
+        if (updated.statusId !== prevStatus) {
+          const nextSt =
+            updated.statusId !== null
+              ? await repos.statuses.findById(updated.statusId)
+              : null;
+          const prevSt =
+            prevStatus !== null ? await repos.statuses.findById(prevStatus) : null;
+          const transitionedToDone =
+            prevTask.completedAt === null &&
+            prevSt?.category !== "done" &&
+            nextSt?.category === "done";
+          await notifyTaskFollowersInTx(repos, deps, {
+            workspaceId: d.organization,
+            project,
+            task: {
+              id: updated.id,
+              version: updated.version,
+              title: updated.title,
+            },
+            actor: autoActor,
+            kind: transitionedToDone ? "task_completed" : "status_changed",
+            emailKind: null,
+            title: transitionedToDone
+              ? `Completed: ${updated.title}`
+              : `Status changed: ${updated.title}`,
+            bodyPreview: nextSt?.name ?? "",
+            sourceEventId: statusUpdateEv.eventId,
+            entryPoint: "system",
+            appendOutbox: (r, ev) => appendOutbox(r, ev, undefined, d, deferOpt),
+          });
+        }
         await maybeTriggerRecurrenceOnStatusCompleteInTx(
           repos,
           autoActor,
@@ -1085,18 +1122,39 @@ export function createAutomationUseCases(
           d,
           deferOpt,
         );
+        if (updated.assigneeId !== null && updated.assigneeId !== prevAssignee) {
+          await autoFollowInTx(repos, {
+            taskId: updated.id,
+            workspaceId: d.organization,
+            userId: updated.assigneeId,
+            source: "assignee",
+            addedByUserId: d.proposal.delegate,
+            nowIso,
+          });
+        }
         if (
           updated.assigneeId !== null &&
           updated.assigneeId !== prevAssignee &&
           updated.assigneeId !== d.proposal.delegate
         ) {
-          await enqueueEmailNotificationInTx(repos, deps, {
+          await notifyTaskRecipientsInTx(repos, deps, {
             workspaceId: d.organization,
-            projectId: d.project,
-            recipientUserId: updated.assigneeId,
+            project,
+            task: {
+              id: updated.id,
+              version: updated.version,
+              title: updated.title,
+              dueOn: updated.dueOn,
+            },
+            actor: autoActor,
             kind: "task_assigned",
+            emailKind: "task_assigned",
+            recipientUserIds: [updated.assigneeId],
+            title: `Assigned: ${updated.title}`,
+            bodyPreview: updated.title,
             sourceEventId: ev.eventId,
-            taskId: updated.id,
+            entryPoint: "system",
+            appendOutbox: (r, outEv) => appendOutbox(r, outEv, undefined, d, deferOpt),
           });
         }
         currentTask = updated;
@@ -1269,40 +1327,48 @@ export function createAutomationUseCases(
           continue;
         }
         seenNotifications.add(dedupeKey);
-        const inboxItemId = deps.idGenerator.next("ibx");
-        await repos.inboxItems.create({
-          id: inboxItemId,
-          workspaceId: d.organization,
+        const notifyInAppEnabled = await isRecipientInAppKindEnabledInTx(
+          repos,
+          d.organization,
           recipientUserId,
-          kind: "mention",
-          actorUserId: d.proposal.delegate,
-          projectId: d.project,
-          taskId: currentTask.id,
-          commentId: null,
-          approvalId: null,
-          title: `[${d.rule}] ${currentTask.title}`.slice(0, 200),
-          bodyPreview: trimmedMsg.slice(0, 200),
-          createdAt: nowIso,
-        });
-        await appendOutbox(repos, {
-          workspaceId: d.organization,
-          projectId: d.project,
-          eventType: "inbox.created",
-          action: "inbox.create",
-          outcome: "succeeded",
-          actor: autoActor,
-          targetType: "inbox_item",
-          targetId: inboxItemId,
-          reasonCode: null,
-          payload: {
+          "mention",
+        );
+        if (notifyInAppEnabled) {
+          const inboxItemId = deps.idGenerator.next("ibx");
+          await repos.inboxItems.create({
+            id: inboxItemId,
+            workspaceId: d.organization,
             recipientUserId,
             kind: "mention",
+            actorUserId: d.proposal.delegate,
+            projectId: d.project,
             taskId: currentTask.id,
-            rule: d.rule,
-            revision: d.revision,
-            run,
-          },
-        });
+            commentId: null,
+            approvalId: null,
+            title: `[${d.rule}] ${currentTask.title}`.slice(0, 200),
+            bodyPreview: trimmedMsg.slice(0, 200),
+            createdAt: nowIso,
+          });
+          await appendOutbox(repos, {
+            workspaceId: d.organization,
+            projectId: d.project,
+            eventType: "inbox.created",
+            action: "inbox.create",
+            outcome: "succeeded",
+            actor: autoActor,
+            targetType: "inbox_item",
+            targetId: inboxItemId,
+            reasonCode: null,
+            payload: {
+              recipientUserId,
+              kind: "mention",
+              taskId: currentTask.id,
+              rule: d.rule,
+              revision: d.revision,
+              run,
+            },
+          });
+        }
         const notifEv = await appendOutbox(repos, {
           workspaceId: d.organization,
           projectId: d.project,
@@ -1397,14 +1463,43 @@ export function createAutomationUseCases(
             },
           },
         );
-        if (subtask.assigneeId && subtask.assigneeId !== d.proposal.delegate) {
-          await enqueueEmailNotificationInTx(repos, deps, {
-            workspaceId: d.organization,
-            projectId: d.project,
-            recipientUserId: subtask.assigneeId,
-            kind: "task_assigned",
-            sourceEventId: subtaskEvent.eventId,
+        await autoFollowInTx(repos, {
+          taskId: subtask.id,
+          workspaceId: d.organization,
+          userId: subtask.createdBy ?? d.proposal.delegate,
+          source: "creator",
+          addedByUserId: d.proposal.delegate,
+          nowIso: subtask.createdAt,
+        });
+        if (subtask.assigneeId) {
+          await autoFollowInTx(repos, {
             taskId: subtask.id,
+            workspaceId: d.organization,
+            userId: subtask.assigneeId,
+            source: "assignee",
+            addedByUserId: d.proposal.delegate,
+            nowIso: subtask.createdAt,
+          });
+        }
+        if (subtask.assigneeId && subtask.assigneeId !== d.proposal.delegate) {
+          await notifyTaskRecipientsInTx(repos, deps, {
+            workspaceId: d.organization,
+            project,
+            task: {
+              id: subtask.id,
+              version: subtask.version,
+              title: subtask.title,
+              dueOn: subtask.dueOn,
+            },
+            actor: autoActor,
+            kind: "task_assigned",
+            emailKind: "task_assigned",
+            recipientUserIds: [subtask.assigneeId],
+            title: `Assigned: ${subtask.title}`,
+            bodyPreview: subtask.title,
+            sourceEventId: subtaskEvent.eventId,
+            entryPoint: "system",
+            appendOutbox: (r, outEv) => appendOutbox(r, outEv, undefined, d, deferOpt),
           });
         }
         summary.subtaskIds.push(subtask.id);
@@ -1431,20 +1526,36 @@ export function createAutomationUseCases(
           requestNote,
           createdAt: nowIso,
         });
-        await repos.inboxItems.create({
-          id: deps.idGenerator.next("ibx"),
-          workspaceId: d.organization,
-          recipientUserId: action.approverUserId,
-          kind: "approval_requested",
-          actorUserId: d.proposal.delegate,
-          projectId: d.project,
+        await autoFollowInTx(repos, {
           taskId: task.id,
-          commentId: null,
-          approvalId,
-          title: task.title,
-          bodyPreview: requestNote.slice(0, 200),
-          createdAt: nowIso,
+          workspaceId: d.organization,
+          userId: action.approverUserId,
+          source: "approval",
+          addedByUserId: d.proposal.delegate,
+          nowIso,
         });
+        const approvalInAppEnabled = await isRecipientInAppKindEnabledInTx(
+          repos,
+          d.organization,
+          action.approverUserId,
+          "approval_requested",
+        );
+        if (approvalInAppEnabled) {
+          await repos.inboxItems.create({
+            id: deps.idGenerator.next("ibx"),
+            workspaceId: d.organization,
+            recipientUserId: action.approverUserId,
+            kind: "approval_requested",
+            actorUserId: d.proposal.delegate,
+            projectId: d.project,
+            taskId: task.id,
+            commentId: null,
+            approvalId,
+            title: task.title,
+            bodyPreview: requestNote.slice(0, 200),
+            createdAt: nowIso,
+          });
+        }
         const approvalEv = await appendOutbox(repos, {
           workspaceId: d.organization,
           projectId: d.project,
@@ -1662,19 +1773,78 @@ export function createAutomationUseCases(
       !undo &&
       field === "assigneeId" &&
       updated.assigneeId !== null &&
+      updated.assigneeId !== task.assigneeId
+    ) {
+      await autoFollowInTx(repos, {
+        taskId: updated.id,
+        workspaceId: d.organization,
+        userId: updated.assigneeId,
+        source: "assignee",
+        addedByUserId: d.proposal.delegate,
+        nowIso,
+      });
+    }
+    if (
+      !undo &&
+      field === "assigneeId" &&
+      updated.assigneeId !== null &&
       updated.assigneeId !== task.assigneeId &&
       updated.assigneeId !== d.proposal.delegate
     ) {
-      await enqueueEmailNotificationInTx(repos, deps, {
+      await notifyTaskRecipientsInTx(repos, deps, {
         workspaceId: d.organization,
-        projectId: d.project,
-        recipientUserId: updated.assigneeId,
+        project,
+        task: {
+          id: updated.id,
+          version: updated.version,
+          title: updated.title,
+          dueOn: updated.dueOn,
+        },
+        actor: automationActor,
         kind: "task_assigned",
+        emailKind: "task_assigned",
+        recipientUserIds: [updated.assigneeId],
+        title: `Assigned: ${updated.title}`,
+        bodyPreview: updated.title,
         sourceEventId: updateEvent.eventId,
-        taskId: task.id,
+        entryPoint: "system",
+        appendOutbox: (r, outEv) => appendOutbox(r, outEv, undefined, d, deferOpt),
       });
     }
     if (!undo && field === "statusId") {
+      if (updated.statusId !== task.statusId) {
+        const nextSt =
+          updated.statusId !== null
+            ? await repos.statuses.findById(updated.statusId)
+            : null;
+        const prevSt =
+          task.statusId !== null
+            ? await repos.statuses.findById(task.statusId)
+            : null;
+        const transitionedToDone =
+          task.completedAt === null &&
+          prevSt?.category !== "done" &&
+          nextSt?.category === "done";
+        await notifyTaskFollowersInTx(repos, deps, {
+          workspaceId: d.organization,
+          project,
+          task: {
+            id: updated.id,
+            version: updated.version,
+            title: updated.title,
+          },
+          actor: automationActor,
+          kind: transitionedToDone ? "task_completed" : "status_changed",
+          emailKind: null,
+          title: transitionedToDone
+            ? `Completed: ${updated.title}`
+            : `Status changed: ${updated.title}`,
+          bodyPreview: nextSt?.name ?? "",
+          sourceEventId: updateEvent.eventId,
+          entryPoint: "system",
+          appendOutbox: (r, ev) => appendOutbox(r, ev, undefined, d, deferOpt),
+        });
+      }
       await maybeTriggerRecurrenceOnStatusCompleteInTx(
         repos,
         automationActor,

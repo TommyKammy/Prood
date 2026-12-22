@@ -772,11 +772,17 @@ export interface ApprovalOperationReflectionTable {
   created_at: string;
 }
 
+import type {
+  InboxItemKind,
+  TaskFollowerSource,
+  TaskFollowerState,
+} from "@prood/domain";
+
 export interface InboxItemTable {
   id: string;
   workspace_id: string;
   recipient_user_id: string;
-  kind: string;
+  kind: InboxItemKind;
   actor_user_id: string | null;
   project_id: string | null;
   task_id: string | null;
@@ -786,7 +792,19 @@ export interface InboxItemTable {
   body_preview: string;
   read_at: string | null;
   archived_at: string | null;
+  dedupe_key: string | null;
   created_at: string;
+}
+
+export interface TaskFollowerTable {
+  task_id: string;
+  workspace_id: string;
+  user_id: string;
+  state: TaskFollowerState;
+  source: TaskFollowerSource;
+  added_by_user_id: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface UserTaskPriorityTable {
@@ -881,6 +899,7 @@ export interface UserNotificationPreferencesTable {
   digest_hour: number;
   content_policy: "minimal" | "standard";
   kinds_json: string;
+  in_app_kinds_json: string | null;
   bounced_at: string | null;
   bounce_reason: string | null;
   bounce_count: number;
@@ -1107,6 +1126,7 @@ export interface ProodDatabase {
   workflow_command_results: WorkflowCommandResultTable;
   approval_operation_reflections: ApprovalOperationReflectionTable;
   inbox_items: InboxItemTable;
+  task_followers: TaskFollowerTable;
   dashboard_layouts: DashboardLayoutTable;
   issue_key_namespaces: IssueKeyNamespaceTable;
   issue_key_counters: IssueKeyCounterTable;

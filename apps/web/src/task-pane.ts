@@ -46,6 +46,7 @@ import { TaskPaneDependenciesSection } from "./task-pane/dependencies-section.js
 import { TaskPaneDevFlowSection } from "./task-pane/dev-flow-section.js";
 import { TaskPaneDueChangeSection } from "./task-pane/due-change-section.js";
 import { TaskPaneCustomFieldsSection } from "./task-pane/custom-fields-section.js";
+import { TaskPaneFollowersSection } from "./task-pane/followers-section.js";
 import { TaskPaneRecurrenceSection } from "./task-pane/recurrence-section.js";
 import { TaskPaneSubtasksSection } from "./task-pane/subtasks-section.js";
 import type {
@@ -218,6 +219,7 @@ export class TaskPaneController {
   private readonly dependenciesSection: TaskPaneDependenciesSection;
   private readonly devFlowSection: TaskPaneDevFlowSection;
   private readonly attachmentsSection: TaskPaneAttachmentsSection;
+  private readonly followersSection: TaskPaneFollowersSection;
   private readonly commentsSection: TaskPaneCommentsSection;
   private readonly approvalsSection: TaskPaneApprovalsSection;
   private readonly dueChangeSection: TaskPaneDueChangeSection;
@@ -300,6 +302,7 @@ export class TaskPaneController {
     this.dependenciesSection = new TaskPaneDependenciesSection(host);
     this.devFlowSection = new TaskPaneDevFlowSection(host);
     this.attachmentsSection = new TaskPaneAttachmentsSection(host);
+    this.followersSection = new TaskPaneFollowersSection(host);
     this.commentsSection = new TaskPaneCommentsSection(host);
     this.approvalsSection = new TaskPaneApprovalsSection(host);
     this.dueChangeSection = new TaskPaneDueChangeSection(host);
@@ -354,6 +357,7 @@ export class TaskPaneController {
     this.pendingRealtimeEvents = [];
     this.pendingSyncAfterLoad = false;
     this.commentsSection.destroy();
+    this.followersSection.destroy();
     this.element.remove();
   }
 
@@ -440,6 +444,7 @@ export class TaskPaneController {
       this.ensureCyclesLoaded(true);
       void this.approvalsSection.load();
       void this.dueChangeSection.load();
+      void this.followersSection.load();
       this.commentsSection.refresh();
     }
   }
@@ -609,6 +614,7 @@ export class TaskPaneController {
       this.memberships = [];
       ++this.membershipSeq;
       this.subtasksSection.resetForProjectChange();
+      this.followersSection.resetForProjectChange();
     }
     return { ok: true, changed };
   }
@@ -641,6 +647,10 @@ export class TaskPaneController {
         void this.recurrenceSection.load();
         return;
       }
+      if (event.eventType === "task.followers.updated") {
+        void this.followersSection.load();
+        return;
+      }
       if (event.eventType.startsWith("task.approval.")) {
         void this.approvalsSection.load();
         void this.dueChangeSection.load();
@@ -656,6 +666,7 @@ export class TaskPaneController {
         event.eventType.startsWith("task.comment.") ||
         event.eventType.startsWith("task.approval.")
       ) {
+        void this.followersSection.load();
         this.commentsSection.refresh();
       }
     }
@@ -812,6 +823,7 @@ export class TaskPaneController {
     this.state = initialTaskPaneState(res.data.task);
     this.renderForm();
     void this.subtasksSection.load();
+    void this.followersSection.load();
     this.attachmentsReady = this.attachmentsSection.load();
     this.fieldsReady = this.customFieldsSection.load();
     void this.recurrenceSection.load();
@@ -2103,6 +2115,14 @@ export class TaskPaneController {
         fieldGroup("prood-task-pane-actual", this.t("planning.actual"), actual, "prood-field", comparison),
         fieldGroup("prood-task-pane-section", this.t("taskPane.section"), section),
       ),
+      el("div", {
+        cls: "prood-pane-followers",
+        attrs: {
+          "data-task-pane-followers": true,
+          role: "region",
+          "aria-label": this.t("taskPane.followers"),
+        },
+      }),
       this.canWrite ? el("div",{cls:"inv-row task-work-log"},
         el("button",{type:"button", cls:"prood-btn-secondary prood-btn-compact",disabled:fieldsLocked,
           attrs:{"data-work-add":true},text:"+ " + this.t("workLog.add"),on:{click:()=>this.addWork()}}),
@@ -2266,6 +2286,7 @@ export class TaskPaneController {
     this.devFlowSection.render();
     this.subtasksSection.render();
     this.aiSummarySection.render();
+    this.followersSection.render();
     this.attachmentsSection.render();
     this.attachmentsSection.renderUploadSlot();
     this.approvalsSection.render();
@@ -2889,6 +2910,7 @@ export class TaskPaneController {
     if (bound.changed) {
       void this.subtasksSection.load();
     }
+    void this.followersSection.load();
     return true;
   }
 
@@ -2946,6 +2968,7 @@ export class TaskPaneController {
       this.customFieldsSection.reconcileFromTask();
       this.renderForm();
       void this.subtasksSection.load();
+      void this.followersSection.load();
     }
   }
 

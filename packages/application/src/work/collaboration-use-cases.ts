@@ -52,16 +52,22 @@ import {
   canWriteProjectTasks,
   canonicalizeIdempotencyPayload,
   DEFAULT_WORKSPACE_TIMEZONE,
+  DIRECTED_INBOX_KINDS,
   extractMentionIdentifiers,
+  FOLLOWING_INBOX_KINDS,
   formatDateInTimezone,
   formatIssueKey,
+  getInboxItemCategory,
   isTaskCompleted,
   isValidApprovalDecision,
   isValidEntityId,
+  isValidInboxCategoryFilter,
   isValidIsoDate,
   normalizeIdempotencyKey,
   resolveEffectiveProjectRole,
   type AuditActorContext,
+  type EmailNotificationKind,
+  type InboxCategoryFilter,
   type InboxItemId,
   type InboxItemKind,
   type NoteId,
@@ -97,6 +103,13 @@ import {
 } from "../work-helpers.js";
 import type { IssueKeyHelpers } from "./issue-keys-use-cases.js";
 import { enqueueEmailNotificationInTx } from "./notification-use-cases.js";
+import {
+  autoFollowInTx,
+  defaultEmailKindForInboxKind,
+  isRecipientInAppKindEnabledInTx,
+  notifyTaskFollowersInTx,
+  resolveReadableMentionedUsersInTx,
+} from "./task-followers-use-cases.js";
 import {
   fail,
   IdempotencyRaceRollbackError,
@@ -653,6 +666,7 @@ export function createCollaborationUseCases(
       workspaceId: record.workspaceId,
       recipientUserId: record.recipientUserId,
       kind: record.kind,
+      category: getInboxItemCategory(record.kind),
       actorUserId: record.actorUserId,
       actorDisplayName: record.actorUserId
         ? (names.get(record.actorUserId) ?? null)
@@ -750,6 +764,7 @@ export function createCollaborationUseCases(
     workspaceId: WorkspaceId,
     filter: "active" | "unread" | "archived",
     visit?: (record: InboxItemRecord, projectId: ProjectId | null) => void,
+    kinds?: readonly InboxItemKind[],
   ): Promise<number> {
     if (!actor.userId) return 0;
     const pageSize = 500;
@@ -760,6 +775,7 @@ export function createCollaborationUseCases(
         workspaceId,
         recipientUserId: actor.userId,
         filter,
+        ...(kinds && kinds.length > 0 ? { kinds } : {}),
         ...(cursor ? { cursor } : {}),
         limit: pageSize,
       });
@@ -796,11 +812,19 @@ export function createCollaborationUseCases(
     actor: AuditActorContext,
     workspaceId: WorkspaceId,
     filter: "active" | "unread" | "archived",
+    kinds?: readonly InboxItemKind[],
   ) {
     const visible: Array<{ record: InboxItemRecord; projectId: ProjectId | null }> = [];
-    await scanVisibleInbox(repos, actor, workspaceId, filter, (record, projectId) => {
-      visible.push({ record, projectId });
-    });
+    await scanVisibleInbox(
+      repos,
+      actor,
+      workspaceId,
+      filter,
+      (record, projectId) => {
+        visible.push({ record, projectId });
+      },
+      kinds,
+    );
     return visible;
   }
 
@@ -902,6 +926,8 @@ export function createCollaborationUseCases(
       projectId: ProjectId | null;
       recipientUserId: UserId;
       kind: InboxItemKind;
+      emailKind?: EmailNotificationKind | null;
+      dedupeKey?: string | null;
       taskId: TaskPublicId | null;
       commentId: TaskCommentId | null;
       approvalId: TaskApprovalId | null;
@@ -912,47 +938,67 @@ export function createCollaborationUseCases(
   ): Promise<void> {
     const nowIso = deps.clock.now().toISOString();
     for (const item of items) {
-      const record = await repos.inboxItems.create({
-        id: deps.idGenerator.next("ibx"),
-        workspaceId: item.workspaceId,
-        recipientUserId: item.recipientUserId,
-        kind: item.kind,
-        actorUserId: actor.userId,
-        projectId: item.projectId,
-        taskId: item.taskId,
-        commentId: item.commentId,
-        approvalId: item.approvalId,
-        title: item.title,
-        bodyPreview: item.bodyPreview,
-        createdAt: nowIso,
-      });
-      const outboxEv = await appendOutbox(repos, {
-        workspaceId: item.workspaceId,
-        projectId: item.projectId,
-        eventType: "inbox.created",
-        action: "inbox.create",
-        outcome: "succeeded",
-        actor,
-        targetType: "inbox",
-        targetId: record.id,
-        reasonCode: null,
-        payload: {
-          inboxItemId: record.id,
-          recipientUserId: record.recipientUserId,
-          kind: record.kind,
-          taskId: record.taskId,
-          commentId: record.commentId,
-          approvalId: record.approvalId,
-        },
-      });
+      const inAppEnabled = await isRecipientInAppKindEnabledInTx(
+        repos,
+        item.workspaceId,
+        item.recipientUserId,
+        item.kind,
+      );
+      let sourceEventId: string | null = null;
+      if (inAppEnabled) {
+        const record = await repos.inboxItems.createIfAbsent({
+          id: deps.idGenerator.next("ibx"),
+          workspaceId: item.workspaceId,
+          recipientUserId: item.recipientUserId,
+          kind: item.kind,
+          actorUserId: actor.userId,
+          projectId: item.projectId,
+          taskId: item.taskId,
+          commentId: item.commentId,
+          approvalId: item.approvalId,
+          title: item.title,
+          bodyPreview: item.bodyPreview,
+          dedupeKey: item.dedupeKey ?? null,
+          createdAt: nowIso,
+        });
+        if (record) {
+          const outboxEv = await appendOutbox(repos, {
+            workspaceId: item.workspaceId,
+            projectId: item.projectId,
+            eventType: "inbox.created",
+            action: "inbox.create",
+            outcome: "succeeded",
+            actor,
+            targetType: "inbox",
+            targetId: record.id,
+            reasonCode: null,
+            payload: {
+              inboxItemId: record.id,
+              recipientUserId: record.recipientUserId,
+              kind: record.kind,
+              taskId: record.taskId,
+              commentId: record.commentId,
+              approvalId: record.approvalId,
+            },
+          });
+          sourceEventId = outboxEv.eventId;
+        }
+      }
+      const emailKind =
+        item.emailKind === undefined
+          ? defaultEmailKindForInboxKind(item.kind)
+          : item.emailKind;
       // Do not send email notifications to the actor for their own action.
-      if (actor.userId === null || item.recipientUserId !== actor.userId) {
+      if (
+        emailKind !== null &&
+        (actor.userId === null || item.recipientUserId !== actor.userId)
+      ) {
         await enqueueEmailNotificationInTx(repos, deps, {
           workspaceId: item.workspaceId,
           projectId: item.projectId,
           recipientUserId: item.recipientUserId,
-          kind: item.kind,
-          sourceEventId: outboxEv.eventId,
+          kind: emailKind,
+          sourceEventId: sourceEventId ?? deps.idGenerator.next("evt"),
           taskId: item.taskId,
           commentId: item.commentId,
           approvalId: item.approvalId,
@@ -969,67 +1015,12 @@ export function createCollaborationUseCases(
     workspaceId: WorkspaceId,
     project: ProjectRecord,
     body: string,
+    task?: Pick<TaskRecord, "id" | "version">,
   ): Promise<UserId[]> {
-    const identifiers = extractMentionIdentifiers(body);
-    if (identifiers.length === 0) {
-      return [];
-    }
-    const identifierSet = new Set(identifiers);
-    const [memberships, projectMemberships] = await Promise.all([
-      repos.memberships.listByWorkspace(workspaceId),
-      repos.projects.listMemberships(project.id),
-    ]);
-    if (memberships.length === 0) {
-      return [];
-    }
-    const usersById = await repos.users.findByIds(
-      memberships.map((membership) => membership.userId),
-    );
-    const projectRoleByUser = new Map<UserId, ProjectRole>();
-    for (const membership of projectMemberships) {
-      projectRoleByUser.set(membership.userId, membership.role);
-    }
-
-    const resolved: UserId[] = [];
-    for (const membership of memberships) {
-      const user = usersById.get(membership.userId);
-      if (!user || user.disabledAt !== null) {
-        continue;
-      }
-      const email = user.email.toLowerCase();
-      const localPart = email.includes("@") ? email.slice(0, email.indexOf("@")) : email;
-      const compactName = user.displayName.toLowerCase().replace(/\s+/g, "");
-      const dottedName = user.displayName
-        .toLowerCase()
-        .trim()
-        .replace(/\s+/g, ".");
-      const candidates = new Set<string>([
-        email,
-        localPart,
-        compactName,
-        dottedName,
-      ]);
-      let matched = false;
-      for (const identifier of identifierSet) {
-        if (candidates.has(identifier)) {
-          matched = true;
-          break;
-        }
-      }
-      if (!matched) {
-        continue;
-      }
-      const role = resolveEffectiveProjectRole({
-        workspaceRole: membership.role,
-        projectVisibility: project.visibility,
-        projectMembershipRole: projectRoleByUser.get(user.id) ?? null,
-      });
-      if (!canReadProject(role)) {
-        continue;
-      }
-      resolved.push(user.id);
-    }
-    return resolved;
+    return resolveReadableMentionedUsersInTx(repos, workspaceId, project, body, {
+      ...(task ? { task } : {}),
+      ...(deps.authzEvaluator ? { authzEvaluator: deps.authzEvaluator } : {}),
+    });
   }
 
   async function hydrateTaskDtosInTx(
@@ -1587,6 +1578,17 @@ export function createCollaborationUseCases(
               },
             });
 
+            for (const mentionedUserId of mentionedUserIds) {
+              await autoFollowInTx(repos, {
+                taskId: task.id,
+                workspaceId: effectiveProject.workspaceId,
+                userId: mentionedUserId,
+                source: "mention",
+                addedByUserId: actor.userId,
+                nowIso,
+              });
+            }
+
             await createInboxItemsInTx(
               repos,
               actor,
@@ -1603,23 +1605,36 @@ export function createCollaborationUseCases(
               })),
             );
 
-            // Notify task assignee of new comments when not the commenter and
-            // not already notified via @mention for this comment.
-            if (
-              task.assigneeId &&
-              task.assigneeId !== actor.userId &&
-              !mentionedUserIds.includes(task.assigneeId)
-            ) {
-              await enqueueEmailNotificationInTx(repos, deps, {
-                workspaceId: effectiveProject.workspaceId,
-                projectId: effectiveProject.id,
-                recipientUserId: task.assigneeId,
-                kind: "comment",
-                sourceEventId: commentEv.eventId,
-                taskId: task.id,
-                commentId: comment.id,
-              });
+            // Notify active followers of new comments (excluding actor and
+            // users already notified via @mention). Also preserve comment
+            // delivery for an assignee without an explicit unfollow row.
+            let extraAssigneeRecipients: UserId[] | undefined;
+            if (task.assigneeId) {
+              const assigneeFollow = await repos.taskFollowers.find(
+                task.id,
+                task.assigneeId,
+              );
+              if (assigneeFollow?.state !== "unfollowed") {
+                extraAssigneeRecipients = [task.assigneeId];
+              }
             }
+            await notifyTaskFollowersInTx(repos, deps, {
+              workspaceId: effectiveProject.workspaceId,
+              project: effectiveProject,
+              task: { id: task.id, version: task.version, title: task.title },
+              actor,
+              kind: "comment",
+              emailKind: "comment",
+              excludeUserIds: new Set(mentionedUserIds),
+              ...(extraAssigneeRecipients
+                ? { extraRecipientUserIds: extraAssigneeRecipients }
+                : {}),
+              title: `Commented on ${task.title}`,
+              bodyPreview: preview(body),
+              commentId: comment.id,
+              sourceEventId: commentEv.eventId,
+              appendOutbox,
+            });
 
             return { ok: true, data: response };
           });
@@ -1737,17 +1752,19 @@ export function createCollaborationUseCases(
           effectiveProject.workspaceId,
           effectiveProject,
           body,
+          task,
         );
         const previousMentions = new Set(comment.mentionedUserIds);
         const addedMentions = mentionedUserIds.filter(
           (userId) => !previousMentions.has(userId),
         );
+        const updatedAtIso = deps.clock.now().toISOString();
         const updated = await repos.taskComments.updateWithVersion({
           id: comment.id,
           body,
           mentionedUserIds,
           expectedVersion: input.expectedVersion,
-          updatedAt: deps.clock.now().toISOString(),
+          updatedAt: updatedAtIso,
         });
         if (!updated.ok) {
           if (updated.reason === "VERSION_CONFLICT") {
@@ -1777,6 +1794,17 @@ export function createCollaborationUseCases(
             bodyPreview: preview(body),
           },
         });
+
+        for (const mentionedUserId of addedMentions) {
+          await autoFollowInTx(repos, {
+            taskId: task.id,
+            workspaceId: effectiveProject.workspaceId,
+            userId: mentionedUserId,
+            source: "mention",
+            addedByUserId: actor.userId,
+            nowIso: updatedAtIso,
+          });
+        }
 
         await createInboxItemsInTx(
           repos,
@@ -2161,6 +2189,14 @@ export function createCollaborationUseCases(
             });
 
             if (approverUserId) {
+              await autoFollowInTx(repos, {
+                taskId: task.id,
+                workspaceId: effectiveProject.workspaceId,
+                userId: approverUserId,
+                source: "approval",
+                addedByUserId: actor.userId,
+                nowIso,
+              });
               await createInboxItemsInTx(repos, actor, [
                 {
                   workspaceId: effectiveProject.workspaceId,
@@ -3245,6 +3281,17 @@ export function createCollaborationUseCases(
               },
             });
 
+            for (const mentionedUserId of mentionedUserIds) {
+              await autoFollowInTx(repos, {
+                taskId: task.id,
+                workspaceId: effectiveProject.workspaceId,
+                userId: mentionedUserId,
+                source: "mention",
+                addedByUserId: actor.userId,
+                nowIso,
+              });
+            }
+
             await createInboxItemsInTx(
               repos,
               actor,
@@ -3261,21 +3308,33 @@ export function createCollaborationUseCases(
               })),
             );
 
-            if (
-              task.assigneeId &&
-              task.assigneeId !== actor.userId &&
-              !mentionedUserIds.includes(task.assigneeId)
-            ) {
-              await enqueueEmailNotificationInTx(repos, deps, {
-                workspaceId: effectiveProject.workspaceId,
-                projectId: effectiveProject.id,
-                recipientUserId: task.assigneeId,
-                kind: "comment",
-                sourceEventId: timelineCommentEv.eventId,
-                taskId: task.id,
-                commentId: comment.id,
-              });
+            let extraTimelineRecipients: UserId[] | undefined;
+            if (task.assigneeId) {
+              const assigneeFollow = await repos.taskFollowers.find(
+                task.id,
+                task.assigneeId,
+              );
+              if (assigneeFollow?.state !== "unfollowed") {
+                extraTimelineRecipients = [task.assigneeId];
+              }
             }
+            await notifyTaskFollowersInTx(repos, deps, {
+              workspaceId: effectiveProject.workspaceId,
+              project: effectiveProject,
+              task: { id: task.id, version: task.version, title: task.title },
+              actor,
+              kind: "comment",
+              emailKind: "comment",
+              excludeUserIds: new Set(mentionedUserIds),
+              ...(extraTimelineRecipients
+                ? { extraRecipientUserIds: extraTimelineRecipients }
+                : {}),
+              title: `Commented on ${task.title}`,
+              bodyPreview: preview(normalizedText),
+              commentId: comment.id,
+              sourceEventId: timelineCommentEv.eventId,
+              appendOutbox,
+            });
 
             const submission: TimelineSubmissionStatus = {
               status: "committed",
@@ -3405,8 +3464,18 @@ export function createCollaborationUseCases(
     async listInbox(
       actor: AuditActorContext,
       workspaceId: WorkspaceId,
-      options?: { archived?: boolean },
+      options?: { archived?: boolean; category?: InboxCategoryFilter },
     ): Promise<WorkUseCaseResult<InboxListResponse>> {
+      const category = options?.category ?? "all";
+      if (!isValidInboxCategoryFilter(category)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const kinds =
+        category === "directed"
+          ? DIRECTED_INBOX_KINDS
+          : category === "following"
+            ? FOLLOWING_INBOX_KINDS
+            : undefined;
       return runRead(async (repos) => {
         const context = await resolveWorkspaceContextInTx(
           repos,
@@ -3417,7 +3486,11 @@ export function createCollaborationUseCases(
           return context.result;
         }
         const visible = await visibleInboxItems(
-          repos, actor, workspaceId, options?.archived ? "archived" : "active",
+          repos,
+          actor,
+          workspaceId,
+          options?.archived ? "archived" : "active",
+          kinds,
         );
         const names = await userDisplayNames(
           repos,
@@ -3434,9 +3507,10 @@ export function createCollaborationUseCases(
             contractVersion: CONTRACT_VERSION,
             workspaceId,
             items,
-            unreadCount: options?.archived
-              ? await scanVisibleInbox(repos, actor, workspaceId, "unread")
-              : items.filter((item) => item.readAt === null).length,
+            unreadCount:
+              options?.archived || category !== "all"
+                ? await scanVisibleInbox(repos, actor, workspaceId, "unread")
+                : items.filter((item) => item.readAt === null).length,
           },
         };
       });
