@@ -117,6 +117,7 @@ import {
   autoFollowInTx,
   isRecipientInAppKindEnabledInTx,
   notifyTaskFollowersInTx,
+  notifyTaskRecipientsInTx,
 } from "./task-followers-use-cases.js";
 import {
   createWorkRuntime,
@@ -4884,6 +4885,30 @@ export function createWorkflowApprovalUseCases(
                             addedByUserId: actorUserId,
                             nowIso,
                           });
+                          if (updatedTask.assigneeId !== actorUserId) {
+                            await notifyTaskRecipientsInTx(repos, deps, {
+                              workspaceId,
+                              project: effProj,
+                              task: {
+                                id: updatedTask.id,
+                                version: updatedTask.version,
+                                title: updatedTask.title,
+                                dueOn: updatedTask.dueOn,
+                              },
+                              actor: {
+                                userId: actorUserId,
+                                actorType: "user",
+                                channel: "system",
+                              },
+                              kind: "task_assigned",
+                              emailKind: "task_assigned",
+                              recipientUserIds: [updatedTask.assigneeId],
+                              title: `Assigned: ${updatedTask.title}`,
+                              bodyPreview: updatedTask.title,
+                              sourceEventId: changeSetAppliedEventId,
+                              entryPoint: "system",
+                            });
+                          }
                         }
                         if (
                           change.hasDueOnChange &&
