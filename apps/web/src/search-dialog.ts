@@ -14,7 +14,9 @@ import {
   type CustomFieldSearchClause,
   type CustomFieldSearchOperator,
   type CustomFieldType,
+  type NoteId,
   type ProjectId,
+  type TaskPublicId,
   type WorkspaceCustomFieldId,
   type WorkspaceId,
 } from "@prood/domain";
@@ -36,11 +38,16 @@ import {
   listWorkspaceCustomFields,
   loadProjectMembersCached,
 } from "./task-api.js";
+import { generateAiSearchAssist } from "./ai-api.js";
 import { searchTasks, searchWorkspace } from "./api.js";
 import { createCopyControl } from "./clipboard.js";
 import { el } from "./dom.js";
 import { isImeComposing } from "./ime.js";
 import { translateApiError, type I18nInstance, type MessageKey } from "./i18n/messages.js";
+import {
+  extractSuggestedSearchFilters,
+  type SuggestedSearchFilterChip,
+} from "./search-ai-filters.js";
 
 export interface SearchPaletteCallbacks {
   getContext: () => {
@@ -49,6 +56,7 @@ export interface SearchPaletteCallbacks {
     activeProjectId: ProjectId | null;
     projects: ProjectDto[];
     userId?: string | null;
+    aiSearchAssistEnabled?: boolean;
     i18n: I18nInstance;
   };
   onSelectItem: (item: WorkspaceSearchItemDto) => void;
@@ -113,11 +121,27 @@ export class SearchPaletteController {
   private nextOffset?: number;
   private restoreOpener?: () => void;
   private memberSeq = 0;
+  private refreshMembers: ((selected?: string) => void) | null = null;
   private cfLibrary: WorkspaceCustomFieldDto[] = [];
   private cfProjectFields: CustomFieldDefinitionDto[] = [];
   private cfClauses: CustomFieldSearchClause[] = [];
   private cfBuilderEl = el("div", { cls: "prood-search-cf-builder", attrs: { "data-testid": "search-cf-builder" } });
   private cfLoadSeq = 0;
+  private aiTriggerBtn: HTMLButtonElement;
+  private aiPanelEl: HTMLDivElement;
+  private aiSeq = 0;
+  private aiLoading = false;
+  private aiError = "";
+  private aiAnswer = "";
+  private aiCitations: Array<{
+    entityType: "task" | "note";
+    id: string;
+    projectId: ProjectId | null;
+    title: string;
+  }> = [];
+  private aiChips: SuggestedSearchFilterChip[] = [];
+  private aiNotice = "";
+  private aiPanelOpen = false;
 
   private getActiveCfFilters(): CustomFieldSearchClause[] {
     return this.cfClauses
@@ -144,6 +168,13 @@ export class SearchPaletteController {
         return c.value !== undefined && c.value !== "";
       })
       .map((c) => ({ ...c }));
+  }
+
+  private get hasActiveFilter(): boolean {
+    const projectId = this.scopeCheckbox.checked
+      ? this.callbacks.getContext().activeProjectId
+      : this.project.value;
+    return this.taskOnly || Boolean(projectId) || this.filter !== "all";
   }
 
   private get taskOnly() {
@@ -199,8 +230,10 @@ export class SearchPaletteController {
       projectId ? listCustomFields(projectId as ProjectId) : Promise.resolve(null),
     ]).then(([libRes, prjRes]) => {
       if (seq !== this.cfLoadSeq) return;
-      this.cfLibrary = libRes.ok ? libRes.data.fields : [];
-      this.cfProjectFields = prjRes && prjRes.ok ? prjRes.data.fields : [];
+      this.cfLibrary =
+        libRes.ok && Array.isArray(libRes.data?.fields) ? libRes.data.fields : [];
+      this.cfProjectFields =
+        prjRes && prjRes.ok && Array.isArray(prjRes.data?.fields) ? prjRes.data.fields : [];
       this.renderCfBuilder();
     }).catch(() => {});
   }
@@ -436,6 +469,7 @@ export class SearchPaletteController {
       input.onchange = () => {
         if (input === this.project) {
           this.scopeCheckbox.checked = false;
+          this.resetAiAssist();
           members(commonAssignee());
           this.loadSearchFields();
         }
@@ -462,6 +496,7 @@ export class SearchPaletteController {
         }
       }).catch(() => {});
     };
+    this.refreshMembers = members;
     const fields = el("div", { cls: "prood-search-fields" },
       choose(this.project, "quick.project"),
       choose(this.assignee, "filter.assignee"),
@@ -474,6 +509,7 @@ export class SearchPaletteController {
     this.loadSearchFields();
     this.scopeCheckbox.onchange = () => {
       this.project.value = this.scopeCheckbox.checked ? this.callbacks.getContext().activeProjectId ?? "" : "";
+      this.resetAiAssist();
       members(commonAssignee());
       this.loadSearchFields();
       void this.executeSearch();
@@ -508,6 +544,7 @@ export class SearchPaletteController {
     const renderSaved = () => {
       saved.replaceChildren(...read().map(s => el("span", {},
         el("button", { text: s.name, attrs: { "data-search-saved": true }, on: { click: () => {
+          this.resetAiAssist();
           this.searchInput.value = s.query;
           this.filter = s.filter;
           this.scopeCheckbox.checked = false;
@@ -557,6 +594,16 @@ export class SearchPaletteController {
       cls: "prood-btn-secondary prood-btn-compact",
       attrs: { "data-search-close": true },
       on: { click: () => this.close() },
+    });
+    this.aiTriggerBtn = el("button", {
+      type: "button",
+      cls: "prood-btn-secondary prood-btn-compact",
+      attrs: { "data-search-ai-trigger": true, hidden: true },
+      on: { click: () => void this.runAiAssist() },
+    });
+    this.aiPanelEl = el("div", {
+      cls: "prood-ai-panel",
+      attrs: { "data-search-ai-panel": true, hidden: true },
     });
 
     this.searchInput = el("input", {
@@ -670,6 +717,7 @@ export class SearchPaletteController {
             if (document.activeElement === document.body || dialog.contains(document.activeElement)) restore?.();
             this.clearDebounce();
             this.searchSeq += 1;
+            this.resetAiAssist();
           },
         },
       },
@@ -693,9 +741,11 @@ export class SearchPaletteController {
         },
         this.searchInput,
         this.filterBar,
+        el("div", { cls: "prood-search-ai-bar" }, this.aiTriggerBtn),
         this.details,
         el("label", { cls: "prood-checkbox-row" }, this.scopeCheckbox, this.scopeLabel),
       ),
+      this.aiPanelEl,
       this.statusEl,
       this.resultsList,
       this.more,
@@ -729,6 +779,312 @@ export class SearchPaletteController {
     this.syncLabels();
   }
 
+  private resetAiAssist(): void {
+    this.aiSeq += 1;
+    this.aiLoading = false;
+    this.aiError = "";
+    this.aiAnswer = "";
+    this.aiCitations = [];
+    this.aiChips = [];
+    this.aiNotice = "";
+    this.aiPanelOpen = false;
+    this.aiTriggerBtn.disabled = false;
+    this.aiPanelEl.hidden = true;
+    this.aiPanelEl.replaceChildren();
+  }
+
+  private formatChipLabel(chip: SuggestedSearchFilterChip): string {
+    const { t } = this.callbacks.getContext().i18n;
+    if (chip.kind === "completion") {
+      return t(
+        chip.value === "completed"
+          ? "ai.search.chipCompletionCompleted"
+          : "ai.search.chipCompletionIncomplete",
+      );
+    }
+    if (chip.kind === "due") {
+      const map = {
+        overdue: "ai.search.chipDueOverdue",
+        today: "ai.search.chipDueToday",
+        this_week: "ai.search.chipDueThisWeek",
+        none: "ai.search.chipDueNoDue",
+      } as const;
+      return t(map[chip.value]);
+    }
+    if (chip.kind === "entityType") {
+      const map = {
+        task: "ai.search.chipEntityTask",
+        note: "ai.search.chipEntityNote",
+        project: "ai.search.chipEntityProject",
+      } as const;
+      return t(map[chip.value]);
+    }
+    if (chip.kind === "projectId") {
+      return t("ai.search.chipProject", { name: chip.label });
+    }
+    return t("ai.search.chipKeyword", { value: chip.value });
+  }
+
+  private applySuggestedChips(): void {
+    const chips = this.aiChips;
+    if (chips.length === 0) return;
+    let openedDetails = false;
+    let keywordChip: Extract<SuggestedSearchFilterChip, { kind: "keyword" }> | undefined;
+    let entityChip: Extract<SuggestedSearchFilterChip, { kind: "entityType" }> | undefined;
+    let projectChip: Extract<SuggestedSearchFilterChip, { kind: "projectId" }> | undefined;
+    let hasDue = false;
+    let hasCompletion = false;
+    for (const chip of chips) {
+      if (chip.kind === "completion") {
+        this.completion.value = chip.value;
+        hasCompletion = true;
+        openedDetails = true;
+      } else if (chip.kind === "due") {
+        this.due.value = chip.value;
+        hasDue = true;
+        openedDetails = true;
+      } else if (chip.kind === "entityType") {
+        entityChip = chip;
+        this.filter = chip.value;
+      } else if (chip.kind === "projectId") {
+        projectChip = chip;
+        this.scopeCheckbox.checked = false;
+        this.syncProjects(chip.value);
+        openedDetails = true;
+      } else if (chip.kind === "keyword") {
+        keywordChip = chip;
+      }
+    }
+    if (entityChip && entityChip.value !== "task" && !hasDue && !hasCompletion) {
+      this.due.value = "";
+      this.completion.value = "";
+      this.assignee.value = "";
+      this.cfClauses = [];
+      this.renderCfBuilder();
+    }
+    if (this.taskOnly) {
+      this.filter = "task";
+    }
+    if (projectChip) {
+      const commonAssignee =
+        this.assignee.value === "me" || this.assignee.value === "none"
+          ? this.assignee.value
+          : "";
+      this.refreshMembers?.(commonAssignee);
+      this.loadSearchFields();
+    }
+    // Replace raw natural-language text with extracted keyword (or clear when pure filters remain).
+    this.searchInput.value = keywordChip ? keywordChip.value : "";
+    if (openedDetails) this.details.open = true;
+    this.aiNotice = this.callbacks.getContext().i18n.t("ai.search.appliedNotice");
+    this.syncLabels();
+    this.renderAiPanel();
+    void this.executeSearch();
+  }
+
+  private renderAiPanel(): void {
+    const { i18n } = this.callbacks.getContext();
+    const { t } = i18n;
+    if (!this.aiPanelOpen) {
+      this.aiPanelEl.hidden = true;
+      this.aiPanelEl.replaceChildren();
+      return;
+    }
+    this.aiPanelEl.hidden = false;
+    const nodes: HTMLElement[] = [
+      el(
+        "div",
+        { cls: "prood-ai-header" },
+        el("h2", { cls: "prood-ai-title", text: t("ai.search.title") }),
+        el("button", {
+          type: "button",
+          cls: "prood-btn-secondary prood-btn-compact",
+          text: t("action.close"),
+          on: { click: () => this.resetAiAssist() },
+        }),
+      ),
+    ];
+    if (this.aiNotice) {
+      nodes.push(
+        el("p", {
+          cls: "prood-notice",
+          attrs: { role: "status", "data-search-ai-notice": true },
+          text: this.aiNotice,
+        }),
+      );
+    }
+    if (this.aiChips.length > 0) {
+      nodes.push(
+        el("span", { cls: "prood-ai-meta", text: t("ai.search.chipsTitle") }),
+        el(
+          "div",
+          { cls: "prood-ai-chips", attrs: { "data-search-ai-chips": true } },
+          ...this.aiChips.map((chip) => {
+            const label = this.formatChipLabel(chip);
+            return el(
+              "span",
+              { cls: "prood-ai-chip", attrs: { "data-search-ai-chip": chip.kind } },
+              el("span", { text: label }),
+              el("button", {
+                type: "button",
+                cls: "prood-ai-chip-remove",
+                attrs: {
+                  "aria-label": t("ai.search.removeChip", { label }),
+                  "data-search-ai-chip-remove": chip.id,
+                },
+                text: "×",
+                on: {
+                  click: () => {
+                    this.aiChips = this.aiChips.filter((c) => c.id !== chip.id);
+                    this.renderAiPanel();
+                  },
+                },
+              }),
+            );
+          }),
+          el("button", {
+            type: "button",
+            cls: "prood-btn-primary prood-btn-compact",
+            attrs: { "data-search-ai-apply-filters": true },
+            text: t("ai.search.applyFilters"),
+            on: { click: () => this.applySuggestedChips() },
+          }),
+        ),
+      );
+    }
+    if (this.aiLoading) {
+      nodes.push(el("p", { cls: "prood-count", text: t("ai.search.running") }));
+    } else if (this.aiError) {
+      nodes.push(
+        el("p", {
+          cls: "prood-auth-feedback",
+          attrs: { role: "alert", "data-search-ai-error": true },
+          text: this.aiError,
+        }),
+      );
+    } else if (this.aiAnswer) {
+      nodes.push(
+        el("span", { cls: "prood-ai-meta", text: t("ai.search.answerTitle") }),
+        el("div", {
+          cls: "prood-ai-preview",
+          attrs: { "data-search-ai-answer": true },
+          text: this.aiAnswer,
+        }),
+      );
+      if (this.aiCitations.length > 0) {
+        nodes.push(
+          el("span", { cls: "prood-ai-meta", text: t("ai.search.citationsTitle") }),
+          el(
+            "div",
+            { cls: "prood-ai-citations", attrs: { "data-search-ai-citations": true } },
+            ...this.aiCitations.map((citation) =>
+              el("button", {
+                type: "button",
+                cls: "prood-ai-citation-btn",
+                attrs: {
+                  "data-search-ai-citation": citation.id,
+                  "data-search-ai-citation-type": citation.entityType,
+                },
+                text: `${citation.entityType === "note" ? "📄" : "☑"} ${citation.title}`,
+                on: {
+                  click: () => {
+                    this.selectItem({
+                      entityType: citation.entityType,
+                      id: citation.id as TaskPublicId | NoteId,
+                      projectId: citation.projectId,
+                      title: citation.title,
+                      snippet: "",
+                      matchField: "title_match",
+                      issueKey: null,
+                      updatedAt: "",
+                    });
+                  },
+                },
+              }),
+            ),
+          ),
+        );
+      }
+    }
+    this.aiPanelEl.replaceChildren(...nodes);
+  }
+
+  private async runAiAssist(): Promise<void> {
+    const { workspaceId, activeProjectId, projects, aiSearchAssistEnabled, i18n } =
+      this.callbacks.getContext();
+    const query = this.searchInput.value.trim();
+    if (!workspaceId || !aiSearchAssistEnabled || !query || this.aiLoading) return;
+
+    const startWorkspaceId = workspaceId;
+    const seq = ++this.aiSeq;
+    this.aiPanelOpen = true;
+    this.aiLoading = true;
+    this.aiTriggerBtn.disabled = true;
+    this.aiError = "";
+    this.aiAnswer = "";
+    this.aiCitations = [];
+    this.aiNotice = "";
+    this.aiChips = extractSuggestedSearchFilters(query, projects);
+    this.renderAiPanel();
+
+    const scopedProjectId = this.scopeCheckbox.checked
+      ? activeProjectId
+      : ((this.project.value || null) as ProjectId | null);
+    const res = await generateAiSearchAssist(workspaceId, {
+      query,
+      ...(scopedProjectId ? { projectId: scopedProjectId } : {}),
+    });
+    const latestCtx = this.callbacks.getContext();
+    const latestProjectId = this.scopeCheckbox.checked
+      ? latestCtx.activeProjectId
+      : ((this.project.value || null) as ProjectId | null);
+    if (seq !== this.aiSeq) return;
+    if (
+      !this.element.open ||
+      latestCtx.workspaceId !== startWorkspaceId ||
+      this.searchInput.value.trim() !== query ||
+      latestProjectId !== scopedProjectId
+    ) {
+      this.resetAiAssist();
+      return;
+    }
+    this.aiLoading = false;
+    this.aiTriggerBtn.disabled = false;
+    if (!res.ok) {
+      this.aiError = translateApiError(i18n, res.messageKey);
+      this.renderAiPanel();
+      return;
+    }
+
+    const content = res.data.proposal.content;
+    this.aiAnswer =
+      typeof content.answer === "string" && content.answer.trim()
+        ? content.answer
+        : i18n.t("ai.search.noAnswer");
+    const rawCitations = Array.isArray(content.citations) ? content.citations : [];
+    this.aiCitations = rawCitations.flatMap((entry) => {
+      if (!entry || typeof entry !== "object") return [];
+      const rec = entry as Record<string, unknown>;
+      if (
+        (rec.entityType === "task" || rec.entityType === "note") &&
+        typeof rec.id === "string" &&
+        typeof rec.title === "string"
+      ) {
+        return [
+          {
+            entityType: rec.entityType,
+            id: rec.id,
+            projectId:
+              typeof rec.projectId === "string" ? (rec.projectId as ProjectId) : null,
+            title: rec.title,
+          },
+        ];
+      }
+      return [];
+    });
+    this.renderAiPanel();
+  }
+
   private clearDebounce(): void {
     if (this.debounceTimer !== null) {
       clearTimeout(this.debounceTimer);
@@ -737,10 +1093,18 @@ export class SearchPaletteController {
   }
 
   syncLabels(): void {
-    const { activeProjectId, i18n } = this.callbacks.getContext();
+    const { activeProjectId, workspaceId, aiSearchAssistEnabled, i18n } = this.callbacks.getContext();
     const { t } = i18n;
     this.titleEl.textContent = t("search.title");
     this.closeBtn.textContent = t("action.close");
+    this.aiTriggerBtn.textContent = t("ai.search.button");
+    this.aiTriggerBtn.hidden = !(aiSearchAssistEnabled && workspaceId);
+    this.aiTriggerBtn.disabled = this.aiLoading;
+    if (!aiSearchAssistEnabled) {
+      this.resetAiAssist();
+    } else if (this.aiPanelOpen) {
+      this.renderAiPanel();
+    }
     this.searchInput.placeholder = t("search.placeholder");
     this.searchInput.setAttribute("aria-label", t("aria.searchTasks"));
     this.scopeLabel.textContent = t("search.scopeCurrentProject");
@@ -799,6 +1163,7 @@ export class SearchPaletteController {
   close(): void {
     this.clearDebounce();
     this.searchSeq += 1;
+    this.resetAiAssist();
     if (typeof this.element.close === "function") {
       this.element.close();
     } else {
@@ -823,6 +1188,7 @@ export class SearchPaletteController {
     this.cfClauses = [];
     this.cfLibrary = [];
     this.cfProjectFields = [];
+    this.resetAiAssist();
     this.syncLabels();
     if (this.element.open) {
       this.close();
@@ -841,6 +1207,7 @@ export class SearchPaletteController {
     this.items = [];
     this.activeIndex = -1;
     this.renderResults();
+    this.resetAiAssist();
     if (!this.searchInput.value.trim()) {
       void this.executeSearch();
       return;
@@ -882,7 +1249,7 @@ export class SearchPaletteController {
       this.activeIndex = -1;
       this.renderResults();
     }
-    if (!workspaceId || (!query && !this.taskOnly)) {
+    if (!workspaceId || (!query && !this.hasActiveFilter)) {
       this.statusEl.textContent = t("search.emptyPrompt");
       return;
     }

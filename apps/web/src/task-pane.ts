@@ -37,6 +37,7 @@ import {
   moveTask,
   updateTask,
 } from "./task-api.js";
+import { TaskPaneAiSummarySection } from "./task-pane/ai-summary-section.js";
 import { TaskPaneApprovalsSection } from "./task-pane/approvals-section.js";
 import { TaskPaneAttachmentsSection } from "./task-pane/attachments-section.js";
 import { TaskPaneAutomationSection } from "./task-pane/automation-section.js";
@@ -213,6 +214,7 @@ export class TaskPaneController {
   private cyclesLoadSeq = 0;
   private destroyed = false;
 
+  private readonly aiSummarySection: TaskPaneAiSummarySection;
   private readonly dependenciesSection: TaskPaneDependenciesSection;
   private readonly devFlowSection: TaskPaneDevFlowSection;
   private readonly attachmentsSection: TaskPaneAttachmentsSection;
@@ -294,6 +296,7 @@ export class TaskPaneController {
         };
       },
     };
+    this.aiSummarySection = new TaskPaneAiSummarySection(host);
     this.dependenciesSection = new TaskPaneDependenciesSection(host);
     this.devFlowSection = new TaskPaneDevFlowSection(host);
     this.attachmentsSection = new TaskPaneAttachmentsSection(host);
@@ -338,8 +341,13 @@ export class TaskPaneController {
     }
   }
 
+  setAiTaskSummaryEnabled(enabled: boolean): void {
+    this.aiSummarySection.setEnabled(enabled);
+  }
+
   destroy(): void {
     this.destroyed = true;
+    this.aiSummarySection.destroy();
     this.logDialog?.close();
     this.closeMoreMenu();
     this.dueChangeSection.destroy();
@@ -2083,6 +2091,7 @@ export class TaskPaneController {
         )
         : null,
       fieldGroup("prood-task-pane-title", this.t("taskPane.title"), title, "prood-field prood-pane-name"),
+      el("div", { attrs: { "data-task-pane-ai-summary-host": true, hidden: true } }),
       el(
         "div",
         { cls: "prood-pane-properties" },
@@ -2256,6 +2265,7 @@ export class TaskPaneController {
     this.dependenciesSection.render();
     this.devFlowSection.render();
     this.subtasksSection.render();
+    this.aiSummarySection.render();
     this.attachmentsSection.render();
     this.attachmentsSection.renderUploadSlot();
     this.approvalsSection.render();

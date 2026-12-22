@@ -4,7 +4,7 @@ import type {
   ProjectSectionDto,
   TaskDto,
 } from "@prood/contracts";
-import type { ProjectId, TaskPublicId, UserId } from "@prood/domain";
+import type { NoteId, ProjectId, TaskPublicId, UserId, WorkspaceId } from "@prood/domain";
 import type { I18nInstance, MessageKey } from "../i18n/messages.js";
 
 /** Structural handle to the lazily loaded `@prood/feature-task-timeline/browser` view. */
@@ -62,6 +62,9 @@ export interface TaskPaneOptions {
   onCopyCreated: (task: TaskDto) => void;
   onSubtaskCreated: (task: TaskDto) => void;
   onNextRecurringTaskCreated?: (task: TaskDto) => void;
+  workspaceId?: WorkspaceId;
+  aiTaskSummaryEnabled?: boolean;
+  onOpenNote?: (noteId: NoteId, projectId: ProjectId | null) => void;
 }
 
 export interface TaskPaneSectionHost {

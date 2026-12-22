@@ -10,6 +10,7 @@ export interface KnowledgeViewOptions {
   t: (key: string, params?: Record<string, string | number>) => string;
   onOpenTask?: (taskId: TaskPublicId) => void;
   initialNoteId?: NoteId;
+  aiNoteDraftEnabled?: boolean;
 }
 
 export interface KnowledgeViewController {
@@ -79,7 +80,7 @@ export function renderKnowledgeView(options: KnowledgeViewOptions): HTMLElement 
   if (!featureModule) {
     throw new Error("Knowledge feature must be loaded before rendering");
   }
-  const key = `${options.userId ?? ""}:${options.workspaceId}:${options.projectId ?? ""}:${options.canWrite ? "w" : "r"}:${options.locale}`;
+  const key = `${options.userId ?? ""}:${options.workspaceId}:${options.projectId ?? ""}:${options.canWrite ? "w" : "r"}:${options.aiNoteDraftEnabled ? "a" : "n"}:${options.locale}`;
   if (!controller || controllerKey !== key) {
     disposeController();
     const requestedNoteId = pendingNoteId;

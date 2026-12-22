@@ -40,6 +40,8 @@ export type AutomationTranslate = (
 export interface AutomationStudioViewOptions {
   locale?: string;
   projectId: string;
+  workspaceId?: string;
+  aiRuleDraftEnabled?: boolean;
   currentUserId: string | null;
   t: AutomationTranslate;
 }
@@ -415,6 +417,13 @@ export function createAutomationStudioView(
   let busy = false;
   let loading = true;
   let loadError: string | null = null;
+  let aiRulePrompt = "";
+  let aiRuleGenerating = false;
+  let aiRuleError = "";
+  let aiRuleNotice = "";
+  let aiOriginDraft = false;
+  let aiDraftRequiresPreview = false;
+  let aiDraftSeq = 0;
 
   let studioOptions: AutomationOptionsPayload | null = null;
   let historyEntries: AutomationHistoryEntryDto[] = [];
@@ -497,6 +506,27 @@ export function createAutomationStudioView(
     "aria-label": t("automation.title"),
   });
 
+  function translateErrorKey(key?: string): string {
+    if (key) {
+      const translated = t(key);
+      if (translated && translated !== key) {
+        return translated;
+      }
+    }
+    return t("error.generic");
+  }
+
+  function syncPublishButtonState(): void {
+    const btn = root.querySelector<HTMLButtonElement>('[data-testid="automation-btn-publish"]');
+    if (!btn) return;
+    btn.disabled = busy || aiRuleGenerating || aiDraftRequiresPreview;
+    if (aiDraftRequiresPreview) {
+      btn.title = t("ai.automation.previewRequiredNotice");
+    } else {
+      btn.removeAttribute("title");
+    }
+  }
+
   function clearPreviewState(): void {
     previewDigest = null;
     previewSignature = null;
@@ -506,6 +536,10 @@ export function createAutomationStudioView(
     previewCapabilities = null;
     simulationResult = null;
     statusMessage = "";
+    if (aiOriginDraft) {
+      aiDraftRequiresPreview = true;
+      syncPublishButtonState();
+    }
     root.querySelector(".prood-automation-review-panels")?.replaceChildren();
     root.querySelector(".prood-automation-status")?.replaceChildren();
   }
@@ -585,6 +619,11 @@ export function createAutomationStudioView(
   }
 
   function resetNewRuleDraft(): void {
+    aiDraftSeq += 1;
+    aiOriginDraft = false;
+    aiDraftRequiresPreview = false;
+    aiRuleNotice = "";
+    aiRuleError = "";
     ruleName = "";
     ruleDisplayName = "";
     editingExistingRule = null;
@@ -619,7 +658,116 @@ export function createAutomationStudioView(
     invalidHttpUrl = false;
   }
 
-  function loadRuleIntoDraft(item: AutomationRuleListItem): void {
+  async function runAiRuleDraft(): Promise<void> {
+    const wsId = options.workspaceId;
+    const prompt = aiRulePrompt.trim();
+    if (!wsId || !options.aiRuleDraftEnabled || !studioOptions?.manage || !prompt || aiRuleGenerating || busy) {
+      return;
+    }
+    const seq = ++aiDraftSeq;
+    aiRuleGenerating = true;
+    aiRuleError = "";
+    aiRuleNotice = "";
+    render();
+    let res: ApiResponse<{
+      proposal?: {
+        title?: string;
+        content?: {
+          name?: string;
+          definition?: AutomationRuleDefinitionDto;
+        };
+      };
+    }>;
+    try {
+      const rawRes = await fetch(
+        `/api/v1/workspaces/${encodeURIComponent(wsId)}/ai/automation-rule-draft`,
+        {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ projectId, prompt }),
+          signal: abortController.signal,
+        },
+      );
+      const json = (await rawRes.json().catch(() => null)) as
+        | ({
+            proposal?: {
+              title?: string;
+              content?: {
+                name?: string;
+                definition?: AutomationRuleDefinitionDto;
+              };
+            };
+          } & AutomationErrorPayload)
+        | null;
+      res = rawRes.ok
+        ? { ok: true, status: rawRes.status, data: json, error: null }
+        : { ok: false, status: rawRes.status, data: null, error: json?.error ?? null };
+    } catch {
+      res = { ok: false, status: 0, data: null, error: null };
+    }
+    if (destroyed || seq !== aiDraftSeq) return;
+    aiRuleGenerating = false;
+    if (!res.ok) {
+      aiRuleError = translateErrorKey(res.error?.messageKey);
+      render();
+      return;
+    }
+    const content = res.data?.proposal?.content;
+    const def = content?.definition;
+    if (
+      !def ||
+      typeof def !== "object" ||
+      typeof def.when !== "string" ||
+      !def.action ||
+      typeof def.action !== "object"
+    ) {
+      aiRuleError = t("error.ai.invalidRuleDraft");
+      render();
+      return;
+    }
+    const existingNames = new Set((studioOptions?.rules ?? []).map((r) => r.rule));
+    const displayName =
+      (typeof content?.name === "string" && content.name.trim()) ||
+      def.displayName?.trim() ||
+      res.data?.proposal?.title?.trim() ||
+      "AI Draft Rule";
+    const slug = deriveAutomationRuleSlug(displayName, existingNames);
+    loadRuleIntoDraft(
+      {
+        rule: slug,
+        revision: 0,
+        enabled: false,
+        definition: { ...def, displayName },
+        draflowWorkflowId: null,
+        draflowRevision: null,
+        httpGrantCheckedAt: null,
+      },
+      { fromAi: true },
+    );
+    editingExistingRule = null;
+    selectedRevision = 0;
+    selectedEnabled = false;
+    aiOriginDraft = true;
+    clearPreviewState();
+    aiDraftRequiresPreview = true;
+    aiRuleNotice = t("ai.automation.loadedNotice", { name: displayName });
+    statusMessage = aiRuleNotice;
+    render();
+    root.querySelector<HTMLInputElement>("#auto-rule-name")?.focus();
+  }
+
+  function loadRuleIntoDraft(
+    item: AutomationRuleListItem,
+    loadOpts?: { fromAi?: boolean },
+  ): void {
+    if (!loadOpts?.fromAi) {
+      aiDraftSeq += 1;
+      aiOriginDraft = false;
+      aiDraftRequiresPreview = false;
+      aiRuleNotice = "";
+      aiRuleError = "";
+    }
     ruleName = item.rule;
     ruleDisplayName = item.definition?.displayName?.trim() || item.rule;
     editingExistingRule = item.revision > 0 ? item.rule : null;
@@ -995,7 +1143,7 @@ export function createAutomationStudioView(
   }
 
   async function runPreviewAndDryRun(): Promise<void> {
-    if (busy || !studioOptions?.manage) return;
+    if (busy || aiRuleGenerating || !studioOptions?.manage) return;
     const built = buildDefinition();
     if (!built.ok) {
       alertMessage = built.message;
@@ -1065,14 +1213,18 @@ export function createAutomationStudioView(
     if (simRes && !simulationResult) {
       statusMessage = "";
       alertMessage = t("automation.error.simulation");
+      if (aiOriginDraft) {
+        aiDraftRequiresPreview = true;
+      }
     } else {
+      aiDraftRequiresPreview = false;
       statusMessage = t(simulationResult ? "automation.status.previewReady" : "automation.status.reviewReady");
     }
     render();
   }
 
   async function runCheckGrants(): Promise<void> {
-    if (busy || !studioOptions?.manage) return;
+    if (busy || aiRuleGenerating || !studioOptions?.manage) return;
     const built = buildDefinition();
     if (!built.ok) {
       alertMessage = built.message;
@@ -1149,7 +1301,13 @@ export function createAutomationStudioView(
   }
 
   async function runPublish(): Promise<void> {
-    if (busy || !studioOptions?.manage) return;
+    if (busy || aiRuleGenerating || !studioOptions?.manage) return;
+    if (aiDraftRequiresPreview) {
+      alertMessage = t("ai.automation.previewRequiredNotice");
+      alertIssues = [];
+      render();
+      return;
+    }
     const built = buildDefinition();
     if (!built.ok) {
       alertMessage = built.message;
@@ -1214,6 +1372,9 @@ export function createAutomationStudioView(
     ruleName = res.data.rule;
     selectedRevision = res.data.revision;
     selectedEnabled = res.data.enabled;
+    aiOriginDraft = false;
+    aiDraftRequiresPreview = false;
+    aiRuleNotice = "";
     clearPreviewState();
     statusMessage = t("automation.status.published", {
       rule: ruleDisplayName.trim() || res.data.rule,
@@ -1223,7 +1384,7 @@ export function createAutomationStudioView(
   }
 
   async function runStop(): Promise<void> {
-    if (busy || !studioOptions?.manage || selectedRevision === 0) return;
+    if (busy || aiRuleGenerating || !studioOptions?.manage || selectedRevision === 0) return;
     const trimmedRule = ruleName.trim();
     if (!trimmedRule) return;
     busy = true;
@@ -1262,7 +1423,7 @@ export function createAutomationStudioView(
   }
 
   async function runResume(): Promise<void> {
-    if (busy || !studioOptions?.manage || selectedRevision === 0 || selectedEnabled) return;
+    if (busy || aiRuleGenerating || !studioOptions?.manage || selectedRevision === 0 || selectedEnabled) return;
     const trimmedRule = ruleName.trim();
     if (!trimmedRule) return;
     busy = true;
@@ -1326,6 +1487,9 @@ export function createAutomationStudioView(
     ruleName = res.data.rule;
     selectedRevision = res.data.revision;
     selectedEnabled = res.data.enabled;
+    aiOriginDraft = false;
+    aiDraftRequiresPreview = false;
+    aiRuleNotice = "";
     clearPreviewState();
     statusMessage = t("automation.status.resumed", {
       rule: ruleDisplayName.trim() || res.data.rule,
@@ -1335,6 +1499,11 @@ export function createAutomationStudioView(
   }
 
   function duplicateCurrentDraft(): void {
+    aiDraftSeq += 1;
+    aiOriginDraft = false;
+    aiDraftRequiresPreview = false;
+    aiRuleNotice = "";
+    aiRuleError = "";
     const existingNames = new Set((studioOptions?.rules ?? []).map((r) => r.rule));
     const trimmedDisplay = ruleDisplayName.trim();
     const trimmedSlug = ruleName.trim();
@@ -1462,6 +1631,11 @@ export function createAutomationStudioView(
 
   function applyTemplate(templateId: AutomationTemplateId): void {
     if (!studioOptions) return;
+    aiDraftSeq += 1;
+    aiOriginDraft = false;
+    aiDraftRequiresPreview = false;
+    aiRuleNotice = "";
+    aiRuleError = "";
     const resolved = resolveAutomationTemplate(templateId, {
       customFields: customFields(),
       statuses: studioOptions.statuses.map((s) => ({
@@ -3658,7 +3832,7 @@ export function createAutomationStudioView(
         "button",
         {
           class: "prood-btn prood-btn-ghost",
-          disabled: busy,
+          disabled: busy || aiRuleGenerating,
           "data-rule": r.rule,
           "data-testid": `automation-rule-item-${r.rule}`,
           "aria-pressed": isSelected ? "true" : "false",
@@ -3677,7 +3851,7 @@ export function createAutomationStudioView(
         {
           class: "prood-btn prood-btn-ghost prood-btn-sm",
           "data-testid": "automation-new-rule",
-          disabled: busy,
+          disabled: busy || aiRuleGenerating,
         },
         t("automation.rule.new"),
       );
@@ -3694,7 +3868,7 @@ export function createAutomationStudioView(
         {
           class: "prood-btn prood-btn-ghost prood-btn-sm",
           "data-testid": "automation-btn-duplicate",
-          disabled: busy,
+          disabled: busy || aiRuleGenerating,
         },
         t("automation.btn.duplicate"),
       );
@@ -3755,7 +3929,7 @@ export function createAutomationStudioView(
           {
             class: "prood-btn prood-btn-secondary prood-btn-sm",
             "data-testid": `automation-template-apply-${tpl.id}`,
-            disabled: busy,
+            disabled: busy || aiRuleGenerating,
           },
           t("automation.template.apply"),
         );
@@ -3797,6 +3971,55 @@ export function createAutomationStudioView(
           t("automation.readonlyNotice"),
         ),
       );
+    }
+
+    if (canManage && options.aiRuleDraftEnabled && options.workspaceId) {
+      const aiBox = h(
+        "section",
+        {
+          class: "prood-ai-panel",
+          "data-auto-ai-draft-box": "true",
+        },
+        h("h3", { class: "prood-ai-title" }, t("ai.automation.title")),
+        h("p", { class: "prood-ai-meta" }, t("ai.automation.description")),
+      );
+      if (aiRuleError) {
+        aiBox.append(
+          h("p", { class: "prood-auth-feedback", role: "alert", "data-auto-ai-error": "true" }, aiRuleError),
+        );
+      }
+      if (aiRuleNotice) {
+        aiBox.append(
+          h("p", { class: "prood-notice", role: "status", "data-auto-ai-draft-notice": "true" }, aiRuleNotice),
+        );
+      }
+      const promptEl = h("textarea", {
+        class: "prood-input",
+        rows: 2,
+        placeholder: t("ai.automation.promptPlaceholder"),
+        "aria-label": t("ai.automation.title"),
+        "data-auto-ai-prompt": "true",
+        disabled: aiRuleGenerating || busy,
+      }) as HTMLTextAreaElement;
+      promptEl.value = aiRulePrompt;
+      promptEl.addEventListener("input", () => {
+        aiRulePrompt = promptEl.value;
+      });
+      const genBtn = h(
+        "button",
+        {
+          class: "prood-btn prood-btn-secondary prood-btn-compact",
+          type: "button",
+          "data-auto-ai-generate": "true",
+          disabled: aiRuleGenerating || busy,
+        },
+        aiRuleGenerating ? t("ai.automation.generating") : t("ai.automation.generate"),
+      );
+      genBtn.addEventListener("click", () => {
+        void runAiRuleDraft();
+      });
+      aiBox.append(promptEl, h("div", { class: "prood-ai-actions" }, genBtn));
+      form.append(aiBox);
     }
 
     // Fieldset 1: Rule Identity & Trigger
@@ -4490,7 +4713,7 @@ export function createAutomationStudioView(
           form: form.id,
           class: "prood-btn prood-btn-secondary",
           "data-testid": "automation-btn-preview",
-          disabled: busy,
+          disabled: busy || aiRuleGenerating,
         },
         t("automation.btn.preview"),
       );
@@ -4499,7 +4722,7 @@ export function createAutomationStudioView(
         {
           class: "prood-btn prood-btn-secondary",
           "data-testid": "automation-btn-check-grants",
-          disabled: busy,
+          disabled: busy || aiRuleGenerating,
         },
         t("automation.btn.checkGrants"),
       );
@@ -4511,7 +4734,8 @@ export function createAutomationStudioView(
         {
           class: "prood-btn prood-btn-primary",
           "data-testid": "automation-btn-publish",
-          disabled: busy,
+          disabled: busy || aiRuleGenerating || aiDraftRequiresPreview,
+          title: aiDraftRequiresPreview ? t("ai.automation.previewRequiredNotice") : undefined,
         },
         t("automation.btn.publish"),
       );
@@ -4529,7 +4753,7 @@ export function createAutomationStudioView(
             "data-testid": "automation-btn-stop",
             id: "auto-stop",
             hidden: !selectedEnabled,
-            disabled: busy,
+            disabled: busy || aiRuleGenerating,
           },
           t("automation.btn.stop"),
         );
@@ -4544,7 +4768,7 @@ export function createAutomationStudioView(
           {
             class: "prood-btn prood-btn-secondary",
             "data-testid": "automation-btn-resume",
-            disabled: busy,
+            disabled: busy || aiRuleGenerating,
           },
           t("automation.btn.resume"),
         );

@@ -1,5 +1,7 @@
 export interface AutomationViewOptions {
   projectId: string;
+  workspaceId?: string;
+  aiRuleDraftEnabled?: boolean;
   currentUserId: string | null;
   locale?: string;
   t: (key: string, params?: Record<string, string | number>) => string;
@@ -21,15 +23,19 @@ let featureModule: AutomationFeatureModule | null = null;
 let featurePromise: Promise<AutomationFeatureModule> | null = null;
 let controller: AutomationViewController | null = null;
 let controllerProjectId: string | null = null;
+let controllerWorkspaceId: string | null = null;
 let controllerUserId: string | null = null;
 let controllerLocale: string | null = null;
+let controllerAiEnabled = false;
 
 function disposeController(): void {
   controller?.destroy();
   controller = null;
   controllerProjectId = null;
+  controllerWorkspaceId = null;
   controllerUserId = null;
   controllerLocale = null;
+  controllerAiEnabled = false;
 }
 
 /**
@@ -67,17 +73,23 @@ export function renderAutomationView(
     throw new Error("Automation feature must be loaded before rendering");
   }
   const nextLocale = options.locale ?? options.t("automation.title");
+  const nextWorkspaceId = options.workspaceId ?? null;
+  const nextAiEnabled = Boolean(options.aiRuleDraftEnabled);
   if (
     !controller ||
     controllerProjectId !== options.projectId ||
+    controllerWorkspaceId !== nextWorkspaceId ||
     controllerUserId !== options.currentUserId ||
-    controllerLocale !== nextLocale
+    controllerLocale !== nextLocale ||
+    controllerAiEnabled !== nextAiEnabled
   ) {
     disposeController();
     controller = featureModule.createAutomationStudioView(options);
     controllerProjectId = options.projectId;
+    controllerWorkspaceId = nextWorkspaceId;
     controllerUserId = options.currentUserId;
     controllerLocale = nextLocale;
+    controllerAiEnabled = nextAiEnabled;
     return controller.element;
   }
   return controller.element;

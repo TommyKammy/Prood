@@ -19,6 +19,8 @@ import type {
   UserUiPreferencesDto,
   WorkspaceSearchItemDto,
   InboxItemDto,
+  WorkspaceAiPublicAvailabilityDto,
+  WorkspaceAiSettingsResponse,
   WorkspaceSettingsDto,
 } from "@prood/contracts";
 import {
@@ -231,6 +233,7 @@ export class ShellWorkspaceRuntime {
   private taskFilters: TaskFilterState = { ...DEFAULT_TASK_FILTERS };
   private projects: ProjectDto[] = [];
   private workspaceSettings: WorkspaceSettingsDto | null = null;
+  private aiAvailability: WorkspaceAiPublicAvailabilityDto | null = null;
   private tasks: TaskDto[] = [];
   private placements: TaskPlacementDto[] = [];
   private boardParents: TaskDto[] = [];
@@ -1375,6 +1378,20 @@ export class ShellWorkspaceRuntime {
                   void this.loadWorkspaceData(this.activeWorkspaceId, true);
                 }
               },
+              onAiAvailabilityChanged: (availability) => {
+                if (
+                  !this.activeWorkspaceId ||
+                  this.activeWorkspaceId !== availability.workspaceId ||
+                  this.host.sessionProfile?.user.id !== user.id
+                ) {
+                  return;
+                }
+                this.aiAvailability = availability;
+                this.syncAiAvailabilityTargets();
+                if (this.activeView !== "settings") {
+                  this.render();
+                }
+              },
               workspaceSettings: this.workspaceSettings,
               project: activeProject,
               devSettings: this.activeDevSettings,
@@ -1641,6 +1658,11 @@ export class ShellWorkspaceRuntime {
           content.appendChild(
             this.renderAutomationFn({
               projectId: activeProject.id,
+              workspaceId: this.activeWorkspaceId ?? undefined,
+              aiRuleDraftEnabled: Boolean(
+                this.aiAvailability?.enabled &&
+                this.aiAvailability.configuredPurposes.includes("automation_rule_draft"),
+              ),
               currentUserId: user.id,
               locale: this.host.i18n.getLocale(),
               t: (key, params) =>
@@ -1697,6 +1719,10 @@ export class ShellWorkspaceRuntime {
               projectName: (id) => this.projects.find(project => project.id === id)?.name,
               projectId: activeProject?.id ?? null,
               canWrite,
+              aiNoteDraftEnabled: Boolean(
+                this.aiAvailability?.enabled &&
+                this.aiAvailability.configuredPurposes.includes("note_draft"),
+              ),
               locale: this.host.i18n.getLocale(),
               t: (key, params) =>
                 this.host.i18n.t(key as MessageKey, params),
@@ -2688,6 +2714,13 @@ export class ShellWorkspaceRuntime {
       i18n: this.host.i18n,
       canWrite: canWriteProject(project),
       currentUserId: this.host.sessionProfile?.user.id ?? null,
+      workspaceId: this.activeWorkspaceId ?? undefined,
+      aiTaskSummaryEnabled: Boolean(
+        this.aiAvailability?.enabled &&
+        this.aiAvailability.configuredPurposes.includes("task_summary"),
+      ),
+      onOpenNote: (noteId, projectId) =>
+        void this.selectSearchNote({ id: noteId, projectId }),
       isWorkspaceAdmin:
         this.host.sessionProfile?.memberships.find(
           (membership) => membership.workspaceId === this.activeWorkspaceId,
@@ -3225,6 +3258,10 @@ export class ShellWorkspaceRuntime {
           workspaceId: this.activeWorkspaceId,
           project: proj,
           userId: this.host.sessionProfile.user.id,
+          aiNoteDraftEnabled: Boolean(
+            this.aiAvailability?.enabled &&
+            this.aiAvailability.configuredPurposes.includes("note_draft"),
+          ),
         });
         this.overviewCtrl.refresh();
       }
@@ -3253,6 +3290,10 @@ export class ShellWorkspaceRuntime {
         workspaceId: wsId,
         project: proj,
         userId: this.host.sessionProfile.user.id,
+        aiNoteDraftEnabled: Boolean(
+          this.aiAvailability?.enabled &&
+          this.aiAvailability.configuredPurposes.includes("note_draft"),
+        ),
         onOpenTask: (taskId) => void this.openTaskPane(taskId),
         onOpenMilestoneInTimeline: (taskId) => {
           this.highlightedTaskId = taskId;
@@ -3287,6 +3328,32 @@ export class ShellWorkspaceRuntime {
     });
   }
 
+  private syncAiAvailabilityTargets(): void {
+    const availability = this.aiAvailability;
+    this.taskPane?.setAiTaskSummaryEnabled?.(
+      Boolean(
+        availability?.enabled &&
+        availability.configuredPurposes.includes("task_summary"),
+      ),
+    );
+    if (this.overviewCtrl && this.activeProjectId && this.activeWorkspaceId) {
+      const activeProj = this.projects.find((p) => p.id === this.activeProjectId);
+      const uid = this.host.sessionProfile?.user.id;
+      if (activeProj && uid) {
+        this.overviewCtrl.setContext({
+          workspaceId: this.activeWorkspaceId,
+          project: activeProj,
+          userId: uid,
+          aiNoteDraftEnabled: Boolean(
+            availability?.enabled &&
+            availability.configuredPurposes.includes("note_draft"),
+          ),
+        });
+      }
+    }
+    this.searchPalette?.syncLabels();
+  }
+
   private mountOverviewView(
     project: ProjectDto,
     userId: UserId,
@@ -3300,6 +3367,10 @@ export class ShellWorkspaceRuntime {
         workspaceId: this.activeWorkspaceId,
         project,
         userId,
+        aiNoteDraftEnabled: Boolean(
+          this.aiAvailability?.enabled &&
+          this.aiAvailability.configuredPurposes.includes("note_draft"),
+        ),
       });
     }
     this.overviewCtrl.setI18n(this.host.i18n);
@@ -3403,6 +3474,10 @@ export class ShellWorkspaceRuntime {
               workspaceId: this.activeWorkspaceId,
               activeProjectId: this.activeProjectId,
               projects: this.projects,
+              aiSearchAssistEnabled: Boolean(
+                this.aiAvailability?.enabled &&
+                this.aiAvailability.configuredPurposes.includes("search_assist"),
+              ),
               i18n: this.host.i18n,
             }),
             onSelectItem: (item) => {
@@ -3691,6 +3766,7 @@ export class ShellWorkspaceRuntime {
     this.activeProjectId = null;
     this.projects = [];
     this.workspaceSettings = null;
+    this.aiAvailability = null;
     this.tasksLoadedFor = null;
     this.tasks = [];
     this.placements = [];
@@ -3947,7 +4023,13 @@ export class ShellWorkspaceRuntime {
         await ready;
         if (!this.guard.isCurrent(token) || this.activeWorkspaceId !== workspaceId) return null;
       }
-      return Promise.all([listProjects(workspaceId), getWorkspaceSettings(workspaceId)]);
+      return Promise.all([
+        listProjects(workspaceId),
+        getWorkspaceSettings(workspaceId),
+        apiRequest<WorkspaceAiSettingsResponse>(
+          `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/ai/settings`,
+        ),
+      ]);
     };
     const [workspace] = await Promise.all([
       snapshot(),
@@ -3956,7 +4038,7 @@ export class ShellWorkspaceRuntime {
       this.ensureActiveView(),
     ]);
     if (!workspace) return;
-    const [projRes, wsSettingsRes] = workspace;
+    const [projRes, wsSettingsRes, aiSettingsRes] = workspace;
     if (
       !this.guard.isCurrent(token) ||
       this.activeWorkspaceId !== workspaceId
@@ -4010,6 +4092,12 @@ export class ShellWorkspaceRuntime {
         wsSettingsRes.messageKey,
       );
     }
+    if (aiSettingsRes.ok) {
+      this.aiAvailability = aiSettingsRes.data.availability;
+    } else {
+      this.aiAvailability = null;
+    }
+    this.syncAiAvailabilityTargets();
     const supersededByNewerProjectOp =
       silent && this.guard.getOpSeq("projectData") !== projectSeqBefore;
     let projectSwitched = false;
