@@ -1465,6 +1465,15 @@ describe(`Phase 28 PR-A: Followers, Inbox Kinds, Filtering & Due-Soon (${targetD
         ),
       ).toBe(true);
     }
+    const primaryAssignInbox = await h.work.listInbox(humanActor(autoAssignee), wsId);
+    expect(primaryAssignInbox.ok).toBe(true);
+    if (primaryAssignInbox.ok) {
+      expect(
+        primaryAssignInbox.data.items.filter(
+          (i) => i.taskId === primaryTask.data.task.id && i.kind === "task_assigned",
+        ),
+      ).toHaveLength(1);
+    }
 
     // Bulk reopen from a done status notifies active followers with status_changed
     const doneSt = proj.data.project.statuses.find((s) => s.category === "done")!;

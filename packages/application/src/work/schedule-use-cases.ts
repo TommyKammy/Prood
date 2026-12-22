@@ -58,7 +58,10 @@ import {
 } from "../work-helpers.js";
 import type { IssueKeyHelpers } from "./issue-keys-use-cases.js";
 import { enqueueEmailNotificationInTx } from "./notification-use-cases.js";
-import { autoFollowInTx } from "./task-followers-use-cases.js";
+import {
+  autoFollowInTx,
+  notifyTaskRecipientsInTx,
+} from "./task-followers-use-cases.js";
 import {
   fail,
   isPlainObject,
@@ -1296,15 +1299,23 @@ export function createScheduleUseCases(
                       addedByUserId: scheduleActor.userId,
                       nowIso: task.createdAt,
                     });
-                    await enqueueEmailNotificationInTx(repos, deps, {
+                    await notifyTaskRecipientsInTx(repos, deps, {
                       workspaceId: project.workspaceId,
-                      projectId: project.id,
-                      recipientUserId: task.assigneeId,
+                      project,
+                      task: {
+                        id: task.id,
+                        version: task.version,
+                        title: task.title,
+                        dueOn: task.dueOn,
+                      },
+                      actor: scheduleActor,
                       kind: "task_assigned",
+                      emailKind: "task_assigned",
+                      recipientUserIds: [task.assigneeId],
+                      title: `Assigned: ${task.title}`,
+                      bodyPreview: task.title,
                       sourceEventId: deps.idGenerator.next("evt"),
-                      taskId: task.id,
-                      taskVersion: task.version,
-                      dueOn: task.dueOn,
+                      entryPoint: "system",
                     });
                   }
                   const formattedKey = issueKey

@@ -4916,6 +4916,7 @@ export function createWorkflowApprovalUseCases(
                           updatedTask.statusId !== beforeTask.statusId
                         ) {
                           const transitionedToDone =
+                            beforeTask.completedAt === null &&
                             changeSetNextStatus?.category === "done" &&
                             changeSetPrevStatus?.category !== "done";
                           await notifyTaskFollowersInTx(repos, deps, {
