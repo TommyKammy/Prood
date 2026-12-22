@@ -116,6 +116,7 @@ import { enqueueEmailNotificationInTx } from "./notification-use-cases.js";
 import {
   autoFollowInTx,
   isRecipientInAppKindEnabledInTx,
+  notifyTaskFollowersInTx,
 } from "./task-followers-use-cases.js";
 import {
   createWorkRuntime,
@@ -3709,9 +3710,10 @@ export function createWorkflowApprovalUseCases(
                 updatedAt: nowIso,
               });
 
+              const dueChangedEventId = deps.idGenerator.next("evt");
               await repos.outbox.append({
                 id: deps.idGenerator.next("out"),
-                eventId: deps.idGenerator.next("evt"),
+                eventId: dueChangedEventId,
                 schemaVersion: 1,
                 workspaceId,
                 projectId: resolved.project.id,
@@ -3751,6 +3753,30 @@ export function createWorkflowApprovalUseCases(
                 },
                 occurredAt: nowIso,
               });
+
+              if (updatedTask.dueOn !== task.dueOn) {
+                await notifyTaskFollowersInTx(repos, deps, {
+                  workspaceId,
+                  project: resolved.project,
+                  task: {
+                    id: updatedTask.id,
+                    version: updatedTask.version,
+                    title: updatedTask.title,
+                    dueOn: updatedTask.dueOn,
+                  },
+                  actor: {
+                    userId: actorUserId,
+                    actorType: "user",
+                    channel: "web",
+                  },
+                  kind: "due_changed",
+                  emailKind: null,
+                  title: `Due date changed: ${updatedTask.title}`,
+                  bodyPreview: updatedTask.dueOn ?? "",
+                  sourceEventId: dueChangedEventId,
+                  entryPoint: "web",
+                });
+              }
 
               const outcome: WorkflowExecuteOutcome = {
                 status: "committed",
@@ -4752,48 +4778,60 @@ export function createWorkflowApprovalUseCases(
                           });
                           await routeTaskEvent(repos, taskUpdatedEvent);
                         }
+                        const effProj = effectiveProjectMap.get(change.taskId)!;
+                        let changeSetNextStatus:
+                          | Awaited<ReturnType<typeof repos.statuses.findById>>
+                          | undefined;
+                        let changeSetPrevStatus:
+                          | Awaited<ReturnType<typeof repos.statuses.findById>>
+                          | undefined;
+                        if (
+                          change.hasStatusChange &&
+                          updatedTask.statusId !== null &&
+                          updatedTask.statusId !== beforeTask.statusId
+                        ) {
+                          changeSetNextStatus = await repos.statuses.findById(
+                            updatedTask.statusId,
+                          );
+                          changeSetPrevStatus =
+                            beforeTask.statusId !== null
+                              ? await repos.statuses.findById(
+                                  beforeTask.statusId,
+                                )
+                              : null;
+                        }
                         if (
                           change.hasStatusChange &&
                           beforeTask.deletedAt === null &&
                           updatedTask.deletedAt === null &&
                           beforeTask.completedAt === null &&
                           updatedTask.statusId !== null &&
-                          updatedTask.statusId !== beforeTask.statusId
+                          updatedTask.statusId !== beforeTask.statusId &&
+                          changeSetNextStatus?.category === "done" &&
+                          changeSetPrevStatus?.category !== "done"
                         ) {
-                          const nextStatus = await repos.statuses.findById(
-                            updatedTask.statusId,
+                          const didRebalance =
+                            rebalancedKeys.has(
+                              `${effProj.id}:${updatedTask.parentTaskId ?? "root"}`,
+                            ) || rebalancedKeys.has(`${effProj.id}:root`);
+                          await triggerTaskRecurrenceOnCompleteInTx(
+                            repos,
+                            {
+                              userId: actorUserId,
+                              actorType: "user",
+                              channel: "system",
+                            },
+                            effProj,
+                            updatedTask,
+                            nowIso,
+                            didRebalance,
                           );
-                          if (nextStatus?.category === "done") {
-                            const prevStatus =
-                              beforeTask.statusId !== null
-                                ? await repos.statuses.findById(
-                                    beforeTask.statusId,
-                                  )
-                                : null;
-                            if (prevStatus?.category !== "done") {
-                              const effProj = effectiveProjectMap.get(change.taskId)!;
-                              const didRebalance =
-                                rebalancedKeys.has(
-                                  `${effProj.id}:${updatedTask.parentTaskId ?? "root"}`,
-                                ) || rebalancedKeys.has(`${effProj.id}:root`);
-                              await triggerTaskRecurrenceOnCompleteInTx(
-                                repos,
-                                {
-                                  userId: actorUserId,
-                                  actorType: "user",
-                                  channel: "system",
-                                },
-                                effProj,
-                                updatedTask,
-                                nowIso,
-                                didRebalance,
-                              );
-                            }
-                          }
                         }
+                        const changeSetAppliedEventId =
+                          deps.idGenerator.next("evt");
                         await repos.outbox.append({
                           id: deps.idGenerator.next("out"),
-                          eventId: deps.idGenerator.next("evt"),
+                          eventId: changeSetAppliedEventId,
                           schemaVersion: 1,
                           workspaceId,
                           projectId: effProjectId,
@@ -4831,6 +4869,79 @@ export function createWorkflowApprovalUseCases(
                           },
                           occurredAt: nowIso,
                         });
+                        if (
+                          change.hasAssigneeChange &&
+                          updatedTask.assigneeId !== null &&
+                          updatedTask.assigneeId !== beforeTask.assigneeId
+                        ) {
+                          await autoFollowInTx(repos, {
+                            taskId: updatedTask.id,
+                            workspaceId,
+                            userId: updatedTask.assigneeId,
+                            source: "assignee",
+                            addedByUserId: actorUserId,
+                            nowIso,
+                          });
+                        }
+                        if (
+                          change.hasDueOnChange &&
+                          updatedTask.dueOn !== beforeTask.dueOn
+                        ) {
+                          await notifyTaskFollowersInTx(repos, deps, {
+                            workspaceId,
+                            project: effProj,
+                            task: {
+                              id: updatedTask.id,
+                              version: updatedTask.version,
+                              title: updatedTask.title,
+                              dueOn: updatedTask.dueOn,
+                            },
+                            actor: {
+                              userId: actorUserId,
+                              actorType: "user",
+                              channel: "system",
+                            },
+                            kind: "due_changed",
+                            emailKind: null,
+                            title: `Due date changed: ${updatedTask.title}`,
+                            bodyPreview: updatedTask.dueOn ?? "",
+                            sourceEventId: changeSetAppliedEventId,
+                            entryPoint: "system",
+                          });
+                        }
+                        if (
+                          change.hasStatusChange &&
+                          updatedTask.statusId !== beforeTask.statusId &&
+                          updatedTask.statusId !== null
+                        ) {
+                          const transitionedToDone =
+                            changeSetNextStatus?.category === "done" &&
+                            changeSetPrevStatus?.category !== "done";
+                          await notifyTaskFollowersInTx(repos, deps, {
+                            workspaceId,
+                            project: effProj,
+                            task: {
+                              id: updatedTask.id,
+                              version: updatedTask.version,
+                              title: updatedTask.title,
+                            },
+                            actor: {
+                              userId: actorUserId,
+                              actorType: "user",
+                              channel: "system",
+                            },
+                            kind: transitionedToDone
+                              ? "task_completed"
+                              : "status_changed",
+                            emailKind: null,
+                            title: transitionedToDone
+                              ? `Completed: ${updatedTask.title}`
+                              : `Status changed: ${updatedTask.title}`,
+                            bodyPreview: changeSetNextStatus?.name ?? "",
+                            sourceEventId: changeSetAppliedEventId,
+                            entryPoint: "system",
+                          });
+                        }
                       }
 
                       await repos.approvalOperations.updateState({
@@ -5019,9 +5130,10 @@ export function createWorkflowApprovalUseCases(
                       updatedAt: nowIso,
                     });
 
+                    const dueChangedEventId = deps.idGenerator.next("evt");
                     await repos.outbox.append({
                       id: deps.idGenerator.next("out"),
-                      eventId: deps.idGenerator.next("evt"),
+                      eventId: dueChangedEventId,
                       schemaVersion: 1,
                       workspaceId,
                       projectId: resolved.project.id,
@@ -5061,6 +5173,30 @@ export function createWorkflowApprovalUseCases(
                       },
                       occurredAt: nowIso,
                     });
+
+                    if (updatedTask.dueOn !== task.dueOn) {
+                      await notifyTaskFollowersInTx(repos, deps, {
+                        workspaceId,
+                        project: resolved.project,
+                        task: {
+                          id: updatedTask.id,
+                          version: updatedTask.version,
+                          title: updatedTask.title,
+                          dueOn: updatedTask.dueOn,
+                        },
+                        actor: {
+                          userId: actorUserId,
+                          actorType: "user",
+                          channel: "system",
+                        },
+                        kind: "due_changed",
+                        emailKind: null,
+                        title: `Due date changed: ${updatedTask.title}`,
+                        bodyPreview: updatedTask.dueOn ?? "",
+                        sourceEventId: dueChangedEventId,
+                        entryPoint: "system",
+                      });
+                    }
 
                     return saveOutcome({
                       status: "succeeded",

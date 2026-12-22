@@ -164,4 +164,102 @@ describe("TaskPaneFollowersSection", () => {
       expect(followBtn().getAttribute("aria-pressed")).toBe("true"),
     );
   });
+
+  it("keeps the follow toggle disabled and shows retry on initial load failure", async () => {
+    const i18n = createI18n();
+    let attempt = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/followers")) {
+          attempt += 1;
+          if (attempt === 1) {
+            return jsonResponse({ error: { messageKey: "error.generic" } }, 503);
+          }
+          return jsonResponse({
+            contractVersion: CONTRACT_VERSION,
+            isFollowing: true,
+            followers: [
+              {
+                userId,
+                displayName: "Alice",
+                email: "alice@example.com",
+                source: "manual",
+                createdAt: "2026-12-22T00:00:00.000Z",
+              },
+            ],
+          });
+        }
+        return jsonResponse({});
+      }),
+    );
+
+    const root = document.createElement("div");
+    const container = document.createElement("div");
+    container.setAttribute("data-task-pane-followers", "");
+    root.append(container);
+    document.body.append(root);
+
+    const host: TaskPaneSectionHost = {
+      element: root,
+      opts: {
+        taskId,
+        project,
+        projects: [project],
+        i18n,
+        canWrite: true,
+        currentUserId: userId,
+        workspaceId: wsId,
+        onClose: vi.fn(),
+        onTaskSaved: vi.fn(),
+        onTaskDeleted: vi.fn(),
+        onOpenTask: vi.fn(),
+        onCopyCreated: vi.fn(),
+        onSubtaskCreated: vi.fn(),
+      },
+      t: (key, params) => i18n.t(key as never, params),
+      getProject: () => project,
+      getState: () => ({
+        task,
+        baseVersion: 1,
+        isDirty: false,
+        remoteUpdate: false,
+        deleted: false,
+        conflictCurrentVersion: null,
+      }),
+      canWrite: () => true,
+      isDeleted: () => false,
+      isDestroyed: () => false,
+      isDraftDirty: () => false,
+      isSaving: () => false,
+      setError: vi.fn(),
+      setNotice: vi.fn(),
+      renderBanners: vi.fn(),
+      refreshTimeline: vi.fn(),
+      syncFromServer: vi.fn(async () => {}),
+    };
+
+    const section = new TaskPaneFollowersSection(host);
+    onTestFinished(() => section.destroy());
+    await section.load();
+
+    const followBtn = () =>
+      root.querySelector<HTMLButtonElement>("[data-task-pane-follow-toggle]")!;
+    const retryBtn = () =>
+      root.querySelector<HTMLButtonElement>("[data-task-pane-followers-retry]")!;
+
+    expect(followBtn().disabled).toBe(true);
+    expect(root.querySelector("[data-task-pane-followers-error]")).toBeTruthy();
+    expect(retryBtn()).toBeTruthy();
+    expect(root.textContent).not.toContain(i18n.t("taskPane.followersEmpty"));
+
+    retryBtn().click();
+    await vi.waitFor(() => {
+      expect(root.querySelector("[data-task-pane-followers-error]")).toBeNull();
+      expect(root.querySelector("[data-task-pane-follower-chip]")).toBeTruthy();
+    });
+    expect(followBtn().disabled).toBe(false);
+    expect(followBtn().getAttribute("aria-pressed")).toBe("true");
+  });
 });

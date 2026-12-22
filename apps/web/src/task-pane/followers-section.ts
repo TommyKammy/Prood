@@ -15,6 +15,8 @@ export class TaskPaneFollowersSection {
   private followers: TaskFollowerDto[] = [];
   private isFollowing = false;
   private loaded = false;
+  private loading = false;
+  private loadError = "";
   private busy = false;
   private pickerOpen = false;
   private members: ProjectMemberDto[] = [];
@@ -82,6 +84,7 @@ export class TaskPaneFollowersSection {
 
   resetForProjectChange(): void {
     this.members = [];
+    this.loadError = "";
     this.pickerOpen = false;
     this.membersLoading = false;
     this.membersSeq += 1;
@@ -117,6 +120,7 @@ export class TaskPaneFollowersSection {
       "data-task-pane-follower-add",
       "data-task-pane-follower-select",
       "data-task-pane-follower-remove",
+      "data-task-pane-followers-retry",
     ];
     for (const attr of attrs) {
       const val = active.getAttribute(attr);
@@ -133,6 +137,8 @@ export class TaskPaneFollowersSection {
     if (!this.host.getState()) return;
     const seq = ++this.loadSeq;
     const mutAtStart = this.mutationSeq;
+    this.loading = true;
+    this.render();
     const wsId =
       this.host.opts.workspaceId ?? this.host.getProject().workspaceId;
     const res = await listTaskFollowers(this.host.opts.taskId, wsId);
@@ -144,13 +150,16 @@ export class TaskPaneFollowersSection {
     ) {
       return;
     }
-    this.loaded = true;
+    this.loading = false;
     if (res.ok && Array.isArray(res.data?.followers)) {
+      this.loaded = true;
+      this.loadError = "";
       this.followers = res.data.followers;
       this.isFollowing = Boolean(res.data.isFollowing);
-    } else if (!this.loaded) {
-      this.followers = [];
-      this.isFollowing = false;
+    } else {
+      // Leave `this.loaded` unchanged so an initial load failure never enables
+      // the follow toggle with a stale default `isFollowing = false`.
+      this.loadError = this.host.t("error.generic");
     }
     this.render();
   }
@@ -433,7 +442,7 @@ export class TaskPaneFollowersSection {
         { cls: "prood-pane-followers-list" },
         ...(chips.length > 0
           ? chips
-          : this.loaded
+          : this.loaded && !this.loadError
             ? [
                 el("span", {
                   cls: "prood-count",
@@ -441,6 +450,23 @@ export class TaskPaneFollowersSection {
                 }),
               ]
             : []),
+        ...(this.loadError
+          ? [
+              el("span", {
+                cls: "prood-count prood-error-text",
+                attrs: { "data-task-pane-followers-error": true },
+                text: this.loadError,
+              }),
+              el("button", {
+                type: "button",
+                cls: "prood-btn-secondary prood-btn-compact",
+                disabled: this.loading,
+                attrs: { "data-task-pane-followers-retry": true },
+                text: t("workbench.retry"),
+                on: { click: () => void this.load() },
+              }),
+            ]
+          : []),
       ),
       ...(picker ? [picker] : []),
     );

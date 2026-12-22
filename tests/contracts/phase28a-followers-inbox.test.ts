@@ -1268,4 +1268,96 @@ describe(`Phase 28 PR-A: Followers, Inbox Kinds, Filtering & Due-Soon (${targetD
       ).toBe(true);
     }
   });
+
+  it("notifies active followers when an approved due-date change is applied", async () => {
+    const h = await setupHarness();
+    const admin = await h.seedUser("wf-due-admin@example.com", "Admin");
+    const approver = await h.seedUser("wf-due-approver@example.com", "Approver");
+    const follower = await h.seedUser("wf-due-follower@example.com", "Follower");
+    const wsId = await h.seedWorkspace("p28a-wf-due-change", admin, [
+      { userId: approver, role: "member" },
+      { userId: follower, role: "member" },
+    ]);
+    const proj = await h.work.createProject(humanActor(admin), wsId, {
+      name: "WF Due Proj",
+      visibility: "workspace",
+    });
+    expect(proj.ok).toBe(true);
+    if (!proj.ok) return;
+
+    const wf = createWorkflowApprovalUseCases({
+      uow: h.db.uow,
+      idGenerator: h.idGenerator,
+      clock: h.clock,
+      authzEvaluator: h.authzEvaluator,
+    });
+    await wf.upsertPolicy({
+      workspaceId: wsId,
+      policyId: "due_change",
+      revision: 1,
+      mode: "single",
+      approvalMs: 86_400_000,
+      approvers: [approver],
+    });
+
+    const created = await h.work.createTask(humanActor(admin), proj.data.project.id, {
+      title: "Approved deadline task",
+      dueOn: "2026-12-25",
+    });
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+
+    const followed = await h.work.setMyTaskFollow(
+      humanActor(follower),
+      created.data.task.id,
+      { following: true },
+      { workspaceId: wsId },
+    );
+    expect(followed.ok).toBe(true);
+
+    const req = await wf.requestDueChange(
+      humanActor(admin),
+      created.data.task.id,
+      { requestedDueOn: "2026-12-30", reason: "Reschedule" },
+      { workspaceId: wsId },
+    );
+    expect(req.ok).toBe(true);
+    if (!req.ok || !req.data.request.approvalRequestId) return;
+
+    const answered = await wf.answerPendingApprovalRequest(
+      humanActor(approver),
+      wsId,
+      req.data.request.approvalRequestId,
+      { answer: "approve" },
+    );
+    expect(answered.ok).toBe(true);
+
+    // If approval did not auto-apply, execute the operation explicitly.
+    const afterAnswer = await h.work.getTask(humanActor(admin), created.data.task.id);
+    if (afterAnswer.ok && afterAnswer.data.task.dueOn !== "2026-12-30") {
+      await wf.executeOperation({
+        tenantId: wsId,
+        actor: approver,
+        operationId: req.data.request.operationId,
+        commandId: "cmd_due_change_test_1",
+        expectedRecordVersion: afterAnswer.data.task.version,
+      });
+    }
+
+    const updated = await h.work.getTask(humanActor(admin), created.data.task.id);
+    expect(updated.ok).toBe(true);
+    if (updated.ok) {
+      expect(updated.data.task.dueOn).toBe("2026-12-30");
+    }
+
+    const followerInbox = await h.work.listInbox(humanActor(follower), wsId);
+    expect(followerInbox.ok).toBe(true);
+    if (followerInbox.ok) {
+      const dueItems = followerInbox.data.items.filter(
+        (i) => i.taskId === created.data.task.id && i.kind === "due_changed",
+      );
+      expect(dueItems).toHaveLength(1);
+      expect(dueItems[0]!.bodyPreview).toBe("2026-12-30");
+    }
+  });
 });
