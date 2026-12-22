@@ -391,7 +391,7 @@ describe("collaboration workbench feature", () => {
     expect(controller.element.getAttribute("data-workbench-asof")).toBe("2026-12-02");
     expect(controller.element.textContent).toContain("Overdue");
     expect(controller.element.textContent).toContain("Today");
-    expect(controller.element.textContent).toContain("Upcoming");
+    expect(controller.element.textContent).toContain("Later");
     expect(controller.element.textContent).toContain("No due date");
     controller.destroy();
   });

@@ -133,3 +133,114 @@
   [data-workbench-view="home"] .prood-workbench-head { gap: 0.35rem; }
   .prood-home-column .prood-workbench-project-row .prood-badge { display: none; }
 }
+
+.prood-home-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.7rem 0.85rem;
+  border: 1px solid var(--prood-border);
+  border-radius: var(--prood-radius-lg);
+  background: var(--prood-surface);
+}
+
+.prood-home-composer-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(8rem, 13rem) 9.5rem auto;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.prood-home-composer-msg {
+  margin: 0;
+  font-size: 0.8rem;
+}
+
+.prood-home-agenda-badge {
+  flex: none;
+  padding: 0.14rem 0.45rem;
+  border-radius: var(--prood-radius-pill, 999px);
+  font-size: 0.72rem;
+  font-weight: 600;
+  white-space: nowrap;
+  background: var(--prood-surface-subtle);
+  color: var(--prood-fg-muted, var(--prood-muted));
+}
+
+.prood-home-agenda-badge.is-approval_due {
+  background: var(--prood-warning-bg);
+  color: var(--prood-warning);
+}
+
+.prood-home-agenda-badge.is-task_due {
+  background: var(--prood-accent-tint);
+  color: var(--prood-accent-tint-fg);
+}
+
+.prood-home-waiting-assignee {
+  flex: none;
+  max-width: 10rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prood-home-date.is-overdue,
+.prood-home-project-overdue {
+  color: var(--prood-danger);
+  font-weight: 600;
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+
+.prood-home-waiting-more {
+  margin: 0.35rem 0.35rem 0;
+  font-size: 0.76rem;
+}
+
+.prood-home-project-progress-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex: none;
+  margin-inline-start: auto;
+}
+
+.prood-home-project-progress {
+  width: 4.5rem;
+  height: 0.45rem;
+  accent-color: var(--prood-accent);
+}
+
+.prood-home-project-progress-label {
+  font-size: 0.72rem;
+  color: var(--prood-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+@container home (max-width: 42rem) {
+  .prood-home-composer-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .prood-home-composer-title {
+    grid-column: 1 / -1;
+  }
+  .prood-home-project-progress {
+    width: 3rem;
+  }
+}
+
+@container home (max-width: 39rem) {
+  .prood-home-column .prood-workbench-project-row {
+    flex-wrap: wrap;
+    row-gap: 0.3rem;
+  }
+  .prood-home-column .prood-workbench-project-row .prood-workbench-task-title {
+    flex: 1 1 60%;
+  }
+  .prood-home-project-progress-wrap {
+    flex-basis: 100%;
+    margin-inline-start: 0;
+  }
+}

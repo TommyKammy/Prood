@@ -107,7 +107,7 @@ test("migrates saved searches once, syncs Home and exposes stale edits", async (
     await login(other, server.baseURL);
     await other.goto(url + "&view=home");
     await expect(other.locator("[data-widget=search] button")).toHaveText(["Legacy"]);
-    await expect(other.locator("[data-widget]").nth(3)).toHaveAttribute("data-widget", "search");
+    await expect(other.locator("[data-widget]").nth(5)).toHaveAttribute("data-widget", "search");
     await other.click("[data-widget=search] button");
     await expect(other.locator("[data-search-input]")).toHaveValue("Launch");
     await other.keyboard.press("Escape");

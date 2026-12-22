@@ -86,6 +86,7 @@ export interface TaskApprovalDto {
   decidedBy: UserId | null;
   decidedByDisplayName?: string | null;
   decidedAt: string | null;
+  dueAt?: string | null;
   version: number;
   createdAt: string;
   updatedAt: string;
@@ -274,6 +275,27 @@ export interface MyTasksResponse {
   priorities?: Record<string, PersonalTaskPriority>;
 }
 
+export type HomeAgendaItemKind = "task_start" | "task_due" | "approval_due";
+
+export interface HomeAgendaItemDto {
+  kind: HomeAgendaItemKind;
+  id: string;
+  taskId: TaskPublicId;
+  projectId: ProjectId;
+  title: string;
+  date: string;
+  dueAt?: string | null;
+  approvalId?: TaskApprovalId;
+}
+
+export interface HomeProjectProgressDto {
+  projectId: ProjectId;
+  totalTasks: number;
+  completedTasks: number;
+  overdueTasks: number;
+  completionPercent: number;
+}
+
 /**
  * Workspace home summary for the collaboration workbench. This contract is
  * deliberately scoped to tasks/approvals/inbox only; it contains no portfolio,
@@ -287,6 +309,10 @@ export interface HomeSummaryResponse {
   myCompletedThisWeek?: number;
   myTasksDueSoon: TaskDto[];
   myOverdueTasks: TaskDto[];
+  todayAgenda?: HomeAgendaItemDto[];
+  myDelegatedTasks?: TaskDto[];
+  myDelegatedCount?: number;
+  projectProgress?: HomeProjectProgressDto[];
   pendingApprovalsForMe: TaskApprovalDto[];
   myRequestedApprovals: TaskApprovalDto[];
   unreadInboxCount: number;

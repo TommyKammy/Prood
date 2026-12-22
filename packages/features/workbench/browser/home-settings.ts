@@ -2,7 +2,7 @@ import type { WorkbenchViewOptions } from "./index.js";
 import { personalIds } from "./personal.js";
 import { el } from "./shared.js";
 
-const defaults = ["metrics", "tasks", "projects", "approvals"];
+const defaults = ["metrics", "agenda", "tasks", "waiting", "projects", "approvals"];
 const widgets = [...defaults, "search", "saved", "load", "completedWeek"];
 
 export function homeSettings(opts: WorkbenchViewOptions, open: boolean, toggle: (value: boolean) => void,

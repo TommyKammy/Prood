@@ -1,5 +1,6 @@
 import { homeSettings } from "./home-settings.js";
 import {
+  canWriteProjectTasks,
   DIRECTED_INBOX_KINDS,
   FOLLOWING_INBOX_KINDS,
   formatDateInTimezone,
@@ -24,6 +25,8 @@ import type {
   ApprovalRequestDetailResponse,
   ApprovalUnanswerableReason,
   ChangeSetTaskDiffDto,
+  HomeAgendaItemDto,
+  HomeProjectProgressDto,
   HomeSummaryResponse,
   InboxItemDto,
   InboxItemResponse,
@@ -42,6 +45,7 @@ import type {
   TaskApprovalDto,
   TaskApprovalStatus,
   TaskDto,
+  TaskResponse,
   TrashItemDto,
   TrashListResponse,
   WorkspaceMemberDto,
@@ -294,6 +298,8 @@ class WorkbenchController implements WorkbenchViewController {
       this.reassignToUserId = "";
       this.reassignReason = "";
       this.pendingFocus = null;
+      this.composerState = null;
+      this.composerBusy = false;
       void this.load();
       return;
     }
@@ -364,6 +370,8 @@ class WorkbenchController implements WorkbenchViewController {
     this.inboxPrefsOpen = false;
     this.syncInboxPrefsDismissListeners();
     this.myTasks.destroy();
+    this.composerState = null;
+    this.composerBusy = false;
     this.seq += 1;
     if (typeof window !== "undefined") {
       window.clearInterval(this.dayCheck);
@@ -382,6 +390,22 @@ class WorkbenchController implements WorkbenchViewController {
   }
 
   private customizing = false;
+  private composerBusy = false;
+  private composerState: {
+    workspaceId: WorkspaceId;
+    form: HTMLFormElement;
+    titleInput: HTMLInputElement;
+    projectSelect: HTMLSelectElement;
+    dueInput: HTMLInputElement;
+    submitBtn: HTMLButtonElement;
+    errEl: HTMLParagraphElement;
+    statusEl: HTMLParagraphElement;
+    projectSignature: string;
+    dueTouched: boolean;
+    lastAsOfDate: string;
+    idempotencyKey: string | null;
+    idempotencySignature: string | null;
+  } | null = null;
   private homeExtras() {
     const widgets = personalIds(this.opts, "home").read();
     return ["load", "saved"].filter(id => widgets.includes(id)).join(",");
@@ -601,6 +625,10 @@ class WorkbenchController implements WorkbenchViewController {
       "data-inbox-archive",
       "data-inbox-restore",
       "data-inbox-open",
+      "data-home-composer-title",
+      "data-home-composer-project",
+      "data-home-composer-due",
+      "data-home-composer-submit",
       "data-inbox-filter",
       "data-inbox-category",
       "data-inbox-prefs-toggle",
@@ -804,7 +832,9 @@ class WorkbenchController implements WorkbenchViewController {
     if (data.mode === "home") {
       return [this.opts.investmentQueue ?? null, ...this.renderHome(data.home)];
     }
-    if (data.mode === "my-tasks") return this.myTasks.render(this.opts, data.myTasks);
+    if (data.mode === "my-tasks") {
+      return this.myTasks.render(this.opts, data.myTasks);
+    }
     if (data.mode === "inbox") {
       const rows = this.renderInbox(data);
       if (this.inboxFilter === "all" || this.inboxFilter === "approvals") {
@@ -820,6 +850,7 @@ class WorkbenchController implements WorkbenchViewController {
     children: Array<Node | null>,
     emptyText: string,
     extraCls?: string,
+    countOverride?: number,
   ): HTMLElement {
     const present = children.filter((child): child is Node => child !== null);
     const isEmpty = present.length === 0;
@@ -839,7 +870,7 @@ class WorkbenchController implements WorkbenchViewController {
         el("h2", { cls: "prood-view-subtitle", text: title }),
         el("span", {
           cls: "prood-section-count",
-          text: String(present.length),
+          text: String(countOverride ?? present.length),
         }),
       ),
       el(
@@ -943,6 +974,292 @@ class WorkbenchController implements WorkbenchViewController {
     );
   }
 
+  private formatAgendaTime(iso: string | null | undefined, timezone: string): string {
+    if (!iso) return "";
+    try {
+      const date = new Date(iso);
+      if (Number.isNaN(date.getTime())) return "";
+      return new Intl.DateTimeFormat(this.opts.locale, {
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+        timeZone: timezone,
+      }).format(date);
+    } catch {
+      return "";
+    }
+  }
+
+  private renderHomeComposer(
+    home: HomeSummaryResponse,
+    writableProjects: ProjectDto[],
+  ): HTMLElement | null {
+    if (!this.opts.onCreateTask || writableProjects.length === 0) return null;
+    const { t } = this.opts;
+    const workspaceId = home.workspaceId;
+    const projectSignature = writableProjects
+      .map(p => `${p.id}:${p.name}`)
+      .join("\u0000");
+
+    if (!this.composerState || this.composerState.workspaceId !== workspaceId) {
+      const titleInput = el("input", {
+        type: "text",
+        cls: "prood-input prood-home-composer-title",
+        attrs: {
+          "data-home-composer-title": true,
+          placeholder: t("workbench.home.composerPlaceholder"),
+          "aria-label": t("workbench.home.composerPlaceholder"),
+          maxlength: "500",
+        },
+      }) as HTMLInputElement;
+      const projectSelect = el("select", {
+        cls: "prood-input prood-home-composer-project",
+        attrs: {
+          "data-home-composer-project": true,
+          "aria-label": t("workbench.home.composerProject"),
+        },
+      }) as HTMLSelectElement;
+      const dueInput = el("input", {
+        type: "date",
+        cls: "prood-input prood-home-composer-due",
+        attrs: {
+          "data-home-composer-due": true,
+          "aria-label": t("workbench.home.composerDue"),
+        },
+      }) as HTMLInputElement;
+      dueInput.value = home.asOfDate;
+      const submitBtn = el("button", {
+        type: "submit",
+        cls: "prood-btn-primary prood-btn-compact prood-home-composer-submit",
+        text: t("workbench.home.composerAdd"),
+        attrs: { "data-home-composer-submit": true },
+      }) as HTMLButtonElement;
+      const errEl = el("p", {
+        cls: "prood-auth-feedback prood-home-composer-msg",
+        attrs: { role: "alert", hidden: true },
+      }) as HTMLParagraphElement;
+      const statusEl = el("p", {
+        cls: "prood-notice prood-home-composer-msg",
+        attrs: { role: "status", "data-home-composer-status": true, hidden: true },
+      }) as HTMLParagraphElement;
+
+      let composing = false;
+      const form = el(
+        "form",
+        {
+          cls: "prood-home-composer",
+          attrs: { "data-home-composer": true },
+        },
+        el("div", { cls: "prood-home-composer-row" }, titleInput, projectSelect, dueInput, submitBtn),
+        errEl,
+        statusEl,
+      ) as HTMLFormElement;
+
+      const state = {
+        workspaceId,
+        form,
+        titleInput,
+        projectSelect,
+        dueInput,
+        submitBtn,
+        errEl,
+        statusEl,
+        projectSignature: "",
+        dueTouched: false,
+        lastAsOfDate: home.asOfDate,
+        idempotencyKey: null as string | null,
+        idempotencySignature: null as string | null,
+      };
+
+      const syncDisabled = (busy: boolean) => {
+        titleInput.disabled = busy;
+        projectSelect.disabled = busy;
+        dueInput.disabled = busy;
+        submitBtn.disabled = busy;
+      };
+
+      form.addEventListener("compositionstart", () => { composing = true; });
+      form.addEventListener("compositionend", () => { composing = false; });
+      form.addEventListener("keydown", (ev: KeyboardEvent) => {
+        // Keep typing inside the composer isolated from global single-key workspace shortcuts.
+        ev.stopPropagation();
+        if (composing || ev.isComposing || ev.keyCode === 229) {
+          if (ev.key === "Enter") ev.preventDefault();
+        }
+      });
+      const markDueTouched = () => {
+        state.dueTouched = true;
+      };
+      dueInput.addEventListener("input", markDueTouched);
+      dueInput.addEventListener("change", markDueTouched);
+
+      form.addEventListener("submit", (ev: Event) => {
+        ev.preventDefault();
+        if (composing || this.composerBusy) return;
+        const title = titleInput.value.trim();
+        const projectId = projectSelect.value;
+        const dueOn = dueInput.value || null;
+        if (!title || !projectId) return;
+        const signature = JSON.stringify([projectId, title, dueOn, this.opts.userId ?? null]);
+        if (state.idempotencySignature !== signature || !state.idempotencyKey) {
+          state.idempotencyKey =
+            typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+              ? crypto.randomUUID()
+              : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+          state.idempotencySignature = signature;
+        }
+        const reqKey = state.idempotencyKey;
+        this.composerBusy = true;
+        syncDisabled(true);
+        errEl.hidden = true;
+        statusEl.hidden = true;
+        void (async () => {
+          const res = await request<TaskResponse>(
+            `/api/v1/projects/${encodeURIComponent(projectId)}/tasks`,
+            "POST",
+            {
+              title,
+              dueOn,
+              idempotencyKey: reqKey,
+              ...(this.opts.userId ? { assigneeId: this.opts.userId } : {}),
+            },
+          );
+          if (
+            this.destroyed ||
+            this.opts.workspaceId !== workspaceId ||
+            this.composerState !== state
+          ) {
+            return;
+          }
+          this.composerBusy = false;
+          syncDisabled(false);
+          if (!res.ok) {
+            errEl.textContent = this.alertMessage(res);
+            errEl.hidden = false;
+            return;
+          }
+          state.idempotencyKey = null;
+          state.idempotencySignature = null;
+          state.dueTouched = false;
+          titleInput.value = "";
+          statusEl.textContent = this.opts.t("workbench.home.composerCreated", { title });
+          statusEl.hidden = false;
+          titleInput.focus();
+          void this.load(true);
+        })();
+      });
+
+      this.composerState = state;
+    }
+
+    const st = this.composerState;
+    if (st.projectSignature !== projectSignature) {
+      const prev = st.projectSelect.value;
+      st.projectSelect.replaceChildren(
+        ...writableProjects.map(p => el("option", { text: p.name, attrs: { value: p.id } })),
+      );
+      st.projectSelect.value = writableProjects.some(p => p.id === prev)
+        ? prev
+        : writableProjects[0]!.id;
+      st.projectSignature = projectSignature;
+    }
+    if (!st.dueTouched && st.lastAsOfDate !== home.asOfDate) {
+      st.dueInput.value = home.asOfDate;
+      st.lastAsOfDate = home.asOfDate;
+    }
+    st.titleInput.disabled = this.composerBusy;
+    st.projectSelect.disabled = this.composerBusy;
+    st.dueInput.disabled = this.composerBusy;
+    st.submitBtn.disabled = this.composerBusy;
+    return st.form;
+  }
+
+  private renderHomeAgendaCard(
+    home: HomeSummaryResponse,
+    projects: Map<ProjectId, ProjectDto>,
+    showEmpty: boolean,
+  ): HTMLElement | null {
+    const { t } = this.opts;
+    const agenda: HomeAgendaItemDto[] = home.todayAgenda ?? [];
+    if (!agenda.length && !showEmpty) return null;
+    const rows = agenda.map(item => {
+      const kindLabel = item.kind === "approval_due"
+        ? t("workbench.home.agendaApprovalDue")
+        : item.kind === "task_start"
+          ? t("workbench.home.agendaStart")
+          : t("workbench.home.agendaDue");
+      const timeText = item.kind === "approval_due"
+        ? this.formatAgendaTime(item.dueAt, home.timezone)
+        : "";
+      const projectName = projects.get(item.projectId)?.name;
+      const ariaParts = [
+        timeText ? `${kindLabel} ${timeText}` : kindLabel,
+        item.title,
+        projectName ?? "",
+      ].filter(Boolean);
+      return el("button", {
+        type: "button",
+        cls: "prood-workbench-task prood-home-agenda-row",
+        attrs: {
+          "data-home-agenda-item": item.id,
+          "data-agenda-kind": item.kind,
+          "aria-label": ariaParts.join(" · "),
+        },
+        on: { click: () => this.opts.onOpenTask(item.taskId) },
+      },
+        el("span", { cls: `prood-home-agenda-badge is-${item.kind}`, text: timeText ? `${kindLabel} ${timeText}` : kindLabel }),
+        el("span", { cls: "prood-workbench-task-title", text: item.title }),
+        projectName ? el("span", { cls: "prood-home-project-name", text: projectName }) : null,
+      );
+    });
+    const card = this.section(t("workbench.home.agenda"), rows, showEmpty ? t("home.empty") : "", "prood-home-agenda");
+    card.dataset.homeAgenda = "";
+    return card;
+  }
+
+  private renderHomeWaitingCard(
+    home: HomeSummaryResponse,
+    projects: Map<ProjectId, ProjectDto>,
+    showEmpty: boolean,
+  ): HTMLElement | null {
+    const { t } = this.opts;
+    const waiting = home.myDelegatedTasks ?? [];
+    const total = home.myDelegatedCount ?? waiting.length;
+    if (!waiting.length && !showEmpty) return null;
+    const rows: Array<Node | null> = waiting.map(task => {
+      const overdue = Boolean(task.dueOn && task.dueOn < home.asOfDate);
+      const assigneeName = task.assigneeDisplayName ?? task.assigneeId ?? "";
+      const projectName = projects.get(task.effectiveProjectId)?.name;
+      return el("button", {
+        type: "button",
+        cls: "prood-workbench-task prood-home-waiting-row",
+        attrs: {
+          "data-home-waiting-task": task.id,
+          "aria-label": t("workbench.openTask", { title: task.title }),
+        },
+        on: { click: () => this.opts.onOpenTask(task.id) },
+      },
+        el("span", { cls: "prood-workbench-task-title", text: task.title }),
+        assigneeName ? el("span", { cls: "prood-badge prood-home-waiting-assignee", text: t("workbench.home.waitingAssignee", { name: assigneeName }) }) : null,
+        projectName ? el("span", { cls: "prood-home-project-name", text: projectName }) : null,
+        task.dueOn ? el("time", {
+          cls: "prood-home-date" + (overdue ? " is-overdue" : ""),
+          attrs: { datetime: task.dueOn },
+          text: task.dueOn,
+        }) : null,
+      );
+    });
+    if (total > waiting.length) {
+      rows.push(el("p", {
+        cls: "prood-count prood-home-waiting-more",
+        text: t("workbench.home.waitingMore", { count: total - waiting.length }),
+      }));
+    }
+    const card = this.section(t("workbench.home.waiting"), rows, showEmpty ? t("home.empty") : "", "prood-home-waiting", total);
+    card.dataset.homeWaiting = "";
+    return card;
+  }
+
   private renderHome(home: HomeSummaryResponse): Array<Node | null> {
     const { t } = this.opts;
     // Use the workspace date supplied by the server, never the browser's local day.
@@ -957,6 +1274,12 @@ class WorkbenchController implements WorkbenchViewController {
       .map(id => projects.get(id))
       .filter((p): p is ProjectDto => p !== undefined);
     const shownProjects = favorites.length ? favorites : [...projects.values()].slice(0, 5);
+    const writableProjects = [...projects.values()].filter(
+      p => canWriteProjectTasks(p.myRole ?? null),
+    );
+    const progressByProject = new Map<ProjectId, HomeProjectProgressDto>(
+      (home.projectProgress ?? []).map(p => [p.projectId, p]),
+    );
     const tasks = (title: string, entries: TaskDto[]) => {
       if (!entries.length) return null;
       const rows = [...entries]
@@ -1044,11 +1367,24 @@ class WorkbenchController implements WorkbenchViewController {
             ),
             el("div", { cls: "prood-workbench-section-body" }, emptyTasks),
           ));
+    const composer = this.renderHomeComposer(home, writableProjects);
+    const agendaCard = this.renderHomeAgendaCard(home, projects, !standard);
+    const waitingCard = this.renderHomeWaitingCard(home, projects, !standard);
     const projectCard = this.section(t(favorites.length ? "workbench.home.favorites" : "workbench.home.projects"),
-      shownProjects.map(project => this.projectRow(project)), t("workbench.home.noProjects"), "prood-home-projects");
+      shownProjects.map(project => this.projectRow(project, progressByProject.get(project.id))), t("workbench.home.noProjects"), "prood-home-projects");
     const requested = approvals(t("workbench.home.myRequests"), home.myRequestedApprovals);
-    if (standard) return [settings, this.opts.pinnedPortfolio ?? null, metrics, el("div", { cls: "prood-home-content" }, mine,
-      el("div", { cls: "prood-home-column", attrs: { "data-home-overview": true } }, projectCard, pending, requested))];
+    if (standard) {
+      return [
+        settings,
+        this.opts.pinnedPortfolio ?? null,
+        metrics,
+        composer,
+        el("div", { cls: "prood-home-content" },
+          el("div", { cls: "prood-home-column" }, agendaCard, mine),
+          el("div", { cls: "prood-home-column", attrs: { "data-home-overview": true } },
+            projectCard, waitingCard, pending, requested)),
+      ];
+    }
 
     const data = this.data?.mode === "home" ? this.data : null;
     const bookmarks = new Set(personalIds(this.opts, "inbox-saved").read());
@@ -1060,6 +1396,8 @@ class WorkbenchController implements WorkbenchViewController {
     const cards: Record<string, Node | null> = {
       metrics: this.showApprovalRows || !pending ? metrics : el("div", {}, metrics,
         el("details", { attrs: { "data-approval-preview": true } }, el("summary", { text: pendingTitle }), pending)),
+      agenda: agendaCard,
+      waiting: waitingCard,
       projects: projectCard,
       tasks: mine ?? this.section(t("home.widget.tasks"), [], t("home.empty")),
       approvals: pending || requested ? el("div", { cls: "prood-home-column" }, pending, requested)
@@ -1075,7 +1413,7 @@ class WorkbenchController implements WorkbenchViewController {
       el("span", { text: "›", attrs: { "aria-hidden": "true" } })),
       load: shortcut(t("home.widget.load"), () => this.opts.onWorkload?.(), data?.load),
     };
-    return [settings, this.opts.pinnedPortfolio ?? null, ...order.map(id => el("div", { cls: "prood-home-widget", attrs: { "data-widget": id } }, cards[id]))];
+    return [settings, this.opts.pinnedPortfolio ?? null, composer, ...order.map(id => el("div", { cls: "prood-home-widget", attrs: { "data-widget": id } }, cards[id]))];
   }
 
   private approvalCard(approval: TaskApprovalDto): HTMLElement {
@@ -1127,7 +1465,41 @@ class WorkbenchController implements WorkbenchViewController {
     );
   }
 
-  private projectRow(project: ProjectDto): HTMLElement {
+  private projectRow(
+    project: ProjectDto,
+    progress?: HomeProjectProgressDto,
+  ): HTMLElement {
+    const { t } = this.opts;
+    const progressNode = progress
+      ? el("span", {
+          cls: "prood-home-project-progress-wrap",
+          attrs: { "data-project-progress": project.id },
+        },
+          el("progress", {
+            cls: "prood-home-project-progress",
+            attrs: {
+              max: "100",
+              value: String(progress.completionPercent),
+              "aria-label": t("workbench.home.projectProgress", {
+                name: project.name,
+                completed: progress.completedTasks,
+                total: progress.totalTasks,
+                percent: progress.completionPercent,
+              }),
+            },
+          }),
+          el("span", {
+            cls: "prood-home-project-progress-label",
+            text: `${progress.completedTasks}/${progress.totalTasks} (${progress.completionPercent}%)`,
+          }),
+          progress.overdueTasks > 0
+            ? el("span", {
+                cls: "prood-home-project-overdue",
+                text: t("workbench.home.projectOverdue", { count: progress.overdueTasks }),
+              })
+            : null,
+        )
+      : null;
     const content: Array<Node | null> = [
       project.color
         ? el("span", {
@@ -1142,6 +1514,7 @@ class WorkbenchController implements WorkbenchViewController {
             attrs: { "aria-hidden": "true" },
           }),
       el("span", { cls: "prood-workbench-task-title", text: project.name }),
+      progressNode,
       project.projectStatus
         ? el("span", {
             cls: "prood-project-status-badge",
@@ -1157,6 +1530,17 @@ class WorkbenchController implements WorkbenchViewController {
         : null,
     ];
     if (this.opts.onOpenProject) {
+      const openLabel = this.opts.t("workbench.openProject", {
+        name: project.name,
+      });
+      const progressLabel = progress
+        ? this.opts.t("workbench.home.projectProgress", {
+            name: project.name,
+            completed: progress.completedTasks,
+            total: progress.totalTasks,
+            percent: progress.completionPercent,
+          })
+        : "";
       return el(
         "button",
         {
@@ -1164,9 +1548,7 @@ class WorkbenchController implements WorkbenchViewController {
           attrs: {
             "data-workbench-project": project.id,
             title: project.name,
-            "aria-label": this.opts.t("workbench.openProject", {
-              name: project.name,
-            }),
+            "aria-label": progressLabel ? `${openLabel} · ${progressLabel}` : openLabel,
           },
           on: { click: () => this.opts.onOpenProject?.(project.id) },
         },
