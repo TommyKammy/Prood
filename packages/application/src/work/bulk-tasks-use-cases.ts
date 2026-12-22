@@ -1446,7 +1446,7 @@ export function createBulkTaskUseCases(
                 }
               }
 
-              if (action === "complete" || action === "setStatus") {
+              if (action === "complete" || action === "setStatus" || action === "reopen") {
                 const completedIdSet = new Set(newlyCompletedTasks.map((t) => t.id));
                 for (const completedTask of newlyCompletedTasks) {
                   await notifyTaskFollowersInTx(repos, deps, {
@@ -1466,7 +1466,7 @@ export function createBulkTaskUseCases(
                     appendOutbox,
                   });
                 }
-                if (action === "setStatus") {
+                if (action === "setStatus" || action === "reopen") {
                   for (const change of automationChanges) {
                     if (completedIdSet.has(change.taskId)) continue;
                     if (change.before.statusId === change.after.statusId) continue;

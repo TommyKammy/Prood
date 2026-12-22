@@ -1465,5 +1465,38 @@ describe(`Phase 28 PR-A: Followers, Inbox Kinds, Filtering & Due-Soon (${targetD
         ),
       ).toBe(true);
     }
+
+    // Bulk reopen from a done status notifies active followers with status_changed
+    const doneSt = proj.data.project.statuses.find((s) => s.category === "done")!;
+    const reopenTask = await h.work.createTask(humanActor(admin), proj.data.project.id, {
+      title: "Bulk reopen target",
+      statusId: doneSt.id,
+    });
+    expect(reopenTask.ok).toBe(true);
+    if (!reopenTask.ok) return;
+    await h.work.setMyTaskFollow(
+      humanActor(follower),
+      reopenTask.data.task.id,
+      { following: true },
+      { workspaceId: wsId },
+    );
+    const bulkReopen = await h.work.bulkEditTasks(
+      humanActor(admin),
+      proj.data.project.id,
+      {
+        action: "reopen",
+        taskIds: [reopenTask.data.task.id],
+      },
+    );
+    expect(bulkReopen.ok).toBe(true);
+    const reopenInbox = await h.work.listInbox(humanActor(follower), wsId);
+    expect(reopenInbox.ok).toBe(true);
+    if (reopenInbox.ok) {
+      expect(
+        reopenInbox.data.items.filter(
+          (i) => i.taskId === reopenTask.data.task.id && i.kind === "status_changed",
+        ),
+      ).toHaveLength(1);
+    }
   });
 });
