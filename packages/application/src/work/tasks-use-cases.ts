@@ -1185,12 +1185,13 @@ export function createTaskUseCases(
       },
     });
 
+    const creatorFollowerUserId = task.createdBy ?? submittedBy ?? actor.userId;
     await autoFollowInTx(repos, {
       taskId: task.id,
       workspaceId: effectiveProject.workspaceId,
-      userId: actor.userId,
+      userId: creatorFollowerUserId,
       source: "creator",
-      addedByUserId: actor.userId,
+      addedByUserId: creatorFollowerUserId,
       nowIso: task.createdAt,
     });
     if (assigneeId) {

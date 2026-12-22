@@ -451,17 +451,21 @@ export async function notifyTaskFollowersInTx(
   params: Omit<
     Parameters<typeof notifyTaskRecipientsInTx>[2],
     "recipientUserIds"
-  >,
+  > & { extraRecipientUserIds?: readonly UserId[] },
 ): Promise<{ createdInboxCount: number; notifiedUserIds: UserId[] }> {
   const followerIds = await repos.taskFollowers.listFollowingUserIdsByTask(
     params.task.id,
   );
-  if (followerIds.length === 0) {
+  const recipients =
+    params.extraRecipientUserIds && params.extraRecipientUserIds.length > 0
+      ? [...followerIds, ...params.extraRecipientUserIds]
+      : followerIds;
+  if (recipients.length === 0) {
     return { createdInboxCount: 0, notifiedUserIds: [] };
   }
   return notifyTaskRecipientsInTx(repos, deps, {
     ...params,
-    recipientUserIds: followerIds,
+    recipientUserIds: recipients,
   });
 }
 

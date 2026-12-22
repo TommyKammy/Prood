@@ -7,6 +7,7 @@ import {
   createSystemIdGenerator,
   createWorkUseCases,
   createWorkflowApprovalUseCases,
+  deliverNext,
 } from "@prood/application";
 import type { DbDriverKind } from "@prood/contracts";
 import type { AuditActorContext, UserId, WorkspaceId } from "@prood/domain";
@@ -1030,5 +1031,241 @@ describe(`Phase 28 PR-A: Followers, Inbox Kinds, Filtering & Due-Soon (${targetD
 
     // Zero AccessKit dual-mode mismatches across all tests
     expect(h.authzEvaluator.getStatus().stats.mismatches).toBe(0);
+  });
+
+  it("preserves comment delivery for assignees with no follower row (while honoring explicit unfollow) and follows submittedBy on request forms", async () => {
+    const h = await setupHarness();
+    const admin = await h.seedUser("codex-admin@example.com", "Admin");
+    const assignee = await h.seedUser("codex-assignee@example.com", "Assignee");
+    const submitter = await h.seedUser("codex-submitter@example.com", "Submitter");
+    const wsId = await h.seedWorkspace("p28a-codex-fixes", admin, [
+      { userId: assignee, role: "member" },
+      { userId: submitter, role: "member" },
+    ]);
+    const proj = await h.work.createProject(humanActor(admin), wsId, {
+      name: "Codex Fix Proj",
+      visibility: "workspace",
+    });
+    expect(proj.ok).toBe(true);
+    if (!proj.ok) return;
+
+    // 1. Assignee with NO task_followers row still receives comment inbox + email
+    const t = await h.work.createTask(humanActor(admin), proj.data.project.id, {
+      title: "Indirect assigned task",
+      assigneeId: assignee,
+    });
+    expect(t.ok).toBe(true);
+    if (!t.ok) return;
+    await h.db.kysely
+      .deleteFrom("task_followers")
+      .where("task_id", "=", t.data.task.id)
+      .where("user_id", "=", assignee)
+      .execute();
+
+    const c1 = await h.work.createTaskComment(
+      humanActor(admin),
+      t.data.task.id,
+      { body: "Comment for indirect assignee" },
+      { workspaceId: wsId },
+    );
+    expect(c1.ok).toBe(true);
+
+    const inbox1 = await h.work.listInbox(humanActor(assignee), wsId, {
+      category: "following",
+    });
+    expect(inbox1.ok).toBe(true);
+    if (inbox1.ok) {
+      expect(
+        inbox1.data.items.filter(
+          (i) => i.taskId === t.data.task.id && i.kind === "comment",
+        ),
+      ).toHaveLength(1);
+    }
+    const commentEmails1 = await h.db.kysely
+      .selectFrom("email_notifications")
+      .select(["id"])
+      .where("task_id", "=", t.data.task.id)
+      .where("recipient_user_id", "=", assignee)
+      .where("kind", "=", "comment")
+      .execute();
+    expect(commentEmails1).toHaveLength(1);
+
+    // Explicitly unfollowing stops subsequent comment notifications/emails
+    await h.work.setMyTaskFollow(
+      humanActor(assignee),
+      t.data.task.id,
+      { following: false },
+      { workspaceId: wsId },
+    );
+    const c2 = await h.work.createTaskComment(
+      humanActor(admin),
+      t.data.task.id,
+      { body: "Second comment after unfollow" },
+      { workspaceId: wsId },
+    );
+    expect(c2.ok).toBe(true);
+    const commentEmails2 = await h.db.kysely
+      .selectFrom("email_notifications")
+      .select(["id"])
+      .where("task_id", "=", t.data.task.id)
+      .where("recipient_user_id", "=", assignee)
+      .where("kind", "=", "comment")
+      .execute();
+    expect(commentEmails2).toHaveLength(1);
+
+    // 2. Internal request form task records submitter (created_by) as creator follower
+    const reqProj = await h.work.createProject(humanActor(admin), wsId, {
+      name: "Request Target",
+      visibility: "workspace",
+    });
+    expect(reqProj.ok).toBe(true);
+    if (!reqProj.ok) return;
+    const savedForm = await h.work.projectPlanning(
+      humanActor(admin),
+      reqProj.data.project.id,
+      {
+        body: {
+          action: "form",
+          name: "Intake",
+          enabled: true,
+          revision: 0,
+          descriptionRequired: false,
+          dueRequired: false,
+        },
+      },
+    );
+    expect(savedForm.ok).toBe(true);
+    if (!savedForm.ok || !savedForm.data.editor?.form) return;
+    const submitted = await h.work.internalRequests(humanActor(submitter), wsId, {
+      body: {
+        token: savedForm.data.editor.form.token,
+        title: "Need laptop",
+        description: "",
+        dueOn: null,
+        key: "req-laptop-1",
+      },
+    });
+    expect(submitted.ok).toBe(true);
+    const reqTaskRows = await h.db.kysely
+      .selectFrom("tasks")
+      .select(["id", "created_by"])
+      .where("project_id", "=", reqProj.data.project.id)
+      .where("title", "=", "Need laptop")
+      .execute();
+    expect(reqTaskRows).toHaveLength(1);
+    expect(reqTaskRows[0]!.created_by).toBe(submitter);
+    const reqFollowers = await h.work.listTaskFollowers(
+      humanActor(submitter),
+      reqTaskRows[0]!.id as never,
+      { workspaceId: wsId },
+    );
+    expect(reqFollowers.ok).toBe(true);
+    if (reqFollowers.ok) {
+      expect(reqFollowers.data.isFollowing).toBe(true);
+      expect(
+        reqFollowers.data.followers.some(
+          (f) => f.userId === submitter && f.source === "creator",
+        ),
+      ).toBe(true);
+      expect(
+        reqFollowers.data.followers.some((f) => f.userId === admin),
+      ).toBe(false);
+    }
+
+    // 3. Automation notify_user & request_approval honor inAppKinds and auto-follow approver
+    await h.work.updateNotificationPreferences(humanActor(assignee), wsId, {
+      inAppKinds: { mention: false, approval_requested: false },
+    });
+    const doneStatus = proj.data.project.statuses.find((s) => s.category === "done")!;
+    const published = await h.work.manageAutomation(
+      humanActor(admin),
+      proj.data.project.id,
+      "codex-inapp-check",
+      {
+        op: "publish",
+        revision: 0,
+        delegate: admin,
+        definition: {
+          when: "manual",
+          apply: true,
+          reversible: true,
+          action: { field: "statusId", value: doneStatus.id },
+          extraActions: [
+            { type: "request_approval", approverUserId: assignee, note: "Auto approve" },
+            { type: "notify_user", recipient: assignee, message: "Ping from automation" },
+          ],
+        },
+      },
+    );
+    expect(published.ok).toBe(true);
+    const autoTask = await h.work.createTask(humanActor(admin), proj.data.project.id, {
+      title: "Automation target",
+    });
+    expect(autoTask.ok).toBe(true);
+    if (!autoTask.ok) return;
+    const manualRun = await h.work.manualAutomation(
+      humanActor(admin),
+      proj.data.project.id,
+      "codex-inapp-check",
+      autoTask.data.task.id,
+    );
+    expect(manualRun.ok).toBe(true);
+    let processedDeliveries = 0;
+    for (let i = 0; i < 6; i++) {
+      const processed = await deliverNext(
+        { uow: h.db.uow, clock: h.clock, idGenerator: h.idGenerator },
+        wsId,
+        async (d) => {
+          const runId = h.idGenerator.next("out");
+          await h.work.executeAutomation(
+            d.organization,
+            d.event,
+            d.rule,
+            runId,
+            d.project,
+            d.revision,
+          );
+          return runId;
+        },
+      );
+      if (!processed) break;
+      processedDeliveries += 1;
+    }
+    expect(processedDeliveries).toBeGreaterThan(0);
+    const outboxEvents = await h.db.uow.run((r) => r.outbox.listByWorkspace(wsId));
+    expect(
+      outboxEvents.some(
+        (ev) =>
+          ev.eventType === "automation.notification.sent" &&
+          ev.payload.recipientUserId === assignee,
+      ),
+    ).toBe(true);
+    expect(
+      outboxEvents.some((ev) => ev.eventType === "task.approval.requested"),
+    ).toBe(true);
+    const assigneeAutoInbox = await h.work.listInbox(humanActor(assignee), wsId);
+    expect(assigneeAutoInbox.ok).toBe(true);
+    if (assigneeAutoInbox.ok) {
+      expect(
+        assigneeAutoInbox.data.items.filter(
+          (i) =>
+            i.taskId === autoTask.data.task.id &&
+            (i.kind === "mention" || i.kind === "approval_requested"),
+        ),
+      ).toHaveLength(0);
+    }
+    const autoFollowers = await h.work.listTaskFollowers(
+      humanActor(assignee),
+      autoTask.data.task.id,
+      { workspaceId: wsId },
+    );
+    expect(autoFollowers.ok).toBe(true);
+    if (autoFollowers.ok) {
+      expect(
+        autoFollowers.data.followers.some(
+          (f) => f.userId === assignee && f.source === "approval",
+        ),
+      ).toBe(true);
+    }
   });
 });

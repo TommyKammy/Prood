@@ -1606,8 +1606,19 @@ export function createCollaborationUseCases(
             );
 
             // Notify active followers of new comments (excluding actor and
-            // users already notified via @mention for this comment).
-            const commentFollowerRes = await notifyTaskFollowersInTx(repos, deps, {
+            // users already notified via @mention). Also preserve comment
+            // delivery for an assignee without an explicit unfollow row.
+            let extraAssigneeRecipients: UserId[] | undefined;
+            if (task.assigneeId) {
+              const assigneeFollow = await repos.taskFollowers.find(
+                task.id,
+                task.assigneeId,
+              );
+              if (assigneeFollow?.state !== "unfollowed") {
+                extraAssigneeRecipients = [task.assigneeId];
+              }
+            }
+            await notifyTaskFollowersInTx(repos, deps, {
               workspaceId: effectiveProject.workspaceId,
               project: effectiveProject,
               task: { id: task.id, version: task.version, title: task.title },
@@ -1615,15 +1626,15 @@ export function createCollaborationUseCases(
               kind: "comment",
               emailKind: "comment",
               excludeUserIds: new Set(mentionedUserIds),
+              ...(extraAssigneeRecipients
+                ? { extraRecipientUserIds: extraAssigneeRecipients }
+                : {}),
               title: `Commented on ${task.title}`,
               bodyPreview: preview(body),
               commentId: comment.id,
               sourceEventId: commentEv.eventId,
               appendOutbox,
             });
-            // Keep existing email delivery contract if assignee is not following
-            // (Wait: if assignee explicitly unfollowed, respect their unfollow).
-            void commentFollowerRes;
 
             return { ok: true, data: response };
           });
@@ -3297,6 +3308,16 @@ export function createCollaborationUseCases(
               })),
             );
 
+            let extraTimelineRecipients: UserId[] | undefined;
+            if (task.assigneeId) {
+              const assigneeFollow = await repos.taskFollowers.find(
+                task.id,
+                task.assigneeId,
+              );
+              if (assigneeFollow?.state !== "unfollowed") {
+                extraTimelineRecipients = [task.assigneeId];
+              }
+            }
             await notifyTaskFollowersInTx(repos, deps, {
               workspaceId: effectiveProject.workspaceId,
               project: effectiveProject,
@@ -3305,6 +3326,9 @@ export function createCollaborationUseCases(
               kind: "comment",
               emailKind: "comment",
               excludeUserIds: new Set(mentionedUserIds),
+              ...(extraTimelineRecipients
+                ? { extraRecipientUserIds: extraTimelineRecipients }
+                : {}),
               title: `Commented on ${task.title}`,
               bodyPreview: preview(normalizedText),
               commentId: comment.id,

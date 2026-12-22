@@ -58,6 +58,7 @@ import {
 } from "../work-helpers.js";
 import type { IssueKeyHelpers } from "./issue-keys-use-cases.js";
 import { enqueueEmailNotificationInTx } from "./notification-use-cases.js";
+import { autoFollowInTx } from "./task-followers-use-cases.js";
 import {
   fail,
   isPlainObject,
@@ -1287,6 +1288,14 @@ export function createScheduleUseCases(
                     },
                   );
                   if (task.assigneeId) {
+                    await autoFollowInTx(repos, {
+                      taskId: task.id,
+                      workspaceId: project.workspaceId,
+                      userId: task.assigneeId,
+                      source: "assignee",
+                      addedByUserId: scheduleActor.userId,
+                      nowIso: task.createdAt,
+                    });
                     await enqueueEmailNotificationInTx(repos, deps, {
                       workspaceId: project.workspaceId,
                       projectId: project.id,
