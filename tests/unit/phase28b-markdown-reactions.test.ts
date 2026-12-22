@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   extractMarkdownImageUrls,
+  extractMentionIdentifiers,
   findMentionSpans,
   isSafeMarkdownHref,
   isValidReactionEmoji,
@@ -138,6 +139,31 @@ describe("Phase 28 PR-B: domain Markdown & reaction helpers", () => {
     expect(findMentionSpans(text)).toEqual([
       { start: 29, end: 35, identifier: "alice" },
       { start: 41, end: 59, identifier: "carol@example.com" },
+    ]);
+    expect(
+      extractMentionIdentifiers(
+        "Email bob@alice.com, **@alice@example.com**, *@bob@example.com*, _@carol_, ~@dave~",
+      ),
+    ).toEqual(["alice@example.com", "bob@example.com", "carol", "dave"]);
+  });
+
+  it("ignores fenced code inside blockquotes while still validating images after the quote closes", () => {
+    const quoted = [
+      "> ```markdown",
+      "> ![example](https://example.com/example.png)",
+      "> ```",
+      "",
+      "> > ~~~",
+      "> > ![nested](https://example.com/nested.png)",
+      "> > ~~~",
+      "",
+      "> ```",
+      "> ![unclosed-quoted](https://example.com/ignored.png)",
+      "",
+      "![real](https://evil.example/real.png)",
+    ].join("\n");
+    expect(extractMarkdownImageUrls(quoted)).toEqual([
+      "https://evil.example/real.png",
     ]);
   });
 

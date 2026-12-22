@@ -199,84 +199,10 @@ function isEmailLocalPart(value: string): boolean {
  * catastrophic backtracking.
  */
 export function extractMentionIdentifiers(body: string): string[] {
-  if (typeof body !== "string" || body.length === 0) {
-    return [];
-  }
-
   const found = new Set<string>();
-  let index = 0;
-
-  while (index < body.length) {
-    const at = body.indexOf("@", index);
-    if (at === -1) {
-      break;
-    }
-    index = at + 1;
-
-    // A mention must start a token: skip bare email addresses such as
-    // `alice@example.com` where `@` is preceded by local-part characters.
-    if (at > 0 && EMAIL_LOCAL_CHARS.has(body[at - 1]!)) {
-      continue;
-    }
-
-    const tokenStart = at + 1;
-    let cursor = tokenStart;
-    while (
-      cursor < body.length &&
-      cursor - tokenStart < MAX_EMAIL_LOCAL_LENGTH &&
-      EMAIL_LOCAL_CHARS.has(body[cursor]!)
-    ) {
-      cursor += 1;
-    }
-
-    if (
-      cursor > tokenStart &&
-      cursor < body.length &&
-      body[cursor] === "@"
-    ) {
-      const localPart = body.slice(tokenStart, cursor);
-      const domainStart = cursor + 1;
-      let domainEnd = domainStart;
-      while (
-        domainEnd < body.length &&
-        domainEnd - domainStart < MAX_EMAIL_DOMAIN_LENGTH &&
-        EMAIL_DOMAIN_CHARS.has(body[domainEnd]!)
-      ) {
-        domainEnd += 1;
-      }
-      let trimmedDomainEnd = domainEnd;
-      while (
-        trimmedDomainEnd > domainStart &&
-        body[trimmedDomainEnd - 1] === "."
-      ) {
-        trimmedDomainEnd -= 1;
-      }
-      const domain = body.slice(domainStart, trimmedDomainEnd);
-      if (isEmailLocalPart(localPart) && isEmailDomain(domain)) {
-        found.add(`${localPart}@${domain}`.toLowerCase());
-        index = trimmedDomainEnd;
-        continue;
-      }
-    }
-
-    let handleEnd = tokenStart;
-    while (
-      handleEnd < body.length &&
-      handleEnd - tokenStart < MAX_HANDLE_LENGTH &&
-      HANDLE_CHARS.has(body[handleEnd]!)
-    ) {
-      handleEnd += 1;
-    }
-
-    let handle = body.slice(tokenStart, handleEnd);
-    while (handle.length > 0 && !HANDLE_ALNUM.has(handle[handle.length - 1]!)) {
-      handle = handle.slice(0, -1);
-    }
-    if (handle.length > 0 && HANDLE_ALNUM.has(handle[0]!)) {
-      found.add(handle.toLowerCase());
-    }
+  for (const span of findMentionSpans(body)) {
+    found.add(span.identifier);
   }
-
   return Array.from(found);
 }
 
@@ -716,6 +642,33 @@ function collectReferenceDefinitions(markdown: string): Map<string, string> {
  * reference-style images `![alt][id]` / `![id][]` / `![id]` outside fenced
  * code blocks and inline code spans in linear O(N) time.
  */
+function stripBlockquotePrefix(
+  text: string,
+  lineStart: number,
+): { depth: number; contentStart: number } {
+  let i = lineStart;
+  let depth = 0;
+  while (i < text.length && depth < 16) {
+    let spaces = 0;
+    let j = i;
+    while (j < text.length && text[j] === " " && spaces < 3) {
+      j += 1;
+      spaces += 1;
+    }
+    if (j < text.length && text[j] === ">") {
+      depth += 1;
+      j += 1;
+      if (j < text.length && (text[j] === " " || text[j] === "\t")) {
+        j += 1;
+      }
+      i = j;
+    } else {
+      break;
+    }
+  }
+  return { depth, contentStart: i };
+}
+
 export function extractMarkdownImageUrls(markdown: string): string[] {
   if (typeof markdown !== "string" || markdown.length === 0) {
     return [];
@@ -725,7 +678,7 @@ export function extractMarkdownImageUrls(markdown: string): string[] {
   const urls: string[] = [];
   let i = 0;
   let atLineStart = true;
-  let fence: { char: "`" | "~"; len: number } | null = null;
+  let fence: { char: "`" | "~"; len: number; quoteDepth: number } | null = null;
   // Sentinels prevent O(N²) rescans on pathological unclosed `![` or backticks.
   let noCloseBracket = false;
   let lineEndCache = -1;
@@ -745,22 +698,30 @@ export function extractMarkdownImageUrls(markdown: string): string[] {
 
   while (i < text.length) {
     if (atLineStart) {
+      const bq = stripBlockquotePrefix(text, i);
       if (fence) {
-        const closeEnd = isFenceClosingLine(text, i, fence.char, fence.len);
-        if (closeEnd !== -1) {
+        if (bq.depth < fence.quoteDepth) {
+          // Blockquote container ended: close the fence and scan this line normally.
           fence = null;
+        } else {
+          if (
+            bq.depth === fence.quoteDepth &&
+            isFenceClosingLine(text, bq.contentStart, fence.char, fence.len) !== -1
+          ) {
+            fence = null;
+          }
+          const nextNl = text.indexOf("\n", i);
+          if (nextNl === -1) {
+            break;
+          }
+          i = nextNl + 1;
+          atLineStart = true;
+          continue;
         }
-        const nextNl = text.indexOf("\n", i);
-        if (nextNl === -1) {
-          break;
-        }
-        i = nextNl + 1;
-        atLineStart = true;
-        continue;
       }
-      const openFence = isFenceOpeningLine(text, i);
+      const openFence = isFenceOpeningLine(text, bq.contentStart);
       if (openFence) {
-        fence = { char: openFence.char, len: openFence.len };
+        fence = { char: openFence.char, len: openFence.len, quoteDepth: bq.depth };
         if (openFence.lineEnd >= text.length) {
           break;
         }

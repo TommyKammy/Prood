@@ -730,4 +730,72 @@ describe(`Phase 28 PR-B (${targetDb})`, () => {
     expect(h.authzEvaluator.getStatus().stats.evaluated).toBeGreaterThan(0);
     expect(h.authzEvaluator.getStatus().stats.mismatches).toBe(0);
   });
+
+  it("notifies and auto-follows formatted Markdown mentions and allows quoted fenced image examples", async () => {
+    const h = await setupHarness();
+
+    const taskRes = await h.work.createTask(humanActor(h.adminUserId), h.project.id, {
+      title: "Quoted fence & formatted mentions",
+      description: [
+        "> ```markdown",
+        "> ![example](https://example.com/example.png)",
+        "> ```",
+      ].join("\n"),
+    });
+    expect(taskRes.ok).toBe(true);
+    if (!taskRes.ok) return;
+    const taskId = taskRes.data.task.id;
+
+    // Unclosed quoted fence must NOT hide a real external image after the blockquote ends.
+    const badAfterQuote = await h.work.updateTask(humanActor(h.adminUserId), taskId, {
+      description: [
+        "> ```",
+        "> ![example](https://example.com/example.png)",
+        "",
+        "![real](https://evil.example/tracker.png)",
+      ].join("\n"),
+      expectedVersion: taskRes.data.task.version,
+    });
+    expect(badAfterQuote.ok).toBe(false);
+    if (!badAfterQuote.ok) {
+      expect(badAfterQuote.status).toBe(422);
+      expect(badAfterQuote.code).toBe("INVALID_MEDIA_REFERENCE");
+    }
+
+    // Bold and italic @email mentions trigger notifications & auto-follow.
+    const commentRes = await h.work.createTaskComment(
+      humanActor(h.adminUserId),
+      taskId,
+      {
+        body: "Please check **@member-p28b@example.com** and *@viewer-p28b@example.com*",
+      },
+    );
+    expect(commentRes.ok).toBe(true);
+    if (!commentRes.ok) return;
+    expect(commentRes.data.comment.mentionedUserIds).toEqual(
+      expect.arrayContaining([h.memberUserId, h.viewerUserId]),
+    );
+
+    const mentionNotifications = await h.db.kysely
+      .selectFrom("inbox_items")
+      .select(["recipient_user_id", "kind"])
+      .where("workspace_id", "=", h.wsId)
+      .where("task_id", "=", taskId)
+      .where("kind", "=", "mention")
+      .execute();
+    const notifiedUsers = mentionNotifications.map((row) => row.recipient_user_id);
+    expect(notifiedUsers).toEqual(
+      expect.arrayContaining([h.memberUserId, h.viewerUserId]),
+    );
+
+    const followers = await h.db.kysely
+      .selectFrom("task_followers")
+      .select(["user_id"])
+      .where("task_id", "=", taskId)
+      .execute();
+    const followerIds = followers.map((row) => row.user_id);
+    expect(followerIds).toEqual(
+      expect.arrayContaining([h.memberUserId, h.viewerUserId]),
+    );
+  });
 });
