@@ -44,7 +44,14 @@ export class TaskPaneFollowersSection {
     const picker = container.querySelector("[data-task-pane-follower-picker]");
     const addBtn = container.querySelector("[data-task-pane-follower-add]");
     if (picker?.contains(target) || addBtn?.contains(target)) return;
-    this.closePicker();
+    // Remove only the picker so pressed follower controls remain attached and
+    // still receive their subsequent click event on the first click.
+    this.pickerOpen = false;
+    this.membersLoading = false;
+    this.membersSeq += 1;
+    this.syncDismissListeners();
+    picker?.remove();
+    addBtn?.setAttribute("aria-expanded", "false");
   };
 
   constructor(private readonly host: TaskPaneSectionHost) {}
