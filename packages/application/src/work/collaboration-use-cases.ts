@@ -1542,6 +1542,7 @@ export function createCollaborationUseCases(
               effectiveProject.workspaceId,
               effectiveProject,
               body,
+              task,
             );
             const nowIso = deps.clock.now().toISOString();
             const comment = await repos.taskComments.create({
@@ -1809,6 +1810,11 @@ export function createCollaborationUseCases(
           return fail(404, "NOT_FOUND", "error.notFound");
         }
 
+        await repos.inboxItems.updateBodyPreviewByCommentId(
+          comment.id,
+          preview(body),
+        );
+
         await appendOutbox(repos, {
           workspaceId: effectiveProject.workspaceId,
           projectId: effectiveProject.id,
@@ -1970,6 +1976,8 @@ export function createCollaborationUseCases(
           }
           return fail(404, "NOT_FOUND", "error.notFound");
         }
+
+        await repos.inboxItems.clearBodyPreviewByCommentId(comment.id);
 
         await appendOutbox(repos, {
           workspaceId: effectiveProject.workspaceId,
@@ -3278,6 +3286,7 @@ export function createCollaborationUseCases(
               effectiveProject.workspaceId,
               effectiveProject,
               normalizedText,
+              task,
             );
             const nowIso = toStrictUtcIso(deps.clock.now().toISOString());
             const comment = await repos.taskComments.create({

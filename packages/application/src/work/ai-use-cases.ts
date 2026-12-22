@@ -1287,6 +1287,20 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         timeoutMsInput = rawInput.timeoutMs;
       }
 
+      let expectedUpdatedAtInput: string | null | undefined;
+      if (rawInput.expectedUpdatedAt !== undefined) {
+        if (rawInput.expectedUpdatedAt === null) {
+          expectedUpdatedAtInput = null;
+        } else if (
+          typeof rawInput.expectedUpdatedAt === "string" &&
+          rawInput.expectedUpdatedAt.trim().length > 0
+        ) {
+          expectedUpdatedAtInput = rawInput.expectedUpdatedAt;
+        } else {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+      }
+
       if (deps.auditBackpressure) {
         const blocked =
           await deps.auditBackpressure.assertAllowed<WorkspaceAiSettingsResponse>(
@@ -1374,6 +1388,13 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         }
 
         const existing = await repos.ai.findSettingsForUpdate(workspaceId);
+        if (
+          expectedUpdatedAtInput !== undefined &&
+          (existing?.updatedAt ?? null) !== expectedUpdatedAtInput
+        ) {
+          return fail(409, "CONFLICT", "error.conflict");
+        }
+
         const nextEnabled = enabledInput ?? existing?.enabled ?? false;
         const nextProviderKind =
           providerKindInput ?? existing?.providerKind ?? "litellm";
@@ -1384,16 +1405,19 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         if (nextEnabled && !nextBaseUrl) {
           return fail(400, "VALIDATION_ERROR", "error.ai.baseUrlRequired");
         }
+        if (nextBaseUrl === null && typeof rawApiKey === "string") {
+          return fail(400, "VALIDATION_ERROR", "error.ai.baseUrlRequired");
+        }
         if (
           existing?.apiKeyEncrypted &&
-          existing.baseUrl &&
           nextBaseUrl &&
           rawApiKey === undefined &&
           !clearApiKey
         ) {
-          const prevOrigin = new URL(existing.baseUrl).origin;
-          const nextOrigin = new URL(nextBaseUrl).origin;
-          if (nextOrigin !== prevOrigin) {
+          if (
+            !existing.baseUrl ||
+            new URL(nextBaseUrl).origin !== new URL(existing.baseUrl).origin
+          ) {
             return fail(
               400,
               "VALIDATION_ERROR",
@@ -1401,6 +1425,21 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
             );
           }
         }
+
+        // Clearing baseUrl always clears any stored API key so a subsequent
+        // save with a new origin cannot silently reuse the previous secret.
+        const effectiveApiKeyEncrypted =
+          nextBaseUrl === null
+            ? null
+            : encryptedApiKeyToStore !== undefined
+              ? encryptedApiKeyToStore
+              : (existing?.apiKeyEncrypted ?? null);
+        const effectiveApiKeyLast4 =
+          nextBaseUrl === null
+            ? null
+            : apiKeyLast4ToStore !== undefined
+              ? apiKeyLast4ToStore
+              : (existing?.apiKeyLast4 ?? null);
 
         const nextModels: Partial<Record<AiPurpose, string>> = {
           ...(existing?.models ?? {}),
@@ -1417,6 +1456,46 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
           }
         }
 
+        const nextMonthlyBudgetMicros =
+          monthlyBudgetMicrosInput !== undefined
+            ? monthlyBudgetMicrosInput
+            : (existing?.monthlyBudgetMicros ?? null);
+        const nextMonthlyTokenLimit =
+          monthlyTokenLimitInput !== undefined
+            ? monthlyTokenLimitInput
+            : (existing?.monthlyTokenLimit ?? null);
+        const nextTimeoutMs =
+          timeoutMsInput ?? existing?.timeoutMs ?? DEFAULT_AI_TIMEOUT_MS;
+
+        const apiKeyChanged =
+          typeof rawApiKey === "string" ||
+          ((existing?.apiKeyEncrypted ?? null) !== null &&
+            effectiveApiKeyEncrypted === null);
+        const changedFields: string[] = [];
+        if ((existing?.enabled ?? false) !== nextEnabled) changedFields.push("enabled");
+        if ((existing?.providerKind ?? "litellm") !== nextProviderKind) {
+          changedFields.push("providerKind");
+        }
+        if ((existing?.baseUrl ?? null) !== nextBaseUrl) changedFields.push("baseUrl");
+        if (apiKeyChanged) changedFields.push("apiKey");
+        if (
+          AI_PURPOSES.some(
+            (purpose) =>
+              (existing?.models?.[purpose] ?? null) !== (nextModels[purpose] ?? null),
+          )
+        ) {
+          changedFields.push("models");
+        }
+        if ((existing?.monthlyBudgetMicros ?? null) !== nextMonthlyBudgetMicros) {
+          changedFields.push("monthlyBudgetMicros");
+        }
+        if ((existing?.monthlyTokenLimit ?? null) !== nextMonthlyTokenLimit) {
+          changedFields.push("monthlyTokenLimit");
+        }
+        if ((existing?.timeoutMs ?? DEFAULT_AI_TIMEOUT_MS) !== nextTimeoutMs) {
+          changedFields.push("timeoutMs");
+        }
+
         const now = deps.clock.now();
         const nowIso = now.toISOString();
         const saved = await repos.ai.upsertSettings({
@@ -1424,25 +1503,12 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
           enabled: nextEnabled,
           providerKind: nextProviderKind,
           baseUrl: nextBaseUrl,
-          apiKeyEncrypted:
-            encryptedApiKeyToStore !== undefined
-              ? encryptedApiKeyToStore
-              : (existing?.apiKeyEncrypted ?? null),
-          apiKeyLast4:
-            apiKeyLast4ToStore !== undefined
-              ? apiKeyLast4ToStore
-              : (existing?.apiKeyLast4 ?? null),
+          apiKeyEncrypted: effectiveApiKeyEncrypted,
+          apiKeyLast4: effectiveApiKeyLast4,
           models: nextModels,
-          monthlyBudgetMicros:
-            monthlyBudgetMicrosInput !== undefined
-              ? monthlyBudgetMicrosInput
-              : (existing?.monthlyBudgetMicros ?? null),
-          monthlyTokenLimit:
-            monthlyTokenLimitInput !== undefined
-              ? monthlyTokenLimitInput
-              : (existing?.monthlyTokenLimit ?? null),
-          timeoutMs:
-            timeoutMsInput ?? existing?.timeoutMs ?? DEFAULT_AI_TIMEOUT_MS,
+          monthlyBudgetMicros: nextMonthlyBudgetMicros,
+          monthlyTokenLimit: nextMonthlyTokenLimit,
+          timeoutMs: nextTimeoutMs,
           updatedBy: actorUserId,
           updatedAt: nowIso,
         });
@@ -1462,6 +1528,9 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
             enabled: saved.enabled,
             hasApiKey: saved.apiKeyEncrypted !== null,
             configuredPurposeCount: listConfiguredPurposes(saved.models).length,
+            changedFields,
+            apiKeyChanged,
+            baseUrlOrigin: saved.baseUrl ? new URL(saved.baseUrl).origin : null,
           },
         });
 
@@ -1992,28 +2061,25 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
               result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
             };
           }
-          if (saveAsNewNote) {
-            const noteWriteAuthz = await evaluateProjectAuthzInTx({
-              evaluator: deps.authzEvaluator,
-              repos,
-              actor,
-              project,
-              resourceType: "note",
-              resourceId: project.id,
-              resourceVersion: project.version,
-              action: "write",
-              legacyAllowed: canWriteProjectTasks(role),
-              entryPoint: "api",
-            });
-            if (!noteWriteAuthz.allowed) {
-              return {
-                ok: false as const,
-                result: fail<AiGenerationResponse>(403, "FORBIDDEN", "error.forbidden"),
-              };
-            }
+          const noteWriteAuthz = await evaluateProjectAuthzInTx({
+            evaluator: deps.authzEvaluator,
+            repos,
+            actor,
+            project,
+            resourceType: "note",
+            resourceId: project.id,
+            resourceVersion: project.version,
+            action: "write",
+            legacyAllowed: canWriteProjectTasks(role),
+            entryPoint: "api",
+          });
+          if (!noteWriteAuthz.allowed) {
+            return {
+              ok: false as const,
+              result: fail<AiGenerationResponse>(403, "FORBIDDEN", "error.forbidden"),
+            };
           }
         } else if (
-          saveAsNewNote &&
           membership.role !== "admin" &&
           membership.role !== "member"
         ) {

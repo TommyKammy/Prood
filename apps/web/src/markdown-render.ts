@@ -20,15 +20,87 @@ export interface RenderMarkdownOptions {
 
 const MAX_BLOCKQUOTE_DEPTH = 16;
 const MAX_LIST_DEPTH = 16;
-const HEADING_LINE_RE = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+[ \t]*)?$/;
+const MAX_INLINE_DEPTH = 24;
+const MAX_TABLE_COLUMNS = 64;
+const MAX_TABLE_CELLS = 5_000;
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-const HR_RE = /^ {0,3}(?:(\*[ \t]*){3,}|(-[ \t]*){3,}|(_[ \t]*){3,})$/;
+
+function parseFenceOpen(
+  line: string,
+): { char: "`" | "~"; len: number; info: string } | null {
+  const match = FENCE_OPEN_RE.exec(line);
+  if (!match) return null;
+  const seq = match[1]!;
+  const char = seq[0] as "`" | "~";
+  const info = match[2]!;
+  // CommonMark: backtick fence info strings cannot contain backticks.
+  if (char === "`" && info.includes("`")) return null;
+  return { char, len: seq.length, info };
+}
 const QUOTE_RE = /^ {0,3}>/;
 const UL_ITEM_RE = /^ {0,3}[-*+][ \t]+(.*)$/;
 const OL_ITEM_RE = /^ {0,3}\d+[.)][ \t]+(.*)$/;
 const LIST_ITEM_PARSE_RE =
   /^([ \t]*)(?:([-*+])[ \t]+(?:\[([ xX])\][ \t]+)?|(\d+)[.)][ \t]+)(.*)$/;
 const ESCAPABLE_PUNCT_RE = /^[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]$/;
+
+function parseAtxHeading(line: string): { level: number; content: string } | null {
+  let i = 0;
+  while (i < line.length && i < 3 && line[i] === " ") {
+    i += 1;
+  }
+  let level = 0;
+  while (i + level < line.length && line[i + level] === "#") {
+    level += 1;
+  }
+  if (level === 0 || level > 6) return null;
+  i += level;
+  if (i < line.length && line[i] !== " " && line[i] !== "\t") {
+    return null;
+  }
+  while (i < line.length && (line[i] === " " || line[i] === "\t")) {
+    i += 1;
+  }
+  let end = line.length;
+  while (end > i && (line[end - 1] === " " || line[end - 1] === "\t")) {
+    end -= 1;
+  }
+  // Strip optional CommonMark closing `#` sequence (trailing `#`s preceded by space/tab or alone).
+  let closeStart = end;
+  while (closeStart > i && line[closeStart - 1] === "#") {
+    closeStart -= 1;
+  }
+  if (
+    closeStart < end &&
+    (closeStart === i || line[closeStart - 1] === " " || line[closeStart - 1] === "\t")
+  ) {
+    end = closeStart;
+    while (end > i && (line[end - 1] === " " || line[end - 1] === "\t")) {
+      end -= 1;
+    }
+  }
+  return { level, content: line.slice(i, end) };
+}
+
+function isHorizontalRule(line: string): boolean {
+  let i = 0;
+  while (i < line.length && i < 3 && line[i] === " ") {
+    i += 1;
+  }
+  if (i >= line.length) return false;
+  const marker = line[i]!;
+  if (marker !== "*" && marker !== "-" && marker !== "_") return false;
+  let count = 0;
+  for (; i < line.length; i += 1) {
+    const ch = line[i]!;
+    if (ch === marker) {
+      count += 1;
+    } else if (ch !== " " && ch !== "\t") {
+      return false;
+    }
+  }
+  return count >= 3;
+}
 
 interface ParsedListItem {
   indent: number;
@@ -54,7 +126,7 @@ function computeIndentWidth(prefix: string): number {
 }
 
 function parseListItem(line: string): ParsedListItem | null {
-  if (HR_RE.test(line)) return null;
+  if (isHorizontalRule(line)) return null;
   const match = LIST_ITEM_PARSE_RE.exec(line);
   if (!match) return null;
   const indent = computeIndentWidth(match[1] ?? "");
@@ -116,6 +188,7 @@ function splitTableRow(line: string): string[] | null {
   }
 
   const cells: string[] = [];
+  const failedBacktickLens = new Set<number>();
   let current = "";
   let i = 0;
   while (i < trimmed.length) {
@@ -135,11 +208,14 @@ function splitTableRow(line: string): string[] | null {
       while (i + tickLen < trimmed.length && trimmed[i + tickLen] === "`") {
         tickLen += 1;
       }
-      const end = findExactInlineCodeEnd(trimmed, i, tickLen);
-      if (end !== -1) {
-        current += trimmed.slice(i, end + tickLen);
-        i = end + tickLen;
-        continue;
+      if (!failedBacktickLens.has(tickLen)) {
+        const end = findExactInlineCodeEnd(trimmed, i, tickLen);
+        if (end !== -1) {
+          current += trimmed.slice(i, end + tickLen);
+          i = end + tickLen;
+          continue;
+        }
+        failedBacktickLens.add(tickLen);
       }
       current += "`".repeat(tickLen);
       i += tickLen;
@@ -179,7 +255,9 @@ function parseTableSeparatorRow(
 function isTableStart(lines: string[], idx: number): boolean {
   if (idx + 1 >= lines.length) return false;
   const header = splitTableRow(lines[idx]!);
-  if (!header || header.length === 0) return false;
+  if (!header || header.length === 0 || header.length > MAX_TABLE_COLUMNS) {
+    return false;
+  }
   return parseTableSeparatorRow(lines[idx + 1]!, header.length) !== null;
 }
 
@@ -226,24 +304,32 @@ function createListItemElement(
  * Zero external dependencies so it can be used in the eager shell without
  * pulling `@nobita/*` into the initial bundle.
  */
+interface RenderBudget {
+  tableCells: number;
+}
+
 export function renderMarkdownToElement(
   markdown: string,
   options: RenderMarkdownOptions = {},
 ): HTMLElement {
-  return renderMarkdownInternal(markdown, options, 0);
+  return renderMarkdownInternal(markdown, options, 0, { tableCells: 0 });
 }
 
 function renderMarkdownInternal(
   markdown: string,
   options: RenderMarkdownOptions,
   depth: number,
+  budget: RenderBudget,
 ): HTMLElement {
   const root = document.createElement("div");
   root.className = options.className
     ? `prood-md ${options.className}`
     : "prood-md";
 
-  const source = typeof markdown === "string" ? markdown.replace(/\r\n?/g, "\n") : "";
+  const source =
+    typeof markdown === "string"
+      ? markdown.replace(/\r\n?/g, "\n").replace(/[\u2028\u2029]/g, "\n")
+      : "";
   if (!source.trim()) {
     return root;
   }
@@ -261,12 +347,10 @@ function renderMarkdownInternal(
     }
 
     // Fenced code block (``` or ~~~)
-    const fenceMatch = FENCE_OPEN_RE.exec(line);
-    if (fenceMatch) {
-      const fenceSeq = fenceMatch[1]!;
-      const fenceChar = fenceSeq[0]!;
-      const fenceLen = fenceSeq.length;
-      const lang = fenceMatch[2]!.trim().split(/\s+/)[0] ?? "";
+    const fenceOpen = parseFenceOpen(line);
+    if (fenceOpen) {
+      const { char: fenceChar, len: fenceLen, info } = fenceOpen;
+      const lang = info.trim().split(/\s+/)[0] ?? "";
       const codeLines: string[] = [];
       i += 1;
       while (i < lines.length) {
@@ -296,7 +380,7 @@ function renderMarkdownInternal(
     }
 
     // Horizontal rule
-    if (HR_RE.test(line)) {
+    if (isHorizontalRule(line)) {
       const hr = document.createElement("hr");
       hr.className = "prood-md-hr";
       root.append(hr);
@@ -305,10 +389,9 @@ function renderMarkdownInternal(
     }
 
     // ATX Heading (# .. ### mapped to h3..h5 / styled .prood-md-h*)
-    const headingMatch = HEADING_LINE_RE.exec(line);
-    if (headingMatch && (line.trim() === headingMatch[1] || /^[ \t]/.test(line.slice(line.indexOf("#") + headingMatch[1]!.length)))) {
-      const content = (headingMatch[2] ?? "").trim();
-      const level = headingMatch[1]!.length;
+    const parsedHeading = parseAtxHeading(line);
+    if (parsedHeading) {
+      const { content, level } = parsedHeading;
       const tag = level <= 1 ? "h3" : level === 2 ? "h4" : "h5";
       const heading = document.createElement(tag);
       heading.className = `prood-md-h prood-md-h${Math.min(level, 3)}`;
@@ -336,6 +419,7 @@ function renderMarkdownInternal(
           resolveMentionTitle: options.resolveMentionTitle,
         },
         depth + 1,
+        budget,
       );
       while (inner.firstChild) {
         bq.append(inner.firstChild);
@@ -419,6 +503,14 @@ function renderMarkdownInternal(
       const headerCells = splitTableRow(lines[i]!)!;
       const alignments = parseTableSeparatorRow(lines[i + 1]!, headerCells.length)!;
       const colCount = headerCells.length;
+      if (budget.tableCells + colCount > MAX_TABLE_CELLS) {
+        const p = document.createElement("p");
+        p.className = "prood-md-p";
+        appendInlineNodes(p, lines[i]!, options);
+        root.append(p);
+        i += 1;
+        continue;
+      }
       const wrap = document.createElement("div");
       wrap.className = "prood-md-table-wrap";
       const table = document.createElement("table");
@@ -432,6 +524,7 @@ function renderMarkdownInternal(
         appendInlineNodes(th, headerCells[c] ?? "", options);
         headRow.append(th);
       }
+      budget.tableCells += colCount;
       thead.append(headRow);
       table.append(thead);
 
@@ -441,12 +534,13 @@ function renderMarkdownInternal(
         const rowLine = lines[i]!;
         if (
           /^[ \t]*$/.test(rowLine) ||
-          FENCE_OPEN_RE.test(rowLine) ||
-          HEADING_LINE_RE.test(rowLine) ||
+          parseFenceOpen(rowLine) !== null ||
+          parseAtxHeading(rowLine) !== null ||
           QUOTE_RE.test(rowLine) ||
           UL_ITEM_RE.test(rowLine) ||
           OL_ITEM_RE.test(rowLine) ||
-          HR_RE.test(rowLine)
+          isHorizontalRule(rowLine) ||
+          budget.tableCells + colCount > MAX_TABLE_CELLS
         ) {
           break;
         }
@@ -459,6 +553,7 @@ function renderMarkdownInternal(
           appendInlineNodes(td, cells[c] ?? "", options);
           tr.append(td);
         }
+        budget.tableCells += colCount;
         tbody.append(tr);
         i += 1;
       }
@@ -475,12 +570,12 @@ function renderMarkdownInternal(
     while (
       i < lines.length &&
       !/^[ \t]*$/.test(lines[i]!) &&
-      !FENCE_OPEN_RE.test(lines[i]!) &&
-      !HEADING_LINE_RE.test(lines[i]!) &&
+      parseFenceOpen(lines[i]!) === null &&
+      parseAtxHeading(lines[i]!) === null &&
       !(QUOTE_RE.test(lines[i]!) && depth < MAX_BLOCKQUOTE_DEPTH) &&
       !UL_ITEM_RE.test(lines[i]!) &&
       !OL_ITEM_RE.test(lines[i]!) &&
-      !HR_RE.test(lines[i]!) &&
+      !isHorizontalRule(lines[i]!) &&
       !isTableStart(lines, i)
     ) {
       paraLines.push(lines[i]!);
@@ -562,21 +657,45 @@ function appendTextWithMentions(
   }
 }
 
-function findMatchingBracket(text: string, openIndex: number): number {
-  let depth = 0;
-  for (let i = openIndex; i < text.length; i += 1) {
+function buildMatchingPairTable(
+  text: string,
+  openChar: string,
+  closeChar: string,
+): Int32Array {
+  const closeTable = new Int32Array(text.length);
+  closeTable.fill(-1);
+  const stack: number[] = [];
+  const skipCode = openChar === "[";
+  const failedBacktickLens = skipCode ? new Set<number>() : null;
+  for (let i = 0; i < text.length; i += 1) {
     const c = text[i]!;
     if (c === "\\" && i + 1 < text.length) {
       i += 1;
       continue;
     }
-    if (c === "[") depth += 1;
-    else if (c === "]") {
-      depth -= 1;
-      if (depth === 0) return i;
+    if (skipCode && c === "`") {
+      let tickLen = 0;
+      while (i + tickLen < text.length && text[i + tickLen] === "`") {
+        tickLen += 1;
+      }
+      if (!failedBacktickLens!.has(tickLen)) {
+        const end = findExactInlineCodeEnd(text, i, tickLen);
+        if (end !== -1) {
+          i = end + tickLen - 1;
+          continue;
+        }
+        failedBacktickLens!.add(tickLen);
+      }
+      i += tickLen - 1;
+      continue;
+    }
+    if (c === openChar) {
+      stack.push(i);
+    } else if (c === closeChar && stack.length > 0) {
+      closeTable[stack.pop()!] = i;
     }
   }
-  return -1;
+  return closeTable;
 }
 
 function findExactInlineCodeEnd(text: string, start: number, tickLen: number): number {
@@ -683,7 +802,53 @@ function appendInlineNodes(
   parent: HTMLElement,
   text: string,
   options: RenderMarkdownOptions,
+  depth = 0,
+  inLink = false,
 ): void {
+  if (!text) return;
+  if (depth >= MAX_INLINE_DEPTH) {
+    appendTextWithMentions(parent, text, options);
+    return;
+  }
+
+  let bracketClose: Int32Array | null = null;
+  let parenClose: Int32Array | null = null;
+  const getBracketClose = (openIdx: number): number => {
+    if (!bracketClose) {
+      bracketClose =
+        text.includes("[") && text.includes("]")
+          ? buildMatchingPairTable(text, "[", "]")
+          : new Int32Array(0);
+    }
+    return bracketClose.length > openIdx ? bracketClose[openIdx]! : -1;
+  };
+  const getParenClose = (openIdx: number): number => {
+    if (!parenClose) {
+      parenClose =
+        text.includes("(") && text.includes(")")
+          ? buildMatchingPairTable(text, "(", ")")
+          : new Int32Array(0);
+    }
+    return parenClose.length > openIdx ? parenClose[openIdx]! : -1;
+  };
+
+  const failedBacktickLens = new Set<number>();
+  const failedDelims = new Set<string>();
+  const findDelim = (
+    start: number,
+    delim: string,
+    wordBoundary: boolean,
+    requireNonSpaceBefore: boolean,
+  ): number => {
+    const key = `${delim}:${wordBoundary ? 1 : 0}:${requireNonSpaceBefore ? 1 : 0}`;
+    if (failedDelims.has(key)) return -1;
+    const found = findDelimiterClose(text, start, delim, wordBoundary, requireNonSpaceBefore);
+    if (found === -1) {
+      failedDelims.add(key);
+    }
+    return found;
+  };
+
   let i = 0;
   let buffer = "";
 
@@ -716,15 +881,18 @@ function appendInlineNodes(
       while (i + tickLen < text.length && text[i + tickLen] === "`") {
         tickLen += 1;
       }
-      const end = findExactInlineCodeEnd(text, i, tickLen);
-      if (end !== -1) {
-        flush();
-        const code = document.createElement("code");
-        code.className = "prood-md-code";
-        code.textContent = text.slice(i + tickLen, end);
-        parent.append(code);
-        i = end + tickLen;
-        continue;
+      if (!failedBacktickLens.has(tickLen)) {
+        const end = findExactInlineCodeEnd(text, i, tickLen);
+        if (end !== -1) {
+          flush();
+          const code = document.createElement("code");
+          code.className = "prood-md-code";
+          code.textContent = text.slice(i + tickLen, end);
+          parent.append(code);
+          i = end + tickLen;
+          continue;
+        }
+        failedBacktickLens.add(tickLen);
       }
       buffer += "`".repeat(tickLen);
       i += tickLen;
@@ -733,9 +901,9 @@ function appendInlineNodes(
 
     // Image ![alt](url) — strictly limited to verified /api/v1/attachments/<id>
     if (ch === "!" && text[i + 1] === "[") {
-      const altEnd = findMatchingBracket(text, i + 1);
+      const altEnd = getBracketClose(i + 1);
       if (altEnd !== -1 && text[altEnd + 1] === "(") {
-        const closeParen = findClosingParen(text, altEnd + 1);
+        const closeParen = getParenClose(altEnd + 1);
         if (closeParen !== -1) {
           const alt = text.slice(i + 2, altEnd);
           const urlToken = parseStrictImageDestination(
@@ -761,11 +929,11 @@ function appendInlineNodes(
       }
     }
 
-    // Link [label](url) (supports nested brackets for linked images)
-    if (ch === "[") {
-      const labelEnd = findMatchingBracket(text, i);
+    // Link [label](url) (supports nested brackets for linked images; forbids nested <a>)
+    if (ch === "[" && !inLink) {
+      const labelEnd = getBracketClose(i);
       if (labelEnd !== -1 && text[labelEnd + 1] === "(") {
-        const closeParen = findClosingParen(text, labelEnd + 1);
+        const closeParen = getParenClose(labelEnd + 1);
         if (closeParen !== -1) {
           const label = text.slice(i + 1, labelEnd);
           const urlToken = parseStrictImageDestination(
@@ -780,7 +948,7 @@ function appendInlineNodes(
               a.target = "_blank";
               a.rel = "noopener noreferrer";
             }
-            appendInlineNodes(a, label, options);
+            appendInlineNodes(a, label, options, depth + 1, true);
             parent.append(a);
           } else {
             parent.append(document.createTextNode(text.slice(i, closeParen + 1)));
@@ -793,12 +961,12 @@ function appendInlineNodes(
 
     // Bold + Italic (***...***)
     if (ch === "*" && text[i + 1] === "*" && text[i + 2] === "*") {
-      const end = findDelimiterClose(text, i + 3, "***", false, false);
+      const end = findDelim(i + 3, "***", false, false);
       if (end !== -1 && end > i + 3) {
         flush();
         const strong = document.createElement("strong");
         const em = document.createElement("em");
-        appendInlineNodes(em, text.slice(i + 3, end), options);
+        appendInlineNodes(em, text.slice(i + 3, end), options, depth + 1, inLink);
         strong.append(em);
         parent.append(strong);
         i = end + 3;
@@ -808,11 +976,11 @@ function appendInlineNodes(
 
     // Bold (**...**)
     if (ch === "*" && text[i + 1] === "*") {
-      const end = findDelimiterClose(text, i + 2, "**", false, false);
+      const end = findDelim(i + 2, "**", false, false);
       if (end !== -1 && end > i + 2) {
         flush();
         const strong = document.createElement("strong");
-        appendInlineNodes(strong, text.slice(i + 2, end), options);
+        appendInlineNodes(strong, text.slice(i + 2, end), options, depth + 1, inLink);
         parent.append(strong);
         i = end + 2;
         continue;
@@ -821,11 +989,11 @@ function appendInlineNodes(
 
     // Underscore Bold (__...__) with word-boundary guard
     if (ch === "_" && text[i + 1] === "_" && !isWordChar(i > 0 ? text[i - 1] : undefined) && text[i + 2] !== " ") {
-      const end = findDelimiterClose(text, i + 2, "__", true);
+      const end = findDelim(i + 2, "__", true, true);
       if (end !== -1 && end > i + 2) {
         flush();
         const strong = document.createElement("strong");
-        appendInlineNodes(strong, text.slice(i + 2, end), options);
+        appendInlineNodes(strong, text.slice(i + 2, end), options, depth + 1, inLink);
         parent.append(strong);
         i = end + 2;
         continue;
@@ -834,11 +1002,11 @@ function appendInlineNodes(
 
     // Strikethrough (~~...~~)
     if (ch === "~" && text[i + 1] === "~") {
-      const end = findDelimiterClose(text, i + 2, "~~", false, false);
+      const end = findDelim(i + 2, "~~", false, false);
       if (end !== -1 && end > i + 2) {
         flush();
         const del = document.createElement("del");
-        appendInlineNodes(del, text.slice(i + 2, end), options);
+        appendInlineNodes(del, text.slice(i + 2, end), options, depth + 1, inLink);
         parent.append(del);
         i = end + 2;
         continue;
@@ -847,11 +1015,11 @@ function appendInlineNodes(
 
     // Italic (*...*)
     if (ch === "*" && text[i + 1] !== "*" && text[i + 1] !== " ") {
-      const end = findDelimiterClose(text, i + 1, "*", false, true);
+      const end = findDelim(i + 1, "*", false, true);
       if (end !== -1 && end > i + 1) {
         flush();
         const em = document.createElement("em");
-        appendInlineNodes(em, text.slice(i + 1, end), options);
+        appendInlineNodes(em, text.slice(i + 1, end), options, depth + 1, inLink);
         parent.append(em);
         i = end + 1;
         continue;
@@ -860,11 +1028,11 @@ function appendInlineNodes(
 
     // Underscore Italic (_..._) with word-boundary guard (preserves snake_case)
     if (ch === "_" && text[i + 1] !== "_" && text[i + 1] !== " " && !isWordChar(i > 0 ? text[i - 1] : undefined)) {
-      const end = findDelimiterClose(text, i + 1, "_", true);
+      const end = findDelim(i + 1, "_", true, true);
       if (end !== -1 && end > i + 1) {
         flush();
         const em = document.createElement("em");
-        appendInlineNodes(em, text.slice(i + 1, end), options);
+        appendInlineNodes(em, text.slice(i + 1, end), options, depth + 1, inLink);
         parent.append(em);
         i = end + 1;
         continue;
@@ -876,21 +1044,4 @@ function appendInlineNodes(
   }
 
   flush();
-}
-
-function findClosingParen(text: string, openIndex: number): number {
-  let depth = 0;
-  for (let i = openIndex; i < text.length; i += 1) {
-    const c = text[i]!;
-    if (c === "\\" && i + 1 < text.length) {
-      i += 1;
-      continue;
-    }
-    if (c === "(") depth += 1;
-    else if (c === ")") {
-      depth -= 1;
-      if (depth === 0) return i;
-    }
-  }
-  return -1;
 }

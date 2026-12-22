@@ -81,6 +81,7 @@ export class TaskPaneController {
   private readonly reactionsStore: TaskReactionsStore;
   private taskReactionsBar: ReactionBarView | null = null;
   private descriptionSection: TaskDescriptionSectionController | null = null;
+  private paneComposingTarget: EventTarget | null = null;
   private readonly commentsSection: TaskPaneCommentsSection;
   private readonly approvalsSection: TaskPaneApprovalsSection;
   private readonly dueChangeSection: TaskPaneDueChangeSection;
@@ -108,6 +109,15 @@ export class TaskPaneController {
         "aria-label": this.t("taskPane.label"),
       },
     });
+    this.element.addEventListener("compositionstart", (ev) => {
+      this.paneComposingTarget = ev.target;
+    });
+    this.element.addEventListener("compositionend", () => {
+      this.paneComposingTarget = null;
+    });
+    this.element.addEventListener("focusout", () => {
+      this.paneComposingTarget = null;
+    });
 
     this.header = new TaskPaneHeaderController({
       element: this.element,
@@ -116,7 +126,7 @@ export class TaskPaneController {
       getProject: () => this.project,
       getState: () => this.sync.state,
       canWrite: () => this.canWrite,
-      isDeleted: () => this.sync.deleted,
+      isDeleted: () => this.sync.isLocked(),
       isDestroyed: () => this.destroyed,
       isDraftDirty: () => this.draftDirty,
       isSaving: () => this.saving,
@@ -152,7 +162,7 @@ export class TaskPaneController {
       getProject: () => this.project,
       getState: () => this.sync.state,
       canWrite: () => this.canWrite,
-      isDeleted: () => this.sync.deleted,
+      isDeleted: () => this.sync.isLocked(),
       isDestroyed: () => this.destroyed,
       isMoving: () => this.moving,
       isDraftDirty: () => this.draftDirty,
@@ -167,7 +177,7 @@ export class TaskPaneController {
       getAvailableProjects: () => this.getAvailableProjects(),
       getState: () => this.sync.state,
       canWrite: () => this.canWrite,
-      isDeleted: () => this.sync.deleted,
+      isDeleted: () => this.sync.isLocked(),
       isDestroyed: () => this.destroyed,
       isSaving: () => this.saving,
       isMoving: () => this.moving,
@@ -210,6 +220,8 @@ export class TaskPaneController {
       canWrite: () => this.canWrite,
       isDestroyed: () => this.destroyed,
       isDraftDirty: () => this.draftDirty,
+      isActivelyEditing: () =>
+        Boolean(this.descriptionSection?.isEditing()) || this.isPaneComposing(),
       setDraftDirty: (dirty) => {
         this.draftDirty = dirty;
       },
@@ -297,7 +309,7 @@ export class TaskPaneController {
       getProject: () => this.project,
       getState: () => this.sync.state,
       canWrite: () => this.canWrite,
-      isDeleted: () => this.sync.deleted,
+      isDeleted: () => this.sync.isLocked(),
       isDestroyed: () => this.destroyed,
       isDraftDirty: () => this.draftDirty,
       isSaving: () => this.saving,
@@ -332,7 +344,7 @@ export class TaskPaneController {
       taskId: options.taskId,
       getWorkspaceId: () => this.project.workspaceId,
       canWrite: () => this.canWrite,
-      isDeleted: () => this.sync.deleted,
+      isDeleted: () => this.sync.isLocked(),
       isDestroyed: () => this.destroyed,
       t: this.t,
       onError: (msg) => {
@@ -369,7 +381,7 @@ export class TaskPaneController {
       : attachment
         ? this.attachmentsReady
         : this.fieldsReady);
-    if (this.destroyed || this.sync.deleted || seq !== this.revealSeq) return;
+    if (this.destroyed || this.sync.isLocked() || seq !== this.revealSeq) return;
     if (comment) return this.commentsSection.revealComment(match.id);
     const key = attachment ? "data-attachment-id" : "data-task-cf-input";
     const target = this.element.querySelector<HTMLElement>(
@@ -398,8 +410,16 @@ export class TaskPaneController {
     this.aiSummarySection.setEnabled(enabled);
   }
 
+  private isPaneComposing(): boolean {
+    return (
+      this.paneComposingTarget instanceof Node &&
+      this.paneComposingTarget.isConnected
+    );
+  }
+
   destroy(): void {
     this.destroyed = true;
+    this.paneComposingTarget = null;
     this.aiSummarySection.destroy();
     this.placements.destroy();
     this.header.destroy();
@@ -498,7 +518,7 @@ export class TaskPaneController {
     }
     const needsSync = this.sync.pendingSyncAfterLoad;
     this.sync.pendingSyncAfterLoad = false;
-    if (needsSync && !this.destroyed && !this.sync.deleted) {
+    if (needsSync && !this.destroyed && !this.sync.isLocked()) {
       void this.sync.syncFromServer();
     }
   }
@@ -539,12 +559,15 @@ export class TaskPaneController {
   }
 
   private discardDraft(): void {
-    if (this.saving || this.sync.deleted) return;
+    if (this.saving || this.sync.isLocked()) return;
     if (this.sync.conflictVersion !== null) {
       void this.sync.reloadLatest();
       return;
     }
     this.draftDirty = false;
+    this.descriptionSection?.destroy();
+    this.descriptionSection = null;
+    this.paneComposingTarget = null;
     this.error = "";
     this.notice = "";
     if (
@@ -593,9 +616,10 @@ export class TaskPaneController {
   private renderForm(): void {
     const task = this.sync.state?.task;
     if (!task) return;
+    this.paneComposingTarget = null;
     this.header.closeMoreMenu();
     this.placements.resetDeleteArmed();
-    const readOnly = !this.canWrite || this.sync.deleted;
+    const readOnly = !this.canWrite || this.sync.isLocked();
     const fieldsLocked = readOnly || this.moving;
 
     const { fields, comparison, isDoneStatus, isEffectivelyComplete } =
@@ -618,7 +642,7 @@ export class TaskPaneController {
     } = fields;
 
     const deleteButton =
-      this.canWrite && !this.sync.deleted
+      this.canWrite && !this.sync.isLocked()
         ? el("button", {
             type: "button",
             cls: "prood-btn-danger prood-btn-compact",
@@ -634,7 +658,7 @@ export class TaskPaneController {
     }
 
     const copyButton =
-      this.canWrite && !this.sync.deleted
+      this.canWrite && !this.sync.isLocked()
         ? el("button", {
             type: "button",
             cls: "prood-btn-secondary prood-btn-compact",
@@ -646,7 +670,7 @@ export class TaskPaneController {
         : null;
 
     const moveForm =
-      this.canWrite && !this.sync.deleted
+      this.canWrite && !this.sync.isLocked()
         ? this.placements.renderMoveForm()
         : null;
 
@@ -693,7 +717,7 @@ export class TaskPaneController {
       attrs: { "data-task-pane-subtasks": true },
     });
     const subtaskForm =
-      this.canWrite && !this.sync.deleted
+      this.canWrite && !this.sync.isLocked()
         ? this.subtasksSection.renderForm()
         : null;
 
@@ -774,7 +798,7 @@ export class TaskPaneController {
       getWorkspaceId: () => this.project.workspaceId,
       getProjectId: () => this.project.id,
       getTaskId: () => this.opts.taskId,
-      isReadOnly: () => !this.canWrite || this.sync.deleted || this.moving,
+      isReadOnly: () => !this.canWrite || this.sync.isLocked() || this.moving,
       isDestroyed: () => this.destroyed,
       onNotice: (msg) => {
         this.notice = msg;
@@ -789,12 +813,12 @@ export class TaskPaneController {
     this.taskReactionsBar?.destroy();
     this.taskReactionsBar = new ReactionBarView({
       store: this.reactionsStore,
-      canWrite: () => this.canWrite && !this.sync.deleted,
+      canWrite: () => this.canWrite && !this.sync.isLocked(),
       t: this.t,
     });
 
     const formNodes: Array<Node | null> = [
-      readOnly && this.canWrite
+      this.sync.deleted && this.canWrite
         ? el("p", {
             cls: "prood-notice",
             attrs: { "data-task-pane-readonly": true },
@@ -1205,7 +1229,7 @@ export class TaskPaneController {
       !this.sync.state ||
       !this.properties.fields ||
       this.saving ||
-      this.sync.deleted ||
+      this.sync.isLocked() ||
       !this.canWrite
     ) {
       return false;
@@ -1256,13 +1280,13 @@ export class TaskPaneController {
     if (!res.ok) {
       if (activeSaveButton) {
         activeSaveButton.disabled =
-          !this.canWrite || this.sync.deleted || this.moving;
+          !this.canWrite || this.sync.isLocked() || this.moving;
         activeSaveButton.textContent = this.t("taskPane.save");
       }
       this.handleFailure(res);
       return false;
     }
-    if (this.sync.deleted) {
+    if (this.sync.isLocked()) {
       this.disableForm();
       return true;
     }
@@ -1311,7 +1335,7 @@ export class TaskPaneController {
       }
       if (activeSaveButton) {
         activeSaveButton.disabled =
-          !this.canWrite || this.sync.deleted || this.moving;
+          !this.canWrite || this.sync.isLocked() || this.moving;
         activeSaveButton.textContent = this.t("taskPane.save");
       }
       const versionBadge = this.element.querySelector(

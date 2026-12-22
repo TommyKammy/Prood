@@ -174,6 +174,48 @@ function hydrateMentionMarksInBlocks(blocks: Block[]): Block[] {
   });
 }
 
+function parseBlockquotePrefix(line: string): {
+  quotePrefix: string;
+  indent: string;
+  rest: string;
+} {
+  let i = 0;
+  while (i < line.length) {
+    let spaces = 0;
+    let j = i;
+    while (j < line.length && spaces < 3 && line[j] === " ") {
+      j += 1;
+      spaces += 1;
+    }
+    if (j < line.length && line[j] === ">") {
+      j += 1;
+      if (j < line.length && (line[j] === " " || line[j] === "\t")) {
+        j += 1;
+      }
+      i = j;
+    } else {
+      break;
+    }
+  }
+  let indentEnd = i;
+  while (indentEnd < line.length && indentEnd - i < 3 && line[indentEnd] === " ") {
+    indentEnd += 1;
+  }
+  return {
+    quotePrefix: line.slice(0, i),
+    indent: line.slice(i, indentEnd),
+    rest: line.slice(indentEnd),
+  };
+}
+
+function countLeadingChar(text: string, ch: "`" | "~"): number {
+  let count = 0;
+  while (count < text.length && text[count] === ch) {
+    count += 1;
+  }
+  return count;
+}
+
 /**
  * Normalizes tilde-fenced code blocks (`~~~`) into backtick-fenced code blocks
  * (` ``` ` or longer when body contains backtick runs) because `@nobita/core`'s
@@ -191,13 +233,14 @@ export function normalizeTildeFencesForEditor(markdown: string): string {
 
   while (i < lines.length) {
     const line = lines[i]!;
+    const parsed = parseBlockquotePrefix(line);
     if (activeBacktick) {
       out.push(line);
-      const closeMatch = /^((?: {0,3}>[ \t]?)*)( {0,3})(`{3,})[ \t]*$/.exec(line);
+      const btLen = countLeadingChar(parsed.rest, "`");
       if (
-        closeMatch &&
-        closeMatch[1] === activeBacktick.prefix &&
-        closeMatch[3]!.length >= activeBacktick.len
+        btLen >= activeBacktick.len &&
+        parsed.quotePrefix === activeBacktick.prefix &&
+        parsed.rest.slice(btLen).trim() === ""
       ) {
         activeBacktick = null;
       }
@@ -205,20 +248,20 @@ export function normalizeTildeFencesForEditor(markdown: string): string {
       continue;
     }
 
-    const btOpen = /^((?: {0,3}>[ \t]?)*)( {0,3})(`{3,})(.*)$/.exec(line);
-    if (btOpen) {
-      activeBacktick = { prefix: btOpen[1]!, len: btOpen[3]!.length };
+    const btOpenLen = countLeadingChar(parsed.rest, "`");
+    if (btOpenLen >= 3) {
+      activeBacktick = { prefix: parsed.quotePrefix, len: btOpenLen };
       out.push(line);
       i += 1;
       continue;
     }
 
-    const tildeOpen = /^((?: {0,3}>[ \t]?)*)( {0,3})(~{3,})(.*)$/.exec(line);
-    if (tildeOpen) {
-      const prefix = tildeOpen[1]!;
-      const indent = tildeOpen[2]!;
-      const openLen = tildeOpen[3]!.length;
-      const info = tildeOpen[4]!;
+    const tildeOpenLen = countLeadingChar(parsed.rest, "~");
+    if (tildeOpenLen >= 3) {
+      const prefix = parsed.quotePrefix;
+      const indent = parsed.indent;
+      const openLen = tildeOpenLen;
+      const info = parsed.rest.slice(tildeOpenLen);
       const bodyLines: string[] = [];
       let closed = false;
       i += 1;
@@ -227,8 +270,13 @@ export function normalizeTildeFencesForEditor(markdown: string): string {
         if (prefix && !cur.startsWith(prefix.trimEnd())) {
           break;
         }
-        const closeMatch = /^((?: {0,3}>[ \t]?)*)( {0,3})(~{3,})[ \t]*$/.exec(cur);
-        if (closeMatch && closeMatch[1] === prefix && closeMatch[3]!.length >= openLen) {
+        const curParsed = parseBlockquotePrefix(cur);
+        const curTildeLen = countLeadingChar(curParsed.rest, "~");
+        if (
+          curTildeLen >= openLen &&
+          curParsed.quotePrefix === prefix &&
+          curParsed.rest.slice(curTildeLen).trim() === ""
+        ) {
           closed = true;
           i += 1;
           break;

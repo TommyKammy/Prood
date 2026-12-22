@@ -57,6 +57,7 @@ export class TaskDescriptionSectionController {
   private mode: DescriptionMode = "rich";
   private editingRich = false;
   private loadingEditor = false;
+  private composingTarget: EventTarget | null = null;
   private emittingFromEditor = false;
   private editorMountGen = 0;
   private editor: MarkdownEditorHandleLike | null = null;
@@ -192,6 +193,16 @@ export class TaskDescriptionSectionController {
         attributeFilter: ["data-theme"],
       });
     }
+
+    this.element.addEventListener("compositionstart", (ev) => {
+      this.composingTarget = ev.target;
+    });
+    this.element.addEventListener("compositionend", () => {
+      this.composingTarget = null;
+    });
+    this.element.addEventListener("focusout", () => {
+      this.composingTarget = null;
+    });
 
     this.syncLayout();
     this.renderPreview();
@@ -451,9 +462,26 @@ export class TaskDescriptionSectionController {
   private destroyEditor(): void {
     this.editorMountGen += 1;
     this.loadingEditor = false;
+    this.composingTarget = null;
     this.editor?.destroy();
     this.editor = null;
     this.richHost.replaceChildren();
+  }
+
+  isEditing(): boolean {
+    const composing =
+      this.composingTarget instanceof Node && this.composingTarget.isConnected;
+    if (this.editingRich || this.loadingEditor || composing) {
+      return true;
+    }
+    if (
+      this.mode === "markdown" &&
+      typeof document !== "undefined" &&
+      document.activeElement === this.opts.textarea
+    ) {
+      return true;
+    }
+    return false;
   }
 
   syncValueFromTextarea(): void {
