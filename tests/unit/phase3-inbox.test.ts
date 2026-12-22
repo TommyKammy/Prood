@@ -224,4 +224,49 @@ describe("Inbox notifications", () => {
     expect(root.querySelector('[data-inbox-category="directed"]')).toBeTruthy();
     expect(root.querySelector('[data-inbox-category="following"]')).toBeTruthy();
   });
+
+  it("dismisses notification settings on outside pointerdown without detaching the clicked control", async () => {
+    const { root, button } = await mount((url) => {
+      if (url.includes("/notifications/preferences")) {
+        return response({
+          contractVersion: CONTRACT_VERSION,
+          preferences: {
+            inAppKinds: {
+              mention: true,
+              approval_requested: true,
+              approval_decided: true,
+              task_assigned: true,
+              comment: true,
+              due_changed: true,
+              task_completed: true,
+              status_changed: true,
+              due_soon: true,
+            },
+          },
+        });
+      }
+      return list([item]);
+    });
+    button("[data-inbox-prefs-toggle]").click();
+    await vi.waitFor(() =>
+      expect(root.querySelector("[data-inbox-notification-prefs]")).toBeTruthy(),
+    );
+    const openToggle = button("[data-inbox-prefs-toggle]");
+    expect(openToggle.getAttribute("aria-expanded")).toBe("true");
+
+    const directed = button('[data-inbox-category="directed"]');
+    directed.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true, cancelable: true }),
+    );
+    // Popover closes immediately while the pressed button stays connected.
+    expect(root.querySelector("[data-inbox-notification-prefs]")).toBeNull();
+    expect(openToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(directed.isConnected).toBe(true);
+
+    // Subsequent click on the same element triggers the category change on the first click.
+    directed.click();
+    expect(
+      button('[data-inbox-category="directed"]').getAttribute("aria-pressed"),
+    ).toBe("true");
+  });
 });

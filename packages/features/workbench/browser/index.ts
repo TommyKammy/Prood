@@ -180,7 +180,12 @@ class WorkbenchController implements WorkbenchViewController {
     const popover = this.element.querySelector("[data-inbox-notification-prefs]");
     const toggle = this.element.querySelector("[data-inbox-prefs-toggle]");
     if (popover?.contains(target) || toggle?.contains(target)) return;
-    this.closeInboxPrefs(false);
+    // Remove only the popover so the pressed control remains attached and
+    // still receives its subsequent click event on the first click.
+    this.inboxPrefsOpen = false;
+    this.syncInboxPrefsDismissListeners();
+    popover?.remove();
+    toggle?.setAttribute("aria-expanded", "false");
   };
 
   private syncInboxPrefsDismissListeners(): void {
