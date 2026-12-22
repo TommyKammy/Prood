@@ -57,6 +57,7 @@ export class TaskDescriptionSectionController {
   private mode: DescriptionMode = "rich";
   private editingRich = false;
   private loadingEditor = false;
+  private emittingFromEditor = false;
   private editorMountGen = 0;
   private editor: MarkdownEditorHandleLike | null = null;
   private mentionPopover: MentionPopoverController | null = null;
@@ -172,7 +173,10 @@ export class TaskDescriptionSectionController {
 
     opts.textarea.addEventListener("input", () => {
       this.syncEmptyAttr();
-      if (this.mode === "rich" && !this.editingRich) {
+      if (this.emittingFromEditor) return;
+      if (this.editor) {
+        this.editor.setMarkdown(this.opts.textarea.value);
+      } else if (this.mode === "rich" && !this.editingRich) {
         this.renderPreview();
       }
     });
@@ -410,9 +414,14 @@ export class TaskDescriptionSectionController {
           if (this.opts.textarea.value !== nextMarkdown) {
             this.opts.textarea.value = nextMarkdown;
             this.syncEmptyAttr();
-            this.opts.textarea.dispatchEvent(
-              new Event("input", { bubbles: true }),
-            );
+            this.emittingFromEditor = true;
+            try {
+              this.opts.textarea.dispatchEvent(
+                new Event("input", { bubbles: true }),
+              );
+            } finally {
+              this.emittingFromEditor = false;
+            }
           }
         },
       });

@@ -71,9 +71,46 @@ function ensureHideTitleStylesheet(root: ShadowRoot): void {
       padding: 0.45rem 0.65rem !important;
       min-height: 5.5rem;
     }
+    .nb-menu-item[hidden] {
+      display: none !important;
+    }
   `);
   root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
   hiddenTitleRoots.add(root);
+}
+
+const DATABASE_MENU_LABELS = new Set<string>([
+  "Database",
+  nobitaJa["Database"] ?? "データベース",
+]);
+
+function isDatabaseMenuItem(el: Element | null): boolean {
+  if (!el || !el.matches(".nb-menu-item")) {
+    return false;
+  }
+  const label = el.querySelector(".nb-menu-label")?.textContent?.trim();
+  return typeof label === "string" && DATABASE_MENU_LABELS.has(label);
+}
+
+function hideDatabaseMenuItems(root: ShadowRoot): void {
+  for (const item of root.querySelectorAll("#nb-menu .nb-menu-item")) {
+    if (isDatabaseMenuItem(item)) {
+      item.setAttribute("hidden", "");
+      item.setAttribute("aria-hidden", "true");
+    }
+  }
+}
+
+function hasDatabaseBlock(blocks: readonly Block[]): boolean {
+  for (const block of blocks) {
+    if (block.type === "database") {
+      return true;
+    }
+    if (Array.isArray(block.children) && hasDatabaseBlock(block.children)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -170,6 +207,7 @@ export function mountMarkdownEditor(
   options: MountMarkdownEditorOptions,
 ): MarkdownEditorHandle {
   let applyingExternal = false;
+  let destroyed = false;
   let lastEmitted = options.markdown ?? "";
 
   const editorOptions: NobitaOptions = {
@@ -215,6 +253,20 @@ export function mountMarkdownEditor(
       if (applyingExternal) {
         return;
       }
+      if (hasDatabaseBlock(doc.blocks)) {
+        // Markdown-only descriptions cannot preserve database schemas/views;
+        // revert instead of emitting lossy Markdown.
+        queueMicrotask(() => {
+          if (destroyed) return;
+          applyingExternal = true;
+          try {
+            editor.setDoc(docFromMarkdown(lastEmitted), { history: false });
+          } finally {
+            applyingExternal = false;
+          }
+        });
+        return;
+      }
       const md = docToCanonicalMarkdown(doc);
       lastEmitted = md;
       options.onChange?.(md);
@@ -222,8 +274,40 @@ export function mountMarkdownEditor(
   };
 
   const editor: NobitaEditor = createEditor(options.container, editorOptions);
-  if (editor.root) {
-    ensureHideTitleStylesheet(editor.root);
+  const root = editor.root;
+  let menuObserver: MutationObserver | null = null;
+  const blockMenuPointerOrClick = (ev: Event) => {
+    const target = ev.target;
+    if (
+      target instanceof Element &&
+      isDatabaseMenuItem(target.closest(".nb-menu-item"))
+    ) {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+    }
+  };
+  const blockMenuEnter = (ev: Event) => {
+    if (!(ev instanceof KeyboardEvent) || ev.key !== "Enter" || !root) return;
+    const active = root.querySelector('#nb-menu .nb-menu-item[data-active="true"]');
+    if (isDatabaseMenuItem(active)) {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+    }
+  };
+  if (root) {
+    ensureHideTitleStylesheet(root);
+    hideDatabaseMenuItems(root);
+    if (typeof MutationObserver !== "undefined") {
+      menuObserver = new MutationObserver(() => {
+        if (!destroyed) {
+          hideDatabaseMenuItems(root);
+        }
+      });
+      menuObserver.observe(root, { childList: true, subtree: true });
+    }
+    root.addEventListener("pointerdown", blockMenuPointerOrClick, true);
+    root.addEventListener("click", blockMenuPointerOrClick, true);
+    root.addEventListener("keydown", blockMenuEnter, true);
   }
 
   return {
@@ -252,6 +336,14 @@ export function mountMarkdownEditor(
       editor.setTheme(theme);
     },
     destroy(): void {
+      destroyed = true;
+      menuObserver?.disconnect();
+      menuObserver = null;
+      if (root) {
+        root.removeEventListener("pointerdown", blockMenuPointerOrClick, true);
+        root.removeEventListener("click", blockMenuPointerOrClick, true);
+        root.removeEventListener("keydown", blockMenuEnter, true);
+      }
       editor.destroy();
     },
   };

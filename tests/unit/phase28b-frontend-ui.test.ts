@@ -334,6 +334,125 @@ describe("Phase 28 PR-B frontend DOM & UX", () => {
     ]);
   });
 
+  it("renders GFM pipe tables with alignment classes, inline Markdown, escaped pipes, and zero inline styles", () => {
+    const md = [
+      "| Left | Center | Right |",
+      "| :--- | :----: | ----: |",
+      "| **bold** | `a|b` | a \\| b |",
+      "| <script>alert(1)</script> |",
+    ].join("\n");
+    const el = renderMarkdownToElement(md);
+    const wrap = el.querySelector(".prood-md-table-wrap");
+    expect(wrap).not.toBeNull();
+    const table = wrap!.querySelector("table.prood-md-table");
+    expect(table).not.toBeNull();
+    expect(table!.querySelectorAll("[style]")).toHaveLength(0);
+    expect(table!.querySelectorAll("script")).toHaveLength(0);
+
+    const headers = Array.from(table!.querySelectorAll("thead th"));
+    expect(headers.map((h) => h.textContent)).toEqual(["Left", "Center", "Right"]);
+    expect(headers[0]!.classList.contains("prood-md-align-left")).toBe(true);
+    expect(headers[1]!.classList.contains("prood-md-align-center")).toBe(true);
+    expect(headers[2]!.classList.contains("prood-md-align-right")).toBe(true);
+
+    const rows = Array.from(table!.querySelectorAll("tbody tr"));
+    expect(rows).toHaveLength(2);
+    const row0 = Array.from(rows[0]!.querySelectorAll("td"));
+    expect(row0[0]!.querySelector("strong")?.textContent).toBe("bold");
+    expect(row0[1]!.querySelector("code")?.textContent).toBe("a|b");
+    expect(row0[2]!.textContent).toBe("a | b");
+
+    // Short row padded to header column count; XSS kept as literal text.
+    const row1 = Array.from(rows[1]!.querySelectorAll("td"));
+    expect(row1).toHaveLength(3);
+    expect(row1[0]!.textContent).toBe("<script>alert(1)</script>");
+    expect(row1[1]!.textContent).toBe("");
+  });
+
+  it("does not steal focus when inserting upload Markdown into a hidden textarea", async () => {
+    const { insertMarkdownTextAtCursor } = await import(
+      "../../apps/web/src/task-pane/markdown-toolbar.js"
+    );
+    const wrap = document.createElement("div");
+    wrap.hidden = true;
+    const ta = document.createElement("textarea");
+    ta.value = "hello ";
+    ta.setSelectionRange(6, 6);
+    wrap.append(ta);
+    const other = document.createElement("button");
+    document.body.append(wrap, other);
+    other.focus();
+
+    insertMarkdownTextAtCursor(ta, "![img](/api/v1/attachments/att_1)");
+    expect(ta.value).toBe("hello ![img](/api/v1/attachments/att_1)");
+    expect(document.activeElement).toBe(other);
+
+    wrap.remove();
+    other.remove();
+  });
+
+  it("syncs external textarea input events (e.g. completed upload) into the mounted rich editor without echoing editor edits", async () => {
+    const setMarkdown = vi.fn();
+    let capturedOnChange: ((md: string) => void) | undefined;
+    vi.doMock("@prood/feature-knowledge/browser/markdown-editor", () => ({
+      mountMarkdownEditor: (opts: {
+        markdown: string;
+        onChange?: (md: string) => void;
+      }) => {
+        capturedOnChange = opts.onChange;
+        return {
+          getMarkdown: () => opts.markdown,
+          setMarkdown,
+          focus: vi.fn(),
+          setReadonly: vi.fn(),
+          setTheme: vi.fn(),
+          destroy: vi.fn(),
+        };
+      },
+    }));
+    vi.resetModules();
+    const { TaskDescriptionSectionController } = await import(
+      "../../apps/web/src/task-pane/description-section.js"
+    );
+    const ta = document.createElement("textarea");
+    ta.id = "desc-sync-ut";
+    ta.value = "initial";
+    const ctrl = new TaskDescriptionSectionController({
+      textarea: ta,
+      t,
+      getLocale: () => "en",
+      getWorkspaceId: () => "wks_1" as WorkspaceId,
+      getProjectId: () => "prj_1" as any,
+      getTaskId: () => "tsk_1" as TaskPublicId,
+      isReadOnly: () => false,
+      isDestroyed: () => false,
+    });
+    document.body.append(ctrl.element);
+
+    // Click preview to mount the lazy rich editor.
+    ctrl.element.querySelector<HTMLElement>("[data-task-desc-preview]")!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(capturedOnChange).toBeDefined();
+
+    // Editor-originated change updates textarea and dispatches input without echoing setMarkdown.
+    capturedOnChange!("from editor");
+    expect(ta.value).toBe("from editor");
+    expect(setMarkdown).not.toHaveBeenCalled();
+
+    // External upload completion updates textarea and dispatches input -> synced into editor!
+    ta.value = "from editor\n![img](/api/v1/attachments/att_42)";
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(setMarkdown).toHaveBeenCalledTimes(1);
+    expect(setMarkdown).toHaveBeenCalledWith(
+      "from editor\n![img](/api/v1/attachments/att_42)",
+    );
+
+    ctrl.destroy();
+    ctrl.element.remove();
+    vi.doUnmock("@prood/feature-knowledge/browser/markdown-editor");
+    vi.resetModules();
+  });
+
   it("shows retry button on initial load failure and recovers on click", async () => {
     let calls = 0;
     vi.stubGlobal(

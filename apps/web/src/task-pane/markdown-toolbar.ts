@@ -54,7 +54,9 @@ export function insertMarkdownTextAtCursor(
   textarea.value = next;
   const caret = start + insertion.length;
   textarea.setSelectionRange(caret, caret);
-  textarea.focus();
+  if (!textarea.closest("[hidden]")) {
+    textarea.focus();
+  }
   textarea.dispatchEvent(new Event("input", { bubbles: true }));
 }
 

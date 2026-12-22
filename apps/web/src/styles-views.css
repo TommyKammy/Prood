@@ -10367,6 +10367,42 @@ dialog.prood-reuse-dialog::backdrop {
   padding-inline-start: 1.25rem;
 }
 
+.prood-md-table-wrap {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.prood-md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.88rem;
+}
+
+.prood-md-table th,
+.prood-md-table td {
+  border: 1px solid var(--prood-border);
+  padding: 0.35rem 0.55rem;
+  vertical-align: top;
+}
+
+.prood-md-table th {
+  background: var(--prood-surface-2);
+  font-weight: 600;
+  text-align: start;
+}
+
+.prood-md-align-left {
+  text-align: left;
+}
+
+.prood-md-align-center {
+  text-align: center;
+}
+
+.prood-md-align-right {
+  text-align: right;
+}
+
 .prood-md-check {
   display: flex;
   align-items: flex-start;

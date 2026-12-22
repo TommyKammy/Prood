@@ -80,6 +80,115 @@ function createListElement(kind: "ul" | "ol"): HTMLUListElement | HTMLOListEleme
   return ul;
 }
 
+type TableAlignment = "left" | "center" | "right" | null;
+const TABLE_ALIGN_CELL_RE = /^:?-{1,}:?$/;
+
+function splitTableRow(line: string): string[] | null {
+  if (!line.includes("|")) return null;
+  let trimmed = line.trim();
+  if (!trimmed) return null;
+
+  let hasUnescapedPipe = false;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i]!;
+    if (ch === "\\" && i + 1 < trimmed.length) {
+      i += 1;
+      continue;
+    }
+    if (ch === "|") {
+      hasUnescapedPipe = true;
+      break;
+    }
+  }
+  if (!hasUnescapedPipe) return null;
+
+  if (trimmed.startsWith("|")) {
+    trimmed = trimmed.slice(1);
+  }
+  if (trimmed.endsWith("|")) {
+    let slashes = 0;
+    for (let k = trimmed.length - 2; k >= 0 && trimmed[k] === "\\"; k -= 1) {
+      slashes += 1;
+    }
+    if (slashes % 2 === 0) {
+      trimmed = trimmed.slice(0, -1);
+    }
+  }
+
+  const cells: string[] = [];
+  let current = "";
+  let i = 0;
+  while (i < trimmed.length) {
+    const ch = trimmed[i]!;
+    if (ch === "\\" && i + 1 < trimmed.length) {
+      const next = trimmed[i + 1]!;
+      if (next === "|") {
+        current += "|";
+      } else {
+        current += ch + next;
+      }
+      i += 2;
+      continue;
+    }
+    if (ch === "`") {
+      let tickLen = 0;
+      while (i + tickLen < trimmed.length && trimmed[i + tickLen] === "`") {
+        tickLen += 1;
+      }
+      const end = findExactInlineCodeEnd(trimmed, i, tickLen);
+      if (end !== -1) {
+        current += trimmed.slice(i, end + tickLen);
+        i = end + tickLen;
+        continue;
+      }
+      current += "`".repeat(tickLen);
+      i += tickLen;
+      continue;
+    }
+    if (ch === "|") {
+      cells.push(current.trim());
+      current = "";
+      i += 1;
+      continue;
+    }
+    current += ch;
+    i += 1;
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+function parseTableSeparatorRow(
+  line: string,
+  expectedCols: number,
+): TableAlignment[] | null {
+  if (!line.includes("|")) return null;
+  const cells = splitTableRow(line);
+  if (!cells || cells.length !== expectedCols) return null;
+  const alignments: TableAlignment[] = [];
+  for (const cell of cells) {
+    const c = cell.trim();
+    if (!TABLE_ALIGN_CELL_RE.test(c)) return null;
+    const left = c.startsWith(":");
+    const right = c.endsWith(":");
+    alignments.push(left && right ? "center" : right ? "right" : left ? "left" : null);
+  }
+  return alignments;
+}
+
+function isTableStart(lines: string[], idx: number): boolean {
+  if (idx + 1 >= lines.length) return false;
+  const header = splitTableRow(lines[idx]!);
+  if (!header || header.length === 0) return false;
+  return parseTableSeparatorRow(lines[idx + 1]!, header.length) !== null;
+}
+
+function applyTableAlignClass(cell: HTMLTableCellElement, align: TableAlignment): void {
+  if (align) {
+    cell.classList.add(`prood-md-align-${align}`);
+  }
+}
+
 function createListItemElement(
   item: ParsedListItem,
   lineIdx: number,
@@ -305,6 +414,62 @@ function renderMarkdownInternal(
       }
     }
 
+    // GFM Pipe Table (strict-CSP DOM, alignment via classes)
+    if (isTableStart(lines, i)) {
+      const headerCells = splitTableRow(lines[i]!)!;
+      const alignments = parseTableSeparatorRow(lines[i + 1]!, headerCells.length)!;
+      const colCount = headerCells.length;
+      const wrap = document.createElement("div");
+      wrap.className = "prood-md-table-wrap";
+      const table = document.createElement("table");
+      table.className = "prood-md-table";
+
+      const thead = document.createElement("thead");
+      const headRow = document.createElement("tr");
+      for (let c = 0; c < colCount; c += 1) {
+        const th = document.createElement("th");
+        applyTableAlignClass(th, alignments[c] ?? null);
+        appendInlineNodes(th, headerCells[c] ?? "", options);
+        headRow.append(th);
+      }
+      thead.append(headRow);
+      table.append(thead);
+
+      i += 2;
+      const tbody = document.createElement("tbody");
+      while (i < lines.length) {
+        const rowLine = lines[i]!;
+        if (
+          /^[ \t]*$/.test(rowLine) ||
+          FENCE_OPEN_RE.test(rowLine) ||
+          HEADING_LINE_RE.test(rowLine) ||
+          QUOTE_RE.test(rowLine) ||
+          UL_ITEM_RE.test(rowLine) ||
+          OL_ITEM_RE.test(rowLine) ||
+          HR_RE.test(rowLine)
+        ) {
+          break;
+        }
+        const cells = splitTableRow(rowLine);
+        if (!cells) break;
+        const tr = document.createElement("tr");
+        for (let c = 0; c < colCount; c += 1) {
+          const td = document.createElement("td");
+          applyTableAlignClass(td, alignments[c] ?? null);
+          appendInlineNodes(td, cells[c] ?? "", options);
+          tr.append(td);
+        }
+        tbody.append(tr);
+        i += 1;
+      }
+      if (tbody.childNodes.length > 0) {
+        table.append(tbody);
+      }
+      wrap.append(table);
+      root.append(wrap);
+      continue;
+    }
+
     // Paragraph (gather consecutive non-block lines with guaranteed progress)
     const paraLines: string[] = [];
     while (
@@ -315,7 +480,8 @@ function renderMarkdownInternal(
       !(QUOTE_RE.test(lines[i]!) && depth < MAX_BLOCKQUOTE_DEPTH) &&
       !UL_ITEM_RE.test(lines[i]!) &&
       !OL_ITEM_RE.test(lines[i]!) &&
-      !HR_RE.test(lines[i]!)
+      !HR_RE.test(lines[i]!) &&
+      !isTableStart(lines, i)
     ) {
       paraLines.push(lines[i]!);
       i += 1;

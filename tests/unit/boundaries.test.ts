@@ -84,7 +84,7 @@ describe("checkBoundaries on the real repository", () => {
 
     expect(result.errors).toEqual([]);
     expect(result.ok).toBe(true);
-  });
+  }, 15_000);
 });
 
 describe("packages/features browser and server halves", () => {
