@@ -840,6 +840,19 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
         })
         .execute();
 
+      // Snapshot persisted v57 activity events before backup (distinct from comments)
+      const preBackupTimelineEvents = await primaryDb.kysely
+        .selectFrom("timeline_task_events")
+        .select(["event_id", "task_id", "event_type"])
+        .where("task_id", "=", t1.id)
+        .orderBy("event_id", "asc")
+        .execute();
+      expect(preBackupTimelineEvents.length).toBeGreaterThanOrEqual(1);
+      const createdTaskEvent = preBackupTimelineEvents.find(
+        (e) => e.event_type === "task.created",
+      );
+      expect(createdTaskEvent).toBeTruthy();
+
       // Encrypted backup -> wrong key rejection -> restore -> migrate -> finalize
       const backupKeyBytes = randomBytes(32);
       const backupKey = parseBackupKeyMaterial(backupKeyBytes);
@@ -1166,15 +1179,31 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
         library_field_id: libField.id,
       });
 
-      // v57/v59: timeline_task_events & bookmark OCC
+      // v57/v59: timeline_task_events exact survival (not masked by task_comments) & bookmark OCC
+      const postRestoreTimelineEvents = await restoredDb.kysely
+        .selectFrom("timeline_task_events")
+        .select(["event_id", "task_id", "event_type"])
+        .where("task_id", "=", t1.id)
+        .orderBy("event_id", "asc")
+        .execute();
+      expect(postRestoreTimelineEvents).toEqual(preBackupTimelineEvents);
+
       const tlAfter = await httpJson<TaskTimelineListResponse>(
         restoredApp,
         rMember.jar,
         "GET",
-        `/api/v1/tasks/${t1.id}/timeline?workspaceId=${wsId}`,
+        `/api/v1/tasks/${t1.id}/timeline?workspaceId=${wsId}&eventType=task.created`,
       );
       expect(tlAfter.status).toBe(200);
       expect(tlAfter.data.page.entries.length).toBeGreaterThanOrEqual(1);
+      expect(
+        tlAfter.data.page.entries.some(
+          (e) =>
+            e.family === "activity" &&
+            e.source.name === "prood.activity" &&
+            e.source.eventId === createdTaskEvent!.event_id,
+        ),
+      ).toBe(true);
 
       const bmAfter = await httpJson<{ accessVersion: string; revision: number; target: { entryId: string } | null }>(
         restoredApp,
@@ -1661,38 +1690,24 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
           idGenerator: createSystemIdGenerator(),
         }).finalizeRestore();
       } else {
-        const preSnapshotDb = createPostgresDatabase({
-          connectionString: pgUrl!,
-          schema: pgSchema!,
-        });
-        const migRes = await preSnapshotDb.migrate();
-        expect(migRes.appliedVersions).toEqual([
-          47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62,
-        ]);
-        expect(migRes.currentVersion).toBe(62);
-        await createRealtimeUseCases({
-          uow: preSnapshotDb.uow,
-          clock,
-          idGenerator: createSystemIdGenerator(),
-        }).finalizeRestore();
-        await preSnapshotDb.close();
-
-        const snapPath = join(tempDir, "v46-to-v62.prood.bak");
+        const snapPath = join(tempDir, "v46-backup.prood.bak");
         const expOut = await exportPostgresSchemaSnapshot({
           connectionString: pgUrl!,
           schema: pgSchema!,
           outputPath: snapPath,
           encryptionKey: backupKey,
         });
-        expect(expOut.schemaVersion).toBe(62);
+        expect(expOut.schemaVersion).toBe(46);
 
         const secondSchema = `prood_v46_rst_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-        await importPostgresSchemaSnapshot({
+        const impOut = await importPostgresSchemaSnapshot({
           connectionString: pgUrl!,
           schema: secondSchema,
           inputPath: snapPath,
           decryptionKey: backupKey,
         });
+        expect(impOut.schemaVersion).toBe(46);
+
         upgradedDb = createPostgresDatabase({
           connectionString: pgUrl!,
           schema: secondSchema,
@@ -1701,6 +1716,11 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
           await upgradedDb.close().catch(() => undefined);
           await dropPostgresSchema(pgUrl!, secondSchema).catch(() => undefined);
         });
+        const migRes = await upgradedDb.migrate();
+        expect(migRes.appliedVersions).toEqual([
+          47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62,
+        ]);
+        expect(migRes.currentVersion).toBe(62);
         await createRealtimeUseCases({
           uow: upgradedDb.uow,
           clock,

@@ -21,6 +21,7 @@ import {
   type BackupKeyMaterial,
 } from "@prood/persistence-common";
 import { createPostgresDatabase, createPostgresSchema } from "./database.js";
+import { POSTGRES_MIGRATIONS } from "./migrations.js";
 
 const VALID_PG_IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
 const SNAPSHOT_FORMAT = "prood-pg-snapshot-v1";
@@ -644,10 +645,28 @@ export async function importPostgresSchemaSnapshot(options: {
     throw new Error("Invalid Prood PostgreSQL logical snapshot payload");
   }
 
+  const maxKnownVersion = Math.max(...POSTGRES_MIGRATIONS.map((m) => m.version));
+  if (typeof parsed.schemaVersion === "number") {
+    if (
+      !Number.isInteger(parsed.schemaVersion) ||
+      parsed.schemaVersion < 1 ||
+      parsed.schemaVersion > maxKnownVersion
+    ) {
+      throw new Error(
+        `Snapshot schema version ${parsed.schemaVersion} exceeds supported version ${maxKnownVersion}`,
+      );
+    }
+  }
+  const bootstrapMigrations =
+    typeof parsed.schemaVersion === "number"
+      ? POSTGRES_MIGRATIONS.filter((m) => m.version <= parsed.schemaVersion!)
+      : undefined;
+
   await createPostgresSchema(options.connectionString, schema);
   const bootstrapDb = createPostgresDatabase({
     connectionString: options.connectionString,
     schema,
+    ...(bootstrapMigrations ? { migrations: bootstrapMigrations } : {}),
   });
   try {
     await bootstrapDb.migrate();
