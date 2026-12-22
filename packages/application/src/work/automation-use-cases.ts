@@ -1038,8 +1038,11 @@ export function createAutomationUseCases(
           d,
           deferOpt,
         );
-        if (updated.statusId !== prevStatus && updated.statusId !== null) {
-          const nextSt = await repos.statuses.findById(updated.statusId);
+        if (updated.statusId !== prevStatus) {
+          const nextSt =
+            updated.statusId !== null
+              ? await repos.statuses.findById(updated.statusId)
+              : null;
           const prevSt =
             prevStatus !== null ? await repos.statuses.findById(prevStatus) : null;
           const transitionedToDone =
@@ -1773,8 +1776,11 @@ export function createAutomationUseCases(
       });
     }
     if (!undo && field === "statusId") {
-      if (updated.statusId !== task.statusId && updated.statusId !== null) {
-        const nextSt = await repos.statuses.findById(updated.statusId);
+      if (updated.statusId !== task.statusId) {
+        const nextSt =
+          updated.statusId !== null
+            ? await repos.statuses.findById(updated.statusId)
+            : null;
         const prevSt =
           task.statusId !== null
             ? await repos.statuses.findById(task.statusId)

@@ -97,6 +97,7 @@ export const REALTIME_EVENT_TYPES = new Set<string>([
   "task.approval.requested",
   "task.approval.decided",
   "task.approval.cancelled",
+  "task.followers.updated",
   "inbox.created",
   "inbox.updated",
   "task.restored",
@@ -925,7 +926,8 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
             ev.eventType === "task.comment.deleted" ||
             ev.eventType === "task.approval.requested" ||
             ev.eventType === "task.approval.decided" ||
-            ev.eventType === "task.approval.cancelled"
+            ev.eventType === "task.approval.cancelled" ||
+            ev.eventType === "task.followers.updated"
           ) {
             const access = await getProjectAccess(ev.projectId);
             if (!access.readable || !access.project) {

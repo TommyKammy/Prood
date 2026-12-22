@@ -647,6 +647,10 @@ export class TaskPaneController {
         void this.recurrenceSection.load();
         return;
       }
+      if (event.eventType === "task.followers.updated") {
+        void this.followersSection.load();
+        return;
+      }
       if (event.eventType.startsWith("task.approval.")) {
         void this.approvalsSection.load();
         void this.dueChangeSection.load();

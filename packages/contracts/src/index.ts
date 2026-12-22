@@ -1126,6 +1126,7 @@ export type RealtimeChangeKind =
   | "task.approval.requested"
   | "task.approval.decided"
   | "task.approval.cancelled"
+  | "task.followers.updated"
   | "inbox.created"
   | "inbox.updated"
   | "task.restored"

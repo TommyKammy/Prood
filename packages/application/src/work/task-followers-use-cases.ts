@@ -550,8 +550,42 @@ async function hydrateFollowersResponse(
 }
 
 export function createTaskFollowersUseCases(runtime: WorkRuntime) {
-  const { deps, trackedUow, resolveTaskRefInTx, evaluateProjectAuthz } =
-    runtime;
+  const {
+    deps,
+    trackedUow,
+    resolveTaskRefInTx,
+    evaluateProjectAuthz,
+    appendOutbox,
+  } = runtime;
+
+  async function emitFollowersUpdated(
+    repos: TransactionRepositories,
+    params: {
+      workspaceId: WorkspaceId;
+      projectId: ProjectId;
+      actor: AuditActorContext;
+      taskId: TaskPublicId;
+      targetUserId: UserId;
+      state: "following" | "unfollowed";
+    },
+  ): Promise<void> {
+    await appendOutbox(repos, {
+      workspaceId: params.workspaceId,
+      projectId: params.projectId,
+      eventType: "task.followers.updated",
+      action: "task.followers.update",
+      outcome: "succeeded",
+      actor: params.actor,
+      targetType: "task",
+      targetId: params.taskId,
+      reasonCode: null,
+      payload: {
+        taskId: params.taskId,
+        targetUserId: params.targetUserId,
+        state: params.state,
+      },
+    });
+  }
 
   async function resolveReadableTask(
     repos: TransactionRepositories,
@@ -674,6 +708,14 @@ export function createTaskFollowersUseCases(runtime: WorkRuntime) {
             nowIso,
           });
         }
+        await emitFollowersUpdated(repos, {
+          workspaceId: project.workspaceId,
+          projectId: project.id,
+          actor,
+          taskId: task.id,
+          targetUserId: actor.userId!,
+          state: input.following ? "following" : "unfollowed",
+        });
         const { isFollowing, followers } = await hydrateFollowersResponse(
           repos,
           deps,
@@ -757,6 +799,14 @@ export function createTaskFollowersUseCases(runtime: WorkRuntime) {
           addedByUserId: actor.userId!,
           nowIso,
         });
+        await emitFollowersUpdated(repos, {
+          workspaceId: project.workspaceId,
+          projectId: project.id,
+          actor,
+          taskId: task.id,
+          targetUserId,
+          state: "following",
+        });
         const { isFollowing, followers } = await hydrateFollowersResponse(
           repos,
           deps,
@@ -828,6 +878,14 @@ export function createTaskFollowersUseCases(runtime: WorkRuntime) {
             userId: targetUserId,
             addedByUserId: actor.userId!,
             nowIso,
+          });
+          await emitFollowersUpdated(repos, {
+            workspaceId: project.workspaceId,
+            projectId: project.id,
+            actor,
+            taskId: task.id,
+            targetUserId,
+            state: "unfollowed",
           });
         }
         const { isFollowing, followers } = await hydrateFollowersResponse(

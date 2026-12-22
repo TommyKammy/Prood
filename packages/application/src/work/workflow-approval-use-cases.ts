@@ -4787,12 +4787,14 @@ export function createWorkflowApprovalUseCases(
                           | undefined;
                         if (
                           change.hasStatusChange &&
-                          updatedTask.statusId !== null &&
                           updatedTask.statusId !== beforeTask.statusId
                         ) {
-                          changeSetNextStatus = await repos.statuses.findById(
-                            updatedTask.statusId,
-                          );
+                          changeSetNextStatus =
+                            updatedTask.statusId !== null
+                              ? await repos.statuses.findById(
+                                  updatedTask.statusId,
+                                )
+                              : null;
                           changeSetPrevStatus =
                             beforeTask.statusId !== null
                               ? await repos.statuses.findById(
@@ -4911,8 +4913,7 @@ export function createWorkflowApprovalUseCases(
                         }
                         if (
                           change.hasStatusChange &&
-                          updatedTask.statusId !== beforeTask.statusId &&
-                          updatedTask.statusId !== null
+                          updatedTask.statusId !== beforeTask.statusId
                         ) {
                           const transitionedToDone =
                             changeSetNextStatus?.category === "done" &&

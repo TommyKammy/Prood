@@ -1498,5 +1498,59 @@ describe(`Phase 28 PR-A: Followers, Inbox Kinds, Filtering & Due-Soon (${targetD
         ),
       ).toHaveLength(1);
     }
+
+    // Follower mutations emit task.followers.updated realtime events
+    const beforeRt = await h.db.kysely
+      .selectFrom("realtime_events")
+      .select(["event_id", "event_type", "payload_json"])
+      .where("workspace_id", "=", wsId)
+      .where("event_type", "=", "task.followers.updated")
+      .execute();
+    const addedRtUser = await h.work.addTaskFollower(
+      humanActor(admin),
+      reopenTask.data.task.id,
+      { userId: autoAssignee },
+      { workspaceId: wsId },
+    );
+    expect(addedRtUser.ok).toBe(true);
+    const removedRtUser = await h.work.removeTaskFollower(
+      humanActor(admin),
+      reopenTask.data.task.id,
+      autoAssignee,
+      { workspaceId: wsId },
+    );
+    expect(removedRtUser.ok).toBe(true);
+    const selfRt = await h.work.setMyTaskFollow(
+      humanActor(autoAssignee),
+      reopenTask.data.task.id,
+      { following: true },
+      { workspaceId: wsId },
+    );
+    expect(selfRt.ok).toBe(true);
+    const afterRt = await h.db.kysely
+      .selectFrom("realtime_events")
+      .select(["event_id", "event_type", "payload_json"])
+      .where("workspace_id", "=", wsId)
+      .where("event_type", "=", "task.followers.updated")
+      .execute();
+    expect(afterRt.length - beforeRt.length).toBe(3);
+    const newPayloads = afterRt
+      .filter((r) => !beforeRt.some((b) => b.event_id === r.event_id))
+      .map(
+        (r) =>
+          JSON.parse(r.payload_json) as {
+            taskId?: string;
+            targetUserId?: string;
+            state?: string;
+          },
+      );
+    expect(
+      newPayloads.filter((p) => p.taskId === reopenTask.data.task.id),
+    ).toHaveLength(3);
+    expect(newPayloads.map((p) => p.state)).toEqual([
+      "following",
+      "unfollowed",
+      "following",
+    ]);
   });
 });
