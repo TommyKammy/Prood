@@ -17,6 +17,7 @@ import {
   inspectAttachmentBytes,
   isValidAttachmentOwnerType,
   isValidEntityId,
+  MarkdownImageScanLimitError,
   normalizeIdempotencyKey,
   OUTBOX_SCHEMA_VERSION,
   parseAttachmentProxyPath,
@@ -1724,11 +1725,20 @@ export async function extractAndValidateMarkdownImageRefsInTx(
   nextMarkdown: string,
   authzEvaluator?: AuthorizationEvaluatorPort,
 ): Promise<string | null> {
-  const nextUrls = extractMarkdownImageUrls(nextMarkdown);
-  if (nextUrls.length === 0) {
-    return null;
+  let nextUrls: string[];
+  let prevUrlSet: Set<string>;
+  try {
+    nextUrls = extractMarkdownImageUrls(nextMarkdown);
+    if (nextUrls.length === 0) {
+      return null;
+    }
+    prevUrlSet = new Set(extractMarkdownImageUrls(prevMarkdown));
+  } catch (err) {
+    if (err instanceof MarkdownImageScanLimitError) {
+      return "Markdown image syntax exceeded complexity limit";
+    }
+    throw err;
   }
-  const prevUrlSet = new Set(extractMarkdownImageUrls(prevMarkdown));
   const prevAttIds = new Set<string>();
   for (const prevUrl of prevUrlSet) {
     const parsedPrev = parseAttachmentProxyPath(prevUrl);

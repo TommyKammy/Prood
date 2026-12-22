@@ -60,6 +60,7 @@ export interface UpdateWorkspaceAiSettingsRequest {
   readonly monthlyBudgetMicros?: number | null;
   readonly monthlyTokenLimit?: number | null;
   readonly timeoutMs?: number;
+  readonly expectedUpdatedAt?: string | null;
 }
 
 export interface AiProposalDto {

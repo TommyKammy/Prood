@@ -654,6 +654,8 @@ describe("@prood/server Web-Standard app", () => {
             updateState: async () => null,
             markAllRead: async () => 0,
             markReadByIds: async () => 0,
+            clearBodyPreviewByCommentId: async () => 0,
+            updateBodyPreviewByCommentId: async () => 0,
           },
           taskFollowers: {
             listByTask: async () => [],

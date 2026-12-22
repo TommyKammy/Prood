@@ -2931,6 +2931,7 @@ export const viewsEnMessages = {
   "ai.automation.generating": "Generating rule draft…",
   "ai.automation.loadedNotice": "AI rule draft loaded as paused: {name}. Review fields and run Preview before publishing.",
   "ai.automation.previewRequiredNotice": "Run Dry-Run Preview on this AI draft before publishing.",
+  "ai.automation.simulationRequired": "Select a sample task and run Preview (dry-run simulation) before publishing an AI-drafted rule.",
   "ai.overview.button": "Draft with AI",
   "ai.overview.generating": "Drafting from project tasks and risks…",
   "ai.overview.previewTitle": "Draft preview",

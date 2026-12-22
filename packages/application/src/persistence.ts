@@ -2317,6 +2317,11 @@ export interface InboxItemRepository {
     ids: readonly InboxItemId[];
     readAt: string;
   }): Promise<number>;
+  clearBodyPreviewByCommentId(commentId: TaskCommentId): Promise<number>;
+  updateBodyPreviewByCommentId(
+    commentId: TaskCommentId,
+    bodyPreview: string,
+  ): Promise<number>;
 }
 
 export interface TaskFollowerRepository {

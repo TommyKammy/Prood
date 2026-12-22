@@ -2924,6 +2924,7 @@ export const viewsJaMessages = {
   "ai.automation.generating": "ルール案を生成中…",
   "ai.automation.loadedNotice": "AI のルール案を一時停止状態で読み込みました: {name}。内容を確認し、公開前に試運転を実行してください。",
   "ai.automation.previewRequiredNotice": "公開する前にこの AI 下書きで試運転（プレビュー）を実行してください。",
+  "ai.automation.simulationRequired": "AI が生成したルールを公開する前に、サンプルタスクを選択してプレビュー（ドライラン検証）を実行してください。",
   "ai.overview.button": "AI で下書き生成",
   "ai.overview.generating": "プロジェクトのタスクとリスクから下書きを生成中…",
   "ai.overview.previewTitle": "下書きプレビュー",

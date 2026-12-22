@@ -108,6 +108,7 @@ class AiSettingsController {
   private saving = false;
   private notice = "";
   private error = "";
+  private errorCanReload = false;
   private data: WorkspaceAiSettingsResponse | null = null;
   private draft: AiSettingsDraft | null = null;
   private executions: AiExecutionLogDto[] = [];
@@ -297,13 +298,32 @@ class AiSettingsController {
     const { t } = this.opts.i18n;
     this.body.replaceChildren();
     if (this.error) {
-      this.body.append(
+      const errorWrap = el("div", { cls: "prood-ai-settings-error-row" });
+      errorWrap.append(
         el("p", {
           cls: "prood-auth-feedback",
           attrs: { role: "alert", "data-ai-settings-error": true },
           text: this.error,
         }),
       );
+      if (this.errorCanReload) {
+        errorWrap.append(
+          el("button", {
+            type: "button",
+            cls: "prood-btn-secondary prood-btn-compact",
+            text: t("taskPane.reloadLatest"),
+            attrs: { "data-ai-settings-reload": true },
+            on: {
+              click: () => {
+                this.error = "";
+                this.errorCanReload = false;
+                void this.load();
+              },
+            },
+          }),
+        );
+      }
+      this.body.append(errorWrap);
     }
     if (this.notice) {
       this.body.append(
@@ -522,6 +542,7 @@ class AiSettingsController {
       draft.timeoutMs = timeoutInput.value;
 
       this.error = "";
+      this.errorCanReload = false;
       this.notice = "";
 
       let monthlyBudgetMicros: number | null = null;
@@ -560,20 +581,41 @@ class AiSettingsController {
         return;
       }
 
-      const models: Partial<Record<AiPurpose, string | null>> = {};
+      const modelsDiff: Partial<Record<AiPurpose, string | null>> = {};
+      let hasModelDiff = false;
       for (const purpose of AI_PURPOSES) {
         const val = draft.models[purpose].trim();
-        models[purpose] = val ? val : null;
+        const nextModel = val ? val : null;
+        const prevModel = settings.models[purpose] ?? null;
+        if (settings.updatedAt === null || nextModel !== prevModel) {
+          modelsDiff[purpose] = nextModel;
+          hasModelDiff = true;
+        }
       }
 
+      const nextBaseUrl = draft.baseUrl.trim() || null;
+      const isInitial = settings.updatedAt === null;
       const payload: UpdateWorkspaceAiSettingsRequest = {
-        enabled: draft.enabled,
-        providerKind: draft.providerKind,
-        baseUrl: draft.baseUrl.trim() || null,
-        models,
-        monthlyBudgetMicros,
-        monthlyTokenLimit,
-        timeoutMs: timeoutNum,
+        expectedUpdatedAt: settings.updatedAt ?? null,
+        ...(isInitial || draft.enabled !== settings.enabled
+          ? { enabled: draft.enabled }
+          : {}),
+        ...(isInitial || draft.providerKind !== settings.providerKind
+          ? { providerKind: draft.providerKind }
+          : {}),
+        ...(isInitial || nextBaseUrl !== (settings.baseUrl ?? null)
+          ? { baseUrl: nextBaseUrl }
+          : {}),
+        ...(hasModelDiff ? { models: modelsDiff } : {}),
+        ...(isInitial || monthlyBudgetMicros !== settings.monthlyBudgetMicros
+          ? { monthlyBudgetMicros }
+          : {}),
+        ...(isInitial || monthlyTokenLimit !== settings.monthlyTokenLimit
+          ? { monthlyTokenLimit }
+          : {}),
+        ...(isInitial || timeoutNum !== (settings.timeoutMs || DEFAULT_AI_TIMEOUT_MS)
+          ? { timeoutMs: timeoutNum }
+          : {}),
         ...(draft.clearApiKey
           ? { clearApiKey: true }
           : draft.apiKey.trim()
@@ -588,10 +630,12 @@ class AiSettingsController {
       if (seq !== this.loadSeq) return;
       this.saving = false;
       if (!res.ok) {
+        this.errorCanReload = res.status === 409;
         this.error = translateApiError(this.opts.i18n, res.messageKey);
         this.renderState();
         return;
       }
+      this.errorCanReload = false;
       this.data = res.data;
       if (res.data.settings) {
         this.draft = draftFromSettings(res.data.settings);

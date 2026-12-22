@@ -31,6 +31,7 @@ export interface TaskPaneSyncHost {
   canWrite(): boolean;
   isDestroyed(): boolean;
   isDraftDirty(): boolean;
+  isActivelyEditing?(): boolean;
   setDraftDirty(dirty: boolean): void;
   setNotice(message: string): void;
   setError(message: string): void;
@@ -79,10 +80,19 @@ export class TaskPaneSyncController {
   private customFieldsSyncSeq = 0;
   remoteUpdate = false;
   deleted = false;
+  removed = false;
   conflictVersion: number | null = null;
   private reloading = false;
 
   constructor(private readonly host: TaskPaneSyncHost) {}
+
+  isLocked(): boolean {
+    return this.deleted || this.removed;
+  }
+
+  private isEditingOrDirty(): boolean {
+    return this.host.isDraftDirty() || Boolean(this.host.isActivelyEditing?.());
+  }
 
   clearPending(): void {
     this.pendingRealtimeEvents = [];
@@ -120,7 +130,7 @@ export class TaskPaneSyncController {
     nextTaskVersion: number,
     customFields: Record<string, CustomFieldValueDto>,
   ): void {
-    if (this.host.isDestroyed() || this.deleted || !this.state) return;
+    if (this.host.isDestroyed() || this.isLocked() || !this.state) return;
     const nextTask: TaskDto = {
       ...this.state.task,
       version: nextTaskVersion,
@@ -225,12 +235,12 @@ export class TaskPaneSyncController {
   }
 
   private async refreshCustomFieldsFromServer(): Promise<void> {
-    if (this.host.isDestroyed() || this.deleted || !this.state) return;
+    if (this.host.isDestroyed() || this.isLocked() || !this.state) return;
     const seq = ++this.customFieldsSyncSeq;
     const res = await getTask(this.host.opts.taskId);
     if (
       this.host.isDestroyed() ||
-      this.deleted ||
+      this.isLocked() ||
       !this.state ||
       seq !== this.customFieldsSyncSeq
     ) {
@@ -243,7 +253,7 @@ export class TaskPaneSyncController {
   }
 
   async syncFromServer(): Promise<void> {
-    if (this.host.isDestroyed() || this.deleted) return;
+    if (this.host.isDestroyed() || this.isLocked()) return;
     if (!this.state) {
       this.pendingSyncAfterLoad = true;
       return;
@@ -264,21 +274,21 @@ export class TaskPaneSyncController {
     if (
       membershipsFresh &&
       !this.host.isDestroyed() &&
-      !this.deleted &&
+      !this.isLocked() &&
       res.data.task.effectiveProjectId === this.host.getProject().id
     ) {
       this.host.updateMemberships(res.data.memberships ?? []);
     }
-    if (!subtasksTriggered && !this.host.isDestroyed() && !this.deleted) {
+    if (!subtasksTriggered && !this.host.isDestroyed() && !this.isLocked()) {
       this.host.onRefreshSubtasks();
     }
-    if (!this.host.isDestroyed() && !this.deleted) {
+    if (!this.host.isDestroyed() && !this.isLocked()) {
       this.host.onRefreshAllSections();
     }
   }
 
   reconcileTask(task: TaskDto | null, projectTasks?: readonly TaskDto[]): void {
-    if (this.host.isDestroyed() || this.deleted) return;
+    if (this.host.isDestroyed() || this.isLocked()) return;
     if (!this.state) {
       this.pendingSyncAfterLoad = true;
       return;
@@ -292,7 +302,7 @@ export class TaskPaneSyncController {
       !subtasksTriggered &&
       projectTasks &&
       !this.host.isDestroyed() &&
-      !this.deleted &&
+      !this.isLocked() &&
       task.effectiveProjectId === this.host.getProject().id
     ) {
       this.host.onApplySubtasksFromList(projectTasks);
@@ -300,7 +310,7 @@ export class TaskPaneSyncController {
   }
 
   applyReconciledTask(latest: TaskDto): boolean {
-    if (!this.state || this.deleted) return false;
+    if (!this.state || this.isLocked()) return false;
     if (
       latest.version < this.state.baseVersion ||
       (latest.version === this.state.baseVersion &&
@@ -309,7 +319,7 @@ export class TaskPaneSyncController {
       return false;
     }
     this.recordObservedTask(latest);
-    if (this.host.isDraftDirty()) {
+    if (this.isEditingOrDirty()) {
       if (
         latest.version === this.state.baseVersion &&
         latest.updatedAt === this.state.task.updatedAt &&
@@ -475,6 +485,7 @@ export class TaskPaneSyncController {
       event.eventType === "task.removed" &&
       eventTargetsTask(event, this.host.opts.taskId)
     ) {
+      this.removed = true;
       this.host.setError(this.host.t("error.notFound"));
       this.host.disableForm();
       return;
@@ -484,7 +495,7 @@ export class TaskPaneSyncController {
       eventTargetsTask(event, this.host.opts.taskId) &&
       (!event.task || event.task.id !== this.host.opts.taskId)
     ) {
-      if (!this.host.isDraftDirty()) {
+      if (!this.isEditingOrDirty()) {
         void this.syncFromServer();
       } else if (!this.remoteUpdate) {
         this.remoteUpdate = true;
@@ -499,10 +510,11 @@ export class TaskPaneSyncController {
     ) {
       this.recordObservedTask(event.task);
     }
+    const deferClobber = this.isEditingOrDirty();
     const currentState: TaskPaneState = {
       task: this.state.task,
       baseVersion: this.state.baseVersion,
-      isDirty: this.host.isDraftDirty(),
+      isDirty: deferClobber,
       remoteUpdate: this.remoteUpdate,
       deleted: this.deleted,
       conflictCurrentVersion: this.conflictVersion,
@@ -515,9 +527,9 @@ export class TaskPaneSyncController {
     if (next === currentState) return;
     const wasCleanAndUpdated =
       next.task !== this.state.task &&
-      !this.host.isDraftDirty() &&
-      !this.deleted;
-    this.state = next;
+      !deferClobber &&
+      !this.isLocked();
+    this.state = deferClobber ? { ...next, isDirty: this.host.isDraftDirty() } : next;
     this.remoteUpdate = next.remoteUpdate;
     this.deleted = next.deleted;
     if (next.deleted) {
@@ -553,13 +565,13 @@ export class TaskPaneSyncController {
   }
 
   async reloadLatest(): Promise<void> {
-    if (this.host.isDestroyed() || this.deleted || this.reloading) return;
+    if (this.host.isDestroyed() || this.isLocked() || this.reloading) return;
     this.reloading = true;
     const reloadEditSeq = this.host.getEditSeq();
     const membershipSeq = this.host.nextMembershipSeq();
     const res = await getTask(this.host.opts.taskId);
     this.reloading = false;
-    if (this.host.isDestroyed() || this.deleted) return;
+    if (this.host.isDestroyed() || this.isLocked()) return;
     if (!res.ok) {
       if (res.code === "NOT_FOUND") {
         this.deleted = true;

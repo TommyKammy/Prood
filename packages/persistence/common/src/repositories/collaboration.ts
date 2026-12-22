@@ -1528,6 +1528,27 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
       }
       return totalUpdated;
     },
+
+    async clearBodyPreviewByCommentId(commentId: TaskCommentId): Promise<number> {
+      return inboxItems.updateBodyPreviewByCommentId(commentId, "");
+    },
+
+    async updateBodyPreviewByCommentId(
+      commentId: TaskCommentId,
+      bodyPreview: string,
+    ): Promise<number> {
+      const result = await runQuery(
+        () =>
+          executor
+            .updateTable("inbox_items")
+            .set({ body_preview: bodyPreview })
+            .where("comment_id", "=", commentId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(result.numUpdatedRows ?? 0);
+    },
   };
 
   const taskTimeline: TaskTimelineRepository = {

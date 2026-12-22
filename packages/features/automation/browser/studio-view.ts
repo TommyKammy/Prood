@@ -1216,6 +1216,10 @@ export function createAutomationStudioView(
       if (aiOriginDraft) {
         aiDraftRequiresPreview = true;
       }
+    } else if (aiOriginDraft && !simulationResult) {
+      statusMessage = "";
+      alertMessage = t("ai.automation.simulationRequired");
+      aiDraftRequiresPreview = true;
     } else {
       aiDraftRequiresPreview = false;
       statusMessage = t(simulationResult ? "automation.status.previewReady" : "automation.status.reviewReady");

@@ -347,7 +347,8 @@ describe("Phase 27: Workspace AI Settings UI", () => {
         const body = JSON.parse(String(init.body));
         expect(body.enabled).toBe(true);
         expect(body.monthlyBudgetMicros).toBe(10_500_000);
-        expect(body.timeoutMs).toBe(20_000);
+        expect(body.timeoutMs).toBeUndefined();
+        expect(body.expectedUpdatedAt).toBe(adminSettings.settings!.updatedAt);
         return new Response(
           JSON.stringify({
             ...adminSettings,

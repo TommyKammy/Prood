@@ -289,7 +289,11 @@ const MENTION_PREFIX_DELIMITERS = /*#__PURE__*/ new Set<string>([
 ]);
 
 function normalizeMarkdownNewlines(text: string): string {
-  return text.includes("\r") ? text.replace(/\r\n?/g, "\n") : text;
+  let out = text.includes("\r") ? text.replace(/\r\n?/g, "\n") : text;
+  if (out.includes("\u2028") || out.includes("\u2029")) {
+    out = out.replace(/[\u2028\u2029]/g, "\n");
+  }
+  return out;
 }
 
 export interface MentionSpan {
@@ -499,12 +503,33 @@ function findInlineCodeEndOnLine(
   return -1;
 }
 
+export class MarkdownImageScanLimitError extends Error {
+  constructor(message = "Markdown image syntax exceeded complexity limit") {
+    super(message);
+    this.name = "MarkdownImageScanLimitError";
+  }
+}
+
+interface MarkdownScanBudget {
+  steps: number;
+  readonly limit: number;
+}
+
+function consumeScanStep(budget: MarkdownScanBudget, delta = 1): void {
+  budget.steps += delta;
+  if (budget.steps > budget.limit) {
+    throw new MarkdownImageScanLimitError();
+  }
+}
+
 function parseImageDestination(
   text: string,
   openParenIndex: number,
+  budget: MarkdownScanBudget,
 ): { url: string; closeParenIndex: number } | null {
   let i = openParenIndex + 1;
   while (i < text.length && (text[i] === " " || text[i] === "\t" || text[i] === "\n")) {
+    consumeScanStep(budget);
     i += 1;
   }
   if (i >= text.length) {
@@ -515,6 +540,7 @@ function parseImageDestination(
   if (text[i] === "<") {
     i += 1;
     while (i < text.length && text[i] !== ">") {
+      consumeScanStep(budget);
       if (text[i] === "\n") {
         return null;
       }
@@ -533,6 +559,7 @@ function parseImageDestination(
   } else {
     let parenDepth = 0;
     while (i < text.length) {
+      consumeScanStep(budget);
       const ch = text[i]!;
       if (ch === "\\" && i + 1 < text.length) {
         url += text[i + 1]!;
@@ -564,6 +591,7 @@ function parseImageDestination(
 
   // Skip optional whitespace and optional title ("...", '...', or (...)).
   while (i < text.length && (text[i] === " " || text[i] === "\t" || text[i] === "\n")) {
+    consumeScanStep(budget);
     i += 1;
   }
   if (i < text.length && (text[i] === '"' || text[i] === "'" || text[i] === "(")) {
@@ -571,6 +599,7 @@ function parseImageDestination(
     const close = open === "(" ? ")" : open;
     i += 1;
     while (i < text.length && text[i] !== close) {
+      consumeScanStep(budget);
       if (text[i] === "\\" && i + 1 < text.length) {
         i += 2;
         continue;
@@ -580,6 +609,7 @@ function parseImageDestination(
     if (i < text.length) {
       i += 1;
       while (i < text.length && (text[i] === " " || text[i] === "\t" || text[i] === "\n")) {
+        consumeScanStep(budget);
         i += 1;
       }
     }
@@ -591,6 +621,7 @@ function parseImageDestination(
   if (i < text.length && text[i] !== ")") {
     let depth = 1;
     while (i < text.length && depth > 0) {
+      consumeScanStep(budget);
       const c = text[i]!;
       if (c === "\\" && i + 1 < text.length) {
         i += 2;
@@ -669,18 +700,101 @@ function stripBlockquotePrefix(
   return { depth, contentStart: i };
 }
 
+function buildMatchingBracketTable(text: string): Int32Array {
+  const closeTable = new Int32Array(text.length);
+  closeTable.fill(-1);
+  const stack: number[] = [];
+  const unmatchedTicksByLine = new Set<number>();
+  let lineStartCache = -1;
+  let lineEndCache = -1;
+
+  const getLineLimit = (pos: number): number => {
+    if (pos >= lineStartCache && pos <= lineEndCache) {
+      return lineEndCache;
+    }
+    lineStartCache = pos;
+    const nl = text.indexOf("\n", pos);
+    lineEndCache = nl === -1 ? text.length : nl;
+    unmatchedTicksByLine.clear();
+    return lineEndCache;
+  };
+
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (ch === "\n") {
+      lineStartCache = i + 1;
+      const nl = text.indexOf("\n", i + 1);
+      lineEndCache = nl === -1 ? text.length : nl;
+      unmatchedTicksByLine.clear();
+      i += 1;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < text.length && text[i + 1] !== "\n") {
+      i += 2;
+      continue;
+    }
+    if (ch === "`") {
+      const limit = getLineLimit(i);
+      let tickLen = 0;
+      while (i + tickLen < limit && text[i + tickLen] === "`") {
+        tickLen += 1;
+      }
+      if (!unmatchedTicksByLine.has(tickLen)) {
+        const codeEnd = findInlineCodeEndOnLine(text, i, limit);
+        if (codeEnd !== -1) {
+          i = codeEnd;
+          continue;
+        }
+        unmatchedTicksByLine.add(tickLen);
+      }
+      i += tickLen;
+      continue;
+    }
+    if (ch === "[") {
+      stack.push(i);
+    } else if (ch === "]" && stack.length > 0) {
+      const openIdx = stack.pop()!;
+      closeTable[openIdx] = i;
+    }
+    i += 1;
+  }
+  return closeTable;
+}
+
 export function extractMarkdownImageUrls(markdown: string): string[] {
   if (typeof markdown !== "string" || markdown.length === 0) {
     return [];
   }
   const text = normalizeMarkdownNewlines(markdown);
+  if (!text.includes("![")) {
+    return [];
+  }
+  const lastCloseParen = text.lastIndexOf(")");
   const refDefs = text.includes("]:") ? collectReferenceDefinitions(text) : null;
+  const bracketClose = buildMatchingBracketTable(text);
+  const destCache = new Map<number, { url: string; closeParenIndex: number } | null>();
+  const budget: MarkdownScanBudget = {
+    steps: 0,
+    limit: Math.max(32_768, text.length * 16),
+  };
+  const parseDestMemo = (openParenIndex: number) => {
+    if (openParenIndex > lastCloseParen) {
+      return null;
+    }
+    if (destCache.has(openParenIndex)) {
+      return destCache.get(openParenIndex)!;
+    }
+    const parsed = parseImageDestination(text, openParenIndex, budget);
+    destCache.set(openParenIndex, parsed);
+    return parsed;
+  };
+
   const urls: string[] = [];
   let i = 0;
   let atLineStart = true;
   let fence: { char: "`" | "~"; len: number; quoteDepth: number } | null = null;
-  // Sentinels prevent O(N²) rescans on pathological unclosed `![` or backticks.
-  let noCloseBracket = false;
+  let escapedScanCursor = 0;
   let lineEndCache = -1;
   let lineStartCache = -1;
   const unmatchedTicksByLine = new Set<number>();
@@ -739,7 +853,7 @@ export function extractMarkdownImageUrls(markdown: string): string[] {
     }
     atLineStart = false;
 
-    if (ch === "\\" && i + 1 < text.length) {
+    if (ch === "\\" && i + 1 < text.length && text[i + 1] !== "\n") {
       i += 2;
       continue;
     }
@@ -762,60 +876,62 @@ export function extractMarkdownImageUrls(markdown: string): string[] {
       continue;
     }
 
-    if (!noCloseBracket && ch === "!" && i + 1 < text.length && text[i + 1] === "[") {
-      let j = i + 2;
-      let bracketDepth = 1;
-      while (j < text.length && bracketDepth > 0) {
-        const bc = text[j]!;
-        if (bc === "\\" && j + 1 < text.length) {
-          // Only treat `\]` as escaped when matching nested brackets, wait:
-          // fail-closed against lenient renderers that use raw `indexOf("]")`
-          // — if we see `\]` immediately followed by `(`, handle that branch below.
-          if (text[j + 1] === "]" && j + 2 < text.length && text[j + 2] === "(") {
-            const lenientParsed = parseImageDestination(text, j + 2);
-            if (lenientParsed?.url) {
-              urls.push(lenientParsed.url);
-            }
+    if (ch === "!" && i + 1 < text.length && text[i + 1] === "[") {
+      const closeBracket = bracketClose[i + 1]!;
+      // Fail-closed against lenient renderers that treat `\]` as closing `]`:
+      // advance a monotonic cursor so every index is scanned at most once globally.
+      // Limit unclosed `![` scanning to the current line so later code blocks
+      // containing `\](...)` are not falsely flagged.
+      const escapedScanEnd = closeBracket === -1 ? getLineLimit(i) : closeBracket;
+      let k = Math.max(i + 2, escapedScanCursor);
+      while (k < escapedScanEnd) {
+        consumeScanStep(budget);
+        if (
+          text[k] === "\\" &&
+          k + 2 < text.length &&
+          text[k + 1] === "]" &&
+          text[k + 2] === "("
+        ) {
+          const lenientParsed = parseDestMemo(k + 2);
+          if (lenientParsed?.url) {
+            urls.push(lenientParsed.url);
           }
-          j += 2;
+          k += 3;
           continue;
         }
-        if (bc === "`") {
-          const limit = getLineLimit(j);
-          const ce = findInlineCodeEndOnLine(text, j, limit);
-          if (ce !== -1) {
-            j = ce;
-            continue;
-          }
-        }
-        if (bc === "[") {
-          bracketDepth += 1;
-        } else if (bc === "]") {
-          bracketDepth -= 1;
-        }
-        j += 1;
+        k += 1;
       }
-      if (bracketDepth > 0) {
-        noCloseBracket = true;
+      if (escapedScanEnd > escapedScanCursor) {
+        escapedScanCursor = escapedScanEnd;
+      }
+      if (closeBracket === -1) {
         i += 2;
         continue;
       }
-      const altText = text.slice(i + 2, j - 1);
+
+      const j = closeBracket + 1;
+      const altText = text.slice(i + 2, closeBracket);
       if (j < text.length && text[j] === "(") {
-        const parsed = parseImageDestination(text, j);
+        const parsed = parseDestMemo(j);
         if (parsed) {
           if (parsed.url.length > 0) {
             urls.push(parsed.url);
           }
-          i = parsed.closeParenIndex + 1;
+          const nestedImg = text.indexOf("![", i + 2);
+          if (nestedImg !== -1 && nestedImg < parsed.closeParenIndex) {
+            i = nestedImg;
+          } else {
+            i = parsed.closeParenIndex + 1;
+          }
           continue;
         }
       } else if (refDefs && refDefs.size > 0) {
         let refKey: string | null = null;
         let nextIndex = j;
         if (j < text.length && text[j] === "[") {
-          const closeRef = text.indexOf("]", j + 1);
-          if (closeRef !== -1 && text.indexOf("\n", j + 1) === -1 || (closeRef !== -1 && closeRef < text.indexOf("\n", j + 1))) {
+          const closeRef = bracketClose[j]!;
+          const nextNl = text.indexOf("\n", j + 1);
+          if (closeRef !== -1 && (nextNl === -1 || closeRef < nextNl)) {
             const label = text.slice(j + 1, closeRef).trim().replace(/\s+/g, " ").toLowerCase();
             refKey = label || altText.trim().replace(/\s+/g, " ").toLowerCase();
             nextIndex = closeRef + 1;
@@ -825,7 +941,12 @@ export function extractMarkdownImageUrls(markdown: string): string[] {
         }
         if (refKey && refDefs.has(refKey)) {
           urls.push(refDefs.get(refKey)!);
-          i = nextIndex;
+          const nestedImg = text.indexOf("![", i + 2);
+          if (nestedImg !== -1 && nestedImg < closeBracket) {
+            i = nestedImg;
+          } else {
+            i = nextIndex;
+          }
           continue;
         }
       }
