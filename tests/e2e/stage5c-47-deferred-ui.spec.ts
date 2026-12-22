@@ -137,7 +137,9 @@ test.describe("Stage 5C PR 47 Deferred UI Completion (Real Browser)", () => {
       ta.setSelectionRange(ta.value.length, ta.value.length);
       ta.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
     });
-    await expect(adminPage.locator("[data-mention-popover]")).toBeHidden();
+    await expect(
+      adminPage.locator("[data-task-pane-mention-host] [data-mention-popover]"),
+    ).toBeHidden();
 
     // A form submission during composition must not post the incomplete mention.
     await composer.evaluate((el: HTMLTextAreaElement) => el.form!.requestSubmit());
@@ -149,7 +151,9 @@ test.describe("Stage 5C PR 47 Deferred UI Completion (Real Browser)", () => {
       const ta = node as HTMLTextAreaElement;
       ta.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "確認 @e2e" }));
     });
-    const popover = adminPage.locator("[data-mention-popover]");
+    const popover = adminPage.locator(
+      "[data-task-pane-mention-host] [data-mention-popover]",
+    );
     await expect(popover).toBeVisible();
     const memberOption = popover.locator(`[data-mention-option="${MEMBER_EMAIL}"]`);
     await expect(memberOption).toBeVisible();

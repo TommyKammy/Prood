@@ -3,6 +3,7 @@ import type { ProjectId, TaskCommentId } from "@prood/domain";
 import { el } from "../dom.js";
 import type { MessageKey } from "../i18n/messages.js";
 import { isImeComposing } from "../ime.js";
+import { renderMarkdownToElement } from "../markdown-render.js";
 import {
   deleteTaskComment,
   loadProjectMembersCached,
@@ -10,7 +11,9 @@ import {
   updateTaskComment,
 } from "../task-api.js";
 import { getTheme } from "../theme.js";
+import { createMarkdownToolbar } from "./markdown-toolbar.js";
 import { MentionPopoverController } from "./mention-popover.js";
+import { ReactionBarView, type TaskReactionsStore } from "./reactions-bar.js";
 import type { TaskPaneSectionHost, TaskTimelineHandle } from "./types.js";
 
 async function loadTaskTimelineFeature() {
@@ -67,8 +70,13 @@ export class TaskPaneCommentsSection {
   private composerMention: MentionPopoverController | null = null;
   private commentsOnly = true;
   private editMention: MentionPopoverController | null = null;
+  private editPreview = false;
+  private composerResetPreview: (() => void) | null = null;
 
-  constructor(private readonly host: TaskPaneSectionHost) {}
+  constructor(
+    private readonly host: TaskPaneSectionHost,
+    private readonly reactionsStore?: TaskReactionsStore,
+  ) {}
 
   destroy(): void {
     this.mentionLoadGeneration += 1;
@@ -209,6 +217,43 @@ export class TaskPaneCommentsSection {
         onDeleteComment: ({ commentId, expectedVersion }) => {
           this.openDeletePanel(commentId, expectedVersion);
         },
+        onCommentCommitted: () => {
+          this.composerMention?.close();
+          this.composerResetPreview?.();
+        },
+        renderCommentBody: ({ commentId, body, readonly }) => {
+          const wrap = el("div", {
+            cls: "prood-comment-body-wrap",
+            attrs: { "data-comment-body": commentId },
+          });
+          wrap.append(
+            renderMarkdownToElement(body, {
+              readonly: true,
+              resolveMentionTitle: (id) => {
+                const match = this.mentionMembers.find(
+                  (m) => m.email.toLowerCase() === id || m.userId.toLowerCase() === id,
+                );
+                return match?.displayName ?? undefined;
+              },
+            }),
+          );
+          let reactionBar: ReactionBarView | null = null;
+          if (this.reactionsStore) {
+            reactionBar = new ReactionBarView({
+              store: this.reactionsStore,
+              commentId,
+              canWrite: () => !readonly && this.host.canWrite() && !this.host.isDeleted(),
+              t: this.host.t,
+            });
+            wrap.append(reactionBar.element);
+          }
+          return {
+            element: wrap,
+            destroy: () => {
+              reactionBar?.destroy();
+            },
+          };
+        },
         onComposerMount: ({ textarea, container, signal }) => {
           const slot = this.host.element.querySelector("[data-task-pane-timeline-slot]");
           if (!slot || this.host.isDestroyed()) return;
@@ -221,6 +266,72 @@ export class TaskPaneCommentsSection {
           if (typeof ShadowRoot !== "undefined" && shadow instanceof ShadowRoot) {
             ensureComposerCollapseSheet(shadow);
           }
+          let composerPreview = false;
+          const previewBox = el("div", {
+            cls: "prood-md-preview-box",
+            attrs: { "data-composer-preview": "true", hidden: "true" },
+          });
+          const syncPreview = () => {
+            if (!composerPreview) return;
+            const rendered = renderMarkdownToElement(textarea.value, {
+              readonly: true,
+              resolveMentionTitle: (id) => {
+                const match = this.mentionMembers.find(
+                  (m) => m.email.toLowerCase() === id || m.userId.toLowerCase() === id,
+                );
+                return match?.displayName ?? undefined;
+              },
+            });
+            previewBox.replaceChildren(rendered);
+          };
+          const toolbar = createMarkdownToolbar({
+            textarea,
+            t: this.host.t,
+            getWorkspaceId: () => this.host.getProject().workspaceId,
+            getTaskId: () => this.host.opts.taskId,
+            disabled: () =>
+              signal.aborted || this.host.isDestroyed() || this.host.isDeleted() || !this.host.canWrite(),
+            onUploadError: (msg) => {
+              this.commentError = msg;
+              this.renderActionsHost();
+            },
+            dataPrefix: "composer-md-toolbar",
+            preview: {
+              isPreview: () => composerPreview,
+              onToggle: () => {
+                composerPreview = !composerPreview;
+                previewBox.hidden = !composerPreview;
+                textarea.hidden = composerPreview;
+                if (composerPreview) {
+                  this.composerMention?.close();
+                  syncPreview();
+                } else {
+                  textarea.focus();
+                }
+              },
+            },
+          });
+          const resetComposerPreview = () => {
+            if (!composerPreview) return;
+            composerPreview = false;
+            previewBox.hidden = true;
+            textarea.hidden = false;
+            const previewBtn = toolbar.querySelector<HTMLButtonElement>(
+              "[data-composer-md-toolbar-preview]",
+            );
+            if (previewBtn) {
+              previewBtn.textContent = this.host.t("md.preview");
+              previewBtn.setAttribute("aria-pressed", "false");
+            }
+            for (const btn of toolbar.querySelectorAll<HTMLButtonElement>(
+              ".prood-md-toolbar-btn:not(.prood-md-toolbar-preview)",
+            )) {
+              btn.disabled = false;
+            }
+          };
+          this.composerResetPreview = resetComposerPreview;
+          textarea.insertAdjacentElement("beforebegin", toolbar);
+          textarea.insertAdjacentElement("afterend", previewBox);
           let pointerInside = false;
           const syncComposerExpanded = () => {
             if (signal.aborted || this.host.isDestroyed()) return;
@@ -234,6 +345,9 @@ export class TaskPaneCommentsSection {
               container.matches(":focus-within") ||
               textarea.value.trim().length > 0 ||
               hasNotice;
+            if (!expanded) {
+              resetComposerPreview();
+            }
             container.dataset.proodCollapsed = expanded ? "false" : "true";
             this.host.element.dataset.composerExpanded = String(expanded);
           };
@@ -261,8 +375,14 @@ export class TaskPaneCommentsSection {
           );
           textarea.addEventListener("input", syncComposerExpanded, { signal });
           const form = container.querySelector("form");
-          form?.addEventListener("reset", () => queueMicrotask(syncComposerExpanded), { signal });
-          form?.addEventListener("submit", () => queueMicrotask(syncComposerExpanded), { signal });
+          form?.addEventListener("reset", () => {
+            resetComposerPreview();
+            queueMicrotask(syncComposerExpanded);
+          }, { signal });
+          form?.addEventListener("submit", () => {
+            resetComposerPreview();
+            queueMicrotask(syncComposerExpanded);
+          }, { signal });
           syncComposerExpanded();
           const noticeObserver =
             typeof MutationObserver !== "undefined"
@@ -288,6 +408,10 @@ export class TaskPaneCommentsSection {
           signal.addEventListener("abort", () => {
             noticeObserver?.disconnect();
             resize.disconnect();
+            this.composerResetPreview = null;
+            toolbar.remove();
+            previewBox.remove();
+            textarea.hidden = false;
             this.host.element.style.removeProperty("--prood-composer-height");
             delete this.host.element.dataset.composerExpanded;
             this.composerMention?.destroy();
@@ -427,6 +551,7 @@ export class TaskPaneCommentsSection {
     this.editingCommentVersion = expectedVersion;
     this.editingCommentOriginalBody = body;
     this.commentEditDraft = body;
+    this.editPreview = false;
     this.commentError = "";
     this.commentNotice = "";
     this.renderActionsHost();
@@ -447,6 +572,7 @@ export class TaskPaneCommentsSection {
     this.commentEditDraft = "";
     this.deletingCommentId = commentId;
     this.deletingCommentVersion = expectedVersion;
+    this.editPreview = false;
     this.commentError = "";
     this.commentNotice = "";
     this.renderActionsHost();
@@ -459,6 +585,7 @@ export class TaskPaneCommentsSection {
   clearActionPanels(): void {
     this.editMention?.destroy();
     this.editMention = null;
+    this.editPreview = false;
     this.editingCommentId = null;
     this.editingCommentVersion = null;
     this.editingCommentOriginalBody = "";
@@ -554,50 +681,112 @@ export class TaskPaneCommentsSection {
           void this.saveEdit(commentId);
         }
       });
-      nodes.push(
-        el(
-          "div",
-          {
-            cls: "prood-task-timeline-action-panel",
-            attrs: {
-              role: "region",
-              "aria-label": t("taskPane.commentEditTitle"),
-              "data-task-pane-comment-edit-dialog": commentId,
+      const editPreviewBox = el("div", {
+        cls: "prood-md-preview-box",
+        attrs: {
+          "data-task-pane-comment-edit-preview": commentId,
+          ...(this.editPreview ? {} : { hidden: "true" }),
+        },
+      });
+      const syncEditPreview = () => {
+        if (!this.editPreview) return;
+        editPreviewBox.replaceChildren(
+          renderMarkdownToElement(editInput.value, {
+            readonly: true,
+            resolveMentionTitle: (id) => {
+              const match = this.mentionMembers.find(
+                (m) => m.email.toLowerCase() === id || m.userId.toLowerCase() === id,
+              );
+              return match?.displayName ?? undefined;
+            },
+          }),
+        );
+      };
+      editInput.hidden = this.editPreview;
+      syncEditPreview();
+      const editToolbar = createMarkdownToolbar({
+        textarea: editInput,
+        t,
+        getWorkspaceId: () => this.host.getProject().workspaceId,
+        getTaskId: () => this.host.opts.taskId,
+        disabled: () => this.commentBusyId === commentId,
+        onUploadError: (msg) => {
+          this.commentError = msg;
+          this.renderActionsHost();
+        },
+        dataPrefix: "edit-md-toolbar",
+        preview: {
+          isPreview: () => this.editPreview,
+          onToggle: () => {
+            this.editPreview = !this.editPreview;
+            editInput.hidden = this.editPreview;
+            editPreviewBox.hidden = !this.editPreview;
+            if (this.editPreview) {
+              this.editMention?.close();
+              syncEditPreview();
+            } else {
+              editInput.focus();
+            }
+          },
+        },
+      });
+      const editPanel = el(
+        "div",
+        {
+          cls: "prood-task-timeline-action-panel",
+          attrs: {
+            role: "region",
+            "aria-label": t("taskPane.commentEditTitle"),
+            "data-task-pane-comment-edit-dialog": commentId,
+          },
+          on: {
+            keydown: (event) => {
+              if (event.defaultPrevented) return;
+              const keyboard = event as KeyboardEvent;
+              if (keyboard.key === "Escape" && !isImeComposing(keyboard)) {
+                event.preventDefault();
+                event.stopPropagation();
+                this.clearActionPanels();
+                this.renderActionsHost();
+              }
             },
           },
-          el("p", {
-            cls: "prood-task-timeline-action-title",
-            text: t("taskPane.commentEditTitle"),
+        },
+        el("p", {
+          cls: "prood-task-timeline-action-title",
+          text: t("taskPane.commentEditTitle"),
+        }),
+        editToolbar,
+        editInput,
+        editPreviewBox,
+        editMentionHost,
+        el(
+          "div",
+          { cls: "prood-workbench-row" },
+          el("button", {
+            type: "button",
+            cls: "prood-btn-primary prood-btn-compact",
+            text: t("taskPane.commentSave"),
+            disabled: busy,
+            attrs: { "data-task-pane-comment-save": commentId },
+            on: { click: () => void this.saveEdit(commentId) },
           }),
-          editInput,
-          editMentionHost,
-          el(
-            "div",
-            { cls: "prood-workbench-row" },
-            el("button", {
-              type: "button",
-              cls: "prood-btn-primary prood-btn-compact",
-              text: t("taskPane.commentSave"),
-              disabled: busy,
-              attrs: { "data-task-pane-comment-save": commentId },
-              on: { click: () => void this.saveEdit(commentId) },
-            }),
-            el("button", {
-              type: "button",
-              cls: "prood-btn-secondary prood-btn-compact",
-              text: t("taskPane.commentCancel"),
-              disabled: busy,
-              attrs: { "data-task-pane-comment-cancel": commentId },
-              on: {
-                click: () => {
-                  this.clearActionPanels();
-                  this.renderActionsHost();
-                },
+          el("button", {
+            type: "button",
+            cls: "prood-btn-secondary prood-btn-compact",
+            text: t("taskPane.commentCancel"),
+            disabled: busy,
+            attrs: { "data-task-pane-comment-cancel": commentId },
+            on: {
+              click: () => {
+                this.clearActionPanels();
+                this.renderActionsHost();
               },
-            }),
-          ),
+            },
+          }),
         ),
       );
+      nodes.push(editPanel);
     }
     if (this.deletingCommentId !== null && canWrite && !deleted) {
       const commentId = this.deletingCommentId;
@@ -681,7 +870,9 @@ export class TaskPaneCommentsSection {
       this.commentError =
         res.status === 409
           ? this.host.t("taskPane.commentConflict")
-          : this.host.t("taskPane.commentUpdateError");
+          : res.messageKey === "error.invalidMediaReference"
+            ? this.host.t("error.invalidMediaReference")
+            : this.host.t("taskPane.commentUpdateError");
       this.renderActionsHost();
       if (res.status === 409) {
         this.refresh();

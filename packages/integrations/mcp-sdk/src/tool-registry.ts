@@ -1852,7 +1852,7 @@ export function createProodMcpToolRegistry(
         title: z.string().min(1),
         idempotencyKey: z.string().min(1).max(128),
         workspaceId: z.string().optional(),
-        description: z.string().optional(),
+        description: z.string().max(100_000).optional(),
         parentTaskRef: z.string().min(1).nullable().optional(),
         inheritParentProject: z.boolean().optional(),
         statusId: z.string().nullable().optional(),
@@ -1914,10 +1914,11 @@ export function createProodMcpToolRegistry(
   defineTool({
     name: "update_task",
     description:
-      "Update a task's status, section, assignee, start date, or due date.",
+      "Update a task's description, status, section, assignee, start date, or due date.",
     parameters: z
       .object({
         taskId: z.string().min(1),
+        description: z.string().max(100_000).optional(),
         statusId: z.string().nullable().optional(),
         sectionId: z.string().nullable().optional(),
         assigneeId: z.string().nullable().optional(),
@@ -1938,7 +1939,8 @@ export function createProodMcpToolRegistry(
       const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
       if (
         !isValidEntityId("tsk", args.taskId) ||
-        (args.statusId === undefined &&
+        (args.description === undefined &&
+          args.statusId === undefined &&
           args.sectionId === undefined &&
           args.assigneeId === undefined &&
           args.startOn === undefined &&
@@ -1950,6 +1952,9 @@ export function createProodMcpToolRegistry(
         throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
       }
       const result = await workUseCases.updateTask(actor, args.taskId, {
+        ...(args.description !== undefined
+          ? { description: args.description }
+          : {}),
         ...(args.statusId !== undefined
           ? { statusId: args.statusId as StatusId | null }
           : {}),

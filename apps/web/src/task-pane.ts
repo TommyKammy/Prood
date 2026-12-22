@@ -43,6 +43,8 @@ import { TaskPaneAttachmentsSection } from "./task-pane/attachments-section.js";
 import { TaskPaneAutomationSection } from "./task-pane/automation-section.js";
 import { TaskPaneCommentsSection } from "./task-pane/comments-section.js";
 import { TaskPaneDependenciesSection } from "./task-pane/dependencies-section.js";
+import { TaskDescriptionSectionController } from "./task-pane/description-section.js";
+import { ReactionBarView, TaskReactionsStore } from "./task-pane/reactions-bar.js";
 import { TaskPaneDevFlowSection } from "./task-pane/dev-flow-section.js";
 import { TaskPaneDueChangeSection } from "./task-pane/due-change-section.js";
 import { TaskPaneCustomFieldsSection } from "./task-pane/custom-fields-section.js";
@@ -220,6 +222,9 @@ export class TaskPaneController {
   private readonly devFlowSection: TaskPaneDevFlowSection;
   private readonly attachmentsSection: TaskPaneAttachmentsSection;
   private readonly followersSection: TaskPaneFollowersSection;
+  private readonly reactionsStore: TaskReactionsStore;
+  private taskReactionsBar: ReactionBarView | null = null;
+  private descriptionSection: TaskDescriptionSectionController | null = null;
   private readonly commentsSection: TaskPaneCommentsSection;
   private readonly approvalsSection: TaskPaneApprovalsSection;
   private readonly dueChangeSection: TaskPaneDueChangeSection;
@@ -303,7 +308,19 @@ export class TaskPaneController {
     this.devFlowSection = new TaskPaneDevFlowSection(host);
     this.attachmentsSection = new TaskPaneAttachmentsSection(host);
     this.followersSection = new TaskPaneFollowersSection(host);
-    this.commentsSection = new TaskPaneCommentsSection(host);
+    this.reactionsStore = new TaskReactionsStore({
+      taskId: options.taskId,
+      getWorkspaceId: () => this.project.workspaceId,
+      canWrite: () => this.canWrite,
+      isDeleted: () => this.deleted,
+      isDestroyed: () => this.destroyed,
+      t: this.t,
+      onError: (msg) => {
+        this.error = msg;
+        this.renderBanners();
+      },
+    });
+    this.commentsSection = new TaskPaneCommentsSection(host, this.reactionsStore);
     this.approvalsSection = new TaskPaneApprovalsSection(host);
     this.dueChangeSection = new TaskPaneDueChangeSection(host);
     this.customFieldsSection = new TaskPaneCustomFieldsSection(host);
@@ -358,6 +375,10 @@ export class TaskPaneController {
     this.pendingSyncAfterLoad = false;
     this.commentsSection.destroy();
     this.followersSection.destroy();
+    this.taskReactionsBar?.destroy();
+    this.taskReactionsBar = null;
+    this.descriptionSection?.destroy();
+    this.descriptionSection = null;
     this.element.remove();
   }
 
@@ -445,6 +466,7 @@ export class TaskPaneController {
       void this.approvalsSection.load();
       void this.dueChangeSection.load();
       void this.followersSection.load();
+      void this.reactionsStore.load();
       this.commentsSection.refresh();
     }
   }
@@ -651,6 +673,13 @@ export class TaskPaneController {
         void this.followersSection.load();
         return;
       }
+      if (
+        event.eventType === "task.reaction.updated" ||
+        event.eventType === "task.comment.reaction.updated"
+      ) {
+        void this.reactionsStore.load();
+        return;
+      }
       if (event.eventType.startsWith("task.approval.")) {
         void this.approvalsSection.load();
         void this.dueChangeSection.load();
@@ -824,6 +853,7 @@ export class TaskPaneController {
     this.renderForm();
     void this.subtasksSection.load();
     void this.followersSection.load();
+    void this.reactionsStore.load();
     this.attachmentsReady = this.attachmentsSection.load();
     this.fieldsReady = this.customFieldsSection.load();
     void this.recurrenceSection.load();
@@ -905,6 +935,10 @@ export class TaskPaneController {
   }
 
   private renderError(): void {
+    this.descriptionSection?.destroy();
+    this.descriptionSection = null;
+    this.taskReactionsBar?.destroy();
+    this.taskReactionsBar = null;
     this.element.replaceChildren(
       el(
         "div",
@@ -2133,18 +2167,35 @@ export class TaskPaneController {
         })})) : null,
       this.renderMemberships(task),
       (() => {
-        const descGroup = fieldGroup(
-          "prood-task-pane-description",
-          this.t("taskPane.description"),
-          description,
-          "prood-field prood-pane-description",
-        );
-        const syncDescEmpty = () => {
-          descGroup.dataset.paneDescEmpty = String(description.value.trim() === "");
-        };
-        syncDescEmpty();
-        description.addEventListener("input", syncDescEmpty);
-        return descGroup;
+        this.descriptionSection?.destroy();
+        this.descriptionSection = new TaskDescriptionSectionController({
+          textarea: description,
+          t: this.t,
+          getLocale: () => this.opts.i18n.getLocale(),
+          getWorkspaceId: () => this.project.workspaceId,
+          getProjectId: () => this.project.id,
+          getTaskId: () => this.opts.taskId,
+          isReadOnly: () => !this.canWrite || this.deleted || this.moving,
+          isDestroyed: () => this.destroyed,
+          onNotice: (msg) => {
+            this.notice = msg;
+            this.renderBanners();
+          },
+          onError: (msg) => {
+            this.error = msg;
+            this.renderBanners();
+          },
+        });
+        return this.descriptionSection.element;
+      })(),
+      (() => {
+        this.taskReactionsBar?.destroy();
+        this.taskReactionsBar = new ReactionBarView({
+          store: this.reactionsStore,
+          canWrite: () => this.canWrite && !this.deleted,
+          t: this.t,
+        });
+        return this.taskReactionsBar.element;
       })(),
       typeof location !== "undefined" && task.description?.startsWith(location.origin + "/?workspace=") ?
         el("a", { text: this.t("personal.source"), attrs: {
@@ -2542,9 +2593,13 @@ export class TaskPaneController {
       }
     } else {
       this.error = this.t(
-        res.messageKey === "workLog.minimum" ? "workLog.minimum" : res.messageKey === "error.versionConflict"
-          ? "taskPane.saveError"
-          : ("error.generic" as MessageKey),
+        res.messageKey === "workLog.minimum"
+          ? "workLog.minimum"
+          : res.messageKey === "error.invalidMediaReference"
+            ? "error.invalidMediaReference"
+            : res.messageKey === "error.versionConflict"
+              ? "taskPane.saveError"
+              : ("error.generic" as MessageKey),
       );
     }
     this.renderBanners();
@@ -2572,6 +2627,7 @@ export class TaskPaneController {
       if (control) control.disabled = disabled;
     }
     this.subtasksSection.setDisabled(disabled);
+    this.descriptionSection?.syncReadOnly();
   }
 
   private confirmFieldLoss(tasks: number, values: number): Promise<boolean> {
@@ -2969,6 +3025,7 @@ export class TaskPaneController {
       this.renderForm();
       void this.subtasksSection.load();
       void this.followersSection.load();
+      void this.reactionsStore.load();
     }
   }
 
@@ -3031,6 +3088,8 @@ export class TaskPaneController {
       control.disabled = true;
     }
     this.syncDirtyBar();
+    this.descriptionSection?.syncReadOnly();
+    this.taskReactionsBar?.render();
     this.commentsSection.clearActionPanels();
     this.commentsSection.renderActionsHost();
     this.commentsSection.setReadonly(true);

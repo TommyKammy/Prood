@@ -16,6 +16,7 @@ import type {
   SetPersonalTaskPriorityRequest,
   SubmitTaskTimelineCommentRequest,
   TaskBookmarkChange,
+  ToggleReactionRequest,
   UpdateTaskCommentRequest,
   WithdrawDueChangeRequestBody,
 } from "@prood/contracts";
@@ -44,6 +45,7 @@ export interface CollaborationRouteDeps {
   workflowApprovalUseCases: WorkflowApprovalUseCases | null;
   requireSessionWithCore: MiddlewareHandler<AppEnv>;
   resolveActorOrRespond: ReturnType<typeof createActorResolver>;
+  reactionsRateLimit?: MiddlewareHandler<AppEnv>;
 }
 
 export function registerCollaborationRoutes(
@@ -56,6 +58,8 @@ export function registerCollaborationRoutes(
     requireSessionWithCore,
     resolveActorOrRespond,
   } = deps;
+  const reactionsRateLimit: MiddlewareHandler<AppEnv> =
+    deps.reactionsRateLimit ?? (async (_c, next) => next());
 
   async function resolveWorkspaceActor(
     c: AppContext,
@@ -307,6 +311,145 @@ export function registerCollaborationRoutes(
         actorResult.actor,
         c.req.param("taskRef"),
         c.req.param("userId"),
+        {
+          ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
+        },
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  // Task & comment reactions ------------------------------------------------
+
+  app.get(
+    "/api/v1/tasks/:taskRef/reactions",
+    requireSessionWithCore,
+    async (c) => {
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.listTaskReactions(
+        actorResult.actor,
+        c.req.param("taskRef"),
+        {
+          ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
+        },
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.post(
+    "/api/v1/tasks/:taskRef/reactions",
+    requireSessionWithCore,
+    reactionsRateLimit,
+    async (c) => {
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      const body = await parseJsonBody<
+        ToggleReactionRequest & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.addTaskReaction(
+        actorResult.actor,
+        c.req.param("taskRef"),
+        body,
+        {
+          ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
+        },
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.delete(
+    "/api/v1/tasks/:taskRef/reactions/:emoji",
+    requireSessionWithCore,
+    reactionsRateLimit,
+    async (c) => {
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.removeTaskReaction(
+        actorResult.actor,
+        c.req.param("taskRef"),
+        c.req.param("emoji"),
+        {
+          ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
+        },
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.post(
+    "/api/v1/tasks/:taskRef/comments/:commentId/reactions",
+    requireSessionWithCore,
+    reactionsRateLimit,
+    async (c) => {
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      const body = await parseJsonBody<
+        ToggleReactionRequest & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.addCommentReaction(
+        actorResult.actor,
+        c.req.param("taskRef"),
+        c.req.param("commentId"),
+        body,
+        {
+          ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
+        },
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.delete(
+    "/api/v1/tasks/:taskRef/comments/:commentId/reactions/:emoji",
+    requireSessionWithCore,
+    reactionsRateLimit,
+    async (c) => {
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.removeCommentReaction(
+        actorResult.actor,
+        c.req.param("taskRef"),
+        c.req.param("commentId"),
+        c.req.param("emoji"),
         {
           ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
         },

@@ -1,0 +1,254 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { TaskPublicId, WorkspaceId } from "@prood/domain";
+import { renderMarkdownToElement } from "../../apps/web/src/markdown-render.js";
+import {
+  applyMarkdownLinePrefix,
+  applyMarkdownWrap,
+  createMarkdownToolbar,
+} from "../../apps/web/src/task-pane/markdown-toolbar.js";
+import {
+  ReactionBarView,
+  TaskReactionsStore,
+} from "../../apps/web/src/task-pane/reactions-bar.js";
+
+const t = (key: string, params?: Record<string, string | number>) =>
+  params ? `${key}:${JSON.stringify(params)}` : key;
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("Phase 28 PR-B frontend DOM & UX", () => {
+  it("terminates on empty ATX headings and caps deep blockquotes", () => {
+    const emptyHeading = renderMarkdownToElement("# \n##   \n###");
+    expect(emptyHeading.querySelectorAll("h3, h4, h5").length).toBe(3);
+
+    const deepQuote = renderMarkdownToElement(">".repeat(60) + " nested");
+    expect(deepQuote.querySelectorAll("blockquote").length).toBeLessThanOrEqual(16);
+    expect(deepQuote.textContent).toContain("nested");
+  });
+
+  it("escapes XSS, filters links/images, renders bold+italic/underscore, and ignores bare emails", () => {
+    const md = [
+      "Raw <script>alert(1)</script> and <img src=x onerror=alert(2)>",
+      "Safe [docs](https://example.com) and relative [rel](/tasks/1) and unsafe [bad](javascript:alert(3))",
+      "Valid ![ok](/api/v1/attachments/att_01j8test000000000000000000) and blocked ![ext](https://evil.example/a.png)",
+      "Emph ***both*** __underbold__ _underitalic_ snake_case_token",
+      "Email bob@alice.com and ping @alice",
+    ].join("\n\n");
+
+    const el = renderMarkdownToElement(md, {
+      resolveMentionTitle: (id) => (id === "alice" ? "Alice Smith" : undefined),
+    });
+
+    expect(el.querySelectorAll("script")).toHaveLength(0);
+    expect(el.textContent).toContain("<script>alert(1)</script>");
+    expect(el.querySelectorAll("img")).toHaveLength(1);
+    expect(el.querySelector("img")?.getAttribute("src")).toBe(
+      "/api/v1/attachments/att_01j8test000000000000000000",
+    );
+    expect(el.textContent).toContain("![ext](https://evil.example/a.png)");
+
+    const links = Array.from(el.querySelectorAll("a"));
+    expect(links).toHaveLength(2);
+    expect(links[0]?.getAttribute("target")).toBe("_blank");
+    expect(links[0]?.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(links[1]?.getAttribute("target")).toBeNull();
+    expect(el.textContent).toContain("[bad](javascript:alert(3))");
+
+    expect(el.querySelector("strong em")?.textContent).toBe("both");
+    expect(el.textContent).toContain("snake_case_token");
+    expect(el.querySelectorAll("em").length).toBeGreaterThanOrEqual(2);
+
+    const mentions = Array.from(el.querySelectorAll("[data-md-mention]"));
+    expect(mentions).toHaveLength(1);
+    expect(mentions[0]?.getAttribute("data-md-mention")).toBe("alice");
+    expect(mentions[0]?.getAttribute("title")).toBe("Alice Smith");
+  });
+
+  it("handles markdown-toolbar prefix at offset 0 of leading newline and disables formatting in Preview", () => {
+    const ta = document.createElement("textarea");
+    ta.value = "\nsecond";
+    ta.setSelectionRange(0, 0);
+    applyMarkdownLinePrefix(ta, "- [ ] ");
+    expect(ta.value).toBe("- [ ] \nsecond");
+
+    ta.value = "hello";
+    ta.setSelectionRange(0, 5);
+    applyMarkdownWrap(ta, "**", "**", "bold");
+    expect(ta.value).toBe("**hello**");
+
+    let isPreview = false;
+    const toolbar = createMarkdownToolbar({
+      textarea: ta,
+      t,
+      getWorkspaceId: () => "wks_test" as WorkspaceId,
+      getTaskId: () => "tsk_test" as TaskPublicId,
+      dataPrefix: "ut-md",
+      preview: {
+        isPreview: () => isPreview,
+        onToggle: () => {
+          isPreview = !isPreview;
+        },
+      },
+    });
+    const boldBtn = toolbar.querySelector<HTMLButtonElement>("[data-ut-md-bold]")!;
+    const previewBtn = toolbar.querySelector<HTMLButtonElement>("[data-ut-md-preview]")!;
+    expect(boldBtn.disabled).toBe(false);
+    previewBtn.click();
+    expect(boldBtn.disabled).toBe(true);
+    previewBtn.click();
+    expect(boldBtn.disabled).toBe(false);
+  });
+
+  it("guards reactions against stale loadSeq races, non-detaching outside dismiss, Escape propagation, retry, and Viewer read-only", async () => {
+    let resolveSlowGet!: (res: Response) => void;
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              contractVersion: 1,
+              taskId: "tsk_1",
+              emoji: "thumbs_up",
+              reacted: true,
+              reactions: [
+                {
+                  emoji: "thumbs_up",
+                  count: 1,
+                  reactedByMe: true,
+                  sampleUsers: [{ id: "usr_1", displayName: "Alice" }],
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+      return new Promise<Response>((resolve) => {
+        resolveSlowGet = resolve;
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const store = new TaskReactionsStore({
+      taskId: "tsk_1" as TaskPublicId,
+      getWorkspaceId: () => "wks_1" as WorkspaceId,
+      canWrite: () => true,
+      isDeleted: () => false,
+      isDestroyed: () => false,
+      t,
+    });
+    const bar = new ReactionBarView({
+      store,
+      canWrite: () => true,
+      t,
+    });
+    const siblingBtn = document.createElement("button");
+    document.body.append(bar.element, siblingBtn);
+
+    // Start slow GET, then run authoritative POST before GET resolves.
+    const slowLoad = store.load();
+    await store.toggleTaskReaction("thumbs_up");
+    expect(store.getTaskReactions()).toHaveLength(1);
+    resolveSlowGet(
+      new Response(
+        JSON.stringify({
+          contractVersion: 1,
+          taskId: "tsk_1",
+          taskReactions: [],
+          commentReactions: {},
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    await slowLoad;
+    // Stale GET must NOT wipe authoritative mutation result.
+    expect(store.getTaskReactions()).toHaveLength(1);
+
+    // Open picker, click outside -> picker closes without detaching sibling button
+    bar.element.querySelector<HTMLButtonElement>("[data-reaction-add]")!.click();
+    expect(bar.element.querySelector("[data-reaction-picker]")).not.toBeNull();
+    siblingBtn.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    expect(bar.element.querySelector("[data-reaction-picker]")).toBeNull();
+    expect(siblingBtn.isConnected).toBe(true);
+
+    // Open picker, press Escape -> picker closes and stops propagation
+    const addBtn = bar.element.querySelector<HTMLButtonElement>("[data-reaction-add]")!;
+    addBtn.click();
+    const esc = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    });
+    let propagated = false;
+    document.body.addEventListener("keydown", () => {
+      propagated = true;
+    }, { once: true });
+    document.dispatchEvent(esc);
+    expect(esc.defaultPrevented).toBe(true);
+    expect(propagated).toBe(false);
+    expect(bar.element.querySelector("[data-reaction-picker]")).toBeNull();
+
+    // Viewer read-only renders span badges with no + button
+    const viewerBar = new ReactionBarView({
+      store,
+      canWrite: () => false,
+      t,
+    });
+    expect(viewerBar.element.querySelector("span[data-reaction-chip='thumbs_up']")).not.toBeNull();
+    expect(viewerBar.element.querySelector("[data-reaction-add]")).toBeNull();
+
+    bar.destroy();
+    viewerBar.destroy();
+    bar.element.remove();
+    siblingBtn.remove();
+  });
+
+  it("shows retry button on initial load failure and recovers on click", async () => {
+    let calls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => {
+        calls += 1;
+        if (calls === 1) {
+          return Promise.resolve(new Response("{}", { status: 500 }));
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              contractVersion: 1,
+              taskId: "tsk_1",
+              taskReactions: [],
+              commentReactions: {},
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }),
+    );
+
+    const store = new TaskReactionsStore({
+      taskId: "tsk_1" as TaskPublicId,
+      getWorkspaceId: () => "wks_1" as WorkspaceId,
+      canWrite: () => true,
+      isDeleted: () => false,
+      isDestroyed: () => false,
+      t,
+    });
+    const bar = new ReactionBarView({
+      store,
+      canWrite: () => true,
+      t,
+    });
+    await store.load();
+    const retryBtn = bar.element.querySelector<HTMLButtonElement>("[data-reaction-retry]");
+    expect(retryBtn).not.toBeNull();
+    retryBtn!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(bar.element.querySelector("[data-reaction-retry]")).toBeNull();
+    expect(store.isLoaded()).toBe(true);
+    bar.destroy();
+  });
+});

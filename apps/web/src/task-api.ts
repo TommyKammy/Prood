@@ -20,6 +20,8 @@ import type {
   CreateTaskDependencyRequest,
   TaskFollowerListResponse,
   TaskFollowerMutationResponse,
+  TaskReactionMutationResponse,
+  TaskReactionsResponse,
   DecideTaskApprovalRequest,
   DecideTriageRequest,
   DecideTriageResponse,
@@ -96,6 +98,7 @@ import type {
   CustomFieldId,
   CycleId,
   ProjectId,
+  ReactionEmoji,
   SectionId,
   PortfolioId,
   TaskApprovalId,
@@ -1134,6 +1137,78 @@ export function removeTaskFollower(
     : "";
   return apiRequest<TaskFollowerMutationResponse>(
     `/api/v1/tasks/${encodeURIComponent(taskId)}/followers/${encodeURIComponent(userId)}${qs}`,
+    "DELETE",
+  );
+}
+
+export function fetchTaskReactions(
+  taskId: TaskPublicId,
+  workspaceId?: WorkspaceId,
+) {
+  const qs = workspaceId
+    ? `?workspaceId=${encodeURIComponent(workspaceId)}`
+    : "";
+  return apiRequest<TaskReactionsResponse>(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/reactions${qs}`,
+  );
+}
+
+export function addTaskReaction(
+  taskId: TaskPublicId,
+  emoji: ReactionEmoji,
+  workspaceId?: WorkspaceId,
+) {
+  const qs = workspaceId
+    ? `?workspaceId=${encodeURIComponent(workspaceId)}`
+    : "";
+  return apiRequest<TaskReactionMutationResponse>(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/reactions${qs}`,
+    "POST",
+    { emoji },
+  );
+}
+
+export function removeTaskReaction(
+  taskId: TaskPublicId,
+  emoji: ReactionEmoji,
+  workspaceId?: WorkspaceId,
+) {
+  const qs = workspaceId
+    ? `?workspaceId=${encodeURIComponent(workspaceId)}`
+    : "";
+  return apiRequest<TaskReactionMutationResponse>(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/reactions/${encodeURIComponent(emoji)}${qs}`,
+    "DELETE",
+  );
+}
+
+export function addCommentReaction(
+  taskId: TaskPublicId,
+  commentId: TaskCommentId,
+  emoji: ReactionEmoji,
+  workspaceId?: WorkspaceId,
+) {
+  const qs = workspaceId
+    ? `?workspaceId=${encodeURIComponent(workspaceId)}`
+    : "";
+  return apiRequest<TaskReactionMutationResponse>(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/comments/${encodeURIComponent(commentId)}/reactions${qs}`,
+    "POST",
+    { emoji },
+  );
+}
+
+export function removeCommentReaction(
+  taskId: TaskPublicId,
+  commentId: TaskCommentId,
+  emoji: ReactionEmoji,
+  workspaceId?: WorkspaceId,
+) {
+  const qs = workspaceId
+    ? `?workspaceId=${encodeURIComponent(workspaceId)}`
+    : "";
+  return apiRequest<TaskReactionMutationResponse>(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/comments/${encodeURIComponent(commentId)}/reactions/${encodeURIComponent(emoji)}${qs}`,
     "DELETE",
   );
 }

@@ -924,6 +924,10 @@ export function createApp(deps: AppDeps): Hono {
       workflowApprovalUseCases,
       requireSessionWithCore,
       resolveActorOrRespond,
+      reactionsRateLimit: createRouteRateLimiter(
+        "reactions",
+        resolvedRateLimitOpts,
+      ),
     });
 
     registerUiPreferencesRoutes(api, {

@@ -667,6 +667,15 @@ describe("@prood/server Web-Standard app", () => {
             listAllWorkspaceTimezones: async () => [],
             listDueSoonCandidateTasks: async () => [],
           },
+          taskReactions: {
+            listByTask: async () => [],
+            listCommentReactionsByTask: async () => [],
+            listByComment: async () => [],
+            addTaskReaction: async () => false,
+            removeTaskReaction: async () => false,
+            addCommentReaction: async () => false,
+            removeCommentReaction: async () => false,
+          },
           taskDependencies: {
             create: async () => {
               throw new Error("not implemented");

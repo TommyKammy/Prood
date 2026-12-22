@@ -255,6 +255,7 @@ export function createRecurrenceUseCases(
         {
           didRebalance,
           skipRequiredCustomFields: true,
+          skipMediaValidation: true,
           ...(automationCause ? { automationCause } : {}),
           ...(recurrenceOptions?.bypassWriteAuthz
             ? { bypassWriteAuthz: true }

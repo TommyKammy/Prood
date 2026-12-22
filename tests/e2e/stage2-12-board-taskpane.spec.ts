@@ -167,6 +167,7 @@ test("1. TaskPane edits, subtasks, copy, Board reorder/move, reload persistence"
   await openTaskFromRow(page, mainTaskId);
   const pane = page.locator("aside[data-task-pane]");
   await pane.locator("[data-task-pane-title]").waitFor();
+  await pane.locator('[data-task-desc-mode="markdown"]').click();
   await pane.locator("[data-task-pane-description]").fill("Detailed description");
   await pane.locator("[data-task-pane-due]").fill("2026-12-15");
   await page.waitForFunction(
@@ -254,6 +255,7 @@ test("1. TaskPane edits, subtasks, copy, Board reorder/move, reload persistence"
   expect(listIds.filter((id) => boardTodoIds.includes(id))).toEqual(boardTodoIds);
 
   await openTaskFromRow(page, mainTaskId);
+  await pane.locator('[data-task-desc-mode="markdown"]').click();
   await expect(pane.locator("[data-task-pane-description]")).toHaveValue(
     "Detailed description",
   );
@@ -274,6 +276,7 @@ test("1. TaskPane edits, subtasks, copy, Board reorder/move, reload persistence"
   await page.reload();
   await pane.locator("[data-task-pane-title]").waitFor();
   await expect(pane.locator("[data-task-pane-public-id]")).toHaveText(mainTaskId);
+  await pane.locator('[data-task-desc-mode="markdown"]').click();
   await expect(pane.locator("[data-task-pane-description]")).toHaveValue(
     "Detailed description",
   );

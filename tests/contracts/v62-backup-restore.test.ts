@@ -256,7 +256,7 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
       }
 
       const initMig = await primaryDb.migrate();
-      expect(initMig.currentVersion).toBe(63);
+      expect(initMig.currentVersion).toBe(64);
       await primaryDb.uow.run(async (repos) => {
         await repos.instanceSettings.update({
           signupMode: "allowed_domains",
@@ -912,6 +912,28 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
         )
         .execute();
 
+      // v64: task_reactions and task_comment_reactions
+      await primaryDb.kysely
+        .insertInto("task_reactions")
+        .values({
+          task_id: t1.id,
+          workspace_id: wsId,
+          user_id: member.userId,
+          emoji: "thumbs_up",
+          created_at: nowIso,
+        })
+        .execute();
+      await primaryDb.kysely
+        .insertInto("task_comment_reactions")
+        .values({
+          comment_id: commentId,
+          task_id: t1.id,
+          workspace_id: wsId,
+          user_id: approver.userId,
+          emoji: "rocket",
+          created_at: nowIso,
+        })
+        .execute();
       // Snapshot persisted v57 activity events before backup (distinct from comments)
       const preBackupTimelineEvents = await primaryDb.kysely
         .selectFrom("timeline_task_events")
@@ -945,7 +967,7 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
           encryptionKey: backupKey,
         });
         expect(backupOut.encrypted).toBe(true);
-        expect(backupOut.schemaVersion).toBe(63);
+        expect(backupOut.schemaVersion).toBe(64);
         expect(backupOut.rotatedEpoch).toBeTruthy();
         if (liveRetention?.epoch) {
           expect(backupOut.rotatedEpoch).not.toBe(liveRetention.epoch);
@@ -966,7 +988,7 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
           decryptionKey: backupKey,
         });
         expect(restoreOut.encrypted).toBe(true);
-        expect(restoreOut.schemaVersion).toBe(63);
+        expect(restoreOut.schemaVersion).toBe(64);
 
         // Also exercise CLI backup + restore finalize path end-to-end
         const keyFile = join(tempDir, "backup.key");
@@ -989,7 +1011,7 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
           { env: {}, writeLine: (line) => cliBackupLines.push(line) },
         );
         expect(cliBackupCode).toBe(0);
-        expect(JSON.parse(cliBackupLines[0]!).schemaVersion).toBe(63);
+        expect(JSON.parse(cliBackupLines[0]!).schemaVersion).toBe(64);
 
         const cliRestoreLines: string[] = [];
         const cliRestoreCode = await runRestoreCli(
@@ -1036,7 +1058,7 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
           encryptionKey: backupKey,
         });
         expect(exported.encrypted).toBe(true);
-        expect(exported.schemaVersion).toBe(63);
+        expect(exported.schemaVersion).toBe(64);
 
         const badSchema = `prood_v62_bad_${Date.now().toString(36)}`;
         await expect(
@@ -1056,7 +1078,7 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
           decryptionKey: backupKey,
         });
         expect(imported.encrypted).toBe(true);
-        expect(imported.schemaVersion).toBe(63);
+        expect(imported.schemaVersion).toBe(64);
 
         restoredDb = createPostgresDatabase({
           connectionString: pgUrl!,
@@ -1068,7 +1090,7 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
         });
 
         const postMig = await restoredDb.migrate();
-        expect(postMig.currentVersion).toBe(63);
+        expect(postMig.currentVersion).toBe(64);
         expect(postMig.appliedVersions).toEqual([]);
 
         const rtUc = createRealtimeUseCases({
@@ -1441,6 +1463,38 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
         due_changed: false,
         comment: false,
       });
+
+      // v64: task_reactions & task_comment_reactions survived backup/restore
+      const v64TaskReactions = await restoredDb.kysely
+        .selectFrom("task_reactions")
+        .selectAll()
+        .where("task_id", "=", t1.id)
+        .execute();
+      expect(v64TaskReactions).toHaveLength(1);
+      expect(v64TaskReactions[0]?.emoji).toBe("thumbs_up");
+      expect(v64TaskReactions[0]?.user_id).toBe(member.userId);
+
+      const v64CommentReactions = await restoredDb.kysely
+        .selectFrom("task_comment_reactions")
+        .selectAll()
+        .where("comment_id", "=", commentId)
+        .execute();
+      expect(v64CommentReactions).toHaveLength(1);
+      expect(v64CommentReactions[0]?.emoji).toBe("rocket");
+      expect(v64CommentReactions[0]?.user_id).toBe(approver.userId);
+
+      const reactionsAfter = await httpJson<{
+        taskReactions: Array<{ emoji: string; count: number }>;
+        commentReactions: Record<string, Array<{ emoji: string; count: number }>>;
+      }>(
+        restoredApp,
+        rAdmin.jar,
+        "GET",
+        `/api/v1/tasks/${t1.id}/reactions?workspaceId=${wsId}`,
+      );
+      expect(reactionsAfter.status).toBe(200);
+      expect(reactionsAfter.data.taskReactions[0]?.emoji).toBe("thumbs_up");
+      expect(reactionsAfter.data.commentReactions[commentId]?.[0]?.emoji).toBe("rocket");
 
       // v62: project_template_versions (v1 & v2), Project C provenance, and v3 update
       const versionsAfter = await httpJson<ProjectTemplateVersionListResponse>(
@@ -1839,9 +1893,9 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
         cleanups.push(async () => upgradedDb.close().catch(() => undefined));
         const migRes = await upgradedDb.migrate();
         expect(migRes.appliedVersions).toEqual([
-          47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
+          47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64,
         ]);
-        expect(migRes.currentVersion).toBe(63);
+        expect(migRes.currentVersion).toBe(64);
         await createRealtimeUseCases({
           uow: upgradedDb.uow,
           clock,
@@ -1876,9 +1930,9 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
         });
         const migRes = await upgradedDb.migrate();
         expect(migRes.appliedVersions).toEqual([
-          47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
+          47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64,
         ]);
-        expect(migRes.currentVersion).toBe(63);
+        expect(migRes.currentVersion).toBe(64);
         await createRealtimeUseCases({
           uow: upgradedDb.uow,
           clock,
@@ -2145,6 +2199,24 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
         expect(tplApply.data.project.sourceTemplateId).toBe(tplId);
         expect(tplApply.data.project.sourceTemplateVersion).toBe(3);
       }
+
+      // v64 post-upgrade CHECK constraint & reaction CRUD check
+      await expect(
+        upgradedDb.kysely
+          .insertInto("task_reactions")
+          .values({
+            task_id: tskId,
+            workspace_id: wsId,
+            user_id: userId,
+            emoji: "not_allowed",
+            created_at: nowIso,
+          })
+          .execute(),
+      ).rejects.toThrow();
+      const reactRes = await work.addTaskReaction(adminActor, tskId, {
+        emoji: "celebrate",
+      });
+      expect(reactRes.ok).toBe(true);
     },
     60_000,
   );

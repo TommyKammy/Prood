@@ -306,6 +306,7 @@ test("Stage 4.5 Exit: Section List -> Board move -> Bulk edit -> Task Detail ove
 
   // Edit section back to Backlog and description, verify dirty bar, Save
   await pane.locator("[data-task-pane-section]").selectOption(backlogSec.id);
+  await pane.locator('[data-task-desc-mode="markdown"]').click();
   await pane.locator("[data-task-pane-description]").fill("Verified exit spec");
   await expect(pane.locator("[data-task-pane-dirty-indicator]")).toBeVisible();
   await pane.locator("[data-task-pane-save]").click();
@@ -367,6 +368,7 @@ test("Stage 4.5 Exit: Section List -> Board move -> Bulk edit -> Task Detail ove
   await memberPane.locator("[data-task-pane-title]").waitFor();
   await expect(memberPane.locator("[data-task-pane-save]")).toBeHidden();
 
+  await memberPane.locator('[data-task-desc-mode="markdown"]').click();
   await memberPane
     .locator("[data-task-pane-description]")
     .fill("Member unsaved draft");
@@ -393,6 +395,9 @@ test("Stage 4.5 Exit: Section List -> Board move -> Bulk edit -> Task Detail ove
   });
   await expect(memberPane.locator("[data-task-pane-save]")).toHaveCount(0);
   await expect(memberPane.locator("[data-task-pane-description]")).not.toHaveValue(
+    "Member unsaved draft",
+  );
+  await expect(memberPane.locator("[data-task-desc-preview]")).not.toContainText(
     "Member unsaved draft",
   );
 
