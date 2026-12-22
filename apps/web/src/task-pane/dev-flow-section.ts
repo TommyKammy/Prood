@@ -18,6 +18,10 @@ export class TaskPaneDevFlowSection {
 
   constructor(private readonly host: TaskPaneSectionHost) {}
 
+  getGithubLinkCount(): number {
+    return this.githubLinks.length;
+  }
+
   async load(): Promise<void> {
     if (this.host.isDestroyed() || this.host.isDeleted()) return;
     const seq = ++this.loadSeq;
@@ -126,5 +130,6 @@ export class TaskPaneDevFlowSection {
         );
       }
     }
+    this.host.onSectionMetaChanged?.();
   }
 }

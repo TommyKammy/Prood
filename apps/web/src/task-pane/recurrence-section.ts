@@ -33,6 +33,10 @@ export class TaskPaneRecurrenceSection {
 
   constructor(private readonly host: TaskPaneSectionHost) {}
 
+  hasActiveRule(): boolean {
+    return this.recurrence?.enabled === true;
+  }
+
   private isDraftModified(): boolean {
     const rule = this.recurrence;
     if (!rule) {
@@ -135,7 +139,7 @@ export class TaskPaneRecurrenceSection {
       return;
     }
     const wasModified = this.isDraftModified();
-    this.recurrence = res.data.recurrence;
+    this.recurrence = res.data.recurrence ?? null;
     if (!wasModified) {
       this.syncDraftFromRule(this.recurrence);
     }
@@ -601,8 +605,10 @@ export class TaskPaneRecurrenceSection {
 
     if (!this.loaded && !this.recurrence) {
       hostEl.replaceChildren(...nodes.filter((n): n is Node => n !== null));
+      this.host.onSectionMetaChanged?.();
       return;
     }
     hostEl.replaceChildren(...nodes.filter((n): n is Node => n !== null));
+    this.host.onSectionMetaChanged?.();
   }
 }

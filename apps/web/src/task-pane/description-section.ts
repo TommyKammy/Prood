@@ -196,11 +196,18 @@ export class TaskDescriptionSectionController {
     this.syncLayout();
     this.renderPreview();
     this.syncEmptyAttr();
+    this.syncEditingAttr();
   }
 
   private syncEmptyAttr(): void {
     this.element.dataset.paneDescEmpty = String(
       this.opts.textarea.value.trim() === "",
+    );
+  }
+
+  private syncEditingAttr(): void {
+    this.element.dataset.paneDescEditing = String(
+      this.editingRich || this.mode === "markdown",
     );
   }
 
@@ -304,6 +311,7 @@ export class TaskDescriptionSectionController {
       this.previewEl.removeAttribute("tabindex");
       this.previewEl.removeAttribute("role");
     }
+    this.syncEditingAttr();
   }
 
   private renderPreview(): void {
@@ -468,6 +476,7 @@ export class TaskDescriptionSectionController {
     this.syncLayout();
     this.renderPreview();
     this.syncEmptyAttr();
+    this.syncEditingAttr();
   }
 
   destroy(): void {

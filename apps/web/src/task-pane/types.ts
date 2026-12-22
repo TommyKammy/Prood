@@ -91,6 +91,7 @@ export interface TaskPaneSectionHost {
     nextTaskVersion: number,
     customFields: Record<string, CustomFieldValueDto>,
   ): void;
+  onSectionMetaChanged?(): void;
 }
 
 export function idempotencyKey(): string | undefined {

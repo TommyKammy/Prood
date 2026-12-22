@@ -51,6 +51,28 @@ export class TaskPaneDueChangeSection {
 
   constructor(private readonly host: TaskPaneSectionHost) {}
 
+  getActiveCount(): number {
+    let dueCount = this.dueChangeRequests.filter(
+      (req) => req.status === "pending" || req.status === "approved",
+    ).length;
+    const latest = this.dueChangeRequests[0];
+    if (
+      latest &&
+      latest.status !== "pending" &&
+      latest.status !== "approved" &&
+      latest.decisionReason === "returned"
+    ) {
+      dueCount += 1;
+    }
+    const csCount = this.changeSetApprovals.filter(
+      (item) =>
+        item.status === "pending" ||
+        item.status === "approved" ||
+        item.decisionReason === "returned",
+    ).length;
+    return dueCount + csCount;
+  }
+
   destroy(): void {
     this.clearPoll();
     this.withdrawConfirmOp = null;
@@ -718,6 +740,7 @@ export class TaskPaneDueChangeSection {
       hostEl.closest("details")?.setAttribute("open", "");
     }
     hostEl.toggleAttribute("data-needs-action", needsAction);
+    this.host.onSectionMetaChanged?.();
     const openDialog = hostEl.querySelector<HTMLDialogElement>(
       "dialog[data-due-change-withdraw-dialog]",
     );
