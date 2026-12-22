@@ -256,7 +256,7 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
       }
 
       const initMig = await primaryDb.migrate();
-      expect(initMig.currentVersion).toBe(62);
+      expect(initMig.currentVersion).toBe(63);
       await primaryDb.uow.run(async (repos) => {
         await repos.instanceSettings.update({
           signupMode: "allowed_domains",
@@ -840,6 +840,78 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
         })
         .execute();
 
+      // v63: seed task_followers + new inbox_items kind & dedupe_key + in_app_kinds_json
+      await primaryDb.kysely
+        .insertInto("inbox_items")
+        .values({
+          id: "ibx_0000000000000000000000063a",
+          workspace_id: wsId,
+          recipient_user_id: member.userId,
+          kind: "due_soon",
+          actor_user_id: null,
+          project_id: projectA.id,
+          task_id: t1.id,
+          comment_id: null,
+          approval_id: null,
+          title: t1.title,
+          body_preview: "2026-12-09",
+          read_at: null,
+          archived_at: null,
+          dedupe_key: `due_soon:${t1.id}:2026-12-09:${member.userId}`,
+          created_at: nowIso,
+        })
+        .execute();
+      await primaryDb.kysely
+        .insertInto("task_followers")
+        .values({
+          task_id: t1.id,
+          workspace_id: wsId,
+          user_id: approver.userId,
+          state: "unfollowed",
+          source: "manual",
+          added_by_user_id: approver.userId,
+          created_at: nowIso,
+          updated_at: nowIso,
+        })
+        .onConflict((oc) =>
+          oc.columns(["task_id", "user_id"]).doUpdateSet({
+            state: "unfollowed",
+            source: "manual",
+            updated_at: nowIso,
+          }),
+        )
+        .execute();
+      await primaryDb.kysely
+        .insertInto("user_notification_preferences")
+        .values({
+          workspace_id: wsId,
+          user_id: member.userId,
+          delivery_mode: "immediate",
+          digest_hour: 9,
+          content_policy: "standard",
+          kinds_json: JSON.stringify({
+            task_assigned: true,
+            mention: true,
+            comment: true,
+            due_reminder: true,
+            approval_requested: true,
+            approval_decided: true,
+            stalled_task: true,
+          }),
+          in_app_kinds_json: JSON.stringify({ due_changed: false, comment: false }),
+          bounced_at: null,
+          bounce_reason: null,
+          bounce_count: 0,
+          delivery_stopped: 0,
+          updated_at: nowIso,
+        })
+        .onConflict((oc) =>
+          oc.columns(["workspace_id", "user_id"]).doUpdateSet({
+            in_app_kinds_json: JSON.stringify({ due_changed: false, comment: false }),
+          }),
+        )
+        .execute();
+
       // Snapshot persisted v57 activity events before backup (distinct from comments)
       const preBackupTimelineEvents = await primaryDb.kysely
         .selectFrom("timeline_task_events")
@@ -873,7 +945,7 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
           encryptionKey: backupKey,
         });
         expect(backupOut.encrypted).toBe(true);
-        expect(backupOut.schemaVersion).toBe(62);
+        expect(backupOut.schemaVersion).toBe(63);
         expect(backupOut.rotatedEpoch).toBeTruthy();
         if (liveRetention?.epoch) {
           expect(backupOut.rotatedEpoch).not.toBe(liveRetention.epoch);
@@ -894,7 +966,7 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
           decryptionKey: backupKey,
         });
         expect(restoreOut.encrypted).toBe(true);
-        expect(restoreOut.schemaVersion).toBe(62);
+        expect(restoreOut.schemaVersion).toBe(63);
 
         // Also exercise CLI backup + restore finalize path end-to-end
         const keyFile = join(tempDir, "backup.key");
@@ -917,7 +989,7 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
           { env: {}, writeLine: (line) => cliBackupLines.push(line) },
         );
         expect(cliBackupCode).toBe(0);
-        expect(JSON.parse(cliBackupLines[0]!).schemaVersion).toBe(62);
+        expect(JSON.parse(cliBackupLines[0]!).schemaVersion).toBe(63);
 
         const cliRestoreLines: string[] = [];
         const cliRestoreCode = await runRestoreCli(
@@ -964,7 +1036,7 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
           encryptionKey: backupKey,
         });
         expect(exported.encrypted).toBe(true);
-        expect(exported.schemaVersion).toBe(62);
+        expect(exported.schemaVersion).toBe(63);
 
         const badSchema = `prood_v62_bad_${Date.now().toString(36)}`;
         await expect(
@@ -984,7 +1056,7 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
           decryptionKey: backupKey,
         });
         expect(imported.encrypted).toBe(true);
-        expect(imported.schemaVersion).toBe(62);
+        expect(imported.schemaVersion).toBe(63);
 
         restoredDb = createPostgresDatabase({
           connectionString: pgUrl!,
@@ -996,7 +1068,7 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
         });
 
         const postMig = await restoredDb.migrate();
-        expect(postMig.currentVersion).toBe(62);
+        expect(postMig.currentVersion).toBe(63);
         expect(postMig.appliedVersions).toEqual([]);
 
         const rtUc = createRealtimeUseCases({
@@ -1322,6 +1394,54 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
       expect(ovNext.status).toBe(200);
       expect(ovNext.data.overview.revision).toBe(2);
 
+      // v63 round-trip verification: task_followers, due_soon inbox item + dedupe_key, in_app_kinds_json
+      const v63Followers = await restoredDb.kysely
+        .selectFrom("task_followers")
+        .selectAll()
+        .where("task_id", "=", t1.id)
+        .execute();
+      expect(v63Followers.some((f) => f.user_id === admin.userId && f.state === "following")).toBe(true);
+      expect(v63Followers.some((f) => f.user_id === approver.userId && f.state === "unfollowed")).toBe(true);
+      const v63Inbox = await restoredDb.kysely
+        .selectFrom("inbox_items")
+        .select(["id", "kind", "dedupe_key"])
+        .where("id", "=", "ibx_0000000000000000000000063a")
+        .executeTakeFirst();
+      expect(v63Inbox?.kind).toBe("due_soon");
+      expect(v63Inbox?.dedupe_key).toBe(`due_soon:${t1.id}:2026-12-09:${member.userId}`);
+      await expect(
+        restoredDb.kysely
+          .insertInto("inbox_items")
+          .values({
+            id: "ibx_0000000000000000000000063b",
+            workspace_id: wsId,
+            recipient_user_id: member.userId,
+            kind: "due_soon",
+            actor_user_id: null,
+            project_id: projectA.id,
+            task_id: t1.id,
+            comment_id: null,
+            approval_id: null,
+            title: "dup",
+            body_preview: "2026-12-09",
+            read_at: null,
+            archived_at: null,
+            dedupe_key: `due_soon:${t1.id}:2026-12-09:${member.userId}`,
+            created_at: nowIso,
+          })
+          .execute(),
+      ).rejects.toThrow();
+      const v63Prefs = await restoredDb.kysely
+        .selectFrom("user_notification_preferences")
+        .select(["in_app_kinds_json"])
+        .where("workspace_id", "=", wsId)
+        .where("user_id", "=", member.userId)
+        .executeTakeFirst();
+      expect(JSON.parse(v63Prefs?.in_app_kinds_json ?? "{}")).toMatchObject({
+        due_changed: false,
+        comment: false,
+      });
+
       // v62: project_template_versions (v1 & v2), Project C provenance, and v3 update
       const versionsAfter = await httpJson<ProjectTemplateVersionListResponse>(
         restoredApp,
@@ -1536,6 +1656,44 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
           updated_at: nowIso,
         } as never)
         .execute();
+      const deletedTskId = ids.next("tsk");
+      await v46Db.kysely
+        .insertInto("tasks")
+        .values({
+          id: deletedTskId,
+          workspace_id: wsId,
+          project_id: prjId,
+          status_id: stsId,
+          title: "Deleted Legacy Task",
+          description: "",
+          position: 1,
+          sort_order: "a1",
+          version: 1,
+          created_by: userId,
+          created_at: nowIso,
+          updated_at: nowIso,
+          deleted_at: nowIso,
+        } as never)
+        .execute();
+      await v46Db.kysely
+        .insertInto("inbox_items")
+        .values({
+          id: "ibx_0000000000000000000000046a",
+          workspace_id: wsId,
+          recipient_user_id: userId,
+          kind: "mention",
+          actor_user_id: null,
+          project_id: prjId,
+          task_id: tskId,
+          comment_id: null,
+          approval_id: null,
+          title: "Legacy mention",
+          body_preview: "Preserved across v63 rebuild",
+          read_at: null,
+          archived_at: null,
+          created_at: nowIso,
+        } as never)
+        .execute();
       await v46Db.kysely
         .insertInto("outbox_events")
         .values([
@@ -1681,9 +1839,9 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
         cleanups.push(async () => upgradedDb.close().catch(() => undefined));
         const migRes = await upgradedDb.migrate();
         expect(migRes.appliedVersions).toEqual([
-          47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62,
+          47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
         ]);
-        expect(migRes.currentVersion).toBe(62);
+        expect(migRes.currentVersion).toBe(63);
         await createRealtimeUseCases({
           uow: upgradedDb.uow,
           clock,
@@ -1718,9 +1876,9 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
         });
         const migRes = await upgradedDb.migrate();
         expect(migRes.appliedVersions).toEqual([
-          47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62,
+          47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
         ]);
-        expect(migRes.currentVersion).toBe(62);
+        expect(migRes.currentVersion).toBe(63);
         await createRealtimeUseCases({
           uow: upgradedDb.uow,
           clock,
@@ -1736,6 +1894,77 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
         .orderBy("event_id", "asc")
         .execute();
       expect(tlRows).toEqual(expectedBackfilledEvents);
+
+      // v63 backfill & inbox_items rebuild verification on v46->v63 upgrade
+      const v63LegacyFollowers = await upgradedDb.kysely
+        .selectFrom("task_followers")
+        .selectAll()
+        .where("workspace_id", "=", wsId)
+        .execute();
+      expect(
+        v63LegacyFollowers.some(
+          (f) => f.task_id === tskId && f.user_id === userId && f.source === "creator",
+        ),
+      ).toBe(true);
+      expect(v63LegacyFollowers.filter((f) => f.task_id === tskId)).toHaveLength(1);
+      // Soft-deleted legacy task must be excluded from backfill
+      expect(v63LegacyFollowers.some((f) => f.user_id === userId && f.task_id !== tskId)).toBe(false);
+
+      const v63LegacyInbox = await upgradedDb.kysely
+        .selectFrom("inbox_items")
+        .select(["id", "kind", "body_preview", "dedupe_key"])
+        .where("id", "=", "ibx_0000000000000000000000046a")
+        .executeTakeFirst();
+      expect(v63LegacyInbox).toEqual({
+        id: "ibx_0000000000000000000000046a",
+        kind: "mention",
+        body_preview: "Preserved across v63 rebuild",
+        dedupe_key: null,
+      });
+
+      // Verify expanded CHECK constraint and dedupe unique index are live after upgrade
+      await upgradedDb.kysely
+        .insertInto("inbox_items")
+        .values({
+          id: "ibx_0000000000000000000000046b",
+          workspace_id: wsId,
+          recipient_user_id: userId,
+          kind: "due_soon",
+          actor_user_id: null,
+          project_id: prjId,
+          task_id: tskId,
+          comment_id: null,
+          approval_id: null,
+          title: "Legacy due soon",
+          body_preview: "2026-12-09",
+          read_at: null,
+          archived_at: null,
+          dedupe_key: `due_soon:${tskId}:2026-12-09:${userId}`,
+          created_at: nowIso,
+        })
+        .execute();
+      await expect(
+        upgradedDb.kysely
+          .insertInto("inbox_items")
+          .values({
+            id: "ibx_0000000000000000000000046c",
+            workspace_id: wsId,
+            recipient_user_id: userId,
+            kind: "due_soon",
+            actor_user_id: null,
+            project_id: prjId,
+            task_id: tskId,
+            comment_id: null,
+            approval_id: null,
+            title: "dup",
+            body_preview: "2026-12-09",
+            read_at: null,
+            archived_at: null,
+            dedupe_key: `due_soon:${tskId}:2026-12-09:${userId}`,
+            created_at: nowIso,
+          })
+          .execute(),
+      ).rejects.toThrow();
 
       // v62 backfill: project_templates & project_template_versions
       const tplRow = await upgradedDb.kysely

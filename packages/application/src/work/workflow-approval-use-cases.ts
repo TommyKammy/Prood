@@ -114,6 +114,10 @@ import {
 } from "../work-helpers.js";
 import { enqueueEmailNotificationInTx } from "./notification-use-cases.js";
 import {
+  autoFollowInTx,
+  isRecipientInAppKindEnabledInTx,
+} from "./task-followers-use-cases.js";
+import {
   createWorkRuntime,
   fail,
   RebalanceRequiredRetryError,
@@ -1650,22 +1654,30 @@ export function createWorkflowApprovalUseCases(
     // D1 unified inbox: notify the requester when a workflow approval finishes.
     const inboxItemId = deps.idGenerator.next("ibx");
     const inboxTaskId = isChangeSet ? null : approval.taskId;
-    await repos.inboxItems.create({
-      id: inboxItemId,
-      workspaceId: approval.workspaceId,
-      recipientUserId: approval.requestedBy,
-      kind: "approval_decided",
-      actorUserId: decidedBy,
-      projectId,
-      taskId: inboxTaskId,
-      commentId: null,
-      approvalId: approval.id,
-      title: isChangeSet
-        ? `Approval ${result}: Agent change set`
-        : `Approval ${result}: ${taskTitle}`,
-      bodyPreview: approval.requestNote || (isChangeSet ? "Agent change set" : taskTitle),
-      createdAt: decidedAtIso,
-    });
+    const approvalDecidedInAppEnabled = await isRecipientInAppKindEnabledInTx(
+      repos,
+      approval.workspaceId,
+      approval.requestedBy,
+      "approval_decided",
+    );
+    if (approvalDecidedInAppEnabled) {
+      await repos.inboxItems.create({
+        id: inboxItemId,
+        workspaceId: approval.workspaceId,
+        recipientUserId: approval.requestedBy,
+        kind: "approval_decided",
+        actorUserId: decidedBy,
+        projectId,
+        taskId: inboxTaskId,
+        commentId: null,
+        approvalId: approval.id,
+        title: isChangeSet
+          ? `Approval ${result}: Agent change set`
+          : `Approval ${result}: ${taskTitle}`,
+        bodyPreview: approval.requestNote || (isChangeSet ? "Agent change set" : taskTitle),
+        createdAt: decidedAtIso,
+      });
+    }
     await enqueueEmailNotificationInTx(repos, deps, {
       workspaceId: approval.workspaceId,
       projectId,
@@ -1697,20 +1709,22 @@ export function createWorkflowApprovalUseCases(
       },
       occurredAt: decidedAtIso,
     });
-    await appendRealtimeInTx(repos, notifyWorkspace, {
-      workspaceId: approval.workspaceId,
-      projectId,
-      eventType: "inbox.created",
-      targetType: "inbox_item",
-      targetId: inboxItemId,
-      payload: {
-        recipientUserId: approval.requestedBy,
-        kind: "approval_decided",
-        taskId: inboxTaskId,
-        approvalId: approval.id,
-      },
-      occurredAt: decidedAtIso,
-    });
+    if (approvalDecidedInAppEnabled) {
+      await appendRealtimeInTx(repos, notifyWorkspace, {
+        workspaceId: approval.workspaceId,
+        projectId,
+        eventType: "inbox.created",
+        targetType: "inbox_item",
+        targetId: inboxItemId,
+        payload: {
+          recipientUserId: approval.requestedBy,
+          kind: "approval_decided",
+          taskId: inboxTaskId,
+          approvalId: approval.id,
+        },
+        occurredAt: decidedAtIso,
+      });
+    }
 
     return { receipt, decision };
   }
@@ -2141,21 +2155,40 @@ export function createWorkflowApprovalUseCases(
                       : "Agent change set"
                     : taskTitle);
                 for (const assigneeId of assignees) {
+                  if (inboxTaskId) {
+                    await autoFollowInTx(repos, {
+                      taskId: inboxTaskId,
+                      workspaceId,
+                      userId: assigneeId,
+                      source: "approval",
+                      addedByUserId: operation.requesterUserId,
+                      nowIso,
+                    });
+                  }
                   const inboxItemId = deps.idGenerator.next("ibx");
-                  await repos.inboxItems.create({
-                    id: inboxItemId,
-                    workspaceId,
-                    recipientUserId: assigneeId,
-                    kind: "approval_requested",
-                    actorUserId: operation.requesterUserId,
-                    projectId,
-                    taskId: inboxTaskId,
-                    commentId: null,
-                    approvalId,
-                    title: inboxTitle,
-                    bodyPreview: inboxPreview,
-                    createdAt: nowIso,
-                  });
+                  const approvalReqInAppEnabled =
+                    await isRecipientInAppKindEnabledInTx(
+                      repos,
+                      workspaceId,
+                      assigneeId,
+                      "approval_requested",
+                    );
+                  if (approvalReqInAppEnabled) {
+                    await repos.inboxItems.create({
+                      id: inboxItemId,
+                      workspaceId,
+                      recipientUserId: assigneeId,
+                      kind: "approval_requested",
+                      actorUserId: operation.requesterUserId,
+                      projectId,
+                      taskId: inboxTaskId,
+                      commentId: null,
+                      approvalId,
+                      title: inboxTitle,
+                      bodyPreview: inboxPreview,
+                      createdAt: nowIso,
+                    });
+                  }
                   await enqueueEmailNotificationInTx(repos, deps, {
                     workspaceId,
                     projectId,
@@ -2165,20 +2198,22 @@ export function createWorkflowApprovalUseCases(
                     taskId: inboxTaskId,
                     approvalId,
                   });
-                  await appendRealtimeInTx(repos, notifyWorkspace, {
-                    workspaceId,
-                    projectId,
-                    eventType: "inbox.created",
-                    targetType: "inbox_item",
-                    targetId: inboxItemId,
-                    payload: {
-                      recipientUserId: assigneeId,
-                      kind: "approval_requested",
-                      taskId: inboxTaskId,
-                      approvalId,
-                    },
-                    occurredAt: nowIso,
-                  });
+                  if (approvalReqInAppEnabled) {
+                    await appendRealtimeInTx(repos, notifyWorkspace, {
+                      workspaceId,
+                      projectId,
+                      eventType: "inbox.created",
+                      targetType: "inbox_item",
+                      targetId: inboxItemId,
+                      payload: {
+                        recipientUserId: assigneeId,
+                        kind: "approval_requested",
+                        taskId: inboxTaskId,
+                        approvalId,
+                      },
+                      occurredAt: nowIso,
+                    });
+                  }
                 }
 
                 return {
@@ -2928,21 +2963,40 @@ export function createWorkflowApprovalUseCases(
                     ? `Agent: ${linkedOperation.agentId}`
                     : "Agent change set"
                   : taskTitle);
+              if (inboxTaskId !== null) {
+                await autoFollowInTx(repos, {
+                  taskId: inboxTaskId,
+                  workspaceId: approval.workspaceId,
+                  userId: input.toUserId,
+                  source: "approval",
+                  addedByUserId: input.actorUserId,
+                  nowIso,
+                });
+              }
               const inboxItemId = deps.idGenerator.next("ibx");
-              await repos.inboxItems.create({
-                id: inboxItemId,
-                workspaceId: approval.workspaceId,
-                recipientUserId: input.toUserId,
-                kind: "approval_requested",
-                actorUserId: input.actorUserId,
-                projectId,
-                taskId: inboxTaskId,
-                commentId: null,
-                approvalId: approval.id,
-                title: inboxTitle,
-                bodyPreview: inboxPreview,
-                createdAt: nowIso,
-              });
+              const reassignInAppEnabled =
+                await isRecipientInAppKindEnabledInTx(
+                  repos,
+                  approval.workspaceId,
+                  input.toUserId,
+                  "approval_requested",
+                );
+              if (reassignInAppEnabled) {
+                await repos.inboxItems.create({
+                  id: inboxItemId,
+                  workspaceId: approval.workspaceId,
+                  recipientUserId: input.toUserId,
+                  kind: "approval_requested",
+                  actorUserId: input.actorUserId,
+                  projectId,
+                  taskId: inboxTaskId,
+                  commentId: null,
+                  approvalId: approval.id,
+                  title: inboxTitle,
+                  bodyPreview: inboxPreview,
+                  createdAt: nowIso,
+                });
+              }
               await enqueueEmailNotificationInTx(repos, deps, {
                 workspaceId: approval.workspaceId,
                 projectId,
@@ -2952,20 +3006,22 @@ export function createWorkflowApprovalUseCases(
                 taskId: inboxTaskId,
                 approvalId: approval.id,
               });
-              await appendRealtimeInTx(repos, notifyWorkspace, {
-                workspaceId: approval.workspaceId,
-                projectId,
-                eventType: "inbox.created",
-                targetType: "inbox_item",
-                targetId: inboxItemId,
-                payload: {
-                  recipientUserId: input.toUserId,
-                  kind: "approval_requested",
-                  taskId: inboxTaskId,
-                  approvalId: approval.id,
-                },
-                occurredAt: nowIso,
-              });
+              if (reassignInAppEnabled) {
+                await appendRealtimeInTx(repos, notifyWorkspace, {
+                  workspaceId: approval.workspaceId,
+                  projectId,
+                  eventType: "inbox.created",
+                  targetType: "inbox_item",
+                  targetId: inboxItemId,
+                  payload: {
+                    recipientUserId: input.toUserId,
+                    kind: "approval_requested",
+                    taskId: inboxTaskId,
+                    approvalId: approval.id,
+                  },
+                  occurredAt: nowIso,
+                });
+              }
 
               return {
                 result: { status: "moved" as const, replayed: false },

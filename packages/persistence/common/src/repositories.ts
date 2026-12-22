@@ -73,6 +73,7 @@ export function createKyselyRepositories(
     taskComments,
     taskTimeline,
     inboxItems,
+    taskFollowers,
   } = createCollaborationRepositories(ctx);
 
   const {
@@ -126,6 +127,7 @@ export function createKyselyRepositories(
     workflowDeliveries,
     workflowCommands,
     inboxItems,
+    taskFollowers,
     dashboard,
     issueKeys,
     outbox,

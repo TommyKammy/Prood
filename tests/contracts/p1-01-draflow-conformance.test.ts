@@ -2021,11 +2021,31 @@ describe(`R2-P1 rule publication: D-R2-4 legacy rules, audit outbox, disabled ad
       visibility: "workspace",
     });
     if (!proj.ok) throw new Error("expected project");
-    const task = await work.createTask(adminActor, proj.data.project.id, {
-      title: "H2 Task",
-      dueOn: "2027-03-31",
-    });
-    if (!task.ok) throw new Error("expected task");
+    const preTaskId = ids.next("tsk");
+    await db.kysely
+      .insertInto("tasks")
+      .values({
+        id: preTaskId,
+        workspace_id: wsId,
+        project_id: proj.data.project.id,
+        parent_task_id: null,
+        status_id: proj.data.project.statuses[0]?.id ?? null,
+        title: "H2 Task",
+        description: "",
+        assignee_id: null,
+        created_by: adminId,
+        due_on: "2027-03-31",
+        completed_at: null,
+        position: 1,
+        sort_order: "a0",
+        version: 1,
+        subject_content_version: 1,
+        created_at: nowIso,
+        updated_at: nowIso,
+        deleted_at: null,
+      })
+      .execute();
+    const task = { ok: true as const, data: { task: { id: preTaskId } } };
 
     const preApprovalId = ids.next("apr");
     await db.kysely
@@ -2086,7 +2106,7 @@ describe(`R2-P1 rule publication: D-R2-4 legacy rules, audit outbox, disabled ad
 
     // 2. Upgrade to v32 and verify backfill of slot_user_id
     const upgraded = await db.migrate();
-    expect(upgraded).toEqual({ appliedVersions: [32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62], currentVersion: 62 });
+    expect(upgraded).toEqual({ appliedVersions: [32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63], currentVersion: 63 });
     const migratedAnswer = await db.uow.run((repos) =>
       repos.workflowApprovals.findAnswerByApprovalAndSlot(
         preApprovalId,

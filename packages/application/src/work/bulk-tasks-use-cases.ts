@@ -33,7 +33,11 @@ import {
   resolveTaskEffectiveProject,
   toTaskDto,
 } from "../work-helpers.js";
-import { enqueueEmailNotificationInTx } from "./notification-use-cases.js";
+import {
+  autoFollowInTx,
+  notifyTaskFollowersInTx,
+  notifyTaskRecipientsInTx,
+} from "./task-followers-use-cases.js";
 import type { TriggerTaskRecurrenceOnCompleteFn } from "./recurrence-use-cases.js";
 import {
   fail,
@@ -1209,6 +1213,7 @@ export function createBulkTaskUseCases(
               const updatedById = new Map<TaskPublicId, TaskRecord>();
               const newlyAssignedIds: Array<{ id: TaskPublicId; version: number }> =
                 [];
+              const autoFollowAssignedIds: TaskPublicId[] = [];
               const newlyCompletedTasks: TaskRecord[] = [];
               const automationChanges: Array<{
                 taskId: TaskPublicId;
@@ -1296,13 +1301,15 @@ export function createBulkTaskUseCases(
                 if (
                   action === "setAssignee" &&
                   updated.assigneeId &&
-                  updated.assigneeId !== existing.assigneeId &&
-                  updated.assigneeId !== actor.userId
+                  updated.assigneeId !== existing.assigneeId
                 ) {
-                  newlyAssignedIds.push({
-                    id: updated.id,
-                    version: updated.version,
-                  });
+                  autoFollowAssignedIds.push(updated.id);
+                  if (updated.assigneeId !== actor.userId) {
+                    newlyAssignedIds.push({
+                      id: updated.id,
+                      version: updated.version,
+                    });
+                  }
                 }
               }
 
@@ -1405,15 +1412,106 @@ export function createBulkTaskUseCases(
               }
 
               if (action === "setAssignee" && assigneeId != null) {
-                for (const entry of newlyAssignedIds) {
-                  await enqueueEmailNotificationInTx(repos, deps, {
+                for (const id of autoFollowAssignedIds) {
+                  await autoFollowInTx(repos, {
+                    taskId: id,
                     workspaceId: project.workspaceId,
-                    projectId: project.id,
-                    recipientUserId: assigneeId,
+                    userId: assigneeId,
+                    source: "assignee",
+                    addedByUserId: actor.userId,
+                    nowIso,
+                  });
+                }
+                for (const entry of newlyAssignedIds) {
+                  const taskRec = updatedById.get(entry.id);
+                  if (!taskRec) continue;
+                  await notifyTaskRecipientsInTx(repos, deps, {
+                    workspaceId: project.workspaceId,
+                    project,
+                    task: {
+                      id: taskRec.id,
+                      version: taskRec.version,
+                      title: taskRec.title,
+                      dueOn: taskRec.dueOn,
+                    },
+                    actor,
                     kind: "task_assigned",
+                    emailKind: "task_assigned",
+                    recipientUserIds: [assigneeId],
+                    title: `Assigned: ${taskRec.title}`,
+                    bodyPreview: taskRec.title,
                     sourceEventId: outboxEvent.eventId,
-                    taskId: entry.id,
-                    taskVersion: entry.version,
+                    appendOutbox,
+                  });
+                }
+              }
+
+              if (action === "complete" || action === "setStatus") {
+                const completedIdSet = new Set(newlyCompletedTasks.map((t) => t.id));
+                for (const completedTask of newlyCompletedTasks) {
+                  await notifyTaskFollowersInTx(repos, deps, {
+                    workspaceId: project.workspaceId,
+                    project,
+                    task: {
+                      id: completedTask.id,
+                      version: completedTask.version,
+                      title: completedTask.title,
+                    },
+                    actor,
+                    kind: "task_completed",
+                    emailKind: null,
+                    title: `Completed: ${completedTask.title}`,
+                    bodyPreview: "",
+                    sourceEventId: outboxEvent.eventId,
+                    appendOutbox,
+                  });
+                }
+                if (action === "setStatus") {
+                  for (const change of automationChanges) {
+                    if (completedIdSet.has(change.taskId)) continue;
+                    if (change.before.statusId === change.after.statusId) continue;
+                    const taskRec = updatedById.get(change.taskId);
+                    if (!taskRec) continue;
+                    await notifyTaskFollowersInTx(repos, deps, {
+                      workspaceId: project.workspaceId,
+                      project,
+                      task: {
+                        id: taskRec.id,
+                        version: taskRec.version,
+                        title: taskRec.title,
+                      },
+                      actor,
+                      kind: "status_changed",
+                      emailKind: null,
+                      title: `Status changed: ${taskRec.title}`,
+                      bodyPreview: "",
+                      sourceEventId: outboxEvent.eventId,
+                      appendOutbox,
+                    });
+                  }
+                }
+              }
+
+              if (action === "shiftSchedule") {
+                for (const taskRec of orderedRecords) {
+                  const prevDueOn = lockedById.get(taskRec.id)?.dueOn ?? null;
+                  if (prevDueOn === taskRec.dueOn) continue;
+                  await notifyTaskFollowersInTx(repos, deps, {
+                    workspaceId: project.workspaceId,
+                    project,
+                    task: {
+                      id: taskRec.id,
+                      version: taskRec.version,
+                      title: taskRec.title,
+                      dueOn: taskRec.dueOn,
+                    },
+                    actor,
+                    kind: "due_changed",
+                    emailKind: null,
+                    title: `Due date changed: ${taskRec.title}`,
+                    bodyPreview: taskRec.dueOn ?? "",
+                    sourceEventId: outboxEvent.eventId,
+                    appendOutbox,
                   });
                 }
               }

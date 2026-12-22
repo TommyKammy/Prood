@@ -1,4 +1,8 @@
-import { TASK_DUE_QUICK_FILTERS } from "@prood/domain";
+import {
+  isValidInboxCategoryFilter,
+  TASK_DUE_QUICK_FILTERS,
+  type InboxCategoryFilter,
+} from "@prood/domain";
 import type { InboxFilter, MyTasksState } from "../workbench-view.js";
 import type { ShellView } from "../shell-views.js";
 
@@ -30,6 +34,7 @@ function writeState(query: URLSearchParams, state: MyTasksState) {
 export class PersonalViews {
   myTasks = parseState(new URLSearchParams());
   inbox: InboxFilter = "all";
+  inboxCategory: InboxCategoryFilter = "all";
   private key = "";
 
   enter(user: string, workspace: string, query: URLSearchParams, shortcut?: HomeFilter) {
@@ -38,6 +43,8 @@ export class PersonalViews {
     this.inbox = shortcut === "saved" ? "saved" : shortcut === "unread" ? "unread"
       : shortcut === "approvals" ? "approvals"
       : inbox === "saved" || inbox === "unread" || inbox === "approvals" || inbox === "archived" ? inbox : "all";
+    const category = query.get("inboxCategory");
+    this.inboxCategory = isValidInboxCategoryFilter(category) ? category : "all";
     if (params.some(name => query.has(name))) {
       this.myTasks = parseState(query);
       return;
@@ -60,7 +67,7 @@ export class PersonalViews {
   }
 
   sync(view: ShellView, href: string) {
-    if (view !== "my-tasks" && view !== "inbox" && !/[?&](?:myDue|myCompletion|myGroup|mySort|inboxFilter)=/.test(href)) {
+    if (view !== "my-tasks" && view !== "inbox" && !/[?&](?:myDue|myCompletion|myGroup|mySort|inboxFilter|inboxCategory)=/.test(href)) {
       return href;
     }
     const [path, search] = href.split("?");
@@ -69,6 +76,8 @@ export class PersonalViews {
     else for (const key of params) query.delete(key);
     if (view === "inbox" && this.inbox !== "all") query.set("inboxFilter", this.inbox);
     else query.delete("inboxFilter");
+    if (view === "inbox" && this.inboxCategory !== "all") query.set("inboxCategory", this.inboxCategory);
+    else query.delete("inboxCategory");
     return path + "?" + query.toString();
   }
 }

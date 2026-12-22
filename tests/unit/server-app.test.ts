@@ -647,12 +647,25 @@ describe("@prood/server Web-Standard app", () => {
             create: async () => {
               throw new Error("not implemented");
             },
+            createIfAbsent: async () => null,
             findById: async () => null,
             listByRecipient: async () => [],
             countUnread: async () => 0,
             updateState: async () => null,
             markAllRead: async () => 0,
             markReadByIds: async () => 0,
+          },
+          taskFollowers: {
+            listByTask: async () => [],
+            find: async () => null,
+            autoFollowIfAbsent: async () => false,
+            upsertFollow: async () => {
+              throw new Error("not implemented");
+            },
+            setUnfollowed: async () => {},
+            listFollowingUserIdsByTask: async () => [],
+            listAllWorkspaceTimezones: async () => [],
+            listDueSoonCandidateTasks: async () => [],
           },
           taskDependencies: {
             create: async () => {

@@ -12,6 +12,7 @@ const item: InboxItemDto = {
   actorUserId: null,
   actorDisplayName: "Alice",
   kind: "mention",
+  category: "directed",
   projectId: null,
   taskId: "tsk_00000000000000000000000001" as InboxItemDto["taskId"],
   commentId: null,
@@ -197,5 +198,30 @@ describe("Inbox notifications", () => {
     expect(counts.at(-1)).toBe(0);
     expect(root.querySelector("[data-workbench-notice]")).toBeNull();
     expect(button("[data-inbox-filter]").disabled).toBe(false);
+  });
+
+  it("renders localized labels for all Phase 28A inbox notification kinds", async () => {
+    const extraKinds = [
+      ["task_assigned", "directed", "Assigned: Ship release", "Task assigned"],
+      ["comment", "following", "Commented on Ship release", "Comment"],
+      ["due_changed", "following", "Due date changed: Ship release", "Due date changed"],
+      ["task_completed", "following", "Completed: Ship release", "Task completed"],
+      ["status_changed", "following", "Status changed: Ship release", "Status changed"],
+      ["due_soon", "following", "Ship release", "Due soon"],
+    ] as const;
+    const items: InboxItemDto[] = extraKinds.map(([kind, category, title], idx) => ({
+      ...item,
+      id: `ibx_0000000000000000000000001${idx}` as InboxItemDto["id"],
+      kind,
+      category,
+      title,
+    }));
+    const { root } = await mount(() => list(items, items.length));
+    for (const [, , , label] of extraKinds) {
+      expect(root.textContent).toContain(label);
+    }
+    expect(root.querySelector('[data-inbox-category="all"]')).toBeTruthy();
+    expect(root.querySelector('[data-inbox-category="directed"]')).toBeTruthy();
+    expect(root.querySelector('[data-inbox-category="following"]')).toBeTruthy();
   });
 });

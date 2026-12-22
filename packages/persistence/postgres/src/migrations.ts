@@ -1894,4 +1894,40 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
   projectOverviewsMigration,
   workspaceCustomFieldLibraryMigration,
   projectTemplateVersioningMigration,
+  {
+    version: 63,
+    name: "0063_task_followers_and_inbox_kinds",
+    statements: [
+      `ALTER TABLE inbox_items DROP CONSTRAINT IF EXISTS inbox_items_kind_check`,
+      `ALTER TABLE inbox_items ADD CONSTRAINT inbox_items_kind_check CHECK (kind IN ('mention', 'comment', 'approval_requested', 'approval_decided', 'task_assigned', 'due_changed', 'task_completed', 'status_changed', 'due_soon'))`,
+      `ALTER TABLE inbox_items ADD COLUMN IF NOT EXISTS dedupe_key TEXT`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_inbox_items_ws_dedupe ON inbox_items (workspace_id, dedupe_key) WHERE dedupe_key IS NOT NULL`,
+      `ALTER TABLE user_notification_preferences ADD COLUMN IF NOT EXISTS in_app_kinds_json TEXT`,
+      `CREATE TABLE IF NOT EXISTS task_followers (
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        state TEXT NOT NULL DEFAULT 'following' CHECK (state IN ('following', 'unfollowed')),
+        source TEXT NOT NULL CHECK (source IN ('creator', 'assignee', 'mention', 'approval', 'manual')),
+        added_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (task_id, user_id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_task_followers_user_ws ON task_followers (workspace_id, user_id, state)`,
+      `CREATE INDEX IF NOT EXISTS idx_task_followers_task_state ON task_followers (task_id, state)`,
+      `INSERT INTO task_followers (task_id, workspace_id, user_id, state, source, added_by_user_id, created_at, updated_at)
+       SELECT t.id, t.workspace_id, t.created_by, 'following', 'creator', t.created_by, t.created_at, t.created_at
+       FROM tasks t
+       INNER JOIN users u ON u.id = t.created_by
+       WHERE t.deleted_at IS NULL AND t.created_by IS NOT NULL
+       ON CONFLICT (task_id, user_id) DO NOTHING`,
+      `INSERT INTO task_followers (task_id, workspace_id, user_id, state, source, added_by_user_id, created_at, updated_at)
+       SELECT t.id, t.workspace_id, t.assignee_id, 'following', 'assignee', t.created_by, t.created_at, t.created_at
+       FROM tasks t
+       INNER JOIN users u ON u.id = t.assignee_id
+       WHERE t.deleted_at IS NULL AND t.assignee_id IS NOT NULL
+       ON CONFLICT (task_id, user_id) DO NOTHING`,
+    ],
+  },
 ];

@@ -1,0 +1,968 @@
+import {
+  CONTRACT_VERSION,
+  type AddTaskFollowerRequest,
+  type SetMyTaskFollowRequest,
+  type TaskFollowerDto,
+  type TaskFollowerListResponse,
+  type TaskFollowerMutationResponse,
+} from "@prood/contracts";
+import {
+  addDaysToIsoDate,
+  canReadProject,
+  canWriteProjectTasks,
+  DEFAULT_IN_APP_NOTIFICATION_KINDS,
+  DEFAULT_WORKSPACE_TIMEZONE,
+  extractMentionIdentifiers,
+  getZonedDateTimeParts,
+  isValidEntityId,
+  OUTBOX_SCHEMA_VERSION,
+  resolveEffectiveProjectRole,
+  type AuditActorContext,
+  type EmailNotificationKind,
+  type InboxItemKind,
+  type ProjectId,
+  type ProjectRole,
+  type TaskApprovalId,
+  type TaskCommentId,
+  type TaskFollowerSource,
+  type TaskPublicId,
+  type UserId,
+  type WorkspaceId,
+} from "@prood/domain";
+import type { AuthorizationEvaluatorPort } from "../authz-port.js";
+import type { IdGenerator } from "../id.js";
+import type { Clock } from "../index.js";
+import type {
+  ProjectRecord,
+  TaskRecord,
+  TransactionRepositories,
+  UnitOfWork,
+} from "../persistence.js";
+import type { RealtimeHub } from "../realtime.js";
+import { REALTIME_EVENT_TYPES } from "../realtime.js";
+import {
+  evaluateProjectAuthzInTx,
+  resolveActorProjectRole,
+  resolveTaskEffectiveProject,
+} from "../work-helpers.js";
+import { enqueueEmailNotificationInTx } from "./notification-use-cases.js";
+import {
+  fail,
+  isPlainObject,
+  type WorkRuntime,
+  type WorkUseCaseResult,
+} from "./shared.js";
+
+const SYSTEM_DUE_SOON_ACTOR: AuditActorContext = {
+  userId: null,
+  actorType: "system",
+  channel: "system",
+};
+
+function buildRecipientActor(userId: UserId): AuditActorContext {
+  return {
+    userId,
+    actorType: "user",
+    channel: "web",
+  };
+}
+
+export function defaultEmailKindForInboxKind(
+  kind: InboxItemKind,
+): EmailNotificationKind | null {
+  switch (kind) {
+    case "mention":
+    case "comment":
+    case "approval_requested":
+    case "approval_decided":
+    case "task_assigned":
+      return kind;
+    case "due_soon":
+      return "due_reminder";
+    case "due_changed":
+    case "task_completed":
+    case "status_changed":
+      return null;
+  }
+}
+
+export async function autoFollowInTx(
+  repos: TransactionRepositories,
+  input: {
+    taskId: TaskPublicId;
+    workspaceId: WorkspaceId;
+    userId: UserId | null | undefined;
+    source: TaskFollowerSource;
+    addedByUserId: UserId | null;
+    nowIso: string;
+  },
+): Promise<boolean> {
+  if (!input.userId) {
+    return false;
+  }
+  return repos.taskFollowers.autoFollowIfAbsent({
+    taskId: input.taskId,
+    workspaceId: input.workspaceId,
+    userId: input.userId,
+    source: input.source,
+    addedByUserId: input.addedByUserId,
+    nowIso: input.nowIso,
+  });
+}
+
+export async function isRecipientInAppKindEnabledInTx(
+  repos: TransactionRepositories,
+  workspaceId: WorkspaceId,
+  recipientUserId: UserId,
+  kind: InboxItemKind,
+): Promise<boolean> {
+  if (!repos.notifications) {
+    return true;
+  }
+  const prefs = await repos.notifications.findPreferences(
+    workspaceId,
+    recipientUserId,
+  );
+  const inAppKinds = prefs?.inAppKinds ?? DEFAULT_IN_APP_NOTIFICATION_KINDS;
+  return inAppKinds[kind] !== false;
+}
+
+export async function resolveReadableMentionedUsersInTx(
+  repos: TransactionRepositories,
+  workspaceId: WorkspaceId,
+  project: ProjectRecord,
+  body: string,
+  options?: {
+    task?: Pick<TaskRecord, "id" | "version">;
+    authzEvaluator?: AuthorizationEvaluatorPort;
+  },
+): Promise<UserId[]> {
+  if (project.deletedAt !== null) {
+    return [];
+  }
+  const identifiers = extractMentionIdentifiers(body);
+  if (identifiers.length === 0) {
+    return [];
+  }
+  const identifierSet = new Set(identifiers);
+  const [memberships, projectMemberships] = await Promise.all([
+    repos.memberships.listByWorkspace(workspaceId),
+    repos.projects.listMemberships(project.id),
+  ]);
+  if (memberships.length === 0) {
+    return [];
+  }
+  const usersById = await repos.users.findByIds(
+    memberships.map((membership) => membership.userId),
+  );
+  const projectRoleByUser = new Map<UserId, ProjectRole>();
+  for (const membership of projectMemberships) {
+    projectRoleByUser.set(membership.userId, membership.role);
+  }
+
+  const resolved: UserId[] = [];
+  for (const membership of memberships) {
+    const user = usersById.get(membership.userId);
+    if (!user || user.disabledAt !== null) {
+      continue;
+    }
+    const email = user.email.toLowerCase();
+    const localPart = email.includes("@")
+      ? email.slice(0, email.indexOf("@"))
+      : email;
+    const compactName = user.displayName.toLowerCase().replace(/\s+/g, "");
+    const dottedName = user.displayName
+      .toLowerCase()
+      .trim()
+      .replace(/\s+/g, ".");
+    const candidates = new Set<string>([
+      email,
+      localPart,
+      compactName,
+      dottedName,
+    ]);
+    let matched = false;
+    for (const identifier of identifierSet) {
+      if (candidates.has(identifier)) {
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) {
+      continue;
+    }
+    const role = resolveEffectiveProjectRole({
+      workspaceRole: membership.role,
+      projectVisibility: project.visibility,
+      projectMembershipRole: projectRoleByUser.get(user.id) ?? null,
+    });
+    if (!canReadProject(role)) {
+      continue;
+    }
+    if (options?.task && options.authzEvaluator) {
+      const decision = await evaluateProjectAuthzInTx({
+        evaluator: options.authzEvaluator,
+        repos,
+        actor: buildRecipientActor(user.id),
+        project,
+        resourceType: "task",
+        resourceId: options.task.id,
+        resourceVersion: options.task.version,
+        action: "read",
+        legacyAllowed: true,
+        entryPoint: "system",
+      });
+      if (!decision.allowed) {
+        continue;
+      }
+    }
+    resolved.push(user.id);
+  }
+  return resolved;
+}
+
+export async function canUserReadTaskInTx(
+  repos: TransactionRepositories,
+  deps: { authzEvaluator?: AuthorizationEvaluatorPort },
+  userId: UserId,
+  project: ProjectRecord,
+  task: { id: TaskPublicId; version: number },
+  entryPoint: "web" | "api" | "worker" | "system" | "list",
+): Promise<boolean> {
+  if (project.deletedAt !== null) {
+    return false;
+  }
+  const user = await repos.users.findById(userId);
+  if (!user || user.disabledAt !== null) {
+    return false;
+  }
+  const role = await resolveActorProjectRole(repos, userId, project);
+  const legacyAllowed = canReadProject(role);
+  if (!legacyAllowed && !deps.authzEvaluator) {
+    return false;
+  }
+  const decision = await evaluateProjectAuthzInTx({
+    evaluator: deps.authzEvaluator,
+    repos,
+    actor: buildRecipientActor(userId),
+    project,
+    resourceType: "task",
+    resourceId: task.id,
+    resourceVersion: task.version,
+    action: "read",
+    legacyAllowed,
+    entryPoint,
+  });
+  return decision.allowed;
+}
+
+export async function notifyTaskRecipientsInTx(
+  repos: TransactionRepositories,
+  deps: {
+    idGenerator: IdGenerator;
+    clock: Clock;
+    authzEvaluator?: AuthorizationEvaluatorPort;
+  },
+  params: {
+    workspaceId: WorkspaceId;
+    project: ProjectRecord;
+    task: { id: TaskPublicId; version: number; title: string; dueOn?: string | null };
+    actor: AuditActorContext;
+    kind: InboxItemKind;
+    emailKind?: EmailNotificationKind | null;
+    recipientUserIds: readonly UserId[];
+    excludeUserIds?: ReadonlySet<UserId>;
+    title: string;
+    bodyPreview: string;
+    commentId?: TaskCommentId | null;
+    approvalId?: TaskApprovalId | null;
+    approvalDecision?: "approved" | "rejected";
+    sourceEventId?: string | null;
+    dedupeKeyForUser?: (userId: UserId) => string | null;
+    entryPoint?: "web" | "api" | "worker" | "system";
+    appendOutbox?: WorkRuntime["appendOutbox"];
+  },
+): Promise<{ createdInboxCount: number; notifiedUserIds: UserId[] }> {
+  const nowIso = deps.clock.now().toISOString();
+  const seen = new Set<UserId>();
+  const notifiedUserIds: UserId[] = [];
+  let createdInboxCount = 0;
+
+  const emailKind =
+    params.emailKind === undefined
+      ? defaultEmailKindForInboxKind(params.kind)
+      : params.emailKind;
+
+  for (const recipientUserId of params.recipientUserIds) {
+    if (seen.has(recipientUserId)) continue;
+    seen.add(recipientUserId);
+    if (params.actor.userId !== null && recipientUserId === params.actor.userId) {
+      continue;
+    }
+    if (params.excludeUserIds?.has(recipientUserId)) {
+      continue;
+    }
+
+    const canRead = await canUserReadTaskInTx(
+      repos,
+      deps,
+      recipientUserId,
+      params.project,
+      params.task,
+      params.entryPoint ?? "system",
+    );
+    if (!canRead) {
+      continue;
+    }
+
+    const dedupeKey = params.dedupeKeyForUser
+      ? params.dedupeKeyForUser(recipientUserId)
+      : null;
+    const inAppEnabled = await isRecipientInAppKindEnabledInTx(
+      repos,
+      params.workspaceId,
+      recipientUserId,
+      params.kind,
+    );
+
+    let insertedEventId: string | null = null;
+    if (inAppEnabled) {
+      const record = await repos.inboxItems.createIfAbsent({
+        id: deps.idGenerator.next("ibx"),
+        workspaceId: params.workspaceId,
+        recipientUserId,
+        kind: params.kind,
+        actorUserId: params.actor.userId,
+        projectId: params.project.id,
+        taskId: params.task.id,
+        commentId: params.commentId ?? null,
+        approvalId: params.approvalId ?? null,
+        title: params.title,
+        bodyPreview: params.bodyPreview,
+        dedupeKey,
+        createdAt: nowIso,
+      });
+      if (record) {
+        createdInboxCount += 1;
+        notifiedUserIds.push(recipientUserId);
+        const inboxPayload = {
+          inboxItemId: record.id,
+          recipientUserId: record.recipientUserId,
+          kind: record.kind,
+          taskId: record.taskId,
+          commentId: record.commentId,
+          approvalId: record.approvalId,
+        };
+        if (params.appendOutbox) {
+          const ev = await params.appendOutbox(repos, {
+            workspaceId: params.workspaceId,
+            projectId: params.project.id,
+            eventType: "inbox.created",
+            action: "inbox.create",
+            outcome: "succeeded",
+            actor: params.actor,
+            targetType: "inbox",
+            targetId: record.id,
+            reasonCode: null,
+            payload: inboxPayload,
+          });
+          insertedEventId = ev.eventId;
+        } else {
+          const eventId = deps.idGenerator.next("evt");
+          insertedEventId = eventId;
+          const appended = await repos.outbox.append({
+            id: deps.idGenerator.next("out"),
+            eventId,
+            schemaVersion: OUTBOX_SCHEMA_VERSION,
+            workspaceId: params.workspaceId,
+            projectId: params.project.id,
+            eventType: "inbox.created",
+            action: "inbox.create",
+            outcome: "succeeded",
+            actorUserId: params.actor.userId,
+            actorType: params.actor.actorType,
+            channel: params.actor.channel,
+            targetType: "inbox",
+            targetId: record.id,
+            reasonCode: null,
+            payload: {
+              schemaVersion: OUTBOX_SCHEMA_VERSION,
+              workspaceId: params.workspaceId,
+              projectId: params.project.id,
+              ...(params.actor.userId ? { actorUserId: params.actor.userId } : {}),
+              ...inboxPayload,
+            },
+            occurredAt: nowIso,
+          });
+          if (REALTIME_EVENT_TYPES.has("inbox.created")) {
+            await repos.realtimeEvents.append({
+              workspaceId: params.workspaceId,
+              projectId: params.project.id,
+              eventId: appended.eventId,
+              eventType: "inbox.created",
+              targetType: "inbox",
+              targetId: record.id,
+              payload: appended.payload,
+              occurredAt: appended.occurredAt,
+              createdAt: appended.createdAt,
+            });
+          }
+        }
+      }
+    }
+
+    if (
+      emailKind !== null &&
+      (!inAppEnabled || dedupeKey === null || insertedEventId !== null)
+    ) {
+      const sourceEventId =
+        insertedEventId ??
+        params.sourceEventId ??
+        deps.idGenerator.next("evt");
+      await enqueueEmailNotificationInTx(repos, deps, {
+        workspaceId: params.workspaceId,
+        projectId: params.project.id,
+        recipientUserId,
+        kind: emailKind,
+        sourceEventId,
+        taskId: params.task.id,
+        taskVersion: params.task.version,
+        commentId: params.commentId ?? null,
+        approvalId: params.approvalId ?? null,
+        ...(params.task.dueOn !== undefined ? { dueOn: params.task.dueOn } : {}),
+        ...(params.approvalDecision !== undefined
+          ? { approvalDecision: params.approvalDecision }
+          : {}),
+        ...(dedupeKey !== null ? { dedupeKeyOverride: dedupeKey } : {}),
+      });
+    }
+  }
+
+  return { createdInboxCount, notifiedUserIds };
+}
+
+export async function notifyTaskFollowersInTx(
+  repos: TransactionRepositories,
+  deps: {
+    idGenerator: IdGenerator;
+    clock: Clock;
+    authzEvaluator?: AuthorizationEvaluatorPort;
+  },
+  params: Omit<
+    Parameters<typeof notifyTaskRecipientsInTx>[2],
+    "recipientUserIds"
+  >,
+): Promise<{ createdInboxCount: number; notifiedUserIds: UserId[] }> {
+  const followerIds = await repos.taskFollowers.listFollowingUserIdsByTask(
+    params.task.id,
+  );
+  if (followerIds.length === 0) {
+    return { createdInboxCount: 0, notifiedUserIds: [] };
+  }
+  return notifyTaskRecipientsInTx(repos, deps, {
+    ...params,
+    recipientUserIds: followerIds,
+  });
+}
+
+async function hydrateFollowersResponse(
+  repos: TransactionRepositories,
+  deps: { authzEvaluator?: AuthorizationEvaluatorPort },
+  project: ProjectRecord,
+  task: { id: TaskPublicId; version: number },
+  actorUserId: UserId,
+): Promise<{ isFollowing: boolean; followers: TaskFollowerDto[] }> {
+  if (project.deletedAt !== null) {
+    return { isFollowing: false, followers: [] };
+  }
+  const [records, wsMemberships, projectMemberships] = await Promise.all([
+    repos.taskFollowers.listByTask(task.id),
+    repos.memberships.listByWorkspace(project.workspaceId),
+    repos.projects.listMemberships(project.id),
+  ]);
+  const wsRoleByUser = new Map(wsMemberships.map((m) => [m.userId, m.role]));
+  const projectRoleByUser = new Map(
+    projectMemberships.map((m) => [m.userId, m.role]),
+  );
+  const usersById = await repos.users.findByIds(
+    records.map((record) => record.userId),
+  );
+  const followers: TaskFollowerDto[] = [];
+  let isFollowing = false;
+  for (const record of records) {
+    const user = usersById.get(record.userId);
+    if (!user || user.disabledAt !== null) {
+      continue;
+    }
+    const wsRole = wsRoleByUser.get(record.userId);
+    if (!wsRole) {
+      continue;
+    }
+    const pmRole = projectRoleByUser.get(record.userId) ?? null;
+    const effectiveRole = resolveEffectiveProjectRole({
+      workspaceRole: wsRole,
+      projectVisibility: project.visibility,
+      projectMembershipRole: pmRole,
+    });
+    const legacyAllowed = canReadProject(effectiveRole);
+    if (!legacyAllowed && !deps.authzEvaluator) {
+      continue;
+    }
+    if (deps.authzEvaluator) {
+      const authz = await evaluateProjectAuthzInTx({
+        evaluator: deps.authzEvaluator,
+        repos,
+        actor: buildRecipientActor(record.userId),
+        project,
+        resourceType: "task",
+        resourceId: task.id,
+        resourceVersion: task.version,
+        action: "read",
+        legacyAllowed,
+        entryPoint: "list",
+        preloadedContext: {
+          actorActive: true,
+          workspaceRole: wsRole,
+          projectMembershipRole: pmRole,
+        },
+      });
+      if (!authz.allowed) {
+        continue;
+      }
+    }
+    if (record.userId === actorUserId) {
+      isFollowing = true;
+    }
+    followers.push({
+      taskId: record.taskId,
+      userId: record.userId,
+      displayName: user.displayName,
+      email: user.email,
+      source: record.source,
+      createdAt: record.createdAt,
+    });
+  }
+  return { isFollowing, followers };
+}
+
+export function createTaskFollowersUseCases(runtime: WorkRuntime) {
+  const { deps, trackedUow, resolveTaskRefInTx, evaluateProjectAuthz } =
+    runtime;
+
+  async function resolveReadableTask(
+    repos: TransactionRepositories,
+    actor: AuditActorContext,
+    taskRef: string,
+    workspaceFilter?: WorkspaceId,
+  ) {
+    if (!actor.userId) {
+      return {
+        ok: false as const,
+        result: fail<never>(401, "UNAUTHORIZED", "error.unauthorized") as Extract<
+          WorkUseCaseResult<never>,
+          { ok: false }
+        >,
+      };
+    }
+    const resolved = await resolveTaskRefInTx<never>(repos, actor, taskRef, {
+      ...(workspaceFilter ? { workspaceId: workspaceFilter } : {}),
+    });
+    if (!resolved.found) {
+      return {
+        ok: false as const,
+        result: resolved.failure as Extract<
+          WorkUseCaseResult<never>,
+          { ok: false }
+        >,
+      };
+    }
+    const authz = await evaluateProjectAuthz(
+      repos,
+      actor,
+      resolved.ctx.effectiveProject,
+      {
+        resourceType: "task",
+        resourceId: resolved.ctx.task.id,
+        resourceVersion: resolved.ctx.task.version,
+        action: "read",
+        legacyAllowed: canReadProject(resolved.ctx.role),
+      },
+    );
+    if (!authz.allowed) {
+      return {
+        ok: false as const,
+        result: fail<never>(404, "NOT_FOUND", "error.notFound") as Extract<
+          WorkUseCaseResult<never>,
+          { ok: false }
+        >,
+      };
+    }
+    return { ok: true as const, ctx: resolved.ctx };
+  }
+
+  return {
+    async listTaskFollowers(
+      actor: AuditActorContext,
+      taskRef: string,
+      options?: { workspaceId?: WorkspaceId },
+    ): Promise<WorkUseCaseResult<TaskFollowerListResponse>> {
+      return trackedUow.runReadOnly(async (repos) => {
+        const resolved = await resolveReadableTask(
+          repos,
+          actor,
+          taskRef,
+          options?.workspaceId,
+        );
+        if (!resolved.ok) return resolved.result;
+        const { isFollowing, followers } = await hydrateFollowersResponse(
+          repos,
+          deps,
+          resolved.ctx.effectiveProject,
+          resolved.ctx.task,
+          actor.userId!,
+        );
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            taskId: resolved.ctx.task.id,
+            isFollowing,
+            followers,
+          },
+        };
+      });
+    },
+
+    async setMyTaskFollow(
+      actor: AuditActorContext,
+      taskRef: string,
+      input: SetMyTaskFollowRequest & Record<string, unknown>,
+      options?: { workspaceId?: WorkspaceId },
+    ): Promise<WorkUseCaseResult<TaskFollowerMutationResponse>> {
+      if (!isPlainObject(input) || typeof input.following !== "boolean") {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      return trackedUow.run(async (repos) => {
+        const resolved = await resolveReadableTask(
+          repos,
+          actor,
+          taskRef,
+          options?.workspaceId,
+        );
+        if (!resolved.ok) return resolved.result;
+        const { task, effectiveProject: project } = resolved.ctx;
+        const nowIso = deps.clock.now().toISOString();
+        if (input.following) {
+          await repos.taskFollowers.upsertFollow({
+            taskId: task.id,
+            workspaceId: project.workspaceId,
+            userId: actor.userId!,
+            source: "manual",
+            addedByUserId: actor.userId!,
+            nowIso,
+          });
+        } else {
+          await repos.taskFollowers.setUnfollowed({
+            taskId: task.id,
+            workspaceId: project.workspaceId,
+            userId: actor.userId!,
+            addedByUserId: actor.userId!,
+            nowIso,
+          });
+        }
+        const { isFollowing, followers } = await hydrateFollowersResponse(
+          repos,
+          deps,
+          project,
+          task,
+          actor.userId!,
+        );
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            taskId: task.id,
+            isFollowing,
+            followers,
+          },
+        };
+      });
+    },
+
+    async addTaskFollower(
+      actor: AuditActorContext,
+      taskRef: string,
+      input: AddTaskFollowerRequest & Record<string, unknown>,
+      options?: { workspaceId?: WorkspaceId },
+    ): Promise<WorkUseCaseResult<TaskFollowerMutationResponse>> {
+      if (
+        !isPlainObject(input) ||
+        typeof input.userId !== "string" ||
+        !isValidEntityId("usr", input.userId)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const targetUserId = input.userId as UserId;
+      return trackedUow.run(async (repos) => {
+        const resolved = await resolveReadableTask(
+          repos,
+          actor,
+          taskRef,
+          options?.workspaceId,
+        );
+        if (!resolved.ok) return resolved.result;
+        const { task, effectiveProject: project, role } = resolved.ctx;
+
+        const writeAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "task",
+          resourceId: task.id,
+          resourceVersion: task.version,
+          action: "write",
+          legacyAllowed: canWriteProjectTasks(role),
+        });
+        if (!writeAuthz.allowed) {
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+
+        const targetMembership = await repos.memberships.findByWorkspaceAndUser(
+          project.workspaceId,
+          targetUserId,
+        );
+        if (!targetMembership) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
+        const targetCanRead = await canUserReadTaskInTx(
+          repos,
+          deps,
+          targetUserId,
+          project,
+          task,
+          "system",
+        );
+        if (!targetCanRead) {
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+
+        const nowIso = deps.clock.now().toISOString();
+        await repos.taskFollowers.upsertFollow({
+          taskId: task.id,
+          workspaceId: project.workspaceId,
+          userId: targetUserId,
+          source: "manual",
+          addedByUserId: actor.userId!,
+          nowIso,
+        });
+        const { isFollowing, followers } = await hydrateFollowersResponse(
+          repos,
+          deps,
+          project,
+          task,
+          actor.userId!,
+        );
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            taskId: task.id,
+            isFollowing,
+            followers,
+          },
+        };
+      });
+    },
+
+    async removeTaskFollower(
+      actor: AuditActorContext,
+      taskRef: string,
+      targetUserIdRaw: string,
+      options?: { workspaceId?: WorkspaceId },
+    ): Promise<WorkUseCaseResult<TaskFollowerMutationResponse>> {
+      if (!isValidEntityId("usr", targetUserIdRaw)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const targetUserId = targetUserIdRaw as UserId;
+      return trackedUow.run(async (repos) => {
+        const resolved = await resolveReadableTask(
+          repos,
+          actor,
+          taskRef,
+          options?.workspaceId,
+        );
+        if (!resolved.ok) return resolved.result;
+        const { task, effectiveProject: project, role } = resolved.ctx;
+
+        if (targetUserId !== actor.userId) {
+          const writeAuthz = await evaluateProjectAuthz(repos, actor, project, {
+            resourceType: "task",
+            resourceId: task.id,
+            resourceVersion: task.version,
+            action: "write",
+            legacyAllowed: canWriteProjectTasks(role),
+          });
+          if (!writeAuthz.allowed) {
+            return fail(403, "FORBIDDEN", "error.forbidden");
+          }
+        }
+
+        const [targetMembership, existingFollow] = await Promise.all([
+          repos.memberships.findByWorkspaceAndUser(
+            project.workspaceId,
+            targetUserId,
+          ),
+          repos.taskFollowers.find(task.id, targetUserId),
+        ]);
+        if (!targetMembership && !existingFollow) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
+        const nowIso = deps.clock.now().toISOString();
+        if (targetUserId === actor.userId || existingFollow !== null) {
+          await repos.taskFollowers.setUnfollowed({
+            taskId: task.id,
+            workspaceId: project.workspaceId,
+            userId: targetUserId,
+            addedByUserId: actor.userId!,
+            nowIso,
+          });
+        }
+        const { isFollowing, followers } = await hydrateFollowersResponse(
+          repos,
+          deps,
+          project,
+          task,
+          actor.userId!,
+        );
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            taskId: task.id,
+            isFollowing,
+            followers,
+          },
+        };
+      });
+    },
+  };
+}
+
+export interface DueSoonSweepResult {
+  createdCount: number;
+  scannedTasks: number;
+}
+
+/**
+ * Periodically creates idempotent `due_soon` inbox notifications (and optional
+ * `due_reminder` emails) for incomplete tasks due today or tomorrow in each
+ * workspace's configured timezone.
+ */
+export async function runDueSoonNotifications(
+  deps: {
+    idGenerator: IdGenerator;
+    clock: Clock;
+    authzEvaluator?: AuthorizationEvaluatorPort;
+    realtimeHub?: RealtimeHub;
+  },
+  uow: UnitOfWork,
+): Promise<DueSoonSweepResult> {
+  const now = deps.clock.now();
+  const notifiedWorkspaces = new Set<WorkspaceId>();
+  let createdCount = 0;
+  let scannedTasks = 0;
+
+  const runRead = uow.runReadOnly ?? uow.run;
+  const workspaces = await runRead((repos) =>
+    repos.taskFollowers.listAllWorkspaceTimezones(),
+  );
+
+  for (const ws of workspaces) {
+    let todayIso: string;
+    try {
+      const tz = ws.timezone || DEFAULT_WORKSPACE_TIMEZONE;
+      todayIso = getZonedDateTimeParts(now, tz).isoDate;
+    } catch {
+      todayIso = getZonedDateTimeParts(now, DEFAULT_WORKSPACE_TIMEZONE).isoDate;
+    }
+    const tomorrowIso = addDaysToIsoDate(todayIso, 1);
+
+    const wsRes = await uow.run(async (repos) => {
+      let wsCreated = 0;
+      const candidates = await repos.taskFollowers.listDueSoonCandidateTasks(
+        ws.workspaceId,
+        [todayIso, tomorrowIso],
+      );
+
+      for (const candidate of candidates) {
+        const taskRecord = await repos.tasks.findById(candidate.taskId);
+        if (!taskRecord || taskRecord.deletedAt !== null) {
+          continue;
+        }
+        const resolved = await resolveTaskEffectiveProject(repos, taskRecord);
+        if (!resolved || resolved.project.workspaceId !== ws.workspaceId) {
+          continue;
+        }
+        if (
+          resolved.project.deletedAt !== null ||
+          resolved.project.archivedAt !== null
+        ) {
+          continue;
+        }
+        const followerIds =
+          await repos.taskFollowers.listFollowingUserIdsByTask(candidate.taskId);
+        const recipients: UserId[] = [];
+        if (candidate.assigneeId) {
+          const assigneeFollow = await repos.taskFollowers.find(
+            candidate.taskId,
+            candidate.assigneeId,
+          );
+          if (assigneeFollow?.state !== "unfollowed") {
+            recipients.push(candidate.assigneeId);
+          }
+        }
+        recipients.push(...followerIds);
+        if (recipients.length === 0) {
+          continue;
+        }
+
+        const res = await notifyTaskRecipientsInTx(repos, deps, {
+          workspaceId: ws.workspaceId,
+          project: resolved.project,
+          task: {
+            id: candidate.taskId,
+            version: candidate.version,
+            title: candidate.title,
+            dueOn: candidate.dueOn,
+          },
+          actor: SYSTEM_DUE_SOON_ACTOR,
+          kind: "due_soon",
+          emailKind: null,
+          recipientUserIds: recipients,
+          title: candidate.title,
+          bodyPreview: candidate.dueOn,
+          dedupeKeyForUser: (userId) =>
+            `due_soon:${candidate.taskId}:${candidate.dueOn}:${userId}`,
+          entryPoint: "worker",
+        });
+        wsCreated += res.createdInboxCount;
+      }
+
+      return { wsScanned: candidates.length, wsCreated };
+    });
+
+    scannedTasks += wsRes.wsScanned;
+    createdCount += wsRes.wsCreated;
+    if (wsRes.wsCreated > 0) {
+      notifiedWorkspaces.add(ws.workspaceId);
+    }
+  }
+
+  if (deps.realtimeHub && notifiedWorkspaces.size > 0) {
+    for (const wsId of notifiedWorkspaces) {
+      deps.realtimeHub.notify(wsId);
+    }
+  }
+  return { createdCount, scannedTasks };
+}
+
+export type { ProjectId };

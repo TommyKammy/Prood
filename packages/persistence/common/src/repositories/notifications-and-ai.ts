@@ -24,7 +24,9 @@ import {
   DEFAULT_EMAIL_DELIVERY_MODE,
   DEFAULT_EMAIL_DIGEST_HOUR,
   DEFAULT_EMAIL_NOTIFICATION_KINDS,
+  DEFAULT_IN_APP_NOTIFICATION_KINDS,
   normalizeEmailNotificationKinds,
+  normalizeInAppNotificationKinds,
   type AiExecutionId,
   type AiExecutionOutcome,
   type AiModelsConfig,
@@ -62,6 +64,14 @@ export function createNotificationAndAiRepositories(ctx: KyselyRepoContext) {
     } catch {
       parsedKinds = null;
     }
+    let parsedInAppKinds: unknown = null;
+    if (row.in_app_kinds_json) {
+      try {
+        parsedInAppKinds = JSON.parse(row.in_app_kinds_json);
+      } catch {
+        parsedInAppKinds = null;
+      }
+    }
     return {
       workspaceId: row.workspace_id as WorkspaceId,
       userId: row.user_id as UserId,
@@ -69,6 +79,7 @@ export function createNotificationAndAiRepositories(ctx: KyselyRepoContext) {
       digestHour: Number(row.digest_hour),
       contentPolicy: row.content_policy as EmailContentPolicy,
       enabledKinds: normalizeEmailNotificationKinds(parsedKinds),
+      inAppKinds: normalizeInAppNotificationKinds(parsedInAppKinds),
       bouncedAt: row.bounced_at,
       bounceReason: row.bounce_reason,
       bounceCount: Number(row.bounce_count),
@@ -151,6 +162,7 @@ export function createNotificationAndAiRepositories(ctx: KyselyRepoContext) {
       input: UpsertNotificationPreferencesInput,
     ): Promise<UserNotificationPreferencesRecord> {
       const kindsJson = JSON.stringify(input.enabledKinds);
+      const inAppKindsJson = JSON.stringify(input.inAppKinds);
       const row = await runQuery(
         () =>
           executor
@@ -162,6 +174,7 @@ export function createNotificationAndAiRepositories(ctx: KyselyRepoContext) {
               digest_hour: input.digestHour,
               content_policy: input.contentPolicy,
               kinds_json: kindsJson,
+              in_app_kinds_json: inAppKindsJson,
               bounced_at: input.bouncedAt ?? null,
               bounce_reason: input.bounceReason ?? null,
               bounce_count: input.bounceCount ?? 0,
@@ -174,6 +187,7 @@ export function createNotificationAndAiRepositories(ctx: KyselyRepoContext) {
                 digest_hour: input.digestHour,
                 content_policy: input.contentPolicy,
                 kinds_json: kindsJson,
+                in_app_kinds_json: inAppKindsJson,
                 ...(input.bouncedAt !== undefined
                   ? { bounced_at: input.bouncedAt }
                   : {}),
@@ -211,6 +225,7 @@ export function createNotificationAndAiRepositories(ctx: KyselyRepoContext) {
               digest_hour: DEFAULT_EMAIL_DIGEST_HOUR,
               content_policy: DEFAULT_EMAIL_CONTENT_POLICY,
               kinds_json: JSON.stringify(DEFAULT_EMAIL_NOTIFICATION_KINDS),
+              in_app_kinds_json: JSON.stringify(DEFAULT_IN_APP_NOTIFICATION_KINDS),
               bounced_at: input.bouncedAt,
               bounce_reason: safeReason,
               bounce_count: 1,
@@ -246,6 +261,7 @@ export function createNotificationAndAiRepositories(ctx: KyselyRepoContext) {
               digest_hour: DEFAULT_EMAIL_DIGEST_HOUR,
               content_policy: DEFAULT_EMAIL_CONTENT_POLICY,
               kinds_json: JSON.stringify(DEFAULT_EMAIL_NOTIFICATION_KINDS),
+              in_app_kinds_json: JSON.stringify(DEFAULT_IN_APP_NOTIFICATION_KINDS),
               bounced_at: null,
               bounce_reason: null,
               bounce_count: 0,

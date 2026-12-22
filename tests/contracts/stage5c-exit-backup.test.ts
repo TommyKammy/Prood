@@ -727,7 +727,7 @@ describe(`Stage 5C Exit Backup & Recovery Contract (${targetDb})`, () => {
     }
 
     const migration = await primaryDb.migrate();
-    expect(migration.currentVersion).toBe(62);
+    expect(migration.currentVersion).toBe(63);
 
     // Threshold maxPending = 6 allows seeding base records without blocking once drained,
     // then creating 7 undelivered events before taking the backup snapshot.
@@ -919,7 +919,7 @@ describe(`Stage 5C Exit Backup & Recovery Contract (${targetDb})`, () => {
         encryptionKey: backupKey,
       });
       expect(backupOut.encrypted).toBe(true);
-      expect(backupOut.schemaVersion).toBe(62);
+      expect(backupOut.schemaVersion).toBe(63);
 
       await expect(
         restoreSqliteDatabase({
@@ -946,7 +946,7 @@ describe(`Stage 5C Exit Backup & Recovery Contract (${targetDb})`, () => {
         encryptionKey: backupKey,
       });
       expect(exported.encrypted).toBe(true);
-      expect(exported.schemaVersion).toBe(62);
+      expect(exported.schemaVersion).toBe(63);
 
       const badSchema = `prood_5c_bad_${Date.now().toString(36)}`;
       await expect(
@@ -966,7 +966,7 @@ describe(`Stage 5C Exit Backup & Recovery Contract (${targetDb})`, () => {
         decryptionKey: backupKey,
       });
       expect(imported.encrypted).toBe(true);
-      expect(imported.schemaVersion).toBe(62);
+      expect(imported.schemaVersion).toBe(63);
       restoredDb = createPostgresDatabase({
         connectionString: pgUrl!,
         schema: restoredSchema,
@@ -978,7 +978,7 @@ describe(`Stage 5C Exit Backup & Recovery Contract (${targetDb})`, () => {
     }
 
     const postMigration = await restoredDb.migrate();
-    expect(postMigration.currentVersion).toBe(62);
+    expect(postMigration.currentVersion).toBe(63);
     expect(postMigration.appliedVersions).toEqual([]);
 
     const realtimeUc = createRealtimeUseCases({
