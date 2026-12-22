@@ -174,8 +174,101 @@ function hydrateMentionMarksInBlocks(blocks: Block[]): Block[] {
   });
 }
 
+/**
+ * Normalizes tilde-fenced code blocks (`~~~`) into backtick-fenced code blocks
+ * (` ``` ` or longer when body contains backtick runs) because `@nobita/core`'s
+ * `markdownToBlocks()` only recognizes backtick fences.
+ */
+export function normalizeTildeFencesForEditor(markdown: string): string {
+  const normalized = markdown.replace(/\r\n?/g, "\n");
+  if (!normalized.includes("~~~")) {
+    return normalized;
+  }
+  const lines = normalized.split("\n");
+  const out: string[] = [];
+  let i = 0;
+  let activeBacktick: { prefix: string; len: number } | null = null;
+
+  while (i < lines.length) {
+    const line = lines[i]!;
+    if (activeBacktick) {
+      out.push(line);
+      const closeMatch = /^((?: {0,3}>[ \t]?)*)( {0,3})(`{3,})[ \t]*$/.exec(line);
+      if (
+        closeMatch &&
+        closeMatch[1] === activeBacktick.prefix &&
+        closeMatch[3]!.length >= activeBacktick.len
+      ) {
+        activeBacktick = null;
+      }
+      i += 1;
+      continue;
+    }
+
+    const btOpen = /^((?: {0,3}>[ \t]?)*)( {0,3})(`{3,})(.*)$/.exec(line);
+    if (btOpen) {
+      activeBacktick = { prefix: btOpen[1]!, len: btOpen[3]!.length };
+      out.push(line);
+      i += 1;
+      continue;
+    }
+
+    const tildeOpen = /^((?: {0,3}>[ \t]?)*)( {0,3})(~{3,})(.*)$/.exec(line);
+    if (tildeOpen) {
+      const prefix = tildeOpen[1]!;
+      const indent = tildeOpen[2]!;
+      const openLen = tildeOpen[3]!.length;
+      const info = tildeOpen[4]!;
+      const bodyLines: string[] = [];
+      let closed = false;
+      i += 1;
+      while (i < lines.length) {
+        const cur = lines[i]!;
+        if (prefix && !cur.startsWith(prefix.trimEnd())) {
+          break;
+        }
+        const closeMatch = /^((?: {0,3}>[ \t]?)*)( {0,3})(~{3,})[ \t]*$/.exec(cur);
+        if (closeMatch && closeMatch[1] === prefix && closeMatch[3]!.length >= openLen) {
+          closed = true;
+          i += 1;
+          break;
+        }
+        bodyLines.push(cur);
+        i += 1;
+      }
+      const joined = bodyLines.join("\n");
+      let fenceLen = 3;
+      for (const m of joined.matchAll(/`{3,}/g)) {
+        if (m[0].length >= fenceLen) {
+          fenceLen = m[0].length + 1;
+        }
+      }
+      const fence = "`".repeat(fenceLen);
+      out.push(`${prefix}${indent}${fence}${info}`);
+      for (const bLine of bodyLines) {
+        out.push(bLine);
+      }
+      if (closed) {
+        out.push(`${prefix}${indent}${fence}`);
+      } else {
+        // Close unclosed fence only at end so Nobita parses it as code, not literal text.
+        out.push(`${prefix}${indent}${fence}`);
+      }
+      continue;
+    }
+
+    out.push(line);
+    i += 1;
+  }
+
+  return out.join("\n");
+}
+
 function docFromMarkdown(markdown: string): Doc {
-  const normalized = typeof markdown === "string" ? markdown.replace(/\r\n?/g, "\n") : "";
+  const normalized =
+    typeof markdown === "string"
+      ? normalizeTildeFencesForEditor(markdown)
+      : "";
   const doc = createDoc({ title: "" });
   if (!normalized.trim()) {
     return doc;

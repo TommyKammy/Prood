@@ -459,6 +459,57 @@ describe("Phase 28 PR-B frontend DOM & UX", () => {
     expect(el.querySelectorAll("br")).toHaveLength(0);
   });
 
+  it("skips inline code spans and escapes when matching closing emphasis delimiters", () => {
+    const el = renderMarkdownToElement(
+      "**Use `a**b` here** and *keep `x*y` ok* and ~~cut `p~~q` end~~",
+    );
+    const strong = el.querySelector("strong");
+    expect(strong).not.toBeNull();
+    expect(strong!.querySelector("code")?.textContent).toBe("a**b");
+    expect(strong!.textContent).toBe("Use a**b here");
+
+    const em = el.querySelector("em");
+    expect(em).not.toBeNull();
+    expect(em!.querySelector("code")?.textContent).toBe("x*y");
+    expect(em!.textContent).toBe("keep x*y ok");
+
+    const del = el.querySelector("del");
+    expect(del).not.toBeNull();
+    expect(del!.querySelector("code")?.textContent).toBe("p~~q");
+    expect(del!.textContent).toBe("cut p~~q end");
+  });
+
+  it("normalizes tilde-fenced code blocks to backtick fences for Nobita import without corrupting content", async () => {
+    const { normalizeTildeFencesForEditor } = await import(
+      "../../packages/features/knowledge/browser/markdown-editor.js"
+    );
+    const input = [
+      "~~~js",
+      'const s = "**literal**";',
+      "~~~",
+      "",
+      "~~~md",
+      "```",
+      "nested backticks",
+      "```",
+      "~~~",
+    ].join("\n");
+    const normalized = normalizeTildeFencesForEditor(input);
+    expect(normalized).toBe(
+      [
+        "```js",
+        'const s = "**literal**";',
+        "```",
+        "",
+        "````md",
+        "```",
+        "nested backticks",
+        "```",
+        "````",
+      ].join("\n"),
+    );
+  });
+
   it("shows retry button on initial load failure and recovers on click", async () => {
     let calls = 0;
     vi.stubGlobal(

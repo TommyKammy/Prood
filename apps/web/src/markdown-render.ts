@@ -641,17 +641,40 @@ function findDelimiterClose(
   start: number,
   delim: string,
   wordBoundary: boolean,
+  requireNonSpaceBefore = true,
 ): number {
   let cursor = start;
   while (cursor < text.length) {
-    const idx = text.indexOf(delim, cursor);
-    if (idx === -1) return -1;
-    const prev = idx > 0 ? text[idx - 1] : undefined;
-    const next = idx + delim.length < text.length ? text[idx + delim.length] : undefined;
-    if (prev !== "\\" && prev !== " " && (!wordBoundary || !isWordChar(next))) {
-      return idx;
+    const ch = text[cursor]!;
+    if (ch === "\\" && cursor + 1 < text.length) {
+      cursor += 2;
+      continue;
     }
-    cursor = idx + 1;
+    if (ch === "`") {
+      let tickLen = 0;
+      while (cursor + tickLen < text.length && text[cursor + tickLen] === "`") {
+        tickLen += 1;
+      }
+      const codeEnd = findExactInlineCodeEnd(text, cursor, tickLen);
+      if (codeEnd !== -1) {
+        cursor = codeEnd + tickLen;
+        continue;
+      }
+      cursor += tickLen;
+      continue;
+    }
+    if (text.startsWith(delim, cursor)) {
+      const prev = cursor > 0 ? text[cursor - 1] : undefined;
+      const next =
+        cursor + delim.length < text.length ? text[cursor + delim.length] : undefined;
+      if (
+        (!requireNonSpaceBefore || prev !== " ") &&
+        (!wordBoundary || !isWordChar(next))
+      ) {
+        return cursor;
+      }
+    }
+    cursor += 1;
   }
   return -1;
 }
@@ -770,7 +793,7 @@ function appendInlineNodes(
 
     // Bold + Italic (***...***)
     if (ch === "*" && text[i + 1] === "*" && text[i + 2] === "*") {
-      const end = text.indexOf("***", i + 3);
+      const end = findDelimiterClose(text, i + 3, "***", false, false);
       if (end !== -1 && end > i + 3) {
         flush();
         const strong = document.createElement("strong");
@@ -785,7 +808,7 @@ function appendInlineNodes(
 
     // Bold (**...**)
     if (ch === "*" && text[i + 1] === "*") {
-      const end = text.indexOf("**", i + 2);
+      const end = findDelimiterClose(text, i + 2, "**", false, false);
       if (end !== -1 && end > i + 2) {
         flush();
         const strong = document.createElement("strong");
@@ -811,7 +834,7 @@ function appendInlineNodes(
 
     // Strikethrough (~~...~~)
     if (ch === "~" && text[i + 1] === "~") {
-      const end = text.indexOf("~~", i + 2);
+      const end = findDelimiterClose(text, i + 2, "~~", false, false);
       if (end !== -1 && end > i + 2) {
         flush();
         const del = document.createElement("del");
@@ -824,8 +847,8 @@ function appendInlineNodes(
 
     // Italic (*...*)
     if (ch === "*" && text[i + 1] !== "*" && text[i + 1] !== " ") {
-      const end = text.indexOf("*", i + 1);
-      if (end !== -1 && end > i + 1 && text[end - 1] !== " ") {
+      const end = findDelimiterClose(text, i + 1, "*", false, true);
+      if (end !== -1 && end > i + 1) {
         flush();
         const em = document.createElement("em");
         appendInlineNodes(em, text.slice(i + 1, end), options);
