@@ -34,6 +34,7 @@ import {
   type TaskPublicId,
   type UserId,
 } from "@prood/domain";
+import { extractAndValidateMarkdownImageRefsInTx } from "../attachments.js";
 import type {
   ProjectRecord,
   ScheduledJobRecord,
@@ -547,6 +548,21 @@ export function createScheduleUseCases(
         if (!config) {
           return fail(400, "VALIDATION_ERROR", "error.validation");
         }
+        if (config.kind === "recurring_task" && config.description) {
+          const mediaViolation = await extractAndValidateMarkdownImageRefsInTx(
+            repos,
+            actor,
+            project.workspaceId,
+            "",
+            config.description,
+            deps.authzEvaluator,
+          );
+          if (mediaViolation) {
+            return fail(422, "INVALID_MEDIA_REFERENCE", "error.invalidMediaReference", {
+              details: { reason: mediaViolation },
+            });
+          }
+        }
 
         const now = deps.clock.now();
         const nowIso = now.toISOString();
@@ -721,6 +737,35 @@ export function createScheduleUseCases(
           );
           if (!validatedConfig) {
             return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+          if (
+            validatedConfig.kind === "recurring_task" &&
+            validatedConfig.description
+          ) {
+            let prevDescription = "";
+            try {
+              const prevParsed = JSON.parse(existing.configJson) as {
+                description?: unknown;
+              };
+              if (typeof prevParsed.description === "string") {
+                prevDescription = prevParsed.description;
+              }
+            } catch {
+              prevDescription = "";
+            }
+            const mediaViolation = await extractAndValidateMarkdownImageRefsInTx(
+              repos,
+              actor,
+              project.workspaceId,
+              prevDescription,
+              validatedConfig.description,
+              deps.authzEvaluator,
+            );
+            if (mediaViolation) {
+              return fail(422, "INVALID_MEDIA_REFERENCE", "error.invalidMediaReference", {
+                details: { reason: mediaViolation },
+              });
+            }
           }
           nextConfigJson = JSON.stringify(validatedConfig);
         }

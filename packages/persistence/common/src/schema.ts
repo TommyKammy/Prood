@@ -807,6 +807,23 @@ export interface TaskFollowerTable {
   updated_at: string;
 }
 
+export interface TaskReactionTable {
+  task_id: string;
+  workspace_id: string;
+  user_id: string;
+  emoji: string;
+  created_at: string;
+}
+
+export interface TaskCommentReactionTable {
+  comment_id: string;
+  task_id: string;
+  workspace_id: string;
+  user_id: string;
+  emoji: string;
+  created_at: string;
+}
+
 export interface UserTaskPriorityTable {
   workspace_id: string;
   user_id: string;
@@ -1127,6 +1144,8 @@ export interface ProodDatabase {
   approval_operation_reflections: ApprovalOperationReflectionTable;
   inbox_items: InboxItemTable;
   task_followers: TaskFollowerTable;
+  task_reactions: TaskReactionTable;
+  task_comment_reactions: TaskCommentReactionTable;
   dashboard_layouts: DashboardLayoutTable;
   issue_key_namespaces: IssueKeyNamespaceTable;
   issue_key_counters: IssueKeyCounterTable;

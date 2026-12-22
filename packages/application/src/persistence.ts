@@ -2341,6 +2341,58 @@ export interface TaskFollowerRepository {
   ): Promise<DueSoonCandidateTaskRecord[]>;
 }
 
+export interface TaskReactionUserRow {
+  taskId: TaskPublicId;
+  workspaceId: WorkspaceId;
+  userId: UserId;
+  displayName: string;
+  emoji: import("@prood/domain").ReactionEmoji;
+  createdAt: string;
+}
+
+export interface TaskCommentReactionUserRow {
+  commentId: TaskCommentId;
+  taskId: TaskPublicId;
+  workspaceId: WorkspaceId;
+  userId: UserId;
+  displayName: string;
+  emoji: import("@prood/domain").ReactionEmoji;
+  createdAt: string;
+}
+
+export interface TaskReactionRepository {
+  listByTask(taskId: TaskPublicId): Promise<TaskReactionUserRow[]>;
+  listCommentReactionsByTask(
+    taskId: TaskPublicId,
+  ): Promise<TaskCommentReactionUserRow[]>;
+  listByComment(commentId: TaskCommentId): Promise<TaskCommentReactionUserRow[]>;
+  addTaskReaction(input: {
+    taskId: TaskPublicId;
+    workspaceId: WorkspaceId;
+    userId: UserId;
+    emoji: import("@prood/domain").ReactionEmoji;
+    createdAt: string;
+  }): Promise<boolean>;
+  removeTaskReaction(input: {
+    taskId: TaskPublicId;
+    userId: UserId;
+    emoji: import("@prood/domain").ReactionEmoji;
+  }): Promise<boolean>;
+  addCommentReaction(input: {
+    commentId: TaskCommentId;
+    taskId: TaskPublicId;
+    workspaceId: WorkspaceId;
+    userId: UserId;
+    emoji: import("@prood/domain").ReactionEmoji;
+    createdAt: string;
+  }): Promise<boolean>;
+  removeCommentReaction(input: {
+    commentId: TaskCommentId;
+    userId: UserId;
+    emoji: import("@prood/domain").ReactionEmoji;
+  }): Promise<boolean>;
+}
+
 export interface ApprovalPolicyRepository {
   upsert(input: UpsertApprovalPolicyInput): Promise<ApprovalPolicyRecord>;
   findByWorkspaceAndId(
@@ -4213,6 +4265,7 @@ export interface TransactionRepositories {
   readonly workflowCommands: WorkflowCommandRepository;
   readonly inboxItems: InboxItemRepository;
   readonly taskFollowers: TaskFollowerRepository;
+  readonly taskReactions: TaskReactionRepository;
   readonly dashboard: DashboardRepository;
   readonly issueKeys: IssueKeyRepository;
   readonly outbox: OutboxRepository;

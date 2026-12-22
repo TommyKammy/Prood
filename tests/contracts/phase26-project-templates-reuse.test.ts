@@ -120,7 +120,7 @@ async function setupHarness() {
 describe(`Phase 26 project templates & reuse contracts (${targetDb})`, () => {
   it("migrates to v62, previews clone, and clones custom fields, deps, shared tabs, and paused automations safely", async () => {
     const h = await setupHarness();
-    expect(h.migrated.currentVersion).toBe(63);
+    expect(h.migrated.currentVersion).toBe(64);
 
     const srcRes = await h.work.createProject(h.adminActor, h.workspaceId, {
       name: "Source Blueprint",

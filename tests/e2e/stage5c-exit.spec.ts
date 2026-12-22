@@ -754,7 +754,7 @@ test.describe("Stage 5C Exit Cross-Cutting E2E (Enterprise OIDC + MCP SDK + Capa
 
       await composer.click();
       await composer.pressSequentially("確認 @exit-m");
-      const popover = page.locator("[data-mention-popover]");
+      const popover = page.locator("[data-task-pane-mention-host] [data-mention-popover]");
       await expect(popover).toBeVisible();
       const memberOpt = popover.locator('[data-mention-option="exit-member@example.com"]');
       await expect(memberOpt).toBeVisible();

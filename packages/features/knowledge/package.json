@@ -8,6 +8,10 @@
       "types": "./dist/browser/index.d.ts",
       "default": "./dist/browser/index.js"
     },
+    "./browser/markdown-editor": {
+      "types": "./dist/browser/markdown-editor.d.ts",
+      "default": "./dist/browser/markdown-editor.js"
+    },
     "./browser/styles.css": "./browser/styles.css",
     "./server": {
       "types": "./dist/server/index.d.ts",

@@ -359,7 +359,7 @@ flowchart LR
 
 > [!IMPORTANT]
 > **Production Gate 判定（`2026-12-10` / PR 50）**: **`Conditional Go`**
-> Core トラック（**PR 42 / 42b / 43 / 45 / 47 / 50**）はすべて完了し、SQLite および PostgreSQL 16・18 の両実 DB・実ブラウザ Playwright E2E・不変ガードレール（Schema `v44`、Eager Shell `6,286 B` gzip `<= 12,288 B`、boundary violation 0、strict CSP 違反 0）を充足しました。条件付き・需要駆動項目（PR 44 / 46 / 48 / 49、`ADR-036`、`OD-07`）および実ベンダーテナント（Okta / Entra ID / Keycloak）での実機疎通、Safari 実機支援技術、OTel Collector 本番 SLO は引き続き明示的な条件付き・未検証範囲として分離管理します。
+> Core トラック（**PR 42 / 42b / 43 / 45 / 47 / 50**）および後続の **PR 48（Phase 28 PR-B、Schema `v64`）** はすべて完了し、SQLite および PostgreSQL 16・18 の両実 DB・実ブラウザ Playwright E2E・不変ガードレール（Eager Shell `<= 12,288 B` gzip、boundary violation 0、strict CSP 違反 0）を充足しました。条件付き・需要駆動項目（PR 44 / 46 / 49、`ADR-036`、`OD-07`）および実ベンダーテナント（Okta / Entra ID / Keycloak）での実機疎通、Safari 実機支援技術、OTel Collector 本番 SLO は引き続き明示的な条件付き・未検証範囲として分離管理します。
 
 ### 6.1 PR 実施実績サマリ
 
@@ -373,7 +373,7 @@ flowchart LR
 | **PR 50 (`5C-08`)** | Stage 5C 出口検証・ドキュメント統合・Production Gate 判定 | **完了** | 本 PR | 両実 DB 出口バックアップ復元試験 (`tests/contracts/stage5c-exit-backup.test.ts`)、横断 Playwright E2E (`tests/e2e/stage5c-exit.spec.ts`)、`benchmarks.md` / `project-profile.md` / `deployment-and-recovery.md` 統合 |
 | **PR 44 (`5C-02b`)** | Enterprise SAML 2.0 / SCIM 2.0 連携 | **条件付き保留** | — | 顧客 IdP での SAML/SCIM 必須化が確定するまで OIDC + JIT + 手動/API 失効で運用 |
 | **PR 46 (`5C-04`)** | S3 Object Lock 長期監査保全アーカイブ | **条件付き保留** | — | 法規/規程上の WORM モード・年数・対象ストレージ確定後に着手 |
-| **PR 48 (`5C-06`)** | リアクション & Markdown 遅延レンダラ | **需要待ち保留** | — | 実需要・Nobita 非混同スコープ確定後に着手 |
+| **PR 48 (`5C-06`)** | リアクション & Markdown 遅延レンダラ | **完了** | Phase 28 PR-B (Schema `v64`) | Canonical Markdown、`@nobita/element/lite` 遅延リッチエディタ、厳格 CSP DOM レンダラ、ADR-0004 画像検証、タスク/コメント両対応 8 絵文字リアクション |
 | **PR 49 (`5C-07`)** | 公開読み取り専用リンク & 受付フォーム | **需要待ち保留** | — | 実需要確定＋専任セキュリティ ADR 承認後に着手 |
 
 ### 6.2 未決事項（`OD-01` 〜 `OD-08`）の解決状況
@@ -385,6 +385,6 @@ flowchart LR
 | **OD-03** | break-glass 管理アカウント運用 | **解決済み（`PR 43`, `ADR-0014`）**: 既定無効、明示許可リスト＋有効管理者限定＋既定 30 分 TTL＋レート制限＋監査記録 |
 | **OD-04** | Retraced Capacity-Stop 閾値・対象分類 | **解決済み（`PR 45`, `ADR-0015`）**: `undelivered >= 10000` / `oldestUndeliveredAgeSeconds >= 1800` / `failed >= 100`、高リスク更新のみ `503`・読取/無効化継続 |
 | **OD-05** | S3 Object Lock 保全要件 | **保留（`PR 46` 条件）**: 要件定義確定待ち |
-| **OD-06** | コラボ候補の製品需要順位 | **保留（`PR 48 / 49` 条件）**: 需要確定および公開リンク用セキュリティ ADR 承認待ち |
+| **OD-06** | コラボ候補の製品需要順位 | **部分解決（`PR 48` 完了、`PR 49` 保留継続）**: `PR 48`（リアクション & Markdown）は Phase 28 PR-B で完了。`PR 49`（公開リンク/受付フォーム）のみ需要確定および専用セキュリティ ADR 承認待ち |
 | **OD-07** | `ENG-02`（CycloneDX SBOM / 脆弱性 SLA CI） | **後続継続課題**: `pnpm-lock.yaml` 固定・`fastmcp` 撤去まで実施済み。CI 自動 SBOM 生成は後続 PR で導入可 |
 | **OD-08** | `ADR-036`（AI 代理委譲と MCP 一括削除） | **Stage 6+ へ送付（保留継続）**: 対象 7 ツールは共通 Tool Registry の `MCP_WITHHELD_TOOLS` として明示非開放を維持 |

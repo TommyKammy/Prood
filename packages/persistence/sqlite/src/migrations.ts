@@ -2168,4 +2168,30 @@ export const SQLITE_MIGRATIONS: readonly MigrationDefinition[] = [
        ON CONFLICT (task_id, user_id) DO NOTHING`,
     ],
   },
+  {
+    version: 64,
+    name: "0064_task_and_comment_reactions",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS task_reactions (
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        emoji TEXT NOT NULL CHECK (emoji IN ('thumbs_up', 'heart', 'celebrate', 'eyes', 'rocket', 'laugh', 'check', 'thinking')),
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (task_id, user_id, emoji)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_task_reactions_task ON task_reactions (task_id, emoji, created_at)`,
+      `CREATE TABLE IF NOT EXISTS task_comment_reactions (
+        comment_id TEXT NOT NULL REFERENCES task_comments(id) ON DELETE CASCADE,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        emoji TEXT NOT NULL CHECK (emoji IN ('thumbs_up', 'heart', 'celebrate', 'eyes', 'rocket', 'laugh', 'check', 'thinking')),
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (comment_id, user_id, emoji)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_task_comment_reactions_task ON task_comment_reactions (task_id, comment_id, emoji, created_at)`,
+      `CREATE INDEX IF NOT EXISTS idx_task_comment_reactions_comment ON task_comment_reactions (comment_id, emoji, created_at)`,
+    ],
+  },
 ];

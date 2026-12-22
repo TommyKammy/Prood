@@ -27,6 +27,9 @@ export async function indexTimelineEvents(db: Kysely<ProodDatabase>, events: Sou
         "task.comment.created",
         "task.comment.updated",
         "task.comment.deleted",
+        "task.followers.updated",
+        "task.reaction.updated",
+        "task.comment.reaction.updated",
       ].includes(event_type)
     )
       continue;

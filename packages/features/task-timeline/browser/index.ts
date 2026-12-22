@@ -60,6 +60,16 @@ export interface TaskTimelineViewOptions {
     commentId: TaskCommentId;
     expectedVersion: number;
   }) => void;
+  /**
+   * Optional custom renderer for visible comments (`contentState === "visible"`).
+   * TimelineKit skips custom renderers for deleted/redacted entries so redacted
+   * comments never display body content or reactions.
+   */
+  renderCommentBody?: (input: {
+    commentId: TaskCommentId;
+    body: string;
+    readonly: boolean;
+  }) => { element: HTMLElement; destroy?: () => void } | null;
   onComposerMount?: TimelineKitElement["onComposerMount"];
   onDraftStateChange?: (detail: {
     hasDraft: boolean;
@@ -227,7 +237,10 @@ function buildDictionary(locale: LocaleCode, commentsOnly = false): TimelineDict
 
 // Only translate Prood's machine-readable action names. Keep free-form
 // summaries, unknown events and all comment handling with TimelineKit.
-function activityRenderers(dictionary: TimelineDictionary): EntryRendererRegistry {
+function activityRenderers(
+  dictionary: TimelineDictionary,
+  renderCommentBody?: TaskTimelineViewOptions["renderCommentBody"],
+): EntryRendererRegistry {
   const renderers: Record<string, EntryRendererRegistry[string]> = {};
   for (const [key, label] of Object.entries(dictionary)) {
     if (!key.startsWith("eventType.") || key === "eventType.comment.created") continue;
@@ -242,7 +255,257 @@ function activityRenderers(dictionary: TimelineDictionary): EntryRendererRegistr
       },
     };
   }
+  if (renderCommentBody) {
+    renderers["comment.created"] = {
+      mount(target, entry, context) {
+        if (
+          entry.contentState !== "visible" ||
+          entry.content.kind !== "comment" ||
+          entry.content.body.format !== "plain"
+        ) {
+          const fallback = document.createElement("p");
+          fallback.className = "summary";
+          fallback.textContent = entry.summary;
+          target.append(fallback);
+          return { destroy: () => fallback.remove() };
+        }
+        const rendered = renderCommentBody({
+          commentId: entry.id as TaskCommentId,
+          body: entry.content.body.text,
+          readonly: context.readonly,
+        });
+        if (!rendered) {
+          const fallback = document.createElement("p");
+          fallback.className = "summary";
+          fallback.textContent = entry.content.body.text;
+          target.append(fallback);
+          return { destroy: () => fallback.remove() };
+        }
+        target.append(rendered.element);
+        return {
+          destroy: () => {
+            rendered.destroy?.();
+            rendered.element.remove();
+          },
+        };
+      },
+    };
+  }
   return renderers;
+}
+
+const styledTimelineRoots = new WeakSet<ShadowRoot>();
+
+function ensureCommentMarkdownSheet(root: ShadowRoot | null): void {
+  if (
+    !root ||
+    styledTimelineRoots.has(root) ||
+    typeof CSSStyleSheet === "undefined" ||
+    !("adoptedStyleSheets" in root)
+  ) {
+    return;
+  }
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(`
+    .prood-comment-body-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
+    }
+    .prood-md {
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
+      line-height: 1.5;
+      word-break: break-word;
+    }
+    .prood-md-p { margin: 0; white-space: pre-line; }
+    .prood-md-h { margin: 0.25rem 0 0.1rem; font-weight: 600; }
+    .prood-md-h1 { font-size: 1.05rem; }
+    .prood-md-h2 { font-size: 0.98rem; }
+    .prood-md-h3 { font-size: 0.92rem; }
+    .prood-md-list { margin: 0; padding-inline-start: 1.25rem; }
+    .prood-md-checklist { list-style: none; padding-inline-start: 0.15rem; }
+    .prood-md-list .prood-md-checklist { padding-inline-start: 1.25rem; }
+    .prood-md-table-wrap { overflow-x: auto; max-width: 100%; }
+    .prood-md-table { width: 100%; border-collapse: collapse; font-size: 0.88em; }
+    .prood-md-table th, .prood-md-table td {
+      border: 1px solid var(--prood-border, var(--timeline-border, GrayText));
+      padding: 0.3rem 0.5rem;
+      vertical-align: top;
+    }
+    .prood-md-table th {
+      background: var(--prood-surface-subtle, var(--timeline-background, Canvas));
+      font-weight: 600;
+      text-align: start;
+    }
+    .prood-md-align-left { text-align: left; }
+    .prood-md-align-center { text-align: center; }
+    .prood-md-align-right { text-align: right; }
+    .prood-comment-expand-btn {
+      color: var(--prood-fg, var(--timeline-text, CanvasText));
+      background: transparent;
+      border: 0;
+      padding: 0.15rem 0;
+      font: inherit;
+      font-size: 0.8rem;
+      font-weight: 600;
+      text-decoration: underline;
+      cursor: pointer;
+      align-self: flex-start;
+    }
+    .prood-comment-expand-btn:focus-visible {
+      outline: 2px solid var(--prood-accent, var(--timeline-accent, Highlight));
+      outline-offset: 2px;
+      border-radius: 3px;
+    }
+    .prood-md-check { display: flex; align-items: flex-start; gap: 0.4rem; }
+    .prood-md-check.is-checked .prood-md-check-label { text-decoration: line-through; opacity: 0.7; }
+    .prood-md-pre {
+      margin: 0;
+      padding: 0.5rem 0.65rem;
+      border-radius: 6px;
+      background: var(--prood-surface-subtle, var(--timeline-background, Canvas));
+      border: 1px solid var(--prood-border, var(--timeline-border, GrayText));
+      overflow-x: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.85em;
+    }
+    .prood-md-code {
+      padding: 0.08rem 0.3rem;
+      border-radius: 4px;
+      background: var(--prood-surface-subtle, var(--timeline-background, Canvas));
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.88em;
+    }
+    .prood-md-quote {
+      margin: 0;
+      padding-inline-start: 0.7rem;
+      border-inline-start: 3px solid var(--prood-border-strong, var(--timeline-border, GrayText));
+      opacity: 0.9;
+    }
+    .prood-md-link { color: var(--prood-accent, var(--timeline-accent, LinkText)); text-decoration: underline; }
+    .prood-md-img { max-width: 100%; max-height: 18rem; border-radius: 6px; display: block; }
+    .prood-md-mention {
+      display: inline-block;
+      padding: 0 0.3rem;
+      border-radius: 4px;
+      background: var(--prood-accent-tint, color-mix(in srgb, currentColor 12%, transparent));
+      color: var(--prood-accent, var(--timeline-accent, LinkText));
+      font-weight: 500;
+    }
+    .prood-md-hr { border: 0; border-top: 1px solid var(--prood-border, var(--timeline-border, GrayText)); margin: 0.35rem 0; }
+    .prood-reactions-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.3rem;
+      margin-top: 0.25rem;
+    }
+    .prood-reaction-chip, .prood-reaction-add-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.25rem;
+      min-height: 1.5rem;
+      padding: 0.1rem 0.45rem;
+      border-radius: 999px;
+      border: 1px solid var(--prood-border, var(--timeline-border, GrayText));
+      background: var(--prood-surface, var(--timeline-surface, Canvas));
+      color: var(--prood-fg, var(--timeline-text, CanvasText));
+      font-size: 0.78rem;
+      line-height: 1;
+      cursor: pointer;
+    }
+    .prood-reaction-chip.is-readonly { cursor: default; }
+    .prood-reaction-chip.is-reacted {
+      border-color: var(--prood-accent, var(--timeline-accent, Highlight));
+      background: var(--prood-accent-tint, color-mix(in srgb, currentColor 12%, transparent));
+    }
+    .prood-reaction-chip:disabled, .prood-reaction-add-btn:disabled { opacity: 0.6; cursor: wait; }
+    .prood-reaction-add-wrap { position: relative; display: inline-flex; }
+    .prood-reaction-picker {
+      position: absolute;
+      inset-block-end: calc(100% + 0.25rem);
+      inset-inline-start: 0;
+      z-index: 30;
+      display: flex;
+      flex-wrap: wrap;
+      max-inline-size: min(17rem, 85vw);
+      gap: 0.2rem;
+      padding: 0.25rem;
+      border-radius: 8px;
+      border: 1px solid var(--prood-border-strong, var(--timeline-border, GrayText));
+      background: var(--prood-surface, Canvas);
+    }
+    .prood-reaction-picker.is-align-end {
+      inset-inline-start: auto;
+      inset-inline-end: 0;
+    }
+    .prood-reaction-pick-btn {
+      width: 1.75rem;
+      height: 1.75rem;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      cursor: pointer;
+      font-size: 1rem;
+    }
+    .prood-reaction-pick-btn:hover, .prood-reaction-pick-btn:focus-visible {
+      background: var(--prood-surface-subtle, color-mix(in srgb, currentColor 10%, transparent));
+    }
+    .prood-md-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.2rem;
+      margin-bottom: 0.25rem;
+    }
+    .prood-md-toolbar-btn {
+      min-width: 1.65rem;
+      height: 1.55rem;
+      padding: 0 0.35rem;
+      border: 1px solid var(--prood-border, var(--timeline-border, GrayText));
+      border-radius: 4px;
+      background: var(--prood-surface, var(--timeline-surface, Canvas));
+      color: var(--prood-fg, var(--timeline-text, CanvasText));
+      font-size: 0.78rem;
+      cursor: pointer;
+    }
+    .prood-md-toolbar-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .prood-md-toolbar-btn[aria-pressed="true"] {
+      border-color: var(--prood-accent, var(--timeline-accent, Highlight));
+      background: var(--prood-accent-tint, color-mix(in srgb, currentColor 12%, transparent));
+    }
+    .prood-md-toolbar-preview { margin-inline-start: auto; }
+    .prood-md-preview-box {
+      padding: 0.45rem 0.6rem;
+      min-height: 2.5rem;
+      border: 1px solid var(--prood-border, var(--timeline-border, GrayText));
+      border-radius: 6px;
+      background: var(--prood-surface-subtle, var(--timeline-background, Canvas));
+    }
+    [data-prood-collapsed="true"] :is(.prood-md-toolbar, .prood-md-preview-box) {
+      display: none !important;
+    }
+    @media (forced-colors: active) {
+      .prood-reaction-chip,
+      .prood-reaction-picker,
+      .prood-md-toolbar-btn {
+        border: 1px solid CanvasText;
+      }
+      .prood-reaction-chip.is-reacted,
+      .prood-md-toolbar-btn[aria-pressed="true"] {
+        border: 2px solid Highlight;
+        color: HighlightText;
+        background: Highlight;
+      }
+    }
+  `);
+  root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
+  styledTimelineRoots.add(root);
 }
 
 type TaskProvider = CommentingTimelineProvider & HistoryProvider & {
@@ -757,7 +1020,7 @@ export function createTaskTimelineView(
     },
     createSubmissionId: generateSubmissionId,
     dictionary,
-    renderers: activityRenderers(dictionary),
+    renderers: activityRenderers(dictionary, options.renderCommentBody),
     locale: bcp47Locale,
     timeZone,
     theme,
@@ -768,6 +1031,7 @@ export function createTaskTimelineView(
   const navigationStatus = document.createElement("div");
   navigationStatus.setAttribute("role", "status");
   host.append(toolbar, timelineEl, navigationStatus);
+  ensureCommentMarkdownSheet(timelineEl.shadowRoot);
 
   return {
     element: host,
@@ -835,7 +1099,7 @@ export function createTaskTimelineView(
       timelineEl.locale = nextLocale === "ja" ? "ja-JP" : "en-US";
       const next = buildDictionary(nextLocale, timelineEl.hasAttribute("data-comments-only"));
       timelineEl.dictionary = next;
-      timelineEl.renderers = activityRenderers(next);
+      timelineEl.renderers = activityRenderers(next, options.renderCommentBody);
       timelineEl.entryActions = buildEntryActions();
     },
     setAuthContext(next) {

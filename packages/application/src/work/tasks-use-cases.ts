@@ -1,3 +1,4 @@
+import { extractAndValidateMarkdownImageRefsInTx } from "../attachments.js";
 import { taskPlacementOperations } from "./task-placements.js";
 import {
   CONTRACT_VERSION,
@@ -99,6 +100,8 @@ import {
   type WorkUseCaseResult,
 } from "./shared.js";
 
+const MAX_TASK_DESCRIPTION_LENGTH = 100_000;
+
 interface ValidatedCreateTaskInput {
   readonly insertBeforeTaskId?: TaskPublicId;
   readonly title: string;
@@ -135,6 +138,7 @@ export type CreateTaskInTxFn = (
     skipRequiredCustomFields?: boolean;
     bypassWriteAuthz?: boolean;
     submittedBy?: UserId;
+    skipMediaValidation?: boolean;
   },
 ) => Promise<WorkUseCaseResult<TaskResponse>>;
 
@@ -449,7 +453,11 @@ export function createTaskUseCases(
     if (!title) {
       return { ok: false, failure: fail(400, "VALIDATION_ERROR", "error.validation") };
     }
-    if (input.description !== undefined && typeof input.description !== "string") {
+    if (
+      input.description !== undefined &&
+      (typeof input.description !== "string" ||
+        input.description.length > MAX_TASK_DESCRIPTION_LENGTH)
+    ) {
       return { ok: false, failure: fail(400, "VALIDATION_ERROR", "error.validation") };
     }
     if (
@@ -599,6 +607,7 @@ export function createTaskUseCases(
     skipRequiredCustomFields = false,
     bypassWriteAuthz = false,
     submittedBy?: UserId,
+    skipMediaValidation = false,
   ): Promise<WorkUseCaseResult<TaskResponse>> {
     const {
       title,
@@ -1061,6 +1070,22 @@ export function createTaskUseCases(
       }
     }
 
+    if (description && !skipMediaValidation) {
+      const mediaViolation = await extractAndValidateMarkdownImageRefsInTx(
+        repos,
+        actor,
+        effectiveProject.workspaceId,
+        "",
+        description,
+        deps.authzEvaluator,
+      );
+      if (mediaViolation) {
+        return fail(422, "INVALID_MEDIA_REFERENCE", "error.invalidMediaReference", {
+          details: { reason: mediaViolation },
+        });
+      }
+    }
+
     let resolvedStatusId: CreateTaskRequest["statusId"] = input.statusId ?? null;
     if (resolvedStatusId) {
       const status = await repos.statuses.findById(resolvedStatusId);
@@ -1318,6 +1343,7 @@ export function createTaskUseCases(
       skipRequiredCustomFields?: boolean;
       bypassWriteAuthz?: boolean;
       submittedBy?: UserId;
+      skipMediaValidation?: boolean;
     },
   ): Promise<WorkUseCaseResult<TaskResponse>> {
     const validated = validateCreateTaskInput(
@@ -1338,6 +1364,7 @@ export function createTaskUseCases(
       options?.skipRequiredCustomFields ?? false,
       options?.bypassWriteAuthz ?? false,
       options?.submittedBy,
+      options?.skipMediaValidation ?? false,
     );
   }
 
@@ -1767,7 +1794,11 @@ export function createTaskUseCases(
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       if (!validEstimate(patch.estimateHours) || !validEstimate(patch.actualHours)) return fail(400, "VALIDATION_ERROR", "error.validation");
-      if (patch.description !== undefined && typeof patch.description !== "string") {
+      if (
+        patch.description !== undefined &&
+        (typeof patch.description !== "string" ||
+          patch.description.length > MAX_TASK_DESCRIPTION_LENGTH)
+      ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       if (
@@ -2339,6 +2370,22 @@ export function createTaskUseCases(
           patch.dueOn !== undefined ? patch.dueOn : existing.dueOn;
         if (!isValidTaskDateRange(nextStartOn, nextDueOn)) {
           return fail(400, "VALIDATION_ERROR", "error.invalidDateRange");
+        }
+
+        if (patch.description !== undefined && patch.description !== existing.description) {
+          const mediaViolation = await extractAndValidateMarkdownImageRefsInTx(
+            repos,
+            actor,
+            targetProject.workspaceId,
+            existing.description ?? "",
+            patch.description,
+            deps.authzEvaluator,
+          );
+          if (mediaViolation) {
+            return fail(422, "INVALID_MEDIA_REFERENCE", "error.invalidMediaReference", {
+              details: { reason: mediaViolation },
+            });
+          }
         }
 
         const nowIso = deps.clock.now().toISOString();

@@ -1,3 +1,4 @@
+import { extractAndValidateMarkdownImageRefsInTx } from "../attachments.js";
 import {
   extractRuleCustomFieldRefs,
   matchesTrigger,
@@ -531,6 +532,21 @@ export function createAutomationUseCases(
           action.assigneeId !== null &&
           !(await allowedValue(repos, project, "assigneeId", action.assigneeId))
         ) {
+          return false;
+        }
+      } else if (action.type === "add_comment") {
+        const actorForCheck: AuditActorContext = delegateUserId
+          ? { userId: delegateUserId, actorType: "user", channel: "system" }
+          : { userId: null, actorType: "system", channel: "system" };
+        const mediaViolation = await extractAndValidateMarkdownImageRefsInTx(
+          repos,
+          actorForCheck,
+          project.workspaceId,
+          "",
+          action.body,
+          deps.authzEvaluator,
+        );
+        if (mediaViolation) {
           return false;
         }
       } else if (action.type === "request_approval") {

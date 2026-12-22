@@ -3,6 +3,7 @@ import {
   evaluateProjectAuthzInTx,
   resolveActorProjectRole,
   resolveTaskEffectiveProject,
+  validateNewMediaRefs,
   type AuditBackpressureGuard,
   type AuthorizationEvaluatorPort,
   type Clock,
@@ -373,118 +374,6 @@ async function listReadableProjectMap(
     }
   }
   return allowed;
-}
-
-async function canActorReadAttachment(
-  repos: TransactionRepositories,
-  actor: AuditActorContext,
-  workspaceId: WorkspaceId,
-  ownerType: "task" | "note",
-  ownerId: string,
-  authzEvaluator?: AuthorizationEvaluatorPort,
-): Promise<boolean> {
-  if (!actor.userId) return false;
-  if (ownerType === "task") {
-    if (!isValidEntityId("tsk", ownerId)) return false;
-    const task = await repos.tasks.findById(ownerId as TaskPublicId);
-    if (!task || task.deletedAt !== null) return false;
-    const resolved = await resolveTaskEffectiveProject(repos, task);
-    if (!resolved || resolved.project.workspaceId !== workspaceId) return false;
-    const role = await resolveActorProjectRole(repos, actor.userId, resolved.project);
-    const taskReadAuthz = await evaluateProjectAuthzInTx({
-      evaluator: authzEvaluator,
-      repos,
-      actor,
-      project: resolved.project,
-      resourceType: "task",
-      resourceId: task.id,
-      resourceVersion: task.version,
-      action: "read",
-      legacyAllowed: canReadProject(role),
-      entryPoint: "api",
-    });
-    return taskReadAuthz.allowed;
-  }
-  if (ownerType === "note") {
-    if (!isValidEntityId("not", ownerId)) return false;
-    const note = await repos.notes.findById(ownerId as NoteId);
-    if (!note || note.deletedAt !== null || note.workspaceId !== workspaceId) {
-      return false;
-    }
-    const access = await resolveScopeAccess(repos, actor, note.workspaceId, note.projectId);
-    if (!access?.canRead) return false;
-    if (note.projectId !== null) {
-      const project = await repos.projects.findById(note.projectId);
-      if (!project) return false;
-      const role = await resolveActorProjectRole(repos, actor.userId, project);
-      const noteReadAuthz = await evaluateProjectAuthzInTx({
-        evaluator: authzEvaluator,
-        repos,
-        actor,
-        project,
-        resourceType: "note",
-        resourceId: note.id,
-        resourceVersion: note.version,
-        action: "read",
-        legacyAllowed: canReadProject(role),
-        entryPoint: "api",
-      });
-      return noteReadAuthz.allowed;
-    }
-    return true;
-  }
-  return false;
-}
-
-async function validateNewMediaRefs(
-  repos: TransactionRepositories,
-  actor: AuditActorContext,
-  workspaceId: WorkspaceId,
-  newRefs: readonly NoteMediaRefTuple[],
-  authzEvaluator?: AuthorizationEvaluatorPort,
-): Promise<string | null> {
-  if (newRefs.length === 0) return null;
-  const attachmentCache = new Map<string, Awaited<ReturnType<TransactionRepositories["attachments"]["findById"]>>>();
-  const ownerReadCache = new Map<string, boolean>();
-
-  for (const ref of newRefs) {
-    let record = attachmentCache.get(ref.attachmentId);
-    if (record === undefined) {
-      record = await repos.attachments.findById(ref.attachmentId);
-      attachmentCache.set(ref.attachmentId, record);
-    }
-    if (
-      !record ||
-      record.workspaceId !== workspaceId ||
-      record.uploadStatus !== "ready" ||
-      record.deletedAt !== null
-    ) {
-      return `Attachment ${ref.attachmentId} is unavailable`;
-    }
-    if (
-      (ref.usageKind === "image" || ref.usageKind === "avatar") &&
-      !record.isInlineImage
-    ) {
-      return `Attachment ${ref.attachmentId} is not a verified inline image`;
-    }
-    const ownerKey = `${record.ownerType}:${record.ownerId}`;
-    let readable = ownerReadCache.get(ownerKey);
-    if (readable === undefined) {
-      readable = await canActorReadAttachment(
-        repos,
-        actor,
-        workspaceId,
-        record.ownerType,
-        record.ownerId,
-        authzEvaluator,
-      );
-      ownerReadCache.set(ownerKey, readable);
-    }
-    if (!readable) {
-      return `Attachment ${ref.attachmentId} is not readable by actor`;
-    }
-  }
-  return null;
 }
 
 async function resolveAuthorizedPagesForViewer(

@@ -1,3 +1,4 @@
+import { extractAndValidateMarkdownImageRefsInTx } from "../attachments.js";
 import type { BookmarkSnapshot } from "@timelinekit/core/controller/bookmark";
 import {
   LIMITS,
@@ -65,6 +66,7 @@ import {
   isValidIsoDate,
   normalizeIdempotencyKey,
   resolveEffectiveProjectRole,
+  stripMarkdownForSnippet,
   type AuditActorContext,
   type EmailNotificationKind,
   type InboxCategoryFilter,
@@ -135,6 +137,9 @@ const TIMELINE_EXCLUDED_COMMENT_EVENTS = new Set([
   "task.comment.created",
   "task.comment.updated",
   "task.comment.deleted",
+  "task.followers.updated",
+  "task.reaction.updated",
+  "task.comment.reaction.updated",
 ]);
 const UTF8_ENCODER = new TextEncoder();
 
@@ -197,7 +202,8 @@ function toStrictUtcIso(raw: string): string {
 }
 
 function safeTimelineSummary(raw: string, fallback: string): string {
-  const cleaned = raw
+  const plain = stripMarkdownForSnippet(raw);
+  const cleaned = plain
     .replace(/[\u0000-\u001F\u007F]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -1517,6 +1523,20 @@ export function createCollaborationUseCases(
               }
             }
 
+            const mediaViolation = await extractAndValidateMarkdownImageRefsInTx(
+              repos,
+              actor,
+              effectiveProject.workspaceId,
+              "",
+              body,
+              deps.authzEvaluator,
+            );
+            if (mediaViolation) {
+              return fail(422, "INVALID_MEDIA_REFERENCE", "error.invalidMediaReference", {
+                details: { reason: mediaViolation },
+              });
+            }
+
             const mentionedUserIds = await resolveMentionedUsersInTx(
               repos,
               effectiveProject.workspaceId,
@@ -1745,6 +1765,20 @@ export function createCollaborationUseCases(
             action: "task.comment.update",
           });
           return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+
+        const mediaViolation = await extractAndValidateMarkdownImageRefsInTx(
+          repos,
+          actor,
+          effectiveProject.workspaceId,
+          comment.body,
+          body,
+          deps.authzEvaluator,
+        );
+        if (mediaViolation) {
+          return fail(422, "INVALID_MEDIA_REFERENCE", "error.invalidMediaReference", {
+            details: { reason: mediaViolation },
+          });
         }
 
         const mentionedUserIds = await resolveMentionedUsersInTx(
@@ -3223,6 +3257,20 @@ export function createCollaborationUseCases(
                   idempotentReplay: true,
                 },
               };
+            }
+
+            const mediaViolation = await extractAndValidateMarkdownImageRefsInTx(
+              repos,
+              actor,
+              effectiveProject.workspaceId,
+              "",
+              normalizedText,
+              deps.authzEvaluator,
+            );
+            if (mediaViolation) {
+              return fail(422, "INVALID_MEDIA_REFERENCE", "error.invalidMediaReference", {
+                details: { reason: mediaViolation },
+              });
             }
 
             const mentionedUserIds = await resolveMentionedUsersInTx(

@@ -25,6 +25,7 @@ import {
 } from "./work/shared.js";
 import { createTaskStartUseCase } from "./work/task-start-use-case.js";
 import { createTaskFollowersUseCases } from "./work/task-followers-use-cases.js";
+import { createTaskReactionsUseCases } from "./work/task-reactions-use-cases.js";
 import { createTaskUseCases } from "./work/tasks-use-cases.js";
 import { createBulkTaskUseCases } from "./work/bulk-tasks-use-cases.js";
 import { createCsvUseCases } from "./work/csv-use-cases.js";
@@ -101,6 +102,7 @@ export function createWorkUseCases(deps: WorkUseCaseDeps) {
     ...createIssueKeyUseCases(runtime),
     ...createTaskStartUseCase(runtime),
     ...createTaskFollowersUseCases(runtime),
+    ...createTaskReactionsUseCases(runtime),
     ...createCollaborationUseCases(runtime, issueKeyHelpers),
     ...createUiPreferencesUseCases(runtime),
     ...createUserNavigationUseCases(runtime),

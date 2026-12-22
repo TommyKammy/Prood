@@ -12,12 +12,15 @@ import {
   canReadProject,
   canWriteProjectTasks,
   DEFAULT_ATTACHMENT_MAX_BYTES,
+  extractMarkdownImageUrls,
   HARD_ATTACHMENT_MAX_BYTES,
   inspectAttachmentBytes,
   isValidAttachmentOwnerType,
   isValidEntityId,
   normalizeIdempotencyKey,
   OUTBOX_SCHEMA_VERSION,
+  parseAttachmentProxyPath,
+  resolveEffectiveProjectRole,
   sanitizeAttachmentFilename,
   type AttachmentId,
   type AttachmentOwnerType,
@@ -1571,4 +1574,196 @@ export function createAttachmentGcUseCase(deps: AttachmentGcDeps) {
   }
 
   return { runOnce };
+}
+
+// ---------------------------------------------------------------------------
+// Shared ADR-0004 media reference validation (notes, tasks, comments)
+// ---------------------------------------------------------------------------
+
+export interface MediaRefToValidate {
+  readonly attachmentId: AttachmentId;
+  readonly usageKind: "image" | "file" | "avatar";
+}
+
+export async function canActorReadAttachment(
+  repos: TransactionRepositories,
+  actor: AuditActorContext,
+  workspaceId: WorkspaceId,
+  ownerType: "task" | "note",
+  ownerId: string,
+  authzEvaluator?: AuthorizationEvaluatorPort,
+): Promise<boolean> {
+  if (!actor.userId) return false;
+  if (ownerType === "task") {
+    if (!isValidEntityId("tsk", ownerId)) return false;
+    const task = await repos.tasks.findById(ownerId as TaskPublicId);
+    if (!task || task.deletedAt !== null) return false;
+    const resolved = await resolveTaskEffectiveProject(repos, task);
+    if (!resolved || resolved.project.workspaceId !== workspaceId) return false;
+    const role = await resolveActorProjectRole(repos, actor.userId, resolved.project);
+    const taskReadAuthz = await evaluateProjectAuthzInTx({
+      evaluator: authzEvaluator,
+      repos,
+      actor,
+      project: resolved.project,
+      resourceType: "task",
+      resourceId: task.id,
+      resourceVersion: task.version,
+      action: "read",
+      legacyAllowed: canReadProject(role),
+    });
+    return taskReadAuthz.allowed;
+  }
+  if (ownerType === "note") {
+    if (!isValidEntityId("not", ownerId)) return false;
+    const note = await repos.notes.findById(ownerId as NoteId);
+    if (!note || note.deletedAt !== null || note.workspaceId !== workspaceId) {
+      return false;
+    }
+    if (note.projectId !== null) {
+      const project = await repos.projects.findById(note.projectId);
+      if (!project || project.workspaceId !== workspaceId || project.deletedAt !== null) {
+        return false;
+      }
+      const role = await resolveActorProjectRole(repos, actor.userId, project);
+      const noteReadAuthz = await evaluateProjectAuthzInTx({
+        evaluator: authzEvaluator,
+        repos,
+        actor,
+        project,
+        resourceType: "note",
+        resourceId: note.id,
+        resourceVersion: note.version,
+        action: "read",
+        legacyAllowed: canReadProject(role),
+      });
+      return noteReadAuthz.allowed;
+    }
+    const actorUser = await repos.users.findById(actor.userId);
+    if (!actorUser || actorUser.disabledAt !== null) {
+      return false;
+    }
+    const membership = await repos.memberships.findByWorkspaceAndUser(
+      workspaceId,
+      actor.userId,
+    );
+    return membership !== null;
+  }
+  return false;
+}
+
+export async function validateNewMediaRefs(
+  repos: TransactionRepositories,
+  actor: AuditActorContext,
+  workspaceId: WorkspaceId,
+  newRefs: readonly MediaRefToValidate[],
+  authzEvaluator?: AuthorizationEvaluatorPort,
+): Promise<string | null> {
+  if (newRefs.length === 0) return null;
+  const attachmentCache = new Map<
+    string,
+    Awaited<ReturnType<TransactionRepositories["attachments"]["findById"]>>
+  >();
+  const ownerReadCache = new Map<string, boolean>();
+
+  for (const ref of newRefs) {
+    let record = attachmentCache.get(ref.attachmentId);
+    if (record === undefined) {
+      record = await repos.attachments.findById(ref.attachmentId);
+      attachmentCache.set(ref.attachmentId, record);
+    }
+    if (
+      !record ||
+      record.workspaceId !== workspaceId ||
+      record.uploadStatus !== "ready" ||
+      record.deletedAt !== null
+    ) {
+      return `Attachment ${ref.attachmentId} is unavailable`;
+    }
+    // Check actor readability BEFORE inspecting attachment type so excluded
+    // users cannot probe whether a private attachment exists or is an image.
+    const ownerKey = `${record.ownerType}:${record.ownerId}`;
+    let readable = ownerReadCache.get(ownerKey);
+    if (readable === undefined) {
+      readable = await canActorReadAttachment(
+        repos,
+        actor,
+        workspaceId,
+        record.ownerType,
+        record.ownerId,
+        authzEvaluator,
+      );
+      ownerReadCache.set(ownerKey, readable);
+    }
+    if (!readable) {
+      return `Attachment ${ref.attachmentId} is unavailable`;
+    }
+    if (
+      (ref.usageKind === "image" || ref.usageKind === "avatar") &&
+      !record.isInlineImage
+    ) {
+      return `Attachment ${ref.attachmentId} is not a verified inline image`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Validates newly introduced Markdown image references (`![alt](url)`) against
+ * ADR-0004: rejects non-`/api/v1/attachments/<attId>` URLs (external `http(s):`,
+ * `//`, `data:`, `blob:`, etc.) and validates newly added attachment IDs for
+ * same-workspace, ready, non-deleted, verified inline-image, and actor read
+ * access. Pre-existing URLs present in `prevMarkdown` are skipped so edits
+ * never break when an older attachment expires or is removed.
+ */
+export async function extractAndValidateMarkdownImageRefsInTx(
+  repos: TransactionRepositories,
+  actor: AuditActorContext,
+  workspaceId: WorkspaceId,
+  prevMarkdown: string,
+  nextMarkdown: string,
+  authzEvaluator?: AuthorizationEvaluatorPort,
+): Promise<string | null> {
+  const nextUrls = extractMarkdownImageUrls(nextMarkdown);
+  if (nextUrls.length === 0) {
+    return null;
+  }
+  const prevUrlSet = new Set(extractMarkdownImageUrls(prevMarkdown));
+  const prevAttIds = new Set<string>();
+  for (const prevUrl of prevUrlSet) {
+    const parsedPrev = parseAttachmentProxyPath(prevUrl);
+    if (parsedPrev) {
+      prevAttIds.add(parsedPrev);
+    }
+  }
+
+  const newRefs: MediaRefToValidate[] = [];
+  const seenNewAttIds = new Set<string>();
+
+  for (const rawUrl of nextUrls) {
+    if (prevUrlSet.has(rawUrl)) {
+      continue;
+    }
+    const attachmentId = parseAttachmentProxyPath(rawUrl);
+    if (!attachmentId) {
+      return "Image URL must reference a verified /api/v1/attachments/<id> attachment";
+    }
+    if (prevAttIds.has(attachmentId) || seenNewAttIds.has(attachmentId)) {
+      continue;
+    }
+    seenNewAttIds.add(attachmentId);
+    newRefs.push({ attachmentId, usageKind: "image" });
+  }
+
+  if (newRefs.length === 0) {
+    return null;
+  }
+
+  return validateNewMediaRefs(
+    repos,
+    actor,
+    workspaceId,
+    newRefs,
+    authzEvaluator,
+  );
 }

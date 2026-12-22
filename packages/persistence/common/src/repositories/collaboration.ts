@@ -20,6 +20,9 @@ import type {
   TaskCommentRepository,
   TaskFollowerRecord,
   TaskFollowerRepository,
+  TaskCommentReactionUserRow,
+  TaskReactionRepository,
+  TaskReactionUserRow,
   TaskTimelineRepository,
   TimelineCommentSubmissionRecord,
   TimelineCursorRecord,
@@ -38,6 +41,7 @@ import {
   type NoteId,
   type NoteRevisionId,
   type ProjectId,
+  type ReactionEmoji,
   type TaskApprovalId,
   type TaskCommentId,
   type TaskFollowerSource,
@@ -2033,6 +2037,186 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
     },
   };
 
+  const taskReactions: TaskReactionRepository = {
+    async listByTask(taskId: TaskPublicId): Promise<TaskReactionUserRow[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_reactions as r")
+            .innerJoin("users as u", "u.id", "r.user_id")
+            .select([
+              "r.task_id as task_id",
+              "r.workspace_id as workspace_id",
+              "r.user_id as user_id",
+              "u.display_name as display_name",
+              "r.emoji as emoji",
+              "r.created_at as created_at",
+            ])
+            .where("r.task_id", "=", taskId)
+            .orderBy("r.created_at", "asc")
+            .orderBy("r.user_id", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map((row) => ({
+        taskId: row.task_id as TaskPublicId,
+        workspaceId: row.workspace_id as WorkspaceId,
+        userId: row.user_id as UserId,
+        displayName: row.display_name,
+        emoji: row.emoji as ReactionEmoji,
+        createdAt: row.created_at,
+      }));
+    },
+
+    async listCommentReactionsByTask(
+      taskId: TaskPublicId,
+    ): Promise<TaskCommentReactionUserRow[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_comment_reactions as r")
+            .innerJoin("task_comments as c", "c.id", "r.comment_id")
+            .innerJoin("users as u", "u.id", "r.user_id")
+            .select([
+              "r.comment_id as comment_id",
+              "r.task_id as task_id",
+              "r.workspace_id as workspace_id",
+              "r.user_id as user_id",
+              "u.display_name as display_name",
+              "r.emoji as emoji",
+              "r.created_at as created_at",
+            ])
+            .where("r.task_id", "=", taskId)
+            .where("c.deleted_at", "is", null)
+            .orderBy("r.created_at", "asc")
+            .orderBy("r.user_id", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map((row) => ({
+        commentId: row.comment_id as TaskCommentId,
+        taskId: row.task_id as TaskPublicId,
+        workspaceId: row.workspace_id as WorkspaceId,
+        userId: row.user_id as UserId,
+        displayName: row.display_name,
+        emoji: row.emoji as ReactionEmoji,
+        createdAt: row.created_at,
+      }));
+    },
+
+    async listByComment(
+      commentId: TaskCommentId,
+    ): Promise<TaskCommentReactionUserRow[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_comment_reactions as r")
+            .innerJoin("users as u", "u.id", "r.user_id")
+            .select([
+              "r.comment_id as comment_id",
+              "r.task_id as task_id",
+              "r.workspace_id as workspace_id",
+              "r.user_id as user_id",
+              "u.display_name as display_name",
+              "r.emoji as emoji",
+              "r.created_at as created_at",
+            ])
+            .where("r.comment_id", "=", commentId)
+            .orderBy("r.created_at", "asc")
+            .orderBy("r.user_id", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map((row) => ({
+        commentId: row.comment_id as TaskCommentId,
+        taskId: row.task_id as TaskPublicId,
+        workspaceId: row.workspace_id as WorkspaceId,
+        userId: row.user_id as UserId,
+        displayName: row.display_name,
+        emoji: row.emoji as ReactionEmoji,
+        createdAt: row.created_at,
+      }));
+    },
+
+    async addTaskReaction(input): Promise<boolean> {
+      const result = await runQuery(
+        () =>
+          executor
+            .insertInto("task_reactions")
+            .values({
+              task_id: input.taskId,
+              workspace_id: input.workspaceId,
+              user_id: input.userId,
+              emoji: input.emoji,
+              created_at: input.createdAt,
+            })
+            .onConflict((oc) =>
+              oc.columns(["task_id", "user_id", "emoji"]).doNothing(),
+            )
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(result.numInsertedOrUpdatedRows ?? 0) > 0;
+    },
+
+    async removeTaskReaction(input): Promise<boolean> {
+      const result = await runQuery(
+        () =>
+          executor
+            .deleteFrom("task_reactions")
+            .where("task_id", "=", input.taskId)
+            .where("user_id", "=", input.userId)
+            .where("emoji", "=", input.emoji)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(result.numDeletedRows ?? 0) > 0;
+    },
+
+    async addCommentReaction(input): Promise<boolean> {
+      const result = await runQuery(
+        () =>
+          executor
+            .insertInto("task_comment_reactions")
+            .values({
+              comment_id: input.commentId,
+              task_id: input.taskId,
+              workspace_id: input.workspaceId,
+              user_id: input.userId,
+              emoji: input.emoji,
+              created_at: input.createdAt,
+            })
+            .onConflict((oc) =>
+              oc.columns(["comment_id", "user_id", "emoji"]).doNothing(),
+            )
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(result.numInsertedOrUpdatedRows ?? 0) > 0;
+    },
+
+    async removeCommentReaction(input): Promise<boolean> {
+      const result = await runQuery(
+        () =>
+          executor
+            .deleteFrom("task_comment_reactions")
+            .where("comment_id", "=", input.commentId)
+            .where("user_id", "=", input.userId)
+            .where("emoji", "=", input.emoji)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(result.numDeletedRows ?? 0) > 0;
+    },
+  };
+
   return {
     attachments,
     notes,
@@ -2040,5 +2224,6 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
     taskTimeline,
     inboxItems,
     taskFollowers,
+    taskReactions,
   };
 }

@@ -98,6 +98,8 @@ export const REALTIME_EVENT_TYPES = new Set<string>([
   "task.approval.decided",
   "task.approval.cancelled",
   "task.followers.updated",
+  "task.reaction.updated",
+  "task.comment.reaction.updated",
   "inbox.created",
   "inbox.updated",
   "task.restored",
@@ -927,7 +929,9 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
             ev.eventType === "task.approval.requested" ||
             ev.eventType === "task.approval.decided" ||
             ev.eventType === "task.approval.cancelled" ||
-            ev.eventType === "task.followers.updated"
+            ev.eventType === "task.followers.updated" ||
+            ev.eventType === "task.reaction.updated" ||
+            ev.eventType === "task.comment.reaction.updated"
           ) {
             const access = await getProjectAccess(ev.projectId);
             if (!access.readable || !access.project) {
@@ -941,6 +945,36 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
               isValidEntityId("tsk", ev.payload.taskId)
                 ? (ev.payload.taskId as TaskPublicId)
                 : undefined;
+            let authorizedProjectId = access.project.id;
+            if (
+              (ev.eventType === "task.reaction.updated" ||
+                ev.eventType === "task.comment.reaction.updated") &&
+              taskId
+            ) {
+              const liveTask = await repos.tasks.findById(taskId);
+              if (!liveTask || liveTask.workspaceId !== workspaceId || liveTask.deletedAt !== null) {
+                continue;
+              }
+              const effective = await resolveTaskEffectiveProject(repos, liveTask);
+              if (!effective || effective.project.workspaceId !== workspaceId) {
+                continue;
+              }
+              const liveAccess = await getProjectAccess(effective.project.id);
+              const taskReadable =
+                liveAccess.readable &&
+                (await canReadTaskInProject(
+                  effective.project,
+                  liveTask,
+                  liveAccess.readable,
+                ));
+              if (!taskReadable || !liveAccess.project) {
+                continue;
+              }
+              if (requestedProjectId && liveAccess.project.id !== requestedProjectId) {
+                continue;
+              }
+              authorizedProjectId = liveAccess.project.id;
+            }
             const isComment = ev.eventType.startsWith("task.comment.");
             const rawCommentId =
               typeof ev.payload.commentId === "string"
@@ -979,7 +1013,7 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
                 eventId: ev.eventId,
                 eventType: ev.eventType as RealtimeChangeKind,
                 workspaceId,
-                projectId: access.project.id,
+                projectId: authorizedProjectId,
                 ...(taskId ? { taskId } : {}),
                 ...(commentId ? { commentId } : {}),
                 ...(approvalId ? { approvalId } : {}),

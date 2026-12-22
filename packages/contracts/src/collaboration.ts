@@ -9,6 +9,7 @@ import type {
   InboxNotificationCategory,
   NoteId,
   ProjectId,
+  ReactionEmoji,
   TaskApprovalId,
   TaskCommentId,
   TaskFollowerSource,
@@ -628,4 +629,40 @@ export interface RevokeApprovalDelegationResponse {
   delegationId: ApprovalDelegationId;
   status: "revoked";
   replayed: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Task & comment reactions (UX-205)
+// ---------------------------------------------------------------------------
+
+export interface TaskReactionSampleUserDto {
+  id: UserId;
+  displayName: string;
+}
+
+export interface TaskReactionSummaryDto {
+  emoji: ReactionEmoji;
+  count: number;
+  reactedByMe: boolean;
+  sampleUsers: TaskReactionSampleUserDto[];
+}
+
+export interface TaskReactionsResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  taskId: TaskPublicId;
+  taskReactions: TaskReactionSummaryDto[];
+  commentReactions: Record<string, TaskReactionSummaryDto[]>;
+}
+
+export interface ToggleReactionRequest {
+  emoji: ReactionEmoji;
+}
+
+export interface TaskReactionMutationResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  taskId: TaskPublicId;
+  commentId?: TaskCommentId;
+  emoji: ReactionEmoji;
+  reacted: boolean;
+  reactions: TaskReactionSummaryDto[];
 }

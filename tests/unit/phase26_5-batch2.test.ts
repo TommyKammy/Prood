@@ -332,8 +332,8 @@ describe("Phase 26.5 Batch 2: UX-190b task pane, UX-190c list click, UX-190f boa
     const boardMenuRule = css.match(/\.prood-board-menu\s*\{[^}]*\}/)?.[0] ?? "";
     expect(boardMenuRule).not.toContain("display: flex");
 
-    const paneSrc = readFileSync("apps/web/src/task-pane.ts", "utf8");
-    expect(paneSrc).toContain("descGroup.dataset.paneDescEmpty");
+    const descSrc = readFileSync("apps/web/src/task-pane/description-section.ts", "utf8");
+    expect(descSrc).toContain("dataset.paneDescEmpty");
 
     const commentsSrc = readFileSync("apps/web/src/task-pane/comments-section.ts", "utf8");
     expect(commentsSrc).toContain("ensureComposerCollapseSheet");

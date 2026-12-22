@@ -654,7 +654,9 @@ export function createShellRealtimeController(
       }
       if (
         ev.eventType.startsWith("task_recurrence.") ||
-        ev.eventType === "task.followers.updated"
+        ev.eventType === "task.followers.updated" ||
+        ev.eventType === "task.reaction.updated" ||
+        ev.eventType === "task.comment.reaction.updated"
       ) {
         host.onTaskChange?.(ev);
         return;
