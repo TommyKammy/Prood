@@ -41,6 +41,14 @@ function assertValidNonNegativeNumber(name: string, value: number): number {
   return Math.trunc(value);
 }
 
+function joinSqlStatements(statements: readonly string[]): string {
+  return statements
+    .map((statement) => statement.trim())
+    .filter((statement) => statement.length > 0)
+    .map((statement) => (statement.endsWith(";") ? statement : `${statement}\n;`))
+    .join("\n");
+}
+
 function attachPoolErrorHandler(
   pool: Pool,
   onPoolError?: (error: Error) => void,
@@ -341,16 +349,46 @@ export function createPostgresDatabase(
               .sort((a, b) => a.version - b.version);
 
             const newlyApplied: number[] = [];
+            const flushPureBatch = async (
+              batch: MigrationDefinition[],
+            ): Promise<void> => {
+              if (batch.length === 0) return;
+              const combined = joinSqlStatements(batch.flatMap((m) => m.statements));
+              if (combined.length > 0) {
+                await sql.raw(combined).execute(trx);
+              }
+              const appliedAt = new Date().toISOString();
+              await trx
+                .insertInto("prood_schema_migrations")
+                .values(
+                  batch.map((m) => ({
+                    version: m.version,
+                    name: m.name,
+                    applied_at: appliedAt,
+                  })),
+                )
+                .execute();
+              for (const m of batch) {
+                newlyApplied.push(m.version);
+              }
+              batch.length = 0;
+            };
+
+            const pureBatch: MigrationDefinition[] = [];
             for (const migration of pending) {
-              for (const statement of migration.statements) {
-                await sql.raw(statement).execute(trx);
+              if (!migration.up) {
+                pureBatch.push(migration);
+                continue;
               }
-              if (migration.up) {
-                await migration.up({
-                  db: createGuardedMigrationDb(trx, migration, "postgres"),
-                  driver: "postgres",
-                });
+              await flushPureBatch(pureBatch);
+              const combined = joinSqlStatements(migration.statements);
+              if (combined.length > 0) {
+                await sql.raw(combined).execute(trx);
               }
+              await migration.up({
+                db: createGuardedMigrationDb(trx, migration, "postgres"),
+                driver: "postgres",
+              });
               await trx
                 .insertInto("prood_schema_migrations")
                 .values({
@@ -361,6 +399,7 @@ export function createPostgresDatabase(
                 .execute();
               newlyApplied.push(migration.version);
             }
+            await flushPureBatch(pureBatch);
 
             const finalVersions = await readAppliedVersions(trx);
             const currentVersion =
