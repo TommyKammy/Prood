@@ -10961,6 +10961,10 @@ dialog.prood-reuse-dialog::backdrop {
   background: var(--prood-surface);
 }
 
+.prood-segmented-toggle[hidden] {
+  display: none;
+}
+
 .prood-segmented-toggle > button {
   border: 0;
   border-radius: 0;

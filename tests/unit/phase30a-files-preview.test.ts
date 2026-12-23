@@ -310,4 +310,78 @@ describe("Phase 30 PR-A: attachment-preview-modal & project-files-view", () => {
     expect(view.element.querySelector<HTMLButtonElement>("[data-files-load-more]")!.disabled).toBe(false);
     view.destroy();
   });
+
+  it("reloads the current status filter when delete invalidates an in-flight status switch (Codex P2 #5028702690)", async () => {
+    const i18n = createI18n({ locale: "en" });
+    const activeItem = makeItem(ATT_IMG, "hero.png", "image/png", true, true);
+    const deletedItem = makeItem(ATT_PDF, "old.pdf", "application/pdf", false, true);
+    let resolveDelete!: (res: Response) => void;
+    let resolveFirstDeletedLoad!: (res: Response) => void;
+    let deletedFetchCount = 0;
+
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === "DELETE") {
+        return new Promise<Response>((resolve) => {
+          resolveDelete = resolve;
+        });
+      }
+      if (url.includes("status=deleted")) {
+        deletedFetchCount += 1;
+        if (deletedFetchCount === 1) {
+          return new Promise<Response>((resolve) => {
+            resolveFirstDeletedLoad = resolve;
+          });
+        }
+        return new Response(
+          JSON.stringify({ contractVersion: 1, items: [deletedItem], nextCursor: null }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({ contractVersion: 1, items: [activeItem], nextCursor: null }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    const view = renderProjectFilesView({
+      i18n,
+      workspaceId: WS,
+      project: makeProject("admin"),
+      onOpenTask: () => {},
+      onOpenNote: () => {},
+    });
+    document.body.append(view.element);
+    await vi.waitFor(() =>
+      expect(view.element.querySelector(`[data-file-delete="${ATT_IMG}"]`)).not.toBeNull(),
+    );
+
+    // Start DELETE on active item, then immediately switch to Deleted tab while DELETE is in flight.
+    view.element.querySelector<HTMLButtonElement>(`[data-file-delete="${ATT_IMG}"]`)!.click();
+    view.element.querySelector<HTMLButtonElement>('[data-files-status="deleted"]')!.click();
+    expect(deletedFetchCount).toBe(1);
+
+    // DELETE succeeds -> invalidates first Deleted request and must trigger a fresh Deleted reload.
+    resolveDelete(
+      new Response(
+        JSON.stringify({ contractVersion: 1, attachmentId: ATT_IMG, version: 2, deletedAt: "2026-12-23T00:00:00.000Z" }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    await vi.waitFor(() => expect(deletedFetchCount).toBe(2));
+    await vi.waitFor(() =>
+      expect(view.element.querySelector(`[data-file-id="${ATT_PDF}"]`)).not.toBeNull(),
+    );
+
+    // Stale first Deleted response must not overwrite the fresh list.
+    resolveFirstDeletedLoad(
+      new Response(JSON.stringify({ contractVersion: 1, items: [], nextCursor: null }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    await Promise.resolve();
+    expect(view.element.querySelector(`[data-file-id="${ATT_PDF}"]`)).not.toBeNull();
+    view.destroy();
+  });
 });

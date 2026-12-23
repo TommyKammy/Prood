@@ -597,6 +597,9 @@ export function renderProjectFilesView(
     }, 250);
   };
 
+  const getFilterKey = (): string =>
+    `${typeFilter}|${statusFilter}|${query.trim()}`;
+
   const invalidateInFlightLoads = (): void => {
     loadSeq += 1;
     loading = false;
@@ -644,6 +647,7 @@ export function renderProjectFilesView(
   const handleDelete = async (item: ProjectFileItemDto): Promise<void> => {
     if (!canWrite() || !item.canWrite || busyIds.has(item.attachment.id)) return;
     const projectIdAtStart = project.id;
+    const filterAtStart = getFilterKey();
     busyIds.add(item.attachment.id);
     errorText = "";
     noticeText = "";
@@ -662,21 +666,28 @@ export function renderProjectFilesView(
         renderFeedback();
         return;
       }
+      const filterChanged = getFilterKey() !== filterAtStart;
+      const shouldReloadCurrent = filterChanged || loading;
       // M5: Invalidate any in-flight list request and reset loading flags so Load more never sticks disabled.
       invalidateInFlightLoads();
-      items = items.filter((entry) => entry.attachment.id !== item.attachment.id);
-      lastDeleted = {
-        id: res.data.attachmentId,
-        filename: item.attachment.filename,
-        version: res.data.version,
-        ownerType: item.ownerType,
-        ownerId: item.ownerId,
-      };
+      if (!filterChanged) {
+        items = items.filter((entry) => entry.attachment.id !== item.attachment.id);
+        lastDeleted = {
+          id: res.data.attachmentId,
+          filename: item.attachment.filename,
+          version: res.data.version,
+          ownerType: item.ownerType,
+          ownerId: item.ownerId,
+        };
+      }
       noticeText = t("files.deletedNotice", { name: item.attachment.filename });
       renderFeedback();
       renderContent();
       if (item.ownerType === "task") {
         dispatchTaskAttachmentsRefresh(item.ownerId);
+      }
+      if (shouldReloadCurrent) {
+        void loadFiles(false);
       }
     } finally {
       busyIds.delete(item.attachment.id);
@@ -718,6 +729,7 @@ export function renderProjectFilesView(
   const handleRestore = async (item: ProjectFileItemDto): Promise<void> => {
     if (!canWrite() || !item.canWrite || busyIds.has(item.attachment.id)) return;
     const projectIdAtStart = project.id;
+    const filterAtStart = getFilterKey();
     busyIds.add(item.attachment.id);
     errorText = "";
     noticeText = "";
@@ -736,13 +748,20 @@ export function renderProjectFilesView(
         renderFeedback();
         return;
       }
+      const filterChanged = getFilterKey() !== filterAtStart;
+      const shouldReloadCurrent = filterChanged || loading;
       invalidateInFlightLoads();
-      items = items.filter((entry) => entry.attachment.id !== item.attachment.id);
+      if (!filterChanged) {
+        items = items.filter((entry) => entry.attachment.id !== item.attachment.id);
+      }
       noticeText = t("files.restoredNotice", { name: item.attachment.filename });
       renderFeedback();
       renderContent();
       if (item.ownerType === "task") {
         dispatchTaskAttachmentsRefresh(item.ownerId);
+      }
+      if (shouldReloadCurrent) {
+        void loadFiles(false);
       }
     } finally {
       busyIds.delete(item.attachment.id);
