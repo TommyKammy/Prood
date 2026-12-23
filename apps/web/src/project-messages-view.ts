@@ -1959,7 +1959,9 @@ export function renderProjectMessagesView(
       }
       return;
     }
-    confirmDeleteReplyId = null;
+    if (confirmDeleteReplyId === reply.id) confirmDeleteReplyId = null;
+    if (editingReplyId === reply.id) editingReplyId = null;
+    if (convertTarget?.replyId === reply.id) convertTarget = null;
     replies = replies.filter((r) => r.id !== reply.id);
     if (selectedMessage && selectedMessage.id === messageId) {
       const updated: ProjectMessageDto = {
@@ -2079,12 +2081,12 @@ export function renderProjectMessagesView(
         );
         renderFeedback();
         if (res.status === 409) {
-          convertTarget = null;
+          if (convertTarget === target) convertTarget = null;
           void silentRefreshSelected(messageId);
         }
         return;
       }
-      convertTarget = null;
+      if (convertTarget === target) convertTarget = null;
       if (res.data.message) {
         selectedMessage = res.data.message;
         upsertListItem(res.data.message, { insertIfMissing: false });

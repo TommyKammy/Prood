@@ -882,4 +882,99 @@ describe("Phase 30 PR-B: domain validators & project-messages-view", () => {
     expect(view.element.querySelector<HTMLButtonElement>("[data-message-convert-submit]")?.disabled).toBe(false);
     view.destroy();
   });
+
+  it("Codex P2 #7: keeps reply B convert form open when reply A finishes, and clears editor/convert state when deleting a reply", async () => {
+    const i18n = createI18n({ locale: "en" });
+    const msg1 = makeMessage({ id: MSG_1, title: "First", body: "Body 1", replyCount: 2 });
+    const RPY_2 = "mry_01h0000000000000000000002" as ProjectMessageReplyId;
+    const rpy1 = makeReply({ id: RPY_1, body: "Reply 1" });
+    const rpy2 = makeReply({ id: RPY_2, body: "Reply 2", createdAt: "2026-12-21T01:05:00.000Z" });
+    let resolveConvA!: (r: Response) => void;
+    let detailCalls = 0;
+
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url.includes("/members")) {
+        return new Response(JSON.stringify({ members: [] }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (method === "GET" && url.endsWith(`/messages/${MSG_1}`)) {
+        detailCalls += 1;
+        return new Response(JSON.stringify({ contractVersion: 1, message: msg1, replies: [rpy1, rpy2] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (method === "GET" && url.includes("/messages")) {
+        return new Response(JSON.stringify({ contractVersion: 1, items: [msg1], nextCursor: null }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (method === "POST" && url.endsWith(`/messages/${MSG_1}/convert-to-task`)) {
+        return new Promise<Response>((resolve) => {
+          resolveConvA = resolve;
+        });
+      }
+      if (method === "DELETE" && url.includes(`/replies/${RPY_2}`)) {
+        return new Response(
+          JSON.stringify({ contractVersion: 1, replyId: RPY_2, deletedAt: "2026-12-22T00:00:00.000Z" }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+
+    const view = renderProjectMessagesView({
+      i18n,
+      workspaceId: WS,
+      project: makeProject("admin"),
+      onOpenTask: () => {},
+    });
+    document.body.append(view.element);
+
+    await vi.waitFor(() =>
+      expect(view.element.querySelector(`[data-message-reply="${RPY_2}"]`)).not.toBeNull(),
+    );
+
+    // 1. Start converting reply 1, open convert form for reply 2 -> resolving reply 1 keeps reply 2 form open
+    view.element.querySelector<HTMLButtonElement>(`[data-reply-convert="${RPY_1}"]`)!.click();
+    view.element.querySelector<HTMLFormElement>(`[data-message-reply="${RPY_1}"] [data-message-convert-form]`)!.dispatchEvent(
+      new Event("submit", { cancelable: true }),
+    );
+    view.element.querySelector<HTMLButtonElement>(`[data-reply-convert="${RPY_2}"]`)!.click();
+    const r2Title = view.element.querySelector<HTMLInputElement>(`[data-message-reply="${RPY_2}"] [data-message-convert-title]`)!;
+    r2Title.value = "Keep Reply 2 Form";
+    r2Title.dispatchEvent(new Event("input"));
+
+    resolveConvA(
+      new Response(
+        JSON.stringify({
+          contractVersion: 1,
+          task: { id: TSK_1, title: "Reply 1" },
+          reply: { ...rpy1, convertedTask: { id: TSK_1, issueKey: "LCH-1", title: "Reply 1", deleted: false } },
+        }),
+        { status: 201, headers: { "content-type": "application/json" } },
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(view.element.querySelector(`[data-message-reply="${RPY_1}"] [data-message-open-task="${TSK_1}"]`)).not.toBeNull(),
+    );
+    expect(
+      view.element.querySelector<HTMLInputElement>(`[data-message-reply="${RPY_2}"] [data-message-convert-title]`)?.value,
+    ).toBe("Keep Reply 2 Form");
+
+    // 2. Open edit on reply 2, then delete reply 2 -> SSE refresh must NOT remain deferred
+    view.element.querySelector<HTMLButtonElement>(`[data-reply-edit="${RPY_2}"]`)!.click();
+    view.element.querySelector<HTMLButtonElement>(`[data-reply-delete="${RPY_2}"]`)!.click();
+    view.element.querySelector<HTMLButtonElement>(`[data-reply-delete-confirm="${RPY_2}"]`)!.click();
+    await vi.waitFor(() =>
+      expect(view.element.querySelector(`[data-message-reply="${RPY_2}"]`)).toBeNull(),
+    );
+    const beforeRefresh = detailCalls;
+    window.dispatchEvent(new CustomEvent("prood:project-messages-refresh", { detail: {} }));
+    await vi.waitFor(() => expect(detailCalls).toBe(beforeRefresh + 1));
+
+    view.destroy();
+  });
 });

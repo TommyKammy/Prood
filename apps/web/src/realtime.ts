@@ -634,6 +634,14 @@ export function createShellRealtimeController(
         dispatchAutomationRefresh();
         dispatchPortfoliosRefresh();
         dispatchDevFlowRefresh();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new (window.CustomEvent ?? CustomEvent)(
+            "prood:project-messages-refresh",
+            { detail: {} },
+          ),
+        );
+      }
       }
     },
     onChange: (ev) => {
@@ -798,6 +806,14 @@ export function createShellRealtimeController(
       dispatchAutomationRefresh();
       dispatchPortfoliosRefresh();
       dispatchDevFlowRefresh();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new (window.CustomEvent ?? CustomEvent)(
+            "prood:project-messages-refresh",
+            { detail: {} },
+          ),
+        );
+      }
       if (typeof document !== "undefined") {
         const EventCtor = document.defaultView?.Event ?? Event;
         document.dispatchEvent(new EventCtor("prood:admin-refresh"));
