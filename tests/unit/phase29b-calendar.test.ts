@@ -299,16 +299,17 @@ describe("Phase 29 PR-B: Calendar week view & Pointer/keyboard unification", () 
     chip.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
     expect(selected).toEqual([singleTask.id]);
 
-    // T1 + M6: Single-day chip pointer move dispatched on sourceEl survives cal.update() during drag
+    // T1 + M6 + Codex P2: Single-day chip pointer move uses latest task version after deferred update() mid-drag
     hitRef.el = dropCell;
     dispatchPointer(chip, "pointerdown", { clientX: 10, clientY: 10 });
     dispatchPointer(chip, "pointermove", { clientX: 80, clientY: 10 });
-    // Live update mid-drag must NOT cancel the drag
+    // Live update mid-drag bumps version 1 -> 5 and must NOT cancel the drag
+    taskList = taskList.map((t) => (t.id === singleTask.id ? { ...t, version: 5 } : t));
     cal.update({ ...baseOpts, tasks: [...taskList] });
     dispatchPointer(chip, "pointerup", { clientX: 80, clientY: 10 });
     await vi.waitFor(() => expect(patched).toHaveLength(1));
     expect(patched[0]!.url).toContain(singleTask.id);
-    expect(patched[0]!.body).toMatchObject({ startOn: dropDay, dueOn: dropDay });
+    expect(patched[0]!.body).toMatchObject({ startOn: dropDay, dueOn: dropDay, expectedVersion: 5 });
 
     // L6: Invalid resize-end (before startOn) shows invalidDateRange notice and sends 0 PATCHes
     const beforeStartCell = cal.element.querySelector<HTMLElement>(`[data-calendar-day="${monthPrefix}-08"]`)!;
@@ -633,6 +634,65 @@ describe("Phase 29 PR-B: Calendar week view & Pointer/keyboard unification", () 
     );
     expect(cal.element.querySelector(`[data-calendar-task="${task.id}"]`)).not.toBeNull();
     expect(document.activeElement?.getAttribute("data-calendar-task")).toBe(task.id);
+
+    cal.destroy();
+  });
+
+  it("expands destination day overflow when pointer-moving a task onto a full day (Codex P2 #5026135691)", async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const monthPrefix = today.slice(0, 7);
+    const fullDay = `${monthPrefix}-15`;
+    const sourceDay = `${monthPrefix}-10`;
+    const hitRef: { el: Element | null } = { el: null };
+    stubElementFromPoint(hitRef);
+
+    const existing = [1, 2, 3, 4].map((i) =>
+      makeTask(30 + i, { title: `Full ${i}`, startOn: fullDay, dueOn: fullDay }),
+    );
+    const mover = makeTask(40, { title: "Mover", startOn: sourceDay, dueOn: sourceDay });
+    let taskList = [...existing, mover];
+
+    vi.stubGlobal("fetch", async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body));
+        return new Response(
+          JSON.stringify({
+            contractVersion: 1,
+            task: { ...mover, startOn: body.startOn, dueOn: body.dueOn, version: 2 },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ contractVersion: 1, dependencies: [] }), { status: 200 });
+    });
+
+    const baseOpts = {
+      mode: "calendar" as const,
+      project: makeProject(),
+      workspaceTimezone: "UTC",
+      canWrite: true,
+      locale: "en" as const,
+      t: (k: string) => k,
+      onSelectTask: () => {},
+      onTaskUpdated: (updated: TaskDto) => {
+        taskList = taskList.map((t) => (t.id === updated.id ? updated : t));
+        cal.update({ ...baseOpts, tasks: taskList });
+      },
+    };
+    const cal = createScheduleView({ ...baseOpts, tasks: taskList });
+    document.body.append(cal.element);
+
+    const targetCell = cal.element.querySelector<HTMLElement>(`[data-calendar-day="${fullDay}"]`)!;
+    const moverChip = cal.element.querySelector<HTMLButtonElement>(`[data-calendar-task="${mover.id}"]`)!;
+    hitRef.el = targetCell;
+    dispatchPointer(moverChip, "pointerdown", { clientX: 10, clientY: 10 });
+    dispatchPointer(moverChip, "pointermove", { clientX: 80, clientY: 10 });
+    dispatchPointer(moverChip, "pointerup", { clientX: 80, clientY: 10 });
+
+    await vi.waitFor(() =>
+      expect(cal.element.querySelector(`[data-calendar-day="${fullDay}"] [data-calendar-task="${mover.id}"]`)).not.toBeNull(),
+    );
+    expect(cal.element.querySelector(`[data-calendar-day-more="${fullDay}"]`)?.getAttribute("aria-expanded")).toBe("true");
 
     cal.destroy();
   });

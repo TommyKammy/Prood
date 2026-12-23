@@ -2525,7 +2525,8 @@ export function createScheduleView(
             if (activeCustomDateDef || mode === "place") {
               return { startDay: hoverDay, endDay: hoverDay };
             }
-            const shifted = shiftTaskDates(task, delta, shiftMode);
+            const latestTask = opts.tasks.find((item) => item.id === task.id) ?? task;
+            const shifted = shiftTaskDates(latestTask, delta, shiftMode);
             if (!shifted) return null;
             const s = shifted.startOn ?? shifted.dueOn;
             const e = shifted.dueOn ?? shifted.startOn;
@@ -2533,24 +2534,45 @@ export function createScheduleView(
             return { startDay: isoDateToDayNumber(s), endDay: isoDateToDayNumber(e) };
           },
           onCommit: (_hoverDay, hoverIso, delta) => {
+            const latestTask = opts.tasks.find((item) => item.id === task.id);
+            if (!latestTask) return;
             if (activeCustomDateDef && opts.onUpdateTaskCustomField) {
-              void commitCustomDateUpdate(task, activeCustomDateDef.id, hoverIso);
+              if (pendingCustomDates.has(latestTask.id)) return;
+              if (latestTask.customFields?.[activeCustomDateDef.id] === hoverIso) return;
+              ensureCalendarDateVisible(latestTask.id, hoverIso, hoverIso, hoverIso);
+              void commitCustomDateUpdate(latestTask, activeCustomDateDef.id, hoverIso);
               return;
             }
             if (mode === "place") {
-              void commitScheduleUpdate(task, hoverIso, hoverIso, (s, d) =>
-                announceScheduleChange(task, s, d),
+              ensureCalendarDateVisible(latestTask.id, hoverIso, hoverIso, hoverIso);
+              void commitScheduleUpdate(latestTask, hoverIso, hoverIso, (s, d) =>
+                announceScheduleChange(latestTask, s, d),
               );
               return;
             }
             if (delta === 0) return;
-            const shifted = shiftTaskDates(task, delta, shiftMode);
+            if (
+              (shiftMode === "start" || shiftMode === "end") &&
+              latestTask.taskKind === "milestone"
+            ) {
+              return;
+            }
+            const shifted = shiftTaskDates(latestTask, delta, shiftMode);
             if (!shifted) {
               setNotice(opts.t("schedule.invalidDateRange"));
               return;
             }
-            void commitScheduleUpdate(task, shifted.startOn, shifted.dueOn, (s, d) =>
-              announceScheduleChange(task, s, d),
+            const followIso =
+              shiftMode === "end"
+                ? (shifted.dueOn ?? shifted.startOn)
+                : (shifted.startOn ?? shifted.dueOn);
+            ensureCalendarDateVisible(latestTask.id, followIso, shifted.startOn, shifted.dueOn);
+            void commitScheduleUpdate(
+              latestTask,
+              shifted.startOn,
+              shifted.dueOn,
+              (s, d) => announceScheduleChange(latestTask, s, d),
+              shiftMode === "end" ? "end" : "start",
             );
           },
           onDragCompleted: () => {
