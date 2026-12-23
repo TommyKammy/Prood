@@ -1801,13 +1801,15 @@ export function renderProjectMessagesView(
       const res = await createProjectMessageReply(projId, messageId, {
         body: draft.body.trim(),
       });
+      if (res.ok && !destroyed) {
+        replyDrafts.delete(draftKey(projId, messageId));
+      }
       if (destroyed || project.id !== projId || selectedId !== messageId) return;
       if (!res.ok) {
         actionError = t("messages.actionError");
         renderFeedback();
         return;
       }
-      clearReplyDraft(messageId);
       const existingIdx = replies.findIndex((r) => r.id === res.data.reply.id);
       if (existingIdx >= 0) {
         replies = [

@@ -678,6 +678,14 @@ export function createShellRealtimeController(
             ),
           );
         }
+        if (
+          ev.eventType === "project.message.updated" ||
+          ev.eventType === "project.message.deleted" ||
+          ev.eventType === "project.message.reply.updated" ||
+          ev.eventType === "project.message.reply.deleted"
+        ) {
+          dispatchWorkbenchRefresh();
+        }
         return;
       }
       if (

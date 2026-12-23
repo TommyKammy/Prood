@@ -668,6 +668,29 @@ describe("Phase 30 PR-B: domain validators & project-messages-view", () => {
     await vi.waitFor(() =>
       expect(view.element.querySelector<HTMLTextAreaElement>("[data-message-reply-body]")?.disabled).toBe(false),
     );
+    // Also verify draft cleanup occurs even when reply completes while another message is selected
+    const replyEl2 = view.element.querySelector<HTMLTextAreaElement>("[data-message-reply-body]")!;
+    replyEl2.value = "Second reply while away";
+    replyEl2.dispatchEvent(new Event("input"));
+    view.element.querySelector<HTMLFormElement>("[data-message-reply-form]")!.dispatchEvent(
+      new Event("submit", { cancelable: true }),
+    );
+    view.element.querySelector<HTMLButtonElement>(`[data-message-row="${MSG_2}"]`)!.click();
+    await vi.waitFor(() =>
+      expect(view.element.querySelector(`[data-message-detail="${MSG_2}"]`)).not.toBeNull(),
+    );
+    resolveReply(
+      new Response(JSON.stringify({ contractVersion: 1, reply: makeReply() }), {
+        status: 201,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    view.element.querySelector<HTMLButtonElement>(`[data-message-row="${MSG_1}"]`)!.click();
+    await vi.waitFor(() =>
+      expect(view.element.querySelector(`[data-message-detail="${MSG_1}"]`)).not.toBeNull(),
+    );
+    expect(view.element.querySelector<HTMLTextAreaElement>("[data-message-reply-body]")?.value).toBe("");
     view.destroy();
   });
 });
