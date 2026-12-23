@@ -8,7 +8,7 @@ import {
 } from "@prood/domain";
 import { fail, isPlainObject, type WorkRuntime, type WorkUseCaseResult } from "./shared.js";
 
-const widgets = new Set(["metrics", "tasks", "projects", "approvals", "search", "saved", "load", "completedWeek"]);
+const widgets = new Set(["metrics", "agenda", "tasks", "waiting", "projects", "approvals", "search", "saved", "load", "completedWeek"]);
 const text = (x: unknown, max = 60): x is string => typeof x === "string" && x.length <= max;
 const id = (x: unknown) => text(x, 128) && /^[a-zA-Z0-9_-]+$/.test(x);
 const unique = (items: unknown[]) => new Set(items).size === items.length;

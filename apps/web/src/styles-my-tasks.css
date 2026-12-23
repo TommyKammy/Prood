@@ -275,3 +275,43 @@
 .prood-week-card > span:last-child { font-size: 1.3rem; color: var(--prood-muted); }
 .prood-week-period { margin: .75rem .5rem; font-size: .8rem; color: var(--prood-muted); }
 .prood-week-date { font-variant-numeric: tabular-nums; font-size: .78rem; color: var(--prood-success); }
+
+.prood-my-group-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .35rem .65rem;
+  padding: 1rem .5rem .5rem;
+}
+
+.prood-my-group-head h2 {
+  padding: 0;
+}
+
+.prood-my-reschedule-bar {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .35rem;
+  margin-inline-start: auto;
+  font-size: .75rem;
+  font-weight: 500;
+}
+
+.prood-my-reschedule-label {
+  color: var(--prood-muted);
+}
+
+.prood-my-reschedule-date {
+  width: 9rem;
+  min-height: 1.7rem;
+  padding: .15rem .35rem;
+  font-size: .75rem;
+}
+
+@container my-tasks (max-width: 650px) {
+  .prood-my-reschedule-bar {
+    margin-inline-start: 0;
+    width: 100%;
+  }
+}

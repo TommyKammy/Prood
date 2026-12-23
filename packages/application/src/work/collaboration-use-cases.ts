@@ -14,6 +14,8 @@ import {
   CONTRACT_VERSION,
   type CreateTaskCommentRequest,
   type DecideTaskApprovalRequest,
+  type HomeAgendaItemDto,
+  type HomeProjectProgressDto,
   type HomeSummaryResponse,
   type InboxItemDto,
   type InboxItemResponse,
@@ -97,6 +99,7 @@ import type {
 } from "../persistence.js";
 import {
   hydrateTasksCustomFieldsInTx,
+  resolveActorProjectContext,
   resolveActorProjectRole,
   resolveAssigneeDisplayNames,
   resolveTaskEffectiveProject,
@@ -638,6 +641,7 @@ export function createCollaborationUseCases(
         ? (names.get(record.decidedBy) ?? null)
         : null,
       decidedAt: record.decidedAt,
+      dueAt: record.dueAtMs != null ? new Date(record.dueAtMs).toISOString() : null,
       version: record.version,
       createdAt: record.createdAt,
       updatedAt: record.updatedAt,
@@ -1096,6 +1100,122 @@ export function createCollaborationUseCases(
         customFieldsByTaskId.get(entry.task.id),
       ),
     );
+  }
+
+  async function collectHomeTaskSummaryInTx(
+    repos: TransactionRepositories,
+    actor: AuditActorContext,
+    workspaceId: WorkspaceId,
+  ): Promise<{
+    entries: Array<{ task: TaskRecord; project: ProjectRecord }>;
+    delegatedEntries: Array<{ task: TaskRecord; project: ProjectRecord }>;
+    readableTasksByProject: Map<ProjectId, TaskRecord[]>;
+    readableTaskTitleById: Map<TaskPublicId, { title: string; projectId: ProjectId }>;
+    visibleProjects: Array<{ project: ProjectRecord; role: ProjectRole }>;
+  }> {
+    if (!actor.userId) {
+      return {
+        entries: [],
+        delegatedEntries: [],
+        readableTasksByProject: new Map(),
+        readableTaskTitleById: new Map(),
+        visibleProjects: [],
+      };
+    }
+    const projects = await repos.projects.listByWorkspace(workspaceId);
+    const visibleProjects: Array<{ project: ProjectRecord; role: ProjectRole }> =
+      [];
+    const preloadedByProject = new Map<
+      ProjectId,
+      NonNullable<Awaited<ReturnType<typeof resolveActorProjectContext>>>["preloadedContext"]
+    >();
+    for (const project of projects) {
+      const ctx = await resolveActorProjectContext(repos, actor.userId, project);
+      const role = ctx?.role ?? null;
+      const prjReadAuthz = await evaluateProjectAuthz(repos, actor, project, {
+        resourceType: "project",
+        resourceId: project.id,
+        resourceVersion: project.version,
+        action: "read",
+        legacyAllowed: canReadProject(role) && role !== null,
+        entryPoint: "list",
+        ...(ctx ? { preloadedContext: ctx.preloadedContext } : {}),
+      });
+      if (prjReadAuthz.allowed && role !== null && ctx) {
+        visibleProjects.push({ project, role });
+        preloadedByProject.set(project.id, ctx.preloadedContext);
+      }
+    }
+    const seen = new Set<TaskPublicId>();
+    const entries: Array<{ task: TaskRecord; project: ProjectRecord }> = [];
+    const delegatedEntries: Array<{ task: TaskRecord; project: ProjectRecord }> =
+      [];
+    const readableTasksByProject = new Map<ProjectId, TaskRecord[]>();
+    const readableTaskTitleById = new Map<
+      TaskPublicId,
+      { title: string; projectId: ProjectId }
+    >();
+    for (const { project, role } of visibleProjects) {
+      const preloadedContext = preloadedByProject.get(project.id);
+      const projectTasks = await collectProjectTasksInTx(repos, project.id);
+      const readableForProject: TaskRecord[] = [];
+      for (const task of projectTasks) {
+        if (seen.has(task.id)) {
+          continue;
+        }
+        const taskReadAuthz = await evaluateProjectAuthz(
+          repos,
+          actor,
+          project,
+          {
+            resourceType: "task",
+            resourceId: task.id,
+            resourceVersion: task.version,
+            action: "read",
+            legacyAllowed: canReadProject(role),
+            entryPoint: "list",
+            ...(preloadedContext ? { preloadedContext } : {}),
+          },
+        );
+        if (!taskReadAuthz.allowed) {
+          continue;
+        }
+        seen.add(task.id);
+        readableForProject.push(task);
+        readableTaskTitleById.set(task.id, {
+          title: task.title,
+          projectId: project.id,
+        });
+        if (task.assigneeId === actor.userId) {
+          entries.push({ task, project });
+        } else if (
+          task.createdBy === actor.userId &&
+          task.assigneeId !== null
+        ) {
+          delegatedEntries.push({ task, project });
+        }
+      }
+      readableTasksByProject.set(project.id, readableForProject);
+    }
+    const sortByDue = (
+      a: { task: TaskRecord },
+      b: { task: TaskRecord },
+    ): number => {
+      const dueOrder = compareNullableIsoDate(a.task.dueOn, b.task.dueOn);
+      if (dueOrder !== 0) {
+        return dueOrder;
+      }
+      return a.task.id < b.task.id ? -1 : a.task.id > b.task.id ? 1 : 0;
+    };
+    entries.sort(sortByDue);
+    delegatedEntries.sort(sortByDue);
+    return {
+      entries,
+      delegatedEntries,
+      readableTasksByProject,
+      readableTaskTitleById,
+      visibleProjects,
+    };
   }
 
   async function collectMyTaskEntriesInTx(
@@ -3879,34 +3999,26 @@ export function createCollaborationUseCases(
         const asOfDate = input?.asOfDate ?? context.asOfDate;
         const dueSoonEnd = addDaysToIsoDate(asOfDate, 7);
         const week = completionWeek(asOfDate, context.timezone);
-        const { entries, visibleProjects } = await collectMyTaskEntriesInTx(
-          repos,
-          actor,
-          workspaceId,
-        );
+        const {
+          entries,
+          delegatedEntries,
+          readableTasksByProject,
+          readableTaskTitleById,
+          visibleProjects,
+        } = await collectHomeTaskSummaryInTx(repos, actor, workspaceId);
         const statusCategoryById = new Map<StatusId, StatusCategory>();
-        const projectIdsWithStatus = Array.from(
-          new Set(
-            entries
-              .filter((entry) => entry.task.statusId !== null)
-              .map((entry) => entry.project.id),
-          ),
-        );
-        for (const projectId of projectIdsWithStatus) {
-          const statuses = await repos.statuses.listByProject(projectId);
+        for (const { project } of visibleProjects) {
+          const statuses = await repos.statuses.listByProject(project.id);
           for (const status of statuses) {
             statusCategoryById.set(status.id, status.category);
           }
         }
-        const openEntries = entries.filter(
-          (entry) =>
-            !isTaskCompleted(
-              entry.task,
-              entry.task.statusId
-                ? (statusCategoryById.get(entry.task.statusId) ?? null)
-                : null,
-            ),
-        );
+        const taskDone = (task: TaskRecord) =>
+          isTaskCompleted(
+            task,
+            task.statusId ? (statusCategoryById.get(task.statusId) ?? null) : null,
+          );
+        const openEntries = entries.filter((entry) => !taskDone(entry.task));
         const dueSoonEntries = openEntries.filter(
           (entry) =>
             entry.task.dueOn !== null &&
@@ -3915,6 +4027,34 @@ export function createCollaborationUseCases(
         );
         const overdueEntries = openEntries.filter(
           (entry) => entry.task.dueOn !== null && entry.task.dueOn < asOfDate,
+        );
+        const openDelegatedEntries = delegatedEntries.filter(
+          (entry) => !taskDone(entry.task),
+        );
+        const projectProgress: HomeProjectProgressDto[] = visibleProjects.map(
+          ({ project }) => {
+            const pTasks = readableTasksByProject.get(project.id) ?? [];
+            const totalTasks = pTasks.length;
+            let completedTasks = 0;
+            let overdueTasks = 0;
+            for (const task of pTasks) {
+              if (taskDone(task)) {
+                completedTasks += 1;
+              } else if (task.dueOn !== null && task.dueOn < asOfDate) {
+                overdueTasks += 1;
+              }
+            }
+            return {
+              projectId: project.id,
+              totalTasks,
+              completedTasks,
+              overdueTasks,
+              completionPercent:
+                totalTasks > 0
+                  ? Math.round((completedTasks / totalTasks) * 100)
+                  : 0,
+            };
+          },
         );
 
         const wsAdmin = context.membershipRole === "admin";
@@ -3942,6 +4082,71 @@ export function createCollaborationUseCases(
         );
 
         const unreadInboxCount = await scanVisibleInbox(repos, actor, workspaceId, "unread");
+
+        // UX-210: Today's agenda combines due workflow approvals, starting tasks, and due tasks for asOfDate.
+        const todayAgenda: HomeAgendaItemDto[] = [];
+        for (const apr of pendingForMe) {
+          if (apr.dueAtMs == null) {
+            continue;
+          }
+          const dueDate = formatDateInTimezone(new Date(apr.dueAtMs), context.timezone);
+          if (dueDate !== asOfDate) {
+            continue;
+          }
+          const info = readableTaskTitleById.get(apr.taskId);
+          if (!info) {
+            continue;
+          }
+          todayAgenda.push({
+            kind: "approval_due",
+            id: `apr:${apr.id}`,
+            taskId: apr.taskId,
+            projectId: info.projectId,
+            title: info.title,
+            date: asOfDate,
+            dueAt: new Date(apr.dueAtMs).toISOString(),
+            approvalId: apr.id,
+          });
+        }
+        for (const { task, project } of openEntries) {
+          if (task.startOn === asOfDate) {
+            todayAgenda.push({
+              kind: "task_start",
+              id: `start:${task.id}`,
+              taskId: task.id,
+              projectId: project.id,
+              title: task.title,
+              date: asOfDate,
+            });
+          }
+          if (task.dueOn === asOfDate) {
+            todayAgenda.push({
+              kind: "task_due",
+              id: `due:${task.id}`,
+              taskId: task.id,
+              projectId: project.id,
+              title: task.title,
+              date: asOfDate,
+            });
+          }
+        }
+        const agendaRank: Record<HomeAgendaItemDto["kind"], number> = {
+          approval_due: 0,
+          task_start: 1,
+          task_due: 2,
+        };
+        todayAgenda.sort((a, b) => {
+          const r = agendaRank[a.kind] - agendaRank[b.kind];
+          if (r !== 0) return r;
+          if (a.kind === "approval_due" && b.kind === "approval_due") {
+            const da = a.dueAt ?? "";
+            const db = b.dueAt ?? "";
+            if (da !== db) return da < db ? -1 : 1;
+          }
+          if (a.title !== b.title) return a.title < b.title ? -1 : 1;
+          return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+        });
+
         const recentProjects = await buildVisibleProjectDtosInTx(
           repos,
           visibleProjects
@@ -3976,6 +4181,14 @@ export function createCollaborationUseCases(
               workspaceId,
               overdueEntries,
             ),
+            todayAgenda,
+            myDelegatedTasks: await hydrateTaskDtosInTx(
+              repos,
+              workspaceId,
+              openDelegatedEntries.slice(0, 20),
+            ),
+            myDelegatedCount: openDelegatedEntries.length,
+            projectProgress,
             pendingApprovalsForMe: await toApprovalDtos(repos, pendingForMe),
             myRequestedApprovals: await toApprovalDtos(repos, readableRequested),
             unreadInboxCount,

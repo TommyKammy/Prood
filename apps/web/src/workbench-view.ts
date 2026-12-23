@@ -293,6 +293,7 @@ export function renderWorkbenchView(options: WorkbenchViewOptions): HTMLElement 
     ...(options.favoriteProjectIds ? { favoriteProjectIds: options.favoriteProjectIds } : {}),
     ...(options.onCreateTask ? { onCreateTask: options.onCreateTask } : {}),
     ...(options.onAddMyTask ? { onAddMyTask: options.onAddMyTask } : {}),
+    ...(options.hasUnsavedTask ? { hasUnsavedTask: options.hasUnsavedTask } : {}),
     onEditMyTask: (project, task, change) => {
       if (options.hasUnsavedTask?.(task.id)) {
         return Promise.resolve({ ok: false, status: 0, code: "UNSAVED", messageKey: "taskPane.unsavedBlocked" });

@@ -1,6 +1,7 @@
 import { calendar, planner } from "./planner.js";
 import { personalIds, personalList } from "./personal.js";
 import type {
+  BulkTaskEditResponse,
   MyTasksResponse,
   PersonalTaskPriority,
   PersonalTaskPriorityResponse,
@@ -9,12 +10,16 @@ import type {
   TaskResponse,
 } from "@prood/contracts";
 import {
+  addDaysToIsoDate,
   canWriteProjectTasks,
   completionWeek,
+  getTaskDueWeekBounds,
   isTaskCompleted,
   matchesTaskDueFilter,
+  MAX_BULK_TASK_IDS,
   TASK_DUE_QUICK_FILTERS,
   type TaskDueFilter,
+  type TaskPublicId,
 } from "@prood/domain";
 import type { WorkbenchViewOptions } from "./index.js";
 import { compareNullableDate, el, request, type ApiResult } from "./shared.js";
@@ -33,6 +38,7 @@ export interface MyTaskActions {
   onEditMyTask?: (
     project: ProjectDto, task: TaskDto, change: Edit | "toggle",
   ) => Promise<ApiResult<TaskResponse>>;
+  hasUnsavedTask?: (taskId: TaskPublicId) => boolean;
 }
 
 type Group = "personal" | "calendar" | "due" | "project" | "none";
@@ -100,6 +106,11 @@ export class MyTasksList {
   private readonly sectionDrafts = new Map<string, string>();
   private asOfDate = "";
   private dragged?: string;
+  private rescheduling = false;
+  private rescheduleAsOfDate = "";
+  private rescheduleDate = "";
+  private rescheduleStatus = "";
+  private rescheduleError = "";
   private draft: {
     task: TaskDto;
     form: HTMLFormElement;
@@ -294,9 +305,105 @@ export class MyTasksList {
     if (!focusDue) title.select();
   }
 
+  private nextMonday(asOfDate: string): string {
+    const [y, m, d] = asOfDate.split("-").map(Number);
+    if (!y || !m || !d) return addDaysToIsoDate(asOfDate, 7);
+    const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+    const delta = dow === 0 ? 1 : 8 - dow;
+    return addDaysToIsoDate(asOfDate, delta);
+  }
+
+  private async rescheduleOverdue(
+    opts: WorkbenchViewOptions,
+    targetDueOn: string,
+    openOverdue: TaskDto[],
+    writableOverdue: TaskDto[],
+  ): Promise<void> {
+    if (this.rescheduling || !targetDueOn || targetDueOn < this.asOfDate) return;
+    const { t } = opts;
+    const eligible = writableOverdue.filter(
+      task =>
+        (!task.startOn || task.startOn <= targetDueOn) &&
+        !opts.hasUnsavedTask?.(task.id),
+    );
+    const skipped = openOverdue.length - eligible.length;
+    if (eligible.length === 0) {
+      this.rescheduleError = "";
+      this.rescheduleStatus = t(prefix + "rescheduleNoneEligible");
+      this.redraw();
+      return;
+    }
+
+    const byProject = new Map<string, TaskDto[]>();
+    for (const task of eligible) {
+      const list = byProject.get(task.effectiveProjectId) ?? [];
+      list.push(task);
+      byProject.set(task.effectiveProjectId, list);
+    }
+
+    this.rescheduling = true;
+    this.rescheduleError = "";
+    this.rescheduleStatus = "";
+    this.redraw();
+
+    let updated = 0;
+    let failed = 0;
+    try {
+      for (const [projectId, projectTasks] of byProject.entries()) {
+        for (let i = 0; i < projectTasks.length; i += MAX_BULK_TASK_IDS) {
+          const chunk = projectTasks.slice(i, i + MAX_BULK_TASK_IDS);
+          const expectedVersions: Record<string, number> = {};
+          for (const task of chunk) {
+            expectedVersions[task.id] = task.version;
+          }
+          const res = await request<BulkTaskEditResponse>(
+            `/api/v1/projects/${encodeURIComponent(projectId)}/tasks/bulk`,
+            "POST",
+            {
+              action: "shiftSchedule",
+              taskIds: chunk.map(task => task.id),
+              scheduleShift: { dueOn: targetDueOn, expectedVersions },
+            },
+          );
+          if (this.destroyed) return;
+          if (res.ok) {
+            updated += res.data.affectedCount;
+          } else {
+            failed += chunk.length;
+          }
+        }
+      }
+      if (!this.destroyed) {
+        await this.reload();
+      }
+    } finally {
+      this.rescheduling = false;
+    }
+    if (this.destroyed) return;
+
+    if (failed > 0) {
+      this.rescheduleError = t(prefix + "reschedulePartial", {
+        updated,
+        failed,
+        skipped,
+      });
+    } else {
+      this.rescheduleStatus = t(prefix + "rescheduleSuccess", {
+        updated,
+        date: targetDueOn,
+        skipped,
+      });
+    }
+    this.redraw();
+  }
+
   render(opts: WorkbenchViewOptions, data: MyTasksResponse): HTMLElement[] {
     const { t } = opts;
     this.asOfDate = data.asOfDate;
+    if (this.rescheduleAsOfDate !== data.asOfDate) {
+      this.rescheduleAsOfDate = data.asOfDate;
+      this.rescheduleDate = data.asOfDate;
+    }
     if (opts.myTasksState) {
       const { due, completion, group, sort } = opts.myTasksState;
       this.due = due;
@@ -311,7 +418,7 @@ export class MyTasksList {
     const priority = (task: TaskDto): Priority => data.priorities?.[task.id] ?? "";
     const missing = this.draft && !data.tasks.some(task => task.id === this.draft?.task.id);
     if (missing && !this.hasChanges()) this.draft = null;
-    const busy = this.saving || !!this.draft;
+    const busy = this.saving || this.rescheduling || !!this.draft;
     const apply = () => {
       this.error = "";
       const next = { due: this.due, completion: this.completion, group: this.group, sort: this.sort };
@@ -356,12 +463,14 @@ export class MyTasksList {
     });
     const groups = new Map<string, TaskDto[]>();
     if (this.group === "personal") for (const id of plan.labels.keys()) groups.set(id, []);
-    const order = ["overdue", "today", "upcoming", "noDue"];
+    const thisWeekEnd = getTaskDueWeekBounds(data.asOfDate, "this_week").end;
+    const order = ["overdue", "today", "thisWeek", "later", "noDue"];
     for (const task of tasks) {
       const key = this.group === "personal" ? plan.placement.get(task.id) ?? "unassigned"
         : this.group === "calendar" ? "all" : this.group === "project" ? task.effectiveProjectId : this.group === "none" ? "all"
         : !task.dueOn ? "noDue" : task.dueOn < data.asOfDate ? "overdue"
-        : task.dueOn === data.asOfDate ? "today" : "upcoming";
+        : task.dueOn === data.asOfDate ? "today"
+        : task.dueOn <= thisWeekEnd ? "thisWeek" : "later";
       const group = groups.get(key) ?? [];
       group.push(task);
       groups.set(key, group);
@@ -434,6 +543,8 @@ export class MyTasksList {
     // Keep the local form for copying, with no way to submit it against a stale row.
     if (missing && this.draft) nodes.push(this.detachedDraft(t));
     if (this.error) nodes.push(el("p", { cls: "prood-auth-feedback", attrs: { role: "alert" }, text: this.error }));
+    if (this.rescheduleError) nodes.push(el("p", { cls: "prood-auth-feedback", attrs: { role: "alert", "data-my-reschedule-error": true }, text: this.rescheduleError }));
+    if (this.rescheduleStatus) nodes.push(el("p", { cls: "prood-notice", attrs: { role: "status", "data-my-reschedule-status": true }, text: this.rescheduleStatus }));
     const count = el("span", { cls: "prood-count", text: t(prefix + (tasks.length === 1 ? "one" : "count"), { count: tasks.length }),
       attrs: { "data-my-count": tasks.length, "aria-live": "polite" } });
     if (this.group === "calendar") nodes.push(el("div", { cls: "prood-my-count-tools" }, count, saveView));
@@ -484,8 +595,85 @@ export class MyTasksList {
       const project = group[0] && projectFor(group[0]);
       const heading = this.group === "project" && project ? projectName(project)
         : el("span", { text: this.group === "personal" ? plan.labels.get(key) : this.group === "project" ? t("quick.project") : t(prefix + key) });
+      const openOverdue = key === "overdue" && this.completion !== "completed" && this.completion !== "completedWeek"
+        ? group.filter(task => !done(task, projectFor(task)))
+        : [];
+      const writableOverdue = openOverdue.filter(task => editable(projectFor(task)));
+      const rescheduleBar = writableOverdue.length > 0
+        ? (() => {
+            const dateInput = el("input", {
+              type: "date",
+              cls: "prood-input prood-my-reschedule-date",
+              disabled: busy || this.rescheduling,
+              attrs: {
+                "data-my-reschedule-date": true,
+                min: data.asOfDate,
+                "aria-label": t(prefix + "rescheduleLabel"),
+              },
+            }) as HTMLInputElement;
+            dateInput.value = this.rescheduleDate;
+            const applyBtn = el("button", {
+              type: "button",
+              cls: "prood-btn-secondary prood-btn-compact",
+              disabled: busy || this.rescheduling || !dateInput.value || dateInput.value < data.asOfDate,
+              text: t(prefix + "rescheduleApply"),
+              attrs: { "data-my-reschedule-apply": true },
+              on: {
+                click: () => {
+                  if (!dateInput.value || dateInput.value < data.asOfDate) return;
+                  void this.rescheduleOverdue(opts, dateInput.value, openOverdue, writableOverdue);
+                },
+              },
+            }) as HTMLButtonElement;
+            const syncApplyDisabled = () => {
+              this.rescheduleDate = dateInput.value;
+              applyBtn.disabled = busy || this.rescheduling || !dateInput.value || dateInput.value < data.asOfDate;
+            };
+            dateInput.addEventListener("input", syncApplyDisabled);
+            dateInput.addEventListener("change", syncApplyDisabled);
+            const trigger = (targetDate: string) => {
+              void this.rescheduleOverdue(opts, targetDate, openOverdue, writableOverdue);
+            };
+            return el("div", {
+              cls: "prood-my-reschedule-bar",
+              attrs: { "data-my-overdue-reschedule": true, role: "group", "aria-label": t(prefix + "rescheduleLabel") },
+            },
+              el("span", { cls: "prood-my-reschedule-label", text: t(prefix + "rescheduleLabel") }),
+              el("button", {
+                type: "button",
+                cls: "prood-btn-secondary prood-btn-compact",
+                disabled: busy || this.rescheduling,
+                text: t(prefix + "rescheduleToday"),
+                attrs: { "data-my-reschedule-preset": "today" },
+                on: { click: () => trigger(data.asOfDate) },
+              }),
+              el("button", {
+                type: "button",
+                cls: "prood-btn-secondary prood-btn-compact",
+                disabled: busy || this.rescheduling,
+                text: t(prefix + "rescheduleTomorrow"),
+                attrs: { "data-my-reschedule-preset": "tomorrow" },
+                on: { click: () => trigger(addDaysToIsoDate(data.asOfDate, 1)) },
+              }),
+              el("button", {
+                type: "button",
+                cls: "prood-btn-secondary prood-btn-compact",
+                disabled: busy || this.rescheduling,
+                text: t(prefix + "rescheduleNextWeek"),
+                attrs: { "data-my-reschedule-preset": "nextWeek" },
+                on: { click: () => trigger(this.nextMonday(data.asOfDate)) },
+              }),
+              dateInput,
+              applyBtn,
+            );
+          })()
+        : null;
       nodes.push(el("section", { cls: "prood-my-group", attrs: { "data-my-group": key } },
-        this.group !== "none" && el("h2", {}, heading, el("span", { cls: "prood-count", text: String(group.length) })),
+        this.group !== "none" && (rescheduleBar
+          ? el("div", { cls: "prood-my-group-head" },
+              el("h2", {}, heading, el("span", { cls: "prood-count", text: String(group.length) })),
+              rescheduleBar)
+          : el("h2", {}, heading, el("span", { cls: "prood-count", text: String(group.length) }))),
         ...group.map((task, index) => {
           const row = this.row(opts, task, projectFor(task), priority(task), editable(projectFor(task)), busy);
           const completedOn = week?.date(task.completedAt);
