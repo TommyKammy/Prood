@@ -45,6 +45,8 @@ import {
   type NoteId,
   type NoteRevisionId,
   type ProjectId,
+  type ProjectMessageId,
+  type ProjectMessageReplyId,
   type ReactionEmoji,
   type TaskApprovalId,
   type TaskCommentId,
@@ -119,6 +121,8 @@ function toInboxItemRecord(
     taskId: (row.task_id as TaskPublicId | null) ?? null,
     commentId: (row.comment_id as TaskCommentId | null) ?? null,
     approvalId: (row.approval_id as TaskApprovalId | null) ?? null,
+    messageId: (row.message_id as ProjectMessageId | null) ?? null,
+    replyId: (row.reply_id as ProjectMessageReplyId | null) ?? null,
     title: row.title,
     bodyPreview: row.body_preview,
     readAt: row.read_at ?? null,
@@ -1570,6 +1574,8 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
               task_id: input.taskId,
               comment_id: input.commentId,
               approval_id: input.approvalId,
+              message_id: input.messageId ?? null,
+              reply_id: input.replyId ?? null,
               title: input.title,
               body_preview: input.bodyPreview,
               read_at: null,
@@ -1604,6 +1610,8 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
               task_id: input.taskId,
               comment_id: input.commentId,
               approval_id: input.approvalId,
+              message_id: input.messageId ?? null,
+              reply_id: input.replyId ?? null,
               title: input.title,
               body_preview: input.bodyPreview,
               read_at: null,
@@ -1803,6 +1811,80 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
             .updateTable("inbox_items")
             .set({ body_preview: bodyPreview })
             .where("comment_id", "=", commentId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(result.numUpdatedRows ?? 0);
+    },
+
+    async clearBodyPreviewByMessageId(
+      messageId: ProjectMessageId,
+    ): Promise<number> {
+      const result = await runQuery(
+        () =>
+          executor
+            .updateTable("inbox_items")
+            .set({ body_preview: "" })
+            .where("message_id", "=", messageId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(result.numUpdatedRows ?? 0);
+    },
+
+    async updateBodyPreviewByMessageId(
+      messageId: ProjectMessageId,
+      bodyPreview: string,
+    ): Promise<number> {
+      const result = await runQuery(
+        () =>
+          executor
+            .updateTable("inbox_items")
+            .set({ body_preview: bodyPreview })
+            .where("message_id", "=", messageId)
+            .where("reply_id", "is", null)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(result.numUpdatedRows ?? 0);
+    },
+
+    async clearBodyPreviewByReplyId(
+      replyId: ProjectMessageReplyId,
+    ): Promise<number> {
+      return inboxItems.updateBodyPreviewByReplyId(replyId, "");
+    },
+
+    async updateBodyPreviewByReplyId(
+      replyId: ProjectMessageReplyId,
+      bodyPreview: string,
+    ): Promise<number> {
+      const result = await runQuery(
+        () =>
+          executor
+            .updateTable("inbox_items")
+            .set({ body_preview: bodyPreview })
+            .where("reply_id", "=", replyId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(result.numUpdatedRows ?? 0);
+    },
+
+    async updateTitleByMessageId(
+      messageId: ProjectMessageId,
+      title: string,
+    ): Promise<number> {
+      const result = await runQuery(
+        () =>
+          executor
+            .updateTable("inbox_items")
+            .set({ title })
+            .where("message_id", "=", messageId)
             .executeTakeFirst(),
         mapError,
         assertActive,

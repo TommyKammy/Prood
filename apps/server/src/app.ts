@@ -73,6 +73,7 @@ import {
   registerDevFlowRoutes,
   registerGithubWebhookReceiverRoute,
 } from "./routes/dev-flow.js";
+import { registerMessageRoutes } from "./routes/messages.js";
 import { registerNoteRoutes } from "./routes/notes.js";
 import { registerNotificationRoutes } from "./routes/notifications.js";
 import { registerPortfolioRoutes } from "./routes/portfolios.js";
@@ -919,16 +920,25 @@ export function createApp(deps: AppDeps): Hono {
       ),
     });
 
+    const reactionsRateLimit = createRouteRateLimiter(
+      "reactions",
+      resolvedRateLimitOpts,
+    );
+
     registerCollaborationRoutes(api, {
       timelineHistory: deps.timelineHistory,
       workUseCases,
       workflowApprovalUseCases,
       requireSessionWithCore,
       resolveActorOrRespond,
-      reactionsRateLimit: createRouteRateLimiter(
-        "reactions",
-        resolvedRateLimitOpts,
-      ),
+      reactionsRateLimit,
+    });
+
+    registerMessageRoutes(api, {
+      workUseCases,
+      requireSessionWithCore,
+      resolveActorOrRespond,
+      reactionsRateLimit,
     });
 
     registerUiPreferencesRoutes(api, {

@@ -634,6 +634,14 @@ export function createShellRealtimeController(
         dispatchAutomationRefresh();
         dispatchPortfoliosRefresh();
         dispatchDevFlowRefresh();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new (window.CustomEvent ?? CustomEvent)(
+            "prood:project-messages-refresh",
+            { detail: {} },
+          ),
+        );
+      }
       }
     },
     onChange: (ev) => {
@@ -662,6 +670,30 @@ export function createShellRealtimeController(
         ev.eventType.startsWith("project_template.")
       ) {
         dispatchTemplatesRefresh();
+        return;
+      }
+      if (ev.eventType.startsWith("project.message.")) {
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(
+            new (window.CustomEvent ?? CustomEvent)(
+              "prood:project-messages-refresh",
+              {
+                detail: {
+                  projectId: ev.projectId ?? null,
+                  messageId: ev.messageId ?? null,
+                },
+              },
+            ),
+          );
+        }
+        if (
+          ev.eventType === "project.message.updated" ||
+          ev.eventType === "project.message.deleted" ||
+          ev.eventType === "project.message.reply.updated" ||
+          ev.eventType === "project.message.reply.deleted"
+        ) {
+          dispatchWorkbenchRefresh();
+        }
         return;
       }
       if (
@@ -774,6 +806,14 @@ export function createShellRealtimeController(
       dispatchAutomationRefresh();
       dispatchPortfoliosRefresh();
       dispatchDevFlowRefresh();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new (window.CustomEvent ?? CustomEvent)(
+            "prood:project-messages-refresh",
+            { detail: {} },
+          ),
+        );
+      }
       if (typeof document !== "undefined") {
         const EventCtor = document.defaultView?.Event ?? Event;
         document.dispatchEvent(new EventCtor("prood:admin-refresh"));

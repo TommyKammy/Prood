@@ -50,6 +50,8 @@ export const PUBLIC_ENTITY_PREFIXES = [
   "ghw",
   "ghd",
   "ghl",
+  "msg",
+  "mry",
 ] as const;
 
 export type PublicEntityPrefix = (typeof PUBLIC_ENTITY_PREFIXES)[number];
@@ -79,6 +81,8 @@ export type TaskDependencyId = EntityId<"dep">;
 export type TaskCommentId = EntityId<"cmt">;
 export type TaskApprovalId = EntityId<"apr">;
 export type InboxItemId = EntityId<"ibx">;
+export type ProjectMessageId = EntityId<"msg">;
+export type ProjectMessageReplyId = EntityId<"mry">;
 export type ProjectViewTabId = EntityId<"vtb">;
 export type ApprovalOperationId = EntityId<"opr">;
 export type TaskApprovalAnswerId = EntityId<"aan">;

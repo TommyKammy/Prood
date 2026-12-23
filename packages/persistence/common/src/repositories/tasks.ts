@@ -1675,6 +1675,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
     async findProjectIdsByWorkspacesAndPrefix(
       workspaceIds: readonly WorkspaceId[],
       prefix: string,
+      options?: { includeArchived?: boolean },
     ): Promise<Array<{ workspaceId: WorkspaceId; projectId: ProjectId }>> {
       const uniqueWorkspaceIds = Array.from(new Set(workspaceIds));
       if (uniqueWorkspaceIds.length === 0) {
@@ -1704,8 +1705,10 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
                 "issue_key_namespaces.project_id",
               ])
               .where("issue_key_prefixes.workspace_id", "in", chunk)
-              .where("issue_key_prefixes.prefix", "=", prefix)
-              .where("projects.archived_at", "is", null);
+              .where("issue_key_prefixes.prefix", "=", prefix);
+            if (!options?.includeArchived) {
+              query = query.where("projects.archived_at", "is", null);
+            }
             if (hasLifecycle) {
               query = query.where("projects.deleted_at", "is", null);
             }

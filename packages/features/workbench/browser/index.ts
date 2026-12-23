@@ -10,6 +10,7 @@ import {
   type InboxItemKind,
   type LocaleCode,
   type ProjectId,
+  type ProjectMessageId,
   type TaskPublicId,
   type UserId,
   type WorkspaceId,
@@ -71,6 +72,10 @@ export interface WorkbenchViewOptions extends MyTaskActions {
   locale: LocaleCode;
   t: (key: string, params?: Record<string, string | number>) => string;
   onOpenTask: (taskId: TaskPublicId) => void;
+  onOpenMessage?: (
+    projectId: ProjectId,
+    messageId: ProjectMessageId,
+  ) => boolean | Promise<boolean> | void;
   onNavigate?: (view: WorkbenchNavigateTarget, filter?: "today" | "overdue" | "unread" | "approvals" | "completedWeek") => void;
   inboxFilter?: InboxFilter;
   onInboxFilterChange?: (filter: InboxFilter) => void;
@@ -132,6 +137,7 @@ const INBOX_KIND_KEYS: Record<InboxItemDto["kind"], string> = {
   task_completed: "workbench.inbox.kind.taskCompleted",
   status_changed: "workbench.inbox.kind.statusChanged",
   due_soon: "workbench.inbox.kind.dueSoon",
+  project_message: "workbench.inbox.kind.project_message",
 };
 
 function formatDateTime(locale: LocaleCode, value: string): string {
@@ -1703,6 +1709,7 @@ class WorkbenchController implements WorkbenchViewController {
       task_completed: preset === "all",
       status_changed: preset === "all",
       due_soon: preset !== "directed_only",
+      project_message: preset === "all",
     };
     void this.saveInboxInAppKinds(base);
   }
@@ -3156,9 +3163,15 @@ class WorkbenchController implements WorkbenchViewController {
           attrs: { "data-inbox-follow": item.id }, disabled: this.busy,
           on: { click: () => this.opts.onFollowUp?.(item) },
         }),
-        (item.taskId || item.kind === "approval_requested") && el("button", {
+        (item.taskId || (item.projectId && item.messageId) || item.kind === "approval_requested") && el("button", {
           cls: "prood-btn-secondary prood-btn-compact",
-          text: t(item.taskId ? "workbench.inbox.openTask" : "workbench.inbox.openApprovals"),
+          text: t(
+            item.taskId
+              ? "workbench.inbox.openTask"
+              : item.projectId && item.messageId
+                ? "workbench.inbox.openMessage"
+                : "workbench.inbox.openApprovals",
+          ),
           attrs: { "data-inbox-open": item.id },
           disabled: this.busy,
           on: { click: () => void this.openInboxItem(item) },
@@ -3261,7 +3274,12 @@ class WorkbenchController implements WorkbenchViewController {
   }
 
   private async openInboxItem(item: InboxItemDto): Promise<void> {
-    if (this.busy || (!item.taskId && item.kind !== "approval_requested")) return;
+    if (
+      this.busy ||
+      (!item.taskId && !(item.projectId && item.messageId) && item.kind !== "approval_requested")
+    ) {
+      return;
+    }
     const workspaceId = this.opts.workspaceId;
     this.busy = true;
     this.error = "";
@@ -3280,8 +3298,21 @@ class WorkbenchController implements WorkbenchViewController {
     }
     this.busy = false;
     const taskId = detail.data.item.taskId;
+    const projectId = detail.data.item.projectId;
+    const messageId = detail.data.item.messageId;
     if (taskId) {
       this.opts.onOpenTask(taskId);
+    } else if (projectId && messageId && this.opts.onOpenMessage) {
+      const opened = await this.opts.onOpenMessage(projectId, messageId);
+      if (this.destroyed || this.opts.workspaceId !== workspaceId || this.data?.mode !== "inbox") return;
+      if (opened === false) {
+        // M9: Do not leave inbox buttons stuck disabled when TaskPane blocks navigation.
+        this.notice = this.opts.t("taskPane.unsavedBlocked");
+        this.render();
+        return;
+      }
+      this.render();
+      return;
     } else if (detail.data.item.kind === "approval_requested") {
       this.pendingFocus = { kind: "selector", selector: '[data-inbox-filter="approvals"]' };
       this.selectInboxFilter("approvals");

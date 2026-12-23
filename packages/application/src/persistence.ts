@@ -67,6 +67,8 @@ import type {
   ProjectHealthStatus,
   ProjectId,
   ProjectKind,
+  ProjectMessageId,
+  ProjectMessageReplyId,
   ProjectRole,
   ProjectTemplateId,
   ProjectViewKind,
@@ -776,6 +778,8 @@ export interface InboxItemRecord {
   taskId: TaskPublicId | null;
   commentId: TaskCommentId | null;
   approvalId: TaskApprovalId | null;
+  messageId?: ProjectMessageId | null;
+  replyId?: ProjectMessageReplyId | null;
   title: string;
   bodyPreview: string;
   readAt: string | null;
@@ -794,6 +798,8 @@ export interface CreateInboxItemInput {
   taskId: TaskPublicId | null;
   commentId: TaskCommentId | null;
   approvalId: TaskApprovalId | null;
+  messageId?: ProjectMessageId | null;
+  replyId?: ProjectMessageReplyId | null;
   title: string;
   bodyPreview: string;
   dedupeKey?: string | null;
@@ -1714,6 +1720,7 @@ export interface IssueKeyRepository {
   findProjectIdsByWorkspacesAndPrefix(
     workspaceIds: readonly WorkspaceId[],
     prefix: string,
+    options?: { includeArchived?: boolean },
   ): Promise<Array<{ workspaceId: WorkspaceId; projectId: ProjectId }>>;
   findTaskIdByWorkspaceKey(
     workspaceId: WorkspaceId,
@@ -2355,6 +2362,20 @@ export interface InboxItemRepository {
     commentId: TaskCommentId,
     bodyPreview: string,
   ): Promise<number>;
+  clearBodyPreviewByMessageId(messageId: ProjectMessageId): Promise<number>;
+  updateBodyPreviewByMessageId(
+    messageId: ProjectMessageId,
+    bodyPreview: string,
+  ): Promise<number>;
+  clearBodyPreviewByReplyId(replyId: ProjectMessageReplyId): Promise<number>;
+  updateBodyPreviewByReplyId(
+    replyId: ProjectMessageReplyId,
+    bodyPreview: string,
+  ): Promise<number>;
+  updateTitleByMessageId(
+    messageId: ProjectMessageId,
+    title: string,
+  ): Promise<number>;
 }
 
 export interface TaskFollowerRepository {
@@ -2433,6 +2454,193 @@ export interface TaskReactionRepository {
     userId: UserId;
     emoji: import("@prood/domain").ReactionEmoji;
   }): Promise<boolean>;
+}
+
+export interface ProjectMessageRecord {
+  id: ProjectMessageId;
+  workspaceId: WorkspaceId;
+  projectId: ProjectId;
+  authorUserId: UserId;
+  title: string;
+  body: string;
+  pinnedAt: string | null;
+  pinnedByUserId: UserId | null;
+  convertedTaskId: TaskPublicId | null;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt: string | null;
+}
+
+export interface ProjectMessageReplyRecord {
+  id: ProjectMessageReplyId;
+  messageId: ProjectMessageId;
+  workspaceId: WorkspaceId;
+  projectId: ProjectId;
+  authorUserId: UserId;
+  body: string;
+  convertedTaskId: TaskPublicId | null;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt: string | null;
+}
+
+export interface ProjectMessageReactionUserRow {
+  messageId: ProjectMessageId;
+  workspaceId: WorkspaceId;
+  userId: UserId;
+  displayName: string;
+  emoji: import("@prood/domain").ReactionEmoji;
+  createdAt: string;
+}
+
+export interface ProjectMessageReplyReactionUserRow {
+  replyId: ProjectMessageReplyId;
+  messageId: ProjectMessageId;
+  workspaceId: WorkspaceId;
+  userId: UserId;
+  displayName: string;
+  emoji: import("@prood/domain").ReactionEmoji;
+  createdAt: string;
+}
+
+export interface ProjectMessageListCursor {
+  isPinned: boolean;
+  pinnedAt: string | null;
+  createdAt: string;
+  id: ProjectMessageId;
+}
+
+export interface ProjectMessageReplyStatsRow {
+  messageId: ProjectMessageId;
+  replyCount: number;
+  lastReplyAt: string | null;
+}
+
+export interface ProjectMessageRepository {
+  create(input: {
+    id: ProjectMessageId;
+    workspaceId: WorkspaceId;
+    projectId: ProjectId;
+    authorUserId: UserId;
+    title: string;
+    body: string;
+    createdAt: string;
+  }): Promise<ProjectMessageRecord>;
+  findById(id: ProjectMessageId): Promise<ProjectMessageRecord | null>;
+  listByProject(input: {
+    projectId: ProjectId;
+    pinnedOnly?: boolean;
+    query?: string;
+    cursor?: ProjectMessageListCursor;
+    limit: number;
+  }): Promise<ProjectMessageRecord[]>;
+  update(input: {
+    id: ProjectMessageId;
+    expectedVersion: number;
+    title?: string;
+    body?: string;
+    updatedAt: string;
+  }): Promise<
+    | { ok: true; record: ProjectMessageRecord }
+    | { ok: false; reason: "NOT_FOUND" | "VERSION_CONFLICT"; currentVersion?: number }
+  >;
+  setPinned(input: {
+    id: ProjectMessageId;
+    expectedVersion: number;
+    pinnedAt: string | null;
+    pinnedByUserId: UserId | null;
+    updatedAt: string;
+  }): Promise<
+    | { ok: true; record: ProjectMessageRecord }
+    | { ok: false; reason: "NOT_FOUND" | "VERSION_CONFLICT"; currentVersion?: number }
+  >;
+  softDelete(input: {
+    id: ProjectMessageId;
+    expectedVersion: number;
+    deletedAt: string;
+  }): Promise<
+    | { ok: true; record: ProjectMessageRecord }
+    | { ok: false; reason: "NOT_FOUND" | "VERSION_CONFLICT"; currentVersion?: number }
+  >;
+  setConvertedTaskId(input: {
+    id: ProjectMessageId;
+    convertedTaskId: TaskPublicId;
+    expectedConvertedTaskId: TaskPublicId | null;
+    updatedAt: string;
+  }): Promise<ProjectMessageRecord | null>;
+
+  createReply(input: {
+    id: ProjectMessageReplyId;
+    messageId: ProjectMessageId;
+    workspaceId: WorkspaceId;
+    projectId: ProjectId;
+    authorUserId: UserId;
+    body: string;
+    createdAt: string;
+  }): Promise<ProjectMessageReplyRecord>;
+  findReplyById(id: ProjectMessageReplyId): Promise<ProjectMessageReplyRecord | null>;
+  listRepliesByMessage(messageId: ProjectMessageId): Promise<ProjectMessageReplyRecord[]>;
+  listReplyStatsByMessageIds(
+    messageIds: readonly ProjectMessageId[],
+  ): Promise<ProjectMessageReplyStatsRow[]>;
+  listParticipantUserIds(messageId: ProjectMessageId): Promise<UserId[]>;
+  updateReply(input: {
+    id: ProjectMessageReplyId;
+    expectedVersion: number;
+    body: string;
+    updatedAt: string;
+  }): Promise<
+    | { ok: true; record: ProjectMessageReplyRecord }
+    | { ok: false; reason: "NOT_FOUND" | "VERSION_CONFLICT"; currentVersion?: number }
+  >;
+  softDeleteReply(input: {
+    id: ProjectMessageReplyId;
+    expectedVersion: number;
+    deletedAt: string;
+  }): Promise<
+    | { ok: true; record: ProjectMessageReplyRecord }
+    | { ok: false; reason: "NOT_FOUND" | "VERSION_CONFLICT"; currentVersion?: number }
+  >;
+  setReplyConvertedTaskId(input: {
+    id: ProjectMessageReplyId;
+    convertedTaskId: TaskPublicId;
+    expectedConvertedTaskId: TaskPublicId | null;
+    updatedAt: string;
+  }): Promise<ProjectMessageReplyRecord | null>;
+
+  addMessageReaction(input: {
+    messageId: ProjectMessageId;
+    workspaceId: WorkspaceId;
+    userId: UserId;
+    emoji: import("@prood/domain").ReactionEmoji;
+    createdAt: string;
+  }): Promise<boolean>;
+  removeMessageReaction(input: {
+    messageId: ProjectMessageId;
+    userId: UserId;
+    emoji: import("@prood/domain").ReactionEmoji;
+  }): Promise<boolean>;
+  listMessageReactionsByMessageIds(
+    messageIds: readonly ProjectMessageId[],
+  ): Promise<ProjectMessageReactionUserRow[]>;
+  addReplyReaction(input: {
+    replyId: ProjectMessageReplyId;
+    messageId: ProjectMessageId;
+    workspaceId: WorkspaceId;
+    userId: UserId;
+    emoji: import("@prood/domain").ReactionEmoji;
+    createdAt: string;
+  }): Promise<boolean>;
+  removeReplyReaction(input: {
+    replyId: ProjectMessageReplyId;
+    userId: UserId;
+    emoji: import("@prood/domain").ReactionEmoji;
+  }): Promise<boolean>;
+  listReplyReactionsByMessageId(
+    messageId: ProjectMessageId,
+  ): Promise<ProjectMessageReplyReactionUserRow[]>;
 }
 
 export interface ApprovalPolicyRepository {
@@ -4308,6 +4516,7 @@ export interface TransactionRepositories {
   readonly inboxItems: InboxItemRepository;
   readonly taskFollowers: TaskFollowerRepository;
   readonly taskReactions: TaskReactionRepository;
+  readonly projectMessages: ProjectMessageRepository;
   readonly dashboard: DashboardRepository;
   readonly issueKeys: IssueKeyRepository;
   readonly outbox: OutboxRepository;

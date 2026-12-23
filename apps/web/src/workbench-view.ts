@@ -3,6 +3,7 @@ import type { InvestmentQueueResponse, ProjectDto } from "@prood/contracts";
 import type {
   LocaleCode,
   ProjectId,
+  ProjectMessageId,
   UserId,
   TaskPublicId,
   WorkspaceId,
@@ -30,6 +31,10 @@ export interface WorkbenchViewOptions {
   userId?: string | null;
   i18n: I18nInstance;
   onOpenTask: (taskId: TaskPublicId) => void;
+  onOpenMessage?: (
+    projectId: ProjectId,
+    messageId: ProjectMessageId,
+  ) => boolean | Promise<boolean> | void;
   onNavigate?: (view: WorkbenchNavigateTarget, filter?: "today" | "overdue" | "unread" | "approvals" | "completedWeek") => void;
   myTasksState?: MyTasksState;
   onMyTasksChange?: (state: MyTasksState) => void;
@@ -282,6 +287,7 @@ export function renderWorkbenchView(options: WorkbenchViewOptions): HTMLElement 
     t: (key: string, params?: Record<string, string | number>) =>
       options.i18n.t(key as MessageKey, params),
     onOpenTask: options.onOpenTask,
+    ...(options.onOpenMessage ? { onOpenMessage: options.onOpenMessage } : {}),
     ...(options.onNavigate ? { onNavigate: options.onNavigate } : {}),
     ...(options.myTasksState && { myTasksState: options.myTasksState }),
     ...(options.onMyTasksChange && { onMyTasksChange: options.onMyTasksChange }),

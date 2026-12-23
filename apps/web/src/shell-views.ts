@@ -11,6 +11,7 @@ export const SHELL_VIEWS = [
   "calendar",
   "dashboard",
   "notes",
+  "messages",
   "files",
   "automation",
   "dev-flow",

@@ -13,6 +13,7 @@ import {
 import { createNotificationUseCases } from "./work/notification-use-cases.js";
 import { createPortfolioUseCases } from "./work/portfolios-use-cases.js";
 import { createProfileUseCases } from "./work/profile-use-cases.js";
+import { createProjectMessagesUseCases } from "./work/project-messages-use-cases.js";
 import { createProjectUseCases } from "./work/projects-use-cases.js";
 import { createSectionUseCases } from "./work/sections-use-cases.js";
 import { createScheduleUseCases } from "./work/schedule-use-cases.js";
@@ -110,6 +111,7 @@ export function createWorkUseCases(deps: WorkUseCaseDeps) {
     ...createPortfolioUseCases(runtime),
     ...createOverviewUseCases(runtime),
     ...createPlanningUseCases(runtime, createTaskInTx),
+    ...createProjectMessagesUseCases(runtime, createTaskInTx),
     ...createProfileUseCases(runtime),
     ...createDevFlowUseCases(
       runtime,

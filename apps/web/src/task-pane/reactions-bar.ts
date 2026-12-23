@@ -252,12 +252,34 @@ export class TaskReactionsStore {
   }
 }
 
-export interface ReactionBarOptions {
-  store: TaskReactionsStore;
-  commentId?: TaskCommentId;
-  canWrite: () => boolean;
-  t: (key: MessageKey, params?: Record<string, string | number>) => string;
+export interface ReactionBarSource {
+  subscribe: (listener: () => void) => () => void;
+  getReactions: () => readonly TaskReactionSummaryDto[];
+  isBusy: () => boolean;
+  toggle: (emoji: ReactionEmoji) => Promise<boolean>;
+  shouldShowRetry?: () => boolean;
+  retry?: () => void;
+  dataAttrs?: Record<string, string>;
+  extraClass?: string;
 }
+
+export type ReactionBarOptions =
+  | {
+      store: TaskReactionsStore;
+      commentId?: TaskCommentId;
+      source?: undefined;
+      canWrite: () => boolean;
+      t: (key: MessageKey, params?: Record<string, string | number>) => string;
+      onPickerOpenChange?: (open: boolean) => void;
+    }
+  | {
+      source: ReactionBarSource;
+      store?: undefined;
+      commentId?: undefined;
+      canWrite: () => boolean;
+      t: (key: MessageKey, params?: Record<string, string | number>) => string;
+      onPickerOpenChange?: (open: boolean) => void;
+    };
 
 /**
  * Accessible reaction chips + 8-emoji picker popover.
@@ -266,6 +288,7 @@ export interface ReactionBarOptions {
  */
 export class ReactionBarView {
   readonly element: HTMLElement;
+  private readonly source: ReactionBarSource;
   private pickerOpen = false;
   private pickerEl: HTMLElement | null = null;
   private triggerEl: HTMLButtonElement | null = null;
@@ -276,16 +299,38 @@ export class ReactionBarView {
   private readonly onDocumentKeyDown: (ev: KeyboardEvent) => void;
 
   constructor(private readonly opts: ReactionBarOptions) {
+    this.source = opts.source ?? {
+      subscribe: (listener) => opts.store.subscribe(listener),
+      getReactions: () =>
+        opts.commentId
+          ? opts.store.getCommentReactions(opts.commentId)
+          : opts.store.getTaskReactions(),
+      isBusy: () => opts.store.isBusy(opts.commentId),
+      toggle: (emoji) =>
+        opts.commentId
+          ? opts.store.toggleCommentReaction(opts.commentId, emoji)
+          : opts.store.toggleTaskReaction(emoji),
+      shouldShowRetry: () =>
+        !opts.commentId && opts.store.hasError() && !opts.store.isLoaded(),
+      retry: () => {
+        void opts.store.load();
+      },
+      dataAttrs: opts.commentId
+        ? { "data-comment-reactions": opts.commentId }
+        : { "data-task-reactions": "true" },
+      extraClass: opts.commentId
+        ? "prood-reactions-bar-comment"
+        : "prood-reactions-bar-task",
+    };
+
     this.element = el("div", {
-      cls: opts.commentId
-        ? "prood-reactions-bar prood-reactions-bar-comment"
-        : "prood-reactions-bar prood-reactions-bar-task",
+      cls: this.source.extraClass
+        ? `prood-reactions-bar ${this.source.extraClass}`
+        : "prood-reactions-bar",
       attrs: {
         role: "group",
         "aria-label": opts.t("reactions.label"),
-        ...(opts.commentId
-          ? { "data-comment-reactions": opts.commentId }
-          : { "data-task-reactions": "true" }),
+        ...(this.source.dataAttrs ?? {}),
       },
     });
 
@@ -314,7 +359,7 @@ export class ReactionBarView {
       }
     };
 
-    this.unsubscribe = opts.store.subscribe(() => this.render());
+    this.unsubscribe = this.source.subscribe(() => this.render());
     this.render();
   }
 
@@ -333,27 +378,31 @@ export class ReactionBarView {
   }
 
   private closePickerOnly(): void {
+    const wasOpen = this.pickerOpen;
     this.pickerOpen = false;
     this.setGlobalListeners(false);
     this.pickerEl?.remove();
     this.pickerEl = null;
     this.triggerEl?.setAttribute("aria-expanded", "false");
+    if (wasOpen) {
+      this.opts.onPickerOpenChange?.(false);
+    }
+  }
+
+  isPickerOpen(): boolean {
+    return this.pickerOpen;
   }
 
   private async toggleEmoji(emoji: ReactionEmoji, focusSelector: string): Promise<void> {
     this.pendingFocusSelector = focusSelector;
     this.closePickerOnly();
-    await (this.opts.commentId
-      ? this.opts.store.toggleCommentReaction(this.opts.commentId, emoji)
-      : this.opts.store.toggleTaskReaction(emoji));
+    await this.source.toggle(emoji);
   }
 
   render(): void {
     const canWrite = this.opts.canWrite();
-    const busy = this.opts.store.isBusy(this.opts.commentId);
-    const items = this.opts.commentId
-      ? this.opts.store.getCommentReactions(this.opts.commentId)
-      : this.opts.store.getTaskReactions();
+    const busy = this.source.isBusy();
+    const items = this.source.getReactions();
 
     const nodes: Node[] = [];
 
@@ -430,6 +479,7 @@ export class ReactionBarView {
               this.pickerEl
                 ?.querySelector<HTMLButtonElement>("[data-reaction-pick]")
                 ?.focus();
+              this.opts.onPickerOpenChange?.(true);
             }
           },
         },
@@ -482,18 +532,24 @@ export class ReactionBarView {
       }
       nodes.push(wrap);
     } else {
+      const wasOpen = this.pickerOpen;
+      this.pickerOpen = false;
       this.triggerEl = null;
       this.pickerEl = null;
       this.setGlobalListeners(false);
+      if (wasOpen) {
+        this.opts.onPickerOpenChange?.(false);
+      }
     }
 
-    if (!this.opts.commentId && this.opts.store.hasError() && !this.opts.store.isLoaded()) {
+    if (this.source.shouldShowRetry?.() && this.source.retry) {
+      const retryFn = this.source.retry;
       const retry = el("button", {
         type: "button",
         cls: "prood-btn-secondary prood-btn-compact",
         text: this.opts.t("reactions.retry"),
         attrs: { "data-reaction-retry": "true" },
-        on: { click: () => void this.opts.store.load() },
+        on: { click: () => retryFn() },
       });
       nodes.push(retry);
     }
@@ -513,6 +569,7 @@ export class ReactionBarView {
   destroy(): void {
     this.unsubscribe?.();
     this.unsubscribe = null;
+    this.pickerOpen = false;
     this.setGlobalListeners(false);
     this.pickerEl = null;
     this.triggerEl = null;

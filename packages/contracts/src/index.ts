@@ -81,6 +81,7 @@ export * from "./audit.js";
 export * from "./collaboration.js";
 export * from "./dashboard.js";
 export * from "./dev-flow.js";
+export * from "./messages.js";
 export * from "./notifications.js";
 export * from "./rules.js";
 export * from "./schedules.js";
@@ -1159,7 +1160,15 @@ export type RealtimeChangeKind =
   | "task.triage.decided"
   | "project.github_webhook.updated"
   | "project.github_webhook.deleted"
-  | "github.webhook.processed";
+  | "github.webhook.processed"
+  | "project.message.created"
+  | "project.message.updated"
+  | "project.message.deleted"
+  | "project.message.reply.created"
+  | "project.message.reply.updated"
+  | "project.message.reply.deleted"
+  | "project.message.reaction.added"
+  | "project.message.reaction.removed";
 
 export interface RealtimeReadyEventDto {
   contractVersion: typeof CONTRACT_VERSION;
@@ -1181,6 +1190,8 @@ export interface RealtimeChangeEventDto {
   noteId?: NoteId;
   commentId?: import("@prood/domain").TaskCommentId;
   approvalId?: import("@prood/domain").TaskApprovalId;
+  messageId?: import("@prood/domain").ProjectMessageId;
+  replyId?: import("@prood/domain").ProjectMessageReplyId;
   inboxItemId?: import("@prood/domain").InboxItemId;
   recipientUserId?: UserId;
   dependencyId?: TaskDependencyId;

@@ -658,6 +658,11 @@ describe("@prood/server Web-Standard app", () => {
             markReadByIds: async () => 0,
             clearBodyPreviewByCommentId: async () => 0,
             updateBodyPreviewByCommentId: async () => 0,
+            clearBodyPreviewByMessageId: async () => 0,
+            updateBodyPreviewByMessageId: async () => 0,
+            clearBodyPreviewByReplyId: async () => 0,
+            updateBodyPreviewByReplyId: async () => 0,
+            updateTitleByMessageId: async () => 0,
           },
           taskFollowers: {
             listByTask: async () => [],
@@ -679,6 +684,33 @@ describe("@prood/server Web-Standard app", () => {
             removeTaskReaction: async () => false,
             addCommentReaction: async () => false,
             removeCommentReaction: async () => false,
+          },
+          projectMessages: {
+            create: async () => {
+              throw new Error("not implemented");
+            },
+            findById: async () => null,
+            listByProject: async () => [],
+            update: async () => ({ ok: false, reason: "NOT_FOUND" }),
+            setPinned: async () => ({ ok: false, reason: "NOT_FOUND" }),
+            softDelete: async () => ({ ok: false, reason: "NOT_FOUND" }),
+            setConvertedTaskId: async () => null,
+            createReply: async () => {
+              throw new Error("not implemented");
+            },
+            findReplyById: async () => null,
+            listRepliesByMessage: async () => [],
+            listReplyStatsByMessageIds: async () => [],
+            listParticipantUserIds: async () => [],
+            updateReply: async () => ({ ok: false, reason: "NOT_FOUND" }),
+            softDeleteReply: async () => ({ ok: false, reason: "NOT_FOUND" }),
+            setReplyConvertedTaskId: async () => null,
+            addMessageReaction: async () => false,
+            removeMessageReaction: async () => false,
+            listMessageReactionsByMessageIds: async () => [],
+            addReplyReaction: async () => false,
+            removeReplyReaction: async () => false,
+            listReplyReactionsByMessageId: async () => [],
           },
           taskDependencies: {
             create: async () => {

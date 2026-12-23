@@ -20,6 +20,7 @@ export const shellJaMessages = {
   "nav.calendar": "カレンダー",
   "nav.dashboard": "ダッシュボード",
   "nav.notes": "ノート",
+  "nav.messages": "メッセージ",
   "nav.files": "ファイル",
   "nav.automation": "自動化",
   "nav.dev-flow": "開発フロー",

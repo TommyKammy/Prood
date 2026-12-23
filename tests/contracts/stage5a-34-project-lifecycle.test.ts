@@ -1184,14 +1184,15 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       await db.uow.run(async repos => {
         expect(await repos.projects.listSidebarOrder(seeded.wksId, seeded.usrId)).toEqual([]);
         await repos.projects.saveSidebarOrder(seeded.wksId, seeded.usrId, [seeded.prjId]);
-        await repos.inboxItems.create({
-          id: itemId, workspaceId: seeded.wksId, recipientUserId: seeded.usrId, kind: "mention",
-          actorUserId: null, projectId: seeded.prjId, taskId, commentId: null, approvalId: null,
-          title: "Legacy mention", bodyPreview: "", createdAt: now,
-        });
       });
-      expect(await db.migrate()).toEqual({ appliedVersions: [46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65], currentVersion: 65 });
-      expect(await db.migrate()).toEqual({ appliedVersions: [], currentVersion: 65 });
+      await db.kysely.executeQuery({
+        sql: `INSERT INTO inbox_items (id, workspace_id, recipient_user_id, kind, actor_user_id, project_id, task_id, comment_id, approval_id, title, body_preview, created_at) VALUES (${process.env.PROOD_TEST_DB === "sqlite" ? "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?" : "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12"})`,
+        parameters: [itemId, seeded.wksId, seeded.usrId, "mention", null, seeded.prjId, taskId, null, null, "Legacy mention", "", now],
+        query: { kind: "InsertQueryNode" } as never,
+        queryId: { queryId: "v45-seed-inbox" },
+      });
+      expect(await db.migrate()).toEqual({ appliedVersions: [46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66], currentVersion: 66 });
+      expect(await db.migrate()).toEqual({ appliedVersions: [], currentVersion: 66 });
       await db.uow.run(async repos => {
         expect(await repos.inboxItems.findById(itemId)).toMatchObject({ readAt: null, archivedAt: null });
         await repos.inboxItems.updateState({
@@ -1247,7 +1248,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         encryptionKey: keyMaterial,
         nextEpoch: idGen.next("epc"),
       });
-      expect(bak.schemaVersion).toBe(65);
+      expect(bak.schemaVersion).toBe(66);
       await srcDb.close();
 
       await restoreSqliteDatabase({
@@ -1298,7 +1299,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         outputPath: bakPath,
         encryptionKey: keyMaterial,
       });
-      expect(exported.schemaVersion).toBe(65);
+      expect(exported.schemaVersion).toBe(66);
       await srcDb.close();
 
       const dstDb = createPostgresDatabase({ connectionString: databaseUrl, schema: dstSchema });

@@ -63,8 +63,9 @@ export function insertMarkdownTextAtCursor(
 export function createMarkdownToolbar(options: {
   textarea: HTMLTextAreaElement;
   t: (key: MessageKey, params?: Record<string, string | number>) => string;
-  getWorkspaceId: () => WorkspaceId;
-  getTaskId: () => TaskPublicId;
+  getWorkspaceId?: () => WorkspaceId;
+  getTaskId?: () => TaskPublicId;
+  enableImageUpload?: boolean;
   disabled?: () => boolean;
   onUploadError?: (msg: string) => void;
   preview?: {
@@ -74,6 +75,9 @@ export function createMarkdownToolbar(options: {
   dataPrefix?: string;
 }): HTMLElement {
   const prefix = options.dataPrefix ?? "md-toolbar";
+  const imageUploadEnabled =
+    options.enableImageUpload ??
+    Boolean(options.getTaskId && options.getWorkspaceId);
   const bar = el("div", {
     cls: "prood-md-toolbar",
     attrs: {
@@ -153,49 +157,56 @@ export function createMarkdownToolbar(options: {
     makeBtn("link", "🔗", "md.link", () =>
       applyMarkdownWrap(options.textarea, "[", "](https://example.com)", "link"),
     ),
-    makeBtn("image", "🖼", "md.image", () => {
-      fileInput.value = "";
-      fileInput.click();
-    }),
-    fileInput,
   );
 
-  fileInput.addEventListener("change", () => {
-    const file = fileInput.files?.[0];
-    if (!file || isFormatDisabled()) return;
-    uploading = true;
-    bar.setAttribute("aria-busy", "true");
-    void uploadAttachment({
-      workspaceId: options.getWorkspaceId(),
-      ownerType: "task",
-      ownerId: options.getTaskId(),
-      file,
-      idempotencyKey: idempotencyKey(),
-    })
-      .then((res) => {
-        if (!res.ok) {
+  if (imageUploadEnabled && options.getWorkspaceId && options.getTaskId) {
+    const getWorkspaceId = options.getWorkspaceId;
+    const getTaskId = options.getTaskId;
+    bar.append(
+      makeBtn("image", "🖼", "md.image", () => {
+        fileInput.value = "";
+        fileInput.click();
+      }),
+      fileInput,
+    );
+
+    fileInput.addEventListener("change", () => {
+      const file = fileInput.files?.[0];
+      if (!file || isFormatDisabled()) return;
+      uploading = true;
+      bar.setAttribute("aria-busy", "true");
+      void uploadAttachment({
+        workspaceId: getWorkspaceId(),
+        ownerType: "task",
+        ownerId: getTaskId(),
+        file,
+        idempotencyKey: idempotencyKey(),
+      })
+        .then((res) => {
+          if (!res.ok) {
+            options.onUploadError?.(options.t("md.uploadError"));
+            return;
+          }
+          if (options.disabled?.() || !options.textarea.isConnected) {
+            return;
+          }
+          const safeAlt = (res.data.attachment.filename || "image")
+            .replace(/[\[\]\r\n]/g, "")
+            .trim() || "image";
+          insertMarkdownTextAtCursor(
+            options.textarea,
+            `![${safeAlt}](${res.data.attachment.url})`,
+          );
+        })
+        .catch(() => {
           options.onUploadError?.(options.t("md.uploadError"));
-          return;
-        }
-        if (options.disabled?.() || !options.textarea.isConnected) {
-          return;
-        }
-        const safeAlt = (res.data.attachment.filename || "image")
-          .replace(/[\[\]\r\n]/g, "")
-          .trim() || "image";
-        insertMarkdownTextAtCursor(
-          options.textarea,
-          `![${safeAlt}](${res.data.attachment.url})`,
-        );
-      })
-      .catch(() => {
-        options.onUploadError?.(options.t("md.uploadError"));
-      })
-      .finally(() => {
-        uploading = false;
-        bar.removeAttribute("aria-busy");
-      });
-  });
+        })
+        .finally(() => {
+          uploading = false;
+          bar.removeAttribute("aria-busy");
+        });
+    });
+  }
 
   if (options.preview) {
     const previewCfg = options.preview;

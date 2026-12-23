@@ -10,6 +10,8 @@ import type {
   InboxNotificationCategory,
   NoteId,
   ProjectId,
+  ProjectMessageId,
+  ProjectMessageReplyId,
   ReactionEmoji,
   TaskApprovalId,
   TaskCommentId,
@@ -179,6 +181,8 @@ export interface InboxItemDto {
   taskId: TaskPublicId | null;
   commentId: TaskCommentId | null;
   approvalId: TaskApprovalId | null;
+  messageId?: ProjectMessageId | null;
+  replyId?: ProjectMessageReplyId | null;
   title: string;
   bodyPreview: string;
   readAt: string | null;
