@@ -266,6 +266,8 @@ export function createScheduleView(
   const pendingCustomDates = new Map<TaskPublicId, { fieldId: CustomFieldId; value: string }>();
   let calendarDragActive = false;
   let deferredCalendarRender = false;
+  let savedCalendarScrollLeft: number | null = null;
+  let lastAutoNavAnchor: number | null = null;
   let selectedBars = new Set<TaskPublicId>();
   let selectionAnchor: TaskPublicId | null = null;
   const collapsedSections = new Set<SectionId | null>();
@@ -514,11 +516,24 @@ export function createScheduleView(
     }
   }
 
+  function revealCalendarDateOnRollback(targetIso: string | null): void {
+    if (opts.mode !== "calendar" || lastAutoNavAnchor === null || lastAutoNavAnchor !== calendarAnchorDay) {
+      return;
+    }
+    lastAutoNavAnchor = null;
+    if (!targetIso || !/^\d{4}-\d{2}-\d{2}$/.test(targetIso)) return;
+    const targetDay = isoDateToDayNumber(targetIso);
+    calendarAnchorDay = targetDay;
+    calendarYear = Number(targetIso.slice(0, 4));
+    calendarMonth = Number(targetIso.slice(5, 7));
+  }
+
   async function commitScheduleUpdate(
     task: TaskDto,
     nextStartOn: string | null,
     nextDueOn: string | null,
     onSuccess?: (startOn: string | null, dueOn: string | null) => void,
+    followEdge: "start" | "end" = "start",
   ): Promise<boolean> {
     if (!opts.canWrite) return false;
     if (nextStartOn && nextDueOn && nextStartOn > nextDueOn) {
@@ -579,6 +594,11 @@ export function createScheduleView(
       if (!result.ok) {
         pendingDates.delete(currentTask.id);
         queuedDateUpdates.delete(currentTask.id);
+        const fallbackIso =
+          followEdge === "end"
+            ? (currentTask.dueOn ?? currentTask.startOn)
+            : (currentTask.startOn ?? currentTask.dueOn);
+        revealCalendarDateOnRollback(fallbackIso);
         if (result.status === 409 && result.code === "VERSION_CONFLICT") {
           setNotice(opts.t("schedule.conflictReload"));
           opts.onConflictReload?.();
@@ -604,6 +624,7 @@ export function createScheduleView(
         }
         if (queued.startOn === result.task.startOn && queued.dueOn === result.task.dueOn) {
           pendingDates.delete(currentTask.id);
+          lastAutoNavAnchor = null;
           queued.onSuccess?.(result.task.startOn, result.task.dueOn);
           render();
           return true;
@@ -615,6 +636,7 @@ export function createScheduleView(
         continue;
       }
       pendingDates.delete(currentTask.id);
+      lastAutoNavAnchor = null;
       opts.onTaskUpdated(result.task);
       targetOnSuccess?.(result.task.startOn, result.task.dueOn);
       return true;
@@ -2068,6 +2090,7 @@ export function createScheduleView(
     prevBtn.setAttribute("data-calendar-nav", "prev");
     prevBtn.addEventListener("click", () => {
       clearOverflow();
+      lastAutoNavAnchor = null;
       if (calendarScale === "week") {
         calendarAnchorDay -= 7;
         syncMonthFromAnchor();
@@ -2099,6 +2122,7 @@ export function createScheduleView(
     todayBtn.setAttribute("data-calendar-nav", "today");
     todayBtn.addEventListener("click", () => {
       clearOverflow();
+      lastAutoNavAnchor = null;
       const fresh = currentTodayIso();
       calendarYear = Number(fresh.slice(0, 4));
       calendarMonth = Number(fresh.slice(5, 7));
@@ -2115,6 +2139,7 @@ export function createScheduleView(
     nextBtn.setAttribute("data-calendar-nav", "next");
     nextBtn.addEventListener("click", () => {
       clearOverflow();
+      lastAutoNavAnchor = null;
       if (calendarScale === "week") {
         calendarAnchorDay += 7;
         syncMonthFromAnchor();
@@ -2145,6 +2170,7 @@ export function createScheduleView(
         if (calendarScale === sc) return;
         calendarScale = sc;
         clearOverflow();
+        lastAutoNavAnchor = null;
         if (sc === "week") {
           if (dayNumberToIsoDate(calendarAnchorDay).slice(0, 7) !== monthStr) {
             const todayDay = isoDateToDayNumber(todayIso);
@@ -2215,9 +2241,16 @@ export function createScheduleView(
     opts.renderCalendarTools?.(rightGroup, toolbarEvents.signal);
     toolbar.append(navGroup, rightGroup);
 
+    const prevCalScroll = bodyHost.querySelector<HTMLElement>(".prood-calendar-scroll");
+    if (prevCalScroll) {
+      savedCalendarScrollLeft = prevCalScroll.scrollLeft;
+    }
     bodyHost.replaceChildren();
     const gridWrap = el("div", "prood-calendar-wrap");
     const gridScroll = el("div", "prood-calendar-scroll");
+    gridScroll.addEventListener("scroll", () => {
+      savedCalendarScrollLeft = gridScroll.scrollLeft;
+    });
     const grid = el("div", "prood-calendar-grid");
     grid.setAttribute("role", "region");
     grid.setAttribute("aria-label", heading.textContent ?? opts.t("calendar.scaleLabel"));
@@ -2333,9 +2366,12 @@ export function createScheduleView(
           return false;
         }
         if (!res.ok) {
+          const origVal = task.customFields?.[fieldId];
+          revealCalendarDateOnRollback(typeof origVal === "string" ? origVal : null);
           setNotice(opts.t(res.messageKey ?? "error.generic"));
           return false;
         }
+        lastAutoNavAnchor = null;
         setNotice("");
         announceCalendar(opts.t("calendar.movedNotice", { title: task.title, range: iso }));
         return true;
@@ -2345,6 +2381,8 @@ export function createScheduleView(
           genAtStart === projectGeneration &&
           opts.project.id === projectIdAtStart
         ) {
+          const origVal = task.customFields?.[fieldId];
+          revealCalendarDateOnRollback(typeof origVal === "string" ? origVal : null);
           setNotice(opts.t("error.generic"));
         }
         return false;
@@ -2374,6 +2412,7 @@ export function createScheduleView(
         calendarAnchorDay = targetDay;
         calendarYear = Number(targetIso.slice(0, 4));
         calendarMonth = Number(targetIso.slice(5, 7));
+        lastAutoNavAnchor = targetDay;
       }
       if (calendarScale !== "month") return;
       const isMulti = Boolean(targetStartIso && targetEndIso && targetEndIso > targetStartIso);
@@ -2547,15 +2586,14 @@ export function createScheduleView(
         ev.preventDefault();
         if (activeCustomDateDef && opts.onUpdateTaskCustomField) {
           const pendingCf = pendingCustomDates.get(task.id);
-          const cur =
-            pendingCf && pendingCf.fieldId === activeCustomDateDef.id
-              ? pendingCf.value
-              : task.customFields?.[activeCustomDateDef.id];
+          if (pendingCf) return;
+          const cur = task.customFields?.[activeCustomDateDef.id];
           const baseDay =
             typeof cur === "string" && /^\d{4}-\d{2}-\d{2}$/.test(cur)
               ? isoDateToDayNumber(cur)
               : fallbackDay;
           const nextIso = dayNumberToIsoDate(baseDay + delta);
+          if (cur === nextIso) return;
           ensureCalendarDateVisible(task.id, nextIso, nextIso, nextIso);
           void commitCustomDateUpdate(task, activeCustomDateDef.id, nextIso);
           return;
@@ -2574,8 +2612,12 @@ export function createScheduleView(
               ? (shifted.dueOn ?? shifted.startOn)
               : (shifted.startOn ?? shifted.dueOn);
           ensureCalendarDateVisible(task.id, followIso, shifted.startOn, shifted.dueOn);
-          void commitScheduleUpdate(task, shifted.startOn, shifted.dueOn, (s, d) =>
-            announceScheduleChange(task, s, d),
+          void commitScheduleUpdate(
+            task,
+            shifted.startOn,
+            shifted.dueOn,
+            (s, d) => announceScheduleChange(task, s, d),
+            mode === "end" ? "end" : "start",
           );
         }
       });
@@ -2860,6 +2902,9 @@ export function createScheduleView(
     }
 
     bodyHost.append(gridWrap);
+    if (savedCalendarScrollLeft !== null) {
+      gridScroll.scrollLeft = savedCalendarScrollLeft;
+    }
   }
 
   interface CapturedFocus {
@@ -3021,6 +3066,8 @@ export function createScheduleView(
         pendingMove = null;
         collapsedSections.clear();
         savedScrollLeft = null;
+        savedCalendarScrollLeft = null;
+        lastAutoNavAnchor = null;
         windowFittedForProject = false;
         userPanned = false;
         dependencies = [];

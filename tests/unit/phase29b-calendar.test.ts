@@ -551,6 +551,89 @@ describe("Phase 29 PR-B: Calendar week view & Pointer/keyboard unification", () 
       expect(cal.element.querySelector("[data-calendar-live]")!.textContent).toBe("calendar.movedNotice"),
     );
 
+    // Codex P2 #1: In Week view, ArrowDown x2 while custom-date save is pending only advances 1 week
+    cal.element.querySelector<HTMLButtonElement>('[data-calendar-scale="week"]')!.click();
+    const navDir = `${monthPrefix}-15` < today ? "prev" : "next";
+    for (let i = 0; i < 6 && !cal.element.querySelector(`[data-calendar-task="${cfTask.id}"]`); i += 1) {
+      cal.element.querySelector<HTMLButtonElement>(`[data-calendar-nav="${navDir}"]`)!.click();
+    }
+    const week0Range = cal.element.querySelector("[data-calendar-week-range]")!.getAttribute("data-calendar-week-range")!;
+    const cfChip = () => cal.element.querySelector<HTMLButtonElement>(`[data-calendar-task="${cfTask.id}"]`)!;
+    cfChip().focus();
+    cfChip().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    const week1Range = cal.element.querySelector("[data-calendar-week-range]")!.getAttribute("data-calendar-week-range")!;
+    expect(week1Range).not.toBe(week0Range);
+    // Second ArrowDown while in-flight must NOT advance to week 2
+    cfChip().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    expect(cal.element.querySelector("[data-calendar-week-range]")!.getAttribute("data-calendar-week-range")).toBe(week1Range);
+    // Failing the save restores week 0 viewport so the task remains visible & focused (Codex P2 #2)
+    resolveCf({ ok: false });
+    await vi.waitFor(() =>
+      expect(cal.element.querySelector("[data-calendar-week-range]")!.getAttribute("data-calendar-week-range")).toBe(week0Range),
+    );
+    expect(cal.element.querySelector(`[data-calendar-task="${cfTask.id}"]`)).not.toBeNull();
+    expect(document.activeElement?.getAttribute("data-calendar-task")).toBe(cfTask.id);
+
+    // Codex P2 #3: Horizontal scrollLeft is preserved across update() rerenders
+    const scroller = cal.element.querySelector<HTMLElement>(".prood-calendar-scroll")!;
+    scroller.scrollLeft = 180;
+    cal.update({
+      mode: "calendar",
+      project: makeProject(),
+      tasks: [cfTask],
+      customFields: [makeDateField()],
+      workspaceTimezone: "UTC",
+      canWrite: true,
+      locale: "en",
+      t: (k) => k,
+      onSelectTask: () => {},
+      onTaskUpdated: () => {},
+      onUpdateTaskCustomField: async () => ({ ok: true }),
+    });
+    expect(cal.element.querySelector<HTMLElement>(".prood-calendar-scroll")!.scrollLeft).toBe(180);
+
+    cal.destroy();
+  });
+
+  it("restores the week range and focus when an optimistic ArrowDown move fails (Codex P2 #2)", async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const task = makeTask(9, { title: "Rollback", startOn: today, dueOn: today });
+    let rejectFetch!: (res: Response) => void;
+    vi.stubGlobal("fetch", async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "PATCH") {
+        return new Promise<Response>((resolve) => {
+          rejectFetch = resolve;
+        });
+      }
+      return new Response(JSON.stringify({ contractVersion: 1, dependencies: [] }), { status: 200 });
+    });
+
+    const cal = createScheduleView({
+      mode: "calendar",
+      project: makeProject(),
+      tasks: [task],
+      workspaceTimezone: "UTC",
+      canWrite: true,
+      locale: "en",
+      t: (k) => k,
+      onSelectTask: () => {},
+      onTaskUpdated: () => {},
+    });
+    document.body.append(cal.element);
+    cal.element.querySelector<HTMLButtonElement>('[data-calendar-scale="week"]')!.click();
+    const initialRange = cal.element.querySelector("[data-calendar-week-range]")!.getAttribute("data-calendar-week-range")!;
+    const btn = cal.element.querySelector<HTMLButtonElement>(`[data-calendar-task="${task.id}"]`)!;
+    btn.focus();
+    btn.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    expect(cal.element.querySelector("[data-calendar-week-range]")!.getAttribute("data-calendar-week-range")).not.toBe(initialRange);
+
+    rejectFetch(new Response(JSON.stringify({ error: { message: "boom" } }), { status: 500 }));
+    await vi.waitFor(() =>
+      expect(cal.element.querySelector("[data-calendar-week-range]")!.getAttribute("data-calendar-week-range")).toBe(initialRange),
+    );
+    expect(cal.element.querySelector(`[data-calendar-task="${task.id}"]`)).not.toBeNull();
+    expect(document.activeElement?.getAttribute("data-calendar-task")).toBe(task.id);
+
     cal.destroy();
   });
 });
