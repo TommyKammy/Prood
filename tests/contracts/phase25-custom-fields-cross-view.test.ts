@@ -122,7 +122,7 @@ async function setupHarness() {
 describe(`Phase 25 custom fields cross-view contracts (${targetDb})`, () => {
   it("migrates to v61 and supports workspace field library lifecycle with privacy, 409 rollback, and safe unlink", async () => {
     const h = await setupHarness();
-    expect(h.migrated.currentVersion).toBe(65);
+    expect(h.migrated.currentVersion).toBe(66);
 
     const projA = await h.work.createProject(h.adminActor, h.workspaceId, {
       name: "Public A",

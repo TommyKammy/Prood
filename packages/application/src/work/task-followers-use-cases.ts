@@ -82,6 +82,7 @@ export function defaultEmailKindForInboxKind(
     case "due_changed":
     case "task_completed":
     case "status_changed":
+    case "project_message":
       return null;
   }
 }

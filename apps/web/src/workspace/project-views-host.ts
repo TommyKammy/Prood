@@ -5,9 +5,11 @@ import type {
   TaskPlacementDto,
   WorkspaceSearchItemDto,
 } from "@prood/contracts";
+import { isValidEntityId } from "@prood/domain";
 import type {
   NoteId,
   ProjectId,
+  ProjectMessageId,
   ProjectViewTabId,
   SectionId,
   StatusId,
@@ -24,6 +26,7 @@ import type { DevFlowViewController } from "../dev-flow-view.js";
 import { alertBanner } from "../dom.js";
 import type { MessageKey } from "../i18n/messages.js";
 import type { ProjectFilesViewController } from "../project-files-view.js";
+import type { ProjectMessagesViewController } from "../project-messages-view.js";
 import type { ProjectOverviewViewController } from "../project-overview-view.js";
 import { canWriteProject } from "../project-permissions.js";
 import type { ShellView } from "../shell-views.js";
@@ -125,7 +128,9 @@ export interface ProjectViewsHostDeps {
 export class ProjectViewsHost {
   devFlowCtrl: DevFlowViewController | null = null;
   overviewCtrl: ProjectOverviewViewController | null = null;
+  messagesCtrl: ProjectMessagesViewController | null = null;
   filesCtrl: ProjectFilesViewController | null = null;
+  private pendingMessageId: ProjectMessageId | null = null;
   private renderTaskListFn: typeof renderTaskListView | null = null;
   private resetTaskListStateFn: (() => void) | null = null;
   private renderBoardFn: typeof renderBoardView | null = null;
@@ -372,6 +377,175 @@ export class ProjectViewsHost {
     }
     this.overviewCtrl.setI18n(d.host.i18n);
     return this.overviewCtrl.element;
+  }
+
+  setPendingMessageId(messageId: ProjectMessageId | null): void {
+    this.pendingMessageId = messageId;
+  }
+
+  ensureMessagesView(): Promise<void> {
+    const d = this.deps;
+    if (this.messagesCtrl) {
+      const proj =
+        d.data.projects.find((p) => p.id === d.getActiveProjectId()) ?? null;
+      const wsId = d.getActiveWorkspaceId();
+      if (wsId && proj) {
+        this.messagesCtrl.setContext({ workspaceId: wsId, project: proj });
+        const initialParam =
+          typeof window !== "undefined"
+            ? new URLSearchParams(window.location.search).get("message")
+            : null;
+        const targetId =
+          this.pendingMessageId ??
+          (initialParam && isValidEntityId("msg", initialParam)
+            ? (initialParam as ProjectMessageId)
+            : null);
+        if (targetId) {
+          this.pendingMessageId = null;
+          this.messagesCtrl.openMessage(targetId, { syncUrl: false });
+        }
+      }
+      return Promise.resolve();
+    }
+    return d.lazyLoader.load("msg", async () => {
+      const [mod] = await Promise.all([
+        import("../project-messages-view.js"),
+        d.host.ensureViewMessages(),
+        ensureViewsStylesheet(),
+      ]);
+      const proj =
+        d.data.projects.find((p) => p.id === d.getActiveProjectId()) ?? null;
+      const wsId = d.getActiveWorkspaceId();
+      if (
+        d.getActiveView() !== "messages" ||
+        !wsId ||
+        !proj ||
+        this.messagesCtrl
+      ) {
+        return;
+      }
+      this.messagesCtrl = mod.renderProjectMessagesView({
+        i18n: d.host.i18n,
+        workspaceId: wsId,
+        project: proj,
+        getSections: () => d.data.sections,
+        onOpenTask: (taskId) => void d.openTaskPane(taskId),
+        onTaskCreated: () => void d.loadProjectData(proj.id),
+        onMessageUrlChange: (messageId, opts) => {
+          if (typeof window === "undefined" || d.getActiveView() !== "messages") {
+            return;
+          }
+          const url = new URL(window.location.href);
+          if (messageId) url.searchParams.set("message", messageId);
+          else url.searchParams.delete("message");
+          const nextHref = `${url.pathname}${url.search}`;
+          const currentHref = `${window.location.pathname}${window.location.search}`;
+          if (nextHref === currentHref) return;
+          if (opts?.push) {
+            window.history.pushState(window.history.state, "", nextHref);
+          } else {
+            window.history.replaceState(window.history.state, "", nextHref);
+          }
+        },
+      });
+      const initialParam =
+        typeof window !== "undefined"
+          ? new URLSearchParams(window.location.search).get("message")
+          : null;
+      const targetMessageId =
+        this.pendingMessageId ??
+        (initialParam && isValidEntityId("msg", initialParam)
+          ? (initialParam as ProjectMessageId)
+          : null);
+      this.pendingMessageId = null;
+      if (targetMessageId) {
+        this.messagesCtrl.openMessage(targetMessageId, { syncUrl: false });
+      }
+    });
+  }
+
+  mountMessagesView(project: ProjectDto): HTMLElement | null {
+    const d = this.deps;
+    if (!this.messagesCtrl) {
+      void this.ensureMessagesView();
+      return null;
+    }
+    const wsId = d.getActiveWorkspaceId();
+    if (wsId) {
+      this.messagesCtrl.setContext({ workspaceId: wsId, project });
+    }
+    this.messagesCtrl.setI18n(d.host.i18n);
+    if (this.pendingMessageId) {
+      const targetId = this.pendingMessageId;
+      this.pendingMessageId = null;
+      this.messagesCtrl.openMessage(targetId);
+    }
+    return this.messagesCtrl.element;
+  }
+
+  async openProjectMessage(
+    projectId: ProjectId,
+    messageId: ProjectMessageId,
+  ): Promise<boolean> {
+    const d = this.deps;
+    if (d.hasUnsavedTaskPane()) return false;
+    if (d.deferMyTaskLeave(() => void this.openProjectMessage(projectId, messageId))) {
+      return true;
+    }
+    d.syncUrlState(true);
+    d.disposeTaskPane();
+    d.setActiveTaskId(null);
+    d.setHighlightedTaskId(null);
+    const startWorkspaceId = d.getActiveWorkspaceId();
+    const projectChanged = projectId !== d.getActiveProjectId();
+    let navToken: ReturnType<WorkspaceGenerationGuard["capture"]>;
+    if (projectChanged) {
+      const selectPromise = d.selectProject(
+        projectId,
+        false,
+        false,
+        false,
+        null,
+        false,
+      );
+      navToken = d.guard.capture("messageNavigation", "workspace");
+      await selectPromise;
+      if (
+        !d.host.isConnected ||
+        d.getActiveWorkspaceId() !== startWorkspaceId ||
+        d.getActiveProjectId() !== projectId ||
+        !d.guard.isCurrent(navToken)
+      ) {
+        return true;
+      }
+    } else {
+      navToken = d.guard.begin("messageNavigation", "workspace");
+    }
+
+    this.pendingMessageId = messageId;
+    if (d.getActiveView() !== "messages") {
+      d.switchView("messages", undefined, false);
+      navToken = d.guard.capture("messageNavigation", "workspace");
+    } else {
+      d.render();
+    }
+    await this.ensureMessagesView();
+    if (
+      !d.host.isConnected ||
+      d.getActiveWorkspaceId() !== startWorkspaceId ||
+      d.getActiveProjectId() !== projectId ||
+      d.getActiveView() !== "messages" ||
+      !d.guard.isCurrent(navToken)
+    ) {
+      return true;
+    }
+    if (this.messagesCtrl && this.pendingMessageId) {
+      const targetId = this.pendingMessageId;
+      this.pendingMessageId = null;
+      this.messagesCtrl.openMessage(targetId);
+    }
+    d.render();
+    return true;
   }
 
   ensureFilesView(): Promise<void> {
@@ -714,6 +888,13 @@ export class ProjectViewsHost {
       return null;
     }
 
+    if (view === "messages") {
+      if (activeProject && d.getActiveWorkspaceId()) {
+        return this.mountMessagesView(activeProject) ?? loadingEl(t);
+      }
+      return null;
+    }
+
     if (view === "files") {
       if (activeProject && d.getActiveWorkspaceId()) {
         return this.mountFilesView(activeProject) ?? loadingEl(t);
@@ -920,6 +1101,9 @@ export class ProjectViewsHost {
     this.devFlowCtrl = null;
     this.overviewCtrl?.destroy();
     this.overviewCtrl = null;
+    this.messagesCtrl?.destroy();
+    this.messagesCtrl = null;
+    this.pendingMessageId = null;
     this.filesCtrl?.destroy();
     this.filesCtrl = null;
   }

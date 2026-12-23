@@ -421,40 +421,24 @@ describe("Hardening PR-2: Contract regressions", () => {
         mentionedUserIds: [],
         createdAt: nowIso,
       });
-      await repos.inboxItems.create({
-        id: delInboxId,
-        workspaceId: wsId,
-        projectId: prjId,
-        recipientUserId: usrId,
-        actorUserId: usrId,
-        kind: "comment",
-        taskId: tskId,
-        commentId: deletedCmtId,
-        approvalId: null,
-        title: "Deleted",
-        bodyPreview: "OLD_SECRET_DELETED",
-        dedupeKey: "k_del",
-        createdAt: nowIso,
-      });
-      await repos.inboxItems.create({
-        id: actInboxId,
-        workspaceId: wsId,
-        projectId: prjId,
-        recipientUserId: usrId,
-        actorUserId: usrId,
-        kind: "comment",
-        taskId: tskId,
-        commentId: activeCmtId,
-        approvalId: null,
-        title: "Active",
-        bodyPreview: "ACTIVE_PREVIEW",
-        dedupeKey: "k_act",
-        createdAt: nowIso,
-      });
+    });
+
+    // Seed v64 inbox_items directly (omitting v66 message_id/reply_id columns) outside uow.run to avoid SQLite self-lock.
+    await db.kysely.executeQuery({
+      sql: `INSERT INTO inbox_items (id, workspace_id, project_id, recipient_user_id, actor_user_id, kind, task_id, comment_id, approval_id, title, body_preview, dedupe_key, created_at) VALUES (${targetDb === "sqlite" ? "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?" : "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13"})`,
+      parameters: [delInboxId, wsId, prjId, usrId, usrId, "comment", tskId, deletedCmtId, null, "Deleted", "OLD_SECRET_DELETED", "k_del", nowIso],
+      query: { kind: "InsertQueryNode" } as never,
+      queryId: { queryId: "v64-seed-del-inbox" },
+    });
+    await db.kysely.executeQuery({
+      sql: `INSERT INTO inbox_items (id, workspace_id, project_id, recipient_user_id, actor_user_id, kind, task_id, comment_id, approval_id, title, body_preview, dedupe_key, created_at) VALUES (${targetDb === "sqlite" ? "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?" : "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13"})`,
+      parameters: [actInboxId, wsId, prjId, usrId, usrId, "comment", tskId, activeCmtId, null, "Active", "ACTIVE_PREVIEW", "k_act", nowIso],
+      query: { kind: "InsertQueryNode" } as never,
+      queryId: { queryId: "v64-seed-act-inbox" },
     });
 
     const upgraded = await db.migrate();
-    expect(upgraded).toEqual({ appliedVersions: [65], currentVersion: 65 });
+    expect(upgraded).toEqual({ appliedVersions: [65, 66], currentVersion: 66 });
 
     if (targetDb === "sqlite") {
       const idxRows = await db.kysely.executeQuery<{ name: string }>({

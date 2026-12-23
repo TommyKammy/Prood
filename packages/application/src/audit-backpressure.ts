@@ -67,6 +67,7 @@ export const HIGH_RISK_AUDIT_OPERATIONS = [
   "attachment.delete",
   "attachment.restore",
   "note.delete",
+  "project.message.delete",
   "mcp.destructive_tool",
 ] as const;
 

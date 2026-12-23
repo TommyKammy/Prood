@@ -13,6 +13,8 @@ import {
   type InboxItemId,
   type NoteId,
   type ProjectId,
+  type ProjectMessageId,
+  type ProjectMessageReplyId,
   type TaskApprovalId,
   type TaskCommentId,
   type TaskDependencyId,
@@ -130,6 +132,14 @@ export const REALTIME_EVENT_TYPES = new Set<string>([
   "project.github_webhook.updated",
   "project.github_webhook.deleted",
   "github.webhook.processed",
+  "project.message.created",
+  "project.message.updated",
+  "project.message.deleted",
+  "project.message.reply.created",
+  "project.message.reply.updated",
+  "project.message.reply.deleted",
+  "project.message.reaction.added",
+  "project.message.reaction.removed",
 ]);
 
 /**
@@ -1237,6 +1247,62 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
           }
 
           if (
+            ev.eventType === "project.message.created" ||
+            ev.eventType === "project.message.updated" ||
+            ev.eventType === "project.message.deleted" ||
+            ev.eventType === "project.message.reply.created" ||
+            ev.eventType === "project.message.reply.updated" ||
+            ev.eventType === "project.message.reply.deleted" ||
+            ev.eventType === "project.message.reaction.added" ||
+            ev.eventType === "project.message.reaction.removed"
+          ) {
+            const access = await getProjectAccess(ev.projectId);
+            if (!access.readable || !access.project) {
+              continue;
+            }
+            if (requestedProjectId && access.project.id !== requestedProjectId) {
+              continue;
+            }
+            const rawMessageId =
+              typeof ev.payload.messageId === "string"
+                ? ev.payload.messageId
+                : ev.targetType === "project_message"
+                  ? ev.targetId
+                  : null;
+            const messageId =
+              rawMessageId !== null && isValidEntityId("msg", rawMessageId)
+                ? (rawMessageId as ProjectMessageId)
+                : undefined;
+            const rawReplyId =
+              typeof ev.payload.replyId === "string"
+                ? ev.payload.replyId
+                : null;
+            const replyId =
+              rawReplyId !== null && isValidEntityId("mry", rawReplyId)
+                ? (rawReplyId as ProjectMessageReplyId)
+                : undefined;
+            const version =
+              typeof ev.payload.version === "number" ? ev.payload.version : undefined;
+            emitItem(
+              {
+                contractVersion: CONTRACT_VERSION,
+                type: "change",
+                eventId: ev.eventId,
+                eventType: ev.eventType as RealtimeChangeKind,
+                workspaceId,
+                projectId: access.project.id,
+                ...(messageId ? { messageId } : {}),
+                ...(replyId ? { replyId } : {}),
+                ...(version !== undefined ? { version } : {}),
+                occurredAt: ev.occurredAt,
+                cursor: itemCursor,
+              },
+              runningCursor,
+            );
+            continue;
+          }
+
+          if (
             ev.eventType === "inbox.created" ||
             ev.eventType === "inbox.updated"
           ) {
@@ -1286,6 +1352,26 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
               isValidEntityId("apr", ev.payload.approvalId)
                 ? (ev.payload.approvalId as TaskApprovalId)
                 : undefined;
+            const messageId =
+              typeof ev.payload.messageId === "string" &&
+              isValidEntityId("msg", ev.payload.messageId)
+                ? (ev.payload.messageId as ProjectMessageId)
+                : undefined;
+            const replyId =
+              typeof ev.payload.replyId === "string" &&
+              isValidEntityId("mry", ev.payload.replyId)
+                ? (ev.payload.replyId as ProjectMessageReplyId)
+                : undefined;
+            if (messageId) {
+              const liveMessage = await repos.projectMessages.findById(messageId);
+              if (
+                !liveMessage ||
+                liveMessage.deletedAt !== null ||
+                liveMessage.workspaceId !== workspaceId
+              ) {
+                continue;
+              }
+            }
             emitItem(
               {
                 contractVersion: CONTRACT_VERSION,
@@ -1299,6 +1385,8 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
                 ...(taskId ? { taskId } : {}),
                 ...(commentId ? { commentId } : {}),
                 ...(approvalId ? { approvalId } : {}),
+                ...(messageId ? { messageId } : {}),
+                ...(replyId ? { replyId } : {}),
                 occurredAt: ev.occurredAt,
                 cursor: itemCursor,
               },

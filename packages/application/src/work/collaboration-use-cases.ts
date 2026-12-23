@@ -685,6 +685,8 @@ export function createCollaborationUseCases(
       taskId: record.taskId,
       commentId: record.commentId,
       approvalId: record.approvalId,
+      messageId: record.messageId ?? null,
+      replyId: record.replyId ?? null,
       title: record.title,
       bodyPreview: record.bodyPreview,
       readAt: record.readAt,
@@ -755,6 +757,12 @@ export function createCollaborationUseCases(
       if (!projectReadAuthz.allowed) {
         return { visible: false, projectId: null };
       }
+      if (item.messageId) {
+        const msg = await repos.projectMessages.findById(item.messageId);
+        if (!msg || msg.deletedAt !== null || msg.projectId !== project.id) {
+          return { visible: false, projectId: null };
+        }
+      }
       return { visible: true, projectId: project.id };
     }
     const membership = await repos.memberships.findByWorkspaceAndUser(
@@ -803,7 +811,7 @@ export function createCollaborationUseCases(
       const accessByTarget = new Map<string, Awaited<ReturnType<typeof resolveInboxVisibility>>>();
       for (const record of page) {
         if (record.workspaceId !== workspaceId || record.recipientUserId !== actor.userId) continue;
-        const key = record.taskId ?? record.projectId ?? workspaceId;
+        const key = record.taskId ?? record.messageId ?? record.projectId ?? workspaceId;
         let access = accessByTarget.get(key);
         if (!access) {
           access = await resolveInboxVisibility(repos, actor, record);

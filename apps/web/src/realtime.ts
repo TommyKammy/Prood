@@ -664,6 +664,22 @@ export function createShellRealtimeController(
         dispatchTemplatesRefresh();
         return;
       }
+      if (ev.eventType.startsWith("project.message.")) {
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(
+            new (window.CustomEvent ?? CustomEvent)(
+              "prood:project-messages-refresh",
+              {
+                detail: {
+                  projectId: ev.projectId ?? null,
+                  messageId: ev.messageId ?? null,
+                },
+              },
+            ),
+          );
+        }
+        return;
+      }
       if (
         ev.eventType.startsWith("task_recurrence.") ||
         ev.eventType === "task.followers.updated" ||

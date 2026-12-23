@@ -455,6 +455,8 @@ export class ShellWorkspaceRuntime {
       getFavoriteProjectIds: () => this.lifecycle.favoriteProjectIds(),
       openSearch: (name) => void this.utilityHost.openSearch(name),
       openTaskPane: (taskId) => void this.openTaskPane(taskId),
+      openProjectMessage: (projectId, messageId) =>
+        this.projectViews.openProjectMessage(projectId, messageId),
       openProjectDefault: (projectId) => void this.openProjectDefault(projectId),
       openQuickCreate: (kind, dueOn, origin, source) =>
         this.lifecycle.openQuickCreate(kind, dueOn, origin, source),
@@ -984,6 +986,9 @@ export class ShellWorkspaceRuntime {
         this.tabs.activeCustomViewTabId = initial.customViewTabId;
         this.taskFilters = initial.filters;
         this.activeTaskId = initial.taskId;
+        if (initial.view === "messages") {
+          this.projectViews.setPendingMessageId(initial.messageId);
+        }
       }
       this.tabs.allowDefaultViewTab =
         !initial.explicitView && initial.customViewTabId === null;
@@ -1719,6 +1724,7 @@ export class ShellWorkspaceRuntime {
     if (view === "portfolios") return this.utilityHost.ensurePortfoliosView();
     if (view === "dev-flow") return this.projectViews.ensureDevFlowView();
     if (view === "overview") return this.projectViews.ensureOverviewView();
+    if (view === "messages") return this.projectViews.ensureMessagesView();
     if (view === "files") return this.projectViews.ensureFilesView();
     if (view === "board") return this.projectViews.ensureBoard();
     if (view === "automation") return this.projectViews.ensureAutomation();
@@ -1872,6 +1878,9 @@ export class ShellWorkspaceRuntime {
       this.utilityHost.portfoliosCtrl?.restoreRoute(
         new URLSearchParams(window.location.search),
       );
+    }
+    if (route.view === "messages") {
+      this.projectViews.setPendingMessageId(route.messageId);
     }
     this.historyNote = route.view === "notes" ? note : undefined;
     this.taskFilters = route.filters;

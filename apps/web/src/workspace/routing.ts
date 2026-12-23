@@ -4,6 +4,7 @@ import {
   isValidEntityId,
   isValidIsoDate,
   type ProjectId,
+  type ProjectMessageId,
   type ProjectViewTabId,
   type SupportedUiLocale,
   type TaskPublicId,
@@ -32,6 +33,7 @@ export const PROJECT_VIEW_SET = new Set<ShellView>([
   "calendar",
   "dashboard",
   "notes",
+  "messages",
   "files",
   "automation",
   "dev-flow",
@@ -45,6 +47,7 @@ export const HEADER_NAV_VIEWS: readonly ShellView[] = [
   "calendar",
   "dashboard",
   "notes",
+  "messages",
   "files",
   "automation",
   "dev-flow",
@@ -84,6 +87,7 @@ export const isTaskPaneView = (view: ShellView): boolean =>
   view === "my-tasks" ||
   view === "inbox" ||
   view === "portfolios" ||
+  view === "messages" ||
   view === "files" ||
   view === "dev-flow" ||
   isScheduleView(view);
@@ -212,6 +216,7 @@ export interface ParsedRouteState {
   explicitView: boolean;
   customViewTabId: ProjectViewTabId | null;
   taskId: TaskPublicId | null;
+  messageId: ProjectMessageId | null;
   filters: TaskFilterState;
 }
 
@@ -231,11 +236,13 @@ export function parseRouteState(
       explicitView: false,
       customViewTabId: null,
       taskId: null,
+      messageId: null,
       filters: { ...DEFAULT_TASK_FILTERS },
     };
   }
   const params = new URLSearchParams(resolved.search);
   const taskId = params.get("task") ?? "";
+  const messageId = params.get("message") ?? "";
   const rawView = params.get("view");
   const isAutomationStudioPath =
     resolved.pathname === "/automation/studio" ||
@@ -257,6 +264,9 @@ export function parseRouteState(
     explicitView,
     customViewTabId,
     taskId: isValidEntityId("tsk", taskId) ? (taskId as TaskPublicId) : null,
+    messageId: isValidEntityId("msg", messageId)
+      ? (messageId as ProjectMessageId)
+      : null,
     filters: parseTaskFilters(params),
   };
 }
@@ -300,6 +310,7 @@ export function buildSyncedUrlHref(
   }
   if (state.taskId) params.set("task", state.taskId);
   else params.delete("task");
+  if (state.view !== "messages") params.delete("message");
   const filters = state.filters;
   const setOrDelete = (key: string, value: string) => {
     if (value === "") params.delete(key);

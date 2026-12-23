@@ -24,7 +24,8 @@ export type InboxItemKind =
   | "due_changed"
   | "task_completed"
   | "status_changed"
-  | "due_soon";
+  | "due_soon"
+  | "project_message";
 
 export const INBOX_ITEM_KINDS: readonly InboxItemKind[] = [
   "mention",
@@ -36,6 +37,7 @@ export const INBOX_ITEM_KINDS: readonly InboxItemKind[] = [
   "task_completed",
   "status_changed",
   "due_soon",
+  "project_message",
 ];
 
 const INBOX_ITEM_KIND_SET = /*#__PURE__*/ new Set<string>(INBOX_ITEM_KINDS);
@@ -61,6 +63,7 @@ export const FOLLOWING_INBOX_KINDS: readonly InboxItemKind[] = [
   "task_completed",
   "status_changed",
   "due_soon",
+  "project_message",
 ];
 
 const DIRECTED_INBOX_KIND_SET = /*#__PURE__*/ new Set<string>(
@@ -91,6 +94,7 @@ export const DEFAULT_IN_APP_NOTIFICATION_KINDS: Readonly<InAppNotificationKindsC
   task_completed: true,
   status_changed: true,
   due_soon: true,
+  project_message: true,
 };
 
 export function normalizeInAppNotificationKinds(
@@ -1239,4 +1243,56 @@ export function stripMarkdownForSnippet(markdown: string): string {
     .replace(/(\S)(__|_)(?=$|[\s)\]}"'.,!?;:])/g, "$1")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+export const MAX_PROJECT_MESSAGE_TITLE_LENGTH = 200;
+export const MAX_PROJECT_MESSAGE_BODY_LENGTH = 20_000;
+export const MAX_PROJECT_MESSAGE_REPLY_BODY_LENGTH = 10_000;
+
+export function validateProjectMessageTitle(
+  value: unknown,
+): { ok: true; title: string } | { ok: false; reason: "required" | "too_long" } {
+  if (typeof value !== "string") {
+    return { ok: false, reason: "required" };
+  }
+  const title = value.trim();
+  if (title.length === 0) {
+    return { ok: false, reason: "required" };
+  }
+  if (title.length > MAX_PROJECT_MESSAGE_TITLE_LENGTH) {
+    return { ok: false, reason: "too_long" };
+  }
+  return { ok: true, title };
+}
+
+export function validateProjectMessageBody(
+  value: unknown,
+): { ok: true; body: string } | { ok: false; reason: "required" | "too_long" } {
+  if (typeof value !== "string") {
+    return { ok: false, reason: "required" };
+  }
+  const body = normalizeMarkdownNewlines(value).trim();
+  if (body.length === 0) {
+    return { ok: false, reason: "required" };
+  }
+  if (body.length > MAX_PROJECT_MESSAGE_BODY_LENGTH) {
+    return { ok: false, reason: "too_long" };
+  }
+  return { ok: true, body };
+}
+
+export function validateProjectMessageReplyBody(
+  value: unknown,
+): { ok: true; body: string } | { ok: false; reason: "required" | "too_long" } {
+  if (typeof value !== "string") {
+    return { ok: false, reason: "required" };
+  }
+  const body = normalizeMarkdownNewlines(value).trim();
+  if (body.length === 0) {
+    return { ok: false, reason: "required" };
+  }
+  if (body.length > MAX_PROJECT_MESSAGE_REPLY_BODY_LENGTH) {
+    return { ok: false, reason: "too_long" };
+  }
+  return { ok: true, body };
 }

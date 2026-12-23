@@ -254,6 +254,7 @@ describe("shell-workspace split primitives & controllers", () => {
       getFavoriteProjectIds: () => [],
       openSearch: () => {},
       openTaskPane: () => {},
+      openProjectMessage: () => {},
       openProjectDefault: () => {},
       openQuickCreate: () => {},
       openDelivery: () => {},

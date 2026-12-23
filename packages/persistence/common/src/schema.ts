@@ -788,6 +788,8 @@ export interface InboxItemTable {
   task_id: string | null;
   comment_id: string | null;
   approval_id: string | null;
+  message_id: string | null;
+  reply_id: string | null;
   title: string;
   body_preview: string;
   read_at: string | null;
@@ -809,6 +811,53 @@ export interface TaskFollowerTable {
 
 export interface TaskReactionTable {
   task_id: string;
+  workspace_id: string;
+  user_id: string;
+  emoji: string;
+  created_at: string;
+}
+
+export interface ProjectMessageTable {
+  id: string;
+  workspace_id: string;
+  project_id: string;
+  author_user_id: string;
+  title: string;
+  body: string;
+  pinned_at: string | null;
+  pinned_by_user_id: string | null;
+  converted_task_id: string | null;
+  version: number;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+export interface ProjectMessageReplyTable {
+  id: string;
+  message_id: string;
+  workspace_id: string;
+  project_id: string;
+  author_user_id: string;
+  body: string;
+  converted_task_id: string | null;
+  version: number;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+export interface ProjectMessageReactionTable {
+  message_id: string;
+  workspace_id: string;
+  user_id: string;
+  emoji: string;
+  created_at: string;
+}
+
+export interface ProjectMessageReplyReactionTable {
+  reply_id: string;
+  message_id: string;
   workspace_id: string;
   user_id: string;
   emoji: string;
@@ -1146,6 +1195,10 @@ export interface ProodDatabase {
   task_followers: TaskFollowerTable;
   task_reactions: TaskReactionTable;
   task_comment_reactions: TaskCommentReactionTable;
+  project_messages: ProjectMessageTable;
+  project_message_replies: ProjectMessageReplyTable;
+  project_message_reactions: ProjectMessageReactionTable;
+  project_message_reply_reactions: ProjectMessageReplyReactionTable;
   dashboard_layouts: DashboardLayoutTable;
   issue_key_namespaces: IssueKeyNamespaceTable;
   issue_key_counters: IssueKeyCounterTable;

@@ -16,6 +16,7 @@ export type { KyselySchemaCapabilities };
 import { createCustomFieldRepositories } from "./repositories/custom-fields.js";
 import { createDevFlowRepositories } from "./repositories/dev-flow.js";
 import { createPortfolioRepositories } from "./repositories/portfolios.js";
+import { createProjectMessageRepositories } from "./repositories/project-messages.js";
 import { createTaskRepositories } from "./repositories/tasks.js";
 import { createTemplateRepositories } from "./repositories/templates.js";
 import { createWorkspacesAndAdminRepositories } from "./repositories/workspaces-and-admin.js";
@@ -91,6 +92,7 @@ export function createKyselyRepositories(
   const { customFields } = createCustomFieldRepositories(ctx);
   const { portfolios } = createPortfolioRepositories(ctx);
   const { devFlow } = createDevFlowRepositories(ctx);
+  const { projectMessages } = createProjectMessageRepositories(ctx);
 
   return {
     automation,
@@ -130,6 +132,7 @@ export function createKyselyRepositories(
     inboxItems,
     taskFollowers,
     taskReactions,
+    projectMessages,
     dashboard,
     issueKeys,
     outbox,

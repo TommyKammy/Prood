@@ -1,0 +1,562 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type {
+  ProjectDto,
+  ProjectMessageDto,
+  ProjectMessageReplyDto,
+} from "@prood/contracts";
+import {
+  INBOX_ITEM_KINDS,
+  PROJECT_TAB_KEYS,
+  validateProjectMessageBody,
+  validateProjectMessageReplyBody,
+  validateProjectMessageTitle,
+  type ProjectId,
+  type ProjectMessageId,
+  type ProjectMessageReplyId,
+  type TaskPublicId,
+  type UserId,
+  type WorkspaceId,
+} from "@prood/domain";
+import { createI18n } from "../../apps/web/src/i18n/messages.js";
+import { renderProjectMessagesView } from "../../apps/web/src/project-messages-view.js";
+
+const WS = "wks_01h0000000000000000000000" as WorkspaceId;
+const PRJ = "prj_01h0000000000000000000000" as ProjectId;
+const USR_1 = "usr_01h0000000000000000000001" as UserId;
+const MSG_1 = "msg_01h0000000000000000000001" as ProjectMessageId;
+const MSG_2 = "msg_01h0000000000000000000002" as ProjectMessageId;
+const RPY_1 = "mry_01h0000000000000000000001" as ProjectMessageReplyId;
+const TSK_1 = "tsk_01h0000000000000000000001" as TaskPublicId;
+
+function makeProject(
+  myRole: "admin" | "member" | "viewer" = "admin",
+  archivedAt: string | null = null,
+): ProjectDto {
+  return {
+    id: PRJ,
+    workspaceId: WS,
+    name: "Launch",
+    slug: "launch",
+    description: "",
+    color: "blue",
+    visibility: "workspace",
+    kind: "general",
+    leadUserId: USR_1,
+    myRole,
+    healthStatus: "on_track",
+    startOn: null,
+    targetOn: null,
+    version: 1,
+    archivedAt,
+    deletedAt: null,
+    createdAt: "2026-12-20T00:00:00.000Z",
+    updatedAt: "2026-12-20T00:00:00.000Z",
+  } as unknown as ProjectDto;
+}
+
+function makeMessage(overrides: Partial<ProjectMessageDto> = {}): ProjectMessageDto {
+  return {
+    id: MSG_1,
+    projectId: PRJ,
+    workspaceId: WS,
+    author: { id: USR_1, displayName: "Alice" },
+    title: "Release kickoff",
+    body: "Please review **checklist** and @bob",
+    pinnedAt: null,
+    pinnedBy: null,
+    convertedTask: null,
+    replyCount: 1,
+    lastReplyAt: "2026-12-21T01:00:00.000Z",
+    reactions: [],
+    version: 1,
+    canEdit: true,
+    canDelete: true,
+    canPin: true,
+    createdAt: "2026-12-21T00:00:00.000Z",
+    updatedAt: "2026-12-21T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function makeReply(overrides: Partial<ProjectMessageReplyDto> = {}): ProjectMessageReplyDto {
+  return {
+    id: RPY_1,
+    messageId: MSG_1,
+    projectId: PRJ,
+    workspaceId: WS,
+    author: { id: USR_1, displayName: "Alice" },
+    body: "First reply",
+    convertedTask: null,
+    reactions: [],
+    version: 1,
+    canEdit: true,
+    canDelete: true,
+    createdAt: "2026-12-21T01:00:00.000Z",
+    updatedAt: "2026-12-21T01:00:00.000Z",
+    ...overrides,
+  };
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  document.body.innerHTML = "";
+});
+
+describe("Phase 30 PR-B: domain validators & project-messages-view", () => {
+  it("exposes messages tab key, project_message inbox kind, and strict validators", () => {
+    expect(PROJECT_TAB_KEYS).toContain("messages");
+    expect(PROJECT_TAB_KEYS.slice(0, 4)).toEqual(["list", "board", "timeline", "overview"]);
+    expect(INBOX_ITEM_KINDS).toContain("project_message");
+
+    expect(validateProjectMessageTitle("")).toEqual({ ok: false, reason: "required" });
+    expect(validateProjectMessageTitle("  Hello  ")).toEqual({ ok: true, title: "Hello" });
+    expect(validateProjectMessageTitle("a".repeat(201))).toEqual({ ok: false, reason: "too_long" });
+
+    expect(validateProjectMessageBody("   ")).toEqual({ ok: false, reason: "required" });
+    expect(validateProjectMessageBody("line1\r\nline2")).toEqual({ ok: true, body: "line1\nline2" });
+    expect(validateProjectMessageBody("x".repeat(20_001))).toEqual({ ok: false, reason: "too_long" });
+
+    expect(validateProjectMessageReplyBody("")).toEqual({ ok: false, reason: "required" });
+    expect(validateProjectMessageReplyBody("x".repeat(10_001))).toEqual({ ok: false, reason: "too_long" });
+    expect(validateProjectMessageReplyBody("ok")).toEqual({ ok: true, body: "ok" });
+  });
+
+  it("renders list, creates message, replies, toggles reaction, pins, and converts to task", async () => {
+    const i18n = createI18n({ locale: "en" });
+    const msg1 = makeMessage();
+    const msg2 = makeMessage({ id: MSG_2, title: "Second topic", body: "Details", replyCount: 0 });
+    const rpy1 = makeReply();
+    const openedTasks: TaskPublicId[] = [];
+    let taskCreatedCount = 0;
+    let resolveReaction!: (r: Response) => void;
+
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url.includes("/members")) {
+        return new Response(JSON.stringify({ members: [] }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (method === "GET" && url.endsWith(`/messages/${MSG_1}`)) {
+        return new Response(JSON.stringify({ contractVersion: 1, message: msg1, replies: [rpy1] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (method === "GET" && url.includes("/messages")) {
+        return new Response(JSON.stringify({ contractVersion: 1, items: [msg1], nextCursor: null }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (method === "POST" && url.endsWith("/messages")) {
+        return new Response(JSON.stringify({ contractVersion: 1, message: msg2 }), {
+          status: 201,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (method === "POST" && url.endsWith(`/messages/${MSG_2}/pin`)) {
+        return new Response(
+          JSON.stringify({ contractVersion: 1, message: { ...msg2, pinnedAt: "2026-12-22T00:00:00.000Z", version: 2 } }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (method === "POST" && url.endsWith(`/messages/${MSG_2}/reactions`)) {
+        return new Promise<Response>((resolve) => {
+          resolveReaction = resolve;
+        });
+      }
+      if (method === "POST" && url.endsWith(`/messages/${MSG_2}/convert-to-task`)) {
+        return new Response(
+          JSON.stringify({
+            contractVersion: 1,
+            task: { id: TSK_1, title: "Second topic" },
+            message: {
+              ...msg2,
+              pinnedAt: "2026-12-22T00:00:00.000Z",
+              version: 3,
+              convertedTask: { id: TSK_1, issueKey: "LCH-1", title: "Second topic", deleted: false },
+            },
+          }),
+          { status: 201, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+
+    const view = renderProjectMessagesView({
+      i18n,
+      workspaceId: WS,
+      project: makeProject("admin"),
+      onOpenTask: (id) => openedTasks.push(id),
+      onTaskCreated: () => {
+        taskCreatedCount += 1;
+      },
+    });
+    document.body.append(view.element);
+
+    await vi.waitFor(() =>
+      expect(view.element.querySelector(`[data-message-detail="${MSG_1}"]`)).not.toBeNull(),
+    );
+
+    // Create new message
+    view.element.querySelector<HTMLButtonElement>("[data-messages-new]")!.click();
+    const titleEl = view.element.querySelector<HTMLInputElement>("[data-messages-composer-title]")!;
+    const bodyEl = view.element.querySelector<HTMLTextAreaElement>("[data-messages-composer-body]")!;
+    titleEl.value = "Second topic";
+    titleEl.dispatchEvent(new Event("input"));
+    bodyEl.value = "Details";
+    bodyEl.dispatchEvent(new Event("input"));
+    view.element.querySelector<HTMLFormElement>("[data-messages-composer]")!.dispatchEvent(
+      new Event("submit", { cancelable: true }),
+    );
+    await vi.waitFor(() =>
+      expect(view.element.querySelector(`[data-message-detail="${MSG_2}"]`)).not.toBeNull(),
+    );
+
+    // Pin message
+    view.element.querySelector<HTMLButtonElement>(`[data-message-pin="${MSG_2}"]`)!.click();
+    await vi.waitFor(() =>
+      expect(view.element.querySelector(`[data-message-pin="${MSG_2}"]`)?.textContent).toBe("Unpin"),
+    );
+
+    // Reaction add disables trigger while in flight
+    view.element.querySelector<HTMLButtonElement>(`[data-message-reactions="${MSG_2}"] [data-reaction-add]`)!.click();
+    view.element.querySelector<HTMLButtonElement>(`[data-message-reactions="${MSG_2}"] [data-reaction-pick="thumbs_up"]`)!.click();
+    await vi.waitFor(() =>
+      expect(
+        view.element.querySelector<HTMLButtonElement>(`[data-message-reactions="${MSG_2}"] [data-reaction-add]`)?.disabled,
+      ).toBe(true),
+    );
+    resolveReaction(
+      new Response(
+        JSON.stringify({
+          contractVersion: 1,
+          messageId: MSG_2,
+          emoji: "thumbs_up",
+          reacted: true,
+          reactions: [{ emoji: "thumbs_up", count: 1, reactedByMe: true, sampleUsers: [{ id: USR_1, displayName: "Alice" }] }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(
+        view.element.querySelector(`[data-message-reactions="${MSG_2}"] [data-reaction-chip="thumbs_up"]`),
+      ).not.toBeNull(),
+    );
+
+    // Convert to task and open linked task
+    view.element.querySelector<HTMLButtonElement>(`[data-message-convert="${MSG_2}"]`)!.click();
+    view.element.querySelector<HTMLFormElement>("[data-message-convert-form]")!.dispatchEvent(
+      new Event("submit", { cancelable: true }),
+    );
+    await vi.waitFor(() =>
+      expect(view.element.querySelector(`[data-message-open-task="${TSK_1}"]`)).not.toBeNull(),
+    );
+    expect(taskCreatedCount).toBe(1);
+    view.element.querySelector<HTMLButtonElement>(`[data-message-open-task="${TSK_1}"]`)!.click();
+    expect(openedTasks).toEqual([TSK_1]);
+
+    view.destroy();
+  });
+
+  it("hides write controls for viewers and supports openMessage deep-link", async () => {
+    const i18n = createI18n({ locale: "en" });
+    const msg2 = makeMessage({
+      id: MSG_2,
+      title: "Deep linked",
+      canEdit: false,
+      canDelete: false,
+      canPin: false,
+    });
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/members")) {
+        return new Response(JSON.stringify({ members: [] }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (url.endsWith(`/messages/${MSG_2}`)) {
+        return new Response(JSON.stringify({ contractVersion: 1, message: msg2, replies: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ contractVersion: 1, items: [msg2], nextCursor: null }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    const view = renderProjectMessagesView({
+      i18n,
+      workspaceId: WS,
+      project: makeProject("viewer"),
+      onOpenTask: () => {},
+    });
+    document.body.append(view.element);
+    view.openMessage(MSG_2);
+    await vi.waitFor(() =>
+      expect(view.element.querySelector(`[data-message-detail="${MSG_2}"]`)).not.toBeNull(),
+    );
+    expect(view.element.querySelector<HTMLButtonElement>("[data-messages-new]")!.hidden).toBe(true);
+    expect(view.element.querySelector("[data-message-reply-form]")).toBeNull();
+    expect(view.element.querySelector(`[data-message-pin="${MSG_2}"]`)).toBeNull();
+    expect(view.element.querySelector(`[data-message-edit="${MSG_2}"]`)).toBeNull();
+    expect(view.element.querySelector(`[data-message-delete="${MSG_2}"]`)).toBeNull();
+    expect(view.element.querySelector(`[data-message-convert="${MSG_2}"]`)).toBeNull();
+    view.destroy();
+  });
+
+  it("T7: cancels stale detail on create, defers SSE refresh while typing/composing, isolates drafts, preserves reaction focus, handles 409 preserving draft, filters & dedupes", async () => {
+    const i18n = createI18n({ locale: "en" });
+    const msg1 = makeMessage({ id: MSG_1, title: "First", body: "Body 1", pinnedAt: "2026-12-21T02:00:00.000Z" });
+    const msg2 = makeMessage({ id: MSG_2, title: "Second", body: "Body 2", replyCount: 0, pinnedAt: null });
+    const PRJ_2 = "prj_01h0000000000000000000002" as ProjectId;
+    const msg3Id = "msg_01h0000000000000000000003" as ProjectMessageId;
+    const msg3 = makeMessage({ id: msg3Id, title: "Created", body: "Body 3", replyCount: 0, pinnedAt: "2026-12-21T03:00:00.000Z" });
+
+    let resolveSlowDetail!: (r: Response) => void;
+    let detailFetchCount = 0;
+    let currentMsg1 = { ...msg1 };
+    let rejectNextPatchWith409 = true;
+    const seenPatchVersions: number[] = [];
+    const urlChanges: Array<ProjectMessageId | null> = [];
+    let listCallCount = 0;
+
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url.includes("/members")) {
+        return new Response(JSON.stringify({ members: [] }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (method === "GET" && url.endsWith(`/messages/${MSG_1}`)) {
+        detailFetchCount += 1;
+        if (detailFetchCount === 1) {
+          return new Promise<Response>((resolve) => {
+            resolveSlowDetail = resolve;
+          });
+        }
+        return new Response(
+          JSON.stringify({ contractVersion: 1, message: currentMsg1, replies: [] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (method === "GET" && url.endsWith(`/messages/${MSG_2}`)) {
+        return new Response(
+          JSON.stringify({ contractVersion: 1, message: msg2, replies: [] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (method === "GET" && url.endsWith(`/messages/${msg3Id}`)) {
+        return new Response(
+          JSON.stringify({ contractVersion: 1, message: msg3, replies: [] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (method === "GET" && url.includes("/messages")) {
+        listCallCount += 1;
+        if (url.includes("cursor=c1")) {
+          // Intentionally overlap MSG_1 to test dedupe on Load more (M8)
+          return new Response(
+            JSON.stringify({ contractVersion: 1, items: [msg1, msg2], nextCursor: null }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.includes("pinnedOnly=true")) {
+          return new Response(
+            JSON.stringify({ contractVersion: 1, items: [msg3, msg1], nextCursor: null }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            contractVersion: 1,
+            items: listCallCount === 1 ? [msg1] : [msg3, currentMsg1, msg2],
+            nextCursor: listCallCount === 1 ? "c1" : null,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (method === "POST" && url.endsWith("/messages")) {
+        return new Response(
+          JSON.stringify({ contractVersion: 1, message: msg3 }),
+          { status: 201, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (method === "PATCH" && url.endsWith(`/messages/${MSG_1}`)) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { expectedVersion: number; title?: string; body?: string };
+        seenPatchVersions.push(body.expectedVersion);
+        if (rejectNextPatchWith409) {
+          rejectNextPatchWith409 = false;
+          currentMsg1 = { ...currentMsg1, title: "Server Updated", version: 2 };
+          return new Response(
+            JSON.stringify({ error: { code: "VERSION_CONFLICT", message: "conflict" } }),
+            { status: 409, headers: { "content-type": "application/json" } },
+          );
+        }
+        currentMsg1 = { ...currentMsg1, title: body.title ?? currentMsg1.title, body: body.body ?? currentMsg1.body, version: 3 };
+        return new Response(
+          JSON.stringify({ contractVersion: 1, message: currentMsg1 }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (method === "POST" && url.endsWith(`/messages/${MSG_1}/reactions`)) {
+        return new Response(
+          JSON.stringify({
+            contractVersion: 1,
+            messageId: MSG_1,
+            emoji: "thumbs_up",
+            reacted: true,
+            reactions: [{ emoji: "thumbs_up", count: 1, reactedByMe: true, sampleUsers: [{ id: USR_1, displayName: "Alice" }] }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+
+    const view = renderProjectMessagesView({
+      i18n,
+      workspaceId: WS,
+      project: makeProject("admin"),
+      onOpenTask: () => {},
+      onMessageUrlChange: (id) => urlChanges.push(id),
+    });
+    document.body.append(view.element);
+
+    // H5: initial list auto-selects MSG_1 (slow GET in flight). Creating MSG_3 must cancel stale GET.
+    await vi.waitFor(() => expect(detailFetchCount).toBe(1));
+    view.element.querySelector<HTMLButtonElement>("[data-messages-new]")!.click();
+    const ct = view.element.querySelector<HTMLInputElement>("[data-messages-composer-title]")!;
+    const cb = view.element.querySelector<HTMLTextAreaElement>("[data-messages-composer-body]")!;
+    ct.value = "Created";
+    ct.dispatchEvent(new Event("input"));
+    cb.value = "Body 3";
+    cb.dispatchEvent(new Event("input"));
+    view.element.querySelector<HTMLFormElement>("[data-messages-composer]")!.dispatchEvent(
+      new Event("submit", { cancelable: true }),
+    );
+    await vi.waitFor(() =>
+      expect(view.element.querySelector(`[data-message-detail="${msg3Id}"]`)).not.toBeNull(),
+    );
+    resolveSlowDetail(
+      new Response(JSON.stringify({ contractVersion: 1, message: msg1, replies: [] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    expect(view.element.querySelector(`[data-message-detail="${msg3Id}"]`)).not.toBeNull();
+
+    // M8: Load more dedupes overlapping MSG_1
+    const loadMoreBtn = view.element.querySelector<HTMLButtonElement>("[data-messages-load-more]");
+    expect(loadMoreBtn).not.toBeNull();
+    loadMoreBtn!.click();
+    await vi.waitFor(() => {
+      expect(view.element.querySelectorAll(`[data-message-row="${MSG_1}"]`)).toHaveLength(1);
+      expect(view.element.querySelector(`[data-message-row="${MSG_2}"]`)).not.toBeNull();
+    });
+
+    // Select MSG_1 and wait for its detail fetch to settle before testing M3 reaction bar stability
+    view.element.querySelector<HTMLButtonElement>(`[data-message-row="${MSG_1}"]`)!.click();
+    await vi.waitFor(() => {
+      expect(detailFetchCount).toBe(2);
+      expect(view.element.querySelector(`[data-message-detail="${MSG_1}"]`)).not.toBeNull();
+    });
+    await new Promise((r) => setTimeout(r, 10));
+
+    // M3: Reaction toggle keeps ReactionBarView mounted and restores focus to chip
+    const rxBarNode = view.element.querySelector(`[data-message-reactions="${MSG_1}"]`)!;
+    rxBarNode.querySelector<HTMLButtonElement>("[data-reaction-add]")!.click();
+    rxBarNode.querySelector<HTMLButtonElement>('[data-reaction-pick="thumbs_up"]')!.click();
+    await vi.waitFor(() =>
+      expect(
+        view.element.querySelector(`[data-message-reactions="${MSG_1}"] [data-reaction-chip="thumbs_up"]`),
+      ).not.toBeNull(),
+    );
+    expect(view.element.querySelector(`[data-message-reactions="${MSG_1}"]`)).toBe(rxBarNode);
+    expect(document.activeElement).toBe(
+      rxBarNode.querySelector<HTMLButtonElement>('[data-reaction-chip="thumbs_up"]'),
+    );
+
+    // M1: Draft isolation between MSG_1 and MSG_2
+    const replyTa1 = view.element.querySelector<HTMLTextAreaElement>("[data-message-reply-body]")!;
+    replyTa1.value = "Draft for 1";
+    replyTa1.dispatchEvent(new Event("input"));
+
+    // H4: Focus + IME composing defers SSE detail refresh until blur/compositionend
+    const beforeCount = detailFetchCount;
+    replyTa1.dispatchEvent(new Event("focus"));
+    replyTa1.dispatchEvent(new Event("compositionstart"));
+    window.dispatchEvent(
+      new CustomEvent("prood:project-messages-refresh", {
+        detail: { projectId: PRJ, messageId: MSG_1 },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    expect(detailFetchCount).toBe(beforeCount);
+    replyTa1.dispatchEvent(new Event("compositionend"));
+    replyTa1.dispatchEvent(new Event("blur"));
+    await vi.waitFor(() => expect(detailFetchCount).toBe(beforeCount + 1));
+
+    // Switch to MSG_2 -> draft is empty; switch back to MSG_1 -> draft preserved
+    view.element.querySelector<HTMLButtonElement>(`[data-message-row="${MSG_2}"]`)!.click();
+    await vi.waitFor(() =>
+      expect(view.element.querySelector(`[data-message-detail="${MSG_2}"]`)).not.toBeNull(),
+    );
+    expect(view.element.querySelector<HTMLTextAreaElement>("[data-message-reply-body]")!.value).toBe("");
+    view.element.querySelector<HTMLButtonElement>(`[data-message-row="${MSG_1}"]`)!.click();
+    await vi.waitFor(() =>
+      expect(view.element.querySelector(`[data-message-detail="${MSG_1}"]`)).not.toBeNull(),
+    );
+    expect(view.element.querySelector<HTMLTextAreaElement>("[data-message-reply-body]")!.value).toBe(
+      "Draft for 1",
+    );
+
+    // M4: 409 conflict reloads latest version while preserving edit draft; retry succeeds with v2
+    view.element.querySelector<HTMLButtonElement>(`[data-message-edit="${MSG_1}"]`)!.click();
+    const editTitle = view.element.querySelector<HTMLInputElement>("[data-message-edit-title]")!;
+    editTitle.value = "My Edit Title";
+    editTitle.dispatchEvent(new Event("input"));
+    view.element.querySelector<HTMLFormElement>(".prood-messages-edit-form")!.dispatchEvent(
+      new Event("submit", { cancelable: true }),
+    );
+    await vi.waitFor(() =>
+      expect(view.element.querySelector("[data-messages-error]")).not.toBeNull(),
+    );
+    await vi.waitFor(() =>
+      expect(view.element.querySelector<HTMLInputElement>("[data-message-edit-title]")?.value).toBe(
+        "My Edit Title",
+      ),
+    );
+    // Retry save now sends refreshed version 2
+    await new Promise((r) => setTimeout(r, 15));
+    view.element.querySelector<HTMLFormElement>(".prood-messages-edit-form")!.dispatchEvent(
+      new Event("submit", { cancelable: true }),
+    );
+    await vi.waitFor(() =>
+      expect(view.element.querySelector(".prood-message-detail-title")?.textContent).toBe("My Edit Title"),
+    );
+    expect(seenPatchVersions).toEqual([1, 2]);
+
+    // M8: Active pinnedOnly filter does not insert unpinned deep-linked MSG_2
+    view.element.querySelector<HTMLButtonElement>('[data-messages-filter="pinned"]')!.click();
+    await vi.waitFor(() =>
+      expect(view.element.querySelector(`[data-message-row="${MSG_2}"]`)).toBeNull(),
+    );
+    view.openMessage(MSG_2);
+    await vi.waitFor(() =>
+      expect(view.element.querySelector(`[data-message-detail="${MSG_2}"]`)).not.toBeNull(),
+    );
+    expect(view.element.querySelector(`[data-message-row="${MSG_2}"]`)).toBeNull();
+
+    // L7: Project switch clears drafts & URL message param
+    view.setContext({
+      workspaceId: WS,
+      project: { ...makeProject("admin"), id: PRJ_2 },
+    });
+    expect(urlChanges[urlChanges.length - 1]).toBeNull();
+
+    view.destroy();
+  });
+});

@@ -5,6 +5,7 @@ import type {
 } from "@prood/contracts";
 import type {
   ProjectId,
+  ProjectMessageId,
   TaskPublicId,
   UserId,
   WorkspaceId,
@@ -38,6 +39,10 @@ export interface WorkbenchHostDeps {
   getFavoriteProjectIds: () => ProjectId[];
   openSearch: (name: string) => void;
   openTaskPane: (taskId: TaskPublicId) => void;
+  openProjectMessage: (
+    projectId: ProjectId,
+    messageId: ProjectMessageId,
+  ) => boolean | Promise<boolean> | void;
   openProjectDefault: (projectId: ProjectId) => void;
   openQuickCreate: (
     kind: "task",
@@ -136,6 +141,8 @@ export class WorkbenchHost {
       userId,
       i18n,
       onOpenTask: (taskId) => d.openTaskPane(taskId),
+      onOpenMessage: (projectId, messageId) =>
+        d.openProjectMessage(projectId, messageId),
       onNavigate: (view, filter) => d.switchView(view, filter),
       myTasksState: this.personalViews.myTasks,
       onMyTasksChange: (state) => {

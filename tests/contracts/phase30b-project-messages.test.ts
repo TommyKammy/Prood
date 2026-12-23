@@ -1,0 +1,853 @@
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  createRealtimeHub,
+  createRealtimeUseCases,
+  createSystemIdGenerator,
+} from "@prood/application";
+import type {
+  ConvertProjectMessageToTaskResponse,
+  DbDriverKind,
+  InboxListResponse,
+  ListProjectMessagesResponse,
+  ProjectMessageDetailResponse,
+  ProjectMessageReactionMutationResponse,
+  ProjectMessageReplyResponse,
+  ProjectMessageResponse,
+} from "@prood/contracts";
+import type { ProjectId, UserId, WorkspaceId } from "@prood/domain";
+import { createBetterAuthAdapter } from "@prood/integration-better-auth";
+import type { KyselyBackedDatabaseClient } from "@prood/persistence-common";
+import {
+  createPostgresDatabase,
+  createPostgresSchema,
+  dropPostgresSchema,
+} from "@prood/persistence-postgres";
+import { createSqliteDatabase } from "@prood/persistence-sqlite";
+import { createApp } from "@prood/server";
+
+const AUTH_SECRET = "prood-phase30b-project-messages-secret-at-least-32";
+const BASE_URL = "http://127.0.0.1:3000";
+
+function targetDriver(): DbDriverKind {
+  const value = process.env.PROOD_TEST_DB;
+  if (value !== "sqlite" && value !== "postgres") {
+    throw new Error(`PROOD_TEST_DB must be "sqlite" or "postgres" (got: ${String(value)})`);
+  }
+  return value;
+}
+
+class CookieJar {
+  private readonly cookies = new Map<string, string>();
+  updateFrom(res: Response): void {
+    for (const header of res.headers.getSetCookie()) {
+      const first = header.split(";")[0];
+      if (!first) continue;
+      const eq = first.indexOf("=");
+      if (eq <= 0) continue;
+      const name = first.slice(0, eq).trim();
+      const val = first.slice(eq + 1).trim();
+      if (!val) this.cookies.delete(name);
+      else this.cookies.set(name, val);
+    }
+  }
+  toHeader(): string {
+    return Array.from(this.cookies.entries())
+      .map(([k, v]) => `${k}=${v}`)
+      .join("; ");
+  }
+}
+
+interface Harness {
+  db: KyselyBackedDatabaseClient;
+  app: ReturnType<typeof createApp>;
+  cleanup: () => Promise<void>;
+}
+
+async function createHarness(): Promise<Harness> {
+  const driver = targetDriver();
+  const dir = mkdtempSync(join(tmpdir(), "prood-p30b-"));
+  let db: KyselyBackedDatabaseClient;
+  let schemaName: string | null = null;
+  let pgUrl: string | null = null;
+
+  if (driver === "sqlite") {
+    db = createSqliteDatabase({ filePath: join(dir, "test.sqlite") });
+  } else {
+    pgUrl = process.env.DATABASE_URL ?? "postgresql://postgres:postgres@127.0.0.1:5432/prood_test";
+    schemaName = `p30b_${Date.now().toString(36)}_${randomBytes(4).toString("hex")}`;
+    await createPostgresSchema(pgUrl, schemaName);
+    db = createPostgresDatabase({ connectionString: pgUrl, schema: schemaName });
+  }
+  const mig = await db.migrate();
+  expect(mig.currentVersion).toBe(66);
+  await db.uow.run(async (repos) => {
+    await repos.instanceSettings.update({
+      signupMode: "allowed_domains",
+      allowedDomains: ["example.com"],
+      updatedAt: new Date().toISOString(),
+    });
+  });
+
+  const clock = { now: () => new Date() };
+  const idGenerator = createSystemIdGenerator();
+  const auth = createBetterAuthAdapter({
+    db,
+    secret: AUTH_SECRET,
+    baseURL: BASE_URL,
+    trustedOrigins: [BASE_URL],
+    mcpResource: `${BASE_URL}/mcp`,
+  });
+  const realtimeHub = createRealtimeHub();
+  const app = createApp({
+    clock,
+    dbHealth: db,
+    auth,
+    uow: db.uow,
+    idGenerator,
+    trustedOrigins: [BASE_URL],
+    realtimeHub,
+    routeRateLimit: false,
+  });
+
+  return {
+    db,
+    app,
+    cleanup: async () => {
+      await db.close();
+      if (pgUrl && schemaName) {
+        await dropPostgresSchema(pgUrl, schemaName);
+      }
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+async function req(
+  app: ReturnType<typeof createApp>,
+  path: string,
+  opts: { method?: string; jar?: CookieJar; json?: unknown } = {},
+): Promise<Response> {
+  const headers = new Headers();
+  if (opts.jar) {
+    const cookie = opts.jar.toHeader();
+    if (cookie) headers.set("cookie", cookie);
+  }
+  let body: string | undefined;
+  if (opts.json !== undefined) {
+    headers.set("content-type", "application/json");
+    body = JSON.stringify(opts.json);
+  }
+  const method = opts.method ?? "GET";
+  if (method !== "GET" && method !== "HEAD") {
+    headers.set("origin", BASE_URL);
+  }
+  const res = await app.request(`${BASE_URL}${path}`, { method, headers, body });
+  opts.jar?.updateFrom(res);
+  return res;
+}
+
+async function signUp(
+  app: ReturnType<typeof createApp>,
+  db: KyselyBackedDatabaseClient,
+  email: string,
+  name: string,
+  isInstanceAdmin = false,
+): Promise<{ jar: CookieJar; userId: UserId }> {
+  const jar = new CookieJar();
+  const res = await req(app, "/api/auth/sign-up/email", {
+    method: "POST",
+    jar,
+    json: { email, password: "Password123!", name },
+  });
+  expect(res.status).toBe(200);
+  const me = await (await req(app, "/api/v1/me", { jar })).json() as { user: { id: UserId } };
+  if (isInstanceAdmin) {
+    await db.kysely
+      .updateTable("users")
+      .set({ is_instance_admin: 1 })
+      .where("id", "=", me.user.id)
+      .execute();
+  }
+  return { jar, userId: me.user.id };
+}
+
+describe("Phase 30 PR-B: Project Messages contract tests", () => {
+  const cleanups: Array<() => Promise<void>> = [];
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      await cleanups.pop()?.();
+    }
+  });
+
+  it("supports CRUD, pin sorting, LIKE-escaped search, replies, reactions, inbox mention/participant alerts, preview scrub, task conversion, and RBAC", async () => {
+    const h = await createHarness();
+    cleanups.push(h.cleanup);
+
+    const admin = await signUp(h.app, h.db, "admin@example.com", "Admin User", true);
+    const member = await signUp(h.app, h.db, "alice@example.com", "Alice", false);
+    const viewer = await signUp(h.app, h.db, "viewer@example.com", "Viewer User", false);
+    const outsider = await signUp(h.app, h.db, "outsider@example.com", "Outsider", false);
+
+    const wsRes = await req(h.app, "/api/v1/workspaces", {
+      method: "POST",
+      jar: admin.jar,
+      json: { name: "Msg WS", slug: "msg-ws" },
+    });
+    expect(wsRes.status).toBe(201);
+    const wsId = ((await wsRes.json()) as { workspace: { id: WorkspaceId } }).workspace.id;
+
+    const idGen = createSystemIdGenerator();
+    await h.db.uow.run(async (repos) => {
+      for (const [userId, role] of [
+        [member.userId, "member"],
+        [viewer.userId, "viewer"],
+      ] as const) {
+        await repos.memberships.create({
+          id: idGen.next("mbr"),
+          workspaceId: wsId,
+          userId,
+          role,
+          createdAt: new Date().toISOString(),
+        });
+      }
+    });
+
+    const prjRes = await req(h.app, `/api/v1/workspaces/${wsId}/projects`, {
+      method: "POST",
+      jar: admin.jar,
+      json: { name: "Comms", visibility: "private" },
+    });
+    expect(prjRes.status).toBe(201);
+    const prjId = ((await prjRes.json()) as { project: { id: ProjectId } }).project.id;
+
+    // Grant member and viewer access; outsider has none.
+    expect(
+      (await req(h.app, `/api/v1/projects/${prjId}/members`, {
+        method: "POST",
+        jar: admin.jar,
+        json: { userId: member.userId, role: "member" },
+      })).status,
+    ).toBe(201);
+    expect(
+      (await req(h.app, `/api/v1/projects/${prjId}/members`, {
+        method: "POST",
+        jar: admin.jar,
+        json: { userId: viewer.userId, role: "viewer" },
+      })).status,
+    ).toBe(201);
+
+    // Outsider gets 404 (no existence leak)
+    expect((await req(h.app, `/api/v1/projects/${prjId}/messages`, { jar: outsider.jar })).status).toBe(404);
+
+    // Viewer can read (200) but cannot create (403)
+    expect((await req(h.app, `/api/v1/projects/${prjId}/messages`, { jar: viewer.jar })).status).toBe(200);
+    expect(
+      (await req(h.app, `/api/v1/projects/${prjId}/messages`, {
+        method: "POST",
+        jar: viewer.jar,
+        json: { title: "Nope", body: "Viewer cannot post" },
+      })).status,
+    ).toBe(403);
+
+    // Admin posts message with 100%_special text and mentions @alice
+    const c1 = await req(h.app, `/api/v1/projects/${prjId}/messages`, {
+      method: "POST",
+      jar: admin.jar,
+      json: { title: "Launch 100%_ready", body: "Hey @alice please check **specs**!" },
+    });
+    expect(c1.status).toBe(201);
+    const msg1 = ((await c1.json()) as ProjectMessageResponse).message;
+
+    // Verify Alice received mention inbox notification
+    const aliceInboxRes = await req(h.app, `/api/v1/workspaces/${wsId}/inbox`, { jar: member.jar });
+    expect(aliceInboxRes.status).toBe(200);
+    const aliceInbox = (await aliceInboxRes.json()) as InboxListResponse;
+    const mentionItem = aliceInbox.items.find((i) => i.messageId === msg1.id && i.kind === "mention");
+    expect(mentionItem).toBeTruthy();
+    expect(mentionItem?.bodyPreview).toContain("specs");
+
+    // Second message posted and pinned -> should sort above msg1
+    const c2 = await req(h.app, `/api/v1/projects/${prjId}/messages`, {
+      method: "POST",
+      jar: member.jar,
+      json: { title: "Pinned Update", body: "Important status" },
+    });
+    expect(c2.status).toBe(201);
+    const msg2 = ((await c2.json()) as ProjectMessageResponse).message;
+
+    const pinRes = await req(h.app, `/api/v1/projects/${prjId}/messages/${msg2.id}/pin`, {
+      method: "POST",
+      jar: admin.jar,
+      json: { expectedVersion: msg2.version, pinned: true },
+    });
+    expect(pinRes.status).toBe(200);
+
+    const listAll = (await (await req(h.app, `/api/v1/projects/${prjId}/messages`, { jar: admin.jar })).json()) as ListProjectMessagesResponse;
+    expect(listAll.items.map((m) => m.id)).toEqual([msg2.id, msg1.id]);
+
+    // Pinned-only filter
+    const listPinned = (await (await req(h.app, `/api/v1/projects/${prjId}/messages?pinnedOnly=true`, { jar: admin.jar })).json()) as ListProjectMessagesResponse;
+    expect(listPinned.items.map((m) => m.id)).toEqual([msg2.id]);
+
+    // LIKE escaping search: "100%_ready" must match msg1, NOT "100Xready"
+    const searchRes = (await (await req(h.app, `/api/v1/projects/${prjId}/messages?q=${encodeURIComponent("100%_ready")}`, { jar: admin.jar })).json()) as ListProjectMessagesResponse;
+    expect(searchRes.items.map((m) => m.id)).toEqual([msg1.id]);
+
+    // Member cannot edit or delete admin's message (403)
+    expect(
+      (await req(h.app, `/api/v1/projects/${prjId}/messages/${msg1.id}`, {
+        method: "PATCH",
+        jar: member.jar,
+        json: { expectedVersion: msg1.version, title: "Hijack" },
+      })).status,
+    ).toBe(403);
+    expect(
+      (await req(h.app, `/api/v1/projects/${prjId}/messages/${msg1.id}?expectedVersion=${msg1.version}`, {
+        method: "DELETE",
+        jar: member.jar,
+      })).status,
+    ).toBe(403);
+
+    // Edit syncs inbox body_preview
+    const editRes = await req(h.app, `/api/v1/projects/${prjId}/messages/${msg1.id}`, {
+      method: "PATCH",
+      jar: admin.jar,
+      json: { expectedVersion: msg1.version, body: "Hey @alice updated_snippet" },
+    });
+    expect(editRes.status).toBe(200);
+    const msg1Updated = ((await editRes.json()) as ProjectMessageResponse).message;
+    const inboxAfterEdit = (await (await req(h.app, `/api/v1/workspaces/${wsId}/inbox`, { jar: member.jar })).json()) as InboxListResponse;
+    expect(inboxAfterEdit.items.find((i) => i.id === mentionItem!.id)?.bodyPreview).toContain("updated_snippet");
+
+    // Alice replies -> Admin gets project_message inbox notification
+    const replyRes = await req(h.app, `/api/v1/projects/${prjId}/messages/${msg1.id}/replies`, {
+      method: "POST",
+      jar: member.jar,
+      json: { body: "On it!" },
+    });
+    expect(replyRes.status).toBe(201);
+    const reply1 = ((await replyRes.json()) as ProjectMessageReplyResponse).reply;
+    const adminInbox = (await (await req(h.app, `/api/v1/workspaces/${wsId}/inbox`, { jar: admin.jar })).json()) as InboxListResponse;
+    expect(adminInbox.items.some((i) => i.kind === "project_message" && i.messageId === msg1.id && i.replyId === reply1.id)).toBe(true);
+
+    // Idempotent reaction add/remove on message & reply
+    const rx1 = (await (await req(h.app, `/api/v1/projects/${prjId}/messages/${msg1.id}/reactions`, {
+      method: "POST",
+      jar: member.jar,
+      json: { emoji: "rocket" },
+    })).json()) as ProjectMessageReactionMutationResponse;
+    expect(rx1.reactions[0]).toMatchObject({ emoji: "rocket", count: 1, reactedByMe: true });
+    const rxDup = (await (await req(h.app, `/api/v1/projects/${prjId}/messages/${msg1.id}/reactions`, {
+      method: "POST",
+      jar: member.jar,
+      json: { emoji: "rocket" },
+    })).json()) as ProjectMessageReactionMutationResponse;
+    expect(rxDup.reactions[0]?.count).toBe(1);
+
+    const rRx = (await (await req(h.app, `/api/v1/projects/${prjId}/messages/${msg1.id}/replies/${reply1.id}/reactions`, {
+      method: "POST",
+      jar: admin.jar,
+      json: { emoji: "check" },
+    })).json()) as ProjectMessageReactionMutationResponse;
+    expect(rRx.reactions[0]).toMatchObject({ emoji: "check", count: 1, reactedByMe: true });
+
+    // Detail includes replies + reactions
+    const detail = (await (await req(h.app, `/api/v1/projects/${prjId}/messages/${msg1.id}`, { jar: admin.jar })).json()) as ProjectMessageDetailResponse;
+    expect(detail.replies).toHaveLength(1);
+    expect(detail.replies[0]?.reactions[0]?.emoji).toBe("check");
+
+    // Convert msg1 to task; duplicate fails with 409; after task delete, re-convert succeeds
+    const conv1 = await req(h.app, `/api/v1/projects/${prjId}/messages/${msg1.id}/convert-to-task`, {
+      method: "POST",
+      jar: admin.jar,
+      json: { title: "Follow-up task" },
+    });
+    expect(conv1.status).toBe(201);
+    const conv1Data = (await conv1.json()) as ConvertProjectMessageToTaskResponse;
+    expect(conv1Data.task.title).toBe("Follow-up task");
+    expect(conv1Data.message?.convertedTask?.id).toBe(conv1Data.task.id);
+
+    expect(
+      (await req(h.app, `/api/v1/projects/${prjId}/messages/${msg1.id}/convert-to-task`, {
+        method: "POST",
+        jar: admin.jar,
+        json: {},
+      })).status,
+    ).toBe(409);
+
+    expect(
+      (await req(h.app, `/api/v1/tasks/${conv1Data.task.id}?expectedVersion=${conv1Data.task.version}`, {
+        method: "DELETE",
+        jar: admin.jar,
+      })).status,
+    ).toBe(200);
+
+    const conv2 = await req(h.app, `/api/v1/projects/${prjId}/messages/${msg1.id}/convert-to-task`, {
+      method: "POST",
+      jar: admin.jar,
+      json: { title: "Re-converted task" },
+    });
+    expect(conv2.status).toBe(201);
+
+    // Delete msg1 -> hides inbox items and scrubs body_preview for both message & reply notifications
+    const latestMsg1 = ((await (await req(h.app, `/api/v1/projects/${prjId}/messages/${msg1.id}`, { jar: admin.jar })).json()) as ProjectMessageDetailResponse).message;
+    const delRes = await req(h.app, `/api/v1/projects/${prjId}/messages/${msg1.id}?expectedVersion=${latestMsg1.version}`, {
+      method: "DELETE",
+      jar: admin.jar,
+    });
+    expect(delRes.status).toBe(200);
+
+    const scrubbedRows = await h.db.kysely
+      .selectFrom("inbox_items")
+      .select(["id", "body_preview"])
+      .where("message_id", "=", msg1.id)
+      .execute();
+    expect(scrubbedRows.length).toBeGreaterThanOrEqual(2);
+    for (const row of scrubbedRows) {
+      expect(row.body_preview).toBe("");
+    }
+
+    const aliceInboxAfterDel = (await (await req(h.app, `/api/v1/workspaces/${wsId}/inbox`, { jar: member.jar })).json()) as InboxListResponse;
+    expect(aliceInboxAfterDel.items.some((i) => i.messageId === msg1.id)).toBe(false);
+
+    // Archive project -> writes return 409
+    const projBeforeArchive = await h.db.kysely
+      .selectFrom("projects")
+      .select("version")
+      .where("id", "=", prjId)
+      .executeTakeFirstOrThrow();
+    expect(
+      (await req(h.app, `/api/v1/projects/${prjId}/archive`, {
+        method: "POST",
+        jar: admin.jar,
+        json: { expectedVersion: Number(projBeforeArchive.version) },
+      })).status,
+    ).toBe(200);
+
+    expect(
+      (await req(h.app, `/api/v1/projects/${prjId}/messages`, {
+        method: "POST",
+        jar: admin.jar,
+        json: { title: "Archived post", body: "Should fail" },
+      })).status,
+    ).toBe(409);
+
+    // Outbox recorded project.message.* events
+    const outboxRows = await h.db.kysely
+      .selectFrom("outbox_events")
+      .select("event_type")
+      .where("project_id", "=", prjId)
+      .execute();
+    const types = new Set(outboxRows.map((r) => r.event_type));
+    expect(types.has("project.message.created")).toBe(true);
+    expect(types.has("project.message.reply.created")).toBe(true);
+    expect(types.has("project.message.reaction.added")).toBe(true);
+    expect(types.has("project.message.deleted")).toBe(true);
+  });
+
+  it("covers T1-T6/T8 regressions: inbox cache key, converted-task authz/delete, idempotency, cursor paging, realtime filtering, media/title/mention/query/archived-prefix", async () => {
+    const h = await createHarness();
+    cleanups.push(h.cleanup);
+
+    const admin = await signUp(h.app, h.db, "admin2@example.com", "Admin2", true);
+    const alice = await signUp(h.app, h.db, "alice2@example.com", "Alice2", false);
+    const bob = await signUp(h.app, h.db, "bob2@example.com", "Bob2", false);
+    const viewer = await signUp(h.app, h.db, "viewer2@example.com", "Viewer2", false);
+    const wsOnly = await signUp(h.app, h.db, "wsonly@example.com", "WsOnly", false);
+
+    const wsRes = await req(h.app, "/api/v1/workspaces", {
+      method: "POST",
+      jar: admin.jar,
+      json: { name: "Reg WS", slug: "reg-ws" },
+    });
+    expect(wsRes.status).toBe(201);
+    const wsId = ((await wsRes.json()) as { workspace: { id: WorkspaceId } }).workspace.id;
+
+    const idGen = createSystemIdGenerator();
+    await h.db.uow.run(async (repos) => {
+      for (const [userId, role] of [
+        [alice.userId, "member"],
+        [bob.userId, "member"],
+        [viewer.userId, "viewer"],
+        [wsOnly.userId, "member"],
+      ] as const) {
+        await repos.memberships.create({
+          id: idGen.next("mbr"),
+          workspaceId: wsId,
+          userId,
+          role,
+          createdAt: new Date().toISOString(),
+        });
+      }
+    });
+
+    const prjRes = await req(h.app, `/api/v1/workspaces/${wsId}/projects`, {
+      method: "POST",
+      jar: admin.jar,
+      json: { name: "Alpha", visibility: "private" },
+    });
+    expect(prjRes.status).toBe(201);
+    const prjId = ((await prjRes.json()) as { project: { id: ProjectId } }).project.id;
+
+    const secretPrjRes = await req(h.app, `/api/v1/workspaces/${wsId}/projects`, {
+      method: "POST",
+      jar: admin.jar,
+      json: { name: "Secret", visibility: "private" },
+    });
+    expect(secretPrjRes.status).toBe(201);
+    const secretPrjId = ((await secretPrjRes.json()) as { project: { id: ProjectId } }).project.id;
+
+    for (const [userId, role] of [
+      [alice.userId, "member"],
+      [bob.userId, "member"],
+      [viewer.userId, "viewer"],
+    ] as const) {
+      expect(
+        (await req(h.app, `/api/v1/projects/${prjId}/members`, {
+          method: "POST",
+          jar: admin.jar,
+          json: { userId, role },
+        })).status,
+      ).toBe(201);
+    }
+
+    // T5: open realtime subscriptions for authorized member (alice) and unauthorized ws member (wsOnly)
+    const realtime = createRealtimeUseCases({
+      uow: h.db.uow,
+      clock: { now: () => new Date() },
+      idGenerator: createSystemIdGenerator(),
+    });
+    const aliceActor = {
+      userId: alice.userId,
+      actorType: "user" as const,
+      channel: "web" as const,
+    };
+    const wsOnlyActor = {
+      userId: wsOnly.userId,
+      actorType: "user" as const,
+      channel: "web" as const,
+    };
+    const aliceSub = await realtime.openSubscription(aliceActor, wsId, {});
+    const wsOnlySub = await realtime.openSubscription(wsOnlyActor, wsId, {});
+    expect(aliceSub.ok).toBe(true);
+    expect(wsOnlySub.ok).toBe(true);
+
+    // T1 (H1): Create 2 messages mentioning @alice2; delete older first -> newer stays visible in inbox
+    const olderRes = await req(h.app, `/api/v1/projects/${prjId}/messages`, {
+      method: "POST",
+      jar: admin.jar,
+      json: { title: "Older msg", body: "Ping @alice2 older" },
+    });
+    expect(olderRes.status).toBe(201);
+    const olderMsg = ((await olderRes.json()) as ProjectMessageResponse).message;
+
+    const newerRes = await req(h.app, `/api/v1/projects/${prjId}/messages`, {
+      method: "POST",
+      jar: admin.jar,
+      json: { title: "Newer msg", body: "Ping @alice2 newer" },
+    });
+    expect(newerRes.status).toBe(201);
+    const newerMsg = ((await newerRes.json()) as ProjectMessageResponse).message;
+
+    // Reply for T5 & T6
+    const bobReplyRes = await req(h.app, `/api/v1/projects/${prjId}/messages/${newerMsg.id}/replies`, {
+      method: "POST",
+      jar: bob.jar,
+      json: { body: "Bob reply" },
+    });
+    expect(bobReplyRes.status).toBe(201);
+    const bobReply = ((await bobReplyRes.json()) as ProjectMessageReplyResponse).reply;
+
+    // T5 check: alice gets project.message.* events; wsOnly gets none
+    if (aliceSub.ok && wsOnlySub.ok) {
+      const alicePoll = await realtime.pollSubscription(aliceActor, wsId, aliceSub.parsedCursor);
+      const wsOnlyPoll = await realtime.pollSubscription(wsOnlyActor, wsId, wsOnlySub.parsedCursor);
+      expect(alicePoll.status).toBe("ok");
+      expect(wsOnlyPoll.status).toBe("ok");
+      if (alicePoll.status === "ok" && wsOnlyPoll.status === "ok") {
+        expect(
+          alicePoll.items.some((ev) => ev.type === "change" && ev.eventType === "project.message.created"),
+        ).toBe(true);
+        expect(
+          alicePoll.items.some((ev) => ev.type === "change" && ev.eventType === "project.message.reply.created"),
+        ).toBe(true);
+        expect(
+          wsOnlyPoll.items.filter(
+            (ev) => ev.type === "change" && ev.eventType.startsWith("project.message."),
+          ),
+        ).toHaveLength(0);
+      }
+    }
+
+    // T6: non-author member cannot edit or delete Bob's reply
+    expect(
+      (await req(h.app, `/api/v1/projects/${prjId}/messages/${newerMsg.id}/replies/${bobReply.id}`, {
+        method: "PATCH",
+        jar: alice.jar,
+        json: { expectedVersion: bobReply.version, body: "Hijack" },
+      })).status,
+    ).toBe(403);
+    expect(
+      (await req(h.app, `/api/v1/projects/${prjId}/messages/${newerMsg.id}/replies/${bobReply.id}?expectedVersion=${bobReply.version}`, {
+        method: "DELETE",
+        jar: alice.jar,
+      })).status,
+    ).toBe(403);
+
+    // T6: viewer gets 403 on reply, reaction, and convert
+    expect(
+      (await req(h.app, `/api/v1/projects/${prjId}/messages/${newerMsg.id}/replies`, {
+        method: "POST",
+        jar: viewer.jar,
+        json: { body: "Viewer reply" },
+      })).status,
+    ).toBe(403);
+    expect(
+      (await req(h.app, `/api/v1/projects/${prjId}/messages/${newerMsg.id}/reactions`, {
+        method: "POST",
+        jar: viewer.jar,
+        json: { emoji: "thumbs_up" },
+      })).status,
+    ).toBe(403);
+    expect(
+      (await req(h.app, `/api/v1/projects/${prjId}/messages/${newerMsg.id}/convert-to-task`, {
+        method: "POST",
+        jar: viewer.jar,
+        json: {},
+      })).status,
+    ).toBe(403);
+
+    // T8 (M5): external markdown image returns 422 on message create/update and reply create
+    const extImgCreate = await req(h.app, `/api/v1/projects/${prjId}/messages`, {
+      method: "POST",
+      jar: admin.jar,
+      json: { title: "Bad img", body: "![x](https://evil.example/a.png)" },
+    });
+    expect(extImgCreate.status).toBe(422);
+    expect(((await extImgCreate.json()) as { error?: { code?: string } }).error?.code).toBe(
+      "INVALID_MEDIA_REFERENCE",
+    );
+
+    const extImgPatch = await req(h.app, `/api/v1/projects/${prjId}/messages/${newerMsg.id}`, {
+      method: "PATCH",
+      jar: admin.jar,
+      json: { expectedVersion: newerMsg.version, body: "![x](https://evil.example/b.png)" },
+    });
+    expect(extImgPatch.status).toBe(422);
+
+    const extImgReply = await req(h.app, `/api/v1/projects/${prjId}/messages/${newerMsg.id}/replies`, {
+      method: "POST",
+      jar: admin.jar,
+      json: { body: "![x](https://evil.example/c.png)" },
+    });
+    expect(extImgReply.status).toBe(422);
+
+    // T8 (L8 + M7): editing message updates inbox_items.title and notifies newly added @bob2
+    const editNewer = await req(h.app, `/api/v1/projects/${prjId}/messages/${newerMsg.id}`, {
+      method: "PATCH",
+      jar: admin.jar,
+      json: {
+        expectedVersion: newerMsg.version,
+        title: "Newer renamed",
+        body: "Ping @alice2 and now @bob2",
+      },
+    });
+    expect(editNewer.status).toBe(200);
+    const newerAfterEdit = ((await editNewer.json()) as ProjectMessageResponse).message;
+
+    const bobInboxAfterEdit = (await (await req(h.app, `/api/v1/workspaces/${wsId}/inbox`, { jar: bob.jar })).json()) as InboxListResponse;
+    expect(bobInboxAfterEdit.items.some((i) => i.messageId === newerMsg.id && i.kind === "mention")).toBe(true);
+
+    const aliceInboxAfterRename = (await (await req(h.app, `/api/v1/workspaces/${wsId}/inbox`, { jar: alice.jar })).json()) as InboxListResponse;
+    expect(
+      aliceInboxAfterRename.items.find((i) => i.messageId === newerMsg.id && i.kind === "mention")?.title,
+    ).toBe("Newer renamed");
+
+    // T8 (L9): q > 200 chars returns 400
+    expect(
+      (await req(h.app, `/api/v1/projects/${prjId}/messages?q=${"a".repeat(201)}`, { jar: admin.jar })).status,
+    ).toBe(400);
+
+    // T1 continued: delete older first -> alice still sees newer; delete newer -> alice sees neither
+    expect(
+      (await req(h.app, `/api/v1/projects/${prjId}/messages/${olderMsg.id}?expectedVersion=${olderMsg.version}`, {
+        method: "DELETE",
+        jar: admin.jar,
+      })).status,
+    ).toBe(200);
+    const aliceInboxMid = (await (await req(h.app, `/api/v1/workspaces/${wsId}/inbox`, { jar: alice.jar })).json()) as InboxListResponse;
+    expect(aliceInboxMid.items.some((i) => i.messageId === olderMsg.id)).toBe(false);
+    expect(aliceInboxMid.items.some((i) => i.messageId === newerMsg.id)).toBe(true);
+
+    expect(
+      (await req(h.app, `/api/v1/projects/${prjId}/messages/${newerMsg.id}?expectedVersion=${newerAfterEdit.version}`, {
+        method: "DELETE",
+        jar: admin.jar,
+      })).status,
+    ).toBe(200);
+    const aliceInboxEnd = (await (await req(h.app, `/api/v1/workspaces/${wsId}/inbox`, { jar: alice.jar })).json()) as InboxListResponse;
+    expect(aliceInboxEnd.items.some((i) => i.messageId === newerMsg.id)).toBe(false);
+
+    // T2 (H2 + L2) & T3 (M2 + L6): convert, idempotency replay, replyId:null, move to private project, delete task
+    const convSrc1 = ((await (await req(h.app, `/api/v1/projects/${prjId}/messages`, {
+      method: "POST",
+      jar: admin.jar,
+      json: { title: "Move target msg", body: "Convert me" },
+    })).json()) as ProjectMessageResponse).message;
+
+    const idemKey = `conv-idem-${Date.now()}`;
+    const conv1Res = await req(h.app, `/api/v1/projects/${prjId}/messages/${convSrc1.id}/convert-to-task`, {
+      method: "POST",
+      jar: admin.jar,
+      json: { title: "Moved task", idempotencyKey: idemKey, replyId: null },
+    });
+    expect(conv1Res.status).toBe(201);
+    const conv1Data = (await conv1Res.json()) as ConvertProjectMessageToTaskResponse;
+
+    const convReplayRes = await req(h.app, `/api/v1/projects/${prjId}/messages/${convSrc1.id}/convert-to-task`, {
+      method: "POST",
+      jar: admin.jar,
+      json: { title: "Moved task", idempotencyKey: idemKey, replyId: null },
+    });
+    expect(convReplayRes.status).toBe(201);
+    const convReplayData = (await convReplayRes.json()) as ConvertProjectMessageToTaskResponse;
+    expect(convReplayData.task.id).toBe(conv1Data.task.id);
+
+    // Move converted task to secretPrjId -> alice sees convertedTask === null, admin still sees it
+    const moveRes = await req(h.app, `/api/v1/tasks/${conv1Data.task.id}/move`, {
+      method: "POST",
+      jar: admin.jar,
+      json: { projectId: secretPrjId, expectedVersion: conv1Data.task.version },
+    });
+    expect(moveRes.status).toBe(200);
+    const aliceDetailMoved = (await (await req(h.app, `/api/v1/projects/${prjId}/messages/${convSrc1.id}`, { jar: alice.jar })).json()) as ProjectMessageDetailResponse;
+    expect(aliceDetailMoved.message.convertedTask).toBeNull();
+    const adminDetailMoved = (await (await req(h.app, `/api/v1/projects/${prjId}/messages/${convSrc1.id}`, { jar: admin.jar })).json()) as ProjectMessageDetailResponse;
+    expect(adminDetailMoved.message.convertedTask?.id).toBe(conv1Data.task.id);
+
+    // Delete converted task in same project -> member sees deleted:true, title:""
+    const convSrc2 = ((await (await req(h.app, `/api/v1/projects/${prjId}/messages`, {
+      method: "POST",
+      jar: admin.jar,
+      json: { title: "Delete task msg", body: "Convert then delete" },
+    })).json()) as ProjectMessageResponse).message;
+    const conv2Data = (await (await req(h.app, `/api/v1/projects/${prjId}/messages/${convSrc2.id}/convert-to-task`, {
+      method: "POST",
+      jar: admin.jar,
+      json: { title: "Ephemeral task" },
+    })).json()) as ConvertProjectMessageToTaskResponse;
+    expect(
+      (await req(h.app, `/api/v1/tasks/${conv2Data.task.id}?expectedVersion=${conv2Data.task.version}`, {
+        method: "DELETE",
+        jar: admin.jar,
+      })).status,
+    ).toBe(200);
+    const aliceDetailDelTask = (await (await req(h.app, `/api/v1/projects/${prjId}/messages/${convSrc2.id}`, { jar: alice.jar })).json()) as ProjectMessageDetailResponse;
+    expect(aliceDetailDelTask.message.convertedTask).toMatchObject({
+      id: conv2Data.task.id,
+      deleted: true,
+      title: "",
+    });
+
+    // T4: pin boundary + equal-timestamp cursor pagination (limit=1)
+    const pMsgs: ProjectMessageResponse["message"][] = [];
+    for (let i = 0; i < 4; i++) {
+      const r = await req(h.app, `/api/v1/projects/${prjId}/messages`, {
+        method: "POST",
+        jar: admin.jar,
+        json: { title: `Page ${i}`, body: `Body ${i}` },
+      });
+      expect(r.status).toBe(201);
+      pMsgs.push(((await r.json()) as ProjectMessageResponse).message);
+    }
+    const pinned1 = pMsgs[0]!;
+    const pinned2 = pMsgs[1]!;
+    const unpinned1 = pMsgs[2]!;
+    const unpinned2 = pMsgs[3]!;
+    expect(
+      (await req(h.app, `/api/v1/projects/${prjId}/messages/${pinned1.id}/pin`, {
+        method: "POST",
+        jar: admin.jar,
+        json: { expectedVersion: pinned1.version, pinned: true },
+      })).status,
+    ).toBe(200);
+    expect(
+      (await req(h.app, `/api/v1/projects/${prjId}/messages/${pinned2.id}/pin`, {
+        method: "POST",
+        jar: admin.jar,
+        json: { expectedVersion: pinned2.version, pinned: true },
+      })).status,
+    ).toBe(200);
+
+    const samePinnedAt = "2026-12-22T12:00:00.000Z";
+    const sameCreatedAt = "2026-12-22T11:00:00.000Z";
+    await h.db.kysely
+      .updateTable("project_messages")
+      .set({ pinned_at: samePinnedAt })
+      .where("id", "in", [pinned1.id, pinned2.id])
+      .execute();
+    await h.db.kysely
+      .updateTable("project_messages")
+      .set({ created_at: sameCreatedAt })
+      .where("id", "in", [unpinned1.id, unpinned2.id])
+      .execute();
+
+    const collected: string[] = [];
+    let cursor: string | null = null;
+    for (let step = 0; step < 12; step++) {
+      const qs = cursor ? `?limit=1&cursor=${encodeURIComponent(cursor)}` : "?limit=1";
+      const page = (await (await req(h.app, `/api/v1/projects/${prjId}/messages${qs}`, { jar: admin.jar })).json()) as ListProjectMessagesResponse;
+      collected.push(...page.items.map((m) => m.id));
+      cursor = page.nextCursor;
+      if (!cursor) break;
+    }
+    expect(cursor).toBeNull();
+    expect(new Set(collected).size).toBe(collected.length);
+    for (const id of [pinned1.id, pinned2.id, unpinned1.id, unpinned2.id]) {
+      expect(collected).toContain(id);
+    }
+    // Both pinned messages must appear before both unpinned messages
+    expect(collected.slice(0, 2).sort()).toEqual([pinned1.id, pinned2.id].sort());
+
+    // T8 (H3): enable dev projects + dev prefix "MSG", archive project -> prefix read returns 200, write returns 409
+    expect(
+      (await req(h.app, `/api/v1/workspaces/${wsId}/settings`, {
+        method: "PATCH",
+        jar: admin.jar,
+        json: { devProjectsEnabled: true },
+      })).status,
+    ).toBe(200);
+    expect(
+      (await req(h.app, `/api/v1/projects/${prjId}/dev-settings/enable`, {
+        method: "POST",
+        jar: admin.jar,
+        json: { prefix: "MSG" },
+      })).status,
+    ).toBe(200);
+    const projVer = await h.db.kysely
+      .selectFrom("projects")
+      .select("version")
+      .where("id", "=", prjId)
+      .executeTakeFirstOrThrow();
+    expect(
+      (await req(h.app, `/api/v1/projects/${prjId}/archive`, {
+        method: "POST",
+        jar: admin.jar,
+        json: { expectedVersion: Number(projVer.version) },
+      })).status,
+    ).toBe(200);
+
+    expect((await req(h.app, "/api/v1/projects/MSG/messages", { jar: admin.jar })).status).toBe(200);
+    expect(
+      (await req(h.app, "/api/v1/projects/MSG/messages", {
+        method: "POST",
+        jar: admin.jar,
+        json: { title: "Archived via prefix", body: "Should fail" },
+      })).status,
+    ).toBe(409);
+  });
+});

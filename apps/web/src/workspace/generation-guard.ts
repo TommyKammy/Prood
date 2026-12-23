@@ -21,6 +21,7 @@ export type WorkspaceOperationKey =
   | "viewLayoutSave"
   | "taskPane"
   | "noteNavigation"
+  | "messageNavigation"
   | "routeNavigation"
   | "unreadCount";
 
@@ -104,6 +105,7 @@ export class WorkspaceGenerationGuard {
     viewLayoutSave: 0,
     taskPane: 0,
     noteNavigation: 0,
+    messageNavigation: 0,
     routeNavigation: 0,
     unreadCount: 0,
   };
