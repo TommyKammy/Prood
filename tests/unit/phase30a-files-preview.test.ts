@@ -252,4 +252,62 @@ describe("Phase 30 PR-A: attachment-preview-modal & project-files-view", () => {
 
     view2.destroy();
   });
+
+  it("resets loadingMore when delete invalidates an in-flight Load more request (Codex P2 #5028633538)", async () => {
+    const i18n = createI18n({ locale: "en" });
+    const items = [
+      makeItem(ATT_IMG, "hero.png", "image/png", true, true),
+      makeItem(ATT_PDF, "spec.pdf", "application/pdf", false, true),
+    ];
+    let resolveLoadMore!: (res: Response) => void;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === "DELETE") {
+        return new Response(
+          JSON.stringify({ contractVersion: 1, attachmentId: ATT_PDF, version: 2, deletedAt: "2026-12-23T00:00:00.000Z" }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("cursor=")) {
+        return new Promise<Response>((resolve) => {
+          resolveLoadMore = resolve;
+        });
+      }
+      return new Response(
+        JSON.stringify({ contractVersion: 1, items, nextCursor: `2026-12-20T00:00:00.000Z|${ATT_PDF}` }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    const view = renderProjectFilesView({
+      i18n,
+      workspaceId: WS,
+      project: makeProject("admin"),
+      onOpenTask: () => {},
+      onOpenNote: () => {},
+    });
+    document.body.append(view.element);
+    await vi.waitFor(() => expect(view.element.querySelector("[data-files-load-more]")).not.toBeNull());
+
+    // Start Load more (stays pending), then delete a visible item
+    view.element.querySelector<HTMLButtonElement>("[data-files-load-more]")!.click();
+    expect(view.element.querySelector<HTMLButtonElement>("[data-files-load-more]")!.disabled).toBe(true);
+    view.element.querySelector<HTMLButtonElement>(`[data-file-delete="${ATT_PDF}"]`)!.click();
+
+    await vi.waitFor(() => expect(view.element.querySelector("[data-files-undo]")).not.toBeNull());
+    // Load more must NOT stay stuck disabled even before stale request settles
+    expect(view.element.querySelector<HTMLButtonElement>("[data-files-load-more]")!.disabled).toBe(false);
+
+    // Resolving the invalidated Load more request must not resurrect deleted item or lock the button
+    resolveLoadMore(
+      new Response(JSON.stringify({ contractVersion: 1, items: [items[1]!], nextCursor: null }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    await Promise.resolve();
+    expect(view.element.querySelector(`[data-file-id="${ATT_PDF}"]`)).toBeNull();
+    expect(view.element.querySelector<HTMLButtonElement>("[data-files-load-more]")!.disabled).toBe(false);
+    view.destroy();
+  });
 });

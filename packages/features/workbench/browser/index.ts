@@ -3377,6 +3377,13 @@ class WorkbenchController implements WorkbenchViewController {
       return;
     }
     this.notice = this.opts.t("workbench.trash.restored");
+    if (typeof window !== "undefined") {
+      try {
+        window.dispatchEvent(new CustomEvent("prood:files-refresh"));
+      } catch {
+        // Ignore in restricted synthetic DOM environments.
+      }
+    }
     await this.load(true);
   }
 

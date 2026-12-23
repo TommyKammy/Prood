@@ -597,6 +597,12 @@ export function renderProjectFilesView(
     }, 250);
   };
 
+  const invalidateInFlightLoads = (): void => {
+    loadSeq += 1;
+    loading = false;
+    loadingMore = false;
+  };
+
   const loadFiles = async (append: boolean): Promise<void> => {
     // M5: Never append while a fresh filter/status load is already running.
     if (append && (loading || loadingMore || !nextCursor)) return;
@@ -607,6 +613,7 @@ export function renderProjectFilesView(
       loadingMore = true;
     } else {
       loading = true;
+      loadingMore = false;
       errorText = "";
     }
     renderFeedback();
@@ -655,8 +662,8 @@ export function renderProjectFilesView(
         renderFeedback();
         return;
       }
-      // M5: Invalidate any in-flight list request so it cannot resurrect the deleted file.
-      loadSeq += 1;
+      // M5: Invalidate any in-flight list request and reset loading flags so Load more never sticks disabled.
+      invalidateInFlightLoads();
       items = items.filter((entry) => entry.attachment.id !== item.attachment.id);
       lastDeleted = {
         id: res.data.attachmentId,
@@ -695,7 +702,7 @@ export function renderProjectFilesView(
         renderFeedback();
         return;
       }
-      loadSeq += 1;
+      invalidateInFlightLoads();
       lastDeleted = null;
       noticeText = t("files.restoredNotice", { name: target.filename });
       renderFeedback();
@@ -729,7 +736,7 @@ export function renderProjectFilesView(
         renderFeedback();
         return;
       }
-      loadSeq += 1;
+      invalidateInFlightLoads();
       items = items.filter((entry) => entry.attachment.id !== item.attachment.id);
       noticeText = t("files.restoredNotice", { name: item.attachment.filename });
       renderFeedback();
@@ -765,6 +772,7 @@ export function renderProjectFilesView(
       lastCanWrite = nextCanWrite;
 
       if (projectChanged) {
+        invalidateInFlightLoads();
         closeActivePreview();
         if (debounceTimer) {
           clearTimeout(debounceTimer);
@@ -816,7 +824,7 @@ export function renderProjectFilesView(
     },
     destroy() {
       destroyed = true;
-      loadSeq += 1;
+      invalidateInFlightLoads();
       closeActivePreview();
       if (debounceTimer) {
         clearTimeout(debounceTimer);
