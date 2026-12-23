@@ -394,7 +394,11 @@ export class ProjectViewsHost {
         d.data.projects.find((p) => p.id === d.getActiveProjectId()) ?? null;
       const wsId = d.getActiveWorkspaceId();
       if (wsId && proj) {
-        this.messagesCtrl.setContext({ workspaceId: wsId, project: proj });
+        this.messagesCtrl.setContext({
+          workspaceId: wsId,
+          project: proj,
+          clearMessageUrl: !this.pendingMessageId,
+        });
         if (this.pendingMessageId) {
           const targetId = this.pendingMessageId;
           const syncUrl = this.pendingMessageSyncUrl;
@@ -494,7 +498,11 @@ export class ProjectViewsHost {
     }
     const wsId = d.getActiveWorkspaceId();
     if (wsId) {
-      this.messagesCtrl.setContext({ workspaceId: wsId, project });
+      this.messagesCtrl.setContext({
+        workspaceId: wsId,
+        project,
+        clearMessageUrl: !this.pendingMessageId,
+      });
     }
     this.messagesCtrl.setI18n(d.host.i18n);
     if (this.pendingMessageId) {

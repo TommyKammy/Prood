@@ -1250,4 +1250,110 @@ describe("Phase 30 PR-B: domain validators & project-messages-view", () => {
 
     view.destroy();
   });
+
+  it("Codex P2 #11: preserves restored ?message= URL when clearMessageUrl:false and invalidates stale detail GET after reply submit", async () => {
+    const i18n = createI18n({ locale: "en" });
+    const PRJ_2 = "prj_01h0000000000000000000002" as ProjectId;
+    const msg1 = makeMessage({ id: MSG_1, title: "Topic", body: "Body", replyCount: 0 });
+    const msg2 = makeMessage({ id: MSG_2, projectId: PRJ_2, title: "Other Project Topic", body: "Body 2", replyCount: 0 });
+    const rpy1 = makeReply({ id: RPY_1, body: "Posted reply" });
+    const urlChanges: Array<ProjectMessageId | null> = [];
+    let detailCall = 0;
+    let resolveStaleDetail!: (r: Response) => void;
+
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url.includes("/members")) {
+        return new Response(JSON.stringify({ members: [] }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (method === "GET" && url.endsWith(`/messages/${MSG_1}`)) {
+        detailCall += 1;
+        if (detailCall === 2) {
+          return new Promise<Response>((resolve) => {
+            resolveStaleDetail = resolve;
+          });
+        }
+        return new Response(JSON.stringify({ contractVersion: 1, message: msg1, replies: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (method === "GET" && url.includes(`/projects/${PRJ_2}/messages`)) {
+        return new Response(JSON.stringify({ contractVersion: 1, items: [msg2], nextCursor: null }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (method === "GET" && url.includes("/messages")) {
+        return new Response(JSON.stringify({ contractVersion: 1, items: [msg1], nextCursor: null }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (method === "POST" && url.endsWith(`/messages/${MSG_1}/replies`)) {
+        return new Response(JSON.stringify({ contractVersion: 1, reply: rpy1 }), {
+          status: 201,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+
+    const view = renderProjectMessagesView({
+      i18n,
+      workspaceId: WS,
+      project: makeProject("admin"),
+      onOpenTask: () => {},
+      onMessageUrlChange: (id) => urlChanges.push(id),
+    });
+    document.body.append(view.element);
+
+    await vi.waitFor(() =>
+      expect(view.element.querySelector("[data-message-reply-body]")).not.toBeNull(),
+    );
+
+    // 1. Start slow background detail GET, then submit reply -> stale GET must NOT roll back posted reply or count
+    window.dispatchEvent(new CustomEvent("prood:project-messages-refresh", { detail: { projectId: PRJ, messageId: MSG_1 } }));
+    await vi.waitFor(() => expect(detailCall).toBe(2));
+
+    const ta = view.element.querySelector<HTMLTextAreaElement>("[data-message-reply-body]")!;
+    ta.value = "Posted reply";
+    ta.dispatchEvent(new Event("input"));
+    view.element.querySelector<HTMLFormElement>("[data-message-reply-form]")!.dispatchEvent(
+      new Event("submit", { cancelable: true }),
+    );
+    await vi.waitFor(() =>
+      expect(view.element.querySelector(`[data-message-reply="${RPY_1}"]`)).not.toBeNull(),
+    );
+    expect(view.element.querySelector(".prood-message-replies-heading")?.textContent).toContain("1");
+
+    resolveStaleDetail(
+      new Response(JSON.stringify({ contractVersion: 1, message: msg1, replies: [] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    expect(view.element.querySelector(`[data-message-reply="${RPY_1}"]`)).not.toBeNull();
+    expect(view.element.querySelector(".prood-message-replies-heading")?.textContent).toContain("1");
+
+    // 2. Switching context with clearMessageUrl:false preserves restored ?message= URL
+    urlChanges.length = 0;
+    view.setContext({
+      workspaceId: WS,
+      project: { ...makeProject("admin"), id: PRJ_2 },
+      clearMessageUrl: false,
+    });
+    expect(urlChanges).toEqual([]);
+
+    // Default clearMessageUrl still clears URL on normal project switch
+    view.setContext({
+      workspaceId: WS,
+      project: makeProject("admin"),
+    });
+    expect(urlChanges).toEqual([null]);
+
+    view.destroy();
+  });
 });

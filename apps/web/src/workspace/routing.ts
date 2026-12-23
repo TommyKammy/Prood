@@ -288,6 +288,7 @@ export function buildSyncedUrlHref(
   if (params.get("workspace") !== state.workspaceId || (state.view !== "home" && state.view !== "inbox") ||
       params.get("view") !== state.view) params.delete("investment");
   params.set("workspace", state.workspaceId);
+  const prevProject = params.get("project");
   if (state.projectId) params.set("project", state.projectId);
   else params.delete("project");
   params.set("view", state.view);
@@ -310,7 +311,9 @@ export function buildSyncedUrlHref(
   }
   if (state.taskId) params.set("task", state.taskId);
   else params.delete("task");
-  if (state.view !== "messages") params.delete("message");
+  if (state.view !== "messages" || prevProject !== (state.projectId ?? "")) {
+    params.delete("message");
+  }
   const filters = state.filters;
   const setOrDelete = (key: string, value: string) => {
     if (value === "") params.delete(key);

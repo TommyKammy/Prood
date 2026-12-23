@@ -64,7 +64,11 @@ export interface ProjectMessagesViewOptions {
 
 export interface ProjectMessagesViewController {
   element: HTMLElement;
-  setContext: (ctx: { workspaceId: WorkspaceId; project: ProjectDto }) => void;
+  setContext: (ctx: {
+    workspaceId: WorkspaceId;
+    project: ProjectDto;
+    clearMessageUrl?: boolean;
+  }) => void;
   setI18n: (i18n: I18nInstance) => void;
   openMessage: (
     messageId: ProjectMessageId,
@@ -1841,6 +1845,7 @@ export function renderProjectMessagesView(
       }
       upsertListItem(res.data.message, { insertIfMissing: false });
       if (selectedId === msg.id) {
+        detailSeq += 1;
         if (editingMessage) editingMessage = false;
         selectedMessage = res.data.message;
         noticeText = t("messages.updatedNotice");
@@ -1883,6 +1888,7 @@ export function renderProjectMessagesView(
       removeIfFiltered: true,
     });
     if (selectedId === msg.id) {
+      detailSeq += 1;
       selectedMessage = res.data.message;
       renderList();
       renderDetail();
@@ -1948,6 +1954,7 @@ export function renderProjectMessagesView(
         renderFeedback();
         return;
       }
+      detailSeq += 1;
       const existingIdx = replies.findIndex((r) => r.id === res.data.reply.id);
       if (existingIdx >= 0) {
         replies = [
@@ -2012,6 +2019,7 @@ export function renderProjectMessagesView(
       if (editingReplyId === reply.id) {
         editingReplyId = null;
       }
+      detailSeq += 1;
       replies = replies.map((r) => (r.id === reply.id ? res.data.reply : r));
       renderDetail();
       flushPendingSilentRefresh();
@@ -2051,6 +2059,7 @@ export function renderProjectMessagesView(
     if (confirmDeleteReplyId === reply.id) confirmDeleteReplyId = null;
     if (editingReplyId === reply.id) editingReplyId = null;
     if (convertTarget?.replyId === reply.id) convertTarget = null;
+    detailSeq += 1;
     replies = replies.filter((r) => r.id !== reply.id);
     if (selectedMessage && selectedMessage.id === messageId) {
       const updated: ProjectMessageDto = {
@@ -2184,6 +2193,7 @@ export function renderProjectMessagesView(
         return;
       }
       if (convertTarget === target) convertTarget = null;
+      detailSeq += 1;
       if (res.data.message) {
         selectedMessage = res.data.message;
         upsertListItem(res.data.message, { insertIfMissing: false });
@@ -2263,7 +2273,9 @@ export function renderProjectMessagesView(
         composerPreview = false;
         composerBusy = false;
         replyDrafts.clear();
-        updateUrlMessage(null);
+        if (ctx.clearMessageUrl !== false) {
+          updateUrlMessage(null);
+        }
         ensureMembersLoaded(project.id);
         syncToolbar();
         renderFeedback();
