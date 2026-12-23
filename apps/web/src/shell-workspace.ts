@@ -1719,6 +1719,7 @@ export class ShellWorkspaceRuntime {
     if (view === "portfolios") return this.utilityHost.ensurePortfoliosView();
     if (view === "dev-flow") return this.projectViews.ensureDevFlowView();
     if (view === "overview") return this.projectViews.ensureOverviewView();
+    if (view === "files") return this.projectViews.ensureFilesView();
     if (view === "board") return this.projectViews.ensureBoard();
     if (view === "automation") return this.projectViews.ensureAutomation();
     if (view === "dashboard") return this.projectViews.ensureDashboard();

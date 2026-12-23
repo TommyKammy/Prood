@@ -28,6 +28,7 @@ export type NavIconName =
   | "calendar"
   | "dashboard"
   | "notes"
+  | "files"
   | "automation"
   | "dev-flow"
   | "panel-left-close"
@@ -117,6 +118,9 @@ const ICON_PATHS: Record<NavIconName, readonly string[]> = {
     "M9.8 2.5v2.7h2.7",
     "M5.8 8h4.4",
     "M5.8 10.5h3.2",
+  ],
+  files: [
+    "M2.5 4.2a1 1 0 0 1 1-1h3l1.3 1.5h4.7a1 1 0 0 1 1 1v6.6a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z",
   ],
   automation: ["M8.8 2.2 4 8.5h3.8L7.2 13.8 12 7.5H8.2z"],
   "dev-flow": [

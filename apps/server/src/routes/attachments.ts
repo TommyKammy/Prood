@@ -24,6 +24,11 @@ export interface AttachmentRouteDeps {
 
 const ATTACHMENT_DOWNLOAD_CSP =
   "sandbox; default-src 'none'; frame-ancestors 'none'";
+// Only used for verified `application/pdf` with `?preview=inline` so Chromium's
+// built-in PDF viewer can render inside a same-origin <iframe> without weakening
+// the HTML shell CSP or non-PDF attachment downloads.
+const ATTACHMENT_INLINE_PDF_CSP =
+  "default-src 'none'; frame-ancestors 'self'";
 // Multipart boundaries + metadata field overhead allowed above `maxBytes`.
 const MULTIPART_OVERHEAD_BYTES = 256 * 1024;
 
@@ -245,6 +250,38 @@ export function registerAttachmentRoutes(
   );
 
   api.get(
+    "/api/v1/projects/:projectId/files",
+    requireSessionWithCore,
+    async (c) => {
+      if (!attachmentUseCases) {
+        return c.json(errorBody("SERVICE_UNAVAILABLE", "error.storageUnavailable"), 503);
+      }
+      const resolved = await resolveActorOrRespond(c, c.get("session"));
+      if (!resolved.ok) {
+        return resolved.response;
+      }
+      let limit: number | undefined;
+      const limitRaw = c.req.query("limit");
+      if (limitRaw !== undefined && limitRaw.trim() !== "") {
+        const parsed = Number(limitRaw);
+        if (!Number.isSafeInteger(parsed) || parsed < 1) {
+          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+        }
+        limit = parsed;
+      }
+      const result = await attachmentUseCases.listProjectFiles(resolved.actor, {
+        projectId: c.req.param("projectId"),
+        ...(c.req.query("type") !== undefined ? { type: c.req.query("type") } : {}),
+        ...(c.req.query("status") !== undefined ? { status: c.req.query("status") } : {}),
+        ...(c.req.query("q") !== undefined ? { q: c.req.query("q") } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+        ...(c.req.query("cursor") !== undefined ? { cursor: c.req.query("cursor") } : {}),
+      });
+      return respondAttachmentResult(c, result);
+    },
+  );
+
+  api.get(
     "/api/v1/attachments/:attachmentId",
     requireSessionWithCore,
     async (c) => {
@@ -265,11 +302,19 @@ export function registerAttachmentRoutes(
       }
 
       const { attachment, body, sizeBytes } = result.data;
+      const allowInlinePdf =
+        c.req.query("preview") === "inline" &&
+        attachment.mimeType === "application/pdf";
       const headers = new Headers({
         "Content-Type": attachment.mimeType,
-        "Content-Disposition": buildContentDispositionHeader(attachment.filename),
+        "Content-Disposition": buildContentDispositionHeader(
+          attachment.filename,
+          allowInlinePdf ? "inline" : "attachment",
+        ),
         "X-Content-Type-Options": "nosniff",
-        "Content-Security-Policy": ATTACHMENT_DOWNLOAD_CSP,
+        "Content-Security-Policy": allowInlinePdf
+          ? ATTACHMENT_INLINE_PDF_CSP
+          : ATTACHMENT_DOWNLOAD_CSP,
         "Cache-Control": "private, no-store",
         "Referrer-Policy": "no-referrer",
         "Cross-Origin-Resource-Policy": "same-origin",
@@ -331,6 +376,46 @@ export function registerAttachmentRoutes(
 
       const idempotencyKey = c.req.header("idempotency-key") ?? undefined;
       const result = await attachmentUseCases.deleteAttachment(resolved.actor, {
+        attachmentId: c.req.param("attachmentId"),
+        expectedVersion,
+        idempotencyKey,
+      });
+      return respondAttachmentResult(c, result);
+    },
+  );
+
+  api.post(
+    "/api/v1/attachments/:attachmentId/restore",
+    requireSessionWithCore,
+    async (c) => {
+      if (!attachmentUseCases) {
+        return c.json(errorBody("SERVICE_UNAVAILABLE", "error.storageUnavailable"), 503);
+      }
+      const resolved = await resolveActorOrRespond(c, c.get("session"));
+      if (!resolved.ok) {
+        return resolved.response;
+      }
+
+      let expectedVersion: number | undefined;
+      if (c.req.header("content-type")) {
+        const body = await parseOptionalJsonBody(c);
+        if (!body) {
+          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+        }
+        if (body.expectedVersion !== undefined) {
+          if (
+            typeof body.expectedVersion !== "number" ||
+            !Number.isSafeInteger(body.expectedVersion) ||
+            body.expectedVersion < 1
+          ) {
+            return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+          }
+          expectedVersion = body.expectedVersion;
+        }
+      }
+
+      const idempotencyKey = c.req.header("idempotency-key") ?? undefined;
+      const result = await attachmentUseCases.restoreAttachment(resolved.actor, {
         attachmentId: c.req.param("attachmentId"),
         expectedVersion,
         idempotencyKey,

@@ -47,3 +47,33 @@ export interface DeleteAttachmentResponse {
   deletedAt: string;
   idempotentReplay?: boolean;
 }
+
+export type ProjectFileTypeFilter = "all" | "image" | "pdf" | "other";
+
+export type ProjectFileStatusFilter = "active" | "deleted";
+
+export interface ProjectFileItemDto {
+  attachment: AttachmentDto;
+  ownerType: AttachmentOwnerType;
+  ownerId: string;
+  ownerTitle: string;
+  ownerIssueKey: string | null;
+  uploadedByDisplayName: string | null;
+  canWrite: boolean;
+}
+
+export interface ListProjectFilesResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  items: ProjectFileItemDto[];
+  nextCursor: string | null;
+}
+
+export interface RestoreAttachmentRequest {
+  expectedVersion?: number;
+}
+
+export interface RestoreAttachmentResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  attachment: AttachmentDto;
+  idempotentReplay?: boolean;
+}

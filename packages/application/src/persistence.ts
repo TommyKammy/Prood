@@ -3,6 +3,8 @@ import type {
   CsvExportJobStatus,
   DbDriverKind,
   PersonalTaskPriority,
+  ProjectFileStatusFilter,
+  ProjectFileTypeFilter,
   ProjectViewLayoutDto,
   ProjectViewTabFilterDto,
   WorkspaceMembershipSummary,
@@ -1901,6 +1903,29 @@ export type SoftDeleteAttachmentResult =
   | { ok: false; reason: "NOT_FOUND" }
   | { ok: false; reason: "VERSION_CONFLICT"; currentVersion: number };
 
+export type RestoreAttachmentResult =
+  | { ok: true; record: AttachmentRecord }
+  | { ok: false; reason: "NOT_FOUND" }
+  | { ok: false; reason: "VERSION_CONFLICT"; currentVersion: number };
+
+export interface ProjectAttachmentRecord {
+  record: AttachmentRecord;
+  ownerTitle: string;
+  ownerIssueKey: string | null;
+  ownerVersion: number;
+  uploadedByDisplayName: string | null;
+}
+
+export interface ListProjectAttachmentsInput {
+  workspaceId: WorkspaceId;
+  projectId: ProjectId;
+  type?: ProjectFileTypeFilter;
+  status?: ProjectFileStatusFilter;
+  q?: string;
+  limit: number;
+  cursor?: { createdAt: string; id: AttachmentId } | null;
+}
+
 export interface AttachmentRepository {
   createUploading(
     input: CreateUploadingAttachmentInput,
@@ -1911,6 +1936,9 @@ export interface AttachmentRepository {
     ownerType: AttachmentOwnerType,
     ownerId: string,
   ): Promise<AttachmentRecord[]>;
+  listByProject(
+    input: ListProjectAttachmentsInput,
+  ): Promise<ProjectAttachmentRecord[]>;
   /**
    * Atomically transitions `uploading -> ready`. Returns the updated record
    * only when strictly 1 row matched `id = ? AND upload_status = 'uploading'`.
@@ -1943,6 +1971,11 @@ export interface AttachmentRepository {
     expectedVersion?: number;
     deletedAt: string;
   }): Promise<SoftDeleteAttachmentResult>;
+  restore(input: {
+    id: AttachmentId;
+    expectedVersion?: number;
+    restoredAt: string;
+  }): Promise<RestoreAttachmentResult>;
   markDeletingByOwners(
     ownerType: AttachmentOwnerType,
     ownerIds: readonly string[],

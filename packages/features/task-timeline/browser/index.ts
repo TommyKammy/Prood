@@ -191,6 +191,7 @@ function buildDictionary(locale: LocaleCode, commentsOnly = false): TimelineDict
     "eventType.task.dependency.deleted": "依存関係削除",
     "eventType.attachment.uploaded": "添付追加",
     "eventType.attachment.deleted": "添付削除",
+    "eventType.attachment.restored": "添付復元",
   };
   const eventLabelsEn: Record<string, string> = {
     "eventType.comment.created": "Comment",
@@ -205,6 +206,7 @@ function buildDictionary(locale: LocaleCode, commentsOnly = false): TimelineDict
     "eventType.task.dependency.deleted": "Dependency removed",
     "eventType.attachment.uploaded": "Attachment uploaded",
     "eventType.attachment.deleted": "Attachment deleted",
+    "eventType.attachment.restored": "Attachment restored",
   };
   const compact = {
     "timeline.status.filtered": "",

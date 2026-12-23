@@ -4,6 +4,11 @@ import {
   type AttachmentDto,
   type DeleteAttachmentResponse,
   type ListAttachmentsResponse,
+  type ListProjectFilesResponse,
+  type ProjectFileItemDto,
+  type ProjectFileStatusFilter,
+  type ProjectFileTypeFilter,
+  type RestoreAttachmentResponse,
   type UploadAttachmentResponse,
 } from "@prood/contracts";
 import {
@@ -131,6 +136,34 @@ export const DEFAULT_ATTACHMENT_DELETED_RETENTION_MS = 30 * DAY_MS;
 
 const OP_ATTACHMENT_UPLOAD = "attachment.upload";
 const OP_ATTACHMENT_DELETE = "attachment.delete";
+const OP_ATTACHMENT_RESTORE = "attachment.restore";
+
+const PROJECT_FILE_TYPE_FILTERS = new Set<ProjectFileTypeFilter>(["all", "image", "pdf", "other"]);
+const PROJECT_FILE_STATUS_FILTERS = new Set<ProjectFileStatusFilter>(["active", "deleted"]);
+const PROJECT_FILES_DEFAULT_LIMIT = 50;
+const PROJECT_FILES_MAX_LIMIT = 100;
+const PROJECT_FILES_MAX_QUERY_LEN = 200;
+
+function parseProjectFilesCursor(
+  raw: string,
+): { createdAt: string; id: AttachmentId } | null {
+  const sep = raw.indexOf("|");
+  if (sep <= 0 || sep === raw.length - 1 || raw.indexOf("|", sep + 1) !== -1) {
+    return null;
+  }
+  const createdAt = raw.slice(0, sep);
+  const id = raw.slice(sep + 1);
+  if (
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(createdAt) ||
+    Number.isNaN(Date.parse(createdAt))
+  ) {
+    return null;
+  }
+  if (!isValidEntityId("att", id)) {
+    return null;
+  }
+  return { createdAt, id: id as AttachmentId };
+}
 
 export interface AttachmentOwnerAccess {
   workspaceId: WorkspaceId;
@@ -1139,6 +1172,453 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
           attachments: rows.map(toAttachmentDto),
         });
       });
+    },
+
+    async listProjectFiles(
+      actor: AuditActorContext,
+      input: {
+        projectId: string;
+        type?: string;
+        status?: string;
+        q?: string;
+        limit?: number;
+        cursor?: string;
+      },
+    ): Promise<AttachmentUseCaseResult<ListProjectFilesResponse>> {
+      if (!actor.userId) {
+        return fail(401, "UNAUTHORIZED", "error.unauthorized");
+      }
+      if (!isValidEntityId("prj", input.projectId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      const typeRaw = input.type?.trim() || "all";
+      if (!PROJECT_FILE_TYPE_FILTERS.has(typeRaw as ProjectFileTypeFilter)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const type = typeRaw as ProjectFileTypeFilter;
+
+      const statusRaw = input.status?.trim() || "active";
+      if (!PROJECT_FILE_STATUS_FILTERS.has(statusRaw as ProjectFileStatusFilter)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const status = statusRaw as ProjectFileStatusFilter;
+
+      const q = input.q?.trim() ?? "";
+      if (q.length > PROJECT_FILES_MAX_QUERY_LEN) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      const rawLimit = input.limit ?? PROJECT_FILES_DEFAULT_LIMIT;
+      if (!Number.isSafeInteger(rawLimit) || rawLimit < 1) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const limit = Math.min(rawLimit, PROJECT_FILES_MAX_LIMIT);
+
+      let cursor: { createdAt: string; id: AttachmentId } | null = null;
+      if (input.cursor !== undefined && input.cursor.trim() !== "") {
+        cursor = parseProjectFilesCursor(input.cursor.trim());
+        if (!cursor) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+      }
+
+      const projectId = input.projectId as ProjectId;
+      const runRead = deps.uow.runReadOnly
+        ? deps.uow.runReadOnly.bind(deps.uow)
+        : deps.uow.run.bind(deps.uow);
+      return runRead(async (repos) => {
+        const project = await repos.projects.findById(projectId);
+        if (!project) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const role = await resolveActorProjectRole(repos, actor.userId, project);
+        const readAuthz = await evaluateProjectAuthzInTx({
+          evaluator: deps.authzEvaluator,
+          repos,
+          actor,
+          project,
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "read",
+          legacyAllowed: canReadProject(role),
+          entryPoint: "api",
+        });
+        if (!readAuthz.allowed) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (status === "deleted") {
+          const writeAuthz = await evaluateProjectAuthzInTx({
+            evaluator: deps.authzEvaluator,
+            repos,
+            actor,
+            project,
+            resourceType: "project",
+            resourceId: project.id,
+            resourceVersion: project.version,
+            action: "write",
+            legacyAllowed: canWriteProjectTasks(role),
+            entryPoint: "api",
+          });
+          if (!writeAuthz.allowed) {
+            return fail(403, "FORBIDDEN", "error.forbidden");
+          }
+        }
+
+        const collected: ProjectFileItemDto[] = [];
+        const ownerAccessCache = new Map<string, AttachmentOwnerAccess | null>();
+        const sortTs = (rec: AttachmentRecord) =>
+          status === "deleted" ? (rec.deletedAt ?? rec.createdAt) : rec.createdAt;
+        let pageCursor = cursor;
+        let hasMore = false;
+        let exhausted = false;
+        let lastScannedCursor: string | null = null;
+        const maxScanRounds = 5;
+        for (let round = 0; round < maxScanRounds; round += 1) {
+          const batch = await repos.attachments.listByProject({
+            workspaceId: project.workspaceId,
+            projectId: project.id,
+            type,
+            status,
+            ...(q ? { q } : {}),
+            limit,
+            cursor: pageCursor,
+          });
+          if (batch.length === 0) {
+            exhausted = true;
+            break;
+          }
+          for (let i = 0; i < batch.length; i += 1) {
+            const entry = batch[i]!;
+            const cacheKey = `${entry.record.ownerType}:${entry.record.ownerId}`;
+            let access = ownerAccessCache.get(cacheKey);
+            if (access === undefined) {
+              // H1: Authorize against the owner's true effective project (placements are never grants).
+              access = await resolveOwner(
+                repos,
+                actor,
+                entry.record.ownerType,
+                entry.record.ownerId,
+                true,
+              );
+              ownerAccessCache.set(cacheKey, access);
+            }
+            if (
+              !access ||
+              access.workspaceId !== project.workspaceId ||
+              !access.canRead ||
+              (status === "deleted" && !access.canWrite)
+            ) {
+              continue;
+            }
+            if (collected.length >= limit) {
+              hasMore = true;
+              break;
+            }
+            collected.push({
+              attachment: toAttachmentDto(entry.record),
+              ownerType: entry.record.ownerType,
+              ownerId: entry.record.ownerId,
+              ownerTitle: entry.ownerTitle,
+              ownerIssueKey: entry.ownerIssueKey,
+              uploadedByDisplayName: entry.uploadedByDisplayName,
+              canWrite: access.canWrite,
+            });
+          }
+          if (hasMore) {
+            break;
+          }
+          if (batch.length <= limit) {
+            exhausted = true;
+            break;
+          }
+          const last = batch[batch.length - 1]!;
+          const lastTs = sortTs(last.record);
+          pageCursor = { createdAt: lastTs, id: last.record.id };
+          lastScannedCursor = `${lastTs}|${last.record.id}`;
+        }
+
+        const lastItem = collected[collected.length - 1];
+        const nextCursor =
+          hasMore && lastItem
+            ? `${status === "deleted" ? (lastItem.attachment.deletedAt ?? lastItem.attachment.createdAt) : lastItem.attachment.createdAt}|${lastItem.attachment.id}`
+            : !exhausted && lastScannedCursor
+              ? lastScannedCursor
+              : null;
+        return ok(200, {
+          contractVersion: CONTRACT_VERSION,
+          items: collected,
+          nextCursor,
+        });
+      });
+    },
+
+    async restoreAttachment(
+      actor: AuditActorContext,
+      input: {
+        attachmentId: string;
+        expectedVersion?: number;
+        idempotencyKey?: string | null;
+      },
+    ): Promise<AttachmentUseCaseResult<RestoreAttachmentResponse>> {
+      if (!actor.userId) {
+        return fail(401, "UNAUTHORIZED", "error.unauthorized");
+      }
+      if (!isValidEntityId("att", input.attachmentId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (
+        input.expectedVersion !== undefined &&
+        (!Number.isSafeInteger(input.expectedVersion) || input.expectedVersion < 1)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      let idempotencyKey: string | null = null;
+      if (input.idempotencyKey !== undefined && input.idempotencyKey !== null) {
+        if (typeof input.idempotencyKey !== "string") {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        const trimmed = input.idempotencyKey.trim();
+        if (trimmed.length > 0) {
+          idempotencyKey = normalizeIdempotencyKey(trimmed);
+          if (!idempotencyKey) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+        }
+      }
+
+      const attachmentId = input.attachmentId;
+      if (deps.auditBackpressure) {
+        const blocked =
+          await deps.auditBackpressure.assertAllowed<RestoreAttachmentResponse>(
+            "attachment.restore",
+          );
+        if (blocked) {
+          return fail(503, blocked.code, blocked.messageKey, {
+            details: blocked.details,
+          });
+        }
+      }
+      const requestFingerprint = await sha256StringHex(
+        JSON.stringify({ attachmentId, action: "restore" }),
+      );
+
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          return await deps.uow.run(async (repos) => {
+            const nowIso = deps.clock.now().toISOString();
+
+            if (idempotencyKey !== null && actor.userId !== null) {
+              const existingKey = await repos.idempotency.findByKey(
+                actor.userId,
+                OP_ATTACHMENT_RESTORE,
+                idempotencyKey,
+              );
+              if (existingKey) {
+                if (existingKey.requestFingerprint !== requestFingerprint) {
+                  return fail(409, "CONFLICT", "error.idempotencyConflict");
+                }
+                const existing = await repos.attachments.findById(attachmentId);
+                if (!existing) {
+                  return fail(404, "NOT_FOUND", "error.notFound");
+                }
+                const access = await resolveOwner(
+                  repos,
+                  actor,
+                  existing.ownerType,
+                  existing.ownerId,
+                  true,
+                );
+                if (
+                  !access ||
+                  access.workspaceId !== existing.workspaceId ||
+                  !access.canRead
+                ) {
+                  return fail(404, "NOT_FOUND", "error.notFound");
+                }
+                if (!access.canWrite) {
+                  return fail(403, "FORBIDDEN", "error.forbidden");
+                }
+                if (existing.deletedAt !== null || existing.uploadStatus !== "ready") {
+                  return fail(409, "CONFLICT", "error.idempotencyConflict");
+                }
+                return ok(200, {
+                  contractVersion: CONTRACT_VERSION,
+                  attachment: toAttachmentDto(existing),
+                  idempotentReplay: true,
+                });
+              }
+            }
+
+            const current = await repos.attachments.findById(attachmentId);
+            if (!current || current.uploadStatus !== "ready") {
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
+
+            const access = await resolveOwner(
+              repos,
+              actor,
+              current.ownerType,
+              current.ownerId,
+              true,
+            );
+            const currentProjectId =
+              access && access.workspaceId === current.workspaceId
+                ? access.projectId
+                : current.projectId;
+            if (
+              !access ||
+              access.workspaceId !== current.workspaceId ||
+              !access.canRead
+            ) {
+              await appendOutboxAudit(repos, deps.idGenerator, {
+                workspaceId: current.workspaceId,
+                projectId: currentProjectId,
+                eventType: "attachment.restore.denied",
+                action: "attachment.restore",
+                outcome: "denied",
+                actor,
+                targetType: "attachment",
+                targetId: current.id,
+                reasonCode: "NOT_FOUND",
+                payload: {
+                  workspaceId: current.workspaceId,
+                  ...(currentProjectId ? { projectId: currentProjectId } : {}),
+                  attachmentId: current.id,
+                  reasonCode: "NOT_FOUND",
+                },
+                occurredAt: nowIso,
+              });
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
+            if (!access.canWrite) {
+              const reasonCode = access.writeDualDeny ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN";
+              await appendOutboxAudit(repos, deps.idGenerator, {
+                workspaceId: current.workspaceId,
+                projectId: currentProjectId,
+                eventType: "attachment.restore.denied",
+                action: "attachment.restore",
+                outcome: "denied",
+                actor,
+                targetType: "attachment",
+                targetId: current.id,
+                reasonCode,
+                payload: {
+                  workspaceId: current.workspaceId,
+                  ...(currentProjectId ? { projectId: currentProjectId } : {}),
+                  ...(access.writeDualDeny
+                    ? {
+                        accessKitReasonCode: access.writeReasonCode ?? undefined,
+                        policyRevision: access.policyRevision ?? undefined,
+                      }
+                    : {}),
+                  attachmentId: current.id,
+                  reasonCode: "FORBIDDEN",
+                },
+                occurredAt: nowIso,
+              });
+              return fail(403, "FORBIDDEN", "error.forbidden");
+            }
+
+            if (current.deletedAt === null) {
+              if (idempotencyKey !== null && actor.userId !== null) {
+                const winnerKey = await repos.idempotency.findByKey(
+                  actor.userId,
+                  OP_ATTACHMENT_RESTORE,
+                  idempotencyKey,
+                );
+                if (winnerKey) {
+                  throw new ConcurrentIdempotencyConflict();
+                }
+              }
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
+
+            const restored = await repos.attachments.restore({
+              id: current.id,
+              expectedVersion: input.expectedVersion,
+              restoredAt: nowIso,
+            });
+            if (!restored.ok) {
+              if (idempotencyKey !== null && actor.userId !== null) {
+                const winnerKey = await repos.idempotency.findByKey(
+                  actor.userId,
+                  OP_ATTACHMENT_RESTORE,
+                  idempotencyKey,
+                );
+                if (winnerKey) {
+                  throw new ConcurrentIdempotencyConflict();
+                }
+              }
+              if (restored.reason === "VERSION_CONFLICT") {
+                return fail(
+                  409,
+                  "VERSION_CONFLICT",
+                  "error.versionConflict",
+                  { currentVersion: restored.currentVersion },
+                );
+              }
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
+
+            const response: RestoreAttachmentResponse = {
+              contractVersion: CONTRACT_VERSION,
+              attachment: toAttachmentDto(restored.record),
+              ...(idempotencyKey !== null ? { idempotentReplay: false } : {}),
+            };
+
+            if (idempotencyKey !== null && actor.userId !== null) {
+              const insertedKey = await repos.idempotency.createIfAbsent({
+                actorUserId: actor.userId,
+                operation: OP_ATTACHMENT_RESTORE,
+                idempotencyKey,
+                requestFingerprint,
+                workspaceId: current.workspaceId,
+                projectId: currentProjectId,
+                targetType: "attachment",
+                targetId: current.id,
+                responseJson: JSON.stringify(response),
+                createdAt: nowIso,
+              });
+              if (!insertedKey) {
+                throw new ConcurrentIdempotencyConflict();
+              }
+            }
+
+            await appendOutboxAudit(repos, deps.idGenerator, {
+              workspaceId: current.workspaceId,
+              projectId: currentProjectId,
+              eventType: "attachment.restored",
+              action: "attachment.restore",
+              outcome: "succeeded",
+              actor,
+              targetType: "attachment",
+              targetId: current.id,
+              payload: {
+                workspaceId: current.workspaceId,
+                ...(currentProjectId ? { projectId: currentProjectId } : {}),
+                attachmentId: current.id,
+                ownerType: current.ownerType,
+                ownerId: current.ownerId,
+                version: restored.record.version,
+              },
+              occurredAt: nowIso,
+            });
+
+            return ok(200, response);
+          });
+        } catch (error) {
+          if (error instanceof ConcurrentIdempotencyConflict && attempt === 0) {
+            continue;
+          }
+          if (error instanceof ConcurrentIdempotencyConflict) {
+            return fail(409, "CONFLICT", "error.idempotencyConflict");
+          }
+          throw error;
+        }
+      }
+      return fail(409, "CONFLICT", "error.idempotencyConflict");
     },
 
     async deleteAttachment(

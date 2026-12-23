@@ -10907,3 +10907,403 @@ dialog.prood-reuse-dialog::backdrop {
     background: Highlight;
   }
 }
+
+/* Phase 30 PR-A: Project Files tab & Image/PDF preview modal (CSP-safe, zero inline styles) */
+.prood-files-view {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  padding: 0.75rem 0 2rem;
+  min-width: 0;
+}
+
+.prood-files-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.prood-files-filter-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.prood-files-filter-group .prood-filter-chip[aria-pressed="true"] {
+  background: var(--prood-accent-tint);
+  color: var(--prood-accent-tint-fg);
+  border-color: var(--prood-accent);
+  font-weight: 600;
+}
+
+.prood-files-search {
+  flex: 1 1 14rem;
+  min-width: 10rem;
+  max-width: 22rem;
+}
+
+.prood-files-toolbar-right {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-inline-start: auto;
+}
+
+.prood-segmented-toggle {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--prood-border);
+  border-radius: var(--prood-radius-sm);
+  overflow: hidden;
+  background: var(--prood-surface);
+}
+
+.prood-segmented-toggle > button {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--prood-muted);
+  padding: 0.3rem 0.65rem;
+  font-size: 0.78rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.prood-segmented-toggle > button[aria-pressed="true"] {
+  background: var(--prood-accent-tint);
+  color: var(--prood-accent-tint-fg);
+  font-weight: 600;
+}
+
+.prood-files-notice,
+.prood-attachment-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.prood-files-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  gap: 0.85rem;
+}
+
+.prood-files-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.prood-file-card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--prood-border);
+  border-radius: var(--prood-radius-md);
+  background: var(--prood-surface);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.prood-files-list .prood-file-card {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.55rem 0.75rem;
+}
+
+.prood-file-thumb {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 9rem;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--prood-border-subtle);
+  background: var(--prood-surface-subtle);
+  color: var(--prood-muted);
+  font-weight: 700;
+  font-size: 0.9rem;
+  letter-spacing: 0.06em;
+  overflow: hidden;
+}
+
+button.prood-file-thumb {
+  cursor: pointer;
+}
+
+button.prood-file-thumb:hover {
+  background: var(--prood-accent-tint);
+}
+
+.prood-files-list .prood-file-thumb {
+  flex: none;
+  width: 3.5rem;
+  height: 3.5rem;
+  border-bottom: 0;
+  border: 1px solid var(--prood-border-subtle);
+  border-radius: var(--prood-radius-sm);
+  font-size: 0.7rem;
+}
+
+.prood-file-thumb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.prood-file-badge.is-pdf {
+  color: var(--prood-danger);
+}
+
+.prood-file-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.7rem 0.8rem;
+  min-width: 0;
+  flex: 1;
+}
+
+.prood-files-list .prood-file-body {
+  padding: 0;
+  gap: 0.2rem;
+}
+
+.prood-file-name {
+  font-size: 0.875rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prood-file-meta {
+  font-size: 0.75rem;
+  color: var(--prood-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prood-file-owner-link {
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 0.1rem 0;
+  border: 0;
+  background: transparent;
+  color: var(--prood-accent);
+  font-size: 0.78rem;
+  text-align: start;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prood-file-owner-link:hover {
+  text-decoration: underline;
+}
+
+.prood-file-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.25rem;
+}
+
+.prood-files-more {
+  display: flex;
+  justify-content: center;
+  padding-top: 0.5rem;
+}
+
+.prood-attachment-thumb-btn {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  border-radius: var(--prood-radius-sm);
+  overflow: hidden;
+  flex: none;
+}
+
+.prood-attachment-thumb-btn:focus-visible {
+  outline: 2px solid var(--prood-accent);
+  outline-offset: 2px;
+}
+
+/* Native <dialog> Attachment Preview Modal */
+.prood-attachment-preview-dialog {
+  width: min(92vw, 64rem);
+  max-width: min(92vw, 64rem);
+  height: min(90vh, 52rem);
+  max-height: 90vh;
+  padding: 0;
+  border: 1px solid var(--prood-border);
+  border-radius: var(--prood-radius-lg);
+  background: var(--prood-surface);
+  color: var(--prood-fg);
+  box-shadow: 0 24px 48px var(--prood-shadow);
+  overflow: hidden;
+}
+
+.prood-attachment-preview-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.prood-attachment-preview-dialog::backdrop {
+  background: var(--prood-overlay);
+}
+
+.prood-preview-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid var(--prood-border);
+  background: var(--prood-surface);
+}
+
+.prood-preview-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+  flex: 1 1 12rem;
+}
+
+.prood-preview-title {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prood-preview-meta {
+  font-size: 0.75rem;
+  color: var(--prood-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prood-preview-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.prood-preview-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  overflow: auto;
+  padding: 1rem;
+  background: var(--prood-surface-subtle);
+}
+
+.prood-preview-body.is-pdf {
+  padding: 0;
+  align-items: stretch;
+  justify-content: flex-start;
+}
+
+.prood-preview-image {
+  max-width: 100%;
+  max-height: 100%;
+  margin: auto;
+  object-fit: contain;
+  cursor: zoom-in;
+  border-radius: var(--prood-radius-sm);
+}
+
+.prood-preview-image.is-zoomed {
+  max-width: none;
+  max-height: none;
+  width: auto;
+  height: auto;
+  cursor: zoom-out;
+}
+
+.prood-preview-pdf-frame {
+  flex: 1;
+  width: 100%;
+  min-height: 24rem;
+  border: 0;
+  background: var(--prood-surface);
+}
+
+.prood-preview-pdf-hint {
+  margin: 0;
+  padding: 0.4rem 0.9rem;
+  font-size: 0.75rem;
+  color: var(--prood-muted);
+  background: var(--prood-surface);
+  border-top: 1px solid var(--prood-border-subtle);
+  text-align: center;
+}
+
+.prood-preview-unsupported {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  margin: auto;
+  text-align: center;
+  padding: 2rem;
+}
+
+.prood-preview-nav {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+  padding: 0.6rem 1rem;
+  border-top: 1px solid var(--prood-border);
+  background: var(--prood-surface);
+}
+
+.prood-preview-nav[hidden] {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  .prood-files-toolbar-right {
+    margin-inline-start: 0;
+    width: 100%;
+  }
+  .prood-files-grid {
+    grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
+  }
+  .prood-attachment-preview-dialog {
+    width: 96vw;
+    max-width: 96vw;
+    height: 92vh;
+  }
+}
+
+@media (forced-colors: active) {
+  .prood-segmented-toggle > button[aria-pressed="true"],
+  .prood-files-filter-group .prood-filter-chip[aria-pressed="true"] {
+    border: 2px solid Highlight;
+    color: HighlightText;
+    background: Highlight;
+  }
+}

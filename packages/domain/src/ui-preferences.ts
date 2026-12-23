@@ -69,6 +69,7 @@ export const PROJECT_TAB_KEYS = [
   "calendar",
   "dashboard",
   "notes",
+  "files",
   "automation",
   "dev-flow",
 ] as const;
