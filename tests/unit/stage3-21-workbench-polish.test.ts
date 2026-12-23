@@ -332,6 +332,9 @@ describe("build-time composed ja/en catalogs", () => {
       "audit.channel.mcp",
       "taskPane.completedAtPlaceholder",
       "workbench.inbox.itemMeta",
+      "files.filterPdf",
+      "files.badgePdf",
+      "attachmentPreview.counter",
     ]);
     const accidentallyEnglish: string[] = [];
 
@@ -650,7 +653,7 @@ describe("renderProjectViewTabs", () => {
     const { bar, i18n, tabs } = renderTabs();
     expect(
       bar.querySelectorAll("[data-builtin-view-tab]"),
-    ).toHaveLength(9);
+    ).toHaveLength(10);
     expect(
       bar.querySelector('[data-builtin-view-tab="overview"]'),
     ).toBeTruthy();

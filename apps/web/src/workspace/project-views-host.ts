@@ -23,6 +23,7 @@ import type { CompletionFeedback } from "../completion-feedback.js";
 import type { DevFlowViewController } from "../dev-flow-view.js";
 import { alertBanner } from "../dom.js";
 import type { MessageKey } from "../i18n/messages.js";
+import type { ProjectFilesViewController } from "../project-files-view.js";
 import type { ProjectOverviewViewController } from "../project-overview-view.js";
 import { canWriteProject } from "../project-permissions.js";
 import type { ShellView } from "../shell-views.js";
@@ -124,6 +125,7 @@ export interface ProjectViewsHostDeps {
 export class ProjectViewsHost {
   devFlowCtrl: DevFlowViewController | null = null;
   overviewCtrl: ProjectOverviewViewController | null = null;
+  filesCtrl: ProjectFilesViewController | null = null;
   private renderTaskListFn: typeof renderTaskListView | null = null;
   private resetTaskListStateFn: (() => void) | null = null;
   private renderBoardFn: typeof renderBoardView | null = null;
@@ -370,6 +372,60 @@ export class ProjectViewsHost {
     }
     this.overviewCtrl.setI18n(d.host.i18n);
     return this.overviewCtrl.element;
+  }
+
+  ensureFilesView(): Promise<void> {
+    const d = this.deps;
+    if (this.filesCtrl) {
+      const proj =
+        d.data.projects.find((p) => p.id === d.getActiveProjectId()) ?? null;
+      const wsId = d.getActiveWorkspaceId();
+      if (wsId && proj) {
+        this.filesCtrl.setContext({ workspaceId: wsId, project: proj });
+        this.filesCtrl.refresh();
+      }
+      return Promise.resolve();
+    }
+    return d.lazyLoader.load("fl", async () => {
+      const [mod] = await Promise.all([
+        import("../project-files-view.js"),
+        d.host.ensureViewMessages(),
+      ]);
+      ensureViewsStylesheet();
+      const proj =
+        d.data.projects.find((p) => p.id === d.getActiveProjectId()) ?? null;
+      const wsId = d.getActiveWorkspaceId();
+      if (
+        d.getActiveView() !== "files" ||
+        !wsId ||
+        !proj ||
+        this.filesCtrl
+      ) {
+        return;
+      }
+      this.filesCtrl = mod.renderProjectFilesView({
+        i18n: d.host.i18n,
+        workspaceId: wsId,
+        project: proj,
+        onOpenTask: (taskId) => void d.openTaskPane(taskId),
+        onOpenNote: (noteId, projectId) =>
+          void this.selectSearchNote({ id: noteId, projectId }),
+      });
+    });
+  }
+
+  mountFilesView(project: ProjectDto): HTMLElement | null {
+    const d = this.deps;
+    if (!this.filesCtrl) {
+      void this.ensureFilesView();
+      return null;
+    }
+    const wsId = d.getActiveWorkspaceId();
+    if (wsId) {
+      this.filesCtrl.setContext({ workspaceId: wsId, project });
+    }
+    this.filesCtrl.setI18n(d.host.i18n);
+    return this.filesCtrl.element;
   }
 
   syncAiAvailabilityTargets(): void {
@@ -658,6 +714,13 @@ export class ProjectViewsHost {
       return null;
     }
 
+    if (view === "files") {
+      if (activeProject && d.getActiveWorkspaceId()) {
+        return this.mountFilesView(activeProject) ?? loadingEl(t);
+      }
+      return null;
+    }
+
     if (view === "dashboard") {
       if (activeProject && !this.renderDashboardFn) {
         void this.ensureDashboard();
@@ -857,6 +920,8 @@ export class ProjectViewsHost {
     this.devFlowCtrl = null;
     this.overviewCtrl?.destroy();
     this.overviewCtrl = null;
+    this.filesCtrl?.destroy();
+    this.filesCtrl = null;
   }
 
   destroy(): void {

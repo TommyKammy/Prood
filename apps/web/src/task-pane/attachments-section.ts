@@ -1,9 +1,11 @@
 import type { AttachmentDto } from "@prood/contracts";
 import type { AttachmentId } from "@prood/domain";
+import type { AttachmentPreviewModalHandle } from "../attachment-preview-modal.js";
 import { el } from "../dom.js";
 import {
   deleteAttachment,
   listTaskAttachments,
+  restoreAttachment,
   uploadAttachment,
 } from "../task-api.js";
 import { idempotencyKey, type TaskPaneSectionHost } from "./types.js";
@@ -15,10 +17,37 @@ export class TaskPaneAttachmentsSection {
   private attachmentsSeq = 0;
   private uploadingAttachment = false;
   private deletingAttachmentIds = new Set<AttachmentId>();
+  private lastDeletedAttachment: {
+    id: AttachmentId;
+    filename: string;
+    version: number;
+  } | null = null;
+  private restoringAttachment = false;
   private attachmentNotice = "";
   private attachmentError = "";
+  private activePreview: AttachmentPreviewModalHandle | null = null;
+  private previewOpenSeq = 0;
+  private readonly onExternalRefresh = (ev: Event): void => {
+    const taskId = (ev as CustomEvent<{ taskId?: string }>).detail?.taskId;
+    if (taskId && taskId === this.host.opts.taskId && !this.host.isDestroyed()) {
+      void this.load();
+    }
+  };
 
-  constructor(private readonly host: TaskPaneSectionHost) {}
+  constructor(private readonly host: TaskPaneSectionHost) {
+    if (typeof window !== "undefined") {
+      window.addEventListener("prood:task-attachments-refresh", this.onExternalRefresh);
+    }
+  }
+
+  destroy(): void {
+    this.previewOpenSeq += 1;
+    this.activePreview?.close();
+    this.activePreview = null;
+    if (typeof window !== "undefined") {
+      window.removeEventListener("prood:task-attachments-refresh", this.onExternalRefresh);
+    }
+  }
 
   async load(): Promise<void> {
     if (!this.host.getState()) return;
@@ -95,12 +124,31 @@ export class TaskPaneAttachmentsSection {
     const deleted = this.host.isDeleted();
     const children: Array<Node | null> = [];
     if (this.attachmentNotice) {
+      const undoBtn =
+        this.lastDeletedAttachment && canWrite && !deleted
+          ? el("button", {
+              type: "button",
+              cls: "prood-btn-secondary prood-btn-compact",
+              disabled: this.restoringAttachment,
+              attrs: { "data-attachment-undo": this.lastDeletedAttachment.id },
+              text: t("taskPane.attachmentUndo"),
+              on: { click: () => void this.handleAttachmentUndo() },
+            })
+          : null;
       children.push(
-        el("p", {
-          cls: "prood-notice",
-          attrs: { "data-task-pane-attachment-notice": true },
-          text: this.attachmentNotice,
-        }),
+        el(
+          "div",
+          {
+            cls: "prood-notice prood-attachment-notice",
+            attrs: {
+              role: "status",
+              "aria-live": "polite",
+              "data-task-pane-attachment-notice": true,
+            },
+          },
+          el("span", { text: this.attachmentNotice }),
+          undoBtn,
+        ),
       );
     }
     if (this.attachmentError) {
@@ -124,14 +172,49 @@ export class TaskPaneAttachmentsSection {
       return;
     }
     for (const attachment of this.attachments) {
+      const isPdf = attachment.mimeType === "application/pdf";
+      const canPreview = attachment.isInlineImage || isPdf;
       const thumb = attachment.isInlineImage
-        ? el("img", {
-            cls: "prood-attachment-thumb",
-            attrs: {
-              src: attachment.url,
-              alt: attachment.filename,
-              loading: "lazy",
-              "data-attachment-image": attachment.id,
+        ? el(
+            "button",
+            {
+              type: "button",
+              cls: "prood-attachment-thumb-btn",
+              attrs: {
+                "data-attachment-preview-thumb": attachment.id,
+                "aria-label": `${t("taskPane.attachmentPreview")}: ${attachment.filename}`,
+              },
+              on: {
+                click: (ev) =>
+                  void this.openPreview(
+                    attachment,
+                    ev.currentTarget as HTMLElement | null,
+                  ),
+              },
+            },
+            el("img", {
+              cls: "prood-attachment-thumb",
+              attrs: {
+                src: attachment.url,
+                alt: attachment.filename,
+                loading: "lazy",
+                "data-attachment-image": attachment.id,
+              },
+            }),
+          )
+        : null;
+      const previewBtn = canPreview
+        ? el("button", {
+            type: "button",
+            cls: "prood-btn-secondary prood-btn-compact",
+            attrs: { "data-attachment-preview": attachment.id },
+            text: t("taskPane.attachmentPreview"),
+            on: {
+              click: (ev) =>
+                void this.openPreview(
+                  attachment,
+                  ev.currentTarget as HTMLElement | null,
+                ),
             },
           })
         : null;
@@ -173,6 +256,7 @@ export class TaskPaneAttachmentsSection {
             el(
               "div",
               { cls: "prood-attachment-actions" },
+              previewBtn,
               downloadLink,
               removeButton,
             ),
@@ -195,6 +279,7 @@ export class TaskPaneAttachmentsSection {
     }
     const t = this.host.t;
     this.uploadingAttachment = true;
+    this.lastDeletedAttachment = null;
     this.attachmentError = "";
     this.attachmentNotice = "";
     this.render();
@@ -235,6 +320,7 @@ export class TaskPaneAttachmentsSection {
     ];
     this.render();
     this.renderUploadSlot();
+    this.dispatchFilesRefresh();
     void this.load();
   }
 
@@ -264,11 +350,17 @@ export class TaskPaneAttachmentsSection {
         return;
       }
       this.attachmentsSeq += 1;
+      this.lastDeletedAttachment = {
+        id: res.data.attachmentId,
+        filename: attachment.filename,
+        version: res.data.version,
+      };
       this.attachmentNotice = this.host.t("taskPane.attachmentDeleted");
       this.attachments = this.attachments.filter(
         (item) => item.id !== attachment.id,
       );
       this.render();
+      this.dispatchFilesRefresh();
       void this.load();
     } finally {
       if (
@@ -278,5 +370,76 @@ export class TaskPaneAttachmentsSection {
         this.render();
       }
     }
+  }
+
+  private async handleAttachmentUndo(): Promise<void> {
+    const target = this.lastDeletedAttachment;
+    if (
+      !target ||
+      !this.host.canWrite() ||
+      this.host.isDeleted() ||
+      this.restoringAttachment
+    ) {
+      return;
+    }
+    this.restoringAttachment = true;
+    this.attachmentError = "";
+    this.render();
+    try {
+      const res = await restoreAttachment(
+        target.id,
+        target.version,
+        idempotencyKey(),
+      );
+      if (this.host.isDestroyed()) return;
+      if (!res.ok) {
+        this.attachmentError = this.host.t("taskPane.attachmentError");
+        return;
+      }
+      this.attachmentsSeq += 1;
+      this.lastDeletedAttachment = null;
+      this.attachmentNotice = this.host.t("taskPane.attachmentRestored");
+      this.attachments = [
+        ...this.attachments.filter((item) => item.id !== res.data.attachment.id),
+        res.data.attachment,
+      ];
+      this.dispatchFilesRefresh();
+      void this.load();
+    } finally {
+      this.restoringAttachment = false;
+      if (!this.host.isDestroyed()) this.render();
+    }
+  }
+
+  private dispatchFilesRefresh(): void {
+    if (typeof window === "undefined") return;
+    try {
+      window.dispatchEvent(new CustomEvent("prood:files-refresh"));
+    } catch {
+      // Ignore in restricted synthetic DOM environments.
+    }
+  }
+
+  private async openPreview(
+    attachment: AttachmentDto,
+    opener: HTMLElement | null,
+  ): Promise<void> {
+    const seq = ++this.previewOpenSeq;
+    this.activePreview?.close();
+    this.activePreview = null;
+    const previewable = this.attachments.filter(
+      (item) => item.isInlineImage || item.mimeType === "application/pdf",
+    );
+    const initialIndex = previewable.findIndex((item) => item.id === attachment.id);
+    const mod = await import("../attachment-preview-modal.js");
+    if (this.host.isDestroyed() || seq !== this.previewOpenSeq) return;
+    this.activePreview = mod.openAttachmentPreviewModal({
+      items: (initialIndex >= 0 ? previewable : [attachment]).map((att) => ({
+        attachment: att,
+      })),
+      initialIndex: Math.max(0, initialIndex),
+      i18n: this.host.opts.i18n,
+      opener,
+    });
   }
 }

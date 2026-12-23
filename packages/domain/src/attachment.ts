@@ -198,9 +198,14 @@ export function sanitizeAttachmentFilename(raw: string | undefined | null): stri
 }
 
 /**
- * Builds a safe RFC 6266 / RFC 5987 `Content-Disposition: attachment` header.
+ * Builds a safe RFC 6266 / RFC 5987 `Content-Disposition` header.
+ * Defaults strictly to `"attachment"`; `"inline"` is only for explicitly
+ * allowlisted previews (e.g. verified `application/pdf`).
  */
-export function buildContentDispositionHeader(filename: string): string {
+export function buildContentDispositionHeader(
+  filename: string,
+  disposition: "attachment" | "inline" = "attachment",
+): string {
   const safe = sanitizeAttachmentFilename(filename);
   const asciiFallback = safe
     .replace(/[^\x20-\x7e]/g, "_")
@@ -210,7 +215,7 @@ export function buildContentDispositionHeader(filename: string): string {
     /[!'()*]/g,
     (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
   );
-  return `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`;
+  return `${disposition}; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`;
 }
 
 function fileExtensionLower(filename: string): string {

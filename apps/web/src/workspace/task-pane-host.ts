@@ -462,6 +462,13 @@ export class TaskPaneHost {
     );
     d.setHighlightedTaskId(null);
     this.closeTaskPane();
+    if (typeof window !== "undefined") {
+      try {
+        window.dispatchEvent(new CustomEvent("prood:files-refresh"));
+      } catch {
+        // Ignore in restricted synthetic DOM environments.
+      }
+    }
     const pid = d.getActiveProjectId();
     if (pid) await d.loadProjectData(pid);
   }

@@ -151,4 +151,4 @@ export function taskFiltersToViewTabFilters(
   };
 }
 
-export type BuiltinProjectTabView = ProjectViewKind | "overview" | "automation" | "dev-flow";
+export type BuiltinProjectTabView = ProjectViewKind | "overview" | "files" | "automation" | "dev-flow";

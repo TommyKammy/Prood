@@ -421,6 +421,7 @@ export class TaskPaneController {
     this.destroyed = true;
     this.paneComposingTarget = null;
     this.aiSummarySection.destroy();
+    this.attachmentsSection.destroy();
     this.placements.destroy();
     this.header.destroy();
     this.dueChangeSection.destroy();

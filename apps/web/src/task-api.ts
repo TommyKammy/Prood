@@ -41,8 +41,12 @@ import type {
   ImportTasksCsvResponse,
   ListAttachmentsResponse,
   ListDueChangeRequestsResponse,
+  ListProjectFilesResponse,
   MoveTaskRequest,
   PortfolioListResponse,
+  ProjectFileStatusFilter,
+  ProjectFileTypeFilter,
+  RestoreAttachmentResponse,
   PortfolioResponse,
   PortfolioRollupResponse,
   ProjectCycleListResponse,
@@ -445,6 +449,88 @@ export const listTaskActivity = (taskId: TaskPublicId) =>
 
 export const listTaskAttachments = (taskId: TaskPublicId) =>
   apiRequest<ListAttachmentsResponse>(`${taskPath(taskId)}/attachments`);
+
+export function listProjectFiles(
+  projectId: ProjectId,
+  query?: {
+    type?: ProjectFileTypeFilter;
+    status?: ProjectFileStatusFilter;
+    q?: string;
+    limit?: number;
+    cursor?: string | null;
+  },
+): Promise<ApiCallResult<ListProjectFilesResponse>> {
+  const params = new URLSearchParams();
+  if (query?.type && query.type !== "all") params.set("type", query.type);
+  if (query?.status && query.status !== "active") params.set("status", query.status);
+  if (query?.q && query.q.trim() !== "") params.set("q", query.q.trim());
+  if (query?.limit !== undefined) params.set("limit", String(query.limit));
+  if (query?.cursor) params.set("cursor", query.cursor);
+  const qs = params.toString();
+  return apiRequest<ListProjectFilesResponse>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/files${qs ? `?${qs}` : ""}`,
+  );
+}
+
+export async function restoreAttachment(
+  attachmentId: AttachmentId,
+  expectedVersion?: number,
+  idempotencyKey?: string,
+): Promise<ApiCallResult<RestoreAttachmentResponse>> {
+  if (typeof fetch === "undefined") {
+    return {
+      ok: false,
+      status: 0,
+      code: "NETWORK_ERROR",
+      messageKey: "auth.networkError",
+    };
+  }
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+  };
+  if (idempotencyKey) {
+    headers["Idempotency-Key"] = idempotencyKey;
+  }
+  try {
+    const res = await fetch(
+      `/api/v1/attachments/${encodeURIComponent(attachmentId)}/restore`,
+      {
+        method: "POST",
+        credentials: "same-origin",
+        headers,
+        body: JSON.stringify(expectedVersion !== undefined ? { expectedVersion } : {}),
+      },
+    );
+    const parsed = (await res.json().catch(() => null)) as
+      | (RestoreAttachmentResponse & ApiErrorResponse)
+      | null;
+    if (res.ok && parsed) {
+      return { ok: true, data: parsed as RestoreAttachmentResponse };
+    }
+    if (parsed?.error) {
+      return {
+        ok: false,
+        status: res.status,
+        code: parsed.error.code,
+        messageKey: parsed.error.messageKey,
+      };
+    }
+    return {
+      ok: false,
+      status: res.status,
+      code: "INTERNAL_ERROR",
+      messageKey: "auth.serverError",
+    };
+  } catch {
+    return {
+      ok: false,
+      status: 0,
+      code: "NETWORK_ERROR",
+      messageKey: "auth.networkError",
+    };
+  }
+}
 
 export const listTaskDependencies = (taskId: TaskPublicId) =>
   apiRequest<TaskDependenciesResponse>(`${taskPath(taskId)}/dependencies`);

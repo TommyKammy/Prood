@@ -1,4 +1,5 @@
 import { toOutboxEventRecord, type KyselyRepoContext, IN_CLAUSE_BATCH_SIZE, buildSqliteFtsMatch, computeTextMatchRank, escapeSqlLikePattern, escapeSqlPrefixPattern, runQuery } from "./shared.js";
+import { MAX_PARENT_HOPS } from "../task-filter.js";
 import { sql } from "kysely";
 import type {
   AttachmentRecord,
@@ -11,9 +12,12 @@ import type {
   DueSoonCandidateTaskRecord,
   InboxItemRecord,
   InboxItemRepository,
+  ListProjectAttachmentsInput,
   NoteRecord,
   NoteRepository,
   NoteRevisionRecord,
+  ProjectAttachmentRecord,
+  RestoreAttachmentResult,
   SoftDeleteAttachmentResult,
   SoftDeleteNoteResult,
   TaskCommentRecord,
@@ -260,6 +264,208 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
       return rows.map(toAttachmentRecord);
     },
 
+    async listByProject(
+      input: ListProjectAttachmentsInput,
+    ): Promise<ProjectAttachmentRecord[]> {
+      const fetchLimit = input.limit + 1;
+      const status = input.status ?? "active";
+      const isDeleted = status === "deleted";
+      const type = input.type ?? "all";
+      const qTrim = input.q?.trim().toLowerCase() ?? "";
+      const likePattern = qTrim ? escapeSqlLikePattern(qTrim) : null;
+      const sortCol = isDeleted ? "attachments.deleted_at" : "attachments.created_at";
+
+      const cycleGuard =
+        driver === "postgres"
+          ? sql`strpos(scope.path, '|' || child.id || '|') = 0`
+          : sql`instr(scope.path, '|' || child.id || '|') = 0`;
+
+      const taskScopeCond = sql<boolean>`${sql.ref("tasks.id")} IN (
+        WITH RECURSIVE project_scope(id, depth, path) AS (
+          SELECT base.id, 0, '|' || base.id || '|'
+          FROM tasks base
+          WHERE base.workspace_id = ${input.workspaceId}
+            AND base.deleted_at IS NULL
+            AND (
+              base.project_id = ${input.projectId}
+              OR EXISTS (
+                SELECT 1 FROM task_project_placements tpp
+                WHERE tpp.task_id = base.id
+                  AND tpp.project_id = ${input.projectId}
+              )
+            )
+          UNION ALL
+          SELECT child.id, scope.depth + 1, scope.path || child.id || '|'
+          FROM tasks child
+          INNER JOIN project_scope scope ON child.parent_task_id = scope.id
+          WHERE scope.depth < ${MAX_PARENT_HOPS}
+            AND child.workspace_id = ${input.workspaceId}
+            AND child.deleted_at IS NULL
+            AND child.project_id IS NULL
+            AND ${cycleGuard}
+        )
+        SELECT id FROM project_scope
+      )`;
+
+      const taskRows = await runQuery(
+        () => {
+          let query = executor
+            .selectFrom("attachments")
+            .innerJoin("tasks", "tasks.id", "attachments.owner_id")
+            .leftJoin("task_issue_keys", "task_issue_keys.task_id", "tasks.id")
+            .leftJoin(
+              "issue_key_namespaces",
+              "issue_key_namespaces.id",
+              "task_issue_keys.namespace_id",
+            )
+            .leftJoin("users", "users.id", "attachments.uploaded_by")
+            .selectAll("attachments")
+            .select([
+              "tasks.title as owner_title",
+              "tasks.version as owner_version",
+              "issue_key_namespaces.current_prefix as issue_key_prefix",
+              "task_issue_keys.issue_number as issue_key_number",
+              "users.display_name as uploaded_by_display_name",
+            ])
+            .where("attachments.workspace_id", "=", input.workspaceId)
+            .where("attachments.owner_type", "=", "task")
+            .where("attachments.upload_status", "=", "ready")
+            .where("tasks.workspace_id", "=", input.workspaceId)
+            .where("tasks.deleted_at", "is", null)
+            .where(taskScopeCond);
+          if (isDeleted) {
+            query = query.where("attachments.deleted_at", "is not", null);
+          } else {
+            query = query.where("attachments.deleted_at", "is", null);
+          }
+          if (type === "image") {
+            query = query.where("attachments.is_inline_image", "=", 1);
+          } else if (type === "pdf") {
+            query = query.where("attachments.verified_mime", "=", "application/pdf");
+          } else if (type === "other") {
+            query = query
+              .where("attachments.is_inline_image", "=", 0)
+              .where("attachments.verified_mime", "!=", "application/pdf");
+          }
+          if (likePattern) {
+            query = query.where(
+              sql<boolean>`lower(${sql.ref("attachments.filename")}) like ${likePattern} escape '\\'`,
+            );
+          }
+          if (input.cursor) {
+            const c = input.cursor;
+            query = query.where((eb) =>
+              eb.or([
+                eb(sortCol, "<", c.createdAt),
+                eb.and([
+                  eb(sortCol, "=", c.createdAt),
+                  eb("attachments.id", "<", c.id),
+                ]),
+              ]),
+            );
+          }
+          return query
+            .orderBy(sortCol, "desc")
+            .orderBy("attachments.id", "desc")
+            .limit(fetchLimit)
+            .execute();
+        },
+        mapError,
+        assertActive,
+      );
+
+      const noteRows = await runQuery(
+        () => {
+          let query = executor
+            .selectFrom("attachments")
+            .innerJoin("notes", "notes.id", "attachments.owner_id")
+            .leftJoin("users", "users.id", "attachments.uploaded_by")
+            .selectAll("attachments")
+            .select([
+              "notes.title as owner_title",
+              sql<string | null>`null`.as("owner_issue_key"),
+              "notes.version as owner_version",
+              "users.display_name as uploaded_by_display_name",
+            ])
+            .where("attachments.workspace_id", "=", input.workspaceId)
+            .where("attachments.owner_type", "=", "note")
+            .where("attachments.upload_status", "=", "ready")
+            .where("notes.workspace_id", "=", input.workspaceId)
+            .where("notes.project_id", "=", input.projectId)
+            .where("notes.deleted_at", "is", null);
+          if (isDeleted) {
+            query = query.where("attachments.deleted_at", "is not", null);
+          } else {
+            query = query.where("attachments.deleted_at", "is", null);
+          }
+          if (type === "image") {
+            query = query.where("attachments.is_inline_image", "=", 1);
+          } else if (type === "pdf") {
+            query = query.where("attachments.verified_mime", "=", "application/pdf");
+          } else if (type === "other") {
+            query = query
+              .where("attachments.is_inline_image", "=", 0)
+              .where("attachments.verified_mime", "!=", "application/pdf");
+          }
+          if (likePattern) {
+            query = query.where(
+              sql<boolean>`lower(${sql.ref("attachments.filename")}) like ${likePattern} escape '\\'`,
+            );
+          }
+          if (input.cursor) {
+            const c = input.cursor;
+            query = query.where((eb) =>
+              eb.or([
+                eb(sortCol, "<", c.createdAt),
+                eb.and([
+                  eb(sortCol, "=", c.createdAt),
+                  eb("attachments.id", "<", c.id),
+                ]),
+              ]),
+            );
+          }
+          return query
+            .orderBy(sortCol, "desc")
+            .orderBy("attachments.id", "desc")
+            .limit(fetchLimit)
+            .execute();
+        },
+        mapError,
+        assertActive,
+      );
+
+      const merged: ProjectAttachmentRecord[] = [
+        ...taskRows.map((row) => ({
+          record: toAttachmentRecord(row),
+          ownerTitle: row.owner_title,
+          ownerIssueKey:
+            row.issue_key_prefix && row.issue_key_number !== null && row.issue_key_number !== undefined
+              ? `${row.issue_key_prefix}-${row.issue_key_number}`
+              : null,
+          ownerVersion: Number(row.owner_version),
+          uploadedByDisplayName: row.uploaded_by_display_name ?? null,
+        })),
+        ...noteRows.map((row) => ({
+          record: toAttachmentRecord(row),
+          ownerTitle: row.owner_title,
+          ownerIssueKey: null,
+          ownerVersion: Number(row.owner_version),
+          uploadedByDisplayName: row.uploaded_by_display_name ?? null,
+        })),
+      ];
+      const sortTs = (rec: AttachmentRecord) =>
+        isDeleted ? (rec.deletedAt ?? rec.createdAt) : rec.createdAt;
+      merged.sort((a, b) => {
+        const aTs = sortTs(a.record);
+        const bTs = sortTs(b.record);
+        if (aTs !== bTs) {
+          return aTs > bTs ? -1 : 1;
+        }
+        return a.record.id > b.record.id ? -1 : a.record.id < b.record.id ? 1 : 0;
+      });
+      return merged.slice(0, fetchLimit);
+    },
+
     async markReadyFromUploading(
       id: AttachmentId,
       updatedAt: string,
@@ -376,6 +582,60 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
           current &&
           current.upload_status === "ready" &&
           current.deleted_at === null
+        ) {
+          return {
+            ok: false,
+            reason: "VERSION_CONFLICT",
+            currentVersion: Number(current.version),
+          };
+        }
+      }
+      return { ok: false, reason: "NOT_FOUND" };
+    },
+
+    async restore(input: {
+      id: AttachmentId;
+      expectedVersion?: number;
+      restoredAt: string;
+    }): Promise<RestoreAttachmentResult> {
+      const row = await runQuery(
+        () => {
+          let query = executor
+            .updateTable("attachments")
+            .set({
+              deleted_at: null,
+              updated_at: input.restoredAt,
+              version: sql`version + 1`,
+            })
+            .where("id", "=", input.id)
+            .where("upload_status", "=", "ready")
+            .where("deleted_at", "is not", null);
+          if (input.expectedVersion !== undefined) {
+            query = query.where("version", "=", input.expectedVersion);
+          }
+          return query.returningAll().executeTakeFirst();
+        },
+        mapError,
+        assertActive,
+      );
+      if (row) {
+        return { ok: true, record: toAttachmentRecord(row) };
+      }
+      if (input.expectedVersion !== undefined) {
+        const current = await runQuery(
+          () =>
+            executor
+              .selectFrom("attachments")
+              .select(["version", "upload_status", "deleted_at"])
+              .where("id", "=", input.id)
+              .executeTakeFirst(),
+          mapError,
+          assertActive,
+        );
+        if (
+          current &&
+          current.upload_status === "ready" &&
+          current.deleted_at !== null
         ) {
           return {
             ok: false,
