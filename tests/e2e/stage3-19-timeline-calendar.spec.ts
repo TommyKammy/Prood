@@ -110,6 +110,7 @@ test("Timeline folds each subtree independently and filters children without orp
   await expect(row(root.id).locator(".prood-timeline-rail-btn")).toBeFocused();
   await fold(root.id).click();
   await row(root.id).locator(".prood-timeline-rail-btn").click();
+  await page.locator("[data-pane-group=related] > summary").click();
   await page.locator("[data-task-pane-subtask]").filter({ hasText: "Outline" }).click();
   await expect(fold(root.id)).toHaveAttribute("aria-expanded", "true");
   await expect(row(child.id).locator(".prood-timeline-rail-btn")).toHaveAttribute("aria-current", "true");
@@ -903,6 +904,7 @@ test("Timeline & Calendar: lazy load, critical path, SVG deps, drag & IME-safe k
     await expect(page1.locator("[data-task-pane-due]")).toHaveValue(dDEnd3);
 
     // TaskPane inverted date range rejected cleanly
+    await page1.locator("[data-pane-group=fields] > summary").click();
     await page1.locator("[data-task-pane-start]").fill(addDaysToIsoDate(dDEnd3, 3));
     await page1.locator("[data-task-pane-save]").click();
     await expect(
@@ -912,6 +914,8 @@ test("Timeline & Calendar: lazy load, critical path, SVG deps, drag & IME-safe k
     await page1.locator("[data-task-pane-start]").fill(dDStart2);
 
     // TaskPane add dependency: taskD blocked_by taskA -> SVG edges increase 2 -> 3
+    const related = page1.locator("[data-pane-group=related]");
+    if (await related.getAttribute("open") === null) await related.locator(":scope > summary").click();
     await page1.locator("[data-task-pane-deps] summary").click();
     await page1.locator("[data-task-pane-dep-type]").selectOption("blocked_by");
     await page1.locator("[data-task-pane-dep-target]").selectOption(taskA.id);
@@ -929,6 +933,8 @@ test("Timeline & Calendar: lazy load, critical path, SVG deps, drag & IME-safe k
 
     // Close TaskPane
     await page1.locator("[data-task-pane-close]").click();
+    await page1.locator("[data-task-pane-leave-discard]").click();
+    await expect(page1.locator("[data-task-pane]")).toHaveCount(0);
 
     // Quick-schedule unscheduled task U directly from Timeline
     await page1.locator(`[data-timeline-schedule='${taskU.id}']`).click();

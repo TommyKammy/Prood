@@ -23,6 +23,7 @@ import type { ProodShellElement } from "../shell.js";
 import type { TaskPaneController } from "../task-pane.js";
 import type { WorkspaceGenerationGuard } from "./generation-guard.js";
 import { isTaskPaneView } from "./routing.js";
+import { TaskPaneOverlay } from "./task-pane-overlay.js";
 import { resolveWorkspaceTodayIso } from "./task-view-model.js";
 
 export interface TaskPaneHostDeps {
@@ -72,10 +73,25 @@ export class TaskPaneHost {
   taskPaneTaskId: TaskPublicId | null = null;
   private taskPaneReturnFocusTaskId: TaskPublicId | null = null;
   private taskPaneReturnFocusEl: HTMLElement | null = null;
+  private taskPaneReturnOrder: readonly TaskPublicId[] = [];
+  private readonly overlay: TaskPaneOverlay;
+  private comparing = false;
+  private comparisonWidth: MediaQueryList | null = null;
+  private readonly updateComparisonWidth = () => {
+    this.syncVisibility();
+    this.deps.render();
+  };
+  private commentDraftScope = "";
+  private readonly commentDrafts = new Map<TaskPublicId, { projectId: ProjectId; text: string }>();
   private readonly deps: TaskPaneHostDeps;
 
   constructor(deps: TaskPaneHostDeps) {
     this.deps = deps;
+    this.overlay = new TaskPaneOverlay(
+      deps.host,
+      () => this.requestCloseTaskPane(),
+      (panel) => deps.completionFeedback.setPaneLayer(panel),
+    );
   }
 
   async ensureTaskPane(taskId: TaskPublicId): Promise<void> {
@@ -100,9 +116,13 @@ export class TaskPaneHost {
     ) {
       return;
     }
-    const initiallyExpanded =
-      this.taskPane?.element.classList.contains("is-expanded");
+    const initialOpen = !this.taskPane;
+    const initiallyExpanded = this.taskPane?.element.classList.contains("is-expanded");
     this.dispose(true);
+    if (!this.comparisonWidth) {
+      this.comparisonWidth = d.host.ownerDocument.defaultView?.matchMedia?.("(min-width: 1100px)") ?? null;
+      this.comparisonWidth?.addEventListener("change", this.updateComparisonWidth);
+    }
     const activeWorkspaceId = d.getActiveWorkspaceId();
     const aiAvailability = d.getAiAvailability();
     this.taskPane = new mod.TaskPaneController({
@@ -110,14 +130,34 @@ export class TaskPaneHost {
         resolveWorkspaceTodayIso(d.getWorkspaceSettings()?.timezone ?? "UTC"),
       feedback: d.completionFeedback,
       initiallyExpanded,
-      getAdjacentTask:
-        d.getActiveView() === "list"
+      getAdjacentTask: d.getActiveView() === "list" || d.getActiveView() === "board"
           ? (direction) => {
-              const order = d.getVisibleTaskIds() ?? [];
-              const index = order.indexOf(taskId);
-              return index < 0 ? undefined : order[index + direction];
+              const tasks = this.getNavigableTasks();
+              const index = tasks.findIndex((task) => task.id === taskId);
+              return index < 0 ? undefined : tasks[index + direction]?.id;
             }
           : undefined,
+      getNavigationPosition: () => {
+        if (d.getActiveView() !== "list" && d.getActiveView() !== "board") return null;
+        const tasks = this.getNavigableTasks();
+        const index = tasks.findIndex((task) => task.id === taskId);
+        return index < 0 ? null : { current: index + 1, total: tasks.length };
+      },
+      canCompare: () => this.canCompare() &&
+        !this.taskPane?.element.classList.contains("is-expanded"),
+      isComparing: () => this.comparing,
+      onToggleCompare: () => {
+        if (!this.canCompare() || this.taskPane?.element.classList.contains("is-expanded")) return;
+        this.comparing = !this.comparing;
+        this.syncVisibility();
+        d.render();
+      },
+      onExpandedChange: (expanded) => {
+        if (!expanded || !this.comparing) return;
+        this.comparing = false;
+        this.syncVisibility();
+        d.render();
+      },
       taskId,
       project,
       projects: d.getProjects(),
@@ -143,7 +183,7 @@ export class TaskPaneHost {
         d.host.sessionProfile?.memberships.find(
           (membership) => membership.workspaceId === activeWorkspaceId,
         )?.role === "admin",
-      onClose: () => this.closeTaskPane(),
+      onClose: () => this.requestCloseTaskPane(),
       onTaskSaved: (task, moved) => void this.handlePaneTaskSaved(task, moved),
       onTaskDeleted: (deletedId) => void this.handlePaneTaskDeleted(deletedId),
       onOpenTask: (nextId) => void this.openTaskPane(nextId),
@@ -156,13 +196,23 @@ export class TaskPaneHost {
         const pid = d.getActiveProjectId();
         if (pid) void d.loadProjectData(pid);
       },
+      takeCommentDraft: (projectId) => {
+        this.syncCommentDraftScope();
+        const draft = this.commentDrafts.get(taskId);
+        this.commentDrafts.delete(taskId);
+        return draft?.projectId === projectId ? draft.text : undefined;
+      },
+      keepCommentDraft: (projectId, text) => {
+        this.syncCommentDraftScope();
+        if (!this.commentDraftScope) return;
+        this.commentDrafts.set(taskId, { projectId, text });
+      },
+      forgetCommentDraft: () => { this.commentDrafts.delete(taskId); },
     });
     this.taskPaneTaskId = taskId;
-    this.taskPane.element.hidden =
-      d.host.authState !== "authenticated" ||
-      d.isSpecialRoute() ||
-      !isTaskPaneView(d.getActiveView());
+    this.taskPane.element.classList.toggle("is-entering", initialOpen);
     d.host.appendChild(this.taskPane.element);
+    this.syncVisibility();
     if (d.getActiveView() === "list" && !initiallyExpanded) {
       d.host
         .querySelector<HTMLElement>(`[data-task-row="${taskId}"]`)
@@ -176,19 +226,75 @@ export class TaskPaneHost {
     this.taskPane = null;
     this.taskPaneTaskId = null;
     if (!preserveFocusReturn) {
+      this.comparing = false;
+      this.comparisonWidth?.removeEventListener("change", this.updateComparisonWidth);
+      this.comparisonWidth = null;
+      this.overlay.update(null, false, false);
       this.taskPaneReturnFocusTaskId = null;
       this.taskPaneReturnFocusEl = null;
+      this.taskPaneReturnOrder = [];
     }
+  }
+
+  syncVisibility(hasWorkspace = true): void {
+    const d = this.deps;
+    this.syncCommentDraftScope();
+    const show = hasWorkspace && d.host.authState === "authenticated" && !d.isSpecialRoute() &&
+      isTaskPaneView(d.getActiveView());
+    if (!show || !this.canCompare()) this.comparing = false;
+    this.overlay.update(this.taskPane, show && this.taskPane !== null, this.comparing);
+  }
+
+  private canCompare(): boolean {
+    return this.deps.getActiveView() === "list" && this.comparisonWidth?.matches === true;
+  }
+
+  isModal(): boolean {
+    return this.deps.host.hasAttribute("data-task-pane-overlay");
+  }
+
+  hasNestedLayer(): boolean {
+    return this.overlay.hasNestedLayer();
+  }
+
+  clearCommentDrafts(): void {
+    this.commentDraftScope = "";
+    this.commentDrafts.clear();
+  }
+
+  private syncCommentDraftScope(): void {
+    const d = this.deps;
+    const user = d.host.sessionProfile?.user.id;
+    const workspace = d.getActiveWorkspaceId();
+    const scope = d.host.authState === "authenticated" && user && workspace ? `${user}:${workspace}` : "";
+    if (scope !== this.commentDraftScope) {
+      this.commentDraftScope = scope;
+      this.commentDrafts.clear();
+      return;
+    }
+    const projects = d.getProjects();
+    for (const [taskId, draft] of this.commentDrafts) {
+      if (!projects.some((project) => project.id === draft.projectId && canWriteProject(project))) {
+        this.commentDrafts.delete(taskId);
+      }
+    }
+  }
+
+  requestCloseTaskPane(): void {
+    const pane = this.taskPane;
+    const allowed = pane?.confirmLeave();
+    if (!allowed) this.closeTaskPane();
+    else void allowed.then((allow) => {
+      if (allow && this.taskPane === pane) this.closeTaskPane();
+    });
   }
 
   async openTaskPane(taskId: TaskPublicId): Promise<void> {
     const d = this.deps;
-    if (
-      this.taskPane &&
-      this.taskPaneTaskId !== taskId &&
-      this.taskPane.hasUnsavedChanges()
-    ) {
-      return;
+    const previousPane = this.taskPane;
+    if (previousPane && this.taskPaneTaskId !== taskId) {
+      const leaving = previousPane.confirmLeave("task");
+      if (leaving && (!await leaving || this.taskPane !== previousPane)) return;
     }
     if (!this.taskPane) {
       this.taskPaneReturnFocusTaskId = taskId;
@@ -212,12 +318,11 @@ export class TaskPaneHost {
       d.render();
     }
     const view = d.getActiveView();
-    if (
-      view === "timeline" ||
-      (view === "list" && d.getVisibleTaskIds()?.includes(taskId))
-    ) {
+    if (view === "timeline" ||
+        ((view === "list" || view === "board") && d.getVisibleTaskIds()?.includes(taskId))) {
       this.taskPaneReturnFocusTaskId = taskId;
     }
+    this.taskPaneReturnOrder = this.getNavigableTasks().map((task) => task.id);
     const wsId = d.getActiveWorkspaceId();
     if (wsId) {
       void recordUserRecent(wsId, { targetType: "task", targetId: taskId });
@@ -228,6 +333,7 @@ export class TaskPaneHost {
   private restoreTaskPaneFocus(
     returnTaskId: TaskPublicId | null,
     returnEl: HTMLElement | null,
+    returnOrder: readonly TaskPublicId[],
   ): void {
     const d = this.deps;
     if (typeof document === "undefined") return;
@@ -275,6 +381,19 @@ export class TaskPaneHost {
         }
         return;
       }
+      if (d.getActiveView() === "list") {
+        const index = returnOrder.indexOf(returnTaskId);
+        if (index >= 0) {
+          const fallback = [...returnOrder.slice(index + 1), ...returnOrder.slice(0, index).reverse()]
+            .map((id) => d.host.querySelector<HTMLElement>(`[data-task-row="${id}"]`))
+            .find((row) => row && row.tabIndex >= 0);
+          if (fallback) {
+            fallback.focus({ preventScroll: true });
+            fallback.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+            return;
+          }
+        }
+      }
     }
     if (returnEl && returnEl.isConnected && !returnEl.hasAttribute("disabled")) {
       returnEl.focus();
@@ -283,15 +402,19 @@ export class TaskPaneHost {
 
   closeTaskPane(): void {
     const d = this.deps;
+    const hadPane = this.taskPane !== null;
     const returnTaskId = this.taskPaneReturnFocusTaskId ?? d.getActiveTaskId();
     const returnEl = this.taskPaneReturnFocusEl;
+    const returnOrder = this.taskPaneReturnOrder;
     this.dispose();
     if (d.getActiveTaskId()) {
       d.setActiveTaskId(null);
       d.syncUrlState();
       d.render();
+    } else if (hadPane) {
+      d.render();
     }
-    this.restoreTaskPaneFocus(returnTaskId, returnEl);
+    this.restoreTaskPaneFocus(returnTaskId, returnEl, returnOrder);
   }
 
   getNavigableTasks(): readonly TaskDto[] {
@@ -335,7 +458,6 @@ export class TaskPaneHost {
     const d = this.deps;
     const visible = this.getNavigableTasks();
     if (visible.length === 0) return;
-    if (this.taskPane?.hasUnsavedChanges()) return;
     const current = visible.findIndex((task) => task.id === d.getActiveTaskId());
     const next =
       current < 0
@@ -345,7 +467,7 @@ export class TaskPaneHost {
         : Math.min(visible.length - 1, Math.max(0, current + delta));
     const nextId = visible[next]!.id;
     if (this.taskPane) {
-      void this.openTaskPane(nextId);
+      if (nextId !== this.taskPaneTaskId) void this.openTaskPane(nextId);
       return;
     }
     d.setActiveTaskId(nextId);
@@ -400,6 +522,8 @@ export class TaskPaneHost {
 
   private async handlePaneCopyCreated(task: TaskDto): Promise<void> {
     const d = this.deps;
+    const sourcePane = this.taskPane;
+    const sourceTaskId = d.getActiveTaskId();
     const targetProjectId = task.effectiveProjectId;
     if (targetProjectId !== d.getActiveProjectId()) {
       d.setActiveTaskId(null);
@@ -407,6 +531,7 @@ export class TaskPaneHost {
       await d.selectProject(targetProjectId, false);
     } else if (d.getActiveProjectId()) {
       await d.loadProjectData(d.getActiveProjectId()!);
+      if (this.taskPane !== sourcePane || d.getActiveTaskId() !== sourceTaskId) return;
     }
     await this.openTaskPane(task.id);
   }
@@ -454,6 +579,7 @@ export class TaskPaneHost {
 
   private async handlePaneTaskDeleted(taskId: TaskPublicId): Promise<void> {
     const d = this.deps;
+    this.commentDrafts.delete(taskId);
     this.removeTaskFromNavigationCache(taskId, d.getActiveWorkspaceId());
     d.setTasks(
       d

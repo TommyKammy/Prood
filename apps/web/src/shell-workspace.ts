@@ -6,6 +6,7 @@ import type {
   ProjectViewLayoutDto,
   ProjectViewTabDto,
   UserFavoriteItemDto,
+  WorkspaceSearchItemDto,
 } from "@prood/contracts";
 import {
   resolveProjectTabs,
@@ -144,7 +145,7 @@ export class ShellWorkspaceRuntime {
         ].join("/"),
       i18n: () => this.host.i18n,
       dirty: (id) =>
-        this.activeTaskId === id && !!this.paneHost.taskPane?.hasUnsavedChanges(),
+        this.activeTaskId === id && !!this.paneHost.taskPane?.blocksNavigation(),
       refresh: () => {
         void this.paneHost.taskPane?.syncFromServer();
         if (isWorkbenchView(this.activeView)) {
@@ -235,7 +236,7 @@ export class ShellWorkspaceRuntime {
       setLiveNotice: (notice) => {
         this.liveNotice = notice;
       },
-      hasUnsavedTaskPane: () => Boolean(this.paneHost.taskPane?.hasUnsavedChanges()),
+      hasUnsavedTaskPane: () => Boolean(this.paneHost.taskPane?.blocksNavigation()),
       disposeTaskPane: () => this.paneHost.dispose(),
       isSpecialRoute: () => this.isSpecialRoute(),
       needsProjectTasks: () => this.data.needsProjectTasks(),
@@ -327,7 +328,7 @@ export class ShellWorkspaceRuntime {
       },
       getActiveTaskId: () => this.activeTaskId,
       hasUnsavedTaskPane: () =>
-        Boolean(this.paneHost.taskPane?.hasUnsavedChanges()),
+        Boolean(this.paneHost.taskPane?.blocksNavigation()),
       getTaskFilters: () => this.taskFilters,
       setTaskFilters: (filters) => {
         this.taskFilters = filters;
@@ -449,7 +450,7 @@ export class ShellWorkspaceRuntime {
       getActiveWorkspaceId: () => this.activeWorkspaceId,
       getActiveView: () => this.activeView,
       hasUnsavedTask: (id) =>
-        this.activeTaskId === id && !!this.paneHost.taskPane?.hasUnsavedChanges(),
+        this.activeTaskId === id && !!this.paneHost.taskPane?.blocksNavigation(),
       getProjects: () => this.data.projects,
       getSidebarProjects: () => this.lifecycle.sidebarProjects(),
       getFavoriteProjectIds: () => this.lifecycle.favoriteProjectIds(),
@@ -515,7 +516,7 @@ export class ShellWorkspaceRuntime {
       },
       getTaskPaneTaskId: () => this.paneHost.taskPaneTaskId,
       hasUnsavedTaskPane: () =>
-        Boolean(this.paneHost.taskPane?.hasUnsavedChanges()),
+        Boolean(this.paneHost.taskPane?.blocksNavigation()),
       hasPendingPaneField: (id) =>
         Boolean(this.paneHost.taskPane?.hasPendingField(id)),
       reconcilePaneTask: (parent, tasks) =>
@@ -606,8 +607,7 @@ export class ShellWorkspaceRuntime {
       getActiveView: () => this.activeView,
       getPersonal: () => this.workbenchHost.personal,
       personalFor: (userId, wsId) => this.workbenchHost.personalFor(userId, wsId),
-      hasUnsavedTaskPane: () =>
-        Boolean(this.paneHost.taskPane?.hasUnsavedChanges()),
+      prepareSearchNavigation: (item) => this.leaveTaskPaneForSearch(item),
       getTaskPaneTaskId: () => this.paneHost.taskPaneTaskId,
       revealTaskPaneMatch: (detailMatch) =>
         this.paneHost.taskPane?.revealMatch(detailMatch),
@@ -786,17 +786,19 @@ export class ShellWorkspaceRuntime {
         this.navigation.pop(
           root,
           () => {
-            if (this.paneHost.taskPane?.hasUnsavedChanges()) {
-              this.liveNotice = this.host.i18n.t("taskPane.unsavedBlocked");
-              const live = root.querySelector("[data-live-region]");
-              if (live) live.textContent = this.liveNotice;
-              this.paneHost.taskPane.element
-                .querySelector<HTMLElement>(
-                  "[data-task-pane-discard]:not([hidden]), [data-task-pane-save]",
-                )
-                ?.focus();
-              return Promise.resolve(false);
-            }
+            const pane = this.paneHost.taskPane;
+            const leave = pane?.confirmLeave("history");
+            if (leave) return leave.then(async (allowed) => {
+              if (!allowed) {
+                this.syncUrlState();
+                return false;
+              }
+              if (this.paneHost.taskPane !== pane) return false;
+              const workbench = this.workbenchHost.confirmMyTaskLeave();
+              if (workbench && !await workbench) return false;
+              this.paneHost.dispose();
+              return true;
+            });
             return this.workbenchHost.confirmMyTaskLeave();
           },
           (note) => this.applyRouteFromLocation(note),
@@ -809,7 +811,7 @@ export class ShellWorkspaceRuntime {
       (event) => {
         if (
           this.workbenchHost.personal?.unsynced ||
-          this.paneHost.taskPane?.hasUnsavedChanges() ||
+          this.paneHost.taskPane?.blocksNavigation() ||
           this.workbenchHost.hasMyTaskChanges()
         ) {
           event.preventDefault();
@@ -915,6 +917,7 @@ export class ShellWorkspaceRuntime {
 
   detach(): void {
     this.completionFeedback.reset();
+    this.paneHost.clearCommentDrafts();
     this.lifecycle.quickCreate.reset();
     this.lifecycle.sidebarOrders = new SidebarOrders();
     this.projectHeader.reset();
@@ -1049,6 +1052,26 @@ export class ShellWorkspaceRuntime {
     await this.utilityHost.openSearch(savedName);
   }
 
+  private leaveTaskPaneForSearch(
+    item: Pick<WorkspaceSearchItemDto, "entityType" | "projectId">,
+  ): boolean | Promise<boolean> {
+    const pane = this.paneHost.taskPane;
+    const confirmation = pane?.confirmLeave("task");
+    const leave = () => {
+      if (this.paneHost.taskPane !== pane) return false;
+      if (!pane && !this.activeTaskId) return true;
+      if (item.entityType === "project" && item.projectId === this.activeProjectId) {
+        this.paneHost.closeTaskPane();
+      } else {
+        // Keep the source URL until the result navigation records its history entry.
+        this.paneHost.dispose();
+        this.activeTaskId = null;
+      }
+      return true;
+    };
+    return confirmation ? confirmation.then(allowed => allowed && leave()) : leave();
+  }
+
   async openTaskPane(taskId: TaskPublicId): Promise<void> {
     await this.paneHost.openTaskPane(taskId);
   }
@@ -1138,10 +1161,7 @@ export class ShellWorkspaceRuntime {
     if (this.host.authState !== "loading") {
       ensureViewsStylesheet();
     }
-    if (this.paneHost.taskPane) {
-      this.paneHost.taskPane.element.hidden =
-        !hasWorkspace || !isTaskPaneView(this.activeView);
-    }
+    this.paneHost.syncVisibility(hasWorkspace);
     this.utilityHost.ensureInviteDialogMounted();
     root.replaceChildren();
 
@@ -1639,19 +1659,15 @@ export class ShellWorkspaceRuntime {
       hasVisibleTaskPane: Boolean(
         this.paneHost.taskPane && !this.paneHost.taskPane.element.hidden,
       ),
-      hasUnsavedTaskPane: Boolean(this.paneHost.taskPane?.hasUnsavedChanges()),
+      taskPaneElement: this.paneHost.taskPane?.element,
+      isTaskPaneModal: this.paneHost.isModal(),
+      hasTaskPaneNestedLayer: this.paneHost.hasNestedLayer(),
       hasTaskPane: this.paneHost.taskPane !== null,
       activeTaskId: this.activeTaskId,
       getNavigableTasks: () => this.paneHost.getNavigableTasks(),
       openSearch: () => void this.openSearch(),
       openShortcuts: () => this.openShortcutsDialog(),
-      closeTaskPane: () => this.paneHost.closeTaskPane(),
-      onUnsavedTaskPaneEscape: () => {
-        const target = this.paneHost.taskPane?.element.querySelector<HTMLElement>(
-          "[data-task-pane-discard]:not([hidden]), [data-task-pane-save]",
-        );
-        target?.focus();
-      },
+      closeTaskPane: () => this.paneHost.requestCloseTaskPane(),
       switchView: (view) => this.switchView(view),
       moveTaskSelection: (delta) => this.paneHost.moveTaskSelection(delta),
       openTaskPane: (taskId) => void this.openTaskPane(taskId),
@@ -1741,7 +1757,7 @@ export class ShellWorkspaceRuntime {
     this.tabs.activeCustomViewTabId = null;
     if (switchToList) {
       this.activeView = "list";
-      if (!this.paneHost.taskPane?.hasUnsavedChanges()) {
+      if (!this.paneHost.taskPane?.blocksNavigation()) {
         this.activeTaskId = null;
         this.paneHost.dispose();
       }
@@ -1818,6 +1834,7 @@ export class ShellWorkspaceRuntime {
   }
 
   private clearWorkspaceScopedData(): void {
+    this.paneHost.clearCommentDrafts();
     this.workbenchHost.clearWorkspaceData();
     this.projectHeader.reset();
     this.beginNavigationTransition();
@@ -1970,10 +1987,10 @@ export class ShellWorkspaceRuntime {
       void this.utilityHost.ensurePortfoliosView(true);
     }
     if (this.activeProjectId) void this.loadProjectData(this.activeProjectId);
-    if (route.taskId && route.taskId !== previousTaskId) {
+    if (route.taskId && (route.taskId !== previousTaskId || !this.paneHost.taskPane)) {
       this.render();
       void this.openTaskPane(route.taskId);
-    } else if (!route.taskId && previousTaskId) {
+    } else if (!route.taskId && previousTaskId && this.paneHost.taskPane) {
       this.paneHost.closeTaskPane();
     } else {
       this.render();
@@ -2035,7 +2052,7 @@ export class ShellWorkspaceRuntime {
       if (select) select.value = this.activeWorkspaceId ?? "";
       return;
     }
-    if (this.paneHost.taskPane?.hasUnsavedChanges()) {
+    if (this.paneHost.taskPane?.blocksNavigation()) {
       this.liveNotice = this.host.i18n.t("taskPane.unsavedBlocked");
       this.render();
       return;
@@ -2136,7 +2153,7 @@ export class ShellWorkspaceRuntime {
   };
 
   private openProjectDefault(projectId: ProjectId) {
-    if (this.paneHost.taskPane?.hasUnsavedChanges()) {
+    if (this.paneHost.taskPane?.blocksNavigation()) {
       if (
         projectId === this.activeProjectId &&
         !isTaskPaneView(this.activeView)
@@ -2197,7 +2214,7 @@ export class ShellWorkspaceRuntime {
         this.tabs.activeCustomViewTabId === null &&
         hasActiveTaskFilters(this.taskFilters));
     if (projectId !== this.activeProjectId) {
-      if (this.paneHost.taskPane?.hasUnsavedChanges()) {
+      if (this.paneHost.taskPane?.blocksNavigation()) {
         this.liveNotice = this.host.i18n.t("taskPane.unsavedBlocked");
         this.render();
         return;

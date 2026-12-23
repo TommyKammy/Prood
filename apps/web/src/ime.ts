@@ -63,7 +63,7 @@ export function isEditableEvent(
 }
 
 const DIALOG_OR_MENU_SELECTOR =
-  "dialog, [role='dialog'], [role='menu'], [role='listbox']";
+  "dialog, [role='dialog']:not([data-task-pane]), [role='menu'], [role='listbox']";
 
 function isDialogOrMenuElement(
   target: EventTarget | null | undefined,
@@ -84,7 +84,8 @@ function isDialogOrMenuElement(
   }
   if (typeof candidate.getAttribute === "function") {
     const role = candidate.getAttribute("role");
-    if (role === "dialog" || role === "menu" || role === "listbox") {
+    if ((role === "dialog" && candidate.getAttribute("data-task-pane") === null) ||
+        role === "menu" || role === "listbox") {
       return true;
     }
   }

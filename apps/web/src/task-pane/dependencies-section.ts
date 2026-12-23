@@ -54,10 +54,19 @@ export class TaskPaneDependenciesSection {
     this.render();
   }
 
+  getBlockerCount(): number {
+    return this.depBlockers.length;
+  }
+
+  getCount(): number {
+    return this.depBlockers.length + this.depBlocking.length;
+  }
+
   render(): void {
     if (typeof document === "undefined") return;
     const hostEl = this.host.element.querySelector("[data-task-pane-deps]");
     if (!hostEl) return;
+    this.host.onSectionMetaChanged?.();
     const t = this.host.t;
     const canWrite = this.host.canWrite();
     const deleted = this.host.isDeleted();

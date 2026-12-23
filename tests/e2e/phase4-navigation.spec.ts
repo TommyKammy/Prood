@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { addDaysToIsoDate, getTaskDueWeekBounds } from "@prood/domain";
-import type { MeResponse, MyTasksResponse } from "@prood/contracts";
+import type { MeResponse, MyTasksResponse, NoteResponse } from "@prood/contracts";
 import {
   ADMIN_EMAIL, ADMIN_PASSWORD, api, bootstrapAdmin, createProject, createTask, createWorkspace,
   getTask, patchTask, startE2EServer, type E2EServer,
@@ -183,13 +183,43 @@ test("One back step restores the filtered project view and scroll after search o
     await expect(rows).toHaveCount(25);
     await page.click("[data-nav-view=board]");
     await expect(page.locator("[data-board-card]")).toHaveCount(25);
-    await page.goBack();
-    await expect(rows).toHaveCount(25);
-    await expect(page).toHaveURL(/dueBucket=today/);
-    await rows.last().focus();
-    const top = await page.evaluate(() => window.scrollY);
-    expect(top).toBeGreaterThan(0);
-    await page.keyboard.press("Control+k");
+    const tasksEndpoint = (requestUrl: URL) =>
+      requestUrl.pathname === `/api/v1/projects/${project.id}/tasks` &&
+      requestUrl.searchParams.get("dueBucket") === "today";
+    let resume!: () => void;
+    const hold = new Promise<void>(resolve => { resume = resolve; });
+    await page.route(tasksEndpoint, async route => {
+      await hold;
+      await route.continue();
+    }, { times: 1 });
+    const refreshed = page.waitForResponse(response => tasksEndpoint(new URL(response.url())));
+    const origin = rows.last();
+    let cachedOrigin;
+    let top = 0;
+    try {
+      await page.goBack();
+      await expect(page).toHaveURL(/dueBucket=today/);
+      await expect(rows).toHaveCount(25);
+      // Stop the first Back restoration and focus the cached list before its refresh finishes.
+      await page.keyboard.press("Tab");
+      await expect(async () => {
+        top = await origin.evaluate(el => {
+          el.scrollIntoView({ block: "nearest" });
+          el.focus({ preventScroll: true });
+          return window.scrollY;
+        });
+        expect(top).toBeGreaterThan(0);
+        await expect(origin).toBeFocused({ timeout: 1000 });
+      }).toPass({ timeout: 5000 });
+      cachedOrigin = await origin.elementHandle();
+      await page.keyboard.press("Control+k");
+      await expect(page.locator("[data-search-input]")).toBeFocused();
+    } finally {
+      resume();
+    }
+    expect((await refreshed).ok()).toBe(true);
+    // A late list response replaces the original row while the search dialog holds focus.
+    await expect.poll(() => cachedOrigin.evaluate(el => el.isConnected)).toBe(false);
     await page.fill("[data-search-input]", "Search destination");
     await page.locator("[data-search-select=" + target.id + "]").click();
     await expect(page.locator("[data-task-pane-title]")).toHaveValue("Search destination");
@@ -198,16 +228,85 @@ test("One back step restores the filtered project view and scroll after search o
     await expect(rows).toHaveCount(25);
     await expect(page.locator("[data-task-pane-title]")).toHaveCount(0);
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(top);
-    await expect(rows.last()).toBeFocused();
+    await expect(origin).toBeFocused();
     await page.goForward();
     const paneTitle = page.locator("[data-task-pane-title]");
     await expect(paneTitle).toHaveValue("Search destination");
     await expect(page).toHaveURL(new RegExp("task=" + target.id));
     await paneTitle.fill("Unsaved details");
     await page.evaluate(() => history.back());
-    await expect(page.locator("[data-task-pane-discard]")).toBeFocused();
+    await expect(page.locator("[data-task-pane-leave-continue]")).toBeFocused();
     await expect(page).toHaveURL(new RegExp("task=" + target.id));
     await expect(paneTitle).toHaveValue("Unsaved details");
+    await page.locator("[data-task-pane-leave-discard]").click();
+    await expect(page).not.toHaveURL(/[?&]task=/);
+    await expect(paneTitle).toHaveCount(0);
+    await expect(origin).toBeFocused();
+  } finally {
+    await server.close();
+  }
+});
+
+test("Search results reuse the task detail leave guard and preserve the source route", async ({ page }) => {
+  const server = await startE2EServer();
+  try {
+    const { first, jar, project, url, ws } = await setup(page, server);
+    const target = await createTask(server, jar, project.id, { title: "Search task destination" });
+    const note = await api<NoteResponse>(
+      server.baseURL, `/api/v1/workspaces/${ws.id}/notes`, {
+        method: "POST", jar, json: { projectId: project.id, title: "Search note destination" },
+      },
+    );
+    expect(note.status).toBe(201);
+
+    await page.goto(`${url}&view=list&task=${first.id}`);
+    const title = page.locator("[data-task-pane-title]");
+    const input = page.locator("[data-search-input]");
+    const guard = page.locator("[data-task-pane-leave-dialog]");
+    const sourceRoute = new RegExp(`[?&]task=${first.id}`);
+    const chooseResult = async (query: string, id: string) => {
+      await page.keyboard.press("Control+k");
+      await expect(input).toBeFocused();
+      await input.fill(query);
+      await page.locator(`[data-search-select="${id}"]`).click();
+    };
+
+    await expect(title).toHaveValue("Brief");
+    await title.fill("Draft brief");
+    await chooseResult("Brief", first.id);
+    await expect(guard).toHaveCount(0);
+    await expect(title).toHaveValue("Draft brief");
+    await expect(page).toHaveURL(sourceRoute);
+
+    await chooseResult(target.title, target.id);
+    const keepEditing = guard.locator("[data-task-pane-leave-continue]");
+    await expect(keepEditing).toBeFocused();
+    await keepEditing.click();
+    await expect(title).toBeFocused();
+    await expect(title).toHaveValue("Draft brief");
+    await expect(page).toHaveURL(sourceRoute);
+
+    await chooseResult(target.title, target.id);
+    await guard.locator("[data-task-pane-leave-discard]").click();
+    await expect(title).toHaveValue(target.title);
+    await expect(page).toHaveURL(new RegExp(`[?&]task=${target.id}`));
+    await expect(guard).toHaveCount(0);
+    await page.goBack();
+    await expect(page).toHaveURL(sourceRoute);
+    await expect(title).toHaveValue("Brief");
+
+    await chooseResult(project.name, project.id);
+    await expect(title).toHaveCount(0);
+    await expect(page).not.toHaveURL(/[?&]task=/);
+    const source = page.locator(`[data-task-row="${first.id}"] [data-list-open-task]`);
+    await source.click();
+    await title.fill("Saved from search");
+    await chooseResult(note.data.note.title, note.data.note.id);
+    await guard.locator("[data-task-pane-leave-save]").click();
+    await expect(page).toHaveURL(/[?&]view=notes/);
+    await expect(page.locator("[data-knowledge-editor]")).toBeVisible();
+    await expect(guard).toHaveCount(0);
+    expect((await getTask(server, jar, first.id)).task?.title).toBe("Saved from search");
   } finally {
     await server.close();
   }

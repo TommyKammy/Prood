@@ -12,6 +12,9 @@ export interface WorkspaceShortcutContext {
   isSpecialRoute: boolean;
   hasActiveWorkspace: boolean;
   hasVisibleTaskPane: boolean;
+  taskPaneElement?: HTMLElement;
+  isTaskPaneModal?: boolean;
+  hasTaskPaneNestedLayer?: boolean;
   hasUnsavedTaskPane?: boolean;
   hasTaskPane: boolean;
   activeTaskId: TaskPublicId | null;
@@ -44,6 +47,9 @@ export function handleWorkspaceKeydown(
   const key = keydown.key;
   const isPlainShortcut =
     !keydown.metaKey && !keydown.ctrlKey && !keydown.altKey;
+  const inNestedLayer = ctx.hasVisibleTaskPane &&
+    (ctx.hasTaskPaneNestedLayer || isDialogEvent(keydown, ctx.taskPaneElement));
+  if (inNestedLayer) return;
   if (
     (keydown.metaKey || keydown.ctrlKey) &&
     !keydown.altKey &&
@@ -57,7 +63,7 @@ export function handleWorkspaceKeydown(
     isPlainShortcut &&
     key === "Escape" &&
     !keydown.defaultPrevented &&
-    !isDialogEvent(keydown) &&
+    !keydown.repeat &&
     ctx.hasVisibleTaskPane
   ) {
     keydown.preventDefault();
@@ -71,6 +77,7 @@ export function handleWorkspaceKeydown(
   if (isEditableEvent(keydown)) return;
   if (!isPlainShortcut) return;
   const lower = key.toLowerCase();
+  if (ctx.isTaskPaneModal && lower !== "j" && lower !== "k" && key !== "/" && key !== "?") return;
   if (key === "/") {
     keydown.preventDefault();
     ctx.openSearch();

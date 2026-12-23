@@ -95,6 +95,7 @@ export interface TaskTimelineViewController {
     readonly?: boolean;
   }): void;
   hasDraft(): boolean;
+  hasPendingComment(): boolean;
   destroy(): void;
 }
 
@@ -776,6 +777,11 @@ export function createTaskTimelineView(
   host.setAttribute("data-task-pane-timeline", "true");
 
   const timelineEl = document.createElement("timeline-kit") as TimelineKitElement;
+  // The status already displays and announces the empty-state message.
+  const emptyState = document.createElement("span");
+  emptyState.slot = "empty-state";
+  emptyState.hidden = true;
+  timelineEl.append(emptyState);
   timelineEl.setAttribute("data-task-pane-timeline-kit", "true");
 
   const scope: Scope = {
@@ -1124,6 +1130,9 @@ export function createTaskTimelineView(
     hasDraft() {
       const { hasDraft, frozen } = timelineEl.getDraftState();
       return hasDraft || frozen;
+    },
+    hasPendingComment() {
+      return timelineEl.getDraftState().frozen;
     },
     destroy() {
       if (destroyed) return;

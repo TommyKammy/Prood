@@ -243,8 +243,9 @@ test("Phase 22 Overview covers UX-144..155 including lazy load, conflicts, isola
     // UX-150: Open milestone task pane and stay on Overview when closing
     await page.click(`[data-overview-milestone-open="${milestone.id}"]`);
     await expect(page.locator('[data-task-pane]')).toBeVisible();
-    await page.click('[data-testid="project-overview-view"]'); // Ensure overview remains mounted
+    await expect(page.locator('[data-testid="project-overview-view"]')).toBeVisible();
     await page.keyboard.press("Escape");
+    await expect(page.locator('[data-task-pane]')).toBeHidden();
     await expect(page.locator('[data-testid="project-overview-view"]')).toBeVisible();
 
     // UX-149: Drilldown overdue metric -> List view filtered to overdue

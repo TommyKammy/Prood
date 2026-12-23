@@ -1259,6 +1259,7 @@ test("Stage 3 PR 21: real-browser WCAG AA audit across all screens in light/dark
       await expect(
         page.locator("[data-task-pane-title]"),
       ).toBeVisible();
+      await expect(page.locator("aside[data-task-pane]")).toHaveCSS("opacity", "1");
       await expectWcagAa(page, "task-pane", label);
       await page.locator("[data-task-pane-close]").click();
 

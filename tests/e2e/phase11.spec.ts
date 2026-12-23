@@ -232,6 +232,7 @@ test("actual hours preserve zero and estimates across completion; clearing resto
     const open = async () => {
       await page.goto(url + "&view=list&completion=all");
       await page.click("[data-task-row=" + task.id + "] [data-list-open-task]");
+      await page.locator("[data-pane-group=fields] > summary").click();
     };
     const actual = page.locator("[data-task-pane-actual]");
     const read = async () => (await getTask(server, jar, task.id)).task!;

@@ -588,6 +588,7 @@ test("List navigates rows, inserts siblings and children, reorders sections and 
   await paneTitle.fill("Draft");
   await step(1).click();
   await expect(paneTitle).toHaveValue("Draft");
+  await page.locator("[data-task-pane-leave-continue]").click();
   await page.locator("[data-task-pane-discard]").click();
   await page.keyboard.press("Escape");
   await expect(page.locator("[data-task-row]").nth(1)).toBeFocused();
@@ -608,6 +609,7 @@ test("List navigates rows, inserts siblings and children, reorders sections and 
   await expect(paneTitle).toHaveValue("A1");
   await page.locator(`[data-task-pane-parent-crumb="${first.id}"]`).click();
   await expect(paneTitle).toHaveValue("A");
+  await page.locator("[data-pane-group=related] > summary").click();
   await expect(page.locator("[data-task-pane-subtask]")).toHaveText(["A1", "A2"]);
   await page.locator("[data-task-pane-close]").click();
 });
@@ -679,12 +681,15 @@ test("List keeps one composer, restores drafts and reveals the child visited in 
   await footer.click();
   await expect(input).toHaveValue("Keep this draft");
   await parent.locator("[data-list-open-task]").click();
+  await page.locator("[data-pane-group=related] > summary").click();
   await page.locator("[data-task-pane-subtask]").click();
   const pane = page.locator("[data-task-pane-title]");
   await expect(pane).toHaveValue("Child");
   await expect(child).toBeVisible();
   await page.locator("[data-task-pane-parent-crumb]").click();
   await expect(pane).toHaveValue("Parent");
+  const related = page.locator("[data-pane-group=related]");
+  if (await related.getAttribute("open") === null) await related.locator(":scope > summary").click();
   await page.locator("[data-task-pane-subtask]").click();
   await expect(pane).toHaveValue("Child");
   await page.locator("[data-task-pane-close]").click();
@@ -712,7 +717,7 @@ test("List keeps one composer, restores drafts and reveals the child visited in 
   await expect(children).toHaveText(["First item", "Child"]);
 });
 
-test("List drops an existing row into the detail pane and can promote an inherited child", async () => {
+test("List comparison accepts an existing row drop and can promote an inherited child", async () => {
   const page = adminPage;
   const target = await createProject(server, adminJar, workspaceId, "Pane drop", "workspace");
   const parent = await createTask(server, adminJar, target.id, { title: "Launch" });
@@ -721,9 +726,15 @@ test("List drops an existing row into the detail pane and can promote an inherit
   await page.goto(`${server.baseURL}/?workspace=${workspaceId}&project=${target.id}&view=list`);
   const row = (id: string) => page.locator(`[data-task-row="${id}"]`);
   await row(parent.id).locator("[data-list-open-task]").click();
+  await page.locator("[data-task-pane-more]").click();
+  await page.locator("[data-task-pane-more-compare]").click();
+  await expect(page.locator("[data-task-pane]")).toHaveClass(/is-comparing/);
+  await expect(page.locator("[data-task-pane-backdrop]")).toBeHidden();
   const zone = page.locator(`[data-subtask-drop="${parent.id}"]`);
   await expect(zone).toBeAttached();
   await row(source.id).locator("[data-list-grip]").dragTo(zone);
+  const related = page.locator("[data-pane-group=related]");
+  if (await related.getAttribute("open") === null) await related.locator("summary").first().click();
   await expect(zone.locator("[data-task-pane-subtask]")).toHaveText(["Inherited", "Review"]);
   await page.locator("[data-task-pane-close]").click();
   await row(child.id).click({ button: "right" });
@@ -1071,6 +1082,7 @@ test("List converts an existing task with its comment, attachment and children t
   const commentList = () => page.request.get(`/api/v1/tasks/${source.id}/comments`);
   const commentId = (await (await commentList()).json()).comments[0].id;
   const bytes = Buffer.from("89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c4944415408d763f8cfc000000301010018dd8db00000000049454e44ae426082", "hex");
+  await pane.locator("[data-pane-group=related] > summary").click();
   await pane.locator("[data-task-pane-attachment-input]").setInputFiles({ name: "review.png", mimeType: "image/png", buffer: bytes });
   const attachment = pane.locator("[data-attachment-id]");
   await expect(attachment).toBeVisible();
@@ -1353,19 +1365,25 @@ test("List compares names and due dates with the pane without changing the user'
     const initialTop = (await row.boundingBox())!.y;
     await open.click();
     await expect(title).toHaveValue(task.title);
+    expect(await layout()).toEqual(original);
+    await expect(page.locator("[data-task-pane-backdrop]")).toBeVisible();
+    await more.click();
+    await pane.locator("[data-task-pane-more-compare]").click();
+    await expect(pane).toHaveClass(/is-comparing/);
     for (const width of [1440, 1309]) {
       await page.setViewportSize({ width, height: 800 });
+      await expect.poll(async () => Math.abs((await pane.boundingBox())!.x - (width - 472))).toBeLessThan(1);
       const right = (await pane.boundingBox())!.x;
       for (const el of [table, panel.locator(".prood-list-toolbar"), row.locator("[data-inline-edit-title]"),
         row.locator("[data-task-due]"), row.locator("[data-task-assignee]")]) {
         await expect(el).toBeInViewport({ ratio: 1 });
         const rect = (await el.boundingBox())!;
-        expect(rect.x + rect.width).toBeLessThanOrEqual(right);
+        expect(rect.x + rect.width, `List content fits beside the pane at ${width}px`).toBeLessThanOrEqual(right + 1);
       }
       expect(await table.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
       expect(Math.abs((await row.boundingBox())!.y - initialTop)).toBeLessThan(1);
       for (const field of [title, pane.locator("[data-task-pane-assignee]"), due,
-        pane.locator("[data-task-pane-start]"), pane.locator("[data-task-pane-status]")]) {
+        pane.locator("[data-task-pane-status]")]) {
         await expect(field).toBeInViewport({ ratio: 1 });
       }
     }
@@ -1389,8 +1407,9 @@ test("List compares names and due dates with the pane without changing the user'
     await expect(due).toHaveValue("");
     await expect(save).toBeInViewport();
     await pane.locator('[data-task-pane-step="1"]').click();
-    await expect(pane.locator("[data-task-pane-banners]")).not.toBeEmpty();
+    await expect(page.locator("[data-task-pane-leave-continue]")).toBeFocused();
     await expect(title).toHaveValue(task.title);
+    await page.locator("[data-task-pane-leave-continue]").click();
     await pane.locator("[data-task-pane-discard]").click();
     await expect(due).toHaveValue("2026-12-16");
     await due.fill("2026-12-17");
@@ -1401,11 +1420,15 @@ test("List compares names and due dates with the pane without changing the user'
     await expect(save).toBeHidden();
     await expect(row.locator("[data-task-due]")).toHaveText("2026-12-17");
     await page.setViewportSize({ width: 1440, height: 800 });
+    await more.click();
+    await pane.locator("[data-task-pane-more-compare]").click();
+    await expect(pane).not.toHaveClass(/is-comparing/);
     await pane.locator("[data-task-pane-expand]").click();
     await expect.poll(async () => (await pane.boundingBox())!.x).toBe(0);
     expect(await layout()).toEqual(original);
     await pane.locator("[data-task-pane-expand]").click();
-    await expect.poll(async () => (await pane.boundingBox())!.x).toBe(976);
+    await expect.poll(async () => (await pane.boundingBox())!.x).toBe(824);
+    await pane.locator("[data-pane-group=related] > summary").click();
     await pane.locator("[data-task-pane-subtask]").click();
     await expect(title).toHaveValue(child.title);
     await expect(due).toHaveValue("2026-12-18");
@@ -1413,7 +1436,7 @@ test("List compares names and due dates with the pane without changing the user'
     await expect(panel.locator('[data-task-row="' + child.id + '"]')).toBeFocused();
     expect(await layout()).toEqual(original);
 
-    // A real preference change must survive temporary column reduction.
+    // A column preference survives reopening the task overlay.
     await panel.locator("[data-list-columns-toggle]").click();
     await panel.locator('[data-list-column-toggle="dueOn"]').uncheck();
     await panel.locator("[data-list-columns-toggle]").click();
@@ -1458,6 +1481,7 @@ test("Touch selection survives parent to child navigation at the same scroll pos
     const open = row.locator("[data-list-open-task]");
     const close = page.locator("[data-task-pane-close]");
     await open.tap();
+    await page.locator("[data-pane-group=related] > summary").tap();
     await page.locator("[data-task-pane-subtask]").tap();
     await expect(page.locator("[data-task-pane-title]")).toHaveValue(child.title);
     await close.tap();

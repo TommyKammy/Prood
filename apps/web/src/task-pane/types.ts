@@ -22,6 +22,7 @@ export interface TaskTimelineHandle {
     readonly?: boolean;
   }): void;
   hasDraft(): boolean;
+  hasPendingComment(): boolean;
   destroy(): void;
 }
 
@@ -44,6 +45,11 @@ export interface TaskPaneOptions {
   getProjects?: () => ProjectDto[];
   getTasks?: () => readonly TaskDto[];
   getAdjacentTask?: (direction: number) => TaskPublicId | undefined;
+  getNavigationPosition?: () => { current: number; total: number } | null;
+  canCompare?: () => boolean;
+  isComparing?: () => boolean;
+  onToggleCompare?: () => void;
+  onExpandedChange?: (expanded: boolean) => void;
   initiallyExpanded?: boolean;
   getSections?: (projectId: ProjectId) => readonly ProjectSectionDto[];
   loadSections?: (
@@ -65,6 +71,9 @@ export interface TaskPaneOptions {
   workspaceId?: WorkspaceId;
   aiTaskSummaryEnabled?: boolean;
   onOpenNote?: (noteId: NoteId, projectId: ProjectId | null) => void;
+  takeCommentDraft?: (projectId: ProjectId) => string | undefined;
+  keepCommentDraft?: (projectId: ProjectId, text: string) => void;
+  forgetCommentDraft?: () => void;
 }
 
 export interface TaskPaneSectionHost {
@@ -81,6 +90,8 @@ export interface TaskPaneSectionHost {
   isDestroyed(): boolean;
   isDraftDirty(): boolean;
   isSaving(): boolean;
+  onMutationSettled?(): void;
+  uploadAttachment?: typeof import("../task-api.js").uploadAttachment;
   setError(message: string): void;
   setNotice(message: string): void;
   renderBanners(): void;

@@ -176,6 +176,7 @@ test("Phase 27: Admin AI Gateway settings, live propagation, and UX-198..202 flo
     await page.locator(`[data-inline-edit-title="${task.id}"]`).click();
     await expect(page.locator("[data-task-pane]")).toBeVisible();
     await expect(page.locator("[data-task-pane-ai-summarize]")).toHaveCount(0);
+    await page.locator("[data-task-pane-close]").click();
 
     await page.locator("[data-search-trigger], [data-open-search]").first().click();
     await expect(page.locator("[data-search-input]")).toBeVisible();

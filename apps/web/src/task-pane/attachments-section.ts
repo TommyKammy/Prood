@@ -16,6 +16,7 @@ export class TaskPaneAttachmentsSection {
   private attachmentsLoaded = false;
   private attachmentsSeq = 0;
   private uploadingAttachment = false;
+  private editorUploads = 0;
   private deletingAttachmentIds = new Set<AttachmentId>();
   private lastDeletedAttachment: {
     id: AttachmentId;
@@ -48,6 +49,21 @@ export class TaskPaneAttachmentsSection {
       window.removeEventListener("prood:task-attachments-refresh", this.onExternalRefresh);
     }
   }
+
+  hasPendingMutation(): boolean {
+    return this.uploadingAttachment || this.editorUploads > 0 ||
+      this.deletingAttachmentIds.size > 0 || this.restoringAttachment;
+  }
+
+  readonly uploadFromEditor: typeof uploadAttachment = async (input) => {
+    this.editorUploads += 1;
+    try {
+      return await uploadAttachment(input);
+    } finally {
+      this.editorUploads -= 1;
+      if (!this.host.isDestroyed()) this.host.onMutationSettled?.();
+    }
+  };
 
   async load(): Promise<void> {
     if (!this.host.getState()) return;
@@ -115,10 +131,15 @@ export class TaskPaneAttachmentsSection {
     );
   }
 
+  getCount(): number {
+    return this.attachments.length;
+  }
+
   render(): void {
     if (typeof document === "undefined") return;
     const hostEl = this.host.element.querySelector("[data-task-pane-attachments]");
     if (!hostEl) return;
+    this.host.onSectionMetaChanged?.();
     const t = this.host.t;
     const canWrite = this.host.canWrite();
     const deleted = this.host.isDeleted();
@@ -282,46 +303,49 @@ export class TaskPaneAttachmentsSection {
     this.lastDeletedAttachment = null;
     this.attachmentError = "";
     this.attachmentNotice = "";
-    this.render();
-    this.renderUploadSlot();
-
-    const uploadKey =
-      idempotencyKey() ??
-      `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-
-    const res = await uploadAttachment({
-      workspaceId: state.task.workspaceId,
-      ownerType: "task",
-      ownerId: state.task.id,
-      file,
-      idempotencyKey: uploadKey,
-    });
-    if (this.host.isDestroyed()) return;
-    this.uploadingAttachment = false;
-    if (!res.ok) {
-      this.attachmentError =
-        res.code === "UNSUPPORTED_MEDIA_TYPE"
-          ? t("taskPane.attachmentUnsupported")
-          : res.code === "PAYLOAD_TOO_LARGE"
-            ? t("taskPane.attachmentTooLarge")
-            : t("taskPane.attachmentError");
+    try {
       this.render();
       this.renderUploadSlot();
-      return;
+      const uploadKey =
+        idempotencyKey() ??
+        `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const res = await uploadAttachment({
+        workspaceId: state.task.workspaceId,
+        ownerType: "task",
+        ownerId: state.task.id,
+        file,
+        idempotencyKey: uploadKey,
+      });
+      if (this.host.isDestroyed()) return;
+      if (!res.ok) {
+        this.attachmentError =
+          res.code === "UNSUPPORTED_MEDIA_TYPE"
+            ? t("taskPane.attachmentUnsupported")
+            : res.code === "PAYLOAD_TOO_LARGE"
+              ? t("taskPane.attachmentTooLarge")
+              : t("taskPane.attachmentError");
+        return;
+      }
+      // Invalidate any earlier initial GET before reconciling with the server.
+      this.attachmentsSeq += 1;
+      this.attachmentNotice = t("taskPane.attachmentUploaded");
+      this.attachmentsLoaded = true;
+      this.attachments = [
+        ...this.attachments.filter((item) => item.id !== res.data.attachment.id),
+        res.data.attachment,
+      ];
+      this.dispatchFilesRefresh();
+      void this.load();
+    } catch {
+      if (!this.host.isDestroyed()) this.attachmentError = t("taskPane.attachmentError");
+    } finally {
+      this.uploadingAttachment = false;
+      if (!this.host.isDestroyed()) {
+        this.host.onMutationSettled?.();
+        this.render();
+        this.renderUploadSlot();
+      }
     }
-    // Invalidate any earlier in-flight initial list GET so a stale snapshot
-    // cannot overwrite the newly uploaded attachment, then reconcile with server.
-    this.attachmentsSeq += 1;
-    this.attachmentNotice = t("taskPane.attachmentUploaded");
-    this.attachmentsLoaded = true;
-    this.attachments = [
-      ...this.attachments.filter((item) => item.id !== res.data.attachment.id),
-      res.data.attachment,
-    ];
-    this.render();
-    this.renderUploadSlot();
-    this.dispatchFilesRefresh();
-    void this.load();
   }
 
   private async handleAttachmentDelete(attachment: AttachmentDto): Promise<void> {
@@ -335,18 +359,16 @@ export class TaskPaneAttachmentsSection {
     this.deletingAttachmentIds.add(attachment.id);
     this.attachmentError = "";
     this.attachmentNotice = "";
-    this.render();
     try {
+      this.render();
       const res = await deleteAttachment(
         attachment.id,
         attachment.version,
         idempotencyKey(),
       );
-      this.deletingAttachmentIds.delete(attachment.id);
       if (this.host.isDestroyed()) return;
       if (!res.ok) {
         this.attachmentError = this.host.t("taskPane.attachmentError");
-        this.render();
         return;
       }
       this.attachmentsSeq += 1;
@@ -359,14 +381,14 @@ export class TaskPaneAttachmentsSection {
       this.attachments = this.attachments.filter(
         (item) => item.id !== attachment.id,
       );
-      this.render();
       this.dispatchFilesRefresh();
       void this.load();
+    } catch {
+      if (!this.host.isDestroyed()) this.attachmentError = this.host.t("taskPane.attachmentError");
     } finally {
-      if (
-        this.deletingAttachmentIds.delete(attachment.id) &&
-        !this.host.isDestroyed()
-      ) {
+      this.deletingAttachmentIds.delete(attachment.id);
+      if (!this.host.isDestroyed()) {
+        this.host.onMutationSettled?.();
         this.render();
       }
     }
@@ -384,8 +406,8 @@ export class TaskPaneAttachmentsSection {
     }
     this.restoringAttachment = true;
     this.attachmentError = "";
-    this.render();
     try {
+      this.render();
       const res = await restoreAttachment(
         target.id,
         target.version,
@@ -405,9 +427,14 @@ export class TaskPaneAttachmentsSection {
       ];
       this.dispatchFilesRefresh();
       void this.load();
+    } catch {
+      if (!this.host.isDestroyed()) this.attachmentError = this.host.t("taskPane.attachmentError");
     } finally {
       this.restoringAttachment = false;
-      if (!this.host.isDestroyed()) this.render();
+      if (!this.host.isDestroyed()) {
+        this.host.onMutationSettled?.();
+        this.render();
+      }
     }
   }
 

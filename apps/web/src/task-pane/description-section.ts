@@ -38,6 +38,7 @@ export interface TaskDescriptionSectionOptions {
   getWorkspaceId: () => WorkspaceId;
   getProjectId: () => ProjectId;
   getTaskId: () => TaskPublicId;
+  uploadAttachment?: typeof uploadAttachment;
   isReadOnly: () => boolean;
   isDestroyed: () => boolean;
   onNotice?: (message: string) => void;
@@ -124,6 +125,7 @@ export class TaskDescriptionSectionController {
       t: opts.t,
       getWorkspaceId: opts.getWorkspaceId,
       getTaskId: opts.getTaskId,
+      upload: opts.uploadAttachment,
       disabled: () => opts.isReadOnly(),
       onUploadError: (msg) => opts.onError?.(msg),
       dataPrefix: "desc-md-toolbar",
@@ -412,7 +414,7 @@ export class TaskDescriptionSectionController {
           this.opts.onNotice?.(this.opts.t("md.blockedImageUrl"));
         },
         uploadImage: async (file) => {
-          const res = await uploadAttachment({
+          const res = await (this.opts.uploadAttachment ?? uploadAttachment)({
             workspaceId: this.opts.getWorkspaceId(),
             ownerType: "task",
             ownerId: this.opts.getTaskId(),

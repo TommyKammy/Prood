@@ -43,7 +43,9 @@ export interface WorkspaceUtilityHostDeps {
   getActiveView: () => ShellView;
   getPersonal: () => PersonalSync | undefined;
   personalFor: (userId: string, workspaceId: string) => PersonalSync;
-  hasUnsavedTaskPane: () => boolean;
+  prepareSearchNavigation: (
+    item: Pick<WorkspaceSearchItemDto, "entityType" | "projectId">,
+  ) => boolean | Promise<boolean>;
   getTaskPaneTaskId: () => TaskPublicId | null;
   revealTaskPaneMatch: (detailMatch: { kind: string; id: string }) => void;
   getHighlightedTaskId: () => TaskPublicId | null;
@@ -582,43 +584,7 @@ export class WorkspaceUtilityHost {
               ),
               i18n: d.host.i18n,
             }),
-            onSelectItem: (item) => {
-              if (item.entityType === "project" && item.projectId) {
-                void d.selectProject(item.projectId, true);
-                return;
-              }
-              if (item.entityType === "note") {
-                void d.selectSearchNote(item);
-                return;
-              }
-              if (d.hasUnsavedTaskPane() && d.getTaskPaneTaskId() !== item.id) {
-                return;
-              }
-              const open = () => {
-                d.setHighlightedTaskId(item.id as TaskPublicId);
-                d.setTaskFilters({ ...DEFAULT_TASK_FILTERS });
-                void d
-                  .selectProject(item.projectId as ProjectId, true, true)
-                  .then(() => {
-                    if (
-                      d.host.isConnected &&
-                      d.getHighlightedTaskId() === item.id &&
-                      d.getActiveProjectId() === item.projectId &&
-                      d.getActiveView() === "list"
-                    ) {
-                      void d.openTaskPane(item.id as TaskPublicId).then(() => {
-                        if (
-                          item.detailMatch &&
-                          d.getTaskPaneTaskId() === item.id
-                        ) {
-                          d.revealTaskPaneMatch(item.detailMatch);
-                        }
-                      });
-                    }
-                  });
-              };
-              if (!d.deferMyTaskLeave(open)) open();
-            },
+            onSelectItem: (item) => void this.selectSearchItem(item),
           });
           if (
             d.host.authState !== "authenticated" ||
@@ -636,6 +602,38 @@ export class WorkspaceUtilityHost {
         });
     }
     return this.searchPalettePromise;
+  }
+
+  private async selectSearchItem(item: WorkspaceSearchItemDto): Promise<void> {
+    const d = this.deps;
+    if (item.entityType === "task" && d.getTaskPaneTaskId() === item.id) {
+      if (item.detailMatch) d.revealTaskPaneMatch(item.detailMatch);
+      return;
+    }
+    if (item.entityType !== "note" && !item.projectId) return;
+    if (d.deferMyTaskLeave(() => void this.selectSearchItem(item))) return;
+    const token = d.guard.begin("searchSelection", "workspaceAuthority");
+    const canLeave = d.prepareSearchNavigation(item);
+    if (!(typeof canLeave === "boolean" ? canLeave : await canLeave) ||
+        !d.guard.isCurrent(token)) return;
+
+    if (item.entityType === "note") return d.selectSearchNote(item);
+    const projectId = item.projectId as ProjectId;
+    if (item.entityType === "project") return d.selectProject(projectId, true);
+
+    const taskId = item.id as TaskPublicId;
+    d.setHighlightedTaskId(taskId);
+    d.setTaskFilters({ ...DEFAULT_TASK_FILTERS });
+    await d.selectProject(projectId, true, true);
+    if (
+      !d.host.isConnected || !d.guard.isCurrent(token) ||
+      d.getHighlightedTaskId() !== taskId ||
+      d.getActiveProjectId() !== projectId || d.getActiveView() !== "list"
+    ) return;
+    await d.openTaskPane(taskId);
+    if (item.detailMatch && d.guard.isCurrent(token) && d.getTaskPaneTaskId() === taskId) {
+      d.revealTaskPaneMatch(item.detailMatch);
+    }
   }
 
   ensureInviteDialogMounted(): void {

@@ -324,8 +324,9 @@ describe("Phase 26.5 Batch 2: UX-190b task pane, UX-190c list click, UX-190f boa
     const css = readFileSync("apps/web/src/styles-views.css", "utf8");
     expect(css).toContain(".prood-board-menu:popover-open");
     expect(css).toContain(
-      ".prood-pane-extras > section:not(:has(input, details, ul, [data-task-pane-subtask], .prood-attachment-item, [role=alert], .prood-notice))",
+      ".prood-pane-group-body > section:has(> [data-task-pane-similar-tasks]:empty)",
     );
+    expect(css).toContain(".prood-pane-group-body > :empty { display: none; }");
     expect(css).toContain(".prood-pane-description[data-pane-desc-empty=\"true\"]");
     expect(css).toContain("@media (hover: hover) and (pointer: fine) and (min-width: 681px)");
     expect(css).toContain('.prood-task-pane[data-composer-expanded="true"] timeline-kit::part(composer)');

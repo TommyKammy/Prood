@@ -19,6 +19,8 @@ export class CompletionFeedback {
   private readonly pending = new Set<TaskPublicId>();
   private readonly flashes = new Map<TaskPublicId, number>();
   private toast?: HTMLElement;
+  private toastLayer?: HTMLElement;
+  private paneLayer: HTMLElement | null = null;
   private timer?: ReturnType<typeof setTimeout>;
   private scope = "";
   private epoch = 0;
@@ -36,6 +38,24 @@ export class CompletionFeedback {
     for (const id of this.pending) if (!this.flashes.has(id)) this.paint(id, true);
     // Replacing a row during a refresh must not restart or truncate its check animation.
     for (const [id, start] of this.flashes) this.animate(id, start);
+  }
+  setPaneLayer(pane: HTMLElement | null): void {
+    this.paneLayer = pane;
+    this.placeToast();
+  }
+  private placeToast() {
+    const toast = this.toast;
+    if (!toast) return;
+    if (!this.paneLayer) {
+      if (toast.parentElement !== document.body) document.body.append(toast);
+      this.toastLayer?.remove();
+      return;
+    }
+    const layer = this.toastLayer ??= el("div", {
+      cls: "prood-task-pane-toast-layer",
+    });
+    if (toast.parentElement !== layer) layer.append(toast);
+    if (layer.parentElement !== this.paneLayer) this.paneLayer.append(layer);
   }
   private animate(id: TaskPublicId, start: number) {
     const elapsed = performance.now() - start;
@@ -61,6 +81,7 @@ export class CompletionFeedback {
   private dismiss() {
     clearTimeout(this.timer);
     this.toast?.remove();
+    this.toastLayer?.remove();
     this.toast = undefined;
   }
   private notify(message: string, label?: string, action?: () => void) {
@@ -69,8 +90,8 @@ export class CompletionFeedback {
       el("span", { attrs: { role: "status" }, text: message }),
       action && el("button", { text: label, attrs: { "data-completion-action": true },
         on: { click: () => { this.dismiss(); action(); } } }));
-    document.body.append(toast);
     this.toast = toast;
+    this.placeToast();
     const pause = () => clearTimeout(this.timer);
     const resume = () => {
       pause();

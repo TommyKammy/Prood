@@ -37,6 +37,7 @@ test("a linked section opens the original task, shares completion and comments, 
     await page.click("[data-placement-dialog] button[type=submit]");
     await expect(page.locator("[data-placement-dialog]")).toHaveCount(0);
     const memberships = page.locator("[data-memberships]");
+    await page.locator("[data-pane-group=related] > summary").click();
     await expect(memberships).toContainText("Release");
     await memberships.locator("[data-membership-add]").click();
     await expect(page.locator(`#placement-project option[value="${other.id}"]`)).toHaveCount(0);
@@ -109,6 +110,7 @@ test("a linked section opens the original task, shares completion and comments, 
     await open(primary.id);
     await original.click();
     await expect(timeline.locator("[part~='comment']")).toHaveCount(1);
+    await page.locator("[data-pane-group=related] > summary").click();
     await memberships.locator("[data-membership-add]").click();
     await page.selectOption("#placement-project", other.id);
     await page.click("[data-placement-dialog] button[type=submit]");

@@ -274,6 +274,8 @@ test("Stage 5A PR 34: project edit, color/status badges, favorites & recents, cl
   await clonedTaskRow.locator('[data-list-open-task]').click();
   await expect(adminPage.locator("[data-task-pane]")).toBeVisible();
   await expect.poll(recentIds).toContain(clonedTaskId);
+  await adminPage.locator("[data-task-pane-more]").click();
+  await adminPage.locator("[data-task-pane-more-compare]").click();
   await adminPage.locator("[data-task-pane-title]").fill("Unsaved Cloned Draft");
   await expect(
     adminPage.locator('[data-task-pane-dirty-bar][data-dirty="true"]'),
@@ -311,6 +313,9 @@ test("Stage 5A PR 34: project edit, color/status badges, favorites & recents, cl
   // Leaving for another project stays blocked. Returning to the same project
   // reveals the original task, preserving both the draft and its save controls.
   await adminPage.locator(`[data-project-id="${project.id}"]`).click();
+  await expect(adminPage.locator("[data-live-region]")).toContainText(
+    "Save or discard task changes before continuing.",
+  );
   await expect(adminPage.locator(".prood-settings-stack")).toBeVisible();
   await expect(adminPage.locator('[data-nav-view="list"]')).toHaveAttribute("data-project-id", clonedId);
   await adminPage.locator('[data-nav-view="list"]').click();

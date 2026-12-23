@@ -1354,29 +1354,11 @@ describe("@prood/web async race regressions", () => {
       doc.querySelector<HTMLInputElement>("[data-task-pane-title]")?.value,
     ).toBe("Unsaved Draft");
 
-    // Pressing Escape while TaskPane has unsaved draft keeps the pane open (H-7)
-    win.dispatchEvent(
-      new win.KeyboardEvent("keydown", {
-        key: "Escape",
-        bubbles: true,
-        cancelable: true,
-      }),
-    );
-    expect(doc.querySelector("[data-task-pane]")).not.toBeNull();
-    expect(
-      doc.querySelector<HTMLInputElement>("[data-task-pane-title]")?.value,
-    ).toBe("Unsaved Draft");
-
-    // Discarding the draft clears dirty state, allowing Escape to close the TaskPane
-    doc.querySelector<HTMLButtonElement>("[data-task-pane-discard]")!.click();
-    win.dispatchEvent(
-      new win.KeyboardEvent("keydown", {
-        key: "Escape",
-        bubbles: true,
-        cancelable: true,
-      }),
-    );
-    expect(doc.querySelector("[data-task-pane]")).toBeNull();
+    expect(doc.querySelector("[data-task-pane-leave-dialog]")).toBeNull();
+    doc.querySelector<HTMLButtonElement>("[data-task-pane-close]")!.click();
+    expect(doc.querySelector("[data-task-pane-leave-dialog]")).not.toBeNull();
+    doc.querySelector<HTMLButtonElement>("[data-task-pane-leave-discard]")!.click();
+    await waitForCondition(() => !doc.querySelector("[data-task-pane]"), "pane closed after discarding");
   });
 
   it("preserves dirty drafts on pointer task switch and limits Board j/k selection to visible cards (4747455907 / 4747455915)", async () => {
@@ -1494,8 +1476,11 @@ describe("@prood/web async race regressions", () => {
     );
 
     // Close dirty pane explicitly, switch to Board view, and test j/k/Enter skipping hidden subtask
+    doc.querySelector<HTMLButtonElement>("[data-task-pane-leave-continue]")?.click();
+    await flushUiTicks(4);
     doc.querySelector<HTMLButtonElement>("[data-task-pane-close]")!.click();
-    expect(doc.querySelector("[data-task-pane]")).toBeNull();
+    doc.querySelector<HTMLButtonElement>("[data-task-pane-leave-discard]")!.click();
+    await waitForCondition(() => !doc.querySelector("[data-task-pane]"), "pane closed after discarding");
 
     doc.querySelector<HTMLButtonElement>('[data-nav-view="board"]')!.click();
     await waitForCondition(
@@ -1717,7 +1702,11 @@ describe("@prood/web async race regressions", () => {
     );
 
     // Once closed explicitly, switching to Project Beta succeeds
+    doc.querySelector<HTMLButtonElement>("[data-task-pane-leave-continue]")?.click();
+    await flushUiTicks(4);
     doc.querySelector<HTMLButtonElement>("[data-task-pane-close]")!.click();
+    doc.querySelector<HTMLButtonElement>("[data-task-pane-leave-discard]")!.click();
+    await waitForCondition(() => !doc.querySelector("[data-task-pane]"), "pane closed after discarding");
     doc.querySelector<HTMLButtonElement>(`[data-project-id="${projB}"]`)!.click();
     await waitForCondition(
       () => shell.getActiveProjectId() === projB,

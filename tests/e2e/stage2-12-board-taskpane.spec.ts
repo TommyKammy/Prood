@@ -197,6 +197,7 @@ test("1. TaskPane edits, subtasks, copy, Board reorder/move, reload persistence"
     "Version 1",
   );
 
+  await pane.locator("[data-pane-group=related] > summary").click();
   await pane.locator("[data-task-pane-subtask-title]").fill("Child task");
   await pane.locator("[data-task-pane-subtask-create]").click();
   await expect(
@@ -268,9 +269,13 @@ test("1. TaskPane edits, subtasks, copy, Board reorder/move, reload persistence"
     statusInProgress,
   );
 
+  await pane.locator("[data-task-pane-more]").click();
+  await pane.locator("[data-task-pane-more-compare]").click();
   await page.locator('[data-nav-view="board"]').click();
+  await expect(page.locator('[data-builtin-view-tab="board"]')).toHaveAttribute("aria-selected", "true");
   await expect(pane.locator("[data-task-pane-public-id]")).toHaveText(mainTaskId);
-  await page.locator('[data-nav-view="list"]').click();
+  await page.goBack();
+  await expect(page.locator('[data-builtin-view-tab="list"]')).toHaveAttribute("aria-selected", "true");
   await expect(pane.locator("[data-task-pane-public-id]")).toHaveText(mainTaskId);
 
   await page.reload();

@@ -74,6 +74,8 @@ test("Phase 28 PR-A: followers strip, inbox categories, notification settings po
       `${server.baseURL}/?workspace=${ws.id}&project=${project.id}&view=list&task=${task.id}`,
     );
     const followers = page.locator("[data-task-pane-followers]");
+    const related = page.locator("[data-pane-group=related] > summary");
+    await related.click();
     await expect(followers).toBeVisible();
     await expect(page.locator("[data-task-pane-follow-toggle]")).toHaveAttribute(
       "aria-pressed",
@@ -137,6 +139,7 @@ test("Phase 28 PR-A: followers strip, inbox categories, notification settings po
     await page.goto(
       `${server.baseURL}/?workspace=${ws.id}&project=${project.id}&view=list&task=${task.id}`,
     );
+    await related.click();
     await expect(page.locator("[data-task-pane-followers]")).toBeVisible();
     await expect(page.locator("[data-task-pane-follower-add]")).toHaveCount(0);
     const toggle = page.locator("[data-task-pane-follow-toggle]");
@@ -159,6 +162,7 @@ test("Phase 28 PR-A: followers strip, inbox categories, notification settings po
     await page.goto(
       `${server.baseURL}/?workspace=${ws.id}&project=${project.id}&view=list&task=${task.id}`,
     );
+    await related.click();
     await expect(
       page.locator(`[data-task-pane-follower-chip="${memberUserId}"]`),
     ).toBeVisible();

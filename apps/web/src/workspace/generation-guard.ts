@@ -8,6 +8,7 @@ export type GenerationScope =
 export type WorkspaceOperationKey =
   | "workspaceData"
   | "searchOpen"
+  | "searchSelection"
   | "projectData"
   | "createProject"
   | "createTask"
@@ -92,6 +93,7 @@ export class WorkspaceGenerationGuard {
   private readonly opSeqs: Record<WorkspaceOperationKey, number> = {
     workspaceData: 0,
     searchOpen: 0,
+    searchSelection: 0,
     projectData: 0,
     createProject: 0,
     createTask: 0,

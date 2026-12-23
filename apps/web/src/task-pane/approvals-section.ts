@@ -45,6 +45,10 @@ export class TaskPaneApprovalsSection {
     );
   }
 
+  hasPendingMutation(): boolean {
+    return this.approvalRequesting || this.approvalBusyId !== null;
+  }
+
   private approvalStatusLabel(approval: TaskApprovalDto): string {
     return this.host.t(`approval.status.${approval.status}` as MessageKey);
   }
@@ -422,6 +426,7 @@ export class TaskPaneApprovalsSection {
     });
     if (this.host.isDestroyed()) return;
     this.approvalRequesting = false;
+    this.host.onMutationSettled?.();
     if (!res.ok) {
       this.approvalError = this.host.t("taskPane.approvalRequestError");
       this.render();
@@ -463,6 +468,7 @@ export class TaskPaneApprovalsSection {
     });
     if (this.host.isDestroyed()) return;
     this.approvalBusyId = null;
+    this.host.onMutationSettled?.();
     if (!res.ok) {
       if (res.status === 409) {
         this.approvalError = this.host.t("taskPane.approvalConflict");
@@ -497,6 +503,7 @@ export class TaskPaneApprovalsSection {
     );
     if (this.host.isDestroyed()) return;
     this.approvalBusyId = null;
+    this.host.onMutationSettled?.();
     if (!res.ok) {
       this.approvalError =
         res.status === 409

@@ -213,6 +213,7 @@ test("uses template gallery, keyboard-reordered cards, dry-run diff, pause/resum
   );
   await page.goto(`/?workspace=${workspaceId}&project=${project.id}&view=list&task=${task.id}`);
   await historyResPromise;
+  await page.locator("[data-pane-group=related] > summary").click();
   await page.locator('[data-testid="task-pane-automation"]').waitFor();
   await page.click('[data-testid="task-pane-automation"] summary');
   await expect(page.locator('[data-testid="task-pane-automation-studio-link"]')).toBeVisible();

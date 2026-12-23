@@ -7,7 +7,7 @@ import type { TaskPublicId } from "@prood/domain";
 import type { TaskPaneState } from "./types.js";
 
 export interface PaneFields {
-  title: HTMLInputElement;
+  title: HTMLTextAreaElement;
   description: HTMLTextAreaElement;
   section: HTMLSelectElement;
   cycle: HTMLSelectElement;

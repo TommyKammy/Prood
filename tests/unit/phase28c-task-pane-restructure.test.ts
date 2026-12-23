@@ -169,9 +169,8 @@ describe("Phase 28 PR-C: UX-209 TaskPane restructure & controller split", () => 
 
     const css = readFileSync("apps/web/src/styles-views.css", "utf8");
     expect(css).toContain("container-name: task-pane;");
-    expect(css).toContain("@container task-pane (min-width: 440px)");
-    expect(css).toContain('.prood-pane-properties[data-task-pane-primary-grid="true"]');
-    expect(css).toContain('[data-pane-desc-editing="false"]');
+    expect(css).toMatch(/\.prood-pane-properties\[data-task-pane-primary-grid\]\s*\{[^}]*grid-template-columns:\s*repeat\(2,/);
+    expect(css).toContain('.prood-pane-description[data-pane-desc-empty="true"]:not(:focus-within) textarea');
     expect(css).toContain('[data-memberships-single="true"]');
     expect(css).toContain(".prood-pane-group-badge");
   });
@@ -360,17 +359,19 @@ describe("Phase 28 PR-C: UX-209 TaskPane restructure & controller split", () => 
     document.body.appendChild(pane.element);
     await flush();
 
-    // Primary 2-col grid contains 6 direct children (Assignee, Status, Start, Due, Section, Effort)
+    // The primary grid contains assignee and due date.
     const primaryGrid = pane.element.querySelector("[data-task-pane-primary-grid='true']");
     expect(primaryGrid).not.toBeNull();
-    expect(primaryGrid!.children.length).toBe(6);
+    expect(primaryGrid!.children.length).toBe(2);
     expect(primaryGrid!.querySelector("[data-task-pane-assignee]")).not.toBeNull();
-    expect(primaryGrid!.querySelector("[data-task-pane-status]")).not.toBeNull();
-    expect(primaryGrid!.querySelector("[data-task-pane-start]")).not.toBeNull();
     expect(primaryGrid!.querySelector("[data-task-pane-due]")).not.toBeNull();
-    expect(primaryGrid!.querySelector("[data-task-pane-section]")).not.toBeNull();
-    expect(primaryGrid!.querySelector(".prood-pane-effort [data-task-pane-estimate]")).not.toBeNull();
-    expect(primaryGrid!.querySelector(".prood-pane-effort [data-task-pane-actual]")).not.toBeNull();
+    expect(pane.element.querySelector(".prood-pane-top [data-task-pane-status]")).not.toBeNull();
+    const secondary = pane.element.querySelector<HTMLDetailsElement>("[data-pane-group=fields]")!;
+    expect(secondary.open).toBe(false);
+    expect(secondary.querySelector("[data-task-pane-start]")).not.toBeNull();
+    expect(secondary.querySelector("[data-task-pane-section]")).not.toBeNull();
+    expect(secondary.querySelector(".prood-pane-effort [data-task-pane-estimate]")).not.toBeNull();
+    expect(secondary.querySelector(".prood-pane-effort [data-task-pane-actual]")).not.toBeNull();
 
     // Option A expanded layout keeps single vertical flow (form body precedes discussion switcher)
     expect(pane.element.classList.contains("is-expanded")).toBe(true);
@@ -389,7 +390,7 @@ describe("Phase 28 PR-C: UX-209 TaskPane restructure & controller split", () => 
     expect(descSection.dataset.paneDescEditing).toBe("true");
 
     // Single-project membership marker flips to false when secondary project exists
-    const membershipsEl = pane.element.querySelector<HTMLElement>("[data-memberships]")!;
+    const membershipsEl = pane.element.querySelector<HTMLElement>("[data-pane-group=related] [data-memberships]")!;
     expect(membershipsEl.dataset.membershipsSingle).toBe("true");
 
     membershipsPayload = [

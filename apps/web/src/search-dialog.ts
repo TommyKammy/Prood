@@ -712,9 +712,7 @@ export class SearchPaletteController {
           close: () => {
             dialog.returnValue = "";
             if (dialog.open) return;
-            const restore = this.restoreOpener;
-            this.restoreOpener = undefined;
-            if (document.activeElement === document.body || dialog.contains(document.activeElement)) restore?.();
+            this.restoreFocusAfterClose();
             this.clearDebounce();
             this.searchSeq += 1;
             this.resetAiAssist();
@@ -1328,9 +1326,18 @@ export class SearchPaletteController {
   }
 
   private selectItem(item: WorkspaceSearchItemDto): void {
-    this.restoreOpener = undefined;
     this.close();
+    // Result navigation records the source focus before the native close event.
+    this.restoreFocusAfterClose();
     this.callbacks.onSelectItem(item);
+  }
+
+  private restoreFocusAfterClose(): void {
+    const restore = this.restoreOpener;
+    this.restoreOpener = undefined;
+    const document = this.element.ownerDocument;
+    const active = document.activeElement;
+    if (active === document.body || this.element.contains(active)) restore?.();
   }
 
   private renderResults(): void {

@@ -72,6 +72,7 @@ export class TaskPaneCommentsSection {
   private editMention: MentionPopoverController | null = null;
   private editPreview = false;
   private composerResetPreview: (() => void) | null = null;
+  private composerTextarea: HTMLTextAreaElement | null = null;
 
   constructor(
     private readonly host: TaskPaneSectionHost,
@@ -91,13 +92,30 @@ export class TaskPaneCommentsSection {
   }
 
   hasUnsavedChanges(): boolean {
-    const hasCommentEdit =
-      this.editingCommentId !== null &&
-      this.commentEditDraft !== this.editingCommentOriginalBody;
+    return (this.taskTimeline?.hasDraft() ?? false) || this.hasEditedCommentDraft();
+  }
+
+  hasEditedCommentDraft(): boolean {
     return (
-      (this.taskTimeline?.hasDraft() ?? false) ||
-      hasCommentEdit
+      this.editingCommentId !== null &&
+      this.commentEditDraft !== this.editingCommentOriginalBody
     );
+  }
+
+  hasPendingMutation(): boolean {
+    return this.commentBusyId !== null || (this.taskTimeline?.hasPendingComment() ?? false);
+  }
+
+  prepareKeepDraft(): (() => void) | null {
+    const keep = this.host.opts.keepCommentDraft;
+    const text = this.composerTextarea?.value;
+    if (!keep || !text?.trim() || !this.host.canWrite() || this.host.isDeleted() ||
+        this.hasEditedCommentDraft()) return null;
+    const projectId = this.host.getProject().id;
+    return () => {
+      if (!this.host.isDestroyed() && this.host.canWrite() && !this.host.isDeleted() &&
+          this.host.getProject().id === projectId) keep(projectId, text);
+    };
   }
 
   syncAuthContext(): void {
@@ -201,6 +219,7 @@ export class TaskPaneCommentsSection {
         taskId: opts.taskId,
         viewerKey,
         onDiscussionChange: value => this.updateSwitcher(value),
+        onDraftStateChange: () => this.host.onMutationSettled?.(),
         ...(opts.currentUserId !== undefined
           ? { currentUserId: opts.currentUserId }
           : {}),
@@ -288,6 +307,7 @@ export class TaskPaneCommentsSection {
         onComposerMount: ({ textarea, container, signal }) => {
           const slot = this.host.element.querySelector("[data-task-pane-timeline-slot]");
           if (!slot || this.host.isDestroyed()) return;
+          this.composerTextarea = textarea;
           const host = el("div", {
             cls: "prood-mention-host",
             attrs: { "data-task-pane-mention-host": true },
@@ -320,6 +340,7 @@ export class TaskPaneCommentsSection {
             t: this.host.t,
             getWorkspaceId: () => this.host.getProject().workspaceId,
             getTaskId: () => this.host.opts.taskId,
+            upload: this.host.uploadAttachment,
             disabled: () =>
               signal.aborted || this.host.isDestroyed() || this.host.isDeleted() || !this.host.canWrite(),
             onUploadError: (msg) => {
@@ -363,7 +384,8 @@ export class TaskPaneCommentsSection {
           this.composerResetPreview = resetComposerPreview;
           textarea.insertAdjacentElement("beforebegin", toolbar);
           textarea.insertAdjacentElement("afterend", previewBox);
-          let pointerInside = false;
+          let activePointer: number | null = null;
+          let releaseFrame: number | null = null;
           const syncComposerExpanded = () => {
             if (signal.aborted || this.host.isDestroyed()) return;
             const hasNotice = Boolean(
@@ -372,7 +394,7 @@ export class TaskPaneCommentsSection {
                 ?.textContent?.trim(),
             );
             const expanded =
-              pointerInside ||
+              activePointer !== null ||
               container.matches(":focus-within") ||
               textarea.value.trim().length > 0 ||
               hasNotice;
@@ -382,17 +404,31 @@ export class TaskPaneCommentsSection {
             container.dataset.proodCollapsed = expanded ? "false" : "true";
             this.host.element.dataset.composerExpanded = String(expanded);
           };
-          const clearPointer = () => {
-            if (!pointerInside) return;
-            pointerInside = false;
-            queueMicrotask(syncComposerExpanded);
+          const stopRelease = () => {
+            if (releaseFrame !== null) cancelAnimationFrame(releaseFrame);
+            releaseFrame = null;
           };
-          container.addEventListener("pointerdown", () => {
-            pointerInside = true;
-          }, { signal });
+          const trackPointer = (event: PointerEvent) => {
+            if (!event.isPrimary || event.button !== 0) return;
+            stopRelease();
+            activePointer = event.composedPath().includes(container) || container.matches(":focus-within")
+              ? event.pointerId : null;
+          };
+          const releasePointer = (event: PointerEvent) => {
+            if (activePointer !== event.pointerId) return;
+            stopRelease();
+            // A blur can resize the pane and displace the clicked button. Keep
+            // the composer in place until the pointer interaction has finished.
+            releaseFrame = requestAnimationFrame(() => {
+              releaseFrame = null;
+              activePointer = null;
+              syncComposerExpanded();
+            });
+          };
           if (typeof window !== "undefined") {
-            window.addEventListener("pointerup", clearPointer, { signal });
-            window.addEventListener("pointercancel", clearPointer, { signal });
+            window.addEventListener("pointerdown", trackPointer, { capture: true, signal });
+            window.addEventListener("pointerup", releasePointer, { capture: true, signal });
+            window.addEventListener("pointercancel", releasePointer, { capture: true, signal });
           }
           container.addEventListener("focusin", syncComposerExpanded, { signal });
           container.addEventListener(
@@ -415,6 +451,13 @@ export class TaskPaneCommentsSection {
             queueMicrotask(syncComposerExpanded);
           }, { signal });
           syncComposerExpanded();
+          queueMicrotask(() => {
+            if (signal.aborted || !this.host.canWrite() || this.host.isDeleted() || textarea.value) return;
+            const draft = opts.takeCommentDraft?.(this.host.getProject().id);
+            if (draft === undefined) return;
+            textarea.value = draft;
+            textarea.dispatchEvent(new Event("input", { bubbles: true }));
+          });
           const noticeObserver =
             typeof MutationObserver !== "undefined"
               ? new MutationObserver(() => queueMicrotask(syncComposerExpanded))
@@ -437,6 +480,8 @@ export class TaskPaneCommentsSection {
               this.host.isDeleted() || !this.host.canWrite(),
           });
           signal.addEventListener("abort", () => {
+            stopRelease();
+            if (this.composerTextarea === textarea) this.composerTextarea = null;
             noticeObserver?.disconnect();
             resize.disconnect();
             this.composerResetPreview = null;
@@ -740,6 +785,7 @@ export class TaskPaneCommentsSection {
         t,
         getWorkspaceId: () => this.host.getProject().workspaceId,
         getTaskId: () => this.host.opts.taskId,
+        upload: this.host.uploadAttachment,
         disabled: () => this.commentBusyId === commentId,
         onUploadError: (msg) => {
           this.commentError = msg;
@@ -897,6 +943,7 @@ export class TaskPaneCommentsSection {
     });
     if (this.host.isDestroyed()) return;
     this.commentBusyId = null;
+    this.host.onMutationSettled?.();
     if (!res.ok) {
       this.commentError =
         res.status === 409
@@ -935,6 +982,7 @@ export class TaskPaneCommentsSection {
     );
     if (this.host.isDestroyed()) return;
     this.commentBusyId = null;
+    this.host.onMutationSettled?.();
     if (!res.ok) {
       this.commentError =
         res.status === 409

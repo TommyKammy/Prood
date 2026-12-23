@@ -40,6 +40,7 @@ export class TaskPaneDueChangeSection {
   private dueChangeSeq = 0;
   private dueChangeFormOpen = false;
   private dueChangeDateDraft = "";
+  private dueChangeInitialDate = "";
   private dueChangeSubmitting = false;
   private dueChangeWithdrawingId: string | null = null;
   private withdrawConfirmOp: DueChangeRequestDto | null = null;
@@ -50,6 +51,14 @@ export class TaskPaneDueChangeSection {
   private dueChangeSyncedAppliedOpId: string | null = null;
 
   constructor(private readonly host: TaskPaneSectionHost) {}
+
+  hasUnsavedChanges(): boolean {
+    return this.dueChangeFormOpen && this.dueChangeDateDraft !== this.dueChangeInitialDate;
+  }
+
+  hasPendingMutation(): boolean {
+    return this.dueChangeSubmitting || this.dueChangeWithdrawingId !== null || this.answeringRequestId !== null;
+  }
 
   getActiveCount(): number {
     let dueCount = this.dueChangeRequests.filter(
@@ -655,6 +664,7 @@ export class TaskPaneDueChangeSection {
                       state?.task.dueOn ??
                       "";
                   }
+                  this.dueChangeInitialDate = this.dueChangeDateDraft;
                   this.render();
                 },
               },
@@ -689,8 +699,9 @@ export class TaskPaneDueChangeSection {
                 void this.submitRequest(dateInput.value);
               },
               keydown: (event) => {
-                if ((event as KeyboardEvent).key === "Escape") {
+                if ((event as KeyboardEvent).key === "Escape" && !this.hasUnsavedChanges()) {
                   event.preventDefault();
+                  if (this.hasPendingMutation()) return;
                   this.dueChangeFormOpen = false;
                   this.dueChangeError = "";
                   this.pendingFocusSelector = "[data-due-change-open]";
@@ -782,6 +793,7 @@ export class TaskPaneDueChangeSection {
     });
     if (this.host.isDestroyed()) return;
     this.answeringRequestId = null;
+    this.host.onMutationSettled?.();
     if (!res.ok) {
       this.dueChangeError = this.host.t(
         (res.messageKey as never) ?? "error.generic",
@@ -822,6 +834,7 @@ export class TaskPaneDueChangeSection {
     });
     if (this.host.isDestroyed()) return;
     this.dueChangeSubmitting = false;
+    this.host.onMutationSettled?.();
     if (!res.ok) {
       this.dueChangeError = this.host.t("taskPane.dueChange.submitError");
       this.pendingFocusSelector = "[data-task-pane-due-change-error]";
@@ -855,6 +868,7 @@ export class TaskPaneDueChangeSection {
     });
     if (this.host.isDestroyed()) return;
     this.dueChangeWithdrawingId = null;
+    this.host.onMutationSettled?.();
     if (!res.ok) {
       this.dueChangeError = this.host.t("taskPane.dueChange.withdrawError");
       this.pendingFocusSelector = "[data-task-pane-due-change-error]";
