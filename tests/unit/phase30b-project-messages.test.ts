@@ -693,4 +693,111 @@ describe("Phase 30 PR-B: domain validators & project-messages-view", () => {
     expect(view.element.querySelector<HTMLTextAreaElement>("[data-message-reply-body]")?.value).toBe("");
     view.destroy();
   });
+
+  it("Codex P2 #5: locks edit inputs during PATCH and keeps another reply editor open when earlier reply PATCH resolves", async () => {
+    const i18n = createI18n({ locale: "en" });
+    const msg1 = makeMessage({ id: MSG_1, title: "First", body: "Body 1", replyCount: 2 });
+    const RPY_2 = "mry_01h0000000000000000000002" as ProjectMessageReplyId;
+    const rpy1 = makeReply({ id: RPY_1, body: "Reply 1" });
+    const rpy2 = makeReply({ id: RPY_2, body: "Reply 2", createdAt: "2026-12-21T01:05:00.000Z" });
+    let resolveMsgPatch!: (r: Response) => void;
+    let resolveRpy1Patch!: (r: Response) => void;
+
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url.includes("/members")) {
+        return new Response(JSON.stringify({ members: [] }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (method === "GET" && url.endsWith(`/messages/${MSG_1}`)) {
+        return new Response(JSON.stringify({ contractVersion: 1, message: msg1, replies: [rpy1, rpy2] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (method === "GET" && url.includes("/messages")) {
+        return new Response(JSON.stringify({ contractVersion: 1, items: [msg1], nextCursor: null }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (method === "PATCH" && url.endsWith(`/messages/${MSG_1}`)) {
+        return new Promise<Response>((resolve) => {
+          resolveMsgPatch = resolve;
+        });
+      }
+      if (method === "PATCH" && url.endsWith(`/replies/${RPY_1}`)) {
+        return new Promise<Response>((resolve) => {
+          resolveRpy1Patch = resolve;
+        });
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+
+    const view = renderProjectMessagesView({
+      i18n,
+      workspaceId: WS,
+      project: makeProject("admin"),
+      onOpenTask: () => {},
+    });
+    document.body.append(view.element);
+
+    await vi.waitFor(() =>
+      expect(view.element.querySelector(`[data-message-reply="${RPY_2}"]`)).not.toBeNull(),
+    );
+
+    // 1. Message edit inputs/buttons are disabled while PATCH is pending
+    view.element.querySelector<HTMLButtonElement>(`[data-message-edit="${MSG_1}"]`)!.click();
+    view.element.querySelector<HTMLInputElement>("[data-message-edit-title]")!.value = "Edited";
+    view.element.querySelector<HTMLInputElement>("[data-message-edit-title]")!.dispatchEvent(new Event("input"));
+    view.element.querySelector<HTMLFormElement>(".prood-messages-edit-form")!.dispatchEvent(
+      new Event("submit", { cancelable: true }),
+    );
+    expect(view.element.querySelector<HTMLInputElement>("[data-message-edit-title]")?.disabled).toBe(true);
+    expect(view.element.querySelector<HTMLTextAreaElement>("[data-message-edit-body]")?.disabled).toBe(true);
+    expect(view.element.querySelector<HTMLButtonElement>("[data-message-edit-save]")?.disabled).toBe(true);
+    resolveMsgPatch(
+      new Response(
+        JSON.stringify({ contractVersion: 1, message: { ...msg1, title: "Edited", version: 2 } }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(view.element.querySelector(".prood-message-detail-title")?.textContent).toBe("Edited"),
+    );
+    expect(view.element.querySelector("[data-message-edit-title]")).toBeNull();
+
+    // 2. Reply 1 PATCH pending disables reply 1 edit form; opening reply 2 edit keeps reply 2 open when reply 1 finishes
+    view.element.querySelector<HTMLButtonElement>(`[data-reply-edit="${RPY_1}"]`)!.click();
+    const r1Ta = view.element.querySelector<HTMLTextAreaElement>("[data-reply-edit-body]")!;
+    r1Ta.value = "Reply 1 edited";
+    r1Ta.dispatchEvent(new Event("input"));
+    view.element.querySelector<HTMLFormElement>(`[data-message-reply="${RPY_1}"] .prood-messages-edit-form`)!.dispatchEvent(
+      new Event("submit", { cancelable: true }),
+    );
+    expect(view.element.querySelector<HTMLTextAreaElement>("[data-reply-edit-body]")?.disabled).toBe(true);
+    expect(view.element.querySelector<HTMLButtonElement>("[data-reply-edit-save]")?.disabled).toBe(true);
+
+    // Open reply 2 edit while reply 1 PATCH is still pending
+    view.element.querySelector<HTMLButtonElement>(`[data-reply-edit="${RPY_2}"]`)!.click();
+    const r2Ta = view.element.querySelector<HTMLTextAreaElement>(`[data-message-reply="${RPY_2}"] [data-reply-edit-body]`)!;
+    r2Ta.value = "Reply 2 draft";
+    r2Ta.dispatchEvent(new Event("input"));
+
+    resolveRpy1Patch(
+      new Response(
+        JSON.stringify({ contractVersion: 1, reply: { ...rpy1, body: "Reply 1 edited", version: 2 } }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(view.element.querySelector(`[data-message-reply="${RPY_1}"]`)?.textContent).toContain("Reply 1 edited"),
+    );
+    // Reply 2 editor must remain open with its draft preserved
+    expect(
+      view.element.querySelector<HTMLTextAreaElement>(`[data-message-reply="${RPY_2}"] [data-reply-edit-body]`)?.value,
+    ).toBe("Reply 2 draft");
+
+    view.destroy();
+  });
 });

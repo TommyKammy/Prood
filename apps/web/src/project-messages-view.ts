@@ -179,6 +179,8 @@ export function renderProjectMessagesView(
 
   const replyDrafts = new Map<string, { body: string; preview: boolean }>();
   const busyReplyMessageIds = new Set<ProjectMessageId>();
+  const busyEditMessageIds = new Set<ProjectMessageId>();
+  const busyEditReplyIds = new Set<ProjectMessageReplyId>();
   let replyFocused = false;
   let replyComposing = false;
   let pendingSilentRefresh = false;
@@ -222,6 +224,8 @@ export function renderProjectMessagesView(
     replyFocused ||
     replyComposing ||
     (selectedId !== null && busyReplyMessageIds.has(selectedId)) ||
+    (selectedId !== null && busyEditMessageIds.has(selectedId)) ||
+    busyEditReplyIds.size > 0 ||
     convertBusy ||
     confirmDeleteMsg ||
     confirmDeleteReplyId !== null;
@@ -757,6 +761,7 @@ export function renderProjectMessagesView(
       type: "text",
       cls: "prood-input",
       val: target.title,
+      disabled: convertBusy,
       attrs: {
         "aria-label": t("messages.convertTitleLabel"),
         "data-message-convert-title": "true",
@@ -764,11 +769,13 @@ export function renderProjectMessagesView(
       },
     }) as HTMLInputElement;
     titleInput.addEventListener("input", () => {
+      if (convertBusy) return;
       if (convertTarget) convertTarget.title = titleInput.value;
     });
 
     const sectionSelect = el("select", {
       cls: "prood-input",
+      disabled: convertBusy,
       attrs: {
         "aria-label": t("messages.convertSectionLabel"),
         "data-message-convert-section": "true",
@@ -786,11 +793,13 @@ export function renderProjectMessagesView(
       sectionSelect.append(opt);
     }
     sectionSelect.addEventListener("change", () => {
+      if (convertBusy) return;
       if (convertTarget) convertTarget.sectionId = sectionSelect.value as SectionId | "";
     });
 
     const assigneeSelect = el("select", {
       cls: "prood-input",
+      disabled: convertBusy,
       attrs: {
         "aria-label": t("messages.convertAssigneeLabel"),
         "data-message-convert-assignee": "true",
@@ -808,6 +817,7 @@ export function renderProjectMessagesView(
       assigneeSelect.append(opt);
     }
     assigneeSelect.addEventListener("change", () => {
+      if (convertBusy) return;
       if (convertTarget) convertTarget.assigneeId = assigneeSelect.value as UserId | "";
     });
 
@@ -815,12 +825,14 @@ export function renderProjectMessagesView(
       type: "date",
       cls: "prood-input",
       val: target.dueOn,
+      disabled: convertBusy,
       attrs: {
         "aria-label": t("messages.convertDueLabel"),
         "data-message-convert-due": "true",
       },
     }) as HTMLInputElement;
     dueInput.addEventListener("input", () => {
+      if (convertBusy) return;
       if (convertTarget) convertTarget.dueOn = dueInput.value;
     });
 
@@ -1016,10 +1028,12 @@ export function renderProjectMessagesView(
 
     let bodyNode: Node;
     if (editingMessage) {
+      const isEditMsgBusy = busyEditMessageIds.has(msg.id);
       const titleInput = el("input", {
         type: "text",
         cls: "prood-input",
         val: editMsgTitle,
+        disabled: isEditMsgBusy,
         attrs: {
           "aria-label": t("messages.titleLabel"),
           "data-message-edit-title": "true",
@@ -1027,11 +1041,13 @@ export function renderProjectMessagesView(
         },
       }) as HTMLInputElement;
       titleInput.addEventListener("input", () => {
+        if (busyEditMessageIds.has(msg.id)) return;
         editMsgTitle = titleInput.value;
       });
       const textarea = el("textarea", {
         cls: "prood-textarea prood-messages-textarea",
         val: editMsgBody,
+        disabled: isEditMsgBusy,
         attrs: {
           rows: "5",
           "aria-label": t("messages.bodyLabel"),
@@ -1039,6 +1055,7 @@ export function renderProjectMessagesView(
         },
       }) as HTMLTextAreaElement;
       textarea.addEventListener("input", () => {
+        if (busyEditMessageIds.has(msg.id)) return;
         editMsgBody = textarea.value;
       });
       const previewBox = el("div", {
@@ -1053,6 +1070,7 @@ export function renderProjectMessagesView(
         t,
         enableImageUpload: false,
         dataPrefix: "msg-edit-md",
+        disabled: () => busyEditMessageIds.has(msg.id),
         preview: {
           isPreview: () => editMsgPreview,
           onToggle: () => {
@@ -1071,7 +1089,7 @@ export function renderProjectMessagesView(
           host: mentionHost,
           t,
           getMembers: () => members,
-          isDisabled: () => editMsgPreview,
+          isDisabled: () => editMsgPreview || busyEditMessageIds.has(msg.id),
         }),
       );
       bodyNode = el(
@@ -1093,12 +1111,14 @@ export function renderProjectMessagesView(
           el("button", {
             type: "submit",
             cls: "prood-btn-primary prood-btn-compact",
+            disabled: isEditMsgBusy,
             text: t("messages.save"),
             attrs: { "data-message-edit-save": "true" },
           }),
           el("button", {
             type: "button",
             cls: "prood-btn-secondary prood-btn-compact",
+            disabled: isEditMsgBusy,
             text: t("messages.cancel"),
             on: {
               click: () => {
@@ -1263,9 +1283,11 @@ export function renderProjectMessagesView(
 
       let rBodyNode: Node;
       if (editingReplyId === reply.id) {
+        const isEditReplyBusy = busyEditReplyIds.has(reply.id);
         const ta = el("textarea", {
           cls: "prood-textarea prood-messages-textarea",
           val: editReplyBody,
+          disabled: isEditReplyBusy,
           attrs: {
             rows: "3",
             "aria-label": t("messages.replyLabel"),
@@ -1273,6 +1295,7 @@ export function renderProjectMessagesView(
           },
         }) as HTMLTextAreaElement;
         ta.addEventListener("input", () => {
+          if (busyEditReplyIds.has(reply.id)) return;
           editReplyBody = ta.value;
         });
         const pv = el("div", {
@@ -1286,6 +1309,7 @@ export function renderProjectMessagesView(
           t,
           enableImageUpload: false,
           dataPrefix: `reply-edit-md-${reply.id}`,
+          disabled: () => busyEditReplyIds.has(reply.id),
           preview: {
             isPreview: () => editReplyPreview,
             onToggle: () => {
@@ -1304,7 +1328,7 @@ export function renderProjectMessagesView(
             host: mh,
             t,
             getMembers: () => members,
-            isDisabled: () => editReplyPreview,
+            isDisabled: () => editReplyPreview || busyEditReplyIds.has(reply.id),
           }),
         );
         rBodyNode = el(
@@ -1325,12 +1349,14 @@ export function renderProjectMessagesView(
             el("button", {
               type: "submit",
               cls: "prood-btn-primary prood-btn-compact",
+              disabled: isEditReplyBusy,
               text: t("messages.save"),
               attrs: { "data-reply-edit-save": "true" },
             }),
             el("button", {
               type: "button",
               cls: "prood-btn-secondary prood-btn-compact",
+              disabled: isEditReplyBusy,
               text: t("messages.cancel"),
               on: {
                 click: () => {
@@ -1685,40 +1711,53 @@ export function renderProjectMessagesView(
   };
 
   const handleUpdateMessage = async (msg: ProjectMessageDto): Promise<void> => {
-    if (!canWrite() || !msg.canEdit) return;
-    if (!editMsgTitle.trim() || !editMsgBody.trim()) {
+    if (!canWrite() || !msg.canEdit || busyEditMessageIds.has(msg.id)) return;
+    const trimmedTitle = editMsgTitle.trim();
+    const trimmedBody = editMsgBody.trim();
+    if (!trimmedTitle || !trimmedBody) {
       actionError = t("messages.validationRequired");
       renderFeedback();
       return;
     }
     const projId = project.id;
     const current = selectedMessage?.id === msg.id ? selectedMessage : msg;
+    busyEditMessageIds.add(msg.id);
     actionError = "";
-    const res = await updateProjectMessage(projId, msg.id, {
-      expectedVersion: current.version,
-      title: editMsgTitle.trim(),
-      body: editMsgBody.trim(),
-    });
-    if (destroyed || project.id !== projId) return;
-    if (!res.ok) {
-      actionError = t(res.status === 409 ? "messages.conflictError" : "messages.actionError");
-      renderFeedback();
-      if (res.status === 409 && selectedId === msg.id) {
-        void reloadDetailPreservingEdit(projId, msg.id);
+    renderFeedback();
+    renderDetail();
+    try {
+      const res = await updateProjectMessage(projId, msg.id, {
+        expectedVersion: current.version,
+        title: trimmedTitle,
+        body: trimmedBody,
+      });
+      if (destroyed || project.id !== projId) return;
+      if (!res.ok) {
+        actionError = t(res.status === 409 ? "messages.conflictError" : "messages.actionError");
+        renderFeedback();
+        if (res.status === 409 && selectedId === msg.id) {
+          void reloadDetailPreservingEdit(projId, msg.id);
+        }
+        return;
       }
-      return;
-    }
-    upsertListItem(res.data.message, { insertIfMissing: false });
-    if (selectedId === msg.id) {
-      editingMessage = false;
-      selectedMessage = res.data.message;
-      noticeText = t("messages.updatedNotice");
-      renderFeedback();
-      renderList();
-      renderDetail();
-      flushPendingSilentRefresh();
-    } else {
-      renderList();
+      upsertListItem(res.data.message, { insertIfMissing: false });
+      if (selectedId === msg.id) {
+        if (editingMessage) editingMessage = false;
+        selectedMessage = res.data.message;
+        noticeText = t("messages.updatedNotice");
+        renderFeedback();
+        renderList();
+        renderDetail();
+        flushPendingSilentRefresh();
+      } else {
+        renderList();
+      }
+    } finally {
+      busyEditMessageIds.delete(msg.id);
+      if (!destroyed && project.id === projId && selectedId === msg.id) {
+        renderDetail();
+        flushPendingSilentRefresh();
+      }
     }
   };
 
@@ -1844,32 +1883,46 @@ export function renderProjectMessagesView(
     messageId: ProjectMessageId,
     reply: ProjectMessageReplyDto,
   ): Promise<void> => {
-    if (!canWrite() || !reply.canEdit) return;
-    if (!editReplyBody.trim()) {
+    if (!canWrite() || !reply.canEdit || busyEditReplyIds.has(reply.id)) return;
+    const trimmedBody = editReplyBody.trim();
+    if (!trimmedBody) {
       actionError = t("messages.validationRequired");
       renderFeedback();
       return;
     }
     const projId = project.id;
     const currentReply = replies.find((r) => r.id === reply.id) ?? reply;
+    busyEditReplyIds.add(reply.id);
     actionError = "";
-    const res = await updateProjectMessageReply(projId, messageId, reply.id, {
-      expectedVersion: currentReply.version,
-      body: editReplyBody.trim(),
-    });
-    if (destroyed || project.id !== projId || selectedId !== messageId) return;
-    if (!res.ok) {
-      actionError = t(res.status === 409 ? "messages.conflictError" : "messages.actionError");
-      renderFeedback();
-      if (res.status === 409) {
-        void reloadDetailPreservingEdit(projId, messageId);
-      }
-      return;
-    }
-    editingReplyId = null;
-    replies = replies.map((r) => (r.id === reply.id ? res.data.reply : r));
+    renderFeedback();
     renderDetail();
-    flushPendingSilentRefresh();
+    try {
+      const res = await updateProjectMessageReply(projId, messageId, reply.id, {
+        expectedVersion: currentReply.version,
+        body: trimmedBody,
+      });
+      if (destroyed || project.id !== projId || selectedId !== messageId) return;
+      if (!res.ok) {
+        actionError = t(res.status === 409 ? "messages.conflictError" : "messages.actionError");
+        renderFeedback();
+        if (res.status === 409) {
+          void reloadDetailPreservingEdit(projId, messageId);
+        }
+        return;
+      }
+      if (editingReplyId === reply.id) {
+        editingReplyId = null;
+      }
+      replies = replies.map((r) => (r.id === reply.id ? res.data.reply : r));
+      renderDetail();
+      flushPendingSilentRefresh();
+    } finally {
+      busyEditReplyIds.delete(reply.id);
+      if (!destroyed && project.id === projId && selectedId === messageId) {
+        renderDetail();
+        flushPendingSilentRefresh();
+      }
+    }
   };
 
   const handleDeleteReply = async (
