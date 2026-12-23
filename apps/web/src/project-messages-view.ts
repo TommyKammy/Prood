@@ -294,15 +294,45 @@ export function renderProjectMessagesView(
     composerMentionCtrl = null;
   };
 
+  const populateAssigneeOptions = (
+    selectEl: HTMLSelectElement,
+    selectedValue: UserId | "",
+  ): void => {
+    selectEl.replaceChildren(
+      el("option", { val: "", text: t("messages.convertAssigneeNone") }),
+      ...members.map((m) => {
+        const opt = el("option", {
+          val: m.userId,
+          text: m.displayName,
+        }) as HTMLOptionElement;
+        if (selectedValue === m.userId) opt.selected = true;
+        return opt;
+      }),
+    );
+  };
+
   const ensureMembersLoaded = (projId: ProjectId): void => {
     const cached = peekProjectMembersCached(projId);
     if (cached) {
       members = cached.members;
       return;
     }
+    members = [];
     void loadProjectMembersCached(projId).then((list) => {
       if (destroyed || project.id !== projId) return;
       members = list;
+      const openAssigneeSelect = detailPane.querySelector<HTMLSelectElement>(
+        "[data-message-convert-assignee]",
+      );
+      if (openAssigneeSelect && convertTarget) {
+        if (
+          convertTarget.assigneeId &&
+          !members.some((m) => m.userId === convertTarget!.assigneeId)
+        ) {
+          convertTarget.assigneeId = "";
+        }
+        populateAssigneeOptions(openAssigneeSelect, convertTarget.assigneeId);
+      }
     });
   };
   ensureMembersLoaded(project.id);
@@ -815,17 +845,7 @@ export function renderProjectMessagesView(
         "data-message-convert-assignee": "true",
       },
     }) as HTMLSelectElement;
-    assigneeSelect.append(
-      el("option", { val: "", text: t("messages.convertAssigneeNone") }),
-    );
-    for (const m of members) {
-      const opt = el("option", {
-        val: m.userId,
-        text: m.displayName,
-      }) as HTMLOptionElement;
-      if (target.assigneeId === m.userId) opt.selected = true;
-      assigneeSelect.append(opt);
-    }
+    populateAssigneeOptions(assigneeSelect, target.assigneeId);
     assigneeSelect.addEventListener("change", () => {
       if (isCurrentConvertBusy()) return;
       if (convertTarget) convertTarget.assigneeId = assigneeSelect.value as UserId | "";
@@ -1685,6 +1705,7 @@ export function renderProjectMessagesView(
       return;
     }
     const projId = project.id;
+    const startSelectedId = selectedId;
     composerBusy = true;
     actionError = "";
     noticeText = "";
@@ -1706,14 +1727,27 @@ export function renderProjectMessagesView(
       composerPreview = false;
       composerOpen = false;
       noticeText = t("messages.createdNotice");
-      resetSelectionState(res.data.message.id);
-      selectedMessage = res.data.message;
       upsertListItem(res.data.message);
-      updateUrlMessage(res.data.message.id, { push: true });
+      const canAutoSelect =
+        selectedId === startSelectedId &&
+        !editingMessage &&
+        editingReplyId === null &&
+        convertTarget === null &&
+        !confirmDeleteMsg &&
+        confirmDeleteReplyId === null &&
+        !replyFocused &&
+        !replyComposing;
+      if (canAutoSelect) {
+        resetSelectionState(res.data.message.id);
+        selectedMessage = res.data.message;
+        updateUrlMessage(res.data.message.id, { push: true });
+      }
       renderFeedback();
       renderComposer();
       renderList();
-      renderDetail();
+      if (canAutoSelect) {
+        renderDetail();
+      }
     } finally {
       composerBusy = false;
       if (!destroyed && project.id === projId) renderComposer();

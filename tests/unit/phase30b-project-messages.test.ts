@@ -977,4 +977,104 @@ describe("Phase 30 PR-B: domain validators & project-messages-view", () => {
 
     view.destroy();
   });
+
+  it("Codex P2 #8: preserves intervening editor when new post completes and refreshes convert assignee options after members load", async () => {
+    const i18n = createI18n({ locale: "en" });
+    const PRJ_COLD = "prj_01h0000000000000000000099" as ProjectId;
+    const msg1 = makeMessage({ id: MSG_1, projectId: PRJ_COLD, title: "Existing", body: "Body 1", replyCount: 0 });
+    const msg2 = makeMessage({ id: MSG_2, projectId: PRJ_COLD, title: "Newly Created", body: "Body 2", replyCount: 0 });
+    let resolveMembers!: (r: Response) => void;
+    let resolveCreate!: (r: Response) => void;
+
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url.includes("/members")) {
+        return new Promise<Response>((resolve) => {
+          resolveMembers = resolve;
+        });
+      }
+      if (method === "GET" && url.endsWith(`/messages/${MSG_1}`)) {
+        return new Response(JSON.stringify({ contractVersion: 1, message: msg1, replies: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (method === "GET" && url.includes("/messages")) {
+        return new Response(JSON.stringify({ contractVersion: 1, items: [msg1], nextCursor: null }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (method === "POST" && url.endsWith("/messages")) {
+        return new Promise<Response>((resolve) => {
+          resolveCreate = resolve;
+        });
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+
+    const view = renderProjectMessagesView({
+      i18n,
+      workspaceId: WS,
+      project: { ...makeProject("admin"), id: PRJ_COLD },
+      onOpenTask: () => {},
+    });
+    document.body.append(view.element);
+
+    await vi.waitFor(() =>
+      expect(view.element.querySelector(`[data-message-convert="${MSG_1}"]`)).not.toBeNull(),
+    );
+
+    // 1. Open convert form before members finish loading -> assignee select updates in place preserving title
+    view.element.querySelector<HTMLButtonElement>(`[data-message-convert="${MSG_1}"]`)!.click();
+    const convTitle = view.element.querySelector<HTMLInputElement>("[data-message-convert-title]")!;
+    convTitle.value = "Keep Title";
+    convTitle.dispatchEvent(new Event("input"));
+    expect(
+      view.element.querySelectorAll("[data-message-convert-assignee] option"),
+    ).toHaveLength(1);
+
+    resolveMembers(
+      new Response(
+        JSON.stringify({
+          members: [
+            { userId: USR_1, displayName: "Alice Late", email: "alice@example.com", role: "member" },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(
+        view.element.querySelectorAll("[data-message-convert-assignee] option"),
+      ).toHaveLength(2),
+    );
+    expect(view.element.querySelector<HTMLInputElement>("[data-message-convert-title]")?.value).toBe("Keep Title");
+
+    // 2. Submit new message while convert form is open -> completing create keeps convert form intact & adds new row
+    view.element.querySelector<HTMLButtonElement>("[data-messages-new]")!.click();
+    const ct = view.element.querySelector<HTMLInputElement>("[data-messages-composer-title]")!;
+    const cb = view.element.querySelector<HTMLTextAreaElement>("[data-messages-composer-body]")!;
+    ct.value = "Newly Created";
+    ct.dispatchEvent(new Event("input"));
+    cb.value = "Body 2";
+    cb.dispatchEvent(new Event("input"));
+    view.element.querySelector<HTMLFormElement>("[data-messages-composer]")!.dispatchEvent(
+      new Event("submit", { cancelable: true }),
+    );
+    resolveCreate(
+      new Response(JSON.stringify({ contractVersion: 1, message: msg2 }), {
+        status: 201,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(view.element.querySelector(`[data-message-row="${MSG_2}"]`)).not.toBeNull(),
+    );
+    expect(view.getSelectedMessageId()).toBe(MSG_1);
+    expect(view.element.querySelector<HTMLInputElement>("[data-message-convert-title]")?.value).toBe("Keep Title");
+
+    view.destroy();
+  });
 });
