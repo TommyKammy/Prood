@@ -1,5 +1,6 @@
 import { timelineActions, type TimelineActions } from "./actions.js";
 import { packCalendarWeekSpans, type CalendarSpanInput, type CalendarWeekSegment } from "./calendar-spans.js";
+import { beginCalendarPointerDrag, resolveCalendarDayOffset } from "./calendar-drag.js";
 import { axisRange, type DayRange } from "./axis-range.js";
 import { scale, zoomOrder, renderAxis, panDays, type TimelineZoomLevel } from "./axis.js";
 import type {
@@ -254,6 +255,17 @@ export function createScheduleView(
   let depFetchTrailing = false;
   let noticeText = "";
   const pendingDates = new Map<TaskPublicId, Pick<TaskDto, "startOn" | "dueOn">>();
+  const queuedDateUpdates = new Map<
+    TaskPublicId,
+    {
+      startOn: string | null;
+      dueOn: string | null;
+      onSuccess?: (startOn: string | null, dueOn: string | null) => void;
+    }
+  >();
+  const pendingCustomDates = new Map<TaskPublicId, { fieldId: CustomFieldId; value: string }>();
+  let calendarDragActive = false;
+  let deferredCalendarRender = false;
   let selectedBars = new Set<TaskPublicId>();
   let selectionAnchor: TaskPublicId | null = null;
   const collapsedSections = new Set<SectionId | null>();
@@ -262,10 +274,14 @@ export function createScheduleView(
   let compact = false;
   let color: TimelineColor = "standard";
   let calendarDateField: "dueOn" | CustomFieldId = "dueOn";
+  let calendarScale: "month" | "week" = "month";
+  const expandedOverflowWeeks = new Set<number>();
+  const expandedOverflowDays = new Set<string>();
   function restoreTree() {
     collapsedParents.clear();
     compact = false;
     color = "standard";
+    calendarScale = "month";
     if (!opts.timelinePreferenceKey) return;
     try {
       const saved = localStorage.getItem(opts.timelinePreferenceKey + ":color");
@@ -273,11 +289,21 @@ export function createScheduleView(
         color = saved as TimelineColor;
       }
       compact = localStorage.getItem(opts.timelinePreferenceKey + ":layout") === "compact";
+      const savedCalScale = localStorage.getItem(opts.timelinePreferenceKey + ":calendar-scale");
+      if (savedCalScale === "week" || savedCalScale === "month") {
+        calendarScale = savedCalScale;
+      }
       const ids: unknown = JSON.parse(localStorage.getItem(opts.timelinePreferenceKey + ":collapsed") ?? "[]");
       if (Array.isArray(ids)) for (const id of ids) {
         if (typeof id === "string") collapsedParents.add(id as TaskPublicId);
       }
     } catch { /* Storage may be disabled. Keep the in-memory state. */ }
+  }
+  function saveCalendarScale() {
+    if (!opts.timelinePreferenceKey) return;
+    try {
+      localStorage.setItem(opts.timelinePreferenceKey + ":calendar-scale", calendarScale);
+    } catch { /* Storage may be disabled. Keep in-memory scale. */ }
   }
   restoreTree();
   function saveTree() {
@@ -322,6 +348,7 @@ export function createScheduleView(
   let windowSpanDays = 90;
   let calendarYear = Number(initTodayIso.slice(0, 4));
   let calendarMonth = Number(initTodayIso.slice(5, 7));
+  let calendarAnchorDay = isoDateToDayNumber(initTodayIso);
 
   const root = el("section", "prood-schedule");
   root.setAttribute("data-schedule-view", opts.mode);
@@ -330,8 +357,16 @@ export function createScheduleView(
   const noticeBar = el("div", "prood-schedule-notice");
   noticeBar.setAttribute("role", "status");
   noticeBar.hidden = true;
+  const calendarLive = el("div", "prood-sr-only");
+  calendarLive.setAttribute("role", "status");
+  calendarLive.setAttribute("aria-live", "polite");
+  calendarLive.setAttribute("data-calendar-live", "true");
   const bodyHost = el("div", "prood-schedule-body");
-  root.append(toolbar, noticeBar, bodyHost);
+  root.append(toolbar, noticeBar, calendarLive, bodyHost);
+
+  function announceCalendar(text: string): void {
+    calendarLive.textContent = text;
+  }
 
   function setNotice(text: string): void {
     noticeText = text;
@@ -483,49 +518,107 @@ export function createScheduleView(
     task: TaskDto,
     nextStartOn: string | null,
     nextDueOn: string | null,
-  ): Promise<void> {
-    if (!opts.canWrite) return;
+    onSuccess?: (startOn: string | null, dueOn: string | null) => void,
+  ): Promise<boolean> {
+    if (!opts.canWrite) return false;
     if (nextStartOn && nextDueOn && nextStartOn > nextDueOn) {
       setNotice(opts.t("schedule.invalidDateRange"));
-      return;
+      return false;
+    }
+    if (pendingDates.has(task.id)) {
+      if (opts.mode === "calendar") {
+        const cur = pendingDates.get(task.id)!;
+        if (cur.startOn !== nextStartOn || cur.dueOn !== nextDueOn) {
+          pendingDates.set(task.id, { startOn: nextStartOn, dueOn: nextDueOn });
+          queuedDateUpdates.set(task.id, {
+            startOn: nextStartOn,
+            dueOn: nextDueOn,
+            ...(onSuccess ? { onSuccess } : {}),
+          });
+          setNotice("");
+          render();
+        }
+      }
+      return false;
     }
     if (nextStartOn === task.startOn && nextDueOn === task.dueOn) {
-      return;
+      return false;
     }
-    if (pendingDates.has(task.id)) return;
     const genAtStart = projectGeneration;
     const projectIdAtStart = opts.project.id;
-    pendingDates.set(task.id, { startOn: nextStartOn, dueOn: nextDueOn });
-    setNotice("");
-    if (opts.mode === "timeline" && (compact || (!task.startOn && !task.dueOn))) render();
-    const result = await patchTaskSchedule(task.id, {
-      startOn: nextStartOn,
-      dueOn: nextDueOn,
-      expectedVersion: task.version,
-    });
-    if (genAtStart === projectGeneration) {
-      pendingDates.delete(task.id);
-    }
-    if (
-      destroyed ||
-      genAtStart !== projectGeneration ||
-      opts.project.id !== projectIdAtStart
-    ) {
-      return;
-    }
-    if (!result.ok) {
-      if (result.status === 409 && result.code === "VERSION_CONFLICT") {
-        setNotice(opts.t("schedule.conflictReload"));
-        opts.onConflictReload?.();
-      } else if (result.messageKey === "error.invalidDateRange") {
-        setNotice(opts.t("schedule.invalidDateRange"));
-      } else {
-        setNotice(opts.t("schedule.updateError"));
+    let currentTask = task;
+    let targetStartOn = nextStartOn;
+    let targetDueOn = nextDueOn;
+    let targetOnSuccess = onSuccess;
+
+    while (true) {
+      pendingDates.set(currentTask.id, { startOn: targetStartOn, dueOn: targetDueOn });
+      setNotice("");
+      if (
+        opts.mode === "calendar" ||
+        (opts.mode === "timeline" && (compact || (!currentTask.startOn && !currentTask.dueOn)))
+      ) {
+        render();
       }
-      render();
-      return;
+      const result = await patchTaskSchedule(currentTask.id, {
+        startOn: targetStartOn,
+        dueOn: targetDueOn,
+        expectedVersion: currentTask.version,
+      });
+      if (
+        destroyed ||
+        genAtStart !== projectGeneration ||
+        opts.project.id !== projectIdAtStart
+      ) {
+        if (genAtStart === projectGeneration) {
+          pendingDates.delete(currentTask.id);
+          queuedDateUpdates.delete(currentTask.id);
+        }
+        return false;
+      }
+      if (!result.ok) {
+        pendingDates.delete(currentTask.id);
+        queuedDateUpdates.delete(currentTask.id);
+        if (result.status === 409 && result.code === "VERSION_CONFLICT") {
+          setNotice(opts.t("schedule.conflictReload"));
+          opts.onConflictReload?.();
+        } else if (result.messageKey === "error.invalidDateRange") {
+          setNotice(opts.t("schedule.invalidDateRange"));
+        } else {
+          setNotice(opts.t("schedule.updateError"));
+        }
+        render();
+        return false;
+      }
+      const queued = queuedDateUpdates.get(currentTask.id);
+      if (queued) {
+        queuedDateUpdates.delete(currentTask.id);
+        pendingDates.set(currentTask.id, { startOn: queued.startOn, dueOn: queued.dueOn });
+        opts.onTaskUpdated(result.task);
+        if (
+          destroyed ||
+          genAtStart !== projectGeneration ||
+          opts.project.id !== projectIdAtStart
+        ) {
+          return false;
+        }
+        if (queued.startOn === result.task.startOn && queued.dueOn === result.task.dueOn) {
+          pendingDates.delete(currentTask.id);
+          queued.onSuccess?.(result.task.startOn, result.task.dueOn);
+          render();
+          return true;
+        }
+        currentTask = result.task;
+        targetStartOn = queued.startOn;
+        targetDueOn = queued.dueOn;
+        targetOnSuccess = queued.onSuccess;
+        continue;
+      }
+      pendingDates.delete(currentTask.id);
+      opts.onTaskUpdated(result.task);
+      targetOnSuccess?.(result.task.startOn, result.task.dueOn);
+      return true;
     }
-    opts.onTaskUpdated(result.task);
   }
 
   function shiftTaskDates(
@@ -1916,23 +2009,75 @@ export function createScheduleView(
   }
 
   function renderCalendar(): void {
+    const MAX_MONTH_SPAN_LANES = 4;
+    const MAX_MONTH_DAY_CHIPS = 4;
     const todayIso = currentTodayIso();
     const tz = effectiveTimezone(opts.workspaceTimezone);
     toolbarEvents = new AbortController();
     toolbar.className = "prood-schedule-toolbar prood-list-toolbar";
+    const syncMonthFromAnchor = (): void => {
+      const anchorIso = dayNumberToIsoDate(calendarAnchorDay);
+      calendarYear = Number(anchorIso.slice(0, 4));
+      calendarMonth = Number(anchorIso.slice(5, 7));
+    };
+    if (calendarScale === "week") {
+      syncMonthFromAnchor();
+    }
     const monthStr = `${String(calendarYear).padStart(4, "0")}-${String(calendarMonth).padStart(2, "0")}`;
+
+    const anchorIso = dayNumberToIsoDate(calendarAnchorDay);
+    const anchorY = Number(anchorIso.slice(0, 4));
+    const anchorM = Number(anchorIso.slice(5, 7));
+    const anchorD = Number(anchorIso.slice(8, 10));
+    const weekGridStartDay = calendarAnchorDay - weekdayOfCivilDate(anchorY, anchorM, anchorD);
+    const weekStartIso = dayNumberToIsoDate(weekGridStartDay);
+    const weekEndIso = dayNumberToIsoDate(weekGridStartDay + 6);
+
+    const formatWeekHeading = (): string => {
+      try {
+        const startDate = new Date(`${weekStartIso}T00:00:00Z`);
+        const endDate = new Date(`${weekEndIso}T00:00:00Z`);
+        const fmt = new Intl.DateTimeFormat(opts.locale, {
+          year: "numeric",
+          month: "short",
+          day: "numeric",
+          timeZone: "UTC",
+        });
+        if (typeof fmt.formatRange === "function") {
+          return fmt.formatRange(startDate, endDate);
+        }
+        return `${fmt.format(startDate)} – ${fmt.format(endDate)}`;
+      } catch {
+        return `${weekStartIso} – ${weekEndIso}`;
+      }
+    };
+
+    const clearOverflow = (): void => {
+      expandedOverflowWeeks.clear();
+      expandedOverflowDays.clear();
+    };
 
     toolbar.replaceChildren();
     const navGroup = el("div", "prood-schedule-toolbar-group");
-    const prevBtn = el("button", "prood-list-tool prood-schedule-nav-btn", opts.t("calendar.prevMonth"));
+    const prevBtn = el(
+      "button",
+      "prood-list-tool prood-schedule-nav-btn",
+      opts.t(calendarScale === "week" ? "calendar.prevWeek" : "calendar.prevMonth"),
+    );
     prevBtn.type = "button";
     prevBtn.setAttribute("data-calendar-nav", "prev");
     prevBtn.addEventListener("click", () => {
-      if (calendarMonth === 1) {
+      clearOverflow();
+      if (calendarScale === "week") {
+        calendarAnchorDay -= 7;
+        syncMonthFromAnchor();
+      } else if (calendarMonth === 1) {
         calendarYear -= 1;
         calendarMonth = 12;
+        calendarAnchorDay = isoDateToDayNumber(`${String(calendarYear).padStart(4, "0")}-${String(calendarMonth).padStart(2, "0")}-01`);
       } else {
         calendarMonth -= 1;
+        calendarAnchorDay = isoDateToDayNumber(`${String(calendarYear).padStart(4, "0")}-${String(calendarMonth).padStart(2, "0")}-01`);
       }
       render();
     });
@@ -1940,34 +2085,82 @@ export function createScheduleView(
     const heading = el(
       "strong",
       "prood-calendar-heading",
-      formatMonthHeading(calendarYear, calendarMonth, opts.locale),
+      calendarScale === "week"
+        ? formatWeekHeading()
+        : formatMonthHeading(calendarYear, calendarMonth, opts.locale),
     );
     heading.setAttribute("data-calendar-month", monthStr);
+    if (calendarScale === "week") {
+      heading.setAttribute("data-calendar-week-range", `${weekStartIso}/${weekEndIso}`);
+    }
 
     const todayBtn = el("button", "prood-list-tool prood-schedule-nav-btn", opts.t("schedule.today"));
     todayBtn.type = "button";
     todayBtn.setAttribute("data-calendar-nav", "today");
     todayBtn.addEventListener("click", () => {
+      clearOverflow();
       const fresh = currentTodayIso();
       calendarYear = Number(fresh.slice(0, 4));
       calendarMonth = Number(fresh.slice(5, 7));
+      calendarAnchorDay = isoDateToDayNumber(fresh);
       render();
     });
 
-    const nextBtn = el("button", "prood-list-tool prood-schedule-nav-btn", opts.t("calendar.nextMonth"));
+    const nextBtn = el(
+      "button",
+      "prood-list-tool prood-schedule-nav-btn",
+      opts.t(calendarScale === "week" ? "calendar.nextWeek" : "calendar.nextMonth"),
+    );
     nextBtn.type = "button";
     nextBtn.setAttribute("data-calendar-nav", "next");
     nextBtn.addEventListener("click", () => {
-      if (calendarMonth === 12) {
+      clearOverflow();
+      if (calendarScale === "week") {
+        calendarAnchorDay += 7;
+        syncMonthFromAnchor();
+      } else if (calendarMonth === 12) {
         calendarYear += 1;
         calendarMonth = 1;
+        calendarAnchorDay = isoDateToDayNumber(`${String(calendarYear).padStart(4, "0")}-${String(calendarMonth).padStart(2, "0")}-01`);
       } else {
         calendarMonth += 1;
+        calendarAnchorDay = isoDateToDayNumber(`${String(calendarYear).padStart(4, "0")}-${String(calendarMonth).padStart(2, "0")}-01`);
       }
       render();
     });
 
-    navGroup.append(prevBtn, heading, todayBtn, nextBtn);
+    const scaleToggle = el("div", "prood-calendar-scale-toggle");
+    scaleToggle.setAttribute("role", "group");
+    scaleToggle.setAttribute("aria-label", opts.t("calendar.scaleLabel"));
+    for (const sc of ["month", "week"] as const) {
+      const btn = el(
+        "button",
+        undefined,
+        opts.t(sc === "month" ? "calendar.scaleMonth" : "calendar.scaleWeek"),
+      );
+      btn.type = "button";
+      btn.setAttribute("data-calendar-scale", sc);
+      btn.setAttribute("aria-pressed", String(calendarScale === sc));
+      btn.addEventListener("click", () => {
+        if (calendarScale === sc) return;
+        calendarScale = sc;
+        clearOverflow();
+        if (sc === "week") {
+          if (dayNumberToIsoDate(calendarAnchorDay).slice(0, 7) !== monthStr) {
+            const todayDay = isoDateToDayNumber(todayIso);
+            const todayMonthStr = todayIso.slice(0, 7);
+            calendarAnchorDay = todayMonthStr === monthStr ? todayDay : isoDateToDayNumber(`${monthStr}-01`);
+          }
+        } else {
+          syncMonthFromAnchor();
+        }
+        saveCalendarScale();
+        render();
+      });
+      scaleToggle.append(btn);
+    }
+
+    navGroup.append(prevBtn, heading, todayBtn, nextBtn, scaleToggle);
 
     const tzBadge = el("span", "prood-count prood-schedule-tz", `${tz} · ${todayIso}`);
     tzBadge.setAttribute("data-schedule-timezone", tz);
@@ -2024,20 +2217,25 @@ export function createScheduleView(
 
     bodyHost.replaceChildren();
     const gridWrap = el("div", "prood-calendar-wrap");
+    const gridScroll = el("div", "prood-calendar-scroll");
     const grid = el("div", "prood-calendar-grid");
-    grid.setAttribute("role", "grid");
+    grid.setAttribute("role", "region");
+    grid.setAttribute("aria-label", heading.textContent ?? opts.t("calendar.scaleLabel"));
+    grid.setAttribute("data-calendar-scale", calendarScale);
 
     const weekdaysRow = el("div", "prood-calendar-weekdays");
+    weekdaysRow.setAttribute("aria-hidden", "true");
     for (const wd of formatWeekdayLabels(opts.locale)) {
-      weekdaysRow.append(el("div", "prood-calendar-weekday", wd));
+      const wdEl = el("div", "prood-calendar-weekday", wd);
+      weekdaysRow.append(wdEl);
     }
     grid.append(weekdaysRow);
 
     const firstWeekday = weekdayOfCivilDate(calendarYear, calendarMonth, 1);
     const firstOfMonthDay = isoDateToDayNumber(`${monthStr}-01`);
-    const gridStartDay = firstOfMonthDay - firstWeekday;
     const totalDaysInMonth = daysInCivilMonth(calendarYear, calendarMonth);
-    const totalCells = firstWeekday + totalDaysInMonth > 35 ? 42 : 35;
+    const gridStartDay = calendarScale === "week" ? weekGridStartDay : firstOfMonthDay - firstWeekday;
+    const totalCells = calendarScale === "week" ? 7 : firstWeekday + totalDaysInMonth > 35 ? 42 : 35;
     const weekCount = totalCells / 7;
 
     type MultiDayEntry =
@@ -2067,10 +2265,16 @@ export function createScheduleView(
     }
     const tasksByDay = new Map<number, TaskDto[]>();
     const unscheduled: TaskDto[] = [];
-    for (const task of opts.tasks) {
+    for (const rawTask of opts.tasks) {
+      const pending = pendingDates.get(rawTask.id);
+      const task = pending ? { ...rawTask, startOn: pending.startOn, dueOn: pending.dueOn } : rawTask;
       let span: { startDay: number; endDay: number } | null;
       if (activeCustomDateDef) {
-        const rawDate = task.customFields?.[activeCustomDateDef.id];
+        const pendingCf = pendingCustomDates.get(rawTask.id);
+        const rawDate =
+          pendingCf && pendingCf.fieldId === activeCustomDateDef.id
+            ? pendingCf.value
+            : task.customFields?.[activeCustomDateDef.id];
         if (typeof rawDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
           const dn = isoDateToDayNumber(rawDate);
           span = { startDay: dn, endDay: dn };
@@ -2105,96 +2309,289 @@ export function createScheduleView(
       task: TaskDto,
       fieldId: CustomFieldId,
       iso: string,
-    ): Promise<void> => {
-      if (!opts.onUpdateTaskCustomField) return;
+    ): Promise<boolean> => {
+      if (!opts.canWrite || !opts.onUpdateTaskCustomField) return false;
+      const pendingCf = pendingCustomDates.get(task.id);
+      const currentVal =
+        pendingCf && pendingCf.fieldId === fieldId
+          ? pendingCf.value
+          : task.customFields?.[fieldId];
+      if (currentVal === iso) return false;
+      if (pendingCf) return false;
+      const genAtStart = projectGeneration;
+      const projectIdAtStart = opts.project.id;
+      pendingCustomDates.set(task.id, { fieldId, value: iso });
+      setNotice("");
+      render();
       try {
         const res = await opts.onUpdateTaskCustomField(task, fieldId, iso);
+        if (
+          destroyed ||
+          genAtStart !== projectGeneration ||
+          opts.project.id !== projectIdAtStart
+        ) {
+          return false;
+        }
         if (!res.ok) {
           setNotice(opts.t(res.messageKey ?? "error.generic"));
-        } else {
-          setNotice("");
+          return false;
         }
+        setNotice("");
+        announceCalendar(opts.t("calendar.movedNotice", { title: task.title, range: iso }));
+        return true;
       } catch {
-        setNotice(opts.t("error.generic"));
+        if (
+          !destroyed &&
+          genAtStart === projectGeneration &&
+          opts.project.id === projectIdAtStart
+        ) {
+          setNotice(opts.t("error.generic"));
+        }
+        return false;
+      } finally {
+        if (genAtStart === projectGeneration) {
+          pendingCustomDates.delete(task.id);
+        }
+        if (
+          !destroyed &&
+          genAtStart === projectGeneration &&
+          opts.project.id === projectIdAtStart
+        ) {
+          render();
+        }
       }
     };
 
-    let draggedTaskId: TaskPublicId | null = null;
-    let draggedSourceDay: number | null = null;
-
-    const handleDropOnDay = (ev: DragEvent, dayNum: number, iso: string): void => {
-      const droppedId =
-        (ev.dataTransfer?.getData("text/plain") as TaskPublicId | "") ||
-        draggedTaskId;
-      const rawDay = ev.dataTransfer?.getData("application/x-prood-calendar-day");
-      const parsedDay = rawDay ? Number(rawDay) : NaN;
-      const sourceDay =
-        draggedSourceDay !== null
-          ? draggedSourceDay
-          : Number.isFinite(parsedDay)
-            ? parsedDay
-            : null;
-      draggedTaskId = null;
-      draggedSourceDay = null;
-      if (!droppedId) return;
-      const task = opts.tasks.find((item) => item.id === droppedId);
-      if (!task) return;
-      if (activeCustomDateDef && opts.onUpdateTaskCustomField) {
-        void commitCustomDateUpdate(task, activeCustomDateDef.id, iso);
-        return;
+    const ensureCalendarDateVisible = (
+      taskId: TaskPublicId,
+      targetIso: string | null,
+      targetStartIso: string | null,
+      targetEndIso: string | null,
+    ): void => {
+      if (!targetIso || !/^\d{4}-\d{2}-\d{2}$/.test(targetIso)) return;
+      const targetDay = isoDateToDayNumber(targetIso);
+      if (targetDay < gridStartDay || targetDay >= gridStartDay + totalCells) {
+        calendarAnchorDay = targetDay;
+        calendarYear = Number(targetIso.slice(0, 4));
+        calendarMonth = Number(targetIso.slice(5, 7));
       }
-      const span = resolveTaskSpanDays(task);
-      if (!span) {
-        void commitScheduleUpdate(task, iso, iso);
-        return;
-      }
-      const delta = dayNum - (sourceDay ?? span.startDay);
-      if (delta === 0) return;
-      const shifted = shiftTaskDates(task, delta, "move");
-      if (shifted) {
-        void commitScheduleUpdate(task, shifted.startOn, shifted.dueOn);
+      if (calendarScale !== "month") return;
+      const isMulti = Boolean(targetStartIso && targetEndIso && targetEndIso > targetStartIso);
+      if (isMulti && targetStartIso && targetEndIso) {
+        const y = Number(targetIso.slice(0, 4));
+        const m = Number(targetIso.slice(5, 7));
+        const d = Number(targetIso.slice(8, 10));
+        const targetWeekStart = targetDay - weekdayOfCivilDate(y, m, d);
+        const projected = multiDayItems.filter((item) => item.id !== `tsk:${taskId}`);
+        projected.push({
+          id: `tsk:${taskId}`,
+          item: { kind: "task", task: opts.tasks.find((t) => t.id === taskId)! },
+          startDay: isoDateToDayNumber(targetStartIso),
+          endDay: isoDateToDayNumber(targetEndIso),
+        });
+        if (packCalendarWeekSpans(projected, targetWeekStart).length > MAX_MONTH_SPAN_LANES) {
+          expandedOverflowWeeks.add(targetWeekStart);
+        }
+      } else {
+        let singleCount = 1;
+        for (const rawTask of opts.tasks) {
+          if (rawTask.id === taskId) continue;
+          if (activeCustomDateDef) {
+            const pendingCf = pendingCustomDates.get(rawTask.id);
+            const val =
+              pendingCf && pendingCf.fieldId === activeCustomDateDef.id
+                ? pendingCf.value
+                : rawTask.customFields?.[activeCustomDateDef.id];
+            if (val === targetIso) singleCount += 1;
+          } else {
+            const pending = pendingDates.get(rawTask.id);
+            const t = pending ? { ...rawTask, startOn: pending.startOn, dueOn: pending.dueOn } : rawTask;
+            const sp = resolveTaskSpanDays(t);
+            if (sp && sp.startDay === sp.endDay && sp.startDay === targetDay) {
+              singleCount += 1;
+            }
+          }
+        }
+        if (!activeCustomDateDef) {
+          singleCount += linkedByDay.get(targetDay)?.length ?? 0;
+        }
+        if (singleCount > MAX_MONTH_DAY_CHIPS) {
+          expandedOverflowDays.add(targetIso);
+        }
       }
     };
 
-    const resolveDayOffset = (target: HTMLElement, clientX: number, spanCols: number): number => {
-      if (spanCols <= 1) return 0;
-      const rect = target.getBoundingClientRect();
-      if (!rect || rect.width <= 0) return 0;
-      const ratio = (clientX - rect.left) / rect.width;
-      return Math.max(0, Math.min(spanCols - 1, Math.floor(ratio * spanCols)));
+    const announceScheduleChange = (task: TaskDto, startOn: string | null, dueOn: string | null): void => {
+      const range =
+        startOn && dueOn && startOn !== dueOn
+          ? `${startOn} – ${dueOn}`
+          : (dueOn ?? startOn ?? "");
+      if (range) {
+        announceCalendar(opts.t("calendar.movedNotice", { title: task.title, range }));
+      }
+    };
+
+    const attachLinkedHover = (node: HTMLElement, taskId: TaskPublicId): void => {
+      const toggle = (active: boolean) => {
+        for (const segEl of grid.querySelectorAll<HTMLElement>(`[data-calendar-task="${escapeAttr(taskId)}"]`)) {
+          segEl.classList.toggle("is-linked-hover", active);
+        }
+      };
+      node.addEventListener("pointerenter", () => toggle(true));
+      node.addEventListener("pointerleave", () => toggle(false));
+      node.addEventListener("focus", () => toggle(true));
+      node.addEventListener("blur", () => toggle(false));
+    };
+
+    const attachPointerAction = (
+      sourceEl: HTMLButtonElement,
+      task: TaskDto,
+      resolveModeAndSource: (ev: PointerEvent) => { mode: "move" | "resize-start" | "resize-end" | "place"; sourceDay: number },
+    ): void => {
+      let suppressClick = false;
+      sourceEl.addEventListener("click", (ev) => {
+        if (suppressClick && ev.detail !== 0) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          suppressClick = false;
+          return;
+        }
+        suppressClick = false;
+        opts.onSelectTask(task.id);
+      });
+      if (!opts.canWrite) return;
+      sourceEl.classList.add("is-editable");
+      sourceEl.addEventListener("pointerdown", (ev: PointerEvent) => {
+        if (ev.button !== 0 || !ev.isPrimary) return;
+        suppressClick = false;
+        if (
+          ev.pointerType === "touch" ||
+          cancelTimelineDrag ||
+          pendingDates.has(task.id) ||
+          pendingCustomDates.has(task.id)
+        ) {
+          return;
+        }
+        const { mode, sourceDay } = resolveModeAndSource(ev);
+        const shiftMode = mode === "resize-start" ? "start" : mode === "resize-end" ? "end" : "move";
+        calendarDragActive = true;
+        const cancel = beginCalendarPointerDrag({
+          event: ev,
+          sourceEl,
+          grid,
+          mode,
+          sourceDay,
+          ...(mode !== "place" ? { taskId: task.id } : {}),
+          onPreviewRange: (hoverDay, delta) => {
+            if (activeCustomDateDef || mode === "place") {
+              return { startDay: hoverDay, endDay: hoverDay };
+            }
+            const shifted = shiftTaskDates(task, delta, shiftMode);
+            if (!shifted) return null;
+            const s = shifted.startOn ?? shifted.dueOn;
+            const e = shifted.dueOn ?? shifted.startOn;
+            if (!s || !e) return null;
+            return { startDay: isoDateToDayNumber(s), endDay: isoDateToDayNumber(e) };
+          },
+          onCommit: (_hoverDay, hoverIso, delta) => {
+            if (activeCustomDateDef && opts.onUpdateTaskCustomField) {
+              void commitCustomDateUpdate(task, activeCustomDateDef.id, hoverIso);
+              return;
+            }
+            if (mode === "place") {
+              void commitScheduleUpdate(task, hoverIso, hoverIso, (s, d) =>
+                announceScheduleChange(task, s, d),
+              );
+              return;
+            }
+            if (delta === 0) return;
+            const shifted = shiftTaskDates(task, delta, shiftMode);
+            if (!shifted) {
+              setNotice(opts.t("schedule.invalidDateRange"));
+              return;
+            }
+            void commitScheduleUpdate(task, shifted.startOn, shifted.dueOn, (s, d) =>
+              announceScheduleChange(task, s, d),
+            );
+          },
+          onDragCompleted: () => {
+            suppressClick = true;
+          },
+          onCleanup: () => {
+            calendarDragActive = false;
+            if (cancelTimelineDrag === cancel) {
+              cancelTimelineDrag = null;
+            }
+            if (deferredCalendarRender && !destroyed) {
+              deferredCalendarRender = false;
+              render();
+            }
+          },
+        });
+        cancelTimelineDrag = cancel;
+      });
     };
 
     const bindTaskKeydown = (chip: HTMLButtonElement, task: TaskDto, fallbackDay: number): void => {
       chip.addEventListener("keydown", (ev: KeyboardEvent) => {
         if (isImeComposingKey(ev)) return;
+        if (ev.metaKey || ev.ctrlKey) return;
+        if (ev.shiftKey && ev.altKey) return;
         if (!opts.canWrite) return;
-        if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") {
-          ev.preventDefault();
-          const delta = ev.key === "ArrowRight" ? 1 : -1;
-          if (activeCustomDateDef && opts.onUpdateTaskCustomField) {
-            const cur = task.customFields?.[activeCustomDateDef.id];
-            const baseDay =
-              typeof cur === "string" && /^\d{4}-\d{2}-\d{2}$/.test(cur)
-                ? isoDateToDayNumber(cur)
-                : fallbackDay;
-            void commitCustomDateUpdate(
-              task,
-              activeCustomDateDef.id,
-              dayNumberToIsoDate(baseDay + delta),
-            );
-            return;
-          }
-          const shifted = shiftTaskDates(task, delta, "move");
-          if (shifted) {
-            void commitScheduleUpdate(task, shifted.startOn, shifted.dueOn);
-          }
+        let delta = 0;
+        if (ev.key === "ArrowRight") delta = 1;
+        else if (ev.key === "ArrowLeft") delta = -1;
+        else if (ev.key === "ArrowDown") delta = 7;
+        else if (ev.key === "ArrowUp") delta = -7;
+        if (delta === 0) return;
+        ev.preventDefault();
+        if (activeCustomDateDef && opts.onUpdateTaskCustomField) {
+          const pendingCf = pendingCustomDates.get(task.id);
+          const cur =
+            pendingCf && pendingCf.fieldId === activeCustomDateDef.id
+              ? pendingCf.value
+              : task.customFields?.[activeCustomDateDef.id];
+          const baseDay =
+            typeof cur === "string" && /^\d{4}-\d{2}-\d{2}$/.test(cur)
+              ? isoDateToDayNumber(cur)
+              : fallbackDay;
+          const nextIso = dayNumberToIsoDate(baseDay + delta);
+          ensureCalendarDateVisible(task.id, nextIso, nextIso, nextIso);
+          void commitCustomDateUpdate(task, activeCustomDateDef.id, nextIso);
+          return;
+        }
+        const canResize = task.taskKind !== "milestone";
+        const mode: "move" | "start" | "end" =
+          canResize && ev.shiftKey && !ev.altKey
+            ? "end"
+            : canResize && ev.altKey && !ev.shiftKey
+              ? "start"
+              : "move";
+        const shifted = shiftTaskDates(task, delta, mode);
+        if (shifted) {
+          const followIso =
+            mode === "end"
+              ? (shifted.dueOn ?? shifted.startOn)
+              : (shifted.startOn ?? shifted.dueOn);
+          ensureCalendarDateVisible(task.id, followIso, shifted.startOn, shifted.dueOn);
+          void commitScheduleUpdate(task, shifted.startOn, shifted.dueOn, (s, d) =>
+            announceScheduleChange(task, s, d),
+          );
         }
       });
     };
 
     for (let w = 0; w < weekCount; w += 1) {
       const weekStartDay = gridStartDay + w * 7;
-      const lanes = packCalendarWeekSpans(multiDayItems, weekStartDay);
+      const allLanes = packCalendarWeekSpans(multiDayItems, weekStartDay);
+      const hasWeekOverflow = calendarScale === "month" && allLanes.length > MAX_MONTH_SPAN_LANES;
+      const weekExpanded = expandedOverflowWeeks.has(weekStartDay);
+      const weekOverflow = hasWeekOverflow && !weekExpanded;
+      const visibleLanes = weekOverflow ? allLanes.slice(0, MAX_MONTH_SPAN_LANES) : allLanes;
+      const hiddenSpanCount = allLanes
+        .slice(MAX_MONTH_SPAN_LANES)
+        .reduce((sum, lane) => sum + lane.length, 0);
+
       const weekEl = el("div", "prood-calendar-week");
       weekEl.setAttribute("data-calendar-week", String(w));
       const daysRow = el("div", "prood-calendar-week-days");
@@ -2202,12 +2599,14 @@ export function createScheduleView(
       for (let dIdx = 0; dIdx < 7; dIdx += 1) {
         const dayNum = weekStartDay + dIdx;
         const iso = dayNumberToIsoDate(dayNum);
-        const inCurrentMonth = iso.startsWith(monthStr);
+        const inCurrentMonth = calendarScale === "week" || iso.startsWith(monthStr);
         const isToday = iso === todayIso;
         const cell = el(
           "div",
           `prood-calendar-day${inCurrentMonth ? "" : " is-outside"}${isToday ? " is-today" : ""}`,
         );
+        cell.setAttribute("role", "group");
+        cell.setAttribute("aria-label", iso);
         cell.setAttribute("data-calendar-day", iso);
         if (isToday) cell.setAttribute("data-is-today", "true");
 
@@ -2225,33 +2624,18 @@ export function createScheduleView(
         }
         cell.append(dayHead);
 
-        if (lanes.length > 0) {
+        if (visibleLanes.length > 0) {
           const spacer = el("div", "prood-calendar-span-spacer");
           spacer.setAttribute("aria-hidden", "true");
-          for (let l = 0; l < lanes.length; l += 1) {
+          for (let l = 0; l < visibleLanes.length; l += 1) {
             spacer.append(el("div", "prood-calendar-span-slot"));
           }
           cell.append(spacer);
         }
 
-        if (opts.canWrite) {
-          cell.addEventListener("dragover", (ev) => {
-            ev.preventDefault();
-            cell.classList.add("is-drop-target");
-          });
-          cell.addEventListener("dragleave", (ev) => {
-            if (ev.relatedTarget instanceof Node && cell.contains(ev.relatedTarget)) return;
-            cell.classList.remove("is-drop-target");
-          });
-          cell.addEventListener("drop", (ev) => {
-            ev.preventDefault();
-            cell.classList.remove("is-drop-target");
-            handleDropOnDay(ev, dayNum, iso);
-          });
-        }
-
         const dayTasks = tasksByDay.get(dayNum) ?? [];
-        const list = el("div", "prood-calendar-day-tasks");
+        const dayLinks = linkedByDay.get(dayNum) ?? [];
+        const allSingleChips: HTMLElement[] = [];
         for (const task of dayTasks) {
           const isMilestone = task.taskKind === "milestone";
           const baseLabel = task.issueKey ? `${task.issueKey} ${task.title}` : task.title;
@@ -2266,24 +2650,43 @@ export function createScheduleView(
           chip.setAttribute("data-calendar-task", task.id);
           chip.setAttribute("data-task-kind", task.taskKind);
           chip.setAttribute("data-calendar-task-day", iso);
-          if (opts.canWrite) {
-            chip.draggable = true;
-            chip.addEventListener("dragstart", (ev) => {
-              draggedTaskId = task.id;
-              draggedSourceDay = dayNum;
-              ev.dataTransfer?.setData("text/plain", task.id);
-              ev.dataTransfer?.setData("application/x-prood-calendar-day", String(dayNum));
-            });
-          }
-          chip.addEventListener("click", () => opts.onSelectTask(task.id));
+          attachPointerAction(chip, task, () => ({ mode: "move", sourceDay: dayNum }));
           bindTaskKeydown(chip, task, dayNum);
-          list.append(chip);
+          allSingleChips.push(chip);
         }
-        for (const link of linkedByDay.get(dayNum) ?? []) {
+        for (const link of dayLinks) {
           const chip = linkedButton(link, "prood-calendar-chip");
           chip.dataset.calendarTask = link.taskId;
           chip.dataset.calendarTaskDay = iso;
+          allSingleChips.push(chip);
+        }
+
+        const list = el("div", "prood-calendar-day-tasks");
+        const hasDayOverflow = calendarScale === "month" && allSingleChips.length > MAX_MONTH_DAY_CHIPS;
+        const dayExpanded = expandedOverflowDays.has(iso);
+        const dayOverflow = hasDayOverflow && !dayExpanded;
+        const shownChips = dayOverflow ? allSingleChips.slice(0, MAX_MONTH_DAY_CHIPS) : allSingleChips;
+        for (const chip of shownChips) {
           list.append(chip);
+        }
+        if (hasDayOverflow) {
+          const moreBtn = el(
+            "button",
+            "prood-calendar-more-btn",
+            dayExpanded
+              ? opts.t("calendar.showLess")
+              : opts.t("calendar.moreCount", { count: allSingleChips.length - shownChips.length }),
+          );
+          moreBtn.type = "button";
+          moreBtn.setAttribute("data-calendar-day-more", iso);
+          moreBtn.setAttribute("aria-expanded", String(dayExpanded));
+          moreBtn.addEventListener("click", () => {
+            if (!expandedOverflowDays.delete(iso)) {
+              expandedOverflowDays.add(iso);
+            }
+            render();
+          });
+          list.append(moreBtn);
         }
         cell.append(list);
         daysRow.append(cell);
@@ -2291,9 +2694,9 @@ export function createScheduleView(
 
       weekEl.append(daysRow);
 
-      if (lanes.length > 0) {
+      if (visibleLanes.length > 0) {
         const spansLayer = el("div", "prood-calendar-week-spans");
-        for (const lane of lanes) {
+        for (const lane of visibleLanes) {
           const laneEl = el("div", "prood-calendar-span-lane");
           for (const seg of lane) {
             const segStartIso = dayNumberToIsoDate(seg.segStartDay);
@@ -2304,70 +2707,74 @@ export function createScheduleView(
               const isMilestone = task.taskKind === "milestone";
               const baseLabel = task.issueKey ? `${task.issueKey} ${task.title}` : task.title;
               const completed = opts.completion?.(task).completed ?? !!task.completedAt;
+              const fullSpan = resolveTaskSpanDays(task);
+              const fullRange = fullSpan
+                ? `${dayNumberToIsoDate(fullSpan.startDay)} – ${dayNumberToIsoDate(fullSpan.endDay)}`
+                : `${segStartIso} – ${segEndIso}`;
               bar = el(
                 "button",
                 `prood-calendar-chip prood-calendar-span-bar${isMilestone ? " is-milestone" : ""}${completed ? " is-completed" : ""}`,
                 isMilestone ? `◆ ${baseLabel}` : baseLabel,
               );
               bar.type = "button";
-              if (completed) {
-                bar.setAttribute("aria-label", opts.t("timeline.completed") + " · " + bar.textContent);
-              }
+              bar.setAttribute(
+                "aria-label",
+                `${completed ? opts.t("timeline.completed") + " · " : ""}${baseLabel} (${fullRange})`,
+              );
               bar.setAttribute("data-calendar-task", task.id);
               bar.setAttribute("data-task-kind", task.taskKind);
-              bar.addEventListener("click", () => opts.onSelectTask(task.id));
-              bindTaskKeydown(bar, task, seg.segStartDay);
-              if (opts.canWrite) {
-                bar.draggable = true;
-                bar.addEventListener("dragstart", (ev) => {
-                  const offset = resolveDayOffset(bar, ev.clientX, seg.colSpan);
-                  const srcDay = seg.segStartDay + offset;
-                  draggedTaskId = task.id;
-                  draggedSourceDay = srcDay;
-                  ev.dataTransfer?.setData("text/plain", task.id);
-                  ev.dataTransfer?.setData("application/x-prood-calendar-day", String(srcDay));
-                });
+              attachLinkedHover(bar, task.id);
+              if (opts.canWrite && !activeCustomDateDef && !isMilestone) {
+                if (!seg.continuesLeft) {
+                  const startHandle = el("span", "prood-calendar-resize-handle prood-calendar-resize-handle-start");
+                  startHandle.setAttribute("data-calendar-resize", "start");
+                  startHandle.setAttribute("aria-hidden", "true");
+                  bar.append(startHandle);
+                }
+                if (!seg.continuesRight) {
+                  const endHandle = el("span", "prood-calendar-resize-handle prood-calendar-resize-handle-end");
+                  endHandle.setAttribute("data-calendar-resize", "end");
+                  endHandle.setAttribute("aria-hidden", "true");
+                  bar.append(endHandle);
+                }
               }
+              attachPointerAction(bar, task, (ev) => {
+                const handle =
+                  ev.target instanceof Element
+                    ? ev.target.closest<HTMLElement>("[data-calendar-resize]")
+                    : null;
+                const resizeSide = handle?.getAttribute("data-calendar-resize");
+                if (resizeSide === "start" && fullSpan) {
+                  return { mode: "resize-start", sourceDay: fullSpan.startDay };
+                }
+                if (resizeSide === "end" && fullSpan) {
+                  return { mode: "resize-end", sourceDay: fullSpan.endDay };
+                }
+                const offset = resolveCalendarDayOffset(bar, ev.clientX, seg.colSpan);
+                return { mode: "move", sourceDay: seg.segStartDay + offset };
+              });
+              bindTaskKeydown(bar, task, seg.segStartDay);
             } else {
               bar = linkedButton(seg.item.link, "prood-calendar-chip prood-calendar-span-bar");
               bar.dataset.calendarTask = seg.item.link.taskId;
+              attachLinkedHover(bar, seg.item.link.taskId);
             }
             bar.setAttribute("data-calendar-task-day", segStartIso);
             bar.setAttribute("data-calendar-span-start", segStartIso);
             bar.setAttribute("data-calendar-span-end", segEndIso);
             bar.setAttribute("data-col-start", String(seg.colStart));
             bar.setAttribute("data-col-span", String(seg.colSpan));
-            if (seg.continuesLeft) bar.setAttribute("data-continues-left", "true");
-            if (seg.continuesRight) bar.setAttribute("data-continues-right", "true");
-            if (opts.canWrite) {
-              let highlightedCell: HTMLElement | null = null;
-              const clearHighlight = () => {
-                highlightedCell?.classList.remove("is-drop-target");
-                highlightedCell = null;
-              };
-              bar.addEventListener("dragover", (ev) => {
-                ev.preventDefault();
-                const offset = resolveDayOffset(bar, ev.clientX, seg.colSpan);
-                const hoverIso = dayNumberToIsoDate(seg.segStartDay + offset);
-                const targetCell = grid.querySelector<HTMLElement>(`[data-calendar-day="${hoverIso}"]`);
-                if (highlightedCell !== targetCell) {
-                  highlightedCell?.classList.remove("is-drop-target");
-                  highlightedCell = targetCell;
-                  highlightedCell?.classList.add("is-drop-target");
-                }
-              });
-              bar.addEventListener("dragleave", (ev) => {
-                if (ev.relatedTarget instanceof Node && bar.contains(ev.relatedTarget)) return;
-                clearHighlight();
-              });
-              bar.addEventListener("drop", (ev) => {
-                ev.preventDefault();
-                ev.stopPropagation();
-                clearHighlight();
-                const offset = resolveDayOffset(bar, ev.clientX, seg.colSpan);
-                const dropDay = seg.segStartDay + offset;
-                handleDropOnDay(ev, dropDay, dayNumberToIsoDate(dropDay));
-              });
+            if (seg.continuesLeft) {
+              bar.setAttribute("data-continues-left", "true");
+              const arrowLeft = el("span", "prood-calendar-cont-arrow prood-calendar-cont-arrow-left", "‹");
+              arrowLeft.setAttribute("aria-hidden", "true");
+              bar.prepend(arrowLeft);
+            }
+            if (seg.continuesRight) {
+              bar.setAttribute("data-continues-right", "true");
+              const arrowRight = el("span", "prood-calendar-cont-arrow prood-calendar-cont-arrow-right", "›");
+              arrowRight.setAttribute("aria-hidden", "true");
+              bar.append(arrowRight);
             }
             laneEl.append(bar);
           }
@@ -2376,10 +2783,33 @@ export function createScheduleView(
         weekEl.append(spansLayer);
       }
 
+      if (hasWeekOverflow) {
+        const moreWrap = el("div", "prood-calendar-week-more");
+        const moreBtn = el(
+          "button",
+          "prood-calendar-more-btn",
+          weekExpanded
+            ? opts.t("calendar.showLess")
+            : opts.t("calendar.moreCount", { count: hiddenSpanCount }),
+        );
+        moreBtn.type = "button";
+        moreBtn.setAttribute("data-calendar-week-more", String(weekStartDay));
+        moreBtn.setAttribute("aria-expanded", String(weekExpanded));
+        moreBtn.addEventListener("click", () => {
+          if (!expandedOverflowWeeks.delete(weekStartDay)) {
+            expandedOverflowWeeks.add(weekStartDay);
+          }
+          render();
+        });
+        moreWrap.append(moreBtn);
+        weekEl.append(moreWrap);
+      }
+
       grid.append(weekEl);
     }
 
-    gridWrap.append(grid);
+    gridScroll.append(grid);
+    gridWrap.append(gridScroll);
 
     if (unscheduled.length || undated.length) {
       const tray = el("div", "prood-calendar-unscheduled");
@@ -2405,7 +2835,8 @@ export function createScheduleView(
           task.issueKey ? `${task.issueKey} ${task.title}` : task.title,
         );
         btn.type = "button";
-        btn.addEventListener("click", () => opts.onSelectTask(task.id));
+        btn.setAttribute("data-calendar-unscheduled-task", task.id);
+        attachPointerAction(btn, task, () => ({ mode: "place", sourceDay: calendarAnchorDay }));
         row.append(btn);
         if (opts.canWrite) {
           const sched = el("button", "prood-btn", opts.t("timeline.scheduleToday"));
@@ -2416,7 +2847,9 @@ export function createScheduleView(
               void commitCustomDateUpdate(task, activeCustomDateDef.id, todayIso);
               return;
             }
-            void commitScheduleUpdate(task, todayIso, todayIso);
+            void commitScheduleUpdate(task, todayIso, todayIso, (s, d) =>
+              announceScheduleChange(task, s, d),
+            );
           });
           row.append(sched);
         }
@@ -2476,6 +2909,11 @@ export function createScheduleView(
       "data-timeline-today",
       "data-timeline-critical-toggle",
       "data-calendar-nav",
+      "data-calendar-scale",
+      "data-calendar-add",
+      "data-calendar-week-more",
+      "data-calendar-day-more",
+      "data-calendar-unscheduled-task",
       "data-calendar-tool",
       "data-calendar-clear",
       "data-shortcuts-trigger",
@@ -2507,6 +2945,7 @@ export function createScheduleView(
 
   function render(): void {
     if (destroyed) return;
+    deferredCalendarRender = false;
     cancelTimelineDrag?.();
     const savedFocus = captureFocus();
     toolbarEvents?.abort();
@@ -2538,7 +2977,8 @@ export function createScheduleView(
     update(next: ScheduleViewOptions): void {
       const projectChanged = next.project.id !== opts.project.id;
       const tzChanged = next.workspaceTimezone !== opts.workspaceTimezone;
-      if (projectChanged || next.mode !== opts.mode || next.canWrite !== opts.canWrite) {
+      const mustCancelDrag = projectChanged || next.mode !== opts.mode || next.canWrite !== opts.canWrite;
+      if (mustCancelDrag) {
         directActions.reset();
         setNotice("");
       }
@@ -2566,12 +3006,17 @@ export function createScheduleView(
         const fresh = currentTodayIso();
         calendarYear = Number(fresh.slice(0, 4));
         calendarMonth = Number(fresh.slice(5, 7));
+        calendarAnchorDay = isoDateToDayNumber(fresh);
       }
       if (projectChanged) {
         projectGeneration += 1;
+        expandedOverflowWeeks.clear();
+        expandedOverflowDays.clear();
         lastWidth = 0;
         zoomAnchor = null;
         pendingDates.clear();
+        queuedDateUpdates.clear();
+        pendingCustomDates.clear();
         pendingLinks.clear();
         pendingMove = null;
         collapsedSections.clear();
@@ -2585,7 +3030,11 @@ export function createScheduleView(
         ensureWindowCoversTasks();
         savedScrollLeft = null;
       }
-      render();
+      if (calendarDragActive && !mustCancelDrag) {
+        deferredCalendarRender = true;
+      } else {
+        render();
+      }
     },
     handleRealtimeEvent(): void {
       if (!destroyed) {
@@ -2595,6 +3044,7 @@ export function createScheduleView(
     destroy(): void {
       directActions.reset();
       composer.close();
+      deferredCalendarRender = false;
       cancelTimelineDrag?.();
       toolbarEvents?.abort();
       sizeObserver?.disconnect();
