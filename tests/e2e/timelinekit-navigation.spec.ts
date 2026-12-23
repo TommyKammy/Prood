@@ -6,6 +6,7 @@ import {
 } from "./helpers.js";
 
 if (process.env.PROOD_TIMELINE_CHROME === "1") test.use({ channel: "chrome" });
+test.describe.configure({ mode: "parallel" });
 
 async function setup(server: E2EServer) {
   const jar = await bootstrapAdmin(server);

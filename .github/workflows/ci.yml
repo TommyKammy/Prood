@@ -65,13 +65,13 @@ jobs:
       - run: pnpm test:db:sqlite
 
   e2e-sqlite:
-    name: e2e sqlite (real browser, ${{ matrix.shard }}/2)
+    name: e2e sqlite (real browser, ${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -93,8 +93,8 @@ jobs:
       - name: Install Playwright Chromium
         if: steps.pw-cache.outputs.cache-hit != 'true'
         run: pnpm exec playwright install chromium
-      - name: Run SQLite E2E shard ${{ matrix.shard }}/2
-        run: pnpm exec playwright test --shard=${{ matrix.shard }}/2 --workers=2
+      - name: Run SQLite E2E shard ${{ matrix.shard }}/3
+        run: pnpm exec playwright test --shard=${{ matrix.shard }}/3 --workers=2
         env:
           PROOD_TEST_DB: sqlite
       - name: Upload Playwright failure artifacts
@@ -130,14 +130,14 @@ jobs:
           retention-days: 3
 
   e2e-postgres:
-    name: e2e postgres ${{ matrix.pg_version }} (real browser, ${{ matrix.shard }}/3)
+    name: e2e postgres ${{ matrix.pg_version }} (real browser, ${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         pg_version: ${{ fromJSON(github.event_name == 'pull_request' && '["18"]' || '["16", "18"]') }}
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     services:
       postgres:
         image: postgres:${{ matrix.pg_version }}-alpine
@@ -175,8 +175,8 @@ jobs:
       - name: Install Playwright Chromium
         if: steps.pw-cache.outputs.cache-hit != 'true'
         run: pnpm exec playwright install chromium
-      - name: Run PostgreSQL E2E shard ${{ matrix.shard }}/3
-        run: pnpm exec playwright test --shard=${{ matrix.shard }}/3 --workers=2
+      - name: Run PostgreSQL E2E shard ${{ matrix.shard }}/4
+        run: pnpm exec playwright test --shard=${{ matrix.shard }}/4 --workers=2
         env:
           PROOD_TEST_DB: postgres
           DATABASE_URL: postgres://prood:prood@127.0.0.1:5432/prood_test
