@@ -70,6 +70,7 @@ export interface ProjectMessagesViewController {
     messageId: ProjectMessageId,
     opts?: { syncUrl?: boolean },
   ) => void;
+  getSelectedMessageId: () => ProjectMessageId | null;
   refresh: () => void;
   destroy: () => void;
 }
@@ -175,7 +176,15 @@ export function renderProjectMessagesView(
     assigneeId: UserId | "";
     dueOn: string;
   } | null = null;
-  let convertBusy = false;
+  const busyConvertKeys = new Set<string>();
+  const convertKey = (msgId: ProjectMessageId, replyId?: ProjectMessageReplyId): string =>
+    replyId ? `${msgId}:${replyId}` : msgId;
+  const isCurrentConvertBusy = (): boolean =>
+    Boolean(
+      selectedId &&
+        convertTarget &&
+        busyConvertKeys.has(convertKey(selectedId, convertTarget.replyId)),
+    );
 
   const replyDrafts = new Map<string, { body: string; preview: boolean }>();
   const busyReplyMessageIds = new Set<ProjectMessageId>();
@@ -226,7 +235,7 @@ export function renderProjectMessagesView(
     (selectedId !== null && busyReplyMessageIds.has(selectedId)) ||
     (selectedId !== null && busyEditMessageIds.has(selectedId)) ||
     busyEditReplyIds.size > 0 ||
-    convertBusy ||
+    isCurrentConvertBusy() ||
     confirmDeleteMsg ||
     confirmDeleteReplyId !== null;
 
@@ -755,6 +764,7 @@ export function renderProjectMessagesView(
   const renderConvertForm = (): HTMLElement | null => {
     if (!convertTarget || !canWrite()) return null;
     const target = convertTarget;
+    const convertBusy = isCurrentConvertBusy();
     const sections = options.getSections?.() ?? [];
 
     const titleInput = el("input", {
@@ -769,7 +779,7 @@ export function renderProjectMessagesView(
       },
     }) as HTMLInputElement;
     titleInput.addEventListener("input", () => {
-      if (convertBusy) return;
+      if (isCurrentConvertBusy()) return;
       if (convertTarget) convertTarget.title = titleInput.value;
     });
 
@@ -793,7 +803,7 @@ export function renderProjectMessagesView(
       sectionSelect.append(opt);
     }
     sectionSelect.addEventListener("change", () => {
-      if (convertBusy) return;
+      if (isCurrentConvertBusy()) return;
       if (convertTarget) convertTarget.sectionId = sectionSelect.value as SectionId | "";
     });
 
@@ -817,7 +827,7 @@ export function renderProjectMessagesView(
       assigneeSelect.append(opt);
     }
     assigneeSelect.addEventListener("change", () => {
-      if (convertBusy) return;
+      if (isCurrentConvertBusy()) return;
       if (convertTarget) convertTarget.assigneeId = assigneeSelect.value as UserId | "";
     });
 
@@ -832,7 +842,7 @@ export function renderProjectMessagesView(
       },
     }) as HTMLInputElement;
     dueInput.addEventListener("input", () => {
-      if (convertBusy) return;
+      if (isCurrentConvertBusy()) return;
       if (convertTarget) convertTarget.dueOn = dueInput.value;
     });
 
@@ -2044,11 +2054,13 @@ export function renderProjectMessagesView(
   };
 
   const submitConvertToTask = async (): Promise<void> => {
-    if (!canWrite() || !convertTarget || !selectedId || convertBusy) return;
+    if (!canWrite() || !convertTarget || !selectedId) return;
     const projId = project.id;
     const messageId = selectedId;
     const target = convertTarget;
-    convertBusy = true;
+    const key = convertKey(messageId, target.replyId);
+    if (busyConvertKeys.has(key)) return;
+    busyConvertKeys.add(key);
     actionError = "";
     renderFeedback();
     renderDetail();
@@ -2087,7 +2099,7 @@ export function renderProjectMessagesView(
       renderList();
       renderDetail();
     } finally {
-      convertBusy = false;
+      busyConvertKeys.delete(key);
       if (!destroyed && project.id === projId && selectedId === messageId) {
         renderDetail();
         flushPendingSilentRefresh();
@@ -2181,6 +2193,9 @@ export function renderProjectMessagesView(
     openMessage(messageId, opts) {
       if (destroyed) return;
       void selectMessage(messageId, opts);
+    },
+    getSelectedMessageId() {
+      return selectedId;
     },
     refresh() {
       if (destroyed) return;

@@ -800,4 +800,86 @@ describe("Phase 30 PR-B: domain validators & project-messages-view", () => {
 
     view.destroy();
   });
+
+  it("Codex P2 #6: scopes conversion busy state per target so another message conversion form stays enabled", async () => {
+    const i18n = createI18n({ locale: "en" });
+    const msg1 = makeMessage({ id: MSG_1, title: "First", body: "Body 1", replyCount: 0 });
+    const msg2 = makeMessage({ id: MSG_2, title: "Second", body: "Body 2", replyCount: 0 });
+    let resolveConv1!: (r: Response) => void;
+
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url.includes("/members")) {
+        return new Response(JSON.stringify({ members: [] }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (method === "GET" && url.endsWith(`/messages/${MSG_1}`)) {
+        return new Response(JSON.stringify({ contractVersion: 1, message: msg1, replies: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (method === "GET" && url.endsWith(`/messages/${MSG_2}`)) {
+        return new Response(JSON.stringify({ contractVersion: 1, message: msg2, replies: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (method === "GET" && url.includes("/messages")) {
+        return new Response(JSON.stringify({ contractVersion: 1, items: [msg1, msg2], nextCursor: null }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (method === "POST" && url.endsWith(`/messages/${MSG_1}/convert-to-task`)) {
+        return new Promise<Response>((resolve) => {
+          resolveConv1 = resolve;
+        });
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+
+    const view = renderProjectMessagesView({
+      i18n,
+      workspaceId: WS,
+      project: makeProject("admin"),
+      onOpenTask: () => {},
+    });
+    document.body.append(view.element);
+
+    await vi.waitFor(() =>
+      expect(view.element.querySelector(`[data-message-convert="${MSG_1}"]`)).not.toBeNull(),
+    );
+    expect(view.getSelectedMessageId()).toBe(MSG_1);
+
+    // Start converting MSG_1 -> its form is disabled
+    view.element.querySelector<HTMLButtonElement>(`[data-message-convert="${MSG_1}"]`)!.click();
+    view.element.querySelector<HTMLFormElement>("[data-message-convert-form]")!.dispatchEvent(
+      new Event("submit", { cancelable: true }),
+    );
+    expect(view.element.querySelector<HTMLButtonElement>("[data-message-convert-submit]")?.disabled).toBe(true);
+
+    // Switch to MSG_2 while MSG_1 conversion is pending -> MSG_2 conversion form stays enabled
+    view.element.querySelector<HTMLButtonElement>(`[data-message-row="${MSG_2}"]`)!.click();
+    await vi.waitFor(() =>
+      expect(view.element.querySelector(`[data-message-convert="${MSG_2}"]`)).not.toBeNull(),
+    );
+    view.element.querySelector<HTMLButtonElement>(`[data-message-convert="${MSG_2}"]`)!.click();
+    expect(view.element.querySelector<HTMLInputElement>("[data-message-convert-title]")?.disabled).toBe(false);
+    expect(view.element.querySelector<HTMLButtonElement>("[data-message-convert-submit]")?.disabled).toBe(false);
+
+    resolveConv1(
+      new Response(
+        JSON.stringify({
+          contractVersion: 1,
+          task: { id: TSK_1, title: "First" },
+          message: { ...msg1, convertedTask: { id: TSK_1, issueKey: "LCH-1", title: "First", deleted: false } },
+        }),
+        { status: 201, headers: { "content-type": "application/json" } },
+      ),
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    expect(view.element.querySelector<HTMLButtonElement>("[data-message-convert-submit]")?.disabled).toBe(false);
+    view.destroy();
+  });
 });

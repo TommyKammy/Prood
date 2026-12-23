@@ -133,6 +133,7 @@ export class ProjectViewsHost {
   messagesCtrl: ProjectMessagesViewController | null = null;
   filesCtrl: ProjectFilesViewController | null = null;
   private pendingMessageId: ProjectMessageId | null = null;
+  private pendingMessageSyncUrl = false;
   private renderTaskListFn: typeof renderTaskListView | null = null;
   private resetTaskListStateFn: (() => void) | null = null;
   private renderBoardFn: typeof renderBoardView | null = null;
@@ -381,8 +382,9 @@ export class ProjectViewsHost {
     return this.overviewCtrl.element;
   }
 
-  setPendingMessageId(messageId: ProjectMessageId | null): void {
+  setPendingMessageId(messageId: ProjectMessageId | null, syncUrl = false): void {
     this.pendingMessageId = messageId;
+    this.pendingMessageSyncUrl = messageId ? syncUrl : false;
   }
 
   ensureMessagesView(): Promise<void> {
@@ -393,18 +395,26 @@ export class ProjectViewsHost {
       const wsId = d.getActiveWorkspaceId();
       if (wsId && proj) {
         this.messagesCtrl.setContext({ workspaceId: wsId, project: proj });
-        const initialParam =
-          typeof window !== "undefined"
-            ? new URLSearchParams(window.location.search).get("message")
-            : null;
-        const targetId =
-          this.pendingMessageId ??
-          (initialParam && isValidEntityId("msg", initialParam)
-            ? (initialParam as ProjectMessageId)
-            : null);
-        if (targetId) {
+        if (this.pendingMessageId) {
+          const targetId = this.pendingMessageId;
+          const syncUrl = this.pendingMessageSyncUrl;
           this.pendingMessageId = null;
-          this.messagesCtrl.openMessage(targetId, { syncUrl: false });
+          this.pendingMessageSyncUrl = false;
+          this.messagesCtrl.openMessage(targetId, { syncUrl });
+        } else {
+          const initialParam =
+            typeof window !== "undefined"
+              ? new URLSearchParams(window.location.search).get("message")
+              : null;
+          if (
+            initialParam &&
+            isValidEntityId("msg", initialParam) &&
+            this.messagesCtrl.getSelectedMessageId() !== initialParam
+          ) {
+            this.messagesCtrl.openMessage(initialParam as ProjectMessageId, {
+              syncUrl: false,
+            });
+          }
         }
       }
       return Promise.resolve();
@@ -456,18 +466,22 @@ export class ProjectViewsHost {
           }
         },
       });
-      const initialParam =
-        typeof window !== "undefined"
-          ? new URLSearchParams(window.location.search).get("message")
-          : null;
-      const targetMessageId =
-        this.pendingMessageId ??
-        (initialParam && isValidEntityId("msg", initialParam)
-          ? (initialParam as ProjectMessageId)
-          : null);
-      this.pendingMessageId = null;
-      if (targetMessageId) {
-        this.messagesCtrl.openMessage(targetMessageId, { syncUrl: false });
+      if (this.pendingMessageId) {
+        const targetMessageId = this.pendingMessageId;
+        const syncUrl = this.pendingMessageSyncUrl;
+        this.pendingMessageId = null;
+        this.pendingMessageSyncUrl = false;
+        this.messagesCtrl.openMessage(targetMessageId, { syncUrl });
+      } else {
+        const initialParam =
+          typeof window !== "undefined"
+            ? new URLSearchParams(window.location.search).get("message")
+            : null;
+        if (initialParam && isValidEntityId("msg", initialParam)) {
+          this.messagesCtrl.openMessage(initialParam as ProjectMessageId, {
+            syncUrl: false,
+          });
+        }
       }
     });
   }
@@ -485,8 +499,10 @@ export class ProjectViewsHost {
     this.messagesCtrl.setI18n(d.host.i18n);
     if (this.pendingMessageId) {
       const targetId = this.pendingMessageId;
+      const syncUrl = this.pendingMessageSyncUrl;
       this.pendingMessageId = null;
-      this.messagesCtrl.openMessage(targetId);
+      this.pendingMessageSyncUrl = false;
+      this.messagesCtrl.openMessage(targetId, { syncUrl });
     }
     return this.messagesCtrl.element;
   }
@@ -531,6 +547,7 @@ export class ProjectViewsHost {
     }
 
     this.pendingMessageId = messageId;
+    this.pendingMessageSyncUrl = true;
     if (d.getActiveView() !== "messages") {
       d.switchView("messages", undefined, false);
       navToken = d.guard.capture("messageNavigation", "workspace");
@@ -549,8 +566,10 @@ export class ProjectViewsHost {
     }
     if (this.messagesCtrl && this.pendingMessageId) {
       const targetId = this.pendingMessageId;
+      const syncUrl = this.pendingMessageSyncUrl;
       this.pendingMessageId = null;
-      this.messagesCtrl.openMessage(targetId);
+      this.pendingMessageSyncUrl = false;
+      this.messagesCtrl.openMessage(targetId, { syncUrl });
     }
     d.render();
     return true;
@@ -1112,6 +1131,7 @@ export class ProjectViewsHost {
     this.messagesCtrl?.destroy();
     this.messagesCtrl = null;
     this.pendingMessageId = null;
+    this.pendingMessageSyncUrl = false;
     this.filesCtrl?.destroy();
     this.filesCtrl = null;
   }
