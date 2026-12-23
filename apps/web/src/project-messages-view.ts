@@ -178,7 +178,7 @@ export function renderProjectMessagesView(
   let convertBusy = false;
 
   const replyDrafts = new Map<string, { body: string; preview: boolean }>();
-  let replyBusy = false;
+  const busyReplyMessageIds = new Set<ProjectMessageId>();
   let replyFocused = false;
   let replyComposing = false;
   let pendingSilentRefresh = false;
@@ -221,7 +221,7 @@ export function renderProjectMessagesView(
     convertTarget !== null ||
     replyFocused ||
     replyComposing ||
-    replyBusy ||
+    (selectedId !== null && busyReplyMessageIds.has(selectedId)) ||
     convertBusy ||
     confirmDeleteMsg ||
     confirmDeleteReplyId !== null;
@@ -1376,10 +1376,11 @@ export function renderProjectMessagesView(
 
     if (writable) {
       const draft = getReplyDraft(msg.id);
+      const isReplyBusy = busyReplyMessageIds.has(msg.id);
       const replyTextarea = el("textarea", {
         cls: "prood-textarea prood-messages-textarea",
         val: draft.body,
-        disabled: replyBusy,
+        disabled: isReplyBusy,
         attrs: {
           rows: "3",
           placeholder: t("messages.replyPlaceholder"),
@@ -1388,7 +1389,7 @@ export function renderProjectMessagesView(
         },
       }) as HTMLTextAreaElement;
       replyTextarea.addEventListener("input", () => {
-        if (replyBusy) return;
+        if (busyReplyMessageIds.has(msg.id)) return;
         setReplyDraft(msg.id, { body: replyTextarea.value });
       });
       replyTextarea.addEventListener("focus", () => {
@@ -1417,7 +1418,7 @@ export function renderProjectMessagesView(
         t,
         enableImageUpload: false,
         dataPrefix: "msg-reply-md",
-        disabled: () => replyBusy,
+        disabled: () => busyReplyMessageIds.has(msg.id),
         preview: {
           isPreview: () => getReplyDraft(msg.id).preview,
           onToggle: () => {
@@ -1438,7 +1439,7 @@ export function renderProjectMessagesView(
           host: replyMentionHost,
           t,
           getMembers: () => members,
-          isDisabled: () => replyBusy || getReplyDraft(msg.id).preview,
+          isDisabled: () => busyReplyMessageIds.has(msg.id) || getReplyDraft(msg.id).preview,
         }),
       );
       repliesSection.append(
@@ -1461,8 +1462,8 @@ export function renderProjectMessagesView(
             el("button", {
               type: "submit",
               cls: "prood-btn-primary prood-btn-compact",
-              disabled: replyBusy,
-              text: t(replyBusy ? "messages.replying" : "messages.replySubmit"),
+              disabled: isReplyBusy,
+              text: t(isReplyBusy ? "messages.replying" : "messages.replySubmit"),
               attrs: { "data-message-reply-submit": "true" },
             }),
           ),
@@ -1784,7 +1785,7 @@ export function renderProjectMessagesView(
   };
 
   const submitReply = async (messageId: ProjectMessageId): Promise<void> => {
-    if (!canWrite() || replyBusy) return;
+    if (!canWrite() || busyReplyMessageIds.has(messageId)) return;
     const draft = getReplyDraft(messageId);
     if (!draft.body.trim()) {
       actionError = t("messages.validationRequired");
@@ -1792,7 +1793,7 @@ export function renderProjectMessagesView(
       return;
     }
     const projId = project.id;
-    replyBusy = true;
+    busyReplyMessageIds.add(messageId);
     actionError = "";
     renderFeedback();
     renderDetail();
@@ -1829,7 +1830,7 @@ export function renderProjectMessagesView(
       renderList();
       renderDetail();
     } finally {
-      replyBusy = false;
+      busyReplyMessageIds.delete(messageId);
       if (!destroyed && project.id === projId && selectedId === messageId) {
         renderDetail();
         flushPendingSilentRefresh();

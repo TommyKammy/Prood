@@ -497,6 +497,7 @@ export class ShellWorkspaceRuntime {
       host: this.host,
       guard: this.guard,
       lazyLoader: this.lazyLoader,
+      navigation: this.navigation,
       completionFeedback: this.completionFeedback,
       data: this.data,
       tabs: this.tabs,
@@ -1055,6 +1056,7 @@ export class ShellWorkspaceRuntime {
   private beginNavigationTransition(): void {
     this.guard.bumpOp("noteNavigation");
     this.guard.bumpOp("routeNavigation");
+    this.guard.bumpOp("messageNavigation");
   }
 
   render(): void {

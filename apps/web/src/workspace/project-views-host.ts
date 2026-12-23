@@ -42,6 +42,7 @@ import type {
 import type { renderDashboardView } from "../dashboard-view.js";
 import type { renderTimelineView } from "../timeline-view.js";
 import type { WorkspaceGenerationGuard } from "./generation-guard.js";
+import type { WorkspaceNavigation } from "./navigation.js";
 import type { ProjectDataController } from "./project-data-controller.js";
 import type { ProjectLifecycleController } from "./project-lifecycle-controller.js";
 import {
@@ -63,6 +64,7 @@ export interface ProjectViewsHostDeps {
   host: ProodShellElement;
   guard: WorkspaceGenerationGuard;
   lazyLoader: LazyModuleLoader;
+  navigation: WorkspaceNavigation;
   completionFeedback: CompletionFeedback;
   data: ProjectDataController;
   tabs: ViewTabsController;
@@ -444,7 +446,10 @@ export class ProjectViewsHost {
           const nextHref = `${url.pathname}${url.search}`;
           const currentHref = `${window.location.pathname}${window.location.search}`;
           if (nextHref === currentHref) return;
-          if (opts?.push) {
+          const root = d.host.ensureMountNodes?.();
+          if (root) {
+            d.navigation.sync(root, nextHref, Boolean(opts?.push));
+          } else if (opts?.push) {
             window.history.pushState(window.history.state, "", nextHref);
           } else {
             window.history.replaceState(window.history.state, "", nextHref);

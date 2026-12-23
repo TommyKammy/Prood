@@ -876,8 +876,16 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
     const aliceConv = (await (await req(h.app, `/api/v1/projects/${replayPrjId}/messages/${replayMsg.id}/convert-to-task`, {
       method: "POST",
       jar: alice.jar,
-      json: { title: "Initial title", idempotencyKey: aliceIdemKey },
+      json: { idempotencyKey: aliceIdemKey },
     })).json()) as ConvertProjectMessageToTaskResponse;
+
+    // Edit source message title -> retrying identical request with omitted title still replays 201
+    const editSourceRes = await req(h.app, `/api/v1/projects/${replayPrjId}/messages/${replayMsg.id}`, {
+      method: "PATCH",
+      jar: alice.jar,
+      json: { expectedVersion: aliceConv.message!.version, title: "Source Message Renamed" },
+    });
+    expect(editSourceRes.status).toBe(200);
 
     // Edit task title -> replay returns live updated title
     const patchTaskRes = await req(h.app, `/api/v1/tasks/${aliceConv.task.id}`, {
@@ -891,7 +899,7 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
     const replayLiveRes = await req(h.app, `/api/v1/projects/${replayPrjId}/messages/${replayMsg.id}/convert-to-task`, {
       method: "POST",
       jar: alice.jar,
-      json: { title: "Initial title", idempotencyKey: aliceIdemKey },
+      json: { idempotencyKey: aliceIdemKey },
     });
     expect(replayLiveRes.status).toBe(201);
     expect(((await replayLiveRes.json()) as ConvertProjectMessageToTaskResponse).task.title).toBe(
@@ -910,7 +918,7 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
       (await req(h.app, `/api/v1/projects/${replayPrjId}/messages/${replayMsg.id}/convert-to-task`, {
         method: "POST",
         jar: alice.jar,
-        json: { title: "Initial title", idempotencyKey: aliceIdemKey },
+        json: { idempotencyKey: aliceIdemKey },
       })).status,
     ).toBe(404);
 

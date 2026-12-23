@@ -1931,21 +1931,19 @@ export function createProjectMessagesUseCases(
               }
             }
 
-            const fallbackTitle = reply
-              ? makeSnippet(reply.body) || message.title
-              : message.title;
-            const rawTitle =
+            // Fingerprint only the normalized optional title from the request so source edits
+            // after conversion do not cause identical retries to fail with IDEMPOTENCY_CONFLICT.
+            const requestedTitle =
               typeof input.title === "string" && input.title.trim().length > 0
-                ? input.title.trim()
-                : fallbackTitle;
-            const trimmedTitle = rawTitle.slice(0, 200);
+                ? input.title.trim().slice(0, 200)
+                : null;
             const requestFingerprint =
               idempotencyKey !== null
                 ? canonicalizeIdempotencyPayload({
                     projectId: access.project.id,
                     messageId: message.id,
                     replyId: reply?.id ?? null,
-                    title: trimmedTitle,
+                    title: requestedTitle,
                     sectionId: (sectionIdRaw as string | null | undefined) ?? null,
                     assigneeId: (assigneeIdRaw as string | null | undefined) ?? null,
                     dueOn: (dueOnRaw as string | null | undefined) ?? null,
@@ -2094,6 +2092,10 @@ export function createProjectMessagesUseCases(
               }
             }
 
+            const fallbackTitle = reply
+              ? makeSnippet(reply.body) || message.title
+              : message.title;
+            const trimmedTitle = (requestedTitle ?? fallbackTitle).slice(0, 200);
             const description = reply ? reply.body : message.body;
 
             const taskRes = await createTaskInTx(

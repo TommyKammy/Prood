@@ -563,6 +563,7 @@ describe("Phase 30 PR-B: domain validators & project-messages-view", () => {
   it("Codex P2 #4: disables composer and reply inputs while submission is pending", async () => {
     const i18n = createI18n({ locale: "en" });
     const msg1 = makeMessage({ id: MSG_1, title: "First", body: "Body 1", replyCount: 0 });
+    const msg2 = makeMessage({ id: MSG_2, title: "Second", body: "Body 2", replyCount: 0 });
     let resolveCreate!: (r: Response) => void;
     let resolveReply!: (r: Response) => void;
 
@@ -578,8 +579,14 @@ describe("Phase 30 PR-B: domain validators & project-messages-view", () => {
           headers: { "content-type": "application/json" },
         });
       }
+      if (method === "GET" && url.endsWith(`/messages/${MSG_2}`)) {
+        return new Response(JSON.stringify({ contractVersion: 1, message: msg2, replies: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
       if (method === "GET" && url.includes("/messages")) {
-        return new Response(JSON.stringify({ contractVersion: 1, items: [msg1], nextCursor: null }), {
+        return new Response(JSON.stringify({ contractVersion: 1, items: [msg1, msg2], nextCursor: null }), {
           status: 200,
           headers: { "content-type": "application/json" },
         });
@@ -638,6 +645,18 @@ describe("Phase 30 PR-B: domain validators & project-messages-view", () => {
     replyEl.dispatchEvent(new Event("input"));
     view.element.querySelector<HTMLFormElement>("[data-message-reply-form]")!.dispatchEvent(
       new Event("submit", { cancelable: true }),
+    );
+    expect(view.element.querySelector<HTMLTextAreaElement>("[data-message-reply-body]")?.disabled).toBe(true);
+    // Switching to MSG_2 while MSG_1's reply is pending leaves MSG_2's composer enabled
+    view.element.querySelector<HTMLButtonElement>(`[data-message-row="${MSG_2}"]`)!.click();
+    await vi.waitFor(() =>
+      expect(view.element.querySelector(`[data-message-detail="${MSG_2}"]`)).not.toBeNull(),
+    );
+    expect(view.element.querySelector<HTMLTextAreaElement>("[data-message-reply-body]")?.disabled).toBe(false);
+    // Switching back to MSG_1 before resolve still shows disabled until resolved
+    view.element.querySelector<HTMLButtonElement>(`[data-message-row="${MSG_1}"]`)!.click();
+    await vi.waitFor(() =>
+      expect(view.element.querySelector(`[data-message-detail="${MSG_1}"]`)).not.toBeNull(),
     );
     expect(view.element.querySelector<HTMLTextAreaElement>("[data-message-reply-body]")?.disabled).toBe(true);
     resolveReply(
