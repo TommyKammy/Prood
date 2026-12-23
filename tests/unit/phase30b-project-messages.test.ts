@@ -1176,4 +1176,78 @@ describe("Phase 30 PR-B: domain validators & project-messages-view", () => {
 
     view.destroy();
   });
+
+  it("Codex P2 #10: preserves active reply composer DOM when initial detail load finishes mid-typing/IME", async () => {
+    const i18n = createI18n({ locale: "en" });
+    const msg1 = makeMessage({ id: MSG_1, title: "Cached", body: "Cached body", replyCount: 1 });
+    const rpy1 = makeReply({ id: RPY_1, body: "Fetched reply" });
+    let resolveDetail!: (r: Response) => void;
+    let detailCalls = 0;
+
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url.includes("/members")) {
+        return new Response(JSON.stringify({ members: [] }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (method === "GET" && url.endsWith(`/messages/${MSG_1}`)) {
+        detailCalls += 1;
+        if (detailCalls === 1) {
+          return new Promise<Response>((resolve) => {
+            resolveDetail = resolve;
+          });
+        }
+        return new Response(JSON.stringify({ contractVersion: 1, message: msg1, replies: [rpy1] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (method === "GET" && url.includes("/messages")) {
+        return new Response(JSON.stringify({ contractVersion: 1, items: [msg1], nextCursor: null }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+
+    const view = renderProjectMessagesView({
+      i18n,
+      workspaceId: WS,
+      project: makeProject("admin"),
+      onOpenTask: () => {},
+    });
+    document.body.append(view.element);
+
+    // Cached message renders editable reply composer while initial detail GET is pending
+    await vi.waitFor(() =>
+      expect(view.element.querySelector("[data-message-reply-body]")).not.toBeNull(),
+    );
+    const ta = view.element.querySelector<HTMLTextAreaElement>("[data-message-reply-body]")!;
+    ta.dispatchEvent(new Event("focus"));
+    ta.dispatchEvent(new Event("compositionstart"));
+    ta.value = "にほんご";
+    ta.dispatchEvent(new Event("input"));
+
+    resolveDetail(
+      new Response(JSON.stringify({ contractVersion: 1, message: msg1, replies: [rpy1] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    // Active textarea node is preserved intact while composing
+    expect(view.element.querySelector("[data-message-reply-body]")).toBe(ta);
+    expect(ta.value).toBe("にほんご");
+
+    // Ending composition and blurring flushes pending refresh and renders fetched reply
+    ta.dispatchEvent(new Event("compositionend"));
+    ta.dispatchEvent(new Event("blur"));
+    await vi.waitFor(() =>
+      expect(view.element.querySelector(`[data-message-reply="${RPY_1}"]`)).not.toBeNull(),
+    );
+    expect(view.element.querySelector<HTMLTextAreaElement>("[data-message-reply-body]")?.value).toBe("にほんご");
+
+    view.destroy();
+  });
 });

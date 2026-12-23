@@ -280,6 +280,8 @@ export function renderProjectMessagesView(
   root.append(toolbarHost, feedbackHost, composerHost, splitHost);
 
   const disposeDetailWidgets = (): void => {
+    replyFocused = false;
+    replyComposing = false;
     activeMsgReactionNotify = null;
     activeReplyReactionNotifies.clear();
     while (activeReactionBars.length > 0) {
@@ -1736,6 +1738,10 @@ export function renderProjectMessagesView(
     replies = merged.replies;
     upsertListItem(merged.message, { insertIfMissing: false });
     renderList();
+    if (isDetailRefreshDeferred()) {
+      pendingSilentRefresh = true;
+      return;
+    }
     renderDetail();
   };
 
