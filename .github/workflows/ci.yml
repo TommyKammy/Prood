@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -64,9 +65,13 @@ jobs:
       - run: pnpm test:db:sqlite
 
   e2e-sqlite:
-    name: e2e sqlite (real browser)
+    name: e2e sqlite (real browser, ${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -77,12 +82,15 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm exec playwright install --with-deps chromium
-      - run: pnpm test:e2e:sqlite
+      - name: Run SQLite E2E shard ${{ matrix.shard }}/3
+        run: pnpm exec playwright test --shard=${{ matrix.shard }}/3
+        env:
+          PROOD_TEST_DB: sqlite
       - name: Upload Playwright failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-e2e-sqlite
+          name: playwright-e2e-sqlite-shard-${{ matrix.shard }}
           path: test-results/
           retention-days: 3
 
@@ -111,14 +119,14 @@ jobs:
           retention-days: 3
 
   e2e-postgres:
-    name: e2e postgres ${{ matrix.pg_version }} (real browser)
+    name: e2e postgres ${{ matrix.pg_version }} (real browser, ${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
-    # The full suite can take ~25 minutes before setup and container cleanup.
-    timeout-minutes: 35
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        pg_version: ["16", "18"]
+        pg_version: ${{ fromJSON(github.event_name == 'pull_request' && '["18"]' || '["16", "18"]') }}
+        shard: [1, 2, 3]
     services:
       postgres:
         image: postgres:${{ matrix.pg_version }}-alpine
@@ -126,9 +134,11 @@ jobs:
           POSTGRES_USER: prood
           POSTGRES_PASSWORD: prood
           POSTGRES_DB: prood_test
+          PGDATA: /tmp/pgdata
         ports:
           - 5432:5432
         options: >-
+          --tmpfs /tmp/pgdata:rw,noexec,nosuid,size=1536m
           --health-cmd "pg_isready -U prood -d prood_test"
           --health-interval 2s
           --health-timeout 3s
@@ -143,26 +153,28 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm exec playwright install --with-deps chromium
-      - run: pnpm test:e2e:postgres
+      - name: Run PostgreSQL E2E shard ${{ matrix.shard }}/3
+        run: pnpm exec playwright test --shard=${{ matrix.shard }}/3
         env:
+          PROOD_TEST_DB: postgres
           DATABASE_URL: postgres://prood:prood@127.0.0.1:5432/prood_test
       - name: Upload Playwright failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-e2e-postgres-${{ matrix.pg_version }}
+          name: playwright-e2e-postgres-${{ matrix.pg_version }}-shard-${{ matrix.shard }}
           path: test-results/
           retention-days: 3
 
   postgres:
-    name: postgres ${{ matrix.pg_version }} (real server & FK)
+    name: postgres ${{ matrix.pg_version }} (real server & FK, ${{ matrix.shard }}/2)
     runs-on: ubuntu-latest
-    # Allow for fewer parallel schema migrations without changing test timeouts.
-    timeout-minutes: 25
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        pg_version: ["16", "18"]
+        pg_version: ${{ fromJSON(github.event_name == 'pull_request' && '["18"]' || '["16", "18"]') }}
+        shard: [1, 2]
     services:
       postgres:
         image: postgres:${{ matrix.pg_version }}-alpine
@@ -170,9 +182,11 @@ jobs:
           POSTGRES_USER: prood
           POSTGRES_PASSWORD: prood
           POSTGRES_DB: prood_test
+          PGDATA: /tmp/pgdata
         ports:
           - 5432:5432
         options: >-
+          --tmpfs /tmp/pgdata:rw,noexec,nosuid,size=1536m
           --health-cmd "pg_isready -U prood -d prood_test"
           --health-interval 2s
           --health-timeout 3s
@@ -189,13 +203,14 @@ jobs:
       # Measure on a fresh server before the contract suite creates and drops hundreds of schemas.
       - name: Measure SSE write latency
         id: sla
+        if: matrix.shard == 1
         run: pnpm exec vitest run --project db-sla
         env:
           PROOD_TEST_DB: postgres
           DATABASE_URL: postgres://prood:prood@127.0.0.1:5432/prood_test
-      - name: Run PostgreSQL contracts
-        if: ${{ !cancelled() && steps.sla.outcome != 'skipped' }}
-        run: pnpm exec vitest run --project db-contracts --maxWorkers=2 --minWorkers=1
+      - name: Run PostgreSQL contracts (shard ${{ matrix.shard }}/2)
+        if: ${{ !cancelled() && (matrix.shard != 1 || steps.sla.outcome == 'success') }}
+        run: pnpm exec vitest run --project db-contracts --shard=${{ matrix.shard }}/2 --maxWorkers=2 --minWorkers=1
         env:
           PROOD_TEST_DB: postgres
           DATABASE_URL: postgres://prood:prood@127.0.0.1:5432/prood_test
@@ -312,7 +327,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg_version: ["16", "18"]
+        pg_version: ${{ fromJSON(github.event_name == 'pull_request' && '["18"]' || '["16", "18"]') }}
     services:
       postgres:
         image: postgres:${{ matrix.pg_version }}-alpine
@@ -355,7 +370,7 @@ jobs:
           docker compose -f docker-compose.retraced.yml ps -a
           docker compose -f docker-compose.mailpit.yml ps -a
           exit 1
-      - if: matrix.pg_version == '16'
+      - if: matrix.pg_version == '18'
         run: pnpm test:stage4-exit:sqlite
       - run: pnpm test:stage4-exit:postgres
         env:
