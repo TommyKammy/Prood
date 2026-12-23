@@ -4533,11 +4533,43 @@ section:has([data-task-pane-subtasks]):not(:has([data-task-pane-subtask])) > h2 
   font-weight: 600;
 }
 
-/* Calendar month grid */
+/* Calendar month & week grid */
 .prood-calendar-wrap {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+}
+
+.prood-calendar-scroll {
+  overflow-x: auto;
+  touch-action: pan-x pan-y pinch-zoom;
+  border-radius: var(--prood-radius-lg);
+}
+
+.prood-calendar-scale-toggle {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--prood-border);
+  border-radius: var(--prood-radius-sm);
+  overflow: hidden;
+  background: var(--prood-surface);
+}
+
+.prood-calendar-scale-toggle > button {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--prood-muted);
+  padding: 0.28rem 0.65rem;
+  font-size: 0.78rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.prood-calendar-scale-toggle > button[aria-pressed="true"] {
+  background: var(--prood-accent-tint);
+  color: var(--prood-accent-tint-fg);
+  font-weight: 600;
 }
 
 .prood-calendar-heading {
@@ -4554,6 +4586,14 @@ section:has([data-task-pane-subtasks]):not(:has([data-task-pane-subtask])) > h2 
   border-radius: var(--prood-radius-lg);
   background: var(--prood-surface);
   overflow: hidden;
+}
+
+.prood-calendar-grid.is-calendar-dragging .prood-calendar-span-bar {
+  pointer-events: none;
+}
+
+.prood-calendar-grid[data-calendar-scale="week"] .prood-calendar-day {
+  min-height: 220px;
 }
 
 .prood-calendar-weekdays,
@@ -4600,6 +4640,11 @@ section:has([data-task-pane-subtasks]):not(:has([data-task-pane-subtask])) > h2 
 .prood-calendar-day.is-drop-target {
   outline: 2px dashed var(--prood-accent);
   outline-offset: -2px;
+}
+
+.prood-calendar-day.is-drag-range {
+  background: var(--prood-accent-tint);
+  box-shadow: inset 0 0 0 1px var(--prood-accent);
 }
 
 .prood-calendar-day-head {
@@ -4652,6 +4697,7 @@ section:has([data-task-pane-subtasks]):not(:has([data-task-pane-subtask])) > h2 
 }
 
 .prood-calendar-span-bar {
+  position: relative;
   grid-column: var(--cal-start, 1) / span var(--cal-span, 1);
   grid-row: 1;
   pointer-events: auto;
@@ -4660,6 +4706,33 @@ section:has([data-task-pane-subtasks]):not(:has([data-task-pane-subtask])) > h2 
   line-height: 1.5rem;
   padding-block: 0;
   min-width: 0;
+}
+
+.prood-calendar-span-bar.is-linked-hover:not(.is-completed) {
+  background: var(--prood-accent-hover);
+}
+
+.prood-calendar-resize-handle {
+  position: absolute;
+  inset-block: 0;
+  width: 6px;
+  cursor: ew-resize;
+  touch-action: none;
+  opacity: 0;
+  background: currentColor;
+  transition: opacity var(--prood-dur) var(--prood-ease-out);
+}
+
+.prood-calendar-resize-handle-start {
+  inset-inline-start: 0;
+}
+
+.prood-calendar-resize-handle-end {
+  inset-inline-end: 0;
+}
+
+.prood-calendar-span-bar:is(:hover, :focus-within) .prood-calendar-resize-handle {
+  opacity: 0.45;
 }
 
 .prood-calendar-span-bar[data-col-start="1"] { --cal-start: 1; }
@@ -4681,11 +4754,56 @@ section:has([data-task-pane-subtasks]):not(:has([data-task-pane-subtask])) > h2 
 .prood-calendar-span-bar[data-continues-left="true"] {
   border-start-start-radius: 0;
   border-end-start-radius: 0;
+  padding-inline-start: 0.9rem;
+}
+
+.prood-calendar-span-bar[data-continues-left="true"].is-completed {
+  padding-inline-start: 1.05rem;
 }
 
 .prood-calendar-span-bar[data-continues-right="true"] {
   border-start-end-radius: 0;
   border-end-end-radius: 0;
+  padding-inline-end: 0.9rem;
+}
+
+.prood-calendar-cont-arrow {
+  position: absolute;
+  inset-block: 0;
+  display: inline-flex;
+  align-items: center;
+  opacity: 0.85;
+  pointer-events: none;
+}
+
+.prood-calendar-cont-arrow-left {
+  inset-inline-start: 0.3rem;
+}
+
+.prood-calendar-cont-arrow-right {
+  inset-inline-end: 0.3rem;
+}
+
+.prood-calendar-more-btn {
+  width: 100%;
+  text-align: start;
+  padding: 0.16rem 0.4rem;
+  border: 1px dashed var(--prood-border);
+  border-radius: var(--prood-radius-sm);
+  background: transparent;
+  color: var(--prood-muted);
+  font-size: 0.72rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.prood-calendar-more-btn:hover {
+  background: var(--prood-surface-subtle);
+  color: var(--prood-fg);
+}
+
+.prood-calendar-week-more {
+  padding: 0.15rem 0.45rem 0.35rem;
 }
 
 .prood-calendar-day-num {
@@ -4726,6 +4844,18 @@ section:has([data-task-pane-subtasks]):not(:has([data-task-pane-subtask])) > h2 
   text-overflow: ellipsis;
   cursor: pointer;
   transition: background-color var(--prood-dur) var(--prood-ease-out);
+}
+
+.prood-calendar-chip.is-editable,
+.prood-calendar-span-bar.is-editable {
+  cursor: grab;
+  touch-action: pan-x pan-y pinch-zoom;
+}
+
+.prood-calendar-chip.is-dragging,
+.prood-calendar-span-bar.is-dragging {
+  opacity: 0.55;
+  cursor: grabbing;
 }
 
 .prood-calendar-chip:hover:not(.is-completed) {
@@ -4771,6 +4901,12 @@ section:has([data-task-pane-subtasks]):not(:has([data-task-pane-subtask])) > h2 
 .prood-calendar-unscheduled-item > [data-calendar-schedule] {
   white-space: nowrap;
   flex-shrink: 0;
+}
+
+@container timeline-space (max-width: 640px) {
+  .prood-calendar-grid {
+    min-width: 600px;
+  }
 }
 
 @supports not (content-visibility: auto) {
