@@ -232,12 +232,20 @@ export function renderProjectMessagesView(
     replyDrafts.delete(draftKey(project.id, msgId));
   };
 
+  const hasCurrentBusyReaction = (): boolean => {
+    if (!selectedId) return false;
+    if (busyReactionKeys.has(`msg:${selectedId}`)) return true;
+    return replies.some((r) => busyReactionKeys.has(`reply:${r.id}`));
+  };
+
   const isDetailRefreshDeferred = (): boolean =>
     editingMessage ||
     editingReplyId !== null ||
     convertTarget !== null ||
     replyFocused ||
     replyComposing ||
+    activeReactionBars.some((bar) => bar.isPickerOpen()) ||
+    hasCurrentBusyReaction() ||
     (selectedId !== null && busyReplyMessageIds.has(selectedId)) ||
     (selectedId !== null && busyEditMessageIds.has(selectedId)) ||
     busyEditReplyIds.size > 0 ||
@@ -967,6 +975,9 @@ export function renderProjectMessagesView(
       source: msgRx.source,
       canWrite: () => writable,
       t,
+      onPickerOpenChange: (open) => {
+        if (!open) queueMicrotask(() => flushPendingSilentRefresh());
+      },
     });
     activeReactionBars.push(msgRxBar);
 
@@ -1233,6 +1244,9 @@ export function renderProjectMessagesView(
         source: rRx.source,
         canWrite: () => writable,
         t,
+        onPickerOpenChange: (open) => {
+          if (!open) queueMicrotask(() => flushPendingSilentRefresh());
+        },
       });
       activeReactionBars.push(rRxBar);
 
@@ -1795,7 +1809,9 @@ export function renderProjectMessagesView(
         !confirmDeleteMsg &&
         confirmDeleteReplyId === null &&
         !replyFocused &&
-        !replyComposing;
+        !replyComposing &&
+        !activeReactionBars.some((bar) => bar.isPickerOpen()) &&
+        !hasCurrentBusyReaction();
       if (canAutoSelect) {
         resetSelectionState(res.data.message.id);
         selectedMessage = res.data.message;
@@ -2116,6 +2132,7 @@ export function renderProjectMessagesView(
       busyReactionKeys.delete(key);
       if (!destroyed && project.id === projId && selectedId === messageId) {
         activeMsgReactionNotify?.();
+        flushPendingSilentRefresh();
       }
     }
   };
@@ -2157,6 +2174,7 @@ export function renderProjectMessagesView(
       busyReactionKeys.delete(key);
       if (!destroyed && project.id === projId && selectedId === messageId) {
         activeReplyReactionNotifies.get(replyId)?.();
+        flushPendingSilentRefresh();
       }
     }
   };

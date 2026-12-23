@@ -270,6 +270,7 @@ export type ReactionBarOptions =
       source?: undefined;
       canWrite: () => boolean;
       t: (key: MessageKey, params?: Record<string, string | number>) => string;
+      onPickerOpenChange?: (open: boolean) => void;
     }
   | {
       source: ReactionBarSource;
@@ -277,6 +278,7 @@ export type ReactionBarOptions =
       commentId?: undefined;
       canWrite: () => boolean;
       t: (key: MessageKey, params?: Record<string, string | number>) => string;
+      onPickerOpenChange?: (open: boolean) => void;
     };
 
 /**
@@ -376,11 +378,19 @@ export class ReactionBarView {
   }
 
   private closePickerOnly(): void {
+    const wasOpen = this.pickerOpen;
     this.pickerOpen = false;
     this.setGlobalListeners(false);
     this.pickerEl?.remove();
     this.pickerEl = null;
     this.triggerEl?.setAttribute("aria-expanded", "false");
+    if (wasOpen) {
+      this.opts.onPickerOpenChange?.(false);
+    }
+  }
+
+  isPickerOpen(): boolean {
+    return this.pickerOpen;
   }
 
   private async toggleEmoji(emoji: ReactionEmoji, focusSelector: string): Promise<void> {
@@ -469,6 +479,7 @@ export class ReactionBarView {
               this.pickerEl
                 ?.querySelector<HTMLButtonElement>("[data-reaction-pick]")
                 ?.focus();
+              this.opts.onPickerOpenChange?.(true);
             }
           },
         },
@@ -521,9 +532,14 @@ export class ReactionBarView {
       }
       nodes.push(wrap);
     } else {
+      const wasOpen = this.pickerOpen;
+      this.pickerOpen = false;
       this.triggerEl = null;
       this.pickerEl = null;
       this.setGlobalListeners(false);
+      if (wasOpen) {
+        this.opts.onPickerOpenChange?.(false);
+      }
     }
 
     if (this.source.shouldShowRetry?.() && this.source.retry) {
@@ -553,6 +569,7 @@ export class ReactionBarView {
   destroy(): void {
     this.unsubscribe?.();
     this.unsubscribe = null;
+    this.pickerOpen = false;
     this.setGlobalListeners(false);
     this.pickerEl = null;
     this.triggerEl = null;

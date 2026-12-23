@@ -1356,4 +1356,129 @@ describe("Phase 30 PR-B: domain validators & project-messages-view", () => {
 
     view.destroy();
   });
+
+  it("defers silent detail refresh while reaction picker is open or reaction POST is pending, then flushes cleanly", async () => {
+    const i18n = createI18n({ locale: "en" });
+    const msg1 = makeMessage({ id: MSG_1, title: "Initial title", body: "Body 1", replyCount: 0, reactions: [] });
+    const msgUpdated = makeMessage({
+      id: MSG_1,
+      title: "Refreshed title",
+      body: "Body 1",
+      version: 2,
+      replyCount: 0,
+      reactions: [],
+    });
+    const thumbsUp = [
+      {
+        emoji: "thumbs_up" as const,
+        count: 1,
+        reactedByMe: true,
+        sampleUsers: [{ userId: USR_1, displayName: "Admin" }],
+      },
+    ];
+    let detailCalls = 0;
+    let serveUpdated = false;
+    let serverReactions: typeof thumbsUp = [];
+    let resolveReactionPost!: (r: Response) => void;
+
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url.includes("/members")) {
+        return new Response(JSON.stringify({ members: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (method === "GET" && url.endsWith(`/messages/${MSG_1}`)) {
+        detailCalls += 1;
+        const base = serveUpdated ? msgUpdated : msg1;
+        return new Response(
+          JSON.stringify({
+            contractVersion: 1,
+            message: { ...base, reactions: serverReactions },
+            replies: [],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (method === "GET" && url.includes("/messages")) {
+        return new Response(
+          JSON.stringify({
+            contractVersion: 1,
+            items: [serveUpdated ? msgUpdated : msg1],
+            nextCursor: null,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (method === "POST" && url.includes(`/messages/${MSG_1}/reactions`)) {
+        return new Promise<Response>((resolve) => {
+          resolveReactionPost = resolve;
+        });
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+
+    const view = renderProjectMessagesView({
+      i18n,
+      workspaceId: WS,
+      project: makeProject("admin"),
+      onOpenTask: () => {},
+    });
+    document.body.append(view.element);
+
+    await vi.waitFor(() =>
+      expect(view.element.querySelector(".prood-message-detail-title")?.textContent).toBe("Initial title"),
+    );
+    const initialCalls = detailCalls;
+
+    // 1. Open reaction picker -> refresh event must NOT fetch detail or close picker
+    view.element.querySelector<HTMLButtonElement>(".prood-message-detail-card [data-reaction-add]")!.click();
+    expect(view.element.querySelector(".prood-message-detail-card [data-reaction-picker]")).not.toBeNull();
+
+    serveUpdated = true;
+    window.dispatchEvent(
+      new CustomEvent("prood:project-messages-refresh", { detail: { projectId: PRJ, messageId: MSG_1 } }),
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    expect(detailCalls).toBe(initialCalls);
+    expect(view.element.querySelector(".prood-message-detail-card [data-reaction-picker]")).not.toBeNull();
+
+    // 2. Escape closes picker and flushes the deferred silent refresh
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(view.element.querySelector(".prood-message-detail-card [data-reaction-picker]")).toBeNull();
+    await vi.waitFor(() => {
+      expect(detailCalls).toBe(initialCalls + 1);
+      expect(view.element.querySelector(".prood-message-detail-title")?.textContent).toBe("Refreshed title");
+    });
+
+    // 3. Re-open picker, queue refresh, pick thumbs_up -> stays deferred until POST settles, then flushes & keeps chip
+    const beforePickCalls = detailCalls;
+    view.element.querySelector<HTMLButtonElement>(".prood-message-detail-card [data-reaction-add]")!.click();
+    expect(view.element.querySelector(".prood-message-detail-card [data-reaction-picker]")).not.toBeNull();
+
+    window.dispatchEvent(
+      new CustomEvent("prood:project-messages-refresh", { detail: { projectId: PRJ, messageId: MSG_1 } }),
+    );
+    view.element
+      .querySelector<HTMLButtonElement>('.prood-message-detail-card [data-reaction-pick="thumbs_up"]')!
+      .click();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(detailCalls).toBe(beforePickCalls);
+
+    serverReactions = thumbsUp;
+    resolveReactionPost(
+      new Response(JSON.stringify({ contractVersion: 1, reactions: thumbsUp }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    await vi.waitFor(() => {
+      expect(detailCalls).toBe(beforePickCalls + 1);
+      expect(view.element.querySelector('.prood-message-detail-card [data-reaction-chip="thumbs_up"]')).not.toBeNull();
+    });
+
+    view.destroy();
+  });
 });
