@@ -1481,4 +1481,148 @@ describe("Phase 30 PR-B: domain validators & project-messages-view", () => {
 
     view.destroy();
   });
+
+  it("Codex P2 #5032477568: ignores stale overlapping list GET after create and pin, then reconciles via fresh list GET", async () => {
+    const i18n = createI18n({ locale: "en" });
+    const msg1 = makeMessage({ id: MSG_1, title: "First", body: "Body 1", pinnedAt: null, version: 1 });
+    const msg1Pinned = makeMessage({
+      id: MSG_1,
+      title: "First",
+      body: "Body 1",
+      pinnedAt: "2026-12-22T00:00:00.000Z",
+      version: 2,
+    });
+    const msg2 = makeMessage({ id: MSG_2, title: "Created Msg", body: "Body 2", pinnedAt: null, version: 1 });
+    let listCalls = 0;
+    let resolveStaleCreateList!: (r: Response) => void;
+    let resolveStalePinList!: (r: Response) => void;
+    let currentServerItems: ProjectMessageDto[] = [msg1];
+
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url.includes("/members")) {
+        return new Response(JSON.stringify({ members: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (method === "GET" && url.endsWith(`/messages/${MSG_1}`)) {
+        return new Response(
+          JSON.stringify({
+            contractVersion: 1,
+            message: currentServerItems.find((m) => m.id === MSG_1) ?? msg1,
+            replies: [],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (method === "GET" && url.endsWith(`/messages/${MSG_2}`)) {
+        return new Response(
+          JSON.stringify({ contractVersion: 1, message: msg2, replies: [] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (method === "GET" && url.includes("/messages")) {
+        listCalls += 1;
+        if (listCalls === 2) {
+          return new Promise<Response>((resolve) => {
+            resolveStaleCreateList = resolve;
+          });
+        }
+        if (listCalls === 4) {
+          return new Promise<Response>((resolve) => {
+            resolveStalePinList = resolve;
+          });
+        }
+        return new Response(
+          JSON.stringify({ contractVersion: 1, items: currentServerItems, nextCursor: null }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (method === "POST" && url.endsWith("/messages")) {
+        currentServerItems = [msg2, msg1];
+        return new Response(
+          JSON.stringify({ contractVersion: 1, message: msg2 }),
+          { status: 201, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (method === "POST" && url.endsWith(`/messages/${MSG_1}/pin`)) {
+        currentServerItems = [msg1Pinned, msg2];
+        return new Response(
+          JSON.stringify({ contractVersion: 1, message: msg1Pinned }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+
+    const view = renderProjectMessagesView({
+      i18n,
+      workspaceId: WS,
+      project: makeProject("admin"),
+      onOpenTask: () => {},
+    });
+    document.body.append(view.element);
+
+    await vi.waitFor(() =>
+      expect(view.element.querySelector(`[data-message-row="${MSG_1}"]`)).not.toBeNull(),
+    );
+
+    // 1. Overlapping list GET starts before create; resolves AFTER create succeeds -> MSG_2 must remain
+    window.dispatchEvent(new CustomEvent("prood:project-messages-refresh", { detail: { projectId: PRJ } }));
+    await vi.waitFor(() => expect(listCalls).toBe(2));
+
+    view.element.querySelector<HTMLButtonElement>("[data-messages-new]")!.click();
+    const titleInput = view.element.querySelector<HTMLInputElement>("[data-messages-composer-title]")!;
+    const bodyInput = view.element.querySelector<HTMLTextAreaElement>("[data-messages-composer-body]")!;
+    titleInput.value = "Created Msg";
+    titleInput.dispatchEvent(new Event("input"));
+    bodyInput.value = "Body 2";
+    bodyInput.dispatchEvent(new Event("input"));
+    view.element.querySelector<HTMLFormElement>(".prood-messages-composer")!.dispatchEvent(
+      new Event("submit", { cancelable: true }),
+    );
+
+    await vi.waitFor(() => {
+      expect(view.element.querySelector(`[data-message-row="${MSG_2}"]`)).not.toBeNull();
+      expect(listCalls).toBe(3);
+    });
+
+    // Resolve stale list GET containing only [msg1]
+    resolveStaleCreateList(
+      new Response(JSON.stringify({ contractVersion: 1, items: [msg1], nextCursor: null }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    expect(view.element.querySelector(`[data-message-row="${MSG_2}"]`)).not.toBeNull();
+    expect(view.element.querySelector(`[data-message-row="${MSG_1}"]`)).not.toBeNull();
+
+    // 2. Select MSG_1, start overlapping list GET before pin; resolves AFTER pin -> pin badge must remain
+    view.element.querySelector<HTMLButtonElement>(`[data-message-row="${MSG_1}"]`)!.click();
+    await vi.waitFor(() =>
+      expect(view.element.querySelector("[data-message-pin]")?.getAttribute("data-message-pin")).toBe(MSG_1),
+    );
+    window.dispatchEvent(new CustomEvent("prood:project-messages-refresh", { detail: { projectId: PRJ } }));
+    await vi.waitFor(() => expect(listCalls).toBe(4));
+
+    view.element.querySelector<HTMLButtonElement>("[data-message-pin]")!.click();
+    await vi.waitFor(() => {
+      expect(view.element.querySelector(`[data-message-row="${MSG_1}"] .prood-message-pin-badge`)).not.toBeNull();
+      expect(listCalls).toBe(5);
+    });
+
+    resolveStalePinList(
+      new Response(JSON.stringify({ contractVersion: 1, items: [msg2, msg1], nextCursor: null }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    expect(view.element.querySelector(`[data-message-row="${MSG_1}"] .prood-message-pin-badge`)).not.toBeNull();
+
+    view.destroy();
+  });
 });

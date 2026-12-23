@@ -207,6 +207,7 @@ export function renderProjectMessagesView(
   const activeReplyReactionNotifies = new Map<ProjectMessageReplyId, () => void>();
 
   let loadSeq = 0;
+  const activeListLoads = new Set<number>();
   let detailSeq = 0;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let destroyed = false;
@@ -1552,10 +1553,20 @@ export function renderProjectMessagesView(
     detailPane.replaceChildren(article, repliesSection);
   };
 
-  const invalidateListLoads = (): void => {
+  const invalidateListLoads = (): boolean => {
+    const hadActive = activeListLoads.size > 0;
+    activeListLoads.clear();
     loadSeq += 1;
     loading = false;
     loadingMore = false;
+    return hadActive;
+  };
+
+  const invalidateStaleListLoads = (): void => {
+    const hadActive = invalidateListLoads();
+    if (hadActive && !destroyed) {
+      void loadList(false, { silent: true });
+    }
   };
 
   const resetSelectionState = (nextSelectedId: ProjectMessageId | null): void => {
@@ -1676,6 +1687,7 @@ export function renderProjectMessagesView(
   ): Promise<void> => {
     if (append && (loading || loadingMore || !nextCursor)) return;
     const seq = ++loadSeq;
+    activeListLoads.add(seq);
     const projId = project.id;
     const cursor = append ? nextCursor : null;
     const silent = Boolean(opts?.silent) && !append;
@@ -1692,30 +1704,34 @@ export function renderProjectMessagesView(
       renderList();
     }
 
-    const res = await listProjectMessages(projId, {
-      pinnedOnly,
-      ...(query.trim() ? { q: query.trim() } : {}),
-      limit,
-      cursor,
-    });
-    if (destroyed || seq !== loadSeq || project.id !== projId) return;
-    loading = false;
-    loadingMore = false;
-    if (!res.ok) {
-      if (!silent) {
-        listError = t("messages.loadError");
-        renderList();
+    try {
+      const res = await listProjectMessages(projId, {
+        pinnedOnly,
+        ...(query.trim() ? { q: query.trim() } : {}),
+        limit,
+        cursor,
+      });
+      if (destroyed || seq !== loadSeq || project.id !== projId) return;
+      loading = false;
+      loadingMore = false;
+      if (!res.ok) {
+        if (!silent) {
+          listError = t("messages.loadError");
+          renderList();
+        }
+        return;
       }
-      return;
+      items = append
+        ? dedupeById([...items, ...res.data.items])
+        : dedupeById(res.data.items);
+      nextCursor = res.data.nextCursor;
+      if (!selectedId && !detailError && items.length > 0 && !append && !silent) {
+        void selectMessage(items[0]!.id);
+      }
+      renderList();
+    } finally {
+      activeListLoads.delete(seq);
     }
-    items = append
-      ? dedupeById([...items, ...res.data.items])
-      : dedupeById(res.data.items);
-    nextCursor = res.data.nextCursor;
-    if (!selectedId && !detailError && items.length > 0 && !append && !silent) {
-      void selectMessage(items[0]!.id);
-    }
-    renderList();
   };
 
   const selectMessage = async (
@@ -1801,6 +1817,7 @@ export function renderProjectMessagesView(
       composerOpen = false;
       noticeText = t("messages.createdNotice");
       upsertListItem(res.data.message);
+      invalidateStaleListLoads();
       const canAutoSelect =
         selectedId === startSelectedId &&
         !editingMessage &&
@@ -1860,6 +1877,7 @@ export function renderProjectMessagesView(
         return;
       }
       upsertListItem(res.data.message, { insertIfMissing: false });
+      invalidateStaleListLoads();
       if (selectedId === msg.id) {
         detailSeq += 1;
         if (editingMessage) editingMessage = false;
@@ -1903,6 +1921,7 @@ export function renderProjectMessagesView(
       insertIfMissing: Boolean(res.data.message.pinnedAt),
       removeIfFiltered: true,
     });
+    invalidateStaleListLoads();
     if (selectedId === msg.id) {
       detailSeq += 1;
       selectedMessage = res.data.message;
@@ -1929,8 +1948,8 @@ export function renderProjectMessagesView(
       }
       return;
     }
-    invalidateListLoads();
     items = items.filter((entry) => entry.id !== msg.id);
+    invalidateStaleListLoads();
     clearReplyDraft(msg.id);
     noticeText = t("messages.deletedNotice");
     if (selectedId === msg.id) {
@@ -1990,6 +2009,7 @@ export function renderProjectMessagesView(
         selectedMessage = updated;
         upsertListItem(updated, { insertIfMissing: false });
       }
+      invalidateStaleListLoads();
       renderList();
       renderDetail();
     } finally {
@@ -2085,6 +2105,7 @@ export function renderProjectMessagesView(
       selectedMessage = updated;
       upsertListItem(updated, { insertIfMissing: false });
     }
+    invalidateStaleListLoads();
     renderList();
     renderDetail();
     flushPendingSilentRefresh();
@@ -2126,6 +2147,7 @@ export function renderProjectMessagesView(
         selectedMessage = updated;
         upsertListItem(updated, { insertIfMissing: false });
       }
+      invalidateStaleListLoads();
       renderList();
       return true;
     } finally {
@@ -2215,6 +2237,7 @@ export function renderProjectMessagesView(
       if (res.data.message) {
         selectedMessage = res.data.message;
         upsertListItem(res.data.message, { insertIfMissing: false });
+        invalidateStaleListLoads();
       }
       if (res.data.reply) {
         const updatedReply = res.data.reply;
