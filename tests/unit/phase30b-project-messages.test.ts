@@ -1077,4 +1077,103 @@ describe("Phase 30 PR-B: domain validators & project-messages-view", () => {
 
     view.destroy();
   });
+
+  it("Codex P2 #9: prevents stale background detail reads from overwriting authoritative message and reply reactions", async () => {
+    const i18n = createI18n({ locale: "en" });
+    const msg1 = makeMessage({ id: MSG_1, title: "First", body: "Body 1", replyCount: 1, reactions: [] });
+    const rpy1 = makeReply({ id: RPY_1, body: "Reply 1", reactions: [] });
+    let detailCall = 0;
+    let resolveStaleRefresh!: (r: Response) => void;
+
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url.includes("/members")) {
+        return new Response(JSON.stringify({ members: [] }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (method === "GET" && url.endsWith(`/messages/${MSG_1}`)) {
+        detailCall += 1;
+        if (detailCall === 2) {
+          return new Promise<Response>((resolve) => {
+            resolveStaleRefresh = resolve;
+          });
+        }
+        return new Response(JSON.stringify({ contractVersion: 1, message: msg1, replies: [rpy1] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (method === "GET" && url.includes("/messages")) {
+        return new Response(JSON.stringify({ contractVersion: 1, items: [msg1], nextCursor: null }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (method === "POST" && url.endsWith(`/messages/${MSG_1}/reactions`)) {
+        return new Response(
+          JSON.stringify({
+            contractVersion: 1,
+            messageId: MSG_1,
+            emoji: "thumbs_up",
+            reacted: true,
+            reactions: [{ emoji: "thumbs_up", count: 1, reactedByMe: true, sampleUsers: [{ id: USR_1, displayName: "Alice" }] }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (method === "POST" && url.endsWith(`/replies/${RPY_1}/reactions`)) {
+        return new Response(
+          JSON.stringify({
+            contractVersion: 1,
+            replyId: RPY_1,
+            emoji: "heart",
+            reacted: true,
+            reactions: [{ emoji: "heart", count: 1, reactedByMe: true, sampleUsers: [{ id: USR_1, displayName: "Alice" }] }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+
+    const view = renderProjectMessagesView({
+      i18n,
+      workspaceId: WS,
+      project: makeProject("admin"),
+      onOpenTask: () => {},
+    });
+    document.body.append(view.element);
+
+    await vi.waitFor(() =>
+      expect(view.element.querySelector(`[data-message-reply="${RPY_1}"]`)).not.toBeNull(),
+    );
+
+    // Trigger slow background detail refresh
+    window.dispatchEvent(new CustomEvent("prood:project-messages-refresh", { detail: { projectId: PRJ, messageId: MSG_1 } }));
+    await vi.waitFor(() => expect(detailCall).toBe(2));
+
+    // Mutate both message and reply reactions while background refresh is in flight
+    view.element.querySelector<HTMLButtonElement>(`[data-message-reactions="${MSG_1}"] [data-reaction-add]`)!.click();
+    view.element.querySelector<HTMLButtonElement>(`[data-message-reactions="${MSG_1}"] [data-reaction-pick="thumbs_up"]`)!.click();
+    view.element.querySelector<HTMLButtonElement>(`[data-reply-reactions="${RPY_1}"] [data-reaction-add]`)!.click();
+    view.element.querySelector<HTMLButtonElement>(`[data-reply-reactions="${RPY_1}"] [data-reaction-pick="heart"]`)!.click();
+
+    await vi.waitFor(() => {
+      expect(view.element.querySelector(`[data-message-reactions="${MSG_1}"] [data-reaction-chip="thumbs_up"]`)).not.toBeNull();
+      expect(view.element.querySelector(`[data-reply-reactions="${RPY_1}"] [data-reaction-chip="heart"]`)).not.toBeNull();
+    });
+
+    // Resolve stale background refresh with OLD empty reactions -> authoritative reactions MUST stay intact
+    resolveStaleRefresh(
+      new Response(JSON.stringify({ contractVersion: 1, message: msg1, replies: [rpy1] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    expect(view.element.querySelector(`[data-message-reactions="${MSG_1}"] [data-reaction-chip="thumbs_up"]`)).not.toBeNull();
+    expect(view.element.querySelector(`[data-reply-reactions="${RPY_1}"] [data-reaction-chip="heart"]`)).not.toBeNull();
+
+    view.destroy();
+  });
 });

@@ -195,6 +195,8 @@ export function renderProjectMessagesView(
   let pendingSilentRefresh = false;
 
   const busyReactionKeys = new Set<string>();
+  const messageReactionSeqs = new Map<ProjectMessageId, number>();
+  const replyReactionSeqs = new Map<ProjectMessageReplyId, number>();
   const activeReactionBars: ReactionBarView[] = [];
   const activeMentionControllers: MentionPopoverController[] = [];
   let activeMsgReactionNotify: (() => void) | null = null;
@@ -1553,6 +1555,29 @@ export function renderProjectMessagesView(
     pendingSilentRefresh = false;
   };
 
+  const mergeDetailPreservingReactions = (
+    incomingMsg: ProjectMessageDto,
+    incomingReplies: ProjectMessageReplyDto[],
+    startMsgRxSeq: number,
+    startReplyRxSeqs: ReadonlyMap<ProjectMessageReplyId, number>,
+  ): { message: ProjectMessageDto; replies: ProjectMessageReplyDto[] } => {
+    const message =
+      (messageReactionSeqs.get(incomingMsg.id) ?? 0) !== startMsgRxSeq &&
+      selectedMessage?.id === incomingMsg.id
+        ? { ...incomingMsg, reactions: selectedMessage.reactions }
+        : incomingMsg;
+    const mergedReplies = incomingReplies.map((incoming) => {
+      if ((replyReactionSeqs.get(incoming.id) ?? 0) !== (startReplyRxSeqs.get(incoming.id) ?? 0)) {
+        const existing = replies.find((r) => r.id === incoming.id);
+        if (existing) {
+          return { ...incoming, reactions: existing.reactions };
+        }
+      }
+      return incoming;
+    });
+    return { message, replies: mergedReplies };
+  };
+
   const silentRefreshSelected = async (messageId: ProjectMessageId): Promise<void> => {
     if (destroyed || selectedId !== messageId) return;
     if (isDetailRefreshDeferred()) {
@@ -1561,6 +1586,8 @@ export function renderProjectMessagesView(
     }
     const seq = ++detailSeq;
     const projId = project.id;
+    const startMsgRxSeq = messageReactionSeqs.get(messageId) ?? 0;
+    const startReplyRxSeqs = new Map(replyReactionSeqs);
     const res = await getProjectMessageDetail(projId, messageId);
     if (destroyed || seq !== detailSeq || project.id !== projId || selectedId !== messageId) {
       return;
@@ -1578,9 +1605,15 @@ export function renderProjectMessagesView(
       }
       return;
     }
-    selectedMessage = res.data.message;
-    replies = res.data.replies;
-    upsertListItem(res.data.message, { insertIfMissing: false });
+    const merged = mergeDetailPreservingReactions(
+      res.data.message,
+      res.data.replies,
+      startMsgRxSeq,
+      startReplyRxSeqs,
+    );
+    selectedMessage = merged.message;
+    replies = merged.replies;
+    upsertListItem(merged.message, { insertIfMissing: false });
     renderList();
     renderDetail();
   };
@@ -1590,14 +1623,22 @@ export function renderProjectMessagesView(
     messageId: ProjectMessageId,
   ): Promise<void> => {
     const seq = ++detailSeq;
+    const startMsgRxSeq = messageReactionSeqs.get(messageId) ?? 0;
+    const startReplyRxSeqs = new Map(replyReactionSeqs);
     const res = await getProjectMessageDetail(projId, messageId);
     if (destroyed || seq !== detailSeq || project.id !== projId || selectedId !== messageId) {
       return;
     }
     if (!res.ok) return;
-    selectedMessage = res.data.message;
-    replies = res.data.replies;
-    upsertListItem(res.data.message, { insertIfMissing: false });
+    const merged = mergeDetailPreservingReactions(
+      res.data.message,
+      res.data.replies,
+      startMsgRxSeq,
+      startReplyRxSeqs,
+    );
+    selectedMessage = merged.message;
+    replies = merged.replies;
+    upsertListItem(merged.message, { insertIfMissing: false });
     renderList();
     renderDetail();
   };
@@ -1673,6 +1714,8 @@ export function renderProjectMessagesView(
     renderList();
     renderDetail();
 
+    const startMsgRxSeq = messageReactionSeqs.get(messageId) ?? 0;
+    const startReplyRxSeqs = new Map(replyReactionSeqs);
     const res = await getProjectMessageDetail(projId, messageId);
     if (destroyed || seq !== detailSeq || project.id !== projId) return;
     detailLoading = false;
@@ -1683,9 +1726,15 @@ export function renderProjectMessagesView(
       renderDetail();
       return;
     }
-    selectedMessage = res.data.message;
-    replies = res.data.replies;
-    upsertListItem(res.data.message, { insertIfMissing: false });
+    const merged = mergeDetailPreservingReactions(
+      res.data.message,
+      res.data.replies,
+      startMsgRxSeq,
+      startReplyRxSeqs,
+    );
+    selectedMessage = merged.message;
+    replies = merged.replies;
+    upsertListItem(merged.message, { insertIfMissing: false });
     renderList();
     renderDetail();
   };
@@ -2035,6 +2084,10 @@ export function renderProjectMessagesView(
         return false;
       }
       if (selectedMessage && selectedMessage.id === messageId) {
+        messageReactionSeqs.set(
+          messageId,
+          (messageReactionSeqs.get(messageId) ?? 0) + 1,
+        );
         const updated: ProjectMessageDto = {
           ...selectedMessage,
           reactions: res.data.reactions,
@@ -2077,6 +2130,10 @@ export function renderProjectMessagesView(
         renderFeedback();
         return false;
       }
+      replyReactionSeqs.set(
+        replyId,
+        (replyReactionSeqs.get(replyId) ?? 0) + 1,
+      );
       replies = replies.map((r) =>
         r.id === replyId ? { ...r, reactions: res.data.reactions } : r,
       );
