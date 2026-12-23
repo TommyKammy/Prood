@@ -849,5 +849,103 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
         json: { title: "Archived via prefix", body: "Should fail" },
       })).status,
     ).toBe(409);
+
+    // Codex P2 #3: idempotency replay rechecks live task authz (404 after move) & returns live title after edit
+    const replayPrjRes = await req(h.app, `/api/v1/workspaces/${wsId}/projects`, {
+      method: "POST",
+      jar: admin.jar,
+      json: { name: "Replay Active", visibility: "private" },
+    });
+    expect(replayPrjRes.status).toBe(201);
+    const replayPrjId = ((await replayPrjRes.json()) as { project: { id: ProjectId } }).project.id;
+    expect(
+      (await req(h.app, `/api/v1/projects/${replayPrjId}/members`, {
+        method: "POST",
+        jar: admin.jar,
+        json: { userId: alice.userId, role: "member" },
+      })).status,
+    ).toBe(201);
+
+    const replayMsg = ((await (await req(h.app, `/api/v1/projects/${replayPrjId}/messages`, {
+      method: "POST",
+      jar: alice.jar,
+      json: { title: "Replay Msg", body: "Convert by Alice" },
+    })).json()) as ProjectMessageResponse).message;
+
+    const aliceIdemKey = `alice-conv-${Date.now()}`;
+    const aliceConv = (await (await req(h.app, `/api/v1/projects/${replayPrjId}/messages/${replayMsg.id}/convert-to-task`, {
+      method: "POST",
+      jar: alice.jar,
+      json: { title: "Initial title", idempotencyKey: aliceIdemKey },
+    })).json()) as ConvertProjectMessageToTaskResponse;
+
+    // Edit task title -> replay returns live updated title
+    const patchTaskRes = await req(h.app, `/api/v1/tasks/${aliceConv.task.id}`, {
+      method: "PATCH",
+      jar: admin.jar,
+      json: { expectedVersion: aliceConv.task.version, title: "Live Renamed Title" },
+    });
+    expect(patchTaskRes.status).toBe(200);
+    const patchedTaskVer = ((await patchTaskRes.json()) as { task: { version: number } }).task.version;
+
+    const replayLiveRes = await req(h.app, `/api/v1/projects/${replayPrjId}/messages/${replayMsg.id}/convert-to-task`, {
+      method: "POST",
+      jar: alice.jar,
+      json: { title: "Initial title", idempotencyKey: aliceIdemKey },
+    });
+    expect(replayLiveRes.status).toBe(201);
+    expect(((await replayLiveRes.json()) as ConvertProjectMessageToTaskResponse).task.title).toBe(
+      "Live Renamed Title",
+    );
+
+    // Move task into secretPrjId -> Alice replay returns 404 (no leaked cached TaskDto)
+    expect(
+      (await req(h.app, `/api/v1/tasks/${aliceConv.task.id}/move`, {
+        method: "POST",
+        jar: admin.jar,
+        json: { projectId: secretPrjId, expectedVersion: patchedTaskVer },
+      })).status,
+    ).toBe(200);
+    expect(
+      (await req(h.app, `/api/v1/projects/${replayPrjId}/messages/${replayMsg.id}/convert-to-task`, {
+        method: "POST",
+        jar: alice.jar,
+        json: { title: "Initial title", idempotencyKey: aliceIdemKey },
+      })).status,
+    ).toBe(404);
+
+    // Codex P2 #1: 101 messages with limit=100 preserves lookahead sentinel row and non-null nextCursor
+    const bulkPrjRes = await req(h.app, `/api/v1/workspaces/${wsId}/projects`, {
+      method: "POST",
+      jar: admin.jar,
+      json: { name: "Bulk Paging", visibility: "private" },
+    });
+    expect(bulkPrjRes.status).toBe(201);
+    const bulkPrjId = ((await bulkPrjRes.json()) as { project: { id: ProjectId } }).project.id;
+    const baseTime = Date.parse("2026-12-01T00:00:00.000Z");
+    await h.db.uow.run(async (repos) => {
+      for (let i = 0; i < 101; i++) {
+        const ts = new Date(baseTime + i * 1000).toISOString();
+        await repos.projectMessages.create({
+          id: idGen.next("msg"),
+          workspaceId: wsId,
+          projectId: bulkPrjId,
+          authorUserId: admin.userId,
+          title: `Bulk ${i}`,
+          body: `Body ${i}`,
+          createdAt: ts,
+        });
+      }
+    });
+    const page100 = (await (await req(h.app, `/api/v1/projects/${bulkPrjId}/messages?limit=100`, {
+      jar: admin.jar,
+    })).json()) as ListProjectMessagesResponse;
+    expect(page100.items).toHaveLength(100);
+    expect(page100.nextCursor).not.toBeNull();
+    const page101 = (await (await req(h.app, `/api/v1/projects/${bulkPrjId}/messages?limit=100&cursor=${encodeURIComponent(page100.nextCursor!)}`, {
+      jar: admin.jar,
+    })).json()) as ListProjectMessagesResponse;
+    expect(page101.items).toHaveLength(1);
+    expect(page101.nextCursor).toBeNull();
   });
 });

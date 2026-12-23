@@ -114,7 +114,8 @@ export function createProjectMessageRepositories(ctx: KyselyRepoContext): {
     },
 
     async listByProject(input) {
-      const limit = Math.max(1, Math.min(input.limit, 100));
+      // Allow MAX_PAGE_LIMIT + 1 so callers can fetch the lookahead sentinel row for pagination.
+      const limit = Math.max(1, Math.min(input.limit, 101));
       const queryText = input.query?.trim().toLowerCase() ?? "";
       const rows = await runQuery(
         () => {

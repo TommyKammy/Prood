@@ -463,6 +463,7 @@ export function renderProjectMessagesView(
       type: "text",
       cls: "prood-input",
       val: composerTitle,
+      disabled: composerBusy,
       attrs: {
         placeholder: t("messages.titlePlaceholder"),
         "aria-label": t("messages.titleLabel"),
@@ -471,12 +472,14 @@ export function renderProjectMessagesView(
       },
     }) as HTMLInputElement;
     titleInput.addEventListener("input", () => {
+      if (composerBusy) return;
       composerTitle = titleInput.value;
     });
 
     const textarea = el("textarea", {
       cls: "prood-textarea prood-messages-textarea",
       val: composerBody,
+      disabled: composerBusy,
       attrs: {
         rows: "5",
         placeholder: t("messages.bodyPlaceholder"),
@@ -485,6 +488,7 @@ export function renderProjectMessagesView(
       },
     }) as HTMLTextAreaElement;
     textarea.addEventListener("input", () => {
+      if (composerBusy) return;
       composerBody = textarea.value;
     });
 
@@ -1375,6 +1379,7 @@ export function renderProjectMessagesView(
       const replyTextarea = el("textarea", {
         cls: "prood-textarea prood-messages-textarea",
         val: draft.body,
+        disabled: replyBusy,
         attrs: {
           rows: "3",
           placeholder: t("messages.replyPlaceholder"),
@@ -1383,6 +1388,7 @@ export function renderProjectMessagesView(
         },
       }) as HTMLTextAreaElement;
       replyTextarea.addEventListener("input", () => {
+        if (replyBusy) return;
         setReplyDraft(msg.id, { body: replyTextarea.value });
       });
       replyTextarea.addEventListener("focus", () => {

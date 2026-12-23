@@ -55,7 +55,13 @@ import type {
   TransactionRepositories,
   UserRecord,
 } from "../persistence.js";
-import { MAX_PARENT_HOPS, resolveActorProjectRole } from "../work-helpers.js";
+import {
+  hydrateTasksCustomFieldsInTx,
+  MAX_PARENT_HOPS,
+  resolveActorProjectRole,
+  resolveAssigneeDisplayNames,
+  toTaskDto,
+} from "../work-helpers.js";
 import {
   fail,
   IdempotencyRaceRollbackError,
@@ -227,6 +233,7 @@ export function createProjectMessagesUseCases(
     trackedUow,
     resolveReadableProjectRefInTx,
     evaluateProjectAuthz,
+    loadTaskContextInTx,
     appendOutbox,
     checkAuditBackpressure,
     rebalanceSiblingsInOwnTx,
@@ -1957,7 +1964,123 @@ export function createProjectMessagesUseCases(
                   return fail(409, "IDEMPOTENCY_CONFLICT", "error.idempotencyConflict");
                 }
                 const parsed = JSON.parse(existingIdem.responseJson) as ConvertProjectMessageToTaskResponse;
-                return { ok: true, data: parsed };
+                const replayTaskId = parsed.task?.id;
+                if (!replayTaskId || !isValidEntityId("tsk", replayTaskId)) {
+                  return fail(404, "NOT_FOUND", "error.notFound");
+                }
+                // Recheck live task existence & read authorization before returning replay.
+                const liveCtx = await loadTaskContextInTx(
+                  repos,
+                  actor,
+                  replayTaskId as TaskPublicId,
+                );
+                if (!liveCtx) {
+                  return fail(404, "NOT_FOUND", "error.notFound");
+                }
+                const liveReadAuthz = await evaluateProjectAuthz(
+                  repos,
+                  actor,
+                  liveCtx.effectiveProject,
+                  {
+                    resourceType: "task",
+                    resourceId: liveCtx.task.id,
+                    resourceVersion: liveCtx.task.version,
+                    action: "read",
+                    legacyAllowed: canReadProject(liveCtx.role),
+                    entryPoint: "api",
+                  },
+                );
+                if (!liveReadAuthz.allowed) {
+                  await appendOutbox(repos, {
+                    workspaceId: liveCtx.effectiveProject.workspaceId,
+                    projectId: liveCtx.effectiveProject.id,
+                    eventType: "task.read.denied",
+                    action: "task.read",
+                    outcome: "denied",
+                    actor,
+                    targetType: "task",
+                    targetId: liveCtx.task.id,
+                    reasonCode: liveReadAuthz.deniedByDualEnforcement
+                      ? "ACCESSKIT_DUAL_DENY"
+                      : "FORBIDDEN",
+                    payload: {
+                      taskId: liveCtx.task.id,
+                      projectId: liveCtx.effectiveProject.id,
+                      ...(liveReadAuthz.deniedByDualEnforcement
+                        ? {
+                            accessKitReasonCode: liveReadAuthz.reasonCode,
+                            policyRevision: liveReadAuthz.policyRevision,
+                          }
+                        : {}),
+                    },
+                  });
+                  return fail(404, "NOT_FOUND", "error.notFound");
+                }
+
+                const [
+                  liveIssueKey,
+                  liveActiveNamespace,
+                  assigneeNames,
+                  approvalStatuses,
+                  customFieldsByTaskId,
+                ] = await Promise.all([
+                  repos.issueKeys.findByTaskId(liveCtx.task.id),
+                  repos.issueKeys.findNamespaceByProjectId(liveCtx.effectiveProject.id),
+                  resolveAssigneeDisplayNames(repos, [liveCtx.task]),
+                  repos.taskApprovals.latestStatusByTaskIds(liveCtx.task.workspaceId, [
+                    liveCtx.task.id,
+                  ]),
+                  hydrateTasksCustomFieldsInTx(repos, [
+                    {
+                      id: liveCtx.task.id,
+                      effectiveProjectId: liveCtx.effectiveProject.id,
+                    },
+                  ]),
+                ]);
+                const liveTaskDto = toTaskDto(
+                  liveCtx.task,
+                  liveCtx.effectiveProject.id,
+                  liveIssueKey,
+                  liveActiveNamespace !== null,
+                  liveCtx.task.assigneeId
+                    ? (assigneeNames.get(liveCtx.task.assigneeId) ?? null)
+                    : undefined,
+                  approvalStatuses.get(liveCtx.task.id),
+                  customFieldsByTaskId.get(liveCtx.task.id),
+                );
+                if (reply) {
+                  const [replyDto] = await hydrateReplies(
+                    repos,
+                    actor,
+                    message.id,
+                    [reply],
+                    access.role,
+                    access.actorUserId,
+                  );
+                  return {
+                    ok: true,
+                    data: {
+                      contractVersion: CONTRACT_VERSION,
+                      task: liveTaskDto,
+                      ...(replyDto ? { reply: replyDto } : {}),
+                    },
+                  };
+                }
+                const [messageDto] = await hydrateMessages(
+                  repos,
+                  actor,
+                  [message],
+                  access.role,
+                  access.actorUserId,
+                );
+                return {
+                  ok: true,
+                  data: {
+                    contractVersion: CONTRACT_VERSION,
+                    task: liveTaskDto,
+                    ...(messageDto ? { message: messageDto } : {}),
+                  },
+                };
               }
             }
 

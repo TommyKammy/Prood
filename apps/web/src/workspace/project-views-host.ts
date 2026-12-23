@@ -430,7 +430,10 @@ export class ProjectViewsHost {
         project: proj,
         getSections: () => d.data.sections,
         onOpenTask: (taskId) => void d.openTaskPane(taskId),
-        onTaskCreated: () => void d.loadProjectData(proj.id),
+        onTaskCreated: () => {
+          const currentProjectId = d.getActiveProjectId();
+          if (currentProjectId) void d.loadProjectData(currentProjectId);
+        },
         onMessageUrlChange: (messageId, opts) => {
           if (typeof window === "undefined" || d.getActiveView() !== "messages") {
             return;
