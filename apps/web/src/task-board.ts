@@ -1,3 +1,4 @@
+import { singleSelect, statusChoices } from "./single-select.js";
 import type {
   CustomFieldDefinitionDto,
   ProjectDto,
@@ -318,6 +319,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
   let sections = [...(opts.sections ?? [])].sort(compareSections);
   const defaultGroupBy: "section" | "status" =
     sections.length > 0 ? "section" : "status";
+  const stages = statusChoices(project.statuses);
   const activeCustomFields = (opts.customFields ?? []).filter(
     (f) => f.deletedAt === null && f.projectId === project.id,
   );
@@ -872,39 +874,20 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
               "label",
               { cls: "prood-board-menu-field" },
               el("span", { cls: "prood-label", text: t("board.card.moveStatus") }),
-              el(
-                "select",
-                {
-                  cls: "prood-select prood-select-compact",
-                  attrs: {
-                    "data-board-move-status": task.id,
-                    "aria-label": t("board.card.moveStatus"),
-                  },
-                  on: {
-                    change: (event) => {
-                      const value = (event.target as HTMLSelectElement).value;
-                      closeCardMenu();
-                      moveToStatus(
-                        task,
-                        value === "none" ? null : (value as StatusId),
-                        null,
-                      );
-                    },
+              singleSelect(stages, task.statusId, {
+                cls: "prood-select prood-select-compact", unset: t("taskPane.statusNone"), emptyValue: "none",
+                attrs: {
+                  "data-board-move-status": task.id,
+                  "aria-label": t("board.card.moveStatus"),
+                },
+                on: {
+                  change: (event) => {
+                    const value = (event.target as HTMLSelectElement).value;
+                    closeCardMenu();
+                    moveToStatus(task, value === "none" ? null : (value as StatusId), null);
                   },
                 },
-                el("option", {
-                  val: "none",
-                  text: t("taskPane.statusNone"),
-                  selected: task.statusId === null,
-                }),
-                ...project.statuses.map((status) =>
-                  el("option", {
-                    val: status.id,
-                    text: status.name,
-                    selected: task.statusId === status.id,
-                  }),
-                ),
-              ),
+              }),
             ),
             sections.length > 0
               ? el(

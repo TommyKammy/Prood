@@ -93,9 +93,12 @@ test("a linked section opens the original task, shares completion and comments, 
     await status.selectOption(done.id);
     await expect(page.locator("[data-task-pane-save]")).toBeHidden();
     await expect.poll(async () => (await getTask(server, jar, task.id)).task?.statusId).toBe(done.id);
-    await expect(linked).not.toContainText("Completed");
+    const marker = linked.locator(".prood-linked-check [role=img]");
+    await expect(marker).toHaveAccessibleName("Incomplete");
+    await expect(linked.locator('[data-list-col="status"]')).toHaveText("—");
     await page.locator("[data-task-pane-complete-toggle]").click();
-    await expect(linked).toContainText("Completed");
+    await expect(marker).toHaveAccessibleName("Completed");
+    await expect(linked.locator('[data-list-col="status"]')).toHaveText("—");
     await timeline.locator("[data-comment-mode=markdown]").click();
     await timeline.locator("[part~='composer'] textarea").fill("Reviewed in Delivery");
     await timeline.locator("[part~='submit-button']").click();

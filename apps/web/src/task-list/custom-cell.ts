@@ -1,3 +1,4 @@
+import { choiceTag, singleSelect } from "../single-select.js";
 import type { CustomFieldDefinitionDto as Field, TaskDto, ProjectMemberDto } from "@prood/contracts";
 import type { CustomFieldValue as Value } from "@prood/domain";
 import { el } from "../dom.js";
@@ -30,8 +31,7 @@ function display(def: Field, value: Value | null, t: I18nInstance["t"]) {
   } else if (def.fieldType === "single_select" || def.fieldType === "multi_select") {
     for (const id of Array.isArray(value) ? value : [value]) {
       const item = def.options.find(o => o.id === id);
-      if (item) wrap.append(el("span", { cls: "prood-cf-tag", text: item.label,
-        attrs: { "data-cf-color": item.color, title: item.label + (item.archived ? " · " + t("cf.archive") : "") } }));
+      if (item) wrap.append(choiceTag(item, t("cf.retired")));
     }
   } else if (def.fieldType === "boolean") {
     wrap.textContent = (value ? "☑ " : "☐ ") + t(value ? "taskPane.customFields.boolTrue" : "taskPane.customFields.boolFalse");
@@ -229,13 +229,16 @@ export function customCell(opts: TaskListViewOptions, state: ListViewLocalState,
           draft.value = chosen.size ? [...chosen] : null;
         };
         wrap.append(el("label", { cls: "prood-checkbox-row" }, check,
-          option.label + (option.archived ? " · " + t("cf.archive") : "")));
+          option.label + (option.archived ? " · " + t("cf.retired") : "")));
       }
       control = el("button", { cls: "prood-btn-secondary prood-btn-compact", text: t("action.save"),
         attrs: common, on: { click: () => commit() } });
     } else if (kind === "single_select" || kind === "boolean" || kind === "user") {
-      const select = el("select", { cls: "prood-select prood-select-compact", attrs: common },
-        el("option", { val: "", text: t("taskPane.customFields.unset") }));
+      const props = { cls: "prood-select prood-select-compact", attrs: common };
+      const unset = t("taskPane.customFields.unset");
+      const select = kind === "single_select"
+        ? singleSelect(def.options, text, { ...props, unset, archivedLabel: t("cf.retired") })
+        : el("select", props, el("option", { val: "", text: unset }));
       function choice(id: string, label: string) {
         select.append(el("option", { val: id, text: label, selected: text === id }));
       }
@@ -257,7 +260,7 @@ export function customCell(opts: TaskListViewOptions, state: ListViewLocalState,
       } else if (kind === "boolean") {
         choice("true", t("taskPane.customFields.boolTrue"));
         choice("false", t("taskPane.customFields.boolFalse"));
-      } else def.options.filter(o => !o.archived || o.id === text).forEach(o => choice(o.id, o.label));
+      }
       select.onchange = () => {
         draft.value = select.value === "" ? null : kind === "boolean" ? select.value === "true" : select.value;
         commit();

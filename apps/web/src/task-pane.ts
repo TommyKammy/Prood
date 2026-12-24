@@ -1,3 +1,4 @@
+import { syncChoiceColor } from "./single-select.js";
 import type {
   ProjectDto,
   RealtimeChangeEventDto,
@@ -1417,6 +1418,7 @@ export class TaskPaneController {
         }
         if (this.properties.fields.status.value === submittedStatus) {
           this.properties.fields.status.value = effectiveTask.statusId ?? "";
+          syncChoiceColor(this.properties.fields.status);
         }
         this.header.syncCompletion();
       }

@@ -1,5 +1,6 @@
 import type { TaskDto } from "@prood/contracts";
 import { el } from "../dom.js";
+import { isImeComposing } from "../ime.js";
 import { setTaskDates } from "./task-dates.js";
 import type { PaneFields } from "./state.js";
 import type { TaskPaneSectionHost } from "./types.js";
@@ -34,7 +35,7 @@ function picker(anchor: HTMLElement, label: string, host: TaskPaneSectionHost) {
         event.clientY < rect.top || event.clientY > rect.bottom) dismiss();
   });
   return { dialog, dismiss, show: () => {
-    host.element.append(dialog);
+    (anchor.closest("[data-task-pane-custom-fields]") ?? host.element).append(dialog);
     const rect = anchor.getBoundingClientRect();
     dialog.style.setProperty("--anchor-x", rect.left + "px");
     dialog.style.setProperty("--anchor-y", (rect.bottom + 5) + "px");
@@ -45,11 +46,13 @@ function picker(anchor: HTMLElement, label: string, host: TaskPaneSectionHost) {
 export function searchPicker(host: TaskPaneSectionHost, select: HTMLSelectElement, label: string, people: boolean, anchor: HTMLElement = select) {
   const { t } = host;
   const { dialog, show, dismiss } = picker(anchor, label, host);
+  const results = el("div", { id: "quick-results", cls: "prood-quick-results",
+    attrs: { role: "listbox", "aria-label": label } });
   const search = el("input", { type: "search", cls: "prood-input", placeholder: t("taskPane.quick.search"),
-    attrs: { autofocus: true, "aria-label": t("taskPane.quick.search"), "data-quick-search": true } });
-  const results = el("div", { cls: "prood-quick-results" });
+    attrs: { autofocus: true, "aria-label": t("taskPane.quick.search"), "data-quick-search": true,
+      role: "combobox", "aria-controls": results.id, "aria-expanded": "true", "aria-autocomplete": "list" } });
   const currentUser = people && host.opts.currentUserId;
-  let active = 0;
+  let active = -1;
   const highlight = (index: number) => {
     const options = [...results.querySelectorAll("button")];
     if (!options.length) return;
@@ -62,48 +65,64 @@ export function searchPicker(host: TaskPaneSectionHost, select: HTMLSelectElemen
   const render = () => {
     const query = search.value.trim().toLowerCase();
     const options = [...select.options].filter(option => !option.disabled).map(option => ({
-      value: option.value,
+      value: option.value, color: option.dataset.choiceColor,
       name: (currentUser && option.value === currentUser ? t("taskPane.quick.me") + " · " : "") + option.text +
         (option.dataset.email ? " (" + option.dataset.email + ")" : ""),
     })).filter(o => o.name.toLowerCase().includes(query));
     if (currentUser) options.sort((a,b) => Number(b.value === currentUser) - Number(a.value === currentUser));
-    results.replaceChildren(...options.map(({ value, name }, i) => el("button", {
+    results.replaceChildren(...options.map(({ value, name, color }, i) => el("button", {
       id: "quick-choice-" + i, text: name, attrs: {
-        "data-quick-choice": value, "aria-pressed": String(select.value === value),
+        role: "option", tabindex: -1, "aria-selected": String(select.value === value),
+        "data-choice-color": color, "data-quick-choice": value,
       },
       on: { click: () => {
         dismiss();
-        if (select.disabled || select.value === value || !select.isConnected) return;
+        if (select.disabled || select.value === value || !select.isConnected ||
+            !Array.from(select.options).some(o => !o.disabled && o.value === value)) return;
         select.value = value;
         select.dispatchEvent(new Event("change", { bubbles: true }));
       } },
     })));
+    active = -1;
     search.removeAttribute("aria-activedescendant");
     if (!options.length) results.append(el("p", { cls: "prood-count", text: t("taskPane.quick.empty") }));
-    else highlight(0);
+    else {
+      const selected = options.findIndex(o => o.value === select.value);
+      // A retired value is deliberately absent. Enter alone must not clear it.
+      if (people || query) highlight(0);
+      else if (selected >= 0) highlight(selected);
+    }
   };
   search.addEventListener("input", render);
   search.addEventListener("keydown", event => {
-    if (event.isComposing) return;
-    if (event.key === "Enter") {
+    if (isImeComposing(event)) return;
+    if (event.key === "Escape") {
+      // Native search inputs consume the first Escape when the query is nonempty.
+      event.preventDefault();
+      event.stopPropagation();
+      dismiss();
+    } else if (event.key === "Enter") {
       event.preventDefault();
       results.querySelector<HTMLButtonElement>(".is-active")?.click();
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      highlight(active + (event.key === "ArrowDown" ? 1 : -1));
+      if (event.key === "ArrowDown") highlight(active + 1);
+      else highlight(active < 0 ? -1 : active - 1);
     }
   });
   dialog.append(search, results);
   show();
   render();
+  if (!people) return;
   // Member options may arrive while the picker is standing open.
   const observer = new MutationObserver(render);
   observer.observe(select, { childList: true });
   dialog.addEventListener("close", () => observer.disconnect(), { once: true });
 }
 
-function enableSearch(host: TaskPaneSectionHost, select: HTMLSelectElement, people: boolean) {
-  const open = () => searchPicker(host, select, host.t(people ? "taskPane.assignee" : "taskPane.status"), people);
+export function enableChoiceSearch(host: TaskPaneSectionHost, select: HTMLSelectElement, label: string, people = false) {
+  select.setAttribute("aria-haspopup", "dialog");
+  const open = () => searchPicker(host, select, label, people);
   select.addEventListener("mousedown", event => {
     if (event.button || select.disabled) return;
     event.preventDefault();
@@ -111,7 +130,7 @@ function enableSearch(host: TaskPaneSectionHost, select: HTMLSelectElement, peop
     open();
   });
   select.addEventListener("keydown", event => {
-    if (event.isComposing || !["Enter", " ", "ArrowDown", "ArrowUp"].includes(event.key)) return;
+    if (isImeComposing(event) || !["Enter", " ", "ArrowDown", "ArrowUp"].includes(event.key)) return;
     event.preventDefault();
     open();
   });
@@ -212,29 +231,29 @@ export function calendar(host: TaskPaneSectionHost, anchor: HTMLElement, input: 
 
 export function enhanceFields(host: TaskPaneSectionHost, fields: PaneFields, task: TaskDto) {
   const { status, assignee, due } = fields;
-  const statuses = [...host.getProject().statuses].sort((a, b) => a.position - b.position);
-  if (statuses.length > 0 && statuses.length <= 3 && statuses.every(s => [...s.name].length <= 12)) {
+  const statuses = Array.from(status.options).filter(option => option.value);
+  if (statuses.length > 0 && statuses.length <= 3 && statuses.every(s => [...s.text].length <= 12)) {
     const group = el("div", { cls: "prood-quick-states", attrs: { role: "group", "aria-label": host.t("taskPane.status") } });
     for (const s of statuses) {
       const button = el("button", {
-        text: s.name, disabled: status.disabled,
-        attrs: { "data-quick-status": s.id, "data-category": s.category, "aria-pressed": String(status.value === s.id) },
+        text: s.text, disabled: status.disabled,
+        attrs: { "data-quick-status": s.value, "data-choice-color": s.dataset.choiceColor, "aria-pressed": String(status.value === s.value) },
         on: { click: () => {
-          if (status.disabled || status.value === s.id) return;
-          status.value = s.id;
+          if (status.disabled || status.value === s.value) return;
+          status.value = s.value;
           status.dispatchEvent(new Event("change", { bubbles: true }));
         } },
       });
-      status.addEventListener("change", () => button.setAttribute("aria-pressed", String(status.value === s.id)));
+      status.addEventListener("change", () => button.setAttribute("aria-pressed", String(status.value === s.value)));
       group.append(button);
     }
     status.before(group);
-    const sync = () => status.classList.toggle("is-compact", statuses.some(s => s.id === status.value));
+    const sync = () => status.classList.toggle("is-compact", statuses.some(s => s.value === status.value));
     status.addEventListener("change", sync);
     sync();
   }
-  enableSearch(host, status, false);
-  enableSearch(host, assignee, true);
+  enableChoiceSearch(host, status, host.t("taskPane.status"));
+  enableChoiceSearch(host, assignee, host.t("taskPane.assignee"), true);
   const avatar = el("button", { cls: "prood-quick-avatar", disabled: assignee.disabled,
     attrs: { "data-quick-person": true, "aria-label": host.t("taskPane.assignee") },
     on: { click: () => searchPicker(host, assignee, host.t("taskPane.assignee"), true) } });
