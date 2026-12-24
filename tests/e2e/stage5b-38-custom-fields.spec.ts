@@ -1072,9 +1072,23 @@ test("Phase 19 keeps personal widths on a shared version conflict and resets to 
   page.once("dialog", dialog => dialog.accept());
   await page.click("[data-column-share]");
   expect((await rejected).status()).toBe(409);
-  await expect(page.locator("[data-view-tabs-error]")).toBeVisible();
+  const conflict = page.locator("[data-view-tabs-error]");
+  await expect(conflict).toBeVisible();
+  // A later catalog refresh must update the tab without erasing the failed save.
+  const latest = await api<{ tabs: { version: number }[] }>(server.baseURL, base + "/views", { jar: adminJar });
+  expect((await api(server.baseURL, path, { jar: adminJar, method: "PATCH",
+    json: { expectedVersion: latest.data.tabs[0]!.version, name: "Updated quotes" } })).status).toBe(200);
+  await page.evaluate(() => window.dispatchEvent(new Event("prood:view-tabs-refresh")));
+  await expect(page.locator("[data-custom-view-tab]")).toContainText("Updated quotes");
+  await expect(conflict).toBeVisible();
+  await page.click('[data-builtin-view-tab="list"]');
+  await expect(conflict).toHaveCount(0);
+  await page.click("[data-custom-view-tab]");
+  await expect(page).toHaveURL(/viewTab=/);
+  await expect(conflict).toHaveCount(0);
   await page.reload();
   await expect(header(price)).toHaveCSS("width", "156px");
+  await expect(conflict).toHaveCount(0);
   await page.click("[data-list-columns-toggle]");
   await page.click("[data-column-reset-all]");
   await expect(header(price)).toHaveCount(0);

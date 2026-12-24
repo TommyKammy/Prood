@@ -14,7 +14,6 @@ import {
   type AutomationConflictWarning,
   type AutomationDueTriggerKind,
   type AutomationRuleSummaryForAnalysis,
-  type AutomationTemplateId,
   type CustomFieldActionValue,
   type CustomFieldConditionClause,
   type CustomFieldConditionCombinator,
@@ -55,7 +54,7 @@ export interface AutomationStudioViewController {
 }
 
 export type AutomationTaskField = "statusId" | "assigneeId";
-export type AutomationActionField = AutomationTaskField | "customField";
+export type AutomationActionField = AutomationTaskField | "customField" | "completed";
 export type AutomationHttpMethod =
   | "GET"
   | "HEAD"
@@ -80,6 +79,7 @@ export type AutomationCompoundActionDraft =
       value: CustomFieldActionValue;
       dateMode: "fixed" | "relative" | "clear";
     }
+  | { type: "set_completion"; completed: boolean }
   | { type: "set_status"; statusId: string | null }
   | { type: "set_assignee"; assigneeId: string | null }
   | { type: "move_section"; sectionId: string | null }
@@ -95,6 +95,8 @@ export interface AutomationRuleDefinitionDto {
   displayName?: string;
   when:
     | "task.created"
+    | "task.completed"
+    | "task.reopened"
     | "status.changed"
     | "assignee.changed"
     | "custom_field.changed"
@@ -110,6 +112,7 @@ export interface AutomationRuleDefinitionDto {
   apply?: boolean;
   reversible?: boolean;
   action:
+    | { field: "completed"; value: boolean }
     | {
         field: AutomationTaskField;
         value: string | null | { event: AutomationTaskField };
@@ -130,6 +133,7 @@ export interface AutomationRuleDefinitionDto {
     | { type: "request_approval"; approverUserId: string; note?: string }
     | { type: "create_note"; title: string; body: string }
     | { type: "set_custom_field"; fieldId: string; value: CustomFieldActionValue }
+    | { type: "set_completion"; completed: boolean }
     | { type: "set_status"; statusId: string | null }
     | { type: "set_assignee"; assigneeId: string | null }
     | { type: "move_section"; sectionId: string | null }
@@ -224,6 +228,7 @@ interface AutomationSimulateActionDto {
     | "create_note"
     | "http_request"
     | "set_custom_field"
+    | "set_completion"
     | "set_status"
     | "set_assignee"
     | "move_section"
@@ -291,6 +296,7 @@ interface AutomationHistoryEntryDto {
       before: CustomFieldValue | null;
       after: CustomFieldValue | null;
     }>;
+    completionChange?: { before: string | null; after: string | null };
     statusChange?: { before: string | null; after: string | null };
     assigneeChange?: { before: string | null; after: string | null };
     sectionChange?: { before: string | null; after: string | null };
@@ -778,7 +784,7 @@ export function createAutomationStudioView(
     selectedRevision = item.revision;
     selectedEnabled = item.enabled;
     const def = item.definition;
-    if (def && !usesCompletionAutomation(def)) {
+    if (def) {
       when = def.when;
       fromValue =
         def.from === undefined ? "" : def.from === null ? "__null__" : def.from;
@@ -801,6 +807,8 @@ export function createAutomationStudioView(
               ? "relative"
               : "fixed";
         actionValue = "";
+      } else if (def.action.field === "completed") {
+        actionValue = String(def.action.value);
       } else {
         actionValue =
           def.action.value === null
@@ -825,6 +833,7 @@ export function createAutomationStudioView(
                   : "fixed",
           };
         }
+        if (extra.type === "set_completion") return { ...extra };
         if (extra.type === "set_status") {
           return { type: "set_status", statusId: extra.statusId };
         }
@@ -922,8 +931,16 @@ export function createAutomationStudioView(
       return { ok: false, message: t("automation.validation.ruleName") };
     }
 
+    if (invalidCompletionCombination()) {
+      return { ok: false, message: t("automation.validation.completion") };
+    }
     let definition: AutomationRuleDefinitionDto;
-    if (actionField === "customField") {
+    if (actionField === "completed") {
+      if (actionValue !== "true" && actionValue !== "false") {
+        return { ok: false, message: t("automation.validation.completion") };
+      }
+      definition = { when, action: { field: "completed", value: actionValue === "true" } };
+    } else if (actionField === "customField") {
       if (!actionCustomFieldId || !findCustomField(actionCustomFieldId)) {
         return { ok: false, message: t("automation.validation.customFieldRequired") };
       }
@@ -996,6 +1013,8 @@ export function createAutomationStudioView(
           fieldId: extra.fieldId,
           value: extra.value,
         });
+      } else if (extra.type === "set_completion") {
+        builtExtras.push({ type: "set_completion", completed: extra.completed });
       } else if (extra.type === "set_status") {
         builtExtras.push({ type: "set_status", statusId: extra.statusId });
       } else if (extra.type === "set_assignee") {
@@ -1672,29 +1691,13 @@ export function createAutomationStudioView(
     }
   }
 
-  function applyTemplate(templateId: AutomationTemplateId): void {
+  function applyTemplate(resolved: ReturnType<typeof resolveAutomationTemplate>, name?: string): void {
     if (!studioOptions) return;
     aiDraftSeq += 1;
     aiOriginDraft = false;
     aiDraftRequiresPreview = false;
     aiRuleNotice = "";
     aiRuleError = "";
-    const resolved = resolveAutomationTemplate(templateId, {
-      customFields: customFields(),
-      statuses: studioOptions.statuses.map((s) => ({
-        id: s.id as StatusId,
-        name: s.name,
-      })),
-      sections: (studioOptions.sections ?? []).map((s) => ({
-        id: s.id as SectionId,
-        name: s.name,
-      })),
-      members: studioOptions.members.map((m) => ({
-        id: m.id as UserId,
-        name: m.name,
-      })),
-      currentUserId: currentUserId as UserId | null,
-    });
     const existingNames = new Set(studioOptions.rules.map((r) => r.rule));
     let candidateName = resolved.suggestedRuleId;
     let i = 2;
@@ -1706,14 +1709,17 @@ export function createAutomationStudioView(
       rule: candidateName,
       revision: 0,
       enabled: false,
-      definition: resolved.draft as unknown as AutomationRuleDefinitionDto,
+      definition: {
+        ...resolved.draft,
+        ...(name && { displayName: i > 2 ? `${name} (${i - 1})` : name }),
+      } as AutomationRuleDefinitionDto,
     });
     statusMessage =
       resolved.unresolvedRefs.length > 0
         ? t("automation.template.appliedWithWarnings", {
             count: resolved.unresolvedRefs.length,
           })
-        : t("automation.template.applied");
+        : t(resolved.draft.apply ? "automation.template.applied" : "automation.template.reviewOnly");
     render();
     root.querySelector<HTMLInputElement>("#auto-rule-name")?.focus();
   }
@@ -1745,7 +1751,7 @@ export function createAutomationStudioView(
             }
           : {
               field: actionField === "customField" ? "statusId" : actionField,
-              value:
+              value: actionField === "completed" ? actionValue === "true" :
                 actionValue === "__null__"
                   ? null
                   : actionValue === "__event__"
@@ -1819,6 +1825,24 @@ export function createAutomationStudioView(
     if (!destroyed) render();
   }
 
+  function invalidCompletionCombination() {
+    const writes = Number(actionField === "completed") +
+      compoundActions.filter(action => action.type === "set_completion").length;
+    return writes > 1 || (writes > 0 && compoundActions.some(action => action.type === "request_approval"));
+  }
+
+  function completionOptions() {
+    return [
+      { value: "true", label: t("automation.completion.complete") },
+      { value: "false", label: t("automation.completion.reopen") },
+    ];
+  }
+
+  function completionState(value: string | null) {
+    return value === "true" ? t("automation.completion.done")
+      : value === "false" ? t("automation.completion.open") : "∅";
+  }
+
   function buildOptionItemsForField(
     field: AutomationTaskField,
     includeAny: boolean,
@@ -1854,7 +1878,7 @@ export function createAutomationStudioView(
     id: string,
     testId: string,
     currentValue: string,
-    items: Array<{ value: string; label: string }>,
+    items: Array<{ value: string; label: string; disabled?: boolean }>,
     onChange: (value: string) => void,
     disabled = false,
   ): HTMLSelectElement {
@@ -1864,8 +1888,15 @@ export function createAutomationStudioView(
       "data-testid": testId,
       disabled,
     });
+    // Never show the first available option as a stand-in for a missing ID.
+    if (currentValue && !items.some(item => item.value === currentValue)) {
+      const missing = h("option", { value: currentValue, disabled: true }, t("automation.value.unavailable"));
+      missing.selected = true;
+      select.append(missing);
+    }
     for (const item of items) {
       const opt = h("option", { value: item.value }, item.label);
+      opt.disabled = !!item.disabled;
       if (item.value === currentValue) {
         opt.selected = true;
       }
@@ -1898,7 +1929,7 @@ export function createAutomationStudioView(
     const wrap = h("div", { class: "prood-automation-field" });
     if (!fieldDef) {
       wrap.append(
-        h("span", { class: "prood-automation-hint" }, t("automation.cf.noFields")),
+        h("span", { class: "prood-automation-hint" }, t("automation.validation.customFieldRequired")),
       );
       return wrap;
     }
@@ -2119,7 +2150,7 @@ export function createAutomationStudioView(
   ): HTMLElement {
     const disabled = !canManage || busy;
     const fields = customFields();
-    const fieldDef = findCustomField(clause.fieldId) ?? fields[0];
+    const fieldDef = findCustomField(clause.fieldId);
     const row = h("div", {
       class: "prood-automation-condition-row",
       "data-testid": `automation-condition-${path}`,
@@ -2691,7 +2722,7 @@ export function createAutomationStudioView(
       if (action.type === "set_custom_field") {
         const cfSelectId = `auto-compound-cf-${idx}`;
         const fields = customFields();
-        const selectedCf = findCustomField(action.fieldId) ?? fields[0];
+        const selectedCf = findCustomField(action.fieldId);
         card.append(
           h("label", { for: cfSelectId, class: "prood-automation-label" }, t("automation.cf.triggerField")),
           renderSelect(
@@ -2724,6 +2755,17 @@ export function createAutomationStudioView(
             },
           ),
         );
+      } else if (action.type === "set_completion") {
+        const id = `auto-compound-completion-${idx}`;
+        card.append(
+          h("label", { for: id, class: "prood-automation-label" }, t("automation.field.completed")),
+          renderSelect(id, `automation-compound-completion-${idx}`, String(action.completed), completionOptions(),
+            (val) => {
+              action.completed = val === "true";
+              clearPreviewState();
+              render();
+            }, !canManage || busy),
+        );
       } else if (action.type === "set_status") {
         const stId = `auto-compound-status-${idx}`;
         card.append(
@@ -2736,6 +2778,7 @@ export function createAutomationStudioView(
             (val) => {
               action.statusId = val === "__null__" ? null : val;
               clearPreviewState();
+              render();
             },
             !canManage || busy,
           ),
@@ -2878,6 +2921,7 @@ export function createAutomationStudioView(
           (val) => {
             action.statusId = val === "__null__" ? null : val;
             clearPreviewState();
+            render();
           },
           !canManage || busy,
         );
@@ -2993,10 +3037,13 @@ export function createAutomationStudioView(
 
     if (canManage) {
       const canAdd = compoundActions.length < MAX_COMPOUND_ACTIONS && !busy;
+      const writesCompletion = actionField === "completed" || compoundActions.some(a => a.type === "set_completion");
+      const requestsApproval = compoundActions.some(a => a.type === "request_approval");
       const addRow = h("div", { class: "prood-automation-add-row" });
       const addButtons: Array<{
         testId: string;
         label: string;
+        disabled?: boolean;
         create: () => AutomationCompoundActionDraft;
       }> = [
         {
@@ -3011,6 +3058,12 @@ export function createAutomationStudioView(
               dateMode: first?.fieldType === "date" ? "relative" : "fixed",
             };
           },
+        },
+        {
+          testId: "automation-add-set-completion",
+          label: t("automation.compound.addSetCompletion"),
+          disabled: writesCompletion || requestsApproval,
+          create: () => ({ type: "set_completion", completed: true }),
         },
         {
           testId: "automation-add-set-status",
@@ -3062,6 +3115,7 @@ export function createAutomationStudioView(
         },
         {
           testId: "automation-add-approval",
+          disabled: writesCompletion,
           label: t("automation.compound.addApproval"),
           create: () => ({
             type: "request_approval",
@@ -3083,7 +3137,7 @@ export function createAutomationStudioView(
           {
             class: "prood-btn prood-btn-secondary prood-btn-sm",
             "data-testid": spec.testId,
-            disabled: !canAdd,
+            disabled: !canAdd || !!spec.disabled,
           },
           spec.label,
         );
@@ -3123,6 +3177,7 @@ export function createAutomationStudioView(
     if (simulationResult) {
       const reasons = new Map([
         ["eligible", t("automation.dryRun.eligible")],
+        ["approval_pending", t("automation.completion.pending")],
         ["unchanged", t("automation.dryRun.unchanged")],
         ["trigger-or-condition", t("automation.dryRun.condition")],
         ["condition", t("automation.dryRun.condition")],
@@ -3157,7 +3212,10 @@ export function createAutomationStudioView(
       );
       if (simulationResult.actions && simulationResult.actions.length > 0) {
         const ul = h("ul", { class: "prood-automation-action-list" });
+        const completionDiff = simulationResult.beforeAfterDiff?.find(row => row.target === "completed");
         for (const act of simulationResult.actions) {
+          const completion = act.type === "set_completion" ||
+            (act.type === "update_task" && simulationResult.field === "completed");
           ul.append(
             h(
               "li",
@@ -3173,7 +3231,9 @@ export function createAutomationStudioView(
                 t("automation.dryRun." + act.status),
               ),
               h("strong", {}, ` ${t(`automation.actionType.${act.type}`)}: `),
-              h("span", {}, act.summary),
+              h("span", {}, completion && completionDiff
+                ? `${completionState(completionDiff.before)} → ${completionState(completionDiff.after)}`
+                : act.summary),
             ),
           );
         }
@@ -3255,9 +3315,9 @@ export function createAutomationStudioView(
             h(
               "tr",
               {},
-              h("th", { scope: "row" }, row.label),
-              h("td", {}, row.before ?? "∅"),
-              h("td", {}, row.after ?? "∅"),
+              h("th", { scope: "row" }, row.target === "completed" ? t("automation.field.completed") : row.label),
+              h("td", {}, row.target === "completed" ? completionState(row.before) : row.before ?? "∅"),
+              h("td", {}, row.target === "completed" ? completionState(row.after) : row.after ?? "∅"),
               h(
                 "td",
                 {},
@@ -3414,6 +3474,16 @@ export function createAutomationStudioView(
     return container;
   }
 
+  // A run's receipt is also returned for its task updates, skipped actions
+  // and decisions. Only application and undo represent a completion change.
+  function historyCompletion(entry: AutomationHistoryEntryDto): string {
+    const change = entry.effects?.completionChange;
+    if (!change || (entry.event !== "automation.applied" && entry.event !== "automation.undo")) return "";
+    const before = completionState(String(change.before !== null));
+    const after = completionState(String(change.after !== null));
+    return entry.event === "automation.undo" ? `${after} → ${before}` : `${before} → ${after}`;
+  }
+
   function renderHistoryPanel(): HTMLElement {
     const panel = h(
       "section",
@@ -3515,9 +3585,12 @@ export function createAutomationStudioView(
       );
       li.append(top);
 
+      const completionDiff = historyCompletion(entry);
       if (entry.reason || entry.decision || entry.before !== undefined || entry.after !== undefined) {
         const reasonLabels = new Map([
           ["cycle", t("automation.reason.cycle")],
+          ["stale-or-condition", t("automation.dryRun.stale")],
+          ["approval_pending", t("automation.completion.pending")],
           ["cycle_depth_exceeded", t("automation.reason.cycle_depth_exceeded")],
           ["broken_field_reference", t("automation.reason.broken_field_reference")],
           ["condition", t("automation.reason.condition")],
@@ -3527,7 +3600,9 @@ export function createAutomationStudioView(
           : "";
         const diffText =
           entry.field && entry.before !== undefined && entry.after !== undefined && entry.before !== entry.after
-            ? `${entry.field === "customField" && entry.customFieldId ? (findCustomField(entry.customFieldId)?.name ?? entry.customFieldId) : entry.field}: ${entry.before ?? "∅"} → ${entry.after ?? "∅"}`
+            ? entry.field === "completed"
+              ? (completionDiff ? `${t("automation.field.completed")} · ${completionDiff}` : "")
+              : `${entry.field === "customField" && entry.customFieldId ? (findCustomField(entry.customFieldId)?.name ?? entry.customFieldId) : entry.field}: ${entry.before ?? "∅"} → ${entry.after ?? "∅"}`
             : "";
         const line = [
           diffText,
@@ -3565,6 +3640,9 @@ export function createAutomationStudioView(
               }),
             ),
           );
+        }
+        if (entry.field !== "completed" && completionDiff) {
+          badges.push(h("span", { class: "prood-automation-badge prood-automation-badge-neutral" }, completionDiff));
         }
         if (entry.effects.statusChange) {
           badges.push(
@@ -3707,11 +3785,19 @@ export function createAutomationStudioView(
     step(actionLabel,
       t(!applyEnabled ? "automation.summary.review" :
         reversibleEnabled ? "automation.summary.undo" : "automation.action.apply"));
-    for (const action of compoundActions) step(t("automation.compound.type." + action.type));
+    for (const action of compoundActions) {
+      step(action.type === "set_completion"
+        ? t(action.completed ? "automation.completion.complete" : "automation.completion.reopen")
+        : t("automation.compound.type." + action.type));
+    }
+    const updatesCompletion = actionField === "completed" || compoundActions.some(a => a.type === "set_completion");
     if (httpEnabled) step(t("automation.http.heading"), httpMethod);
     return h("section", { class: "prood-automation-summary", "data-testid": "automation-summary" },
       h("h3", { class: "prood-automation-card-title" }, t("automation.summary.heading")),
       steps,
+      updatesCompletion
+        ? h("p", { class: "prood-automation-hint" }, t("automation.completion.hint"))
+        : null,
     );
   }
 
@@ -3905,9 +3991,7 @@ export function createAutomationStudioView(
       });
       ruleBar.append(newBtn);
     }
-    const selected = studioOptions.rules.find(item => item.rule === editingExistingRule);
-    const apiOnly = selected?.definition && usesCompletionAutomation(selected.definition);
-    if (canManage && !apiOnly) {
+    if (canManage) {
       const dupBtn = h(
         "button",
         {
@@ -3923,14 +4007,6 @@ export function createAutomationStudioView(
       ruleBar.append(dupBtn);
     }
     if (ruleBar.childElementCount) root.append(ruleBar);
-
-    if (apiOnly) {
-      root.append(h("p", { class: "prood-automation-hint", "data-testid": "automation-api-rule" },
-        t("automation.rule.completionApiOnly")));
-      if (canManage) appendLifecycleButtons(root);
-      restoreFocus();
-      return;
-    }
 
     // UX-170: Template gallery (native <details>, no heading inside <summary>)
     if (canManage) {
@@ -3971,7 +4047,7 @@ export function createAutomationStudioView(
             h(
               "p",
               { class: "prood-automation-template-warn" },
-              t("automation.template.unresolved", {
+              t(tpl.requiresResolvedRefs ? "automation.template.requiresUnique" : "automation.template.unresolved", {
                 items: preview.unresolvedRefs.map((u) => u.detail).join(", "),
               }),
             ),
@@ -3982,12 +4058,12 @@ export function createAutomationStudioView(
           {
             class: "prood-btn prood-btn-secondary prood-btn-sm",
             "data-testid": `automation-template-apply-${tpl.id}`,
-            disabled: busy || aiRuleGenerating,
+            disabled: busy || aiRuleGenerating || Boolean(tpl.requiresResolvedRefs && preview.unresolvedRefs.length),
           },
           t("automation.template.apply"),
         );
         applyBtn.addEventListener("click", () => {
-          applyTemplate(tpl.id);
+          applyTemplate(preview, preview.draft.apply ? undefined : t(tpl.nameKey));
         });
         card.append(h("footer", {}, applyBtn));
         tplGrid.append(card);
@@ -4154,6 +4230,8 @@ export function createAutomationStudioView(
           label: t("automation.when.dueApproaching"),
         },
         { value: "task.created", label: t("automation.when.taskCreated") },
+        { value: "task.completed", label: t("automation.when.completed") },
+        { value: "task.reopened", label: t("automation.when.reopened") },
         { value: "manual", label: t("automation.when.manual") },
       ],
       (val) => {
@@ -4347,6 +4425,7 @@ export function createAutomationStudioView(
               (val) => {
                 fromValue = val;
                 clearPreviewState();
+                render();
               },
               !canManage || busy,
             ),
@@ -4363,6 +4442,7 @@ export function createAutomationStudioView(
               (val) => {
                 toValue = val;
                 clearPreviewState();
+                render();
               },
               !canManage || busy,
             ),
@@ -4382,6 +4462,7 @@ export function createAutomationStudioView(
     ifUnassignedBox.addEventListener("change", () => {
       ifUnassigned = ifUnassignedBox.checked;
       clearPreviewState();
+      render();
     });
     triggerFs.append(
       h(
@@ -4404,19 +4485,41 @@ export function createAutomationStudioView(
     );
     const fieldId = "auto-action-field";
     const valueId = "auto-action-value";
-    const fieldItems = [
-      { value: "statusId", label: t("automation.field.status") },
-      { value: "assigneeId", label: t("automation.field.assignee") },
-      ...(customFields().length > 0
-        ? [{ value: "customField", label: t("automation.field.customField") }]
-        : []),
-    ];
+    const hasCompletion = compoundActions.some(a => a.type === "set_completion");
+    const hasApproval = compoundActions.some(a => a.type === "request_approval");
+    const actionSelect = renderSelect(
+      fieldId,
+      "automation-action-field",
+      actionField,
+      [
+        { value: "statusId", label: t("automation.field.status") },
+        { value: "assigneeId", label: t("automation.field.assignee") },
+        { value: "completed", label: t("automation.field.completed"), disabled: hasCompletion || hasApproval },
+        ...(customFields().length > 0 || actionField === "customField"
+          ? [{ value: "customField", label: t("automation.field.customField") }]
+          : []),
+      ],
+      (val) => {
+        actionField = val as AutomationActionField;
+        if (actionField === "customField") {
+          const first = customFields()[0];
+          actionCustomFieldId = first?.id ?? "";
+          actionCustomFieldValue = defaultValueForField(first);
+          actionDateMode = first?.fieldType === "date" ? "relative" : "fixed";
+        } else {
+          actionValue = actionField === "completed" ? "true"
+            : actionField === "statusId" ? (studioOptions?.statuses[0]?.id ?? "__null__")
+            : (studioOptions?.members[0]?.id ?? "__null__");
+        }
+        clearPreviewState();
+        render();
+      },
+      !canManage || busy,
+    );
     if (actionField === "customField") {
       const fields = customFields();
-      const selectedCf = findCustomField(actionCustomFieldId) ?? fields[0];
-      if (selectedCf && actionCustomFieldId !== selectedCf.id) {
-        actionCustomFieldId = selectedCf.id;
-      }
+      // Rendering an existing rule must never redirect writes to another field.
+      const selectedCf = findCustomField(actionCustomFieldId);
       actionFs.append(
         h(
           "div",
@@ -4425,30 +4528,7 @@ export function createAutomationStudioView(
             "div",
             { class: "prood-automation-field" },
             h("label", { for: fieldId, class: "prood-automation-label" }, t("automation.action.field")),
-            renderSelect(
-              fieldId,
-              "automation-action-field",
-              actionField,
-              fieldItems,
-              (val) => {
-                actionField = val as AutomationActionField;
-                if (actionField === "customField") {
-                  const first = customFields()[0];
-                  actionCustomFieldId = first?.id ?? "";
-                  actionCustomFieldValue = defaultValueForField(first);
-                  actionDateMode =
-                    first?.fieldType === "date" ? "relative" : "fixed";
-                } else {
-                  actionValue =
-                    actionField === "statusId"
-                      ? (studioOptions?.statuses[0]?.id ?? "__null__")
-                      : (studioOptions?.members[0]?.id ?? "__null__");
-                }
-                clearPreviewState();
-                render();
-              },
-              !canManage || busy,
-            ),
+            actionSelect,
           ),
           h(
             "div",
@@ -4495,30 +4575,7 @@ export function createAutomationStudioView(
             "div",
             { class: "prood-automation-field" },
             h("label", { for: fieldId, class: "prood-automation-label" }, t("automation.action.field")),
-            renderSelect(
-              fieldId,
-              "automation-action-field",
-              actionField,
-              fieldItems,
-              (val) => {
-                actionField = val as AutomationActionField;
-                if (actionField === "customField") {
-                  const first = customFields()[0];
-                  actionCustomFieldId = first?.id ?? "";
-                  actionCustomFieldValue = defaultValueForField(first);
-                  actionDateMode =
-                    first?.fieldType === "date" ? "relative" : "fixed";
-                } else {
-                  actionValue =
-                    actionField === "statusId"
-                      ? (studioOptions?.statuses[0]?.id ?? "__null__")
-                      : (studioOptions?.members[0]?.id ?? "__null__");
-                }
-                clearPreviewState();
-                render();
-              },
-              !canManage || busy,
-            ),
+            actionSelect,
           ),
           h(
             "div",
@@ -4528,10 +4585,11 @@ export function createAutomationStudioView(
               valueId,
               "automation-action-value",
               actionValue,
-              buildOptionItemsForField(actionField, false, true),
+              actionField === "completed" ? completionOptions() : buildOptionItemsForField(actionField, false, true),
               (val) => {
                 actionValue = val;
                 clearPreviewState();
+                render();
               },
               !canManage || busy,
             ),
@@ -4806,6 +4864,8 @@ export function createAutomationStudioView(
           case "custom_field.changed": return t("automation.when.customFieldChanged");
           case "due.approaching": return t("automation.when.dueApproaching");
           case "task.created": return t("automation.when.taskCreated");
+          case "task.completed": return t("automation.when.completed");
+          case "task.reopened": return t("automation.when.reopened");
           case "manual": return t("automation.when.manual");
         }
       };
@@ -4813,6 +4873,7 @@ export function createAutomationStudioView(
         t(`automation.conflict.kind.${kind}`);
       const formatConflictTarget = (target: string | undefined): string => {
         if (!target) return "";
+        if (target === "completed") return t("automation.field.completed");
         if (target === "statusId") return t("automation.field.status");
         if (target === "assigneeId") return t("automation.field.assignee");
         if (target === "sectionId") return t("taskPane.section");
@@ -4831,7 +4892,7 @@ export function createAutomationStudioView(
       };
 
       // UX-169: Live visual branch flow summary card
-      const condCount = conditionsRoot?.conditions.length ?? 0;
+      const condCount = countClauses(conditionsRoot);
       const incompleteWarning =
         (when === "custom_field.changed" && !triggerFieldId) ||
         (actionField === "customField" && !actionCustomFieldId);
@@ -4863,7 +4924,7 @@ export function createAutomationStudioView(
                     count: condCount,
                     combinator: (conditionsRoot?.combinator ?? "and").toUpperCase(),
                   })
-                : t("automation.flow.conditionsAlways"),
+                : t(ifUnassigned ? "automation.summary.unassigned" : "automation.flow.conditionsAlways"),
             ),
           ),
           h(
@@ -4956,7 +5017,7 @@ export function createAutomationStudioView(
                   fieldId: actionCustomFieldId as CustomFieldId,
                   value: actionCustomFieldValue,
                 }
-              : { field: actionField, value: actionValue || null },
+              : { field: actionField, value: actionField === "completed" ? actionValue === "true" : actionValue || null },
           extraActions: compoundActions as unknown as AutomationRuleSummaryForAnalysis["extraActions"],
           ...(httpEnabled ? { httpRequest: { method: httpMethod, url: httpUrl } } : {}),
         });

@@ -37,8 +37,10 @@ test("Studio preserves API completion rules across stop/resume and board edits t
     await page.locator("#publish").click();
     await expect(page.locator("#feedback")).toContainText("Published revision 1.");
     await page.goto(url.replace("view=board", "view=automation"));
-    await expect(page.getByTestId("automation-api-rule")).toBeVisible();
-    await expect(page.getByTestId("automation-btn-publish")).toHaveCount(0);
+    await expect(page.getByTestId("automation-action-field")).toHaveValue("completed");
+    await expect(page.getByTestId("automation-action-value")).toHaveValue("true");
+    await expect(page.getByTestId("automation-to")).toHaveValue(status.id);
+    await expect(page.getByTestId("automation-btn-publish")).toBeVisible();
     await page.getByTestId("automation-btn-stop").click();
     await page.getByTestId("automation-btn-resume").click();
     await expect(page.getByTestId("automation-btn-stop")).toBeVisible();

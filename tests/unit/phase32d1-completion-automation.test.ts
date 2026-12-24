@@ -64,6 +64,6 @@ describe("Phase 32-D1 rule contract", () => {
     expect(analyzeAutomationRuleConflicts(rule, [{ ...rule, rule: "undo",
       action: { field: "assigneeId", value: null }, extraActions: [{ type: "set_completion", completed: false }],
     }]).map(w => w.kind)).toContain("write_conflict");
-    expect(inspectDraflowRuleCapabilities(rule).standardBuilderSupported).toBe(false);
+    expect(inspectDraflowRuleCapabilities(rule).standardBuilderSupported).toBe(true);
   });
 });
