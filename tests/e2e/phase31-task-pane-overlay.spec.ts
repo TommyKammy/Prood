@@ -30,8 +30,12 @@ async function setup(page: Page, server: E2EServer) {
 }
 
 async function center(locator: Locator) {
-  const box = await locator.boundingBox();
-  expect(box).not.toBeNull();
+  // The initial list refresh can replace a visible row between lookup and measurement.
+  let box: Awaited<ReturnType<Locator["boundingBox"]>>;
+  await expect.poll(async () => {
+    box = await locator.boundingBox();
+    return box;
+  }, { message: `Waiting for bounds of ${locator}` }).not.toBeNull();
   return { x: box!.x + box!.width / 2, y: box!.y + box!.height / 2 };
 }
 
