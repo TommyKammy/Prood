@@ -78,6 +78,16 @@ export function areTaskCustomFieldsEqual(
   return true;
 }
 
+// A version alone does not cover derived values such as display names.
+function sameTaskSnapshot(a: TaskDto, b: TaskDto): boolean {
+  if (a.version !== b.version) return false;
+  const keys = Object.keys(a) as (keyof TaskDto)[];
+  return keys.length === Object.keys(b).length &&
+    keys.every(key => Object.hasOwn(b, key) && (key === "customFields"
+      ? areTaskCustomFieldsEqual(a.customFields, b.customFields)
+      : a[key] === b[key]));
+}
+
 /**
  * Applies a realtime task event to pane state. Clean panes accept the latest
  * task and version; dirty panes keep both the draft and `baseVersion` intact
@@ -87,6 +97,7 @@ export function applyTaskPaneRealtimeState(
   state: TaskPaneState,
   event: Pick<RealtimeChangeEventDto, "eventType" | "taskId" | "task">,
   taskId: TaskPublicId,
+  projectMetadataChanged = false,
 ): TaskPaneState {
   if (!eventTargetsTask(event, taskId)) return state;
   if (event.eventType === "task.deleted") {
@@ -111,6 +122,10 @@ export function applyTaskPaneRealtimeState(
     return state.remoteUpdate ? state : { ...state, remoteUpdate: true };
   }
   if (!event.task || event.task.id !== taskId) return state;
+  // A delayed echo of our own save must not rebuild the form and close
+  // a picker that the user has already opened for their next edit.
+  if (event.eventType === "task.updated" && !projectMetadataChanged &&
+      sameTaskSnapshot(state.task, event.task)) return state;
   return {
     ...initialTaskPaneState(event.task),
     deleted: state.deleted,

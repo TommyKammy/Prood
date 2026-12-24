@@ -36,6 +36,244 @@ async function setup(page: Page, server: E2EServer) {
   return { ...workspace, rows };
 }
 
+async function openComparison(page: Page, server: E2EServer) {
+  const workspace = await prepareWorkspace(page, server);
+  await page.goto(workspace.url + "&view=list");
+  await page.locator(`[data-task-row="${workspace.first.id}"] [data-inline-edit-title]`).click();
+  const title = page.locator("[data-task-pane-title]");
+  await expect(title).toHaveValue(workspace.first.title);
+  await page.locator("[data-task-pane-more]").click();
+  await page.locator("[data-task-pane-more-compare]").click();
+  await expect(page.locator("[data-task-pane]")).toHaveClass(/is-comparing/);
+  return { ...workspace, title };
+}
+
+test("Back to the same task from Settings keeps the editor, while leaving the task requires confirmation", async ({ page }) => {
+  const server = await startE2EServer();
+  try {
+    const { title, first, jar } = await openComparison(page, server);
+    const source = page.url();
+    const dialog = page.locator("[data-task-pane-leave-dialog]");
+    await title.fill("Pending via Settings");
+    await page.locator("[data-nav-view=settings]").click();
+    await expect(title).toBeHidden();
+    await page.goBack();
+    await expect(title).toBeVisible();
+    await expect(page).toHaveURL(source);
+    await expect(dialog).toHaveCount(0);
+    await expect(title).toHaveValue("Pending via Settings");
+    await page.locator("[data-task-pane-close]").click();
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(title).toHaveValue("Pending via Settings");
+    expect((await getTask(server, jar, first.id)).task?.title).toBe(first.title);
+  } finally {
+    await server.close();
+  }
+});
+
+test("My tasks restores keyboard focus to the task after closing details and saving edits", async ({ page }) => {
+  const server = await startE2EServer();
+  try {
+    const { first, jar } = await setup(page, server);
+    const open = page.locator(`[data-my-row] [data-workbench-task="${first.id}"]`);
+    const title = page.locator("[data-task-pane-title]");
+    await open.press("Enter");
+    await expect(title).toHaveValue(first.title);
+    await page.keyboard.press("Escape");
+    await expect(open).toBeFocused();
+    await page.keyboard.press("Enter");
+    await title.fill("Saved in details");
+    await page.locator("[data-task-pane-close]").click();
+    await page.locator("[data-task-pane-leave-save]").click();
+    await expect(open).toContainText("Saved in details");
+    await expect(open).toBeFocused();
+    expect((await getTask(server, jar, first.id)).task?.title).toBe("Saved in details");
+  } finally {
+    await server.close();
+  }
+});
+
+async function requestSignOut(page: Page) {
+  await page.locator("[data-sidebar-account-toggle]").click();
+  await page.locator("[data-sidebar-signout]").click();
+}
+
+test("Signing out from task comparison only leaves after a successful save or explicit discard", async ({ page }) => {
+  const server = await startE2EServer();
+  try {
+    const { title, first, jar } = await openComparison(page, server);
+    const stay = page.locator("[data-task-pane-leave-continue]");
+    const save = page.locator("[data-task-pane-leave-save]");
+    let signOuts = 0;
+    page.on("request", req => { if (req.url().endsWith("/api/auth/sign-out")) signOuts++; });
+    await title.fill("Before sign-out");
+    await requestSignOut(page);
+    await expect(stay).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(title).toHaveValue("Before sign-out");
+
+    const taskUrl = "**/api/v1/tasks/" + first.id;
+    await page.route(taskUrl, route => route.request().method() === "PATCH"
+      ? route.fulfill({ status: 503, json: { error: { code: "TEST_ERROR", messageKey: "error.generic" } } })
+      : route.continue());
+    await requestSignOut(page);
+    await save.click();
+    await expect(stay).toBeFocused();
+    await expect(title).toHaveValue("Before sign-out");
+    expect(signOuts).toBe(0);
+    await page.unroute(taskUrl);
+    await save.click();
+    await expect(page.locator("[data-login-form]")).toBeVisible();
+    expect(signOuts).toBe(1);
+    expect((await getTask(server, jar, first.id)).task?.title).toBe("Before sign-out");
+  } finally {
+    await server.close();
+  }
+});
+
+test("Signing out warns about comment drafts and preserves them if sign-out fails or is cancelled", async ({ page }) => {
+  const server = await startE2EServer();
+  try {
+    const { first } = await openComparison(page, server);
+    const composer = page.locator("[data-task-pane] timeline-kit textarea");
+    const leave = page.locator("[data-task-pane-leave-dialog]");
+    await composer.fill("Unsent draft");
+    await requestSignOut(page);
+    await expect(leave).toBeVisible();
+    await expect(leave.locator("[data-task-pane-leave-keep-comment]")).toHaveCount(0);
+    await expect(leave.locator("[data-task-pane-leave-save]")).toHaveCount(0);
+    await page.route("**/api/auth/sign-out", route => route.fulfill({ status: 503 }), { times: 1 });
+    const failed = page.waitForResponse("**/api/auth/sign-out");
+    await leave.locator("[data-task-pane-leave-discard]").click();
+    expect((await failed).status()).toBe(503);
+    await expect(composer).toHaveValue("Unsent draft");
+    await page.reload();
+    await expect(composer).toHaveValue("Unsent draft");
+    await page.locator("[data-task-pane-close]").click();
+    await page.locator("[data-task-pane-leave-keep-comment]").click();
+    await expect(composer).toHaveCount(0);
+
+    const prompt = page.waitForEvent("dialog").then(async dialog => {
+      await dialog.dismiss();
+      return dialog.type();
+    });
+    await requestSignOut(page);
+    expect(await prompt).toBe("confirm");
+    await page.locator(`[data-task-row="${first.id}"] [data-inline-edit-title]`).click();
+    await expect(composer).toHaveValue("Unsent draft");
+    await page.locator("[data-task-pane-more]").click();
+    await page.locator("[data-task-pane-more-compare]").click();
+    await requestSignOut(page);
+    await leave.locator("[data-task-pane-leave-discard]").click();
+    await expect(page.locator("[data-login-form]")).toBeVisible();
+    expect(await page.evaluate(() => Object.keys(sessionStorage).some(key => key.startsWith("prood:comment:")))).toBe(false);
+  } finally {
+    await server.close();
+  }
+});
+
+test("Pending sign-out prevents new edits and restores editing on failure", async ({ page }) => {
+  const server = await startE2EServer();
+  try {
+    const { title } = await openComparison(page, server);
+    await title.fill("Before sign-out");
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/api/auth/sign-out", async route => {
+      await pending;
+      await route.fulfill({ status: 503 });
+    }, { times: 1 });
+    const started = page.waitForRequest("**/api/auth/sign-out");
+    const failed = page.waitForResponse("**/api/auth/sign-out");
+    await requestSignOut(page);
+    await page.locator("[data-task-pane-leave-discard]").click();
+    await started;
+    try {
+      await page.keyboard.press("Escape");
+      await title.focus();
+      await page.keyboard.insertText("late edit");
+      expect(await title.inputValue()).toBe("Before sign-out");
+    } finally {
+      release();
+    }
+    expect((await failed).status()).toBe(503);
+    await expect(page.locator("[data-signout-error]")).toBeVisible();
+    await title.fill("Editing again");
+    await expect(title).toHaveValue("Editing again");
+  } finally {
+    await server.close();
+  }
+});
+
+test("Signing out checks drafts kept in another workspace in this tab", async ({ page }) => {
+  const server = await startE2EServer();
+  try {
+    const { jar, url, first } = await openComparison(page, server);
+    const other = await createWorkspace(server, jar, "Other", "other");
+    const composer = page.locator("[data-task-pane] timeline-kit textarea");
+    await composer.fill("First workspace draft");
+    await page.locator("[data-task-pane-close]").click();
+    await page.locator("[data-task-pane-leave-keep-comment]").click();
+    await expect(composer).toHaveCount(0);
+    await page.goto(server.baseURL + "/?workspace=" + other.id + "&view=home");
+    await expect(page.locator("[data-workspace-select]")).toHaveValue(other.id);
+    const prompt = page.waitForEvent("dialog").then(async dialog => {
+      await dialog.dismiss();
+      return dialog.type();
+    });
+    await requestSignOut(page);
+    expect(await prompt).toBe("confirm");
+    await page.goto(url + "&view=list");
+    await page.locator(`[data-task-row="${first.id}"] [data-inline-edit-title]`).click();
+    await expect(composer).toHaveValue("First workspace draft");
+  } finally {
+    await server.close();
+  }
+});
+
+test("Switching workspaces and returning preserves a kept comment", async ({ page }) => {
+  const server = await startE2EServer();
+  try {
+    const { jar, url, first, ws } = await prepareWorkspace(page, server);
+    const other = await createWorkspace(server, jar, "Other", "other");
+    await page.goto(url + "&view=list");
+    const open = page.locator(`[data-task-row="${first.id}"] [data-inline-edit-title]`);
+    await open.click();
+    const composer = page.locator("[data-task-pane] timeline-kit textarea");
+    await composer.fill("Kept for later");
+    await page.locator("[data-task-pane-close]").click();
+    await page.locator("[data-task-pane-leave-keep-comment]").click();
+    const select = page.locator("[data-workspace-select]");
+    await select.selectOption(other.id);
+    await expect(select).toHaveValue(other.id);
+    await page.goBack();
+    await expect(select).toHaveValue(ws.id);
+    await open.click();
+    await expect(composer).toHaveValue("Kept for later");
+  } finally {
+    await server.close();
+  }
+});
+
+test("Back to the same task with a picker open does not request draft discard", async ({ page }) => {
+  const server = await startE2EServer();
+  try {
+    const { title } = await openComparison(page, server);
+    const source = page.url();
+    await title.fill("Editing with a picker");
+    await page.locator("[data-nav-view=board]").click();
+    await page.locator("[data-quick-person]").click();
+    await expect(page.locator("[data-quick-search]")).toBeVisible();
+    await page.goBack();
+    await expect(page).toHaveURL(source);
+    await expect(page.locator("[data-task-pane-leave-dialog]")).toHaveCount(0);
+    await expect(title).toHaveValue("Editing with a picker");
+  } finally {
+    await server.close();
+  }
+});
+
 test("Back protects a draft when My tasks opened before the initial workspace load finished", async ({ page }) => {
   const server = await startE2EServer();
   try {

@@ -525,6 +525,8 @@ export class TaskPaneSyncController {
       currentState,
       event,
       this.host.opts.taskId,
+      event.eventType === "task.updated" && eventTaskId === this.host.opts.taskId &&
+        this.hasProjectMetadataChanged(currentState.task.effectiveProjectId),
     );
     if (next === currentState) return;
     const wasCleanAndUpdated =

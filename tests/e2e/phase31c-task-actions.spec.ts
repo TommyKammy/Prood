@@ -329,6 +329,46 @@ test("a late approvals response does not swallow a click on a blocking task", as
   } finally { release(); await server.close(); }
 });
 
+test("a delayed update for an already saved task keeps the next assignee search open", async ({ page }) => {
+  const server = await startE2EServer();
+  try {
+    // Hold the real SSE notification until the PATCH has completed and the next
+    // picker is open. Replay the original payload to the same EventSource.
+    await page.addInitScript(() => {
+      window.EventSource = class extends EventSource {
+        constructor(url: string | URL, init?: EventSourceInit) {
+          super(url, init);
+          const hold = (event: MessageEvent) => {
+            if (JSON.parse(event.data).eventType !== "task.updated") return;
+            event.stopImmediatePropagation();
+            this.removeEventListener("change", hold);
+            window.addEventListener("release-task-update", () => {
+              this.dispatchEvent(new MessageEvent("change", { data: event.data, lastEventId: event.lastEventId }));
+            }, { once: true });
+            document.documentElement.dataset.updateHeld = "true";
+          };
+          this.addEventListener("change", hold);
+        }
+      };
+    });
+    const { pane, user, task, jar } = await setup(page, server);
+    await pane.locator("[data-quick-calendar]").click();
+    await pane.locator('[data-quick-date="monday"]').click();
+    await expect(pane.locator("[data-quick-undo]")).toBeVisible();
+    await expect(page.locator("html")).toHaveAttribute("data-update-held", "true");
+    await pane.locator("[data-task-pane-assignee]").click();
+    const search = pane.locator("[data-quick-search]");
+    await search.fill(ADMIN_EMAIL);
+    await expect(pane.locator(`[data-quick-choice="${user}"]`)).toBeVisible();
+    await page.evaluate(() => window.dispatchEvent(new Event("release-task-update")));
+    await expect(search).toBeFocused();
+    await expect(search).toHaveValue(ADMIN_EMAIL);
+    await search.clear();
+    await pane.locator('[data-quick-choice=""]').click();
+    await expect.poll(async () => (await getTask(server, jar, task.id)).task?.assigneeId).toBeNull();
+  } finally { await server.close(); }
+});
+
 test("a slow quick save preserves typing and does not apply a second update", async ({ page }) => {
   const server = await startE2EServer();
   let release!: () => void;

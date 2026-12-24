@@ -501,6 +501,10 @@ export class TaskPaneController {
     return this.leaveGuard.blocksNavigation() || this.hasSuspendedDraft();
   }
 
+  canChangeView(): boolean {
+    return this.leaveGuard.canChangeView();
+  }
+
   private hasSuspendedDraft(): boolean {
     return !!this.opts.visit?.draft || !!this.opts.hasPreviousDraft?.();
   }
