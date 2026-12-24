@@ -97,6 +97,15 @@ export class TaskPaneRecurrenceSection {
     return this.isDraftModified();
   }
 
+  hasPendingMutation(): boolean {
+    return this.saving;
+  }
+
+  async saveDraftForLeave(): Promise<boolean> {
+    await this.handleSave();
+    return !this.hasUnsavedChanges();
+  }
+
   resetDraft(): void {
     this.error = "";
     this.notice = "";
@@ -187,6 +196,7 @@ export class TaskPaneRecurrenceSection {
     const res = await upsertTaskRecurrence(this.host.opts.taskId, payload);
     this.saving = false;
     if (this.host.isDestroyed() || seq !== this.seq) return;
+    this.host.onMutationSettled?.();
     if (!res.ok) {
       this.error = this.host.t(res.messageKey as MessageKey);
       if (res.status === 409) {
@@ -211,6 +221,7 @@ export class TaskPaneRecurrenceSection {
     const res = await deleteTaskRecurrence(this.host.opts.taskId);
     this.saving = false;
     if (this.host.isDestroyed() || seq !== this.seq) return;
+    this.host.onMutationSettled?.();
     if (!res.ok) {
       this.error = this.host.t(res.messageKey as MessageKey);
       this.render();

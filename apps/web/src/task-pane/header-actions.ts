@@ -1,5 +1,5 @@
 import type { ProjectDto, TaskDto } from "@prood/contracts";
-import { copyTextToClipboard } from "../clipboard.js";
+import { copyTextToClipboard, createCopyControl } from "../clipboard.js";
 import { el } from "../dom.js";
 import type { MessageKey } from "../i18n/messages.js";
 import { isDialogEvent, isImeComposing } from "../ime.js";
@@ -26,11 +26,10 @@ export interface TaskPaneHeaderHost {
   getConflictVersion(): number | null;
   hasRemoteUpdate(): boolean;
   getNotice(): string;
+  getBusyNotice(): string | undefined;
   getError(): string;
   setNotice(message: string): void;
   setError(message: string): void;
-  hasUnsavedChanges(): boolean;
-  hasCommentUnsavedChanges(): boolean;
   save(complete?: boolean): Promise<boolean>;
   discard(): void;
   reloadLatest(): Promise<void>;
@@ -65,15 +64,7 @@ export class TaskPaneHeaderController {
       },
       text: "✕",
       on: {
-        click: () => {
-          if (
-            this.host.hasCommentUnsavedChanges() &&
-            !window.confirm(this.host.t("taskPane.closeWithComment"))
-          ) {
-            return;
-          }
-          this.host.opts.onClose();
-        },
+        click: () => this.host.opts.onClose(),
       },
     });
   }
@@ -86,6 +77,18 @@ export class TaskPaneHeaderController {
         Number(button.dataset.taskPaneStep),
       );
     }
+    const position = this.host.element.querySelector<HTMLElement>(
+      "[data-task-pane-position]",
+    );
+    if (position) this.syncPosition(position);
+  }
+
+  private syncPosition(element: HTMLElement): void {
+    const position = this.host.opts.getNavigationPosition?.();
+    element.hidden = !position;
+    if (!position) return;
+    element.textContent = `${position.current} / ${position.total}`;
+    element.setAttribute("aria-label", this.host.t("taskPane.position", position));
   }
 
   private stepButton(direction: -1 | 1): HTMLButtonElement | null {
@@ -105,11 +108,6 @@ export class TaskPaneHeaderController {
       disabled: !this.host.opts.getAdjacentTask(direction),
       on: {
         click: () => {
-          if (this.host.hasUnsavedChanges() || this.host.isSaving()) {
-            this.host.setNotice(this.host.t("taskPane.unsavedBlocked"));
-            this.renderBanners();
-            return;
-          }
           const id = this.host.opts.getAdjacentTask?.(direction);
           if (id) this.host.opts.onOpenTask(id);
         },
@@ -163,7 +161,6 @@ export class TaskPaneHeaderController {
     const deleted = this.host.isDeleted();
     const conflictVersion = this.host.getConflictVersion();
     const remoteUpdate = this.host.hasRemoteUpdate();
-    const notice = this.host.getNotice();
     const error = this.host.getError();
 
     if (deleted) {
@@ -189,7 +186,8 @@ export class TaskPaneHeaderController {
         this.banner("remote", this.host.t("taskPane.remoteUpdate"), true),
       );
     }
-    if (notice) {
+    for (const notice of [this.host.getNotice(), this.host.getBusyNotice()]) {
+      if (!notice) continue;
       banners.push(
         el("p", {
           cls: "prood-status-banner",
@@ -279,13 +277,22 @@ export class TaskPaneHeaderController {
       "[data-task-pane-more]",
     );
     if (!menu || !trigger) return;
+    const compareButton = menu.querySelector<HTMLButtonElement>(
+      "[data-task-pane-more-compare]",
+    );
+    if (compareButton) {
+      compareButton.hidden = !this.host.opts.canCompare?.() || this.host.isExpanded();
+      compareButton.textContent = this.host.t(
+        this.host.opts.isComparing?.() ? "taskPane.stopComparing" : "taskPane.compare",
+      );
+    }
     this.moreMenuOpen = true;
     menu.hidden = false;
     trigger.setAttribute("aria-expanded", "true");
     const getItems = (): HTMLButtonElement[] =>
       Array.from(
         menu.querySelectorAll<HTMLButtonElement>(
-          '[role="menuitem"]:not([disabled])',
+          '[role="menuitem"]:not([disabled], [hidden])',
         ),
       );
     const initialItems = getItems();
@@ -348,6 +355,8 @@ export class TaskPaneHeaderController {
 
   renderTopBar(input: {
     task: TaskDto;
+    title: HTMLTextAreaElement;
+    status: HTMLSelectElement;
     readOnly: boolean;
     fieldsLocked: boolean;
     isDoneStatus: (statusId: string) => boolean;
@@ -359,6 +368,8 @@ export class TaskPaneHeaderController {
   }): HTMLElement {
     const {
       task,
+      title,
+      status,
       readOnly,
       fieldsLocked,
       isDoneStatus,
@@ -613,6 +624,19 @@ export class TaskPaneHeaderController {
             },
           })
         : null,
+      this.host.opts.onToggleCompare
+        ? el("button", {
+            type: "button",
+            cls: "prood-popover-item",
+            attrs: { role: "menuitem", "data-task-pane-more-compare": true, hidden: true },
+            on: {
+              click: () => {
+                this.closeMoreMenu(true);
+                this.host.opts.onToggleCompare?.();
+              },
+            },
+          })
+        : null,
       hasDeleteAction
         ? el("button", {
             type: "button",
@@ -677,22 +701,85 @@ export class TaskPaneHeaderController {
       ),
     );
 
-    const header = el(
+    const heading = el(
+      "h2",
+      {
+        cls: "prood-pane-name",
+        attrs: {
+          "data-task-pane-heading": true,
+          tabindex: "-1",
+          "aria-label": title.value,
+        },
+      },
+      title,
+    );
+    title.setAttribute("aria-label", t("taskPane.title"));
+    title.addEventListener("input", () =>
+      heading.setAttribute("aria-label", title.value),
+    );
+    status.setAttribute("aria-label", t("taskPane.status"));
+    const position = el("span", {
+      cls: "prood-task-pane-position",
+      attrs: { "data-task-pane-position": true },
+    });
+    this.syncPosition(position);
+
+    const issueKey = task.issueKey
+      ? el(
+          "span",
+          { cls: "prood-id-cell" },
+          el("code", {
+            id: "prood-task-pane-key",
+            cls: "prood-key-badge",
+            attrs: { "data-task-pane-key": task.issueKey },
+            text: task.issueKey,
+          }),
+          createCopyControl({
+            targetId: "prood-task-pane-key",
+            buttonText: t("action.copyKey"),
+            screenReaderSuffix: task.issueKey,
+            copyKind: "key",
+          }),
+        )
+      : null;
+    const toolbar = el(
       "div",
       { cls: "prood-task-pane-head" },
-      el("div", { cls: "prood-task-pane-head-left" }, completeToggle),
+      el(
+        "div",
+        { cls: "prood-task-pane-context" },
+        el("span", {
+          cls: "prood-task-pane-project",
+          text: this.host.getProject().name,
+          attrs: { title: this.host.getProject().name },
+        }),
+        issueKey,
+      ),
       el(
         "div",
         { cls: "prood-task-pane-head-right" },
         this.stepButton(-1),
         this.stepButton(1),
-        expandButton,
         moreAnchor,
+        expandButton,
         this.closeButton(),
       ),
     );
 
-    return el("div", { cls: "prood-pane-top" }, header, dirtyBar);
+    return el(
+      "header",
+      { cls: "prood-pane-top" },
+      toolbar,
+      heading,
+      el(
+        "div",
+        { cls: "prood-task-pane-head-state" },
+        completeToggle,
+        status,
+        position,
+      ),
+      dirtyBar,
+    );
   }
 
   destroy(): void {

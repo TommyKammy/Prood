@@ -350,6 +350,7 @@ test("Collaboration workbench: lazy load, comment IME/SSE inbox, revocation, app
       { timeout: 10_000 },
     );
     expect(commentPosts).toBe(1);
+    await pane.locator("[data-task-pane-close]").click();
 
     // The member receives the inbox item through SSE while already on Inbox.
     const mentionItemId = await waitForInboxItem(mainTask.id);

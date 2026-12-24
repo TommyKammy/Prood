@@ -57,6 +57,7 @@ test("Phase 30 PR-A: Project Files tab, Image/PDF preview under strict CSP, Esca
 
     await loginPage(page, server.baseURL);
     await page.goto(`${server.baseURL}/?workspace=${ws.id}&project=${prj.id}&view=list&task=${task.id}`);
+    await page.locator("[data-pane-group=related] > summary").click();
     await expect(page.locator("[data-task-pane-attachment-input]")).toBeVisible();
 
     // Upload PNG and PDF via TaskPane

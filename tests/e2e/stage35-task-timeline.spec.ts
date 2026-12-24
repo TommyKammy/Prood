@@ -204,12 +204,10 @@ test("Stage 3.5 — TaskPane <timeline-kit>: strict CSP, permissions, edit/delet
     await expect(timelineA.locator("[part=composer-text]")).toBeVisible();
     await expect(timelineA.getByRole("combobox")).toHaveCount(0);
     await composerA.fill("Keep my draft");
-    const confirmation = pageA.waitForEvent("dialog");
-    const close = pageA.locator("[data-task-pane-close]").click();
-    const prompt = await confirmation;
-    expect(prompt.type()).toBe("confirm");
-    await prompt.dismiss();
-    await close;
+    await pageA.locator("[data-task-pane-close]").click();
+    const continueEditing = pageA.locator("[data-task-pane-leave-continue]");
+    await expect(continueEditing).toBeFocused();
+    await continueEditing.click();
     await expect(composerA).toHaveValue("Keep my draft");
     await activity.click();
     await expect(timelineA.getByRole("combobox")).toBeVisible();
@@ -349,7 +347,9 @@ test("Stage 3.5 — TaskPane <timeline-kit>: strict CSP, permissions, edit/delet
     expect(contrastRatio(lightSubmit!.fg!, lightSubmit!.bg!)).toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio(lightAction!.fg!, lightAction!.bg!)).toBeGreaterThanOrEqual(4.5);
 
-    // Toggle to Dark mode (use sidebar toggle so the right-docked TaskPane does not cover it) and verify <timeline-kit> theme attribute + contrast >= 4.5:1.
+    // Change theme from the sidebar in comparison mode and audit the open discussion.
+    await pageA.locator("[data-task-pane-more]").click();
+    await pageA.locator("[data-task-pane-more-compare]").click();
     await toggleSidebarTheme(pageA);
     await expect(timelineA).toHaveAttribute("theme", "dark");
     const darkSubmit = await measureButtonContrast(pageA, "[part~='submit-button']");

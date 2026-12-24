@@ -34,6 +34,7 @@ test("estimate edits and workload previews keep cancel, conflict and confirm sep
     await login(page, server.baseURL);
     await page.goto(url + "&view=list");
     await page.click("[data-task-row=" + task.id + "] [data-list-open-task]");
+    await page.locator("[data-pane-group=fields] > summary").click();
     await page.fill("[data-task-pane-estimate]", "12");
     await page.click("[data-task-pane-save]");
     await expect.poll(async () => (await getTask(server, jar, task.id)).task?.estimateHours).toBe(12);

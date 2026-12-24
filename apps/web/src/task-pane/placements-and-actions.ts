@@ -18,6 +18,7 @@ import {
 } from "../task-api.js";
 import type { TaskPaneOptions, TaskPaneState } from "./types.js";
 import { showWorkLog } from "./work-log.js";
+import type { TaskPaneBusyNotice } from "./leave-dialog.js";
 
 export interface TaskPanePlacementsHost {
   readonly element: HTMLElement;
@@ -42,7 +43,11 @@ export interface TaskPanePlacementsHost {
   setError(message: string): void;
   renderBanners(): void;
   setFieldsDisabled(disabled: boolean): void;
-  isSubtaskBlockingMove(): boolean;
+  setContentLocked(locked: boolean): void;
+  getMoveBlockReason(): MessageKey | null;
+  hasPendingMutation(): boolean;
+  notifyBusy(key?: TaskPaneBusyNotice): void;
+  onMutationSettled(): void;
   save(
     complete?: boolean,
     workLog?: UpdateTaskRequest["workLog"],
@@ -65,12 +70,18 @@ export class TaskPanePlacementsController {
   private memberships: TaskMembershipDto[] = [];
   private membershipSeq = 0;
   private deleteArmed = false;
+  private taskMutationPending = false;
   private logDialog?: HTMLDialogElement;
+  private fieldLossDialog?: HTMLDialogElement;
 
   constructor(private readonly host: TaskPanePlacementsHost) {}
 
   getDeleteArmed(): boolean {
     return this.deleteArmed;
+  }
+
+  hasPendingMutation(): boolean {
+    return this.taskMutationPending;
   }
 
   resetDeleteArmed(): void {
@@ -528,7 +539,6 @@ export class TaskPanePlacementsController {
             const target = select.value as ProjectId | "";
             if (
               !target ||
-              this.host.isSaving() ||
               this.host.isDeleted() ||
               !this.host.getState()
             ) {
@@ -571,11 +581,13 @@ export class TaskPanePlacementsController {
       ),
     );
     this.host.element.append(dialog);
+    this.fieldLossDialog = dialog;
     return new Promise((resolve) => {
       dialog.onkeydown = (e) => e.stopPropagation();
       cancel.onclick = () => dialog.close();
       apply.onclick = () => dialog.close("confirm");
       dialog.onclose = () => {
+        if (this.fieldLossDialog === dialog) this.fieldLossDialog = undefined;
         dialog.remove();
         resolve(dialog.returnValue === "confirm");
       };
@@ -588,13 +600,11 @@ export class TaskPanePlacementsController {
     targetProjectId: ProjectId,
     button: HTMLButtonElement,
   ): Promise<void> {
-    const state = this.host.getState();
     if (
-      !state ||
-      this.host.isSaving() ||
+      !this.host.getState() ||
       this.host.isDeleted() ||
       !this.host.canWrite() ||
-      this.host.isSubtaskBlockingMove()
+      this.reportMoveBlock()
     ) {
       return;
     }
@@ -605,17 +615,12 @@ export class TaskPanePlacementsController {
         this.host.isDestroyed() ||
         !this.host.getState() ||
         this.host.isDraftDirty() ||
-        this.host.isSubtaskBlockingMove()
+        this.reportMoveBlock()
       ) {
         return;
       }
     }
     const activeState = this.host.getState()!;
-    this.host.setMoving(true);
-    this.host.setSaving(true);
-    this.host.setFieldsDisabled(true);
-    button.disabled = true;
-    button.textContent = this.host.t("taskPane.moving");
     const expectedVersion = activeState.baseVersion;
     const move = (customFieldGuard: string) =>
       moveTask(this.host.opts.taskId, {
@@ -623,57 +628,54 @@ export class TaskPanePlacementsController {
         expectedVersion,
         customFieldGuard,
       });
-    let res = await move("check");
-    while (
-      !res.ok &&
-      res.status === 409 &&
-      res.messageKey === "cf.loss" &&
-      typeof res.details?.confirmation === "string" &&
-      !this.host.isDestroyed()
-    ) {
-      const { confirmation, tasks, values } = res.details;
-      const approved = await this.confirmFieldLoss(
-        Number(tasks),
-        Number(values),
-      );
-      if (this.host.isDestroyed()) return;
-      if (
-        !approved ||
-        !this.host.canWrite() ||
-        this.host.isDeleted() ||
-        this.host.getState()?.baseVersion !== expectedVersion
+    this.host.setMoving(true);
+    this.host.setSaving(true);
+    this.host.setError("");
+    this.host.renderBanners();
+    let res: Awaited<ReturnType<typeof moveTask>>;
+    try {
+      this.host.setFieldsDisabled(true);
+      this.host.setContentLocked(true);
+      button.disabled = true;
+      button.textContent = this.host.t("taskPane.moving");
+      res = await move("check");
+      while (
+        !res.ok &&
+        res.status === 409 &&
+        res.messageKey === "cf.loss" &&
+        typeof res.details?.confirmation === "string" &&
+        !this.host.isDestroyed()
       ) {
-        this.host.setMoving(false);
-        this.host.setSaving(false);
-        this.host.setFieldsDisabled(
-          !this.host.canWrite() || this.host.isDeleted(),
-        );
+        const { confirmation, tasks, values } = res.details;
+        const approved = await this.confirmFieldLoss(Number(tasks), Number(values));
+        if (this.host.isDestroyed() || !approved || !this.host.canWrite() ||
+            this.host.isDeleted() || this.host.getState()?.baseVersion !== expectedVersion) return;
+        res = await move(confirmation);
+      }
+    } catch {
+      if (!this.host.isDestroyed()) {
+        this.host.setError(this.host.t("error.generic"));
+        this.host.renderBanners();
+      }
+      return;
+    } finally {
+      this.host.setMoving(false);
+      this.host.setSaving(false);
+      if (!this.host.isDestroyed()) {
+        this.host.setContentLocked(false);
+        const readOnly = !this.host.canWrite() || this.host.isDeleted();
+        this.host.setFieldsDisabled(readOnly);
         const activeMoveButton =
           this.host.element.querySelector<HTMLButtonElement>(
             "[data-task-pane-move-submit]",
           ) ?? button;
-        activeMoveButton.disabled =
-          !this.host.canWrite() || this.host.isDeleted();
+        activeMoveButton.disabled = readOnly;
         activeMoveButton.textContent = this.host.t("taskPane.move");
         this.updateMemberships(this.memberships);
-        return;
       }
-      res = await move(confirmation);
     }
-    this.host.setMoving(false);
-    this.host.setSaving(false);
     if (this.host.isDestroyed()) return;
-    const activeMoveButton =
-      this.host.element.querySelector<HTMLButtonElement>(
-        "[data-task-pane-move-submit]",
-      ) ?? button;
-    activeMoveButton.disabled = !this.host.canWrite() || this.host.isDeleted();
-    activeMoveButton.textContent = this.host.t("taskPane.move");
     if (!res.ok) {
-      this.host.setFieldsDisabled(
-        !this.host.canWrite() || this.host.isDeleted(),
-      );
-      this.updateMemberships(this.memberships);
       this.host.handleFailure(res);
       return;
     }
@@ -682,6 +684,18 @@ export class TaskPanePlacementsController {
       return;
     }
     this.host.onTaskMoved(res.data.task);
+  }
+
+  private reportMoveBlock(): boolean {
+    const reason = this.host.getMoveBlockReason();
+    if (!reason) return false;
+    if (reason === "taskPane.moveBusy") {
+      this.host.notifyBusy(reason);
+      return true;
+    }
+    this.host.setError(this.host.t(reason));
+    this.host.renderBanners();
+    return true;
   }
 
   addWork(details = false): void {
@@ -821,50 +835,78 @@ export class TaskPanePlacementsController {
     hours.focus();
   }
 
-  handleCopy(): void {
-    if (this.host.isSaving() || this.host.isDeleted()) return;
-    void copyTask(this.host.opts.taskId).then((res) => {
-      if (this.host.isDestroyed()) return;
-      if (!res.ok) {
-        this.host.setError(this.host.t("error.generic"));
-        this.host.renderBanners();
-        return;
-      }
-      this.host.setNotice(this.host.t("taskPane.copied"));
-      this.host.opts.onCopyCreated(res.data.task);
+  async handleCopy(): Promise<void> {
+    if (!this.canStartTaskMutation()) return;
+    this.taskMutationPending = true;
+    let res: Awaited<ReturnType<typeof copyTask>> | null;
+    try {
+      res = await copyTask(this.host.opts.taskId);
+    } catch {
+      res = null;
+    } finally {
+      this.taskMutationPending = false;
+      if (!this.host.isDestroyed()) this.host.onMutationSettled();
+    }
+    if (this.host.isDestroyed()) return;
+    if (!res?.ok) {
+      this.host.setError(this.host.t("error.generic"));
       this.host.renderBanners();
-    });
+      return;
+    }
+    this.host.setNotice(this.host.t("taskPane.copied"));
+    this.host.renderBanners();
+    this.host.opts.onCopyCreated(res.data.task);
   }
 
-  handleDelete(button: HTMLButtonElement): void {
-    if (this.host.isSaving() || this.host.isDeleted()) return;
+  async handleDelete(button: HTMLButtonElement): Promise<void> {
+    if (!this.canStartTaskMutation()) return;
     if (!this.deleteArmed) {
       this.deleteArmed = true;
       button.textContent = this.host.t("taskPane.deleteConfirm");
       button.setAttribute("data-task-pane-delete-confirm", "");
       return;
     }
-    button.disabled = true;
-    void deleteTask(this.host.opts.taskId).then((res) => {
-      if (this.host.isDestroyed()) return;
-      if (!res.ok) {
-        const activeDeleteButton =
-          this.host.element.querySelector<HTMLButtonElement>(
-            "[data-task-pane-delete]",
-          ) ?? button;
-        activeDeleteButton.disabled =
-          !this.host.canWrite() || this.host.isDeleted() || this.host.isMoving();
-        this.host.setError(this.host.t("taskPane.deleteError"));
-        this.host.renderBanners();
-        return;
+    this.taskMutationPending = true;
+    let res: Awaited<ReturnType<typeof deleteTask>> | null;
+    try {
+      button.disabled = true;
+      this.host.setContentLocked(true);
+      res = await deleteTask(this.host.opts.taskId);
+    } catch {
+      res = null;
+    } finally {
+      this.taskMutationPending = false;
+      if (!this.host.isDestroyed()) {
+        this.host.setContentLocked(false);
+        this.host.onMutationSettled();
       }
-      this.host.setNotice(this.host.t("taskPane.deletedNotice"));
-      this.host.onDeleted();
-      this.host.opts.onTaskDeleted(this.host.opts.taskId);
-    });
+    }
+    if (this.host.isDestroyed()) return;
+    if (!res?.ok) {
+      const activeDeleteButton =
+        this.host.element.querySelector<HTMLButtonElement>(
+          "[data-task-pane-delete]",
+        ) ?? button;
+      activeDeleteButton.disabled =
+        !this.host.canWrite() || this.host.isDeleted() || this.host.isMoving();
+      this.host.setError(this.host.t("taskPane.deleteError"));
+      this.host.renderBanners();
+      return;
+    }
+    this.host.setNotice(this.host.t("taskPane.deletedNotice"));
+    this.host.onDeleted();
+    this.host.opts.onTaskDeleted(this.host.opts.taskId);
+  }
+
+  private canStartTaskMutation(): boolean {
+    if (this.host.isDestroyed() || this.host.isDeleted() || !this.host.canWrite()) return false;
+    if (!this.host.hasPendingMutation()) return true;
+    this.host.notifyBusy();
+    return false;
   }
 
   destroy(): void {
     this.logDialog?.close();
+    this.fieldLossDialog?.close();
   }
 }

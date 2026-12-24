@@ -68,6 +68,7 @@ export function createMarkdownToolbar(options: {
   enableImageUpload?: boolean;
   disabled?: () => boolean;
   onUploadError?: (msg: string) => void;
+  upload?: typeof uploadAttachment;
   preview?: {
     isPreview: () => boolean;
     onToggle: () => void;
@@ -175,7 +176,7 @@ export function createMarkdownToolbar(options: {
       if (!file || isFormatDisabled()) return;
       uploading = true;
       bar.setAttribute("aria-busy", "true");
-      void uploadAttachment({
+      void (options.upload ?? uploadAttachment)({
         workspaceId: getWorkspaceId(),
         ownerType: "task",
         ownerId: getTaskId(),

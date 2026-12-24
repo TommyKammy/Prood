@@ -21,8 +21,8 @@ export class TaskPaneSubtasksSection {
     return this.subtaskTitleDraft.trim() !== "" || this.creatingSubtask;
   }
 
-  isBlockingMove(): boolean {
-    return this.creatingSubtask || this.subtaskTitleDraft.trim() !== "";
+  hasPendingMutation(): boolean {
+    return this.creatingSubtask;
   }
 
   hasSubtask(taskId: TaskPublicId): boolean {
@@ -68,10 +68,15 @@ export class TaskPaneSubtasksSection {
     this.applyFromList(res.ok ? res.data.tasks : []);
   }
 
+  getCount(): number {
+    return this.subtasks.length;
+  }
+
   render(): void {
     if (typeof document === "undefined") return;
     const hostEl = this.host.element.querySelector("[data-task-pane-subtasks]");
     if (!hostEl) return;
+    this.host.onSectionMetaChanged?.();
     if (!this.subtasksLoaded) {
       hostEl.replaceChildren();
       return;
@@ -162,6 +167,7 @@ export class TaskPaneSubtasksSection {
               ...(parentSectionId ? { sectionId: parentSectionId } : {}),
             }).then((res) => {
               this.creatingSubtask = false;
+              this.host.onMutationSettled?.();
               if (this.host.isDestroyed()) return;
               const activeInput = this.host.element.querySelector<HTMLInputElement>(
                 "[data-task-pane-subtask-title]",

@@ -18,6 +18,7 @@ import {
 import { el, fieldGroup } from "../dom.js";
 import { actualSummary } from "../hours.js";
 import type { MessageKey } from "../i18n/messages.js";
+import { isImeComposing } from "../ime.js";
 import { listProjectCycles, loadProjectMembersCached } from "../task-api.js";
 import type { PaneFields } from "./state.js";
 import type { TaskPaneOptions, TaskPaneState } from "./types.js";
@@ -42,6 +43,7 @@ export type BuildTaskPatchResult =
   | {
       ok: false;
       errorKey?: MessageKey;
+      field?: HTMLInputElement;
     }
   | {
       ok: true;
@@ -77,19 +79,37 @@ export class TaskPanePropertiesController {
     const project = this.host.getProject();
     const t = this.host.t;
 
-    const title = el("input", {
+    const title = el("textarea", {
       id: "prood-task-pane-title",
       cls: "prood-input prood-task-pane-title-input",
-      type: "text",
       val: task.title,
       disabled: fieldsLocked,
-      attrs: { "data-task-pane-title": true, title: task.title },
+      attrs: { "data-task-pane-title": true, title: task.title, rows: 1 },
       on: {
-        input: () => {
-          title.title = title.value;
+        beforeinput: (event) => {
+          if (
+            event instanceof InputEvent &&
+            !isImeComposing(event) &&
+            (event.inputType === "insertLineBreak" || event.inputType === "insertParagraph")
+          ) {
+            event.preventDefault();
+          }
         },
+        input: (event) => {
+          if (!(event instanceof InputEvent && isImeComposing(event))) syncTitle();
+        },
+        compositionend: () => syncTitle(),
       },
     });
+    const syncTitle = () => {
+      const value = title.value.replace(/\n/g, " ");
+      if (value !== title.value) {
+        const { selectionStart, selectionEnd, selectionDirection } = title;
+        title.value = value;
+        title.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+      }
+      title.title = value;
+    };
     const description = el("textarea", {
       id: "prood-task-pane-description",
       cls: "prood-input prood-task-pane-desc-input",
@@ -369,7 +389,7 @@ export class TaskPanePropertiesController {
     const sync = () => {
       clear.hidden = !input.value || readOnly;
       // Match the list's calendar date without time-zone or locale conversion.
-      group.dataset.date = input.value || "—";
+      group.dataset.date = input.value || this.host.t("taskPane.dateUnset");
     };
     sync();
     input.addEventListener("input", sync);
@@ -628,10 +648,13 @@ export class TaskPanePropertiesController {
           .find((s) => s.category !== "done")?.id ?? null;
     }
     if (completedAt !== "" && !isValidIsoTimestamp(completedAt)) {
-      return { ok: false, errorKey: "taskPane.invalidCompletedAt" };
+      return { ok: false, errorKey: "taskPane.invalidCompletedAt", field: fields.completedAt };
     }
-    if (!fields.estimate.reportValidity() || !fields.actual.reportValidity()) {
-      return { ok: false };
+    const invalidHours = [fields.estimate, fields.actual].find(
+      (field) => !field.validity.valid,
+    );
+    if (invalidHours) {
+      return { ok: false, field: invalidHours };
     }
     const actual =
       fields.actual.value === "" ? null : fields.actual.valueAsNumber;
@@ -639,7 +662,7 @@ export class TaskPanePropertiesController {
       fields.estimate.value === "" ? null : fields.estimate.valueAsNumber;
     const rawProgress = Number(fields.progress.value);
     if (!isValidTaskProgress(rawProgress)) {
-      return { ok: false, errorKey: "taskPane.invalidProgress" };
+      return { ok: false, errorKey: "taskPane.invalidProgress", field: fields.progress };
     }
     const nextTaskKind: TaskKind = isTaskKind(fields.kind.value)
       ? fields.kind.value
@@ -647,7 +670,7 @@ export class TaskPanePropertiesController {
     const startVal = fields.start.value || null;
     const dueVal = fields.due.value || null;
     if (startVal && dueVal && startVal > dueVal) {
-      return { ok: false, errorKey: "error.invalidDateRange" };
+      return { ok: false, errorKey: "error.invalidDateRange", field: fields.start };
     }
     const nextAssigneeId = (fields.assignee.value || null) as UserId | null;
     const nextSectionId = (fields.section.value || null) as SectionId | null;

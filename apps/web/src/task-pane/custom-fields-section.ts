@@ -108,6 +108,15 @@ export class TaskPaneCustomFieldsSection {
     return false;
   }
 
+  hasPendingMutation(): boolean {
+    return this.saving;
+  }
+
+  async saveDraftForLeave(): Promise<boolean> {
+    await this.handleSave();
+    return !this.hasUnsavedChanges();
+  }
+
   async load(force = false): Promise<void> {
     const state = this.host.getState();
     const project = this.host.getProject();
@@ -490,6 +499,7 @@ export class TaskPaneCustomFieldsSection {
     });
     this.saving = false;
     if (this.host.isDestroyed()) return;
+    this.host.onMutationSettled?.();
     if (!res.ok) {
       if (res.status === 409 && !this.host.isDraftDirty()) {
         await this.host.syncFromServer();

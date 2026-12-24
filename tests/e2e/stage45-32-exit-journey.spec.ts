@@ -305,6 +305,7 @@ test("Stage 4.5 Exit: Section List -> Board move -> Bulk edit -> Task Detail ove
   await expect(pane.locator("[data-task-pane-banners]")).toContainText("Branch");
 
   // Edit section back to Backlog and description, verify dirty bar, Save
+  await pane.locator("[data-pane-group=fields] > summary").click();
   await pane.locator("[data-task-pane-section]").selectOption(backlogSec.id);
   await pane.locator('[data-task-desc-mode="markdown"]').click();
   await pane.locator("[data-task-pane-description]").fill("Verified exit spec");
@@ -313,6 +314,7 @@ test("Stage 4.5 Exit: Section List -> Board move -> Bulk edit -> Task Detail ove
   await expect(pane.locator("[data-task-pane-banners]")).toContainText("saved");
 
   // Create subtask, navigate to subtask, return via parent breadcrumb, then close -> focus returns to row1
+  await pane.locator("[data-pane-group=related] > summary").click();
   await pane.locator("[data-task-pane-subtask-title]").fill("Exit Subtask");
   await pane.locator("[data-task-pane-subtask-create]").click();
   const subBtn = pane.locator("[data-task-pane-subtask]", {
@@ -325,7 +327,9 @@ test("Stage 4.5 Exit: Section List -> Board move -> Bulk edit -> Task Detail ove
   await crumb.click();
   await expect(pane.locator("[data-task-pane-public-id]")).toHaveText(task1Id);
 
-  // Dark theme sanity toggle (sidebar footer toggle remains unobstructed while right TaskPane is open)
+  // The comparison view keeps the sidebar available while task details stay open.
+  await pane.locator("[data-task-pane-more]").click();
+  await pane.locator("[data-task-pane-more-compare]").click();
   await toggleSidebarTheme(adminPage);
   await expect(adminPage.locator("html")).toHaveAttribute("data-theme", "dark");
   await toggleSidebarTheme(adminPage);
@@ -375,6 +379,8 @@ test("Stage 4.5 Exit: Section List -> Board move -> Bulk edit -> Task Detail ove
   await expect(memberPane.locator("[data-task-pane-dirty-indicator]")).toBeVisible();
   await expect(memberPane.locator("[data-task-pane-save]")).toBeVisible();
   await memberPage.keyboard.press("Escape");
+  await expect(memberPage.locator("[data-task-pane-leave-continue]")).toBeFocused();
+  await memberPage.locator("[data-task-pane-leave-continue]").click();
   await expect(memberPane).toBeVisible();
   await expect(memberPane.locator("[data-task-pane-description]")).toHaveValue(
     "Member unsaved draft",

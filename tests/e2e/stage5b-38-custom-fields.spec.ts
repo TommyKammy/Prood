@@ -140,6 +140,7 @@ test("create custom field in Settings, edit value in Task Pane, filter & persist
   await cfInput.selectOption({ label: "P0" });
   await adminPage.click("[data-task-cf-save]");
   await adminPage.getByText("Custom fields saved.").waitFor();
+  await adminPage.locator("[data-task-pane-close]").click();
 
   await expect(adminPage.locator("[data-task-cf-badge]")).toHaveCount(0);
   await adminPage.click("[data-cf-columns]");
@@ -1029,6 +1030,8 @@ test("Phase 19 auto-scrolls during drag and keeps wide columns accessible beside
   await page.locator("[data-list-open-task]").first().click();
   await expect(page.locator(".prood-task-pane")).toBeVisible();
   await expect(header("title")).toHaveCSS("width", "500px");
+  await page.locator("[data-task-pane-more]").click();
+  await page.locator("[data-task-pane-more-compare]").click();
   await view.evaluate(el => { el.scrollLeft = el.scrollWidth; });
   await expect(header(price)).toBeInViewport();
   expect(await header(price).evaluate(el => {
@@ -1285,6 +1288,8 @@ test("Phase 19.1 the detail pane keeps its compact columns and a readable title 
   await page.click("[data-column-action=hide]");
   await page.locator("[data-list-open-task]").first().click();
   await expect(page.locator("[data-task-pane-title]")).toBeVisible();
+  await page.locator("[data-task-pane-more]").click();
+  await page.locator("[data-task-pane-more-compare]").click();
   const geometry = () => page.locator("[data-column-id]").evaluateAll(nodes =>
     Object.fromEntries(nodes.map(n => [n.getAttribute("data-column-id"), n.getBoundingClientRect().width])));
   const before = await geometry();

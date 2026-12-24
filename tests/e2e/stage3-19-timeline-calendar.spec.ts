@@ -110,6 +110,7 @@ test("Timeline folds each subtree independently and filters children without orp
   await expect(row(root.id).locator(".prood-timeline-rail-btn")).toBeFocused();
   await fold(root.id).click();
   await row(root.id).locator(".prood-timeline-rail-btn").click();
+  await page.locator("[data-pane-group=related] > summary").click();
   await page.locator("[data-task-pane-subtask]").filter({ hasText: "Outline" }).click();
   await expect(fold(root.id)).toHaveAttribute("aria-expanded", "true");
   await expect(row(child.id).locator(".prood-timeline-rail-btn")).toHaveAttribute("aria-current", "true");
@@ -146,11 +147,26 @@ test("Timeline places an unscheduled task on a date from the tray or rail withou
   await expect(item).toBeHidden();
   await tray.click();
   async function drag(source: Locator, date: string) {
+    const day = page.locator('[data-timeline-day="' + date + '"]');
+    // Center the destination so drag auto-scroll cannot shift the date before mouseup.
+    await day.evaluate(el => {
+      const scroller = el.closest<HTMLElement>("[data-timeline-scroller]")!;
+      const column = el.getBoundingClientRect();
+      const viewport = scroller.getBoundingClientRect();
+      scroller.scrollLeft += column.left + column.width / 2 - (viewport.left + scroller.clientWidth / 2);
+    });
     const from = (await source.boundingBox())!;
-    const to = (await page.locator('[data-timeline-day="' + date + '"]').boundingBox())!;
+    const to = await day.evaluate(el => {
+      const scroller = el.closest<HTMLElement>("[data-timeline-scroller]")!;
+      const column = el.getBoundingClientRect();
+      const left = scroller.getBoundingClientRect().left;
+      const x = column.left + column.width / 2;
+      return { x, y: column.bottom + 18, edgeDistance: Math.min(x - left, left + scroller.clientWidth - x) };
+    });
+    expect(to.edgeDistance).toBeGreaterThan(28);
     await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
     await page.mouse.down();
-    await page.mouse.move(to.x + to.width / 2, to.y + to.height + 18, { steps: 8 });
+    await page.mouse.move(to.x, to.y, { steps: 8 });
     await expect(tip).toContainText(date);
     await expect(page.locator(".prood-timeline-drop-day")).toBeVisible();
   }
@@ -903,6 +919,7 @@ test("Timeline & Calendar: lazy load, critical path, SVG deps, drag & IME-safe k
     await expect(page1.locator("[data-task-pane-due]")).toHaveValue(dDEnd3);
 
     // TaskPane inverted date range rejected cleanly
+    await page1.locator("[data-pane-group=fields] > summary").click();
     await page1.locator("[data-task-pane-start]").fill(addDaysToIsoDate(dDEnd3, 3));
     await page1.locator("[data-task-pane-save]").click();
     await expect(
@@ -912,6 +929,8 @@ test("Timeline & Calendar: lazy load, critical path, SVG deps, drag & IME-safe k
     await page1.locator("[data-task-pane-start]").fill(dDStart2);
 
     // TaskPane add dependency: taskD blocked_by taskA -> SVG edges increase 2 -> 3
+    const related = page1.locator("[data-pane-group=related]");
+    if (await related.getAttribute("open") === null) await related.locator(":scope > summary").click();
     await page1.locator("[data-task-pane-deps] summary").click();
     await page1.locator("[data-task-pane-dep-type]").selectOption("blocked_by");
     await page1.locator("[data-task-pane-dep-target]").selectOption(taskA.id);
@@ -929,6 +948,8 @@ test("Timeline & Calendar: lazy load, critical path, SVG deps, drag & IME-safe k
 
     // Close TaskPane
     await page1.locator("[data-task-pane-close]").click();
+    await page1.locator("[data-task-pane-leave-discard]").click();
+    await expect(page1.locator("[data-task-pane]")).toHaveCount(0);
 
     // Quick-schedule unscheduled task U directly from Timeline
     await page1.locator(`[data-timeline-schedule='${taskU.id}']`).click();

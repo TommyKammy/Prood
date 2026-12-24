@@ -68,6 +68,7 @@ test("review and decide from the personal queue, then track delivery against the
     // Legacy totals are undated. A member can log time without accessing portfolio costs.
     expect((await patchTask(server,jar,work.id,{expectedVersion:work.version,actualHours:3})).status).toBe(200);
     await reviewer.goto(base+"&view=list&task="+work.id);
+    await reviewer.click("[data-pane-group=related] > summary");
     await reviewer.click("[data-work-add]");
     await expect(reviewer.locator("[data-work-date]")).not.toHaveValue("");
     await reviewer.fill("[data-work-date]",month+"-11");
@@ -222,6 +223,7 @@ test("review and decide from the personal queue, then track delivery against the
       headers:{origin:server.baseURL},data:{expectedVersion:latest.task.version,workLog:{id:idFromOwner,action:"cancel",reason:"unauthorized"}},
     })).status()).toBe(404);
     await reviewer.goto(base+"&view=list&task="+work.id);
+    await reviewer.click("[data-pane-group=related] > summary");
     await reviewer.click("[data-work-details]");
     await reviewer.click("[data-work-edit]");
     await reviewer.fill("[data-work-hours]","2.25");
@@ -235,6 +237,7 @@ test("review and decide from the personal queue, then track delivery against the
     try {
       await login(manager,ADMIN_EMAIL,ADMIN_PASSWORD);
       await manager.goto(base+"&view=list&task="+work.id);
+      await manager.click("[data-pane-group=related] > summary");
       await manager.click("[data-work-details]");
       await expect(manager.locator(".work-history")).toContainText("Entered twice");
       await manager.click("[data-work-edit]");
