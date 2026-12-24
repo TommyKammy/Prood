@@ -168,7 +168,7 @@ export function renderTimelineView(options: ScheduleViewOptions): HTMLElement {
       await options.onRefresh?.();
       return { ok: true };
     },
-    completion: projectCompletion(options.project, undefined, options.feedback, options.filters?.completion === "incomplete"),
+    completion: projectCompletion(undefined, options.feedback, options.filters?.completion === "incomplete"),
     copyTaskLink: id => {
       const url = new URL(location.pathname, location.origin);
       url.searchParams.set("workspace", options.project.workspaceId);

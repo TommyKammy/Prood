@@ -1175,24 +1175,19 @@ describe(`stage2 15a task filters (${targetDb})`, () => {
 
     const completed = await getFiltered({ completion: "completed" });
     const completedIds = taskIdsOf(completed);
-    // Both completion sources are present: completedAt != null and category=done.
+    // Done is an ordinary workflow category, independent of the completion filter.
     expect(completedIds).toContain(scenario.taskIds.completedAtOnly);
-    expect(completedIds).toContain(scenario.taskIds.doneStatusOnly);
+    expect(completedIds).not.toContain(scenario.taskIds.doneStatusOnly);
     expect(completedIds).toContain(scenario.taskIds.doneWithCompletedAt);
-    expect(completedIds).toContain(scenario.taskIds.later);
+    expect(completedIds).not.toContain(scenario.taskIds.later);
     expect(completedIds).not.toContain(scenario.taskIds.incomplete);
-    expect(
-      completed.tasks.every(
-        (task) =>
-          task.completedAt !== null ||
-          task.statusId === scenario.statuses.done!.id,
-      ),
-    ).toBe(true);
+    expect(completed.tasks.every(task => task.completedAt !== null)).toBe(true);
 
     const incomplete = await getFiltered({ completion: "incomplete" });
     const incompleteIds = taskIdsOf(incomplete);
     expect(incompleteIds).not.toContain(scenario.taskIds.completedAtOnly);
-    expect(incompleteIds).not.toContain(scenario.taskIds.doneStatusOnly);
+    expect(incompleteIds).toContain(scenario.taskIds.doneStatusOnly);
+    expect(incompleteIds).toContain(scenario.taskIds.later);
     expect(incompleteIds).toContain(scenario.taskIds.incomplete);
     expectSameIdSet([...completedIds, ...incompleteIds], taskIdsOf(all.data));
 

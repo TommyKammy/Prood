@@ -1074,12 +1074,6 @@ async function processDueSoonCandidateInTx(
   ) {
     return 0;
   }
-  if (taskRecord.statusId !== null) {
-    const status = await repos.statuses.findById(taskRecord.statusId);
-    if (status?.category === "done") {
-      return 0;
-    }
-  }
   const resolved = await resolveTaskEffectiveProject(repos, taskRecord);
   if (!resolved || resolved.project.workspaceId !== workspaceId) {
     return 0;

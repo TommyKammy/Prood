@@ -606,7 +606,7 @@ describe("Board, List and TaskPane review regression guards", () => {
               effectiveProjectId: prjBId,
               projectId: prjBId,
               title: String(body.title ?? t1.title),
-              statusId: (body.statusId as StatusId | null) ?? null,
+              statusId: body.statusId === undefined ? stsBDoing : body.statusId,
               version: Number(body.expectedVersion) + 1,
             },
           });
@@ -683,7 +683,7 @@ describe("Board, List and TaskPane review regression guards", () => {
     expect(deleteBtnAfter.hasAttribute("data-task-pane-delete-confirm")).toBe(true);
 
     // 2. Edit title, click Save, and type more while the PATCH is still pending:
-    //    - First PATCH must send stsBDoing (not null!)
+    //    - Title-only PATCHes must preserve stsBDoing by omitting statusId
     //    - Post-submit edits must NOT be clobbered when PATCH resolves
     const titleInput = pane.element.querySelector<HTMLInputElement>(
       "[data-task-pane-title]",
@@ -693,7 +693,7 @@ describe("Board, List and TaskPane review regression guards", () => {
     pane.element.querySelector<HTMLButtonElement>("[data-task-pane-save]")!.click();
 
     await vi.waitFor(() => expect(patchCount).toBe(1));
-    expect(patchBodies[0]?.statusId).toBe(stsBDoing);
+    expect(patchBodies[0]).not.toHaveProperty("statusId");
     expect(patchBodies[0]?.expectedVersion).toBe(2);
 
     titleInput.value = "Second edit while saving";
@@ -720,7 +720,7 @@ describe("Board, List and TaskPane review regression guards", () => {
     await vi.waitFor(() => expect(patchCount).toBe(2));
     expect(patchBodies[1]?.title).toBe("Second edit while saving");
     expect(patchBodies[1]?.expectedVersion).toBe(3);
-    expect(patchBodies[1]?.statusId).toBe(stsBDoing);
+    expect(patchBodies[1]).not.toHaveProperty("statusId");
 
     pane.destroy();
   });
@@ -775,13 +775,14 @@ describe("Board, List and TaskPane review regression guards", () => {
         }
         if (method === "PATCH" && url.pathname === `/api/v1/tasks/${parentTask.id}`) {
           const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
-          callOrder.push(`PATCH:${String(body.title)}:${String(body.statusId)}`);
+          expect(body).not.toHaveProperty("statusId");
+          callOrder.push(`PATCH:${String(body.title)}`);
           return jsonRes({
             contractVersion: CONTRACT_VERSION,
             task: {
               ...parentTask,
               title: String(body.title ?? parentTask.title),
-              statusId: (body.statusId as StatusId | null) ?? null,
+              statusId: stsANew,
               version: Number(body.expectedVersion) + 1,
             },
           });
@@ -912,7 +913,7 @@ describe("Board, List and TaskPane review regression guards", () => {
 
       await vi.waitFor(() => expect(callOrder).toHaveLength(2));
       expect(callOrder).toEqual([
-        `PATCH:Unsaved Before Move:${stsANew}`,
+        "PATCH:Unsaved Before Move",
         `MOVE:${prjBId}`,
       ]);
       expect(moveVersions).toEqual([3]);
@@ -1540,7 +1541,7 @@ describe("Board, List and TaskPane review regression guards", () => {
     }
   });
 
-  it("guards subtask input during creation, renders Board loadError, and clears done status on Mark incomplete (4747734577 / 4747734580 / 4747734586)", async () => {
+  it("guards subtask input during creation, renders Board loadError, and preserves done status on Mark incomplete (4747734577 / 4747734580 / 4747734586)", async () => {
     const win = installDom();
     const stsDone = "sts_00000000000000000000000090" as StatusId;
     const projectA = makeProject(prjAId, "A", [
@@ -1564,7 +1565,7 @@ describe("Board, List and TaskPane review regression guards", () => {
     expect(boardEl.querySelector("[data-board-column]")).toBeNull();
     expect(boardEl.querySelector("[data-task-count]")).toBeNull();
 
-    // 2. Task with done status + completedAt: Mark incomplete clears BOTH completedAt and done status (#4747734586)
+    // 2. Task with done status + completedAt: Mark incomplete clears only completedAt (#4747734586)
     // 3. Subtask creation disables input while pending and preserves any newer draft (#4747734577)
     const completedTask = task("tsk_00000000000000000000000070", "a", {
       projectId: prjAId,
@@ -1597,9 +1598,9 @@ describe("Board, List and TaskPane review regression guards", () => {
         }
         if (method === "PATCH" && url.pathname === `/api/v1/tasks/${completedTask.id}`) {
           const patch = JSON.parse(String(init?.body));
-          expect(patch).toEqual({ completedAt: null, statusId: stsATodo, expectedVersion: 1 });
+          expect(patch).toEqual({ completedAt: null, expectedVersion: 1 });
           return jsonRes({ contractVersion: CONTRACT_VERSION, task: {
-            ...completedTask, completedAt: patch.completedAt, statusId: patch.statusId, version: 2,
+            ...completedTask, completedAt: patch.completedAt, version: 2,
           } });
         }
         if (method === "POST" && url.pathname === `/api/v1/projects/${prjAId}/tasks`) {
@@ -1636,7 +1637,7 @@ describe("Board, List and TaskPane review regression guards", () => {
         expect(pane.element.querySelector("[data-task-pane-complete-toggle]")).not.toBeNull(),
       );
 
-      // Click Mark incomplete -> clears completedAt AND moves status off done category
+      // Click Mark incomplete -> clears completedAt without moving the workflow
       const toggleBtn = pane.element.querySelector<HTMLButtonElement>(
         "[data-task-pane-complete-toggle]",
       )!;
@@ -1646,7 +1647,7 @@ describe("Board, List and TaskPane review regression guards", () => {
       ).toBe(""));
       expect(
         pane.element.querySelector<HTMLSelectElement>("[data-task-pane-status]")?.value,
-      ).toBe(stsATodo);
+      ).toBe(stsDone);
 
       // Submit subtask creation -> input is disabled while pending
       const subInput = pane.element.querySelector<HTMLInputElement>(
@@ -2236,10 +2237,17 @@ describe("Board, List and TaskPane review regression guards", () => {
       updatedAt: "2026-11-30T00:02:00.000Z",
     };
 
+    const patches: Record<string, unknown>[] = [];
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (input: RequestInfo | URL) => {
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = new URL(String(input), "http://127.0.0.1:3000");
+        if (url.pathname === `/api/v1/tasks/${tV1.id}` && init?.method === "PATCH") {
+          const patch = JSON.parse(String(init.body));
+          patches.push(patch);
+          return jsonRes({ contractVersion: CONTRACT_VERSION,
+            task: { ...tV2WithNewStatus, ...patch, version: 4 } });
+        }
         if (url.pathname === `/api/v1/tasks/${tV1.id}`) {
           return jsonRes({ contractVersion: CONTRACT_VERSION, task: tV1 });
         }
@@ -2314,6 +2322,21 @@ describe("Board, List and TaskPane review regression guards", () => {
       }));
       pane.handleRealtimeEvent({ ...update, task: { ...tV2WithNewStatus } });
       expect(pane.element.querySelector("[data-task-pane-status]")?.textContent).toContain("Review");
+
+      // Another metadata lag during a grouped title + completion edit must
+      // never clear the status simply because the select has no matching option.
+      projects = projects.map(project => ({
+        ...project, statuses: project.statuses.filter(status => status.id !== stsDelayedNew),
+      }));
+      pane.reconcileTask({ ...tV2WithNewStatus, version: 3 });
+      expect(pane.element.querySelector<HTMLSelectElement>("[data-task-pane-status]")?.value).toBe("");
+      const title = pane.element.querySelector<HTMLInputElement>("[data-task-pane-title]")!;
+      title.value = "Preserve QA";
+      title.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
+      pane.element.querySelector<HTMLButtonElement>("[data-task-pane-complete-toggle]")!.click();
+      await vi.waitFor(() => expect(patches).toHaveLength(1));
+      expect(patches[0]).toMatchObject({ title: "Preserve QA", completedAt: expect.any(String), expectedVersion: 3 });
+      expect(patches[0]).not.toHaveProperty("statusId");
     } finally {
       pane.destroy();
     }

@@ -999,7 +999,7 @@ test("Timeline & Calendar: lazy load, critical path, SVG deps, drag & IME-safe k
       page1.locator(`.prood-calendar-span-bar[data-calendar-task='${taskA.id}'][data-calendar-span-start='${d0}']`),
     ).toHaveCount(1);
 
-    // Verify 15a filter bar parity: mark taskD completed via its project's done status, then filter completion=open
+    // Verify 15a filter bar parity: mark taskD explicitly completed, then filter completion=open
     const doneStatus = projRes.data.project.statuses.find((s) => s.category === "done");
     expect(doneStatus).toBeTruthy();
 
@@ -1018,6 +1018,7 @@ test("Timeline & Calendar: lazy load, critical path, SVG deps, drag & IME-safe k
         jar: adminJar,
         json: {
           statusId: doneStatus!.id,
+          completedAt: new Date().toISOString(),
           expectedVersion: latestD.data.task.version,
         },
       },

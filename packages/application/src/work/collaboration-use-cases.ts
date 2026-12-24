@@ -77,8 +77,6 @@ import {
   type NoteId,
   type ProjectId,
   type ProjectRole,
-  type StatusCategory,
-  type StatusId,
   type TaskApprovalId,
   type TaskApprovalStatus,
   type TaskCommentId,
@@ -4014,19 +4012,7 @@ export function createCollaborationUseCases(
           readableTaskTitleById,
           visibleProjects,
         } = await collectHomeTaskSummaryInTx(repos, actor, workspaceId);
-        const statusCategoryById = new Map<StatusId, StatusCategory>();
-        for (const { project } of visibleProjects) {
-          const statuses = await repos.statuses.listByProject(project.id);
-          for (const status of statuses) {
-            statusCategoryById.set(status.id, status.category);
-          }
-        }
-        const taskDone = (task: TaskRecord) =>
-          isTaskCompleted(
-            task,
-            task.statusId ? (statusCategoryById.get(task.statusId) ?? null) : null,
-          );
-        const openEntries = entries.filter((entry) => !taskDone(entry.task));
+        const openEntries = entries.filter((entry) => !isTaskCompleted(entry.task));
         const dueSoonEntries = openEntries.filter(
           (entry) =>
             entry.task.dueOn !== null &&
@@ -4037,7 +4023,7 @@ export function createCollaborationUseCases(
           (entry) => entry.task.dueOn !== null && entry.task.dueOn < asOfDate,
         );
         const openDelegatedEntries = delegatedEntries.filter(
-          (entry) => !taskDone(entry.task),
+          (entry) => !isTaskCompleted(entry.task),
         );
         const projectProgress: HomeProjectProgressDto[] = visibleProjects.map(
           ({ project }) => {
@@ -4046,7 +4032,7 @@ export function createCollaborationUseCases(
             let completedTasks = 0;
             let overdueTasks = 0;
             for (const task of pTasks) {
-              if (taskDone(task)) {
+              if (isTaskCompleted(task)) {
                 completedTasks += 1;
               } else if (task.dueOn !== null && task.dueOn < asOfDate) {
                 overdueTasks += 1;

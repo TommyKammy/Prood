@@ -122,9 +122,8 @@ export function createPlanningUseCases(runtime: WorkRuntime, create: CreateTaskI
           resourceType: "task", resourceId: project.id, resourceVersion: project.version,
           action: "list", legacyAllowed: true, preloadedContext, entryPoint: "list",
         })).allowed) {
-          const statuses = new Map((await repos.statuses.listByProject(id)).map(s => [s.id, s.category]));
           for (const task of await runtime.collectProjectTasksInTx(repos, id)) {
-            const done = isTaskCompleted(task, task.statusId ? statuses.get(task.statusId) ?? null : null);
+            const done = isTaskCompleted(task);
             const date = done ? week.date(task.completedAt) : task.dueOn;
             const section = !admin || !date ? null : done
               ? (date >= week.start && date <= week.end ? "progress" : null)

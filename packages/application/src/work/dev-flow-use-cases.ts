@@ -852,24 +852,13 @@ export function createDevFlowUseCases(
             existing.id,
           );
           if (incomplete.length > 0) {
-            const [lockedTasks, statuses] = await Promise.all([
-              repos.tasks.lockByIdsForUpdate(incomplete.map((t) => t.id)),
-              repos.statuses.listByProject(project.id),
-            ]);
-            const statusCategoryById = new Map(
-              statuses.map((s) => [s.id, s.category] as const),
-            );
+            const lockedTasks = await repos.tasks.lockByIdsForUpdate(incomplete.map((t) => t.id));
             const verifiedCarryOverIds = lockedTasks
               .filter(
                 (t) =>
                   t.deletedAt === null &&
                   t.cycleId === existing.id &&
-                  !isTaskCompleted(
-                    t,
-                    t.statusId
-                      ? (statusCategoryById.get(t.statusId) ?? null)
-                      : null,
-                  ),
+                  !isTaskCompleted(t),
               )
               .map((t) => t.id);
             if (verifiedCarryOverIds.length > 0) {
@@ -1529,27 +1518,6 @@ export function createDevFlowUseCases(
                 break;
             }
 
-            const prevCategory = existing.statusId
-              ? (statusById.get(existing.statusId)?.category ?? null)
-              : null;
-            const nextCategory = resolvedStatusId
-              ? (statusById.get(resolvedStatusId)?.category ?? null)
-              : null;
-            if (
-              input.statusId !== undefined &&
-              nextCategory === "done" &&
-              nextCompletedAt === null
-            ) {
-              nextCompletedAt = nowIso;
-            } else if (
-              input.statusId !== undefined &&
-              prevCategory === "done" &&
-              nextCategory !== "done" &&
-              !(input.decision === "merge" && input.markCompleted === true)
-            ) {
-              nextCompletedAt = null;
-            }
-
             const updated = await repos.tasks.update(existing.id, {
               ...(resolvedStatusId !== existing.statusId
                 ? { statusId: resolvedStatusId }
@@ -1645,8 +1613,8 @@ export function createDevFlowUseCases(
               }
             }
 
-            const wasCompleted = isTaskCompleted(existing, prevCategory);
-            const isNowCompleted = isTaskCompleted(updated, nextCategory);
+            const wasCompleted = isTaskCompleted(existing);
+            const isNowCompleted = isTaskCompleted(updated);
             if (!wasCompleted && isNowCompleted && onTaskCompletedInTx) {
               await onTaskCompletedInTx(
                 repos,
@@ -2519,7 +2487,6 @@ export function createDevFlowUseCases(
         clientId: `github-webhook:${preloaded.webhook.id}`,
       };
 
-      let didRebalance = false;
       for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
           return await runWorkTx<GithubWebhookReceiveResponse>(
@@ -2876,17 +2843,8 @@ export function createDevFlowUseCases(
             continue;
           }
 
-          const completedPatch: { completedAt?: string | null } = {};
-          if (targetStatus.category === "done") {
-            if (task.completedAt === null) {
-              completedPatch.completedAt = nowIso;
-            }
-          } else if (task.completedAt !== null) {
-            completedPatch.completedAt = null;
-          }
           const updatedTask = await repos.tasks.update(task.id, {
             statusId: targetStatus.id,
-            ...completedPatch,
             updatedAt: nowIso,
           });
           if (!updatedTask) {
@@ -2894,23 +2852,8 @@ export function createDevFlowUseCases(
           }
           transitionedTaskIds.push(updatedTask.id);
 
-          const wasCompleted = isTaskCompleted(task, currentCategory);
-          const isNowCompleted = isTaskCompleted(
-            updatedTask,
-            targetStatus.category,
-          );
-          if (!wasCompleted && isNowCompleted && onTaskCompletedInTx) {
-            await onTaskCompletedInTx(
-              repos,
-              webhookActor,
-              project,
-              updatedTask,
-              updatedTask.completedAt ?? nowIso,
-              didRebalance,
-              undefined,
-              { bypassWriteAuthz: true },
-            );
-          }
+          const wasCompleted = isTaskCompleted(task);
+          const isNowCompleted = isTaskCompleted(updatedTask);
 
           const ghOutboxEvent = await appendOutbox(repos, {
             workspaceId: project.workspaceId,
@@ -3062,7 +3005,6 @@ export function createDevFlowUseCases(
           });
         } catch (err) {
           if (err instanceof RebalanceRequiredRetryError) {
-            didRebalance = true;
             await rebalanceSiblingsInOwnTx(err.projectId, err.parentTaskId);
             continue;
           }

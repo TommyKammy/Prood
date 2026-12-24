@@ -17,7 +17,6 @@ import {
   type UserId,
   type WorkspaceId,
 } from "@prood/domain";
-import type { Delivery } from "../automation.js";
 import type {
   ProjectRecord,
   TaskRecord,
@@ -84,8 +83,6 @@ export type TriggerTaskRecurrenceOnCompleteFn = (
   completedTask: TaskRecord,
   nowIso: string,
   didRebalance?: boolean,
-  automationCause?: Delivery,
-  recurrenceOptions?: { bypassWriteAuthz?: boolean },
 ) => Promise<TaskDto | null>;
 
 /**
@@ -111,10 +108,9 @@ export function createRecurrenceUseCases(
       completedTask,
       nowIso,
       didRebalance = false,
-      automationCause,
-      recurrenceOptions,
     ): Promise<TaskDto | null> => {
       if (
+        completedTask.completedAt === null ||
         completedTask.deletedAt !== null ||
         project.deletedAt !== null ||
         project.archivedAt !== null
@@ -257,10 +253,6 @@ export function createRecurrenceUseCases(
           skipRequiredCustomFields: true,
           skipMediaValidation: true,
           skipMentionNotifications: true,
-          ...(automationCause ? { automationCause } : {}),
-          ...(recurrenceOptions?.bypassWriteAuthz
-            ? { bypassWriteAuthz: true }
-            : {}),
         },
       );
       if (!createdRes.ok) {
@@ -318,8 +310,6 @@ export function createRecurrenceUseCases(
             occurrenceNumber: transferred.occurrencesCreated,
           },
         },
-        undefined,
-        automationCause,
       );
 
       return spawnedTask;

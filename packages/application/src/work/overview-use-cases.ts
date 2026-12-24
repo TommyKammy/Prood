@@ -33,7 +33,6 @@ import {
   type AuditActorContext,
   type NoteId,
   type ProjectId,
-  type StatusCategory,
   type TaskPublicId,
   type UserId,
 } from "@prood/domain";
@@ -316,19 +315,6 @@ export function createOverviewUseCases(runtime: WorkRuntime) {
 
     // 1. Collect visible native tasks (including subtasks) and cross-project placements.
     const visibleTasks = new Map<TaskPublicId, VisibleTaskInfo>();
-    const statusCategoryCache = new Map<ProjectId, Map<string, StatusCategory>>();
-
-    const loadStatuses = async (pid: ProjectId): Promise<Map<string, StatusCategory>> => {
-      let map = statusCategoryCache.get(pid);
-      if (!map) {
-        map = new Map(
-          (await repos.statuses.listByProject(pid)).map((s) => [s.id, s.category]),
-        );
-        statusCategoryCache.set(pid, map);
-      }
-      return map;
-    };
-
     const canListTasks = (
       await evaluateProjectAuthz(repos, actor, project, {
         resourceType: "task",
@@ -366,7 +352,6 @@ export function createOverviewUseCases(runtime: WorkRuntime) {
         runtime.collectProjectTasksInTx(repos, projectId),
         repos.tasks.listPlacements(projectId),
       ]);
-      const nativeStatuses = await loadStatuses(projectId);
 
       for (const task of nativeTasks) {
         if (task.deletedAt !== null) continue;
@@ -382,10 +367,7 @@ export function createOverviewUseCases(runtime: WorkRuntime) {
           })
         ).allowed;
         if (!allowed) continue;
-        const completed = isTaskCompleted(
-          task,
-          task.statusId ? (nativeStatuses.get(task.statusId) ?? null) : null,
-        );
+        const completed = isTaskCompleted(task);
         visibleTasks.set(task.id, {
           id: task.id,
           title: task.title,
@@ -817,16 +799,7 @@ export function createOverviewUseCases(runtime: WorkRuntime) {
           const blockerProjAuthz = blockerProjId
             ? await getProjectAuthz(blockerProjId)
             : null;
-          const blockerStatuses = blockerProjId
-            ? await loadStatuses(blockerProjId)
-            : new Map<string, StatusCategory>();
-          const blockerDone = isTaskCompleted(
-            blockerTask,
-            blockerTask.statusId
-              ? (blockerStatuses.get(blockerTask.statusId) ?? null)
-              : null,
-          );
-          if (blockerDone) continue;
+          if (isTaskCompleted(blockerTask)) continue;
           blockerIncomplete = true;
           if (blockerProjAuthz && blockerProjAuthz.readable) {
             const canReadBlocker = (

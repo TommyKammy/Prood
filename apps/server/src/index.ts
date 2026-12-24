@@ -71,6 +71,7 @@ import {
   type WorkspaceId,
 } from "@prood/domain";
 import {
+  backfillTaskCompletion,
   createPassphraseKeyMaterial,
   parseBackupKeyMaterial,
   readCompletionPreflight,
@@ -289,6 +290,32 @@ export async function runAdminCli(
   const writeLine = deps.writeLine ?? ((line: string) => console.log(line));
   const afterAdmin = argv[0] === "admin" ? argv.slice(1) : argv;
   const commandArgs = afterAdmin[0] === "--" ? afterAdmin.slice(1) : afterAdmin;
+
+  // Repair runs on v66 before startup. Never apply migrations via this command.
+  if (commandArgs[0] === "completion-backfill") {
+    const file = commandArgs[2];
+    if (commandArgs.length !== 3 || commandArgs[1] !== "--file" || !file) {
+      writeLine(JSON.stringify({ error: "Usage: admin completion-backfill --file <review.json>" }));
+      return 1;
+    }
+    let db: KyselyBackedDatabaseClient | undefined;
+    try {
+      const plan: unknown = JSON.parse(readFileSync(file, "utf8"));
+      const driver = env.PROOD_DB_DRIVER ?? (env.DATABASE_URL ? "postgres" : "sqlite");
+      if (!deps.db && driver === "sqlite" && !existsSync(env.PROOD_SQLITE_PATH ?? resolve("prood.sqlite"))) {
+        throw new Error("Missing SQLite file");
+      }
+      db = deps.db ?? selectDatabaseClient(env);
+      const result = await backfillTaskCompletion(db, plan);
+      writeLine(JSON.stringify({ driver: db.driver, ...result }));
+      return 0;
+    } catch {
+      writeLine(JSON.stringify({ error: "Cannot apply review. Check the v66 database, permissions and current completion-preflight --details." }));
+      return 1;
+    } finally {
+      if (!deps.db) await db?.close();
+    }
+  }
 
   // This command must never initialize an instance or apply migrations.
   if (commandArgs[0] === "completion-preflight") {

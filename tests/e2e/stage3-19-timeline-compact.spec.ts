@@ -11,6 +11,7 @@ import {
   bootstrapAdmin,
   createProject,
   createTask,
+  patchTask,
   createWorkspace,
   inviteUser,
   startE2EServer,
@@ -486,6 +487,7 @@ test("Compact Timeline keeps sorted children within their section and uses the s
   const later = await seed("Assets", 3, 5, { parentTaskId: parent.id });
   const earlier = await seed("Sketch", 0, 1, { parentTaskId: parent.id });
   const hidden = await seed("Done", 2, 4, { parentTaskId: parent.id, statusId: project.statuses.find(s => s.category === "done")!.id });
+  expect((await patchTask(server, jar, hidden.id, { completedAt: new Date().toISOString(), expectedVersion: hidden.version })).status).toBe(200);
   const move = await seed("Review", 7, 9, { sectionId: plan });
   const lastByDate = await seed("Publish", 0, 10, { sectionId: build });
   const lastManual = await seed("Code", 0, 3, { sectionId: build });

@@ -537,12 +537,12 @@ describe(`stage2 15 project dashboard (${targetDb})`, () => {
 
     const upgrade = await db.migrate();
     expect(upgrade).toEqual({
-      appliedVersions: [14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66],
-      currentVersion: 66,
+      appliedVersions: [14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67],
+      currentVersion: 67,
     });
     expect(
       (await db.getAppliedMigrationVersions()).slice(-1)[0],
-    ).toBe(66);
+    ).toBe(67);
 
     const verified = await db.uow.run(async (repos) => ({
       workspace: await repos.workspaces.findById(workspaceId),
@@ -583,7 +583,7 @@ describe(`stage2 15 project dashboard (${targetDb})`, () => {
     ).rejects.toThrow();
 
     const reRun = await db.migrate();
-    expect(reRun).toEqual({ appliedVersions: [], currentVersion: 66 });
+    expect(reRun).toEqual({ appliedVersions: [], currentVersion: 67 });
   });
 
   it("returns summary counts that match every 15a drill-down list exactly", async () => {
@@ -605,8 +605,8 @@ describe(`stage2 15 project dashboard (${targetDb})`, () => {
     expect(summary.timezone).toBe("Asia/Tokyo");
     expect(summary.includeSubtasks).toBe(false);
     expect(summary.totalTasks).toBe(8);
-    expect(summary.openTasks).toBe(5);
-    expect(summary.completedTasks).toBe(3);
+    expect(summary.openTasks).toBe(7);
+    expect(summary.completedTasks).toBe(1);
     expect(summary.byStatus.map((entry) => entry.name)).toEqual([
       "Todo",
       "Doing",
@@ -620,7 +620,7 @@ describe(`stage2 15 project dashboard (${targetDb})`, () => {
       "none",
     ]);
     expect(summary.byDueBucket.map((entry) => entry.count)).toEqual([1, 1, 2, 1, 3]);
-    expect(summary.byCompletion.map((entry) => entry.count)).toEqual([5, 3]);
+    expect(summary.byCompletion.map((entry) => entry.count)).toEqual([7, 1]);
     expect(summary.byAssignee.at(-1)?.assigneeId).toBeNull();
 
     const base = await listTaskIds(server, scenario.admin, scenario.main, {

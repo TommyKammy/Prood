@@ -32,6 +32,72 @@ async function setup(page: Page, server: E2EServer) {
   return { project, task, before, jar, pane, title, url, ws, user: me.data.user.id };
 }
 
+test("Phase 32-A2 keeps completion and workflow independent across reloads", async ({ page }) => {
+  const server = await startE2EServer();
+  try {
+    const { project, task, jar, pane } = await setup(page, server);
+    const done = project.statuses.find(s => s.category === "done")!;
+    const progress = project.statuses.find(s => s.category === "in_progress")!;
+    const toggle = pane.locator("[data-task-pane-complete-toggle]");
+    const overdue = pane.locator(".prood-task-pane-overdue");
+    const read = async () => (await getTask(server, jar, task.id)).task;
+    await pane.locator(`[data-quick-status="${done.id}"]`).click();
+    await expect.poll(read).toMatchObject({ statusId: done.id, completedAt: null });
+    await expect(toggle).toHaveAttribute("aria-pressed", "false");
+    await expect(overdue).toBeVisible();
+
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await expect(overdue).toBeHidden();
+    await expect.poll(read).toMatchObject({ statusId: done.id, completedAt: expect.any(String) });
+    const completedAt = (await read())!.completedAt;
+    await pane.locator(`[data-quick-status="${progress.id}"]`).click();
+    await expect.poll(read).toMatchObject({ statusId: progress.id, completedAt });
+    await page.reload();
+    await expect(pane.locator("[data-task-pane-status]")).toHaveValue(progress.id);
+    await expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await expect(overdue).toBeHidden();
+
+    await toggle.click();
+    await expect.poll(read).toMatchObject({ statusId: progress.id, completedAt: null });
+    await expect(toggle).toHaveAttribute("aria-pressed", "false");
+    await expect(overdue).toBeVisible();
+  } finally { await server.close(); }
+});
+
+test("Phase 32-A2 refreshes overdue feedback while preserving edits made during completion", async ({ page }) => {
+  const server = await startE2EServer();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  try {
+    const { task, jar, pane, title } = await setup(page, server);
+    const toggle = pane.locator("[data-task-pane-complete-toggle]");
+    const due = pane.locator("[data-task-pane-due]");
+    const overdue = pane.locator(".prood-task-pane-overdue");
+    const patches: Record<string, unknown>[] = [];
+    await page.route("**/api/v1/tasks/" + task.id, async route => {
+      if (route.request().method() === "PATCH") {
+        patches.push(route.request().postDataJSON());
+        await gate;
+      }
+      await route.continue();
+    });
+    await expect(overdue).toBeVisible();
+    await toggle.click();
+    await expect.poll(() => patches.length).toBe(1);
+    await title.fill("入力中に完了");
+    release();
+    await expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await expect(overdue).toBeHidden();
+    await expect(due).not.toHaveAttribute("aria-describedby", "prood-task-pane-overdue");
+    await expect.poll(async () => (await getTask(server, jar, task.id)).task).toMatchObject({
+      title: "入力中に完了", completedAt: patches[0]!.completedAt, statusId: task.statusId,
+    });
+    expect(patches[1]).not.toHaveProperty("completedAt");
+    expect(patches[1]).not.toHaveProperty("statusId");
+  } finally { release(); await server.close(); }
+});
+
 test("quick changes use a single versioned field, undo, private priority and grouped edits", async ({ page }) => {
   const server = await startE2EServer();
   try {

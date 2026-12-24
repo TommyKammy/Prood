@@ -443,12 +443,6 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
         if (task.completedAt !== null) {
           return { ok: false, reason: "task_deleted" };
         }
-        if (task.statusId !== null) {
-          const st = await repos.statuses.findById(task.statusId);
-          if (st?.category === "done") {
-            return { ok: false, reason: "task_deleted" };
-          }
-        }
         if (
           typeof payloadObj.dueOn === "string" &&
           task.dueOn !== payloadObj.dueOn

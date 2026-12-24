@@ -34,7 +34,7 @@ async function setup(server: E2EServer, page: Page) {
 test("completion has a pending state, survives filtering and undoes only its own version", async ({ page }) => {
   const server = await startE2EServer();
   try {
-    const { jar, task, next, url } = await setup(server, page);
+    const { jar, task, next, url, project } = await setup(server, page);
     const row = page.locator(`[data-task-row="${task.id}"]`);
     const check = row.locator("[data-task-complete-toggle]");
     const undo = page.locator("[data-completion-action]");
@@ -67,7 +67,7 @@ test("completion has a pending state, survives filtering and undoes only its own
     await page.goto(url + "list&completion=all");
     await check.click();
     await expect(undo).toHaveText("Undo");
-    await expect(row.locator("[data-task-status]")).toHaveText("Completed");
+    await expect(row.locator("[data-task-status]")).toHaveText(project.statuses.find(s => s.id === task.statusId)?.name ?? "—");
     const saved = await read();
     expect((await patchTask(server, jar, task.id, { title: "Another edit", expectedVersion: saved.version })).status).toBe(200);
     await undo.click();
@@ -110,10 +110,12 @@ test("pane commits completion directly, protects drafts on failure and handles d
     expect((await getTask(server, jar, task.id)).task).toMatchObject({ title: "Edited before reopening", completedAt: null, progress: 60 });
     await page.click("[data-task-pane-close]");
     await open(staged.id);
+    await expect(pane).toHaveAttribute("aria-pressed", "false");
+    await pane.click();
     await expect(pane).toHaveAttribute("aria-pressed", "true");
     await pane.click();
     await expect(pane).toHaveAttribute("aria-pressed", "false");
-    expect((await getTask(server, jar, staged.id)).task!.statusId).not.toBe(done.id);
+    expect((await getTask(server, jar, staged.id)).task!.statusId).toBe(done.id);
     await page.click("[data-completion-action]");
     await expect(pane).toHaveAttribute("aria-pressed", "true");
     expect((await getTask(server, jar, staged.id)).task!.statusId).toBe(done.id);
@@ -131,12 +133,12 @@ test("board groups by completion without workflow moves and shares read-only sch
       completedAt: new Date().toISOString(), expectedVersion: both.version,
     })).status).toBe(200);
     await page.goto(url + "board&completion=all");
-    await expect(page.locator("[data-task-count]")).toHaveText("2 of 4 completed");
+    await expect(page.locator("[data-task-count]")).toHaveText("1 of 4 completed");
     await page.selectOption("[data-board-group-by]", "completion");
     const card = page.locator(`[data-board-column=completed] [data-board-card="${task.id}"]`);
     await page.click(`[data-board-complete="${task.id}"]`);
     await expect(card).toBeVisible();
-    await expect(page.locator("[data-task-count]")).toHaveText("3 of 4 completed");
+    await expect(page.locator("[data-task-count]")).toHaveText("2 of 4 completed");
     await expect(card).toHaveJSProperty("draggable", false);
     await expect(page.locator("[data-task-pane]")).toHaveCount(0);
     expect((await getTask(server, jar, task.id)).task).toMatchObject({ statusId: task.statusId, progress: 60 });
@@ -147,9 +149,13 @@ test("board groups by completion without workflow moves and shares read-only sch
     for (const [view, attr] of [["list", "task-row"], ["board", "board-card"], ["timeline", "timeline-task"], ["calendar", "calendar-task"]]) {
       await viewer.goto(url + view + "&completion=all");
       if (view === "list" || view === "board") {
-        await expect(viewer.locator("[data-task-count]")).toHaveText("3 of 4 completed");
+        await expect(viewer.locator("[data-task-count]")).toHaveText("2 of 4 completed");
       }
-      for (const id of [task.id, staged.id, both.id]) {
+      const openItem = viewer.locator(`[data-${attr}="${staged.id}"]`).first();
+      await expect(openItem).toBeVisible();
+      if (view === "list" || view === "board") await expect(openItem.locator("span.prood-check.is-completed")).toHaveCount(0);
+      else await expect(openItem).not.toHaveClass(/is-completed/);
+      for (const id of [task.id, both.id]) {
         const item = viewer.locator(`[data-${attr}="${id}"]`).first();
         if (view === "list" || view === "board") await expect(item.locator("span.prood-check.is-completed")).toBeVisible();
         else await expect(item).toHaveClass(/is-completed/);
@@ -159,7 +165,7 @@ test("board groups by completion without workflow moves and shares read-only sch
   } finally { await viewer.close(); await server.close(); }
 });
 
-test("Phase 32-A1 preflight predicts exactly which completed rows would leave the current filter", async ({ page }) => {
+test("Phase 32-A2 classifies by timestamp while preflight still identifies the legacy delta", async ({ page }) => {
   const server = await startE2EServer();
   try {
     const { jar, task, next, url, seed, project } = await setup(server, page);
@@ -173,9 +179,9 @@ test("Phase 32-A1 preflight predicts exactly which completed rows would leave th
     }
     await page.goto(url + "list&completion=completed");
     const rows = page.locator("[data-task-row]");
-    await expect(rows).toHaveCount(3);
+    await expect(rows).toHaveCount(2);
     const displayed = await rows.evaluateAll(items => items.map(item => item.getAttribute("data-task-row")));
-    expect(new Set(displayed)).toEqual(new Set([next.id, both.id, legacy.id]));
+    expect(new Set(displayed)).toEqual(new Set([next.id, both.id]));
     const lines: string[] = [];
     expect(await runAdminCli(["admin", "completion-preflight", "--details"], {
       db: server.db, writeLine: line => lines.push(line),
@@ -184,15 +190,15 @@ test("Phase 32-A1 preflight predicts exactly which completed rows would leave th
     expect(totals).toMatchObject({ total: 4, currentCompleted: 3, timestampCompleted: 2 });
     expect(review).toEqual([expect.objectContaining({ taskId: legacy.id, issue: "missingCompletedAt" })]);
     await page.reload();
-    await expect(rows).toHaveCount(3);
+    await expect(rows).toHaveCount(2);
+    await page.goto(url + "list&completion=incomplete");
+    await expect(rows).toHaveCount(2);
+    await expect(page.locator(`[data-task-row="${task.id}"]`)).toBeVisible();
     await page.locator(`[data-task-row="${legacy.id}"] [data-list-open-task]`).click();
-    await expect(page.locator("[data-task-pane-complete-toggle]")).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("[data-task-pane-complete-toggle]")).toHaveAttribute("aria-pressed", "false");
     expect((await getTask(server, jar, legacy.id)).task).toMatchObject({
       statusId: done.id, completedAt: null, version: legacy.version,
     });
-    await page.goto(url + "list&completion=incomplete");
-    await expect(rows).toHaveCount(1);
-    await expect(rows).toHaveAttribute("data-task-row", task.id);
   } finally { await server.close(); }
 });
 

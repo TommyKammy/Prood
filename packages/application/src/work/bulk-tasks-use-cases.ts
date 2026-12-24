@@ -995,26 +995,6 @@ export function createBulkTaskUseCases(
               }
             }
 
-            const doneStatusIds = new Set<StatusId>();
-            let fallbackOpenStatusId: StatusId | null = null;
-            if (
-              action === "reopen" ||
-              action === "complete" ||
-              action === "setStatus"
-            ) {
-              const statuses = await repos.statuses.listByProject(project.id);
-              const sortedStatuses = [...statuses].sort(
-                (a, b) => a.position - b.position,
-              );
-              for (const st of sortedStatuses) {
-                if (st.category === "done") {
-                  doneStatusIds.add(st.id);
-                } else if (fallbackOpenStatusId === null) {
-                  fallbackOpenStatusId = st.id;
-                }
-              }
-            }
-
             const operationId = deps.idGenerator.next("opr");
             const nowIso = deps.clock.now().toISOString();
             let response: BulkTaskEditResponse;
@@ -1235,10 +1215,6 @@ export function createBulkTaskUseCases(
                 } else if (action === "reopen") {
                   updateInput = {
                     completedAt: null,
-                    ...(existing.statusId !== null &&
-                    doneStatusIds.has(existing.statusId)
-                      ? { statusId: fallbackOpenStatusId }
-                      : {}),
                     updatedAt: nowIso,
                   };
                 } else if (action === "setSection") {
@@ -1265,21 +1241,9 @@ export function createBulkTaskUseCases(
                   );
                 }
                 updatedById.set(updated.id, updated);
-                if (
-                  (action === "complete" || action === "setStatus") &&
-                  updated.deletedAt === null
-                ) {
-                  const wasCompleted =
-                    existing.completedAt !== null ||
-                    (existing.statusId !== null &&
-                      doneStatusIds.has(existing.statusId));
-                  const isNowCompleted =
-                    updated.completedAt !== null ||
-                    (updated.statusId !== null &&
-                      doneStatusIds.has(updated.statusId));
-                  if (!wasCompleted && isNowCompleted) {
-                    newlyCompletedTasks.push(updated);
-                  }
+                if (action === "complete" && updated.deletedAt === null &&
+                    existing.completedAt === null && updated.completedAt !== null) {
+                  newlyCompletedTasks.push(updated);
                 }
                 if (
                   existing.statusId !== updated.statusId ||
@@ -1335,7 +1299,7 @@ export function createBulkTaskUseCases(
               );
 
               if (
-                (action === "complete" || action === "setStatus") &&
+                action === "complete" &&
                 triggerTaskRecurrenceOnCompleteInTx &&
                 newlyCompletedTasks.length > 0
               ) {
@@ -1446,8 +1410,7 @@ export function createBulkTaskUseCases(
                 }
               }
 
-              if (action === "complete" || action === "setStatus" || action === "reopen") {
-                const completedIdSet = new Set(newlyCompletedTasks.map((t) => t.id));
+              if (action === "complete" || action === "setStatus") {
                 for (const completedTask of newlyCompletedTasks) {
                   await notifyTaskFollowersInTx(repos, deps, {
                     workspaceId: project.workspaceId,
@@ -1466,9 +1429,8 @@ export function createBulkTaskUseCases(
                     appendOutbox,
                   });
                 }
-                if (action === "setStatus" || action === "reopen") {
+                if (action === "setStatus") {
                   for (const change of automationChanges) {
-                    if (completedIdSet.has(change.taskId)) continue;
                     if (change.before.statusId === change.after.statusId) continue;
                     const taskRec = updatedById.get(change.taskId);
                     if (!taskRec) continue;

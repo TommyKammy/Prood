@@ -95,7 +95,7 @@ export class TaskPaneSubtasksSection {
             attrs: { "data-task-pane-subtask": subtask.id },
             on: { click: () => (this.host.opts.onOpenRelated ?? this.host.opts.onOpenTask)(subtask.id) },
           },
-          completionMark(isTaskCompleted(subtask, this.host.getProject().statuses.find(s => s.id === subtask.statusId)?.category ?? null), this.host.t),
+          completionMark(isTaskCompleted(subtask), this.host.t),
           subtask.issueKey
             ? el("code", { cls: "prood-key-badge", text: subtask.issueKey })
             : null,

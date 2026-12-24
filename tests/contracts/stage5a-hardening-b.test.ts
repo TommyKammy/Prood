@@ -565,7 +565,7 @@ describe("Stage 5A Hardening-5Ab Contracts", () => {
     expect(appliedTasks[0]!.statusId).toBe(activeStatusId);
   });
 
-  it("triggers task recurrence when an approved agent change_set transitions a task into done", async () => {
+  it("preserves recurrence when an approved agent change_set only changes status", async () => {
     const h = await createHarness();
     const admin = await signUpUser(h, "admin@example.com", "Admin", true);
     const approver = await signUpUser(h, "approver@example.com", "Approver");
@@ -654,12 +654,14 @@ describe("Stage 5A Hardening-5Ab Contracts", () => {
     const tasksAfter = (
       await api<TaskListResponse>(h, admin.jar, "GET", `/api/v1/projects/${proj.id}/tasks`)
     ).data.tasks;
-    expect(tasksAfter).toHaveLength(2);
-    const spawned = tasksAfter.find((t) => t.id !== sourceTask.id)!;
-    expect(spawned.title).toBe("Standup Prep");
-    expect(spawned.dueOn).toBe("2026-12-12");
+    expect(tasksAfter).toHaveLength(1);
+    expect(tasksAfter[0]).toMatchObject({ id: sourceTask.id, statusId: doneStatus.id, completedAt: null });
+    const completed = await api<TaskResponse>(h, admin.jar, "PATCH", `/api/v1/tasks/${sourceTask.id}`, {
+      expectedVersion: tasksAfter[0]!.version, completedAt: "2026-12-10T12:00:00Z",
+    });
+    expect(completed.data.nextRecurringTask).toMatchObject({ title: "Standup Prep", dueOn: "2026-12-12" });
 
-    // Multiple recurring tasks in TWO separate sibling lists both needing rebalance succeed in one change_set
+    // Status-only approvals across two projects leave both recurring tasks open.
     const projB = (
       await api<ProjectResponse>(h, admin.jar, "POST", `/api/v1/workspaces/${wsId}/projects`, {
         name: "Approval Recurrence Proj B",
@@ -738,8 +740,10 @@ describe("Stage 5A Hardening-5Ab Contracts", () => {
     const tasksBAfter = (
       await api<TaskListResponse>(h, admin.jar, "GET", `/api/v1/projects/${projB.id}/tasks`)
     ).data.tasks;
-    expect(tasksBAfter).toHaveLength(2);
-    expect(tasksBAfter.some((t) => t.id !== tB.id && t.dueOn === "2026-12-11")).toBe(true);
+    expect(tasksBAfter).toHaveLength(1);
+    expect(tasksBAfter[0]).toMatchObject({ id: tB.id, statusId: doneStatusB.id, completedAt: null });
+    const unchangedA = await api<TaskResponse>(h, admin.jar, "GET", `/api/v1/tasks/${tA.id}`);
+    expect(unchangedA.data.task).toMatchObject({ statusId: doneStatus.id, completedAt: null });
   });
 
   it("enforces FastMCP scopes & .strict() on recurrence tools, supports taskKind/progress/includeArchived, and emits fail-closed template SSE", async () => {

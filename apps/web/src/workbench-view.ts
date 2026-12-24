@@ -300,12 +300,12 @@ export function renderWorkbenchView(options: WorkbenchViewOptions): HTMLElement 
     ...(options.onCreateTask ? { onCreateTask: options.onCreateTask } : {}),
     ...(options.onAddMyTask ? { onAddMyTask: options.onAddMyTask } : {}),
     ...(options.hasUnsavedTask ? { hasUnsavedTask: options.hasUnsavedTask } : {}),
-    onEditMyTask: (project, task, change) => {
+    onEditMyTask: (_project, task, change) => {
       if (options.hasUnsavedTask?.(task.id)) {
         return Promise.resolve({ ok: false, status: 0, code: "UNSAVED", messageKey: "taskPane.unsavedBlocked" });
       }
       return change === "toggle"
-        ? projectCompletion(project, undefined, options.feedback, options.myTasksState?.completion !== "all")(task).toggle()
+        ? projectCompletion(undefined, options.feedback, options.myTasksState?.completion !== "all")(task).toggle()
         : updateTask(task.id, { ...change, expectedVersion: task.version });
     },
     ...(options.onOpenProject ? { onOpenProject: options.onOpenProject } : {}),

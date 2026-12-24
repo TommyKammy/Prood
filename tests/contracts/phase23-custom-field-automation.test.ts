@@ -618,7 +618,7 @@ describe("Phase 23 custom-field automation contracts", () => {
       expect(undoRes.ok).toBe(true);
     }
 
-    // 2. Compound cascade uses final task version + 3. Compound set_status triggers recurrence
+    // Compound cascade uses the final version. A workflow change alone leaves recurrence untouched.
     expect(
       (
         await h.work.manageAutomation(h.admin, h.project.id, "compound-primary", {
@@ -682,6 +682,7 @@ describe("Phase 23 custom-field automation contracts", () => {
     expect(recAfter.ok).toBe(true);
     if (recAfter.ok) {
       expect(recAfter.data.task.statusId).toBe(doneStatus.id);
+      expect(recAfter.data.task.completedAt).toBeNull();
       expect(recAfter.data.task.assigneeId).toBe(h.adminId);
     }
     const allTasks = await h.db.uow.run((r) =>
@@ -689,7 +690,7 @@ describe("Phase 23 custom-field automation contracts", () => {
     );
     expect(
       allTasks.filter((t) => t.title === "Recurring Compound Task").length,
-    ).toBeGreaterThanOrEqual(2);
+    ).toBe(1);
 
     // 4. Undo preserves null compound statusId / assigneeId results
     expect(

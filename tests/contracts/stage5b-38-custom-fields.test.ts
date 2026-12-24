@@ -305,9 +305,9 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
       const pre = await db.migrate({ targetVersion: 39 });
       expect(pre.currentVersion).toBe(39);
       const upgraded = await db.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66], currentVersion: 66 });
+      expect(upgraded).toEqual({ appliedVersions: [40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67], currentVersion: 67 });
       const rerun = await db.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 66 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 67 });
 
       const outPath = join(dir, "bak.prood-backup");
       const key = parseBackupKeyMaterial(randomBytes(32).toString("hex"));
@@ -318,7 +318,7 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
         encryptionKey: key,
         nextEpoch: idGen.next("epc"),
       });
-      expect(backup.schemaVersion).toBe(66);
+      expect(backup.schemaVersion).toBe(67);
       await db.close();
 
       const restoredPath = join(dir, "restored.sqlite");
@@ -327,7 +327,7 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
         targetPath: restoredPath,
         decryptionKey: key,
       });
-      expect(restored.schemaVersion).toBe(66);
+      expect(restored.schemaVersion).toBe(67);
     } else {
       const url = process.env.DATABASE_URL!;
       const schema = `prood_v40_up_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -337,9 +337,9 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
       const pre = await db.migrate({ targetVersion: 39 });
       expect(pre.currentVersion).toBe(39);
       const upgraded = await db.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66], currentVersion: 66 });
+      expect(upgraded).toEqual({ appliedVersions: [40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67], currentVersion: 67 });
       const rerun = await db.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 66 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 67 });
       await db.close();
     }
   });

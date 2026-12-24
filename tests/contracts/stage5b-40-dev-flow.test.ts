@@ -419,9 +419,9 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
       expect(pre.currentVersion).toBe(41);
 
       const upgraded = await db.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66], currentVersion: 66 });
+      expect(upgraded).toEqual({ appliedVersions: [42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67], currentVersion: 67 });
       const rerun = await db.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 66 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 67 });
 
       if (driver === "sqlite" && srcDir) {
         const bakDir = mkdtempSync(join(tmpdir(), "prood-5b-40-bak-"));
@@ -434,7 +434,7 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
           encryptionKey: keyMaterial,
           clock,
         });
-        expect(bak.schemaVersion).toBe(66);
+        expect(bak.schemaVersion).toBe(67);
 
         const restoredPath = join(bakDir, "restored.sqlite");
         const res = await restoreSqliteDatabase({
@@ -442,7 +442,7 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
           targetPath: restoredPath,
           decryptionKey: keyMaterial,
         });
-        expect(res.schemaVersion).toBe(66);
+        expect(res.schemaVersion).toBe(67);
       }
     } finally {
       await db.close();
@@ -537,6 +537,10 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
       })
     ).data.task;
     expect(tOpen.cycleId).toBe(c1.id);
+    expect(tDone.completedAt).toBeNull();
+    expect((await httpJson<TaskResponse>(h.app, admin.jar, "PATCH", `/api/v1/tasks/${tDone.id}`, {
+      expectedVersion: tDone.version, completedAt: "2026-12-05T00:00:00Z",
+    })).status).toBe(200);
 
     const list1 = await httpJson<ProjectCycleListResponse>(
       h.app,
@@ -1041,7 +1045,7 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
     expect(mismatchRes.status).toBe(200);
     expect(((await mismatchRes.json()) as GithubWebhookReceiveResponse).outcome).toBe("ignored");
 
-    // pull_request.closed (merged: true) -> doneSt + completedAt set + link updated to merged
+    // PR merge updates the link and status independently of task completion.
     const prMergedPayload = JSON.stringify({
       action: "closed",
       repository: { full_name: "acme/prood" },
@@ -1070,7 +1074,7 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
       await httpJson<TaskResponse>(h.app, admin.jar, "GET", `/api/v1/tasks/${task.id}`)
     ).data.task;
     expect(tDone.statusId).toBe(doneSt.id);
-    expect(tDone.completedAt).not.toBeNull();
+    expect(tDone.completedAt).toBeNull();
 
     const linksRes = await httpJson<TaskGithubLinkListResponse>(
       h.app,
@@ -1134,7 +1138,7 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
     ).data.task;
     expect(t77.triageState).toBe("pending");
     expect(t77.statusId).toBe(doneSt.id);
-    expect(t77.completedAt).not.toBeNull();
+    expect(t77.completedAt).toBeNull();
 
     // Reopening & editing imported issue #77 without Prood key refreshes existing task_github_links
     const issueReopenPayload = JSON.stringify({
@@ -1171,7 +1175,12 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
       "Dark mode contrast regression in Safari (Reopened)",
     );
 
-    // Webhook transitioning a done task out of done clears completedAt
+    // Moving out of Done must not reopen an explicitly completed task.
+    const explicitDate = "2026-12-05T00:00:00Z";
+    const beforeTransition = (await httpJson<TaskResponse>(h.app, admin.jar, "GET", `/api/v1/tasks/${task.id}`)).data.task;
+    expect((await httpJson<TaskResponse>(h.app, admin.jar, "PATCH", `/api/v1/tasks/${task.id}`, {
+      expectedVersion: beforeTransition.version, completedAt: explicitDate,
+    })).status).toBe(200);
     await httpJson<ProjectGithubWebhookResponse>(
       h.app,
       admin.jar,
@@ -1215,7 +1224,7 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
       await httpJson<TaskResponse>(h.app, admin.jar, "GET", `/api/v1/tasks/${task.id}`)
     ).data.task;
     expect(eng1AfterReopen.statusId).toBe(todoSt.id);
-    expect(eng1AfterReopen.completedAt).toBeNull();
+    expect(eng1AfterReopen.completedAt).toBe(explicitDate);
 
     const deliveriesList = await httpJson<GithubWebhookDeliveryListResponse>(
       h.app,
@@ -1285,7 +1294,7 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
     expect([403, 404]).toContain(denied.status);
   });
 
-  it("propagates triage sectionId to descendants, clears trashed task cycleId on delete, spawns webhook recurrences, scopes similarity candidates, and emits Dev Flow SSE events", async () => {
+  it("propagates triage sectionId to descendants, clears trashed task cycleId on delete, avoids spurious webhook recurrences, scopes similarity candidates, and emits Dev Flow SSE events", async () => {
     const h = await createHarness();
     const admin = await signUp(h, "df-round2-admin@example.com", "Admin", true);
     const outsider = await signUp(h, "df-round2-outsider@example.com", "Member");
@@ -1431,7 +1440,7 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
     expect(simCheck.status).toBe(200);
     expect(simCheck.data.items.map((i) => i.task.id)).toContain(dupTarget.id);
 
-    // 4. GitHub webhook completing a recurring task spawns next occurrence cleanly
+    // 4. GitHub status transitions do not spawn recurring tasks
     const todoSt = pubPrj.statuses.find((s) => s.category === "todo")!;
     const doneSt = pubPrj.statuses.find((s) => s.category === "done")!;
     const whSetup = (
@@ -1500,7 +1509,8 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
       `/api/v1/projects/${pubPrj.id}/tasks`,
     );
     const bumpTasks = pubTasksAfter.data.tasks.filter((t) => t.title === "Weekly dependency bump");
-    expect(bumpTasks.length).toBeGreaterThanOrEqual(2);
+    expect(bumpTasks).toHaveLength(1);
+    expect(bumpTasks[0]?.statusId).toBe(doneSt.id);
 
     // Also create a private-project cycle event that outsider MUST NOT receive via SSE
     await httpJson<ProjectCycleResponse>(h.app, admin.jar, "POST", `/api/v1/projects/${privPrj.id}/cycles`, {

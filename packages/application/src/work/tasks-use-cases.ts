@@ -136,7 +136,6 @@ export type CreateTaskInTxFn = (
     didRebalance?: boolean;
     automationCause?: Delivery;
     skipRequiredCustomFields?: boolean;
-    bypassWriteAuthz?: boolean;
     submittedBy?: UserId;
     skipMediaValidation?: boolean;
     skipMentionNotifications?: boolean;
@@ -606,7 +605,6 @@ export function createTaskUseCases(
     didRebalance: boolean,
     automationCause?: Delivery,
     skipRequiredCustomFields = false,
-    bypassWriteAuthz = false,
     submittedBy?: UserId,
     skipMediaValidation = false,
     skipMentionNotifications = false,
@@ -671,7 +669,7 @@ export function createTaskUseCases(
         action: "read",
         legacyAllowed: canReadProject(initialRole),
       });
-      if (!preAuthz.allowed && !bypassWriteAuthz) {
+      if (!preAuthz.allowed) {
         if (preAuthz.deniedByDualEnforcement) {
           preAuthzDualDeny = {
             reasonCode: preAuthz.reasonCode,
@@ -1031,45 +1029,43 @@ export function createTaskUseCases(
       return fail(400, "VALIDATION_ERROR", "error.validation");
     }
 
-    if (!bypassWriteAuthz) {
-      const writeAuthz = await evaluateProjectAuthz(
-        repos,
+    const writeAuthz = await evaluateProjectAuthz(
+      repos,
+      actor,
+      effectiveProject,
+      {
+        resourceType: "task",
+        resourceId: effectiveProject.id,
+        resourceVersion: effectiveProject.version,
+        action: "write",
+        legacyAllowed: canWriteProjectTasks(initialRole),
+      },
+    );
+    if (!writeAuthz.allowed) {
+      await appendOutbox(repos, {
+        workspaceId: effectiveProject.workspaceId,
+        projectId: effectiveProject.id,
+        eventType: "task.create.denied",
+        action: "task.create",
+        outcome: "denied",
         actor,
-        effectiveProject,
-        {
-          resourceType: "task",
-          resourceId: effectiveProject.id,
-          resourceVersion: effectiveProject.version,
-          action: "write",
-          legacyAllowed: canWriteProjectTasks(initialRole),
+        targetType: "project",
+        targetId: effectiveProject.id,
+        reasonCode: writeAuthz.deniedByDualEnforcement
+          ? "ACCESSKIT_DUAL_DENY"
+          : "FORBIDDEN",
+        payload: {
+          title,
+          parentTaskId: resolvedParentTaskId,
+          ...(writeAuthz.deniedByDualEnforcement
+            ? {
+                accessKitReasonCode: writeAuthz.reasonCode,
+                policyRevision: writeAuthz.policyRevision,
+              }
+            : {}),
         },
-      );
-      if (!writeAuthz.allowed) {
-        await appendOutbox(repos, {
-          workspaceId: effectiveProject.workspaceId,
-          projectId: effectiveProject.id,
-          eventType: "task.create.denied",
-          action: "task.create",
-          outcome: "denied",
-          actor,
-          targetType: "project",
-          targetId: effectiveProject.id,
-          reasonCode: writeAuthz.deniedByDualEnforcement
-            ? "ACCESSKIT_DUAL_DENY"
-            : "FORBIDDEN",
-          payload: {
-            title,
-            parentTaskId: resolvedParentTaskId,
-            ...(writeAuthz.deniedByDualEnforcement
-              ? {
-                  accessKitReasonCode: writeAuthz.reasonCode,
-                  policyRevision: writeAuthz.policyRevision,
-                }
-              : {}),
-          },
-        });
-        return fail(403, "FORBIDDEN", "error.forbidden");
-      }
+      });
+      return fail(403, "FORBIDDEN", "error.forbidden");
     }
 
     if (description && !skipMediaValidation) {
@@ -1343,7 +1339,6 @@ export function createTaskUseCases(
       didRebalance?: boolean;
       automationCause?: Delivery;
       skipRequiredCustomFields?: boolean;
-      bypassWriteAuthz?: boolean;
       submittedBy?: UserId;
       skipMediaValidation?: boolean;
       skipMentionNotifications?: boolean;
@@ -1365,7 +1360,6 @@ export function createTaskUseCases(
       options?.didRebalance ?? false,
       options?.automationCause,
       options?.skipRequiredCustomFields ?? false,
-      options?.bypassWriteAuthz ?? false,
       options?.submittedBy,
       options?.skipMediaValidation ?? false,
       options?.skipMentionNotifications ?? false,
@@ -2758,48 +2752,15 @@ export function createTaskUseCases(
           });
         }
 
-        let isCompletionTransition = false;
-        let nextStatusRecord: ProjectStatusRecord | null = null;
+        const isCompletionTransition =
+          existing.deletedAt === null && updated.deletedAt === null &&
+          existing.completedAt === null && updated.completedAt !== null;
         if (existing.deletedAt === null && updated.deletedAt === null) {
-          const prevCompletedAt = existing.completedAt !== null;
-          const nextCompletedAt = updated.completedAt !== null;
-          if (!prevCompletedAt && (nextCompletedAt || updated.statusId !== existing.statusId)) {
-            if (updated.statusId !== null) {
-              nextStatusRecord =
-                prefetchedTargetStatuses?.find((s) => s.id === updated.statusId) ??
-                (await repos.statuses.findById(updated.statusId));
-            }
-            const prevStatus =
-              existing.statusId !== null
-                ? (prefetchedTargetStatuses?.find((s) => s.id === existing.statusId) ??
-                  (await repos.statuses.findById(existing.statusId)))
-                : null;
-            const wasDone = prevStatus?.category === "done";
-            const isNowDone = nextCompletedAt || nextStatusRecord?.category === "done";
-            if (!wasDone && isNowDone) {
-              isCompletionTransition = true;
-            }
-          }
-
-          if (isCompletionTransition) {
-            await notifyTaskFollowersInTx(repos, deps, {
-              workspaceId: targetProject.workspaceId,
-              project: targetProject,
-              task: { id: updated.id, version: updated.version, title: updated.title },
-              actor,
-              kind: "task_completed",
-              emailKind: null,
-              title: `Completed: ${updated.title}`,
-              bodyPreview: nextStatusRecord?.name ?? "",
-              sourceEventId: updateOutboxEvent.eventId,
-              appendOutbox,
-            });
-          } else if (updated.statusId !== existing.statusId) {
+          if (isCompletionTransition || updated.statusId !== existing.statusId) {
             const st =
               updated.statusId === null
                 ? null
-                : (nextStatusRecord ??
-                  prefetchedTargetStatuses?.find(
+                : (prefetchedTargetStatuses?.find(
                     (s) => s.id === updated.statusId,
                   ) ??
                   (await repos.statuses.findById(updated.statusId)));
@@ -2808,9 +2769,9 @@ export function createTaskUseCases(
               project: targetProject,
               task: { id: updated.id, version: updated.version, title: updated.title },
               actor,
-              kind: "status_changed",
+              kind: isCompletionTransition ? "task_completed" : "status_changed",
               emailKind: null,
-              title: `Status changed: ${updated.title}`,
+              title: isCompletionTransition ? `Completed: ${updated.title}` : `Status changed: ${updated.title}`,
               bodyPreview: st?.name ?? "",
               sourceEventId: updateOutboxEvent.eventId,
               appendOutbox,
@@ -2891,41 +2852,10 @@ export function createTaskUseCases(
         }
 
         let nextRecurringTask: TaskResponse["nextRecurringTask"] = null;
-        if (
-          existing.deletedAt === null &&
-          updated.deletedAt === null &&
-          existing.completedAt === null &&
-          (updated.completedAt !== null ||
-            (updated.statusId !== null &&
-              updated.statusId !== existing.statusId)) &&
-          hooks?.onTaskCompletedInTx
-        ) {
-          let isNowCompleted = updated.completedAt !== null;
-          if (!isNowCompleted && updated.statusId !== null) {
-            const nextStatus =
-              prefetchedTargetStatuses?.find(
-                (s) => s.id === updated.statusId,
-              ) ?? (await repos.statuses.findById(updated.statusId));
-            isNowCompleted = nextStatus?.category === "done";
-          }
-          if (isNowCompleted) {
-            const prevStatus =
-              existing.statusId !== null
-                ? (prefetchedTargetStatuses?.find(
-                    (s) => s.id === existing.statusId,
-                  ) ?? (await repos.statuses.findById(existing.statusId)))
-                : null;
-            if (prevStatus?.category !== "done") {
-              nextRecurringTask = await hooks.onTaskCompletedInTx(
-                repos,
-                actor,
-                targetProject,
-                updated,
-                nowIso,
-                didRebalance,
-              );
-            }
-          }
+        if (isCompletionTransition && hooks?.onTaskCompletedInTx) {
+          nextRecurringTask = await hooks.onTaskCompletedInTx(
+            repos, actor, targetProject, updated, nowIso, didRebalance,
+          );
         }
 
         const [

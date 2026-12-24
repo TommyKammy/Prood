@@ -458,7 +458,7 @@ async function connectSse(
 }
 
 describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TEST_DB ?? "unset"})`, () => {
-  it("supports all 6 bulk actions, descendant deletion, reopen status reset, notifications, aggregate audit, and per-task SSE", async () => {
+  it("supports all 6 bulk actions, descendant deletion, reopen status preservation, notifications, aggregate audit, and per-task SSE", async () => {
     const h = await createHarness();
     const owner = await signUpUser(h.app, "owner-29b@example.com", "Owner 29b");
     const member = await signUpUser(h.app, "member-29b@example.com", "Member 29b");
@@ -557,7 +557,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
     expect(secOutboxRows).toHaveLength(1);
     expect(secOutboxRows[0]?.action).toBe("task.bulk_update");
 
-    // 2. setStatus (to done category) & complete & reopen (clears completedAt AND resets done status)
+    // 2. Completion and reopening are independent of the workflow.
     const setStatusRes = await api<BulkTaskEditResponse>(
       h,
       member.jar,
@@ -570,7 +570,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       doneStatus.id,
       doneStatus.id,
     ]);
-
+    expect(setStatusRes.data.tasks?.map(t => t.completedAt)).toEqual([null, null]);
     const completeRes = await api<BulkTaskEditResponse>(
       h,
       member.jar,
@@ -591,8 +591,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
     expect(reopenRes.status).toBe(200);
     expect(reopenRes.data.tasks?.every((t) => t.completedAt === null)).toBe(true);
     expect(reopenRes.data.tasks?.map((t) => t.statusId)).toEqual([
-      firstOpenStatus.id,
-      firstOpenStatus.id,
+      doneStatus.id, doneStatus.id,
     ]);
 
     // 3. setAssignee -> updates assignee and enqueues task_assigned email notifications
@@ -1228,7 +1227,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
     );
     expect(bulkDone.status).toBe(200);
 
-    // 2. Bulk reopen (done -> todo) triggers bulk-reopen-rule for BOTH t1 and t2.
+    // Reopen alone must not trigger a workflow rule. An explicit transition still does.
     const bulkReopen = await api<BulkTaskEditResponse>(
       h,
       owner.jar,
@@ -1237,7 +1236,9 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       { action: "reopen", taskIds: [t1.id, t2.id] },
     );
     expect(bulkReopen.status).toBe(200);
-
+    expect(bulkReopen.data.tasks?.map(t => t.statusId)).toEqual([doneStatus.id, doneStatus.id]);
+    expect((await api<BulkTaskEditResponse>(h, owner.jar, "POST", `/api/v1/projects/${prj.id}/tasks/bulk`,
+      { action: "setStatus", taskIds: [t1.id, t2.id], statusId: todoStatus.id })).status).toBe(200);
     // 3. Bulk setAssignee -> member triggers bulk-assign-rule for BOTH t1 and t2.
     const bulkAssign = await api<BulkTaskEditResponse>(
       h,
@@ -1266,7 +1267,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       .where("project_id", "=", prj.id)
       .where("event_type", "=", "task.bulk_updated")
       .execute();
-    expect(bulkOutbox).toHaveLength(3);
+    expect(bulkOutbox).toHaveLength(4);
 
     const individualUpdates = await h.db.kysely
       .selectFrom("outbox_events")
@@ -1284,7 +1285,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
     const bulkAct = activityRes.data.items.filter(
       (item) => item.eventType === "task.bulk_updated",
     );
-    expect(bulkAct).toHaveLength(3);
+    expect(bulkAct).toHaveLength(4);
     expect(bulkAct[0]?.details.bulkAction).toBeDefined();
 
     const timelineRes = await api<TaskTimelineListResponse>(
@@ -1298,7 +1299,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       timelineRes.data.page.entries.filter(
         (entry) => entry.eventType === "task.bulk_updated",
       ),
-    ).toHaveLength(3);
+    ).toHaveLength(4);
   });
 
   it("re-validates buffered expansion project/workspace access (Codex P1 4817308875) and locks inherited ancestor chains (Codex P1 4817308874)", async () => {

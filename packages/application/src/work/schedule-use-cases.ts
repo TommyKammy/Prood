@@ -1379,19 +1379,12 @@ export function createScheduleUseCases(
                   emittedCount = 1;
                 }
               } else if (config.kind === "due_reminder") {
-                const projectStatuses = await repos.statuses.listByProject(project.id);
-                const doneStatusIds = new Set<StatusId>(
-                  projectStatuses
-                    .filter((s) => s.category === "done")
-                    .map((s) => s.id),
-                );
                 const tasks = await collectProjectTasksInTx(repos, project.id);
                 for (const task of tasks) {
                   if (
                     task.completedAt !== null ||
                     task.deletedAt !== null ||
-                    task.dueOn === null ||
-                    (task.statusId !== null && doneStatusIds.has(task.statusId))
+                    task.dueOn === null
                   ) {
                     continue;
                   }
@@ -1495,18 +1488,11 @@ export function createScheduleUseCases(
                   config.statusIds && config.statusIds.length > 0
                     ? new Set<StatusId>(config.statusIds)
                     : null;
-                const projectStatuses = await repos.statuses.listByProject(project.id);
-                const doneStatusIds = new Set<StatusId>(
-                  projectStatuses
-                    .filter((s) => s.category === "done")
-                    .map((s) => s.id),
-                );
                 const tasks = await collectProjectTasksInTx(repos, project.id);
                 for (const task of tasks) {
                   if (
                     task.completedAt !== null ||
-                    task.deletedAt !== null ||
-                    (task.statusId !== null && doneStatusIds.has(task.statusId))
+                    task.deletedAt !== null
                   ) {
                     continue;
                   }

@@ -213,10 +213,9 @@ export function calendar(host: TaskPaneSectionHost, anchor: HTMLElement, input: 
 export function enhanceFields(host: TaskPaneSectionHost, fields: PaneFields, task: TaskDto) {
   const { status, assignee, due } = fields;
   const statuses = [...host.getProject().statuses].sort((a, b) => a.position - b.position);
-  const open = statuses.filter(s => s.category !== "done");
-  if (open.length > 0 && open.length <= 3 && open.every(s => [...s.name].length <= 12)) {
+  if (statuses.length > 0 && statuses.length <= 3 && statuses.every(s => [...s.name].length <= 12)) {
     const group = el("div", { cls: "prood-quick-states", attrs: { role: "group", "aria-label": host.t("taskPane.status") } });
-    for (const s of open) {
+    for (const s of statuses) {
       const button = el("button", {
         text: s.name, disabled: status.disabled,
         attrs: { "data-quick-status": s.id, "data-category": s.category, "aria-pressed": String(status.value === s.id) },
@@ -230,7 +229,7 @@ export function enhanceFields(host: TaskPaneSectionHost, fields: PaneFields, tas
       group.append(button);
     }
     status.before(group);
-    const sync = () => status.classList.toggle("is-compact", open.some(s => s.id === status.value));
+    const sync = () => status.classList.toggle("is-compact", statuses.some(s => s.id === status.value));
     status.addEventListener("change", sync);
     sync();
   }

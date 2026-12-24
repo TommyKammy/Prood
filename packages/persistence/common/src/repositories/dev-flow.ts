@@ -428,15 +428,10 @@ export function createDevFlowRepositories(ctx: KyselyRepoContext): {
           () =>
             executor
               .selectFrom("tasks")
-              .leftJoin(
-                "project_statuses",
-                "project_statuses.id",
-                "tasks.status_id",
-              )
               .select([
                 "tasks.cycle_id as cycle_id",
                 sql<number | string>`COUNT(*)`.as("total_tasks"),
-                sql<number | string>`SUM(CASE WHEN tasks.completed_at IS NOT NULL OR project_statuses.category = 'done' THEN 1 ELSE 0 END)`.as(
+                sql<number | string>`COUNT(tasks.completed_at)`.as(
                   "completed_tasks",
                 ),
               ])
@@ -517,21 +512,10 @@ export function createDevFlowRepositories(ctx: KyselyRepoContext): {
         () =>
           executor
             .selectFrom("tasks")
-            .leftJoin(
-              "project_statuses",
-              "project_statuses.id",
-              "tasks.status_id",
-            )
             .selectAll("tasks")
             .where("tasks.cycle_id", "=", cycleId)
             .where("tasks.deleted_at", "is", null)
             .where("tasks.completed_at", "is", null)
-            .where((eb) =>
-              eb.or([
-                eb("project_statuses.category", "is", null),
-                eb("project_statuses.category", "!=", "done"),
-              ]),
-            )
             .orderBy("tasks.id", "asc")
             .execute(),
         mapError,

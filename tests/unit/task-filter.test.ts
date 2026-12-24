@@ -233,7 +233,7 @@ describe("calendar week due filters", () => {
     expect(resolved.filter.asOfDate).toBe("2026-12-27");
     expect(resolved.filter.dueBuckets).toEqual(["today", "next_week", "none"]);
     const matches = (dueOn: string | null, done = false) =>
-      matchesTaskFilter(makeTask({ dueOn, statusCategory: done ? "done" : "todo" }), resolved.filter);
+      matchesTaskFilter(makeTask({ dueOn, completedAt: done ? "2026-12-27T00:00:00Z" : null }), resolved.filter);
     expect(matches("2026-12-27")).toBe(true);
     expect(matches("2026-12-28")).toBe(false);
     expect(matches("2027-01-03")).toBe(true);
@@ -287,17 +287,12 @@ describe("classifyTaskDueBucket", () => {
 });
 
 describe("isTaskCompleted", () => {
-  it("treats completedAt or a done status category as completed", () => {
-    expect(isTaskCompleted({ completedAt: null }, null)).toBe(false);
-    expect(isTaskCompleted({ completedAt: null }, "todo")).toBe(false);
-    expect(isTaskCompleted({ completedAt: null }, "in_progress")).toBe(false);
-    expect(isTaskCompleted({ completedAt: null }, "done")).toBe(true);
-    expect(
-      isTaskCompleted({ completedAt: "2026-11-30T00:00:00.000Z" }, "todo"),
-    ).toBe(true);
-    expect(
-      isTaskCompleted({ completedAt: "2026-11-30T00:00:00.000Z" }, "done"),
-    ).toBe(true);
+  it("uses completedAt regardless of the workflow category", () => {
+    for (const statusCategory of [null, "todo", "in_progress", "done"] as const) {
+      const task = { statusCategory, completedAt: null };
+      expect(isTaskCompleted(task)).toBe(false);
+      expect(isTaskCompleted({ ...task, completedAt: "2026-11-30T00:00:00.000Z" })).toBe(true);
+    }
   });
 });
 
@@ -546,7 +541,7 @@ describe("matchesTaskFilter", () => {
     ).toBe(false);
   });
 
-  it("applies completion semantics for completedAt and done statuses", () => {
+  it("ignores done statuses when filtering by completion", () => {
     const completedFilter = makeFilter({ completion: "completed" });
     const incompleteFilter = makeFilter({ completion: "incomplete" });
 
@@ -561,7 +556,7 @@ describe("matchesTaskFilter", () => {
         makeTask({ statusCategory: "done", completedAt: null }),
         completedFilter,
       ),
-    ).toBe(true);
+    ).toBe(false);
     expect(
       matchesTaskFilter(
         makeTask({ statusCategory: "todo", completedAt: null }),
@@ -580,7 +575,7 @@ describe("matchesTaskFilter", () => {
         makeTask({ statusCategory: "done", completedAt: null }),
         incompleteFilter,
       ),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       matchesTaskFilter(
         makeTask({ statusCategory: "todo", completedAt: "2026-11-30T00:00:00.000Z" }),

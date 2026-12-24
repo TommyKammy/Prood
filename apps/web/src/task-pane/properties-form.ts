@@ -77,7 +77,6 @@ export class TaskPanePropertiesController {
   createFields(task: TaskDto, fieldsLocked: boolean): {
     fields: PaneFields;
     comparison: HTMLElement;
-    isDoneStatus: (statusId: string) => boolean;
     isEffectivelyComplete: () => boolean;
   } {
     const project = this.host.getProject();
@@ -390,14 +389,8 @@ export class TaskPanePropertiesController {
       });
     }
 
-    const isDoneStatus = (statusId: string): boolean =>
-      this.host
-        .getProject()
-        .statuses.some((st) => st.id === statusId && st.category === "done");
-    const isEffectivelyComplete = (): boolean =>
-      completedAt.value.trim() !== "" || isDoneStatus(status.value);
-
-    return { fields, comparison, isDoneStatus, isEffectivelyComplete };
+    const isEffectivelyComplete = () => completedAt.value.trim() !== "";
+    return { fields, comparison, isEffectivelyComplete };
   }
 
   dateField(
@@ -695,7 +688,6 @@ export class TaskPanePropertiesController {
     const state = this.host.getState();
     const fields = this.fields;
     if (!state || !fields) return { ok: false };
-    const project = this.host.getProject();
     const draftDirty = this.host.isDraftDirty();
     const completedAt =
       complete === undefined
@@ -703,16 +695,7 @@ export class TaskPanePropertiesController {
         : complete
           ? new Date().toISOString()
           : "";
-    let statusId = (fields.status.value || null) as StatusId | null;
-    if (
-      complete === false &&
-      project.statuses.some((s) => s.id === statusId && s.category === "done")
-    ) {
-      statusId =
-        [...project.statuses]
-          .sort((a, b) => a.position - b.position)
-          .find((s) => s.category !== "done")?.id ?? null;
-    }
+    const statusId = (fields.status.value || null) as StatusId | null;
     if (completedAt !== "" && !isValidIsoTimestamp(completedAt)) {
       return { ok: false, errorKey: "taskPane.invalidCompletedAt", field: fields.completedAt };
     }
@@ -747,7 +730,10 @@ export class TaskPanePropertiesController {
     const nextAssigneeId = (fields.assignee.value || null) as UserId | null;
     const nextSectionId = (fields.section.value || null) as SectionId | null;
     const nextCycleId = (fields.cycle.value || null) as CycleId | null;
-    const before = state.task;
+    // A project metadata refresh may lag behind the task. An unavailable
+    // current option must not turn an unrelated edit into a status reset.
+    const statusChanged = statusId !== state.task.statusId &&
+      (statusId !== null || Array.from(fields.status.options).some(o => o.value === state.task.statusId));
     const submittedStatus = fields.status.value;
     const submittedTimestamp = fields.completedAt.value;
 
@@ -756,7 +742,6 @@ export class TaskPanePropertiesController {
       : complete !== undefined && !draftDirty
         ? {
             completedAt: completedAt || null,
-            ...(statusId !== before.statusId && { statusId }),
             expectedVersion: state.baseVersion,
           }
         : {
@@ -768,7 +753,7 @@ export class TaskPanePropertiesController {
             ...(nextCycleId !== state.task.cycleId
               ? { cycleId: nextCycleId }
               : {}),
-            statusId,
+            ...(statusChanged ? { statusId } : {}),
             ...(nextAssigneeId !== state.task.assigneeId
               ? { assigneeId: nextAssigneeId }
               : {}),
@@ -786,7 +771,7 @@ export class TaskPanePropertiesController {
             ...(rawProgress !== state.task.progress
               ? { progress: rawProgress }
               : {}),
-            completedAt: completedAt || null,
+            ...((completedAt || null) !== state.task.completedAt ? { completedAt: completedAt || null } : {}),
             expectedVersion: state.baseVersion,
           };
 

@@ -190,15 +190,9 @@ export function addDaysToIsoDate(isoDate: string, days: number): string {
   ).padStart(2, "0")}`;
 }
 
-/**
- * Shared completion definition: a task is completed when it has an explicit
- * `completedAt` timestamp or when its status category is `done`.
- */
-export function isTaskCompleted(
-  task: { completedAt: string | null },
-  statusCategory: StatusCategory | null,
-): boolean {
-  return task.completedAt !== null || statusCategory === "done";
+/** Workflow status never completes or reopens a task. */
+export function isTaskCompleted(task: { completedAt: string | null }): boolean {
+  return task.completedAt !== null;
 }
 
 /**
@@ -802,7 +796,7 @@ export function resolveTaskFilter(
 
 /**
  * Minimal task shape required by the pure filter predicate. `statusCategory`
- * is the joined project status category (`null` when the task has no status).
+ * is accepted for compatibility and has no effect on completion.
  */
 export interface TaskFilterableTask {
   statusId: StatusId | null;
@@ -837,7 +831,7 @@ export function matchesTaskFilter(
     return false;
   }
 
-  const completed = isTaskCompleted(task, task.statusCategory ?? null);
+  const completed = isTaskCompleted(task);
   if (filter.completion === "completed" && !completed) {
     return false;
   }
