@@ -60,6 +60,9 @@ test("Phase 21: header avatars, tooltip, popover, lead, sharing dialog, and revo
     const projectUrl = `${server.baseURL}/?workspace=${workspace.id}&project=${project.id}&view=list`;
     async function signIn(tab: Page, email: string, password: string) {
       await tab.goto(server.baseURL);
+      // The auth profile replaces the initial form and removes the bootstrap tab.
+      await expect(tab.locator("[data-login-form]")).toBeVisible();
+      await expect(tab.locator('[data-auth-mode-tab="bootstrap"]')).toHaveCount(0);
       await tab.fill('input[name="email"]', email);
       await tab.fill('input[name="password"]', password);
       await tab.click("[data-login-form] button[type=submit]");
@@ -145,6 +148,17 @@ test("Phase 21: header avatars, tooltip, popover, lead, sharing dialog, and revo
     await dialog.locator(`[data-share-member-remove-confirm="${ws1Id}"]`).click();
     await expect(dialog.locator(`[data-share-inherited-row="${ws1Id}"]`)).toBeVisible();
     await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(shareBtn).toBeFocused();
+
+    // A late member snapshot and a breakpoint change both rebuild the avatar controls.
+    // Force that rebuild after Escape, while focus is back on the Share button.
+    const viewport = page.viewportSize()!;
+    await page.setViewportSize({ width: 375, height: viewport.height });
+    await expect(stack.locator("[data-header-member-avatar]")).toHaveCount(2);
+    await expect(shareBtn).toBeFocused();
+    await page.setViewportSize(viewport);
+    await expect(stack.locator("[data-header-member-avatar]")).toHaveCount(3);
     await expect(shareBtn).toBeFocused();
 
     // Lead avatar appears first in header

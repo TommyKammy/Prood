@@ -88,9 +88,16 @@ describe(`Phase 32-A1 completion preflight (${driver})`, () => {
   it("fails closed on an uninitialized database and never bootstraps it", () => isolated(async (db, env) => {
     expect((await inspect(env)).code).toBe(1);
     expect((await inspect(env, "--apply")).code).toBe(1);
-    expect((await db.kysely.introspection.getTables()).some(t => t.name === "tasks" &&
-      (!env.PROOD_PG_SCHEMA || t.schema === env.PROOD_PG_SCHEMA))).toBe(false);
-    if (driver === "sqlite") {
+    if (driver === "postgres") {
+      // Global introspection resolves sequences in other workers' transient schemas,
+      // which may be dropped while the query runs. Only inspect our own schema.
+      const tables = await db.kysely.withTables<{
+        "information_schema.tables": { table_schema: string; table_name: string };
+      }>().selectFrom("information_schema.tables")
+        .select("table_name").where("table_schema", "=", env.PROOD_PG_SCHEMA!).execute();
+      expect(tables).toEqual([]);
+    } else {
+      expect(await db.kysely.introspection.getTables()).toEqual([]);
       const missing = env.PROOD_SQLITE_PATH + ".missing";
       expect((await inspect({ ...env, PROOD_SQLITE_PATH: missing })).code).toBe(1);
       expect(existsSync(missing)).toBe(false);

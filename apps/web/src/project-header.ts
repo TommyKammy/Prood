@@ -640,8 +640,12 @@ export class ProjectHeader {
     });
     this.tooltipEl = tooltip;
 
+    // A member refresh can arrive after the dialog has returned focus to Share.
+    // Only restore it if the user is still on this header's button.
+    const shareFocused = collab.querySelector("[data-header-share]") === document.activeElement;
     nodes.push(popover, shareBtn, tooltip);
     collab.replaceChildren(...nodes.filter((n): n is HTMLElement => n !== null));
+    if (shareFocused) shareBtn.focus({ preventScroll: true });
   }
 
   render(opts: HeaderOptions): HTMLElement {

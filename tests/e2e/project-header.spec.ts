@@ -29,6 +29,9 @@ test("Project header shares project actions across views without overwriting sta
     const link = `${server.baseURL}/?workspace=${workspace.id}&project=${project.id}`;
     async function signIn(tab: Page, email: string, password: string) {
       await tab.goto(server.baseURL);
+      // The auth profile replaces the initial form and removes the bootstrap tab.
+      await expect(tab.locator("[data-login-form]")).toBeVisible();
+      await expect(tab.locator('[data-auth-mode-tab="bootstrap"]')).toHaveCount(0);
       await tab.fill('input[name="email"]', email);
       await tab.fill('input[name="password"]', password);
       await tab.click("[data-login-form] button[type=submit]");
@@ -40,10 +43,12 @@ test("Project header shares project actions across views without overwriting sta
     // The header is usable before the first task snapshot replaces the list.
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
+    // A realtime refresh may issue a second request before the first one returns.
+    // Hold every filtered snapshot, leaving the unfiltered sign-in request alone.
     await viewer.route(`**/projects/${project.id}/tasks?*`, async route => {
       await gate;
       await route.continue();
-    }, { times: 1 });
+    });
     const actionsForViewer = viewer.locator("[data-project-actions]");
     const copy = viewer.locator("[data-header-copy]");
     const row = viewer.locator(`[data-task-row="${task.id}"]`);
