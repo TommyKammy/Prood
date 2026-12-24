@@ -90,7 +90,16 @@ export class ViewTabsController {
   viewTabsLoadedFor: ProjectId | null = null;
   viewTabsError = "";
   viewTabsLoading = false;
-  activeCustomViewTabId: ProjectViewTabId | null = null;
+  // A live catalog refresh acknowledges a read, never a failed layout write.
+  private layoutConflictTabId: ProjectViewTabId | null = null;
+  private activeTabId: ProjectViewTabId | null = null;
+  get activeCustomViewTabId(): ProjectViewTabId | null {
+    return this.activeTabId;
+  }
+  set activeCustomViewTabId(id: ProjectViewTabId | null) {
+    if (this.activeTabId !== id) this.layoutConflictTabId = null;
+    this.activeTabId = id;
+  }
   viewTabFormOpen = false;
   private savingBoardView = false;
   viewTabNameDraft = "";
@@ -138,6 +147,7 @@ export class ViewTabsController {
   clearPendingLayoutSaveState(): void {
     this.layoutSaveLoopId = 0;
     this.pendingLayoutSaves.clear();
+    this.layoutConflictTabId = null;
     this.conflictedLayouts.clear();
     this.inFlightLayoutSave = null;
   }
@@ -251,7 +261,7 @@ export class ViewTabsController {
       loading: this.viewTabsLoading,
       error: this.retryTabs
         ? d.getI18n().t("viewTabs.loadError")
-        : this.viewTabsError,
+        : this.viewTabsError || (this.layoutConflictTabId ? d.getI18n().t("viewTabs.layoutConflict") : ""),
       formOpen: this.viewTabFormOpen,
       nameDraft: this.viewTabNameDraft,
       kindDraft: this.viewTabKindDraft,
@@ -995,7 +1005,9 @@ export class ViewTabsController {
           );
           this.inFlightLayoutSave = null;
           share?.saved();
-          if (this.viewTabsError !== "" || clearedLoading || share) {
+          const resolvedConflict = this.layoutConflictTabId === nextTabId;
+          if (resolvedConflict) this.layoutConflictTabId = null;
+          if (this.viewTabsError !== "" || clearedLoading || share || resolvedConflict) {
             this.viewTabsError = "";
             d.render();
           }
@@ -1007,19 +1019,13 @@ export class ViewTabsController {
           // with the revision number from the pending conflict refresh.
           if (tab.viewKind === "board") {
             this.conflictedLayouts.add(nextTabId);
+          }
+          if (this.activeCustomViewTabId === nextTabId) {
+            this.viewTabsError = "";
+            this.layoutConflictTabId = nextTabId;
             d.render();
           }
           await d.reloadViewTabs(true);
-          if (
-            this.layoutSaveLoopId === myLoopId &&
-            d.getActiveWorkspaceId() !== null &&
-            d.getActiveWorkspaceId() === workspaceId &&
-            d.getActiveProjectId() === projectId &&
-            d.guard.isCurrent(layoutToken)
-          ) {
-            this.viewTabsError = d.getI18n().t("viewTabs.conflict");
-            d.render();
-          }
         } else {
           this.inFlightLayoutSave = null;
           this.viewTabsError = translateApiError(d.getI18n(), res.messageKey);

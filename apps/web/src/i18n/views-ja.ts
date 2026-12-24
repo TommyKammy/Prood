@@ -1775,6 +1775,7 @@ export const viewsJaMessages = {
   "viewTabs.makeDefault": "既定に設定",
   "viewTabs.loading": "ビューを読み込み中...",
   "viewTabs.loadError": "プロジェクトのビューを読み込めませんでした。",
+  "viewTabs.layoutConflict": "別の画面で更新されたため、変更を共有できませんでした。最新の設定を確認してから、もう一度お試しください。",
   "viewTabs.conflict": "このビューは他の画面で更新されたため、最新のビューを再読込します。",
   "viewTabs.moreCount": "その他 ({count})",
   "viewTabs.moreCountCompact": "他{count}",

@@ -1782,6 +1782,7 @@ export const viewsEnMessages = {
   "viewTabs.makeDefault": "Make default",
   "viewTabs.loading": "Loading views...",
   "viewTabs.loadError": "Could not load project views.",
+  "viewTabs.layoutConflict": "This view changed elsewhere. Your layout was not saved. Review the latest settings and try again.",
   "viewTabs.conflict": "This view was updated elsewhere. Reloading the latest views.",
   "viewTabs.moreCount": "More ({count})",
   "viewTabs.moreCountCompact": "+{count}",
