@@ -37,15 +37,19 @@ export class WorkspaceNavigation {
     const history = window.history;
     if (this.reverting !== null) return;
     const current = window.location.pathname + window.location.search;
-    if (Number.isSafeInteger(history.state?.proodIndex)) this.index = history.state.proodIndex;
+    const indexed = Number.isSafeInteger(history.state?.proodIndex);
+    if (indexed) this.index = history.state.proodIndex;
     if (push && typeof history.pushState === "function") {
+      // The sidebar can navigate before the initial workspace sync. Back needs
+      // an index on the source entry to return to an unsaved draft.
+      if (!indexed) history.replaceState({ ...history.state, proodIndex: this.index }, "");
       this.stopRestore?.();
       this.positions.set(this.index, position(root));
       if (this.positions.size > 60) this.positions.delete(this.positions.keys().next().value!);
       this.index++;
       this.positions.delete(this.index);
       history.pushState({ proodIndex: this.index }, "", href);
-    } else if (href !== current || !Number.isSafeInteger(history.state?.proodIndex)) {
+    } else if (href !== current || !indexed) {
       history.replaceState({ ...history.state, proodIndex: this.index }, "", href);
     }
   }

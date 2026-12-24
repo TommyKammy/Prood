@@ -6,7 +6,7 @@ import {
   getTask, patchTask, startE2EServer, type E2EServer,
 } from "./helpers.js";
 
-async function setup(page: Page, server: E2EServer) {
+async function prepareWorkspace(page: Page, server: E2EServer) {
   const jar = await bootstrapAdmin(server);
   const ws = await createWorkspace(server, jar, "Team", "team");
   const project = await createProject(server, jar, ws.id, "Launch");
@@ -24,12 +24,63 @@ async function setup(page: Page, server: E2EServer) {
   });
   expect(signedIn.ok()).toBe(true);
   const url = server.baseURL + "/?workspace=" + ws.id + "&project=" + project.id;
-  await page.goto(url + "&view=home");
+  return { ws, first, project, jar, url, today, mine };
+}
+
+async function setup(page: Page, server: E2EServer) {
+  const workspace = await prepareWorkspace(page, server);
+  await page.goto(workspace.url + "&view=home");
   await page.locator("[data-nav-view=my-tasks]").click();
   const rows = page.locator("[data-my-row] [data-workbench-task]");
   await expect(rows).toHaveCount(2);
-  return { ws, first, project, jar, url, today, mine, rows };
+  return { ...workspace, rows };
 }
+
+test("Back protects a draft when My tasks opened before the initial workspace load finished", async ({ page }) => {
+  const server = await startE2EServer();
+  try {
+    const { first, url, ws } = await prepareWorkspace(page, server);
+    const home = url + "&view=home";
+    // The sidebar is usable before the workspace snapshot's first URL sync.
+    const settings = "**/api/v1/workspaces/" + ws.id + "/ai/settings";
+    let resume!: () => void;
+    const hold = new Promise<void>(resolve => { resume = resolve; });
+    await page.route(settings, async route => {
+      await hold;
+      await route.continue();
+    });
+    try {
+      const loading = page.waitForRequest(settings);
+      await page.goto(home);
+      await loading;
+      await page.locator("[data-nav-view=my-tasks]").click();
+      await expect(page).toHaveURL(/view=my-tasks/);
+    } finally {
+      resume();
+    }
+
+    await page.locator("[data-my-action=edit-" + first.id + "]").click();
+    const title = page.locator("[data-my-action=title]");
+    await title.fill("Early draft");
+    const source = page.url();
+    await page.evaluate(() => history.back());
+    await expect(page.locator("[data-my-leave-dialog]")).toBeVisible();
+    await expect(page).toHaveURL(source);
+    await page.keyboard.press("Escape");
+    await expect(title).toBeFocused();
+    await expect(title).toHaveValue("Early draft");
+
+    await page.evaluate(() => history.back());
+    await page.locator("[data-my-leave=discard]").click();
+    await expect(page).toHaveURL(home);
+    await expect(page.locator("[data-workbench-kpi=today]")).toBeVisible();
+    await page.goForward();
+    await expect(page).toHaveURL(source);
+    await expect(page.locator("[data-my-row] [data-workbench-task]")).toContainText(["Brief"]);
+  } finally {
+    await server.close();
+  }
+});
 
 test("My tasks protects unsaved edits across navigation, save failures, back and concurrent updates", async ({ page }) => {
   const server = await startE2EServer();
