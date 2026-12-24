@@ -36,9 +36,17 @@ export async function pinLegacyBoardLayouts(db: DbExecutor, projectId: string, f
     if (!row.layout_json) continue;
     let layout;
     try { layout = JSON.parse(row.layout_json); } catch { continue; }
-    if (layout?.groupBy !== "status") continue;
+    if (layout?.groupBy !== "status" && layout?.subGroupBy !== "status") continue;
+    if (layout.groupBy === "status") {
+      layout.groupBy = "custom_field";
+      layout.groupByFieldId = fieldId;
+    }
+    if (layout.subGroupBy === "status") {
+      layout.subGroupBy = "custom_field";
+      layout.subGroupByFieldId = fieldId;
+    }
     await db.updateTable("project_view_tabs").set({
-      layout_json: JSON.stringify({ ...layout, groupBy: "custom_field", groupByFieldId: fieldId }),
+      layout_json: JSON.stringify(layout),
       version: sql<number>`version + 1`, updated_at: now,
     }).where("id", "=", row.id).execute();
   }

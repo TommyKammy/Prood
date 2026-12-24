@@ -349,10 +349,13 @@ export async function captureProjectReuseExtrasInTx(
       // Carry the role symbolically so a clone never retains the source ID.
       const statusBoard = tab.viewKind === "board" && tab.layout.groupBy === "custom_field" &&
         !!tab.layout.groupByFieldId && tab.layout.groupByFieldId === statuses[0]?.fieldId;
-      const encodedLayout = encodeViewTabLayoutForTemplate(
-        statusBoard ? { ...tab.layout, groupBy: "status", groupByFieldId: null } : tab.layout,
-        fieldKeyById,
-      );
+      const statusRows = tab.viewKind === "board" && tab.layout.subGroupBy === "custom_field" &&
+        !!tab.layout.subGroupByFieldId && tab.layout.subGroupByFieldId === statuses[0]?.fieldId;
+      const encodedLayout = encodeViewTabLayoutForTemplate({
+        ...tab.layout,
+        ...(statusBoard && { groupBy: "status", groupByFieldId: null }),
+        ...(statusRows && { subGroupBy: "status", subGroupByFieldId: null }),
+      }, fieldKeyById);
       if (tab.viewKind === "board" && tab.layout.groupBy === "custom_field" &&
           !statusBoard && !encodedLayout.groupByFieldId) {
         encodedLayout.groupBy = "custom_field";
@@ -713,7 +716,8 @@ export async function instantiateViewTabsAndSharedLayoutInTx(
   const viewTabIdByKey = new Map<string, string>();
   const createdTabs: Array<{ id: string; isDefault: boolean }> = [];
   let createdCount = 0;
-  const statusFieldId = viewTabs.some(t => t.viewKind === "board" && t.layout.groupBy === "status")
+  const statusFieldId = viewTabs.some(t => t.viewKind === "board" &&
+    (t.layout.groupBy === "status" || t.layout.subGroupBy === "status"))
     ? (await repos.statuses.listByProject(projectId))[0]?.fieldId : undefined;
   for (const tabSpec of viewTabs) {
     const newTabId = idGenerator.next("vtb");
@@ -727,6 +731,10 @@ export async function instantiateViewTabsAndSharedLayoutInTx(
       fieldMap: maps.fieldIdByKey,
     });
     if (tabSpec.viewKind === "board") {
+      if (tabSpec.layout.subGroupBy === "status" && statusFieldId) {
+        layout.subGroupBy = "custom_field";
+        layout.subGroupByFieldId = statusFieldId;
+      }
       if (tabSpec.layout.groupBy === "status" && statusFieldId) {
         layout.groupBy = "custom_field";
         layout.groupByFieldId = statusFieldId;

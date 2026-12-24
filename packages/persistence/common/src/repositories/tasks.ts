@@ -337,7 +337,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
               ...(input.startOn !== undefined ? { start_on: input.startOn } : {}),
               ...(input.estimateHours != null ? { estimate_hours: input.estimateHours } : {}),
               due_on: input.dueOn,
-              completed_at: null,
+              completed_at: input.completed ? input.createdAt : null,
               position: input.position,
               ...(input.sortOrder !== undefined
                 ? { sort_order: input.sortOrder }

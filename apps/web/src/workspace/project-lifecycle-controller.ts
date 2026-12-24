@@ -1,4 +1,5 @@
 import type {
+  CreateTaskRequest,
   InboxItemDto,
   MoveSidebarProjectRequest,
   ProjectDto,
@@ -456,6 +457,7 @@ export class ProjectLifecycleController {
     sectionId?: SectionId | null,
     taskKind?: TaskKind,
     customFields?: Record<string, CustomFieldValue>,
+    initial?: Pick<CreateTaskRequest, "assigneeId" | "completed">,
   ): Promise<boolean> {
     const d = this.deps;
     const workspaceId = d.getActiveWorkspaceId();
@@ -476,6 +478,7 @@ export class ProjectLifecycleController {
 
     const res = await createTask(projectId, {
       title: title.trim(),
+      ...initial,
       ...(statusId !== undefined ? { statusId } : {}),
       ...(sectionId !== undefined ? { sectionId } : {}),
       ...(taskKind !== undefined ? { taskKind } : {}),

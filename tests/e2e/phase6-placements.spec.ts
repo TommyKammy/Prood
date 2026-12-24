@@ -60,6 +60,11 @@ test("a linked section opens the original task, shares completion and comments, 
       const button = page.locator(`button[data-placement="${task.id}"]`).first();
       await expect(button).toBeVisible();
       await expect(button).not.toHaveAttribute("draggable", "true");
+      if (view === "board") {
+        await page.selectOption("[data-board-subgroup-by]", "completion");
+        await expect(page.locator('[data-board-subgroup$=":incomplete"] [data-placement]')).toHaveCount(1);
+        await expect(page.locator("[data-placement]")).toHaveCount(1);
+      }
       if (view === "timeline") await expect(page.locator(`[data-timeline-bar="${task.id}"]`)).toHaveAttribute("data-due-on", asOfDate);
       if (view === "calendar") await expect(button).toHaveAttribute("data-calendar-task-day", asOfDate);
       await button.click();

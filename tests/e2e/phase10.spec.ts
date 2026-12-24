@@ -139,7 +139,7 @@ test("board groups by completion without workflow moves and shares read-only sch
     await page.click(`[data-board-complete="${task.id}"]`);
     await expect(card).toBeVisible();
     await expect(page.locator("[data-task-count]")).toHaveText("2 of 4 completed");
-    await expect(card).toHaveJSProperty("draggable", false);
+    await expect(card).toHaveJSProperty("draggable", true);
     await expect(page.locator("[data-task-pane]")).toHaveCount(0);
     expect((await getTask(server, jar, task.id)).task).toMatchObject({ statusId: task.statusId, progress: 60 });
     await page.reload();

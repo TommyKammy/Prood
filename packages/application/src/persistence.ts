@@ -1012,6 +1012,7 @@ export interface CreateProjectStatusInput {
 }
 
 export interface CreateTaskInput {
+  completed?: boolean;
   id: TaskPublicId;
   workspaceId: WorkspaceId;
   projectId: ProjectId | null;

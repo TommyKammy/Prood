@@ -104,6 +104,7 @@ import {
 const MAX_TASK_DESCRIPTION_LENGTH = 100_000;
 
 interface ValidatedCreateTaskInput {
+  readonly completed: boolean;
   readonly insertBeforeTaskId?: TaskPublicId;
   readonly title: string;
   readonly description: string;
@@ -562,6 +563,9 @@ export function createTaskUseCases(
         return { ok: false, failure: fail(400, "VALIDATION_ERROR", "error.validation") };
       }
     }
+    if (input.completed !== undefined && typeof input.completed !== "boolean") {
+      return { ok: false, failure: fail(400, "VALIDATION_ERROR", "error.validation") };
+    }
     if (
       input.customFields !== undefined &&
       !isPlainObject(input.customFields)
@@ -592,6 +596,7 @@ export function createTaskUseCases(
         dueOn: input.dueOn,
         taskKind: input.taskKind,
         progress: input.progress,
+        completed: input.completed === true,
         customFields: input.customFields,
         idempotencyKey,
       },
@@ -895,6 +900,7 @@ export function createTaskUseCases(
             ...(input.progress !== undefined
               ? { progress: input.progress }
               : {}),
+            ...(validated.completed && { completed: true }),
             ...(customFields !== undefined ? { customFields } : {}),
           })
         : null;
@@ -1177,6 +1183,7 @@ export function createTaskUseCases(
       dueOn: input.dueOn ?? null,
       ...(input.taskKind !== undefined ? { taskKind: input.taskKind } : {}),
       ...(input.progress !== undefined ? { progress: input.progress } : {}),
+      ...(validated.completed && { completed: true }),
       creationKind: resolvedParentTaskId ? "subtask" : "create",
       rebalanced: didRebalance,
       ...(automationCause ? { automationCause } : {}),

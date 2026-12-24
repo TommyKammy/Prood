@@ -1,4 +1,4 @@
-import type { TaskDto, TaskResponse } from "@prood/contracts";
+import type { TaskDto, TaskResponse, UpdateTaskRequest } from "@prood/contracts";
 import type { TaskPublicId } from "@prood/domain";
 import type { ApiCallResult } from "./api.js";
 import { el } from "./dom.js";
@@ -116,7 +116,18 @@ export class CompletionFeedback {
     } else this.notify(t("complete.failed"), t("complete.retry"), retry);
   }
 
-  private async undo(before: TaskDto, after: TaskDto) {
+  async move(task: TaskDto, patch: UpdateTaskRequest, restore?: UpdateTaskRequest): Promise<Result> {
+    const epoch = this.epoch;
+    const result = await updateTask(task.id, { ...patch, expectedVersion: task.version });
+    if (result.ok && epoch === this.epoch && result.data.task.version === task.version + 1) {
+      const { t } = this.host.i18n();
+      this.notify(t("board.moved", { title: task.title }), t("complete.undo"),
+        restore && (() => void this.undo(task, result.data.task, restore)));
+    }
+    return result;
+  }
+
+  private async undo(before: TaskDto, after: TaskDto, restore?: UpdateTaskRequest) {
     const { t } = this.host.i18n();
     if (this.host.dirty(before.id) || this.pending.has(before.id)) {
       this.notify(t("taskPane.unsavedBlocked"));
@@ -127,17 +138,17 @@ export class CompletionFeedback {
     this.pending.add(before.id);
     this.paint(before.id, true);
     const result = await updateTask(before.id, {
+      ...(restore ?? { completedAt: before.completedAt }),
       expectedVersion: after.version,
-      completedAt: before.completedAt,
     });
     if (this.epoch !== epoch) return;
     this.pending.delete(before.id);
     this.paint(before.id, false);
     if (!result.ok) {
-      this.failure(result.status, () => void this.undo(before, after));
+      this.failure(result.status, () => void this.undo(before, after, restore));
       return;
     }
-    this.notify(t("complete.undone"));
+    this.notify(t(restore ? "board.moveUndone" : "complete.undone"));
     this.host.refresh();
   }
 

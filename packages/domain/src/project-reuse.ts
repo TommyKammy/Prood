@@ -305,6 +305,9 @@ export function encodeViewTabLayoutForTemplate(
     if (mappedFields.length > 0) next.boardCardFields = mappedFields;
     else delete next.boardCardFields;
   }
+  if (layout.subGroupByFieldId) {
+    next.subGroupByFieldId = (fieldKeyById.get(layout.subGroupByFieldId) as CustomFieldId | undefined) ?? null;
+  }
   if (layout.groupByFieldId) {
     const mappedGroup = fieldKeyById.get(layout.groupByFieldId);
     if (mappedGroup) {
@@ -344,6 +347,9 @@ export function remapViewTabLayout(
       .filter((id): id is CustomFieldId => Boolean(id));
     if (mappedFields.length > 0) next.boardCardFields = mappedFields;
     else delete next.boardCardFields;
+  }
+  if (layout.subGroupByFieldId) {
+    next.subGroupByFieldId = maps.fieldMap.get(layout.subGroupByFieldId) ?? null;
   }
   if (layout.groupByFieldId) {
     const mappedGroup = maps.fieldMap.get(layout.groupByFieldId);

@@ -216,6 +216,7 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
       dueOn: string | null;
       taskKind?: TaskKind;
       progress?: number;
+      completed?: boolean;
       interval?: { left: string | null; right: string };
       creationKind: "create" | "subtask" | "copy";
       copiedFromTaskId?: TaskPublicId;
@@ -288,6 +289,7 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
       ...(params.estimateHours != null ? { estimateHours: params.estimateHours } : {}),
       startOn: params.startOn ?? null,
       dueOn: params.dueOn,
+      ...(params.completed && { completed: true }),
       position: 0,
       sortOrder,
       ...(params.taskKind !== undefined ? { taskKind: params.taskKind } : {}),
@@ -343,6 +345,7 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
           projectKind: params.effectiveProject.kind,
           parentTaskId: task.parentTaskId,
           creationKind: params.creationKind,
+          ...(task.completedAt && { completedAt: task.completedAt }),
           ...(params.submittedBy ? { submittedBy: params.submittedBy } : {}),
           ...(params.copiedFromTaskId
             ? { copiedFromTaskId: params.copiedFromTaskId }

@@ -103,6 +103,7 @@ describe("Stage 4.5 PR 29a: ProjectViewLayout, icon, and createdBy filter domain
       { unknownField: true },
       { groupBy: "priority" },
       { subGroupBy: "section" },
+      { subGroupByFieldId: "bad" },
       { sortBy: "priority" },
       { sortDir: "up" },
       { hiddenColumns: "status" },
