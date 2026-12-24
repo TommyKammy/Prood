@@ -766,7 +766,7 @@ export class TaskPaneHeaderController {
         "div",
         { cls: "prood-task-pane-head-state" },
         completeToggle,
-        status,
+        this.host.getProject().statuses.length > 0 && status,
         position,
       ),
       dirtyBar,

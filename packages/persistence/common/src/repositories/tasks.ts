@@ -1,3 +1,5 @@
+import { migrateStatusFilters } from "../status-fields.js";
+import { statusExpression, statusFieldsEnabled, setStatusValues } from "./status-values.js";
 import { type KyselyRepoContext, IN_CLAUSE_BATCH_SIZE, buildSqliteFtsMatch, computeTextMatchRank, escapeSqlLikePattern, escapeSqlPrefixPattern, hasProjectLifecycleColumns, runQuery } from "./shared.js";
 import { sql } from "kysely";
 import type {
@@ -52,7 +54,7 @@ import {
   TASK_FILTER_TASK_ALIAS,
 } from "../task-filter.js";
 
-function toTaskRecord(row: import("kysely").Selectable<TaskTable>): TaskRecord {
+function toTaskRecord(row: import("kysely").Selectable<TaskTable> & { resolved_status_id?: string | null }): TaskRecord {
   const ext = row as {
     version?: number;
     subject_content_version?: number;
@@ -77,7 +79,7 @@ function toTaskRecord(row: import("kysely").Selectable<TaskTable>): TaskRecord {
     workspaceId: row.workspace_id as WorkspaceId,
     projectId: row.project_id as ProjectId | null,
     parentTaskId: row.parent_task_id as TaskPublicId | null,
-    statusId: row.status_id as StatusId | null,
+    statusId: (row.resolved_status_id !== undefined ? row.resolved_status_id : row.status_id) as StatusId | null,
     sectionId: (ext.section_id as SectionId | null | undefined) ?? null,
     title: row.title,
     description: row.description,
@@ -165,6 +167,8 @@ function toDashboardLayoutRecord(
 
 export function createTaskRepositories(ctx: KyselyRepoContext) {
   const { executor, mapError, assertActive, driver } = ctx;
+  const mapped = statusFieldsEnabled(ctx);
+  const status = statusExpression(mapped);
   // Search only current records. Never index storage keys, option IDs, removed
   // comments or a field that the task lost when it changed projects.
   function detailTerms(workspace: WorkspaceId, pattern: string) {
@@ -247,7 +251,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
         .select(["p.task_id", "p.source_project_id", "p.created_at", "s.id as section_id",
           "tasks.assignee_id", "tasks.start_on", "tasks.due_on", "tasks.task_kind",
           "tasks.title", "tasks.version", buildTaskCompletionCaseSql().as("completed")])
-        .$if(!!filter, q => q.where(buildTaskFilterCondition(filter!, driver, "s.id")))
+        .$if(!!filter, q => q.where(buildTaskFilterCondition(filter!, driver, "s.id", sql`NULL`)))
         .where("p.project_id", "=", projectId)
         .whereRef("tasks.project_id", "=", "p.source_project_id")
         .where("tasks.parent_task_id", "is", null)
@@ -320,7 +324,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
               workspace_id: input.workspaceId,
               project_id: input.projectId,
               parent_task_id: input.parentTaskId,
-              status_id: input.statusId,
+              status_id: mapped ? null : input.statusId,
               ...(input.sectionId !== undefined
                 ? { section_id: input.sectionId }
                 : {}),
@@ -358,18 +362,22 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
         mapError,
         assertActive,
       );
-      return toTaskRecord(row);
+      if (mapped && input.statusId) await setStatusValues(ctx, [row.id], input.statusId, input.createdAt);
+      return toTaskRecord({ ...row, resolved_status_id: input.statusId });
     },
 
     async findById(id: TaskPublicId, forUpdate = false): Promise<TaskRecord | null> {
+      if (driver === "postgres" && forUpdate) {
+        return (await tasks.lockByIdsForUpdate([id]))[0] ?? null;
+      }
       const row = await runQuery(
         () =>
           executor
             .selectFrom("tasks")
             .selectAll()
+            .select(status.as("resolved_status_id"))
             .where("id", "=", id)
             .where("deleted_at", "is", null)
-            .$if(driver === "postgres" && forUpdate, (q) => q.forUpdate())
             .executeTakeFirst(),
         mapError,
         assertActive,
@@ -383,6 +391,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
           executor
             .selectFrom("tasks")
             .selectAll()
+            .select(status.as("resolved_status_id"))
             .where("id", "=", id)
             .executeTakeFirst(),
         mapError,
@@ -404,6 +413,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
             executor
               .selectFrom("tasks")
               .selectAll()
+              .select(status.as("resolved_status_id"))
               .where("id", "in", chunk)
               .where("deleted_at", "is", null)
               .execute(),
@@ -433,17 +443,23 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
       for (let i = 0; i < sortedUniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
         const chunk = sortedUniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
         const rows = await runQuery(
-          () => {
+          async () => {
             let query = executor
               .selectFrom("tasks")
               .selectAll()
+              .select(status.as("resolved_status_id"))
               .where("id", "in", chunk);
             if (!options?.includeDeleted) {
               query = query.where("deleted_at", "is", null);
             }
             query = query.orderBy("id", "asc");
             if (driver === "postgres") {
-              query = query.forUpdate();
+              // A statement that waits on FOR UPDATE can see the latest task
+              // row but a pre-wait snapshot of its field values. Read both
+              // together in a fresh statement after acquiring ordered locks.
+              const locked = await query.clearSelect().select("id").forUpdate().execute();
+              if (locked.length === 0) return [];
+              query = query.where("id", "in", locked.map(row => row.id));
             }
             return query.execute();
           },
@@ -463,6 +479,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
           executor
             .selectFrom("tasks")
             .selectAll()
+            .select(status.as("resolved_status_id"))
             .where("project_id", "=", projectId)
             .where("deleted_at", "is", null)
             .orderBy("sort_order", "asc")
@@ -480,6 +497,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
           executor
             .selectFrom("tasks")
             .selectAll()
+            .select(status.as("resolved_status_id"))
             .where("project_id", "=", projectId)
             .where("parent_task_id", "is", null)
             .where("deleted_at", "is", null)
@@ -588,7 +606,8 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
           executor
             .selectFrom("tasks")
             .selectAll("tasks")
-            .where(buildTaskFilterCondition(filter, driver))
+            .select(status.as("resolved_status_id"))
+            .where(buildTaskFilterCondition(filter, driver, undefined, status))
             .where(
               buildProjectTaskScopeCondition(
                 projectId,
@@ -611,6 +630,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
           executor
             .selectFrom("tasks")
             .selectAll()
+            .select(status.as("resolved_status_id"))
             .where("parent_task_id", "=", parentTaskId)
             .where("deleted_at", "is", null)
             .orderBy("sort_order", "asc")
@@ -643,6 +663,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
             executor
               .selectFrom("tasks")
               .selectAll()
+              .select(status.as("resolved_status_id"))
               .where("parent_task_id", "in", chunk)
               .where("deleted_at", "is", null)
               .orderBy("sort_order", "asc")
@@ -714,6 +735,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
               let queryBuilder = executor
                 .selectFrom("tasks")
                 .selectAll()
+                .select(status.as("resolved_status_id"))
                 .where("workspace_id", "=", input.workspaceId)
                 .where("deleted_at", "is", null)
                 .where((eb) =>
@@ -862,6 +884,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
             let queryBuilder = executor
               .selectFrom("tasks")
               .selectAll("tasks")
+              .select(status.as("resolved_status_id"))
               .where("tasks.workspace_id", "=", input.workspaceId)
               .where("tasks.deleted_at", "is", null)
               .where(buildProjectTaskScopeCondition(chunk, true, driver));
@@ -917,7 +940,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
       if (input.parentTaskId !== undefined) {
         patch.parent_task_id = input.parentTaskId;
       }
-      if (input.statusId !== undefined) {
+      if (!mapped && input.statusId !== undefined) {
         patch.status_id = input.statusId;
       }
       if (input.sectionId !== undefined) {
@@ -942,8 +965,8 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
         if (input.statusId !== undefined) {
           subjectDiffConditions.push(
             input.statusId === null
-              ? sql<boolean>`status_id IS NOT NULL`
-              : sql<boolean>`(status_id IS NULL OR status_id <> ${input.statusId})`,
+              ? sql<boolean>`${status} IS NOT NULL`
+              : sql<boolean>`(${status} IS NULL OR ${status} <> ${input.statusId})`,
           );
         }
         if (input.assigneeId !== undefined) {
@@ -1013,6 +1036,11 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
         if (input.projectId) remove = remove.where("source_project_id", "!=", input.projectId);
         await runQuery(() => remove.execute(), mapError, assertActive);
       }
+      if (mapped && row) {
+        if (input.statusId === undefined) return tasks.findById(id);
+        await setStatusValues(ctx, [id], input.statusId, input.updatedAt);
+        return toTaskRecord({ ...row, resolved_status_id: input.statusId });
+      }
       return row ? toTaskRecord(row) : null;
     },
 
@@ -1045,6 +1073,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
         mapError,
         assertActive,
       );
+      if (mapped && row) return tasks.findById(id);
       return row ? toTaskRecord(row) : null;
     },
 
@@ -1229,45 +1258,66 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
       const uniqueIds = Array.from(new Set(taskIds));
       for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
         const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
-        await runQuery(
+        const changed = await runQuery(
           () =>
             executor
               .updateTable("tasks")
               .set({
-                status_id: statusId,
+                status_id: mapped ? null : statusId,
                 updated_at: updatedAt,
                 version: sql<number>`version + 1`,
               })
               .where("id", "in", chunk)
               .where("deleted_at", "is", null)
-              .execute(),
+              .returning("id").execute(),
           mapError,
           assertActive,
         );
+        await setStatusValues(ctx, changed.map(row => row.id), statusId, updatedAt);
       }
     },
 
     async replaceStatusInProject(
-      _projectId: ProjectId,
+      projectId: ProjectId,
       fromStatusId: StatusId,
       toStatusId: StatusId | null,
       updatedAt: string,
     ): Promise<void> {
-      await runQuery(
+      const changed = await runQuery(
         () =>
           executor
             .updateTable("tasks")
             .set({
-              status_id: toStatusId,
+              status_id: mapped ? null : toStatusId,
               updated_at: updatedAt,
               version: sql<number>`version + 1`,
             })
-            .where("status_id", "=", fromStatusId)
-            .where("deleted_at", "is", null)
-            .execute(),
+            .$if(mapped, q => q.where("id", "in", executor
+              .selectFrom("task_custom_field_values as v")
+              .innerJoin("project_statuses as s", join => join
+                .onRef("s.field_id", "=", "v.field_id")
+                .onRef("s.option_id", "=", "v.option_id")
+                .onRef("s.project_id", "=", "v.project_id")
+                .onRef("s.workspace_id", "=", "v.workspace_id"))
+              .select("v.task_id")
+              .where("s.project_id", "=", projectId)
+              .where("s.id", "=", fromStatusId)))
+            .$if(!mapped, q => q.where("status_id", "=", fromStatusId))
+            .returning("id").execute(),
         mapError,
         assertActive,
       );
+      await setStatusValues(ctx, changed.map(row => row.id), toStatusId, updatedAt);
+      if (mapped) {
+        const links = await executor.selectFrom("project_statuses").select(["id","field_id","option_id"])
+          .where("project_id","=",projectId).execute();
+        const from = links.find(s => s.id === fromStatusId);
+        const to = links.find(s => s.id === toStatusId)?.option_id ?? "none";
+        if (from?.option_id && from.field_id) {
+          await migrateStatusFilters(executor, projectId, new Map([[from.option_id, to], [from.id, to]]),
+            { fieldId: from.field_id, last: links.length === 1, updatedAt });
+        }
+      }
     },
 
     async softDeleteSubtree(
@@ -1309,6 +1359,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
           executor
             .selectFrom("tasks")
             .selectAll()
+            .select(status.as("resolved_status_id"))
             .where("workspace_id", "=", workspaceId)
             .where("deleted_at", "is not", null)
             .orderBy("deleted_at", "desc")
@@ -1323,6 +1374,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
     async restoreByIds(
       ids: readonly TaskPublicId[],
       restoredAt: string,
+      remapped?: ReadonlyMap<TaskPublicId, StatusId | null>,
     ): Promise<number> {
       const uniqueIds = Array.from(new Set(ids));
       let total = 0;
@@ -1343,6 +1395,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
           assertActive,
         );
         for (const row of rows) {
+          const nextStatus = remapped?.get(row.id as TaskPublicId);
           const restored = await runQuery(
             () =>
               executor
@@ -1350,6 +1403,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
                 .set({
                   deleted_at: null,
                   deleted_batch_id: null,
+                  ...(!mapped && nextStatus !== undefined ? { status_id: nextStatus } : {}),
                   updated_at: restoredAt,
                   version: sql<number>`version + 1`,
                   search_title_norm: normalizeSearchText(row.title),
@@ -1362,6 +1416,9 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
             assertActive,
           );
           if (restored) {
+            if (mapped && nextStatus !== undefined) {
+              await setStatusValues(ctx, [row.id], nextStatus, restoredAt);
+            }
             total += 1;
           }
         }
@@ -1982,7 +2039,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
         filter.includeSubtasks,
         driver,
       );
-      const baseCondition = buildTaskFilterCondition(baseFilter, driver);
+      const baseCondition = buildTaskFilterCondition(baseFilter, driver, undefined, status);
       const completionExpr = buildTaskCompletionCaseSql();
       const dueBucketExpr = buildTaskDueBucketCaseSql(filter.asOfDate);
 
@@ -2005,7 +2062,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
               COUNT(*) AS count
             FROM (
               SELECT
-                ${sql.ref(`${TASK_FILTER_TASK_ALIAS}.status_id`)} AS status_id,
+                ${status} AS status_id,
                 ${sql.ref(`${TASK_FILTER_TASK_ALIAS}.assignee_id`)} AS assignee_id,
                 ${completionExpr} AS is_completed,
                 ${dueBucketExpr} AS due_bucket

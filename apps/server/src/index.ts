@@ -72,9 +72,11 @@ import {
 } from "@prood/domain";
 import {
   backfillTaskCompletion,
+  changeStatusRole,
   createPassphraseKeyMaterial,
   parseBackupKeyMaterial,
   readCompletionPreflight,
+  readStatusFieldPreflight,
   type BackupKeyMaterial,
   type KyselyBackedDatabaseClient,
 } from "@prood/persistence-common";
@@ -89,6 +91,7 @@ import {
   backupSqliteDatabase,
   createSqliteDatabase,
   readSqliteCompletionPreflight,
+  readSqliteStatusFieldPreflight,
   restoreSqliteDatabase,
 } from "@prood/persistence-sqlite";
 import {
@@ -311,6 +314,49 @@ export async function runAdminCli(
       return 0;
     } catch {
       writeLine(JSON.stringify({ error: "Cannot apply review. Check the v66 database, permissions and current completion-preflight --details." }));
+      return 1;
+    } finally {
+      if (!deps.db) await db?.close();
+    }
+  }
+
+  if (commandArgs[0] === "status-field-role") {
+    const file = commandArgs[2];
+    if (commandArgs.length !== 3 || commandArgs[1] !== "--file" || !file) {
+      writeLine(JSON.stringify({ error: "Usage: admin status-field-role --file <plan.json>" }));
+      return 1;
+    }
+    let db: KyselyBackedDatabaseClient | undefined;
+    try {
+      const plan: unknown = JSON.parse(readFileSync(file, "utf8"));
+      const driver = env.PROOD_DB_DRIVER ?? (env.DATABASE_URL ? "postgres" : "sqlite");
+      if (!deps.db && driver === "sqlite" && !existsSync(env.PROOD_SQLITE_PATH ?? resolve("prood.sqlite"))) {
+        throw new Error("Missing SQLite file");
+      }
+      db = deps.db ?? selectDatabaseClient(env);
+      writeLine(JSON.stringify(await changeStatusRole(db, plan)));
+      return 0;
+    } catch {
+      writeLine(JSON.stringify({ error: "Cannot change status role. Check project, field versions, name conflicts and option mapping." }));
+      return 1;
+    } finally {
+      if (!deps.db) await db?.close();
+    }
+  }
+
+  if (commandArgs[0] === "status-field-preflight") {
+    let db: KyselyBackedDatabaseClient | undefined;
+    try {
+      const driver = env.PROOD_DB_DRIVER ?? (env.DATABASE_URL ? "postgres" : "sqlite");
+      if (commandArgs.length !== 1 || (!deps.db && driver === "sqlite" &&
+          !existsSync(env.PROOD_SQLITE_PATH ?? resolve("prood.sqlite")))) throw new Error("Invalid input");
+      db = deps.db ?? (driver === "sqlite" ? undefined : selectDatabaseClient(env));
+      const report = db ? await readStatusFieldPreflight(db) :
+        await readSqliteStatusFieldPreflight(env.PROOD_SQLITE_PATH ?? resolve("prood.sqlite"));
+      writeLine(JSON.stringify({ driver: db?.driver ?? driver, ...report }));
+      return report.invalidTasks || report.blockers.length ? 2 : 0;
+    } catch {
+      writeLine(JSON.stringify({ error: "Cannot inspect status fields. Check the v67 database and read permissions." }));
       return 1;
     } finally {
       if (!deps.db) await db?.close();

@@ -510,7 +510,9 @@ test("Stage 2 Initial Release Journey: Web create -> concurrent MCP start_task -
           .where("id", "=", releaseTaskId)
           .executeTakeFirstOrThrow();
         expect(restoredTaskRow.assignee_id).toBe(winnerUserId);
-        expect(restoredTaskRow.status_id).toBe(customStartStatusId);
+        expect(restoredTaskRow.status_id).toBeNull();
+        const restoredStatus = await clonedDb.uow.run(repos => repos.tasks.findById(releaseTaskId as import("@prood/domain").TaskPublicId));
+        expect(restoredStatus?.statusId).toBe(customStartStatusId);
       } finally {
         await clonedDb.close();
       }
@@ -546,7 +548,9 @@ test("Stage 2 Initial Release Journey: Web create -> concurrent MCP start_task -
             .where("id", "=", releaseTaskId)
             .executeTakeFirstOrThrow();
           expect(restoredTaskRow.assignee_id).toBe(winnerUserId);
-          expect(restoredTaskRow.status_id).toBe(customStartStatusId);
+          expect(restoredTaskRow.status_id).toBeNull();
+          const restoredStatus = await clonedDb.uow.run(repos => repos.tasks.findById(releaseTaskId as import("@prood/domain").TaskPublicId));
+          expect(restoredStatus?.statusId).toBe(customStartStatusId);
         } finally {
           await clonedDb.close();
         }

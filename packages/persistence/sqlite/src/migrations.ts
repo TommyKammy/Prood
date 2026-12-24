@@ -1,6 +1,7 @@
 import { sql } from "kysely";
 import {
   independentCompletionMigration,
+  statusFieldMigration,
   timelineIndexMigration,
   projectTabSettingsMigration,
   taskBookmarkMigration,
@@ -2302,4 +2303,5 @@ export const SQLITE_MIGRATIONS: readonly MigrationDefinition[] = [
     ],
   },
   independentCompletionMigration,
+  statusFieldMigration,
 ];

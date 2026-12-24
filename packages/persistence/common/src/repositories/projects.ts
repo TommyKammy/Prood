@@ -1,3 +1,5 @@
+import { statusFieldsEnabled } from "./status-values.js";
+import { syncStatusDefinition, translateStatusTokens } from "../status-fields.js";
 import {
   hasProjectLifecycleColumns,
   type KyselyRepoContext,
@@ -135,9 +137,13 @@ function toProjectMembershipRecord(
   };
 }
 
-function toProjectStatusRecord(row: ProjectStatusTable): ProjectStatusRecord {
+function toProjectStatusRecord(row: Selectable<ProjectStatusTable>): ProjectStatusRecord {
   return {
     id: row.id as StatusId,
+    ...(row.field_id && row.option_id ? {
+      fieldId: row.field_id as import("@prood/domain").CustomFieldId,
+      optionId: row.option_id as import("@prood/domain").CustomFieldOptionId,
+    } : {}),
     workspaceId: row.workspace_id as WorkspaceId,
     projectId: row.project_id as ProjectId,
     name: row.name,
@@ -711,6 +717,11 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
   };
 
   const statuses: ProjectStatusRepository = {
+    async isDetached(projectId) {
+      if (!statusFieldsEnabled(ctx)) return false;
+      return Boolean(await executor.selectFrom("project_statuses").select("id").where("project_id","=",projectId)
+        .where("field_id","is",null).where("option_id","is not",null).executeTakeFirst());
+    },
     async create(input: CreateProjectStatusInput): Promise<ProjectStatusRecord> {
       const row = await runQuery(
         () =>
@@ -731,6 +742,10 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
         mapError,
         assertActive,
       );
+      if (statusFieldsEnabled(ctx)) {
+        await syncStatusDefinition(executor, input.projectId, input.createdAt);
+        return (await statuses.findById(input.id))!;
+      }
       return toProjectStatusRecord(row);
     },
 
@@ -739,6 +754,7 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
         () =>
           executor
             .selectFrom("project_statuses")
+            .$if(statusFieldsEnabled(ctx), q => q.where("field_id","is not",null))
             .selectAll()
             .where("id", "=", id)
             .executeTakeFirst(),
@@ -753,6 +769,7 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
         () =>
           executor
             .selectFrom("project_statuses")
+            .$if(statusFieldsEnabled(ctx), q => q.where("field_id","is not",null))
             .selectAll()
             .where("project_id", "=", projectId)
             .orderBy("position", "asc")
@@ -788,23 +805,44 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
         mapError,
         assertActive,
       );
+      if (row && statusFieldsEnabled(ctx)) await syncStatusDefinition(executor, row.project_id, input.updatedAt);
       return row ? toProjectStatusRecord(row) : null;
     },
 
-    async deleteById(id: StatusId): Promise<boolean> {
+    async deleteById(id: StatusId, updatedAt: string): Promise<boolean> {
       const row = await runQuery(
         () =>
           executor
             .deleteFrom("project_statuses")
             .where("id", "=", id)
-            .returning("id")
+            .returning(["id", "project_id", "updated_at"])
             .executeTakeFirst(),
         mapError,
         assertActive,
       );
+      if (row && statusFieldsEnabled(ctx)) await syncStatusDefinition(executor, row.project_id, updatedAt);
       return row !== undefined;
     },
   };
+
+  // Use the field's option IDs at rest, preserving the legacy URL/API contract.
+  async function statusTokens(projectId: string, toStorage: boolean) {
+    const links = await executor.selectFrom("project_statuses").select(["id", "option_id"])
+      .where("project_id","=",projectId).execute();
+    const map = new Map<string, string>();
+    for (const s of links) if (s.option_id) {
+      if (toStorage) map.set(s.id, s.option_id);
+      else map.set(s.option_id, s.id);
+    }
+    return map;
+  }
+  async function translateFilters(raw: string, projectId: string, toStorage: boolean) {
+    if (!statusFieldsEnabled(ctx) || !raw.includes(toStorage ? "sts_" : "cfo_")) return raw;
+    return translateStatusTokens(raw, await statusTokens(projectId, toStorage));
+  }
+  async function viewRecord(row: Selectable<ProjectViewTabTable>) {
+    return toProjectViewTabRecord({ ...row, filter_json: await translateFilters(row.filter_json, row.project_id, false) });
+  }
 
   const projectViewTabs: ProjectViewTabRepository = {
     async readLayouts(projectId, userId) {
@@ -842,7 +880,13 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
         mapError,
         assertActive,
       );
-      return rows.map(toProjectViewTabRecord);
+      if (!statusFieldsEnabled(ctx) || !rows.some(row => row.filter_json.includes("cfo_"))) {
+        return rows.map(toProjectViewTabRecord);
+      }
+      const tokens = await statusTokens(projectId, false);
+      return rows.map(row => toProjectViewTabRecord({
+        ...row, filter_json: translateStatusTokens(row.filter_json, tokens),
+      }));
     },
 
     async findById(id: ProjectViewTabId): Promise<ProjectViewTabRecord | null> {
@@ -856,12 +900,13 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
         mapError,
         assertActive,
       );
-      return row ? toProjectViewTabRecord(row) : null;
+      return row ? viewRecord(row) : null;
     },
 
     async create(
       input: CreateProjectViewTabInput,
     ): Promise<ProjectViewTabRecord> {
+      const storedFilters = await translateFilters(JSON.stringify(input.filters), input.projectId, true);
       const row = await runQuery(
         () =>
           executor
@@ -872,7 +917,7 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
               project_id: input.projectId,
               name: input.name,
               view_kind: input.viewKind,
-              filter_json: JSON.stringify(input.filters),
+              filter_json: storedFilters,
               ...(input.icon !== undefined && input.icon !== null
                 ? { icon: input.icon }
                 : {}),
@@ -892,7 +937,7 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
         mapError,
         assertActive,
       );
-      return toProjectViewTabRecord(row);
+      return viewRecord(row);
     },
 
     async updateWithVersion(
@@ -909,7 +954,10 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
         patch.view_kind = input.viewKind;
       }
       if (input.filters !== undefined) {
-        patch.filter_json = JSON.stringify(input.filters);
+        const tab = await executor.selectFrom("project_view_tabs").select("project_id")
+          .where("id","=",input.id).executeTakeFirst();
+        if (!tab) return { ok: false, reason: "NOT_FOUND" };
+        patch.filter_json = await translateFilters(JSON.stringify(input.filters), tab.project_id, true);
       }
       if (input.icon !== undefined) {
         patch.icon = input.icon;
@@ -933,7 +981,7 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
         assertActive,
       );
       if (updated) {
-        return { ok: true, record: toProjectViewTabRecord(updated) };
+        return { ok: true, record: await viewRecord(updated) };
       }
       const current = await runQuery(
         () =>
@@ -1013,7 +1061,7 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
         assertActive,
       );
       if (deleted) {
-        return { ok: true, record: toProjectViewTabRecord(deleted) };
+        return { ok: true, record: await viewRecord(deleted) };
       }
       const current = await runQuery(
         () =>

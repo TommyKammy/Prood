@@ -15,6 +15,8 @@ import {
   type ProjectRole,
   type ResolvedTaskFilter,
   type SectionId,
+  type StatusCategory,
+  type StatusId,
   type TaskPublicId,
   type TaskTriageState,
   type UserId,
@@ -29,12 +31,24 @@ import type {
 import type {
   CustomFieldDefinitionRecord,
   ProjectRecord,
+  ProjectStatusRecord,
   TaskIssueKeyView,
   TaskRecord,
   TransactionRepositories,
 } from "./persistence.js";
 
 export const MAX_PARENT_HOPS = 16;
+
+// Inherited tasks follow the same rule whether live at move time or later
+// restored from trash. Call only for a previously assigned status.
+export function movedSubtaskStatusResolver(target: readonly ProjectStatusRecord[]) {
+  const byCategory = new Map<StatusCategory, StatusId>();
+  for (const stage of target) {
+    if (!byCategory.has(stage.category)) byCategory.set(stage.category, stage.id);
+  }
+  return (source: ProjectStatusRecord | undefined | null) =>
+    (source && byCategory.get(source.category)) ?? target[0]?.id ?? null;
+}
 
 /**
  * Resolves a user's effective role on a project, combining workspace and
@@ -184,12 +198,13 @@ export async function hydrateTasksCustomFieldsInTx(
     readonly id: TaskPublicId;
     readonly effectiveProjectId: ProjectId;
   }>,
+  includeStatus = false,
 ): Promise<Map<TaskPublicId, Record<string, CustomFieldValue>>> {
   if (tasks.length === 0) {
     return new Map();
   }
   const values = await repos.customFields.listValuesByTaskIds(
-    tasks.map((task) => task.id),
+    tasks.map((task) => task.id), includeStatus,
   );
   if (values.length === 0) {
     return new Map();
@@ -204,7 +219,7 @@ export async function hydrateTasksCustomFieldsInTx(
   >();
   if (repos.customFields.listDefinitionsByProjectIds) {
     const batchedDefs = await repos.customFields.listDefinitionsByProjectIds(
-      distinctProjectIds,
+      distinctProjectIds, { includeStatus },
     );
     for (const def of batchedDefs) {
       let map = activeDefsByProject.get(def.projectId);
@@ -216,7 +231,7 @@ export async function hydrateTasksCustomFieldsInTx(
     }
   } else {
     for (const projectId of distinctProjectIds) {
-      const defs = await repos.customFields.listDefinitionsByProject(projectId);
+      const defs = await repos.customFields.listDefinitionsByProject(projectId, { includeStatus });
       activeDefsByProject.set(
         projectId,
         new Map(defs.map((def) => [def.id, def])),

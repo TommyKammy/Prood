@@ -18,6 +18,7 @@ export type DbExecutor = Kysely<ProodDatabase> | Transaction<ProodDatabase>;
 export interface KyselySchemaCapabilities {
   hasProjectLifecycleColumns?: boolean;
   hasCustomFieldTables?: boolean;
+  hasStatusFields?: boolean;
   hasPortfolioTables?: boolean;
   hasSidebarProjectOrder?: boolean;
   hasTaskTimelineIndex?: boolean;

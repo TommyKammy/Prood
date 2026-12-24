@@ -1,3 +1,4 @@
+import { statusExpression, statusFieldsEnabled } from "./status-values.js";
 import type {
   CycleTaskStatsRow,
   DevFlowRepository,
@@ -137,7 +138,7 @@ function toTaskGithubLinkRecord(
   };
 }
 
-function toTaskRecord(row: Selectable<TaskTable>): TaskRecord {
+function toTaskRecord(row: Selectable<TaskTable> & { resolved_status_id?: string | null }): TaskRecord {
   const ext = row as {
     version?: number;
     subject_content_version?: number;
@@ -162,7 +163,7 @@ function toTaskRecord(row: Selectable<TaskTable>): TaskRecord {
     workspaceId: row.workspace_id as WorkspaceId,
     projectId: row.project_id as ProjectId | null,
     parentTaskId: row.parent_task_id as TaskPublicId | null,
-    statusId: row.status_id as StatusId | null,
+    statusId: (row.resolved_status_id !== undefined ? row.resolved_status_id : row.status_id) as StatusId | null,
     sectionId: (ext.section_id as TaskRecord["sectionId"]) ?? null,
     title: row.title,
     description: row.description,
@@ -513,6 +514,7 @@ export function createDevFlowRepositories(ctx: KyselyRepoContext): {
           executor
             .selectFrom("tasks")
             .selectAll("tasks")
+            .select(statusExpression(statusFieldsEnabled(ctx)).as("resolved_status_id"))
             .where("tasks.cycle_id", "=", cycleId)
             .where("tasks.deleted_at", "is", null)
             .where("tasks.completed_at", "is", null)
@@ -606,6 +608,7 @@ export function createDevFlowRepositories(ctx: KyselyRepoContext): {
           let q = executor
             .selectFrom("tasks")
             .selectAll("tasks")
+            .select(statusExpression(statusFieldsEnabled(ctx)).as("resolved_status_id"))
             .where(buildProjectTaskScopeCondition(input.projectId, true, driver))
             .where("tasks.deleted_at", "is", null);
 

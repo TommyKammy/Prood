@@ -1,3 +1,4 @@
+import { isStatusValue, statusFieldsEnabled } from "./status-values.js";
 import type {
   CustomFieldDefinitionRecord,
   CustomFieldRepository,
@@ -73,7 +74,7 @@ function mapWorkspaceLibraryRow(
 }
 
 function mapDefinitionRow(
-  row: ProodDatabase["custom_field_definitions"],
+  row: import("kysely").Selectable<ProodDatabase["custom_field_definitions"]>,
 ): CustomFieldDefinitionRecord {
   return {
     id: row.id as CustomFieldId,
@@ -128,6 +129,7 @@ export function createCustomFieldRepositories(ctx: KyselyRepoContext): {
       projectId: ProjectId,
       options?: {
         readonly includeDeleted?: boolean;
+        readonly includeStatus?: boolean;
         readonly lockMode?: "none" | "forShare" | "forUpdate";
       },
     ): Promise<CustomFieldDefinitionRecord[]> {
@@ -141,6 +143,7 @@ export function createCustomFieldRepositories(ctx: KyselyRepoContext): {
         () => {
           let query = executor
             .selectFrom("custom_field_definitions")
+            .$if(!options?.includeStatus && statusFieldsEnabled(ctx), q => q.where("status_role", "=", 0))
             .selectAll()
             .where("project_id", "=", projectId);
           if (!options?.includeDeleted) {
@@ -175,7 +178,7 @@ export function createCustomFieldRepositories(ctx: KyselyRepoContext): {
 
     async listDefinitionsByProjectIds(
       projectIds: readonly ProjectId[],
-      options?: { readonly includeDeleted?: boolean },
+      options?: { readonly includeDeleted?: boolean; readonly includeStatus?: boolean },
     ): Promise<CustomFieldDefinitionRecord[]> {
       const uniqueProjectIds = Array.from(new Set(projectIds));
       if (uniqueProjectIds.length === 0 || !(await hasCustomFieldTables(ctx))) {
@@ -188,6 +191,7 @@ export function createCustomFieldRepositories(ctx: KyselyRepoContext): {
           () => {
             let query = executor
               .selectFrom("custom_field_definitions")
+              .$if(!options?.includeStatus && statusFieldsEnabled(ctx), q => q.where("status_role", "=", 0))
               .selectAll()
               .where("project_id", "in", chunk);
             if (!options?.includeDeleted) {
@@ -212,7 +216,7 @@ export function createCustomFieldRepositories(ctx: KyselyRepoContext): {
 
     async findDefinitionById(
       fieldId: CustomFieldId,
-      options?: { readonly forUpdate?: boolean; readonly includeDeleted?: boolean },
+      options?: { readonly forUpdate?: boolean; readonly includeDeleted?: boolean; readonly includeStatus?: boolean },
     ): Promise<CustomFieldDefinitionRecord | null> {
       if (!(await hasCustomFieldTables(ctx))) {
         return null;
@@ -221,6 +225,7 @@ export function createCustomFieldRepositories(ctx: KyselyRepoContext): {
         () => {
           let query = executor
             .selectFrom("custom_field_definitions")
+            .$if(!options?.includeStatus && statusFieldsEnabled(ctx), q => q.where("status_role", "=", 0))
             .selectAll()
             .where("id", "=", fieldId);
           if (!options?.includeDeleted) {
@@ -516,6 +521,7 @@ export function createCustomFieldRepositories(ctx: KyselyRepoContext): {
 
     async listValuesByTaskIds(
       taskIds: readonly TaskPublicId[],
+      includeStatus = false,
     ): Promise<TaskCustomFieldValueRecord[]> {
       const uniqueIds = Array.from(new Set(taskIds));
       if (uniqueIds.length === 0 || !(await hasCustomFieldTables(ctx))) {
@@ -529,7 +535,8 @@ export function createCustomFieldRepositories(ctx: KyselyRepoContext): {
             executor
               .selectFrom("task_custom_field_values")
               .selectAll()
-              .where("task_id", "in", chunk)
+              .$if(!includeStatus && statusFieldsEnabled(ctx), q => q.where(eb => eb.not(isStatusValue)))
+            .where("task_id", "in", chunk)
               .execute(),
           mapError,
           assertActive,
@@ -667,6 +674,7 @@ export function createCustomFieldRepositories(ctx: KyselyRepoContext): {
         () =>
           executor
             .deleteFrom("task_custom_field_values")
+            .$if(statusFieldsEnabled(ctx), q => q.where(eb => eb.not(isStatusValue)))
             .where("task_id", "=", taskId)
             .execute(),
         mapError,

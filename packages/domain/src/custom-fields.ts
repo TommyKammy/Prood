@@ -167,6 +167,7 @@ export function validateCustomFieldOptions(
   rawOptions: unknown,
   nextOptionId: () => CustomFieldOptionId,
   existingOptions?: readonly CustomFieldOptionDefinition[],
+  comparison: "default" | "legacyWorkflow" = "default",
 ):
   | { ok: true; options: CustomFieldOptionDefinition[] }
   | { ok: false } {
@@ -203,7 +204,7 @@ export function validateCustomFieldOptions(
     ) {
       return { ok: false };
     }
-    const labelKey = label.toLocaleLowerCase("en-US");
+    const labelKey = comparison === "legacyWorkflow" ? label : label.toLocaleLowerCase("en-US");
     if (seenLabels.has(labelKey)) {
       return { ok: false };
     }

@@ -103,7 +103,7 @@ export function createWorkUseCases(deps: WorkUseCaseDeps) {
     ...createCollaborationUseCases(runtime, issueKeyHelpers),
     ...createUiPreferencesUseCases(runtime),
     ...createUserNavigationUseCases(runtime),
-    ...createCustomFieldUseCases(runtime),
+    ...createCustomFieldUseCases(runtime, taskUseCases.updateTask),
     ...createPortfolioUseCases(runtime),
     ...createOverviewUseCases(runtime),
     ...createPlanningUseCases(runtime, createTaskInTx),

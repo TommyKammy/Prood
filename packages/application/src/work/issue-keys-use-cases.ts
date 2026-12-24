@@ -1,3 +1,4 @@
+import { MAX_CUSTOM_FIELD_OPTION_LABEL_LENGTH } from "@prood/domain";
 import {
   CONTRACT_VERSION,
   type DeleteProjectStatusRequest,
@@ -31,7 +32,6 @@ import {
   type LocaleCode,
   type ProjectId,
   type SectionId,
-  type StatusCategory,
   type StatusId,
   type TaskKind,
   type TaskPublicId,
@@ -48,7 +48,7 @@ import type {
   TaskRecord,
   TransactionRepositories,
 } from "../persistence.js";
-import { MAX_PARENT_HOPS, resolveActorProjectRole } from "../work-helpers.js";
+import { MAX_PARENT_HOPS, movedSubtaskStatusResolver, resolveActorProjectRole } from "../work-helpers.js";
 import {
   fail,
   isPlainObject,
@@ -125,13 +125,7 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
     const sourceById = new Map<StatusId, ProjectStatusRecord>(
       sourceStatuses.map((s) => [s.id, s]),
     );
-    const targetByCategory = new Map<StatusCategory, StatusId>();
-    for (const st of targetStatuses) {
-      if (!targetByCategory.has(st.category)) {
-        targetByCategory.set(st.category, st.id);
-      }
-    }
-    const defaultTargetStatusId = targetStatuses[0]?.id ?? null;
+    const resolveStatus = movedSubtaskStatusResolver(targetStatuses);
 
     const groupedByNextStatus = new Map<StatusId | null, TaskPublicId[]>();
     for (const desc of movingDescendants) {
@@ -139,10 +133,7 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
         continue;
       }
       const sourceStatus = sourceById.get(desc.statusId);
-      const nextStatusId =
-        (sourceStatus
-          ? targetByCategory.get(sourceStatus.category)
-          : undefined) ?? defaultTargetStatusId;
+      const nextStatusId = resolveStatus(sourceStatus);
       if (nextStatusId === desc.statusId) {
         continue;
       }
@@ -1144,7 +1135,7 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
           return fail(400, "VALIDATION_ERROR", "error.validation");
         }
         const trimmed = input.name.trim();
-        if (!trimmed) {
+        if (!trimmed || trimmed.length > MAX_CUSTOM_FIELD_OPTION_LABEL_LENGTH) {
           return fail(400, "VALIDATION_ERROR", "error.validation");
         }
         nextName = trimmed;
@@ -1427,7 +1418,7 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
           fallbackStatusId,
           nowIso,
         );
-        await repos.statuses.deleteById(statusId);
+        await repos.statuses.deleteById(statusId, nowIso);
 
         await appendOutbox(repos, {
           workspaceId: project.workspaceId,

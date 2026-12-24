@@ -77,6 +77,7 @@ import {
   type NoteId,
   type ProjectId,
   type ProjectRole,
+  type StatusId,
   type TaskApprovalId,
   type TaskApprovalStatus,
   type TaskCommentId,
@@ -97,6 +98,7 @@ import type {
 } from "../persistence.js";
 import {
   hydrateTasksCustomFieldsInTx,
+  movedSubtaskStatusResolver,
   resolveActorProjectContext,
   resolveActorProjectRole,
   resolveAssigneeDisplayNames,
@@ -4714,10 +4716,30 @@ export function createCollaborationUseCases(
           a.project.id < b.project.id ? -1 : a.project.id > b.project.id ? 1 : 0,
         );
 
+        // Deleted descendants do not participate in a parent's project move.
+        // Reconcile only stale inherited choices under the same restore locks.
+        const remapped = new Map<TaskPublicId, StatusId | null>();
+        for (const group of orderedGroups) {
+          const inherited = group.tasks.filter(rec => !rec.projectId && rec.statusId);
+          if (!inherited.length) continue;
+          const target = await repos.statuses.listByProject(group.project.id);
+          const current = new Set(target.map(stage => stage.id));
+          const resolveStatus = movedSubtaskStatusResolver(target);
+          const bySource = new Map<StatusId, StatusId | null>();
+          for (const rec of inherited) {
+            if (!rec.statusId || current.has(rec.statusId)) continue;
+            if (!bySource.has(rec.statusId)) {
+              const source = await repos.statuses.findById(rec.statusId);
+              bySource.set(rec.statusId, resolveStatus(source));
+            }
+            remapped.set(rec.id, bySource.get(rec.statusId) ?? null);
+          }
+        }
         const restoredAt = deps.clock.now().toISOString();
         const restoredCount = await repos.tasks.restoreByIds(
           Array.from(restoreIds),
           restoredAt,
+          remapped,
         );
         if (restoredCount === 0) {
           return fail(409, "CONFLICT", "error.conflict");

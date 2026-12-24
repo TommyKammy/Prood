@@ -517,7 +517,7 @@ export function renderFilterBar(
     },
   );
   const fields: Array<[string, string, HTMLSelectElement]> = [
-    ["status", t("filter.status"), status],
+    ...(project.statuses.length || current.status ? [["status", t("filter.status"), status] as [string, string, HTMLSelectElement]] : []),
     ...(sectionSelect ? [["section", t("filter.section"), sectionSelect] as [string, string, HTMLSelectElement]] : []),
     ["assignee", t("filter.assignee"), assignee],
     ["createdBy", t("filter.createdBy"), createdBySelect],

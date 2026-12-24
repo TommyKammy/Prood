@@ -1,3 +1,4 @@
+import { MAX_CUSTOM_FIELDS_PER_PROJECT, MAX_CUSTOM_FIELD_OPTIONS, MAX_CUSTOM_FIELD_OPTION_LABEL_LENGTH } from "@prood/domain";
 import {
   CONTRACT_VERSION,
   type AccessKitStatusResponse,
@@ -3359,7 +3360,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       const name = typeof input.name === "string" ? input.name.trim() : "";
-      if (name.length === 0 || name.length > 80) {
+      if (name.length === 0 || name.length > MAX_CUSTOM_FIELD_OPTION_LABEL_LENGTH) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       const category = input.category;
@@ -3384,13 +3385,21 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           actor,
           projectId,
           "project.status.created",
+          // Serialize the limit check, position allocation and complete option
+          // snapshot with other status edits and custom field creation.
+          true,
         );
         if (!resolved.ok) {
           return resolved.failure;
         }
         const { project } = resolved;
         const existing = await repos.statuses.listByProject(project.id);
-        if (existing.some((status) => status.name === name)) {
+        if (!existing.length && (await repos.statuses.isDetached?.(project.id) ||
+            await repos.customFields.countActiveDefinitionsByProject(project.id) >= MAX_CUSTOM_FIELDS_PER_PROJECT)) {
+          return fail(409, "CONFLICT", "error.conflict");
+        }
+        if (existing.length >= MAX_CUSTOM_FIELD_OPTIONS) return fail(400, "VALIDATION_ERROR", "error.validation");
+        if (existing.some(status => status.name === name)) {
           return fail(409, "CONFLICT", "error.statusNameTaken");
         }
         const position =

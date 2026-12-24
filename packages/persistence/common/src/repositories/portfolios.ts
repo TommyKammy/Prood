@@ -1,3 +1,4 @@
+import { statusExpression, statusFieldsEnabled } from "./status-values.js";
 import { sql } from "kysely";
 import type {
   PortfolioProjectLinkRecord,
@@ -94,7 +95,7 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
   // child due this week. Both summary and drill-down use exactly this scope.
   function* taskScopes(projectIds: readonly ProjectId[], filter: ResolvedTaskFilter) {
     const ids = [...new Set(projectIds)];
-    const conditions = buildTaskFilterCondition(filter, driver);
+    const conditions = buildTaskFilterCondition(filter, driver, undefined, statusExpression(statusFieldsEnabled(ctx)));
     const cycleGuard =
       driver === "postgres"
         ? sql`strpos(scope.path, '|' || child.id || '|') = 0`

@@ -5,6 +5,8 @@ import type {
   BulkTaskAction,
   CsvExportId,
   CustomFieldValue,
+  CustomFieldId,
+  CustomFieldOptionId,
   CycleId,
   EventChannel,
   EventId,
@@ -451,6 +453,8 @@ export interface McpWhoamiResponse {
 }
 
 export interface ProjectStatusDto {
+  fieldId?: CustomFieldId;
+  optionId?: CustomFieldOptionId;
   id: StatusId;
   projectId: ProjectId;
   name: string;
@@ -470,6 +474,7 @@ export interface DevProjectSettingsDto {
 }
 
 export interface ProjectDto {
+  statusFieldId?: CustomFieldId | null;
   id: ProjectId;
   workspaceId: WorkspaceId;
   kind: ProjectKind;

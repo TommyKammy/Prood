@@ -5,6 +5,7 @@ import type { TransactionRepositories, UnitOfWork } from "@prood/application";
 import {
   assertSafeMigrationDefinition,
   readCompletionPreflight,
+  readStatusFieldPreflight,
   createGuardedMigrationDb,
   createKyselyRepositories,
   executeWithTransientRetry,
@@ -34,6 +35,16 @@ export async function readSqliteCompletionPreflight(filePath: string, details: b
   const kysely = new Kysely<ProodDatabase>({ dialect: new SqliteDialect({ database }) });
   try {
     return await readCompletionPreflight({ driver: "sqlite", kysely }, details);
+  } finally {
+    await kysely.destroy();
+  }
+}
+
+export async function readSqliteStatusFieldPreflight(filePath: string) {
+  const database = new Database(filePath, { readonly: true, fileMustExist: true });
+  const kysely = new Kysely<ProodDatabase>({ dialect: new SqliteDialect({ database }) });
+  try {
+    return await readStatusFieldPreflight({ driver: "sqlite", kysely });
   } finally {
     await kysely.destroy();
   }
@@ -575,6 +586,7 @@ export function createSqliteDatabase(
       }
       schemaCapabilities.hasSidebarProjectOrder = currentVersion >= 45;
       schemaCapabilities.hasTaskTimelineIndex = currentVersion >= 57;
+      schemaCapabilities.hasStatusFields = currentVersion >= 68;
       return {
         appliedVersions: newlyApplied,
         currentVersion,

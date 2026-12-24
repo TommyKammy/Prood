@@ -407,7 +407,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           }),
           titleInput,
         ),
-        el(
+        stages.length > 0 && el(
           "div",
           { cls: "prood-status-col" },
           el("label", {

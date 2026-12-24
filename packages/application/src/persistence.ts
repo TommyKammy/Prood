@@ -262,6 +262,8 @@ export interface ProjectMembershipRecord {
 }
 
 export interface ProjectStatusRecord {
+  fieldId?: CustomFieldId;
+  optionId?: CustomFieldOptionId;
   id: StatusId;
   workspaceId: WorkspaceId;
   projectId: ProjectId;
@@ -1426,6 +1428,7 @@ export interface UserRecentItemRepository {
 }
 
 export interface ProjectStatusRepository {
+  isDetached?(projectId: ProjectId): Promise<boolean>;
   create(input: CreateProjectStatusInput): Promise<ProjectStatusRecord>;
   findById(id: StatusId): Promise<ProjectStatusRecord | null>;
   listByProject(projectId: ProjectId): Promise<ProjectStatusRecord[]>;
@@ -1433,7 +1436,7 @@ export interface ProjectStatusRepository {
     id: StatusId,
     input: UpdateProjectStatusInput,
   ): Promise<ProjectStatusRecord | null>;
-  deleteById(id: StatusId): Promise<boolean>;
+  deleteById(id: StatusId, updatedAt: string): Promise<boolean>;
 }
 
 export interface ProjectSectionRepository {
@@ -1627,7 +1630,8 @@ export interface TaskRepository {
   listSubtreeIdsIncludingDeleted(
     rootTaskId: TaskPublicId,
   ): Promise<TaskPublicId[]>;
-  restoreByIds(ids: readonly TaskPublicId[], restoredAt: string): Promise<number>;
+  restoreByIds(ids: readonly TaskPublicId[], restoredAt: string,
+    remapped?: ReadonlyMap<TaskPublicId, StatusId | null>): Promise<number>;
   purgeByIds(ids: readonly TaskPublicId[]): Promise<number>;
   deleteById(id: TaskPublicId): Promise<boolean>;
 }
@@ -3994,16 +3998,17 @@ export interface CustomFieldRepository {
     projectId: ProjectId,
     options?: {
       readonly includeDeleted?: boolean;
+      readonly includeStatus?: boolean;
       readonly lockMode?: "none" | "forShare" | "forUpdate";
     },
   ): Promise<CustomFieldDefinitionRecord[]>;
   listDefinitionsByProjectIds?(
     projectIds: readonly ProjectId[],
-    options?: { readonly includeDeleted?: boolean },
+    options?: { readonly includeDeleted?: boolean; readonly includeStatus?: boolean },
   ): Promise<CustomFieldDefinitionRecord[]>;
   findDefinitionById(
     fieldId: CustomFieldId,
-    options?: { readonly forUpdate?: boolean; readonly includeDeleted?: boolean },
+    options?: { readonly forUpdate?: boolean; readonly includeDeleted?: boolean; readonly includeStatus?: boolean },
   ): Promise<CustomFieldDefinitionRecord | null>;
   countActiveDefinitionsByProject(projectId: ProjectId): Promise<number>;
   maxPositionByProject(projectId: ProjectId): Promise<number>;
@@ -4044,6 +4049,7 @@ export interface CustomFieldRepository {
   ): Promise<Array<{ id: TaskPublicId; version: number; updatedBy: UserId | null }>>;
   listValuesByTaskIds(
     taskIds: readonly TaskPublicId[],
+    includeStatus?: boolean,
   ): Promise<TaskCustomFieldValueRecord[]>;
   listWorkspaceLibrary(
     workspaceId: WorkspaceId,

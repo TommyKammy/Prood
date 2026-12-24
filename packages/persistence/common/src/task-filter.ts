@@ -1,3 +1,4 @@
+import { statusExpression } from "./repositories/status-values.js";
 import { sql, type RawBuilder, type SqlBool } from "kysely";
 import {
   getDueBucketDateBounds,
@@ -91,6 +92,7 @@ export function buildTaskFilterCondition(
   filter: ResolvedTaskFilter,
   driver?: DbDriverKind,
   sectionColumn = `${TASK_FILTER_TASK_ALIAS}.section_id`,
+  status = statusExpression(),
 ): RawBuilder<SqlBool> {
   const conditions: RawBuilder<unknown>[] = [
     sql`${sql.ref(`${TASK_FILTER_TASK_ALIAS}.deleted_at`)} IS NULL`,
@@ -112,14 +114,14 @@ export function buildTaskFilterCondition(
     const statusParts: RawBuilder<unknown>[] = [];
     if (filter.status.statusIds.length > 0) {
       statusParts.push(
-        sql`${sql.ref(`${TASK_FILTER_TASK_ALIAS}.status_id`)} IN ${bindList(
+        sql`${status} IN ${bindList(
           filter.status.statusIds,
         )}`,
       );
     }
     if (filter.status.includeNoStatus) {
       statusParts.push(
-        sql`${sql.ref(`${TASK_FILTER_TASK_ALIAS}.status_id`)} IS NULL`,
+        sql`${status} IS NULL`,
       );
     }
     if (statusParts.length > 0) {
