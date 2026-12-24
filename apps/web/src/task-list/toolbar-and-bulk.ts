@@ -224,7 +224,7 @@ export function buildListToolbar(params: {
           }),
       },
     },
-    ...PROJECT_VIEW_SUB_GROUP_BY_VALUES.map((axis) =>
+    ...PROJECT_VIEW_SUB_GROUP_BY_VALUES.filter(axis => axis !== "custom_field").map((axis) =>
       el("option", {
         val: axis,
         disabled: axis !== "none" && axis === layout.groupBy,

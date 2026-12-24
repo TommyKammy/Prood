@@ -643,8 +643,10 @@ const PROJECT_VIEW_COLUMN_SCHEMA = z.enum([
 
 const PROJECT_VIEW_LAYOUT_SCHEMA = z
   .object({
-    groupBy: z.enum(["section", "status", "assignee", "due", "none"]).optional(),
-    subGroupBy: z.enum(["none", "status", "assignee", "due"]).optional(),
+    groupBy: z.enum(["section", "status", "assignee", "due", "completion", "custom_field", "none"]).optional(),
+    subGroupBy: z.enum(["none", "status", "assignee", "due", "completion", "custom_field"]).optional(),
+    groupByFieldId: z.string().nullable().optional(),
+    subGroupByFieldId: z.string().nullable().optional(),
     sortBy: z
       .enum([
         "manual",

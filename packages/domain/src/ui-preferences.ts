@@ -148,6 +148,8 @@ export const PROJECT_VIEW_SUB_GROUP_BY_VALUES = [
   "status",
   "assignee",
   "due",
+  "completion",
+  "custom_field",
 ] as const;
 
 export type ProjectViewSubGroupBy =
@@ -215,6 +217,7 @@ const PROJECT_VIEW_LAYOUT_KEYS = /*#__PURE__*/ new Set<string>([
   "customColumns",
   "boardCardFields",
   "groupByFieldId",
+  "subGroupByFieldId",
   "subtasksExpanded",
   "showEmptyGroups",
 ]);
@@ -254,6 +257,7 @@ export interface ProjectViewLayout {
   customColumns?: CustomFieldColumn[];
   boardCardFields?: CustomFieldId[];
   groupByFieldId?: CustomFieldId | null;
+  subGroupByFieldId?: CustomFieldId | null;
   groupBy?: ProjectViewGroupBy;
   subGroupBy?: ProjectViewSubGroupBy;
   sortBy?: ProjectViewSortBy;
@@ -419,17 +423,11 @@ export function sanitizeProjectViewLayout(
     layout.boardCardFields = unique;
   }
 
-  if (source.groupByFieldId !== undefined) {
-    if (source.groupByFieldId === null) {
-      layout.groupByFieldId = null;
-    } else if (
-      typeof source.groupByFieldId === "string" &&
-      isValidEntityId("cfd", source.groupByFieldId)
-    ) {
-      layout.groupByFieldId = source.groupByFieldId as CustomFieldId;
-    } else {
-      return null;
-    }
+  for (const key of ["groupByFieldId", "subGroupByFieldId"] as const) {
+    const id = source[key];
+    if (id === undefined) continue;
+    if (id !== null && (typeof id !== "string" || !isValidEntityId("cfd", id))) return null;
+    layout[key] = id as CustomFieldId | null;
   }
 
   if (source.subtasksExpanded !== undefined) {

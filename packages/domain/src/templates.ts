@@ -503,11 +503,13 @@ function sanitizeTemplateViewLayout(raw: unknown): ProjectViewLayout | null {
   const baseSource: Record<string, unknown> = { ...raw };
   const rawCustomColumns = baseSource.customColumns;
   const rawBoardCardFields = baseSource.boardCardFields;
+  const rawSubFieldId = baseSource.subGroupByFieldId;
   const rawGroupByFieldId = baseSource.groupByFieldId;
   const wasCustomFieldGroupBy = baseSource.groupBy === "custom_field";
   delete baseSource.customColumns;
   delete baseSource.boardCardFields;
   delete baseSource.groupByFieldId;
+  delete baseSource.subGroupByFieldId;
   if (wasCustomFieldGroupBy) {
     baseSource.groupBy = "section";
   }
@@ -587,18 +589,12 @@ function sanitizeTemplateViewLayout(raw: unknown): ProjectViewLayout | null {
     base.boardCardFields = fields;
   }
 
-  if (rawGroupByFieldId !== undefined) {
-    if (rawGroupByFieldId === null) {
-      base.groupByFieldId = null;
-    } else if (typeof rawGroupByFieldId === "string") {
-      const key = rawGroupByFieldId.trim();
-      if (!key || key.length > 80) {
-        return null;
-      }
-      base.groupByFieldId = key as CustomFieldId;
-    } else {
-      return null;
-    }
+  for (const [key, value] of [["groupByFieldId", rawGroupByFieldId], ["subGroupByFieldId", rawSubFieldId]] as const) {
+    if (value === undefined) continue;
+    if (value === null) base[key] = null;
+    else if (typeof value === "string" && value.trim() && value.trim().length <= 80) {
+      base[key] = value.trim() as CustomFieldId;
+    } else return null;
   }
 
   if (wasCustomFieldGroupBy) {

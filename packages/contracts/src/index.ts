@@ -939,6 +939,8 @@ export interface AppliedTaskFilterDto {
 }
 
 export interface CreateTaskRequest {
+  /** When true, set completedAt to the server creation time. */
+  completed?: boolean;
   insertBeforeTaskId?: TaskPublicId;
   title: string;
   description?: string;

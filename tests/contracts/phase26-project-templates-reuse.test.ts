@@ -892,7 +892,8 @@ describe(`Phase 26 project templates & reuse contracts (${targetDb})`, () => {
     expect(project.statusFieldId).toBeTruthy();
     for (const [name, layout] of [
       ["Workflow", { groupBy: "custom_field", groupByFieldId: project.statusFieldId }],
-      ["Done", { groupBy: "completion", showEmptyGroups: false }],
+      ["Done", { groupBy: "completion", showEmptyGroups: false,
+        subGroupBy: "custom_field", subGroupByFieldId: project.statusFieldId }],
     ] as const) {
       const view = await h.work.createProjectViewTab(h.adminActor, project.id, { name, viewKind: "board", layout });
       expect(view.ok).toBe(true);
@@ -908,7 +909,8 @@ describe(`Phase 26 project templates & reuse contracts (${targetDb})`, () => {
     const tabs = await h.db.uow.run(repos => repos.projectViewTabs.listByProject(copied.id));
     expect(tabs.map(tab => tab.layout)).toMatchObject([
       { groupBy: "custom_field", groupByFieldId: copied.statusFieldId },
-      { groupBy: "completion", showEmptyGroups: false },
+      { groupBy: "completion", showEmptyGroups: false,
+        subGroupBy: "custom_field", subGroupByFieldId: copied.statusFieldId },
     ]);
   });
 

@@ -66,11 +66,14 @@ describe("Phase 26 domain project-reuse helpers", () => {
   it("round-trips view tab layout customColumns, boardCardFields, and groupByFieldId via template keys", () => {
     const fieldKeyById = new Map<string, string>([
       [CFD_1, "cf_1"],
+      [CFD_2, "cf_2"],
     ]);
     const encoded = encodeViewTabLayoutForTemplate(
       {
         groupBy: "custom_field",
         groupByFieldId: CFD_1,
+        subGroupBy: "custom_field",
+        subGroupByFieldId: CFD_2,
         customColumns: [{ id: CFD_1, width: 160, slot: 2 }],
         boardCardFields: [CFD_1],
       },
@@ -79,6 +82,7 @@ describe("Phase 26 domain project-reuse helpers", () => {
     expect(encoded.customColumns?.[0]?.id).toBe("cf_1");
     expect(encoded.boardCardFields).toEqual(["cf_1"]);
     expect(encoded.groupByFieldId).toBe("cf_1");
+    expect(encoded.subGroupByFieldId).toBe("cf_2");
 
     const validated = validateProjectTemplatePayload({
       kind: "general",
@@ -107,8 +111,9 @@ describe("Phase 26 domain project-reuse helpers", () => {
     if (!validated.ok) return;
 
     const decoded = remapViewTabLayout(validated.value.viewTabs![0]!.layout, {
-      fieldMap: new Map([["cf_1", CFD_2]]),
+      fieldMap: new Map([["cf_1", CFD_2], ["cf_2", CFD_1]]),
     });
+    expect(decoded.subGroupByFieldId).toBe(CFD_1);
     expect(decoded.groupBy).toBe("custom_field");
     expect(decoded.groupByFieldId).toBe(CFD_2);
     expect(decoded.customColumns).toEqual([{ id: CFD_2, width: 160, slot: 2 }]);

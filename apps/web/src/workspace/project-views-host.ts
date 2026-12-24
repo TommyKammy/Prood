@@ -837,13 +837,15 @@ export class ProjectViewsHost {
           onVisibleTaskIdsChange: (ids) => {
             d.data.visibleTaskIds = ids;
           },
-          onQuickAddTask: (title, statusId, sectionId) =>
-            d.lifecycle.handleCreateTask(title, statusId, sectionId),
+          onQuickAddTask: (title, statusId, sectionId, initial) =>
+            d.lifecycle.handleCreateTask(title, statusId, sectionId, undefined, initial?.customFields, {
+              ...(initial?.assigneeId !== undefined && { assigneeId: initial.assigneeId }),
+              ...(initial?.completed !== undefined && { completed: initial.completed }),
+            }),
           onOpenShortcuts: () => d.openShortcutsDialog(),
           onSelectTask: (taskId) => void d.openTaskPane(taskId),
           onRefresh: () => {
-            const pid = d.getActiveProjectId();
-            if (pid) void d.loadProjectData(pid);
+            if (d.getActiveProjectId() === activeProject.id) void d.loadProjectData(activeProject.id);
           },
         });
       }

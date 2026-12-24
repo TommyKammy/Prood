@@ -38,6 +38,7 @@ export interface NormalizedViewLayout {
   groupByFieldId?: CustomFieldId | null;
   boardCardFields?: CustomFieldId[];
   subGroupBy: ProjectViewSubGroupBy;
+  subGroupByFieldId?: CustomFieldId | null;
   sortBy: ProjectViewSortBy;
   sortDir: ProjectViewSortDir;
   hiddenColumns: ProjectViewColumnId[];
@@ -69,6 +70,7 @@ export function normalizeViewLayout(
       ? { boardCardFields: [...layout.boardCardFields] }
       : {}),
     subGroupBy: layout?.subGroupBy ?? "none",
+    ...(layout?.subGroupByFieldId !== undefined && { subGroupByFieldId: layout.subGroupByFieldId }),
     sortBy: layout?.sortBy ?? "manual",
     sortDir: layout?.sortDir ?? "asc",
     hiddenColumns: layout?.hiddenColumns ? [...layout.hiddenColumns] : [],
@@ -199,6 +201,11 @@ export function resolveWorkspaceTodayIso(timezone?: string | null): string {
   return now.toISOString().slice(0, 10);
 }
 
+interface GroupFields {
+  customFields?: readonly CustomFieldDefinitionDto[];
+  members?: readonly ProjectMemberDto[];
+}
+
 /** Group list and board tasks while preserving manual order. */
 export function groupTasksForView(
   tasks: readonly TaskDto[],
@@ -209,10 +216,7 @@ export function groupTasksForView(
   asOfDate?: string,
   workspaceTimezone?: string | null,
   unsectionedGroup?: ProjectSectionDto,
-  extra?: {
-    customFields?: readonly CustomFieldDefinitionDto[];
-    members?: readonly ProjectMemberDto[];
-  },
+  extra?: GroupFields,
 ): TaskViewGroup[] {
   const { t } = i18n;
   const sorted = sortTasksForView(tasks, project, layout.sortBy, layout.sortDir);
@@ -472,7 +476,7 @@ export function groupDisplayItems<T extends Pick<TaskDto, "assigneeId" | "assign
 
 /**
  * Partitions a single group's tasks into secondary sub-groups for List and Board
- * (`status`, `assignee`, `due`), returning `null` when sub-grouping is disabled
+ * (status, assignee, due, completion or custom field), returning `null` when sub-grouping is disabled
  * or matches the primary axis.
  */
 export function subGroupTasksForView(
@@ -480,16 +484,18 @@ export function subGroupTasksForView(
   project: ProjectDto,
   layout: Pick<
     NormalizedViewLayout,
-    "groupBy" | "subGroupBy" | "sortBy" | "sortDir"
+    "groupBy" | "groupByFieldId" | "subGroupBy" | "subGroupByFieldId" | "sortBy" | "sortDir"
   >,
   i18n: I18nInstance,
   asOfDate?: string,
   workspaceTimezone?: string | null,
+  extra?: GroupFields,
 ): TaskViewGroup[] | null {
   if (
     layout.subGroupBy === "none" ||
     layout.groupBy === "none" ||
-    layout.subGroupBy === layout.groupBy
+    (layout.subGroupBy === layout.groupBy &&
+      (layout.groupBy !== "custom_field" || layout.groupByFieldId === layout.subGroupByFieldId))
   ) {
     return null;
   }
@@ -499,6 +505,7 @@ export function subGroupTasksForView(
     [],
     {
       groupBy: layout.subGroupBy,
+      groupByFieldId: layout.subGroupByFieldId ?? null,
       subGroupBy: "none",
       sortBy: layout.sortBy,
       sortDir: layout.sortDir,
@@ -510,7 +517,9 @@ export function subGroupTasksForView(
     i18n,
     asOfDate,
     workspaceTimezone,
-  );
+    undefined,
+    extra,
+  ).filter(group => group.tasks.length > 0);
 }
 
 /**

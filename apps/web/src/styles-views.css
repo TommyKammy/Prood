@@ -6836,7 +6836,8 @@ dialog.prood-invite-dialog::backdrop {
   min-inline-size: 0;
   max-inline-size: 100%;
 }
-.prood-board-toolbar [data-board-group-by] {
+.prood-board-toolbar [data-board-group-by],
+.prood-board-toolbar [data-board-subgroup-by] {
   min-inline-size: 0;
   max-inline-size: min(18rem, 55vw);
   text-overflow: ellipsis;
