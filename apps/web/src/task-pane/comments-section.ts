@@ -11,6 +11,7 @@ import {
   updateTaskComment,
 } from "../task-api.js";
 import { getTheme } from "../theme.js";
+import { mountCommentEditor } from "./comment-editor.js";
 import { createMarkdownToolbar } from "./markdown-toolbar.js";
 import { MentionPopoverController } from "./mention-popover.js";
 import { ReactionBarView, type TaskReactionsStore } from "./reactions-bar.js";
@@ -32,6 +33,30 @@ function ensureComposerCollapseSheet(root: ShadowRoot): void {
   }
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(`
+    .composer-form [hidden] { display: none !important; }
+    .prood-comment-head {
+      display: flex; align-items: center; gap: .4rem; min-width: 0; justify-content: flex-end;
+    }
+    .prood-comment-modes {
+      display: flex; border-radius: 6px; border: 1px solid var(--timeline-border, #8885);
+      flex-shrink: 0; overflow: hidden;
+    }
+    .prood-comment-modes button, [data-comment-start] {
+      background: transparent; color: inherit; border: 0; font: inherit; cursor: pointer;
+    }
+    .prood-comment-modes button { padding: 4px 7px; font-size: 12px; }
+    .prood-comment-modes button[aria-pressed=true] { font-weight: 650; background: #8882; }
+    .prood-comment-modes button:focus-visible { outline-offset: -2px; }
+    [data-comment-start] {
+      flex: 1; min-width: 0; text-align: start; padding: .4rem .25rem; color: inherit;
+      overflow: hidden; white-space: nowrap; text-overflow: ellipsis; cursor: text;
+    }
+    [data-prood-collapsed=true] [data-comment-start] { opacity: .72; }
+    [data-comment-editor] {
+      min-width: 0; max-height: min(30vh, 16rem); overflow: auto;
+      border: 1px solid #8885; border-radius: 7px;
+    }
+    [data-comment-editor]:focus-within { border-color: var(--timeline-accent, #6973ce); }
     [data-comment-draft]:not([hidden]) {
       display: flex; gap: 8px; align-items: center; font-size: 12px; opacity: .85; flex-wrap: wrap;
     }
@@ -79,6 +104,9 @@ export class TaskPaneCommentsSection {
   private editMention: MentionPopoverController | null = null;
   private editPreview = false;
   private composerResetPreview: (() => void) | null = null;
+  private editAbort: AbortController | null = null;
+  private editEditor: ReturnType<typeof mountCommentEditor> | null = null;
+  private composerEditor: ReturnType<typeof mountCommentEditor> | null = null;
   private composerTextarea: HTMLTextAreaElement | null = null;
 
   constructor(
@@ -87,6 +115,7 @@ export class TaskPaneCommentsSection {
   ) {}
 
   destroy(): void {
+    this.editAbort?.abort();
     this.mentionLoadGeneration += 1;
     this.themeObserver?.disconnect();
     this.themeObserver = null;
@@ -149,6 +178,8 @@ export class TaskPaneCommentsSection {
   }
 
   private closeMentionsAndClearMembers(): void {
+    this.editAbort?.abort();
+    this.editEditor = null;
     this.mentionLoadGeneration += 1;
     this.mentionMembers = [];
     this.mentionMembersProjectId = null;
@@ -249,6 +280,7 @@ export class TaskPaneCommentsSection {
           if (indicator) indicator.hidden = true;
           this.composerMention?.close();
           this.composerResetPreview?.();
+          this.composerEditor?.clear();
         },
         renderCommentBody: ({ commentId, body, readonly }) => {
           const COMMENT_PREVIEW_CODE_POINTS = 2000;
@@ -403,7 +435,8 @@ export class TaskPaneCommentsSection {
               resetComposerPreview();
               textarea.value = "";
               textarea.dispatchEvent(new Event("input", { bubbles: true }));
-              textarea.focus();
+              this.composerEditor?.clear();
+              this.composerEditor?.focus();
             } },
           });
           const indicator = el("div", { attrs: { "data-comment-draft": true, hidden: true } }, saved, discard);
@@ -470,7 +503,10 @@ export class TaskPaneCommentsSection {
             window.addEventListener("pointerup", releasePointer, { capture: true, signal });
             window.addEventListener("pointercancel", releasePointer, { capture: true, signal });
           }
-          container.addEventListener("focusin", syncComposerExpanded, { signal });
+          container.addEventListener("focusin", () => {
+            // Expanding on pointerdown moves the clicked control before click.
+            if (activePointer === null) syncComposerExpanded();
+          }, { signal });
           container.addEventListener(
             "focusout",
             (event) => {
@@ -516,10 +552,18 @@ export class TaskPaneCommentsSection {
             textarea, host, t: this.host.t,
             getMembers: () => this.mentionMembersProjectId === this.host.getProject().id
               ? this.mentionMembers : [],
-            isDisabled: () => signal.aborted || this.host.isDestroyed() ||
+            isDisabled: () => textarea.hidden || signal.aborted || this.host.isDestroyed() ||
               this.host.isDeleted() || !this.host.canWrite(),
           });
+          const composerEditor = mountCommentEditor({
+            host: this.host, textarea, toolbar, signal, resetPreview: resetComposerPreview,
+            closeMentions: () => this.composerMention?.close(),
+            getMembers: () => this.mentionMembersProjectId === this.host.getProject().id
+              ? this.mentionMembers : [],
+          });
+          this.composerEditor = composerEditor;
           signal.addEventListener("abort", () => {
+            if (this.composerEditor === composerEditor) this.composerEditor = null;
             stopRelease();
             if (this.composerTextarea === textarea) this.composerTextarea = null;
             noticeObserver?.disconnect();
@@ -560,6 +604,8 @@ export class TaskPaneCommentsSection {
     this.themeObserver = new MutationObserver(() => {
       if (this.host.isDestroyed()) return;
       this.taskTimeline?.setTheme(getTheme());
+      this.composerEditor?.setTheme();
+      this.editEditor?.setTheme();
       const docLang = document.documentElement.lang?.toLowerCase() ?? "";
       this.taskTimeline?.setLocale(docLang.startsWith("ja") ? "ja" : "en");
     });
@@ -673,10 +719,7 @@ export class TaskPaneCommentsSection {
     this.commentError = "";
     this.commentNotice = "";
     this.renderActionsHost();
-    const input = this.host.element.querySelector<HTMLTextAreaElement>(
-      `[data-task-pane-comment-edit-input="${commentId}"]`,
-    );
-    input?.focus();
+    void this.editEditor?.activate();
   }
 
   private openDeletePanel(
@@ -718,6 +761,9 @@ export class TaskPaneCommentsSection {
       "[data-task-pane-comment-actions-host]",
     );
     if (!hostEl) return;
+    this.editAbort?.abort();
+    this.editAbort = null;
+    this.editEditor = null;
     this.editMention?.destroy();
     this.editMention = null;
     const t = this.host.t;
@@ -769,6 +815,7 @@ export class TaskPaneCommentsSection {
             ? this.mentionMembers
             : [],
         isDisabled: () =>
+          editInput.hidden ||
           this.host.isDestroyed() ||
           this.host.isDeleted() ||
           !this.host.canWrite() ||
@@ -905,6 +952,26 @@ export class TaskPaneCommentsSection {
           }),
         ),
       );
+      if (!busy) {
+        this.editAbort = new AbortController();
+        this.editEditor = mountCommentEditor({
+          host: this.host, editing: true, textarea: editInput, toolbar: editToolbar,
+          signal: this.editAbort.signal,
+          getMembers: () => this.mentionMembersProjectId === this.host.getProject().id
+            ? this.mentionMembers : [],
+          closeMentions: () => this.editMention?.close(),
+          resetPreview: () => {
+            if (this.editPreview) editToolbar.querySelector<HTMLButtonElement>("[data-edit-md-toolbar-preview]")?.click();
+          },
+        });
+        editPanel.addEventListener("keydown", event => {
+          if (event.defaultPrevented || event.target === editInput || isImeComposing(event)) return;
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.altKey) {
+            event.preventDefault();
+            void this.saveEdit(commentId);
+          }
+        });
+      }
       nodes.push(editPanel);
     }
     if (this.deletingCommentId !== null && canWrite && !deleted) {

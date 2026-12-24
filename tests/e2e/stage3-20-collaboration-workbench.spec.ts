@@ -321,6 +321,7 @@ test("Collaboration workbench: lazy load, comment IME/SSE inbox, revocation, app
     await openTaskFromList(adminPage, mainTask.id);
     const pane = adminPage.locator("aside[data-task-pane]");
     const timeline = pane.locator("timeline-kit");
+    await timeline.locator("[data-comment-mode=markdown]").click();
     const commentInput = timeline.locator("[part~='composer'] textarea");
     await expect(commentInput).toBeVisible({ timeout: 10_000 });
     const initialCommentCount = await timeline.locator("[part~='comment']").count();

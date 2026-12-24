@@ -304,14 +304,13 @@ test("Stage 4.5 Exit: Section List -> Board move -> Bulk edit -> Task Detail ove
   await pane.locator("[data-task-pane-more-copy-branch]").click();
   await expect(pane.locator("[data-task-pane-banners]")).toContainText("Branch");
 
-  // Edit section back to Backlog and description, verify dirty bar, Save
+  // Edit section and description, then wait for autosave.
   await pane.locator("[data-pane-group=fields] > summary").click();
   await pane.locator("[data-task-pane-section]").selectOption(backlogSec.id);
   await pane.locator('[data-task-desc-mode="markdown"]').click();
   await pane.locator("[data-task-pane-description]").fill("Verified exit spec");
-  await expect(pane.locator("[data-task-pane-dirty-indicator]")).toBeVisible();
-  await pane.locator("[data-task-pane-save]").click();
-  await expect(pane.locator("[data-task-pane-banners]")).toContainText("saved");
+  await expect(pane.locator("[data-task-pane-dirty-indicator]")).toBeHidden();
+  await expect(pane.locator('[data-task-pane-dirty-bar][data-dirty="false"]')).toBeAttached();
 
   // Create subtask, navigate to subtask, return via parent breadcrumb, then close -> focus returns to row1
   await pane.locator("[data-pane-group=related] > summary").click();
@@ -372,6 +371,9 @@ test("Stage 4.5 Exit: Section List -> Board move -> Bulk edit -> Task Detail ove
   await memberPane.locator("[data-task-pane-title]").waitFor();
   await expect(memberPane.locator("[data-task-pane-save]")).toBeHidden();
 
+  // An invalid completion timestamp keeps edits local while permissions or projects change.
+  await memberPage.locator("[data-pane-group=fields] > summary").click();
+  await memberPage.locator("[data-task-pane-completed-at]").fill("invalid");
   await memberPane.locator('[data-task-desc-mode="markdown"]').click();
   await memberPane
     .locator("[data-task-pane-description]")

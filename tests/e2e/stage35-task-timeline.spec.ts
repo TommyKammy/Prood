@@ -192,6 +192,7 @@ test("Stage 3.5 — TaskPane <timeline-kit>: strict CSP, permissions, edit/delet
     await openTask(pageA, taskId);
 
     const timelineA = pageA.locator("aside[data-task-pane] timeline-kit");
+    await timelineA.locator("[data-comment-mode=markdown]").click();
     const composerA = timelineA.locator("[part~='composer'] textarea");
     await expect(composerA).toBeVisible({ timeout: 10_000 });
     await expect(composerA).toBeInViewport({ ratio: 1 });
@@ -386,6 +387,8 @@ test("Stage 3.5 — TaskPane <timeline-kit>: strict CSP, permissions, edit/delet
     // Verify edit dialog is outside <timeline-kit> shadow root.
     const editInput = pageA.locator("[data-task-pane-comment-edit-input]");
     await expect(editInput).toHaveValue(longMultilineComment);
+    await expect(editDialog.locator(".nb-body")).toBeVisible();
+    await editDialog.locator("[data-comment-edit-mode=markdown]").click();
     await editInput.fill("Edited comment from Member A");
     await pageA.locator("[data-task-pane-comment-save]").click();
 
@@ -414,6 +417,7 @@ test("Stage 3.5 — TaskPane <timeline-kit>: strict CSP, permissions, edit/delet
     );
     expect(adminUpdate.status).toBe(200);
 
+    await editDialog.locator("[data-comment-edit-mode=markdown]").click();
     await editInput.fill("Member A stale v2 edit");
     await pageA.locator("[data-task-pane-comment-save]").click();
     await expect(
@@ -430,6 +434,7 @@ test("Stage 3.5 — TaskPane <timeline-kit>: strict CSP, permissions, edit/delet
     await pageA.locator("[data-task-pane-comment-cancel]").click();
 
     // 8. Delete comment via external confirmation dialog -> tombstone rendered, actions removed.
+    await timelineA.locator("[data-comment-mode=markdown]").click();
     const draft = timelineA.locator("textarea");
     await draft.fill("Keep this unrelated draft");
     const deleteBtn = timelineA

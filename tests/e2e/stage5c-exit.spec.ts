@@ -749,6 +749,7 @@ test.describe("Stage 5C Exit Cross-Cutting E2E (Enterprise OIDC + MCP SDK + Capa
       await page.locator(`[data-task-row="${adminTaskId}"] [data-list-open-task]`).click();
       await page.locator("aside[data-task-pane]").waitFor();
       const timeline = page.locator("aside[data-task-pane] timeline-kit");
+      await timeline.locator("[data-comment-mode=markdown]").click();
       const composer = timeline.locator("[part~='composer'] textarea");
       await expect(composer).toBeVisible({ timeout: 10_000 });
 

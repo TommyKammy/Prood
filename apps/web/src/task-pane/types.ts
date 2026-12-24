@@ -39,16 +39,13 @@ export interface TaskPaneState {
 export interface TaskVisit {
   taskId: TaskPublicId;
   projectId: ProjectId;
-  version: number;
   scrollTop: number;
   groups: string[];
   commentsOnly: boolean;
-  draft?: Partial<Record<keyof import("./state.js").PaneFields, string>>;
 }
 
 export interface TaskPaneOptions {
   visit?: TaskVisit;
-  hasPreviousDraft?: () => boolean;
   onBack?: () => void;
   onOpenRelated?: (taskId: TaskPublicId) => void;
   today?: () => string;
@@ -104,7 +101,7 @@ export interface TaskPaneSectionHost {
   isDeleted(): boolean;
   isDestroyed(): boolean;
   isDraftDirty(): boolean;
-  isSaving(): boolean;
+  isMoving(): boolean;
   onMutationSettled?(): void;
   uploadAttachment?: typeof import("../task-api.js").uploadAttachment;
   setError(message: string): void;

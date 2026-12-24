@@ -309,7 +309,7 @@ describe("Stage 4.5 PR 32: Task Detail overhaul", () => {
     expandBtn.click();
     expect(pane.element.classList.contains("is-expanded")).toBe(false);
 
-    // Edit title -> dirty indicator & discard bar appear -> discard reverts clean state.
+    // Only failed autosaves expose retry and discard.
     const titleInput = pane.element.querySelector<HTMLInputElement>(
       "[data-task-pane-title]",
     )!;
@@ -318,7 +318,7 @@ describe("Stage 4.5 PR 32: Task Detail overhaul", () => {
         .querySelector("[data-task-pane-dirty-bar]")
         ?.getAttribute("data-dirty"),
     ).toBe("false");
-    titleInput.value = "Temporary unsaved edit";
+    titleInput.value = "";
     titleInput.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
     expect(pane.hasUnsavedChanges()).toBe(true);
     expect(
@@ -329,7 +329,8 @@ describe("Stage 4.5 PR 32: Task Detail overhaul", () => {
     const discardBtn = pane.element.querySelector<HTMLButtonElement>(
       "[data-task-pane-discard]",
     )!;
-    expect(discardBtn.hidden).toBe(false);
+    expect(discardBtn.hidden).toBe(true);
+    await vi.waitFor(() => expect(discardBtn.hidden).toBe(false));
     discardBtn.click();
     expect(pane.hasUnsavedChanges()).toBe(false);
     expect(
@@ -342,7 +343,6 @@ describe("Stage 4.5 PR 32: Task Detail overhaul", () => {
     )!;
     freshTitle.value = "Updated title only";
     freshTitle.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
-    pane.element.querySelector<HTMLButtonElement>("[data-task-pane-save]")!.click();
     await vi.waitFor(() => {
       expect(patchPayloads.length).toBe(1);
       expect(
@@ -358,7 +358,6 @@ describe("Stage 4.5 PR 32: Task Detail overhaul", () => {
     nextSectionSelect.dispatchEvent(
       new win.Event("change", { bubbles: true }) as unknown as Event,
     );
-    pane.element.querySelector<HTMLButtonElement>("[data-task-pane-save]")!.click();
     await vi.waitFor(() => {
       expect(patchPayloads.length).toBe(2);
       expect(
@@ -636,7 +635,6 @@ describe("Stage 4.5 PR 32: Task Detail overhaul", () => {
     )!;
     titleInput.value = "Conflicting local draft";
     titleInput.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
-    pane.element.querySelector<HTMLButtonElement>("[data-task-pane-save]")!.click();
     await vi.waitFor(() => {
       expect(
         pane.element.querySelector("[data-task-pane-conflict]"),

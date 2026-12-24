@@ -1,9 +1,12 @@
 import { isTaskCompleted } from "@prood/domain";
 import { completionMark } from "../task-completion.js";
 import type { TaskDto } from "@prood/contracts";
-import type { TaskPublicId } from "@prood/domain";
+import type { TaskPublicId, UserId } from "@prood/domain";
 import { createTask, listProjectTasks } from "../api.js";
 import { el } from "../dom.js";
+import { updateTaskLinks } from "./related-summary.js";
+import { calendar, searchPicker } from "./quick-fields.js";
+import { loadProjectMembersCached } from "../task-api.js";
 import { isImeComposing } from "../ime.js";
 import type { TaskPaneSectionHost } from "./types.js";
 
@@ -13,12 +16,15 @@ export class TaskPaneSubtasksSection {
   private subtasksLoaded = false;
   private subtasksSeq = 0;
   private subtaskTitleDraft = "";
+  private dueOn = "";
+  private assigneeId: UserId | null = null;
+  private syncFields?: () => void;
   private creatingSubtask = false;
 
   constructor(private readonly host: TaskPaneSectionHost) {}
 
   hasUnsavedChanges(): boolean {
-    return this.subtaskTitleDraft.trim() !== "" || this.creatingSubtask;
+    return this.subtaskTitleDraft.trim() !== "" || !!this.dueOn || !!this.assigneeId || this.creatingSubtask;
   }
 
   hasPendingMutation(): boolean {
@@ -33,6 +39,8 @@ export class TaskPaneSubtasksSection {
     this.subtasksSeq += 1;
     this.subtasks = [];
     this.subtasksLoaded = false;
+    this.assigneeId = null;
+    this.syncFields = undefined;
   }
 
   applyFromList(tasks: readonly TaskDto[]): void {
@@ -68,12 +76,6 @@ export class TaskPaneSubtasksSection {
     this.applyFromList(res.ok ? res.data.tasks : []);
   }
 
-  related() { return this.subtasks; }
-
-  getCount(): number {
-    return this.subtasks.length;
-  }
-
   render(): void {
     if (typeof document === "undefined") return;
     const hostEl = this.host.element.querySelector("[data-task-pane-subtasks]");
@@ -83,17 +85,8 @@ export class TaskPaneSubtasksSection {
       hostEl.replaceChildren();
       return;
     }
-    if (this.subtasks.length === 0) {
-      hostEl.replaceChildren(
-        el("p", {
-          cls: "prood-count",
-          text: this.host.t("taskPane.subtasksEmpty"),
-        }),
-      );
-      return;
-    }
-    hostEl.replaceChildren(
-      ...this.subtasks.map((subtask) =>
+    updateTaskLinks(hostEl,
+      this.subtasks.map((subtask) =>
         el(
           "button",
           {
@@ -106,7 +99,12 @@ export class TaskPaneSubtasksSection {
           subtask.issueKey
             ? el("code", { cls: "prood-key-badge", text: subtask.issueKey })
             : null,
-          el("span", { text: subtask.title }),
+          el("span", { cls: "prood-subtask-name", text: subtask.title }),
+          subtask.dueOn ? el("time", { text: subtask.dueOn, attrs: { datetime: subtask.dueOn } }) : null,
+          subtask.assigneeDisplayName ? el("span", {
+            cls: "prood-subtask-avatar", text: [...subtask.assigneeDisplayName][0],
+            attrs: { title: subtask.assigneeDisplayName, "aria-label": subtask.assigneeDisplayName },
+          }) : null,
         ),
       ),
     );
@@ -114,33 +112,71 @@ export class TaskPaneSubtasksSection {
 
   renderForm(): HTMLFormElement {
     const t = this.host.t;
-    const saving = this.host.isSaving();
+    // Child creation is independent of the parent's background save.
+    const moving = this.host.isMoving();
     const input = el("input", {
       id: "prood-task-pane-subtask-title",
       cls: "prood-input",
       type: "text",
       val: this.subtaskTitleDraft,
-      disabled: this.creatingSubtask || saving,
-      placeholder: "＋ " + t("taskPane.addSubtask"),
+      disabled: this.creatingSubtask || moving,
+      placeholder: t("taskPane.addSubtask"),
       attrs: { "data-task-pane-subtask-title": true, "aria-label": t("taskPane.subtaskTitle") },
       on: {
         keydown: raw => {
           const key = raw as KeyboardEvent;
-          if (key.key !== "Escape" || isImeComposing(key) || !input.value) return;
+          if (key.key !== "Escape" || isImeComposing(key) || !this.hasUnsavedChanges()) return;
           key.preventDefault();
           key.stopPropagation();
           input.value = "";
           this.subtaskTitleDraft = "";
+          this.clearFields();
         },
         input: () => {
           this.subtaskTitleDraft = input.value;
         },
       },
     });
+    const due = el("input", { type: "hidden", val: this.dueOn });
+    const person = el("select", { attrs: { hidden: true } });
+    const dateButton = el("button", {
+      type: "button", disabled: this.creatingSubtask || moving, cls: "prood-subtask-date",
+      attrs: { "data-subtask-date": true, "aria-haspopup": "dialog" },
+      on: { click: () => calendar(this.host, dateButton, due) },
+    });
+    const personButton = el("button", {
+      type: "button", disabled: this.creatingSubtask || moving, cls: "prood-subtask-person",
+      attrs: { "data-subtask-person": true, "aria-haspopup": "dialog" },
+      on: { click: () => searchPicker(this.host, person, t("taskPane.assignee"), true, personButton) },
+    });
+    const sync = () => {
+      due.value = this.dueOn;
+      person.value = this.assigneeId ?? "";
+      const name = this.assigneeId ? person.selectedOptions[0]?.text ?? "" : "";
+      dateButton.textContent = this.dueOn;
+      personButton.textContent = [...name][0] ?? "";
+      dateButton.title = t("taskPane.dueOn") + (this.dueOn ? " · " + this.dueOn : "");
+      personButton.title = t("taskPane.assignee") + (name ? " · " + name : "");
+      dateButton.setAttribute("aria-label", dateButton.title);
+      personButton.setAttribute("aria-label", personButton.title);
+    };
+    this.syncFields = sync;
+    sync();
+    due.addEventListener("change", () => { this.dueOn = due.value; sync(); });
+    person.addEventListener("change", () => { this.assigneeId = (person.value || null) as UserId | null; sync(); });
+    const projectId = this.host.getProject().id;
+    void loadProjectMembersCached(projectId).then(members => {
+      if (this.host.isDestroyed() || this.host.getProject().id !== projectId || this.syncFields !== sync) return;
+      person.replaceChildren(el("option", { val: "", text: t("taskPane.unassigned") }),
+        ...members.filter(member => member.assignable).map(member => el("option", {
+          val: member.userId, text: member.displayName, attrs: { "data-email": member.email },
+        })));
+      sync();
+    });
     const button = el("button", {
       type: "submit",
       cls: "prood-btn-secondary prood-btn-compact",
-      disabled: this.creatingSubtask || saving,
+      disabled: this.creatingSubtask || moving,
       attrs: { "data-task-pane-subtask-create": true },
       text: this.creatingSubtask
         ? t("taskPane.addingSubtask")
@@ -156,15 +192,16 @@ export class TaskPaneSubtasksSection {
             event.preventDefault();
             const submittedRaw = input.value;
             const title = submittedRaw.trim();
-            if (!title || this.host.isSaving() || this.creatingSubtask) return;
+            if (!title || !this.host.canWrite() || this.host.isDeleted() || this.host.isMoving() || this.creatingSubtask) return;
             const keepFocus = document.activeElement === input;
             this.creatingSubtask = true;
-            input.disabled = true;
-            button.disabled = true;
+            this.setDisabled(true);
             button.textContent = t("taskPane.addingSubtask");
             const parentSectionId = this.host.getState()?.task.sectionId ?? null;
             void createTask(this.host.getProject().id, {
               title,
+              ...(this.dueOn ? { dueOn: this.dueOn } : {}),
+              ...(this.assigneeId ? { assigneeId: this.assigneeId } : {}),
               parentTaskId: this.host.opts.taskId,
               ...(parentSectionId ? { sectionId: parentSectionId } : {}),
             }).then((res) => {
@@ -179,12 +216,9 @@ export class TaskPaneSubtasksSection {
                   "[data-task-pane-subtask-create]",
                 );
               const locked = !this.host.canWrite() || this.host.isDeleted();
-              if (activeInput) {
-                activeInput.disabled = locked;
-                if (keepFocus && document.activeElement === document.body) activeInput.focus({ preventScroll: true });
-              }
+              this.setDisabled(locked || this.host.isMoving());
+              if (keepFocus && document.activeElement === document.body) activeInput?.focus({ preventScroll: true });
               if (activeButton) {
-                activeButton.disabled = locked;
                 activeButton.textContent = t("taskPane.addSubtask");
               }
               if (!res.ok) {
@@ -194,6 +228,7 @@ export class TaskPaneSubtasksSection {
               }
               if (this.subtaskTitleDraft === submittedRaw) {
                 this.subtaskTitleDraft = "";
+                this.clearFields();
                 if (activeInput) activeInput.value = "";
               }
               this.host.setNotice(t("taskPane.subtaskAdded"));
@@ -204,20 +239,19 @@ export class TaskPaneSubtasksSection {
           },
         },
       },
-      input,
-      button,
+      input, due, person, dateButton, personButton, button,
     );
   }
 
+  private clearFields(): void {
+    this.dueOn = "";
+    this.assigneeId = null;
+    this.syncFields?.();
+  }
+
   setDisabled(disabled: boolean): void {
-    const subInput = this.host.element.querySelector<HTMLInputElement>(
-      "[data-task-pane-subtask-title]",
-    );
-    const subButton = this.host.element.querySelector<HTMLButtonElement>(
-      "[data-task-pane-subtask-create]",
-    );
-    const subDisabled = disabled || this.creatingSubtask;
-    if (subInput) subInput.disabled = subDisabled;
-    if (subButton) subButton.disabled = subDisabled;
+    for (const control of this.host.element.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLSelectElement>(
+      "[data-subtask-add], [data-task-pane-subtask-form] :is(input, button, select)",
+    )) control.disabled = disabled || this.creatingSubtask;
   }
 }

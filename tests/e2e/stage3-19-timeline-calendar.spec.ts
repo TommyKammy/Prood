@@ -921,7 +921,6 @@ test("Timeline & Calendar: lazy load, critical path, SVG deps, drag & IME-safe k
     // TaskPane inverted date range rejected cleanly
     await page1.locator("[data-pane-group=fields] > summary").click();
     await page1.locator("[data-task-pane-start]").fill(addDaysToIsoDate(dDEnd3, 3));
-    await page1.locator("[data-task-pane-save]").click();
     await expect(
       page1.locator("[data-task-pane-banners] [role='alert']"),
     ).toContainText("Start date cannot be later than due date");
@@ -948,7 +947,7 @@ test("Timeline & Calendar: lazy load, critical path, SVG deps, drag & IME-safe k
 
     // Close TaskPane
     await page1.locator("[data-task-pane-close]").click();
-    await page1.locator("[data-task-pane-leave-discard]").click();
+    await expect(page1.locator("[data-task-pane-leave-dialog]")).toHaveCount(0);
     await expect(page1.locator("[data-task-pane]")).toHaveCount(0);
 
     // Quick-schedule unscheduled task U directly from Timeline

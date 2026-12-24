@@ -70,6 +70,9 @@ export class TaskPaneController {
   private notice = "";
   private error = "";
   private saving = false;
+  private saveRequest: Promise<boolean> | null = null;
+  private autosaveTimer?: ReturnType<typeof setTimeout>;
+  private saveFailed = false;
   private moving = false;
   private expanded = false;
   private destroyed = false;
@@ -77,7 +80,6 @@ export class TaskPaneController {
   private readonly sectionHost: TaskPaneSectionHost;
   private width?: ReturnType<typeof paneWidth>;
   private readonly priority: PersonalPriorityField;
-  private dueEditSeq?: number;
   private applyingUndo = false;
   private undo: { key: QuickKey; previous: string; version: number } | null = null;
   private readonly header: TaskPaneHeaderController;
@@ -125,14 +127,15 @@ export class TaskPaneController {
     this.element.addEventListener("compositionstart", (ev) => {
       this.paneComposingTarget = ev.target;
     });
-    this.element.addEventListener("compositionend", () => {
-      this.paneComposingTarget = null;
+    const finishComposition = () => {
+      if (this.paneComposingTarget) {
+        this.paneComposingTarget = null;
+        this.scheduleAutosave();
+      }
       this.leaveGuard.onMutationSettled();
-    });
-    this.element.addEventListener("focusout", () => {
-      this.paneComposingTarget = null;
-      this.leaveGuard.onMutationSettled();
-    });
+    };
+    this.element.addEventListener("compositionend", finishComposition);
+    this.element.addEventListener("focusout", finishComposition);
 
     this.header = new TaskPaneHeaderController({
       element: this.element,
@@ -144,6 +147,7 @@ export class TaskPaneController {
       isDeleted: () => this.sync.isLocked(),
       isDestroyed: () => this.destroyed,
       isDraftDirty: () => this.draftDirty,
+      saveFailed: () => this.saveFailed || this.sync.conflictVersion !== null,
       isSaving: () => this.saving,
       isMoving: () => this.moving,
       isExpanded: () => this.expanded,
@@ -182,7 +186,8 @@ export class TaskPaneController {
       isMoving: () => this.moving,
       isDraftDirty: () => this.draftDirty,
       markDirty: () => this.markDirty(),
-      quickChange: (key, typing) => this.quickChange(key, typing),
+      quickChange: key => this.quickChange(key),
+      resumeAutosave: () => this.scheduleAutosave(),
     });
 
     this.placements = new TaskPanePlacementsController({
@@ -214,7 +219,7 @@ export class TaskPaneController {
       },
       renderBanners: () => this.header.renderBanners(),
       setFieldsDisabled: (disabled) => this.setFieldsDisabled(disabled),
-      getMoveBlockReason: () => this.opts.hasPreviousDraft?.() ? "taskPane.quick.backDraft" : this.leaveGuard.getMoveBlockReason(),
+      getMoveBlockReason: () => this.leaveGuard.getMoveBlockReason(),
       hasPendingMutation: () => this.leaveGuard.hasPendingMutation(),
       notifyBusy: (key) => this.leaveGuard.notifyBusy(key),
       onMutationSettled: () => this.leaveGuard.onMutationSettled(),
@@ -246,7 +251,7 @@ export class TaskPaneController {
       isDestroyed: () => this.destroyed,
       isDraftDirty: () => this.draftDirty,
       isActivelyEditing: () =>
-        Boolean(this.descriptionSection?.isEditing()) || this.isPaneComposing(),
+        Boolean(this.descriptionSection?.isEditing()) || this.isPaneComposing() || this.properties.editingDate,
       setDraftDirty: (dirty) => {
         this.draftDirty = dirty;
       },
@@ -340,7 +345,7 @@ export class TaskPaneController {
       isDeleted: () => this.sync.isLocked(),
       isDestroyed: () => this.destroyed,
       isDraftDirty: () => this.draftDirty,
-      isSaving: () => this.saving,
+      isMoving: () => this.moving,
       setError: (message) => {
         this.error = message;
       },
@@ -403,7 +408,7 @@ export class TaskPaneController {
       saveableSections: [this.customFieldsSection, this.recurrenceSection],
       pendingMutations: [this.attachmentsSection, this.placements, this.priority, this.followersSection, this.dependenciesSection],
       form: {
-        hasUnsavedChanges: () => this.draftDirty,
+        hasUnsavedChanges: () => this.draftDirty || this.properties.editingDate,
         hasPendingMutation: () => this.saving || this.moving,
         saveDraftForLeave: async () => await this.save() && !this.draftDirty,
       },
@@ -463,12 +468,13 @@ export class TaskPaneController {
 
   isPaneComposing(): boolean {
     return (
-      this.paneComposingTarget instanceof Node &&
+      this.paneComposingTarget !== null && this.paneComposingTarget instanceof Node &&
       this.paneComposingTarget.isConnected
     );
   }
 
   destroy(): void {
+    clearTimeout(this.autosaveTimer);
     this.destroyed = true;
     this.closeQuickPicker();
     this.width?.destroy();
@@ -494,19 +500,15 @@ export class TaskPaneController {
   }
 
   hasUnsavedChanges(): boolean {
-    return this.leaveGuard.hasUnsavedChanges() || this.hasSuspendedDraft();
+    return this.leaveGuard.hasUnsavedChanges();
   }
 
   blocksNavigation(): boolean {
-    return this.leaveGuard.blocksNavigation() || this.hasSuspendedDraft();
+    return this.leaveGuard.blocksNavigation();
   }
 
   canChangeView(): boolean {
     return this.leaveGuard.canChangeView();
-  }
-
-  private hasSuspendedDraft(): boolean {
-    return !!this.opts.visit?.draft || !!this.opts.hasPreviousDraft?.();
   }
 
   focusHeading(): void {
@@ -514,9 +516,23 @@ export class TaskPaneController {
       .focus({ preventScroll: true });
   }
 
-  confirmLeave(destination: TaskPaneLeaveDestination = "close", withinTrail = false): Promise<boolean> | null {
-    return this.leaveGuard.confirm(destination,
-      !!this.opts.visit?.draft || (!withinTrail && this.opts.hasPreviousDraft?.()));
+  confirmLeave(destination: TaskPaneLeaveDestination = "close", sessionDrafts = false): Promise<boolean> | null {
+    const confirm = () => this.leaveGuard.confirm(destination, sessionDrafts);
+    if (!this.saveRequest && (!this.draftDirty || this.saveFailed || this.sync.conflictVersion !== null)) {
+      return confirm();
+    }
+    return this.flushEdits().then(saved => saved && !this.destroyed && (confirm() ?? true));
+  }
+
+  // A switch requested while typing must wait for the submitted version.
+  // If the user resumes editing during that wait, keep the pane open.
+  async flushEdits(): Promise<boolean> {
+    const seq = this.editSeq;
+    if (this.saveRequest && !await this.saveRequest) return false;
+    if (this.destroyed || this.editSeq !== seq || this.isPaneComposing() || this.properties.editingDate) return false;
+    if (!this.draftDirty) return true;
+    if (this.saveFailed || this.sync.conflictVersion !== null) return false;
+    return await this.save() && !this.draftDirty && !this.destroyed;
   }
 
   suspendForRelated(afterConfirmation = false): TaskVisit | null {
@@ -529,14 +545,10 @@ export class TaskPaneController {
     return {
       taskId: state.task.id,
       projectId: this.project.id,
-      version: state.baseVersion,
       scrollTop: this.element.scrollTop,
       groups: [...this.element.querySelectorAll<HTMLDetailsElement>("[data-pane-group][open]")]
         .map(group => group.dataset.paneGroup!),
       commentsOnly: this.commentsSection.getCommentsOnly(),
-      draft: !afterConfirmation && this.draftDirty
-        ? Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, field.value]))
-        : undefined,
     };
   }
 
@@ -596,22 +608,11 @@ export class TaskPaneController {
     this.placements.setMemberships(res.data.memberships ?? []);
     const visit = this.opts.visit;
     this.opts.visit = undefined;
-    if (visit?.draft && (!this.canWrite || visit.projectId !== this.project.id)) {
-      this.error = this.t("taskPane.quick.loadingDraft");
-    }
     if (visit && visit.projectId === this.project.id) {
       this.commentsSection.setCommentsOnly(visit.commentsOnly);
-      if (visit.draft && this.canWrite) {
-        this.draftDirty = true;
-        this.editSeq++;
-      }
     }
     this.priority.initialize(res.data.personalPriority);
     this.sync.state = initialTaskPaneState(res.data.task);
-    if (visit?.draft && this.draftDirty && visit.version !== res.data.task.version) {
-      this.sync.state.baseVersion = visit.version;
-      this.sync.applyConflict(res.data.task.version);
-    }
     this.renderForm(visit);
     void this.subtasksSection.load();
     void this.followersSection.load();
@@ -682,13 +683,25 @@ export class TaskPaneController {
     );
   }
 
+  private scheduleAutosave(): void {
+    clearTimeout(this.autosaveTimer);
+    if (this.destroyed || !this.draftDirty || this.saveFailed || this.saveRequest ||
+        this.isPaneComposing() || this.properties.editingDate || this.sync.conflictVersion !== null) return;
+    this.autosaveTimer = setTimeout(() => {
+      if (!this.destroyed && this.draftDirty && !this.saving && !this.moving &&
+          !this.isPaneComposing() && !this.properties.editingDate && this.sync.conflictVersion === null) {
+        void this.save();
+      }
+    }, 600);
+  }
+
   private markDirty(): void {
     this.undo = null;
     this.element.querySelector("[data-quick-undo]")?.remove();
     this.editSeq += 1;
-    if (!this.draftDirty) {
-      this.draftDirty = true;
-    }
+    this.draftDirty = true;
+    this.saveFailed = false;
+    this.scheduleAutosave();
     this.header.syncDirtyBar();
     this.header.syncCompletion();
   }
@@ -769,17 +782,6 @@ export class TaskPaneController {
       due,
       completedAt,
     } = fields;
-
-    if (visit?.draft && this.draftDirty && this.canWrite && visit.projectId === this.project.id) {
-      for (const [name, value] of Object.entries(visit.draft)) {
-        const field = fields[name as keyof typeof fields];
-        if (field instanceof HTMLSelectElement && value && ![...field.options].some(o => o.value === value)) {
-          field.append(el("option", { val: value, text: value }));
-        }
-        field.value = value;
-      }
-      title.title = title.value;
-    }
 
     const deleteButton =
       this.canWrite && !this.sync.isLocked()
@@ -1014,15 +1016,31 @@ export class TaskPaneController {
       ),
       el("div", { attrs: { "data-quick-alerts": true } }),
       this.descriptionSection.element,
-      this.taskReactionsBar.element,
-      el("div", {
-        cls: "prood-pane-followers",
-        attrs: {
-          "data-task-pane-followers": true,
-          role: "region",
-          "aria-label": this.t("taskPane.followers"),
-        },
-      }),
+      el("section", {
+        cls: "prood-task-pane-section prood-inline-subtasks",
+        attrs: { "data-subtask-drop": subtaskForm ? task.id : undefined, "aria-label": this.t("taskPane.subtasks") },
+      },
+        el("div", { cls: "prood-subtask-heading" },
+          el("h2", { cls: "prood-view-subtitle", text: this.t("taskPane.subtasks") }),
+          subtaskForm ? el("button", {
+            type: "button", cls: "prood-icon-btn", text: "＋",
+            attrs: { "aria-label": this.t("taskPane.addSubtask"), "data-subtask-add": true },
+            on: { click: () => subtaskForm.querySelector<HTMLInputElement>("[data-task-pane-subtask-title]")?.focus() },
+          }) : null,
+        ),
+        subtaskList, subtaskForm,
+      ),
+      el("div", { cls: "prood-task-social" },
+        this.taskReactionsBar.element,
+        el("div", {
+          cls: "prood-pane-followers",
+          attrs: {
+            "data-task-pane-followers": true,
+            role: "region",
+            "aria-label": this.t("taskPane.followers"),
+          },
+        }),
+      ),
       el("div", { attrs: { "data-quick-links": true } }),
       typeof location !== "undefined" &&
         task.description?.startsWith(location.origin + "/?workspace=")
@@ -1037,7 +1055,7 @@ export class TaskPaneController {
           })
         : null,
       renderExtraGroups({
-        task, fields, comparison, formBody, readOnly, fieldsLocked, subtaskList, subtaskForm,
+        task, fields, comparison, formBody, readOnly, fieldsLocked,
         attachmentList, attachmentUpload, deleteButton, copyButton, moveForm,
         canWrite: this.canWrite, t: this.t, properties: this.properties, placements: this.placements,
       }),
@@ -1112,7 +1130,6 @@ export class TaskPaneController {
       Math.max(this.approvalsSection.getPendingCount(), task.approvalStatus === "pending" ? 1 : 0) +
       this.dueChangeSection.getActiveCount();
     const relatedCount =
-      this.subtasksSection.getCount() +
       this.attachmentsSection.getCount() +
       this.dependenciesSection.getCount();
     const apply = (key: "fields" | "related" | "requests", count: number) => {
@@ -1134,7 +1151,7 @@ export class TaskPaneController {
       }
     };
     renderRelatedSummary(this.sectionHost, task, this.dependenciesSection,
-      this.subtasksSection.related(), this.approvalsSection.getPendingCount() > 0 ||
+      this.approvalsSection.getPendingCount() > 0 ||
         task.approvalStatus === "pending" || this.dueChangeSection.hasPendingApproval());
     apply("fields", fieldsCount);
     apply("related", relatedCount);
@@ -1210,28 +1227,17 @@ export class TaskPaneController {
     )) control.disabled = value || !this.canWrite || this.moving;
   }
 
-  private quickChange(key: QuickKey, typing = false) {
+  private quickChange(key: QuickKey) {
     const state = this.sync.state;
     const field = this.quickField(key);
     if (!field || !state || this.destroyed || this.sync.isLocked() || !this.canWrite || this.moving) return;
     const priority = this.element.querySelector<HTMLElement>(".prood-quick-priority");
     if (priority && key === "assigneeId") priority.hidden = field.value !== this.opts.currentUserId;
-    const dateOnly = key === "dueOn" && this.dueEditSeq === this.editSeq;
-    const stage = (this.draftDirty && !dateOnly) || this.saving || this.sync.remoteUpdate ||
+    const stage = this.draftDirty || this.saving || this.sync.remoteUpdate ||
       this.sync.conflictVersion !== null || this.isPaneComposing();
-    this.dueEditSeq = undefined;
-    if (!stage && !field.validity.badInput && (field.value || null) === state.task[key]) {
-      if (dateOnly) {
-        this.draftDirty = false;
-        this.header.syncDirtyBar();
-        this.header.syncCompletion();
-      }
-      return;
-    }
+    if (!stage && !field.validity.badInput && (field.value || null) === state.task[key]) return;
     this.markDirty();
-    if (stage) return;
-    if (typing) this.dueEditSeq = this.editSeq;
-    else if (!field.validity.badInput) void this.save(undefined, undefined, key, this.applyingUndo);
+    if (!stage && !field.validity.badInput) void this.save(undefined, undefined, key, this.applyingUndo);
   }
 
   private renderUndo() {
@@ -1257,7 +1263,33 @@ export class TaskPaneController {
     }));
   }
 
-  private async save(
+  private save(
+    complete?: boolean,
+    workLog?: UpdateTaskRequest["workLog"],
+    quick?: QuickKey,
+    undoing = false,
+  ): Promise<boolean> {
+    if (this.destroyed || this.saving || this.saveRequest || this.moving || this.properties.editingDate) return Promise.resolve(false);
+    clearTimeout(this.autosaveTimer);
+    const submittedSeq = this.editSeq;
+    this.saveRequest = this.submitTask(complete, workLog, quick, undoing).then(saved => {
+      this.saveRequest = null;
+      if (!this.destroyed) {
+        // A failed autosave belongs to its submitted snapshot. Never loop
+        // on the same draft or retry an explicit action or a conflict.
+        const newerDraft = this.editSeq !== submittedSeq && complete === undefined && !workLog && !quick &&
+          this.canWrite && !this.sync.isLocked() && this.sync.conflictVersion === null;
+        this.saveFailed = !saved && this.draftDirty && !newerDraft;
+        this.header.syncDirtyBar();
+        this.header.syncCompletion();
+        if (saved || newerDraft) this.scheduleAutosave();
+      }
+      return saved;
+    });
+    return this.saveRequest;
+  }
+
+  private async submitTask(
     complete?: boolean,
     workLog?: UpdateTaskRequest["workLog"],
     quick?: QuickKey,
@@ -1272,13 +1304,12 @@ export class TaskPaneController {
     ) {
       return false;
     }
+    const autosave = complete === undefined && !workLog && !quick;
     const built = this.properties.buildTaskPatch(complete, workLog);
     if (!built.ok) {
-      if (built.errorKey) {
-        this.error = this.t(built.errorKey);
-        this.header.renderBanners();
-      }
-      if (built.field) {
+      this.error = this.t(built.errorKey ?? "taskPane.saveError");
+      this.header.renderBanners();
+      if (built.field && !autosave) {
         const group = built.field.closest("details");
         if (group) group.open = true;
         if (built.errorKey) {
@@ -1302,13 +1333,7 @@ export class TaskPaneController {
     this.error = "";
     this.notice = "";
     const saveEditSeq = this.editSeq;
-    const saveButton = this.element.querySelector<HTMLButtonElement>(
-      "[data-task-pane-save]",
-    );
-    if (saveButton) {
-      saveButton.disabled = true;
-      saveButton.textContent = this.t("taskPane.saving");
-    }
+    this.header.syncDirtyBar();
     this.header.syncCompletion();
     const submit = () => updateTask(this.opts.taskId, patch);
     const res =
@@ -1329,15 +1354,7 @@ export class TaskPaneController {
     if (!this.destroyed) this.leaveGuard.onMutationSettled();
     this.header.syncCompletion();
     if (this.destroyed) return false;
-    const activeSaveButton = this.element.querySelector<HTMLButtonElement>(
-      "[data-task-pane-save]",
-    );
     if (!res.ok) {
-      if (activeSaveButton) {
-        activeSaveButton.disabled =
-          !this.canWrite || this.sync.isLocked() || this.moving;
-        activeSaveButton.textContent = this.t("taskPane.save");
-      }
       this.handleFailure(res);
       if (quick && this.editSeq === saveEditSeq && document.activeElement === document.body) {
         this.quickField(quick)?.focus({ preventScroll: true });
@@ -1370,7 +1387,7 @@ export class TaskPaneController {
       ? this.t("taskPane.recurrence.nextSpawned", {
           title: res.data.nextRecurringTask.title,
         })
-      : this.t("taskPane.saved");
+      : autosave ? "" : this.t("taskPane.saved");
     if (quick && !undoing && !hasPostSubmitEdits && !newerRemote && !res.data.nextRecurringTask &&
         before.approvalStatus !== "pending" && effectiveTask.approvalStatus !== "pending" &&
         !this.dueChangeSection.hasPendingApproval() && !this.recurrenceSection.hasActiveRule() &&
@@ -1388,8 +1405,12 @@ export class TaskPaneController {
       this.opts.onNextRecurringTaskCreated?.(res.data.nextRecurringTask);
     }
     if (this.destroyed) return true;
-    if (hasPostSubmitEdits) {
-      if (complete !== undefined && this.properties.fields) {
+    // Keep the live controls, selection and Nobita undo stack during autosave.
+    const editing = this.descriptionSection?.isEditing() || this.properties.editingDate ||
+      (quick && (this.element.ownerDocument.activeElement === this.properties.fields.title ||
+        this.element.querySelector("[data-task-pane-subtask-form]:focus-within, [data-quick-picker][open]")));
+    if (hasPostSubmitEdits || (!newerRemote && (autosave || editing))) {
+      if (complete !== undefined || quick === "statusId" || autosave) {
         if (this.properties.fields.completedAt.value === submittedTimestamp) {
           this.properties.fields.completedAt.value =
             effectiveTask.completedAt ?? "";
@@ -1399,21 +1420,15 @@ export class TaskPaneController {
         }
         this.header.syncCompletion();
       }
-      if (activeSaveButton) {
-        activeSaveButton.disabled =
-          !this.canWrite || this.sync.isLocked() || this.moving;
-        activeSaveButton.textContent = this.t("taskPane.save");
+      if (before.assigneeId !== effectiveTask.assigneeId &&
+          effectiveTask.assigneeId === this.opts.currentUserId && !this.element.querySelector(".prood-quick-priority")) {
+        const priority = this.priority.render(effectiveTask);
+        if (priority) this.element.querySelector("[data-task-pane-primary-grid]")?.append(priority);
       }
-      const versionBadge = this.element.querySelector(
-        "[data-task-pane-version]",
-      );
-      if (versionBadge) {
-        versionBadge.textContent = this.t("taskPane.version", {
-          version: this.sync.state.baseVersion,
-        });
-      }
+      this.header.syncVersion();
       this.updateGroupBadges();
       this.header.renderBanners();
+      this.renderUndo();
       return true;
     }
     const bound = this.sync.rebindProject(effectiveTask.effectiveProjectId);

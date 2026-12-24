@@ -730,6 +730,7 @@ test("Compact Timeline uses packed coordinates for linking, multi-drag, section 
 
   const comments = page.locator("aside[data-task-pane] timeline-kit");
   await bar(b.id).press("Enter");
+  await comments.locator("[data-comment-mode=markdown]").click();
   await comments.locator("[part~='composer'] textarea").fill("Keep feedback");
   await comments.locator("[part~='submit-button']").click();
   await expect(comments.locator("[part~='comment']")).toContainText("Keep feedback");

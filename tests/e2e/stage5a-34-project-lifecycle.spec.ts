@@ -276,6 +276,10 @@ test("Stage 5A PR 34: project edit, color/status badges, favorites & recents, cl
   await expect.poll(recentIds).toContain(clonedTaskId);
   await adminPage.locator("[data-task-pane-more]").click();
   await adminPage.locator("[data-task-pane-more-compare]").click();
+  // An invalid completion timestamp keeps edits local while permissions or projects change.
+  await adminPage.locator("[data-pane-group=fields] > summary").click();
+  await adminPage.locator("[data-task-pane-completed-at]").fill("invalid");
+  await adminPage.locator("[data-pane-group=fields] > summary").click();
   await adminPage.locator("[data-task-pane-title]").fill("Unsaved Cloned Draft");
   await expect(
     adminPage.locator('[data-task-pane-dirty-bar][data-dirty="true"]'),

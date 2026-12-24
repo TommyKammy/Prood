@@ -461,7 +461,7 @@ export class ReactionBarView {
         type: "button",
         cls: "prood-reaction-add-btn",
         disabled: busy,
-        text: "＋",
+        text: this.element.hasAttribute("data-task-reactions") ? "☺" : "＋",
         attrs: {
           "data-reaction-add": "true",
           "aria-haspopup": "menu",
