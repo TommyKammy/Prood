@@ -136,7 +136,6 @@ export class TaskPaneHost {
     this.returning = undefined;
     this.taskPane = new mod.TaskPaneController({
       visit,
-      hasPreviousDraft: () => this.trail.some(item => item.draft),
       onBack: this.trail.length ? () => {
         const previous = this.trail.at(-1);
         if (previous) void this.openTaskPane(previous.taskId, "back");
@@ -312,16 +311,17 @@ export class TaskPaneHost {
     const previousPane = this.taskPane;
     if (previousPane && this.taskPaneTaskId !== taskId) {
       if (mode === "related") {
+        if (!await previousPane.flushEdits() || this.taskPane !== previousPane) return;
         const visit = previousPane.suspendForRelated();
         if (visit) this.trail.push(visit);
         else {
-          const leaving = previousPane.confirmLeave("task", true);
+          const leaving = previousPane.confirmLeave("task");
           if (leaving && (!await leaving || this.taskPane !== previousPane)) return;
           const snapshot = previousPane.suspendForRelated(true);
           if (snapshot) this.trail.push(snapshot);
         }
       } else {
-        const leaving = previousPane.confirmLeave("task", mode === "back");
+        const leaving = previousPane.confirmLeave("task");
         if (leaving && (!await leaving || this.taskPane !== previousPane)) return;
         if (mode === "back") this.returning = this.trail.pop();
         else this.trail.length = 0;

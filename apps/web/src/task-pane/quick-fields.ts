@@ -1,5 +1,6 @@
 import type { TaskDto } from "@prood/contracts";
 import { el } from "../dom.js";
+import { setTaskDates } from "./task-dates.js";
 import type { PaneFields } from "./state.js";
 import type { TaskPaneSectionHost } from "./types.js";
 
@@ -41,9 +42,9 @@ function picker(anchor: HTMLElement, label: string, host: TaskPaneSectionHost) {
   } };
 }
 
-function searchPicker(host: TaskPaneSectionHost, select: HTMLSelectElement, label: string, people: boolean) {
+export function searchPicker(host: TaskPaneSectionHost, select: HTMLSelectElement, label: string, people: boolean, anchor: HTMLElement = select) {
   const { t } = host;
-  const { dialog, show, dismiss } = picker(select, label, host);
+  const { dialog, show, dismiss } = picker(anchor, label, host);
   const search = el("input", { type: "search", cls: "prood-input", placeholder: t("taskPane.quick.search"),
     attrs: { autofocus: true, "aria-label": t("taskPane.quick.search"), "data-quick-search": true } });
   const results = el("div", { cls: "prood-quick-results" });
@@ -116,28 +117,70 @@ function enableSearch(host: TaskPaneSectionHost, select: HTMLSelectElement, peop
   });
 }
 
-function calendar(host: TaskPaneSectionHost, anchor: HTMLElement, input: HTMLInputElement) {
+export function calendar(host: TaskPaneSectionHost, anchor: HTMLElement, input: HTMLInputElement,
+  start?: HTMLInputElement) {
   const { t, opts } = host;
-  const { dialog, show, dismiss } = picker(anchor, t("taskPane.dueOn"), host);
+  const { dialog, show, dismiss } = picker(anchor, t(start ? "taskPane.chooseDates" : "taskPane.dueOn"), host);
   const dates = calendarShortcuts(opts.today?.() ?? new Date().toISOString().slice(0, 10));
-  const choose = (value: string) => {
+  // Keep the first click local to the picker. Escape and backdrop dismiss
+  // without sending a partial range. Subtasks remain single-date pickers.
+  let from = start?.value ?? "";
+  const due = input.value;
+  let selectingStart = !!(from && due);
+  const finish = (begin: string, end: string) => {
     dismiss();
-    if (!input.isConnected || input.disabled || value === input.value) return;
-    input.value = value;
-    input.dispatchEvent(new Event("change", { bubbles: true }));
+    setTaskDates(input, end, start, begin);
   };
+  const choose = (value: string) => {
+    if (selectingStart) {
+      from = value;
+      selectEndpoint(false, value);
+      return;
+    }
+    if (from && value < from) finish(value, from);
+    else finish(from, value);
+  };
+  const endpoints = el("div", { cls: "prood-date-endpoints" });
+  function selectEndpoint(first: boolean, date: string) {
+    selectingStart = first;
+    if (date.length === 10) month.setTime(Date.parse(date.slice(0, 7) + "-01T00:00:00Z"));
+    render();
+    endpoints.querySelector<HTMLButtonElement>("[aria-pressed=true]")?.focus({ preventScroll: true });
+  }
+  function endpoint(first: boolean, value: string) {
+    const active = selectingStart === first;
+    const label = t(first ? "taskPane.startOn" : "taskPane.dueOn");
+    const clearLabel = t(first ? "taskPane.clearStart" : "taskPane.clearDue");
+    return el("div", { cls: "prood-date-endpoint" },
+      el("button", {
+        type: "button",
+        attrs: { "data-date-endpoint": first ? "start" : "due", "aria-pressed": String(active),
+          "aria-label": label + " " + (value || t("taskPane.dateUnset")) },
+        on: { click: () => selectEndpoint(first, value) },
+      }, el("small", { text: label }), el("span", { text: value || t("taskPane.dateUnset") })),
+      value ? el("button", {
+        type: "button", text: "×", attrs: { "aria-label": clearLabel, title: clearLabel,
+          "data-date-remove": first ? "start" : "due" },
+        on: { click: () => first ? finish("", due) : finish(from, "") },
+      }) : null);
+  }
   const shortcuts = el("div", { cls: "prood-quick-dates" });
   for (const key of ["today", "tomorrow", "monday"] as const) {
     shortcuts.append(el("button", { text: t(key === "today" ? "filter.due.today" : `taskPane.quick.${key}`),
       attrs: { "data-quick-date": key }, on: { click: () => choose(dates[key]) } }));
   }
   const grid = el("div", { cls: "prood-quick-month" });
-  const month = new Date((input.value || dates.today).slice(0,7) + "-01T00:00:00Z");
+  const initial = (selectingStart ? from : due) || from || dates.today;
+  const month = new Date((initial.length === 10 ? initial : dates.today).slice(0, 7) + "-01T00:00:00Z");
   const title = el("strong", { attrs: { "aria-live": "polite" } });
   const locale = opts.i18n.getLocale();
   const weekdays = new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "UTC" });
   function render() {
     title.textContent = month.toLocaleDateString(locale, { month: "long", year: "numeric", timeZone: "UTC" });
+    // A new start can pass the saved due date. Don't present an inverted
+    // range while the user is choosing the second endpoint.
+    const visibleDue = due < from ? "" : due;
+    if (start) endpoints.replaceChildren(endpoint(true, from), endpoint(false, visibleDue));
     grid.replaceChildren();
     for (let i = 0; i < 7; i++) {
       grid.append(el("small", { text: weekdays.format(Date.UTC(2024, 0, i + 1)) }));
@@ -147,7 +190,8 @@ function calendar(host: TaskPaneSectionHost, anchor: HTMLElement, input: HTMLInp
     while (day.getUTCMonth() === month.getUTCMonth()) {
       const iso = day.toISOString().slice(0, 10);
       grid.append(el("button", { text: String(day.getUTCDate()),
-        attrs: { "data-quick-day": iso, "aria-label": iso, "aria-pressed": String(input.value === iso),
+        attrs: { "data-quick-day": iso, "aria-label": iso, "aria-pressed": String(visibleDue === iso || from === iso),
+          "data-in-range": !!from && from < iso && iso < visibleDue,
           "aria-current": iso === dates.today ? "date" : undefined },
         on: { click: () => choose(iso) } }));
       day.setUTCDate(day.getUTCDate() + 1);
@@ -157,10 +201,13 @@ function calendar(host: TaskPaneSectionHost, anchor: HTMLElement, input: HTMLInp
     text: delta < 0 ? "‹" : "›", attrs: { "aria-label": t(delta < 0 ? "taskPane.quick.previous" : "taskPane.quick.next") },
     on: { click: () => { month.setUTCMonth(month.getUTCMonth() + delta); render(); } },
   });
+  if (start) dialog.append(endpoints);
   dialog.append(shortcuts, el("div", { cls: "prood-quick-heading" }, step(-1), title, step(1)), grid,
-    el("button", { text: t("taskPane.clearDue"), on: { click: () => choose("") } }));
+    el("button", { text: t(start ? "taskPane.clearDates" : "taskPane.clearDue"),
+      attrs: { "data-date-clear": true }, on: { click: () => finish("", "") } }));
   render();
   show();
+  endpoints.querySelector<HTMLButtonElement>("[aria-pressed=true]")?.focus({ preventScroll: true });
 }
 
 export function enhanceFields(host: TaskPaneSectionHost, fields: PaneFields, task: TaskDto) {
@@ -200,7 +247,19 @@ export function enhanceFields(host: TaskPaneSectionHost, fields: PaneFields, tas
   assignee.addEventListener("optionsready", syncAvatar);
   assignee.before(avatar);
   const date = el("button", { cls: "prood-quick-calendar", disabled: due.disabled,
-    attrs: { "data-quick-calendar": true, "aria-label": host.t("taskPane.quick.calendar") },
-    on: { click: () => calendar(host, date, due) } });
+    attrs: { "data-quick-calendar": true, "aria-label": host.t("taskPane.quick.calendar"), "aria-haspopup": "dialog" },
+  });
   due.before(date);
+  const field = due.closest<HTMLElement>(".prood-pane-date");
+  if (!field) return;
+  // Pointer users open the same picker from the entire field. Keep native
+  // date segments available to keyboard users and leave the clear button alone.
+  field.addEventListener("mousedown", e => {
+    if (e.target === due && e.button === 0) e.preventDefault();
+  });
+  field.addEventListener("click", e => {
+    if (due.disabled || (e.target instanceof Element && e.target.closest("[data-task-pane-clear-due]"))) return;
+    e.preventDefault();
+    calendar(host, date, due, fields.start);
+  });
 }

@@ -1332,6 +1332,8 @@ describe("@prood/web async race regressions", () => {
     );
 
     const titleInput = doc.querySelector<HTMLInputElement>("[data-task-pane-title]")!;
+    // Invalid completion keeps this draft local even with automatic saving.
+    doc.querySelector<HTMLInputElement>("[data-task-pane-completed-at]")!.value = "invalid";
     titleInput.value = "Unsaved Draft";
     titleInput.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
 
@@ -1355,6 +1357,8 @@ describe("@prood/web async race regressions", () => {
     ).toBe("Unsaved Draft");
 
     expect(doc.querySelector("[data-task-pane-leave-dialog]")).toBeNull();
+    doc.querySelector<HTMLButtonElement>("[data-task-pane-close]")!.click();
+    await waitForCondition(() => !doc.querySelector<HTMLElement>("[data-task-pane-dirty-bar]")?.hidden, "autosave rejected");
     doc.querySelector<HTMLButtonElement>("[data-task-pane-close]")!.click();
     expect(doc.querySelector("[data-task-pane-leave-dialog]")).not.toBeNull();
     doc.querySelector<HTMLButtonElement>("[data-task-pane-leave-discard]")!.click();
@@ -1465,6 +1469,8 @@ describe("@prood/web async race regressions", () => {
       "parent pane opened",
     );
     const titleInput = doc.querySelector<HTMLInputElement>("[data-task-pane-title]")!;
+    // Invalid completion keeps this draft local even with automatic saving.
+    doc.querySelector<HTMLInputElement>("[data-task-pane-completed-at]")!.value = "invalid";
     titleInput.value = "Unsaved Parent Draft";
     titleInput.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
 
@@ -1679,6 +1685,8 @@ describe("@prood/web async race regressions", () => {
       "task pane opened",
     );
     const titleInput = doc.querySelector<HTMLInputElement>("[data-task-pane-title]")!;
+    // Invalid completion keeps this draft local even with automatic saving.
+    doc.querySelector<HTMLInputElement>("[data-task-pane-completed-at]")!.value = "invalid";
     titleInput.value = "Unsaved Cross-Project Draft";
     titleInput.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
 
@@ -1701,6 +1709,7 @@ describe("@prood/web async race regressions", () => {
       "Unsaved Cross-Project Draft",
     );
 
+    await waitForCondition(() => !doc.querySelector<HTMLElement>("[data-task-pane-dirty-bar]")?.hidden, "autosave rejected");
     // Once closed explicitly, switching to Project Beta succeeds
     doc.querySelector<HTMLButtonElement>("[data-task-pane-leave-continue]")?.click();
     await flushUiTicks(4);
@@ -1829,6 +1838,8 @@ describe("@prood/web async race regressions", () => {
       "alpha pane reopened",
     );
     const titleInput = doc.querySelector<HTMLInputElement>("[data-task-pane-title]")!;
+    // Invalid completion keeps this draft local even with automatic saving.
+    doc.querySelector<HTMLInputElement>("[data-task-pane-completed-at]")!.value = "invalid";
     titleInput.value = "Unsaved During Project Create";
     titleInput.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
 

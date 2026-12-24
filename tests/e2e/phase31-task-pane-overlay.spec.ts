@@ -120,7 +120,7 @@ test("the task overlay captures focus and backdrop clicks without activating the
   }
 });
 
-test("close, Escape, backdrop and task navigation share the dirty-draft confirmation", async ({ page }) => {
+test("close, Escape, backdrop and task navigation share the recovery dialog only after a failed autosave", async ({ page }) => {
   const server = await startE2EServer();
   try {
     const { first, second, jar, row } = await setup(page, server);
@@ -133,7 +133,13 @@ test("close, Escape, backdrop and task navigation share the dirty-draft confirma
     const behind = await center(row(second.id).locator("[data-inline-edit-title]"));
     await row(first.id).locator("[data-inline-edit-title]").click();
     await expect(title).toHaveValue(first.title);
+    const endpoint = `**/api/v1/tasks/${first.id}`;
+    await page.route(endpoint, route => route.request().method() === "PATCH"
+      ? route.fulfill({ status: 503, json: { code: "INTERNAL", messageKey: "error.generic" } })
+      : route.continue());
     await title.fill("Unsaved task title");
+    await expect(pane.locator("[data-task-pane-save]")).toBeVisible();
+    await page.unroute(endpoint);
     const dismissals = [
       () => pane.locator("[data-task-pane-close]").click(),
       () => page.keyboard.press("Escape"),
@@ -151,7 +157,6 @@ test("close, Escape, backdrop and task navigation share the dirty-draft confirma
       await expect(page).toHaveURL(new RegExp(`[?&]task=${first.id}`));
     }
 
-    const endpoint = `**/api/v1/tasks/${first.id}`;
     let finishPatch!: () => void;
     const pendingPatch = new Promise<void>(resolve => { finishPatch = resolve; });
     let attempts = 0;
@@ -167,6 +172,7 @@ test("close, Escape, backdrop and task navigation share the dirty-draft confirma
     const due = pane.locator("[data-task-pane-due]");
     await start.fill("2027-03-20");
     await due.fill("2027-03-19");
+    await expect(pane.locator("[data-task-pane-save]")).toBeVisible();
     await pane.locator("[data-task-pane-close]").click();
     await save.click();
     await expect(save).toBeEnabled();
@@ -177,22 +183,21 @@ test("close, Escape, backdrop and task navigation share the dirty-draft confirma
     await stay.click();
     await start.fill("");
     await due.fill("");
+    await title.fill("Unsaved task title");
     await pane.locator("[data-task-pane-close]").click();
     try {
-      await save.click();
       await expect.poll(() => attempts).toBe(1);
-      await expect(save).toBeDisabled();
-      await expect(discard).toBeDisabled();
+      await expect(leave).toHaveCount(0);
+      await expect(pane.locator("[data-task-pane-save]")).toBeHidden();
       await expect(title).toHaveValue("Unsaved task title");
       await expect(page).toHaveURL(new RegExp(`[?&]task=${first.id}`));
     } finally {
       finishPatch();
     }
-    await expect(save).toBeEnabled();
-    await expect(leave.locator("[data-task-pane-leave-error]")).toContainText(/\S/);
+    await expect(pane.locator("[data-task-pane-save]")).toBeVisible();
+    await expect(pane.locator("[data-task-pane-banners] [role=alert]")).toBeVisible();
     await expect(title).toHaveValue("Unsaved task title");
     expect((await getTask(server, jar, first.id)).task?.title).toBe(first.title);
-    await stay.click();
     await pane.locator('[data-task-pane-step="1"]').click();
     await save.click();
     await expect(leave).toBeHidden();
@@ -200,7 +205,8 @@ test("close, Escape, backdrop and task navigation share the dirty-draft confirma
     expect((await getTask(server, jar, first.id)).task?.title).toBe("Unsaved task title");
     expect(attempts).toBe(2);
 
-    await title.fill("Discard this title");
+    await title.fill("");
+    await expect(pane.locator("[data-task-pane-save]")).toBeVisible();
     await pane.locator("[data-task-pane-close]").click();
     await discard.click();
     await expect(pane).toHaveCount(0);
@@ -224,10 +230,11 @@ test("saving task fields retains a chosen comment draft without posting it", asy
     await open(first.id);
     await expect(title).toHaveValue(first.title);
     await title.fill("Saved title");
+    await pane.locator("[data-comment-mode=markdown]").click();
     await composer.fill(draft);
     await pane.locator("[data-task-pane-close]").click();
-    await expect(keep).toHaveCount(0);
-    await leave.locator("[data-task-pane-leave-save]").click();
+    await expect(leave.locator("[data-task-pane-leave-save]")).toHaveCount(0);
+    await keep.click();
     await expect(pane).toHaveCount(0);
     expect((await getTask(server, jar, first.id)).task?.title).toBe("Saved title");
     const comments = await api<{ comments: { body: string }[] }>(
@@ -372,6 +379,7 @@ test("moving a task to another project keeps an unsent comment until the draft i
       return route.continue();
     });
     await row(first.id).locator("[data-list-open-task]").click();
+    await pane.locator("[data-comment-mode=markdown]").click();
     await composer.fill(draft);
     await pane.locator("[data-task-pane-more]").click();
     await pane.locator("[data-task-pane-more-move]").click();

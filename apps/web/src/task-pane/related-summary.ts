@@ -7,7 +7,7 @@ import type { TaskPaneSectionHost } from "./types.js";
 
 export function renderRelatedSummary(
   host: TaskPaneSectionHost, task: TaskDto, dependencies: TaskPaneDependenciesSection,
-  children: readonly TaskDto[], pending: boolean,
+  pending: boolean,
 ) {
   const { opts, t, element } = host;
   const warnings = element.querySelector("[data-quick-alerts]");
@@ -34,9 +34,6 @@ export function renderRelatedSummary(
     }
   }
   const done = new Set(host.getProject().statuses.filter(s => s.category === "done").map(s => s.id));
-  for (const child of children) {
-    row(child.id, child.title, "taskPane.quick.child", !!child.completedAt || !!child.statusId && done.has(child.statusId));
-  }
   const parent = task.parentTaskId && opts.getTasks?.().find(item => item.id === task.parentTaskId);
   if (parent) row(parent.id, parent.title, "taskPane.parentTask", !!parent.completedAt || !!parent.statusId && done.has(parent.statusId));
   if (pending) {
@@ -50,20 +47,21 @@ export function renderRelatedSummary(
         }
       } } }));
   }
-  // Replacing an unchanged button between pointerdown and pointerup cancels
-  // the click. Other sections finish loading independently of these rows.
-  const update = (root: Element, nodes: HTMLElement[]) => {
-    nodes.forEach((node, index) => {
-      const previous = root.children[index];
-      if (!previous) root.append(node);
-      else if (!previous.isEqualNode(node)) {
-        const focused = previous === document.activeElement;
-        previous.replaceWith(node);
-        if (focused) node.focus({ preventScroll: true });
-      }
-    });
-    while (root.children.length > nodes.length) root.lastElementChild!.remove();
-  };
-  update(warnings, notices);
-  update(links, rows.length ? [el("h2", { cls: "prood-view-subtitle", text: t("taskPane.quick.related") + "  " + rows.length }), ...rows] : []);
+  updateTaskLinks(warnings, notices);
+  updateTaskLinks(links, rows.length ? [el("h2", { cls: "prood-view-subtitle", text: t("taskPane.quick.related") + "  " + rows.length }), ...rows] : []);
+}
+
+// Replacing an unchanged button between pointerdown and pointerup cancels
+// the click. Other sections finish loading independently of these rows.
+export function updateTaskLinks(root: Element, nodes: HTMLElement[]) {
+  nodes.forEach((node, index) => {
+    const previous = root.children[index];
+    if (!previous) root.append(node);
+    else if (!previous.isEqualNode(node)) {
+      const focused = previous === document.activeElement;
+      previous.replaceWith(node);
+      if (focused) node.focus({ preventScroll: true });
+    }
+  });
+  while (root.children.length > nodes.length) root.lastElementChild!.remove();
 }

@@ -257,7 +257,7 @@ describe("Hardening PR-2: Unit regressions", () => {
       isDeleted: () => false,
       isDestroyed: () => false,
       isDraftDirty: () => false,
-      isSaving: () => false,
+      isMoving: () => false,
       setError: vi.fn(),
       setNotice: vi.fn(),
       renderBanners: vi.fn(),

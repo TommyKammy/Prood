@@ -241,7 +241,6 @@ test("actual hours preserve zero and estimates across completion; clearing resto
     await expect(actual).toHaveValue("");
     await actual.fill("0");
     await expect(page.locator("#prood-actual-summary")).toContainText("-4");
-    await page.click("[data-task-pane-save]");
     await expect.poll(async () => (await read()).actualHours).toBe(0);
     await page.goto(url + "&view=portfolios&workload=this_week");
     await page.click("[data-workload-member=" + me + "]");
@@ -255,7 +254,6 @@ test("actual hours preserve zero and estimates across completion; clearing resto
     await expect(actual).toHaveValue("5.25");
     expect(await read()).toMatchObject({ estimateHours: 4, completedAt: expect.any(String) });
     await actual.fill("");
-    await page.click("[data-task-pane-save]");
     await expect.poll(async () => (await read()).actualHours).toBeUndefined();
     const version = (await read()).version;
     for (const actualHours of [-1, 1.234, 100001]) {

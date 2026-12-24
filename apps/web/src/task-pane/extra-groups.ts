@@ -12,8 +12,6 @@ interface ExtraGroups {
   formBody: HTMLElement;
   readOnly: boolean;
   fieldsLocked: boolean;
-  subtaskList: HTMLElement;
-  subtaskForm: HTMLElement | null;
   attachmentList: HTMLElement;
   attachmentUpload: HTMLElement;
   deleteButton: HTMLElement | null;
@@ -26,7 +24,7 @@ interface ExtraGroups {
 }
 
 export function renderExtraGroups({
-  task, fields, comparison, formBody, readOnly, fieldsLocked, subtaskList, subtaskForm,
+  task, fields, comparison, formBody, readOnly, fieldsLocked,
   attachmentList, attachmentUpload, deleteButton, copyButton, moveForm, canWrite, t, properties, placements,
 }: ExtraGroups) {
   const { start, section, cycle, estimate, actual, kind, progress, progressRange, completedAt } = fields;
@@ -46,7 +44,6 @@ export function renderExtraGroups({
         attrs: {
           "data-pane-group": key,
           "data-has-items": previous?.dataset.hasItems,
-          "data-subtask-drop": key === "related" && subtaskForm ? task.id : undefined,
           open: previous?.open,
         },
       },
@@ -191,18 +188,6 @@ export function renderExtraGroups({
       "related",
       t("taskPane.related"),
       t("taskPane.relatedHint"),
-      el(
-        "section",
-        {
-          cls: "prood-task-pane-section",
-        },
-        el("h2", {
-          cls: "prood-view-subtitle",
-          text: t("taskPane.subtasks"),
-        }),
-        subtaskList,
-        subtaskForm,
-      ),
       el(
         "section",
         { cls: "prood-task-pane-section" },

@@ -900,11 +900,6 @@ export class TaskPanePlacementsController {
 
   private canStartTaskMutation(): boolean {
     if (this.host.isDestroyed() || this.host.isDeleted() || !this.host.canWrite()) return false;
-    if (this.host.opts.hasPreviousDraft?.()) {
-      this.host.setError(this.host.t("taskPane.quick.backDraft"));
-      this.host.renderBanners();
-      return false;
-    }
     if (!this.host.hasPendingMutation()) return true;
     this.host.notifyBusy();
     return false;

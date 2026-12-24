@@ -184,15 +184,13 @@ test("1. TaskPane edits, subtasks, copy, Board reorder/move, reload persistence"
 
   await pane.locator("[data-pane-group=fields] > summary").click();
   await pane.locator("[data-task-pane-completed-at]").fill("not-a-date");
-  await pane.locator("[data-task-pane-save]").click();
   await expect(pane.locator("[data-task-pane-banners]")).toContainText(
     "ISO-8601",
   );
   await pane.locator("[data-task-pane-completed-at]").fill(
     "2026-11-30T12:00:00Z",
   );
-  await pane.locator("[data-task-pane-save]").click();
-  await expect(pane.locator("[data-task-pane-banners]")).toContainText("saved");
+  await expect(pane.locator("[data-task-pane-save]")).toBeHidden();
   await expect(pane.locator("[data-task-pane-version]")).not.toContainText(
     "Version 1",
   );
@@ -544,7 +542,6 @@ test("4. Dirty draft is protected from SSE and 409 conflict, then reloads latest
     "Draft Conflict Title",
   );
 
-  await pane.locator("[data-task-pane-save]").click();
   const conflict = pane.locator("[data-task-pane-conflict]");
   await expect(conflict).toBeVisible();
   await expect(conflict).toContainText("current version 2");

@@ -18,6 +18,7 @@ export interface TaskPaneHeaderHost {
   isDeleted(): boolean;
   isDestroyed(): boolean;
   isDraftDirty(): boolean;
+  saveFailed(): boolean;
   isSaving(): boolean;
   isMoving(): boolean;
   isExpanded(): boolean;
@@ -208,26 +209,39 @@ export class TaskPaneHeaderController {
     hostEl.replaceChildren(...banners);
   }
 
+  syncVersion(): void {
+    const badge = this.host.element.querySelector("[data-task-pane-version]");
+    const state = this.host.getState();
+    if (badge && state) badge.textContent = this.host.t("taskPane.version", { version: state.baseVersion });
+  }
+
   syncDirtyBar(): void {
-    const draftDirty = this.host.isDraftDirty();
+    const dirty = this.host.isDraftDirty();
+    const showRecovery = dirty && this.host.saveFailed();
+    const retry = this.host.element.querySelector<HTMLButtonElement>("[data-task-pane-save]");
+    if (retry) {
+      retry.hidden = this.host.getConflictVersion() !== null;
+      retry.disabled = this.host.isSaving() || this.host.isMoving() || this.host.isDeleted() || !this.host.canWrite();
+      retry.textContent = this.host.t(this.host.isSaving() ? "taskPane.saving" : "workbench.retry");
+    }
     const canWrite = this.host.canWrite();
     const deleted = this.host.isDeleted();
     const dirtyBar = this.host.element.querySelector<HTMLElement>(
       "[data-task-pane-dirty-bar]",
     );
     if (dirtyBar) {
-      dirtyBar.hidden = !draftDirty || !canWrite || deleted;
-      dirtyBar.setAttribute("data-dirty", draftDirty ? "true" : "false");
+      dirtyBar.hidden = !showRecovery || !canWrite || deleted;
+      dirtyBar.setAttribute("data-dirty", dirty ? "true" : "false");
     }
     const indicator = this.host.element.querySelector<HTMLElement>(
       "[data-task-pane-dirty-indicator]",
     );
-    if (indicator) indicator.hidden = !draftDirty;
+    if (indicator) indicator.hidden = !showRecovery;
     const discardBtn = this.host.element.querySelector<HTMLButtonElement>(
       "[data-task-pane-discard]",
     );
     if (discardBtn) {
-      discardBtn.hidden = !draftDirty || !canWrite || deleted;
+      discardBtn.hidden = !showRecovery || !canWrite || deleted;
     }
   }
 
@@ -415,18 +429,7 @@ export class TaskPaneHeaderController {
     this.syncCompletionFn = () => {
       const done = isEffectivelyComplete();
       const approval = task.approvalStatus === "pending";
-      const draftDirty = this.host.isDraftDirty();
-      const label = t(
-        approval
-          ? "complete.approval"
-          : draftDirty
-            ? done
-              ? "complete.saveOpen"
-              : "complete.saveDone"
-            : done
-              ? "taskPane.markIncomplete"
-              : "taskPane.markComplete",
-      );
+      const label = t(approval ? "complete.approval" : done ? "taskPane.markIncomplete" : "taskPane.markComplete");
       const reopen =
         done && isDoneStatus(getCurrentStatusValue()) && !approval
           ? [...this.host.getProject().statuses]
@@ -439,7 +442,7 @@ export class TaskPaneHeaderController {
       completeToggle.setAttribute("aria-label", completeToggle.title);
       completeToggle.setAttribute("aria-pressed", String(done));
       completeToggle.textContent =
-        done && !approval && !draftDirty
+        done && !approval
           ? t("filter.completionCompleted")
           : label;
       completeToggle.classList.toggle("is-done", done);
@@ -453,7 +456,7 @@ export class TaskPaneHeaderController {
     this.syncCompletionFn();
 
     const canWrite = this.host.canWrite();
-    const draftDirty = this.host.isDraftDirty();
+    const showRecovery = this.host.isDraftDirty() && this.host.saveFailed();
     const discardButton = canWrite
       ? el("button", {
           type: "button",
@@ -461,7 +464,7 @@ export class TaskPaneHeaderController {
           disabled: fieldsLocked,
           attrs: {
             "data-task-pane-discard": true,
-            ...(draftDirty && !readOnly ? {} : { hidden: true }),
+            ...(showRecovery && !readOnly ? {} : { hidden: true }),
           },
           text: t("taskPane.discard"),
           on: { click: () => this.host.discard() },
@@ -473,11 +476,11 @@ export class TaskPaneHeaderController {
           type: "button",
           cls: "prood-btn-primary prood-btn-compact",
           disabled: fieldsLocked || this.host.isSaving(),
-          attrs: { "data-task-pane-save": true },
+          attrs: { "data-task-pane-save": true, hidden: this.host.getConflictVersion() !== null },
           text:
             this.host.isSaving() && !this.host.isMoving()
               ? t("taskPane.saving")
-              : t("taskPane.save"),
+              : t("workbench.retry"),
           on: { click: () => void this.host.save() },
         })
       : null;
@@ -488,17 +491,17 @@ export class TaskPaneHeaderController {
         cls: "prood-task-pane-dirty-bar",
         attrs: {
           "data-task-pane-dirty-bar": true,
-          hidden: !draftDirty || readOnly,
-          "data-dirty": draftDirty ? "true" : "false",
+          hidden: !showRecovery || readOnly,
+          "data-dirty": String(this.host.isDraftDirty()),
         },
       },
       el("span", {
         cls: "prood-task-pane-dirty-label",
         attrs: {
           "data-task-pane-dirty-indicator": true,
-          ...(draftDirty ? {} : { hidden: true }),
+          ...(showRecovery ? {} : { hidden: true }),
         },
-        text: t("taskPane.unsavedChanges"),
+        text: t("taskPane.autoSaveFailed"),
       }),
       el("div", { cls: "prood-task-pane-row" }, discardButton, saveButton),
     );

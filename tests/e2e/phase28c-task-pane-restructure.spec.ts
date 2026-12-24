@@ -47,6 +47,7 @@ test("Completion feedback stays within the task pane above the composer without 
         await expect(pane).toHaveAttribute("aria-modal", "true");
         await expect(toggle).toHaveAttribute("aria-pressed", "false");
         await expect(composer).toBeVisible();
+        await composer.locator("[data-comment-mode=markdown]").click();
         await composer.locator("textarea").fill("Keep this comment draft.");
         await pane.evaluate(el => { el.scrollTop = 180; });
         await expect(pane).toHaveJSProperty("scrollTop", 180);

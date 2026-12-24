@@ -20,6 +20,7 @@ import { actualSummary } from "../hours.js";
 import type { MessageKey } from "../i18n/messages.js";
 import { isImeComposing } from "../ime.js";
 import { listProjectCycles, loadProjectMembersCached } from "../task-api.js";
+import { dateRangeLabel, setTaskDates } from "./task-dates.js";
 import type { PaneFields } from "./state.js";
 import type { TaskPaneOptions, TaskPaneState } from "./types.js";
 
@@ -37,14 +38,15 @@ export interface TaskPanePropertiesHost {
   isMoving(): boolean;
   isDraftDirty(): boolean;
   markDirty(): void;
-  quickChange?(key: import("./quick-fields.js").QuickKey, typing?: boolean): void;
+  quickChange?(key: import("./quick-fields.js").QuickKey): void;
+  resumeAutosave(): void;
 }
 
 export type BuildTaskPatchResult =
   | {
       ok: false;
       errorKey?: MessageKey;
-      field?: HTMLInputElement;
+      field?: HTMLInputElement | HTMLTextAreaElement;
     }
   | {
       ok: true;
@@ -62,6 +64,7 @@ export type BuildTaskPatchResult =
  */
 export class TaskPanePropertiesController {
   fields: PaneFields | null = null;
+  editingDate = false;
   private sectionsLoadedFor: ProjectId | null = null;
   private sectionsLoadingFor: ProjectId | null = null;
   private sectionsLoadSeq = 0;
@@ -332,36 +335,59 @@ export class TaskPanePropertiesController {
     this.fields = fields;
     // Chrome sends a native change for every digit of a date segment. Keep
     // the control mounted until the user finishes entering the whole date.
-    let keyboardDate = false;
-    let pendingDate = false;
-    const finishDate = () => {
-      keyboardDate = false;
-      if (!pendingDate) return;
-      pendingDate = false;
-      this.host.quickChange?.("dueOn");
-    };
-    due.addEventListener("keydown", event => {
-      if (isImeComposing(event)) return;
-      if (event.key === "Enter" && pendingDate) {
-        event.preventDefault();
-        finishDate();
-      } else if (/^(?:[0-9]|ArrowUp|ArrowDown|Delete|Backspace)$/.test(event.key)) {
-        keyboardDate = true;
-      }
-    });
-    due.addEventListener("blur", finishDate);
+    this.editingDate = false;
+    for (const field of [start, due]) {
+      let original: string | undefined;
+      const finishDate = (cancel = false) => {
+        if (original === undefined) return;
+        const before = original;
+        original = undefined;
+        if (cancel) {
+          field.value = before;
+          // Refresh the label and clear button without marking the form dirty.
+          field.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        this.editingDate = false;
+        if (cancel || (before === field.value && !field.validity.badInput)) {
+          this.host.resumeAutosave();
+        } else if (field === due) this.host.quickChange?.("dueOn");
+        else this.host.markDirty();
+      };
+      field.addEventListener("keydown", event => {
+        if (isImeComposing(event)) return;
+        if (original !== undefined && (event.key === "Enter" || event.key === "Escape")) {
+          event.preventDefault();
+          event.stopPropagation();
+          finishDate(event.key === "Escape");
+        } else if (/^(?:[0-9]|ArrowUp|ArrowDown|Delete|Backspace)$/.test(event.key)) {
+          original ??= field.value;
+          this.editingDate = true;
+        }
+      });
+      field.addEventListener("blur", () => finishDate());
+    }
     for (const control of Object.values(fields)) {
       const key = control === status ? "statusId" : control === assignee ? "assigneeId" :
         control === due ? "dueOn" : null;
       if (key && this.host.quickChange) {
-        control.addEventListener("change", (event: Event) => {
-          pendingDate = key === "dueOn" && keyboardDate && event.isTrusted;
-          this.host.quickChange?.(key, pendingDate);
+        control.addEventListener("change", () => {
+          if (control === due && this.editingDate) return;
+          this.host.quickChange?.(key);
         });
         continue;
       }
-      control.addEventListener("input", () => this.host.markDirty());
-      control.addEventListener("change", () => this.host.markDirty());
+      // Textarea change fires on blur, often after the input was already saved.
+      let lastInput: string | undefined;
+      control.addEventListener("input", () => {
+        if (control === start && this.editingDate) return;
+        lastInput = control.value;
+        this.host.markDirty();
+      });
+      control.addEventListener("change", () => {
+        if (control === start && this.editingDate) return;
+        if (lastInput !== control.value) this.host.markDirty();
+        lastInput = undefined;
+      });
     }
 
     const isDoneStatus = (statusId: string): boolean =>
@@ -382,6 +408,7 @@ export class TaskPanePropertiesController {
     readOnly: boolean,
     fieldsLocked: boolean,
   ): HTMLElement {
+    const start = key === "due" ? this.fields?.start : undefined;
     const clear = el("button", {
       type: "button",
       cls: "prood-icon-btn",
@@ -398,14 +425,13 @@ export class TaskPanePropertiesController {
             this.host.isMoving() ||
             this.host.isDeleted() ||
             !this.host.canWrite() ||
-            !input.value
+            (!input.value && !start?.value)
           ) {
             return;
           }
-          input.value = "";
-          sync();
-          input.dispatchEvent(new Event("change", { bubbles: true }));
-          input.focus();
+          setTaskDates(input, "", start);
+          const calendar = group.querySelector<HTMLElement>("[data-quick-calendar]");
+          (calendar ?? input).focus({ preventScroll: true });
         },
       },
     });
@@ -417,13 +443,23 @@ export class TaskPanePropertiesController {
       clear,
     );
     const sync = () => {
-      clear.hidden = !input.value || readOnly;
-      // Match the list's calendar date without time-zone or locale conversion.
-      group.dataset.date = input.value || this.host.t("taskPane.dateUnset");
+      const from = start?.value ?? "";
+      clear.hidden = (!input.value && !from) || readOnly;
+      clear.title = from ? this.host.t("taskPane.clearDates") : clearLabel;
+      clear.setAttribute("aria-label", clear.title);
+      group.dataset.date = dateRangeLabel(from, input.value, this.host.opts.i18n.getLocale()) ||
+        this.host.t("taskPane.dateUnset");
+      if (start) {
+        const dates = from ? [from, input.value].join(" – ") : group.dataset.date;
+        group.title = dates;
+        input.setAttribute("aria-description", dates);
+      }
     };
     sync();
     input.addEventListener("input", sync);
     input.addEventListener("change", sync);
+    start?.addEventListener("input", sync);
+    start?.addEventListener("change", sync);
     return group;
   }
 
@@ -679,6 +715,9 @@ export class TaskPanePropertiesController {
     }
     if (completedAt !== "" && !isValidIsoTimestamp(completedAt)) {
       return { ok: false, errorKey: "taskPane.invalidCompletedAt", field: fields.completedAt };
+    }
+    if (!fields.title.value.trim()) {
+      return { ok: false, errorKey: "taskPane.emptyTitle", field: fields.title };
     }
     const invalidHours = [fields.estimate, fields.actual].find(
       (field) => !field.validity.valid,

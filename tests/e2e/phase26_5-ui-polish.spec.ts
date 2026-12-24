@@ -151,10 +151,7 @@ test("Phase 26.5 Batch 2: task pane collapse, list click/dblclick/F2/mobile open
       return composer ? composer.getBoundingClientRect().height : 999;
     });
     expect(composerBox).toBeLessThanOrEqual(80);
-    await pane.locator("timeline-kit").evaluate((host) => {
-      const ta = host.shadowRoot?.querySelector("textarea");
-      ta?.focus();
-    });
+    await pane.locator("[data-comment-start]").focus();
     await expect(pane).toHaveAttribute("data-composer-expanded", "true");
     await pane.locator("[data-task-pane-close]").click();
     await expect(pane).toBeHidden();

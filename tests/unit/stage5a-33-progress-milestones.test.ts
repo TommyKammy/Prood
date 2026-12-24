@@ -468,7 +468,7 @@ describe("Stage 5A PR 33 unit: taskKind, progress, filter, sort, routing, UI", (
     progInput.dispatchEvent(new Event("input"));
     expect(pane.hasUnsavedChanges()).toBe(true);
 
-    pane.element.querySelector<HTMLButtonElement>("[data-task-pane-save]")!.click();
+    expect(pane.element.querySelector<HTMLElement>("[data-task-pane-dirty-bar]")!.hidden).toBe(true);
     await vi.waitFor(() => {
       expect(patchBodies.length).toBe(1);
       expect(onSaved).toHaveBeenCalled();

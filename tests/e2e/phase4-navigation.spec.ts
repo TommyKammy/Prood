@@ -48,7 +48,7 @@ async function openComparison(page: Page, server: E2EServer) {
   return { ...workspace, title };
 }
 
-test("Back to the same task from Settings keeps the editor, while leaving the task requires confirmation", async ({ page }) => {
+test("Back to the same task from Settings keeps the editor, and closing the task flushes edits", async ({ page }) => {
   const server = await startE2EServer();
   try {
     const { title, first, jar } = await openComparison(page, server);
@@ -63,13 +63,30 @@ test("Back to the same task from Settings keeps the editor, while leaving the ta
     await expect(dialog).toHaveCount(0);
     await expect(title).toHaveValue("Pending via Settings");
     await page.locator("[data-task-pane-close]").click();
-    await expect(dialog).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(title).toHaveValue("Pending via Settings");
-    expect((await getTask(server, jar, first.id)).task?.title).toBe(first.title);
+    await expect(title).toHaveCount(0);
+    await expect(dialog).toHaveCount(0);
+    expect((await getTask(server, jar, first.id)).task?.title).toBe("Pending via Settings");
   } finally {
     await server.close();
   }
+});
+
+test("switching projects flushes the current task before disposing its pane", async ({ page }) => {
+  const server = await startE2EServer();
+  try {
+    const { first, jar, ws, url } = await prepareWorkspace(page, server);
+    const other = await createProject(server, jar, ws.id, "Second project");
+    await page.goto(url + "&view=list&task=" + first.id);
+    const title = page.locator("[data-task-pane-title]");
+    await expect(title).toHaveValue(first.title);
+    await page.locator("[data-task-pane-more]").click();
+    await page.locator("[data-task-pane-more-compare]").click();
+    await title.fill("Leaving the current project");
+    await page.locator(`[data-project-id="${other.id}"]`).first().click();
+    await expect(page).toHaveURL(new RegExp("project=" + other.id));
+    await expect(title).toHaveCount(0);
+    expect((await getTask(server, jar, first.id)).task?.title).toBe("Leaving the current project");
+  } finally { await server.close(); }
 });
 
 test("My tasks restores keyboard focus to the task after closing details and saving edits", async ({ page }) => {
@@ -85,7 +102,6 @@ test("My tasks restores keyboard focus to the task after closing details and sav
     await page.keyboard.press("Enter");
     await title.fill("Saved in details");
     await page.locator("[data-task-pane-close]").click();
-    await page.locator("[data-task-pane-leave-save]").click();
     await expect(open).toContainText("Saved in details");
     await expect(open).toBeFocused();
     expect((await getTask(server, jar, first.id)).task?.title).toBe("Saved in details");
@@ -107,16 +123,16 @@ test("Signing out from task comparison only leaves after a successful save or ex
     const save = page.locator("[data-task-pane-leave-save]");
     let signOuts = 0;
     page.on("request", req => { if (req.url().endsWith("/api/auth/sign-out")) signOuts++; });
-    await title.fill("Before sign-out");
-    await requestSignOut(page);
-    await expect(stay).toBeFocused();
-    await page.keyboard.press("Escape");
-    await expect(title).toHaveValue("Before sign-out");
-
     const taskUrl = "**/api/v1/tasks/" + first.id;
     await page.route(taskUrl, route => route.request().method() === "PATCH"
       ? route.fulfill({ status: 503, json: { error: { code: "TEST_ERROR", messageKey: "error.generic" } } })
       : route.continue());
+    await title.fill("Before sign-out");
+    await expect(page.locator("[data-task-pane-save]")).toBeVisible();
+    await requestSignOut(page);
+    await expect(stay).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(title).toHaveValue("Before sign-out");
     await requestSignOut(page);
     await save.click();
     await expect(stay).toBeFocused();
@@ -138,7 +154,10 @@ test("Signing out warns about comment drafts and preserves them if sign-out fail
     const { first } = await openComparison(page, server);
     const composer = page.locator("[data-task-pane] timeline-kit textarea");
     const leave = page.locator("[data-task-pane-leave-dialog]");
-    await composer.fill("Unsent draft");
+    await page.locator("[data-comment-start]").click();
+    await expect(page.locator("[data-comment-editor] .nb-body")).toBeVisible();
+    await page.keyboard.insertText("Unsent draft");
+    await expect(composer).toHaveValue("Unsent draft");
     await requestSignOut(page);
     await expect(leave).toBeVisible();
     await expect(leave.locator("[data-task-pane-leave-keep-comment]")).toHaveCount(0);
@@ -187,7 +206,6 @@ test("Pending sign-out prevents new edits and restores editing on failure", asyn
     const started = page.waitForRequest("**/api/auth/sign-out");
     const failed = page.waitForResponse("**/api/auth/sign-out");
     await requestSignOut(page);
-    await page.locator("[data-task-pane-leave-discard]").click();
     await started;
     try {
       await page.keyboard.press("Escape");
@@ -212,7 +230,10 @@ test("Signing out checks drafts kept in another workspace in this tab", async ({
     const { jar, url, first } = await openComparison(page, server);
     const other = await createWorkspace(server, jar, "Other", "other");
     const composer = page.locator("[data-task-pane] timeline-kit textarea");
-    await composer.fill("First workspace draft");
+    await page.locator("[data-comment-start]").click();
+    await expect(page.locator("[data-comment-editor] .nb-body")).toBeVisible();
+    await page.keyboard.insertText("First workspace draft");
+    await expect(composer).toHaveValue("First workspace draft");
     await page.locator("[data-task-pane-close]").click();
     await page.locator("[data-task-pane-leave-keep-comment]").click();
     await expect(composer).toHaveCount(0);
@@ -241,7 +262,10 @@ test("Switching workspaces and returning preserves a kept comment", async ({ pag
     const open = page.locator(`[data-task-row="${first.id}"] [data-inline-edit-title]`);
     await open.click();
     const composer = page.locator("[data-task-pane] timeline-kit textarea");
-    await composer.fill("Kept for later");
+    await page.locator("[data-comment-start]").click();
+    await expect(page.locator("[data-comment-editor] .nb-body")).toBeVisible();
+    await page.keyboard.insertText("Kept for later");
+    await expect(composer).toHaveValue("Kept for later");
     await page.locator("[data-task-pane-close]").click();
     await page.locator("[data-task-pane-leave-keep-comment]").click();
     const select = page.locator("[data-workspace-select]");
@@ -524,12 +548,10 @@ test("One back step restores the filtered project view and scroll after search o
     await expect(page).toHaveURL(new RegExp("task=" + target.id));
     await paneTitle.fill("Unsaved details");
     await page.evaluate(() => history.back());
-    await expect(page.locator("[data-task-pane-leave-continue]")).toBeFocused();
-    await expect(page).toHaveURL(new RegExp("task=" + target.id));
-    await expect(paneTitle).toHaveValue("Unsaved details");
-    await page.locator("[data-task-pane-leave-discard]").click();
+    await expect(page.locator("[data-task-pane-leave-dialog]")).toHaveCount(0);
     await expect(page).not.toHaveURL(/[?&]task=/);
     await expect(paneTitle).toHaveCount(0);
+    expect((await getTask(server, jar, target.id)).task?.title).toBe("Unsaved details");
     await expect(origin).toBeFocused();
   } finally {
     await server.close();
@@ -561,7 +583,12 @@ test("Search results reuse the task detail leave guard and preserve the source r
     };
 
     await expect(title).toHaveValue("Brief");
+    await page.route("**/api/v1/tasks/" + first.id, route => route.request().method() === "PATCH"
+      ? route.fulfill({ status: 503, json: { code: "INTERNAL", messageKey: "error.generic" } })
+      : route.continue());
     await title.fill("Draft brief");
+    await expect(page.locator("[data-task-pane-save]")).toBeVisible();
+    await page.unroute("**/api/v1/tasks/" + first.id);
     await chooseResult("Brief", first.id);
     await expect(guard).toHaveCount(0);
     await expect(title).toHaveValue("Draft brief");
@@ -591,7 +618,6 @@ test("Search results reuse the task detail leave guard and preserve the source r
     await source.click();
     await title.fill("Saved from search");
     await chooseResult(note.data.note.title, note.data.note.id);
-    await guard.locator("[data-task-pane-leave-save]").click();
     await expect(page).toHaveURL(/[?&]view=notes/);
     await expect(page.locator("[data-knowledge-editor]")).toBeVisible();
     await expect(guard).toHaveCount(0);

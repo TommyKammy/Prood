@@ -1531,7 +1531,7 @@ export class ShellWorkspaceRuntime {
   private async requestSignOut(): Promise<void> {
     if (this.host.signingOut) return;
     const pane = this.paneHost.taskPane;
-    const decision = pane?.confirmLeave("signout");
+    const decision = pane?.confirmLeave("signout", this.paneHost.hasCommentDrafts());
     if (decision) {
       if (!await decision || this.paneHost.taskPane !== pane || !this.host.isConnected) return;
     } else if (this.paneHost.hasCommentDrafts() &&
@@ -2094,11 +2094,7 @@ export class ShellWorkspaceRuntime {
       if (select) select.value = this.activeWorkspaceId ?? "";
       return;
     }
-    if (this.paneHost.taskPane?.blocksNavigation()) {
-      this.liveNotice = this.host.i18n.t("taskPane.unsavedBlocked");
-      this.render();
-      return;
-    }
+    if (this.paneHost.taskPane?.blocksNavigation() && !await this.flushTaskForNavigation()) return;
     this.cancelPendingWorkspaceMutations();
     this.clearWorkspaceScopedData();
     this.guard.invalidateWorkspace();
@@ -2194,17 +2190,20 @@ export class ShellWorkspaceRuntime {
     }
   };
 
+  private async flushTaskForNavigation(): Promise<boolean> {
+    const pane = this.paneHost.taskPane;
+    if (!pane) return true;
+    const saved = await pane.flushEdits();
+    if (this.paneHost.taskPane !== pane) return false;
+    if (saved && !pane.blocksNavigation()) return true;
+    this.liveNotice = this.host.i18n.t("taskPane.unsavedBlocked");
+    this.render();
+    return false;
+  }
+
   private openProjectDefault(projectId: ProjectId) {
-    if (this.paneHost.taskPane?.blocksNavigation()) {
-      if (
-        projectId === this.activeProjectId &&
-        !isTaskPaneView(this.activeView)
-      ) {
-        this.switchView("list");
-        return;
-      }
-      this.liveNotice = this.host.i18n.t("taskPane.unsavedBlocked");
-      this.render();
+    if (projectId === this.activeProjectId && this.paneHost.taskPane?.blocksNavigation()) {
+      if (!isTaskPaneView(this.activeView)) this.switchView("list");
       return;
     }
     if (this.activeView === "settings" && projectId !== this.activeProjectId) {
@@ -2256,11 +2255,7 @@ export class ShellWorkspaceRuntime {
         this.tabs.activeCustomViewTabId === null &&
         hasActiveTaskFilters(this.taskFilters));
     if (projectId !== this.activeProjectId) {
-      if (this.paneHost.taskPane?.blocksNavigation()) {
-        this.liveNotice = this.host.i18n.t("taskPane.unsavedBlocked");
-        this.render();
-        return;
-      }
+      if (this.paneHost.taskPane?.blocksNavigation() && !await this.flushTaskForNavigation()) return;
       this.resetProjectScopedState({
         switchToList,
         preserveHighlight,

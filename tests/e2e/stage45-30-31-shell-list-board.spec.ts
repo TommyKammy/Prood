@@ -585,9 +585,10 @@ test("List navigates rows, inserts siblings and children, reorders sections and 
   await expect(step(-1)).toBeDisabled();
   await step(1).click();
   await expect(paneTitle).toHaveValue("B");
-  await paneTitle.fill("Draft");
+  await paneTitle.fill("");
+  await expect(page.locator("[data-task-pane-save]")).toBeVisible();
   await step(1).click();
-  await expect(paneTitle).toHaveValue("Draft");
+  await expect(paneTitle).toHaveValue("");
   await page.locator("[data-task-pane-leave-continue]").click();
   await page.locator("[data-task-pane-discard]").click();
   await page.keyboard.press("Escape");
@@ -1076,6 +1077,7 @@ test("List converts an existing task with its comment, attachment and children t
   const pane = page.locator("aside[data-task-pane]");
   const timeline = pane.locator("timeline-kit");
   const body = "Keep this review comment after changing the parent.";
+  await timeline.locator("[data-comment-mode=markdown]").click();
   await timeline.locator("[part~='composer'] textarea").fill(body);
   await timeline.locator("[part~='submit-button']").click();
   await expect(timeline.locator("[part~='comment']")).toContainText(body);
@@ -1403,14 +1405,14 @@ test("List compares names and due dates with the pane without changing the user'
     await expect(more).toBeFocused();
     const save = pane.locator("[data-task-pane-save]");
     await expect(save).toBeHidden();
-    // Stage a title edit first so this exercises grouped changes and the leave guard.
-    await title.fill(task.title + " draft");
+    // An invalid title must keep grouped changes local until corrected or discarded.
+    await title.fill("");
     await pane.locator("[data-task-pane-clear-due]").click();
     await expect(due).toHaveValue("");
     await expect(save).toBeInViewport();
     await pane.locator('[data-task-pane-step="1"]').click();
     await expect(page.locator("[data-task-pane-leave-continue]")).toBeFocused();
-    await expect(title).toHaveValue(task.title + " draft");
+    await expect(title).toHaveValue("");
     await page.locator("[data-task-pane-leave-continue]").click();
     await pane.locator("[data-task-pane-discard]").click();
     await expect(due).toHaveValue("2026-12-16");
@@ -1420,8 +1422,6 @@ test("List compares names and due dates with the pane without changing the user'
     await due.fill("2026-12-17");
     await pane.locator("[data-task-pane-timeline-section]").scrollIntoViewIfNeeded();
     await expect(close).toBeInViewport({ ratio: 1 });
-    await expect(save).toBeInViewport({ ratio: 1 });
-    await save.click();
     await expect(save).toBeHidden();
     await expect(row.locator("[data-task-due]")).toHaveText("2026-12-17");
     await pane.locator("[data-pane-group=fields] > summary").click();
@@ -1491,7 +1491,6 @@ test("Touch selection survives parent to child navigation at the same scroll pos
     const open = row.locator("[data-list-open-task]");
     const close = page.locator("[data-task-pane-close]");
     await open.tap();
-    await page.locator("[data-pane-group=related] > summary").tap();
     await page.locator("[data-task-pane-subtask]").tap();
     await expect(page.locator("[data-task-pane-title]")).toHaveValue(child.title);
     await close.tap();
@@ -1502,8 +1501,11 @@ test("Touch selection survives parent to child navigation at the same scroll pos
     await page.setViewportSize({ width: 390, height: 800 });
     const due = page.locator("[data-task-pane-due]");
     await due.tap();
-    await expect(due).toBeFocused();
-    await page.locator("[data-task-pane-title]").fill("Mobile draft");
+    const calendar = page.locator("[data-quick-picker]");
+    await expect(calendar.locator('[data-quick-day="2026-12-14"]')).toHaveAttribute("aria-pressed", "true");
+    await calendar.locator(".prood-icon-btn").tap();
+    await expect(page.locator("[data-quick-calendar]")).toBeFocused();
+    await page.locator("[data-task-pane-title]").fill("");
     await page.locator("[data-task-pane-clear-due]").tap();
     await expect(page.locator("[data-task-pane-save]")).toBeInViewport();
     await page.locator("[data-task-pane-discard]").tap();

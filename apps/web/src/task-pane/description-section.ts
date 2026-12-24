@@ -19,7 +19,6 @@ import { idempotencyKey } from "./types.js";
 type DescriptionMode = "rich" | "markdown";
 
 interface MarkdownEditorHandleLike {
-  getMarkdown(): string;
   setMarkdown(markdown: string): void;
   focus(): void;
   setReadonly(readonly: boolean): void;
@@ -61,6 +60,7 @@ export class TaskDescriptionSectionController {
   private composingTarget: EventTarget | null = null;
   private emittingFromEditor = false;
   private editorMountGen = 0;
+  private pendingImages = 0;
   private editor: MarkdownEditorHandleLike | null = null;
   private mentionPopover: MentionPopoverController | null = null;
   private members: ProjectMemberDto[] = [];
@@ -196,6 +196,9 @@ export class TaskDescriptionSectionController {
       });
     }
 
+    // Wait for click (not pointerdown) so collapsing the editor cannot move
+    // the intended target before the browser dispatches its activation.
+    this.element.ownerDocument.addEventListener("click", this.onOutsideClick, true);
     this.element.addEventListener("compositionstart", (ev) => {
       this.composingTarget = ev.target;
     });
@@ -211,6 +214,24 @@ export class TaskDescriptionSectionController {
     this.syncEmptyAttr();
     this.syncEditingAttr();
   }
+
+  private readonly onOutsideClick = (event: MouseEvent): void => {
+    if ((!this.editingRich && this.mode !== "markdown") || this.composingTarget) return;
+    // The heading and the gap above the frame are outside the editing surface.
+    const path = event.composedPath();
+    if (path.includes(this.richHost) || path.includes(this.mdWrap) || path.includes(this.modeGroup)) return;
+    if (this.mode === "markdown") {
+      this.setMode("rich");
+      return;
+    }
+    // onChange already mirrors edits into the canonical textarea. Re-serializing
+    // an untouched document here would normalize the user's Markdown.
+    // Keep the hidden editor alive until Nobita inserts pasted images.
+    if (!this.pendingImages) this.destroyEditor();
+    this.editingRich = false;
+    this.syncLayout();
+    this.renderPreview();
+  };
 
   private syncEmptyAttr(): void {
     this.element.dataset.paneDescEmpty = String(
@@ -266,10 +287,8 @@ export class TaskDescriptionSectionController {
   private setMode(next: DescriptionMode): void {
     if (this.mode === next) return;
     if (next === "markdown") {
-      if (this.editor) {
-        const md = this.editor.getMarkdown();
-        this.opts.textarea.value = md;
-      }
+      // onChange already mirrors edits. Serializing an untouched editor
+      // would normalize the user's original Markdown on the next save.
       // Unconditionally cancel any in-flight lazy editor mount as well.
       this.destroyEditor();
       this.editingRich = false;
@@ -338,14 +357,14 @@ export class TaskDescriptionSectionController {
       return;
     }
     const rendered = renderMarkdownToElement(value, {
-      readonly: this.opts.isReadOnly(),
+      readonly: this.opts.isReadOnly() || this.pendingImages > 0,
       resolveMentionTitle: (id) => {
         const match = this.members.find(
           (m) => m.email.toLowerCase() === id || m.userId.toLowerCase() === id,
         );
         return match?.displayName ?? undefined;
       },
-      onToggleChecklist: this.opts.isReadOnly()
+      onToggleChecklist: this.opts.isReadOnly() || this.pendingImages > 0
         ? undefined
         : (lineIndex, checked) => {
             const next = toggleMarkdownChecklistLine(
@@ -381,6 +400,11 @@ export class TaskDescriptionSectionController {
     }
     this.ensureMembersLoaded();
     this.editingRich = true;
+    if (this.editor) {
+      this.syncLayout();
+      this.editor.focus();
+      return;
+    }
     this.loadingEditor = true;
     this.syncLayout();
     this.richHost.replaceChildren(
@@ -401,6 +425,7 @@ export class TaskDescriptionSectionController {
       this.richHost.replaceChildren();
       this.editor = mod.mountMarkdownEditor({
         container: this.richHost,
+        layout: "description",
         markdown: this.opts.textarea.value,
         readonly: false,
         locale: this.opts.getLocale(),
@@ -414,12 +439,25 @@ export class TaskDescriptionSectionController {
           this.opts.onNotice?.(this.opts.t("md.blockedImageUrl"));
         },
         uploadImage: async (file) => {
+          this.pendingImages++;
+          this.mdBtn.disabled = true;
           const res = await (this.opts.uploadAttachment ?? uploadAttachment)({
             workspaceId: this.opts.getWorkspaceId(),
             ownerType: "task",
             ownerId: this.opts.getTaskId(),
             file,
             idempotencyKey: idempotencyKey(),
+          }).finally(() => {
+            // Nobita applies the result after this callback resolves.
+            setTimeout(() => {
+              if (mountGen !== this.editorMountGen || this.opts.isDestroyed()) return;
+              if (--this.pendingImages > 0) return;
+              this.mdBtn.disabled = false;
+              if (!this.editingRich) {
+                this.destroyEditor();
+                this.renderPreview();
+              }
+            }, 0);
           });
           if (!res.ok) {
             this.opts.onError?.(this.opts.t("md.uploadError"));
@@ -431,7 +469,7 @@ export class TaskDescriptionSectionController {
           };
         },
         onChange: (nextMarkdown) => {
-          if (this.opts.isDestroyed() || this.opts.isReadOnly()) return;
+          if (mountGen !== this.editorMountGen || this.opts.isDestroyed() || this.opts.isReadOnly()) return;
           if (this.opts.textarea.value !== nextMarkdown) {
             this.opts.textarea.value = nextMarkdown;
             this.syncEmptyAttr();
@@ -463,6 +501,8 @@ export class TaskDescriptionSectionController {
 
   private destroyEditor(): void {
     this.editorMountGen += 1;
+    this.pendingImages = 0;
+    this.mdBtn.disabled = false;
     this.loadingEditor = false;
     this.composingTarget = null;
     this.editor?.destroy();
@@ -472,8 +512,8 @@ export class TaskDescriptionSectionController {
 
   isEditing(): boolean {
     const composing =
-      this.composingTarget instanceof Node && this.composingTarget.isConnected;
-    if (this.editingRich || this.loadingEditor || composing) {
+      this.composingTarget !== null && this.composingTarget instanceof Node && this.composingTarget.isConnected;
+    if (this.editingRich || this.loadingEditor || this.pendingImages || composing) {
       return true;
     }
     if (
@@ -510,6 +550,7 @@ export class TaskDescriptionSectionController {
   }
 
   destroy(): void {
+    this.element.ownerDocument.removeEventListener("click", this.onOutsideClick, true);
     this.destroyEditor();
     this.mentionPopover?.destroy();
     this.mentionPopover = null;

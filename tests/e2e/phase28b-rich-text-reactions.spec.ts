@@ -80,9 +80,8 @@ test("Phase 28 PR-B: rich Markdown descriptions, Nobita-lite editor, XSS escapin
     const firstCheck = preview.locator('input[data-md-checklist-line="4"]');
     await expect(firstCheck).not.toBeChecked();
     await firstCheck.check();
-    await expect(pane.locator("[data-task-pane-dirty-indicator]")).toBeVisible();
-    await pane.locator("[data-task-pane-save]").click();
-    await expect(pane.locator("[data-task-pane-banners]")).toContainText("saved");
+    await expect(pane.locator("[data-task-pane-dirty-indicator]")).toBeHidden();
+    await expect(pane.locator('[data-task-pane-dirty-bar][data-dirty="false"]')).toBeAttached();
 
     // Activate Nobita-lite rich editor (lazy load, zero CSP violations)
     await preview.click();
@@ -116,6 +115,7 @@ test("Phase 28 PR-B: rich Markdown descriptions, Nobita-lite editor, XSS escapin
     );
 
     // 3. Comment composer toolbar + Preview toggle (collapse resets preview cleanly without bricking)
+    await pane.locator("[data-comment-mode=markdown]").click();
     const composer = pane.locator("timeline-kit textarea");
     await composer.click();
     const composerToolbar = pane.locator("[data-composer-md-toolbar]");

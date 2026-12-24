@@ -135,8 +135,7 @@ test("Stage 5A PR 33: milestones, progress tracking, filter, sort, Board, Timeli
   await adminPage.fill("[data-task-pane-due]", today);
   await adminPage.locator("[data-pane-group=fields] > summary").click();
   await adminPage.fill("[data-task-pane-progress]", "100");
-  await expect(adminPage.locator('[data-task-pane-dirty-bar][data-dirty="true"]')).toBeVisible();
-  await adminPage.click("[data-task-pane-save]");
+  await expect(adminPage.locator("[data-task-pane-dirty-bar]")).toBeHidden();
   await expect(adminPage.locator('[data-task-pane-dirty-bar][data-dirty="false"]')).toBeAttached();
   await expect(adminPage.locator("[data-task-pane-save]")).toBeHidden();
   await adminPage.click("[data-task-pane-close]");

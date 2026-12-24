@@ -125,6 +125,7 @@ test.describe("Stage 5C PR 47 Deferred UI Completion (Real Browser)", () => {
     await adminPage.locator("aside[data-task-pane]").waitFor();
 
     const timeline = adminPage.locator("aside[data-task-pane] timeline-kit");
+    await timeline.locator("[data-comment-mode=markdown]").click();
     const composer = timeline.locator("[part~='composer'] textarea");
     await expect(composer).toBeVisible({ timeout: 10_000 });
 

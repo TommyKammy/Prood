@@ -18,7 +18,6 @@ interface LeaveDialogOptions {
   canKeepComment: boolean;
   hasComment: boolean;
   hasOtherChanges: boolean;
-  previousDraft?: boolean;
   discardComment(): void;
   save(): Promise<boolean>;
   keepComment(): void;
@@ -62,7 +61,7 @@ function openTaskPaneLeaveDialog(options: LeaveDialogOptions): {
   const discardButton = el("button", {
     type: "button", cls: "prood-btn-danger",
     attrs: { "data-task-pane-leave-discard": true },
-    text: t(options.previousDraft && !signOut ? "taskPane.quick.discardHistory" : labels.discard),
+    text: t(labels.discard),
     on: { click: () => { options.discardComment(); finish(true); } },
   });
   const keepButton = labels.keep && options.canKeepComment && !options.hasOtherChanges ? el("button", {
@@ -109,7 +108,6 @@ function openTaskPaneLeaveDialog(options: LeaveDialogOptions): {
       text: t(signOut ? "taskPane.leave.signOutDrafts" : options.canKeepComment && options.canSave
         ? "taskPane.leave.saveWithComment"
         : options.hasComment ? "taskPane.leave.comment" : "taskPane.leave.description") }),
-    options.previousDraft ? el("p", { text: t("taskPane.quick.historyWarning") }) : null,
     status,
     el("div", { cls: "prood-task-pane-leave-actions" }, continueButton, keepButton, saveButton, discardButton),
   );
@@ -221,10 +219,10 @@ export class TaskPaneLeaveGuard {
     return true;
   }
 
-  confirm(destination: TaskPaneLeaveDestination, previousDraft = false): Promise<boolean> | null {
+  confirm(destination: TaskPaneLeaveDestination, sessionDrafts = false): Promise<boolean> | null {
     const options = this.options;
     if (!this.canChangeView()) return Promise.resolve(false);
-    if (!previousDraft && !this.hasUnsavedChanges()) return null;
+    if (!sessionDrafts && !this.hasUnsavedChanges()) return null;
 
     const saveableChanges = this.saveable.some((section) => section.hasUnsavedChanges());
     const explicitActions = options.explicitActions.some((section) => section.hasUnsavedChanges()) ||
@@ -237,11 +235,10 @@ export class TaskPaneLeaveGuard {
       t: options.t,
       pane: options.pane,
       destination,
-      previousDraft,
       discardComment: () => { if (destination !== "signout") options.discardComment?.(); },
-      canSave: !previousDraft && options.canWrite() && options.canSave() &&
+      canSave: options.canWrite() && options.canSave() &&
         saveableChanges && !explicitActions && (!hasComment || canKeepComment),
-      canKeepComment: !previousDraft && canKeepComment,
+      canKeepComment,
       hasComment,
       hasOtherChanges: saveableChanges || explicitActions,
       save: () => this.saveChanges(),

@@ -148,6 +148,7 @@ test("comment navigation retries a network failure and clears revoked content un
     const timeline = page.locator("aside[data-task-pane] timeline-kit");
     const comments = timeline.locator("[part~=comment]");
     await expect(comments).toContainText("Latest private comment");
+    await timeline.locator("[data-comment-mode=markdown]").click();
     const input = timeline.locator("textarea");
     await input.fill("Unsent draft");
     const navigate = () => timeline.evaluate(async (el, entryId) => {
@@ -185,6 +186,7 @@ test("recent activity opens the nearest window, preserves the draft and restores
     });
     await open(page, ADMIN_EMAIL, ADMIN_PASSWORD);
     const timeline = page.locator("aside[data-task-pane] timeline-kit");
+    await timeline.locator("[data-comment-mode=markdown]").click();
     const input = timeline.locator("textarea");
     const comments = timeline.locator("[part~=comment]");
     await expect(comments.first()).toContainText("History #64");
@@ -237,6 +239,7 @@ for (const navigation of [false, true]) {
       await page.setViewportSize({ width: 390, height: 844 });
       await open(page, ADMIN_EMAIL, ADMIN_PASSWORD);
       const timeline = page.locator("aside[data-task-pane] timeline-kit");
+      await timeline.locator("[data-comment-mode=markdown]").click();
       const input = timeline.locator("textarea");
       const draft = "確認 @" + MEMBER_EMAIL + " 追記";
       await input.fill(draft);
@@ -321,6 +324,7 @@ test("a summary for a different viewer clears the previous timeline and draft", 
     await open(page, ADMIN_EMAIL, ADMIN_PASSWORD);
     const timeline = page.locator("aside[data-task-pane] timeline-kit");
     await expect(timeline.locator("[part~=comment]")).toContainText("Previous viewer only");
+    await timeline.locator("[data-comment-mode=markdown]").click();
     await timeline.locator("textarea").fill("Private unsent text");
     const recent = page.locator("[data-timeline-recent]");
     const panel = page.locator("[data-timeline-summary]");
@@ -450,6 +454,7 @@ for (const stopSummary of [false, true]) {
         await expect(timeline.locator("[part~=comment]").first()).toContainText("First");
       };
       await expect(timeline.locator("[part~=comment]").first()).toContainText("Last");
+      await timeline.locator("[data-comment-mode=markdown]").click();
       await timeline.locator("textarea").fill("編集中");
       await jump();
       if (stopSummary) {
@@ -490,6 +495,7 @@ test("leaving the resume button while its module loads does not reopen history",
     await open(page, ADMIN_EMAIL, ADMIN_PASSWORD);
     const tools = page.locator("[data-timeline-bookmark]");
     const resume = tools.getByRole("button", { name: resumeName });
+    await page.locator("[data-comment-mode=markdown]").click();
     const draft = page.locator("aside[data-task-pane] timeline-kit textarea");
     const reads: string[] = [];
     page.on("request", r => { if (r.url().includes("/timeline/bookmark")) reads.push(r.method()); });
@@ -565,6 +571,7 @@ test("personal bookmark on another author's comment survives reload, respects a 
     expect(reads.slice(-2)).toEqual(["GET", "PUT"]);
     await page.reload();
     await expect(first).toContainText("Entry 64");
+    await timeline.locator("[data-comment-mode=markdown]").click();
     await timeline.locator("textarea").fill("Keep this draft");
     reads.length = 0;
     await resume.press("Enter");
@@ -644,6 +651,7 @@ test("bookmark rejects a changed access version and clears the host and draft", 
     const { open, post } = await setup(server);
     await post("Unshared");
     await open(page, ADMIN_EMAIL, ADMIN_PASSWORD);
+    await page.locator("[data-comment-mode=markdown]").click();
     await page.locator("timeline-kit textarea").fill("Private");
     await page.route("**/timeline/bookmark?*", async route => {
       const response = await route.fetch();
@@ -689,6 +697,7 @@ test("stopping bookmark support leaves draft, navigation and posting available",
     const { post, open } = await setup(server);
     await post("Visible");
     await open(page, ADMIN_EMAIL, ADMIN_PASSWORD);
+    await page.locator("[data-comment-mode=markdown]").click();
     const input = page.locator("timeline-kit textarea");
     await input.fill("Still here");
     await page.route("**/timeline/bookmark?*", r => r.fulfill({ status: 501, json: { code: "UNSUPPORTED" } }));
@@ -794,6 +803,7 @@ for (const navigation of [false, true]) {
       const recent = page.locator("[data-timeline-recent]");
       await recent.click();
       const bucket = page.getByRole("button", { name: /^(Comments|コメント) 55$/ });
+      await timeline.locator("[data-comment-mode=markdown]").click();
       const draft = timeline.locator("textarea");
       await draft.fill("復帰後も編集中");
       await draft.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(3, 6));
@@ -853,6 +863,7 @@ for (const navigation of [false, true]) {
       await open(page, ADMIN_EMAIL, ADMIN_PASSWORD);
       const pane = page.locator("aside[data-task-pane]");
       const timeline = pane.locator("timeline-kit");
+      await timeline.locator("[data-comment-mode=markdown]").click();
       const field = timeline.locator("textarea");
       await pane.locator("[data-timeline-recent]").click();
       const bucket = pane.getByRole("button", { name: /^(Comments|コメント) 55$/ });

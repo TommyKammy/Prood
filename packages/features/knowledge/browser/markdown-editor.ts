@@ -22,6 +22,7 @@ import {
 
 export interface MountMarkdownEditorOptions {
   container: HTMLElement;
+  layout?: "description" | "comment";
   markdown: string;
   readonly?: boolean;
   locale?: LocaleCode;
@@ -48,7 +49,7 @@ export interface MarkdownEditorHandle {
 
 const hiddenTitleRoots = new WeakSet<ShadowRoot>();
 
-function ensureHideTitleStylesheet(root: ShadowRoot): void {
+function ensureHideTitleStylesheet(root: ShadowRoot, layout: MountMarkdownEditorOptions["layout"]): void {
   if (
     hiddenTitleRoots.has(root) ||
     typeof CSSStyleSheet === "undefined" ||
@@ -71,6 +72,16 @@ function ensureHideTitleStylesheet(root: ShadowRoot): void {
       padding: 0.45rem 0.65rem !important;
       min-height: 5.5rem;
     }
+    ${layout === "description" ? `
+      :host { --nb-tail-min-height: 12px; }
+      .nb-page { padding-inline-start: 56px !important; }
+      .nb-gutter { left: -52px; opacity: 1; }
+    ` : layout === "comment" ? `
+      :host { --nb-min-height: 2rem; --nb-tail-min-height: 8px; }
+      .nb-root { font-size: 14px; }
+      .nb-page { padding: .3rem .55rem !important; min-height: 2rem; }
+      .nb-gutter { display: none; }
+    ` : ""}
     .nb-menu-item[hidden] {
       display: none !important;
     }
@@ -436,7 +447,14 @@ export function mountMarkdownEditor(
     }
   };
   if (root) {
-    ensureHideTitleStylesheet(root);
+    ensureHideTitleStylesheet(root, options.layout);
+    if (options.layout && options.placeholder) {
+      const body = root.querySelector<HTMLElement>(".nb-body");
+      if (body) {
+        body.setAttribute("aria-label", options.placeholder);
+        body.tabIndex = 0;
+      }
+    }
     hideDatabaseMenuItems(root);
     if (typeof MutationObserver !== "undefined") {
       menuObserver = new MutationObserver(() => {
