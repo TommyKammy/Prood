@@ -88,15 +88,21 @@ test("pane commits completion directly, protects drafts on failure and handles d
     await open(task.id);
     await pane.click();
     await expect(pane).toHaveAttribute("aria-pressed", "true");
-    expect((await getTask(server, jar, task.id)).task!.completedAt).not.toBeNull();
-    await title.fill("Edited before reopening");
-    await expect(pane).toHaveText("Save changes and reopen");
+    const completed = (await getTask(server, jar, task.id)).task!;
+    expect(completed.completedAt).not.toBeNull();
+    // A title edit can autosave before the user clicks the completion toggle.
     await page.route("**/tasks/" + task.id, route => route.request().method() === "PATCH"
       ? route.fulfill({ status: 500, json: { code: "INTERNAL", messageKey: "error.generic" } }) : route.continue());
+    await title.fill("Edited before reopening");
+    await expect(pane).toHaveText("Completed");
+    await expect(pane).toHaveAccessibleName("Mark incomplete");
     await pane.click();
     await expect(page.locator("[data-completion-action]")).toHaveText("Retry");
     await expect(title).toHaveValue("Edited before reopening");
     await expect(pane).toHaveAttribute("aria-pressed", "true");
+    expect((await getTask(server, jar, task.id)).task).toMatchObject({
+      title: completed.title, completedAt: completed.completedAt, version: completed.version,
+    });
     await page.unroute("**/tasks/" + task.id);
     await page.click("[data-completion-action]");
     await expect(pane).toHaveAttribute("aria-pressed", "false");
