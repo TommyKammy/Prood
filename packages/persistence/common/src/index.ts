@@ -2,6 +2,7 @@ import type { DatabaseHealthPort } from "@prood/application";
 import type { DbDriverKind } from "@prood/contracts";
 
 export * from "./backup-crypto.js";
+export * from "./completion-preflight.js";
 export * from "./errors.js";
 export * from "./migrations.js";
 export { timelineIndexMigration } from "./timeline-index.js";

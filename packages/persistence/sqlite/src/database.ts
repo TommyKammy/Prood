@@ -4,6 +4,7 @@ import { Kysely, SqliteDialect, sql } from "kysely";
 import type { TransactionRepositories, UnitOfWork } from "@prood/application";
 import {
   assertSafeMigrationDefinition,
+  readCompletionPreflight,
   createGuardedMigrationDb,
   createKyselyRepositories,
   executeWithTransientRetry,
@@ -25,6 +26,17 @@ export interface SqliteDatabaseOptions {
   maxRetryAttempts?: number;
   retryBaseDelayMs?: number;
   migrations?: readonly MigrationDefinition[];
+}
+
+// The usual SQLite factory changes journal mode and may create a missing file.
+export async function readSqliteCompletionPreflight(filePath: string, details: boolean) {
+  const database = new Database(filePath, { readonly: true, fileMustExist: true });
+  const kysely = new Kysely<ProodDatabase>({ dialect: new SqliteDialect({ database }) });
+  try {
+    return await readCompletionPreflight({ driver: "sqlite", kysely }, details);
+  } finally {
+    await kysely.destroy();
+  }
 }
 
 function assertValidNonNegativeNumber(name: string, value: number): number {

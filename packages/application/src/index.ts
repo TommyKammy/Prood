@@ -24,6 +24,7 @@ export * from "./work/workflow-approval-use-cases.js";
 export * from "./draflow-adapter.js";
 export * from "./draflow-decisions.js";
 export {
+  MAX_PARENT_HOPS as MAX_TASK_PROJECT_HOPS,
   evaluateProjectAuthzInTx,
   hydrateTasksCustomFieldsInTx,
   resolveActorProjectRole,
