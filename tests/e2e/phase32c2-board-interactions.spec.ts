@@ -286,6 +286,8 @@ test("quick add drafts are local to a board tab and survive a delayed save of th
 
 test("reorder uses the dragged occurrence and its own row neighbors for multi-select rows", async ({ page }) => {
   const server = await startE2EServer();
+  let release!: () => void;
+  const ready = new Promise<void>(resolve => { release = resolve; });
   try {
     const { url, jar, root, project, done, column, createView } = await setupBoard(server, page);
     const tags = (await api<CustomFieldDefinitionResponse>(server.baseURL, root + "/custom-fields", {
@@ -299,21 +301,50 @@ test("reorder uses the dragged occurrence and its own row neighbors for multi-se
     const second = await add("Only blue", [blue!]);
     const both = await add("Shared", [red!, blue!]);
     const tab = await createView({ groupBy: "status", subGroupBy: "custom_field", subGroupByFieldId: tags.id });
+    // A late SSE cursor refreshes the workspace after the board becomes interactive.
+    await page.route("**/workspaces/*/events*", async route => {
+      await ready;
+      await route.continue();
+    });
     await page.goto(url + "&viewTab=" + tab.id);
     const row = (id: string) => column(done.id).locator('[data-board-subgroup$=":cf:' + id + '"]');
     const requests: unknown[] = [];
     page.on("request", req => { if (req.url().endsWith("/reorder")) requests.push(req.postDataJSON()); });
     const blueCards = row(blue!).locator("[data-board-card]");
     await expect(blueCards.first()).toHaveAttribute("data-board-card", second.id);
-    await card(row(blue!), both.id).dragTo(card(row(red!), first.id));
-    const saved = page.waitForResponse(r => r.url().endsWith("/reorder"));
-    await card(row(blue!), both.id).dragTo(card(row(blue!), second.id), { targetPosition: { x: 10, y: 5 } });
-    expect((await saved).ok()).toBe(true);
+    const shared = card(row(blue!), both.id);
+    await shared.dragTo(card(row(red!), first.id));
+    await expect(shared).not.toHaveClass(/is-dragging/);
+    expect(requests).toHaveLength(0);
+
+    // Refresh with the mouse held down, before the card reaches the destination.
+    await shared.hover();
+    await page.mouse.down();
+    const source = (await shared.boundingBox())!;
+    await page.mouse.move(source.x + 20, source.y + 20, { steps: 4 });
+    await expect(shared).toHaveClass(/is-dragging/);
+    const refresh = page.waitForResponse("**" + root + "/tasks*", { timeout: 15_000 });
+    release();
+    await (await refresh).finished();
+    const target = (await card(row(blue!), second.id).boundingBox())!;
+    await page.mouse.move(target.x + 10, target.y + 5, { steps: 8 });
+    await expect(shared).toHaveClass(/is-dragging/);
+    const [saved] = await Promise.all([
+      page.waitForResponse("**/tasks/" + both.id + "/reorder", { timeout: 15_000 }),
+      page.mouse.up(),
+    ]);
+    expect(saved.ok()).toBe(true);
     expect(requests).toEqual([expect.objectContaining({ beforeTaskId: null, afterTaskId: second.id })]);
+    await expect(blueCards.first()).toHaveAttribute("data-board-card", both.id);
     await page.reload();
     await expect(blueCards.first()).toHaveAttribute("data-board-card", both.id);
     await expect(card(row(red!), both.id)).toBeVisible();
-  } finally { await page.close(); await server.close(); }
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+    await page.close();
+    await server.close();
+  }
 });
 
 test("a conflicted filtered move refreshes the board with the active filter", async ({ page }) => {

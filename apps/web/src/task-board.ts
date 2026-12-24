@@ -1188,6 +1188,11 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       opts.onSelectTask(task.id);
     });
     if (draggableCard(task)) {
+      // A late workspace refresh can detach the source even before dragstart.
+      // Keep the same board through the native drop or cancellation.
+      cardEl.addEventListener("mousedown", event => {
+        if (event.button === 0 && cardEl.draggable && boardEl) holdRender(boardEl, "drag");
+      });
       cardEl.addEventListener("dragstart", (event) => {
         if (boardState.busy || opts.hasUnsavedTask?.(task.id)) {
           event.preventDefault();
@@ -1196,6 +1201,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
         }
         const key = cardEl.closest<HTMLElement>("[data-board-column]")?.dataset.boardColumn;
         if (!key) return event.preventDefault();
+        if (boardEl) holdRender(boardEl, "drag");
         drag = { task, key, row: cardEl.closest("[data-board-subgroup]"), tasks: columnTasks };
         event.dataTransfer?.setData("text/plain", task.id);
         if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
