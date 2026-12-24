@@ -1,3 +1,4 @@
+import { isTaskCompleted, getDueBucketDateBounds, isValidIsoDate } from "@prood/domain";
 import type {
   CustomFieldDefinitionDto,
   ProjectDto,
@@ -178,17 +179,6 @@ function classifyDueBucket(
   return "later";
 }
 
-function addIsoDays(iso: string, days: number): string {
-  const [y, m, d] = iso.split("-").map(Number);
-  const dt = new Date(Date.UTC(y!, m! - 1, d!));
-  dt.setUTCDate(dt.getUTCDate() + days);
-  return dt.toISOString().slice(0, 10);
-}
-
-/**
- * Groups tasks for List or Board display according to `layout.groupBy` and
- * `layout.sortBy`. Preserves manual `(sortOrder, id)` parity across views.
- */
 export function resolveWorkspaceTodayIso(timezone?: string | null): string {
   const now = new Date();
   if (timezone && timezone.trim() !== "") {
@@ -209,6 +199,7 @@ export function resolveWorkspaceTodayIso(timezone?: string | null): string {
   return now.toISOString().slice(0, 10);
 }
 
+/** Group list and board tasks while preserving manual order. */
 export function groupTasksForView(
   tasks: readonly TaskDto[],
   project: ProjectDto,
@@ -354,19 +345,6 @@ export function groupTasksForView(
     }
   }
 
-  if (layout.groupBy === "none") {
-    return [
-      {
-        key: "all",
-        sectionId: null,
-        statusId: null,
-        section: null,
-        label: project.name,
-        tasks: sorted,
-      },
-    ];
-  }
-
   if (layout.groupBy === "section") {
     const orderedSections = [...sections].sort((a, b) =>
       a.sortOrder !== b.sortOrder
@@ -441,67 +419,55 @@ export function groupTasksForView(
       : groups.filter((g) => g.tasks.length > 0);
   }
 
-  if (layout.groupBy === "assignee") {
-    const buckets = new Map<string, { label: string; tasks: TaskDto[] }>();
-    for (const task of sorted) {
-      const key = task.assigneeId ?? "unassigned";
-      const existing = buckets.get(key);
-      if (existing) {
-        existing.tasks.push(task);
-      } else {
-        buckets.set(key, {
-          label: task.assigneeId
-            ? (task.assigneeDisplayName ?? task.assigneeId)
-            : t("taskPane.unassigned"),
-          tasks: [task],
-        });
-      }
-    }
-    return [...buckets.entries()]
-      .sort(([ak, av], [bk, bv]) => {
-        if (ak === "unassigned") return 1;
-        if (bk === "unassigned") return -1;
-        return av.label.localeCompare(bv.label);
-      })
-      .map(([key, bucket]) => ({
-        key,
-        sectionId: null,
-        statusId: null,
-        section: null,
-        label: bucket.label,
-        tasks: bucket.tasks,
-      }));
-  }
+  // An unavailable custom field must never silently turn into due-date groups.
+  return groupDisplayItems(
+    sorted, layout.groupBy === "custom_field" ? "none" : layout.groupBy, project.name,
+    i18n, layout.showEmptyGroups, asOfDate && isValidIsoDate(asOfDate) ? asOfDate : resolveWorkspaceTodayIso(workspaceTimezone),
+    isTaskCompleted,
+  ).map(group => ({ ...group, sectionId: null, statusId: null, section: null }));
+}
 
-  // groupBy === "due"
-  const todayIso =
-    asOfDate && /^\d{4}-\d{2}-\d{2}$/.test(asOfDate)
-      ? asOfDate
-      : resolveWorkspaceTodayIso(workspaceTimezone);
-  const weekEndIso = addIsoDays(todayIso, 7);
-  const bucketOrder: Array<{
-    key: "overdue" | "today" | "next_7_days" | "later" | "none";
-    label: string;
-  }> = [
-    { key: "overdue", label: t("filter.due.overdue") },
-    { key: "today", label: t("filter.due.today") },
-    { key: "next_7_days", label: t("filter.due.next_7_days") },
-    { key: "later", label: t("filter.due.later") },
-    { key: "none", label: t("filter.due.none") },
-  ];
-  const groups = bucketOrder.map((b) => ({
-    key: b.key,
-    sectionId: null,
-    statusId: null,
-    section: null,
-    label: b.label,
-    tasks: sorted.filter(
-      (task) => classifyDueBucket(task.dueOn, todayIso, weekEndIso) === b.key,
-    ),
-  }));
-  return layout.showEmptyGroups
-    ? groups
-    : groups.filter((g) => g.tasks.length > 0);
+export type DisplayAxis = "assignee" | "due" | "completion" | "none";
+
+// Linked cards expose only shared metadata. Bucket them together with native
+// cards so a linked-only column survives the hide-empty filter.
+export function groupDisplayItems<T extends Pick<TaskDto, "assigneeId" | "assigneeDisplayName" | "dueOn">>(
+  items: readonly T[], axis: DisplayAxis, name: string, { t }: I18nInstance,
+  showEmpty: boolean, today: string, completed: (task: T) => boolean,
+): Array<{ key: string; label: string; tasks: T[] }> {
+  if (axis === "none") return [{ key: "all", label: name, tasks: [...items] }];
+  const groups = new Map<string, { key: string; label: string; tasks: T[] }>();
+  function bucket(key: string, label: string) {
+    let entry = groups.get(key);
+    if (!entry) {
+      entry = { key, label, tasks: [] };
+      groups.set(key, entry);
+    }
+    return entry;
+  }
+  if (axis === "assignee") {
+    for (const item of items) {
+      bucket(item.assigneeId ?? "unassigned", item.assigneeId
+        ? item.assigneeDisplayName || item.assigneeId : t("taskPane.unassigned")).tasks.push(item);
+    }
+    return [...groups.values()].sort((a, b) => {
+      if (a.key === "unassigned") return 1;
+      if (b.key === "unassigned") return -1;
+      return a.label.localeCompare(b.label) || a.key.localeCompare(b.key);
+    });
+  }
+  if (axis === "completion") {
+    const open = bucket("incomplete", t("filter.completionIncomplete"));
+    const done = bucket("completed", t("filter.completionCompleted"));
+    for (const item of items) (completed(item) ? done : open).tasks.push(item);
+  } else {
+    for (const key of ["overdue", "today", "next_7_days", "later", "none"] as const) {
+      bucket(key, t(`filter.due.${key}`));
+    }
+    const { next7DaysEnd: end } = getDueBucketDateBounds(today);
+    for (const item of items) groups.get(classifyDueBucket(item.dueOn, today, end))!.tasks.push(item);
+  }
+  return [...groups.values()].filter(group => showEmpty || group.tasks.length > 0);
 }
 
 /**

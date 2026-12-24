@@ -227,6 +227,14 @@ describe("Stage 4.5 PR 31: task-view-model", () => {
       ["next_7_days", 1],
     ]);
 
+    // An open Done task and a completed To Do task belong in opposite columns.
+    expect(
+      groupTasksForView(
+        [{ ...t1, completedAt: "2026-12-07T00:00:00.000Z" }, t2],
+        project, sections, normalizeViewLayout({ groupBy: "completion" }), i18n,
+      ).map(group => [group.key, group.tasks.map(task => task.id)]),
+    ).toEqual([["incomplete", [t2.id]], ["completed", [t1.id]]]);
+
     expect(
       groupTasksForView([t1, t2], project, sections, normalizeViewLayout({ groupBy: "none" }), i18n)
         .map((g) => g.tasks.length),

@@ -92,6 +92,7 @@ export class ViewTabsController {
   viewTabsLoading = false;
   activeCustomViewTabId: ProjectViewTabId | null = null;
   viewTabFormOpen = false;
+  private savingBoardView = false;
   viewTabNameDraft = "";
   viewTabKindDraft: ProjectViewKind = "list";
   viewTabIconDraft = "";
@@ -112,6 +113,12 @@ export class ViewTabsController {
     ProjectViewTabId,
     ProjectViewLayoutDto
   >();
+  private readonly conflictedLayouts = new Set<ProjectViewTabId>();
+
+  get layoutLocked(): boolean {
+    return !!this.activeCustomViewTabId && this.conflictedLayouts.has(this.activeCustomViewTabId);
+  }
+
   private inFlightLayoutSave: {
     tabId: ProjectViewTabId;
     layout: ProjectViewLayoutDto;
@@ -131,13 +138,21 @@ export class ViewTabsController {
   clearPendingLayoutSaveState(): void {
     this.layoutSaveLoopId = 0;
     this.pendingLayoutSaves.clear();
+    this.conflictedLayouts.clear();
     this.inFlightLayoutSave = null;
   }
 
-  clearDraftsOnAuthorityChange(): void {
+  private resetCreateForm(): void {
     this.viewTabFormOpen = false;
+    this.savingBoardView = false;
     this.viewTabNameDraft = "";
     this.viewTabIconDraft = "";
+    this.viewTabMakeDefault = false;
+    this.viewTabSaveFilters = true;
+  }
+
+  clearDraftsOnAuthorityChange(): void {
+    this.resetCreateForm();
     this.renamingViewTabId = null;
     this.renameViewTabDraft = "";
     this.renameViewTabIconDraft = "";
@@ -160,10 +175,7 @@ export class ViewTabsController {
     this.tabNotice = "";
     this.viewTabsLoadedFor = null;
     this.viewTabsError = "";
-    this.viewTabFormOpen = false;
-    this.viewTabNameDraft = "";
-    this.viewTabIconDraft = "";
-    this.viewTabMakeDefault = false;
+    this.resetCreateForm();
     this.renamingViewTabId = null;
     this.renameViewTabDraft = "";
     this.renameViewTabIconDraft = "";
@@ -191,6 +203,10 @@ export class ViewTabsController {
 
   renderViewTabs(project: ProjectDto): HTMLElement {
     const d = this.deps;
+    // The board save action belongs to the built-in board that opened it.
+    if (this.savingBoardView && (d.getActiveView() !== "board" || this.activeCustomViewTabId)) {
+      this.resetCreateForm();
+    }
     const committed =
       this.viewTabsLoadedFor === project.id ? this.tabSettings : undefined;
     const pending = this.pendingTabs?.latest;
@@ -249,7 +265,12 @@ export class ViewTabsController {
       onSelectBuiltin: (kind) => this.selectBuiltinView(kind),
       onSelectTab: (tab) => this.selectCustomViewTab(tab),
       onToggleForm: () => {
-        this.viewTabFormOpen = !this.viewTabFormOpen;
+        if (this.viewTabFormOpen) {
+          this.resetCreateForm();
+        } else {
+          this.viewTabFormOpen = true;
+          this.viewTabKindDraft = d.getActiveView() === "board" ? "board" : "list";
+        }
         this.viewTabsError = "";
         d.render();
       },
@@ -270,9 +291,7 @@ export class ViewTabsController {
       },
       onSubmit: () => void this.submitCreateViewTab(),
       onCancelForm: () => {
-        this.viewTabFormOpen = false;
-        this.viewTabNameDraft = "";
-        this.viewTabIconDraft = "";
+        this.resetCreateForm();
         this.viewTabsError = "";
         d.render();
       },
@@ -421,6 +440,18 @@ export class ViewTabsController {
     if (projectId) void d.loadProjectData(projectId);
   }
 
+  openBoardSave(layout: ProjectViewLayoutDto): void {
+    const d = this.deps;
+    if (this.viewTabSubmitting || this.activeCustomViewTabId || d.getActiveView() !== "board") return;
+    this.activeViewLayout = layout;
+    this.viewTabKindDraft = "board";
+    this.viewTabFormOpen = true;
+    this.savingBoardView = true;
+    this.viewTabsError = "";
+    d.render();
+    queueMicrotask(() => d.getHostElement().querySelector<HTMLInputElement>("[data-view-tab-name-input]")?.focus());
+  }
+
   async submitCreateViewTab(): Promise<void> {
     const d = this.deps;
     const workspaceId = d.getActiveWorkspaceId();
@@ -448,8 +479,8 @@ export class ViewTabsController {
       ...(this.viewTabSaveFilters && viewKindSupportsFilters(this.viewTabKindDraft)
         ? { filters: taskFiltersToViewTabFilters(d.getTaskFilters()) }
         : {}),
-      ...((this.viewTabKindDraft === "list" ||
-        this.viewTabKindDraft === "board") &&
+      ...((this.viewTabKindDraft === "list" || this.viewTabKindDraft === "board") &&
+      this.viewTabKindDraft === d.getActiveView() &&
       Object.keys(this.activeViewLayout).length > 0
         ? { layout: this.activeViewLayout }
         : {}),
@@ -469,10 +500,8 @@ export class ViewTabsController {
       d.render();
       return;
     }
-    this.viewTabFormOpen = false;
-    this.viewTabNameDraft = "";
-    this.viewTabIconDraft = "";
-    this.viewTabMakeDefault = false;
+    const selectBoard = this.savingBoardView && res.data.tab.viewKind === "board";
+    this.resetCreateForm();
     // A new tab inherits the creator's private presentation only in this browser.
     const userId = d.getActiveUserId();
     if (copyFrom && userId) {
@@ -483,6 +512,18 @@ export class ViewTabsController {
       } catch {
         this.viewTabsError = d.getI18n().t("cf.storage");
       }
+    }
+    if (selectBoard && d.getActiveView() === "board" && !this.activeCustomViewTabId) {
+      // A realtime refresh may supersede the list request or still predate creation.
+      // Select the confirmed tab immediately, invalidating older list responses.
+      d.guard.bumpOp("viewTabsLoad");
+      this.viewTabsLoading = false;
+      const created = res.data.tab;
+      this.viewTabs = sortViewTabs([
+        ...this.viewTabs.filter(tab => tab.id !== created.id),
+        created,
+      ]);
+      this.selectCustomViewTab(created);
     }
     await d.reloadViewTabs(true);
   }
@@ -760,6 +801,7 @@ export class ViewTabsController {
     }
     if (this.activeCustomViewTabId === tab.id) {
       this.activeCustomViewTabId = null;
+      this.activeViewLayout = {};
       d.setActiveView("list");
       d.syncUrlState();
     }
@@ -780,6 +822,7 @@ export class ViewTabsController {
       this.retryTabs = false;
       this.tabSettings = res.data.settings;
       this.viewTabs = sortViewTabs(res.data.tabs);
+      this.conflictedLayouts.clear();
       this.viewTabsError = "";
       if (this.activeCustomViewTabId) {
         const matchedTab = this.viewTabs.find(
@@ -787,6 +830,7 @@ export class ViewTabsController {
         );
         if (!matchedTab) {
           this.activeCustomViewTabId = null;
+          this.activeViewLayout = {};
           d.syncUrlState();
           if (useFilter && d.getActiveView() === "board") {
             shouldReload = true;
@@ -866,6 +910,7 @@ export class ViewTabsController {
     share?: ColumnSave,
   ): Promise<void> {
     const d = this.deps;
+    if (this.layoutLocked) return;
     this.activeViewLayout = { ...nextLayout };
     d.render();
     const workspaceId = d.getActiveWorkspaceId();
@@ -958,6 +1003,12 @@ export class ViewTabsController {
           invalidatedInFlightTabsLoad = false;
           this.inFlightLayoutSave = null;
           this.pendingLayoutSaves.delete(nextTabId);
+          // A second edit based on the stale snapshot must not be submitted
+          // with the revision number from the pending conflict refresh.
+          if (tab.viewKind === "board") {
+            this.conflictedLayouts.add(nextTabId);
+            d.render();
+          }
           await d.reloadViewTabs(true);
           if (
             this.layoutSaveLoopId === myLoopId &&

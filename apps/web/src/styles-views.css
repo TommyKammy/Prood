@@ -6832,6 +6832,16 @@ dialog.prood-invite-dialog::backdrop {
   margin-block: 0.35rem 0.5rem;
 }
 
+.prood-board-toolbar .prood-toolbar-item {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+.prood-board-toolbar [data-board-group-by] {
+  min-inline-size: 0;
+  max-inline-size: min(18rem, 55vw);
+  text-overflow: ellipsis;
+}
+
 /* The workspace already frames the list. Keep the table's scroll container. */
 .prood-panel.prood-list-panel {
   border: 0;

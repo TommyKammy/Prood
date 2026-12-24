@@ -201,8 +201,11 @@ test("UX-179 & UX-180: Board card fields toggle and custom field grouping", asyn
   await page.getByTestId("board-card-fields-panel").locator('input[type="checkbox"]').first().check();
   await expect(page.getByTestId("board-card-cf-list").first()).toBeVisible();
 
-  await page.locator("[data-board-group-by]").selectOption("custom_field");
-  await expect(page.getByTestId("board-group-field-select")).toBeVisible();
+  const group = page.locator("[data-board-group-by]");
+  const field = await group.locator('optgroup option[value^="cf:"]').first().getAttribute("value");
+  expect(field).toBeTruthy();
+  await group.selectOption(field!);
+  await expect(group).toHaveValue(field!);
   await expect(page.locator('[data-board-column^="cf:"]').first()).toBeVisible();
 });
 

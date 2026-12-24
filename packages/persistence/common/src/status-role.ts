@@ -3,7 +3,7 @@ import { isValidEntityId, validateCustomFieldName, validateCustomFieldOptions,
   type CustomFieldOptionDefinition } from "@prood/domain";
 import { sql } from "kysely";
 import type { KyselyBackedDatabaseClient } from "./migrations.js";
-import { migrateStatusFilters } from "./status-fields.js";
+import { migrateStatusFilters, pinLegacyBoardLayouts } from "./status-fields.js";
 
 function object(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -33,6 +33,7 @@ export async function changeStatusRole(client: KyselyBackedDatabaseClient, plan:
         (active && active.version !== plan.expectedVersion)) throw new Error("Stale assignment");
     const stages = await db.selectFrom("project_statuses").selectAll().where("project_id","=",projectId).execute();
     if (active) {
+      await pinLegacyBoardLayouts(db, projectId, active.id, now, client.driver);
       const name = validateCustomFieldName(plan.releasedName ?? active.name);
       if (!name) throw new Error("Invalid released field name");
       await db.updateTable("custom_field_definitions").set({ status_role: 0, name,

@@ -808,6 +808,8 @@ export class ProjectViewsHost {
           hasUnsavedTask: (id) =>
             d.getActiveTaskId() === id && d.hasUnsavedTaskPane(),
           customFields: d.data.customFields,
+          fieldsUnavailable: d.data.fieldLoad === "failed",
+          layoutLocked: d.tabs.layoutLocked,
           filters: taskFilters,
           onFiltersChange: (filters) => d.setTaskFilters(filters),
           onResetFilters: () => d.setTaskFilters({ ...DEFAULT_TASK_FILTERS }),
@@ -821,7 +823,17 @@ export class ProjectViewsHost {
           unsectioned: d.data.unsectioned,
           sectionsLoadError: d.data.sectionsLoadError,
           layout: d.tabs.activeViewLayout,
-          onLayoutChange: (layout) => void d.handleViewLayoutChange(layout),
+          onLayoutChange: (layout) => {
+            if (d.getActiveProjectId() !== activeProject.id ||
+                viewKey !== (d.tabs.activeCustomViewTabId ?? d.getActiveView())) return;
+            void d.handleViewLayoutChange(layout);
+          },
+          onSaveAsView: !d.tabs.activeCustomViewTabId && !d.tabs.viewTabFormOpen
+            ? layout => {
+                if (d.getActiveProjectId() === activeProject.id && d.getActiveView() === "board" &&
+                    !d.tabs.activeCustomViewTabId) d.tabs.openBoardSave(layout);
+              }
+            : undefined,
           onVisibleTaskIdsChange: (ids) => {
             d.data.visibleTaskIds = ids;
           },
