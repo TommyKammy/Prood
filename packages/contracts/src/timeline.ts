@@ -15,6 +15,8 @@ export interface TaskDependencyDto {
   blockerTaskId: TaskPublicId;
   blockedTaskId: TaskPublicId;
   blockerTitle?: string;
+  blockerCompleted?: boolean;
+  blockedCompleted?: boolean;
   blockerIssueKey?: string | null;
   blockedTitle?: string;
   blockedIssueKey?: string | null;

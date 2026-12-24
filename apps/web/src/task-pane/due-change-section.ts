@@ -60,6 +60,11 @@ export class TaskPaneDueChangeSection {
     return this.dueChangeSubmitting || this.dueChangeWithdrawingId !== null || this.answeringRequestId !== null;
   }
 
+  hasPendingApproval(): boolean {
+    return this.dueChangeRequests.some(req => req.status === "pending") ||
+      this.changeSetApprovals.some(item => item.status === "pending");
+  }
+
   getActiveCount(): number {
     let dueCount = this.dueChangeRequests.filter(
       (req) => req.status === "pending" || req.status === "approved",

@@ -68,6 +68,8 @@ export class TaskPaneSubtasksSection {
     this.applyFromList(res.ok ? res.data.tasks : []);
   }
 
+  related() { return this.subtasks; }
+
   getCount(): number {
     return this.subtasks.length;
   }
@@ -98,7 +100,7 @@ export class TaskPaneSubtasksSection {
             type: "button",
             cls: "prood-task-pane-subtask",
             attrs: { "data-task-pane-subtask": subtask.id },
-            on: { click: () => this.host.opts.onOpenTask(subtask.id) },
+            on: { click: () => (this.host.opts.onOpenRelated ?? this.host.opts.onOpenTask)(subtask.id) },
           },
           completionMark(isTaskCompleted(subtask, this.host.getProject().statuses.find(s => s.id === subtask.statusId)?.category ?? null), this.host.t),
           subtask.issueKey

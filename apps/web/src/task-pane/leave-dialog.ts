@@ -12,6 +12,8 @@ interface LeaveDialogOptions {
   canKeepComment: boolean;
   hasComment: boolean;
   hasOtherChanges: boolean;
+  previousDraft?: boolean;
+  discardComment(): void;
   save(): Promise<boolean>;
   keepComment(): void;
   focusPane(): void;
@@ -54,8 +56,8 @@ function openTaskPaneLeaveDialog(options: LeaveDialogOptions): {
   const discardButton = el("button", {
     type: "button", cls: "prood-btn-danger",
     attrs: { "data-task-pane-leave-discard": true },
-    text: t(task ? "taskPane.leave.discardAndNavigate" : history ? "taskPane.leave.discardAndLeave" : "taskPane.leave.discard"),
-    on: { click: () => finish(true) },
+    text: t(options.previousDraft ? "taskPane.quick.discardHistory" : task ? "taskPane.leave.discardAndNavigate" : history ? "taskPane.leave.discardAndLeave" : "taskPane.leave.discard"),
+    on: { click: () => { options.discardComment(); finish(true); } },
   });
   const keepButton = options.canKeepComment && !options.hasOtherChanges ? el("button", {
     type: "button", cls: "prood-btn-secondary",
@@ -101,6 +103,7 @@ function openTaskPaneLeaveDialog(options: LeaveDialogOptions): {
       text: t(options.canKeepComment && options.canSave
         ? "taskPane.leave.saveWithComment"
         : options.hasComment ? "taskPane.leave.comment" : "taskPane.leave.description") }),
+    options.previousDraft ? el("p", { text: t("taskPane.quick.historyWarning") }) : null,
     status,
     el("div", { cls: "prood-task-pane-leave-actions" }, continueButton, keepButton, saveButton, discardButton),
   );
@@ -130,6 +133,7 @@ interface LeaveGuardOptions {
   saveableSections: SaveableSection[];
   explicitActions: DraftSection[];
   pendingMutations: Pick<DraftSection, "hasPendingMutation">[];
+  discardComment?: () => void;
   comments: DraftSection & {
     hasEditedCommentDraft(): boolean;
     prepareKeepDraft(): (() => void) | null;
@@ -195,14 +199,21 @@ export class TaskPaneLeaveGuard {
     this.options.renderBanners();
   }
 
-  confirm(destination: TaskPaneLeaveDestination): Promise<boolean> | null {
+  canSuspend(): boolean {
+    const { saveableSections, explicitActions, comments, isComposing } = this.options;
+    return !this.dialog && !isComposing() && !this.hasPendingMutation() &&
+      ![...saveableSections, ...explicitActions].some(section => section.hasUnsavedChanges()) &&
+      (!comments.hasUnsavedChanges() || comments.prepareKeepDraft() !== null);
+  }
+
+  confirm(destination: TaskPaneLeaveDestination, previousDraft = false): Promise<boolean> | null {
     const options = this.options;
     if (this.dialog || options.isComposing()) return Promise.resolve(false);
     if (this.hasPendingMutation()) {
       this.notifyBusy();
       return Promise.resolve(false);
     }
-    if (!this.hasUnsavedChanges()) return null;
+    if (!previousDraft && !this.hasUnsavedChanges()) return null;
 
     const saveableChanges = this.saveable.some((section) => section.hasUnsavedChanges());
     const explicitActions = options.explicitActions.some((section) => section.hasUnsavedChanges()) ||
@@ -214,9 +225,11 @@ export class TaskPaneLeaveGuard {
       t: options.t,
       pane: options.pane,
       destination,
-      canSave: options.canWrite() && options.canSave() &&
+      previousDraft,
+      discardComment: () => options.discardComment?.(),
+      canSave: !previousDraft && options.canWrite() && options.canSave() &&
         saveableChanges && !explicitActions && (!hasComment || canKeepComment),
-      canKeepComment,
+      canKeepComment: !previousDraft && canKeepComment,
       hasComment,
       hasOtherChanges: saveableChanges || explicitActions,
       save: () => this.saveChanges(),

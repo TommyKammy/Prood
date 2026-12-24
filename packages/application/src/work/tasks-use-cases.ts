@@ -1529,7 +1529,7 @@ export function createTaskUseCases(
     async getTask(
       actor: AuditActorContext,
       taskRef: string,
-      options?: { workspaceId?: WorkspaceId; includeMemberships?: boolean; includeWorkLogs?: boolean },
+      options?: { workspaceId?: WorkspaceId; includeMemberships?: boolean; includePersonalPriority?: boolean; includeWorkLogs?: boolean },
     ): Promise<WorkUseCaseResult<TaskResponse>> {
       return trackedUow.run(async (repos) => {
         const resolvedRef = await resolveTaskRefInTx<TaskResponse>(
@@ -1626,6 +1626,12 @@ export function createTaskUseCases(
           ok: true,
           data: {
             contractVersion: CONTRACT_VERSION,
+            ...(options?.includePersonalPriority && actor.userId && actor.userId === task.assigneeId &&
+              canWriteProjectTasks(role) && !effectiveProject.archivedAt && {
+              personalPriority: (await repos.tasks.listPersonalPriorities(
+                task.workspaceId, actor.userId, task.id,
+              )).get(task.id) ?? null,
+            }),
             ...(showLogs && actor.userId && {
               workLogDetails: await workLogDetails(repos,task,actor.userId,canManageProject(role)),
             }),

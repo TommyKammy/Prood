@@ -47,6 +47,7 @@ export interface TaskPaneSyncHost {
   resetMemberships(): void;
   onProjectChanged(): void;
   onWriteRevoked(): void;
+  onObservedTask?(task: TaskDto): void;
   onAuthContextChanged(): void;
   onRefreshAllSections(): void;
   onRefreshCustomFields(force: boolean): Promise<void>;
@@ -105,6 +106,7 @@ export class TaskPaneSyncController {
       isNewerTaskSnapshot(task, this.latestObservedTask)
     ) {
       this.latestObservedTask = task;
+      this.host.onObservedTask?.(task);
     }
   }
 

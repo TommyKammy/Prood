@@ -850,6 +850,8 @@ export interface TaskWorkEntry {
 }
 
 export interface TaskResponse {
+  /** Actor-only preference. Never included in shared task snapshots or events. */
+  personalPriority?: import("./collaboration.js").PersonalTaskPriority | null;
   workLogDetails?: { entries: TaskWorkEntry[]; names: Record<string,string> };
   memberships?: TaskMembershipDto[];
   contractVersion: typeof CONTRACT_VERSION;

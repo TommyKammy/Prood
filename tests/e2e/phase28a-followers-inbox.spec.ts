@@ -166,6 +166,9 @@ test("Phase 28 PR-A: followers strip, inbox categories, notification settings po
     await expect(
       page.locator(`[data-task-pane-follower-chip="${memberUserId}"]`),
     ).toBeVisible();
+    const avatar = page.locator(`[data-quick-follower="${memberUserId}"]`);
+    await avatar.click();
+    await expect(avatar).toHaveAttribute("aria-expanded", "true");
     await page.click(`[data-task-pane-follower-remove="${memberUserId}"]`);
     await expect(
       page.locator(`[data-task-pane-follower-chip="${memberUserId}"]`),

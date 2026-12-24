@@ -36,7 +36,21 @@ export interface TaskPaneState {
   conflictCurrentVersion: number | null;
 }
 
+export interface TaskVisit {
+  taskId: TaskPublicId;
+  projectId: ProjectId;
+  version: number;
+  scrollTop: number;
+  groups: string[];
+  commentsOnly: boolean;
+  draft?: Partial<Record<keyof import("./state.js").PaneFields, string>>;
+}
+
 export interface TaskPaneOptions {
+  visit?: TaskVisit;
+  hasPreviousDraft?: () => boolean;
+  onBack?: () => void;
+  onOpenRelated?: (taskId: TaskPublicId) => void;
   today?: () => string;
   feedback?: import("../completion-feedback.js").CompletionFeedback;
   taskId: TaskPublicId;
@@ -62,6 +76,7 @@ export interface TaskPaneOptions {
   isWorkspaceAdmin?: boolean;
   onClose: () => void;
   onMembershipChanged?: (projectId: ProjectId) => void;
+  onPrioritySaved?: () => void;
   onTaskSaved: (task: TaskDto, moved?: boolean) => void;
   onTaskDeleted: (taskId: TaskPublicId) => void;
   onOpenTask: (taskId: TaskPublicId) => void;
@@ -72,7 +87,7 @@ export interface TaskPaneOptions {
   aiTaskSummaryEnabled?: boolean;
   onOpenNote?: (noteId: NoteId, projectId: ProjectId | null) => void;
   takeCommentDraft?: (projectId: ProjectId) => string | undefined;
-  keepCommentDraft?: (projectId: ProjectId, text: string) => void;
+  keepCommentDraft?: (projectId: ProjectId, text: string) => boolean | void;
   forgetCommentDraft?: () => void;
 }
 

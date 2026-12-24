@@ -1403,15 +1403,20 @@ test("List compares names and due dates with the pane without changing the user'
     await expect(more).toBeFocused();
     const save = pane.locator("[data-task-pane-save]");
     await expect(save).toBeHidden();
+    // Stage a title edit first so this exercises grouped changes and the leave guard.
+    await title.fill(task.title + " draft");
     await pane.locator("[data-task-pane-clear-due]").click();
     await expect(due).toHaveValue("");
     await expect(save).toBeInViewport();
     await pane.locator('[data-task-pane-step="1"]').click();
     await expect(page.locator("[data-task-pane-leave-continue]")).toBeFocused();
-    await expect(title).toHaveValue(task.title);
+    await expect(title).toHaveValue(task.title + " draft");
     await page.locator("[data-task-pane-leave-continue]").click();
     await pane.locator("[data-task-pane-discard]").click();
     await expect(due).toHaveValue("2026-12-16");
+    await expect(title).toHaveValue(task.title);
+    await pane.locator("[data-pane-group=fields] > summary").click();
+    await pane.locator("[data-task-pane-start]").fill("2026-12-15");
     await due.fill("2026-12-17");
     await pane.locator("[data-task-pane-timeline-section]").scrollIntoViewIfNeeded();
     await expect(close).toBeInViewport({ ratio: 1 });
@@ -1419,6 +1424,7 @@ test("List compares names and due dates with the pane without changing the user'
     await save.click();
     await expect(save).toBeHidden();
     await expect(row.locator("[data-task-due]")).toHaveText("2026-12-17");
+    await pane.locator("[data-pane-group=fields] > summary").click();
     await page.setViewportSize({ width: 1440, height: 800 });
     await more.click();
     await pane.locator("[data-task-pane-more-compare]").click();
@@ -1447,7 +1453,11 @@ test("List compares names and due dates with the pane without changing the user'
     await pane.locator("[data-pane-group=fields] > summary").click();
     for (const width of [1024, 390]) {
       await page.setViewportSize({ width, height: 800 });
-      expect((await table.boundingBox())!.width).toBeGreaterThan((await pane.boundingBox())!.x - (await table.boundingBox())!.x);
+      // The responsive list remounts when leaving the comparison breakpoint.
+      await expect.poll(async () => {
+        const [list, detail] = await Promise.all([table.boundingBox(), pane.boundingBox()]);
+        return list && detail ? list.x + list.width - detail.x : 0;
+      }).toBeGreaterThan(0);
       await pane.locator(".prood-task-pane-actions-section").scrollIntoViewIfNeeded();
       await expect(close).toBeInViewport({ ratio: 1 });
       await more.click();
@@ -1493,6 +1503,7 @@ test("Touch selection survives parent to child navigation at the same scroll pos
     const due = page.locator("[data-task-pane-due]");
     await due.tap();
     await expect(due).toBeFocused();
+    await page.locator("[data-task-pane-title]").fill("Mobile draft");
     await page.locator("[data-task-pane-clear-due]").tap();
     await expect(page.locator("[data-task-pane-save]")).toBeInViewport();
     await page.locator("[data-task-pane-discard]").tap();

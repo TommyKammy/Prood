@@ -12,6 +12,7 @@ import {
   canWriteProjectTasks,
   canonicalizeIdempotencyPayload,
   formatIssueKey,
+  isTaskCompleted,
   isValidEntityId,
   normalizeIdempotencyKey,
   wouldCreateDependencyCycle,
@@ -98,6 +99,15 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
       taskMap.set(tid, { task, projectId: effective.project.id });
     }
 
+    // Only resolve status categories for authorized tasks, once per project.
+    const done = new Map<ProjectId, Set<string>>();
+    const completed = async ({ task, projectId }: { task: TaskRecord; projectId: ProjectId }) => {
+      if (task.statusId && !done.has(projectId)) {
+        const statuses = await repos.statuses.listByProject(projectId);
+        done.set(projectId, new Set(statuses.filter(s => s.category === "done").map(s => s.id)));
+      }
+      return isTaskCompleted(task, task.statusId && done.get(projectId)?.has(task.statusId) ? "done" : null);
+    };
     const dtos: TaskDependencyDto[] = [];
     for (const rec of records) {
       const blockerInfo = taskMap.get(rec.blockerTaskId);
@@ -131,6 +141,8 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
         workspaceId: rec.workspaceId,
         blockerTaskId: rec.blockerTaskId,
         blockedTaskId: rec.blockedTaskId,
+        blockerCompleted: await completed(blockerInfo),
+        blockedCompleted: await completed(blockedInfo),
         blockerTitle: blockerInfo.task.title,
         blockerIssueKey: blockerKeyView
           ? formatIssueKey(
