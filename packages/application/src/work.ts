@@ -83,7 +83,7 @@ export function createWorkUseCases(deps: WorkUseCaseDeps) {
   const csvUseCases = createCsvUseCases(runtime, createTaskInTx);
 
   return {
-    ...createAutomationUseCases(runtime, issueKeyHelpers),
+    ...createAutomationUseCases(runtime, issueKeyHelpers, triggerTaskRecurrenceOnCompleteInTx),
     ...createScheduleUseCases(runtime, issueKeyHelpers),
     ...createNotificationUseCases(runtime),
     ...createAdminUseCases(runtime),

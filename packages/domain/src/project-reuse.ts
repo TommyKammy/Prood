@@ -558,12 +558,12 @@ export function encodeAutomationRuleForTemplate(
     if (typeof def.from === "string") {
       const k = maps.statusKeyById.get(def.from);
       if (k) def.from = k;
-      else delete def.from;
+      else return { ok: false, reason: "unresolved_trigger_status" };
     }
     if (typeof def.to === "string") {
       const k = maps.statusKeyById.get(def.to);
       if (k) def.to = k;
-      else delete def.to;
+      else return { ok: false, reason: "unresolved_trigger_status" };
     }
   } else if (def.when === "assignee.changed") {
     if (typeof def.from === "string") {
@@ -718,12 +718,12 @@ export function decodeAndSanitizeAutomationRule(
     if (typeof def.from === "string") {
       const id = maps.statusIdByKey.get(def.from);
       if (id) def.from = id;
-      else delete def.from;
+      else return { ok: false, reason: "unresolved_trigger_status" };
     }
     if (typeof def.to === "string") {
       const id = maps.statusIdByKey.get(def.to);
       if (id) def.to = id;
-      else delete def.to;
+      else return { ok: false, reason: "unresolved_trigger_status" };
     }
   } else if (def.when === "assignee.changed") {
     if (def.from === null && def.to === null) {

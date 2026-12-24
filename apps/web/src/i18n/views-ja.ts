@@ -1789,6 +1789,7 @@ export const viewsJaMessages = {
   "automation.badge.draflowConnected": "Draflow 接続中",
   "automation.badge.localMode": "ローカルモード",
   "automation.rule.create": "新規ルール",
+  "automation.rule.completionApiOnly": "完了・再開を使うルールはAPIから編集できます。この画面では一時停止と再開ができます。",
   "automation.rule.new": "+ 新規ルール",
   "automation.rule.stopped": "停止中",
   "automation.rule.name": "ルール名",

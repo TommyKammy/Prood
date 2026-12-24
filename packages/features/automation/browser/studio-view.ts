@@ -10,6 +10,7 @@ import {
   MAX_CUSTOM_FIELD_CONDITION_CLAUSES,
   MAX_CUSTOM_FIELD_CONDITION_DEPTH,
   resolveAutomationTemplate,
+  usesCompletionAutomation,
   type AutomationConflictWarning,
   type AutomationDueTriggerKind,
   type AutomationRuleSummaryForAnalysis,
@@ -722,7 +723,8 @@ export function createAutomationStudioView(
       typeof def !== "object" ||
       typeof def.when !== "string" ||
       !def.action ||
-      typeof def.action !== "object"
+      typeof def.action !== "object" ||
+      usesCompletionAutomation(def)
     ) {
       aiRuleError = t("error.ai.invalidRuleDraft");
       render();
@@ -776,7 +778,7 @@ export function createAutomationStudioView(
     selectedRevision = item.revision;
     selectedEnabled = item.enabled;
     const def = item.definition;
-    if (def) {
+    if (def && !usesCompletionAutomation(def)) {
       when = def.when;
       fromValue =
         def.from === undefined ? "" : def.from === null ? "__null__" : def.from;
@@ -1387,6 +1389,41 @@ export function createAutomationStudioView(
       revision: res.data.revision,
     });
     await loadAll(true);
+  }
+
+  function appendLifecycleButtons(btnBar: HTMLElement): void {
+    if (studioOptions?.rules.some((rule) => rule.enabled)) {
+      const stopBtn = h(
+        "button",
+        {
+          class: "prood-btn prood-btn-ghost",
+          "data-testid": "automation-btn-stop",
+          id: "auto-stop",
+          hidden: !selectedEnabled,
+          disabled: busy || aiRuleGenerating,
+        },
+        t("automation.btn.stop"),
+      );
+      stopBtn.addEventListener("click", () => {
+        void runStop();
+      });
+      btnBar.append(stopBtn);
+    }
+    if (selectedRevision > 0 && !selectedEnabled) {
+      const resumeBtn = h(
+        "button",
+        {
+          class: "prood-btn prood-btn-secondary",
+          "data-testid": "automation-btn-resume",
+          disabled: busy || aiRuleGenerating,
+        },
+        t("automation.btn.resume"),
+      );
+      resumeBtn.addEventListener("click", () => {
+        void runResume();
+      });
+      btnBar.append(resumeBtn);
+    }
   }
 
   async function runStop(): Promise<void> {
@@ -3868,7 +3905,9 @@ export function createAutomationStudioView(
       });
       ruleBar.append(newBtn);
     }
-    if (canManage) {
+    const selected = studioOptions.rules.find(item => item.rule === editingExistingRule);
+    const apiOnly = selected?.definition && usesCompletionAutomation(selected.definition);
+    if (canManage && !apiOnly) {
       const dupBtn = h(
         "button",
         {
@@ -3884,6 +3923,14 @@ export function createAutomationStudioView(
       ruleBar.append(dupBtn);
     }
     if (ruleBar.childElementCount) root.append(ruleBar);
+
+    if (apiOnly) {
+      root.append(h("p", { class: "prood-automation-hint", "data-testid": "automation-api-rule" },
+        t("automation.rule.completionApiOnly")));
+      if (canManage) appendLifecycleButtons(root);
+      restoreFocus();
+      return;
+    }
 
     // UX-170: Template gallery (native <details>, no heading inside <summary>)
     if (canManage) {
@@ -4751,38 +4798,7 @@ export function createAutomationStudioView(
 
       httpFs.append(checkGrantsBtn);
       btnBar.append(previewBtn, publishBtn);
-      if (studioOptions.rules.some((rule) => rule.enabled)) {
-        const stopBtn = h(
-          "button",
-          {
-            class: "prood-btn prood-btn-ghost",
-            "data-testid": "automation-btn-stop",
-            id: "auto-stop",
-            hidden: !selectedEnabled,
-            disabled: busy || aiRuleGenerating,
-          },
-          t("automation.btn.stop"),
-        );
-        stopBtn.addEventListener("click", () => {
-          void runStop();
-        });
-        btnBar.append(stopBtn);
-      }
-      if (selectedRevision > 0 && !selectedEnabled) {
-        const resumeBtn = h(
-          "button",
-          {
-            class: "prood-btn prood-btn-secondary",
-            "data-testid": "automation-btn-resume",
-            disabled: busy || aiRuleGenerating,
-          },
-          t("automation.btn.resume"),
-        );
-        resumeBtn.addEventListener("click", () => {
-          void runResume();
-        });
-        btnBar.append(resumeBtn);
-      }
+      appendLifecycleButtons(btnBar);
       const formatTriggerLabel = (kind: AutomationRuleDefinitionDto["when"]): string => {
         switch (kind) {
           case "status.changed": return t("automation.when.statusChanged");

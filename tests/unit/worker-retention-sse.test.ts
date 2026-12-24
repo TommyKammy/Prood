@@ -126,6 +126,7 @@ function createFakeRepos(overrides: FakeRepoOverrides = {}): TransactionReposito
     routed: async () => [],
     members: async () => [],
     events: async () => [],
+    aggregateTransition: async () => null,
     operationRun: async () => null,
     receipt: async () => null,
     record: async () => {},

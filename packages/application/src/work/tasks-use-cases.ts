@@ -2683,8 +2683,8 @@ export function createTaskUseCases(
             ...(isMovingProject
               ? {}
               : {
-                  before: { statusId: existing.statusId, assigneeId: existing.assigneeId },
-                  after: { statusId: updated.statusId, assigneeId: updated.assigneeId },
+                  before: { statusId: existing.statusId, assigneeId: existing.assigneeId, completedAt: existing.completedAt },
+                  after: { statusId: updated.statusId, assigneeId: updated.assigneeId, completedAt: updated.completedAt },
                 }),
             ...(customFieldEventData ? customFieldEventData : {}),
             projectId: targetProject.id,

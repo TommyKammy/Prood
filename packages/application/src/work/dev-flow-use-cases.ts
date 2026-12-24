@@ -1642,12 +1642,14 @@ export function createDevFlowUseCases(
                 taskVersion: updated.version,
                 source: "triage",
                 before: {
+                  completedAt: existing.completedAt,
                   statusId: existing.statusId,
                   assigneeId: existing.assigneeId,
                   cycleId: existing.cycleId,
                   triageState: existing.triageState,
                 },
                 after: {
+                  completedAt: updated.completedAt,
                   statusId: updated.statusId,
                   assigneeId: updated.assigneeId,
                   cycleId: updated.cycleId,
