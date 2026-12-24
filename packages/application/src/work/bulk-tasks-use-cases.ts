@@ -1198,8 +1198,8 @@ export function createBulkTaskUseCases(
               const automationChanges: Array<{
                 taskId: TaskPublicId;
                 taskVersion: number;
-                before: { statusId: StatusId | null; assigneeId: UserId | null };
-                after: { statusId: StatusId | null; assigneeId: UserId | null };
+                before: Pick<TaskRecord, "statusId" | "assigneeId" | "completedAt">;
+                after: Pick<TaskRecord, "statusId" | "assigneeId" | "completedAt">;
               }> = [];
 
               for (const id of sortedTaskIds) {
@@ -1247,16 +1247,19 @@ export function createBulkTaskUseCases(
                 }
                 if (
                   existing.statusId !== updated.statusId ||
+                  existing.completedAt !== updated.completedAt ||
                   existing.assigneeId !== updated.assigneeId
                 ) {
                   automationChanges.push({
                     taskId: updated.id,
                     taskVersion: updated.version,
                     before: {
+                      completedAt: existing.completedAt,
                       statusId: existing.statusId,
                       assigneeId: existing.assigneeId,
                     },
                     after: {
+                      completedAt: updated.completedAt,
                       statusId: updated.statusId,
                       assigneeId: updated.assigneeId,
                     },
@@ -1349,6 +1352,11 @@ export function createBulkTaskUseCases(
                     })),
                     ...propagatedSectionTasks,
                   ],
+                  // Dry runs need the same per-task snapshots as live delivery.
+                  ...(automationChanges.length && {
+                    taskTransitions: Object.fromEntries(automationChanges.map(({ taskId, ...change }) =>
+                      [taskId, change])),
+                  }),
                   changes,
                 },
               });

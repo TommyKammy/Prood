@@ -35,6 +35,8 @@ export function isAutomationDueTriggerKind(
 
 export type AutomationTriggerKindForAnalysis =
   | "task.created"
+  | "task.completed"
+  | "task.reopened"
   | "status.changed"
   | "assignee.changed"
   | "custom_field.changed"
@@ -42,7 +44,7 @@ export type AutomationTriggerKindForAnalysis =
   | "manual";
 
 export interface AutomationActionForAnalysis {
-  readonly field: "statusId" | "assigneeId" | "customField";
+  readonly field: "statusId" | "assigneeId" | "customField" | "completed";
   readonly fieldId?: CustomFieldId;
   readonly value: unknown;
 }
@@ -54,11 +56,13 @@ export interface AutomationExtraActionForAnalysis {
     | "request_approval"
     | "create_note"
     | "set_custom_field"
+    | "set_completion"
     | "set_status"
     | "set_assignee"
     | "move_section"
     | "notify_user";
   readonly fieldId?: CustomFieldId;
+  readonly completed?: boolean;
   readonly statusId?: StatusId | null;
   readonly assigneeId?: UserId | null;
   readonly sectionId?: SectionId | null;
@@ -145,7 +149,7 @@ function extractRuleWrites(
       value: rule.action.value,
       isDynamic: false,
     });
-  } else if (rule.action.field === "statusId" || rule.action.field === "assigneeId") {
+  } else if (rule.action.field === "completed" || rule.action.field === "statusId" || rule.action.field === "assigneeId") {
     writes.push({
       target: rule.action.field,
       value: rule.action.value,
@@ -159,6 +163,8 @@ function extractRuleWrites(
         value: extra.value ?? null,
         isDynamic: false,
       });
+    } else if (extra.type === "set_completion") {
+      writes.push({ target: "completed", value: extra.completed, isDynamic: false });
     } else if (extra.type === "set_status") {
       writes.push({
         target: "statusId",
@@ -185,6 +191,7 @@ function extractRuleWrites(
 function triggerTargetForRule(
   rule: AutomationRuleSummaryForAnalysis,
 ): string | null {
+  if (rule.when === "task.completed" || rule.when === "task.reopened") return "completed";
   if (rule.when === "status.changed") return "statusId";
   if (rule.when === "assignee.changed") return "assigneeId";
   if (rule.when === "custom_field.changed" && rule.triggerFieldId) {
@@ -241,6 +248,7 @@ export function analyzeAutomationRuleConflicts(
   if (candidateTrigger) {
     for (const w of candidateWrites) {
       if (w.target !== candidateTrigger) continue;
+      if (w.target === "completed" && w.value === (candidate.when === "task.completed")) continue;
       if (
         (candidate.when === "status.changed" || candidate.when === "assignee.changed") &&
         candidate.to !== undefined &&
@@ -305,12 +313,13 @@ export function analyzeAutomationRuleConflicts(
   );
   const edges = new Map<string, string[]>();
   for (const src of graphRules) {
-    const writes = new Set(extractRuleWrites(src).map((w) => w.target));
+    const writes = extractRuleWrites(src);
     const targets: string[] = [];
     for (const dst of graphRules) {
       if (dst.rule === src.rule) continue;
       const trg = triggerTargetForRule(dst);
-      if (trg && writes.has(trg)) {
+      if (trg && writes.some(w => w.target === trg &&
+          (trg !== "completed" || w.value === (dst.when === "task.completed")))) {
         targets.push(dst.rule);
       }
     }
@@ -871,6 +880,16 @@ export function resolveAutomationTemplate(
   }
 }
 
+/** The standard editor must not reinterpret API-only actions as other fields. */
+export function usesCompletionAutomation(rule: {
+  when: string;
+  action: { field: string };
+  extraActions?: readonly { type: string }[];
+}): boolean {
+  return rule.when === "task.completed" || rule.when === "task.reopened" ||
+    rule.action.field === "completed" || !!rule.extraActions?.some(a => a.type === "set_completion");
+}
+
 export interface DraflowRuleCapabilities {
   readonly standardBuilderSupported: boolean;
   readonly compiledNodeTypes: readonly string[];
@@ -914,7 +933,7 @@ export function inspectDraflowRuleCapabilities(
     );
   }
   return {
-    standardBuilderSupported: true,
+    standardBuilderSupported: !usesCompletionAutomation(ruleDef),
     compiledNodeTypes,
     determinism: "strict",
     preservesAllConditions: true,

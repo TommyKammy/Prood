@@ -384,10 +384,12 @@ export function createTaskStartUseCase(runtime: WorkRuntime) {
                 taskId: updated.id,
                 taskVersion: updated.version,
                 before: {
+                  completedAt: locked.task.completedAt,
                   statusId: locked.task.statusId,
                   assigneeId: locked.task.assigneeId,
                 },
                 after: {
+                  completedAt: updated.completedAt,
                   statusId: updated.statusId,
                   assigneeId: updated.assigneeId,
                 },

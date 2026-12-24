@@ -14,3 +14,35 @@ Draflowとの接続には両方の対応版が必要です（[ADR-0006](./adr-00
 Phase 9–10 統合（`23a`）では、`PROOD_DRAFLOW_OPERATOR_URL` と `PROOD_DRAFLOW_SERVICE_TOKEN` が設定されている場合、ルール公開前に Draflow Operator API による影響差分確認（`preview` / `review` ダイジェスト）と HTTP 資格情報許可検査（`check_grants` / `releaseWithHttpGrants`）を実行します。古い改定・レビュー基準との競合は `409 CONFLICT`、HTTP 資格情報許可のドリフトは `422 HTTP_GRANT_DRIFT` として区別し、いずれも本番ルールを切り替えずに Prood Outbox / Retraced へ拒否監査を記録します。
 
 SQLiteとPostgreSQLはスキーマ v26（`automation_*` 列名統一済み）を使用します。ビルド後の `pnpm test:db:sqlite` と、テスト用 `DATABASE_URL` を指定した `pnpm test:db:postgres` で受領・再試行・補償・権限・Phase 9–10 公開検証を検証できます。
+
+## 完了とステータスの任意連動（Phase 32-D1）
+
+完了状態とステータスは独立しています。プロジェクト管理者がルールを公開した場合にだけ連動します。ルールの定義は `/automation/review` のJSON欄、または `POST /api/v1/projects/:projectId/automation/:rule` の `definition` に指定します。Studioではこの種類のルールの一時停止と再開ができます。
+
+| 目的 | 指定する値 |
+| --- | --- |
+| 未完了から完了になったとき | `"when": "task.completed"` |
+| 完了から未完了に戻ったとき | `"when": "task.reopened"` |
+| タスクを完了する | `"action": { "field": "completed", "value": true }` |
+| タスクを再開する | `"action": { "field": "completed", "value": false }` |
+| 複合操作として完了する | `"extraActions": [{ "type": "set_completion", "completed": true }]` |
+
+例えば、公開済みに移動したタスクを自動で完了する場合は、次の `to` を対象プロジェクトの実際のステータスIDに置き換えます。
+
+```json
+{
+  "when": "status.changed",
+  "to": "<公開済みのステータスID>",
+  "action": { "field": "completed", "value": true },
+  "apply": true,
+  "reversible": true
+}
+```
+
+逆方向の連動には、別のルールで `"when": "task.completed"` と `"action": { "field": "statusId", "value": "<移動先のステータスID>" }` を指定します。双方向に設定するときは公開前の循環警告を確認してください。同じ連鎖内では同じルールを再実行しません。
+
+- 完了済みでの新規作成、完了日時だけの修正、ルールの取り消しでは完了・再開のトリガーは発火しません。一括操作では状態が変わったタスクだけが対象です。
+- 完了操作は主操作と追加操作を合わせて1ルールに1回まで指定できます。承認依頼との同時指定はできません。承認待ちの場合はルール全体を `approval_pending` でスキップします。
+- 複合操作ではほかのタスク編集を反映してから完了状態を更新します。後続ルールと変更通知は操作前と確定後の値を比較するため、途中で元の値に戻した項目では発生しません。繰り返しの次回タスクを生成した場合は取り消せません。取り消し可能な再開操作を戻すと、元の完了日時が復元されます。
+- 完了・再開の試運転では、対象タスクの現在のバージョンに対応する変更を確認します。一括操作・複合操作も対象です。更新前後の記録がない過去の一括操作は再現できません。
+- プロジェクトのテンプレート作成・展開時に、変更前または変更後のステータス条件を移行できないルールは警告付きでスキップします。

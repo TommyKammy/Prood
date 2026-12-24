@@ -112,6 +112,7 @@ describe("@prood/server Web-Standard app", () => {
             routed: async () => [],
             members: async () => [],
             events: async () => [],
+            aggregateTransition: async () => null,
             confirmed: async () => null,
             operationRun: async () => null,
             receipt: async () => null,

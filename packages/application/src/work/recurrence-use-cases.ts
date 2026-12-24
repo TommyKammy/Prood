@@ -1,3 +1,4 @@
+import type { Delivery } from "../automation.js";
 import {
   CONTRACT_VERSION,
   type DeleteTaskRecurrenceResponse,
@@ -83,6 +84,7 @@ export type TriggerTaskRecurrenceOnCompleteFn = (
   completedTask: TaskRecord,
   nowIso: string,
   didRebalance?: boolean,
+  automationCause?: Delivery,
 ) => Promise<TaskDto | null>;
 
 /**
@@ -108,6 +110,7 @@ export function createRecurrenceUseCases(
       completedTask,
       nowIso,
       didRebalance = false,
+      automationCause,
     ): Promise<TaskDto | null> => {
       if (
         completedTask.completedAt === null ||
@@ -250,6 +253,7 @@ export function createRecurrenceUseCases(
         },
         {
           didRebalance,
+          automationCause,
           skipRequiredCustomFields: true,
           skipMediaValidation: true,
           skipMentionNotifications: true,

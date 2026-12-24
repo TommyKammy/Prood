@@ -1796,6 +1796,7 @@ export const viewsEnMessages = {
   "automation.badge.draflowConnected": "Draflow Connected",
   "automation.badge.localMode": "Local Mode",
   "automation.rule.create": "New rule",
+  "automation.rule.completionApiOnly": "This rule uses task completion. Edit it through the API. You can still pause or resume it here.",
   "automation.rule.new": "+ New rule",
   "automation.rule.stopped": "Stopped",
   "automation.rule.name": "Rule name",

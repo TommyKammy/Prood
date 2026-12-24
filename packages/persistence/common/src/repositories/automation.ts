@@ -279,6 +279,33 @@ export function createAutomationRepositories(ctx: KyselyRepoContext) {
       );
       return rows.map((r) => ({ ...r, id: r.id as UserId }));
     },
+    async aggregateTransition(project, task, version) {
+      // Restrict the sample to this task and version. Never replay an older
+      // bulk transition after an unrelated edit or an undo.
+      const path = '$.taskTransitions."' + task + '"';
+      const transition = driver === "postgres"
+        ? sql<string>`payload_json::jsonb -> 'taskTransitions' -> ${task}::text`
+        : sql<string>`json_extract(payload_json, ${path})`;
+      const row = await runQuery(
+        () => executor.selectFrom("outbox_events")
+          .select(sql<string>`cast(${transition} as text)`.as("sample"))
+          .where("project_id", "=", project)
+          .where("outcome", "=", "succeeded")
+          .where(eb => eb.or([
+            eb.and({ event_type: "task.bulk_updated", target_type: "project", target_id: project }),
+            eb.and({ event_type: "automation.applied", target_type: "task", target_id: task }),
+          ]))
+          .where(driver === "postgres"
+            ? sql<string>`(${transition}) ->> 'taskVersion'`
+            : sql<string>`cast(json_extract(payload_json, ${path + ".taskVersion"}) as text)`,
+            "=", String(version))
+          .limit(1)
+          .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? JSON.parse(row.sample) as Record<string, unknown> : null;
+    },
     async events(project, task, rule, sampleType) {
       const rows = await runQuery(
         () => {

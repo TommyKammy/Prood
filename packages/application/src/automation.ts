@@ -22,6 +22,7 @@ import {
   isRelativeDateActionValue,
   isValidEntityId,
   isValidIsoDate,
+  isValidIsoTimestamp,
   MAX_AUTOMATION_CASCADE_DEPTH,
   MAX_AUTOMATION_RULE_DISPLAY_NAME_LENGTH,
   MAX_CUSTOM_FIELD_MULTI_SELECT_VALUES,
@@ -61,6 +62,7 @@ export interface RuleHttpRequestAction {
 }
 
 export type CompoundAutomationAction =
+  | { type: "set_completion"; completed: boolean }
   | {
       type: "add_comment";
       body: string;
@@ -123,6 +125,11 @@ export interface AutomationCompoundEffectSummary {
   httpStatus?: number | null;
   httpErrorCode?: string | null;
   customFieldChanges?: AutomationCustomFieldChangeSummary[];
+  completionChange?: {
+    before: string | null;
+    after: string | null;
+    nextRecurringTaskId?: TaskPublicId;
+  };
   statusChange?: { before: StatusId | null; after: StatusId | null };
   assigneeChange?: { before: UserId | null; after: UserId | null };
   sectionChange?: { before: SectionId | null; after: SectionId | null };
@@ -147,6 +154,7 @@ export interface SimulatedAutomationAction {
     | "create_note"
     | "http_request"
     | "set_custom_field"
+    | "set_completion"
     | "set_status"
     | "set_assignee"
     | "move_section"
@@ -186,6 +194,7 @@ export interface AutomationHttpExecutorPort {
 }
 
 export type RuleAction =
+  | { field: "completed"; value: boolean }
   | { field: TaskField; value: string | null | { event: TaskField } }
   | {
       field: "customField";
@@ -197,6 +206,8 @@ export interface RuleDefinition {
   displayName?: string;
   when:
     | "task.created"
+    | "task.completed"
+    | "task.reopened"
     | "status.changed"
     | "assignee.changed"
     | "custom_field.changed"
@@ -263,7 +274,7 @@ export interface EffectReceipt {
   run: string;
   revision: number;
   task: TaskPublicId;
-  field: TaskField | "customField";
+  field: RuleAction["field"];
   customFieldId?: CustomFieldId;
   beforeValue?: CustomFieldValue | null;
   afterValue?: CustomFieldValue | null;
@@ -303,6 +314,11 @@ export interface AutomationRepository {
     rule?: string,
     sampleType?: "task.created" | "task.updated",
   ): Promise<OutboxEventRecord[]>;
+  aggregateTransition(
+    project: ProjectId,
+    task: TaskPublicId,
+    version: number,
+  ): Promise<Record<string, unknown> | null>;
   operationRun(event: string, rule: string): Promise<string | null>;
   receipt(workspace: string, run: string): Promise<EffectReceipt | null>;
   record(effect: EffectReceipt, createdAt?: string): Promise<void>;
@@ -510,13 +526,22 @@ export function matchesTrigger(
   eventType: string,
   p: Record<string, unknown>,
 ) {
-  const before = p.before as Record<TaskField, string | null> | undefined;
-  const after = p.after as Record<TaskField, string | null> | undefined;
+  if (p.compensation === true) return false;
+  type Snapshot = Record<TaskField, string | null> & { completedAt?: unknown };
+  const before = p.before as Snapshot | undefined;
+  const after = p.after as Snapshot | undefined;
 
   if (def.when === "manual") {
     if (eventType !== "task.manual" || p.rule !== rule) return false;
   } else if (def.when === "task.created") {
     if (eventType !== "task.created") return false;
+  } else if (def.when === "task.completed" || def.when === "task.reopened") {
+    if (eventType !== "task.updated" && eventType !== "task.started") return false;
+    // Older events and unrelated edits may omit both snapshots. Only a
+    // transition, never an initial value or timestamp correction, qualifies.
+    const [open, done] = def.when === "task.completed" ? [before, after] : [after, before];
+    if (open?.completedAt !== null || typeof done?.completedAt !== "string" ||
+        !isValidIsoTimestamp(done.completedAt)) return false;
   } else if (def.when === "due.approaching") {
     const map: Record<string, AutomationDueTriggerKind | undefined> = {
       "task.due.before_1h": "due_before_1h",
@@ -880,6 +905,11 @@ function parseCompoundAction(value: unknown): CompoundAutomationAction | null {
       value: parsedVal.value,
     };
   }
+  if (candidate.type === "set_completion") {
+    return onlyKeys(candidate, ["type", "completed"]) && typeof candidate.completed === "boolean"
+      ? { type: "set_completion", completed: candidate.completed }
+      : null;
+  }
   if (candidate.type === "set_status") {
     if (
       !onlyKeys(candidate, ["type", "statusId"]) ||
@@ -1057,6 +1087,8 @@ export function parseRule(value: unknown): RuleDefinition | null {
     typeof value.when !== "string" ||
     ![
       "task.created",
+      "task.completed",
+      "task.reopened",
       "status.changed",
       "assignee.changed",
       "custom_field.changed",
@@ -1101,6 +1133,12 @@ export function parseRule(value: unknown): RuleDefinition | null {
         value: rawVal as string | null | { event: TaskField },
       };
     }
+  } else if (
+    onlyKeys(value.action, ["field", "value"]) &&
+    value.action.field === "completed" &&
+    typeof value.action.value === "boolean"
+  ) {
+    parsedAction = { field: "completed", value: value.action.value };
   } else if (
     onlyKeys(value.action, ["field", "fieldId", "value"]) &&
     value.action.field === "customField" &&
@@ -1178,6 +1216,11 @@ export function parseRule(value: unknown): RuleDefinition | null {
       extraActions = parsedExtras;
     }
   }
+  const completionWrites = Number(parsedAction.field === "completed") +
+    (extraActions?.filter(action => action.type === "set_completion").length ?? 0);
+  // Do not both request approval and change completion in the same operation.
+  if (completionWrites > 1 ||
+      (completionWrites && extraActions?.some(action => action.type === "request_approval"))) return null;
   let httpRequest: RuleHttpRequestAction | undefined;
   if (value.httpRequest !== undefined) {
     const parsedHttp = parseHttpRequestAction(value.httpRequest);

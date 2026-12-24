@@ -74,6 +74,7 @@ import {
   applyTaskCustomFieldsInTx,
   toCustomFieldDefinitionDto,
 } from "./custom-fields-use-cases.js";
+import type { TriggerTaskRecurrenceOnCompleteFn } from "./recurrence-use-cases.js";
 import type { IssueKeyHelpers } from "./issue-keys-use-cases.js";
 import { enqueueEmailNotificationInTx } from "./notification-use-cases.js";
 import {
@@ -81,6 +82,7 @@ import {
   isRecipientInAppKindEnabledInTx,
   notifyTaskFollowersInTx,
   notifyTaskRecipientsInTx,
+  notifyTaskTransitionInTx,
 } from "./task-followers-use-cases.js";
 import {
   fail,
@@ -133,6 +135,7 @@ function buildAutomationNoteDocJson(
 export function createAutomationUseCases(
   runtime: WorkRuntime,
   issueKeys: IssueKeyHelpers,
+  onTaskCompletedInTx: TriggerTaskRecurrenceOnCompleteFn,
 ) {
   const {
     deps,
@@ -152,6 +155,26 @@ export function createAutomationUseCases(
     if (val === null || val === undefined) return null;
     if (typeof val === "string") return val;
     return JSON.stringify(val);
+  }
+
+  function completionTarget(def: RuleDefinition): boolean | undefined {
+    if (def.action.field === "completed") return def.action.value;
+    return def.extraActions?.find(action => action.type === "set_completion")?.completed;
+  }
+
+  function currentValue(task: TaskRecord, field: TaskField | "completed") {
+    return field === "completed" ? String(task.completedAt !== null) : task[field];
+  }
+
+  async function sampleTaskUpdate(repos: TransactionRepositories, project: ProjectId, task: TaskRecord) {
+    const [latest] = await repos.automation.events(project, task.id, undefined, "task.updated");
+    if (latest?.payload.taskVersion === task.version && latest.channel !== "automation") return latest;
+    const aggregate = await repos.automation.aggregateTransition(project, task.id, task.version);
+    return aggregate ? { eventType: "task.updated", payload: aggregate } : latest;
+  }
+
+  async function hasPendingApproval(repos: TransactionRepositories, task: TaskRecord) {
+    return (await repos.taskApprovals.listByTask(task.id)).some(item => item.status === "pending");
   }
 
   function ruleUsesCustomFields(def: RuleDefinition): boolean {
@@ -257,7 +280,12 @@ export function createAutomationUseCases(
     const compoundStatusChange = effect.effects?.statusChange;
     const compoundAssigneeChange = effect.effects?.assigneeChange;
     const compoundSectionChange = effect.effects?.sectionChange;
+    const completion = effect.effects?.completionChange;
+    // Never leave a spawned occurrence behind by undoing its source.
+    if (completion && (completion.nextRecurringTaskId || task.completedAt !== completion.after ||
+        await hasPendingApproval(repos, task))) return false;
     const hasCompoundChanges =
+      Boolean(completion) ||
       compoundCfChanges.length > 0 ||
       Boolean(compoundStatusChange) ||
       Boolean(compoundAssigneeChange) ||
@@ -561,6 +589,7 @@ export function createAutomationUseCases(
         return false;
       }
     } else if (
+      def.action.field !== "completed" &&
       !(
         typeof def.action.value === "object" && def.action.value !== null
       ) &&
@@ -645,6 +674,10 @@ export function createAutomationUseCases(
         );
         value = serializeActionDisplay(customFieldAfterValue);
       }
+    } else if (p.definition.action.field === "completed") {
+      // Stable logical values are part of the replay key. Never use the clock here.
+      value = String(p.definition.action.value);
+      targetValueAllowed = typeof p.definition.action.value === "boolean";
     } else {
       const ref = p.definition.action.value;
       value = ref !== null && typeof ref === "object" ? p.fields[ref.event] : ref;
@@ -753,6 +786,8 @@ export function createAutomationUseCases(
     else if (task && task.version !== p.version) skipReason = "stale-or-condition";
     else if (task && p.definition.ifUnassigned && task.assigneeId !== null) skipReason = "condition";
     else if (subtaskDepthExceeded) skipReason = "subtask_depth";
+    else if (authorized && task && completionTarget(p.definition) !== undefined &&
+        await hasPendingApproval(repos, task)) skipReason = "approval_pending";
 
     const status = !authorized
       ? "denied"
@@ -854,6 +889,74 @@ export function createAutomationUseCases(
     };
   }
 
+  // Keep each write in the audit log, but downstream rules may only observe
+  // the transition from the initial task to the committed task.
+  function taskTransition(before: TaskRecord, after: TaskRecord) {
+    const snapshot = ({ statusId, assigneeId, completedAt }: TaskRecord) =>
+      ({ statusId, assigneeId, completedAt });
+    return { taskVersion: after.version, before: snapshot(before), after: snapshot(after) };
+  }
+
+  async function notifyTransition(
+    repos: TransactionRepositories,
+    d: Delivery,
+    project: ProjectRecord,
+    before: TaskRecord,
+    after: TaskRecord,
+    event: OutboxEventRecord,
+    run: string,
+  ) {
+    const completing = before.completedAt === null && after.completedAt !== null;
+    const nextStatusName = (completing || before.statusId !== after.statusId) && after.statusId
+      ? (await repos.statuses.findById(after.statusId))?.name : undefined;
+    await notifyTaskTransitionInTx(repos, deps, {
+      workspaceId: d.organization,
+      project, before, after,
+      wasCompleted: before.completedAt !== null,
+      isNowCompleted: after.completedAt !== null,
+      nextStatusName,
+      actor: { actorType: "user", userId: d.proposal.delegate, channel: "automation", parentRun: run },
+      sourceEventId: event.eventId,
+      nowIso: event.occurredAt,
+      entryPoint: "system",
+      appendOutbox: (r, ev) => appendOutbox(r, ev, undefined, d),
+    });
+  }
+
+  async function routeCompoundEvents(
+    repos: TransactionRepositories,
+    delivery: Delivery,
+    project: ProjectRecord,
+    run: string,
+    events: OutboxEventRecord[],
+    before: TaskRecord,
+    task: TaskRecord,
+  ) {
+    const transition = taskTransition(before, task);
+    const updates = events.filter(e => e.targetId === task.id && e.eventType === "task.updated");
+    const custom = events.filter(e => e.targetId === task.id && e.eventType === "task.custom_fields.updated");
+    for (const event of events) {
+      let payload = event.payload;
+      if (updates.includes(event)) {
+        if (event !== updates.at(-1)) continue;
+        await notifyTransition(repos, delivery, project, before, task, event, run);
+        payload = { ...payload, ...transition };
+      } else if (custom.includes(event)) {
+        if (event !== custom.at(-1)) continue;
+        // matchesTrigger checks each candidate against the initial and final values.
+        payload = {
+          ...payload,
+          ...transition.after,
+          taskVersion: transition.taskVersion,
+          beforeCustomFields: custom[0]!.payload.beforeCustomFields,
+          changedFieldIds: [...new Set(custom.flatMap(e => e.payload.changedFieldIds as string[]))],
+        };
+      }
+      await routeTaskEvent(repos, { ...event, payload }, undefined, delivery);
+    }
+    return updates.length ? transition : undefined;
+  }
+
   async function applyCompoundActionsInTx(
     repos: TransactionRepositories,
     d: Delivery,
@@ -866,8 +969,9 @@ export function createAutomationUseCases(
     options?: {
       cfById?: ReadonlyMap<CustomFieldId, CustomFieldDefinitionRecord>;
       deferRoute?: OutboxEventRecord[];
+      didRebalance?: boolean;
     },
-  ): Promise<{ summary: AutomationCompoundEffectSummary; latestVersion: number }> {
+  ): Promise<{ summary: AutomationCompoundEffectSummary; finalTask: TaskRecord }> {
     const summary: AutomationCompoundEffectSummary = {
       commentIds: [],
       subtaskIds: [],
@@ -891,6 +995,7 @@ export function createAutomationUseCases(
     const deferOpt = options?.deferRoute
       ? { deferRoute: options.deferRoute }
       : undefined;
+    const target = completionTarget(d.proposal.definition);
     const seenCommentBodies = new Set<string>();
     const seenNotifications = new Set<string>();
 
@@ -985,7 +1090,7 @@ export function createAutomationUseCases(
           updatedAt: nowIso,
         });
         if (!updated) throw Error("Task disappeared during operation");
-        const statusUpdateEv = await appendOutbox(
+        await appendOutbox(
           repos,
           {
             workspaceId: d.organization,
@@ -1014,29 +1119,6 @@ export function createAutomationUseCases(
           d,
           deferOpt,
         );
-        if (updated.statusId !== prevStatus) {
-          const nextSt =
-            updated.statusId !== null
-              ? await repos.statuses.findById(updated.statusId)
-              : null;
-          await notifyTaskFollowersInTx(repos, deps, {
-            workspaceId: d.organization,
-            project,
-            task: {
-              id: updated.id,
-              version: updated.version,
-              title: updated.title,
-            },
-            actor: autoActor,
-            kind: "status_changed",
-            emailKind: null,
-            title: `Status changed: ${updated.title}`,
-            bodyPreview: nextSt?.name ?? "",
-            sourceEventId: statusUpdateEv.eventId,
-            entryPoint: "system",
-            appendOutbox: (r, ev) => appendOutbox(r, ev, undefined, d, deferOpt),
-          });
-        }
         currentTask = updated;
         summary.statusChange = {
           before: summary.statusChange ? summary.statusChange.before : prevStatus,
@@ -1050,7 +1132,7 @@ export function createAutomationUseCases(
           updatedAt: nowIso,
         });
         if (!updated) throw Error("Task disappeared during operation");
-        const ev = await appendOutbox(
+        await appendOutbox(
           repos,
           {
             workspaceId: d.organization,
@@ -1079,41 +1161,6 @@ export function createAutomationUseCases(
           d,
           deferOpt,
         );
-        if (updated.assigneeId !== null && updated.assigneeId !== prevAssignee) {
-          await autoFollowInTx(repos, {
-            taskId: updated.id,
-            workspaceId: d.organization,
-            userId: updated.assigneeId,
-            source: "assignee",
-            addedByUserId: d.proposal.delegate,
-            nowIso,
-          });
-        }
-        if (
-          updated.assigneeId !== null &&
-          updated.assigneeId !== prevAssignee &&
-          updated.assigneeId !== d.proposal.delegate
-        ) {
-          await notifyTaskRecipientsInTx(repos, deps, {
-            workspaceId: d.organization,
-            project,
-            task: {
-              id: updated.id,
-              version: updated.version,
-              title: updated.title,
-              dueOn: updated.dueOn,
-            },
-            actor: autoActor,
-            kind: "task_assigned",
-            emailKind: "task_assigned",
-            recipientUserIds: [updated.assigneeId],
-            title: `Assigned: ${updated.title}`,
-            bodyPreview: updated.title,
-            sourceEventId: ev.eventId,
-            entryPoint: "system",
-            appendOutbox: (r, outEv) => appendOutbox(r, outEv, undefined, d, deferOpt),
-          });
-        }
         currentTask = updated;
         summary.assigneeChange = {
           before: summary.assigneeChange ? summary.assigneeChange.before : prevAssignee,
@@ -1616,6 +1663,23 @@ export function createAutomationUseCases(
         summary.noteIds.push(createdNote.id);
       }
     }
+    // Apply completion once, after all other edits, so a recurring task inherits
+    // the final values and downstream rules see the committed version.
+    if (target !== undefined && target !== (currentTask.completedAt !== null)) {
+      const before = currentTask.completedAt;
+      await change(repos, d, project, currentTask, "completedAt",
+        target ? nowIso : null, run, false, undefined, options?.deferRoute);
+      const updated = await repos.tasks.findById(currentTask.id);
+      if (!updated) throw Error("Task disappeared during completion");
+      currentTask = updated;
+      const next = target
+        ? await onTaskCompletedInTx(repos, autoActor, project, updated, nowIso, options?.didRebalance, d)
+        : null;
+      summary.completionChange = {
+        before, after: updated.completedAt,
+        ...(next && { nextRecurringTaskId: next.id }),
+      };
+    }
     if (summary.sectionChange !== undefined && summary.subtaskIds.length > 0) {
       summary.sectionDescendantIds = Array.from(
         new Set([
@@ -1624,7 +1688,7 @@ export function createAutomationUseCases(
         ]),
       );
     }
-    return { summary, latestVersion: currentTask.version };
+    return { summary, finalTask: currentTask };
   }
 
   async function change(
@@ -1632,7 +1696,7 @@ export function createAutomationUseCases(
     d: Delivery,
     project: ProjectRecord,
     task: TaskRecord,
-    field: TaskField | "customField",
+    field: TaskField | "customField" | "completedAt",
     value: string | null,
     run: string,
     undo: boolean,
@@ -1708,8 +1772,8 @@ export function createAutomationUseCases(
       return updated.version;
     }
     const updated = await repos.tasks.update(task.id, {
-      ...(field === "assigneeId"
-        ? { assigneeId: value as UserId | null }
+      ...(field === "completedAt" ? { completedAt: value }
+        : field === "assigneeId" ? { assigneeId: value as UserId | null }
         : { statusId: value as StatusId | null }),
       updatedAt: nowIso,
     });
@@ -1730,8 +1794,8 @@ export function createAutomationUseCases(
           taskId: task.id,
           projectId: d.project,
           taskVersion: updated.version,
-          before: { statusId: task.statusId, assigneeId: task.assigneeId },
-          after: { statusId: updated.statusId, assigneeId: updated.assigneeId },
+          before: { statusId: task.statusId, assigneeId: task.assigneeId, completedAt: task.completedAt },
+          after: { statusId: updated.statusId, assigneeId: updated.assigneeId, completedAt: updated.completedAt },
           changes: { [field]: value },
           rule: d.rule,
           revision: d.revision,
@@ -1744,72 +1808,8 @@ export function createAutomationUseCases(
       d,
       deferOpt,
     );
-    if (
-      !undo &&
-      field === "assigneeId" &&
-      updated.assigneeId !== null &&
-      updated.assigneeId !== task.assigneeId
-    ) {
-      await autoFollowInTx(repos, {
-        taskId: updated.id,
-        workspaceId: d.organization,
-        userId: updated.assigneeId,
-        source: "assignee",
-        addedByUserId: d.proposal.delegate,
-        nowIso,
-      });
-    }
-    if (
-      !undo &&
-      field === "assigneeId" &&
-      updated.assigneeId !== null &&
-      updated.assigneeId !== task.assigneeId &&
-      updated.assigneeId !== d.proposal.delegate
-    ) {
-      await notifyTaskRecipientsInTx(repos, deps, {
-        workspaceId: d.organization,
-        project,
-        task: {
-          id: updated.id,
-          version: updated.version,
-          title: updated.title,
-          dueOn: updated.dueOn,
-        },
-        actor: automationActor,
-        kind: "task_assigned",
-        emailKind: "task_assigned",
-        recipientUserIds: [updated.assigneeId],
-        title: `Assigned: ${updated.title}`,
-        bodyPreview: updated.title,
-        sourceEventId: updateEvent.eventId,
-        entryPoint: "system",
-        appendOutbox: (r, outEv) => appendOutbox(r, outEv, undefined, d, deferOpt),
-      });
-    }
-    if (!undo && field === "statusId") {
-      if (updated.statusId !== task.statusId) {
-        const nextSt =
-          updated.statusId !== null
-            ? await repos.statuses.findById(updated.statusId)
-            : null;
-        await notifyTaskFollowersInTx(repos, deps, {
-          workspaceId: d.organization,
-          project,
-          task: {
-            id: updated.id,
-            version: updated.version,
-            title: updated.title,
-          },
-          actor: automationActor,
-          kind: "status_changed",
-          emailKind: null,
-          title: `Status changed: ${updated.title}`,
-          bodyPreview: nextSt?.name ?? "",
-          sourceEventId: updateEvent.eventId,
-          entryPoint: "system",
-          appendOutbox: (r, ev) => appendOutbox(r, ev, undefined, d, deferOpt),
-        });
-      }
+    if (!undo && !deferRoute) {
+      await notifyTransition(repos, d, project, task, updated, updateEvent, run);
     }
     return updated.version;
   }
@@ -2829,7 +2829,7 @@ export function createAutomationUseCases(
                       customFieldBeforeValue,
                       customFieldAfterValue,
                     )
-                  : task[field] !== value),
+                  : currentValue(task, field) !== value),
             );
             if (
               authorized &&
@@ -2878,7 +2878,7 @@ export function createAutomationUseCases(
             const deferredTaskEvents: OutboxEventRecord[] | undefined =
               outcome === "applied" && hasExtraActions ? [] : undefined;
             let version =
-              outcome === "applied" && primaryChanges
+              outcome === "applied" && primaryChanges && field !== "completed"
                 ? await change(
                     repos,
                     d,
@@ -2910,42 +2910,36 @@ export function createAutomationUseCases(
               }
             }
             let taskForExtras = task;
-            if (outcome === "applied" && primaryChanges && task) {
+            if (outcome === "applied" && primaryChanges && field !== "completed" && task) {
               const refreshed = await repos.tasks.findById(task.id);
               if (refreshed) taskForExtras = refreshed;
             }
             let effects: AutomationCompoundEffectSummary | undefined;
+            let transition: ReturnType<typeof taskTransition> | undefined;
             let httpDispatchPlan: HttpDispatchPlan | null = null;
-            if (outcome === "applied" && (hasExtraActions || hasHttpRequest)) {
-              if (hasExtraActions) {
+            if (outcome === "applied" && (hasExtraActions || hasHttpRequest || field === "completed")) {
+              if (hasExtraActions || field === "completed") {
                 const extraResult = await applyCompoundActionsInTx(
                   repos,
                   d,
                   resolved!.project,
                   taskForExtras!,
                   run,
-                  def.extraActions!,
+                  def.extraActions ?? [],
                   ruleUsesCustomFields(def) ? postPrimaryCfValues : undefined,
                   referenceDate,
                   {
                     cfById: evaluation.cfById,
                     deferRoute: deferredTaskEvents,
+                    didRebalance: attempt > 0,
                   },
                 );
                 effects = extraResult.summary;
-                version = Math.max(version, extraResult.latestVersion);
-                if (deferredTaskEvents && deferredTaskEvents.length > 0) {
-                  for (const ev of deferredTaskEvents) {
-                    await routeTaskEvent(
-                      repos,
-                      {
-                        ...ev,
-                        payload: { ...ev.payload, taskVersion: version },
-                      },
-                      undefined,
-                      d,
-                    );
-                  }
+                version = extraResult.finalTask.version;
+                if (deferredTaskEvents?.length) {
+                  transition = await routeCompoundEvents(
+                    repos, d, resolved!.project, run, deferredTaskEvents, task!, extraResult.finalTask,
+                  );
                 }
               } else {
                 effects = {
@@ -2978,6 +2972,7 @@ export function createAutomationUseCases(
                 effects.approvalIds.length === 0 &&
                 effects.noteIds.length === 0 &&
                 !(effects.customFieldChanges && effects.customFieldChanges.length > 0) &&
+                !effects.completionChange &&
                 !effects.statusChange &&
                 !effects.assigneeChange &&
                 !effects.sectionChange &&
@@ -2992,7 +2987,7 @@ export function createAutomationUseCases(
             const beforeDisplay = authorized
               ? field === "customField"
                 ? serializeActionDisplay(customFieldBeforeValue)
-                : task![field]
+                : currentValue(task!, field)
               : null;
             const afterDisplay = authorized ? value : null;
             const receipt: EffectReceipt = {
@@ -3048,6 +3043,9 @@ export function createAutomationUseCases(
                 revision,
                 cause: event,
                 origin: d.proposal.origin,
+                ...(transition && {
+                  taskTransitions: { [d.proposal.task]: transition },
+                }),
                 ...(effects ? { effects } : {}),
               },
             });
@@ -3352,19 +3350,14 @@ export function createAutomationUseCases(
                       changedFieldIds: [def.triggerFieldId],
                     },
                   }
-                : (
-                    await repos.automation.events(
-                      projectId,
-                      id,
-                      undefined,
-                      def.when === "task.created" ? "task.created" : "task.updated",
-                    )
-                  )[0];
+                : def.when === "task.created"
+                  ? (await repos.automation.events(projectId, id, undefined, "task.created"))[0]
+                  : await sampleTaskUpdate(repos, projectId, task);
         if (!sample || !matchesTrigger(def, rule, sample.eventType, sample.payload)) {
           const skipBefore =
             def.action.field === "customField"
               ? serializeActionDisplay(simCurrentCf[def.action.fieldId] ?? null)
-              : task[def.action.field];
+              : currentValue(task, def.action.field);
           return {
             ok: true as const,
             data: {
@@ -3447,7 +3440,7 @@ export function createAutomationUseCases(
         const before =
           field === "customField"
             ? serializeActionDisplay(result.customFieldBeforeValue)
-            : task[field];
+            : currentValue(task, field);
         const after = result.value;
         const actions: SimulatedAutomationAction[] = [];
         const isPrepared = result.status === "prepared";
@@ -3564,6 +3557,18 @@ export function createAutomationUseCases(
               before: serializeActionDisplay(curVal),
               after: serializeActionDisplay(isPrepared ? nextVal : curVal),
               changed: isPrepared && changes,
+            });
+          } else if (extra.type === "set_completion") {
+            const before = currentValue(task, "completed");
+            const after = isPrepared ? String(extra.completed) : before;
+            actions.push({
+              type: "set_completion",
+              status: !isPrepared ? "would_skip" : before === after ? "unchanged" : "would_apply",
+              summary: "completed: " + before + " -> " + after,
+              details: { before, after },
+            });
+            beforeAfterDiff.push({
+              target: "completed", label: "completed", before, after, changed: before !== after,
             });
           } else if (extra.type === "set_status") {
             const changes = simStatusId !== extra.statusId;
@@ -4151,6 +4156,12 @@ export function createAutomationUseCases(
               undefined,
               d,
             );
+          }
+          if (effect.effects?.completionChange) {
+            await change(repos, d, pr, currentTask, "completedAt",
+              effect.effects.completionChange.before, run, true);
+            const refreshed = await repos.tasks.findById(currentTask.id);
+            if (refreshed) currentTask = refreshed;
           }
           const restoreStatusBefore =
             primaryChanged && effect.field === "statusId"
