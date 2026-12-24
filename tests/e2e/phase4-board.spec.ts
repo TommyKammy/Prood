@@ -119,7 +119,8 @@ test("Japanese board keeps the add action on one line and copies IDs without ope
     await page.goto(`${server.baseURL}/?workspace=${ws.id}&project=${project.id}&view=board`);
     const add = page.locator("[data-board-quick-add] button[type=submit]").first();
     await expect(add).toHaveText("追加");
-    expect(await add.evaluate(button => {
+    // The initial task refresh can detach the button before the range is measured.
+    await expect.poll(() => add.evaluate(button => {
       const range = document.createRange();
       range.selectNodeContents(button);
       return range.getClientRects().length;
