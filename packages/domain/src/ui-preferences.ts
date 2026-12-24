@@ -132,6 +132,7 @@ export const PROJECT_VIEW_GROUP_BY_VALUES = [
   "status",
   "assignee",
   "due",
+  "completion",
   "custom_field",
   "none",
 ] as const;

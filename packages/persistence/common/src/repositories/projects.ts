@@ -743,7 +743,7 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
         assertActive,
       );
       if (statusFieldsEnabled(ctx)) {
-        await syncStatusDefinition(executor, input.projectId, input.createdAt);
+        await syncStatusDefinition(executor, input.projectId, input.createdAt, driver);
         return (await statuses.findById(input.id))!;
       }
       return toProjectStatusRecord(row);
@@ -805,7 +805,7 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
         mapError,
         assertActive,
       );
-      if (row && statusFieldsEnabled(ctx)) await syncStatusDefinition(executor, row.project_id, input.updatedAt);
+      if (row && statusFieldsEnabled(ctx)) await syncStatusDefinition(executor, row.project_id, input.updatedAt, driver);
       return row ? toProjectStatusRecord(row) : null;
     },
 
@@ -820,7 +820,7 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
         mapError,
         assertActive,
       );
-      if (row && statusFieldsEnabled(ctx)) await syncStatusDefinition(executor, row.project_id, updatedAt);
+      if (row && statusFieldsEnabled(ctx)) await syncStatusDefinition(executor, row.project_id, updatedAt, driver);
       return row !== undefined;
     },
   };

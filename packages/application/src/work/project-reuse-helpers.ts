@@ -24,7 +24,6 @@ import {
   type ProjectTemplateCustomFieldSpec,
   type ProjectTemplateDependencySpec,
   type ProjectTemplateViewTabSpec,
-  type ProjectViewLayout,
   type SectionId,
   type StatusId,
   type TaskPublicId,
@@ -220,7 +219,7 @@ export async function captureProjectReuseExtrasInTx(
   actorUserId: UserId | null,
   workspaceId: WorkspaceId,
   projectId: ProjectId,
-  statuses: ReadonlyArray<{ id: StatusId; name: string }>,
+  statuses: ReadonlyArray<{ id: StatusId; name: string; fieldId?: CustomFieldId }>,
   sections: ReadonlyArray<{ id: SectionId; name: string }>,
   activeTasks: ReadonlyArray<TaskRecord>,
   taskKeyById: ReadonlyMap<string, string>,
@@ -346,10 +345,18 @@ export async function captureProjectReuseExtrasInTx(
         fieldMap: fieldKeyById as unknown as ReadonlyMap<string, CustomFieldId>,
         optionMap: optionKeyById as unknown as ReadonlyMap<string, CustomFieldOptionId>,
       });
+      // Status definitions travel separately from ordinary custom fields.
+      // Carry the role symbolically so a clone never retains the source ID.
+      const statusBoard = tab.viewKind === "board" && tab.layout.groupBy === "custom_field" &&
+        !!tab.layout.groupByFieldId && tab.layout.groupByFieldId === statuses[0]?.fieldId;
       const encodedLayout = encodeViewTabLayoutForTemplate(
-        tab.layout as ProjectViewLayout,
+        statusBoard ? { ...tab.layout, groupBy: "status", groupByFieldId: null } : tab.layout,
         fieldKeyById,
       );
+      if (tab.viewKind === "board" && tab.layout.groupBy === "custom_field" &&
+          !statusBoard && !encodedLayout.groupByFieldId) {
+        encodedLayout.groupBy = "custom_field";
+      }
       viewTabs.push({
         key: tKey,
         name: tab.name,
@@ -706,6 +713,8 @@ export async function instantiateViewTabsAndSharedLayoutInTx(
   const viewTabIdByKey = new Map<string, string>();
   const createdTabs: Array<{ id: string; isDefault: boolean }> = [];
   let createdCount = 0;
+  const statusFieldId = viewTabs.some(t => t.viewKind === "board" && t.layout.groupBy === "status")
+    ? (await repos.statuses.listByProject(projectId))[0]?.fieldId : undefined;
   for (const tabSpec of viewTabs) {
     const newTabId = idGenerator.next("vtb");
     const filters = remapViewTabFilters(tabSpec.filters, {
@@ -717,6 +726,16 @@ export async function instantiateViewTabsAndSharedLayoutInTx(
     const layout = remapViewTabLayout(tabSpec.layout, {
       fieldMap: maps.fieldIdByKey,
     });
+    if (tabSpec.viewKind === "board") {
+      if (tabSpec.layout.groupBy === "status" && statusFieldId) {
+        layout.groupBy = "custom_field";
+        layout.groupByFieldId = statusFieldId;
+      } else if (tabSpec.layout.groupBy === "custom_field" && !layout.groupByFieldId) {
+        // Keep missing bindings explicit. The board will ask for another field.
+        layout.groupBy = "custom_field";
+        layout.groupByFieldId = null;
+      }
+    }
     const created = await repos.projectViewTabs.create({
       id: newTabId,
       workspaceId,

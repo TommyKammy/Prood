@@ -1,6 +1,7 @@
 import { createSystemIdGenerator, MAX_TASK_PROJECT_HOPS } from "@prood/application";
 import { MAX_CUSTOM_FIELDS_PER_PROJECT, MAX_CUSTOM_FIELD_OPTIONS, MAX_CUSTOM_FIELD_OPTION_LABEL_LENGTH,
   type CustomFieldOptionColor, type CustomFieldOptionDefinition } from "@prood/domain";
+import type { DbDriverKind } from "@prood/contracts";
 import { sql, type Selectable } from "kysely";
 import type { KyselyBackedDatabaseClient, MigrationDefinition } from "./migrations.js";
 import type { ProjectStatusTable } from "./schema.js";
@@ -24,9 +25,28 @@ function issue(stages: Stage[]) {
   return null;
 }
 
+// Preserve the field a legacy board referred to before its role changes.
+// Reading a board alone must never mutate shared views.
+export async function pinLegacyBoardLayouts(db: DbExecutor, projectId: string, fieldId: string, now: string, driver: DbDriverKind) {
+  // Layout edits use tab versions independently of the project write lock.
+  const query = db.selectFrom("project_view_tabs").select(["id", "layout_json"])
+    .where("project_id", "=", projectId).where("view_kind", "=", "board").orderBy("id");
+  const rows = await (driver === "postgres" ? query.forUpdate() : query).execute();
+  for (const row of rows) {
+    if (!row.layout_json) continue;
+    let layout;
+    try { layout = JSON.parse(row.layout_json); } catch { continue; }
+    if (layout?.groupBy !== "status") continue;
+    await db.updateTable("project_view_tabs").set({
+      layout_json: JSON.stringify({ ...layout, groupBy: "custom_field", groupByFieldId: fieldId }),
+      version: sql<number>`version + 1`, updated_at: now,
+    }).where("id", "=", row.id).execute();
+  }
+}
+
 // Run under the project write lock or the migration's database locks. Legacy
 // IDs remain stable foreign keys for integrations, rules and historical URLs.
-export async function syncStatusDefinition(db: DbExecutor, projectId: string, now: string) {
+export async function syncStatusDefinition(db: DbExecutor, projectId: string, now: string, driver: DbDriverKind) {
   const stages = await db.selectFrom("project_statuses").selectAll().where("project_id", "=", projectId)
     .orderBy("position").orderBy("id").execute();
   const error = issue(stages);
@@ -36,9 +56,12 @@ export async function syncStatusDefinition(db: DbExecutor, projectId: string, no
   if (!stages.length) {
     // Deleting the last choice via the legacy API retires the empty definition.
     // Detaching a populated field is instead handled by changeStatusRole.
-    if (current) await db.updateTable("custom_field_definitions")
-      .set({ status_role: 0, deleted_at: now, updated_at: now, version: sql<number>`version + 1` })
-      .where("id", "=", current.id).execute();
+    if (current) {
+      await pinLegacyBoardLayouts(db, projectId, current.id, now, driver);
+      await db.updateTable("custom_field_definitions")
+        .set({ status_role: 0, deleted_at: now, updated_at: now, version: sql<number>`version + 1` })
+        .where("id", "=", current.id).execute();
+    }
     return;
   }
   const previous: CustomFieldOptionDefinition[] = JSON.parse(current?.options_json ?? "[]");
@@ -181,7 +204,7 @@ export const statusFieldMigration: MigrationDefinition = {
     await sql`ALTER TABLE project_statuses ADD COLUMN option_id TEXT`.execute(db);
     await sql`CREATE UNIQUE INDEX status_field_mapping ON project_statuses(field_id, option_id)`.execute(db);
     for (const [id, stages] of groups) {
-      await syncStatusDefinition(db, id, stages[0]!.created_at);
+      await syncStatusDefinition(db, id, stages[0]!.created_at, driver);
       const links = await db.selectFrom("project_statuses").select(["id", "option_id"]).where("project_id","=",id).execute();
       await migrateStatusFilters(db, id, new Map(links.map(s => [s.id, s.option_id!])));
     }

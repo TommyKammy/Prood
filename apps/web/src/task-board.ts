@@ -1,3 +1,4 @@
+import { boardFields, boardLayoutGroup, resolveBoardGrouping } from "./workspace/board-grouping.js";
 import { singleSelect, statusChoices } from "./single-select.js";
 import type {
   CustomFieldDefinitionDto,
@@ -9,6 +10,7 @@ import type {
 } from "@prood/contracts";
 import {
   formatCustomFieldNumber,
+  isValidIsoDate,
   PROJECT_VIEW_SUB_GROUP_BY_VALUES,
   type CustomFieldId,
   type CustomFieldValue,
@@ -38,6 +40,7 @@ import {
   updateTask,
 } from "./task-api.js";
 import {
+  groupDisplayItems,
   groupTasksForView,
   normalizeViewLayout,
   resolveWorkspaceTodayIso,
@@ -61,6 +64,8 @@ export interface BoardViewOptions {
   parents?: TaskDto[];
   hasUnsavedTask?: (id: TaskPublicId) => boolean;
   customFields?: CustomFieldDefinitionDto[];
+  fieldsUnavailable?: boolean;
+  layoutLocked?: boolean;
   filters?: TaskFilterState;
   onFiltersChange?: (filters: TaskFilterState) => void;
   onResetFilters?: () => void;
@@ -74,6 +79,7 @@ export interface BoardViewOptions {
   unsectioned?: ProjectSectionDto;
   sectionsLoadError?: string;
   layout?: ProjectViewLayoutDto;
+  onSaveAsView?: (layout: ProjectViewLayoutDto) => void;
   onLayoutChange?: (layout: ProjectViewLayoutDto) => void;
   onVisibleTaskIdsChange?: (ids: TaskPublicId[]) => void;
   onQuickAddTask?: (
@@ -97,7 +103,6 @@ const boardViewState = {
   addSectionDraft: "",
   cardFieldsPanelOpen: false,
   busy: false,
-  completionView: "",
   latestBoardElement: null as HTMLElement | null,
   rerenderLatest: null as (() => void) | null,
 };
@@ -105,7 +110,6 @@ const boardViewState = {
 /** Resets module-scoped board UI drafts and in-flight state on authority/session shifts. */
 export function resetBoardViewState(): void {
   boardViewState.projectId = "";
-  boardViewState.completionView = "";
   boardViewState.projectGeneration += 1;
   boardViewState.drafts = new Map();
   boardViewState.renamingSectionId = null;
@@ -125,7 +129,6 @@ function getBoardState(
   sections: readonly ProjectSectionDto[],
 ) {
   if (!canWrite || boardViewState.projectId !== projectId) {
-    if (boardViewState.projectId !== projectId) boardViewState.completionView = "";
     boardViewState.projectId = projectId;
     boardViewState.projectGeneration += 1;
     boardViewState.drafts = new Map();
@@ -313,40 +316,33 @@ function compareSections(a: ProjectSectionDto, b: ProjectSectionDto): number {
 export function renderBoardView(opts: BoardViewOptions): HTMLElement {
   const { project, i18n } = opts;
   const { t, formatTaskCount } = i18n;
-  const todayIso = opts.asOfDate || resolveWorkspaceTodayIso(opts.workspaceTimezone);
+  const todayIso = opts.asOfDate && isValidIsoDate(opts.asOfDate)
+    ? opts.asOfDate : resolveWorkspaceTodayIso(opts.workspaceTimezone);
   const canWrite = canWriteProject(project);
   const sectionsBlocked = Boolean(opts.sectionsLoadError);
   let sections = [...(opts.sections ?? [])].sort(compareSections);
-  const defaultGroupBy: "section" | "status" =
-    sections.length > 0 ? "section" : "status";
   const stages = statusChoices(project.statuses);
   const activeCustomFields = (opts.customFields ?? []).filter(
-    (f) => f.deletedAt === null && f.projectId === project.id,
+    f => f.deletedAt === null && f.projectId === project.id && f.id !== project.statusFieldId,
   );
-  const groupableCustomFields = activeCustomFields.filter(
-    (f) =>
-      f.fieldType === "single_select" ||
-      f.fieldType === "multi_select" ||
-      f.fieldType === "boolean" ||
-      f.fieldType === "user",
-  );
-  let activeGroupBy: "section" | "status" | "custom_field" =
-    opts.layout?.groupBy === "section" ||
-    opts.layout?.groupBy === "status" ||
-    (opts.layout?.groupBy === "custom_field" && groupableCustomFields.length > 0)
-      ? opts.layout.groupBy
-      : defaultGroupBy;
-  let activeGroupByFieldId: CustomFieldId | null =
-    activeGroupBy === "custom_field"
-      ? (groupableCustomFields.find((f) => f.id === opts.layout?.groupByFieldId)?.id ??
-          groupableCustomFields[0]?.id ??
-          null)
-      : (opts.layout?.groupByFieldId ?? null);
+  const groupableCustomFields = boardFields(project, activeCustomFields);
+  let grouping = resolveBoardGrouping(project, groupableCustomFields, sections.length > 0, opts.layout);
+  let activeGroupBy = grouping.axis;
+  const displayAxis = () => {
+    if (grouping.unavailable) return "none";
+    switch (activeGroupBy) {
+      case "assignee": case "due": case "completion": case "none": return activeGroupBy;
+      default: return null;
+    }
+  };
+  const supportsSubgroups = () => !grouping.unavailable &&
+    (activeGroupBy === "section" || activeGroupBy === "status");
+  let cardFieldsEdited = false;
   let activeCardFields: CustomFieldId[] = (opts.layout?.boardCardFields ?? []).filter(
     (id) => activeCustomFields.some((f) => f.id === id),
   );
   let activeSubGroupBy: ProjectViewSubGroupBy =
-    opts.layout?.subGroupBy && opts.layout.subGroupBy !== activeGroupBy
+    supportsSubgroups() && opts.layout?.subGroupBy && opts.layout.subGroupBy !== activeGroupBy
       ? opts.layout.subGroupBy
       : "none";
   let activeShowEmptyGroups = opts.layout?.showEmptyGroups !== false;
@@ -376,9 +372,6 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
   });
   error.hidden = !opts.createError;
   const boardState = getBoardState(project.id, canWrite, sections);
-  // Local display grouping, independent of the project's saved workflow axes.
-  const viewKey = opts.viewKey ?? "board";
-  let byCompletion = boardState.completionView === viewKey;
   const completion = projectCompletion(undefined, opts.feedback, opts.filters?.completion === "incomplete");
   const expectedProjectGen = boardState.projectGeneration;
   const isCurrentBoardProject = (): boolean =>
@@ -788,6 +781,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     task: TaskDto,
     columnTasks: TaskDto[],
     groupSectionId: SectionId | null,
+    columnKey?: string,
   ): HTMLElement {
     const index = columnTasks.findIndex((item) => item.id === task.id);
     const control = completion(task);
@@ -797,7 +791,8 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       void runMutation(task.id, control.toggle, true);
     } : undefined);
     const childMatches = children.get(task.id) ?? [];
-    const copyTarget = `prood-board-id-${task.id}`;
+    // One task can occur in multiple option columns on a multi-select board.
+    const copyTarget = `prood-board-id-${task.id}` + (columnKey ? "-" + columnKey : "");
     const isOverdueDue = !control.completed && Boolean(task.dueOn && task.dueOn < todayIso);
     const cardMenuTrigger = el("button", {
       type: "button",
@@ -829,7 +824,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
         screenReaderSuffix: task.title,
         copyKind: "id",
       }),
-      canMove && !byCompletion
+      canMove && !displayAxis()
         ? el(
             "div",
             { cls: "prood-board-menu-actions" },
@@ -947,7 +942,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
           "data-completed": String(control.completed),
           "data-task-kind": task.taskKind,
           draggable:
-            !byCompletion && canMove && !(activeGroupBy === "section" && sectionsBlocked)
+            !displayAxis() && canMove && !(activeGroupBy === "section" && sectionsBlocked)
               ? "true"
               : null,
         },
@@ -1038,15 +1033,15 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
           display = String(raw);
         }
         const badgeText = `${def.name}: ${display}`;
-        cfList.append(
-          el("span", {
-            cls: isUnset
-              ? "prood-board-card-cf-badge is-unset"
-              : "prood-board-card-cf-badge",
-            attrs: { title: badgeText, "data-board-cf-badge": def.id },
-            text: badgeText,
-          }),
-        );
+        const badge = el("span", {
+          cls: isUnset ? "prood-board-card-cf-badge is-unset" : "prood-board-card-cf-badge",
+          attrs: { title: badgeText, "data-board-cf-badge": def.id },
+          text: badgeText,
+        });
+        if (def.fieldType === "user" && typeof raw === "string" && raw) {
+          memberLabels.set(badge, { id: raw, prefix: def.name + ": " });
+        }
+        cfList.append(badge);
       }
       cardEl.append(cfList);
     }
@@ -1115,7 +1110,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       if (target?.closest("button, select, input, a, [data-board-card-menu-panel]")) return;
       opts.onSelectTask(task.id);
     });
-    if (canMove && !byCompletion) {
+    if (canMove && !displayAxis()) {
       cardEl.addEventListener("dragstart", (event) => {
         dragTaskId = task.id;
         dragSourceCfKey =
@@ -1279,6 +1274,23 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
   }
 
   const links = opts.placements ?? [];
+  // A cold member cache must not leave IDs on a saved board. Patch only the
+  // label nodes so a response cannot replace an editor or move keyboard focus.
+  const memberLabels = new Map<HTMLElement, { id: string; prefix: string }>();
+  function resolveMemberLabels(): void {
+    if (!memberLabels.size || peekProjectMembersCached(project.id)?.fresh) return;
+    const labels = [...memberLabels];
+    void loadProjectMembersCached(project.id).then(members => {
+      if (!isCurrentBoardProject() || !boardEl?.isConnected) return;
+      const names = new Map<string, string>(members.map(m => [m.userId, m.displayName]));
+      for (const [node, { id, prefix }] of labels) {
+        const name = names.get(id);
+        if (!name || !node.isConnected) continue;
+        node.textContent = prefix + name;
+        if (prefix) node.title = node.textContent;
+      }
+    });
+  }
   function linkedCard(item: TaskPlacementDto) {
     return el("button", { type: "button", cls: "prood-board-card prood-linked-card",
       attrs: { "data-placement": item.taskId }, on: { click: () => opts.onSelectTask?.(item.taskId) } },
@@ -1288,29 +1300,35 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
   }
 
   function renderColumns(): void {
+    memberLabels.clear();
     const next: HTMLElement[] = [];
     const visibleTaskIds: TaskPublicId[] = [];
 
-    if (byCompletion) {
-      for (const done of [false, true]) {
-        const tasks = boardTasks.filter(task => completion(task).completed === done);
-        const shared = links.filter(item => item.completed === done);
-        const count = tasks.length + shared.length;
-        if (!count && !activeShowEmptyGroups) continue;
-        const key = done ? "completed" : "incomplete";
+    const axis = displayAxis();
+    if (axis) {
+      const groups = groupDisplayItems<TaskDto | TaskPlacementDto>(
+        [...boardTasks, ...links], axis, project.name, i18n, activeShowEmptyGroups, todayIso,
+        task => "taskId" in task ? task.completed : completion(task).completed,
+      );
+      for (const group of groups) {
         const cards = el("div", { cls: "prood-board-cards" });
-        for (const task of tasks) {
-          visibleTaskIds.push(task.id, ...(children.get(task.id) ?? []).map(child => child.id));
-          cards.append(card(task, tasks, null));
+        const tasks = group.tasks.filter((item): item is TaskDto => !("taskId" in item));
+        for (const item of group.tasks) {
+          if ("taskId" in item) {
+            cards.append(linkedCard(item));
+          } else {
+            visibleTaskIds.push(item.id, ...(children.get(item.id) ?? []).map(child => child.id));
+            cards.append(card(item, tasks, null));
+          }
         }
-        cards.append(...shared.map(linkedCard));
-        next.push(el("section", { cls: "prood-board-column", attrs: { "data-board-column": key } },
+        if (!group.tasks.length) cards.append(el("p", { cls: "prood-count", text: t("board.empty") }));
+        next.push(el("section", { cls: "prood-board-column", attrs: { "data-board-column": group.key } },
           el("header", { cls: "prood-board-column-head" },
-            el("h2", { cls: "prood-view-subtitle", text: t(done ? "filter.completionCompleted" : "filter.completionIncomplete") }),
-            el("span", { cls: "prood-badge", text: formatTaskCount(count) })), cards));
+            el("h2", { cls: "prood-view-subtitle", text: group.label }),
+            el("span", { cls: "prood-badge", text: formatTaskCount(group.tasks.length) })), cards));
       }
-    } else if (activeGroupBy === "custom_field" && activeGroupByFieldId) {
-      const def = groupableCustomFields.find((f) => f.id === activeGroupByFieldId);
+    } else if (activeGroupBy === "custom_field" && grouping.fieldId) {
+      const def = groupableCustomFields.find((f) => f.id === grouping.fieldId);
       const members = peekProjectMembersCached(project.id)?.members;
       if (def) {
         const groups = groupTasksForView(
@@ -1336,10 +1354,11 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
         );
         for (const group of groups) {
           const isFallbackCol = group.key === "cf:__unset__";
+          if (!activeShowEmptyGroups && !group.tasks.length && !(isFallbackCol && links.length)) continue;
           const cardsWrap = el("div", { cls: "prood-board-cards" });
           for (const task of group.tasks) {
             visibleTaskIds.push(task.id, ...(children.get(task.id) ?? []).map((c) => c.id));
-            cardsWrap.append(card(task, group.tasks, null));
+            cardsWrap.append(card(task, group.tasks, null, group.key));
           }
           const linkedCount = isFallbackCol ? links.length : 0;
           if (isFallbackCol && links.length > 0) {
@@ -1347,6 +1366,10 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
           }
           if (group.tasks.length === 0 && linkedCount === 0) {
             cardsWrap.append(el("p", { cls: "prood-count", text: t("board.empty") }));
+          }
+          const heading = el("h2", { cls: "prood-view-subtitle", text: group.label });
+          if (def.fieldType === "user" && !isFallbackCol) {
+            memberLabels.set(heading, { id: group.key.slice(3), prefix: "" });
           }
           const colEl = el(
             "section",
@@ -1360,7 +1383,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
             el(
               "header",
               { cls: "prood-board-column-head" },
-              el("h2", { cls: "prood-view-subtitle", text: group.label }),
+              heading,
               el("span", { cls: "prood-badge", text: formatTaskCount(group.tasks.length + linkedCount) }),
             ),
             cardsWrap,
@@ -1860,7 +1883,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       }
     }
 
-    if (!byCompletion && activeGroupBy !== "section" && links.length) {
+    if (!axis && activeGroupBy === "status" && links.length) {
       next.push(el("section", { cls: "prood-board-column", attrs: { "data-board-links": true } },
         el("header", { cls: "prood-board-column-head" },
           el("h2", { cls: "prood-view-subtitle", text: t("placement.other") }),
@@ -1868,7 +1891,8 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
         el("div", { cls: "prood-board-cards" }, ...links.map(linkedCard))));
     }
     columnsWrap.replaceChildren(...next);
-    opts.onVisibleTaskIdsChange?.(visibleTaskIds);
+    resolveMemberLabels();
+    opts.onVisibleTaskIdsChange?.([...new Set(visibleTaskIds)]);
   }
 
   if (canWrite) {
@@ -1900,52 +1924,26 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     );
   }
 
-  const emitBoardLayout = () => {
-    opts.onLayoutChange?.({
-      ...(opts.layout ?? {}),
-      groupBy: activeGroupBy,
-      groupByFieldId: activeGroupBy === "custom_field" ? activeGroupByFieldId : null,
-      boardCardFields: [...activeCardFields],
-      subGroupBy: activeSubGroupBy,
-      showEmptyGroups: activeShowEmptyGroups,
-    });
+  const currentLayout = (): ProjectViewLayoutDto => ({
+    ...(opts.layout ?? {}),
+    ...boardLayoutGroup(grouping),
+    // Preserve temporarily missing badges when only the grouping changes.
+    ...(cardFieldsEdited && { boardCardFields: [...activeCardFields] }),
+    ...(!grouping.unavailable && { subGroupBy: activeSubGroupBy }),
+    showEmptyGroups: activeShowEmptyGroups,
+  });
+  const emitBoardLayout = () => opts.onLayoutChange?.(currentLayout());
+  const emitCardFields = () => {
+    cardFieldsEdited = true;
+    emitBoardLayout();
   };
-
   const syncSubGroupDisabledOptions = () => {
     for (const option of subGroupSelect.options) {
       option.disabled = option.value !== "none" && option.value === activeGroupBy;
     }
     subGroupSelect.value = activeSubGroupBy;
-    groupFieldSelect.hidden = activeGroupBy !== "custom_field" || byCompletion;
-    subGroupSelect.disabled = byCompletion || activeGroupBy === "custom_field";
+    subGroupSelect.disabled = !!opts.layoutLocked || !supportsSubgroups();
   };
-
-  const groupFieldSelect = el(
-    "select",
-    {
-      cls: "prood-select prood-select-compact",
-      attrs: {
-        "data-testid": "board-group-field-select",
-        "aria-label": t("board.cf.groupByLabel"),
-      },
-      on: {
-        change: () => {
-          activeGroupByFieldId = (groupFieldSelect.value || null) as CustomFieldId | null;
-          emitBoardLayout();
-          renderColumns();
-        },
-      },
-    },
-    ...groupableCustomFields.map((f) =>
-      el("option", {
-        val: f.id,
-        selected: f.id === activeGroupByFieldId,
-        text: f.name,
-      }),
-    ),
-  );
-
-  groupFieldSelect.hidden = activeGroupBy !== "custom_field" || byCompletion;
 
   const cardFieldsPanel = el("div", {
     cls: "prood-board-card-fields-panel",
@@ -1993,7 +1991,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       const cb = el("input", {
         type: "checkbox",
         checked,
-        disabled: atLimit,
+        disabled: opts.layoutLocked || atLimit,
         attrs: { "data-cf-card-toggle": fid },
         on: {
           change: () => {
@@ -2004,7 +2002,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
             } else {
               activeCardFields = activeCardFields.filter((id) => id !== fid);
             }
-            emitBoardLayout();
+            emitCardFields();
             renderColumns();
             queueMicrotask(() => {
               if (cardFieldsPanel.isConnected && boardState.cardFieldsPanelOpen) {
@@ -2025,7 +2023,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
               el("button", {
                 type: "button",
                 cls: "prood-icon-btn",
-                disabled: selectedIdx === 0,
+                disabled: opts.layoutLocked || selectedIdx === 0,
                 attrs: { "data-cf-card-up": fid, "aria-label": t("board.cardFields.moveUp") },
                 text: "↑",
                 on: {
@@ -2034,7 +2032,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
                     const tmp = activeCardFields[selectedIdx - 1]!;
                     activeCardFields[selectedIdx - 1] = fid;
                     activeCardFields[selectedIdx] = tmp;
-                    emitBoardLayout();
+                    emitCardFields();
                     renderCardFieldsPanel();
                     renderColumns();
                   },
@@ -2043,7 +2041,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
               el("button", {
                 type: "button",
                 cls: "prood-icon-btn",
-                disabled: selectedIdx >= activeCardFields.length - 1,
+                disabled: opts.layoutLocked || selectedIdx >= activeCardFields.length - 1,
                 attrs: { "data-cf-card-down": fid, "aria-label": t("board.cardFields.moveDown") },
                 text: "↓",
                 on: {
@@ -2052,7 +2050,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
                     const tmp = activeCardFields[selectedIdx + 1]!;
                     activeCardFields[selectedIdx + 1] = fid;
                     activeCardFields[selectedIdx] = tmp;
-                    emitBoardLayout();
+                    emitCardFields();
                     renderCardFieldsPanel();
                     renderColumns();
                   },
@@ -2094,6 +2092,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
   const showEmptyColumnsCheckbox = el("input", {
     type: "checkbox",
     checked: activeShowEmptyGroups,
+    disabled: !!opts.layoutLocked,
     attrs: { "data-board-show-empty-groups": true },
     on: {
       change: () => {
@@ -2104,74 +2103,63 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     },
   });
 
-  const groupSelect = el(
-    "select",
-    {
-      cls: "prood-select prood-select-compact",
-      attrs: {
-        "data-board-group-by": true,
-        "aria-label": t("board.groupByLabel"),
-      },
-      on: {
-        change: () => {
-          byCompletion = groupSelect.value === "completion";
-          boardState.completionView = byCompletion ? viewKey : "";
-          subGroupSelect.disabled = byCompletion;
-          hint.textContent = getHint();
-          if (byCompletion) {
-            renderColumns();
-            return;
-          }
-          const raw = groupSelect.value;
-          const value: "section" | "status" | "custom_field" =
-            raw === "section"
-              ? "section"
-              : raw === "custom_field"
-                ? "custom_field"
-                : "status";
-          activeGroupBy = value;
-          if (value !== "section") {
-            boardState.confirmingDeleteSectionId = null;
-          }
-          if (value === "custom_field" && !activeGroupByFieldId && groupableCustomFields[0]) {
-            activeGroupByFieldId = groupableCustomFields[0].id;
-            groupFieldSelect.value = activeGroupByFieldId;
-          }
-          if (activeSubGroupBy === value) {
-            activeSubGroupBy = "none";
-          }
-          syncSubGroupDisabledOptions();
-          emitBoardLayout();
-          renderColumns();
-        },
-      },
-    },
-    el("option", {
-      val: "section",
-      selected: activeGroupBy === "section",
-      text: t("list.groupBy.section"),
-    }),
-    el("option", {
-      val: "status",
-      selected: activeGroupBy === "status",
-      text: t("list.groupBy.status"),
-    }),
-  );
-
-  if (groupableCustomFields.length > 0) {
-    groupSelect.append(
-      el("option", {
-        val: "custom_field",
-        selected: activeGroupBy === "custom_field",
-        text: t("list.groupBy.custom_field"),
-      }),
-    );
+  const groupSelect = el("select", {
+    disabled: !!opts.layoutLocked,
+    cls: "prood-select prood-select-compact",
+    attrs: { "data-board-group-by": true, "aria-label": t("board.groupByLabel") },
+  });
+  if (grouping.unavailable) {
+    groupSelect.append(el("option", { val: "missing", disabled: true, text: t("board.missingField") }));
   }
-  groupSelect.append(el("option", { val: "completion", selected: byCompletion, text: t("filter.completion") }));
+  groupSelect.append(el("optgroup", { attrs: { label: t("board.standard") } },
+    ...(["section", "completion", "assignee", "due"] as const).map(axis =>
+      el("option", { val: axis, text: t(`list.groupBy.${axis}`) }))));
+  if (stages.length || groupableCustomFields.length) {
+    const roleLabel = t("list.groupBy.status");
+    const collision = groupableCustomFields.some(f =>
+      [roleLabel.toLowerCase(), "status", "ステータス"].includes(f.name.trim().toLowerCase()));
+    groupSelect.append(el("optgroup", { attrs: { label: t("board.fields") } },
+      stages.length > 0 && el("option", { val: "status", text: collision ? t("board.workflowStatus") : roleLabel }),
+      ...groupableCustomFields.map(field => el("option", { val: "cf:" + field.id, text: field.name }))));
+  }
+  groupSelect.append(el("option", { val: "none", text: t("board.ungrouped") }));
+  groupSelect.value = grouping.unavailable ? "missing" :
+    activeGroupBy === "custom_field" ? "cf:" + grouping.fieldId : activeGroupBy;
+  const getHint = () => {
+    if (grouping.unavailable) return opts.fieldsUnavailable ? "" : t("board.groupUnavailable");
+    if (!canWrite) return t("board.readOnly");
+    if (activeGroupBy === "completion") return t("complete.groupHint");
+    if (activeGroupBy === "due") return t("board.dueHint");
+    if (activeGroupBy === "assignee") return t("board.assigneeHint");
+    if (activeGroupBy === "none") return "";
+    return filtered ? t("board.filteredHint") : t("board.dragHint");
+  };
+  const hint = el("p", { cls: "prood-notice", text: getHint(), attrs: { role: "status" } });
+  hint.hidden = !hint.textContent;
+  const saveView = canWrite && opts.onSaveAsView ? el("button", {
+    type: "button", cls: "prood-list-tool", text: t("board.saveAsView"),
+    attrs: { "data-board-save-view": true }, disabled: grouping.unavailable,
+    on: { click: () => opts.onSaveAsView?.(currentLayout()) },
+  }) : null;
+  groupSelect.addEventListener("change", () => {
+    const value = groupSelect.value;
+    if (!value || value === "missing") return;
+    const field = groupableCustomFields.find(f => "cf:" + f.id === value);
+    grouping = resolveBoardGrouping(project, groupableCustomFields, sections.length > 0,
+      field ? { groupBy: "custom_field", groupByFieldId: field.id }
+        : { groupBy: value as ProjectViewLayoutDto["groupBy"] });
+    activeGroupBy = grouping.axis;
+    if (activeGroupBy !== "section") boardState.confirmingDeleteSectionId = null;
+    if (!supportsSubgroups() || activeSubGroupBy === activeGroupBy) activeSubGroupBy = "none";
+    dragTaskId = dragSourceCfKey = null;
+    syncSubGroupDisabledOptions();
+    hint.textContent = getHint();
+    hint.hidden = !hint.textContent;
+    if (saveView) saveView.disabled = grouping.unavailable;
+    emitBoardLayout();
+    renderColumns();
+  });
   syncSubGroupDisabledOptions();
-  const getHint = () => !canWrite ? t("board.readOnly") : byCompletion ? t("complete.groupHint") :
-    filtered ? t("board.filteredHint") : t("board.dragHint");
-  const hint = el("p", { cls: "prood-notice", text: getHint() });
   const chips = renderActiveFilterChips(opts);
   const filterPanel = el("div", {
     id: "prood-board-filters",
@@ -2224,7 +2212,6 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       { cls: "prood-toolbar-item" },
       el("span", { cls: "prood-label", text: t("board.groupByLabel") }),
       groupSelect,
-      groupFieldSelect,
     ),
     el(
       "label",
@@ -2233,6 +2220,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       subGroupSelect,
     ),
     activeCustomFields.length > 0 ? cardFieldsBtn : null,
+    saveView,
     el(
       "label",
       { cls: "prood-checkbox-row prood-toolbar-item" },
@@ -2294,6 +2282,11 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
         text: t("filter.reset"),
         on: { click: () => opts.onResetFilters?.() },
       }),
+    ) : null,
+    opts.fieldsUnavailable ? el("div", { cls: "prood-notice", attrs: { role: "alert" } },
+      t("board.fieldsFailed"),
+      el("button", { cls: "prood-list-tool", text: t("workbench.retry"),
+        attrs: { "data-board-retry-fields": true }, on: { click: () => opts.onRefresh() } }),
     ) : null,
     hint,
     conflict,

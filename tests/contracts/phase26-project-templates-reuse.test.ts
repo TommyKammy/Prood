@@ -881,6 +881,37 @@ describe(`Phase 26 project templates & reuse contracts (${targetDb})`, () => {
     expect(grandchild.parentTaskId).toBe(nested.id);
   });
 
+  it("binds a saved board to the cloned status field even without ordinary custom fields", async () => {
+    const h = await setupHarness();
+    const source = await h.work.createProject(h.adminActor, h.workspaceId, {
+      name: "Status boards", visibility: "workspace",
+    });
+    expect(source.ok).toBe(true);
+    if (!source.ok) return;
+    const project = source.data.project;
+    expect(project.statusFieldId).toBeTruthy();
+    for (const [name, layout] of [
+      ["Workflow", { groupBy: "custom_field", groupByFieldId: project.statusFieldId }],
+      ["Done", { groupBy: "completion", showEmptyGroups: false }],
+    ] as const) {
+      const view = await h.work.createProjectViewTab(h.adminActor, project.id, { name, viewKind: "board", layout });
+      expect(view.ok).toBe(true);
+    }
+    const clone = await h.work.cloneProject(h.adminActor, project.id, {
+      name: "Status boards copy", includeViewTabs: true, includeCustomFields: false,
+    });
+    expect(clone.ok).toBe(true);
+    if (!clone.ok) return;
+    const copied = clone.data.project;
+    expect(copied.statusFieldId).toBeTruthy();
+    expect(copied.statusFieldId).not.toBe(project.statusFieldId);
+    const tabs = await h.db.uow.run(repos => repos.projectViewTabs.listByProject(copied.id));
+    expect(tabs.map(tab => tab.layout)).toMatchObject([
+      { groupBy: "custom_field", groupByFieldId: copied.statusFieldId },
+      { groupBy: "completion", showEmptyGroups: false },
+    ]);
+  });
+
   it("uses unique status keys when cloning projects with case-variant status names", async () => {
     const h = await setupHarness();
     const projRes = await h.work.createProject(h.adminActor, h.workspaceId, {
