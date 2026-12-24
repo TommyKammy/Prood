@@ -60,12 +60,23 @@ export class CommentDrafts {
     try { sessionStorage.removeItem(key); } catch { /* storage disabled */ }
   }
 
-  clear(scope?: string, allowed?: Set<ProjectId>) {
+  private keys() {
     const keys = new Set(this.memory.keys());
     try {
       for (const key of Object.keys(sessionStorage)) if (key.startsWith(prefix)) keys.add(key);
     } catch { /* memory-only */ }
-    for (const key of keys) {
+    return keys;
+  }
+
+  hasDraftsForUser(user: string): boolean {
+    for (const key of this.keys()) {
+      if (key.startsWith(prefix + user + ":") && this.read(key)) return true;
+    }
+    return false;
+  }
+
+  clear(scope?: string, allowed?: Set<ProjectId>) {
+    for (const key of this.keys()) {
       if (scope && !key.startsWith(prefix + scope + ":")) continue;
       const draft = allowed && this.read(key);
       if (!allowed || (draft && !allowed.has(draft.projectId))) this.remove(key);

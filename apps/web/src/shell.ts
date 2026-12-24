@@ -298,6 +298,8 @@ export class ProodShellElement extends BaseElement {
       const res = await fetch("/api/auth/sign-out", {
         method: "POST",
         credentials: "same-origin",
+        // Bound the time editors remain blocked if the server stops responding.
+        signal: AbortSignal.timeout(30_000),
       });
       if (res.ok || res.status === 401) {
         this.sessionRequestSeq += 1;

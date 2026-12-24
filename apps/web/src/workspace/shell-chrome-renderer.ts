@@ -156,6 +156,7 @@ export class ShellChromeRenderer {
   buildNonWorkspaceHeader(options: {
     host: ProodShellElement;
     hasSession: boolean;
+    onSignOut: () => void;
     createThemeToggle: (variant: "text" | "icon") => HTMLButtonElement;
     createLocaleToggle: () => HTMLButtonElement;
     onResetChrome: () => void;
@@ -177,7 +178,7 @@ export class ShellChromeRenderer {
             text: host.signingOut
               ? t("auth.signingOut")
               : t("auth.signOutButton"),
-            on: { click: () => void host.signOut() },
+            on: { click: options.onSignOut },
           })
         : null,
       options.createThemeToggle("text"),

@@ -278,15 +278,20 @@ export class TaskPaneHost {
     this.commentDrafts.clear();
   }
 
+  hasCommentDrafts(): boolean {
+    const user = this.deps.host.sessionProfile?.user.id;
+    return !!user && this.commentDrafts.hasDraftsForUser(user);
+  }
+
   private syncCommentDraftScope(): void {
     const d = this.deps;
     const user = d.host.sessionProfile?.user.id;
     const workspace = d.getActiveWorkspaceId();
     const scope = d.host.authState === "authenticated" && user && workspace ? `${user}:${workspace}` : "";
-    if (scope !== this.commentDraftScope) {
-      this.clearCommentDrafts();
-      this.commentDraftScope = scope;
-    }
+    // A workspace switch changes the lookup scope, not the lifetime of drafts
+    // explicitly kept in the same tab. Session and access resets clear them.
+    if (!scope) this.clearCommentDrafts();
+    this.commentDraftScope = scope;
     const projects = d.getProjects();
     if (scope && projects.length) {
       this.commentDrafts.clear(scope, new Set(projects.filter(p => canWriteProject(p)).map(p => p.id)));
@@ -419,6 +424,14 @@ export class TaskPaneHost {
             return;
           }
         }
+      }
+    }
+    // Workbench refreshes replace the original button, including after a save.
+    if (returnTaskId && (d.getActiveView() === "my-tasks" || d.getActiveView() === "home")) {
+      const button = d.host.querySelector<HTMLElement>(`[data-workbench-task="${returnTaskId}"]`);
+      if (button) {
+        button.focus();
+        return;
       }
     }
     if (returnEl && returnEl.isConnected && !returnEl.hasAttribute("disabled")) {

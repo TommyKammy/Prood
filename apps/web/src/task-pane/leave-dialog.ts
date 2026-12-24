@@ -1,7 +1,13 @@
 import { el } from "../dom.js";
 import type { I18nInstance, MessageKey } from "../i18n/messages.js";
 
-export type TaskPaneLeaveDestination = "close" | "task" | "history";
+const actions = {
+  close: { save: "taskPane.leave.save", discard: "taskPane.leave.discard", keep: "taskPane.leave.keep" },
+  task: { save: "taskPane.leave.saveAndNavigate", discard: "taskPane.leave.discardAndNavigate", keep: "taskPane.leave.keepAndNavigate" },
+  history: { save: "taskPane.leave.saveAndLeave", discard: "taskPane.leave.discardAndLeave", keep: "taskPane.leave.keepAndLeave" },
+  signout: { save: "taskPane.leave.saveAndSignOut", discard: "taskPane.leave.discardAndSignOut", keep: null },
+} as const;
+export type TaskPaneLeaveDestination = keyof typeof actions;
 export type TaskPaneBusyNotice = "taskPane.leave.busy" | "taskPane.moveBusy";
 
 interface LeaveDialogOptions {
@@ -24,8 +30,8 @@ function openTaskPaneLeaveDialog(options: LeaveDialogOptions): {
   cancel: () => void;
 } {
   const { t } = options;
-  const task = options.destination === "task";
-  const history = options.destination === "history";
+  const labels = actions[options.destination];
+  const signOut = options.destination === "signout";
   const document = options.pane.ownerDocument;
   let returnFocus = document.activeElement;
   while (returnFocus?.shadowRoot?.activeElement) {
@@ -56,20 +62,20 @@ function openTaskPaneLeaveDialog(options: LeaveDialogOptions): {
   const discardButton = el("button", {
     type: "button", cls: "prood-btn-danger",
     attrs: { "data-task-pane-leave-discard": true },
-    text: t(options.previousDraft ? "taskPane.quick.discardHistory" : task ? "taskPane.leave.discardAndNavigate" : history ? "taskPane.leave.discardAndLeave" : "taskPane.leave.discard"),
+    text: t(options.previousDraft && !signOut ? "taskPane.quick.discardHistory" : labels.discard),
     on: { click: () => { options.discardComment(); finish(true); } },
   });
-  const keepButton = options.canKeepComment && !options.hasOtherChanges ? el("button", {
+  const keepButton = labels.keep && options.canKeepComment && !options.hasOtherChanges ? el("button", {
     type: "button", cls: "prood-btn-secondary",
     attrs: { "data-task-pane-leave-keep-comment": true },
-    text: t(task ? "taskPane.leave.keepAndNavigate" : history ? "taskPane.leave.keepAndLeave" : "taskPane.leave.keep"),
+    text: t(labels.keep),
     on: { click: () => { options.keepComment(); finish(true); } },
   }) : null;
   const status = el("p", { attrs: { role: "status", "data-task-pane-leave-error": true } });
   const saveButton = options.canSave ? el("button", {
     type: "button", cls: "prood-btn-primary",
     attrs: { "data-task-pane-leave-save": true },
-    text: t(task ? "taskPane.leave.saveAndNavigate" : history ? "taskPane.leave.saveAndLeave" : "taskPane.leave.save"),
+    text: t(labels.save),
     on: { click: async () => {
       if (saving) return;
       saving = true;
@@ -100,7 +106,7 @@ function openTaskPaneLeaveDialog(options: LeaveDialogOptions): {
   },
     el("h2", { attrs: { id: "task-pane-leave-title" }, text: t("taskPane.leave.title") }),
     el("p", { cls: "prood-task-pane-leave-description", attrs: { id: "task-pane-leave-description" },
-      text: t(options.canKeepComment && options.canSave
+      text: t(signOut ? "taskPane.leave.signOutDrafts" : options.canKeepComment && options.canSave
         ? "taskPane.leave.saveWithComment"
         : options.hasComment ? "taskPane.leave.comment" : "taskPane.leave.description") }),
     options.previousDraft ? el("p", { text: t("taskPane.quick.historyWarning") }) : null,
@@ -206,27 +212,33 @@ export class TaskPaneLeaveGuard {
       (!comments.hasUnsavedChanges() || comments.prepareKeepDraft() !== null);
   }
 
-  confirm(destination: TaskPaneLeaveDestination, previousDraft = false): Promise<boolean> | null {
-    const options = this.options;
-    if (this.dialog || options.isComposing()) return Promise.resolve(false);
+  canChangeView(): boolean {
+    if (this.dialog || this.options.isComposing()) return false;
     if (this.hasPendingMutation()) {
       this.notifyBusy();
-      return Promise.resolve(false);
+      return false;
     }
+    return true;
+  }
+
+  confirm(destination: TaskPaneLeaveDestination, previousDraft = false): Promise<boolean> | null {
+    const options = this.options;
+    if (!this.canChangeView()) return Promise.resolve(false);
     if (!previousDraft && !this.hasUnsavedChanges()) return null;
 
     const saveableChanges = this.saveable.some((section) => section.hasUnsavedChanges());
     const explicitActions = options.explicitActions.some((section) => section.hasUnsavedChanges()) ||
       options.comments.hasEditedCommentDraft();
     const hasComment = options.comments.hasUnsavedChanges();
-    const keepComment = options.comments.prepareKeepDraft();
+    // Session drafts are cleared only after sign-out succeeds.
+    const keepComment = destination === "signout" ? null : options.comments.prepareKeepDraft();
     const canKeepComment = keepComment !== null;
     const dialog = openTaskPaneLeaveDialog({
       t: options.t,
       pane: options.pane,
       destination,
       previousDraft,
-      discardComment: () => options.discardComment?.(),
+      discardComment: () => { if (destination !== "signout") options.discardComment?.(); },
       canSave: !previousDraft && options.canWrite() && options.canSave() &&
         saveableChanges && !explicitActions && (!hasComment || canKeepComment),
       canKeepComment: !previousDraft && canKeepComment,

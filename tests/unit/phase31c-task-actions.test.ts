@@ -31,11 +31,14 @@ describe("task detail quick actions", () => {
     expect(drafts.save("u1:w1", task, project, "mine")).toBe(true);
     expect(drafts.save("u2:w1", task, project, "other")).toBe(true);
     const reloaded = new CommentDrafts();
+    expect(reloaded.hasDraftsForUser("u1")).toBe(true);
+    expect(reloaded.hasDraftsForUser("u")).toBe(false);
     expect(reloaded.restore("u1:w1", task, project)).toBe("mine");
     expect(reloaded.restore("u1:w2", task, project)).toBeUndefined();
     expect(reloaded.restore("u1:w1", "t2" as TaskPublicId, project)).toBeUndefined();
     expect(reloaded.restore("u2:w1", task, project)).toBe("other");
     reloaded.clear("u2:w1", new Set());
+    expect(reloaded.hasDraftsForUser("u2")).toBe(false);
     expect(reloaded.restore("u2:w1", task, project)).toBeUndefined();
     expect(reloaded.restore("u1:w1", task, project)).toBe("mine");
     // Restoring the composer dispatches input, but is not a new edit.
@@ -43,6 +46,7 @@ describe("task detail quick actions", () => {
     const text = reloaded.restore("u1:w1", task, project)!;
     reloaded.save("u1:w1", task, project, text);
     vi.advanceTimersByTime(3600000);
+    expect(reloaded.hasDraftsForUser("u1")).toBe(false);
     expect(reloaded.restore("u1:w1", task, project)).toBeUndefined();
     expect(Object.keys(storage).some(key => key.startsWith("prood:"))).toBe(false);
   });
@@ -51,6 +55,7 @@ describe("task detail quick actions", () => {
     vi.stubGlobal("sessionStorage", { setItem: () => { throw new Error("storage blocked"); } });
     const drafts = new CommentDrafts();
     expect(drafts.save("u:w", task, project, "draft")).toBe(false);
+    expect(drafts.hasDraftsForUser("u")).toBe(true);
     expect(drafts.restore("u:w", task, project)).toBe("draft");
     expect(drafts.restore("u:w", task, "p2" as ProjectId)).toBeUndefined();
     expect(drafts.restore("u:w", task, project)).toBeUndefined();

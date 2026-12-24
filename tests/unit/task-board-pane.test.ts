@@ -212,6 +212,14 @@ describe("TaskPane draft protection and conflict state", () => {
     expect(next.remoteUpdate).toBe(false);
   });
 
+  it("ignores a saved snapshot echoed over SSE but keeps same-version changes", () => {
+    const state = initialTaskPaneState(baseTask);
+    const echo = event("task.updated", { ...baseTask });
+    expect(applyTaskPaneRealtimeState(state, echo, baseTask.id)).toBe(state);
+    const renamed = { ...baseTask, assigneeDisplayName: "New name" };
+    expect(applyTaskPaneRealtimeState(state, event("task.updated", renamed), baseTask.id).task).toBe(renamed);
+  });
+
   it("never overwrites a dirty draft or its baseVersion", () => {
     const dirty = { ...initialTaskPaneState(baseTask), isDirty: true };
     const incoming = { ...baseTask, version: 9, title: "Remote" };
@@ -2267,7 +2275,7 @@ describe("Board, List and TaskPane review regression guards", () => {
       );
 
       // SSE delivers task v2 with stsDelayedNew BEFORE workspace reload adds stsDelayedNew to projects
-      pane.handleRealtimeEvent({
+      const update: RealtimeChangeEventDto = {
         contractVersion: CONTRACT_VERSION,
         type: "change",
         eventId: "evt_new_status_before_meta",
@@ -2278,7 +2286,8 @@ describe("Board, List and TaskPane review regression guards", () => {
         task: tV2WithNewStatus,
         occurredAt: "2026-11-30T00:02:00.000Z",
         cursor: "80",
-      });
+      };
+      pane.handleRealtimeEvent(update);
       expect(
         pane.element.querySelector<HTMLSelectElement>("[data-task-pane-status]")?.value,
       ).toBe("");
@@ -2295,6 +2304,16 @@ describe("Board, List and TaskPane review regression guards", () => {
       expect(
         pane.element.querySelector<HTMLSelectElement>("[data-task-pane-status]")?.value,
       ).toBe(stsDelayedNew);
+
+      // A delayed copy of the task may arrive after project metadata changes.
+      // The task is identical, but the form still needs to rebind its statuses.
+      projects = projects.map(project => ({
+        ...project,
+        statuses: project.statuses.map(status =>
+          status.id === stsDelayedNew ? { ...status, name: "Review" } : status),
+      }));
+      pane.handleRealtimeEvent({ ...update, task: { ...tV2WithNewStatus } });
+      expect(pane.element.querySelector("[data-task-pane-status]")?.textContent).toContain("Review");
     } finally {
       pane.destroy();
     }

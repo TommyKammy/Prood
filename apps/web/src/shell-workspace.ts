@@ -787,7 +787,16 @@ export class ShellWorkspaceRuntime {
         this.navigation.pop(
           root,
           () => {
+            if (this.host.signingOut) return Promise.resolve(false);
             const pane = this.paneHost.taskPane;
+            // A tab change can temporarily hide the editor (e.g. Settings).
+            // Returning to the same mounted task does not abandon its draft.
+            const target = parseRouteState();
+            if (pane && target.taskId === this.paneHost.taskPaneTaskId &&
+              target.taskId === this.activeTaskId && target.projectId === this.activeProjectId &&
+              target.workspaceId === this.activeWorkspaceId) {
+              return pane.canChangeView() ? this.workbenchHost.confirmMyTaskLeave() : Promise.resolve(false);
+            }
             const leave = pane?.confirmLeave("history");
             if (leave) return leave.then(async (allowed) => {
               if (!allowed) {
@@ -1182,6 +1191,7 @@ export class ShellWorkspaceRuntime {
       this.chrome.buildNonWorkspaceHeader({
         host: this.host,
         hasSession,
+        onSignOut: () => void this.requestSignOut(),
         createThemeToggle: (variant) => this.prefs.createThemeToggle(variant),
         createLocaleToggle: () => this.prefs.createLocaleToggle(),
         onResetChrome: () => {
@@ -1518,6 +1528,34 @@ export class ShellWorkspaceRuntime {
     return window.location.search.replace(/^\?/, "");
   }
 
+  private async requestSignOut(): Promise<void> {
+    if (this.host.signingOut) return;
+    const pane = this.paneHost.taskPane;
+    const decision = pane?.confirmLeave("signout");
+    if (decision) {
+      if (!await decision || this.paneHost.taskPane !== pane || !this.host.isConnected) return;
+    } else if (this.paneHost.hasCommentDrafts() &&
+        !window.confirm(this.host.i18n.t("taskPane.leave.signOutDrafts"))) {
+      return;
+    }
+    // No new edits may be made after the user approved leaving. Keep the
+    // underlying editors intact in case the request fails.
+    const progress = el("dialog", {
+      cls: "prood-task-pane-leave-dialog",
+      attrs: { "aria-label": this.host.i18n.t("auth.signingOut") },
+      text: this.host.i18n.t("auth.signingOut"),
+    });
+    progress.addEventListener("cancel", event => event.preventDefault());
+    this.host.append(progress);
+    try {
+      progress.showModal();
+      await this.host.signOut();
+    } finally {
+      progress.close();
+      progress.remove();
+    }
+  }
+
   private renderSidebar(
     wsRole: WorkspaceRole | null,
     wsSelect: HTMLElement | null = null,
@@ -1565,7 +1603,7 @@ export class ShellWorkspaceRuntime {
       onOpenSearch: () => void this.openSearch(),
       onOpenInvite: () => void this.openInviteDialog(),
       onSignOut: () => {
-        const signOut = () => void this.host.signOut();
+        const signOut = () => void this.requestSignOut();
         if (!this.workbenchHost.deferMyTaskLeave(signOut)) signOut();
       },
       onToggleNewProject: (fromMenu = false) => {
@@ -1655,6 +1693,7 @@ export class ShellWorkspaceRuntime {
   }
 
   private handleGlobalKeydown(keydown: KeyboardEvent): void {
+    if (this.host.signingOut) return;
     handleWorkspaceKeydown(keydown, {
       isAuthenticated: this.host.authState === "authenticated",
       isSpecialRoute: this.isSpecialRoute(),
@@ -1837,7 +1876,6 @@ export class ShellWorkspaceRuntime {
   }
 
   private clearWorkspaceScopedData(): void {
-    this.paneHost.clearCommentDrafts();
     this.workbenchHost.clearWorkspaceData();
     this.projectHeader.reset();
     this.beginNavigationTransition();
@@ -1861,6 +1899,7 @@ export class ShellWorkspaceRuntime {
   }
 
   private resetWorkspaceState(): void {
+    this.paneHost.clearCommentDrafts();
     this.cancelPendingWorkspaceMutations();
     this.realtimeBridge.close();
     this.guard.invalidateWorkspace();
