@@ -84,6 +84,7 @@ export class TaskPaneController {
   private undo: { key: QuickKey; previous: string; version: number } | null = null;
   private readonly header: TaskPaneHeaderController;
   private readonly properties: TaskPanePropertiesController;
+  private syncDue?: () => void;
   private readonly placements: TaskPanePlacementsController;
   private readonly sync: TaskPaneSyncController;
 
@@ -772,7 +773,7 @@ export class TaskPaneController {
     const readOnly = !this.canWrite || this.sync.isLocked();
     const fieldsLocked = readOnly || this.moving;
 
-    const { fields, comparison, isDoneStatus, isEffectivelyComplete } =
+    const { fields, comparison, isEffectivelyComplete } =
       this.properties.createFields(task, fieldsLocked);
     const {
       title,
@@ -822,9 +823,7 @@ export class TaskPaneController {
       status,
       readOnly,
       fieldsLocked,
-      isDoneStatus,
       isEffectivelyComplete,
-      getCurrentStatusValue: () => status.value,
       hasCopyAction: copyButton !== null,
       hasMoveForm: moveForm !== null,
       hasDeleteAction: deleteButton !== null,
@@ -967,8 +966,9 @@ export class TaskPaneController {
         due.removeAttribute("aria-describedby");
       }
     };
+    this.syncDue = syncDue;
     syncDue();
-    for (const control of [due, status, completedAt]) {
+    for (const control of [due, completedAt]) {
       control.addEventListener("input", syncDue);
       control.addEventListener("change", syncDue);
     }
@@ -1391,9 +1391,7 @@ export class TaskPaneController {
     if (quick && !undoing && !hasPostSubmitEdits && !newerRemote && !res.data.nextRecurringTask &&
         before.approvalStatus !== "pending" && effectiveTask.approvalStatus !== "pending" &&
         !this.dueChangeSection.hasPendingApproval() && !this.recurrenceSection.hasActiveRule() &&
-        before.completedAt === effectiveTask.completedAt &&
-        !(quick === "statusId" && this.project.statuses.some(s => s.category === "done" &&
-          (s.id === before.statusId || s.id === effectiveTask.statusId)))) {
+        before.completedAt === effectiveTask.completedAt) {
       this.undo = { key: quick, previous: before[quick] ?? "", version: effectiveTask.version };
     }
     this.opts.onTaskSaved(
@@ -1414,6 +1412,8 @@ export class TaskPaneController {
         if (this.properties.fields.completedAt.value === submittedTimestamp) {
           this.properties.fields.completedAt.value =
             effectiveTask.completedAt ?? "";
+          // A retained form receives no input event for a programmatic change.
+          this.syncDue?.();
         }
         if (this.properties.fields.status.value === submittedStatus) {
           this.properties.fields.status.value = effectiveTask.statusId ?? "";

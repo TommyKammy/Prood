@@ -396,7 +396,7 @@ describe("collaboration workbench feature", () => {
     controller.destroy();
   });
 
-  it("keeps My tasks filters through a refresh and treats Done statuses as completed", async () => {
+  it("keeps My tasks filters through a refresh and keeps untimestamped Done tasks open", async () => {
     installDom();
     const i18n = createI18n();
     const prj = project();
@@ -405,8 +405,8 @@ describe("collaboration workbench feature", () => {
     const assigned: MyTasksResponse = {
       contractVersion: CONTRACT_VERSION, workspaceId: wksId, timezone: "Pacific/Honolulu", asOfDate: "2026-12-26",
       tasks: [
-        task({ dueOn: "2026-12-26", statusId: doneId }),
-        task({ id: "tsk_00000000000000000000000001" as TaskPublicId, dueOn: "2026-12-27" }),
+        task({ dueOn: "2026-12-26", completedAt: "2026-12-26T12:00:00Z" }),
+        task({ id: "tsk_00000000000000000000000001" as TaskPublicId, dueOn: "2026-12-27", statusId: doneId }),
       ],
     };
     vi.stubGlobal("fetch", vi.fn(async () => json(assigned)));

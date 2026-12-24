@@ -82,7 +82,6 @@ import {
   notifyTaskFollowersInTx,
   notifyTaskRecipientsInTx,
 } from "./task-followers-use-cases.js";
-import type { TriggerTaskRecurrenceOnCompleteFn } from "./recurrence-use-cases.js";
 import {
   fail,
   RebalanceRequiredRetryError,
@@ -134,7 +133,6 @@ function buildAutomationNoteDocJson(
 export function createAutomationUseCases(
   runtime: WorkRuntime,
   issueKeys: IssueKeyHelpers,
-  triggerTaskRecurrenceOnCompleteInTx?: TriggerTaskRecurrenceOnCompleteFn,
 ) {
   const {
     deps,
@@ -237,45 +235,6 @@ export function createAutomationUseCases(
     if (Array.isArray(rawValue) && rawValue.length === 0) return null;
     if (typeof rawValue === "number" && Object.is(rawValue, -0)) return 0;
     return rawValue;
-  }
-
-  async function maybeTriggerRecurrenceOnStatusCompleteInTx(
-    repos: TransactionRepositories,
-    automationActor: AuditActorContext,
-    project: ProjectRecord,
-    prevTask: TaskRecord,
-    updatedTask: TaskRecord,
-    nowIso: string,
-    didRebalance: boolean,
-    d: Delivery,
-  ): Promise<void> {
-    if (
-      prevTask.deletedAt !== null ||
-      updatedTask.deletedAt !== null ||
-      prevTask.completedAt !== null ||
-      updatedTask.statusId === null ||
-      updatedTask.statusId === prevTask.statusId ||
-      !triggerTaskRecurrenceOnCompleteInTx
-    ) {
-      return;
-    }
-    const nextStatus = await repos.statuses.findById(updatedTask.statusId);
-    if (nextStatus?.category !== "done") return;
-    const prevStatus =
-      prevTask.statusId !== null
-        ? await repos.statuses.findById(prevTask.statusId)
-        : null;
-    if (prevStatus?.category !== "done") {
-      await triggerTaskRecurrenceOnCompleteInTx(
-        repos,
-        automationActor,
-        project,
-        updatedTask,
-        nowIso,
-        didRebalance,
-        d,
-      );
-    }
   }
 
   async function canUndoReceiptInTx(
@@ -907,7 +866,6 @@ export function createAutomationUseCases(
     options?: {
       cfById?: ReadonlyMap<CustomFieldId, CustomFieldDefinitionRecord>;
       deferRoute?: OutboxEventRecord[];
-      didRebalance?: boolean;
     },
   ): Promise<{ summary: AutomationCompoundEffectSummary; latestVersion: number }> {
     const summary: AutomationCompoundEffectSummary = {
@@ -1061,12 +1019,6 @@ export function createAutomationUseCases(
             updated.statusId !== null
               ? await repos.statuses.findById(updated.statusId)
               : null;
-          const prevSt =
-            prevStatus !== null ? await repos.statuses.findById(prevStatus) : null;
-          const transitionedToDone =
-            prevTask.completedAt === null &&
-            prevSt?.category !== "done" &&
-            nextSt?.category === "done";
           await notifyTaskFollowersInTx(repos, deps, {
             workspaceId: d.organization,
             project,
@@ -1076,27 +1028,15 @@ export function createAutomationUseCases(
               title: updated.title,
             },
             actor: autoActor,
-            kind: transitionedToDone ? "task_completed" : "status_changed",
+            kind: "status_changed",
             emailKind: null,
-            title: transitionedToDone
-              ? `Completed: ${updated.title}`
-              : `Status changed: ${updated.title}`,
+            title: `Status changed: ${updated.title}`,
             bodyPreview: nextSt?.name ?? "",
             sourceEventId: statusUpdateEv.eventId,
             entryPoint: "system",
             appendOutbox: (r, ev) => appendOutbox(r, ev, undefined, d, deferOpt),
           });
         }
-        await maybeTriggerRecurrenceOnStatusCompleteInTx(
-          repos,
-          autoActor,
-          project,
-          prevTask,
-          updated,
-          nowIso,
-          options?.didRebalance ?? false,
-          d,
-        );
         currentTask = updated;
         summary.statusChange = {
           before: summary.statusChange ? summary.statusChange.before : prevStatus,
@@ -1696,7 +1636,6 @@ export function createAutomationUseCases(
     value: string | null,
     run: string,
     undo: boolean,
-    didRebalance = false,
     cfMeta?: {
       fieldId: CustomFieldId;
       cfValue: CustomFieldValue | null;
@@ -1853,14 +1792,6 @@ export function createAutomationUseCases(
           updated.statusId !== null
             ? await repos.statuses.findById(updated.statusId)
             : null;
-        const prevSt =
-          task.statusId !== null
-            ? await repos.statuses.findById(task.statusId)
-            : null;
-        const transitionedToDone =
-          task.completedAt === null &&
-          prevSt?.category !== "done" &&
-          nextSt?.category === "done";
         await notifyTaskFollowersInTx(repos, deps, {
           workspaceId: d.organization,
           project,
@@ -1870,27 +1801,15 @@ export function createAutomationUseCases(
             title: updated.title,
           },
           actor: automationActor,
-          kind: transitionedToDone ? "task_completed" : "status_changed",
+          kind: "status_changed",
           emailKind: null,
-          title: transitionedToDone
-            ? `Completed: ${updated.title}`
-            : `Status changed: ${updated.title}`,
+          title: `Status changed: ${updated.title}`,
           bodyPreview: nextSt?.name ?? "",
           sourceEventId: updateEvent.eventId,
           entryPoint: "system",
           appendOutbox: (r, ev) => appendOutbox(r, ev, undefined, d, deferOpt),
         });
       }
-      await maybeTriggerRecurrenceOnStatusCompleteInTx(
-        repos,
-        automationActor,
-        project,
-        task,
-        updated,
-        nowIso,
-        didRebalance,
-        d,
-      );
     }
     return updated.version;
   }
@@ -2969,7 +2888,6 @@ export function createAutomationUseCases(
                     value,
                     run,
                     false,
-                    attempt > 0,
                     field === "customField" && customFieldId
                       ? {
                           fieldId: customFieldId,
@@ -3012,7 +2930,6 @@ export function createAutomationUseCases(
                   {
                     cfById: evaluation.cfById,
                     deferRoute: deferredTaskEvents,
-                    didRebalance: attempt > 0,
                   },
                 );
                 effects = extraResult.summary;
@@ -4249,7 +4166,6 @@ export function createAutomationUseCases(
               restoreStatusBefore,
               run,
               true,
-              false,
             );
             const refreshed = await repos.tasks.findById(currentTask.id);
             if (refreshed) currentTask = refreshed;
@@ -4268,7 +4184,6 @@ export function createAutomationUseCases(
               restoreAssigneeBefore,
               run,
               true,
-              false,
             );
             const refreshed = await repos.tasks.findById(currentTask.id);
             if (refreshed) currentTask = refreshed;

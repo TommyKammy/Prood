@@ -628,9 +628,9 @@ describe(`Stage 5A PR 33 taskKind & progress contracts (${process.env.PROOD_TEST
       const seeded = await seedBeforeUpgrade(srcDb);
 
       const upgraded = await srcDb.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66], currentVersion: 66 });
+      expect(upgraded).toEqual({ appliedVersions: [35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67], currentVersion: 67 });
       const rerun = await srcDb.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 66 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 67 });
 
       const milestoneId = await verifyAfterUpgradeAndCreateMilestone(srcDb, seeded);
 
@@ -640,7 +640,7 @@ describe(`Stage 5A PR 33 taskKind & progress contracts (${process.env.PROOD_TEST
         encryptionKey: keyMaterial,
         nextEpoch: idGen.next("epc"),
       });
-      expect(bak.schemaVersion).toBe(66);
+      expect(bak.schemaVersion).toBe(67);
       await srcDb.close();
 
       await restoreSqliteDatabase({
@@ -670,9 +670,9 @@ describe(`Stage 5A PR 33 taskKind & progress contracts (${process.env.PROOD_TEST
       const seeded = await seedBeforeUpgrade(srcDb);
 
       const upgraded = await srcDb.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66], currentVersion: 66 });
+      expect(upgraded).toEqual({ appliedVersions: [35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67], currentVersion: 67 });
       const rerun = await srcDb.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 66 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 67 });
 
       const milestoneId = await verifyAfterUpgradeAndCreateMilestone(srcDb, seeded);
 
@@ -685,7 +685,7 @@ describe(`Stage 5A PR 33 taskKind & progress contracts (${process.env.PROOD_TEST
         outputPath: bakPath,
         encryptionKey: keyMaterial,
       });
-      expect(exported.schemaVersion).toBe(66);
+      expect(exported.schemaVersion).toBe(67);
       await srcDb.close();
 
       const dstDb = createPostgresDatabase({ connectionString: databaseUrl, schema: dstSchema });

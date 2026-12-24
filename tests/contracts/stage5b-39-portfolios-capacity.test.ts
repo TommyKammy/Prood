@@ -407,9 +407,9 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       const pre = await db.migrate({ targetVersion: 40 });
       expect(pre.currentVersion).toBe(40);
       const upgraded = await db.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66], currentVersion: 66 });
+      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67], currentVersion: 67 });
       const rerun = await db.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 66 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 67 });
 
       const outPath = join(dir, "bak.prood-backup");
       const key = parseBackupKeyMaterial(randomBytes(32).toString("hex"));
@@ -420,7 +420,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
         encryptionKey: key,
         nextEpoch: idGen.next("epc"),
       });
-      expect(backup.schemaVersion).toBe(66);
+      expect(backup.schemaVersion).toBe(67);
       await db.close();
 
       const restoredPath = join(dir, "restored.sqlite");
@@ -429,7 +429,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
         targetPath: restoredPath,
         decryptionKey: key,
       });
-      expect(restored.schemaVersion).toBe(66);
+      expect(restored.schemaVersion).toBe(67);
     } else {
       const url = process.env.DATABASE_URL!;
       const schema = `prood_v41_up_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -439,9 +439,9 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       const pre = await db.migrate({ targetVersion: 40 });
       expect(pre.currentVersion).toBe(40);
       const upgraded = await db.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66], currentVersion: 66 });
+      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67], currentVersion: 67 });
       const rerun = await db.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 66 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 67 });
       await db.close();
     }
   });
@@ -738,10 +738,14 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       .where("project_id", "=", prj1.id)
       .where("category", "=", "done")
       .executeTakeFirstOrThrow();
-    await reqJson<TaskResponse>(h.app, admin.jar, `/api/v1/projects/${prj1.id}/tasks`, {
+    const doneRoot = await reqJson<TaskResponse>(h.app, admin.jar, `/api/v1/projects/${prj1.id}/tasks`, {
       method: "POST",
       body: { title: "P1 Done", statusId: doneStatus.id, dueOn: "2026-12-08", assigneeId: admin.userId },
     });
+    expect((await reqJson<TaskResponse>(h.app, admin.jar, `/api/v1/tasks/${doneRoot.data.task.id}`, {
+      method: "PATCH",
+      body: { completedAt: "2026-12-08T12:00:00Z", expectedVersion: doneRoot.data.task.version },
+    })).status).toBe(200);
 
     // Tasks in prj2 (next_7_days + no due date)
     await reqJson<TaskResponse>(h.app, admin.jar, `/api/v1/projects/${prj2.id}/tasks`, {

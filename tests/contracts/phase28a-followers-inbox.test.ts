@@ -251,8 +251,8 @@ describe(`Phase 28 PR-A: Followers, Inbox Kinds, Filtering & Due-Soon (${targetD
       .execute();
 
     const upgraded = await h.db.migrate();
-    expect(upgraded.appliedVersions).toEqual([63, 64, 65, 66]);
-    expect(upgraded.currentVersion).toBe(66);
+    expect(upgraded.appliedVersions).toEqual([63, 64, 65, 66, 67]);
+    expect(upgraded.currentVersion).toBe(67);
 
     const sameFollowers = await h.db.kysely
       .selectFrom("task_followers")
@@ -274,7 +274,7 @@ describe(`Phase 28 PR-A: Followers, Inbox Kinds, Filtering & Due-Soon (${targetD
     ).toEqual([`${alice}:creator`, `${bob}:assignee`].sort());
 
     const rerun = await h.db.migrate();
-    expect(rerun).toEqual({ appliedVersions: [], currentVersion: 66 });
+    expect(rerun).toEqual({ appliedVersions: [], currentVersion: 67 });
   });
 
   it("enforces auto-follow, explicit unfollow protection, Viewer permissions, private-project guards, and AccessKit dual parity", async () => {
@@ -483,12 +483,19 @@ describe(`Phase 28 PR-A: Followers, Inbox Kinds, Filtering & Due-Soon (${targetD
     expect(sRes.ok).toBe(true);
     if (!sRes.ok) return;
 
-    // Complete via done status -> task_completed (NOT status_changed)
+    // Entering Done emits status_changed. Only explicit completion emits task_completed.
     const compRes = await h.work.updateTask(humanActor(admin), taskId, {
       statusId: done.id,
       expectedVersion: sRes.data.task.version,
     });
     expect(compRes.ok).toBe(true);
+    if (!compRes.ok) return;
+    expect(compRes.data.task.completedAt).toBeNull();
+    const explicit = await h.work.updateTask(humanActor(admin), taskId, {
+      completedAt: h.clock.now().toISOString(), expectedVersion: compRes.data.task.version,
+    });
+    expect(explicit.ok).toBe(true);
+    if (!explicit.ok) return;
 
     // Check Alice's inbox categories
     const aliceAll = await h.work.listInbox(humanActor(alice), wsId);
@@ -500,7 +507,8 @@ describe(`Phase 28 PR-A: Followers, Inbox Kinds, Filtering & Due-Soon (${targetD
     expect(aliceKinds).toContain("due_changed");
     expect(aliceKinds).toContain("status_changed");
     expect(aliceKinds).toContain("task_completed");
-    expect(aliceKinds.filter((k) => k === "status_changed")).toHaveLength(1);
+    expect(aliceKinds.filter((k) => k === "status_changed")).toHaveLength(2);
+    expect(aliceKinds.filter((k) => k === "task_completed")).toHaveLength(1);
 
     const aliceDirected = await h.work.listInbox(humanActor(alice), wsId, {
       category: "directed",
@@ -519,7 +527,7 @@ describe(`Phase 28 PR-A: Followers, Inbox Kinds, Filtering & Due-Soon (${targetD
     expect(aliceFollowing.data.items.map((i) => i.kind).sort()).toEqual([
       "comment",
       "due_changed",
-      "status_changed",
+      "status_changed", "status_changed",
       "task_completed",
     ]);
 
@@ -554,7 +562,7 @@ describe(`Phase 28 PR-A: Followers, Inbox Kinds, Filtering & Due-Soon (${targetD
     const bobDueBefore = bobAll.data.items.filter((i) => i.kind === "due_changed").length;
     const dRes2 = await h.work.updateTask(humanActor(admin), taskId, {
       dueOn: "2026-12-25",
-      expectedVersion: compRes.ok ? compRes.data.task.version : 0,
+      expectedVersion: explicit.data.task.version,
     });
     expect(dRes2.ok).toBe(true);
 
@@ -1279,7 +1287,7 @@ describe(`Phase 28 PR-A: Followers, Inbox Kinds, Filtering & Due-Soon (${targetD
     if (submitterAutoInbox.ok) {
       expect(
         submitterAutoInbox.data.items.filter(
-          (i) => i.taskId === autoTask.data.task.id && i.kind === "task_completed",
+          (i) => i.taskId === autoTask.data.task.id && i.kind === "status_changed",
         ),
       ).toHaveLength(1);
     }
@@ -1475,7 +1483,7 @@ describe(`Phase 28 PR-A: Followers, Inbox Kinds, Filtering & Due-Soon (${targetD
       ).toHaveLength(1);
     }
 
-    // Bulk reopen from a done status notifies active followers with status_changed
+    // Bulk reopen keeps the workflow and emits no status change.
     const doneSt = proj.data.project.statuses.find((s) => s.category === "done")!;
     const reopenTask = await h.work.createTask(humanActor(admin), proj.data.project.id, {
       title: "Bulk reopen target",
@@ -1483,6 +1491,9 @@ describe(`Phase 28 PR-A: Followers, Inbox Kinds, Filtering & Due-Soon (${targetD
     });
     expect(reopenTask.ok).toBe(true);
     if (!reopenTask.ok) return;
+    expect((await h.work.updateTask(humanActor(admin), reopenTask.data.task.id, {
+      completedAt: h.clock.now().toISOString(), expectedVersion: reopenTask.data.task.version,
+    })).ok).toBe(true);
     await h.work.setMyTaskFollow(
       humanActor(follower),
       reopenTask.data.task.id,
@@ -1505,7 +1516,7 @@ describe(`Phase 28 PR-A: Followers, Inbox Kinds, Filtering & Due-Soon (${targetD
         reopenInbox.data.items.filter(
           (i) => i.taskId === reopenTask.data.task.id && i.kind === "status_changed",
         ),
-      ).toHaveLength(1);
+      ).toHaveLength(0);
     }
 
     // Follower mutations emit task.followers.updated realtime events

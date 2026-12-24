@@ -10,6 +10,7 @@ import {
   bootstrapAdmin,
   createProject,
   createTask,
+  patchTask,
   createWorkspace,
   startE2EServer,
   toggleSidebarTheme,
@@ -39,6 +40,7 @@ test("Timeline distinguishes short dates and milestones, packs labels and keeps 
   const due = await seed({ title: "A", dueOn: day(5) });
   const milestone = await seed({ title: "Launch", taskKind: "milestone", dueOn: day(7) });
   const done = await seed({ title: "Signed", dueOn: day(8), statusId: project.statuses.find(s => s.category === "done")!.id });
+  expect((await patchTask(server, jar, done.id, { completedAt: new Date().toISOString(), expectedVersion: done.version })).status).toBe(200);
   const long = await seed({ title: "スマートフォン向けナビゲーションの設計", startOn: day(0), dueOn: day(4) });
   const dep = await api<TaskDependencyResponse>(server.baseURL, "/api/v1/tasks/" + due.id + "/dependencies", {
     method: "POST", jar, json: { type: "blocks", targetTaskId: milestone.id },
@@ -166,6 +168,7 @@ test("Timeline bar actions complete and reopen one task, copy a usable link and 
   const done = project.statuses.find(s => s.category === "done")!;
   const a = await createTask(server, jar, project.id, { title: "Write", startOn: today, dueOn: addDaysToIsoDate(today, 4) });
   const b = await createTask(server, jar, project.id, { title: "Ship", dueOn: addDaysToIsoDate(today, 6), statusId: done.id });
+  expect((await patchTask(server, jar, b.id, { completedAt: new Date().toISOString(), expectedVersion: b.version })).status).toBe(200);
   const health = await attachHealthListeners(page);
   await signIn(page, server.baseURL, ADMIN_EMAIL, ADMIN_PASSWORD, health);
   const url = server.baseURL + "/?workspace=" + ws.id + "&project=" + project.id + "&view=timeline";
@@ -226,7 +229,7 @@ test("Timeline bar actions complete and reopen one task, copy a usable link and 
   await action("complete").click();
   const reopened = (await (await reopen).json()).task;
   expect(reopened.completedAt).toBeNull();
-  expect(reopened.statusId).not.toEqual(done.id);
+  expect(reopened.statusId).toEqual(done.id);
   await expect(bar(b.id)).not.toHaveClass(/is-completed/);
   await expect(bar(a.id)).toHaveClass(/is-completed/);
   await bar(b.id).press("Shift+F10");

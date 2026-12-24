@@ -997,7 +997,7 @@ describe(`Stage 4 Hardening Part 1 (PR 27H-1) (${targetDb})`, () => {
     const oldIso = "2026-01-01T00:00:00.000Z";
     const openOverdueTaskRes = await work.createTask(ctx.adminActor, ctx.projectId, {
       title: "Still Overdue Task",
-      statusId: ctx.todoId,
+      statusId: ctx.doneId,
       dueOn: "2025-12-15",
     });
     expect(openOverdueTaskRes.ok).toBe(true);
@@ -1011,6 +1011,11 @@ describe(`Stage 4 Hardening Part 1 (PR 27H-1) (${targetDb})`, () => {
       dueOn: "2025-12-15",
     });
     expect(doneOverdueTaskRes.ok).toBe(true);
+    if (doneOverdueTaskRes.ok) {
+      expect((await work.updateTask(ctx.adminActor, doneOverdueTaskRes.data.task.id, {
+        expectedVersion: doneOverdueTaskRes.data.task.version, completedAt: oldIso,
+      })).ok).toBe(true);
+    }
     const doneOverdueTaskId = doneOverdueTaskRes.ok
       ? doneOverdueTaskRes.data.task.id
       : ("" as TaskPublicId);

@@ -17,9 +17,6 @@ export const MAX_PARENT_HOPS = 64;
 /** Table alias used by every generated task-filter SQL fragment. */
 export const TASK_FILTER_TASK_ALIAS = "tasks";
 
-/** Table alias used by every generated task-filter SQL fragment. */
-export const TASK_FILTER_STATUS_ALIAS = "project_statuses";
-
 function bindList(values: readonly string[]): RawBuilder<unknown> {
   return sql`(${sql.join(
     values.map((value) => sql`${value}`),
@@ -88,13 +85,7 @@ function dueBucketConditions(
 
 /**
  * Builds the driver-independent WHERE fragment shared by the task list and the
- * dashboard aggregate. It always enforces `tasks.deleted_at IS NULL`, resolves
- * completion through the joined `project_statuses` row, and combines each
- * requested dimension with OR semantics.
- *
- * Callers must LEFT JOIN `project_statuses` on `project_statuses.id =
- * tasks.status_id` (or the equivalent aliased join) when `completion` is not
- * `"all"`.
+ * dashboard aggregate. Completion depends only on the task timestamp.
  */
 export function buildTaskFilterCondition(
   filter: ResolvedTaskFilter,
@@ -112,23 +103,9 @@ export function buildTaskFilterCondition(
   }
 
   if (filter.completion === "completed") {
-    conditions.push(
-      sql`(${sql.ref(
-        `${TASK_FILTER_TASK_ALIAS}.completed_at`,
-      )} IS NOT NULL OR ${sql.ref(
-        `${TASK_FILTER_STATUS_ALIAS}.category`,
-      )} = 'done')`,
-    );
+    conditions.push(sql`${sql.ref(`${TASK_FILTER_TASK_ALIAS}.completed_at`)} IS NOT NULL`);
   } else if (filter.completion === "incomplete") {
-    conditions.push(
-      sql`(${sql.ref(
-        `${TASK_FILTER_TASK_ALIAS}.completed_at`,
-      )} IS NULL AND (${sql.ref(
-        `${TASK_FILTER_STATUS_ALIAS}.category`,
-      )} IS NULL OR ${sql.ref(
-        `${TASK_FILTER_STATUS_ALIAS}.category`,
-      )} != 'done'))`,
-    );
+    conditions.push(sql`${sql.ref(`${TASK_FILTER_TASK_ALIAS}.completed_at`)} IS NULL`);
   }
 
   if (filter.status !== null) {
@@ -375,9 +352,7 @@ export function buildTaskFilterCondition(
 export function buildTaskCompletionCaseSql(): RawBuilder<number> {
   return sql<number>`CASE WHEN ${sql.ref(
     `${TASK_FILTER_TASK_ALIAS}.completed_at`,
-  )} IS NOT NULL OR ${sql.ref(
-    `${TASK_FILTER_STATUS_ALIAS}.category`,
-  )} = 'done' THEN 1 ELSE 0 END`;
+  )} IS NOT NULL THEN 1 ELSE 0 END`;
 }
 
 /**

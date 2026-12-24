@@ -438,7 +438,7 @@ describe("Hardening PR-2: Contract regressions", () => {
     });
 
     const upgraded = await db.migrate();
-    expect(upgraded).toEqual({ appliedVersions: [65, 66], currentVersion: 66 });
+    expect(upgraded).toEqual({ appliedVersions: [65, 66, 67], currentVersion: 67 });
 
     if (targetDb === "sqlite") {
       const idxRows = await db.kysely.executeQuery<{ name: string }>({
@@ -614,10 +614,9 @@ describe("Hardening PR-2: Contract regressions", () => {
         readCallCount += 1;
         // Call 1 is listAllWorkspaceTimezones(); call 2 is listDueSoonCandidateTasks().
         if (readCallCount === 2) {
-          await h.work.moveTask(humanActor(h.adminId), tDone.data.task.id, {
+          await h.work.updateTask(humanActor(h.adminId), tDone.data.task.id, {
             expectedVersion: tDone.data.task.version,
-            statusId: h.doneStatusId,
-            projectId: h.projectId,
+            completedAt: h.clock.now().toISOString(),
           });
           await h.work.updateTask(humanActor(h.adminId), tPostponed.data.task.id, {
             expectedVersion: tPostponed.data.task.version,
@@ -902,13 +901,12 @@ describe("Hardening PR-2: Contract regressions", () => {
     );
     expect(recRes.ok).toBe(true);
 
-    const doneRes = await h.work.moveTask(
+    const doneRes = await h.work.updateTask(
       humanActor(h.adminId),
       taskRes.data.task.id,
       {
         expectedVersion: taskRes.data.task.version,
-        statusId: h.doneStatusId,
-        projectId: h.projectId,
+        completedAt: h.clock.now().toISOString(),
       },
     );
     expect(doneRes.ok).toBe(true);

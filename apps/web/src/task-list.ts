@@ -245,7 +245,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   );
 
   const placements = opts.placements ?? [];
-  const countEl = opts.loadError ? null : completionSummary(project, tasks, placements, i18n);
+  const countEl = opts.loadError ? null : completionSummary(tasks, placements, i18n);
   const summary = countEl?.textContent ?? "";
 
   let updateSearch: (() => void) | undefined;
@@ -570,7 +570,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   const showProgressColumn = visibleKeys.has("progress");
 
   const statusById = new Map(project.statuses.map((st) => [st.id, st.name]));
-  const completion = projectCompletion(project, resolveTaskVersion, opts.feedback, opts.filters?.completion === "incomplete");
+  const completion = projectCompletion(resolveTaskVersion, opts.feedback, opts.filters?.completion === "incomplete");
   const sectionById = new Map(sections.map((s) => [s.id, s]));
   const sectionsBlocked = Boolean(opts.sectionsLoadError);
 
@@ -1118,10 +1118,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         })
       : null;
 
-    const stage = (task.statusId && statusById.get(task.statusId)) || "—";
-    const showStage = layout.groupBy === "status" || layout.subGroupBy === "status" || opts.filters?.status;
-    const statusLabel = effectivelyCompleted
-      ? t("filter.completionCompleted") + (showStage ? " · " + stage : "") : stage;
+    const statusLabel = (task.statusId && statusById.get(task.statusId)) || "—";
     function statusTrigger() {
       return el("button", {
         type: "button",
@@ -1203,7 +1200,6 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
             attrs: {
               "data-label": t("task.col.status"),
               "data-task-status": task.statusId ?? "",
-              title: effectivelyCompleted ? t("complete.stage", { name: stage }) : null,
             },
           },
           statusCellContent,

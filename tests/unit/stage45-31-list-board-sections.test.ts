@@ -1789,20 +1789,18 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
     expect(wrap?.querySelector("[data-list-columns-toggle]")).not.toBeNull();
     expect(wrap?.querySelector("[data-list-columns-menu]")).not.toBeNull();
 
-    // Done-category task renders as completed even with completedAt: null and reopens to STS_TODO
+    // A Done-category task remains open until explicitly completed.
     const completeBtn = mount.querySelector<HTMLButtonElement>(
       `[data-task-complete-toggle="${doneTask.id}"]`,
     );
-    expect(completeBtn?.classList.contains("is-completed")).toBe(true);
+    expect(completeBtn?.classList.contains("is-completed")).toBe(false);
     completeBtn?.click();
     await new Promise((r) => setTimeout(r, 10));
     const patchCall = requests.find(
       (r) => r.method === "PATCH" && r.url.endsWith(`/tasks/${doneTask.id}`),
     );
-    expect(patchCall?.body).toMatchObject({
-      completedAt: null,
-      statusId: STS_TODO,
-    });
+    expect(patchCall?.body).toMatchObject({ completedAt: expect.any(String) });
+    expect(patchCall?.body).not.toHaveProperty("statusId");
 
     // Clicking inline assignee edit updates the latest mounted select even across container replacement
     mount

@@ -261,8 +261,8 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
 
     const v5 = await db.migrate();
     expect(v5).toEqual({
-      appliedVersions: [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66],
-      currentVersion: 66,
+      appliedVersions: [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67],
+      currentVersion: 67,
     });
 
     const loaded = await db.uow.run(async (repos) => ({
@@ -1591,7 +1591,7 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
         reason: null,
       } as never)
       .execute();
-    expect((await db.migrate()).appliedVersions).toEqual([9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66]);
+    expect((await db.migrate()).appliedVersions).toEqual([9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67]);
     await enableExampleDomainSignups(db);
     const h = createServerHarness(db);
     const deps = { uow: db.uow, idGenerator: ids, clock: { now: () => new Date() } };
@@ -1925,7 +1925,7 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
         assignee_id: null,
         created_by: usrId,
         due_on: null,
-        completed_at: null,
+        completed_at: now,
         position: 0,
         created_at: now,
         updated_at: now,
@@ -1933,8 +1933,8 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
       .execute();
 
     expect(await db.migrate()).toEqual({
-      appliedVersions: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66],
-      currentVersion: 66,
+      appliedVersions: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67],
+      currentVersion: 67,
     });
 
     const loaded = await db.uow.run(async (repos) => ({
@@ -1943,6 +1943,7 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     }));
     expect(loaded.task?.version).toBe(1);
     expect(loaded.task?.title).toBe("Pre-v8 task");
+    expect(loaded.task?.completedAt).toBe(now);
     expect(loaded.idem?.targetId).toBe(tskId);
 
     const h = createServerHarness(db);
@@ -1991,6 +1992,7 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
 
     const refreshed = await db.uow.run((repos) => repos.tasks.findById(tskId));
     expect(refreshed?.version).toBe(2);
+    expect(refreshed?.completedAt).toBe(now);
 
     expect(
       (

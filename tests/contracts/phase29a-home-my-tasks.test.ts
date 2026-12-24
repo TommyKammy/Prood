@@ -328,6 +328,12 @@ describe("Phase 29 PR-A: Home & My Tasks contracts", () => {
         privateTask.ok,
     ).toBe(true);
     if (!dueToday.ok) return;
+    for (const result of [completed, delegatedDone]) {
+      if (!result.ok) throw new Error("Missing completed task fixture");
+      expect((await h.work.updateTask(humanActor(h.ownerId), result.data.task.id, {
+        expectedVersion: result.data.task.version, completedAt: h.fixedNow.toISOString(),
+      })).ok).toBe(true);
+    }
 
     // Insert a pending workflow approval due today in Asia/Tokyo (2026-12-23T14:30:00Z = 2026-12-23 23:30 JST)
     const aprId = h.ids.next("apr") as TaskApprovalId;

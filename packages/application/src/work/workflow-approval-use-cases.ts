@@ -4474,26 +4474,6 @@ export function createWorkflowApprovalUseCases(
                           });
                         }
                       }
-                      const doneLockProjectIds = new Set<ProjectId>();
-                      for (const change of changeRows) {
-                        if (
-                          change.hasStatusChange &&
-                          change.requestedStatusId !== null
-                        ) {
-                          const reqStatus = await repos.statuses.findById(
-                            change.requestedStatusId,
-                          );
-                          if (reqStatus?.category === "done") {
-                            doneLockProjectIds.add(reqStatus.projectId);
-                          }
-                        }
-                      }
-                      for (const pid of Array.from(doneLockProjectIds).sort(
-                        (a, b) => (a < b ? -1 : a > b ? 1 : 0),
-                      )) {
-                        await repos.projects.lockForTaskWrite(pid);
-                      }
-
                       const taskIdsSorted = changeRows
                         .map((c) => c.taskId)
                         .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -4780,56 +4760,6 @@ export function createWorkflowApprovalUseCases(
                           await routeTaskEvent(repos, taskUpdatedEvent);
                         }
                         const effProj = effectiveProjectMap.get(change.taskId)!;
-                        let changeSetNextStatus:
-                          | Awaited<ReturnType<typeof repos.statuses.findById>>
-                          | undefined;
-                        let changeSetPrevStatus:
-                          | Awaited<ReturnType<typeof repos.statuses.findById>>
-                          | undefined;
-                        if (
-                          change.hasStatusChange &&
-                          updatedTask.statusId !== beforeTask.statusId
-                        ) {
-                          changeSetNextStatus =
-                            updatedTask.statusId !== null
-                              ? await repos.statuses.findById(
-                                  updatedTask.statusId,
-                                )
-                              : null;
-                          changeSetPrevStatus =
-                            beforeTask.statusId !== null
-                              ? await repos.statuses.findById(
-                                  beforeTask.statusId,
-                                )
-                              : null;
-                        }
-                        if (
-                          change.hasStatusChange &&
-                          beforeTask.deletedAt === null &&
-                          updatedTask.deletedAt === null &&
-                          beforeTask.completedAt === null &&
-                          updatedTask.statusId !== null &&
-                          updatedTask.statusId !== beforeTask.statusId &&
-                          changeSetNextStatus?.category === "done" &&
-                          changeSetPrevStatus?.category !== "done"
-                        ) {
-                          const didRebalance =
-                            rebalancedKeys.has(
-                              `${effProj.id}:${updatedTask.parentTaskId ?? "root"}`,
-                            ) || rebalancedKeys.has(`${effProj.id}:root`);
-                          await triggerTaskRecurrenceOnCompleteInTx(
-                            repos,
-                            {
-                              userId: actorUserId,
-                              actorType: "user",
-                              channel: "system",
-                            },
-                            effProj,
-                            updatedTask,
-                            nowIso,
-                            didRebalance,
-                          );
-                        }
                         const changeSetAppliedEventId =
                           deps.idGenerator.next("evt");
                         await repos.outbox.append({
@@ -4940,10 +4870,9 @@ export function createWorkflowApprovalUseCases(
                           change.hasStatusChange &&
                           updatedTask.statusId !== beforeTask.statusId
                         ) {
-                          const transitionedToDone =
-                            beforeTask.completedAt === null &&
-                            changeSetNextStatus?.category === "done" &&
-                            changeSetPrevStatus?.category !== "done";
+                          const changeSetNextStatus = updatedTask.statusId !== null
+                            ? await repos.statuses.findById(updatedTask.statusId)
+                            : null;
                           await notifyTaskFollowersInTx(repos, deps, {
                             workspaceId,
                             project: effProj,
@@ -4957,13 +4886,9 @@ export function createWorkflowApprovalUseCases(
                               actorType: "user",
                               channel: "system",
                             },
-                            kind: transitionedToDone
-                              ? "task_completed"
-                              : "status_changed",
+                            kind: "status_changed",
                             emailKind: null,
-                            title: transitionedToDone
-                              ? `Completed: ${updatedTask.title}`
-                              : `Status changed: ${updatedTask.title}`,
+                            title: `Status changed: ${updatedTask.title}`,
                             bodyPreview: changeSetNextStatus?.name ?? "",
                             sourceEventId: changeSetAppliedEventId,
                             entryPoint: "system",

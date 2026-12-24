@@ -145,7 +145,7 @@ export function calendar(opts: WorkbenchViewOptions, tasks: TaskDto[], today: st
     if (date && !date.startsWith(month.slice(0, 7))) continue;
     const items = dates.get(date) ?? [];
     const project = projects.get(task.effectiveProjectId);
-    const done = isTaskCompleted(task, project?.statuses.find(s => s.id === task.statusId)?.category ?? null);
+    const done = isTaskCompleted(task);
     const label = [task.title, project?.name, done && t("filter.completionCompleted")].filter(Boolean).join(" · ");
     items.push(el("button", { text: task.title, cls: done ? "is-completed" : "",
       attrs: { "data-calendar-task": task.id, "aria-label": label, title: label },

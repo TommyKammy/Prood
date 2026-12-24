@@ -990,8 +990,6 @@ export const viewsJaMessages = {
   "complete.retry": "再試行",
   "complete.next": "次回のタスクを開く",
   "complete.progress": "入力済みの進捗 {value}%",
-  "complete.stage": "工程　{name}",
-  "complete.backTo": "「{name}」に戻す",
   "complete.batch": "完了状態を更新しました（成功 {count} 件、未処理 {failed} 件）",
   "complete.approval": "承認・申請を確認",
   "complete.summary": "{total} 件中 {count} 件完了",

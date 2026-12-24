@@ -240,7 +240,6 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
       const rows = await runQuery(() => executor
         .selectFrom("task_project_placements as p")
         .innerJoin("tasks", "tasks.id", "p.task_id")
-        .leftJoin("project_statuses", "project_statuses.id", "tasks.status_id")
         .leftJoin("project_sections as s", (join) => join
           .onRef("s.id", "=", "p.section_id")
           .onRef("s.project_id", "=", "p.project_id")
@@ -588,11 +587,6 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
         () =>
           executor
             .selectFrom("tasks")
-            .leftJoin(
-              "project_statuses",
-              "project_statuses.id",
-              "tasks.status_id",
-            )
             .selectAll("tasks")
             .where(buildTaskFilterCondition(filter, driver))
             .where(
@@ -2016,7 +2010,6 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
                 ${completionExpr} AS is_completed,
                 ${dueBucketExpr} AS due_bucket
               FROM tasks
-              LEFT JOIN project_statuses ON project_statuses.id = tasks.status_id
               WHERE ${baseCondition} AND ${scope}
             ) AS scoped
             GROUP BY

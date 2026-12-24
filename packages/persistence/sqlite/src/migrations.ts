@@ -1,5 +1,6 @@
 import { sql } from "kysely";
 import {
+  independentCompletionMigration,
   timelineIndexMigration,
   projectTabSettingsMigration,
   taskBookmarkMigration,
@@ -2300,4 +2301,5 @@ export const SQLITE_MIGRATIONS: readonly MigrationDefinition[] = [
       `CREATE INDEX IF NOT EXISTS idx_inbox_items_reply_id ON inbox_items (reply_id)`,
     ],
   },
+  independentCompletionMigration,
 ];

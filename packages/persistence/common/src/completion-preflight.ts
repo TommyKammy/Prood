@@ -1,7 +1,7 @@
 import { MAX_TASK_PROJECT_HOPS } from "@prood/application";
 import { isValidIsoTimestamp } from "@prood/domain";
 import { sql } from "kysely";
-import type { KyselyBackedDatabaseClient } from "./migrations.js";
+import type { KyselyBackedDatabaseClient, MigrationDefinition } from "./migrations.js";
 
 type Source = "neither" | "timestampOnly" | "doneOnly" | "both";
 type Issue = "unresolvedProject" | "invalidStatus" | "missingCompletedAt" | "invalidCompletedAt";
@@ -14,6 +14,7 @@ interface CompletionPreflightRow {
   completed_at: string | null;
   done: number;
   issue: Issue | null;
+  status_id: string | null;
   task_id: string | null;
   task_version: number | null;
 }
@@ -46,6 +47,7 @@ function completionPreflightQuery(details: boolean) {
              (s.id IS NULL OR s.project_id <> scope.project_id OR s.workspace_id <> t.workspace_id)
              THEN 'invalidStatus'
       END AS issue,
+      ${details ? "t.status_id" : "NULL"} AS status_id,
       ${details ? "t.id" : "NULL"} AS task_id,
       ${details ? "t.version" : "NULL"} AS task_version
     FROM tasks t
@@ -59,7 +61,7 @@ type PreflightDatabase = Pick<KyselyBackedDatabaseClient, "driver" | "kysely">;
 
 // Validate each timestamp with the domain parser without buffering the task table.
 async function scanTasks(
-  db: PreflightDatabase, details: boolean, schema: string | undefined,
+  db: PreflightDatabase, details: boolean,
   visit: (row: CompletionPreflightRow) => void,
 ) {
   const query = completionPreflightQuery(details);
@@ -68,18 +70,16 @@ async function scanTasks(
     for await (const row of db.kysely.selectFrom(source).selectAll().stream()) visit(row);
     return;
   }
-  await db.kysely.transaction().execute(async tx => {
-    await sql`SET TRANSACTION READ ONLY`.execute(tx);
-    // Fail if a policy would filter the inventory. This grants no additional access.
-    await sql`SET LOCAL row_security = off`.execute(tx);
-    if (schema) await sql`SET LOCAL search_path TO ${sql.id(schema)}`.execute(tx);
-    await sql`DECLARE completion_scan NO SCROLL CURSOR FOR ${query}`.execute(tx);
-    for (;;) {
-      const { rows } = await sql<CompletionPreflightRow>`FETCH FORWARD 2048 FROM completion_scan`.execute(tx);
-      for (const row of rows) visit(row);
-      if (rows.length < 2048) break;
-    }
-  });
+  const tx = db.kysely;
+  // Fail if a policy would filter the inventory. This grants no additional access.
+  await sql`SET LOCAL row_security = off`.execute(tx);
+  await sql`DECLARE completion_scan NO SCROLL CURSOR FOR ${query}`.execute(tx);
+  for (;;) {
+    const { rows } = await sql<CompletionPreflightRow>`FETCH FORWARD 2048 FROM completion_scan`.execute(tx);
+    for (const row of rows) visit(row);
+    if (rows.length < 2048) break;
+  }
+  await sql`CLOSE completion_scan`.execute(tx);
 }
 
 function counts() {
@@ -90,16 +90,25 @@ function counts() {
 }
 
 export async function readCompletionPreflight(db: PreflightDatabase, details: boolean, schema?: string) {
+  if (db.driver === "sqlite") return inventory(db, details);
+  return db.kysely.transaction().execute(async tx => {
+    await sql`SET TRANSACTION READ ONLY`.execute(tx);
+    if (schema) await sql`SET LOCAL search_path TO ${sql.id(schema)}`.execute(tx);
+    return inventory({ driver: db.driver, kysely: tx }, details);
+  });
+}
+
+async function inventory(db: PreflightDatabase, details: boolean) {
   const totals = counts();
   const groups = new Map<string, {
     workspaceId: string; projectId: string | null; deleted: boolean;
     counts: ReturnType<typeof counts>;
   }>();
   const review: Array<{
-    workspaceId: string; projectId: string | null; taskId: string; version: number;
+    workspaceId: string; projectId: string | null; taskId: string; statusId: string | null; version: number;
     deleted: boolean; subtask: boolean; source: Source; issue: Issue;
   }> = [];
-  await scanTasks(db, details, schema, row => {
+  await scanTasks(db, details, row => {
     const workspaceId = row.workspace_id;
     const projectId = row.project_id;
     const deleted = row.deleted === 1;
@@ -125,9 +134,71 @@ export async function readCompletionPreflight(db: PreflightDatabase, details: bo
     }
     if (details && issue) {
       if (!row.task_id || row.task_version === null) throw new Error("Incomplete task identity");
-      review.push({ workspaceId, projectId, taskId: row.task_id, version: row.task_version, deleted,
+      review.push({ workspaceId, projectId, taskId: row.task_id, statusId: row.status_id, version: row.task_version, deleted,
         subtask: row.subtask === 1, source, issue });
     }
   });
   return { totals, groups: [...groups.values()], ...(details ? { review } : {}) };
+}
+
+// A one-time boundary is essential. After v67 a Done status without a timestamp
+// is a legitimate open task and must never be backfilled, even after a restart.
+async function lockInventory(db: PreflightDatabase) {
+  if (db.driver === "postgres") {
+    await sql`SET LOCAL row_security = off`.execute(db.kysely);
+    await sql`LOCK TABLE tasks, projects, project_statuses IN SHARE ROW EXCLUSIVE MODE`.execute(db.kysely);
+  }
+}
+
+export const independentCompletionMigration: MigrationDefinition = {
+  version: 67,
+  name: "0067_independent_task_completion",
+  statements: [],
+  async up({ db, driver }) {
+    const connection = { driver, kysely: db };
+    await lockInventory(connection);
+    const { totals } = await inventory(connection, false);
+    if (totals.reviewRequired > 0) {
+      throw new Error("Completion migration blocked. Run admin completion-preflight --details on v66 before upgrading.");
+    }
+  },
+};
+
+/** Offline, operator-reviewed v66 repair. Does not dispatch task events or create recurring tasks. */
+export async function backfillTaskCompletion(db: PreflightDatabase, plan: unknown) {
+  if (!Array.isArray(plan) || !plan.length) throw new Error("Expected a nonempty review array");
+  const byTask = new Map<string, Record<string, unknown>>();
+  for (const item of plan) {
+    if (!item || typeof item !== "object" || typeof item.taskId !== "string" || byTask.has(item.taskId) ||
+        item.issue !== "missingCompletedAt" || !isValidIsoTimestamp(item.completedAt)) {
+      throw new Error("Invalid completion review");
+    }
+    byTask.set(item.taskId, item);
+  }
+  return db.kysely.transaction().execute(async tx => {
+    const connection = { driver: db.driver, kysely: tx };
+    await lockInventory(connection);
+    const latest = await tx.selectFrom("prood_schema_migrations").select("version")
+      .orderBy("version", "desc").limit(1).executeTakeFirst();
+    if (latest?.version !== 66) throw new Error("Expected schema version 66");
+    const { review = [] } = await inventory(connection, true);
+    if (review.length !== byTask.size) throw new Error("Incomplete review");
+    for (const row of review) {
+      const entry = byTask.get(row.taskId);
+      if (row.issue !== "missingCompletedAt" || !entry || !row.statusId ||
+          entry.workspaceId !== row.workspaceId || entry.projectId !== row.projectId ||
+          entry.statusId !== row.statusId || entry.version !== row.version ||
+          entry.source !== row.source || entry.deleted !== row.deleted || entry.subtask !== row.subtask ||
+          typeof entry.completedAt !== "string") {
+        throw new Error("Stale or inconsistent completion review");
+      }
+      const result = await tx.updateTable("tasks")
+        .set({ completed_at: entry.completedAt, version: row.version + 1 })
+        .where("id", "=", row.taskId).where("version", "=", row.version)
+        .where("status_id", "=", row.statusId).where("completed_at", "is", null)
+        .executeTakeFirstOrThrow();
+      if (result.numUpdatedRows !== 1n) throw new Error("Task changed during review");
+    }
+    return { updated: review.length };
+  });
 }

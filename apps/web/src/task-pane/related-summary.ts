@@ -33,9 +33,8 @@ export function renderRelatedSummary(
         el("strong", { text: t("taskPane.quick.blocker") }), el("span", { text: item.title }), "›"));
     }
   }
-  const done = new Set(host.getProject().statuses.filter(s => s.category === "done").map(s => s.id));
   const parent = task.parentTaskId && opts.getTasks?.().find(item => item.id === task.parentTaskId);
-  if (parent) row(parent.id, parent.title, "taskPane.parentTask", !!parent.completedAt || !!parent.statusId && done.has(parent.statusId));
+  if (parent) row(parent.id, parent.title, "taskPane.parentTask", parent.completedAt !== null);
   if (pending) {
     notices.push(el("button", { cls: "prood-quick-alert", text: t("taskPane.quick.approval") + " ›",
       attrs: { "data-quick-approval": true }, on: { click: () => {

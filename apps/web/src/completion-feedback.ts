@@ -129,7 +129,6 @@ export class CompletionFeedback {
     const result = await updateTask(before.id, {
       expectedVersion: after.version,
       completedAt: before.completedAt,
-      ...(before.statusId !== after.statusId && { statusId: before.statusId }),
     });
     if (this.epoch !== epoch) return;
     this.pending.delete(before.id);
@@ -178,7 +177,7 @@ export class CompletionFeedback {
       if (nextRecurringTask) {
         this.notify(message, t("complete.next"), () => this.host.open(nextRecurringTask.id));
       } else if (options.withEdits || task.approvalStatus || saved.approvalStatus ||
-          (complete && task.statusId !== saved.statusId) || task.version + 1 !== saved.version) {
+          task.statusId !== saved.statusId || task.version + 1 !== saved.version) {
         this.notify(message);
       } else {
         this.notify(message, t("complete.undo"), () => void this.undo(task, saved));

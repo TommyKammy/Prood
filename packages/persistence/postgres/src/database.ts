@@ -119,7 +119,7 @@ export async function dropPostgresSchema(
 export function createPostgresDatabase(
   options: PostgresDatabaseOptions,
 ): KyselyBackedDatabaseClient {
-  if (options.schema !== undefined && !VALID_PG_IDENTIFIER.test(options.schema)) {
+  if (options.schema !== undefined && (!VALID_PG_IDENTIFIER.test(options.schema) || options.schema.length > 63)) {
     throw new RangeError(`Invalid PostgreSQL schema identifier: ${options.schema}`);
   }
 
@@ -145,9 +145,23 @@ export function createPostgresDatabase(
   const writeMaxPoolSize = options.maxPoolSize ?? 10;
   const readMaxPoolSize = options.readMaxPoolSize ?? Math.min(writeMaxPoolSize, 8);
 
+  // pg gives URL "options" precedence over Pool.options. Preserve URL settings
+  // (e.g. role) but apply Prood's schema last, matching the preflight search_path.
+  // Otherwise v66 backfill and v67 migration can target a different database schema.
+  let connectionString = options.connectionString;
+  let urlOptions = "";
+  if (connectionString.includes("?")) {
+    const url = new URL(connectionString);
+    if (url.searchParams.has("options")) {
+      urlOptions = url.searchParams.get("options") ?? "";
+      url.searchParams.delete("options");
+      connectionString = url.href;
+    }
+  }
   const schemaOption =
     options.schema !== undefined ? `-c search_path=${options.schema}` : "";
   const writeSessionOptions = [
+    urlOptions,
     schemaOption,
     `-c lock_timeout=${lockTimeoutMs}ms`,
     `-c statement_timeout=${statementTimeoutMs}ms`,
@@ -155,6 +169,7 @@ export function createPostgresDatabase(
     .filter(Boolean)
     .join(" ");
   const readSessionOptions = [
+    urlOptions,
     schemaOption,
     "-c default_transaction_read_only=on",
     `-c statement_timeout=${statementTimeoutMs}ms`,
@@ -163,7 +178,7 @@ export function createPostgresDatabase(
     .join(" ");
 
   const pool = new Pool({
-    connectionString: options.connectionString,
+    connectionString,
     max: writeMaxPoolSize,
     options: writeSessionOptions,
   });
@@ -173,7 +188,7 @@ export function createPostgresDatabase(
   // startup so SSE fan-out reads avoid per-transaction SET round-trips and never
   // queue behind or starve write transactions on the primary pool.
   const readPool = new Pool({
-    connectionString: options.connectionString,
+    connectionString,
     max: readMaxPoolSize,
     options: readSessionOptions,
   });

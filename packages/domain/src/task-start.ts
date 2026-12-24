@@ -85,8 +85,7 @@ export function planTaskStartTransition(input: {
   const currentStatus = input.currentStatusId
     ? (input.projectStatuses.find((s) => s.id === input.currentStatusId) ?? null)
     : null;
-  const isCompleted =
-    input.currentCompletedAt !== null || currentStatus?.category === "done";
+  const isCompleted = input.currentCompletedAt !== null;
 
   if (isCompleted && !input.reopen) {
     return { ok: false, reason: "TASK_COMPLETED" };

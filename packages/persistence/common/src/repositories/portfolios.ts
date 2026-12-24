@@ -111,7 +111,6 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
         yield {
           project: sql`tasks.project_id`,
           from: sql`FROM tasks
-            LEFT JOIN project_statuses ON project_statuses.id = tasks.status_id
             WHERE ${conditions} AND tasks.project_id IN (${projectIdList})`,
         };
         continue;
@@ -136,7 +135,6 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
             SELECT DISTINCT id, effective_project_id FROM project_scope
           ) ds
           INNER JOIN tasks ON tasks.id = ds.id
-          LEFT JOIN project_statuses ON project_statuses.id = tasks.status_id
           WHERE ${conditions}`,
       };
     }

@@ -47,8 +47,6 @@ type Sort = "manual" | "due" | "priority" | "title";
 type Priority = PersonalTaskPriority | "";
 const rank: Record<Priority, number> = { high: 0, medium: 1, low: 2, "": 3 };
 const prefix = "workbench.myTasks.";
-const done = (task: TaskDto, project?: ProjectDto) =>
-  isTaskCompleted(task, project?.statuses.find(s => s.id === task.statusId)?.category ?? null);
 
 const icons = {
   edit: "m2 14 3.5-1L14 4.5 11.5 2 3 10.5 2 14Zm8-10.5L12.5 6",
@@ -454,10 +452,10 @@ export class MyTasksList {
     const tasks = data.tasks.filter(task => {
       if (task.id === this.draft?.task.id) return true;
       if (week ? !week.includes(task.completedAt)
-        : this.completion !== "all" && done(task, projectFor(task)) !== (this.completion === "completed")) return false;
+        : this.completion !== "all" && isTaskCompleted(task) !== (this.completion === "completed")) return false;
       return !this.due || matchesTaskDueFilter(task.dueOn, data.asOfDate, this.due);
     });
-    const plan = planner(opts, data.tasks.filter(task => !done(task, projectFor(task))), data.asOfDate, busy, saved => {
+    const plan = planner(opts, data.tasks.filter(task => !isTaskCompleted(task)), data.asOfDate, busy, saved => {
       this.error = saved ? "" : t("personal.failed");
       this.redraw();
     });
@@ -596,7 +594,7 @@ export class MyTasksList {
       const heading = this.group === "project" && project ? projectName(project)
         : el("span", { text: this.group === "personal" ? plan.labels.get(key) : this.group === "project" ? t("quick.project") : t(prefix + key) });
       const openOverdue = key === "overdue" && this.completion !== "completed" && this.completion !== "completedWeek"
-        ? group.filter(task => !done(task, projectFor(task)))
+        ? group.filter(task => !isTaskCompleted(task))
         : [];
       const writableOverdue = openOverdue.filter(task => editable(projectFor(task)));
       const rescheduleBar = writableOverdue.length > 0
@@ -740,15 +738,12 @@ export class MyTasksList {
       return el("div", {}, form, stale && el("p", { cls: "prood-auth-feedback", attrs: { role: "alert" },
         text: t(prefix + "stale", { title: task.title, date: task.dueOn ?? t(prefix + "noDue") }) }));
     }
-    const completed = done(task, project);
+    const completed = isTaskCompleted(task);
     const action = (key: string, label: string) => ({
       "data-my-action": key + "-" + id, "aria-label": label + " · " + task.title, title: label,
     });
     const cls = "prood-check prood-my-check" + (completed ? " is-completed" : "");
-    const reopen = project?.statuses.some(s => s.id === task.statusId && s.category === "done")
-      ? [...project.statuses].sort((a, b) => a.position - b.position).find(s => s.category !== "done")
-      : undefined;
-    const label = reopen ? t("complete.backTo", { name: reopen.name }) : t(completed ? "bulk.reopen" : "bulk.complete");
+    const label = t(completed ? "bulk.reopen" : "bulk.complete");
     const toggle = !editable ? el("span", { cls, attrs: {
       role: "img", "aria-label": t(completed ? "filter.completionCompleted" : "filter.completionIncomplete"),
     } }) : el("button", {

@@ -88,12 +88,11 @@ export async function projectStats(repos: TransactionRepositories, ids: ProjectI
       archived: !!project.archivedAt, canCreate: !project.archivedAt && !!check && canWriteProjectTasks(context?.role ?? null), start: null, end: null, milestones: [],
       monthlyHours:[0,0,0], undatedHours:0, estimateHours: null, actualHours: null, partial: !check, reported: latest?.published[0]?.date ?? null };
     if (check && filter.ok) {
-      const statuses = new Map((await repos.statuses.listByProject(id)).map(s=>[s.id,s.category]));
       row.tasks = row.completed = 0;
       for (const task of await repos.tasks.listFilteredByProject(id,filter.filter)) {
         if (!await check(task.id,task.version)) { row.partial = true; continue; }
         row.tasks++;
-        if (isTaskCompleted(task,task.statusId ? statuses.get(task.statusId) ?? null : null)) row.completed++;
+        if (isTaskCompleted(task)) row.completed++;
         const from = task.startOn ?? task.dueOn;
         const until = task.dueOn ?? task.startOn;
         if (from && (!row.start || row.start > from)) row.start = from;

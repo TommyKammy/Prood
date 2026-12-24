@@ -377,7 +377,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
   // Local display grouping, independent of the project's saved workflow axes.
   const viewKey = opts.viewKey ?? "board";
   let byCompletion = boardState.completionView === viewKey;
-  const completion = projectCompletion(project, undefined, opts.feedback, opts.filters?.completion === "incomplete");
+  const completion = projectCompletion(undefined, opts.feedback, opts.filters?.completion === "incomplete");
   const expectedProjectGen = boardState.projectGeneration;
   const isCurrentBoardProject = (): boolean =>
     boardViewState.projectId === project.id &&
@@ -2290,7 +2290,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       el(
         "span",
         { cls: "prood-board-summary-wrap" },
-        completionSummary(project, filtered ? opts.tasks : boardTasks, links, i18n),
+        completionSummary(filtered ? opts.tasks : boardTasks, links, i18n),
         !filtered && excludedSubtaskCount > 0
           ? el("span", {
               cls: "prood-count prood-board-subtask-note",

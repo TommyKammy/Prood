@@ -361,7 +361,6 @@ export function createSearchUseCases(runtime: WorkRuntime) {
 
         const settings = due ? await repos.workspaceSettings.findByWorkspaceId(workspaceId) : null;
         const today = due ? formatDateInTimezone(deps.clock.now(), settings?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE) : "";
-        const doneStatuses = new Map<ProjectId, Set<string>>();
         const cfDefsByProject = new Map<
           ProjectId,
           import("../persistence.js").CustomFieldDefinitionRecord[]
@@ -429,15 +428,7 @@ export function createSearchUseCases(runtime: WorkRuntime) {
               return null;
             }
           }
-          if (completion) {
-            const id = entry.project.id;
-            if (task.statusId && !doneStatuses.has(id)) {
-              const statuses = await repos.statuses.listByProject(id);
-              doneStatuses.set(id, new Set(statuses.filter(s => s.category === "done").map(s => s.id)));
-            }
-            const done = task.statusId && doneStatuses.get(id)?.has(task.statusId);
-            if (isTaskCompleted(task, done ? "done" : null) !== (completion === "completed")) return null;
-          }
+          if (completion && isTaskCompleted(task) !== (completion === "completed")) return null;
           if (accessKitActive) {
             const taskSearchAuthz = await evaluateProjectAuthz(
               repos,

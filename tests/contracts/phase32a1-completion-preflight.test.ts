@@ -1,9 +1,9 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createSystemIdGenerator, MAX_TASK_PROJECT_HOPS } from "@prood/application";
-import { isTaskCompleted, type StatusCategory } from "@prood/domain";
+import { isTaskCompleted } from "@prood/domain";
 import { buildTaskCompletionCaseSql, type KyselyBackedDatabaseClient } from "@prood/persistence-common";
 import { createPostgresDatabase, createPostgresSchema, dropPostgresSchema } from "@prood/persistence-postgres";
 import { createSqliteDatabase } from "@prood/persistence-sqlite";
@@ -84,7 +84,74 @@ async function seed(db: KyselyBackedDatabaseClient) {
   return { workspace, project, other, done, progress, task };
 }
 
-describe(`Phase 32-A1 completion preflight (${driver})`, () => {
+describe(`Phase 32-A1/A2 completion preflight and cutover (${driver})`, () => {
+  it("requires an exact reviewed v66 inventory, rolls back stale input and never replays after cutover", () =>
+    isolated(async (db, env) => {
+      await db.migrate({ targetVersion: 66 });
+      const { task, done, project } = await seed(db);
+      const root = await task({ status_id: done });
+      const child = await task({ status_id: done, parent_task_id: root, project_id: null, deleted_at: now });
+      const dated = await task({ completed_at: now });
+      const snapshot = () => db.kysely.selectFrom("tasks").selectAll().orderBy("id").execute();
+      const before = await snapshot();
+      await expect(db.migrate()).rejects.toThrow("completion-preflight --details");
+      expect((await db.getAppliedMigrationVersions()).at(-1)).toBe(66);
+      if (driver === "postgres") {
+        // pg gives URL options priority over pool.options. Both admin commands
+        // and the migration runner must still use the configured schema.
+        const url = new URL(env.DATABASE_URL!);
+        url.searchParams.set("options", "-c search_path=missing_review_schema");
+        env.DATABASE_URL = url.href;
+      }
+      const { report } = await inspect(env, "--details");
+      expect(report.review).toHaveLength(2);
+      expect(report.review[1]).toMatchObject({ taskId: child, projectId: project, deleted: true, statusId: done });
+      const dir = mkdtempSync(join(tmpdir(), "prood-review-"));
+      const file = join(dir, "review.json");
+      async function apply(rows: unknown[]) {
+        writeFileSync(file, JSON.stringify(rows));
+        const lines: string[] = [];
+        const code = await runAdminCli(["admin", "completion-backfill", "--file", file], {
+          env, writeLine: line => lines.push(line),
+        });
+        expect(lines).toHaveLength(1);
+        return code;
+      }
+      try {
+        const plan = report.review.map((row: object) => ({ ...row, completedAt: "2026-12-01T00:00:00Z" }));
+        expect(await apply(plan.slice(0, 1))).toBe(1);
+        expect(await apply([plan[0], plan[0]])).toBe(1);
+        for (const stale of [{ version: 2 }, { statusId: null }, { source: "neither" }, { deleted: false }, { projectId: null },
+          { completedAt: "2026-02-30T12:00:00Z" }]) {
+          expect(await apply([plan[0], { ...plan[1], ...stale }])).toBe(1);
+        }
+        expect(await snapshot()).toEqual(before);
+        expect(await apply(plan)).toBe(0);
+        expect((await inspect(env)).code).toBe(0);
+        const after = await snapshot();
+        expect(after).toEqual(before.map(row => row.id === dated ? row : {
+          ...row, completed_at: "2026-12-01T00:00:00Z", version: 2,
+        }));
+        expect(await db.kysely.selectFrom("outbox_events").select("id").execute()).toHaveLength(0);
+        const runner = driver === "postgres"
+          ? createPostgresDatabase({ connectionString: env.DATABASE_URL!, schema: env.PROOD_PG_SCHEMA! })
+          : db;
+        try {
+          expect((await runner.migrate()).appliedVersions).toEqual([67]);
+        } finally {
+          if (runner !== db) await runner.close();
+        }
+        expect((await db.getAppliedMigrationVersions()).at(-1)).toBe(67);
+        const open = await task({ status_id: done });
+        const post = await inspect(env, "--details");
+        expect(await apply([{ ...post.report.review[0], completedAt: now }])).toBe(1);
+        expect((await db.migrate()).appliedVersions).toEqual([]);
+        expect((await snapshot()).find(t => t.id === open)).toMatchObject({ completed_at: null, version: 1 });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }));
+
   it("fails closed on an uninitialized database and never bootstraps it", () => isolated(async (db, env) => {
     expect((await inspect(env)).code).toBe(1);
     expect((await inspect(env, "--apply")).code).toBe(1);
@@ -104,7 +171,7 @@ describe(`Phase 32-A1 completion preflight (${driver})`, () => {
     }
   }));
 
-  it("matches the current SQL and domain for all sources and reports the exact timestamp-only delta", () =>
+  it("retains legacy counts while active SQL and domain use only timestamps", () =>
     isolated(async (db, env) => {
       await db.migrate();
       expect(await inspect(env)).toMatchObject({ code: 0, report: { totals: { total: 0 }, groups: [] } });
@@ -120,10 +187,10 @@ describe(`Phase 32-A1 completion preflight (${driver})`, () => {
         .leftJoin("project_statuses", "project_statuses.id", "tasks.status_id")
         .select(["tasks.id", "tasks.completed_at", "project_statuses.category", buildTaskCompletionCaseSql().as("complete")])
         .execute();
-      const expected = new Set<string>([dated, both, legacy]);
+      const expected = new Set<string>([dated, both]);
       for (const row of rows) {
         expect(Boolean(row.complete)).toBe(expected.has(row.id));
-        expect(isTaskCompleted({ completedAt: row.completed_at }, row.category as StatusCategory | null))
+        expect(isTaskCompleted({ completedAt: row.completed_at }))
           .toBe(expected.has(row.id));
       }
       const totals = { total: 4, neither: 1, timestampOnly: 1, both: 1, doneOnly: 1,

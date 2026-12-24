@@ -119,6 +119,14 @@ describe("@prood/domain planTaskStartTransition & selectStartTargetStatus", () =
     });
   });
 
+  it("can start an open task in a Done workflow stage without regressing it", () => {
+    expect(planTaskStartTransition({
+      actorUserId: USR_A, currentAssigneeId: null, currentStatusId: STS_DONE,
+      currentCompletedAt: null, projectStatuses: STATUSES,
+      configuredStartStatusId: STS_IN_PROGRESS, reopen: false,
+    })).toMatchObject({ ok: true, reopened: false, nextStatusId: STS_DONE, nextAssigneeId: USR_A });
+  });
+
   it("requires explicit reopen for completed tasks and clears completedAt when reopened", () => {
     expect(
       planTaskStartTransition({

@@ -93,6 +93,8 @@ test("a linked section opens the original task, shares completion and comments, 
     await status.selectOption(done.id);
     await expect(page.locator("[data-task-pane-save]")).toBeHidden();
     await expect.poll(async () => (await getTask(server, jar, task.id)).task?.statusId).toBe(done.id);
+    await expect(linked).not.toContainText("Completed");
+    await page.locator("[data-task-pane-complete-toggle]").click();
     await expect(linked).toContainText("Completed");
     await timeline.locator("[data-comment-mode=markdown]").click();
     await timeline.locator("[part~='composer'] textarea").fill("Reviewed in Delivery");

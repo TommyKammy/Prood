@@ -217,10 +217,10 @@ test("covers Cycles, Triage -> Similar Duplicate Merge, GitHub Webhook setup, an
   });
   expect(whRes.status).toBe(200);
 
-  // Switch to Cycles tab -> Sprint Alpha should now reflect 1 / 1 completed (100%)
+  // The webhook moves the task into the Done stage without completing it.
   await adminPage.click('[data-dev-flow-tab="cycles"]');
   await expect(adminPage.locator("[data-cycle-progress-text]").first()).toContainText(
-    "1 / 1 completed (100%)",
+    "0 / 1 completed (0%)",
   );
 
   // Open DFW-2 from Sprint Alpha task list and verify PR #55 link appears in Task Pane!
@@ -233,6 +233,20 @@ test("covers Cycles, Triage -> Similar Duplicate Merge, GitHub Webhook setup, an
   await expect(
     adminPage.locator('[data-task-pane-github-link="pull_request:55"]'),
   ).toContainText("merged");
+
+  const status = adminPage.locator("[data-task-pane-status]");
+  const complete = adminPage.locator("[data-task-pane-complete-toggle]");
+  await expect(status).toHaveValue(doneStatus.id);
+  await expect(complete).toHaveAttribute("aria-pressed", "false");
+  await complete.click();
+  await expect(complete).toHaveAttribute("aria-pressed", "true");
+  await expect(status).toHaveValue(doneStatus.id);
+  await adminPage.click("[data-task-pane-close]");
+  await adminPage.click('[data-dev-flow-tab="triage"]');
+  await adminPage.click('[data-dev-flow-tab="cycles"]');
+  await expect(adminPage.locator("[data-cycle-progress-text]").first()).toContainText(
+    "1 / 1 completed (100%)",
+  );
 
   // 5. Viewer sees read-only Dev Flow (no triage create form, disabled webhook save)
   await viewerPage.click('[data-builtin-view-tab="dev-flow"]');

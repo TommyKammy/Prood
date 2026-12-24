@@ -1159,9 +1159,9 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
 
     async function seedRecurrenceAndExport(db: KyselyBackedDatabaseClient) {
       const upgraded = await db.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66], currentVersion: 66 });
+      expect(upgraded).toEqual({ appliedVersions: [38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67], currentVersion: 67 });
       const rerun = await db.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 66 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 67 });
 
       const wksId = idGen.next("wks");
       const prjId = idGen.next("prj");
@@ -1286,7 +1286,7 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
         encryptionKey: keyMaterial,
         nextEpoch: idGen.next("epc"),
       });
-      expect(bak.schemaVersion).toBe(66);
+      expect(bak.schemaVersion).toBe(67);
       await srcDb.close();
 
       await restoreSqliteDatabase({
@@ -1339,7 +1339,7 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
         outputPath: bakPath,
         encryptionKey: keyMaterial,
       });
-      expect(exported.schemaVersion).toBe(66);
+      expect(exported.schemaVersion).toBe(67);
       await srcDb.close();
 
       const dstDb = createPostgresDatabase({
@@ -1375,7 +1375,7 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
     }
   });
 
-  it("delivers task_recurrence.* SSE events with project isolation, triggers recurrence on done-status transitions (Board & bulk setStatus), and resolves case-distinct CSV status/section names without collision", async () => {
+  it("delivers task_recurrence.* SSE events with project isolation, triggers recurrence only on explicit completion (Board & bulk setStatus), and resolves case-distinct CSV status/section names without collision", async () => {
     const h = await createHarness();
     const admin = await signUpUser(h, "admin-p2@example.com", "Admin", true);
     const otherMember = await signUpUser(
@@ -1442,7 +1442,7 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
         "task_recurrence.upserted",
       );
 
-      // 2) Transitioning statusId -> done category (without completedAt, matching Board drag) triggers recurrence
+      // A board move alone must not spawn the next occurrence.
       const movedToDone = await api<TaskResponse>(
         h,
         admin.jar,
@@ -1451,7 +1451,13 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
         { statusId: doneStatus.id, expectedVersion: statusTask.version },
       );
       expect(movedToDone.status).toBe(200);
-      const nextFromStatus = movedToDone.data.nextRecurringTask!;
+      expect(movedToDone.data.nextRecurringTask).toBeFalsy();
+      expect(movedToDone.data.task.completedAt).toBeNull();
+      const explicit = await api<TaskResponse>(h, admin.jar, "PATCH", `/api/v1/tasks/${statusTask.id}`, {
+        expectedVersion: movedToDone.data.task.version, completedAt: "2026-12-10T10:00:00Z",
+      });
+      expect(explicit.status).toBe(200);
+      const nextFromStatus = explicit.data.nextRecurringTask!;
       expect(nextFromStatus).toBeTruthy();
       expect(nextFromStatus.dueOn).toBe("2026-12-12");
 
@@ -1492,7 +1498,7 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
       memberSse.close();
     }
 
-    // 3) Bulk setStatus -> done category also triggers recurrence
+    // 3) Only explicit bulk completion spawns a new task.
     const bulkStatusTask = (
       await api<TaskResponse>(
         h,
@@ -1517,6 +1523,11 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
       { action: "setStatus", statusId: doneStatus.id, taskIds: [bulkStatusTask.id] },
     );
     expect(bulkStatusRes.status).toBe(200);
+    expect(bulkStatusRes.data.tasks?.[0]?.completedAt).toBeNull();
+    const beforeComplete = await api<TaskListResponse>(h, admin.jar, "GET", `/api/v1/projects/${privProject.id}/tasks`);
+    expect(beforeComplete.data.tasks.filter(t => t.title === "Bulk SetStatus Recurrence")).toHaveLength(1);
+    expect((await api<BulkTaskEditResponse>(h, admin.jar, "POST", `/api/v1/projects/${privProject.id}/tasks/bulk`,
+      { action: "complete", taskIds: [bulkStatusTask.id] })).status).toBe(200);
     const tasksAfterBulkStatus = await api<TaskListResponse>(
       h,
       admin.jar,
@@ -1821,8 +1832,7 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
     );
     expect(doneOnlySecond.data.nextRecurringTask?.dueOn).toBe("2026-12-19");
 
-    // 8. Automation completing a recurring task spawns the next occurrence transactionally,
-    //    stays idempotent on replay, and undo restores status without re-triggering.
+    // 8. Status automation, replay and undo must leave the recurrence in place.
     const autoProject = (
       await api<ProjectResponse>(
         h,
@@ -1938,7 +1948,7 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
     );
     expect(execRes.status).toBe("applied");
 
-    // Verify next occurrence was spawned and recurrence transferred atomically
+    // The workflow changes without spawning a new occurrence.
     const autoListAfter = (
       await api<TaskListResponse>(
         h,
@@ -1947,31 +1957,11 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
         `/api/v1/projects/${autoProject.id}/tasks`,
       )
     ).data.tasks;
-    const spawnedFromAuto = autoListAfter.find(
-      (t) => t.id !== autoTask.id && t.title === "Auto Recurring Task",
-    )!;
-    expect(spawnedFromAuto).toBeTruthy();
-    expect(spawnedFromAuto.dueOn).toBe("2026-12-23");
-    expect(spawnedFromAuto.statusId).toBe(autoTodoStatus.id);
-
-    const ruleAfterAuto = (
-      await api<TaskRecurrenceResponse>(
-        h,
-        admin.jar,
-        "GET",
-        `/api/v1/tasks/${spawnedFromAuto.id}/recurrence`,
-      )
-    ).data.recurrence!;
-    expect(ruleAfterAuto.occurrencesCreated).toBe(1);
-    const oldRuleAfterAuto = (
-      await api<TaskRecurrenceResponse>(
-        h,
-        admin.jar,
-        "GET",
-        `/api/v1/tasks/${autoTask.id}/recurrence`,
-      )
-    ).data.recurrence;
-    expect(oldRuleAfterAuto).toBeNull();
+    expect(autoListAfter).toHaveLength(1);
+    expect(autoListAfter[0]).toMatchObject({ id: autoTask.id, statusId: autoDoneStatus.id, completedAt: null });
+    const retainedRule = await api<TaskRecurrenceResponse>(h, admin.jar, "GET",
+      `/api/v1/tasks/${autoTask.id}/recurrence`);
+    expect(retainedRule.data.recurrence?.occurrencesCreated).toBe(0);
 
     // Idempotent replay of executeAutomation does not spawn a duplicate
     const replayExecRes = await workUseCases.executeAutomation(
@@ -1991,7 +1981,7 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
         `/api/v1/projects/${autoProject.id}/tasks`,
       )
     ).data.tasks;
-    expect(autoListAfterReplay).toHaveLength(2);
+    expect(autoListAfterReplay).toHaveLength(1);
 
     // Undo restores status back to todo without triggering another occurrence
     const undoRes = await workUseCases.decideAutomation(
@@ -2014,6 +2004,6 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
         `/api/v1/projects/${autoProject.id}/tasks`,
       )
     ).data.tasks;
-    expect(autoListAfterUndo).toHaveLength(2);
+    expect(autoListAfterUndo).toHaveLength(1);
   });
 });

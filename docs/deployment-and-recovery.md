@@ -43,7 +43,7 @@ pnpm admin bootstrap-token --ttl-minutes 15
 
 ### Checking task completion before migration
 
-Run `pnpm -s admin completion-preflight` against an existing database to compare the current completion rule with a timestamp-only rule. The command reads all workspaces without running migrations. Exit code 2 identifies rows requiring review. Exit code 1 means the check failed. See the [Phase 32-A1 checklist](phase32-a1-completion-preflight.md) for scope, detailed output and interpretation.
+Before starting a server or worker that applies schema v67, stop writers, back up the v66 database and follow the [Phase 32-A2 upgrade procedure](phase32-a2-independent-completion.md). Run `pnpm -s admin completion-preflight` to compare the legacy and timestamp-only rules across all workspaces. Exit code 2 flags rows for review on v66. Exit code 1 means the check failed. After v67 a task in a Done workflow stage may legitimately remain open. Do not backfill those tasks.
 
 ---
 

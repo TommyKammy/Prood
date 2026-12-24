@@ -373,9 +373,7 @@ export class TaskPaneHeaderController {
     status: HTMLSelectElement;
     readOnly: boolean;
     fieldsLocked: boolean;
-    isDoneStatus: (statusId: string) => boolean;
     isEffectivelyComplete: () => boolean;
-    getCurrentStatusValue: () => string;
     hasCopyAction: boolean;
     hasMoveForm: boolean;
     hasDeleteAction: boolean;
@@ -386,9 +384,7 @@ export class TaskPaneHeaderController {
       status,
       readOnly,
       fieldsLocked,
-      isDoneStatus,
       isEffectivelyComplete,
-      getCurrentStatusValue,
       hasCopyAction,
       hasMoveForm,
       hasDeleteAction,
@@ -430,15 +426,7 @@ export class TaskPaneHeaderController {
       const done = isEffectivelyComplete();
       const approval = task.approvalStatus === "pending";
       const label = t(approval ? "complete.approval" : done ? "taskPane.markIncomplete" : "taskPane.markComplete");
-      const reopen =
-        done && isDoneStatus(getCurrentStatusValue()) && !approval
-          ? [...this.host.getProject().statuses]
-              .sort((a, b) => a.position - b.position)
-              .find((s) => s.category !== "done")
-          : null;
-      completeToggle.title = reopen
-        ? t("complete.backTo", { name: reopen.name })
-        : label;
+      completeToggle.title = label;
       completeToggle.setAttribute("aria-label", completeToggle.title);
       completeToggle.setAttribute("aria-pressed", String(done));
       completeToggle.textContent =

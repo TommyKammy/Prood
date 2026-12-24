@@ -1553,11 +1553,9 @@ export function createAutomationRepositories(ctx: KyselyRepoContext) {
                 AND EXISTS (
                   SELECT 1
                   FROM tasks t
-                  LEFT JOIN project_statuses s ON s.id = t.status_id
                   WHERE t.deleted_at IS NULL
                     AND t.completed_at IS NULL
                     AND t.due_on IS NOT NULL
-                    AND (s.category IS NULL OR s.category <> 'done')
                     AND scheduled_job_runs.slot_key = ('due_overdue:' || t.id || ':' || t.due_on)
                 )
               )`,

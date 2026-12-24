@@ -2355,7 +2355,6 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
           let qb = executor
             .selectFrom("tasks as t")
             .leftJoin("projects as p", "p.id", "t.project_id")
-            .leftJoin("project_statuses as s", "s.id", "t.status_id")
             .select([
               "t.id as task_id",
               "t.workspace_id as workspace_id",
@@ -2377,12 +2376,6 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
                   eb("p.deleted_at", "is", null),
                   eb("p.archived_at", "is", null),
                 ]),
-              ]),
-            )
-            .where((eb) =>
-              eb.or([
-                eb("s.category", "is", null),
-                eb("s.category", "!=", "done"),
               ]),
             )
             .where(

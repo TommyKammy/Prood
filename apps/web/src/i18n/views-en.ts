@@ -1000,8 +1000,6 @@ export const viewsEnMessages = {
   "complete.retry": "Retry",
   "complete.next": "Open next task",
   "complete.progress": "Recorded progress {value}%",
-  "complete.stage": "Stage · {name}",
-  "complete.backTo": "Reopen in “{name}”",
   "complete.batch": "Completion updated · {count} saved, {failed} not applied",
   "complete.approval": "Review approval",
   "complete.summary": "{count} of {total} completed",
