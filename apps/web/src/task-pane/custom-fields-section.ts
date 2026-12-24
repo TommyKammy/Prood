@@ -1,8 +1,10 @@
+import { singleSelect } from "../single-select.js";
 import type {
   CustomFieldDefinitionDto,
   ProjectMemberDto,
 } from "@prood/contracts";
 import type { CustomFieldValue } from "@prood/domain";
+import { enableChoiceSearch } from "./quick-fields.js";
 import { customFieldLabel } from "../custom-field-label.js";
 import { alertBanner, el, fieldGroup } from "../dom.js";
 import {
@@ -31,6 +33,7 @@ export class TaskPaneCustomFieldsSection {
   private members: ProjectMemberDto[] = [];
   private loadedForProjectId: string | null = null;
   private loaded = false;
+  private loadFailed = false;
   private seq = 0;
   private saving = false;
   private error = "";
@@ -133,22 +136,31 @@ export class TaskPaneCustomFieldsSection {
       listCustomFields(project.id, false),
       loadProjectMembersCached(project.id),
     ]);
-    if (this.host.isDestroyed() || seq !== this.seq) return;
+    if (this.host.isDestroyed() || seq !== this.seq || this.host.getProject().id !== project.id) return;
+    if (cfRes.ok && Array.isArray(cfRes.data?.fields)) {
+      this.loadFailed = false;
+      this.definitions = cfRes.data.fields.filter(f => f.deletedAt === null && f.projectId === project.id);
+      this.members = Array.isArray(membersRes) ? membersRes : [];
+    } else {
+      // An unavailable definition list does not mean the fields were deleted.
+      // Never carry cached values across projects or access revocation.
+      this.loadFailed = true;
+      const transient = !cfRes.ok && (cfRes.status === 0 || cfRes.status === 408 ||
+        cfRes.status === 429 || cfRes.status >= 500);
+      if (!transient || this.loadedForProjectId !== project.id) {
+        this.definitions = [];
+        this.members = [];
+      }
+    }
     this.loaded = true;
     this.loadedForProjectId = project.id;
-    if (cfRes.ok && Array.isArray(cfRes.data?.fields)) {
-      this.definitions = cfRes.data.fields.filter((f) => f.deletedAt === null);
-    } else if (!cfRes.ok) {
-      this.definitions = [];
-    }
-    this.members = Array.isArray(membersRes) ? membersRes : [];
     this.syncDraftFromTask(true);
     this.render();
   }
 
   /** Re-syncs clean custom-field entries from the current host task snapshot while preserving dirty edits. */
   reconcileFromTask(): void {
-    if (!this.loaded) return;
+    // A task can move before the first definition request finishes.
     const project = this.host.getProject();
     if (this.loadedForProjectId !== project.id) {
       void this.load(true);
@@ -171,9 +183,9 @@ export class TaskPaneCustomFieldsSection {
     }
     const t = this.host.t;
     const locked =
-      !this.host.canWrite() || this.host.isDeleted() || this.saving;
+      !this.host.canWrite() || this.host.isDeleted() || this.saving || this.loadFailed;
 
-    if (!this.loaded) {
+    if (!this.loaded || this.loadedForProjectId !== this.host.getProject().id) {
       slot.replaceChildren(
         el("p", { cls: "prood-muted", text: t("auth.loading") }),
       );
@@ -181,9 +193,15 @@ export class TaskPaneCustomFieldsSection {
       return;
     }
 
+    const retry = this.loadFailed ? el("div", { cls: "prood-auth-feedback", attrs: { role: "alert" } },
+      t("taskPane.customFields.loadFailed"), " ",
+      el("button", { cls: "prood-btn-secondary prood-btn-compact", text: t("personal.retry"),
+        attrs: { "data-task-cf-retry": true }, disabled: this.host.isDeleted(),
+        on: { click: () => void this.load(true) } })) : null;
+
     if (this.definitions.length === 0) {
       slot.replaceChildren(
-        el("p", {
+        retry ?? el("p", {
           cls: "prood-muted",
           attrs: { "data-task-cf-empty": true },
           text: t("taskPane.customFields.empty"),
@@ -304,36 +322,15 @@ export class TaskPaneCustomFieldsSection {
           break;
         }
         case "single_select": {
-          const visibleOptions = def.options.filter(
-            (o) => !o.archived || val === o.id,
-          );
-          const select = el(
-            "select",
-            {
-              id: controlId,
-              cls: "prood-input",
-              disabled: locked,
-              attrs: { "data-task-cf-input": def.id },
-              on: {
-                change: () => {
-                  beginEdit();
-                  this.draft[def.id] = select.value === "" ? null : select.value;
-                },
-              },
-            },
-            el("option", {
-              val: "",
-              text: t("taskPane.customFields.unset"),
-              selected: typeof val !== "string" || val === "",
-            }),
-            ...visibleOptions.map((opt) =>
-              el("option", {
-                val: opt.id,
-                text: opt.label,
-                selected: val === opt.id,
-              }),
-            ),
-          );
+          const select = singleSelect(def.options, typeof val === "string" ? val : null, {
+            id: controlId, disabled: locked, unset: t("taskPane.customFields.unset"),
+            archivedLabel: t("cf.retired"), attrs: { "data-task-cf-input": def.id },
+          });
+          select.onchange = () => {
+            beginEdit();
+            this.draft[def.id] = select.value || null;
+          };
+          enableChoiceSearch(this.host, select, def.name);
           control = select;
           break;
         }
@@ -459,7 +456,7 @@ export class TaskPaneCustomFieldsSection {
       : null;
 
     const nodes: Array<HTMLElement | null> = [
-      alertBanner(this.error, this.notice),
+      retry ?? alertBanner(this.error, this.notice),
       el("div", { cls: "prood-task-pane-grid prood-task-pane-prop-grid" }, ...controls),
       actions,
     ];
@@ -471,7 +468,8 @@ export class TaskPaneCustomFieldsSection {
 
   private async handleSave(): Promise<void> {
     const state = this.host.getState();
-    if (!state || this.saving || !this.host.canWrite() || this.host.isDeleted()) return;
+    if (!state || this.saving || this.loadFailed || this.loadedForProjectId !== this.host.getProject().id ||
+        !this.host.canWrite() || this.host.isDeleted()) return;
     const saved = state.task.customFields ?? {};
     const changedValues: Record<string, CustomFieldValue | null> = {};
     for (const def of this.definitions) {

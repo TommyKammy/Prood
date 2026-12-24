@@ -1,3 +1,4 @@
+import { singleSelect } from "../single-select.js";
 import type { CustomFieldDefinitionDto } from "@prood/contracts";
 import type { CustomFieldValue } from "@prood/domain";
 import { el, fieldGroup } from "../dom.js";
@@ -134,26 +135,14 @@ export function buildRequiredTaskFields(
         if (typeof existingDraft === "string" && !validInitOpt) {
           drafts.delete(def.id);
         }
-        const sel = el(
-          "select",
-          {
-            id: controlId,
-            cls: "prood-select",
-            required: true,
-            attrs: { "data-create-cf-input": def.id },
-            on: {
-              change: () => {
-                if (sel.value === "") drafts.delete(def.id);
-                else drafts.set(def.id, sel.value);
-              },
-            },
-          },
-          el("option", { val: "", text: t("taskPane.customFields.unset"), selected: validInitOpt === "" }),
-          ...activeOpts.map((opt) =>
-            el("option", { val: opt.id, text: opt.label, selected: validInitOpt === opt.id }),
-          ),
-        );
-        sel.value = validInitOpt;
+        const sel = singleSelect(activeOpts, validInitOpt, {
+          id: controlId, required: true, unset: t("taskPane.customFields.unset"),
+          attrs: { "data-create-cf-input": def.id },
+        });
+        sel.onchange = () => {
+          if (sel.value === "") drafts.delete(def.id);
+          else drafts.set(def.id, sel.value);
+        };
         getValue = () => (sel.value === "" ? null : sel.value);
         control = sel;
         break;

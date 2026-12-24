@@ -1,3 +1,4 @@
+import { choiceTag, singleSelect, statusChoices } from "./single-select.js";
 import { completionControl, completionMark, completionSummary, projectCompletion } from "./task-completion.js";
 import type {
   ProjectSectionDto,
@@ -110,6 +111,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     Math.max(sec.version, state.latestSectionVersions.get(sec.id) ?? 0);
   const layout = normalizeViewLayout(opts.layout, "section");
 
+  const stages = statusChoices(project.statuses);
   let liveDraftTitle = opts.draftTitle;
   let liveDraftStatusId = opts.draftStatusId;
   let liveDraftTaskKind: TaskKind = opts.draftTaskKind ?? "task";
@@ -315,21 +317,9 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       val: opts.draftTitle,
       attrs: { "data-task-title-input": true },
     });
-    const statusSelect = el(
-      "select",
-      {
-        id: "prood-new-task-status",
-        cls: "prood-select",
-        attrs: { "data-task-status-select": true },
-      },
-      ...project.statuses.map((st) =>
-        el("option", {
-          val: st.id,
-          text: st.name,
-          selected: opts.draftStatusId === st.id,
-        }),
-      ),
-    );
+    const statusSelect = singleSelect(stages, opts.draftStatusId ?? null, {
+      id: "prood-new-task-status", unset: null, attrs: { "data-task-status-select": true },
+    });
     const kindSelect = el(
       "select",
       {
@@ -563,13 +553,13 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   const visibleKeys = new Set(tableColumns.map(c => c.id));
   const showKeyColumn = visibleKeys.has("issueKey");
   const showSectionColumn = visibleKeys.has("section");
-  const showStatusColumn = visibleKeys.has("status");
+  const statusColumn = tableColumns.find(c => c.id === "status");
   const showAssigneeColumn = visibleKeys.has("assignee");
   const showStartColumn = visibleKeys.has("startOn");
   const showDueColumn = visibleKeys.has("dueOn");
   const showProgressColumn = visibleKeys.has("progress");
 
-  const statusById = new Map(project.statuses.map((st) => [st.id, st.name]));
+  const statusById = new Map(stages.map(stage => [stage.id, stage]));
   const completion = projectCompletion(resolveTaskVersion, opts.feedback, opts.filters?.completion === "incomplete");
   const sectionById = new Map(sections.map((s) => [s.id, s]));
   const sectionsBlocked = Boolean(opts.sectionsLoadError);
@@ -1118,7 +1108,8 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         })
       : null;
 
-    const statusLabel = (task.statusId && statusById.get(task.statusId)) || "—";
+    const stage = task.statusId ? statusById.get(task.statusId) : undefined;
+    const statusLabel = stage?.label ?? "—";
     function statusTrigger() {
       return el("button", {
         type: "button",
@@ -1133,53 +1124,38 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           state.editingStatusTaskId = task.id;
           rerenderContainer();
         } },
-      }, el("span", { cls: "prood-status-dot", attrs: { "aria-hidden": "true" } }), el("span", { text: statusLabel }));
+      }, choiceTag(stage, t("cf.retired")));
     }
-    let statusCellContent: string | HTMLElement = statusLabel;
+    let statusCellContent: HTMLElement;
     if (canWrite && state.editingStatusTaskId === task.id) {
-      const sel = el(
-        "select",
-        {
-          cls: "prood-select prood-select-compact",
-          attrs: { "data-inline-status-select": task.id },
-          on: {
-            change: () => {
-              const val = sel.value === "none" ? null : (sel.value as StatusId);
-              clearEditModes(state);
-              rerenderContainer();
-              void runMutation(() =>
-                updateTask(task.id, {
-                  statusId: val,
-                  expectedVersion: resolveTaskVersion(task),
-                }),
-              );
-            },
-            keydown: (raw) => {
-              const kb = raw as KeyboardEvent;
-              if (kb.key === "Escape" && !isImeComposing(kb)) {
-                cancelCellEdit(kb, "status");
-              }
-            },
-            blur: () => queueMicrotask(() => {
-              if (!sel.isConnected || state.editingStatusTaskId !== task.id) return;
-              state.editingStatusTaskId = null;
-              sel.replaceWith(statusTrigger());
-            }),
+      const sel = singleSelect(stages, task.statusId, {
+        cls: "prood-select prood-select-compact", unset: t("taskPane.statusNone"), emptyValue: "none",
+        attrs: { "data-inline-status-select": task.id, "aria-label": t("list.editStatus") },
+        on: {
+          change: () => {
+            const val = sel.value === "none" ? null : (sel.value as StatusId);
+            clearEditModes(state);
+            rerenderContainer();
+            void runMutation(() =>
+              updateTask(task.id, {
+                statusId: val,
+                expectedVersion: resolveTaskVersion(task),
+              }),
+            );
           },
-        },
-        el("option", {
-          val: "none",
-          text: t("taskPane.statusNone"),
-          selected: task.statusId === null,
-        }),
-        ...project.statuses.map((st) =>
-          el("option", {
-            val: st.id,
-            text: st.name,
-            selected: task.statusId === st.id,
+          keydown: (raw) => {
+            const kb = raw as KeyboardEvent;
+            if (kb.key === "Escape" && !isImeComposing(kb)) {
+              cancelCellEdit(kb, "status");
+            }
+          },
+          blur: () => queueMicrotask(() => {
+            if (!sel.isConnected || state.editingStatusTaskId !== task.id) return;
+            state.editingStatusTaskId = null;
+            sel.replaceWith(statusTrigger());
           }),
-        ),
-      );
+        },
+      });
       scheduleFocus(sel);
       statusCellContent = sel;
     } else if (canWrite) {
@@ -1188,17 +1164,16 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       statusCellContent = el(
         "span",
         { cls: "prood-inline-cell-inner" },
-        el("span", { cls: "prood-status-dot", attrs: { "aria-hidden": "true" } }),
-        el("span", { text: statusCellContent }),
+        choiceTag(stage, t("cf.retired")),
       );
     }
-    const statusCell = showStatusColumn
+    const statusCell = statusColumn
       ? el(
           "td",
           {
             cls: canWrite ? "prood-inline-cell prood-col-nowrap" : "prood-col-nowrap",
             attrs: {
-              "data-label": t("task.col.status"),
+              "data-label": statusColumn.name,
               "data-task-status": task.statusId ?? "",
             },
           },
@@ -1848,7 +1823,8 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       ? sectionById.get(item.sectionId)?.name : null;
     const values: Record<ListDataColumnId, string> = {
       section: sectionName ?? unsectionedLabel,
-      status: t(item.completed ? "dashboard.completion.completed" : "dashboard.completion.open"),
+      // A placement exposes completion, but no workflow value in this project.
+      status: "—",
       assignee: item.assigneeDisplayName ?? item.assigneeId ?? t("taskPane.unassigned"),
       dueOn: item.dueOn ?? "—", startOn: item.startOn ?? "—", progress: "—",
     };
@@ -1860,10 +1836,6 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
             cls: "prood-portfolios-project-link", text: item.title,
             id: `placement-open-${item.taskId}`,
             on: { click: () => opts.onSelectTask?.(item.taskId) },
-          }),
-          !showStatusColumn && el("span", {
-            cls: "prood-badge",
-            text: t(item.completed ? "dashboard.completion.completed" : "dashboard.completion.open"),
           }),
           el("span", {
             cls: "prood-muted",

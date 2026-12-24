@@ -62,9 +62,12 @@ export function listColumns(opts: TaskListViewOptions, fields: Field[], layout: 
     const index = layout.columnOrder?.indexOf("issueKey") ?? -1;
     keys.splice(Math.max(0, index), 0, "issueKey");
   }
+  // The label distinguishes columns in the header and visibility menu only.
+  const hasStatusName = fields.some(f => f.name.trim().toLowerCase() === t("list.col.status").toLowerCase());
   const builtin = (key: ListColumnKey): Column => {
     const [min, max, initial] = LIST_COLUMN_WIDTHS[key];
-    const name = key === "title" ? t("task.col.title") : key === "issueKey" ? t("task.col.key") : t(`list.col.${key}`);
+    const name = key === "title" ? t("task.col.title") : key === "issueKey" ? t("task.col.key") :
+      key === "status" && hasStatusName ? t("list.col.taskStatus") : t(`list.col.${key}`);
     return { id: key, builtin: key, name, min, max, initial, width: layout.columnWidths?.[key] ?? initial,
       visible: key === "title" || !hidden.has(key) };
   };

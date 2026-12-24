@@ -1,3 +1,4 @@
+import { singleSelect, statusChoices } from "../single-select.js";
 import type {
   ProjectCycleDto,
   ProjectDto,
@@ -137,32 +138,10 @@ export class TaskPanePropertiesController {
       on: { focus: () => this.ensureCyclesLoaded() },
     });
     this.populateCycleSelect(cycle, task.cycleId);
-    const status = el(
-      "select",
-      {
-        id: "prood-task-pane-status",
-        cls: "prood-select",
-        disabled: fieldsLocked,
-        attrs: { "data-task-pane-status": true },
-      },
-      el("option", {
-        val: "",
-        text: t("taskPane.statusNone"),
-        selected: task.statusId === null,
-      }),
-      ...project.statuses.map((item) =>
-        el("option", {
-          val: item.id,
-          text: item.name,
-          selected: item.id === task.statusId,
-        }),
-      ),
-    );
-    status.value =
-      task.statusId !== null &&
-      project.statuses.some((item) => item.id === task.statusId)
-        ? task.statusId
-        : "";
+    const status = singleSelect(statusChoices(project.statuses), task.statusId, {
+      id: "prood-task-pane-status", disabled: fieldsLocked, unset: t("taskPane.statusNone"),
+      attrs: { "data-task-pane-status": true },
+    });
     const currentAssignee = task.assigneeId;
     const assignee = el(
       "select",

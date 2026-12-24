@@ -1,3 +1,4 @@
+import { singleSelect, statusChoices } from "../single-select.js";
 import type {
   BulkTaskEditRequest,
   ProjectDto,
@@ -737,28 +738,18 @@ export function buildBulkActionBar(params: {
     ...sections.map((s) => el("option", { val: s.id, text: s.name })),
   );
 
-  const bulkStatusSelect = el(
-    "select",
-    {
-      cls: "prood-select prood-select-compact",
-      attrs: { "data-bulk-status": true, "aria-label": t("bulk.setStatus") },
-      on: {
-        change: () => {
-          const val = bulkStatusSelect.value;
-          if (val === "__prompt__") return;
-          const targetStatusId = val === "none" ? null : (val as StatusId);
-          runBulkAction("setStatus", (chunkIds) => ({
-            action: "setStatus",
-            taskIds: chunkIds,
-            statusId: targetStatusId,
-          }));
-        },
-      },
-    },
-    el("option", { val: "__prompt__", text: t("bulk.setStatus") }),
-    el("option", { val: "none", text: t("taskPane.statusNone") }),
-    ...project.statuses.map((s) => el("option", { val: s.id, text: s.name })),
-  );
+  const bulkStatusSelect = singleSelect(statusChoices(project.statuses), null, {
+    cls: "prood-select prood-select-compact", unset: t("taskPane.statusNone"), emptyValue: "none",
+    attrs: { "data-bulk-status": true, "aria-label": t("bulk.setStatus") },
+  });
+  bulkStatusSelect.prepend(el("option", { val: "__prompt__", text: t("bulk.setStatus") }));
+  bulkStatusSelect.value = "__prompt__";
+  bulkStatusSelect.onchange = () => {
+    const val = bulkStatusSelect.value;
+    if (val === "__prompt__") return;
+    const statusId = val === "none" ? null : (val as StatusId);
+    runBulkAction("setStatus", (chunkIds) => ({ action: "setStatus", taskIds: chunkIds, statusId }));
+  };
 
   let displayedMembers = peekProjectMembersCached(project.id)?.members;
   const bulkAssigneeSelect = el(

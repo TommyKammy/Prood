@@ -72,11 +72,6 @@ button.prood-check[aria-busy=true]:enabled::after { opacity: 0; }
   from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--prood-check-fill) 35%, transparent); }
   to { box-shadow: 0 0 0 6px transparent; }
 }
-.prood-list-panel [data-completed=true] [data-task-status] .prood-inline-cell-inner {
-  color: var(--prood-success);
-  font-weight: 600;
-}
-.prood-list-panel [data-completed=true] [data-task-status] .prood-status-dot { display: none; }
 .prood-linked-check { text-align: end; }
 .prood-card-title-line { display: flex; align-items: center; gap: .25rem; min-width: 0; }
 .prood-card-title-line .prood-board-card-title { min-width: 0; flex: 1; }
