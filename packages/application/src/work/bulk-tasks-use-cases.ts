@@ -1204,12 +1204,22 @@ export function createBulkTaskUseCases(
 
               for (const id of sortedTaskIds) {
                 const existing = lockedById.get(id)!;
+                // A mixed selection can include tasks already at the requested value.
+                // Keep them in the response without invalidating queued rules or undo.
+                if (
+                  (action === "complete" && existing.completedAt !== null) ||
+                  (action === "reopen" && existing.completedAt === null) ||
+                  (action === "setStatus" && existing.statusId === (statusId ?? null))
+                ) {
+                  updatedById.set(id, existing);
+                  continue;
+                }
                 let updateInput: Parameters<typeof repos.tasks.update>[1];
                 if (action === "shiftSchedule") {
                   updateInput = { ...shiftedDates.get(existing.id)!, updatedAt: nowIso };
                 } else if (action === "complete") {
                   updateInput = {
-                    completedAt: existing.completedAt ?? nowIso,
+                    completedAt: nowIso,
                     updatedAt: nowIso,
                   };
                 } else if (action === "reopen") {
@@ -1344,12 +1354,13 @@ export function createBulkTaskUseCases(
                   projectId: project.id,
                   bulkAction: action,
                   count: updatedDtos.length,
+                  // Preserve the selection for audit and task activity. Only actual
+                  // writes belong in the per-task update stream.
                   taskIds,
                   updatedTasks: [
-                    ...updatedDtos.map((t) => ({
-                      taskId: t.id,
-                      taskVersion: t.version,
-                    })),
+                    ...updatedDtos
+                      .filter(t => t.version !== lockedById.get(t.id)?.version)
+                      .map(t => ({ taskId: t.id, taskVersion: t.version })),
                     ...propagatedSectionTasks,
                   ],
                   // Dry runs need the same per-task snapshots as live delivery.

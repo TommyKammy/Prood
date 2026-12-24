@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { deliverNext, type Delivery, type RuleDefinition } from "@prood/application";
+import { createRealtimeUseCases, deliverNext, type Delivery, type RuleDefinition } from "@prood/application";
 import { setupHarness } from "./automation-harness.js";
 
 async function setup() {
@@ -156,6 +156,78 @@ describe("Phase 32-D1 completion automation", () => {
     expect(await h.drainDeliveries()).toBe(0);
   });
 
+  it("keeps pending transitions valid when the same bulk value is submitted again", async () => {
+    const h = await setup();
+    const { work, admin, project, id, open, done, read } = h;
+    await h.publish("finish", { when: "task.completed", action: { field: "statusId", value: done } });
+    await h.publish("resume", { when: "task.reopened", action: { field: "statusId", value: open } });
+    for (const action of ["complete", "reopen"] as const) {
+      const bulk = () => work.bulkEditTasks(admin, project.id, { action, taskIds: [id] });
+      expect((await bulk()).ok).toBe(true);
+      const changed = await read();
+      expect((await bulk()).ok).toBe(true);
+      const rule = action === "complete" ? "finish" : "resume";
+      expect((await h.execute(rule)).result.status).toBe("applied");
+      expect(await read()).toMatchObject({
+        statusId: action === "complete" ? done : open,
+        completedAt: changed.completedAt, version: changed.version + 1,
+      });
+      expect(await h.drainDeliveries()).toBe(0);
+    }
+  });
+
+  it("returns the whole selection but only streams tasks changed by a bulk transition", async () => {
+    const { db, work, workspaceId, idGenerator, clock, admin, project, id, done, read } = await setup();
+    const second = await work.createTask(admin, project.id, { title: "Second", statusId: (await read()).statusId });
+    if (!second.ok) throw Error(second.code);
+    const other = second.data.task.id;
+    const realtime = createRealtimeUseCases({ uow: db.uow, clock, idGenerator });
+    for (const patch of [{ action: "complete" }, { action: "reopen" },
+      { action: "setStatus", statusId: done }, { action: "setStatus", statusId: null }] as const) {
+      expect((await work.bulkEditTasks(admin, project.id, { ...patch, taskIds: [id] })).ok).toBe(true);
+      const unchanged = await read();
+      const sub = await realtime.openSubscription(admin, workspaceId);
+      if (!sub.ok) throw Error(sub.code);
+      for (let i = 0; i < 2; i++) {
+        const res = await work.bulkEditTasks(admin, project.id, { ...patch, taskIds: [id, other] });
+        if (!res.ok) throw Error(res.code);
+        expect(res.data.tasks?.map(task => task.id)).toEqual([id, other]);
+      }
+      expect(await read()).toEqual(unchanged);
+      const batch = await realtime.pollSubscription(admin, workspaceId, sub.parsedCursor);
+      if (batch.status !== "ok") throw Error(batch.status);
+      expect(batch.items.filter(item => item.eventType === "task.updated").map(item => item.taskId))
+        .toEqual([other]);
+    }
+  });
+
+  it("preserves a queued status rule and its undo across a mixed bulk status selection", async () => {
+    const h = await setup();
+    const { work, admin, project, id, done, read } = h;
+    const other = await work.createTask(admin, project.id, { title: "Also ship", statusId: h.open });
+    if (!other.ok) throw Error(other.code);
+    await h.publish("finish", { when: "status.changed", to: done, reversible: true,
+      action: { field: "completed", value: true } });
+    expect((await work.updateTask(admin, id, { expectedVersion: (await read()).version, statusId: done })).ok).toBe(true);
+    const changed = await read();
+    const bulk = await work.bulkEditTasks(admin, project.id, {
+      action: "setStatus", taskIds: [id, other.data.task.id], statusId: done,
+    });
+    if (!bulk.ok) throw Error(bulk.code);
+    expect(bulk.data.tasks).toMatchObject([
+      { id, version: changed.version, statusId: done },
+      { id: other.data.task.id, version: other.data.task.version + 1, statusId: done },
+    ]);
+    const runs = [await h.execute("finish"), await h.execute("finish")];
+    expect(runs.map(run => run.result.status)).toEqual(["applied", "applied"]);
+    expect(await h.drainDeliveries()).toBe(0);
+    expect((await read()).completedAt).not.toBeNull();
+    expect((await work.bulkEditTasks(admin, project.id, { action: "complete", taskIds: [id] })).ok).toBe(true);
+    const first = runs.find(run => run.delivery.proposal.task === id)!;
+    expect((await first.undo()).ok).toBe(true);
+    expect(await read()).toMatchObject({ completedAt: null, statusId: done });
+  });
+
   it("terminates a contradictory complete/reopen chain and records the cycle", async () => {
     const h = await setup();
     await h.publish("resume", { when: "task.completed", action: { field: "completed", value: false } });
@@ -240,5 +312,37 @@ describe("Phase 32-D1 completion automation", () => {
     expect(inbox.data.items.filter(item => item.taskId === id).map(item => item.kind)).toEqual(["task_completed"]);
     expect((await h.manual("close")).result.status).toBe("skipped");
     expect(await h.drainDeliveries()).toBe(0);
+  });
+
+  it("does not duplicate a recurrence or follower notifications when bulk and two-way rules overlap", async () => {
+    const h = await setup();
+    const { work, admin, project, id, done, open, read } = h;
+    expect((await work.setMyTaskFollow(h.sales, id, { following: true }, { workspaceId: h.workspaceId })).ok).toBe(true);
+    expect((await work.upsertTaskRecurrence(admin, id, {
+      frequency: "daily", interval: 1, endMode: "max_occurrences", maxOccurrences: 3, enabled: true,
+    })).ok).toBe(true);
+    await h.publish("finish", { when: "status.changed", to: done, reversible: true,
+      action: { field: "completed", value: true } });
+    await h.publish("sync", { when: "task.completed", action: { field: "statusId", value: done } });
+    const move = () => work.bulkEditTasks(admin, project.id, { action: "setStatus", statusId: done, taskIds: [id] });
+    expect((await move()).ok).toBe(true);
+    expect((await move()).ok).toBe(true);
+    const finish = await h.execute("finish");
+    expect(finish.result.status).toBe("applied");
+    expect((await finish.apply()).status).toBe("applied");
+    const completed = await read();
+    expect(completed.completedAt).not.toBeNull();
+    expect((await work.bulkEditTasks(admin, project.id, { action: "complete", taskIds: [id] })).ok).toBe(true);
+    expect((await h.execute("sync")).result.status).toBe("skipped");
+    expect(await finish.undo()).toMatchObject({ ok: false, status: 409 });
+    expect(await h.drainDeliveries()).toBe(0);
+    expect(await read()).toEqual(completed);
+    const tasks = await work.listProjectTasks(admin, project.id);
+    if (!tasks.ok) throw Error(tasks.code);
+    expect(tasks.data.tasks.filter(task => task.id !== id)).toMatchObject([{ statusId: open, completedAt: null }]);
+    const inbox = await work.listInbox(h.sales, h.workspaceId);
+    if (!inbox.ok) throw Error(inbox.code);
+    expect(inbox.data.items.filter(item => item.taskId === id).map(item => item.kind).sort())
+      .toEqual(["status_changed", "task_completed"]);
   });
 });

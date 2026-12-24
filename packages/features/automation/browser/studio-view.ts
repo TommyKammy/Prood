@@ -3474,14 +3474,63 @@ export function createAutomationStudioView(
     return container;
   }
 
-  // A run's receipt is also returned for its task updates, skipped actions
-  // and decisions. Only application and undo represent a completion change.
+  // Receipts also accompany skipped runs, task updates and decisions.
+  // Only application and undo represent an actual transition.
+  function historyTransition(entry: AutomationHistoryEntryDto, before: string, after: string): string {
+    if (entry.event === "automation.applied") return `${before} → ${after}`;
+    if (entry.event === "automation.undo") return `${after} → ${before}`;
+    return "";
+  }
+
   function historyCompletion(entry: AutomationHistoryEntryDto): string {
     const change = entry.effects?.completionChange;
-    if (!change || (entry.event !== "automation.applied" && entry.event !== "automation.undo")) return "";
+    if (!change) return "";
     const before = completionState(String(change.before !== null));
     const after = completionState(String(change.after !== null));
-    return entry.event === "automation.undo" ? `${after} → ${before}` : `${before} → ${after}`;
+    return historyTransition(entry, before, after);
+  }
+
+  function historyTaskField(entry: AutomationHistoryEntryDto, field: AutomationTaskField): string {
+    // A compound action can overwrite the primary value or restore its original value.
+    const extra = field === "statusId" ? entry.effects?.statusChange : entry.effects?.assigneeChange;
+    const before = entry.field === field ? entry.before : extra?.before;
+    const after = extra ? extra.after : entry.field === field ? entry.after : undefined;
+    if (before === undefined || after === undefined || before === after) return "";
+    const options = field === "statusId" ? studioOptions?.statuses : studioOptions?.members;
+    const label = (id: string | null) => id === null
+      ? t(field === "statusId" ? "automation.value.none" : "automation.value.unassigned")
+      : options?.find(option => option.id === id)?.name ?? id;
+    return historyTransition(entry, label(before), label(after));
+  }
+
+  function historyCustomFields(entry: AutomationHistoryEntryDto) {
+    const changes = new Map<string, { before: string | null; after: string | null }>();
+    const primary = entry.field === "customField" ? entry.customFieldId : undefined;
+    if (primary && entry.before !== undefined && entry.after !== undefined) {
+      changes.set(primary, { before: entry.before, after: entry.after });
+    }
+    // Match the serialized primary values and count each additional field only once.
+    const display = (value: CustomFieldValue | null) =>
+      value === null || typeof value === "string" ? value : JSON.stringify(value);
+    for (const change of entry.effects?.customFieldChanges ?? []) {
+      const prior = changes.get(change.fieldId);
+      changes.set(change.fieldId, {
+        before: prior ? prior.before : display(change.before),
+        after: display(change.after),
+      });
+    }
+    let diff = "";
+    let additional = 0;
+    for (const [id, { before, after }] of changes) {
+      if (before === after) continue;
+      if (id === primary) {
+        const transition = historyTransition(entry, before ?? "∅", after ?? "∅");
+        if (transition) diff = `${findCustomField(id)?.name ?? id}: ${transition}`;
+      } else {
+        additional++;
+      }
+    }
+    return { diff, additional };
   }
 
   function renderHistoryPanel(): HTMLElement {
@@ -3586,6 +3635,9 @@ export function createAutomationStudioView(
       li.append(top);
 
       const completionDiff = historyCompletion(entry);
+      const statusDiff = historyTaskField(entry, "statusId");
+      const assigneeDiff = historyTaskField(entry, "assigneeId");
+      const customFields = historyCustomFields(entry);
       if (entry.reason || entry.decision || entry.before !== undefined || entry.after !== undefined) {
         const reasonLabels = new Map([
           ["cycle", t("automation.reason.cycle")],
@@ -3598,12 +3650,16 @@ export function createAutomationStudioView(
         const reasonText = entry.reason
           ? (reasonLabels.get(entry.reason) ?? entry.reason)
           : "";
-        const diffText =
-          entry.field && entry.before !== undefined && entry.after !== undefined && entry.before !== entry.after
-            ? entry.field === "completed"
-              ? (completionDiff ? `${t("automation.field.completed")} · ${completionDiff}` : "")
-              : `${entry.field === "customField" && entry.customFieldId ? (findCustomField(entry.customFieldId)?.name ?? entry.customFieldId) : entry.field}: ${entry.before ?? "∅"} → ${entry.after ?? "∅"}`
-            : "";
+        let diffText = "";
+        if (entry.field === "statusId") {
+          if (statusDiff) diffText = `${t("automation.field.status")} · ${statusDiff}`;
+        } else if (entry.field === "assigneeId") {
+          if (assigneeDiff) diffText = `${t("automation.field.assignee")} · ${assigneeDiff}`;
+        } else if (entry.field === "completed") {
+          if (completionDiff) diffText = `${t("automation.field.completed")} · ${completionDiff}`;
+        } else if (entry.field === "customField") {
+          diffText = customFields.diff;
+        }
         const line = [
           diffText,
           reasonText ? `${t("automation.history.reason")}: ${reasonText}` : "",
@@ -3630,13 +3686,14 @@ export function createAutomationStudioView(
 
       if (entry.effects) {
         const badges: HTMLElement[] = [];
-        if (entry.effects.customFieldChanges && entry.effects.customFieldChanges.length > 0) {
+        const applied = entry.event === "automation.applied";
+        if ((applied || entry.event === "automation.undo") && customFields.additional > 0) {
           badges.push(
             h(
               "span",
               { class: "prood-automation-badge prood-automation-badge-info" },
               t("automation.effects.customFields", {
-                count: entry.effects.customFieldChanges.length,
+                count: customFields.additional,
               }),
             ),
           );
@@ -3644,25 +3701,25 @@ export function createAutomationStudioView(
         if (entry.field !== "completed" && completionDiff) {
           badges.push(h("span", { class: "prood-automation-badge prood-automation-badge-neutral" }, completionDiff));
         }
-        if (entry.effects.statusChange) {
+        if (entry.field !== "statusId" && statusDiff) {
           badges.push(
             h(
               "span",
               { class: "prood-automation-badge prood-automation-badge-info" },
-              t("automation.effects.statusChanged"),
+              `${t("automation.field.status")} · ${statusDiff}`,
             ),
           );
         }
-        if (entry.effects.assigneeChange) {
+        if (entry.field !== "assigneeId" && assigneeDiff) {
           badges.push(
             h(
               "span",
               { class: "prood-automation-badge prood-automation-badge-info" },
-              t("automation.effects.assigneeChanged"),
+              `${t("automation.field.assignee")} · ${assigneeDiff}`,
             ),
           );
         }
-        if (entry.effects.commentIds.length > 0) {
+        if (applied && entry.effects.commentIds.length > 0) {
           badges.push(
             h(
               "span",
@@ -3671,7 +3728,7 @@ export function createAutomationStudioView(
             ),
           );
         }
-        if (entry.effects.subtaskIds.length > 0) {
+        if (applied && entry.effects.subtaskIds.length > 0) {
           badges.push(
             h(
               "span",
@@ -3680,7 +3737,7 @@ export function createAutomationStudioView(
             ),
           );
         }
-        if (entry.effects.approvalIds.length > 0) {
+        if (applied && entry.effects.approvalIds.length > 0) {
           badges.push(
             h(
               "span",
@@ -3689,7 +3746,7 @@ export function createAutomationStudioView(
             ),
           );
         }
-        if (entry.effects.noteIds.length > 0) {
+        if (applied && entry.effects.noteIds.length > 0) {
           badges.push(
             h(
               "span",
@@ -3698,7 +3755,7 @@ export function createAutomationStudioView(
             ),
           );
         }
-        if (entry.effects.httpDispatched) {
+        if (entry.effects.httpDispatched && (applied || entry.event.startsWith("automation.http."))) {
           const httpFailed = entry.effects.httpOk === false;
           const httpDetail =
             entry.effects.httpStatus !== undefined && entry.effects.httpStatus !== null
