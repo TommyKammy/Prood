@@ -850,7 +850,7 @@ export function buildBulkActionBar(params: {
       attrs: { "data-bulk-reopen": true, title: pendingApproval ? t("complete.approval") : null },
       on: { click: () => runBulkAction("reopen", taskIds => ({ action: "reopen", taskIds })) },
     }),
-    bulkStatusSelect,
+    project.statuses.length > 0 && bulkStatusSelect,
     deleteButton,
   );
   const selectAll = el("button", {

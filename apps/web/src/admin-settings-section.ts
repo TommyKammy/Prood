@@ -5,13 +5,15 @@ import type {
   WorkspaceInvitationDto,
   WorkspaceMemberDto,
 } from "@prood/contracts";
-import type {
-  ProjectId,
-  ProjectRole,
-  StatusCategory,
-  UserId,
-  WorkspaceId,
-  WorkspaceRole,
+import {
+  MAX_CUSTOM_FIELD_OPTIONS,
+  MAX_CUSTOM_FIELD_OPTION_LABEL_LENGTH,
+  type ProjectId,
+  type ProjectRole,
+  type StatusCategory,
+  type UserId,
+  type WorkspaceId,
+  type WorkspaceRole,
 } from "@prood/domain";
 import {
   addProjectMember,
@@ -1159,6 +1161,12 @@ class AdminSettingsSection {
       ),
     );
 
+    if (this.canManageProject && project.statuses.length >= MAX_CUSTOM_FIELD_OPTIONS) {
+      panel.append(el("p", {
+        text: this.t("admin.projectStatuses.limit", { count: MAX_CUSTOM_FIELD_OPTIONS }),
+      }));
+      return panel;
+    }
     if (this.canManageProject) {
       const nameInput = el("input", {
         id: "prood-project-status-name",
@@ -1169,7 +1177,7 @@ class AdminSettingsSection {
         val: this.statusNameDraft,
         attrs: {
           name: "name",
-          maxlength: 80,
+          maxlength: MAX_CUSTOM_FIELD_OPTION_LABEL_LENGTH,
           "data-project-status-name": true,
         },
         on: {
@@ -1207,8 +1215,8 @@ class AdminSettingsSection {
             on: {
               submit: (event) => {
                 event.preventDefault();
-                    const name = nameInput.value.trim();
-                if (!name) {
+                const name = nameInput.value.trim();
+                if (!name || name.length > MAX_CUSTOM_FIELD_OPTION_LABEL_LENGTH) {
                   this.setError("error.validation");
                   return;
                 }

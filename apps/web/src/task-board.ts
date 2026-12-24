@@ -870,7 +870,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
                 },
               }),
             ),
-            el(
+            stages.length > 0 && el(
               "label",
               { cls: "prood-board-menu-field" },
               el("span", { cls: "prood-label", text: t("board.card.moveStatus") }),

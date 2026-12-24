@@ -1170,8 +1170,8 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
           return deleteWorkerDb.uow.run(async (repos) => {
             const wrappedStatuses = {
               ...repos.statuses,
-              async deleteById(id: Parameters<typeof repos.statuses.deleteById>[0]) {
-                const deleted = await repos.statuses.deleteById(id);
+              async deleteById(...args: Parameters<typeof repos.statuses.deleteById>) {
+                const deleted = await repos.statuses.deleteById(...args);
                 signalAfterDelete();
                 await allowCommit;
                 return deleted;

@@ -229,7 +229,7 @@ export function registerWorkRoutes(
         actorResult.actor,
         projectId,
         parseTaskFilterQuery(c),
-        { includePlacements: true },
+        { includePlacements: true, includeStatus: c.req.query("includeStatus") === "1" },
       );
       if (!result.ok) return sendWorkResult(c, result);
 
@@ -327,6 +327,7 @@ export function registerWorkRoutes(
       includeMemberships: true,
       includePersonalPriority: true,
       includeWorkLogs: c.req.query("workLogs") === "true",
+      includeStatus: c.req.query("includeStatus") === "1",
       ...(resolvedWs.workspaceId ? { workspaceId: resolvedWs.workspaceId } : {}),
     });
     return sendWorkResult(c, result);
@@ -2058,6 +2059,7 @@ export function registerWorkRoutes(
         rawIncludeDeleted === "1" || rawIncludeDeleted === "true";
       const result = await workUseCases!.listCustomFields({
         usageFor: c.req.query("usageFor"),
+        includeStatus: c.req.query("includeStatus") === "1",
         actor: actorResult.actor,
         workspaceId: ws.workspaceId,
         projectId: c.req.param("projectId"),

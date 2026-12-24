@@ -168,6 +168,7 @@ export function toStatusDto(record: ProjectStatusRecord): ProjectStatusDto {
   return {
     id: record.id,
     projectId: record.projectId,
+    ...(record.fieldId && record.optionId ? { fieldId: record.fieldId, optionId: record.optionId } : {}),
     name: record.name,
     category: record.category,
     position: record.position,
@@ -231,6 +232,7 @@ export function toProjectDto(
     archivedAt: project.archivedAt,
     deletedAt: project.deletedAt,
     version: project.version,
+    statusFieldId: statuses[0]?.fieldId ?? null,
     statuses: statuses.map(toStatusDto),
     devSettings,
     ...(myRole ? { myRole } : {}),
@@ -936,6 +938,7 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
   async function buildProjectTaskListInTx(
     repos: TransactionRepositories,
     project: ProjectRecord,
+    includeStatus = false,
   ): Promise<TaskListResponse> {
     const collectedTasks = await collectProjectTasksInTx(repos, project.id);
     const activeNamespace = await repos.issueKeys.findNamespaceByProjectId(
@@ -956,6 +959,7 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
         id: task.id,
         effectiveProjectId: project.id,
       })),
+      includeStatus,
     );
 
     return {

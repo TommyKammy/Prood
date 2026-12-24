@@ -256,7 +256,7 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
       }
 
       const initMig = await primaryDb.migrate();
-      expect(initMig.currentVersion).toBe(67);
+      expect(initMig.currentVersion).toBe(68);
       await primaryDb.uow.run(async (repos) => {
         await repos.instanceSettings.update({
           signupMode: "allowed_domains",
@@ -1048,7 +1048,7 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
           encryptionKey: backupKey,
         });
         expect(backupOut.encrypted).toBe(true);
-        expect(backupOut.schemaVersion).toBe(67);
+        expect(backupOut.schemaVersion).toBe(68);
         expect(backupOut.rotatedEpoch).toBeTruthy();
         if (liveRetention?.epoch) {
           expect(backupOut.rotatedEpoch).not.toBe(liveRetention.epoch);
@@ -1069,7 +1069,7 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
           decryptionKey: backupKey,
         });
         expect(restoreOut.encrypted).toBe(true);
-        expect(restoreOut.schemaVersion).toBe(67);
+        expect(restoreOut.schemaVersion).toBe(68);
 
         // Also exercise CLI backup + restore finalize path end-to-end
         const keyFile = join(tempDir, "backup.key");
@@ -1092,7 +1092,7 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
           { env: {}, writeLine: (line) => cliBackupLines.push(line) },
         );
         expect(cliBackupCode).toBe(0);
-        expect(JSON.parse(cliBackupLines[0]!).schemaVersion).toBe(67);
+        expect(JSON.parse(cliBackupLines[0]!).schemaVersion).toBe(68);
 
         const cliRestoreLines: string[] = [];
         const cliRestoreCode = await runRestoreCli(
@@ -1139,7 +1139,7 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
           encryptionKey: backupKey,
         });
         expect(exported.encrypted).toBe(true);
-        expect(exported.schemaVersion).toBe(67);
+        expect(exported.schemaVersion).toBe(68);
 
         const badSchema = `prood_v62_bad_${Date.now().toString(36)}`;
         await expect(
@@ -1159,7 +1159,7 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
           decryptionKey: backupKey,
         });
         expect(imported.encrypted).toBe(true);
-        expect(imported.schemaVersion).toBe(67);
+        expect(imported.schemaVersion).toBe(68);
 
         restoredDb = createPostgresDatabase({
           connectionString: pgUrl!,
@@ -1171,7 +1171,7 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
         });
 
         const postMig = await restoredDb.migrate();
-        expect(postMig.currentVersion).toBe(67);
+        expect(postMig.currentVersion).toBe(68);
         expect(postMig.appliedVersions).toEqual([]);
 
         const rtUc = createRealtimeUseCases({
@@ -2018,9 +2018,9 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
         cleanups.push(async () => upgradedDb.close().catch(() => undefined));
         const migRes = await upgradedDb.migrate();
         expect(migRes.appliedVersions).toEqual([
-          47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67,
+          47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68,
         ]);
-        expect(migRes.currentVersion).toBe(67);
+        expect(migRes.currentVersion).toBe(68);
         await createRealtimeUseCases({
           uow: upgradedDb.uow,
           clock,
@@ -2055,9 +2055,9 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
         });
         const migRes = await upgradedDb.migrate();
         expect(migRes.appliedVersions).toEqual([
-          47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67,
+          47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68,
         ]);
-        expect(migRes.currentVersion).toBe(67);
+        expect(migRes.currentVersion).toBe(68);
         await createRealtimeUseCases({
           uow: upgradedDb.uow,
           clock,

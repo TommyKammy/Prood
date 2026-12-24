@@ -27,6 +27,7 @@ import {
   type CustomFieldValue,
   type ProjectId,
   type ResolvedCustomFieldFilter,
+  type StatusId,
   type TaskPublicId,
   type UserId,
   type WorkspaceCustomFieldId,
@@ -213,6 +214,25 @@ export async function collectCarryOverCustomFieldsInTx(
     }
   }
   return carriedCustomFields;
+}
+
+// Resolve the role before generic validation. Only an exact field + option
+// pair from this project may address the workflow. Explicit null clears it.
+export async function resolveStatusInput(
+  repos: TransactionRepositories, projectId: ProjectId, statusId: StatusId | null | undefined,
+  values: Record<string, unknown> | undefined,
+) {
+  if (!values || !Object.keys(values).length) return { statusId, values };
+  const statuses = await repos.statuses.listByProject(projectId);
+  const fieldId = statuses[0]?.fieldId;
+  if (!fieldId || !Object.hasOwn(values, fieldId)) return { statusId, values };
+  const option = values[fieldId];
+  const mapped = option === null ? null : statuses.find(s =>
+    s.fieldId === fieldId && s.optionId && s.optionId === option)?.id;
+  if (mapped === undefined || (statusId !== undefined && statusId !== mapped)) return null;
+  const rest = { ...values };
+  delete rest[fieldId];
+  return { statusId: mapped, values: rest, fieldId };
 }
 
 /**
@@ -415,7 +435,7 @@ export async function resolveCustomFieldFiltersInTx(
   const resolved: ResolvedCustomFieldFilter[] = [];
 
   for (const token of parsed.tokens) {
-    const def = await repos.customFields.findDefinitionById(token.fieldId);
+    const def = await repos.customFields.findDefinitionById(token.fieldId, { includeStatus: true });
     if (!def || def.deletedAt !== null || def.workspaceId !== input.workspaceId) {
       return {
         ok: false,
@@ -610,7 +630,9 @@ async function removalImpact(repos: TransactionRepositories, project: ProjectRec
 /**
  * Builds Stage 5B custom-field definition and task-value use cases.
  */
-export function createCustomFieldUseCases(runtime: WorkRuntime) {
+export function createCustomFieldUseCases(runtime: WorkRuntime,
+  updateTask: ReturnType<typeof import("./tasks-use-cases.js").createTaskUseCases>["updateTask"],
+) {
   const {
     deps,
     trackedUow,
@@ -645,6 +667,7 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
       projectId: string;
       includeDeleted?: boolean;
       usageFor?: string;
+      includeStatus?: boolean;
     }): Promise<WorkUseCaseResult<CustomFieldDefinitionListResponse>> {
       return runRead(async (repos) => {
         const resolved = await resolveReadableProjectRefInTx<CustomFieldDefinitionListResponse>(
@@ -658,7 +681,7 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
         }
         const defs = await repos.customFields.listDefinitionsByProject(
           resolved.project.id,
-          { includeDeleted: params.includeDeleted },
+          { includeDeleted: params.includeDeleted, includeStatus: !params.usageFor && params.includeStatus },
         );
         let usage: CustomFieldDefinitionListResponse["usage"];
         let removal: CustomFieldDefinitionListResponse["removal"];
@@ -1632,8 +1655,11 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       const rawValues = params.input.values;
+      // This endpoint takes field values only. The task endpoint accepts both representations.
+      if (Object.hasOwn(params.input, "statusId")) return fail(400, "VALIDATION_ERROR", "error.validation");
 
-      return runWorkTx(trackedUow, async (repos) => {
+      const result = await runWorkTx<TaskCustomFieldValuesResponse | { workflowTask: TaskPublicId; version: number }>(
+        trackedUow, async (repos) => {
         const taskResolved =
           await resolveTaskRefInTx<TaskCustomFieldValuesResponse>(
             repos,
@@ -1700,6 +1726,11 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
         }
 
         const nowIso = deps.clock.now().toISOString();
+        const resolved = await resolveStatusInput(repos, effectiveProject.id, undefined, rawValues);
+        if (!resolved) return fail(400, "VALIDATION_ERROR", "error.validation");
+        // No writes here. The normal status update must reacquire project then
+        // task locks, enforce OCC and emit one status event for rules/followers.
+        if (resolved.fieldId) return { ok: true, data: { workflowTask: task.id, version: task.version } };
         const beforeHydrated = await hydrateTasksCustomFieldsInTx(repos, [
           { id: task.id, effectiveProjectId: effectiveProject.id },
         ]);
@@ -1711,7 +1742,7 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
           projectId: effectiveProject.id,
           taskId: task.id,
           updatedBy: params.actor.userId,
-          values: rawValues,
+          values: resolved.values,
           enforceAllRequired: false,
           nowIso,
         });
@@ -1754,7 +1785,7 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
             taskId: task.id,
             projectId: effectiveProject.id,
             taskVersion: updatedTask?.version ?? task.version,
-            statusId: updatedTask?.statusId ?? task.statusId,
+            statusId: updatedTask ? updatedTask.statusId : task.statusId,
             assigneeId: updatedTask?.assigneeId ?? task.assigneeId,
             fieldIds: Object.keys(rawValues),
             changedFieldIds,
@@ -1774,6 +1805,15 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
           },
         };
       });
+      if (!result.ok) return result;
+      if (!("workflowTask" in result.data)) return { ok: true, data: result.data };
+      const updated = await updateTask(params.actor, result.data.workflowTask, {
+        expectedVersion: result.data.version, customFields: rawValues as Record<string, CustomFieldValue | null>,
+      }, { workspaceId: params.workspaceId });
+      if (!updated.ok) return updated;
+      const { task } = updated.data;
+      return { ok: true, data: { contractVersion: CONTRACT_VERSION, taskId: task.id,
+        taskVersion: task.version, customFields: task.customFields ?? {} } };
     },
 
     async listWorkspaceCustomFields(params: {

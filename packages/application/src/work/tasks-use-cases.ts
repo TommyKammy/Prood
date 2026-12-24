@@ -72,6 +72,7 @@ import {
 } from "../automation.js";
 import {
   applyTaskCustomFieldsInTx,
+  resolveStatusInput,
   collectCarryOverCustomFieldsInTx,
   resolveCustomFieldFiltersInTx,
 } from "./custom-fields-use-cases.js";
@@ -1084,13 +1085,15 @@ export function createTaskUseCases(
       }
     }
 
-    let resolvedStatusId: CreateTaskRequest["statusId"] = input.statusId ?? null;
+    const workflow = await resolveStatusInput(repos, effectiveProject.id, input.statusId, customFields);
+    if (!workflow) return fail(400, "VALIDATION_ERROR", "error.validation");
+    let resolvedStatusId: CreateTaskRequest["statusId"] = workflow.statusId ?? null;
     if (resolvedStatusId) {
       const status = await repos.statuses.findById(resolvedStatusId);
       if (!status || status.projectId !== effectiveProject.id) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
-    } else if (input.statusId === undefined) {
+    } else if (workflow.statusId === undefined) {
       const projectStatuses = await repos.statuses.listByProject(
         effectiveProject.id,
       );
@@ -1184,7 +1187,7 @@ export function createTaskUseCases(
           taskId: createdTask.id,
           updatedBy:
             submittedBy ?? (automationCause || skipRequiredCustomFields ? null : actor.userId),
-          values: customFields,
+          values: workflow.values,
           enforceAllRequired:
             automationCause === undefined && !skipRequiredCustomFields,
           nowIso: createdTask.createdAt,
@@ -1283,7 +1286,7 @@ export function createTaskUseCases(
       resolveAssigneeDisplayNames(repos, [task]),
       hydrateTasksCustomFieldsInTx(repos, [
         { id: task.id, effectiveProjectId: effectiveProject.id },
-      ]),
+      ], !!workflow.fieldId),
     ]);
     const taskDto = toTaskDto(
       task,
@@ -1408,6 +1411,7 @@ export function createTaskUseCases(
     project: ProjectRecord,
     rawFilter: RawTaskFilterInput,
     includePlacements = false,
+    includeStatus = false,
   ): Promise<WorkUseCaseResult<TaskListResponse>> {
     const settings = await repos.workspaceSettings.findByWorkspaceId(
       project.workspaceId,
@@ -1463,6 +1467,7 @@ export function createTaskUseCases(
           id: task.id,
           effectiveProjectId: project.id,
         })),
+        includeStatus,
       ),
     ]);
 
@@ -1523,7 +1528,7 @@ export function createTaskUseCases(
     async getTask(
       actor: AuditActorContext,
       taskRef: string,
-      options?: { workspaceId?: WorkspaceId; includeMemberships?: boolean; includePersonalPriority?: boolean; includeWorkLogs?: boolean },
+      options?: { workspaceId?: WorkspaceId; includeMemberships?: boolean; includePersonalPriority?: boolean; includeWorkLogs?: boolean; includeStatus?: boolean },
     ): Promise<WorkUseCaseResult<TaskResponse>> {
       return trackedUow.run(async (repos) => {
         const resolvedRef = await resolveTaskRefInTx<TaskResponse>(
@@ -1613,7 +1618,7 @@ export function createTaskUseCases(
           ]),
           hydrateTasksCustomFieldsInTx(repos, [
             { id: task.id, effectiveProjectId: effectiveProject.id },
-          ]),
+          ], options?.includeStatus),
         ]);
 
         return {
@@ -1653,7 +1658,7 @@ export function createTaskUseCases(
       actor: AuditActorContext,
       projectId: ProjectId,
       rawFilter?: RawTaskFilterInput,
-      options?: { includePlacements?: boolean },
+      options?: { includePlacements?: boolean; includeStatus?: boolean },
     ): Promise<WorkUseCaseResult<TaskListResponse>> {
       return trackedUow.run(async (repos) => {
         const project = await repos.projects.findById(projectId);
@@ -1703,10 +1708,11 @@ export function createTaskUseCases(
             project,
             rawFilter,
             options?.includePlacements,
+            options?.includeStatus,
           );
         }
 
-        const data = await buildProjectTaskListInTx(repos, project);
+        const data = await buildProjectTaskListInTx(repos, project, options?.includeStatus);
         if (options?.includePlacements) {
           const links = await placements.listPlacements(repos, actor, project);
           if (links.length) data.placements = links;
@@ -1880,6 +1886,7 @@ export function createTaskUseCases(
       const needsStatusOrProjectLock =
         newParentId !== undefined ||
         patch.statusId !== undefined ||
+        patch.customFields !== undefined ||
         patch.sectionId !== undefined ||
         patch.cycleId !== undefined ||
         patch.projectId !== undefined ||
@@ -1976,7 +1983,7 @@ export function createTaskUseCases(
                 }
               }
               if (
-                (patch.completedAt !== undefined || patch.statusId !== undefined) &&
+                (patch.completedAt !== undefined || patch.statusId !== undefined || patch.customFields !== undefined) &&
                 discovered.ctx.task.parentTaskId !== null &&
                 discovered.ctx.task.projectId !== null
               ) {
@@ -2265,14 +2272,16 @@ export function createTaskUseCases(
           targetProject = requestedTarget;
         }
 
-        let resolvedStatusId: StatusId | null | undefined = patch.statusId;
+        const workflow = await resolveStatusInput(repos, targetProject.id, patch.statusId, patch.customFields);
+        if (!workflow) return fail(400, "VALIDATION_ERROR", "error.validation");
+        let resolvedStatusId: StatusId | null | undefined = workflow.statusId;
         let prefetchedTargetStatuses: ProjectStatusRecord[] | undefined;
         if (patch.statusId !== undefined && patch.statusId !== null) {
           const status = await repos.statuses.findById(patch.statusId);
           if (!status || status.projectId !== targetProject.id) {
             return fail(400, "VALIDATION_ERROR", "error.validation");
           }
-        } else if (isMovingProject && patch.statusId === undefined) {
+        } else if (isMovingProject && resolvedStatusId === undefined) {
           prefetchedTargetStatuses = await repos.statuses.listByProject(
             targetProject.id,
           );
@@ -2607,7 +2616,7 @@ export function createTaskUseCases(
               referenceDate: string;
             }
           | undefined;
-        if (patch.customFields !== undefined) {
+        if (workflow.values && Object.keys(workflow.values).length) {
           const beforeHydrated = await hydrateTasksCustomFieldsInTx(repos, [
             { id: updated.id, effectiveProjectId: targetProject.id },
           ]);
@@ -2618,7 +2627,7 @@ export function createTaskUseCases(
             projectId: targetProject.id,
             taskId: updated.id,
             updatedBy: actor.userId,
-            values: patch.customFields,
+            values: workflow.values,
             enforceAllRequired: false,
             nowIso,
           });
@@ -2630,9 +2639,7 @@ export function createTaskUseCases(
           ]);
           const afterCustomFields: Record<string, CustomFieldValue> =
             afterHydrated.get(updated.id) ?? {};
-          const submittedKeys = isPlainObject(patch.customFields)
-            ? Object.keys(patch.customFields)
-            : [];
+          const submittedKeys = Object.keys(workflow.values);
           const changedFieldIds = submittedKeys.filter(
             (fid) =>
               !areCustomFieldValuesEqual(
@@ -2873,7 +2880,7 @@ export function createTaskUseCases(
           ]),
           hydrateTasksCustomFieldsInTx(repos, [
             { id: updated.id, effectiveProjectId: targetProject.id },
-          ]),
+          ], !!workflow.fieldId),
         ]);
 
         return {

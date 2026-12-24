@@ -88,7 +88,7 @@ export function listColumns(opts: TaskListViewOptions, fields: Field[], layout: 
   }
   cols.unshift(builtin("title"));
   for (const field of byId.values()) cols.push(custom(field));
-  return cols;
+  return project.statuses?.length === 0 ? cols.filter(col => col.id !== "status") : cols;
 }
 
 export function inTable(col: Column, opts: TaskListViewOptions) {

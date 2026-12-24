@@ -25,7 +25,10 @@ interface CompletionPreflightRow {
  * cannot be reached from a seed. Unreachable rows still surface via LEFT JOIN.
  * Do not join placements: a task can appear in multiple projects.
  */
-function completionPreflightQuery(details: boolean) {
+function completionPreflightQuery(details: boolean, mapped: boolean) {
+  const status = mapped ? `COALESCE((SELECT st.id FROM task_custom_field_values v
+    JOIN project_statuses st ON st.field_id = v.field_id AND st.option_id = v.option_id
+    WHERE v.task_id = t.id), t.status_id)` : "t.status_id";
   return sql.raw<CompletionPreflightRow>(`
     WITH RECURSIVE scope(id, workspace_id, project_id, depth, deleted) AS (
       SELECT t.id, t.workspace_id, p.id, 0,
@@ -43,16 +46,16 @@ function completionPreflightQuery(details: boolean) {
       CASE WHEN t.parent_task_id IS NULL THEN 0 ELSE 1 END AS subtask,
       CASE WHEN s.category = 'done' THEN 1 ELSE 0 END AS done,
       CASE WHEN scope.id IS NULL THEN 'unresolvedProject'
-           WHEN t.status_id IS NOT NULL AND
+           WHEN ${status} IS NOT NULL AND
              (s.id IS NULL OR s.project_id <> scope.project_id OR s.workspace_id <> t.workspace_id)
              THEN 'invalidStatus'
       END AS issue,
-      ${details ? "t.status_id" : "NULL"} AS status_id,
+      ${details ? status : "NULL"} AS status_id,
       ${details ? "t.id" : "NULL"} AS task_id,
       ${details ? "t.version" : "NULL"} AS task_version
     FROM tasks t
     LEFT JOIN scope ON scope.id = t.id
-    LEFT JOIN project_statuses s ON s.id = t.status_id
+    LEFT JOIN project_statuses s ON s.id = ${status}
     ORDER BY t.workspace_id, scope.project_id, deleted, task_id
   `);
 }
@@ -64,7 +67,9 @@ async function scanTasks(
   db: PreflightDatabase, details: boolean,
   visit: (row: CompletionPreflightRow) => void,
 ) {
-  const query = completionPreflightQuery(details);
+  const latest = await db.kysely.selectFrom("prood_schema_migrations").select("version")
+    .orderBy("version", "desc").executeTakeFirst();
+  const query = completionPreflightQuery(details, Number(latest?.version) >= 68);
   if (db.driver === "sqlite") {
     const source = sql<CompletionPreflightRow>`(${query})`.as("preflight");
     for await (const row of db.kysely.selectFrom(source).selectAll().stream()) visit(row);

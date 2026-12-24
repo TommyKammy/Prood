@@ -3,6 +3,8 @@ import type { DbDriverKind } from "@prood/contracts";
 
 export * from "./backup-crypto.js";
 export * from "./completion-preflight.js";
+export { changeStatusRole } from "./status-role.js";
+export { statusFieldMigration, readStatusFieldPreflight } from "./status-fields.js";
 export * from "./errors.js";
 export * from "./migrations.js";
 export { timelineIndexMigration } from "./timeline-index.js";

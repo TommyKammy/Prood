@@ -664,7 +664,7 @@ export function validateProjectTemplatePayload(
         return { ok: false };
       }
       const name = typeof st.name === "string" ? st.name.trim() : "";
-      if (!name || name.length > 80) return { ok: false };
+      if (!name || name.length > MAX_CUSTOM_FIELD_OPTION_LABEL_LENGTH) return { ok: false };
       const normalized = name.toLowerCase();
       if (statusNames.has(normalized)) return { ok: false };
       if (
@@ -873,7 +873,7 @@ export function validateProjectTemplatePayload(
 
   let customFields: ProjectTemplateCustomFieldSpec[] | undefined;
   if (raw.customFields !== undefined) {
-    if (!Array.isArray(raw.customFields) || raw.customFields.length > MAX_CUSTOM_FIELDS_PER_PROJECT) {
+    if (!Array.isArray(raw.customFields) || raw.customFields.length + 1 > MAX_CUSTOM_FIELDS_PER_PROJECT) {
       return { ok: false };
     }
     customFields = [];

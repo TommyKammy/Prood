@@ -268,6 +268,8 @@ export interface ProjectMembershipTable {
 }
 
 export interface ProjectStatusTable {
+  field_id: import("kysely").Generated<string | null>;
+  option_id: import("kysely").Generated<string | null>;
   id: string;
   workspace_id: string;
   project_id: string;
@@ -1320,6 +1322,7 @@ export interface WorkspaceCustomFieldTable {
 }
 
 export interface CustomFieldDefinitionTable {
+  status_role: import("kysely").Generated<number>;
   id: string;
   workspace_id: string;
   project_id: string;

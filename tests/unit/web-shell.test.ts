@@ -4714,6 +4714,7 @@ describe("@prood/web 12b bootstrap, admin settings, and auth modes", () => {
     const statusName = doc.querySelector<HTMLInputElement>(
       "[data-project-status-name]",
     )!;
+    expect(statusName.maxLength).toBe(60);
     statusName.value = "In review";
     statusName.dispatchEvent(new win.Event("input") as unknown as Event);
     const category = doc.querySelector<HTMLSelectElement>(
