@@ -12096,8 +12096,10 @@ button.prood-file-thumb:hover {
     padding-inline-start: .6rem;
   }
 }
-@container task-pane (max-width: 420px) {
+@container task-pane (max-width: 379px) {
   .prood-pane-properties[data-task-pane-primary-grid] { grid-template-columns: minmax(0,1fr); }
+}
+@container task-pane (max-width: 420px) {
   .prood-task-pane-head-state > select.is-compact {
     width: auto; field-sizing: content; appearance: auto;
     background: var(--prood-surface-subtle); color: var(--prood-fg);
