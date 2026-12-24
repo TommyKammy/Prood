@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { MeResponse, MyTasksResponse } from "@prood/contracts";
+import { runAdminCli } from "@prood/server";
 import {
   ADMIN_EMAIL, ADMIN_PASSWORD, USER_PASSWORD, VIEWER_EMAIL, api, bootstrapAdmin,
   createProject, createTask, createWorkspace, getTask, inviteUser, patchTask, startE2EServer,
@@ -156,6 +157,43 @@ test("board groups by completion without workflow moves and shares read-only sch
       await expect(viewer.locator("[data-completion-id]")).toHaveCount(0);
     }
   } finally { await viewer.close(); await server.close(); }
+});
+
+test("Phase 32-A1 preflight predicts exactly which completed rows would leave the current filter", async ({ page }) => {
+  const server = await startE2EServer();
+  try {
+    const { jar, task, next, url, seed, project } = await setup(server, page);
+    const done = project.statuses.find(s => s.category === "done")!;
+    const legacy = await seed("Released without timestamp", { statusId: done.id });
+    const both = await seed("Released with timestamp", { statusId: done.id });
+    for (const item of [next, both]) {
+      expect((await patchTask(server, jar, item.id, {
+        completedAt: new Date().toISOString(), expectedVersion: item.version,
+      })).status).toBe(200);
+    }
+    await page.goto(url + "list&completion=completed");
+    const rows = page.locator("[data-task-row]");
+    await expect(rows).toHaveCount(3);
+    const displayed = await rows.evaluateAll(items => items.map(item => item.getAttribute("data-task-row")));
+    expect(new Set(displayed)).toEqual(new Set([next.id, both.id, legacy.id]));
+    const lines: string[] = [];
+    expect(await runAdminCli(["admin", "completion-preflight", "--details"], {
+      db: server.db, writeLine: line => lines.push(line),
+    })).toBe(2);
+    const { totals, review } = JSON.parse(lines[0]!);
+    expect(totals).toMatchObject({ total: 4, currentCompleted: 3, timestampCompleted: 2 });
+    expect(review).toEqual([expect.objectContaining({ taskId: legacy.id, issue: "missingCompletedAt" })]);
+    await page.reload();
+    await expect(rows).toHaveCount(3);
+    await page.locator(`[data-task-row="${legacy.id}"] [data-list-open-task]`).click();
+    await expect(page.locator("[data-task-pane-complete-toggle]")).toHaveAttribute("aria-pressed", "true");
+    expect((await getTask(server, jar, legacy.id)).task).toMatchObject({
+      statusId: done.id, completedAt: null, version: legacy.version,
+    });
+    await page.goto(url + "list&completion=incomplete");
+    await expect(rows).toHaveCount(1);
+    await expect(rows).toHaveAttribute("data-task-row", task.id);
+  } finally { await server.close(); }
 });
 
 test("mobile completion targets are reachable, compact and usable with reduced motion", async ({ page }) => {

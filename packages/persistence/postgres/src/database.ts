@@ -4,6 +4,7 @@ import { Kysely, PostgresDialect, sql } from "kysely";
 import type { TransactionRepositories, UnitOfWork } from "@prood/application";
 import {
   assertSafeMigrationDefinition,
+  readCompletionPreflight,
   createGuardedMigrationDb,
   createKyselyRepositories,
   executeWithTransientRetry,
@@ -33,6 +34,22 @@ export interface PostgresDatabaseOptions {
 }
 
 const VALID_PG_IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
+
+export async function readPostgresCompletionPreflight(
+  connectionString: string, schema: string | undefined, details: boolean,
+) {
+  if (schema && (!VALID_PG_IDENTIFIER.test(schema) || schema.length > 63)) {
+    throw new Error("Invalid PROOD_PG_SCHEMA");
+  }
+  const kysely = new Kysely<ProodDatabase>({
+    dialect: new PostgresDialect({ pool: new Pool({ connectionString, max: 1 }) }),
+  });
+  try {
+    return await readCompletionPreflight({ driver: "postgres", kysely }, details, schema);
+  } finally {
+    await kysely.destroy();
+  }
+}
 
 function assertValidNonNegativeNumber(name: string, value: number): number {
   if (!Number.isFinite(value) || value < 0) {

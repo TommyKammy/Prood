@@ -73,6 +73,7 @@ import {
 import {
   createPassphraseKeyMaterial,
   parseBackupKeyMaterial,
+  readCompletionPreflight,
   type BackupKeyMaterial,
   type KyselyBackedDatabaseClient,
 } from "@prood/persistence-common";
@@ -80,11 +81,13 @@ import {
   backupPostgresDatabase,
   createPostgresDatabase,
   createPostgresRealtimeListener,
+  readPostgresCompletionPreflight,
   restorePostgresDatabase,
 } from "@prood/persistence-postgres";
 import {
   backupSqliteDatabase,
   createSqliteDatabase,
+  readSqliteCompletionPreflight,
   restoreSqliteDatabase,
 } from "@prood/persistence-sqlite";
 import {
@@ -286,6 +289,35 @@ export async function runAdminCli(
   const writeLine = deps.writeLine ?? ((line: string) => console.log(line));
   const afterAdmin = argv[0] === "admin" ? argv.slice(1) : argv;
   const commandArgs = afterAdmin[0] === "--" ? afterAdmin.slice(1) : afterAdmin;
+
+  // This command must never initialize an instance or apply migrations.
+  if (commandArgs[0] === "completion-preflight") {
+    const details = commandArgs[1] === "--details";
+    if (commandArgs.length !== (details ? 2 : 1)) {
+      writeLine(JSON.stringify({ error: "Usage: admin completion-preflight [--details]" }));
+      return 1;
+    }
+    const driver = deps.db?.driver ?? env.PROOD_DB_DRIVER ?? (env.DATABASE_URL ? "postgres" : "sqlite");
+    try {
+      let report;
+      if (deps.db) {
+        report = await readCompletionPreflight(deps.db, details);
+      } else if (driver === "sqlite") {
+        report = await readSqliteCompletionPreflight(env.PROOD_SQLITE_PATH ?? resolve("prood.sqlite"), details);
+      } else if (driver === "postgres" && env.DATABASE_URL) {
+        report = await readPostgresCompletionPreflight(env.DATABASE_URL, env.PROOD_PG_SCHEMA?.trim(), details);
+      } else {
+        writeLine(JSON.stringify({ error: "Check PROOD_DB_DRIVER and DATABASE_URL" }));
+        return 1;
+      }
+      writeLine(JSON.stringify({ driver, ...report }));
+      return report.totals.reviewRequired ? 2 : 0;
+    } catch {
+      // Do not print database URLs, credentials or task data in operational logs.
+      writeLine(JSON.stringify({ error: "Cannot read completion data. Check connection, schema and read permissions." }));
+      return 1;
+    }
+  }
 
   let parsed: ReturnType<typeof parseCliArgs>;
   try {

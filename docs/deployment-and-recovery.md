@@ -41,6 +41,10 @@ pnpm admin bootstrap-token --ttl-minutes 15
 #    to create the first instance admin, then sign in and invite workspace members.
 ```
 
+### Checking task completion before migration
+
+Run `pnpm -s admin completion-preflight` against an existing database to compare the current completion rule with a timestamp-only rule. The command reads all workspaces without running migrations. Exit code 2 identifies rows requiring review. Exit code 1 means the check failed. See the [Phase 32-A1 checklist](phase32-a1-completion-preflight.md) for scope, detailed output and interpretation.
+
 ---
 
 ## 2. Secret & Backup Encryption Key Custody Requirements
