@@ -392,7 +392,11 @@ export type AutomationTemplateId =
   | "contract-signed-done"
   | "vip-created-route"
   | "due-approaching-risk"
-  | "done-confirm-date";
+  | "done-confirm-date"
+  | "status-complete"
+  | "completion-status"
+  | "reopen-status"
+  | "review-complete";
 
 export interface AutomationTemplateDefinition {
   readonly id: AutomationTemplateId;
@@ -400,6 +404,7 @@ export interface AutomationTemplateDefinition {
   readonly nameKey: string;
   readonly descriptionKey: string;
   readonly requiredHints: readonly string[];
+  readonly requiresResolvedRefs?: boolean;
 }
 
 export interface AutomationTemplateUnresolvedRef {
@@ -434,9 +439,9 @@ export interface ResolvedAutomationTemplate {
     conditions?: CustomFieldConditionGroup;
     ifUnassigned?: boolean;
     apply: boolean;
-    reversible: boolean;
+    reversible?: boolean;
     action: {
-      field: "statusId" | "assigneeId" | "customField";
+      field: AutomationActionForAnalysis["field"];
       fieldId?: CustomFieldId;
       value: unknown;
     };
@@ -446,6 +451,38 @@ export interface ResolvedAutomationTemplate {
 }
 
 export const AUTOMATION_RULE_TEMPLATES: readonly AutomationTemplateDefinition[] = [
+  {
+    id: "status-complete",
+    suggestedRuleId: "tpl_status_complete",
+    nameKey: "automation.template.statusComplete.name",
+    descriptionKey: "automation.template.statusComplete.desc",
+    requiredHints: ["Done / 完了"],
+    requiresResolvedRefs: true,
+  },
+  {
+    id: "completion-status",
+    suggestedRuleId: "tpl_completion_status",
+    nameKey: "automation.template.completionStatus.name",
+    descriptionKey: "automation.template.completionStatus.desc",
+    requiredHints: ["Done / 完了"],
+    requiresResolvedRefs: true,
+  },
+  {
+    id: "reopen-status",
+    suggestedRuleId: "tpl_reopen_status",
+    nameKey: "automation.template.reopenStatus.name",
+    descriptionKey: "automation.template.reopenStatus.desc",
+    requiredHints: ["In Progress / 進行中"],
+    requiresResolvedRefs: true,
+  },
+  {
+    id: "review-complete",
+    suggestedRuleId: "tpl_review_complete",
+    nameKey: "automation.template.reviewComplete.name",
+    descriptionKey: "automation.template.reviewComplete.desc",
+    requiredHints: ["Approved / 承認済み"],
+    requiresResolvedRefs: true,
+  },
   {
     id: "high-value-approver",
     suggestedRuleId: "tpl_high_value_approver",
@@ -551,6 +588,59 @@ export function resolveAutomationTemplate(
   };
 
   switch (templateId) {
+    case "status-complete":
+    case "completion-status":
+    case "reopen-status":
+    case "review-complete": {
+      // Completion must never be inferred from a position or a partial match
+      // such as "Incomplete". Ambiguous references require a manual choice.
+      const template = AUTOMATION_RULE_TEMPLATES.find(item => item.id === templateId)!;
+      const common = {
+        templateId, suggestedRuleId: template.suggestedRuleId, unresolvedRefs: unresolved,
+      };
+      const defaults = { apply: false, extraActions: [] };
+      if (templateId === "review-complete") {
+        const matches = ctx.customFields
+          .filter(field => field.fieldType === "single_select")
+          .flatMap(field => field.options
+            .filter(option => !option.archived && /^(approved|承認済み?)$/i.test(option.label.trim()))
+            .map(option => ({ field, option })));
+        const match = matches.length === 1 ? matches[0] : undefined;
+        if (!match) unresolved.push({
+          slot: "conditionOption", reasonKey: "automation.template.missingOption", detail: template.requiredHints[0]!,
+        });
+        return {
+          ...common,
+          draft: {
+            ...defaults,
+            when: "custom_field.changed",
+            triggerChangeKind: "set",
+            ...(match && {
+              triggerFieldId: match.field.id,
+              conditions: {
+                combinator: "and" as const,
+                conditions: [{ kind: "clause" as const, fieldId: match.field.id, op: "eq" as const, value: match.option.id }],
+              },
+            }),
+            action: { field: "completed", value: true },
+          },
+        };
+      }
+      const reopen = templateId === "reopen-status";
+      const pattern = reopen ? /^(in progress|進行中)$/i : /^(done|completed?|完了)$/i;
+      const matches = ctx.statuses.filter(status => pattern.test(status.name.trim()));
+      const status = matches.length === 1 ? matches[0] : undefined;
+      if (!status) unresolved.push({
+        slot: "status", reasonKey: "automation.template.missingStatus", detail: template.requiredHints[0]!,
+      });
+      return {
+        ...common,
+        draft: templateId === "status-complete"
+          ? { ...defaults, when: "status.changed", to: status?.id, action: { field: "completed", value: true } }
+          : { ...defaults, when: reopen ? "task.reopened" : "task.completed",
+              action: { field: "statusId", value: status?.id ?? null } },
+      };
+    }
     case "high-value-approver": {
       const priceField =
         matchByName(
@@ -933,7 +1023,7 @@ export function inspectDraflowRuleCapabilities(
     );
   }
   return {
-    standardBuilderSupported: !usesCompletionAutomation(ruleDef),
+    standardBuilderSupported: true,
     compiledNodeTypes,
     determinism: "strict",
     preservesAllConditions: true,

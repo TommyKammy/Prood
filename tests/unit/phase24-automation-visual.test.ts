@@ -129,8 +129,8 @@ describe("Phase 24 automation visual domain helpers (UX-168..178)", () => {
     expect(elapsedMs).toBeLessThan(500);
   });
 
-  it("resolves all 6 templates and reports unresolved refs when project lacks fields (UX-170)", () => {
-    expect(AUTOMATION_RULE_TEMPLATES).toHaveLength(6);
+  it("resolves all 10 templates and reports unresolved refs when project lacks fields (UX-170)", () => {
+    expect(AUTOMATION_RULE_TEMPLATES).toHaveLength(10);
 
     const missing = resolveAutomationTemplate("high-value-approver", {
       customFields: [],
@@ -156,6 +156,37 @@ describe("Phase 24 automation visual domain helpers (UX-168..178)", () => {
     expect(matched.unresolvedRefs).toEqual([]);
     expect(matched.draft.triggerFieldId).toBe(CFD_PRICE);
     expect(matched.draft.action.value).toBe(USR_A);
+  });
+
+  it("resolves opt-in completion templates only with unambiguous active matches", () => {
+    const empty = { customFields: [], statuses: [], sections: [], members: [], currentUserId: null };
+    const todo = { id: STS_TODO, name: "未完了" };
+    const done = { id: STS_DONE, name: "完了" };
+    const option = { id: CFO_1, label: "Approved", color: "purple" as const, position: 0, archived: false };
+    const field = { id: CFD_STAGE, name: "Review", fieldType: "single_select" as const, options: [option] };
+    const templates = AUTOMATION_RULE_TEMPLATES.filter(tpl => tpl.requiresResolvedRefs);
+    expect(templates.map(tpl => tpl.id)).toEqual([
+      "status-complete", "completion-status", "reopen-status", "review-complete",
+    ]);
+    for (const { id } of templates) {
+      const unresolved = resolveAutomationTemplate(id, {
+        ...empty, statuses: [todo, { ...done, name: "Incomplete" }],
+        customFields: [{ ...field, options: [{ ...option, archived: true }] }],
+      });
+      expect(unresolved.unresolvedRefs).toHaveLength(1);
+      const resolved = resolveAutomationTemplate(id, {
+        ...empty, statuses: [{ ...todo, name: "進行中" }, done], customFields: [field],
+      });
+      expect(resolved.unresolvedRefs).toEqual([]);
+      expect(resolved.draft.apply).toBe(false);
+      expect(parseRule(resolved.draft)).not.toBeNull();
+    }
+    expect(resolveAutomationTemplate("status-complete", {
+      ...empty, statuses: [done, { ...todo, name: "Done" }],
+    }).unresolvedRefs).toHaveLength(1);
+    expect(resolveAutomationTemplate("review-complete", {
+      ...empty, customFields: [field, { ...field, id: CFD_PRICE }],
+    }).unresolvedRefs).toHaveLength(1);
   });
 
   it("parses, matches, and compiles due.approaching, move_section, and notify_user losslessly (UX-172/173/178)", () => {
