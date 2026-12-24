@@ -37,6 +37,7 @@ export interface TaskPanePropertiesHost {
   isMoving(): boolean;
   isDraftDirty(): boolean;
   markDirty(): void;
+  quickChange?(key: import("./quick-fields.js").QuickKey, typing?: boolean): void;
 }
 
 export type BuildTaskPatchResult =
@@ -329,7 +330,36 @@ export class TaskPanePropertiesController {
       completedAt,
     };
     this.fields = fields;
+    // Chrome sends a native change for every digit of a date segment. Keep
+    // the control mounted until the user finishes entering the whole date.
+    let keyboardDate = false;
+    let pendingDate = false;
+    const finishDate = () => {
+      keyboardDate = false;
+      if (!pendingDate) return;
+      pendingDate = false;
+      this.host.quickChange?.("dueOn");
+    };
+    due.addEventListener("keydown", event => {
+      if (isImeComposing(event)) return;
+      if (event.key === "Enter" && pendingDate) {
+        event.preventDefault();
+        finishDate();
+      } else if (/^(?:[0-9]|ArrowUp|ArrowDown|Delete|Backspace)$/.test(event.key)) {
+        keyboardDate = true;
+      }
+    });
+    due.addEventListener("blur", finishDate);
     for (const control of Object.values(fields)) {
+      const key = control === status ? "statusId" : control === assignee ? "assigneeId" :
+        control === due ? "dueOn" : null;
+      if (key && this.host.quickChange) {
+        control.addEventListener("change", (event: Event) => {
+          pendingDate = key === "dueOn" && keyboardDate && event.isTrusted;
+          this.host.quickChange?.(key, pendingDate);
+        });
+        continue;
+      }
       control.addEventListener("input", () => this.host.markDirty());
       control.addEventListener("change", () => this.host.markDirty());
     }
@@ -374,7 +404,7 @@ export class TaskPanePropertiesController {
           }
           input.value = "";
           sync();
-          this.host.markDirty();
+          input.dispatchEvent(new Event("change", { bubbles: true }));
           input.focus();
         },
       },
@@ -602,10 +632,9 @@ export class TaskPanePropertiesController {
       options.push(
         el("option", {
           val: member.userId,
-          text:
-            member.outOfOffice?.status === "active"
-              ? `${member.displayName} (${member.email}) · ${this.host.t("settings.ooo.badgeShort")}`
-              : `${member.displayName} (${member.email})`,
+          text: member.displayName + (member.outOfOffice?.status === "active"
+            ? " · " + this.host.t("settings.ooo.badgeShort") : ""),
+          attrs: { "data-email": member.email, title: member.email },
           selected: member.userId === current,
         }),
       );
@@ -620,6 +649,7 @@ export class TaskPanePropertiesController {
       );
     }
     select.replaceChildren(...options);
+    select.dispatchEvent(new Event("optionsready"));
   }
 
   buildTaskPatch(
@@ -669,6 +699,9 @@ export class TaskPanePropertiesController {
       : "task";
     const startVal = fields.start.value || null;
     const dueVal = fields.due.value || null;
+    for (const field of [fields.start, fields.due]) {
+      if (field.validity.badInput) return { ok: false, field };
+    }
     if (startVal && dueVal && startVal > dueVal) {
       return { ok: false, errorKey: "error.invalidDateRange", field: fields.start };
     }

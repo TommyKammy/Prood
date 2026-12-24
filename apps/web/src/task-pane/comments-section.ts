@@ -32,6 +32,13 @@ function ensureComposerCollapseSheet(root: ShadowRoot): void {
   }
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(`
+    [data-comment-draft]:not([hidden]) {
+      display: flex; gap: 8px; align-items: center; font-size: 12px; opacity: .85; flex-wrap: wrap;
+    }
+    [data-comment-draft] button {
+      background: transparent; color: inherit; border: none; font: inherit;
+      text-decoration: underline; cursor: pointer; padding: 4px;
+    }
     [data-prood-collapsed="true"] :is(.audience-static, .audience-field, .audience-hint, .composer-actions) {
       display: none !important;
     }
@@ -237,6 +244,9 @@ export class TaskPaneCommentsSection {
           this.openDeletePanel(commentId, expectedVersion);
         },
         onCommentCommitted: () => {
+          this.host.opts.forgetCommentDraft?.();
+          const indicator = this.composerTextarea?.parentElement?.querySelector<HTMLElement>("[data-comment-draft]");
+          if (indicator) indicator.hidden = true;
           this.composerMention?.close();
           this.composerResetPreview?.();
         },
@@ -384,6 +394,36 @@ export class TaskPaneCommentsSection {
           this.composerResetPreview = resetComposerPreview;
           textarea.insertAdjacentElement("beforebegin", toolbar);
           textarea.insertAdjacentElement("afterend", previewBox);
+          const saved = el("span", { attrs: { role: "status" } });
+          const discard = el("button", {
+            type: "button", text: this.host.t("taskPane.quick.discardDraft"),
+            attrs: { "data-comment-draft-discard": true },
+            on: { click: () => {
+              if (this.hasPendingMutation() || textarea.disabled || textarea.readOnly) return;
+              resetComposerPreview();
+              textarea.value = "";
+              textarea.dispatchEvent(new Event("input", { bubbles: true }));
+              textarea.focus();
+            } },
+          });
+          const indicator = el("div", { attrs: { "data-comment-draft": true, hidden: true } }, saved, discard);
+          previewBox.after(indicator);
+          const store = () => {
+            if (signal.aborted || this.host.isDestroyed() || !this.host.canWrite() || this.host.isDeleted()) return;
+            indicator.hidden = !textarea.value.trim();
+            if (indicator.hidden) {
+              opts.forgetCommentDraft?.();
+              return;
+            }
+            const durable = opts.keepCommentDraft?.(this.host.getProject().id, textarea.value);
+            const text = this.host.t(durable ? "taskPane.quick.savedDraft" : "taskPane.quick.tempDraft");
+            if (text !== saved.textContent) saved.textContent = text;
+          };
+          textarea.addEventListener("input", e => {
+            if (!(e instanceof InputEvent && e.isComposing)) store();
+          }, { signal });
+          textarea.addEventListener("compositionend", store, { signal });
+          signal.addEventListener("abort", () => indicator.remove(), { once: true });
           let activePointer: number | null = null;
           let releaseFrame: number | null = null;
           const syncComposerExpanded = () => {
@@ -543,7 +583,9 @@ export class TaskPaneCommentsSection {
     return this.taskTimeline?.revealComment(id);
   }
 
-  private setCommentsOnly(value: boolean): void {
+  getCommentsOnly() { return this.commentsOnly; }
+
+  setCommentsOnly(value: boolean): void {
     if (this.commentsOnly === value) return;
     this.taskTimeline?.setCommentsOnly(value);
     this.updateSwitcher(value);

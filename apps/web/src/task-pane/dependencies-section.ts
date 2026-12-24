@@ -21,6 +21,8 @@ export class TaskPaneDependenciesSection {
 
   constructor(private readonly host: TaskPaneSectionHost) {}
 
+  hasPendingMutation() { return this.addingDep || this.removingDepIds.size > 0; }
+
   hasDeps(): boolean {
     return this.depBlockers.length > 0 || this.depBlocking.length > 0;
   }
@@ -44,6 +46,8 @@ export class TaskPaneDependenciesSection {
     const res = await listTaskDependencies(this.host.opts.taskId);
     if (this.host.isDestroyed() || seq !== this.depsSeq) return;
     if (!res.ok) {
+      this.depBlockers = [];
+      this.depBlocking = [];
       this.depsLoaded = true;
       this.render();
       return;
@@ -54,8 +58,15 @@ export class TaskPaneDependenciesSection {
     this.render();
   }
 
+  related() {
+    return [
+      ...this.depBlockers.map(d => ({ id: d.blockerTaskId, title: d.blockerTitle, completed: d.blockerCompleted, before: true })),
+      ...this.depBlocking.map(d => ({ id: d.blockedTaskId, title: d.blockedTitle, completed: d.blockedCompleted, before: false })),
+    ];
+  }
+
   getBlockerCount(): number {
-    return this.depBlockers.length;
+    return this.depBlockers.filter(d => !d.blockerCompleted).length;
   }
 
   getCount(): number {
@@ -104,7 +115,7 @@ export class TaskPaneDependenciesSection {
             type: "button",
             cls: "prood-link-btn",
             text,
-            on: { click: () => this.host.opts.onOpenTask(otherId) },
+            on: { click: () => (this.host.opts.onOpenRelated ?? this.host.opts.onOpenTask)(otherId) },
           }),
           canWrite && !deleted
             ? el("button", {
@@ -216,6 +227,7 @@ export class TaskPaneDependenciesSection {
       type,
     });
     this.addingDep = false;
+    this.host.onMutationSettled?.();
     if (this.host.isDestroyed()) return;
     if (!res.ok) {
       const translated = this.host.t(res.messageKey as MessageKey);
@@ -243,6 +255,7 @@ export class TaskPaneDependenciesSection {
     try {
       const res = await deleteTaskDependency(this.host.opts.taskId, dependencyId);
       this.removingDepIds.delete(dependencyId);
+      this.host.onMutationSettled?.();
       if (this.host.isDestroyed()) return;
       if (!res.ok) {
         this.depError = this.host.t("error.generic");

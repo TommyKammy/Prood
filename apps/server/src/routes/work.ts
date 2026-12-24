@@ -321,9 +321,11 @@ export function registerWorkRoutes(
     if (!actorResult.ok) {
       return actorResult.response;
     }
-    if (c.req.query("workLogs") === "true") c.header("Cache-Control","private, no-store");
+    // A task detail response can contain the requesting assignee’s personal priority.
+    c.header("Cache-Control", "private, no-store");
     const result = await workUseCases!.getTask(actorResult.actor, taskRef, {
       includeMemberships: true,
+      includePersonalPriority: true,
       includeWorkLogs: c.req.query("workLogs") === "true",
       ...(resolvedWs.workspaceId ? { workspaceId: resolvedWs.workspaceId } : {}),
     });

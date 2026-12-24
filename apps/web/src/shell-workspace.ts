@@ -269,6 +269,7 @@ export class ShellWorkspaceRuntime {
         this.projectHeader.syncFavorite(favorites),
     });
     this.paneHost = new TaskPaneHost({
+      onPrioritySaved: () => this.workbenchHost.refreshWorkbenchView(),
       host: this.host,
       guard: this.guard,
       completionFeedback: this.completionFeedback,
@@ -958,6 +959,7 @@ export class ShellWorkspaceRuntime {
     const userChanged =
       this.activeUserId !== null && this.activeUserId !== profile.user.id;
     if (userChanged) {
+      this.paneHost.clearSessionDrafts();
       this.resetWorkspaceState();
       this.projectViews.resetViewSingletons();
     }
@@ -1010,6 +1012,7 @@ export class ShellWorkspaceRuntime {
   }
 
   resetSession(options: { clearPreferences: boolean }): void {
+    this.paneHost.clearSessionDrafts();
     this.historyNote = undefined;
     this.navigation.reset();
     this.cancelPendingWorkspaceMutations();

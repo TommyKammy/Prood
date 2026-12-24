@@ -18,6 +18,7 @@ export class TaskPaneFollowersSection {
   private loading = false;
   private loadError = "";
   private busy = false;
+  private expanded = false;
   private pickerOpen = false;
   private members: ProjectMemberDto[] = [];
   private membersLoading = false;
@@ -119,6 +120,7 @@ export class TaskPaneFollowersSection {
       "data-task-pane-follow-toggle",
       "data-task-pane-follower-add",
       "data-task-pane-follower-select",
+      "data-quick-follower",
       "data-task-pane-follower-remove",
       "data-task-pane-followers-retry",
     ];
@@ -194,6 +196,7 @@ export class TaskPaneFollowersSection {
     } finally {
       if (!this.host.isDestroyed() && mut === this.mutationSeq) {
         this.busy = false;
+        this.host.onMutationSettled?.();
         this.render();
       }
     }
@@ -272,6 +275,7 @@ export class TaskPaneFollowersSection {
     } finally {
       if (!this.host.isDestroyed() && mut === this.mutationSeq) {
         this.busy = false;
+        this.host.onMutationSettled?.();
         this.render();
       }
     }
@@ -309,10 +313,13 @@ export class TaskPaneFollowersSection {
     } finally {
       if (!this.host.isDestroyed() && mut === this.mutationSeq) {
         this.busy = false;
+        this.host.onMutationSettled?.();
         this.render();
       }
     }
   }
+
+  hasPendingMutation() { return this.busy; }
 
   render(): void {
     if (typeof document === "undefined") return;
@@ -345,11 +352,18 @@ export class TaskPaneFollowersSection {
             title: follower.email,
           },
         },
-        el("span", {
+        el("button", {
           cls: "prood-follower-chip-name",
           text: follower.displayName,
+          attrs: {
+            "data-quick-follower": follower.userId,
+            "data-initial": [...follower.displayName][0],
+            "aria-expanded": String(this.expanded),
+            title: follower.displayName,
+          },
+          on: { click: () => { this.expanded = !this.expanded; this.render(); } },
         }),
-        canEdit
+        this.expanded && canEdit && follower.userId !== this.host.opts.currentUserId
           ? el("button", {
               type: "button",
               cls: "prood-follower-chip-remove",

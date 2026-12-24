@@ -20,6 +20,8 @@ import type { PortfoliosViewController } from "../portfolios-view.js";
 import { canWriteProject } from "../project-permissions.js";
 import type { ShellView } from "../shell-views.js";
 import type { ProodShellElement } from "../shell.js";
+import { CommentDrafts } from "./comment-drafts.js";
+import type { TaskVisit } from "../task-pane/types.js";
 import type { TaskPaneController } from "../task-pane.js";
 import type { WorkspaceGenerationGuard } from "./generation-guard.js";
 import { isTaskPaneView } from "./routing.js";
@@ -30,6 +32,7 @@ export interface TaskPaneHostDeps {
   host: ProodShellElement;
   guard: WorkspaceGenerationGuard;
   completionFeedback: CompletionFeedback;
+  onPrioritySaved?: () => void;
   getI18n: () => I18nInstance;
   getActiveWorkspaceId: () => WorkspaceId | null;
   getActiveProjectId: () => ProjectId | null;
@@ -82,7 +85,9 @@ export class TaskPaneHost {
     this.deps.render();
   };
   private commentDraftScope = "";
-  private readonly commentDrafts = new Map<TaskPublicId, { projectId: ProjectId; text: string }>();
+  private readonly commentDrafts = new CommentDrafts();
+  private readonly trail: TaskVisit[] = [];
+  private returning?: TaskVisit;
   private readonly deps: TaskPaneHostDeps;
 
   constructor(deps: TaskPaneHostDeps) {
@@ -125,7 +130,18 @@ export class TaskPaneHost {
     }
     const activeWorkspaceId = d.getActiveWorkspaceId();
     const aiAvailability = d.getAiAvailability();
+    this.syncCommentDraftScope();
+    const scope = this.commentDraftScope;
+    const visit = this.returning?.taskId === taskId ? this.returning : undefined;
+    this.returning = undefined;
     this.taskPane = new mod.TaskPaneController({
+      visit,
+      hasPreviousDraft: () => this.trail.some(item => item.draft),
+      onBack: this.trail.length ? () => {
+        const previous = this.trail.at(-1);
+        if (previous) void this.openTaskPane(previous.taskId, "back");
+      } : undefined,
+      onOpenRelated: id => void this.openTaskPane(id, this.trail.at(-1)?.taskId === id ? "back" : "related"),
       today: () =>
         resolveWorkspaceTodayIso(d.getWorkspaceSettings()?.timezone ?? "UTC"),
       feedback: d.completionFeedback,
@@ -184,6 +200,7 @@ export class TaskPaneHost {
           (membership) => membership.workspaceId === activeWorkspaceId,
         )?.role === "admin",
       onClose: () => this.requestCloseTaskPane(),
+      onPrioritySaved: d.onPrioritySaved,
       onTaskSaved: (task, moved) => void this.handlePaneTaskSaved(task, moved),
       onTaskDeleted: (deletedId) => void this.handlePaneTaskDeleted(deletedId),
       onOpenTask: (nextId) => void this.openTaskPane(nextId),
@@ -196,18 +213,11 @@ export class TaskPaneHost {
         const pid = d.getActiveProjectId();
         if (pid) void d.loadProjectData(pid);
       },
-      takeCommentDraft: (projectId) => {
-        this.syncCommentDraftScope();
-        const draft = this.commentDrafts.get(taskId);
-        this.commentDrafts.delete(taskId);
-        return draft?.projectId === projectId ? draft.text : undefined;
-      },
-      keepCommentDraft: (projectId, text) => {
-        this.syncCommentDraftScope();
-        if (!this.commentDraftScope) return;
-        this.commentDrafts.set(taskId, { projectId, text });
-      },
-      forgetCommentDraft: () => { this.commentDrafts.delete(taskId); },
+      takeCommentDraft: projectId => scope === this.commentDraftScope
+        ? this.commentDrafts.restore(scope, taskId, projectId) : undefined,
+      keepCommentDraft: (projectId, text) => scope === this.commentDraftScope &&
+        this.commentDrafts.save(scope, taskId, projectId, text),
+      forgetCommentDraft: () => this.commentDrafts.forget(scope, taskId),
     });
     this.taskPaneTaskId = taskId;
     this.taskPane.element.classList.toggle("is-entering", initialOpen);
@@ -226,6 +236,8 @@ export class TaskPaneHost {
     this.taskPane = null;
     this.taskPaneTaskId = null;
     if (!preserveFocusReturn) {
+      this.trail.length = 0;
+      this.returning = undefined;
       this.comparing = false;
       this.comparisonWidth?.removeEventListener("change", this.updateComparisonWidth);
       this.comparisonWidth = null;
@@ -258,7 +270,11 @@ export class TaskPaneHost {
   }
 
   clearCommentDrafts(): void {
+    if (this.commentDraftScope) this.commentDrafts.clear(this.commentDraftScope);
     this.commentDraftScope = "";
+  }
+
+  clearSessionDrafts(): void {
     this.commentDrafts.clear();
   }
 
@@ -268,15 +284,12 @@ export class TaskPaneHost {
     const workspace = d.getActiveWorkspaceId();
     const scope = d.host.authState === "authenticated" && user && workspace ? `${user}:${workspace}` : "";
     if (scope !== this.commentDraftScope) {
+      this.clearCommentDrafts();
       this.commentDraftScope = scope;
-      this.commentDrafts.clear();
-      return;
     }
     const projects = d.getProjects();
-    for (const [taskId, draft] of this.commentDrafts) {
-      if (!projects.some((project) => project.id === draft.projectId && canWriteProject(project))) {
-        this.commentDrafts.delete(taskId);
-      }
+    if (scope && projects.length) {
+      this.commentDrafts.clear(scope, new Set(projects.filter(p => canWriteProject(p)).map(p => p.id)));
     }
   }
 
@@ -289,12 +302,25 @@ export class TaskPaneHost {
     });
   }
 
-  async openTaskPane(taskId: TaskPublicId): Promise<void> {
+  async openTaskPane(taskId: TaskPublicId, mode: "list" | "related" | "back" = "list"): Promise<void> {
     const d = this.deps;
     const previousPane = this.taskPane;
     if (previousPane && this.taskPaneTaskId !== taskId) {
-      const leaving = previousPane.confirmLeave("task");
-      if (leaving && (!await leaving || this.taskPane !== previousPane)) return;
+      if (mode === "related") {
+        const visit = previousPane.suspendForRelated();
+        if (visit) this.trail.push(visit);
+        else {
+          const leaving = previousPane.confirmLeave("task", true);
+          if (leaving && (!await leaving || this.taskPane !== previousPane)) return;
+          const snapshot = previousPane.suspendForRelated(true);
+          if (snapshot) this.trail.push(snapshot);
+        }
+      } else {
+        const leaving = previousPane.confirmLeave("task", mode === "back");
+        if (leaving && (!await leaving || this.taskPane !== previousPane)) return;
+        if (mode === "back") this.returning = this.trail.pop();
+        else this.trail.length = 0;
+      }
     }
     if (!this.taskPane) {
       this.taskPaneReturnFocusTaskId = taskId;
@@ -579,7 +605,7 @@ export class TaskPaneHost {
 
   private async handlePaneTaskDeleted(taskId: TaskPublicId): Promise<void> {
     const d = this.deps;
-    this.commentDrafts.delete(taskId);
+    this.commentDrafts.forget(this.commentDraftScope, taskId);
     this.removeTaskFromNavigationCache(taskId, d.getActiveWorkspaceId());
     d.setTasks(
       d

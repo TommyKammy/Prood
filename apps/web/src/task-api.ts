@@ -43,6 +43,8 @@ import type {
   ListDueChangeRequestsResponse,
   ListProjectFilesResponse,
   MoveTaskRequest,
+  PersonalTaskPriorityResponse,
+  SetPersonalTaskPriorityRequest,
   PortfolioListResponse,
   ProjectFileStatusFilter,
   ProjectFileTypeFilter,
@@ -128,6 +130,13 @@ export const getWorkLogDetails = (taskId: TaskPublicId) =>
 
 export const getTask = (taskId: TaskPublicId) =>
   apiRequest<TaskResponse>(taskPath(taskId));
+
+export const setPersonalPriority = (
+  workspace: WorkspaceId, task: TaskPublicId, request: SetPersonalTaskPriorityRequest,
+) => apiRequest<PersonalTaskPriorityResponse>(
+  `/api/v1/workspaces/${encodeURIComponent(workspace)}/my-tasks/${encodeURIComponent(task)}/priority`,
+  "PUT", request,
+);
 
 export const updateTask = (taskId: TaskPublicId, patch: UpdateTaskRequest) =>
   apiRequest<TaskResponse>(taskPath(taskId), "PATCH", patch);
