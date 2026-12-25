@@ -29,6 +29,7 @@ import {
 import type { TemplatesController } from "./templates-controller.js";
 
 export interface WorkspaceUtilityHostDeps {
+  statusManagerFor?: import("../status-editor.js").StatusManagerFor;
   host: ProodShellElement;
   guard: WorkspaceGenerationGuard;
   lazyLoader: LazyModuleLoader;
@@ -117,6 +118,7 @@ export class WorkspaceUtilityHost {
       return loadingEl(d.host.i18n.t);
     }
     return this.renderSettingsFn({
+      manageStatuses: activeProject ? d.statusManagerFor?.(activeProject) : undefined,
       category: d.lifecycle.settingsCategory,
       onCategoryChange: (category) => {
         d.lifecycle.settingsCategory = category;

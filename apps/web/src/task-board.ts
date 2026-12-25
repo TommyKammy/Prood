@@ -52,6 +52,7 @@ import {
 import { hasActiveTaskFilters } from "./workspace/routing.js";
 
 export interface BoardViewOptions {
+  manageStatuses?: import("./status-editor.js").StatusManager;
   viewKey?: string;
   feedback?: import("./completion-feedback.js").CompletionFeedback;
   projectHeader?: HTMLElement | null;
@@ -922,6 +923,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
               el("span", { cls: "prood-label", text: t("board.card.moveStatus") }),
               singleSelect(stages, task.statusId, {
                 cls: "prood-select prood-select-compact", unset: t("taskPane.statusNone"), emptyValue: "none",
+                addStatus: opts.manageStatuses && { label: t("cf.addOption"), open: () => { closeCardMenu(); opts.manageStatuses!("add"); } },
                 attrs: {
                   "data-board-move-status": task.id,
                   "aria-label": t("board.card.moveStatus"),
@@ -1350,6 +1352,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
         },
         el("h3", {
           cls: "prood-board-subgroup-title",
+          attrs: { "data-choice-color": activeSubGroupBy === "status" ? stages.find(s => s.id === sub.key)?.color : undefined },
           text: `${sub.label} (${formatTaskCount(sub.tasks.length)})`,
         }),
       );
@@ -1916,11 +1919,8 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
         : columns.filter((col) => col.tasks.length > 0);
       for (const column of filteredColumns) {
         const columnTasks = column.tasks;
-        const statusName =
-          column.statusId === null
-            ? t("board.column.noStatus")
-            : (project.statuses.find((status) => status.id === column.statusId)
-                ?.name ?? t("board.column.noStatus"));
+        const stage = stages.find(item => item.id === column.statusId);
+        const statusName = stage?.label ?? t("board.column.noStatus");
         const cardsWrap = el("div", { cls: "prood-board-cards" });
         const columnKey = `status:${column.statusId ?? "none"}`;
         populateColumnCards(
@@ -1939,7 +1939,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
           el(
             "header",
             { cls: "prood-board-column-head" },
-            el("h2", { cls: "prood-view-subtitle", text: statusName }),
+            el("h2", { cls: "prood-view-subtitle", text: statusName, attrs: { "data-choice-color": stage?.color } }),
             el("span", {
               cls: "prood-badge",
               text: formatTaskCount(columnTasks.length),

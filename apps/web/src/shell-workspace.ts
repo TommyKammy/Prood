@@ -38,7 +38,7 @@ import {
 import { WorkspaceNavigation } from "./workspace/navigation.js";
 import type { HomeFilter } from "./workspace/personal-views.js";
 import { PreferencesController } from "./workspace/preferences-controller.js";
-import { ProjectDataController } from "./workspace/project-data-controller.js";
+import { ProjectDataController, reconcileStatuses } from "./workspace/project-data-controller.js";
 import { ProjectLifecycleController } from "./workspace/project-lifecycle-controller.js";
 import { ProjectViewsHost } from "./workspace/project-views-host.js";
 import { WorkspaceRealtimeBridge } from "./workspace/realtime-bridge.js";
@@ -102,6 +102,7 @@ export class ShellWorkspaceRuntime {
   private taskFilters: TaskFilterState = { ...DEFAULT_TASK_FILTERS };
   private highlightedTaskId: TaskPublicId | null = null;
   private liveNotice = "";
+  private statusEditor?: HTMLDialogElement;
   private routeExplicitView = false;
   private mobileSidebar?: MediaQueryList;
   private emptyViewMod: typeof import("./empty-workspace-view.js") | null = null;
@@ -269,6 +270,7 @@ export class ShellWorkspaceRuntime {
         this.projectHeader.syncFavorite(favorites),
     });
     this.paneHost = new TaskPaneHost({
+      statusManagerFor: this.statusManagerFor,
       onPrioritySaved: () => this.workbenchHost.refreshWorkbenchView(),
       host: this.host,
       guard: this.guard,
@@ -496,6 +498,7 @@ export class ShellWorkspaceRuntime {
       render: () => this.render(),
     });
     this.projectViews = new ProjectViewsHost({
+      statusManagerFor: this.statusManagerFor,
       host: this.host,
       guard: this.guard,
       lazyLoader: this.lazyLoader,
@@ -592,6 +595,7 @@ export class ShellWorkspaceRuntime {
       render: () => this.render(),
     });
     this.utilityHost = new WorkspaceUtilityHost({
+      statusManagerFor: this.statusManagerFor,
       host: this.host,
       guard: this.guard,
       lazyLoader: this.lazyLoader,
@@ -936,6 +940,7 @@ export class ShellWorkspaceRuntime {
   }
 
   detach(): void {
+    this.statusEditor?.close();
     this.completionFeedback.reset();
     this.paneHost.clearCommentDrafts();
     this.lifecycle.quickCreate.reset();
@@ -1099,6 +1104,7 @@ export class ShellWorkspaceRuntime {
   }
 
   private beginNavigationTransition(): void {
+    this.statusEditor?.close();
     this.guard.bumpOp("noteNavigation");
     this.guard.bumpOp("routeNavigation");
     this.guard.bumpOp("messageNavigation");
@@ -1859,6 +1865,7 @@ export class ShellWorkspaceRuntime {
     if (!this.guard.syncAuthority(this.buildAuthoritySnapshot())) {
       return false;
     }
+    this.statusEditor?.close();
     this.guard.bumpOp("projectData");
     this.tabs.clearPendingLayoutSaveState();
     this.projectViews.resetViewSingletons();
@@ -2094,6 +2101,60 @@ export class ShellWorkspaceRuntime {
     );
   }
 
+  private canManageStatuses(project: ProjectDto): boolean {
+    const admin = this.host.sessionProfile?.memberships.some(m => m.workspaceId === project.workspaceId && m.role === "admin");
+    const canManage = (this.activeProjectId === project.id ? this.data.activeDevSettings?.canManage : undefined)
+      ?? (admin || project.myRole === "admin");
+    return canManage && !project.archivedAt && !project.deletedAt;
+  }
+
+  private readonly statusManagerFor: import("./status-editor.js").StatusManagerFor = project => {
+    if (!this.canManageStatuses(project)) return;
+    const user = this.activeUserId;
+    const workspace = this.activeWorkspaceId;
+    return async (mode, name = "") => {
+      const route = this.guard.capture("routeNavigation", "authority");
+      const current = () => this.host.isConnected && this.guard.isCurrent(route) &&
+        user === this.activeUserId && workspace === this.activeWorkspaceId &&
+        this.projects.find(item => item.id === project.id);
+      // Replacing a selected status increments the task version. Finish any
+      // pending autosave first, without discarding an independent comment draft.
+      const pane = this.taskPane;
+      const { openStatusEditor } = await import("./status-editor.js");
+      if (!current() || this.statusEditor?.open || pane !== this.taskPane) return;
+      if (pane && !await pane.flushEdits()) return;
+      const latest = current();
+      if (!latest || this.statusEditor?.open || pane !== this.taskPane || !this.canManageStatuses(latest)) return;
+      const dialog = openStatusEditor(latest, this.host.i18n, mode, name, (result, before) => {
+        const target = current();
+        if (!target) return;
+        const { deletedStatusId, fallbackStatusId } = result;
+        const statuses = reconcileStatuses(before, target.statuses, result.statuses);
+        this.projects = this.projects.map(p => p.id !== project.id ? p : {
+          ...p, statuses, statusFieldId: statuses[0]?.fieldId ?? null,
+        });
+        if (this.activeProjectId === project.id) {
+          if (deletedStatusId) {
+            this.tabs.viewTabsLoadedFor = null;
+            const tokens = this.taskFilters.status.split(",");
+            if (tokens.includes(deletedStatusId)) {
+              const next = tokens.map(id => id === deletedStatusId ? fallbackStatusId ?? "none" : id);
+              this.taskFilters = { ...this.taskFilters, status: [...new Set(next)].join(",") };
+              this.syncUrlState();
+            }
+          }
+          void this.loadProjectData(project.id);
+        }
+        if (this.paneHost.taskPane) void this.paneHost.taskPane.syncFromServer();
+        return statuses;
+      });
+      this.statusEditor = dialog;
+      dialog.addEventListener("close", () => {
+        if (this.statusEditor === dialog) this.statusEditor = undefined;
+      }, { once: true });
+    };
+  };
+
   private async loadProjectData(projectId: ProjectId): Promise<void> {
     await this.data.loadProjectData(projectId);
   }
@@ -2144,6 +2205,7 @@ export class ShellWorkspaceRuntime {
     const keepFilters = options?.keepFilters ?? false;
     const preserveView = options?.preserveView ?? false;
     const customViewTabId = options?.customViewTabId ?? null;
+    this.statusEditor?.close();
     this.cancelPendingProjectMutations();
     this.guard.invalidateProject();
     this.projectHeader.reset();

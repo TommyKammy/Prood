@@ -29,6 +29,7 @@ import { TaskPaneOverlay } from "./task-pane-overlay.js";
 import { resolveWorkspaceTodayIso } from "./task-view-model.js";
 
 export interface TaskPaneHostDeps {
+  statusManagerFor?: import("../status-editor.js").StatusManagerFor;
   host: ProodShellElement;
   guard: WorkspaceGenerationGuard;
   completionFeedback: CompletionFeedback;
@@ -177,6 +178,7 @@ export class TaskPaneHost {
       project,
       projects: d.getProjects(),
       getProjects: () => d.getProjects(),
+      statusManagerFor: d.statusManagerFor,
       onMembershipChanged: (id) => {
         if (d.getActiveProjectId() === id) void d.loadProjectData(id);
       },

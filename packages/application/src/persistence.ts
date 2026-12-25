@@ -31,6 +31,7 @@ import type {
   CustomFieldId,
   CustomFieldOptionDefinition,
   CustomFieldOptionId,
+  CustomFieldOptionColor,
   CustomFieldType,
   CycleId,
   EmailContentPolicy,
@@ -262,6 +263,8 @@ export interface ProjectMembershipRecord {
 }
 
 export interface ProjectStatusRecord {
+  color?: CustomFieldOptionColor;
+  fieldVersion?: number;
   fieldId?: CustomFieldId;
   optionId?: CustomFieldOptionId;
   id: StatusId;
@@ -1002,6 +1005,7 @@ export interface UpsertProjectMembershipInput {
 }
 
 export interface CreateProjectStatusInput {
+  color?: CustomFieldOptionColor;
   id: StatusId;
   workspaceId: WorkspaceId;
   projectId: ProjectId;
@@ -1063,6 +1067,8 @@ export interface UpdateTaskInput {
 }
 
 export interface UpdateProjectStatusInput {
+  color?: CustomFieldOptionColor;
+  orderedIds?: StatusId[];
   name?: string;
   position?: number;
   updatedAt: string;

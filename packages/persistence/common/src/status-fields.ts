@@ -54,7 +54,8 @@ export async function pinLegacyBoardLayouts(db: DbExecutor, projectId: string, f
 
 // Run under the project write lock or the migration's database locks. Legacy
 // IDs remain stable foreign keys for integrations, rules and historical URLs.
-export async function syncStatusDefinition(db: DbExecutor, projectId: string, now: string, driver: DbDriverKind) {
+export async function syncStatusDefinition(db: DbExecutor, projectId: string, now: string, driver: DbDriverKind,
+  tint?: { id: string; color?: CustomFieldOptionColor }) {
   const stages = await db.selectFrom("project_statuses").selectAll().where("project_id", "=", projectId)
     .orderBy("position").orderBy("id").execute();
   const error = issue(stages);
@@ -76,7 +77,9 @@ export async function syncStatusDefinition(db: DbExecutor, projectId: string, no
   const fieldId = current?.id ?? ids.next("cfd");
   const options = stages.map((s, position) => ({
     id: s.option_id ?? ids.next("cfo"), label: s.name, position,
-    color: previous.find(o => o.id === s.option_id)?.color ?? colors[s.category] ?? "slate", archived: false,
+    color: (tint?.id === s.id ? tint.color : undefined) ??
+      previous.find(o => o.id === s.option_id)?.color ?? colors[s.category] ?? "slate",
+    archived: false,
   }));
   const options_json = JSON.stringify(options);
   if (current) {

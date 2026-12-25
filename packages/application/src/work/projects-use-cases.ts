@@ -1821,6 +1821,7 @@ export function createProjectUseCases(runtime: WorkRuntime) {
             projectId: cloned.id,
             name: st.name,
             category: st.category,
+            color: st.color,
             position: st.position,
             createdAt: nowIso,
           });

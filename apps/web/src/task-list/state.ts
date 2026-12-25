@@ -23,6 +23,7 @@ import type { I18nInstance, MessageKey } from "../i18n/messages.js";
 import { canWriteProject } from "../project-permissions.js";
 
 export interface TaskListViewOptions {
+  manageStatuses?: import("../status-editor.js").StatusManager;
   feedback?: import("../completion-feedback.js").CompletionFeedback;
   projectHeader?: HTMLElement | null;
   project: ProjectDto;

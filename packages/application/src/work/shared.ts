@@ -168,6 +168,8 @@ export function toStatusDto(record: ProjectStatusRecord): ProjectStatusDto {
   return {
     id: record.id,
     projectId: record.projectId,
+    ...(record.color ? { color: record.color } : {}),
+    ...(record.fieldVersion !== undefined ? { fieldVersion: record.fieldVersion } : {}),
     ...(record.fieldId && record.optionId ? { fieldId: record.fieldId, optionId: record.optionId } : {}),
     name: record.name,
     category: record.category,
@@ -213,6 +215,9 @@ export function toProjectDto(
   devSettings: DevProjectSettingsDto | null = null,
   myRole?: ProjectRole,
 ): ProjectDto {
+  // Project creation and cloning insert choices sequentially. The last
+  // revision applies to the entire field, including the first choice.
+  const fieldVersion = statuses.reduce((version, s) => Math.max(version, s.fieldVersion ?? 0), 0);
   return {
     id: project.id,
     workspaceId: project.workspaceId,
@@ -233,7 +238,7 @@ export function toProjectDto(
     deletedAt: project.deletedAt,
     version: project.version,
     statusFieldId: statuses[0]?.fieldId ?? null,
-    statuses: statuses.map(toStatusDto),
+    statuses: statuses.map(s => toStatusDto(fieldVersion ? { ...s, fieldVersion } : s)),
     devSettings,
     ...(myRole ? { myRole } : {}),
     createdAt: project.createdAt,

@@ -9655,6 +9655,38 @@ button.prood-portfolios-kpi strong { color: var(--prood-accent); text-decoration
   overscroll-behavior: contain;
 }
 .prood-cf-dialog::backdrop { background: var(--prood-overlay); }
+.prood-status-options { display: grid; grid-template-columns: minmax(0,1fr); gap: .3rem; }
+.prood-status-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) repeat(4, auto);
+  align-items: center;
+  gap: .3rem;
+}
+.prood-status-option {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  min-width: 0;
+  padding: .45rem .25rem;
+  font: inherit;
+  background: transparent;
+  border: none;
+  border-radius: var(--prood-radius-sm);
+  cursor: pointer;
+}
+.prood-status-option:hover { background: var(--prood-surface-subtle); }
+.prood-status-option small { flex: none; }
+.prood-status-row [data-status-delete] {
+  color: var(--prood-danger);
+}
+[data-status-editor] .prood-cf-body { overflow-wrap: anywhere; }
+.prood-quick-picker [data-status-action] { display: block; width: 100%; text-align: start; }
+@media (max-width: 520px) {
+  .prood-status-option { flex-direction: column; align-items: flex-start; gap: .1rem; }
+  .prood-status-option .prood-cf-tag { max-width: 100%; }
+  .prood-status-row { gap: .15rem; }
+  .prood-status-row button { padding-inline: .35rem; }
+}
 .prood-cf-heading, .prood-cf-actions, .prood-cf-choice, .prood-cf-size {
   display: flex;
   align-items: center;
@@ -12032,6 +12064,7 @@ button.prood-file-thumb:hover {
 }
 .prood-task-pane :is(.prood-quick-states, .prood-quick-picker) button:disabled,
 .prood-quick-avatar:disabled, .prood-quick-calendar:disabled { cursor: default; }
+.prood-board-column-head [data-choice-color]::before, .prood-board-subgroup-title[data-choice-color]::before,
 .prood-quick-states button::before, .prood-quick-results [data-choice-color]::before {
   content: "";
   display: inline-block;

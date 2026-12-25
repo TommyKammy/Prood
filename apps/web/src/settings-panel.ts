@@ -55,6 +55,7 @@ export interface SettingsPanelOptions {
   isInstanceAdmin?: boolean;
   onRefreshSession?: () => void;
   onReloadWorkspace?: () => void;
+  manageStatuses?: import("./status-editor.js").StatusManager;
   workspaceSettings: WorkspaceSettingsDto | null;
   project: ProjectDto | null;
   devSettings: ProjectDevSettingsResponse | null;
@@ -158,6 +159,7 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
         i18n: opts.i18n,
         onRefreshSession: opts.onRefreshSession,
         onReloadWorkspace: opts.onReloadWorkspace,
+        manageStatuses: opts.manageStatuses,
       })
     : null;
   const createAiSection = opts.workspaceId

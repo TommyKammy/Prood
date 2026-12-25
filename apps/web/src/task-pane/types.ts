@@ -45,6 +45,7 @@ export interface TaskVisit {
 }
 
 export interface TaskPaneOptions {
+  statusManagerFor?: import("../status-editor.js").StatusManagerFor;
   visit?: TaskVisit;
   onBack?: () => void;
   onOpenRelated?: (taskId: TaskPublicId) => void;

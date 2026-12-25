@@ -329,6 +329,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       attrs: { "data-task-title-input": true },
     });
     const statusSelect = singleSelect(stages, opts.draftStatusId ?? null, {
+      addStatus: opts.manageStatuses && { label: t("cf.addOption"), open: () => opts.manageStatuses!("add") },
       id: "prood-new-task-status", unset: null, attrs: { "data-task-status-select": true },
     });
     const kindSelect = el(
@@ -1143,6 +1144,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     if (canWrite && state.editingStatusTaskId === task.id) {
       const sel = singleSelect(stages, task.statusId, {
         cls: "prood-select prood-select-compact", unset: t("taskPane.statusNone"), emptyValue: "none",
+        addStatus: opts.manageStatuses && { label: t("cf.addOption"), open: () => opts.manageStatuses!("add") },
         attrs: { "data-inline-status-select": task.id, "aria-label": t("list.editStatus") },
         on: {
           change: () => {
