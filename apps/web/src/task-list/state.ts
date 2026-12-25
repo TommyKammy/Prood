@@ -177,6 +177,7 @@ export interface ListViewLocalState {
   csvNotice: string;
   csvError: string;
   rerenderLatest: ((focusSelector?: string) => void) | null;
+  openLatestTitle?: (id: TaskPublicId, origin: TaskListViewOptions) => void;
   pendingOpenTimer: ReturnType<typeof setTimeout> | null;
   lastTitleClick: { taskId: TaskPublicId; at: number } | null;
 }
@@ -239,6 +240,7 @@ export function resetTaskListState(): void {
       activeListState.pendingOpenTimer = null;
     }
     activeListState.lastTitleClick = null;
+    activeListState.openLatestTitle = undefined;
     activeListState.rerenderLatest = null;
   }
   listGenerationCounter += 1;

@@ -14,7 +14,7 @@ import { createI18n } from "@prood/web/i18n";
 import { jaMessages } from "../../apps/web/src/i18n/ja.js";
 import { deferRender } from "../../apps/web/src/render-session.js";
 import { renderBoardView, resetBoardViewState } from "../../apps/web/src/task-board.js";
-import { renderTaskListView } from "../../apps/web/src/task-list.js";
+import { renderTaskListView, type TaskListViewOptions } from "../../apps/web/src/task-list.js";
 import { moveToEditor } from "../../apps/web/src/task-list/keyboard.js";
 import { resetTaskListState } from "../../apps/web/src/task-list/state.js";
 
@@ -130,6 +130,72 @@ afterEach(() => {
 });
 
 describe("Phase 26.5 Batch 2: UX-190b task pane, UX-190c list click, UX-190f board menus", () => {
+  function mountList(overrides: Partial<TaskListViewOptions> = {}) {
+    const onSelectTask = vi.fn();
+    const list = renderTaskListView({
+      project: makeProject(), tasks: [makeTask(TSK_1, "First task")], sections: [makeSection()],
+      i18n: createI18n({ locale: "ja", catalogs: { ja: jaMessages } }),
+      draftTitle: "", draftStatusId: "", creating: false, createError: "", createNotice: "",
+      loadError: "", highlightedTaskId: null, onDraftChange: () => {}, onSubmitCreate: () => {},
+      fieldViewKey: "list", onSelectTask, ...overrides,
+    });
+    document.body.replaceChildren(list);
+    const click = () => list.querySelector("[data-inline-edit-title]")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    return { list, click, onSelectTask };
+  }
+
+  it("keeps a title press intact and opens the current row exactly once after a refresh", () => {
+    vi.useFakeTimers();
+    try {
+      installHappyDom();
+      const first = mountList();
+      const viewport = first.list.querySelector<HTMLElement>("[data-list-scroll]")!;
+      const title = first.list.querySelector("[data-inline-edit-title]")!;
+      title.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true, button: 0, isPrimary: true }));
+      const refresh = vi.fn(() => mountList());
+      expect(deferRender(viewport, "shell", refresh)).toBe(true);
+      window.dispatchEvent(new window.PointerEvent("pointerup"));
+      first.click();
+      vi.advanceTimersByTime(50);
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(title.isConnected).toBe(false);
+      const latest = mountList({ tasks: [makeTask(TSK_1, "Updated title")] });
+      vi.advanceTimersByTime(250);
+      expect(first.onSelectTask).not.toHaveBeenCalled();
+      expect(latest.onSelectTask).toHaveBeenCalledTimes(1);
+      expect(latest.onSelectTask).toHaveBeenCalledWith(TSK_1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not replay a delayed click after removal, view or selection changes, or a second click", () => {
+    vi.useFakeTimers();
+    try {
+      installHappyDom();
+      for (const change of [{ tasks: [] }, { fieldViewKey: "other" }, { selectedTaskId: TSK_SUB },
+        { project: { ...makeProject(), myRole: "viewer" as const } }]) {
+        const first = mountList();
+        first.click();
+        const latest = mountList(change);
+        vi.advanceTimersByTime(600);
+        expect(first.onSelectTask).not.toHaveBeenCalled();
+        expect(latest.onSelectTask).not.toHaveBeenCalled();
+      }
+      const first = mountList();
+      first.click();
+      const latest = mountList();
+      latest.click();
+      vi.advanceTimersByTime(250);
+      expect(latest.list.querySelector("[data-inline-title-input]")).not.toBeNull();
+      expect(first.onSelectTask).not.toHaveBeenCalled();
+      expect(latest.onSelectTask).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("opens task detail on single-click of list title and edits inline on dblclick, F2, or menu", () => {
     vi.useFakeTimers();
     try {
