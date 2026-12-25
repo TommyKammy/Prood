@@ -102,9 +102,10 @@ test("Phase 30 PR-A: Project Files tab, Image/PDF preview under strict CSP, Esca
       (res) => res.url().includes("preview=inline") && res.status() === 200,
     );
     await filesView.locator("[data-file-preview]").first().click();
-    const pdfResp = await pdfRespPromise;
-    expect(pdfResp.headers()["content-disposition"]).toMatch(/^inline;/);
-    expect(pdfResp.headers()["content-security-policy"]).toBe("default-src 'none'; frame-ancestors 'self'");
+    // Chrome's PDF viewer can expose a reduced CSP through response.headers().
+    const pdfHeaders = await (await pdfRespPromise).allHeaders();
+    expect(pdfHeaders["content-disposition"]).toMatch(/^inline;/);
+    expect(pdfHeaders["content-security-policy"]).toBe("default-src 'none'; frame-ancestors 'self'");
     const pdfDialog = page.locator("[data-attachment-preview-dialog]");
     await expect(pdfDialog).toBeVisible();
     const pdfSrc = await pdfDialog.locator("[data-preview-pdf]").getAttribute("src");

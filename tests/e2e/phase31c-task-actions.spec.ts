@@ -387,16 +387,20 @@ test("a late approvals response does not swallow a click on a blocking task", as
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   try {
-    await page.route("**/api/v1/tasks/*/approvals", async route => {
+    // A workspace resync can supersede the first load. Hold every approval
+    // request until pointer-down, then restore real responses before navigation.
+    const approvals = "**/api/v1/tasks/*/approvals";
+    await page.route(approvals, async route => {
       await gate;
       await route.fulfill({ status: 503, json: { code: "INTERNAL", messageKey: "error.generic" } });
-    }, { times: 1 });
+    });
     const { pane, title, before } = await setup(page, server);
     const warning = pane.locator("[data-quick-blocked]");
     await warning.hover();
     await page.mouse.down();
     release();
     await expect(pane.locator("[data-task-pane-approvals-error]")).toBeAttached();
+    await page.unroute(approvals);
     await page.mouse.up();
     await expect(title).toHaveValue(before.title);
   } finally { release(); await server.close(); }
