@@ -979,6 +979,8 @@ test("Timeline & Calendar: lazy load, critical path, SVG deps, drag & IME-safe k
       .locator(`.prood-calendar-span-bar[data-calendar-task='${taskA.id}'][data-calendar-span-start='${d0}']`)
       .dragTo(page1.locator(`[data-calendar-day='${dAShiftedStart}']`), {
         sourcePosition: { x: 10, y: 10 },
+        // Drop in the day header because a multi-day bar can cover the cell center.
+        targetPosition: { x: 42, y: 12 },
       });
     await expect(
       page1.locator(`.prood-calendar-span-bar[data-calendar-task='${taskA.id}'][data-calendar-span-start='${d0}']`),
