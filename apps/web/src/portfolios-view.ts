@@ -352,7 +352,8 @@ export class PortfoliosViewController {
       const page:PortfolioSurface<typeof route> = {...common,route};
       this.surface = page;
       void import("./investment-view.js").then(m=>{
-        if (!signal.aborted) m.mountInvestments(host,selected,this.userId,this.projects,this.i18n,undefined,this.onDelivery,page);
+        if (!signal.aborted) m.mountInvestments(host,selected,this.userId,this.projects,this.i18n,undefined,this.onDelivery,page,
+          quarter=>{ if (!signal.aborted) this.openPage(outlookRoute(selected.id,quarter)); });
       }).catch(failed);
     } else {
       const page:PortfolioSurface<typeof route> = {...common,route};

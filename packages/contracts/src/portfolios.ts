@@ -26,7 +26,22 @@ export interface InvestmentSnapshot {
   results: import("@prood/domain").InvestmentResults;
 }
 
+export interface InvestmentReview {
+  revision: number;
+  stage: import("./investment-workflow.js").InvestmentStage;
+  // Details describe only the snapshot returned alongside this review.
+  decision?: {
+    by: string | null;
+    at: string;
+    reason: string;
+    pendingWith?: string;
+    adopted?: string;
+    changedItems?: number;
+  };
+}
+
 export interface InvestmentResponse {
+  review?: InvestmentReview;
   contractVersion: typeof CONTRACT_VERSION;
   editable: boolean;
   latest: number;

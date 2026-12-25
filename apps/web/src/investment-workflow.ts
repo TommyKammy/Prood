@@ -129,8 +129,10 @@ export function workflowPanel(url: string, snapshot: InvestmentSnapshot, user: U
     const proposal = fresh ? snapshot : data.proposal!;
     const { plan } = proposal;
     if (!flow?.adopted) tab = "proposal";
+    // A closed review belongs to the submitted version, not its successor.
+    const stage = flow?.revision===proposal.revision ? flow.stage : "draft";
     const title = row(strong(t("wf.proposal") + " · v" + proposal.revision),
-      badge(t(flow ? `wf.${flow.stage}` : "wf.draft"),flow?.adopted ? "inv-green" : flow?.stage === "returned" ? "inv-amber" : "inv-blue"),
+      badge(t(`wf.${stage}`),stage==="approved" ? "inv-green" : stage==="returned" ? "inv-amber" : "inv-blue"),
       flow?.adopted ? strong(plan.scenarios.find(s=>s.id === flow.adopted)!.name) : null,
       btn("open",t("inv.compare") + " ↗",()=>open(proposal.revision)));
     root.replaceChildren(title);
@@ -218,11 +220,13 @@ export function workflowPanel(url: string, snapshot: InvestmentSnapshot, user: U
     const reviewPanel = el("div",{cls:"wf-review"},detail);
     root.append(row(strong(t("wf.limit") + " · " + money(plan.budget))),cards,reviewPanel);
     if (flow) {
-      const actors = row(note("v" + flow.revision),note(t("wf.applicant") + " · " + name(flow.applicant)), "→",
+      const actors = row(note("v" + flow.revision),stage==="draft" && badge(t(`wf.${flow.stage}`)),
+        note(t("wf.applicant") + " · " + name(flow.applicant)), "→",
         note(t("wf.reviewer") + " · " + name(flow.reviewer)), "→",
         note(t("wf.approver") + " · " + name(flow.approver)));
       root.insertBefore(actors,reviewPanel);
-      const latest = flow.history.at(-1);
+      const latest = flow.history.slice().reverse().find(event=>event.revision===flow.revision &&
+        (flow.stage!=="approved" || event.action==="approve"));
       if (latest?.reason) root.insertBefore(note(name(latest.by) + " · " + latest.reason),reviewPanel);
       const reviewing = flow.stage === "review" && user === flow.reviewer;
       const deciding = flow.stage === "decision" && user === flow.approver;

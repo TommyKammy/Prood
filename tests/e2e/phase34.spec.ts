@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import type { InvestmentSummary, MeResponse, PortfolioResponse } from "@prood/contracts";
+import type { InvestmentResponse, InvestmentSummary, MeResponse, PortfolioResponse } from "@prood/contracts";
 import { newInvestmentPlan } from "@prood/domain";
 import {
   ADMIN_EMAIL, ADMIN_PASSWORD, api, bootstrapAdmin, createProject, createTask, createWorkspace, inviteUser, startE2EServer,
@@ -115,6 +115,10 @@ test("only authorized summary data is shown and missing forecasts never count as
     expect((await read(reviewer)).data.plan).toMatchObject({stage:"draft",scenario:"B",cost:null,projects:[]});
     await put(endpoint+"/workflow",owner,{revision:1,version:0,action:"submit",...actors});
     expect((await read(owner)).data.plan?.stage).toBe("review");
+    const comparison = async (revision="")=>
+      (await api<InvestmentResponse>(server.baseURL,endpoint+revision,{jar:owner})).data;
+    expect((await comparison()).review).toMatchObject({stage:"review",revision:1,
+      decision:{pendingWith:expect.any(String)}});
     await put(endpoint+"/workflow",reviewer,{revision:1,version:1,action:"review"});
     await put(endpoint+"/workflow",approver,{revision:1,version:2,action:"approve",scenario:"2",reason:"Approved"});
     const forecast = (item:string,version:number,value:number)=>put(endpoint+"/workflow",owner,{
@@ -148,6 +152,11 @@ test("only authorized summary data is shown and missing forecasts never count as
     await forecast("second",4,2300);
     await put(endpoint,owner,{revision:1,plan:{...plan,budget:1,readers:[actors.approver]}});
     expect((await read(reviewer)).status).toBe(404);
+    expect((await api(server.baseURL,endpoint+"?revision=1",{jar:reviewer})).status).toBe(404);
+    expect((await comparison()).review).toEqual({stage:"approved",revision:1});
+    expect((await comparison("?revision=1")).review?.decision).toMatchObject({
+      reason:"Approved",adopted:"2",changedItems:2,
+    });
     expect((await read(owner)).data.plan).toMatchObject({stage:"approved",cost:2000,forecast:2300,
       missingForecast:0,budget:5000,revision:1,latest:2});
     await page.reload();
@@ -164,6 +173,9 @@ test("only authorized summary data is shown and missing forecasts never count as
     await rows.last().click();
     await page.click("[data-item-action=compare]");
     await expect(page.locator("[data-comparison-item=second]")).toHaveCount(3);
+    await expect(page.locator(".inv-adopted")).toHaveAttribute("data-card","2");
+    await expect(page.locator(".inv-decision")).toContainText("Approved");
+    await expect(page.locator("[data-inv=delivery-outlook]")).toBeVisible();
     await expect(page.locator("[data-inv=history]")).toHaveValue("1");
     await page.goBack();
     await expect(pane).toContainText("Sensitive second");
@@ -505,4 +517,173 @@ test("a multi-portfolio outlook keeps the source and restores focus after an in-
     await expect(page.locator(".pf-slips button")).toContainText("Operations");
     await expect(page.locator(".pf-slips button")).toContainText(quarter);
   } finally { release(); await server.close(); }
+});
+
+test("five comparisons keep the baseline pinned and restore only a private, versioned draft",async ({page})=>{
+  const server = await startE2EServer();
+  try {
+    const {url,owner,endpoint,quarter,project} = await setup(page,server);
+    const user = (await api<MeResponse>(server.baseURL,"/api/v1/me",{jar:owner})).data.user.id;
+    let id = 0;
+    const plan = newInvestmentPlan(user,()=>String(++id));
+    for (const key of ["4","5","6"]) plan.scenarios.push({id:key,name:"Option "+key,selected:["extra"]});
+    plan.visible.push("4","5");
+    plan.baseline = "3";
+    plan.recommended = "2";
+    plan.budget = 100;
+    plan.items.push({id:"core",name:"Core",fixed:true,projectId:project.id,cost:150,days:[],benefit:"",proposer:""},
+      {id:"extra",name:"Unpriced",fixed:false,projectId:null,cost:null,days:[],benefit:"",proposer:""});
+    const save = async (revision:number,rationale:string)=>expect((await api(server.baseURL,endpoint,
+      {method:"PUT",jar:owner,json:{revision,plan:{...plan,rationale}}})).status).toBe(200);
+    const read = async ()=>(await api<InvestmentResponse>(server.baseURL,endpoint,{jar:owner})).data;
+    await save(0,"Shared");
+    await page.setViewportSize({width:1440,height:900});
+    await page.goto(url+"&pfView=investment&pfQuarter="+quarter);
+    const grid = page.locator(".inv-cards");
+    await expect(grid.locator("[data-card]")).toHaveCount(5);
+    await expect.poll(()=>grid.evaluate(n=>n.scrollWidth<=n.clientWidth)).toBe(true);
+    await page.setViewportSize({width:390,height:844});
+    const positions = ()=>grid.evaluate(n=>[".inv-criteria",".inv-baseline","[data-card='5']"].map(selector=>{
+      const rect = n.querySelector(selector)!.getBoundingClientRect();
+      return [Math.round(rect.left),Math.round(rect.right)];
+    }));
+    const before = await positions();
+    await grid.evaluate(n=>{n.scrollLeft=n.scrollWidth;});
+    const after = await positions();
+    expect(after.slice(0,2)).toEqual(before.slice(0,2));
+    expect(after[1]![0]).toBe(before[0]![1]);
+    expect(after[2]![1]).toBeLessThanOrEqual(390);
+    expect(before[2]![1]).toBeGreaterThan(390);
+    await expect(grid.locator("[data-card='5'] .inv-estimate")).toContainText("Unpriced");
+    const pick = page.locator("[data-inv=pick-3-extra]");
+    await pick.check();
+    const rename = page.locator("[data-inv=scenario-3]");
+    await rename.fill("Renamed");
+    await rename.blur();
+    await expect(pick).toHaveAccessibleName("Renamed · Unpriced",{timeout:2000});
+    const reason = page.locator("[data-inv=reason]");
+    await reason.fill("Local rationale");
+    await page.reload();
+    await expect(reason).toHaveValue("Local rationale");
+    await expect(pick).toBeChecked();
+    await expect(page.locator("[data-inv=discard-draft]")).toBeVisible();
+    expect((await read()).latest).toBe(1);
+    await page.click("[data-inv=save]");
+    await expect(page.locator("[data-inv=history]")).toHaveValue("2");
+    expect((await read()).snapshot?.plan.scenarios[5]).toEqual(plan.scenarios[5]);
+    await reason.fill("Conflicting draft");
+    await save(2,"Other editor");
+    await page.reload();
+    await expect(reason).toHaveValue("Conflicting draft");
+    await expect(page.locator("[data-inv=save]")).toBeDisabled();
+    expect((await read()).latest).toBe(3);
+    page.once("dialog",dialog=>void dialog.accept());
+    await page.click("[data-inv=reload]");
+    await expect(reason).toHaveValue("Other editor");
+    await page.reload();
+    await expect(reason).toHaveValue("Other editor");
+  } finally { await server.close(); }
+});
+
+test("scenario movement follows the visible columns and leaves a pinned baseline in place",async ({page})=>{
+  const server = await startE2EServer();
+  try {
+    const {url} = await setup(page,server);
+    await page.setViewportSize({width:1440,height:900});
+    await page.goto(url);
+    await page.click("[data-pf-investment]");
+    await page.click("[data-inv=add]");
+    await page.click("[data-inv=add]");
+    const cards = page.locator("[data-card]");
+    const order = ()=>cards.evaluateAll(nodes=>nodes.sort((a,b)=>a.getBoundingClientRect().x-b.getBoundingClientRect().x)
+      .map(node=>node.querySelector("input")!.value).join(""));
+    const command = (name:string,action:string)=>
+      page.locator('[data-card][aria-label="'+name+'"] [data-inv^="'+action+'-"]');
+    await cards.nth(2).locator("[data-inv^=base-]").click();
+    await expect.poll(order).toBe("CABDE");
+    await command("B","right").click();
+    await expect.poll(order,{timeout:2000}).toBe("CADBE");
+    await expect(command("C","right")).toBeDisabled();
+    await expect(command("A","left")).toBeDisabled();
+    await page.click("[data-inv=save]");
+    await expect(page.locator("[data-inv=history]")).toHaveValue("1");
+    await page.reload();
+    await expect.poll(order).toBe("CADBE");
+    await page.locator("[data-inv^=show-]").last().click();
+    await expect.poll(order).toBe("ADCB");
+    await expect(command("C","right")).toBeEnabled();
+    await page.setViewportSize({width:390,height:844});
+    await expect(command("C","right")).toBeDisabled();
+    await expect.poll(order).toBe("CADB");
+  } finally { await server.close(); }
+});
+
+test("a live comparison conflict keeps a way to reload and rechecks access to the draft base",async ({page})=>{
+  const server = await startE2EServer();
+  try {
+    const {url,quarter,endpoint,owner} = await setup(page,server);
+    await page.goto(url+"&pfView=investment&pfQuarter="+quarter);
+    await page.click("[data-inv=add]");
+    await page.click("[data-inv=add]");
+    const reason = page.locator("[data-inv=reason]");
+    await reason.fill("Original version");
+    await page.click("[data-inv=save]");
+    await expect(page.locator("[data-inv=history]")).toHaveValue("1");
+    await reason.fill("Private edit");
+    const plan = (await api<InvestmentResponse>(server.baseURL,endpoint,{jar:owner})).data.snapshot!.plan;
+    expect((await api(server.baseURL,endpoint,{method:"PUT",jar:owner,json:{
+      revision:1,plan:{...plan,rationale:"New shared version"},
+    }})).status).toBe(200);
+    const refresh = ()=>page.evaluate(()=>window.dispatchEvent(new Event("focus")));
+    await refresh();
+    const reload = page.locator("[data-inv=reload]");
+    await expect(reload).toBeVisible();
+    await page.click("[data-inv=add]");
+    await expect(reload).toBeVisible({timeout:2000});
+    await expect(page.locator("[data-inv=save]")).toBeDisabled();
+    await expect(reason).toHaveValue("Private edit");
+    await page.route("**"+endpoint+"?revision=1",route=>route.fulfill({status:404,json:{}}));
+    await refresh();
+    await expect(page.locator("[data-inv=reason]")).not.toHaveValue("Private edit",{timeout:3000});
+    await expect(page.locator("[data-inv=reason]")).toHaveValue("New shared version");
+    await page.reload();
+    await expect(reason).toHaveValue("New shared version");
+  } finally { await server.close(); }
+});
+
+test("a withdrawn proposal stays on its own version when the next comparison opens for review",async ({page})=>{
+  const server = await startE2EServer();
+  try {
+    const {owner,ws,endpoint,url,quarter} = await setup(page,server);
+    const me = async (jar:typeof owner)=>(await api<MeResponse>(server.baseURL,"/api/v1/me",{jar})).data.user.id;
+    const reviewer = await me(await inviteUser(server,owner,ws.id,"reader@example.com","member"));
+    const approver = await me(await inviteUser(server,owner,ws.id,"decider@example.com","member"));
+    let id = 0;
+    const plan = newInvestmentPlan(await me(owner),()=>String(++id));
+    plan.readers = [reviewer,approver];
+    plan.recommended = "2";
+    plan.rationale = "First recommendation";
+    const put = async (path:string,json:unknown)=>
+      expect((await api(server.baseURL,path,{jar:owner,method:"PUT",json})).status).toBe(200);
+    await put(endpoint,{revision:0,plan});
+    await put(endpoint+"/workflow",{revision:1,version:0,action:"submit",reviewer,approver});
+    await put(endpoint+"/workflow",{revision:1,version:1,action:"withdraw",reason:"Plan changed"});
+    await put(endpoint,{revision:1,plan:{...plan,rationale:"New recommendation"}});
+    await page.goto(url+"&pfView=investment&pfQuarter="+quarter);
+    await expect(page.locator("[data-inv=fixed-version]")).toContainText("v1");
+    await expect(page.locator(".inv-decision")).toHaveCount(0);
+    await page.click("[data-inv=workflow]");
+    const title = page.locator(".wf-panel > .inv-row").first();
+    await expect(title).toContainText("v2");
+    await expect(title).toContainText("Draft",{timeout:3000});
+    await expect(title).not.toContainText("Withdrawn");
+    await page.click("[data-inv=compare]");
+    await page.click("[data-inv=fixed-version]");
+    await expect(page.locator("[data-inv=history]")).toHaveValue("1");
+    await expect(page.locator(".inv-decision")).toContainText("Plan changed");
+    await expect(page.locator(".inv-version-info")).toContainText("Withdrawn");
+    await page.click("[data-inv=review-record]");
+    await expect(title).toContainText("v1");
+    await expect(title).toContainText("Withdrawn");
+  } finally { await server.close(); }
 });

@@ -1,10 +1,12 @@
 import type { InvestmentResponse, InvestmentSnapshot, PortfolioDto, ProjectDto, WorkspaceMemberDto } from "@prood/contracts";
 import {
-  carryInvestment, investmentBudget, compareInvestments, emptyMonths, newInvestmentPlan, toggleComparison,
+  carryInvestment, compareInvestments, emptyMonths, newInvestmentPlan, toggleComparison,
   type InvestmentItem, type InvestmentMonths, type InvestmentPlan, type InvestmentScenario,
   type ProjectId, type UserId,
 } from "@prood/domain";
 import { currentQuarter, sections as tabs, type PortfolioSurface, type PlanRoute } from "./portfolio-route.js";
+import { investmentDraft, type Checkpoint } from "./investment-draft.js";
+import { comparisonTable, showReview } from "./investment-comparison.js";
 import { workflowPanel } from "./investment-workflow.js";
 import { apiRequest } from "./api.js";
 import { listWorkspaceMembers } from "./admin-api.js";
@@ -37,7 +39,8 @@ export function investments(p: PortfolioDto, user: UserId, projects: readonly Pr
 
 export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserId, projects:readonly ProjectDto[],
   i18n:I18nInstance, entry?: {quarter:string;revision:number;itemId?:string},
-  onDelivery?: (project:ProjectId,create:boolean)=>void, page?:PortfolioSurface<PlanRoute>) {
+  onDelivery?: (project:ProjectId,create:boolean)=>void, page?:PortfolioSurface<PlanRoute>,
+  openOutlook?:(quarter:string)=>void) {
   let focusItem = entry?.itemId;
   let comparisonItem = page?.route.item;
   const { t } = i18n;
@@ -45,12 +48,16 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
   let quarter = currentQuarter();
   let plan: InvestmentPlan;
   let members: WorkspaceMemberDto[] = [];
+  let review:InvestmentResponse["review"];
   let snapshot: InvestmentSnapshot | null = null;
   let previous: InvestmentItem[] | undefined;
   let latest = 0;
   let tab: Tab = "compare";
   let editable = false;
   let dirty = false;
+  let restored = false;
+  let stale = false;
+  const checkpoint = () => investmentDraft(user,p.workspaceId,p.id,quarter);
   let saving = false;
   let seq = 0;
   let grantSeq = 0;
@@ -92,7 +99,24 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
     (n / 10000).toLocaleString("ja-JP", { maximumFractionDigits: 4 }) + "万円" : "¥" + n.toLocaleString("en-US");
   const month = (index: number) => new Intl.DateTimeFormat(ja ? "ja" : "en", { month: "short" })
     .format(new Date(2024, (Number(quarter.slice(-1)) - 1) * 3 + index, 1));
-  const change = () => { dirty = true; status.textContent = t("inv.dirty"); };
+  function refreshDecision() {
+    if (tab!=="compare") return;
+    showReview(content,{revision:snapshot?.revision ?? 0,review,pinned:!!pinnedVersion,dirty,
+      open:version=>navigate(quarter,version),workflow:()=>switchTab("workflow"),
+      outlook:openOutlook && !p.archivedAt ? ()=>openOutlook(quarter) : undefined},i18n);
+  }
+  function conflict() {
+    if (stale) return;
+    stale = true;
+    status.textContent = "";
+    renderFooter();
+  }
+  const change = () => {
+    const first = !dirty;
+    dirty = true;
+    if (first) refreshDecision();
+    if (!stale) status.textContent = t("inv.dirty");
+  };
   const update = () => { change(); render(); };
 
   // Keep invalid numbers visible until corrected, even when an action redraws the form.
@@ -147,7 +171,7 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
     const period = row(prev, el("strong", { text: quarter }), next);
     period.setAttribute("aria-label", t("inv.period"));
     const actions = row(period);
-    if (loaded && latest) {
+    if (loaded && latest && snapshot) {
       const versions = Array.from({length: latest}, (_,i) => [String(latest-i),
         "v" + (latest-i) + (i === 0 ? " · " + t("inv.latest") : "")]);
       const history = select("history", String(snapshot!.revision), versions, val => {
@@ -157,7 +181,7 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
       history.setAttribute("aria-label", t("inv.history"));
       actions.append(row(hint(t("inv.history")), history));
       if (page && pinnedVersion===latest && !editable) {
-        actions.append(button("latest",t("inv.latest"),()=>navigate(quarter),saving));
+        actions.append(button("latest",t("compare.openLatest"),()=>navigate(quarter),saving));
       }
     }
     actions.append(close);
@@ -170,26 +194,55 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
     if (!active() || saving) return;
     // Invalidate a response that was authorized before this refresh.
     if (loading) return load(quarter,pinnedVersion,tab);
-    if (!current) return;
+    if (!current && !editable) return;
+    const generation = seq;
     const request = ++grantSeq;
+    const valid = () => active() && generation===seq && request===grantSeq && current===snapshot && !saving;
     void workflow?.refresh();
     const response = await apiRequest<InvestmentResponse>(endpoint(quarter) +
       (pinnedVersion ? "?revision=" + pinnedVersion : ""));
-    if (!active() || request!==grantSeq || current !== snapshot || saving) return;
+    if (!valid()) return;
     if (!response.ok) {
       if ([401,403,404].includes(response.status)) denied();
     } else if (editable && !response.data.editable) {
       useResponse(response.data);
-    } else if (pinnedVersion && response.data.latest !== latest) {
-      // A pinned version can be the latest on first load. Only refresh the selector.
-      latest = response.data.latest;
-      header(true);
     } else if (!pinnedVersion && !dirty && !workflow?.changed() && response.data.latest > latest) {
       useResponse(response.data);
+    } else {
+      if (dirty && response.data.latest > (current?.revision ?? 0)) {
+        conflict();
+        // The latest plan may no longer reference the same projects as the
+        // draft base. Its grants alone cannot authorize the older content.
+        if (current) {
+          const base = await apiRequest<InvestmentResponse>(endpoint(quarter)+"?revision="+current.revision);
+          if (!valid()) return;
+          if (!base.ok) {
+            if ([401,403,404].includes(base.status)) return load(quarter,undefined,tab);
+            return;
+          }
+          if (base.data.latest!==response.data.latest) return revalidate();
+        }
+      }
+      if ((pinnedVersion || dirty) && response.data.latest!==latest) {
+        latest = response.data.latest;
+        header(true);
+      }
+      // Preserve keyboard focus on the review and outlook links on routine refreshes.
+      if (JSON.stringify(review)!==JSON.stringify(response.data.review)) {
+        review = response.data.review;
+        refreshDecision();
+      }
     }
   }
   window.addEventListener("prood:portfolios-refresh", revalidate, { signal: lifetime.signal });
   window.addEventListener("focus", revalidate, { signal: lifetime.signal });
+  // Only a real page unload checkpoints the plan. An accepted in-app
+  // discard must not resurrect the draft when the quarter is reopened.
+  if (page) window.addEventListener("pagehide", event => {
+    if (!event.persisted && active() && editable && dirty && !pinnedVersion) {
+      checkpoint().save(plan,snapshot?.revision ?? 0);
+    }
+  }, {signal:lifetime.signal});
   window.addEventListener("beforeunload", e => {
     if ((dirty || workflow?.changed()) && active()) e.preventDefault();
   }, { signal: lifetime.signal });
@@ -199,6 +252,7 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
   }
 
   function denied() {
+    grantSeq++;
     loading = dirty = editable = false;
     previous = undefined;
     snapshot = null;
@@ -229,13 +283,41 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
     footer.replaceChildren();
     const res = await apiRequest<InvestmentResponse>(endpoint(q) + (version ? "?revision=" + version : ""));
     if (!active() || request !== seq) return;
-    if (!res.ok) return denied();
+    if (!res.ok) {
+      if (page && !version && [401,403,404].includes(res.status)) checkpoint().clear();
+      return denied();
+    }
     if (!members.length || res.data.editable) {
       const people = await listWorkspaceMembers(p.workspaceId);
       if (!active() || request !== seq) return;
       if (people.ok) members = people.data.members.filter(m => !m.disabledAt && m.role !== "viewer");
     }
-    useResponse(res.data);
+    const data = res.data;
+    let baseSnapshot = data.snapshot;
+    let draft = page && !version && data.editable ? checkpoint().read() : undefined;
+    if (draft && draft.revision !== data.latest) {
+      // A draft is always based on its original version, never silently
+      // rebased on the last writer's plan. Verify access to both versions.
+      if (draft.revision === 0) baseSnapshot = null;
+      else {
+        const base = await apiRequest<InvestmentResponse>(endpoint(q)+"?revision="+draft.revision);
+        if (!active() || request !== seq) return;
+        if (!base.ok) {
+          if (![401,403,404].includes(base.status)) return denied();
+          checkpoint().clear();
+          return load(q,version,tab);
+        }
+        if (base.data.latest!==data.latest) return load(q,version,tab);
+        baseSnapshot = base.data.snapshot;
+      }
+    }
+    if (draft) {
+      const allowed = new Set([...projects.map(project=>project.id),
+        ...(baseSnapshot?.plan.items.map(item=>item.projectId) ?? [])]);
+      if (draft.plan.items.some(item=>item.projectId && !allowed.has(item.projectId))) draft = undefined;
+    }
+    if (page && !version) checkpoint().clear();
+    useResponse(draft ? {...data,snapshot:baseSnapshot} : data,draft);
     content.scrollTop = 0;
     if (comparisonItem && tab==="compare") {
       const match = content.querySelector<HTMLElement>("[data-comparison-item]");
@@ -245,19 +327,21 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
       } else status.textContent = t("outlook.unavailable");
     }
   }
-  function useResponse(data: InvestmentResponse) {
+  function useResponse(data: InvestmentResponse,draft?:Checkpoint) {
     loading = false;
     latest = data.latest;
     snapshot = data.snapshot;
-    plan = snapshot?.plan ?? newInvestmentPlan(user, uid);
+    review = data.review;
+    plan = draft?.plan ?? (snapshot ? structuredClone(snapshot.plan) : newInvestmentPlan(user, uid));
     editable = data.editable;
-    dirty = false;
-    status.textContent = "";
+    dirty = restored = !!draft;
+    status.textContent = draft ? t("compare.restore") : "";
+    stale = !!draft && draft.revision!==latest;
     render();
   }
 
   async function save() {
-    if (!editable || saving) return;
+    if (!editable || saving || stale) return;
     if (!validInputs()) return;
     const seen = new Set<string>();
     for (const item of plan.items) {
@@ -273,11 +357,12 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
       }
       seen.add(identity);
     }
+    grantSeq++;
     saving = true;
     header(true);
     content.inert = footer.inert = true;
     status.textContent = t("auth.loading");
-    const result = await apiRequest<InvestmentResponse>(endpoint(quarter), "PUT", { revision: latest, plan });
+    const result = await apiRequest<InvestmentResponse>(endpoint(quarter), "PUT", { revision: snapshot?.revision ?? 0, plan });
     saving = false;
     if (!active()) return;
     content.inert = footer.inert = false;
@@ -288,9 +373,8 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
       denied();
     } else {
       header(true);
-      status.textContent = t(result.status === 409 ? "planning.conflict" :
-        result.status === 400 ? "inv.invalid" : "planning.failed");
-      if (result.status === 409) status.append(button("reload", t("inv.reload"), () => navigate(quarter)));
+      if (result.status === 409) conflict();
+      else status.textContent = t(result.status === 400 ? "inv.invalid" : "planning.failed");
     }
   }
 
@@ -306,14 +390,17 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
     if (tab === next) return;
     if (workflow ? !workflow.discard() : !validInputs()) return;
     if (workflow) status.textContent = "";
+    const leavingWorkflow = !!workflow;
     tab = next;
     syncRoute();
     render();
+    if (leavingWorkflow) void revalidate();
     content.scrollTop = 0;
   }
   function render() {
     const focus = (document.activeElement as HTMLElement | null)?.dataset.inv;
-    const x = content.querySelector(".inv-cards")?.scrollLeft ?? 0;
+    const viewport = content.querySelector(".inv-cards");
+    const position = viewport && {left:viewport.scrollLeft,top:viewport.scrollTop};
     const y = content.scrollTop;
     header(true);
     const nav = row(...tabs.map(key => {
@@ -322,11 +409,9 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
       return control;
     }));
     nav.classList.add("inv-nav");
-    const info = snapshot ? "v" + snapshot.revision + " · " + snapshot.authorName + " · " +
-      new Date(snapshot.savedAt).toLocaleString(ja ? "ja-JP" : "en-US") : t("inv.new");
     workflow = tab === "workflow" && snapshot && !dirty ?
       workflowPanel(endpoint(quarter) + "/workflow",snapshot,user,members,i18n,money,month,uid,
-        version=>navigate(quarter,version === latest ? undefined : version), locked=>{
+        version=>navigate(quarter,version), locked=>{
           saving = content.inert = footer.inert = locked;
           header(true);
         },status,focusItem,onDelivery && ((id,create)=>{
@@ -338,12 +423,25 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
     focusItem = undefined;
     content.replaceChildren(nav, tab === "workflow" ? workflow?.root ?? hint(t("wf.first")) : tab === "compare" ? comparison() : tab === "ledger" ? ledger() :
       tab === "resources" ? resources() : settings());
-    footer.replaceChildren(el("div", {}, hint(info), status), workflow ? "" : editable ?
-      button("save", t("inv.save"), () => void save()) : tag(t("inv.readonly")));
+    refreshDecision();
+    renderFooter();
+    syncMoves();
     content.scrollTop = y;
     const grid = content.querySelector(".inv-cards");
-    if (grid) grid.scrollLeft = x;
+    if (grid && position) grid.scrollTo(position);
     if (focus) dialog.querySelector<HTMLElement>('[data-inv="' + focus + '"]')?.focus({ preventScroll: true });
+  }
+
+  function renderFooter() {
+    const info = snapshot ? "v" + snapshot.revision + " · " + snapshot.authorName + " · " +
+      new Date(snapshot.savedAt).toLocaleString(ja ? "ja-JP" : "en-US") : t("inv.new");
+    // A validation message or an action hint must never replace conflict recovery.
+    footer.replaceChildren(el("div", {}, hint(info), status,stale && row(hint(t("compare.older")),
+      button("reload",t("compare.openLatest"),()=>navigate(quarter)))));
+    if (!workflow) {
+      if (restored && !stale) footer.append(button("discard-draft",t("compare.discard"),()=>navigate(quarter)));
+      footer.append(editable ? button("save",t("inv.save"),()=>void save(),stale) : tag(t("inv.readonly")));
+    }
   }
 
   function check(key: string, value: boolean, write: (v: boolean) => void, locked = false) {
@@ -475,6 +573,28 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
     else content.querySelector<HTMLElement>('[data-card="' + id + '"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 
+  // Pinning is responsive and does not change the saved order. Swap only
+  // movable neighbours, skipping the original slot of a pinned baseline.
+  function movable() {
+    const base = content.querySelector(".inv-baseline");
+    return base && getComputedStyle(base).position==="sticky" ?
+      plan.visible.filter(id=>id!==plan.baseline) : plan.visible;
+  }
+  function syncMoves() {
+    if (!editable || tab!=="compare") return;
+    const order = movable();
+    for (const column of content.querySelectorAll<HTMLElement>("[data-card]")) {
+      const index = order.indexOf(column.dataset.card!);
+      column.querySelector<HTMLButtonElement>('[data-inv^="left-"]')!.disabled = index<=0;
+      column.querySelector<HTMLButtonElement>('[data-inv^="right-"]')!.disabled = index<0 || index===order.length-1;
+    }
+  }
+  if (typeof ResizeObserver!=="undefined") {
+    const resize = new ResizeObserver(syncMoves);
+    resize.observe(content);
+    lifetime.signal.addEventListener("abort",()=>resize.disconnect(),{once:true});
+  }
+
   function comparison() {
     const choices = row(...plan.scenarios.map(s => {
       const shown = plan.visible.includes(s.id);
@@ -488,86 +608,67 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
       attrs: { "data-inv": "reason", maxlength: 4000, rows: 2 } });
     reason.oninput = () => { plan.rationale = reason.value; change(); };
     const results = snapshot && !dirty ? snapshot.results : compareInvestments(plan);
-    const base = plan.scenarios.find(s => s.id === plan.baseline)!;
-    const cards = el("div", { cls: "inv-cards" });
-    cards.style.setProperty("--count", String(results.length));
-    results.forEach((result,index) => {
-      const s = plan.scenarios.find(s => s.id === result.id)!;
-      const isBase = s === base;
-      const rec = s.id === plan.recommended;
-      const budget = investmentBudget(plan,result.included);
-      const limited = !!budget.excess || result.months.some(m => (m.balance ?? 0) < 0);
-      const unknown = result.remaining === null || !plan.roles.length || !plan.items.length ||
-        result.months.some(m => m.capacity === null || m.missing > 0);
-      const move = (step: number) => {
-        plan.visible.splice(index,1);
-        plan.visible.splice(index+step,0,s.id);
-        update();
-      };
-      const name = input("scenario-" + s.id,s.name,v => s.name = v);
-      name.setAttribute("aria-label", t("inv.scenario") + " " + (index+1));
-      name.onchange = () => {
-        const choice = content.querySelector('[data-inv="show-' + s.id + '"]');
-        if (choice) choice.textContent = "✓ " + s.name;
-        if (isBase) for (const label of content.querySelectorAll(".inv-base-name")) label.textContent = s.name;
-      };
-      const remaining = result.remaining;
-      const card = el("article", { cls: "inv-card" + (rec ? " inv-rec" : ""), attrs: { "data-card": s.id } },
-        row(name, rec && tag(t("inv.rec"),"inv-blue"), isBase && tag(t("inv.base"))),
-        row(limited && tag(t("inv.adjust"),"inv-red"), unknown && tag(t("inv.unknown"),"inv-amber"),
-          !limited && !unknown && tag(t("inv.ready"),"inv-green")),
-        ...plan.items.map(item => el("label", { cls: "inv-check",attrs:item.id===comparisonItem ?
-          {"data-comparison-item":item.id,tabindex:-1,"aria-label":t("outlook.selected")+" · "+item.name} : {} },
-          check("pick-" + s.id + "-" + item.id,result.included.includes(item.id),selected => {
-            s.selected = selected ? [...s.selected,item.id] : s.selected.filter(id => id !== item.id);
-          },item.fixed),
-          el("span", {}, el("strong", { text: item.name }), item.fixed && " · " + t("inv.fixed"),
-            "　" + money(item.cost), item.benefit && hint(item.benefit)))),
-        el("div", { cls: "inv-cost" }, hint(t("inv.total")), el("strong", { text: !plan.items.length ? "—" : result.cost === null ? t("wf.minimum") + " " + money(budget.known) : money(result.cost) }),
-          !!budget.missing.length && hint(t("wf.missing") + " " + budget.missing.length + " · " + budget.missing.join(", ")),
-          !plan.items.length ? hint(t("wf.missing")) : isBase ? hint(t("inv.base")) : el("small", {}, !ja && t("inv.vs") + " ", el("span", { cls: "inv-base-name", text: base.name }),
-            ja && t("inv.vs"), " ", (result.delta ?? 0) > 0 && "+", money(result.delta)),
-          !!plan.items.length && el("b", { cls: budget.excess ? "inv-red" : "",
-            text: budget.excess ? t("inv.over") + " " + (budget.missing.length ? t("wf.minimum") + " " : "") + money(budget.excess) :
-              plan.budget === null ? t("wf.unsetBudget") : remaining === null ? t("wf.estimatePending") : t("inv.balance") + " " + money(remaining) })),
-        ...plan.roles.map((role,i) => el("div", {}, el("strong", { text: role.name }), " · " + t("inv.days"),
-          el("div", { cls: "inv-months" }, ...result.months.slice(i*3,i*3+3).map(m => {
-            const short = m.balance !== null && m.balance < 0;
-            return el("div", { cls: short ? "inv-red" : m.missing || !m.balance ? "inv-amber" : "inv-green" },
-              month(m.month), el("b", { text: m.demand + (m.missing ? "+?" : "") + " / " + (m.capacity ?? "—") }),
-              short ? t("inv.short") + " " + Math.abs(m.balance!) : m.balance === null || m.missing ? "" :
-                m.balance === 0 ? t("inv.zero") : t("inv.free") + " " + m.balance,
-              (m.missing > 0 || m.capacity === null) && el("div", { text: t("inv.unknown") }));
-          })))),
-        ...(["include","skip"] as const).map(key => {
-          const set = key === "include" ? result.included : result.deferred;
-          return el("div", { cls: "inv-outcome" }, el("strong", { text: t(`inv.${key}`) }), !set.length && " —",
-            ...plan.items.filter(i => set.includes(i.id)).map(i => hint(i.name + (i.benefit ? " · " + i.benefit : ""))));
-        }),
-        editable && row(button("base-" + s.id,t("inv.useBase"),() => { plan.baseline = s.id; update(); },isBase),
-          button("rec-" + s.id,t(rec ? "inv.unpick" : "inv.pick"),() => { plan.recommended = rec ? null : s.id; update(); }),
-          button("copy-" + s.id,t("inv.copy"),() => add(s),plan.scenarios.length >= 40)),
-        editable && row(button("left-" + s.id,t("inv.left"),() => move(-1),index === 0),
-          button("right-" + s.id,t("inv.right"),() => move(1),index === results.length-1),
-          button("delete-" + s.id,t("inv.delete"),() => {
-            if (!window.confirm(t("inv.confirm"))) return;
-            if (plan.visible.length === 2) {
-              const replacement = plan.scenarios.find(x => !plan.visible.includes(x.id))!;
-              toggleComparison(plan,replacement.id);
-            }
-            toggleComparison(plan,s.id);
-            plan.scenarios = plan.scenarios.filter(x => x !== s);
-            update();
-          }, plan.scenarios.length <= 2)));
-      cards.append(card);
+    const cards = comparisonTable({
+      plan,results,i18n,money,month,editable,highlight:comparisonItem,
+      rename:(scenario,index)=>{
+        const name = input("scenario-"+scenario.id,scenario.name,value=>scenario.name=value);
+        name.setAttribute("aria-label",t("inv.scenario")+" "+(index+1));
+        name.onchange = ()=>{
+          const choice = content.querySelector('[data-inv="show-'+scenario.id+'"]');
+          if (choice) choice.textContent = "✓ "+scenario.name;
+          name.closest("article")?.setAttribute("aria-label",scenario.name);
+          if (scenario.id===plan.baseline) {
+            for (const label of content.querySelectorAll(".inv-base-name")) label.textContent = scenario.name;
+          }
+        };
+        return name;
+      },
+      pick:(scenario,id,included,fixed)=>check("pick-"+scenario.id+"-"+id,included,selected=>{
+        scenario.selected = selected ? [...scenario.selected,id] : scenario.selected.filter(key=>key!==id);
+      },fixed),
+      commands:(s,index)=>{
+        const isBase = s.id===plan.baseline, rec = s.id===plan.recommended;
+        const move = (step:number)=>{
+          const order = movable();
+          const from = order.indexOf(s.id);
+          const neighbour = order[from+step];
+          if (from<0 || !neighbour) return;
+          const target = plan.visible.indexOf(neighbour);
+          plan.visible[index] = neighbour;
+          plan.visible[target] = s.id;
+          update();
+          content.querySelector('[data-card="'+s.id+'"] .inv-commands')
+            ?.scrollIntoView({block:"nearest",inline:"nearest"});
+        };
+        return el("div",{cls:"inv-stack"},
+          row(button("base-"+s.id,t("inv.useBase"),()=>{plan.baseline=s.id;update();},isBase),
+            button("rec-"+s.id,t(rec ? "inv.unpick" : "inv.pick"),()=>{plan.recommended=rec ? null : s.id;update();}),
+            button("copy-"+s.id,t("inv.copy"),()=>add(s),plan.scenarios.length>=40)),
+          row(button("left-"+s.id,t("inv.left"),()=>move(-1),index===0),
+            button("right-"+s.id,t("inv.right"),()=>move(1),index===results.length-1),
+            button("delete-"+s.id,t("inv.delete"),()=>{
+              if (!window.confirm(t("inv.confirm"))) return;
+              if (plan.visible.length===2) {
+                const replacement = plan.scenarios.find(x=>!plan.visible.includes(x.id))!;
+                toggleComparison(plan,replacement.id);
+              }
+              toggleComparison(plan,s.id);
+              plan.scenarios = plan.scenarios.filter(x=>x!==s);
+              update();
+            },plan.scenarios.length<=2)));
+      },
     });
-    return el("div", { cls: "inv-stack" }, row(
-      el("strong", { text: t("inv.period") + "　" + month(0) + " – " + month(2) }),
-      button("open-budget",t("inv.budget") + "　" + money(plan.budget), () => switchTab("settings")),
-      hint(t("inv.select"))), row(choices, hint(plan.visible.length + " / " + plan.scenarios.length),
-        editable && button("add",t("inv.add"),() => add(),plan.scenarios.length >= 40)),
-      !plan.items.length && row(hint(t("inv.empty")), button("start",t("inv.ledger") + " →", () => switchTab("ledger"))),
-      !plan.roles.length && !!plan.items.length && hint(t("inv.noRole")), cards, field(t("inv.reason"),reason), hint(t("inv.help")));
+    return el("div",{cls:"inv-stack inv-compare"},
+      el("div",{cls:"inv-row inv-overview"},
+        el("strong",{text:t("inv.period")+"　"+month(0)+" – "+month(2)}),
+        button("open-budget",t("wf.limit")+"　"+money(plan.budget),()=>switchTab("settings")),
+        el("div",{cls:"inv-row inv-version-info"})),
+      editable && row(choices,hint(plan.visible.length+" / "+plan.scenarios.length),
+        button("add",t("inv.add"),()=>add(),plan.scenarios.length>=40),hint(t("inv.select"))),
+      !plan.items.length && row(hint(t("inv.empty")),button("start",t("inv.ledger")+" →",()=>switchTab("ledger"))),
+      !plan.roles.length && !!plan.items.length && hint(t("inv.noRole")),
+      el("small",{cls:"inv-pin-help",text:t("compare.pinHelp")}),cards,
+      el("div",{cls:"inv-record"}),field(t("inv.reason"),reason),editable && hint(t("inv.help")));
   }
   void load(entry?.quarter ?? page?.route.quarter ?? quarter,entry?.revision ?? page?.route.version,page?.route.section);
 }
