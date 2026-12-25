@@ -529,6 +529,8 @@ test("an explicit revision stays pinned when a new latest plan is saved",async (
 
 test("a late portfolio restoration does not relabel an open editor",async ({page})=>{
   const server = await startE2EServer();
+  let finishRollup!:()=>void;
+  const rollup = new Promise<void>(resolve=>{finishRollup=resolve;});
   let release!:()=>void;
   const wait = new Promise<void>(resolve=>{release=resolve;});
   try {
@@ -536,11 +538,20 @@ test("a late portfolio restoration does not relabel an open editor",async ({page
     const path = endpoint.split("/investments/")[0]!;
     expect((await api(server.baseURL,path,{method:"PATCH",jar:owner,
       json:{expectedVersion:first.version,archived:true}})).status).toBe(200);
+    // Reproduce a late overview redraw after the archive was already expanded.
+    await page.route("**/portfolios/*/rollup*",async route=>{await rollup; await route.continue();});
     await page.goto(url.replace(first.id,second.id));
-    await page.click("[data-pf-archives] summary");
+    const summary = page.locator("[data-pf-archives] summary");
+    const restore = page.locator('[data-pf-restore="'+first.id+'"]');
+    await summary.click();
+    await expect(restore).toBeVisible();
+    finishRollup();
+    await expect(page.getByTestId("portfolio-rollup-table")).toBeVisible();
+    await expect(restore).toBeVisible();
+    await expect(summary).toBeFocused();
     await page.route("**"+path,async route=>{await wait; await route.continue();});
     const restoring = page.waitForRequest("**"+path);
-    await page.click("[data-pf-restore]");
+    await restore.click();
     await restoring;
     await page.click("[data-pf-investment]");
     await page.click("[data-inv=settings]");
@@ -554,7 +565,7 @@ test("a late portfolio restoration does not relabel an open editor",async ({page
     await page.click("[data-inv=save]");
     expect((await save).url()).toContain("/portfolios/"+second.id+"/");
     await expect(page.locator("[data-inv=history]")).toHaveValue("1");
-  } finally { release(); await server.close(); }
+  } finally { finishRollup(); release(); await server.close(); }
 });
 
 test("outlook scope choices follow list changes without applying pending filters",async ({page})=>{

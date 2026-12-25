@@ -1037,8 +1037,10 @@ export class PortfoliosViewController {
   private archiveList() {
     const { t } = this.i18n;
     if (!this.archived.length || isViewerRole(this.workspaceRole)) return null;
-    return el("details",{cls:"wf-archive",attrs:{"data-pf-archives":true}},
-      el("summary",{text:t("wf.archives") + " · " + this.archived.length}),
+    // A late list or rollup redraw must preserve disclosure state and keyboard focus.
+    const open = this.element.querySelector<HTMLDetailsElement>("[data-pf-archives]")?.open;
+    return el("details",{cls:"wf-archive",attrs:{"data-pf-archives":true,open}},
+      el("summary",{attrs:{"data-pf-archives-toggle":true},text:t("wf.archives") + " · " + this.archived.length}),
       ...this.archived.map(p=>el("div",{cls:"inv-row"},el("strong",{text:p.name}),
         el("button",{cls:"prood-btn-secondary",text:t("wf.historyOpen"),attrs:{"data-pf-history":p.id},
           on:{click:()=>void import("./investment-view.js").then(m=>{
