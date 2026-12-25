@@ -560,6 +560,70 @@ describe("Phase 30 PR-B: domain validators & project-messages-view", () => {
     view.destroy();
   });
 
+  it.each([
+    { status: 201, submitAgain: false },
+    { status: 201, submitAgain: true },
+    { status: 503, submitAgain: true },
+  ])("ignores a stale POST after A → B → A (status $status, second POST $submitAgain)", async ({ status, submitAgain }) => {
+    const posts: Array<(response: Response) => void> = [];
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "POST" && String(input).endsWith("/messages")) {
+        return new Promise<Response>(resolve => posts.push(resolve));
+      }
+      return Promise.resolve(Response.json(String(input).includes("/members")
+        ? { members: [] } : { contractVersion: 1, items: [], nextCursor: null }));
+    });
+    const project = makeProject();
+    const onMessageUrlChange = vi.fn();
+    const view = renderProjectMessagesView({
+      i18n: createI18n({ locale: "en" }), workspaceId: WS, project, onOpenTask: () => {}, onMessageUrlChange,
+    });
+    document.body.append(view.element);
+    const field = (key: string) => view.element.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+      `[data-messages-composer-${key}]`,
+    )!;
+    const compose = (text: string) => {
+      view.element.querySelector<HTMLButtonElement>("[data-messages-new]")!.click();
+      for (const key of ["title", "body"]) {
+        const input = field(key);
+        input.value = text + " " + key;
+        input.dispatchEvent(new Event("input"));
+      }
+    };
+    const submit = () => view.element.querySelector<HTMLFormElement>("[data-messages-composer]")!
+      .dispatchEvent(new Event("submit", { cancelable: true }));
+
+    compose("First");
+    submit();
+    view.setContext({ workspaceId: WS, project: { ...project, id: "prj_other" as ProjectId } });
+    view.setContext({ workspaceId: WS, project });
+    onMessageUrlChange.mockClear();
+    compose("Second");
+    if (submitAgain) submit();
+    const body = field("body");
+    if (!submitAgain) body.focus();
+    posts[0]!(Response.json(status === 201
+      ? { contractVersion: 1, message: makeMessage() }
+      : { code: "INTERNAL", messageKey: "error.generic" }, { status }));
+    // Let fetch, JSON parsing and the old submission's finally block settle.
+    await new Promise<void>(resolve => setImmediate(resolve));
+
+    expect(view.element.querySelector("[data-messages-error], [data-messages-notice]")).toBeNull();
+    expect(onMessageUrlChange).not.toHaveBeenCalled();
+    expect(field("title").value).toBe("Second title");
+    expect(field("body")).toBe(body);
+    expect(body.value).toBe("Second body");
+    expect(body.disabled).toBe(submitAgain);
+    if (!submitAgain) {
+      expect(document.activeElement).toBe(body);
+      submit();
+    }
+    posts[1]!(Response.json({ contractVersion: 1, message: makeMessage({ id: MSG_2 }) }, { status: 201 }));
+    await vi.waitFor(() => expect(view.getSelectedMessageId()).toBe(MSG_2));
+    expect(view.element.querySelector("[data-messages-composer]")).toBeNull();
+    view.destroy();
+  });
+
   it("Codex P2 #4: disables composer and reply inputs while submission is pending", async () => {
     const i18n = createI18n({ locale: "en" });
     const msg1 = makeMessage({ id: MSG_1, title: "First", body: "Body 1", replyCount: 0 });

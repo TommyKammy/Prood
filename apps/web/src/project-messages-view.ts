@@ -161,6 +161,7 @@ export function renderProjectMessagesView(
   let composerBody = "";
   let composerPreview = false;
   let composerBusy = false;
+  let composerGeneration = 0;
 
   let editingMessage = false;
   let editMsgTitle = "";
@@ -1795,6 +1796,9 @@ export function renderProjectMessagesView(
     }
     const projId = project.id;
     const startSelectedId = selectedId;
+    // Returning to the same project creates a new composer, even for the same project ID.
+    const generation = composerGeneration;
+    const isCurrent = () => !destroyed && generation === composerGeneration;
     composerBusy = true;
     actionError = "";
     noticeText = "";
@@ -1805,7 +1809,7 @@ export function renderProjectMessagesView(
         title: composerTitle.trim(),
         body: composerBody.trim(),
       });
-      if (destroyed || project.id !== projId) return;
+      if (!isCurrent()) return;
       if (!res.ok) {
         actionError = t("messages.actionError");
         renderFeedback();
@@ -1841,8 +1845,10 @@ export function renderProjectMessagesView(
         renderDetail();
       }
     } finally {
-      composerBusy = false;
-      if (!destroyed && project.id === projId) renderComposer();
+      if (isCurrent()) {
+        composerBusy = false;
+        renderComposer();
+      }
     }
   };
 
@@ -2297,6 +2303,7 @@ export function renderProjectMessagesView(
       lastCanWrite = nextCanWrite;
 
       if (projectChanged) {
+        composerGeneration++;
         invalidateListLoads();
         resetSelectionState(null);
         if (debounceTimer) {
