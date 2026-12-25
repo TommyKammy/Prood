@@ -1,0 +1,25 @@
+/*
+ * Monospace is intentionally limited to numbers, identifiers, task keys,
+ * branch names, tokens, and keyboard shortcuts. The Nobita editor's code
+ * blocks and inline code are the explicit exception: source code must remain
+ * monospaced for readability and alignment.
+ */
+.prood-mono,
+.prood-kbd,
+.prood-relative-time,
+.prood-dashboard-list-count,
+.prood-workbench-unread-count {
+  font-variant-numeric: tabular-nums;
+}
+
+.prood-mono {
+  font-family: var(--prood-mono);
+}
+
+.nobita-editor pre,
+.nobita-editor code,
+.nb-code-block,
+.nb-code-block code {
+  font-family: var(--prood-mono);
+  font-variant-numeric: normal;
+}

@@ -1,0 +1,178 @@
+/* Phase 24: Automation visual builder, templates, diff table, and task pane section */
+.prood-automation-templates {
+  margin-block-end: 0.75rem;
+  border: 1px solid var(--prood-border);
+  border-radius: 0.5rem;
+  background: var(--prood-surface);
+  padding: 0.5rem 0.75rem;
+}
+.prood-automation-templates-summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.875rem;
+}
+.prood-automation-template-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  gap: 0.65rem;
+  margin-block-start: 0.65rem;
+}
+.prood-automation-template-card {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  border: 1px solid var(--prood-border);
+  border-radius: 0.5rem;
+  padding: 0.65rem;
+  background: var(--prood-bg);
+}
+.prood-automation-template-card footer {
+  margin-block-start: auto;
+  padding-block-start: 0.25rem;
+}
+.prood-automation-template-title {
+  margin: 0;
+  font-size: 0.875rem;
+}
+.prood-automation-template-warn {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--prood-warning);
+}
+.prood-automation-compound-controls {
+  display: inline-flex;
+  gap: 0.25rem;
+  align-items: center;
+}
+.prood-automation-flow-card {
+  container-type: inline-size;
+  border: 1px solid var(--prood-border);
+  border-radius: 0.5rem;
+  padding: 0.75rem;
+  background: var(--prood-surface);
+  margin-block-end: 0.75rem;
+}
+.prood-automation-flow-steps {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+.prood-automation-flow-step {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.8125rem;
+}
+.prood-automation-schedule-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin-block-start: 0.5rem;
+  padding: 0.6rem;
+  border: 1px solid var(--prood-border);
+  border-radius: 0.5rem;
+  background: var(--prood-bg);
+}
+.prood-automation-diff-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-block-start: 0.5rem;
+  font-size: 0.8125rem;
+}
+.prood-automation-diff-table th,
+.prood-automation-diff-table td {
+  border-bottom: 1px solid var(--prood-border);
+  padding: 0.35rem 0.4rem;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.prood-automation-conflict-card {
+  border-color: var(--prood-warning-border);
+}
+.prood-automation-diag {
+  margin: 0.2rem 0 0;
+  font-size: 0.75rem;
+  color: var(--prood-muted);
+}
+.prood-automation-inspector {
+  margin-block-start: 0.75rem;
+}
+.prood-automation-inspector summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.8125rem;
+}
+.prood-automation-json {
+  margin: 0.5rem 0 0;
+  padding: 0.5rem;
+  border-radius: 0.375rem;
+  background: var(--prood-bg);
+  border: 1px solid var(--prood-border);
+  font-size: 0.72rem;
+  max-height: 16rem;
+  overflow: auto;
+}
+.prood-task-automation {
+  margin-block-start: 0.75rem;
+  border-top: 1px solid var(--prood-border);
+  padding-block-start: 0.5rem;
+}
+.prood-task-automation summary {
+  cursor: pointer;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  min-block-size: 1.75rem;
+}
+.prood-pane-extras .prood-task-automation {
+  margin-block-start: 0;
+  border-top: 0;
+  padding-block-start: 0;
+}
+.prood-pane-extras .prood-task-automation summary {
+  font-size: 0.78rem;
+  font-weight: 400;
+  min-block-size: 0;
+}
+.prood-task-automation-body {
+  margin-block-start: 0.4rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+.prood-task-automation-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+.prood-task-automation-item {
+  border: 1px solid var(--prood-border);
+  border-radius: 0.375rem;
+  padding: 0.35rem 0.5rem;
+  font-size: 0.75rem;
+}
+.prood-task-automation-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+.prood-task-automation-link {
+  font-size: 0.75rem;
+  align-self: flex-start;
+}
+@media (max-width: 640px) {
+  .prood-automation-template-grid {
+    grid-template-columns: 1fr;
+  }
+  .prood-automation-compound-controls button {
+    min-block-size: 2rem;
+    min-inline-size: 2rem;
+  }
+}

@@ -26,6 +26,7 @@ import {
 } from "@prood/web";
 import { Window } from "happy-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { viewStyles as css } from "./view-styles.js";
 import { getGroupSummary, renderGroupBadges } from "../../apps/web/src/task-pane/extra-groups.js";
 import {
   areTaskCustomFieldsEqual,
@@ -170,7 +171,6 @@ describe("Phase 28 PR-C: UX-209 TaskPane restructure & controller split", () => 
       expect(mod).not.toMatch(/from\s+["']\.\.\/task-pane\.js["']/);
     }
 
-    const css = readFileSync("apps/web/src/styles-views.css", "utf8");
     expect(css).toContain("container-name: task-pane;");
     expect(css).toMatch(/\.prood-pane-properties\[data-task-pane-primary-grid\]\s*\{[^}]*grid-template-columns:\s*repeat\(2,/);
     expect(css).toContain('.prood-pane-description[data-pane-desc-empty="true"]:not(:focus-within) textarea');

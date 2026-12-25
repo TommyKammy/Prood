@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { Window } from "happy-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { viewStyles as viewsCss } from "./view-styles.js";
 import type {
   WorkspaceInvitationDto,
   WorkspaceSearchItemDto,
@@ -43,7 +44,6 @@ afterEach(() => {
 describe("Stage 4.5 PR 30: Concept A Quiet Precision Shell & Tokens", () => {
   it("ships Light & Dark Concept A CSS tokens and dialog overscroll containment", () => {
     const shellCss = readFileSync("apps/web/src/styles.css", "utf8");
-    const viewsCss = readFileSync("apps/web/src/styles-views.css", "utf8");
 
     expect(shellCss).toContain("--prood-accent: #4f46e5;");
     expect(shellCss).toContain("--prood-accent: #818cf8;");

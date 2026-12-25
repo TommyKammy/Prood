@@ -1,0 +1,85 @@
+/* Portfolio review */
+.prood-portfolios-view { container: portfolio / inline-size; }
+.prood-portfolios-detail, .prood-portfolios-rollup-body, .prood-portfolios-list { min-width: 0; }
+.prood-portfolios-rollup-body { display: grid; gap: .75rem; }
+.prood-portfolios-detail-header { align-items: center; }
+.pf-admin, .pf-filters { color: var(--prood-fg-secondary); font-size: .82rem; }
+.pf-admin summary, .pf-filters summary { cursor: pointer; font-weight: 600; padding: .35rem; }
+.pf-admin[open] { width: 100%; }
+.pf-admin .prood-portfolios-detail-actions { margin: .4rem 0; }
+.pf-admin button { cursor: pointer; }
+.pf-controls, .pf-check { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.pf-controls { font-size: .8rem; }
+.pf-check { font-size: .85rem; cursor: pointer; }
+.pf-check input { accent-color: var(--prood-accent); width: 1rem; height: 1rem; }
+.pf-controls .prood-select { width: auto; max-width: 100%; }
+.pf-filters[open] { width: 100%; border-radius: .6rem; background: var(--prood-surface-subtle); padding: .5rem; }
+.pf-filters[open] .pf-controls { margin: .45rem 0; }
+.pf-kpis { grid-template-columns: repeat(5,minmax(0,1fr)); gap: .5rem; }
+.pf-kpis button { color: var(--prood-fg); text-decoration: none; cursor: pointer; font: inherit; text-align: start; }
+.pf-kpis button.prood-portfolios-kpi strong { color: inherit; text-decoration: none; }
+.pf-kpis button.prood-portfolios-kpi--danger strong { color: var(--prood-danger); }
+.pf-kpis [data-pf-toggle] .pf-progress { font-size: 1rem; }
+.pf-kpis button:disabled { cursor: default; }
+.pf-kpis button:enabled:hover { border-color: var(--prood-accent); }
+.pf-progress { font-size: .84rem; font-variant-numeric: tabular-nums; }
+.pf-progress small { margin-left: .35rem; font-size: .74rem; color: var(--prood-muted); }
+.pf-progress progress { appearance: none; border: 0; display: block; width: 100%; max-width: 8rem; height: .45rem; margin-top: .28rem; accent-color: var(--prood-success); }
+.pf-progress progress::-webkit-progress-bar { background: var(--prood-border); border-radius: .25rem; }
+.pf-progress progress::-webkit-progress-value { background: var(--prood-success); border-radius: .25rem; }
+.pf-table { border-collapse: collapse; width: 100%; font-size: .8rem; }
+.pf-table th, .pf-table td { padding: .65rem .5rem; text-align: start; vertical-align: middle; }
+.pf-table th { color: var(--prood-fg-secondary); font-weight: 500; white-space: nowrap; }
+.pf-table td { border-top: 1px solid var(--prood-border); overflow-wrap: anywhere; }
+.pf-table tr:hover { background: var(--prood-surface-subtle); }
+.pf-table td:first-child { min-width: 7rem; max-width: 17rem; }
+.pf-table td:nth-child(2) { min-width: 8rem; }
+.pf-table td:nth-child(3) { min-width: 5rem; }
+.pf-link, .pf-number { border: none; background: transparent; color: var(--prood-accent); text-align: start; padding: .2rem 0; font-size: .78rem; cursor: pointer; }
+.pf-number { color: var(--prood-fg); min-width: 1.2rem; text-align: center; font-size: .84rem; }
+.pf-table .pf-link, .pf-table .pf-meta, .pf-diff { display: block; }
+.pf-table small { font-size: .76rem; margin-block: .2rem; color: var(--prood-muted); }
+.pf-table .pf-diff { color: var(--prood-warning); }
+.pf-table .pf-rank { display: inline-block; background: var(--prood-surface-subtle); padding: 0 .3rem; border-radius: .3rem; }
+.pf-table [data-pf-action="profile"] { display: inline; margin-left: .2rem; color: var(--prood-fg-secondary); }
+.pf-table [data-pf-metric="overdue"]:enabled { color: var(--prood-danger); }
+.pf-number:disabled { color: var(--prood-muted); cursor: default; }
+.pf-number:enabled:hover, .pf-link:hover { text-decoration: underline; }
+.pf-drawer { box-sizing: border-box; margin: 0 0 0 auto; width: min(26rem,100vw); max-width: 100%; height: 100dvh; max-height: 100dvh; padding: 0 1rem; border: 0; border-left: 1px solid var(--prood-border); color: var(--prood-fg); background: var(--prood-surface); }
+.pf-drawer::backdrop { background: var(--prood-overlay); }
+.pf-drawer header { display: flex; position: sticky; top: 0; padding: .8rem 0; align-items: center; justify-content: space-between; background: var(--prood-surface); }
+.pf-drawer h2 { margin: 0; font-size: 1.1rem; }
+.pf-task { display: grid; gap: .4rem; cursor: pointer; width: 100%; border: none; border-top: 1px solid var(--prood-border); font: inherit; padding: 1rem .5rem; background: transparent; text-align: start; color: inherit; overflow-wrap: anywhere; }
+.pf-task:hover { background: var(--prood-surface-subtle); }
+.pf-task small { color: var(--prood-muted); }
+.pf-sources p { font-size: .85rem; overflow-wrap: anywhere; }
+@container portfolio (max-width: 1060px) {
+  .prood-portfolios-layout { grid-template-columns: minmax(0,1fr); gap: .5rem; }
+  .prood-portfolios-list { flex-direction: row; overflow: auto; padding: .25rem; }
+  .prood-portfolios-list-item { flex: none; width: auto; max-width: 85%; }
+}
+@container portfolio (max-width: 740px) {
+  .prood-portfolios-header, .prood-portfolios-tab-content { gap: .45rem; }
+  .prood-portfolios-header-top { gap: .35rem; }
+  .prood-portfolios-header h1 { font-size: 1rem; }
+  .prood-portfolios-tabs { gap: .3rem; }
+  .prood-portfolios-tab { padding: .35rem .55rem; font-size: .82rem; }
+  .prood-portfolios-detail { padding: .5rem; gap: .45rem; }
+  .prood-portfolios-detail-title { font-size: 1rem; }
+  .prood-portfolios-detail-header, .prood-portfolios-detail-toolbar { gap: .25rem; }
+  .prood-portfolios-detail-toolbar { font-size: .74rem; }
+  .prood-portfolios-rollup-body > .pf-controls { gap: .25rem; }
+  .prood-portfolios-rollup-body > .pf-controls .pf-link { font-size: .74rem; }
+  .pf-kpis { grid-template-columns: repeat(3,minmax(0,1fr)); gap: .3rem; }
+  .pf-kpis .prood-portfolios-kpi { padding: .35rem .45rem; }
+  .pf-kpis .prood-portfolios-kpi-value { font-size: 1rem; }
+  .pf-kpis [data-pf-toggle] { grid-column: span 2; }
+  .pf-table, .pf-table tbody { display: block; }
+  .pf-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .pf-table tr { display: grid; grid-template-columns: 1fr 1fr; padding: .35rem; border-top: 1px solid var(--prood-border); }
+  .pf-table tr:first-child { border: 0; }
+  .pf-table td { padding: .25rem; border: 0; }
+  .pf-table td[data-label]::before { content: attr(data-label); display: block; color: var(--prood-muted); font-size: .7rem; }
+  .pf-table .pf-number { min-width: 2rem; min-height: 2.35rem; }
+  .pf-table .pf-link, .pf-check, .pf-table .prood-portfolios-project-link { min-height: 2.1rem; }
+}

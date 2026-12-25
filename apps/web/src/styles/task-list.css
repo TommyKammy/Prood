@@ -1,0 +1,847 @@
+/* PR 31: Section-aware List & Board Overhaul + Shortcuts Dialog */
+.prood-list-toolbar,
+.prood-board-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.55rem;
+  margin-block: 0.35rem 0.5rem;
+}
+
+.prood-board-toolbar .prood-toolbar-item {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+.prood-board-toolbar [data-board-group-by],
+.prood-board-toolbar [data-board-subgroup-by] {
+  min-inline-size: 0;
+  max-inline-size: min(18rem, 55vw);
+  text-overflow: ellipsis;
+}
+
+/* The workspace already frames the list. Keep the table's scroll container. */
+.prood-panel.prood-list-panel {
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  gap: .55rem;
+}
+.prood-list-panel > .prood-table-wrap {
+  border: 0;
+  border-radius: 0;
+}
+.prood-list-panel .prood-view-title-row > .prood-badge,
+.prood-list-section-header .prood-section-header-left > .prood-badge {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--prood-muted);
+  font-size: .75rem;
+  font-weight: 400;
+}
+.prood-list-panel .prood-view-title-row > .prood-badge + .prood-badge::before {
+  content: "·";
+  margin-inline-end: .5rem;
+}
+.prood-list-panel .prood-table thead th {
+  background: var(--prood-surface);
+  border-block-start: 1px solid var(--prood-border);
+  white-space: nowrap;
+}
+.prood-list-panel [data-add-section-btn] {
+  border: 0;
+  background: transparent;
+  color: var(--prood-muted);
+  font-size: .875rem;
+  padding-inline: .4rem;
+}
+.prood-list-panel [data-add-section-btn]:hover {
+  color: var(--prood-fg);
+  background: var(--prood-surface-hover);
+}
+
+.prood-list-panel .prood-list-toolbar { position: relative; margin-block: .15rem .25rem; }
+.prood-list-add, .prood-tool-wrap, .prood-list-tool {
+  display: inline-flex;
+  align-items: center;
+}
+.prood-list-add {
+  border: 1px solid var(--prood-border);
+  border-radius: var(--prood-radius-md);
+  box-shadow: 0 1px 2px var(--prood-shadow);
+}
+.prood-list-add .prood-tool-wrap { border-inline-start: 1px solid var(--prood-border); }
+.prood-list-tool {
+  justify-content: center;
+  gap: .32rem;
+  padding: .3rem .45rem;
+  min-height: 30px;
+  background: transparent;
+  color: var(--prood-muted);
+  font: inherit;
+  font-size: .8125rem;
+  border: 0;
+  border-radius: var(--prood-radius-sm);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.prood-list-add .prood-list-tool { color: var(--prood-fg); }
+.prood-list-tool:hover, .prood-list-tool[aria-expanded=true] {
+  color: var(--prood-fg);
+  background: var(--prood-surface-hover);
+}
+.prood-list-tool b {
+  border-radius: 1rem;
+  background: var(--prood-cta-bg);
+  color: var(--prood-cta-fg);
+  padding-inline: .4rem;
+  font-size: .73rem;
+}
+.prood-list-toolbar .prood-columns-popover-wrap { position: static; }
+.prood-list-toolbar .prood-list-popover {
+  display: flex;
+  flex-direction: column;
+  position: absolute;
+  inset: calc(100% + .3rem) 0 auto auto;
+  z-index: 35;
+  gap: .5rem;
+  width: max-content;
+  max-width: 100%;
+  max-height: min(60vh, 32rem);
+  overflow: auto;
+  border: 1px solid var(--prood-border);
+  border-radius: var(--prood-radius-md);
+  background: var(--prood-surface);
+  color: var(--prood-fg);
+  box-shadow: 0 6px 18px var(--prood-shadow);
+  padding: .65rem;
+  font-size: .8125rem;
+}
+.prood-list-panel [hidden] { display: none !important; }
+.prood-list-toolbar [data-list-panel=add] { inset-inline: 0 auto; }
+.prood-list-toolbar [data-list-panel=filter] {
+  width: 21rem;
+  padding: .8rem;
+  gap: .6rem;
+}
+.prood-list-toolbar .prood-task-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 0;
+  background: transparent;
+  border: 0;
+}
+.prood-list-toolbar .prood-quick-filters { gap: .3rem; }
+.prood-list-toolbar .prood-quick-filter-pill { padding: .32rem .55rem; }
+.prood-list-toolbar .prood-filter-chips { margin: 0; }
+.prood-list-toolbar .prood-filter-chip { overflow-wrap: anywhere; text-align: start; }
+.prood-filter-rows:empty { display: none; }
+.prood-filter-choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-top: 1px solid var(--prood-border);
+  padding-top: .35rem;
+}
+.prood-filter-actions, .prood-filter-row {
+  display: flex;
+  align-items: center;
+  gap: .35rem;
+}
+.prood-filter-actions { flex-wrap: wrap; }
+.prood-filter-actions [data-filter-add] { margin-inline-end: auto; color: var(--prood-fg); }
+.prood-filter-actions [data-task-filter-reset] { font-size: .75rem; }
+.prood-filter-row { padding-block: .2rem; }
+.prood-filter-row > :is(.prood-filter-item, .prood-input, .prood-select) { flex: 1; min-width: 0; }
+.prood-filter-row .prood-filter-item select { width: 100%; }
+.prood-filter-row .prood-icon-btn { margin-inline-start: auto; }
+.prood-list-toolbar .prood-toolbar-item { justify-content: space-between; }
+.prood-list-toolbar [data-list-search] { width: min(12rem, 50vw); min-height: 30px; padding-block: .2rem; }
+.prood-task-create-bar [data-create-section] { flex: 0 1 10rem; }
+/* A fixed gutter and a reserved action area keep the name still on hover. */
+.prood-list-panel .prood-table [data-task-row] > :is(td,th) { padding-block: .3rem; }
+.prood-list-panel .prood-table [data-task-row] .prood-list-leading-cell { padding-block: .25rem; }
+.prood-list-panel .prood-table .prood-list-leading-cell {
+  width: 1%;
+  padding-inline: 0;
+  white-space: nowrap;
+}
+.prood-list-panel [data-list-gutter] { cursor: pointer; }
+.prood-list-panel .prood-leading-controls {
+  display: grid;
+  grid-template-columns: 1rem 1.25rem 1.75rem;
+  gap: 0;
+}
+.prood-list-panel .prood-leading-controls .prood-icon-btn {
+  min-inline-size: 0;
+  padding: 0;
+  display: grid;
+  place-items: center;
+}
+.prood-leading-controls [data-subtask-toggle] { grid-column: 2; }
+.prood-leading-controls .prood-complete-btn { grid-column: 3; }
+
+/* Repeated list actions keep their native labelled buttons without per-row SVG trees. */
+.prood-list-panel :is(.prood-list-subtask-add, .prood-list-open)::before {
+  content: "";
+  display: block;
+  width: 14px;
+  height: 14px;
+  margin: auto;
+  background: currentColor;
+  forced-color-adjust: none;
+}
+.prood-list-panel .prood-list-open::before {
+  clip-path: polygon(26% 14%, 86% 14%, 86% 74%, 76% 74%, 76% 31%, 29% 78%, 22% 71%, 69% 24%, 26% 24%);
+}
+.prood-list-panel .prood-list-subtask-add::before {
+  clip-path: polygon(45% 14%, 55% 14%, 55% 45%, 86% 45%, 86% 55%, 55% 55%, 55% 86%, 45% 86%, 45% 55%, 14% 55%, 14% 45%, 45% 45%);
+}
+.prood-list-panel .prood-list-grip { text-align: center; align-content: center; }
+.prood-list-panel [data-task-row]:not([draggable]) .prood-list-grip { cursor: pointer; }
+.prood-list-panel .prood-table .prood-col-title {
+  width: 40%;
+  padding-inline: 0 .375rem;
+}
+.prood-list-panel .prood-table thead .prood-col-title { padding-inline-start: .1875rem; }
+.prood-list-title-line, .prood-list-title-content {
+  display: flex;
+  align-items: center;
+  min-inline-size: 0;
+}
+.prood-list-title-line { contain: inline-size; gap: .25rem; }
+[data-list-row-actions]::before { content: "⋯"; }
+.prood-list-title-line .prood-row-actions { flex: none; margin-inline-start: auto; }
+.prood-list-title-content { flex: 1; flex-wrap: wrap; }
+.prood-list-title-content:not(:has(.prood-badge)) { flex-wrap: nowrap; }
+.prood-list-title-content .prood-task-title {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.prood-list-title-content .prood-task-title:has(input) { flex: 1; }
+.prood-list-title-content .prood-task-title:has(button, input) { overflow: visible; }
+.prood-list-panel [data-inline-edit-title], .prood-list-panel .prood-inline-title-input {
+  display: block;
+  max-inline-size: 100%;
+  min-height: 0;
+  height: 1.65rem;
+  padding: 0 .1875rem;
+  font: inherit;
+  text-align: start;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+  cursor: text;
+}
+.prood-list-panel .prood-inline-title-input {
+  width: 100%;
+  border: 0;
+  box-shadow: inset 0 0 0 1px var(--prood-focus);
+}
+.prood-list-panel [data-inline-edit-title]:focus-visible {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  height: auto;
+  min-height: 1.65rem;
+}
+.prood-list-panel [data-list-col-header="assignee"] { white-space: nowrap; }
+.prood-list-panel [data-inline-edit-assignee] {
+  max-inline-size: 10rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.prood-list-panel [data-inline-edit-assignee]:focus-visible {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.prood-list-panel td.prood-inline-cell { cursor: pointer; }
+.prood-list-panel .prood-inline-cell-inner { vertical-align: middle; }
+.prood-list-panel .prood-list-child-count { flex: none; }
+.prood-list-panel .prood-table [data-task-row].is-selected > :is(th,td) { background: var(--prood-surface-selected); }
+.prood-list-panel .is-selected .prood-list-leading-cell { box-shadow: inset 3px 0 var(--prood-focus); }
+.prood-list-panel .prood-bulk-actions {
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+.prood-list-panel .prood-reparent-menu code { font-size: .75rem; color: var(--prood-muted); padding: .35rem; }
+/* The temporary list comparison reserves room for the pane while retaining table columns. */
+.prood-list-space { display: contents; }
+
+@media (min-width: 1100px) {
+  .prood-task-pane.is-comparing:not(.is-expanded) {
+    inline-size: var(--prood-task-pane-comparison-width);
+    animation: none;
+    transition: none;
+  }
+
+  [data-task-pane-comparison] .prood-list-space {
+    container: list-space / inline-size;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+  }
+
+  [data-task-pane-comparison] .prood-list-space > .prood-content-pane {
+    margin-inline-end: calc(var(--prood-task-pane-comparison-width) + 16px);
+  }
+
+  [data-task-pane-comparison] .prood-list-panel > .prood-table-wrap {
+    container-type: normal;
+  }
+
+  [data-task-pane-comparison] .prood-list-space .prood-view-tab-list {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+
+  [data-task-pane-comparison] .prood-list-space :is(.prood-view-tab-item, [data-add-view-tab]) {
+    flex: none;
+  }
+
+  [data-task-pane-comparison] .prood-list-space .prood-view-tab {
+    padding-inline: .32rem;
+  }
+
+  [data-task-pane-comparison] .prood-list-space .prood-view-tab:focus-visible {
+    outline-offset: -2px;
+  }
+
+  [data-task-pane-comparison] .prood-list-panel > .prood-view-header {
+    flex-wrap: nowrap;
+  }
+
+  [data-task-pane-comparison] .prood-list-panel > .prood-view-header > [data-task-count] {
+    min-inline-size: 0;
+    flex: 0 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+@container list-space (width >= 960px) {
+  [data-task-pane-comparison] .prood-list-panel .prood-table {
+    --list-room: calc(100cqw - var(--prood-task-pane-comparison-width) - 20rem);
+  }
+
+  [data-task-pane-comparison] .prood-table [data-task-assignee] {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+@container list-space (width < 1560px) {
+  [data-task-pane-comparison] .prood-table[data-compactable]
+    :is([data-list-key-column], [data-list-col-header="section"], [data-task-section],
+        [data-list-col-header="startOn"], [data-task-start],
+        [data-list-col-header="progress"], [data-task-progress-cell]) { display: none; }
+
+  [data-task-pane-comparison] .prood-list-panel [data-task-status] .prood-inline-cell-inner { max-width: 9rem; }
+}
+
+@container list-space (width < 1270px) {
+  [data-task-pane-comparison] .prood-view-tab:not(.is-active) .prood-view-tab-icon { display: none; }
+
+  [data-task-pane-comparison] .prood-list-toolbar [data-list-tool] > span { display: none; }
+  [data-task-pane-comparison] .prood-list-toolbar-right { gap: .1rem; }
+
+  [data-task-pane-comparison] .prood-table[data-compactable]
+    :is([data-list-col-header="status"], [data-task-status], .prood-list-subtask-add) { display: none; }
+}
+
+@container list-space (width < 1050px) {
+  [data-task-pane-comparison] .prood-table[data-compactable]
+    :is([data-list-col-header="assignee"], [data-task-assignee]) { display: none; }
+}
+
+@container (width < 960px) {
+  /* The same action remains available in the menu and through Tab+S. */
+  .prood-list-panel .prood-list-subtask-add { display: none; }
+}
+@container (width < 760px) {
+  .prood-list-toolbar [data-list-tool] > span { display: none; }
+  .prood-list-panel .prood-table .prood-list-leading-cell::before { content: none; }
+  .prood-list-panel .prood-list-toolbar-right { gap: .1rem; }
+}
+@media (hover: none) {
+  .prood-list-panel .prood-list-tool { min-height: 36px; }
+  /* Keep touch selection separate from the adjacent subtask toggle. */
+  .prood-list-panel .prood-leading-controls { grid-template-columns: 2rem 1.5rem 2.75rem; }
+  .prood-list-panel .prood-list-grip { min-height: 1.75rem; cursor: pointer; }
+  .prood-list-panel { --prood-add-start: 5.1875rem; }
+}
+
+.prood-list-toolbar-right {
+  margin-inline-start: auto;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.prood-toolbar-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.78rem;
+}
+
+.prood-toolbar-item .prood-label {
+  font-size: 0.75rem;
+  color: var(--prood-muted);
+}
+
+.prood-columns-popover-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.prood-columns-popover {
+  position: absolute;
+  top: calc(100% + 0.25rem);
+  inset-inline-start: 0;
+  z-index: 30;
+  min-width: 11rem;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--prood-border);
+  border-radius: var(--prood-radius-md);
+  background: var(--prood-surface);
+  color: var(--prood-fg);
+  box-shadow: 0 6px 14px var(--prood-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.prood-columns-popover[hidden] {
+  display: none;
+}
+
+.prood-checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+  color: var(--prood-fg);
+  cursor: pointer;
+}
+
+.prood-filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-block: 0.4rem 0.6rem;
+}
+
+.prood-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.2rem 0.55rem;
+  border: 1px solid var(--prood-border-strong);
+  border-radius: 999px;
+  background: var(--prood-surface-subtle);
+  color: var(--prood-fg);
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.prood-filter-chip:hover {
+  background: var(--prood-surface-hover);
+}
+
+/* The list column already excludes the details pane. Keep a real footer in the
+   flow so the last row can scroll clear of the floating controls. */
+.prood-list-space > .prood-content-pane {
+  display: flex;
+  flex-direction: column;
+}
+.prood-list-space .prood-list-panel { flex: 1 0 auto; }
+.prood-bulk-dock {
+  container: bulk / inline-size;
+  position: sticky;
+  bottom: .75rem;
+  z-index: 25;
+  margin-block-start: auto;
+  pointer-events: none;
+}
+.prood-bulk-bar {
+  pointer-events: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  width: fit-content;
+  max-width: min(100%, 35rem);
+  margin-inline: auto;
+  gap: .25rem;
+  padding: .4rem .55rem;
+  border: 1px solid var(--prood-border);
+  border-radius: var(--prood-radius-lg);
+  background: var(--prood-surface);
+  color: var(--prood-fg);
+  box-shadow: 0 6px 18px var(--prood-shadow);
+  font-size: .8125rem;
+}
+.prood-bulk-count {
+  font-weight: 600;
+  padding-inline: .35rem .7rem;
+  border-inline-end: 1px solid var(--prood-border);
+  white-space: nowrap;
+}
+.prood-bulk-tool {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .35rem;
+  min-height: 2rem;
+  min-width: 2rem;
+  padding: .3rem .45rem;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+  border: 0;
+  border-radius: var(--prood-radius-sm);
+  background: transparent;
+  color: inherit;
+}
+.prood-bulk-tool:is(:hover, :focus-within, [aria-expanded=true]) { background: var(--prood-surface-hover); }
+.prood-bulk-tool:has(:focus-visible) { outline: 2px solid var(--prood-focus); }
+.prood-bulk-tool:is(:disabled, :has(:disabled)) { opacity: .5; cursor: default; }
+.prood-bulk-tool select {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+  cursor: inherit;
+}
+.prood-bulk-more { position: relative; }
+.prood-bulk-more > button { font-size: 1.1rem; }
+.prood-bulk-menu {
+  position: absolute;
+  inset: auto 0 calc(100% + .7rem) auto;
+  width: min(13rem, 74cqi);
+  max-height: 64dvh;
+  overflow: auto;
+  padding: .35rem;
+  border: 1px solid var(--prood-border);
+  border-radius: var(--prood-radius-md);
+  box-shadow: 0 6px 18px var(--prood-shadow);
+  background: var(--prood-surface);
+}
+.prood-bulk-menu .prood-bulk-actions { flex-direction: column; gap: .15rem; }
+.prood-bulk-menu select { width: 100%; }
+.prood-bulk-warning {
+  flex-basis: 100%;
+  text-align: center;
+  padding: .4rem;
+}
+.prood-bulk-bar [data-bulk-complete] span, .prood-bulk-bar .prood-bulk-tool svg + span + svg { display:none; }
+.prood-bulk-bar .prood-bulk-tool { padding-inline:.35rem; }
+@container bulk (width < 560px) {
+  .prood-bulk-tool span, .prood-bulk-tool svg + span + svg { display: none; }
+  .prood-bulk-bar { padding: .25rem; gap: .15rem; }
+  .prood-bulk-count { font-size: .75rem; padding-inline: .25rem .45rem; }
+}
+@media (hover: none) {
+  .prood-bulk-tool { min-height: 2.375rem; min-width: 2.25rem; }
+}
+
+.prood-list-panel .prood-table .prood-list-section-row > td {
+  background: var(--prood-surface);
+  padding: .875rem 0 .625rem;
+}
+.prood-list-section-header .prood-section-header-left {
+  position: relative;
+  padding-inline-start: 1.125rem;
+  flex-wrap: wrap;
+  gap: .2rem;
+}
+.prood-list-section-header [data-section-grip] {
+  position: absolute;
+  inset-inline-start: 0;
+  inline-size: 1.125rem;
+  text-align: center;
+}
+.prood-list-section-header [data-section-collapse] {
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  color: var(--prood-muted);
+}
+
+.prood-section-header-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.prood-section-header-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.prood-section-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.15rem 0.3rem;
+  border: 0;
+  border-radius: var(--prood-radius-sm);
+  background: transparent;
+  color: var(--prood-fg);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.prood-section-toggle:hover {
+  background: var(--prood-surface-hover);
+}
+
+.prood-list-section-header :is([data-section-actions], [data-section-add-task]) {
+  width: 1.6rem;
+  height: 1.6rem;
+  justify-content: center;
+  font-size: 1rem;
+  font-weight: 500;
+  color: var(--prood-muted);
+}
+.prood-list-section-header .prood-badge { margin-inline: .25rem; }
+.prood-list-section-header .prood-section-menu {
+  position: fixed;
+  margin: 0;
+  inset: auto;
+  min-width: 11rem;
+  max-height: calc(100dvh - 1rem);
+  padding: .3rem;
+  border: 1px solid var(--prood-border);
+  border-radius: var(--prood-radius-md);
+  color: var(--prood-fg);
+  background: var(--prood-surface);
+  box-shadow: 0 6px 18px var(--prood-shadow);
+}
+.prood-section-menu:popover-open { display: grid; }
+.prood-section-menu button:disabled { opacity: .45; cursor: default; }
+.prood-section-menu .is-danger { border-top: 1px solid var(--prood-border); }
+.prood-list-panel .prood-list-add-row td { padding: 0; }
+.prood-list-panel .prood-list-add-trigger {
+  width: 100%;
+  min-height: 2.35rem;
+  padding: .4rem .75rem .4rem calc(var(--prood-add-start, 4.1875rem) + var(--prood-child-indent, 0rem));
+  text-align: start;
+  color: var(--prood-muted);
+  background: transparent;
+  border: none;
+  font: inherit;
+  cursor: pointer;
+}
+.prood-list-panel .prood-list-add-trigger:is(:hover,:focus-visible) {
+  color: var(--prood-fg);
+  background: var(--prood-surface-hover);
+}
+.prood-list-panel .prood-list-add-trigger:focus-visible { outline-offset: -2px; }
+.prood-list-panel .prood-inline-quick-add-row td { padding-block: .2rem; }
+.prood-list-panel .prood-inline-quick-add-row .prood-inline-form {
+  /* The table can be wider than its scroll container. Keep submit and cancel in view. */
+  max-inline-size: calc(100cqi - 1.4rem);
+  padding-inline-start: calc(var(--prood-add-start, 4.1875rem) - 1.1875rem + var(--prood-child-indent, 0rem));
+  gap: .35rem;
+}
+.prood-list-panel .prood-child-footer .prood-list-add-trigger { min-height: 2rem; }
+.prood-list-panel [data-section-submission] td {
+  padding-inline-start: calc(var(--prood-add-start, 4.1875rem) + var(--prood-child-indent, 0rem));
+}
+.prood-list-panel .prood-inline-form:has(.prood-quick-fields) { flex-wrap: wrap; }
+.prood-quick-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  flex-basis: 100%;
+}
+.prood-quick-fields .prood-field { flex: 1 1 12rem; min-width: 0; }
+.prood-quick-fields .prood-field .prood-input { width: 100%; }
+@container (width < 680px) {
+  .prood-list-panel .prood-table .prood-col-title { width: auto; min-width: 0; }
+  .prood-list-panel .prood-table tr {
+    margin-block-end: 0;
+    border: 0;
+    border-radius: 0;
+    padding-inline: 0;
+  }
+  .prood-list-panel .prood-table [data-task-row] {
+    border-block-end: 1px solid var(--prood-border);
+  }
+  .prood-list-panel .prood-table [data-task-row] > :is(th,td) {
+    border: 0;
+  }
+  .prood-list-panel .prood-list-add-trigger,
+  .prood-list-panel [data-section-submission] td,
+  .prood-list-panel .prood-inline-quick-add-row .prood-inline-form {
+    padding-inline-start: calc(.5rem + var(--prood-child-indent, 0rem));
+  }
+  .prood-list-panel .prood-table :is(.prood-list-add-row, .prood-inline-quick-add-row, [data-section-submission], .prood-list-section-row) td::before { content: none; }
+}
+@media (hover: hover) and (pointer: fine) {
+  [data-section-header]:not(:hover):not(:focus-within) :is([data-section-add-task], [data-section-actions]) {
+    opacity: 0;
+  }
+}
+.prood-list-leading-cell {
+  width: 6.5rem;
+  white-space: nowrap;
+}
+
+.prood-leading-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+}
+
+.prood-leading-controls svg,
+.prood-section-toggle svg {
+  width: 0.9rem;
+  height: 0.9rem;
+  display: block;
+}
+
+.prood-subtask-row th {
+  padding-inline-start: 1.5rem;
+}
+
+.prood-list-section-name {
+  font-size: .9375rem;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.prood-row-title-completed,
+.prood-task-title.is-completed {
+  text-decoration: line-through;
+  color: var(--prood-muted);
+}
+
+.prood-inline-cell-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.prood-col-title {
+  min-width: 190px;
+}
+
+.prood-col-nowrap {
+  white-space: nowrap;
+}
+
+.prood-due-overdue {
+  color: var(--prood-danger);
+  font-weight: 500;
+}
+
+.prood-public-id-chip {
+  display: inline-block;
+  max-width: 7.5rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--prood-muted);
+  font-size: 0.72rem;
+}
+
+.prood-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+}
+
+@media (hover: hover) and (pointer: fine) and (min-width: 681px) {
+  /* Avoid clipping thousands of invisible icons during hit testing. */
+  .prood-list-panel tr:not(:hover, :focus-within) :is(.prood-list-subtask-add, .prood-list-open)::before {
+    content: none;
+  }
+  .prood-table tbody tr .prood-row-actions,
+  .prood-table tbody tr .prood-id-cell .prood-copy-btn {
+    opacity: 0;
+  }
+
+  .prood-table tbody tr:hover .prood-row-actions,
+  .prood-table tbody tr:focus-within .prood-row-actions,
+  .prood-table tbody tr:hover .prood-id-cell .prood-copy-btn,
+  .prood-table tbody tr:focus-within .prood-id-cell .prood-copy-btn,
+  .prood-table tbody tr .prood-id-cell .prood-copy-btn:focus-visible {
+    opacity: 1;
+  }
+}
+
+.prood-subtask-quick-row td,
+.prood-section-quick-row td {
+  background: var(--prood-surface);
+  padding-block: 0.35rem;
+}
+
+.prood-add-section-bar {
+  margin-block-start: 0.65rem;
+}
+
+.prood-board-section-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  margin-inline-start: auto;
+}
+
+.prood-board-quick-add {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-block-start: 0.5rem;
+}
+
+.prood-board-quick-add .prood-input {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.prood-board-quick-add button,
+.prood-board-add-section button,
+.prood-board-column-head .prood-inline-form button {
+  flex: none;
+  white-space: nowrap;
+}
+
+.prood-board-add-section {
+  flex: 0 0 15rem;
+  display: flex;
+  align-items: flex-start;
+  padding-top: 0.25rem;
+}
+
+.prood-reparent-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: .25rem;
+  background: var(--prood-surface);
+  color: var(--prood-fg);
+  border: 1px solid var(--prood-border);
+  border-radius: var(--prood-radius-frame);
+  box-shadow: 0 4px 14px var(--prood-shadow);
+}
+.prood-reparent-form { display: grid; gap: .85rem; }
+.prood-reparent-actions { display: flex; justify-content: flex-end; gap: .5rem; }

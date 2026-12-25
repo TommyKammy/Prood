@@ -1,0 +1,189 @@
+/* Phase 26: Project templates & reuse dialogs (token-only, Modern Web Guidance dialog containment) */
+dialog.prood-reuse-dialog {
+  width: min(38rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
+  border: 1px solid var(--prood-border);
+  border-radius: var(--prood-radius-lg);
+  background: var(--prood-surface);
+  color: var(--prood-fg);
+  padding: 1.25rem;
+  box-shadow: var(--prood-shadow);
+}
+dialog.prood-reuse-dialog:modal {
+  overscroll-behavior: contain;
+}
+dialog.prood-reuse-dialog::backdrop {
+  background: var(--prood-overlay);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.prood-reuse-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+.prood-reuse-fieldset {
+  border: 1px solid var(--prood-border-subtle);
+  border-radius: var(--prood-radius-md);
+  padding: 0.75rem 0.9rem;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+.prood-reuse-fieldset legend {
+  padding-inline: 0.35rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--prood-fg-secondary);
+}
+.prood-reuse-preview-box {
+  border: 1px solid var(--prood-border-subtle);
+  border-radius: var(--prood-radius-md);
+  background: var(--prood-surface-subtle);
+  padding: 0.75rem 0.9rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+.prood-reuse-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(7.25rem, 1fr));
+  gap: 0.45rem;
+  margin: 0;
+}
+.prood-reuse-metric {
+  border: 1px solid var(--prood-border-subtle);
+  border-radius: var(--prood-radius-sm);
+  background: var(--prood-surface);
+  padding: 0.4rem 0.55rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+.prood-reuse-metric dt {
+  font-size: 0.72rem;
+  color: var(--prood-muted);
+}
+.prood-reuse-metric dd {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--prood-fg);
+}
+.prood-reuse-excluded {
+  margin: 0;
+  padding-inline-start: 1.1rem;
+  font-size: 0.8rem;
+  color: var(--prood-fg-secondary);
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 0.2rem 0.75rem;
+}
+.prood-reuse-warning {
+  border: 1px solid var(--prood-warning-border);
+  background: var(--prood-warning-bg);
+  color: var(--prood-warning);
+  border-radius: var(--prood-radius-sm);
+  padding: 0.55rem 0.7rem;
+  font-size: 0.82rem;
+  margin: 0;
+}
+.prood-reuse-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  margin-top: 0.2rem;
+}
+.prood-reuse-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1rem 0.45rem;
+  border-radius: var(--prood-radius-sm);
+  font-size: 0.72rem;
+  font-weight: 600;
+  border: 1px solid var(--prood-border);
+  background: var(--prood-surface-subtle);
+  color: var(--prood-fg-secondary);
+}
+.prood-reuse-badge.is-accent {
+  background: var(--prood-accent-tint);
+  color: var(--prood-accent-tint-fg);
+  border-color: var(--prood-accent);
+}
+.prood-reuse-badge.is-added {
+  background: var(--prood-success-bg);
+  color: var(--prood-success);
+  border-color: var(--prood-success-border);
+}
+.prood-reuse-badge.is-removed {
+  background: var(--prood-danger-bg);
+  color: var(--prood-danger);
+  border-color: var(--prood-danger-border);
+}
+.prood-reuse-version-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+.prood-reuse-version-item {
+  border: 1px solid var(--prood-border-subtle);
+  border-radius: var(--prood-radius-md);
+  background: var(--prood-surface-subtle);
+  padding: 0.65rem 0.8rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+.prood-reuse-version-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+.prood-reuse-version-note {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--prood-fg);
+}
+.prood-reuse-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+.prood-reuse-inline-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.prood-reuse-template-preview {
+  border: 1px solid var(--prood-border-subtle);
+  border-radius: var(--prood-radius-md);
+  background: var(--prood-surface-subtle);
+  padding: 0.65rem 0.8rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-block-start: 0.45rem;
+}
+@media (max-width: 480px) {
+  dialog.prood-reuse-dialog {
+    width: calc(100vw - 1rem);
+    max-height: calc(100dvh - 1rem);
+    padding: 0.9rem;
+  }
+  .prood-reuse-preview-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .prood-reuse-excluded {
+    grid-template-columns: 1fr;
+  }
+}

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { viewStyles as viewsCss } from "./view-styles.js";
 import { Window } from "happy-dom";
 import {
   CONTRACT_VERSION,
@@ -3622,10 +3623,6 @@ describe("@prood/web shell header, theme, and IME shortcuts", () => {
     expect(shellCss).toContain(':root[data-theme="dark"]');
     expect(shellCss).toContain("color-scheme: light");
 
-    const viewsCss = readFileSync(
-      resolve(process.cwd(), "apps/web/src/styles-views.css"),
-      "utf8",
-    );
     expect(viewsCss).toContain("prood-search-dialog");
     expect(viewsCss).toContain("prood-login-form");
 

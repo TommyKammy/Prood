@@ -1,0 +1,73 @@
+.prood-inbox-toolbar-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.prood-inbox-secondary-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.prood-inbox-prefs-wrap {
+  position: relative;
+}
+
+.prood-inbox-prefs-popover {
+  position: absolute;
+  inset-inline-end: 0;
+  top: calc(100% + 0.35rem);
+  z-index: 40;
+  min-width: 17rem;
+  max-width: calc(100vw - 2rem);
+  padding: 0.75rem;
+  border: 1px solid var(--prood-border);
+  border-radius: var(--prood-radius-md);
+  background: var(--prood-surface);
+  box-shadow: 0 8px 24px var(--prood-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.prood-inbox-prefs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.prood-inbox-prefs-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.prood-inbox-prefs-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.prood-inbox-prefs-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.prood-inbox-prefs-group-title {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--prood-muted);
+}
+
+.prood-inbox-prefs-item {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.82rem;
+  cursor: pointer;
+}

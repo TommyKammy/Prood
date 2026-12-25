@@ -1,0 +1,49 @@
+.prood-login-wrap {
+  display: flex;
+  min-height: 55vh;
+  align-items: center;
+  justify-content: center;
+}
+
+.prood-login-form {
+  width: 100%;
+  max-width: 340px;
+  padding: 1.5rem;
+}
+
+.prood-break-glass-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  border-top: 1px solid var(--prood-border);
+  padding-top: 0.75rem;
+}
+
+.prood-login-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.prood-login-subtitle {
+  margin: 0.25rem 0 0;
+  font-size: 0.8125rem;
+  color: var(--prood-muted);
+}
+
+.prood-invite-view {
+  display: flex;
+  justify-content: center;
+  padding: 1rem 0;
+}
+
+.prood-invite-form {
+  max-width: 460px;
+}
+
+.prood-invite-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}

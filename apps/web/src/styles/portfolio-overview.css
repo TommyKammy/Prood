@@ -1,0 +1,61 @@
+/* Portfolio navigation and investment overview */
+.prood-portfolios-view .prood-portfolios-header { border:0; padding:0; gap:.85rem; }
+.prood-portfolios-header .prood-view-title {
+  display:flex; align-items:center; gap:.65rem; min-width:0; overflow-wrap:anywhere; font-size:1.45rem; margin:0;
+}
+.prood-portfolios-header .prood-portfolio-dot { border-radius:.22rem; }
+.prood-portfolios-header .prood-portfolios-list {
+  flex-direction:row; border:0; border-radius:0; padding:0; align-items:center; overflow-x:auto; scrollbar-width:thin;
+}
+.prood-portfolios-header .prood-portfolios-list-item {
+  flex:none; width:auto; max-width:85%; padding:.35rem .5rem; font-size:.78rem; color:var(--prood-fg-secondary);
+}
+.prood-portfolios-header .prood-portfolios-list-item[hidden], .pf-table [hidden] { display:none; }
+.prood-portfolios-header .prood-portfolios-list-item.is-selected {
+  background:var(--prood-accent-tint); color:var(--prood-accent-tint-fg); border-color:transparent;
+}
+.prood-portfolios-list [type=search] { width:12rem; flex:none; }
+.prood-portfolios-header .prood-portfolios-tabs {
+  flex-wrap:nowrap; overflow-x:auto; gap:1.6rem; border-bottom:1px solid var(--prood-border); scrollbar-width:thin;
+}
+.prood-portfolios-tabs .prood-portfolios-tab {
+  display:flex; align-items:center; flex:none; padding:.7rem 0; background:none; border:0;
+  border-bottom:2px solid transparent; border-radius:0; font-weight:600; text-decoration:none; min-height:2.65rem;
+  box-sizing:border-box; line-height:1.35; white-space:nowrap;
+}
+.prood-portfolios-tabs .prood-portfolios-tab:is(.is-active,:hover) { color:var(--prood-accent); border-color:currentColor; }
+.prood-portfolios-header :focus-visible { outline-offset:-2px; }
+.prood-portfolios-view .prood-portfolios-detail { padding:0; border:0; gap:1rem; }
+.prood-portfolios-detail > p { margin:0; font-size:.85rem; }
+.prood-portfolios-detail-header h2,.pf-quarter-summary summary strong { margin:0; font-size:1.06rem; color:var(--prood-fg); }
+.pf-quarter-summary summary,.pf-next,.pf-card-title,.pf-budget {
+  display:flex; gap:.65rem; align-items:center; justify-content:space-between;
+}
+.pf-quarter-summary summary { color:var(--prood-muted); cursor:pointer; font-size:.85rem; min-height:2.45rem; }
+.pf-quarter-summary summary span { margin-inline-start:auto; }
+.pf-quarter-summary summary::after {
+  content:""; border:solid currentColor; border-width:0 .1rem .1rem 0; width:.35rem; height:.35rem;
+  transform:rotate(45deg); margin-inline-end:.25rem;
+}
+.pf-quarter-summary[open] summary::after { transform:rotate(225deg); }
+.pf-summary { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1rem; padding-block:.75rem .4rem; }
+.pf-summary > a {
+  display:flex; flex-direction:column; gap:1.1rem; border:1px solid var(--prood-border); border-radius:.85rem;
+  padding:1.2rem 1.35rem; color:var(--prood-fg-secondary); text-decoration:none; font-size:.875rem; overflow-wrap:anywhere;
+}
+.pf-summary > a:is(:hover,:focus-visible) { border-color:var(--prood-accent); background:var(--prood-surface-hover); }
+.pf-card-title { color:var(--prood-fg); font-size:1rem; flex-wrap:wrap; }
+.pf-stage { font-size:.75rem; font-weight:600; background:var(--prood-surface-subtle); padding:.25rem .5rem; border-radius:.4rem; }
+.pf-stage.pf-approved { color:var(--prood-success); background:color-mix(in srgb,currentColor 10%,transparent); }
+.pf-stage.pf-alert,.pf-over { color:var(--prood-warning); }
+.pf-amounts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.55rem; color:var(--prood-fg); }
+.pf-summary small { font-size:.76rem; }
+.pf-amounts small { display:block; color:var(--prood-fg-secondary); margin-bottom:.22rem; }
+.pf-amounts strong { font-size:clamp(1rem,2.1cqi,1.65rem); font-variant-numeric:tabular-nums; letter-spacing:-.025em; }
+.pf-amounts strong:not(.pf-over) { color:var(--prood-fg); }
+.pf-budget { flex-wrap:wrap; gap:.42rem; }
+.pf-budget progress { width:100%; height:.52rem; border:0; accent-color:var(--prood-accent); }
+.pf-budget progress::-webkit-progress-bar { background:var(--prood-surface-subtle); border-radius:.5rem; }
+.pf-budget progress::-webkit-progress-value { background:var(--prood-accent); border-radius:.5rem; }
+.pf-next { margin-top:auto; color:var(--prood-accent); font-size:.84rem; font-weight:600; }
+.pf-table [data-pf-money] { text-align:end; font-variant-numeric:tabular-nums; white-space:nowrap; }

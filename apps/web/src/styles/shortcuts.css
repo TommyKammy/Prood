@@ -1,0 +1,60 @@
+dialog.prood-shortcuts-dialog {
+  width: min(440px, 92vw);
+  margin: auto;
+  padding: 1.15rem;
+  border: 1px solid var(--prood-border);
+  border-radius: var(--prood-radius-frame);
+  background: var(--prood-surface);
+  color: var(--prood-fg);
+  box-shadow: 0 20px 44px var(--prood-shadow);
+}
+
+dialog.prood-shortcuts-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+dialog.prood-shortcuts-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.prood-shortcuts-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: var(--prood-overlay);
+  backdrop-filter: blur(2px);
+}
+
+.prood-shortcuts-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.prood-shortcuts-list {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.5rem 1rem;
+  align-items: center;
+  margin: 0;
+}
+
+.prood-shortcuts-list dd {
+  margin: 0;
+  color: var(--prood-fg-secondary);
+}
+
+.prood-kbd {
+  display: inline-block;
+  padding: 0.12rem 0.4rem;
+  border: 1px solid var(--prood-border-hover);
+  border-radius: var(--prood-radius-sm);
+  background: var(--prood-surface-subtle);
+  color: var(--prood-fg);
+  font-family: var(--prood-mono);
+  font-size: 0.72rem;
+  font-weight: 500;
+  box-shadow: inset 0 -1px 0 var(--prood-border);
+}
