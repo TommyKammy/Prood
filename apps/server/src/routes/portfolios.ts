@@ -35,7 +35,8 @@ export function registerPortfolioRoutes(
     const actor = await resolveActorOrRespond(c,c.get("session"));
     if (!actor.ok) return actor.response;
     return sendWorkResult(c,await workUseCases!.portfolioOutlook(actor.actor,c.req.param("workspaceId"),
-      (c.req.query("ids") ?? "").split(","),c.req.query("from") ?? "",c.req.query("to") ?? "",c.req.query("mode") ?? "investment"));
+      (c.req.query("ids") ?? "").split(","),c.req.query("from") ?? "",c.req.query("to") ?? "",c.req.query("mode") ?? "investment",
+      c.req.queries("includeSubtasks")?.join(",")));
   });
   app.on(["GET","PUT"],"/api/v1/workspaces/:workspaceId/portfolios/:portfolioId/briefings",
     requireSessionWithCore,async c => {

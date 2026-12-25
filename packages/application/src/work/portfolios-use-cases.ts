@@ -493,7 +493,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
   }
 
   return {
-    ...portfolioInsights(runtime, resolveReadableAggregateProjectsInTx),
+    ...portfolioInsights(runtime, resolveReadableAggregateProjectsInTx, resolveUserNamesMapInTx),
     ...investmentOperations(runtime, resolveReadableAggregateProjectsInTx),
 
     async investmentComparison(actor: AuditActorContext, workspace: string, portfolio: string, quarter: string,

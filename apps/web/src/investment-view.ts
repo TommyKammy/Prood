@@ -39,6 +39,7 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
   i18n:I18nInstance, entry?: {quarter:string;revision:number;itemId?:string},
   onDelivery?: (project:ProjectId,create:boolean)=>void, page?:PortfolioSurface<PlanRoute>) {
   let focusItem = entry?.itemId;
+  let comparisonItem = page?.route.item;
   const { t } = i18n;
   const ja = i18n.getLocale() === "ja";
   let quarter = currentQuarter();
@@ -155,6 +156,9 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
       });
       history.setAttribute("aria-label", t("inv.history"));
       actions.append(row(hint(t("inv.history")), history));
+      if (page && pinnedVersion===latest && !editable) {
+        actions.append(button("latest",t("inv.latest"),()=>navigate(quarter),saving));
+      }
     }
     actions.append(close);
     heading.replaceChildren(el("h2", { text: page ? t("inv.title") : title }), actions);
@@ -205,12 +209,13 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
     footer.replaceChildren();
   }
   function syncRoute() {
-    page?.update({view:"investment",quarter,section:tab,version:pinnedVersion});
+    page?.update({view:"investment",quarter,section:tab,version:pinnedVersion,item:comparisonItem});
   }
   async function load(q: string, version?: number, initial?:Tab) {
     const request = ++seq;
     loading = true;
     dirty = editable = false;
+    if (!initial) comparisonItem = undefined;
     quarter = q;
     previous = undefined;
     snapshot = null;
@@ -232,6 +237,13 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
     }
     useResponse(res.data);
     content.scrollTop = 0;
+    if (comparisonItem && tab==="compare") {
+      const match = content.querySelector<HTMLElement>("[data-comparison-item]");
+      if (match) {
+        match.focus({preventScroll:true});
+        match.scrollIntoView({block:"center",inline:"nearest"});
+      } else status.textContent = t("outlook.unavailable");
+    }
   }
   function useResponse(data: InvestmentResponse) {
     loading = false;
@@ -504,7 +516,8 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
         row(name, rec && tag(t("inv.rec"),"inv-blue"), isBase && tag(t("inv.base"))),
         row(limited && tag(t("inv.adjust"),"inv-red"), unknown && tag(t("inv.unknown"),"inv-amber"),
           !limited && !unknown && tag(t("inv.ready"),"inv-green")),
-        ...plan.items.map(item => el("label", { cls: "inv-check" },
+        ...plan.items.map(item => el("label", { cls: "inv-check",attrs:item.id===comparisonItem ?
+          {"data-comparison-item":item.id,tabindex:-1,"aria-label":t("outlook.selected")+" · "+item.name} : {} },
           check("pick-" + s.id + "-" + item.id,result.included.includes(item.id),selected => {
             s.selected = selected ? [...s.selected,item.id] : s.selected.filter(id => id !== item.id);
           },item.fixed),

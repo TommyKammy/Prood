@@ -17,6 +17,7 @@ type View = {
 };
 interface Props {
   data: PortfolioRollupResponse;
+  item?: (id:ProjectId, origin:HTMLElement)=>void;
   i18n: I18nInstance;
   personal?: Personal;
   manage: (id: ProjectId) => boolean;
@@ -62,7 +63,7 @@ export class PortfolioReview {
     return next;
   }
 
-  render({data, personal, i18n, manage, select, refresh, open, inspect, redraw: render}: Props) {
+  render({data, item, personal, i18n, manage, select, refresh, open, inspect, redraw: render}: Props) {
     const redraw = () => {
       this.expanded = tools.open;
       const active = document.activeElement;
@@ -165,7 +166,9 @@ export class PortfolioReview {
       const badge = el("span", { cls: "prood-portfolios-health-pill prood-portfolios-health-pill--" + (row.projectStatus ?? "unset"),
         text: label(row.projectStatus) });
       const mark = row.milestone;
-      body.append(el("tr", { attrs: { "data-project-id": row.projectId } },
+      const detail = item && !row.archivedAt ? el("button",{cls:"pf-item-link",text:"›",
+        attrs:{"data-pf-project-item":row.projectId,"aria-label":t("outlook.detail")+" · "+row.name}}) : null;
+      const tr = el("tr", { attrs: { "data-project-id": row.projectId } },
         el("td", {}, row.archivedAt ? row.name : link(row.name),
           show("lead") && el("small", { cls: "pf-meta", text: t("pf.lead") + " · " + (row.leadName ?? "—") }),
           show("priority") && row.profile?.priority && el("small", { cls: "pf-rank", text: t(`pf.${row.profile.priority}`) }),
@@ -182,7 +185,13 @@ export class PortfolioReview {
         show("milestone") && el("td", { attrs: { "data-label": t("pf.milestone") } }, mark ?
           btn(mark.title + " · " + mark.dueOn, "milestone", () => open(mark.id)) : "—"),
         show("counts") && el("td", { attrs: { "data-label": t("pf.counts") } }, metric("open",row), " / ", metric("completed",row)),
-        el("td", { attrs: { "data-label": t("portfolios.col.overdue") } }, metric("overdue",row))));
+        el("td", { attrs: { "data-label": t("portfolios.col.overdue") } }, metric("overdue",row),detail));
+      if (item && detail) tr.onclick = event=>{
+        if (event.target instanceof Element && event.target!==detail && event.target.closest("button,a,input,select,textarea,label")) return;
+        if (window.getSelection()?.isCollapsed===false && event.target!==detail) return;
+        item(row.projectId,detail);
+      };
+      body.append(tr);
     }
     const th = (text: string) => el("th", { text, attrs: { scope:"col" } });
     return el("div", { cls:"prood-portfolios-rollup-body" }, kpis, toolbar,

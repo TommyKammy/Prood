@@ -1,18 +1,21 @@
 import type { OutlookRow, PortfolioDto, PortfolioOutlook } from "@prood/contracts";
-import { aggregateInvestmentCosts, overlapsQuarters, quarterRange } from "@prood/domain";
+import { quarterRange } from "@prood/domain";
 import { apiRequest } from "./api.js";
 import { el } from "./dom.js";
 import type { I18nInstance } from "./i18n/messages.js";
+import { amount, type PortfolioItem } from "./portfolio-item.js";
+import { timeline } from "./outlook-timeline.js";
+import { outlookTotals } from "./outlook-model.js";
 import { currentQuarter, type PortfolioSurface, type OutlookRoute } from "./portfolio-route.js";
 
 const line = (...nodes:(Node|string)[])=>el("div",{cls:"inv-row"},...nodes);
 const note = (text:string)=>el("small",{text});
-const money = (n:number|bigint|null)=>n===null ? "—" : "¥"+n.toLocaleString("en-US");
 function quarterInput(key:string,value:string) {
   return el("input",{cls:"prood-input",val:value,attrs:{maxlength:7,placeholder:"YYYY-Q1","data-quarter":key}});
 }
 
-export function outlook(selected:PortfolioDto,all:PortfolioDto[],i18n:I18nInstance,page:PortfolioSurface<OutlookRoute>) {
+export function outlook(selected:PortfolioDto,all:PortfolioDto[],i18n:I18nInstance,page:PortfolioSurface<OutlookRoute>,item:PortfolioItem) {
+  const money = (n:number|bigint|null)=>amount(n,i18n);
   const {t} = i18n;
   const {host,route,signal} = page;
   const body = el("div",{cls:"prood-planning-body"});
@@ -46,7 +49,7 @@ export function outlook(selected:PortfolioDto,all:PortfolioDto[],i18n:I18nInstan
   mode.value = route.mode;
   const apply = el("button",{cls:"prood-btn-primary",text:t("wf.aggregate"),attrs:{"data-outlook-apply":true}});
   const charts = el("div",{cls:"inv-stack"});
-  const controls = el("div",{cls:"inv-stack"},note(t("wf.scopeHint")),
+  const controls = el("div",{cls:"pf-scope",attrs:{title:t("wf.scopeHint")}},
     choices,
     line(el("label",{cls:"inv-field"},t("wf.scopeMode"),mode),
       el("label",{cls:"inv-field"},t("wf.fromQuarter"),from),
@@ -59,6 +62,7 @@ export function outlook(selected:PortfolioDto,all:PortfolioDto[],i18n:I18nInstan
   window.addEventListener("focus",revalidate,{signal});
   window.addEventListener("prood:portfolios-refresh",revalidate,{signal});
   let split = route.split;
+  let filter = route.filter ?? "all";
   let request = 0;
   async function refresh(commit=false) {
     if (signal.aborted) return;
@@ -67,10 +71,9 @@ export function outlook(selected:PortfolioDto,all:PortfolioDto[],i18n:I18nInstan
     const seq = ++request;
     const quarters = quarterRange(from.value,to.value);
     const ids = options.filter(n=>n.checked).map(n=>n.value);
-    charts.replaceChildren();
     if (!quarters.length || !ids.length || ids.length>12) {status.textContent=t("wf.scopeHint");return;}
     pending = false;
-    const sync = ()=>page.update({view:"outlook",from:from.value,to:to.value,ids,split,
+    const sync = ()=>page.update({view:"outlook",from:from.value,to:to.value,ids,split,filter,
       mode:mode.value==="execution" ? "execution" : "investment"});
     if (commit) sync();
     busy(true);
@@ -78,14 +81,19 @@ export function outlook(selected:PortfolioDto,all:PortfolioDto[],i18n:I18nInstan
     const result = await apiRequest<PortfolioOutlook>("/api/v1/workspaces/"+selected.workspaceId+"/portfolio-outlook?"+query);
     if (signal.aborted || seq!==request) return;
     busy(false);
-    if (!result.ok) {status.textContent=t(result.status===404 ? "wf.denied" : "planning.failed");return;}
+    const previous = charts.querySelector(".pf-time-scroll");
+    const position = previous && {left:previous.scrollLeft,top:previous.scrollTop};
+    charts.replaceChildren();
+    if (!result.ok) {item.unavailable();status.textContent=t(result.status===404 ? "wf.denied" : "planning.failed");return;}
     const {rows} = result.data;
+    charts.append(note(t(mode.value==="execution" ? "outlook.scopeExecution" : "outlook.scopeFunding")+
+      "　"+[...new Set([from.value,to.value])].join(" – ")));
     if (mode.value==="execution") charts.append(note(t("wf.execHint")));
-    if (!rows.length) {status.textContent=t("wf.noOutlook");return;}
-    const totals = aggregateInvestmentCosts(rows);
+    if (!rows.length) {item.unavailable();status.textContent=t("wf.noOutlook");return;}
+    const totals = outlookTotals(rows);
     const summary = (title:string,stat:typeof totals.cost)=>el("div",{cls:"pf-total"},
       note(title),el("strong",{text:money(stat.total)}),
-      note(t("wf.missingAmount")+" "+stat.missing+" · "+t("wf.conflicting")+" "+stat.conflicts));
+      (stat.missing || stat.conflicts) ? note(t("wf.missingAmount")+" "+stat.missing+" · "+t("wf.conflicting")+" "+stat.conflicts) : null);
     const allocation = el("input",{type:"checkbox",checked:split,attrs:{"data-outlook-split":true}});
     const details = el("div",{cls:"inv-stack"});
     const show = ()=>{
@@ -107,40 +115,28 @@ export function outlook(selected:PortfolioDto,all:PortfolioDto[],i18n:I18nInstan
     show();
     const duplicates = totals.groups.reduce((n,g)=>n+g.occurrences-1,0);
     charts.append(el("section",{attrs:{"data-outlook-total":true}},
-      line(summary(t("wf.approvedCost"),totals.cost),summary(t("wf.forecastTotal"),totals.forecast)),
-      note(t("wf.countHint")),line(el("strong",{text:t("wf.duplicates")+" "+duplicates}),
-        ...(duplicates ? [el("label",{cls:"inv-check"},allocation,t("wf.allocation"))] : [])),details));
-    for (const entry of rows) {
-      const label = t(`wf.${entry.stage}`);
-      const {tasks} = entry;
-      const amounts = entry.stage==="existing" ? "" : entry.stage==="approved" ?
-        t("wf.amountKey")+" · "+money(entry.cost)+" / "+money(entry.forecast) : t("wf.candidateCost")+" · "+money(entry.cost);
-      const chart = el("section",{attrs:{"data-outlook-row":entry.stage}},
-        line(el("strong",{text:entry.name}),el("span",{cls:"inv-tag inv-blue",text:label}),
-          note([names.get(entry.portfolio),entry.quarter,entry.outsideBudget ? t("wf.foreignBudget") : amounts].filter(Boolean).join(" · "))));
-      const track = (title:string,dates:OutlookRow["tasks"]|OutlookRow["current"],kind:string)=>{
-        const start = dates?.start, end = dates?.end;
-        const left = start || end;
-        const cells = quarters.map(q=>el("span",{text:q,cls:overlapsQuarters(dates,q,q) ? "pf-period "+kind : "pf-period"}));
-        const marker = dates && "milestoneOn" in dates && dates.milestoneOn;
-        const outside = (left || marker) && !overlapsQuarters(dates,from.value,to.value);
-        chart.append(el("div",{cls:"pf-horizon"},
-          el("div",{},title,outside && el("span",{cls:"inv-tag inv-amber",text:t("wf.outside")}),
-            note((!left ? (marker ? "" : t("wf.noDates")) : (start ?? "—")+" – "+(end ?? "—"))+(marker ? " ◆ "+marker : ""))),
-          el("div",{cls:"pf-periods"},...cells)));
-      };
-      if (entry.stage==="approved") {
-        track(t("wf.original"),entry.original,"pf-original");
-        track(t("wf.currentPlan"),entry.current,"pf-current");
-        if (entry.requested) track(t("wf.pendingPlan"),entry.requested,"pf-requested");
-      }
-      if (tasks?.count) track(t("wf.tasks")+" · "+tasks.completed+"/"+tasks.count+(tasks.partial ? " · "+t("wf.partial") : ""),tasks,"pf-tasks");
-      else if (tasks) chart.append(note(t(tasks.partial ? "wf.partial" : "wf.noTasks")));
-      else if (entry.stage!=="approved") chart.append(note(t("wf.unlinked")));
-      charts.append(chart);
-    }
+      line(summary(t("wf.approvedCost"),totals.cost),summary(t("wf.forecastTotal"),totals.forecast),
+        el("div",{cls:"pf-total",attrs:{"data-outlook-variance":true}},note(t("pf.vsApproved")),
+          el("strong",{text:amount(totals.delta,i18n,true),cls:(totals.delta ?? 0n)>0n ? "pf-over" : ""}),
+          note(t("outlook.comparable")+" "+totals.comparable+" / "+totals.groups.length))),
+      duplicates ? line(el("strong",{text:t("wf.duplicates")+" "+duplicates}),
+        el("label",{cls:"inv-check"},allocation,t("wf.allocation"))) : null,duplicates ? details : null));
+    charts.append(timeline(rows,quarters,mode.value==="execution",names,ids.length>1,i18n,item,filter,value=>{
+      filter = value;
+      sync();
+    }));
+    charts.append(el("div",{cls:"pf-count-notes"},note(t("outlook.subtotal")+" "+t("wf.countHint")),note(t("wf.scopeHint"))));
+    status.textContent = "";
+    const viewport = charts.querySelector(".pf-time-scroll");
+    if (viewport && position) viewport.scrollTo(position);
+    else if (viewport) requestAnimationFrame(()=>{
+      if (!viewport.isConnected || viewport.scrollWidth<=viewport.clientWidth || viewport.scrollLeft) return;
+      const first = viewport.querySelector(".pf-selected-period");
+      const label = viewport.querySelector(".pf-time-head > span");
+      if (first && label) viewport.scrollLeft = first.getBoundingClientRect().left - label.getBoundingClientRect().right;
+    });
   }
-  if (pending) status.textContent=t("pf.unavailable");
+  if (pending) { item.unavailable(); status.textContent=t("pf.unavailable"); }
   else void refresh();
   return (list:PortfolioDto[])=>{
     if (signal.aborted || (list.length===names.size && list.every(p=>names.get(p.id)===p.name))) return;

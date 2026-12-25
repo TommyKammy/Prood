@@ -280,7 +280,7 @@ export function buildSyncedUrlHref(
     view: ShellView;
     customViewTabId: ProjectViewTabId | null;
     workload?: string | null;
-    portfolio?: { id: string; subtasks: boolean; spread: boolean; period: string; page?: PortfolioPage };
+    portfolio?: { id: string; subtasks: boolean; spread: boolean; period: string; page?: PortfolioPage; entry?: string };
     taskId: TaskPublicId | null;
     filters: TaskFilterState;
   },
@@ -296,7 +296,8 @@ export function buildSyncedUrlHref(
   if (state.view !== "portfolios" || state.workload === null) params.delete("workload");
   else if (state.workload) params.set("workload", state.workload);
   if (state.view !== "portfolios" || state.portfolio) {
-    writePortfolioPage(params, state.view === "portfolios" ? state.portfolio?.page : undefined);
+    writePortfolioPage(params, state.view === "portfolios" ? state.portfolio?.page : undefined,
+      state.view === "portfolios" ? state.portfolio?.entry : undefined);
   }
   if (state.view !== "portfolios") {
     for (const key of ["portfolio", "pfSub", "pfAllocation", "pfPeriod"]) params.delete(key);

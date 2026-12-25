@@ -9461,25 +9461,7 @@ button.prood-portfolios-kpi strong { color: var(--prood-accent); text-decoration
 .pf-outlook .pf-total { flex:1 1 14rem; font-variant-numeric:tabular-nums; }
 .pf-total strong { font-size:1.3rem; line-height:1.8; }
 .pf-split { border-top:1px solid var(--prood-border); padding-block-start:.6rem; }
-.pf-horizon { display:grid; grid-template-columns:14rem minmax(0,1fr); align-items:center; gap:.5rem; font-size:.8rem; }
-.pf-horizon .inv-tag { margin-inline-start:.35rem; white-space:nowrap; }
-.pf-horizon small { font-variant-numeric:tabular-nums; }
 .pf-outlook .inv-row:has([data-outlook-apply]) { align-items:end; }
-.pf-periods { display:grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:2px; }
-.pf-period { border-radius:.3rem; text-align:center; padding:.4rem .08rem; font-size:.75rem;
-  color:var(--prood-muted); background:var(--prood-surface); border-bottom:3px solid transparent; }
-.pf-period.pf-original { --period:var(--prood-muted); }
-.pf-period.pf-current { --period:var(--prood-accent); }
-.pf-period.pf-requested { --period:var(--prood-warning); }
-.pf-period.pf-tasks { --period:var(--prood-success); }
-.pf-period:is(.pf-original,.pf-current,.pf-requested,.pf-tasks) {
-  color:var(--prood-fg); font-weight:600; border-color:var(--period);
-  background:color-mix(in srgb,var(--period) 13%,var(--prood-surface));
-}
-@media (max-width:850px) {
-  .pf-horizon { grid-template-columns:minmax(0,1fr); gap:.25rem; margin-block:.25rem; }
-  .pf-periods { grid-auto-flow:row; grid-template-columns:repeat(auto-fit,minmax(min(4rem,100%),1fr)); }
-}
 
 .pf-brief [hidden] { display:none !important; }
 .pf-brief details > :is(select,small,strong,button,.inv-row) { display:block; margin-block-start:.65rem; }
@@ -12382,4 +12364,93 @@ button.prood-file-thumb:hover {
   .prood-portfolios-rollup-body .pf-kpis { gap:.12rem .7rem; }
   .pf-kpis .prood-portfolios-kpi { padding:0; min-height:1.6rem; }
   .pf-emblem { width:1.65rem; height:1.65rem; }
+}
+
+/* Keep the applied scope and the comparison figures above the calendar. */
+.pf-outlook .pf-scope { display:grid; gap:.8rem; grid-template-columns:minmax(0,1fr); }
+.pf-outlook .pf-scope .inv-field { flex:1 1 7rem; }
+.pf-outlook [data-outlook-total] { margin:0; padding:0; background:transparent; }
+.pf-outlook [data-outlook-total] > .inv-row { align-items:start; gap:.5rem 1.6rem; }
+.pf-outlook .pf-total { flex:0 1 auto; min-width:min(10rem,28%); }
+.pf-outlook .pf-total strong { font-size:clamp(1.1rem,2.3cqi,1.7rem); letter-spacing:-.02em; }
+.pf-outlook .pf-total small { color:var(--prood-fg-secondary); }
+.pf-outlook .pf-count-notes { display:grid; gap:.5rem; }
+@container portfolio (min-width: 56rem) {
+  .pf-outlook .pf-scope { grid-template-columns:minmax(0,1fr) minmax(33rem,50%); align-items:center; }
+}
+/* One horizontally scrollable calendar for all portfolio items. */
+.pf-time { display:grid; gap:.8rem; grid-template-columns:minmax(0,1fr); }
+.pf-time-heading,.pf-time-legend,.pf-time-legend span { display:flex; align-items:center; flex-wrap:wrap; gap:.8rem; }
+.pf-time-heading h3 { margin:0 auto 0 0; }
+.pf-time-heading .prood-select { width:auto; font-size:.8rem; }
+.pf-time-legend { color:var(--prood-fg-secondary); font-size:.76rem; }
+.pf-time-legend span { gap:.35rem; }
+.pf-time-legend span::before { content:""; width:.82rem; height:.48rem; border-radius:.16rem; background:var(--prood-muted); }
+.pf-time-legend .pf-key-currentPlan::before { background:var(--prood-accent); }
+.pf-time-legend .pf-key-delayed::before { background:var(--prood-warning); }
+.pf-time-legend .pf-key-pendingPlan::before { background:none; border:1px dashed var(--prood-warning); }
+.pf-time-legend .pf-key-tasks::before { background:var(--prood-success); }
+.pf-time-scroll { overflow:auto; max-height:65dvh; border-radius:.55rem; isolation:isolate; }
+.pf-axis { display:grid; grid-template-columns:clamp(13rem,27cqi,21rem); grid-auto-flow:column; grid-auto-columns:minmax(7rem,1fr);
+  padding:0; width:100%; min-width:min-content; border:0; text-align:start; color:inherit; background:var(--prood-surface); font:inherit; }
+.pf-axis > span { background:var(--prood-surface); border-block-end:1px solid var(--prood-border); min-width:0; }
+.pf-axis > span:first-child { position:sticky; left:0; z-index:1; }
+.pf-time-head { position:sticky; top:0; z-index:2; font-size:.79rem; color:var(--prood-fg-secondary); }
+.pf-time-head > span { padding:.8rem; background:var(--prood-surface-subtle); text-align:center; }
+.pf-time-head > span:first-child { text-align:start; }
+.pf-time-head .pf-selected-period { color:var(--prood-accent-tint-fg); background:var(--prood-accent-tint); font-weight:650; }
+.pf-time-row { cursor:pointer; font-size:.85rem; outline-offset:-2px; }
+.pf-time-row:is(:hover,:focus-visible) > span { background:var(--prood-surface-hover); }
+.pf-time-row:focus-visible > span { box-shadow:inset 0 0 0 2px var(--prood-accent); }
+.pf-time-label { display:grid; align-content:center; gap:.28rem; padding:.85rem; overflow-wrap:anywhere; }
+.pf-time-label small { color:var(--prood-muted); font-size:.74rem; }
+.pf-time-description { position:absolute; clip-path:inset(50%); width:1px; height:1px; overflow:hidden; }
+.pf-time-cell { display:grid; align-items:center; position:relative; box-shadow:inset 1px 0 var(--prood-border); }
+.pf-time-cell svg { width:100%; height:4rem; }
+.pf-time-cell:has(small) { min-height:6rem; }
+.pf-time-cell small { position:absolute; right:.5rem; bottom:.1rem; font-variant-numeric:tabular-nums; color:var(--prood-muted); }
+.pf-time-cell .pf-original { fill:var(--prood-muted); opacity:.45; }
+.pf-time-cell .pf-current { fill:var(--prood-accent); }
+.is-late .pf-current { fill:var(--prood-warning); }
+.pf-time-cell .pf-requested { fill:none; stroke:var(--prood-warning); stroke-dasharray:4 2; stroke-width:1.5; }
+.pf-time-cell .pf-tasks { fill:var(--prood-success); }
+.pf-time-cell .pf-marker { fill:var(--prood-fg); stroke:var(--prood-surface); stroke-width:.8; }
+.pf-slips:empty { display:none; }
+.pf-slips { display:grid; gap:.32rem; padding:1rem; border-radius:.65rem; background:var(--prood-accent-tint); font-size:.86rem; }
+.pf-slips button,.pf-item-link { cursor:pointer; color:var(--prood-accent-tint-fg); text-align:start; background:none; border:0; padding:.4rem 0; font:inherit; }
+.pf-slips button { display:flex; gap:.35rem 1rem; flex-wrap:wrap; }
+.pf-slips button:hover { text-decoration:underline; }
+.pf-item-link { font-size:1.2rem; padding:.2rem .65rem; float:right; }
+.pf-table tr:has(.pf-item-link) { cursor:pointer; }
+.inv-check[data-comparison-item] { background:var(--prood-accent-tint); outline:2px solid var(--prood-accent); border-radius:.45rem; padding:.45rem; }
+.pf-item-pane { position:fixed; inset:.55rem .55rem .55rem auto; margin:0; width:min(29rem,calc(100vw - 1.1rem));
+  height:calc(100dvh - 1.1rem); max-height:none; max-width:none; box-sizing:border-box; padding:0; overflow:auto;
+  overscroll-behavior:contain; background:var(--prood-surface); color:var(--prood-fg); border:1px solid var(--prood-border);
+  border-radius:.92rem; box-shadow:var(--prood-shadow); font-size:.88rem; overflow-wrap:anywhere; }
+.pf-item-pane::backdrop { background:color-mix(in srgb,var(--prood-overlay) 50%,transparent); }
+.pf-item-pane header { position:sticky; top:0; display:flex; align-items:center; gap:.3rem; background:var(--prood-surface); padding:1rem 1.1rem; }
+.pf-item-pane header span { margin-inline-end:auto; color:var(--prood-muted); font-size:.8rem; }
+.pf-item-pane header button { font-size:1.2rem; min-height:2.35rem; width:2.35rem; background:none; color:inherit; border:0; border-radius:.5rem; cursor:pointer; }
+.pf-item-pane header button:hover { background:var(--prood-surface-hover); }
+.pf-item-pane header button:disabled { opacity:.32; cursor:default; }
+.pf-item-body { padding:.5rem 1.5rem 2rem; display:grid; grid-template-columns:minmax(0,1fr); gap:.95rem; }
+.pf-item-body h2,.pf-item-body h3,.pf-item-body p { margin:0; }
+.pf-item-body h2 { font-size:1.3rem; }
+.pf-item-body h3 { font-size:1rem; margin-block-start:1rem; }
+.pf-item-body p,.pf-item-field span { color:var(--prood-fg-secondary); }
+.pf-item-body p { line-height:1.65; white-space:pre-wrap; }
+.pf-item-field { display:grid; grid-template-columns:32% minmax(0,1fr); gap:.8rem; font-variant-numeric:tabular-nums; }
+.pf-item-reason { padding:.9rem; background:var(--prood-accent-tint); border-radius:.7rem; }
+.pf-item-reason p { margin-block-start:.4rem; }
+.pf-item-body button { justify-self:start; margin-block-start:.5rem; }
+@container portfolio (max-width:42rem) {
+  .pf-axis { grid-template-columns:min(42cqi,12rem); grid-auto-columns:minmax(6rem,1fr); }
+  .pf-time-label,.pf-time-head > span { padding:.6rem; }
+  .pf-time-label { font-size:.8rem; }
+  .pf-time-legend { order:3; }
+  .pf-outlook .pf-total { flex:1 1 7.5rem; }
+}
+@media (max-width:600px) {
+  .pf-item-pane { inset:0; width:100vw; height:100dvh; border-radius:0; }
+  .pf-item-body { padding-inline:1rem; }
 }

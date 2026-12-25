@@ -787,9 +787,14 @@ export class ShellWorkspaceRuntime {
           if (this.leavePortfolio()) this.applyRouteFromLocation();
           return;
         }
+        let returnedToList = false;
         this.navigation.pop(
           root,
           () => {
+            if (this.activeView==="portfolios" && this.utilityHost.portfoliosCtrl?.backToItemList()) {
+              returnedToList = true;
+              return null;
+            }
             // Let navigation.pop roll back to the draft's history entry on
             // cancellation. Replacing the target URL would erase the previous page.
             if (this.host.signingOut || !this.leavePortfolio()) return Promise.resolve(false);
@@ -816,7 +821,7 @@ export class ShellWorkspaceRuntime {
             });
             return this.workbenchHost.confirmMyTaskLeave();
           },
-          (note) => this.applyRouteFromLocation(note),
+          (note) => { if (!returnedToList) this.applyRouteFromLocation(note); },
         );
       },
       { signal: controller.signal },
@@ -1160,6 +1165,9 @@ export class ShellWorkspaceRuntime {
       left: listViewport.scrollLeft,
       top: listViewport.scrollTop,
     };
+    // Reattaching the same portfolio surface to a new shell resets its calendar scroll.
+    const calendar = this.activeView==="portfolios" ? root.querySelector<HTMLElement>(".pf-time-scroll") : null;
+    const calendarScroll = calendar && { left:calendar.scrollLeft, top:calendar.scrollTop };
     const savedFocus = this.realtimeBridge.captureFocusState(root);
     const drawerOpen = root.querySelector("[data-mobile-drawer][open]");
     const t = this.host.i18n.t;
@@ -1513,6 +1521,10 @@ export class ShellWorkspaceRuntime {
     }
     this.lifecycle.showNewProjectDialog(root);
     this.realtimeBridge.restoreFocusState(root, savedFocus);
+    if (calendar && calendarScroll && root.contains(calendar)) {
+      calendar.scrollLeft = calendarScroll.left;
+      calendar.scrollTop = calendarScroll.top;
+    }
     if (
       listScroll &&
       this.activeView === "list" &&
