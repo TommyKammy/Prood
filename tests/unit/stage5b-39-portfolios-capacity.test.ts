@@ -308,6 +308,135 @@ describe("Stage 5B PR 39 — Portfolios & Capacity domain helpers", () => {
 });
 
 describe("Stage 5B PR 39 — PortfoliosViewController lazy UI", () => {
+  it("drops prior role results and ignores a delayed aggregate for the same actor", async () => {
+    setupHappyDom();
+    const portfolio = makePortfolio();
+    const context = { workspaceId: portfolio.workspaceId, userId: "usr_admin" as UserId, projects: [] };
+    const restricted = makeRollup(portfolio);
+    restricted.projects = restricted.projects.slice(1);
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    let reads = 0;
+    const ctrl = renderPortfoliosView({
+      ...context, workspaceRole: "admin", i18n: makeI18n(),
+      api: {
+        listPortfolios: async workspaceId => ({
+          ok: true, data: { contractVersion: CONTRACT_VERSION, workspaceId, portfolios: [portfolio] },
+        }),
+        getPortfolioRollup: async () => {
+          const read = ++reads;
+          if (read === 2) await pending;
+          return { ok: true, data: read < 3 ? makeRollup(portfolio) : restricted };
+        },
+      },
+    });
+    document.body.append(ctrl.element);
+    await vi.waitFor(() => expect(ctrl.element.textContent).toContain("Platform Core"));
+    ctrl.refresh({ silent: true });
+    await vi.waitFor(() => expect(reads).toBe(2));
+
+    ctrl.setContext({ ...context, workspaceRole: "viewer" });
+    expect(ctrl.element.textContent).not.toContain("Platform Core");
+    expect(ctrl.element.querySelector("[data-pf-investment]")).toBeNull();
+    await vi.waitFor(() => expect(ctrl.element.textContent).toContain("Web Shell"));
+    release();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(ctrl.element.textContent).not.toContain("Platform Core");
+    expect(ctrl.element.querySelector("[data-pf-admin-id]")).toBeNull();
+    ctrl.destroy();
+  });
+
+  it("isolates a new draft from a pending create after permission loss and restoration", async () => {
+    setupHappyDom();
+    const first = makePortfolio();
+    const created = makePortfolio({ id: "ptf_02" as PortfolioId, name: "Old request" });
+    const context = { workspaceId: first.workspaceId, userId: "usr_admin" as UserId, projects: [] };
+    const onRouteChange = vi.fn();
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const ctrl = renderPortfoliosView({
+      ...context, workspaceRole: "admin", i18n: makeI18n(), onRouteChange,
+      api: {
+        listPortfolios: async workspaceId => ({
+          ok: true, data: { contractVersion: CONTRACT_VERSION, workspaceId, portfolios: [first] },
+        }),
+        getPortfolioRollup: async () => ({ ok: true, data: makeRollup(first) }),
+        createPortfolio: async () => {
+          await pending;
+          return { ok: true, data: { contractVersion: CONTRACT_VERSION, portfolio: created } };
+        },
+      },
+    });
+    document.body.append(ctrl.element);
+    const openDraft = async (text: string) => {
+      await vi.waitFor(() => expect(ctrl.element.textContent).toContain("Platform Core"));
+      ctrl.element.querySelector<HTMLButtonElement>('[data-testid="portfolio-new-btn"]')!.click();
+      const input = ctrl.element.querySelector<HTMLInputElement>("#prood-portfolio-name-input")!;
+      expect(input.disabled).toBe(false);
+      expect(input.value).toBe("");
+      input.value = text;
+      input.dispatchEvent(new Event("input"));
+      return input;
+    };
+    await openDraft("Old request");
+    ctrl.element.querySelector('[data-testid="portfolio-create-form"]')!.dispatchEvent(new Event("submit"));
+    expect(ctrl.element.querySelector<HTMLInputElement>("#prood-portfolio-name-input")!.disabled).toBe(true);
+    ctrl.setContext({ ...context, workspaceRole: "viewer" });
+    expect(ctrl.element.querySelector("#prood-portfolio-name-input")).toBeNull();
+    ctrl.setContext({ ...context, workspaceRole: "admin" });
+    const current = await openDraft("Current draft");
+    current.focus();
+    onRouteChange.mockClear();
+    release();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(ctrl.routeScope.id).toBe(first.id);
+    expect(onRouteChange).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(current);
+    expect(current.value).toBe("Current draft");
+    ctrl.destroy();
+  });
+
+  it("keeps the new portfolio's project selection when the previous portfolio save resolves", async () => {
+    setupHappyDom();
+    const first = makePortfolio();
+    const second = makePortfolio({ id: "ptf_02" as PortfolioId, name: "Other scope" });
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const ctrl = renderPortfoliosView({
+      workspaceId: first.workspaceId, workspaceRole: "admin", userId: "usr_admin" as UserId,
+      projects: [makeProject("prj_01", "Platform Core"), makeProject("prj_02", "Web Shell")],
+      i18n: makeI18n(),
+      api: {
+        listPortfolios: async workspaceId => ({
+          ok: true, data: { contractVersion: CONTRACT_VERSION, workspaceId, portfolios: [first, second] },
+        }),
+        getPortfolioRollup: async (_, id) => ({ ok: true, data: makeRollup(id === first.id ? first : second) }),
+        setPortfolioProjects: async () => {
+          await pending;
+          return { ok: true, data: { contractVersion: CONTRACT_VERSION, portfolio: { ...first, version: 2 } } };
+        },
+      },
+    });
+    document.body.append(ctrl.element);
+    const edit = () => ctrl.element.querySelector<HTMLButtonElement>(".prood-portfolios-detail-actions button")!;
+    const checkbox = () => ctrl.element.querySelector<HTMLInputElement>('.prood-portfolios-edit-projects input[type="checkbox"]')!;
+    await vi.waitFor(() => expect(ctrl.element.textContent).toContain("Platform Core"));
+    edit().click();
+    ctrl.element.querySelector<HTMLButtonElement>(".prood-portfolios-edit-projects .prood-btn-primary")!.click();
+    expect(edit().disabled).toBe(true);
+    ctrl.element.querySelector<HTMLButtonElement>('[data-portfolio-id="ptf_02"]')!.click();
+    await vi.waitFor(() => expect(ctrl.element.textContent).toContain("Platform Core"));
+    expect(edit().disabled).toBe(false);
+    edit().click();
+    expect(checkbox().checked).toBe(true);
+    checkbox().click();
+    release();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(ctrl.routeScope.id).toBe(second.id);
+    expect(checkbox().checked).toBe(false);
+    ctrl.destroy();
+  });
+
   it("renders portfolio rollup, supports create + project drill-down, and toggles workload capacity edits", async () => {
     setupHappyDom();
     const pf1 = makePortfolio();
