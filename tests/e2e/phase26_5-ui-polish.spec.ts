@@ -307,13 +307,27 @@ test("Phase 26.5 Batch 4: settings scopes/icon picker, home/inbox empty CTAs, si
 
     await page.setViewportSize({ width: 1280, height: 800 });
 
-    // UX-190j (V12): After bootstrap, login page hides Initial setup tab.
-    await page.goto(server.baseURL);
-    await expect(page.locator("[data-login-form]")).toBeVisible();
-    await expect(page.locator('[data-auth-mode-tab="sign-in"]')).toBeVisible();
+    // UX-190j (V12): A late profile hides Initial setup without interrupting typing.
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/api/v1/auth/profile", async route => {
+      await gate;
+      await route.continue();
+    }, { times: 1 });
+    const email = page.locator('input[name="email"]');
+    try {
+      await page.goto(server.baseURL);
+      await expect(page.locator("[data-login-form]")).toBeVisible();
+      await expect(page.locator('[data-auth-mode-tab="sign-in"]')).toBeVisible();
+      await email.fill(ADMIN_EMAIL.slice(0, 3));
+    } finally {
+      release();
+    }
     await expect(page.locator('[data-auth-mode-tab="bootstrap"]')).toHaveCount(0);
+    await expect(email).toBeFocused();
+    await page.keyboard.type(ADMIN_EMAIL.slice(3));
+    await expect(email).toHaveValue(ADMIN_EMAIL);
 
-    await page.fill('input[name="email"]', ADMIN_EMAIL);
     await page.fill('input[name="password"]', ADMIN_PASSWORD);
     await page.click("[data-login-form] button[type=submit]");
     await expect(page.locator("[data-sidebar-toggle]")).toBeVisible();

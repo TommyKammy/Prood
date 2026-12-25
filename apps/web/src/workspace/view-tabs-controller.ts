@@ -92,12 +92,16 @@ export class ViewTabsController {
   viewTabsLoading = false;
   // A live catalog refresh acknowledges a read, never a failed layout write.
   private layoutConflictTabId: ProjectViewTabId | null = null;
+  private viewerBoardVersion: number | null = null;
   private activeTabId: ProjectViewTabId | null = null;
   get activeCustomViewTabId(): ProjectViewTabId | null {
     return this.activeTabId;
   }
   set activeCustomViewTabId(id: ProjectViewTabId | null) {
-    if (this.activeTabId !== id) this.layoutConflictTabId = null;
+    if (this.activeTabId !== id) {
+      this.layoutConflictTabId = null;
+      this.viewerBoardVersion = null;
+    }
     this.activeTabId = id;
   }
   viewTabFormOpen = false;
@@ -145,6 +149,7 @@ export class ViewTabsController {
   }
 
   clearPendingLayoutSaveState(): void {
+    this.viewerBoardVersion = null;
     this.layoutSaveLoopId = 0;
     this.pendingLayoutSaves.clear();
     this.layoutConflictTabId = null;
@@ -847,7 +852,14 @@ export class ViewTabsController {
           }
         } else {
           const nextFilters = viewTabFiltersToTaskFilters(matchedTab.filters);
-          this.activeViewLayout = this.resolveTabLayout(matchedTab);
+          // A late SSE snapshot can repeat the same saved tab after a viewer
+          // has regrouped it locally. Only a new revision replaces that preview.
+          if (this.viewerBoardVersion !== matchedTab.version ||
+              matchedTab.viewKind !== "board" ||
+              canWriteProject(d.getProjects().find(project => project.id === projectId))) {
+            this.viewerBoardVersion = null;
+            this.activeViewLayout = this.resolveTabLayout(matchedTab);
+          }
           if (
             d.getActiveView() !== matchedTab.viewKind ||
             !sameTaskFilters(d.getTaskFilters(), nextFilters)
@@ -927,6 +939,11 @@ export class ViewTabsController {
     const projectId = d.getActiveProjectId();
     const tabId = this.activeCustomViewTabId;
     if (!workspaceId || !projectId || !tabId) return;
+    if (d.getActiveView() === "board" &&
+        !canWriteProject(d.getProjects().find(project => project.id === projectId))) {
+      this.viewerBoardVersion = this.viewTabs.find(tab => tab.id === tabId)?.version ?? null;
+      return;
+    }
     const pending = this.pendingLayoutSaves.get(tabId);
     const columnSave = share ?? (pending && this.columnSaves.get(pending));
     if (columnSave) this.columnSaves.set(nextLayout, columnSave);

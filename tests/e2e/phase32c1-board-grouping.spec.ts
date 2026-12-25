@@ -102,7 +102,7 @@ test("legacy status, stale tab conflict and viewer changes never overwrite a new
   const server = await startE2EServer();
   const viewer = await browser.newPage();
   try {
-    const { jar, ws, root, url, group, views, createView } = await setup(server, page);
+    const { jar, ws, root, project, url, group, views, createView } = await setup(server, page);
     const tab = await createView({ groupBy: "status" });
     const tabUrl = url + "&viewTab=" + tab.id;
     await page.goto(tabUrl);
@@ -119,15 +119,36 @@ test("legacy status, stale tab conflict and viewer changes never overwrite a new
     await expect(group).toHaveValue("due");
     await inviteUser(server, jar, ws.id, VIEWER_EMAIL, "viewer");
     await login(server, viewer, true);
-    await viewer.goto(tabUrl);
+    // A late SSE connection reloads the workspace after the viewer starts exploring.
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await viewer.route("**/workspaces/*/events*", async route => {
+      await gate;
+      await route.continue();
+    }, { times: 1 });
     const preview = viewer.locator("[data-board-group-by]");
-    await expect(preview).toHaveValue("due");
-    await preview.selectOption("completion");
+    try {
+      await viewer.goto(tabUrl);
+      await expect(preview).toHaveValue("due");
+      await preview.selectOption("completion");
+      await expect(preview).toHaveValue("completion");
+      await createTask(server, jar, project.id, { title: "Created before stream connected" });
+    } finally {
+      release();
+    }
+    await expect(viewer.locator("[data-board-card]").filter({ hasText: "Created before stream connected" })).toBeVisible();
     await expect(preview).toHaveValue("completion");
     await expect(viewer.locator("[data-board-save-view], [data-board-card][draggable=true]")).toHaveCount(0);
-    expect((await views())[0]!.layout.groupBy).toBe("due");
+    expect((await views())[0]).toMatchObject({ version: tab.version + 1, layout: { groupBy: "due" } });
+
+    // A real change to the shared tab must still replace the local preview.
+    expect((await api(server.baseURL, path, { jar, method: "PATCH",
+      json: { layout: { groupBy: "assignee" }, expectedVersion: tab.version + 1 } })).status).toBe(200);
+    await expect(preview).toHaveValue("assignee");
+    await preview.selectOption("completion");
+    await expect(preview).toHaveValue("completion");
     await viewer.reload();
-    await expect(preview).toHaveValue("due");
+    await expect(preview).toHaveValue("assignee");
   } finally { await viewer.close(); await page.close(); await server.close(); }
 });
 
