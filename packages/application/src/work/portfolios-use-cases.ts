@@ -1,7 +1,7 @@
 import { compareInvestments, type InvestmentPlan } from "@prood/domain";
 import type { InvestmentFlow, InvestmentResponse, InvestmentReview, InvestmentSnapshot } from "@prood/contracts";
 import { portfolioInsights } from "./portfolio-insights.js";
-import { investmentOperations } from "./investment-workflow.js";
+import { investmentOperations, sameScheduleDates } from "./investment-workflow.js";
 import { lockSources, validInvestment } from "./investments.js";
 import {
   CONTRACT_VERSION,
@@ -560,8 +560,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
               if (!current) return false;
               const original = flow.changes?.find(c=>c.item===item.id)?.before;
               return (item.cost!==null && current.forecast!==null && item.cost!==current.forecast) ||
-                (original && (original.start!==current.start || original.end!==current.end ||
-                  original.milestoneOn!==current.milestoneOn));
+                (original && !sameScheduleDates(original,current));
             }).length;
           }
           return {...review,decision};
