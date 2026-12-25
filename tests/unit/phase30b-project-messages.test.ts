@@ -624,6 +624,102 @@ describe("Phase 30 PR-B: domain validators & project-messages-view", () => {
     view.destroy();
   });
 
+  it.each([201, 503])("isolates pending replies across A → B → A (old response %i)", async status => {
+    const posts: Array<(response: Response) => void> = [];
+    const message = makeMessage({ replyCount: 0 });
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/members")) return Response.json({ members: [] });
+      if (init?.method === "POST" && url.endsWith("/replies")) {
+        return new Promise<Response>(resolve => posts.push(resolve));
+      }
+      if (url.endsWith(`/messages/${MSG_1}`)) {
+        return Response.json({ contractVersion: 1, message, replies: [] });
+      }
+      return Response.json({ contractVersion: 1, items: [message], nextCursor: null });
+    });
+    const project = makeProject();
+    const view = renderProjectMessagesView({
+      i18n: createI18n({ locale: "en" }), workspaceId: WS, project, onOpenTask: () => {},
+    });
+    document.body.append(view.element);
+    const field = () => view.element.querySelector<HTMLTextAreaElement>("[data-message-reply-body]")!;
+    const write = (text: string) => {
+      field().value = text;
+      field().dispatchEvent(new Event("input"));
+    };
+    const submit = () => view.element.querySelector("[data-message-reply-form]")!
+      .dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(field()).not.toBeNull());
+    write("First reply");
+    submit();
+    expect(field().disabled).toBe(true);
+    view.setContext({ workspaceId: WS, project: { ...project, id: "prj_other" as ProjectId } });
+    view.setContext({ workspaceId: WS, project });
+    await vi.waitFor(() => expect(field()).not.toBeNull());
+    expect(field().disabled).toBe(false);
+    write("Second reply");
+    const current = field();
+    current.focus();
+    current.setSelectionRange(2, 5);
+    posts[0]!(Response.json(status === 201
+      ? { contractVersion: 1, reply: makeReply() }
+      : { code: "INTERNAL", messageKey: "error.generic" }, { status }));
+    await new Promise<void>(resolve => setImmediate(resolve));
+
+    expect(view.element.querySelector("[data-messages-error], [data-message-reply]")).toBeNull();
+    expect(field()).toBe(current);
+    expect(document.activeElement).toBe(current);
+    expect([current.selectionStart, current.selectionEnd]).toEqual([2, 5]);
+    expect(current.value).toBe("Second reply");
+    submit();
+    expect(posts).toHaveLength(2);
+    posts[1]!(Response.json({ contractVersion: 1, reply: makeReply({ body: "Second reply" }) }, { status: 201 }));
+    await vi.waitFor(() => expect(view.element.querySelector("[data-message-reply]")?.textContent).toContain("Second reply"));
+    expect(field().value).toBe("");
+    view.destroy();
+  });
+
+  it("refreshes the selected thread while a different thread's reply PATCH is pending", async () => {
+    const first = makeMessage();
+    const second = makeMessage({ id: MSG_2, title: "Second" });
+    let finishPatch!: (response: Response) => void;
+    let secondReads = 0;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/members")) return Response.json({ members: [] });
+      if (init?.method === "PATCH") return new Promise<Response>(resolve => { finishPatch = resolve; });
+      if (url.endsWith(`/messages/${MSG_1}`)) {
+        return Response.json({ contractVersion: 1, message: first, replies: [makeReply()] });
+      }
+      if (url.endsWith(`/messages/${MSG_2}`)) {
+        const title = ++secondReads === 1 ? "Opened" : "Refreshed";
+        return Response.json({ contractVersion: 1, message: { ...second, title }, replies: [] });
+      }
+      return Response.json({ contractVersion: 1, items: [first, second], nextCursor: null });
+    });
+    const view = renderProjectMessagesView({
+      i18n: createI18n({ locale: "en" }), workspaceId: WS, project: makeProject(), onOpenTask: () => {},
+    });
+    document.body.append(view.element);
+    const title = () => view.element.querySelector(".prood-message-detail-title")?.textContent;
+    await vi.waitFor(() => expect(view.element.querySelector("[data-reply-edit]")).not.toBeNull());
+    view.element.querySelector<HTMLButtonElement>("[data-reply-edit]")!.click();
+    view.element.querySelector(".prood-messages-edit-form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    expect(view.element.querySelector<HTMLTextAreaElement>("[data-reply-edit-body]")!.disabled).toBe(true);
+    view.openMessage(MSG_2);
+    await vi.waitFor(() => expect(title()).toBe("Opened"));
+    window.dispatchEvent(new CustomEvent("prood:project-messages-refresh", {
+      detail: { projectId: PRJ, messageId: MSG_2 },
+    }));
+    await vi.waitFor(() => expect(title()).toBe("Refreshed"));
+    finishPatch(Response.json({ contractVersion: 1, reply: makeReply({ version: 2 }) }));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(title()).toBe("Refreshed");
+    expect(view.getSelectedMessageId()).toBe(MSG_2);
+    view.destroy();
+  });
+
   it("Codex P2 #4: disables composer and reply inputs while submission is pending", async () => {
     const i18n = createI18n({ locale: "en" });
     const msg1 = makeMessage({ id: MSG_1, title: "First", body: "Body 1", replyCount: 0 });
@@ -1444,6 +1540,7 @@ describe("Phase 30 PR-B: domain validators & project-messages-view", () => {
     let serveUpdated = false;
     let serverReactions: typeof thumbsUp = [];
     let resolveReactionPost!: (r: Response) => void;
+    let holdDetail: Promise<void> | undefined;
 
     vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -1457,6 +1554,7 @@ describe("Phase 30 PR-B: domain validators & project-messages-view", () => {
       if (method === "GET" && url.endsWith(`/messages/${MSG_1}`)) {
         detailCalls += 1;
         const base = serveUpdated ? msgUpdated : msg1;
+        if (holdDetail) await holdDetail;
         return new Response(
           JSON.stringify({
             contractVersion: 1,
@@ -1542,6 +1640,22 @@ describe("Phase 30 PR-B: domain validators & project-messages-view", () => {
       expect(detailCalls).toBe(beforePickCalls + 1);
       expect(view.element.querySelector('.prood-message-detail-card [data-reaction-chip="thumbs_up"]')).not.toBeNull();
     });
+
+    // 4. A GET already in flight when the picker opens must leave its DOM intact.
+    const beforeRead = detailCalls;
+    let release!: () => void;
+    holdDetail = new Promise<void>(resolve => { release = resolve; });
+    view.refresh();
+    await vi.waitFor(() => expect(detailCalls).toBe(beforeRead + 1));
+    view.element.querySelector<HTMLButtonElement>(".prood-message-detail-card [data-reaction-add]")!.click();
+    const picker = view.element.querySelector(".prood-message-detail-card [data-reaction-picker]");
+    expect(picker).not.toBeNull();
+    holdDetail = undefined;
+    release();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(view.element.querySelector(".prood-message-detail-card [data-reaction-picker]")).toBe(picker);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(detailCalls).toBe(beforeRead + 2));
 
     view.destroy();
   });
