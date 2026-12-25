@@ -127,6 +127,18 @@ test("quarterly outlook, scheduled changes, measured outcomes and selective meet
     await expect(page.locator("[data-outlook-row=approved]").first()).toContainText(revised);
     await expect(page.locator(".pf-original")).toHaveCount(1);
     await expect(page.locator(".pf-current")).toHaveCount(2);
+    await page.selectOption("[data-outlook-filter]","delayed");
+    const delayed = page.locator("[data-outlook-row]");
+    await expect(delayed).toHaveCount(1);
+    await delayed.click();
+    const pane = page.locator(".pf-item-pane");
+    await expect(pane).toContainText("Check dependencies");
+    await expect(pane).toContainText(original);
+    await expect(pane).toContainText(revised);
+    await page.mouse.click(20,100);
+    await expect(pane).toHaveCount(0);
+    await expect(delayed).toBeFocused();
+    await page.selectOption("[data-outlook-filter]","all");
     await page.check("[data-outlook-split]");
     await expect(page.locator(".pf-split")).toContainText("1/2 (50%) · ¥1,500,000");
     await page.setViewportSize({width:390,height:844});

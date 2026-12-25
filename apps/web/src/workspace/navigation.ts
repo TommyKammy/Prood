@@ -1,8 +1,9 @@
 import { isValidEntityId, type NoteId } from "@prood/domain";
 
-const panes = ["[data-list-scroll]", ".prood-board-columns", "[data-timeline-scroller]", ".prood-content-pane"];
+const panes = ["[data-list-scroll]", ".prood-board-columns", "[data-timeline-scroller]", ".pf-time-scroll", ".prood-content-pane"];
 const focusKeys = [
   "data-workbench-task", "data-my-action", "data-workbench-kpi", "data-inbox-filter",
+  "data-outlook-entry", "data-outlook-slip", "data-pf-project-item",
   "data-board-open", "data-board-tool", "data-board-card", "data-task-row", "data-timeline-bar", "data-calendar-task",
   "data-list-tool", "data-nav-view", "data-project-id", "data-custom-view-tab",
 ];

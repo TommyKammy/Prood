@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import type { InvestmentSummary, MeResponse, PortfolioResponse } from "@prood/contracts";
 import { newInvestmentPlan } from "@prood/domain";
 import {
-  ADMIN_EMAIL, ADMIN_PASSWORD, api, bootstrapAdmin, createProject, createWorkspace, inviteUser, startE2EServer,
+  ADMIN_EMAIL, ADMIN_PASSWORD, api, bootstrapAdmin, createProject, createTask, createWorkspace, inviteUser, startE2EServer,
 } from "./helpers.js";
 
 async function setup(page:Page,server:Awaited<ReturnType<typeof startE2EServer>>) {
@@ -129,6 +129,22 @@ test("only authorized summary data is shown and missing forecasts never count as
     await page.goto(url);
     const diff = page.locator("td[data-pf-money=difference]");
     await expect(diff).toHaveText("Missing");
+    await page.locator(".pf-summary a").last().click();
+    const delta = page.locator("[data-outlook-variance] strong");
+    await expect(delta).toHaveText("—");
+    await page.selectOption("[data-outlook-filter]","missing");
+    await page.reload();
+    const rows = page.locator("[data-outlook-row]");
+    await expect(rows).toHaveCount(1);
+    await expect(rows).toContainText("Sensitive second");
+    await rows.click();
+    const pane = page.locator(".pf-item-pane");
+    await expect(pane).toContainText("Not recorded");
+    await page.goBack();
+    await expect(pane).toHaveCount(0);
+    await expect(rows).toBeFocused();
+    await page.goto(url);
+    await expect(diff).toHaveText("Missing");
     await forecast("second",4,2300);
     await put(endpoint,owner,{revision:1,plan:{...plan,budget:1,readers:[actors.approver]}});
     expect((await read(reviewer)).status).toBe(404);
@@ -136,6 +152,28 @@ test("only authorized summary data is shown and missing forecasts never count as
       missingForecast:0,budget:5000,revision:1,latest:2});
     await page.reload();
     await expect(diff).toHaveText("+¥300");
+    await diff.click();
+    await expect(pane).toContainText("Sensitive first");
+    await page.keyboard.press("ArrowDown");
+    await expect(pane).toContainText("Sensitive second");
+    await page.keyboard.press("Escape");
+    await expect(page.locator("[data-pf-project-item]")).toBeFocused();
+    await page.locator(".pf-summary a").last().click();
+    await expect(delta).toHaveText("+¥300");
+    await page.selectOption("[data-outlook-filter]","variance");
+    await rows.last().click();
+    await page.click("[data-item-action=compare]");
+    await expect(page.locator("[data-comparison-item=second]")).toHaveCount(3);
+    await expect(page.locator("[data-inv=history]")).toHaveValue("1");
+    await page.goBack();
+    await expect(pane).toContainText("Sensitive second");
+    await expect(page.locator("[data-outlook-filter]")).toHaveValue("variance");
+    await page.route("**/portfolio-outlook?*",route=>route.fulfill({status:404,json:{}}));
+    await page.evaluate(()=>window.dispatchEvent(new Event("focus")));
+    await expect(pane).toContainText("This item is unavailable");
+    await expect(page.locator("body")).not.toContainText("Sensitive second");
+    await expect(page.locator("[data-item-action=compare]")).toHaveCount(0);
+    await page.goto(url);
     await page.locator(".pf-summary a").first().click();
     await expect(page.locator("[data-inv=history]")).toHaveValue("1");
     await expect(page.locator("[data-inv=save]")).toHaveCount(0);
@@ -341,4 +379,130 @@ test("outlook scope choices follow list changes without applying pending filters
     await expect(page.locator("[data-outlook-total]")).toHaveCount(0);
     await expect(page).not.toHaveURL(new RegExp(second.id));
   } finally { await server.close(); }
+});
+
+test("an outlook item opens its own portfolio, quarter and revision on a narrow screen",async ({page})=>{
+  const server = await startE2EServer();
+  try {
+    const {url,ws,project,owner,first,second,quarter} = await setup(page,server);
+    const period = (Number(quarter.slice(0,4))-1)+"-Q4";
+    const user = (await api<MeResponse>(server.baseURL,"/api/v1/me",{jar:owner})).data.user;
+    let id = 0;
+    const plan = newInvestmentPlan(user.id,()=>String(++id));
+    plan.items.push({id:"other",name:"Other proposal",fixed:true,projectId:project.id,
+      cost:5000,days:[],benefit:"",proposer:""});
+    const endpoint = "/api/v1/workspaces/"+ws.id+"/portfolios/"+second.id+"/investments/"+period;
+    expect((await api(server.baseURL,endpoint,{method:"PUT",jar:owner,json:{revision:0,plan}})).status).toBe(200);
+    await page.setViewportSize({width:390,height:844});
+    await page.goto(url+"&pfView=outlook&pfFrom="+period+"&pfIds="+first.id+","+second.id);
+    const viewport = page.locator(".pf-time-scroll");
+    await expect(viewport).toBeVisible();
+    await expect.poll(()=>viewport.evaluate(el=>el.scrollLeft)).toBeGreaterThan(0);
+    const row = page.locator("[data-outlook-row=draft]");
+    await row.click();
+    const pane = page.locator(".pf-item-pane");
+    await expect(pane).toContainText("Other proposal");
+    await page.reload();
+    await expect(pane).toContainText("Operations");
+    await page.click("[data-item-action=compare]");
+    await expect(page.locator("[data-comparison-item=other]")).toHaveCount(3);
+    const query = new URL(page.url()).searchParams;
+    expect(query.get("portfolio")).toBe(second.id);
+    expect(query.get("pfQuarter")).toBe(period);
+    expect(query.get("pfVersion")).toBe("1");
+    await page.reload();
+    await expect(page.locator("[data-comparison-item=other]")).toHaveCount(3);
+    await page.goBack();
+    await expect(pane).toContainText("Other proposal");
+    await page.click("[data-item-action=close]");
+    await expect(row).toBeFocused();
+    expect(new URL(page.url()).searchParams.get("portfolio")).toBe(first.id);
+    await expect(page.locator("[data-outlook-id="+second.id+"]")).toBeChecked();
+  } finally { await server.close(); }
+});
+
+test("overview item progress and estimated dates follow the subtask toggle",async ({page})=>{
+  const server = await startE2EServer();
+  try {
+    const {url,owner,project} = await setup(page,server);
+    const parent = await createTask(server,owner,project.id,{title:"Parent",dueOn:"2027-04-10"});
+    await createTask(server,owner,project.id,{title:"Subtask",parentTaskId:parent.id,dueOn:"2027-05-20"});
+    await page.goto(url+"&pfSub=0");
+    const details = page.locator(".pf-item-pane");
+    await page.click("[data-pf-project-item]");
+    await expect(details).toContainText("(0/1)");
+    await expect(details).toContainText("2027-04-10");
+    await expect(details).not.toContainText("2027-05-20");
+    await page.keyboard.press("Escape");
+    await expect(details).toHaveCount(0);
+    await page.locator(".prood-portfolios-detail-toolbar input").check();
+    await page.click("[data-pf-project-item]");
+    await expect(details).toContainText("(0/2)");
+    await expect(details).toContainText("2027-05-20");
+  } finally { await server.close(); }
+});
+
+test("closing a restored item consumes only the detail entry and restores the scrolled row",async ({page})=>{
+  const server = await startE2EServer();
+  try {
+    const {url,owner,endpoint} = await setup(page,server);
+    const user = (await api<MeResponse>(server.baseURL,"/api/v1/me",{jar:owner})).data.user;
+    let id = 0;
+    const plan = newInvestmentPlan(user.id,()=>String(++id));
+    for (let i=1;i<=14;i++) plan.items.push({id:"draft"+i,name:"Proposal "+i,
+      fixed:true,projectId:null,cost:500,days:[],benefit:"",proposer:""});
+    expect((await api(server.baseURL,endpoint,{method:"PUT",jar:owner,json:{revision:0,plan}})).status).toBe(200);
+    await page.setViewportSize({width:390,height:844});
+    await page.goto(url);
+    await page.locator(".pf-summary a").last().click();
+    const row = page.locator("[data-outlook-row=draft]").last();
+    await row.click();
+    const viewport = page.locator(".pf-time-scroll");
+    const offset = ()=>viewport.evaluate(el=>[el.scrollLeft,el.scrollTop]);
+    const before = await offset();
+    expect(before[1]).toBeGreaterThan(0);
+    await page.click("[data-item-action=compare]");
+    await expect(page.locator("[data-comparison-item=draft14]")).toHaveCount(3);
+    await page.goBack();
+    await expect(page.locator(".pf-item-pane")).toContainText("Proposal 14");
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".pf-item-pane")).toHaveCount(0);
+    await expect(row).toBeFocused();
+    await expect.poll(offset).toEqual(before);
+    await page.goBack();
+    await expect(page.locator("[data-pf-summary]")).toBeVisible();
+  } finally { await server.close(); }
+});
+
+test("a multi-portfolio outlook keeps the source and restores focus after an in-flight refresh",async ({page})=>{
+  const server = await startE2EServer();
+  let release!:()=>void;
+  const pending = new Promise<void>(resolve=>{release=resolve;});
+  try {
+    const {url,first,second,quarter} = await setup(page,server);
+    const pattern = "**/portfolio-outlook?*";
+    let pause = false;
+    await page.route(pattern,async route=>{
+      if (pause) await pending;
+      await route.fulfill({json:{rows:[{portfolio:second.id,quarter,item:"one",stage:"approved",
+        name:"Migration",project:null,revision:1,cost:100,forecast:150,
+        original:{start:"2026-09-01",end:"2026-09-28"},current:{start:"2026-09-01",end:"2026-10-03"}}]}});
+    });
+    await page.goto(url+"&pfView=outlook&pfIds="+first.id+","+second.id);
+    const row = page.locator("[data-outlook-row=approved]");
+    await row.click();
+    await expect(page.locator(".pf-item-pane")).toContainText("Migration");
+    pause = true;
+    const request = page.waitForRequest(pattern);
+    await page.evaluate(()=>window.dispatchEvent(new Event("focus")));
+    await request;
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".pf-item-pane")).toHaveCount(0);
+    release();
+    await expect(page.locator(".pf-outlook .prood-planning-body")).toHaveAttribute("aria-busy","false");
+    await expect(row).toBeFocused({timeout:3000});
+    await expect(row).toContainText("Operations");
+    await expect(page.locator(".pf-slips button")).toContainText("Operations");
+    await expect(page.locator(".pf-slips button")).toContainText(quarter);
+  } finally { release(); await server.close(); }
 });

@@ -2,6 +2,12 @@ import type { PortfolioId, ProjectId, UserId, ProjectHealthStatus } from "@prood
 import type { CONTRACT_VERSION, InvestmentStage, ScheduleDates } from "./index.js";
 
 export interface OutlookRow {
+  revision?: number;
+  adoptedName?: string;
+  leadName?: string;
+  forecastReason?: string;
+  scheduleReason?: string;
+  requestReason?: string;
   sharedKey?: string;
   outsideBudget?: boolean;
   portfolio: PortfolioId;

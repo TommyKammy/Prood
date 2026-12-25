@@ -52,20 +52,31 @@ async function readQuarter(repos:TransactionRepositories, portfolio:PortfolioId,
   const snapshot = stage==="draft" ? latest : frozen;
   const included = snapshot.results.find(r=>r.id===flow?.adopted)?.included ?? [];
   const rows: OutlookRow[] = [];
+  const adoptedName = stage==="approved" ? snapshot.plan.scenarios.find(s=>s.id===flow?.adopted)?.name : undefined;
+  // A forecast reason belongs only to the last correction for that item and decision.
+  const reasons = new Map<string,string>();
+  if (stage==="approved") for (const event of flow?.history ?? []) {
+    if (event.revision===snapshot.revision && event.correction?.kind==="forecast")
+      reasons.set(event.correction.item,event.reason);
+  }
   for (const item of snapshot.plan.items) {
     if (stage==="approved" && !included.includes(item.id)) continue;
     const project = item.projectId ?? flow?.links.find(l=>l.item===item.id)?.project ?? null;
-    const s = flow?.schedules.find(s=>s.item===item.id);
-    const changes = flow?.changes?.filter(c=>c.item===item.id) ?? [];
+    const s = stage==="approved" ? flow?.schedules.find(s=>s.item===item.id) : undefined;
+    const changes = stage==="approved" ? flow?.changes?.filter(c=>c.item===item.id) ?? [] : [];
+    const requested = changes.find(c=>!c.decision);
     rows.push({portfolio,quarter,stage,project,name:item.name,item:item.id,sharedKey:item.sharedKey,
       outsideBudget,cost:item.cost,forecast:s?.forecast ?? null,
       original:changes[0]?.before ?? (s && scheduleDates(s)),current:s && scheduleDates(s),
-      requested:changes.find(c=>!c.decision)?.after});
+      revision:snapshot.revision,adoptedName,forecastReason:reasons.get(item.id) || undefined,
+      scheduleReason:changes.slice().reverse().find(c=>c.decision?.action==="acceptChange")?.reason,
+      requested:requested?.after,requestReason:requested?.reason});
   }
   return { snapshot, stage, rows, latest:latest.revision };
 }
 
-export function portfolioInsights({trackedUow,deps}:WorkRuntime,resolve:ResolveProjects) {
+export function portfolioInsights({trackedUow,deps}:WorkRuntime,resolve:ResolveProjects,
+  userNames:(repos:TransactionRepositories,ids:readonly (UserId|null|undefined)[])=>Promise<Map<UserId,string>>) {
   return {
     async investmentSummary(actor:AuditActorContext,workspace:string,id:string,quarter:string):
       Promise<WorkUseCaseResult<InvestmentSummary>> {
@@ -119,11 +130,13 @@ export function portfolioInsights({trackedUow,deps}:WorkRuntime,resolve:ResolveP
       return deps.uow.runReadOnly ? deps.uow.runReadOnly(read) : deps.uow.run(read);
     },
 
-    async portfolioOutlook(actor:AuditActorContext,workspace:string,ids:string[],from:string,to:string,mode="investment"):
+    async portfolioOutlook(actor:AuditActorContext,workspace:string,ids:string[],from:string,to:string,
+      mode="investment",includeSubtasks="true"):
       Promise<WorkUseCaseResult<PortfolioOutlook>> {
       const user = actor.userId;
       if (!user || !isValidEntityId("wks",workspace)) return denied();
       const wid = workspace as WorkspaceId;
+      if (includeSubtasks!=="true" && includeSubtasks!=="false") return invalid();
       const quarters = quarterRange(from,to);
       const portfolios = [...new Set(ids)] as PortfolioId[];
       if ((mode!=="investment" && mode!=="execution") || !quarters.length || !ids.length || ids.length > 12 || ids.some(id=>!isValidEntityId("ptf",id))) return invalid();
@@ -136,7 +149,7 @@ export function portfolioInsights({trackedUow,deps}:WorkRuntime,resolve:ResolveP
         const rows:OutlookRow[] = [];
         for (const portfolio of portfolios) {
           const target = await repos.portfolios.findPortfolioById(portfolio);
-          if (!target || target.workspaceId!==wid || target.archivedAt) return denied();
+          if (!target || target.workspaceId!==wid || target.archivedAt || target.deletedAt) return denied();
           const flows = await repos.portfolios.investmentFlows(wid,{portfolio}) as InvestmentFlow[];
           const represented = new Set<ProjectId>();
           const targets = new Set(quarters);
@@ -160,10 +173,16 @@ export function portfolioInsights({trackedUow,deps}:WorkRuntime,resolve:ResolveP
           }
         }
         const timezone = (await repos.workspaceSettings.findByWorkspaceId(wid))?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE;
-        const stats = await projectStats(repos,[...new Set(rows.flatMap(r=>r.project ? [r.project] : []))],
-          from,projects,checks,user,deps.clock.now(),timezone);
+        const projectIds = [...new Set(rows.flatMap(r=>r.project ? [r.project] : []))];
+        const reports = projectIds.length ? await repos.portfolios.planning(projectIds,"reports") : [];
+        const stats = await projectStats(repos,projectIds,
+          from,projects,checks,user,deps.clock.now(),timezone,{reports,includeSubtasks:includeSubtasks==="true"});
+        const leads = new Map(reports.map(r=>[r.projectId,(r.content as Reports).profile?.leadId]));
+        const names = await userNames(repos,[...leads.values()]);
         const byId = new Map(stats.map(s=>[s.project,s]));
         for (const row of rows) {
+          const lead = row.project && leads.get(row.project);
+          if (lead) row.leadName = names.get(lead);
           const s = row.project && byId.get(row.project);
           if (s) row.tasks = {start:s.start,end:s.end,completed:s.completed ?? 0,count:s.tasks ?? 0,partial:s.partial};
         }

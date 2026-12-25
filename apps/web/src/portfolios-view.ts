@@ -1,6 +1,7 @@
+import { PortfolioItem } from "./portfolio-item.js";
 import { createNavIcon } from "./nav-icons.js";
 import { PortfolioSummary } from "./portfolio-summary.js";
-import { readPortfolioPage, writePortfolioPage, planRoute, outlookRoute,
+import { currentQuarter, readPortfolioPage, writePortfolioPage, planRoute, outlookRoute,
   type PortfolioPage, type PortfolioSurface } from "./portfolio-route.js";
 import { PortfolioReview, metricField, metricLabel } from "./portfolio-review.js";
 import { actualSummary } from "./hours.js";
@@ -9,6 +10,7 @@ import type {
   DeletePortfolioResponse,
   MemberWorkloadDto,
   PortfolioDto,
+  PortfolioOutlook,
   PortfolioListResponse,
   PortfolioMetric,
   PortfolioResponse,
@@ -41,7 +43,7 @@ import {
   type WorkspaceId,
   type WorkspaceRole,
 } from "@prood/domain";
-import type { ApiCallResult } from "./api.js";
+import { apiRequest, type ApiCallResult } from "./api.js";
 import { alertBanner, el } from "./dom.js";
 import { captureFocusState, restoreFocusState } from "./realtime.js";
 
@@ -215,7 +217,41 @@ export class PortfoliosViewController {
   private lifetime?: AbortController;
   private summary = new PortfolioSummary();
 
+  private detailSeq = 0;
+  private readonly item = new PortfolioItem(()=>this.i18n,push=>this.onRouteChange?.(push),row=>{
+    if (!row.quarter || !row.item || !row.revision ||
+        !this.portfolios.some(p=>p.id===row.portfolio) || isViewerRole(this.workspaceRole)) return;
+    if (this.selectedPortfolioId!==row.portfolio) {
+      this.selectedPortfolioId = row.portfolio;
+      this.rollup = null;
+      this.editingProjects = false;
+    }
+    this.openPage({...planRoute(row.quarter),version:row.revision,item:row.item});
+  });
+
+  backToItemList() {
+    return this.item.backToList();
+  }
+
+  private async overviewItems() {
+    const selected = this.getSelectedPortfolio();
+    if (!this.item.key || this.page || !selected || isViewerRole(this.workspaceRole)) return;
+    const seq = ++this.detailSeq;
+    const quarter = currentQuarter();
+    const query = new URLSearchParams({ids:selected.id,from:quarter,to:quarter,mode:"investment",
+      includeSubtasks:String(this.includeSubtasks)});
+    const result = await apiRequest<PortfolioOutlook>("/api/v1/workspaces/"+this.workspaceId+"/portfolio-outlook?"+query);
+    if (seq!==this.detailSeq || !this.item.key || this.selectedPortfolioId!==selected.id) return;
+    if (!result.ok) return this.item.unavailable();
+    const order = [...this.element.querySelectorAll<HTMLElement>(".pf-table [data-pf-project-item]")].map(n=>n.dataset.pfProjectItem);
+    const rows = order.flatMap(id=>result.data.rows.filter(row=>row.project===id));
+    this.item.update({rows,names:new Map([[selected.id,selected.name]]),
+      origin:row=>this.element.querySelector<HTMLElement>('[data-pf-project-item="'+row.project+'"]') ?? undefined});
+  }
+
   private unmountPage() {
+    this.detailSeq++;
+    this.item.reset();
     this.lifetime?.abort();
     this.lifetime = this.surface = this.updateOutlookChoices = undefined;
     this.summary.clear();
@@ -223,7 +259,7 @@ export class PortfoliosViewController {
 
   leavePortfolio():boolean {
     if (this.surface?.canLeave && !this.surface.canLeave()) return false;
-    if (this.page) this.unmountPage();
+    if (this.page || this.item.key) this.unmountPage();
     return true;
   }
 
@@ -322,7 +358,7 @@ export class PortfoliosViewController {
       const page:PortfolioSurface<typeof route> = {...common,route};
       this.surface = page;
       void import("./portfolio-insights.js").then(m=>{
-        if (!signal.aborted) this.updateOutlookChoices = m.outlook(selected,this.portfolios,this.i18n,page);
+        if (!signal.aborted) this.updateOutlookChoices = m.outlook(selected,this.portfolios,this.i18n,page,this.item);
       }).catch(failed);
     }
     return host;
@@ -336,6 +372,7 @@ export class PortfoliosViewController {
     return {
       id: this.activeTab === "workload" ? this.workloadPortfolioFilter : this.selectedPortfolioId ?? "",
       ...(this.page ? {page:this.page} : {}),
+      ...(this.item.key ? {entry:this.item.key} : {}),
       subtasks: this.includeSubtasks, spread: this.distribute, period: this.workloadPeriod,
     };
   }
@@ -343,6 +380,9 @@ export class PortfoliosViewController {
   private readScope(params: URLSearchParams) {
     const period = validPeriod(params.get("workload"));
     this.page = period || isViewerRole(this.workspaceRole) ? undefined : readPortfolioPage(params);
+    const entry = params.get("pfEntry") ?? "";
+    if (!period && !isViewerRole(this.workspaceRole) && this.page?.view!=="investment" &&
+        /^[a-zA-Z0-9_/-]{1,200}$/.test(entry)) this.item.restore(entry,params);
     this.activeTab = period ? "workload" : "portfolios";
     this.workloadPeriod = period ?? validPeriod(params.get("pfPeriod")) ?? "this_week";
     this.includeSubtasks = params.get("pfSub") !== "0";
@@ -469,7 +509,10 @@ export class PortfoliosViewController {
 
     if (typeof window !== "undefined") {
       window.addEventListener("focus",()=>{
-        if (this.element.isConnected && !this.page && this.activeTab==="portfolios") this.summary.refresh();
+        if (this.element.isConnected && !this.page && this.activeTab==="portfolios") {
+          this.summary.refresh();
+          void this.overviewItems();
+        }
       },{signal:this.listeners.signal});
       window.addEventListener("keydown",event=>{
         if (this.page && this.element.isConnected && event.key==="Escape" && !event.defaultPrevented &&
@@ -543,6 +586,7 @@ export class PortfoliosViewController {
 
   refresh(options?: { silent?: boolean }): void {
     if (this.destroyed) return;
+    if (!this.page) this.detailSeq++;
     void this.loadPortfoliosList(options);
     if (this.activeTab === "workload") {
       void this.loadWorkload(options);
@@ -730,6 +774,10 @@ export class PortfoliosViewController {
 
     this.rollupLoading = false;
     if (!res.ok) {
+      if (!this.page) {
+        this.detailSeq++;
+        this.item.unavailable();
+      }
       this.dismissDrawer();
       this.errorMessage = resolveApiMessage(this.i18n, res.messageKey);
       this.rollup = null;
@@ -739,6 +787,7 @@ export class PortfoliosViewController {
 
     this.errorMessage = "";
     this.rollup = res.data;
+    void this.overviewItems();
     if (drawer && this.drawer === drawer && drawer.dialog.open) this.renderDrawer(res.data);
     const updatedIdx = this.portfolios.findIndex(
       (item) => item.id === res.data.portfolio.id,
@@ -1507,6 +1556,10 @@ export class PortfoliosViewController {
     } else {
       body = this.review.render({
         data: this.rollup, i18n: this.i18n, personal: this.personal,
+        item:readOnly ? undefined : (id,origin)=>{
+          this.item.open(id,origin);
+          void this.overviewItems();
+        },
         manage: id => !readOnly && (this.workspaceRole === "admin" || this.projects.some(p => p.id === id && p.myRole === "admin")),
         refresh: () => this.refresh(), redraw: () => this.render(),
         open: id => this.onOpenTask?.(id), select: id => this.onSelectProject?.(id),

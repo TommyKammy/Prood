@@ -144,6 +144,13 @@ test("review distinguishes risk from status, saves the lead, filters, and a priv
     await expect.poll(async()=> (await lists()).some(l=>l.kind === "pf-views")).toBe(true);
     await page.reload();
     await expect(page.locator(".pf-table tbody tr")).toHaveCount(1);
+    await row.locator("[data-pf-project-item]").click();
+    const pane = page.locator(".pf-item-pane");
+    await expect(pane).toContainText("E2E Admin");
+    await expect(pane).toContainText("No linked investment");
+    await expect(pane.locator("[data-item-action=next]")).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await expect(pane).toHaveCount(0);
     await expect(page.locator("#pf-sort")).toHaveValue("priority");
     await expect(page.locator("[data-pf-column=counts]")).not.toBeChecked();
     await page.click("[data-pf-weekly]");

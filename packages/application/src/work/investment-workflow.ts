@@ -8,7 +8,7 @@ import {
   MAX_PROJECTS_PER_PORTFOLIO, MAX_PROJECT_NAME_LENGTH, resolveTaskFilter,
   type AuditActorContext, type PortfolioId, type ProjectId, type UserId, type WorkspaceId,
 } from "@prood/domain";
-import type { PortfolioRecord, ProjectRecord, TransactionRepositories } from "../persistence.js";
+import type { PlanningRecord, PortfolioRecord, ProjectRecord, TransactionRepositories } from "../persistence.js";
 import { fail, isPlainObject, RollbackWorkResultError, runWorkTx, type WorkRuntime, type WorkUseCaseResult } from "./shared.js";
 import { resolveActorProjectContext } from "../work-helpers.js";
 import { insertProjectInTx } from "./projects-use-cases.js";
@@ -72,9 +72,10 @@ function linkedProjects(flow: InvestmentFlow, proposal: InvestmentSnapshot) {
 }
 
 export async function projectStats(repos: TransactionRepositories, ids: ProjectId[], quarter: string,
-  projects: Map<ProjectId,ProjectRecord>, checks: Checks, actor: UserId, now: Date, timezone: string) {
-  const reports = await repos.portfolios.planning(ids,"reports");
-  const filter = resolveTaskFilter({ includeSubtasks: true }, { now, timezone, actorUserId: actor });
+  projects: Map<ProjectId,ProjectRecord>, checks: Checks, actor: UserId, now: Date, timezone: string,
+  options?:{ reports:readonly PlanningRecord[]; includeSubtasks:boolean }) {
+  const reports = options?.reports ?? await repos.portfolios.planning(ids,"reports");
+  const filter = resolveTaskFilter({ includeSubtasks: options?.includeSubtasks ?? true }, { now, timezone, actorUserId: actor });
   const stats: InvestmentProjectStats[] = [];
   // Placements are references. Only the first authorized occurrence contributes work.
   const counted = new Set<string>();
