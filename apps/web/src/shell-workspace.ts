@@ -42,6 +42,7 @@ import { ProjectDataController, reconcileStatuses } from "./workspace/project-da
 import { ProjectLifecycleController } from "./workspace/project-lifecycle-controller.js";
 import { ProjectViewsHost } from "./workspace/project-views-host.js";
 import { WorkspaceRealtimeBridge } from "./workspace/realtime-bridge.js";
+import { WorkspaceRenderState } from "./workspace/render-state.js";
 import {
   buildSyncedUrlHref,
   DEFAULT_TASK_FILTERS,
@@ -84,6 +85,7 @@ export class ShellWorkspaceRuntime {
   private readonly navigation = new WorkspaceNavigation();
   private readonly completionFeedback: CompletionFeedback;
   private readonly realtimeBridge: WorkspaceRealtimeBridge;
+  private readonly renderState: WorkspaceRenderState;
   private readonly data: ProjectDataController;
   private readonly tabs: ViewTabsController;
   private readonly templates: TemplatesController;
@@ -771,6 +773,7 @@ export class ShellWorkspaceRuntime {
         !this.isSpecialRoute() &&
         this.activeWorkspaceId === wsId,
     });
+    this.renderState = new WorkspaceRenderState(this.realtimeBridge, this.lifecycle);
   }
 
   attach(signal: AbortSignal): void {
@@ -1166,16 +1169,7 @@ export class ShellWorkspaceRuntime {
         return;
       }
     }
-    const listScroll = listViewport && {
-      project: listViewport.dataset.listScroll,
-      left: listViewport.scrollLeft,
-      top: listViewport.scrollTop,
-    };
-    // Reattaching the same portfolio surface to a new shell resets its calendar scroll.
-    const calendar = this.activeView==="portfolios" ? root.querySelector<HTMLElement>(".pf-time-scroll") : null;
-    const calendarScroll = calendar && { left:calendar.scrollLeft, top:calendar.scrollTop };
-    const savedFocus = this.realtimeBridge.captureFocusState(root);
-    const drawerOpen = root.querySelector("[data-mobile-drawer][open]");
+    const restoreState = this.renderState.captureWorkspace(root, listViewport, this.activeView);
     const t = this.host.i18n.t;
     const route = this.routeKind();
     const isInvite = route === "invite";
@@ -1522,26 +1516,7 @@ export class ShellWorkspaceRuntime {
 
     root.append(main);
     this.completionFeedback.sync();
-    if (drawerOpen) {
-      root.querySelector<HTMLButtonElement>("[data-mobile-menu]")?.click();
-    }
-    this.lifecycle.showNewProjectDialog(root);
-    this.realtimeBridge.restoreFocusState(root, savedFocus);
-    if (calendar && calendarScroll && root.contains(calendar)) {
-      calendar.scrollLeft = calendarScroll.left;
-      calendar.scrollTop = calendarScroll.top;
-    }
-    if (
-      listScroll &&
-      this.activeView === "list" &&
-      this.activeProjectId === listScroll.project
-    ) {
-      const viewport = root.querySelector<HTMLElement>("[data-list-scroll]");
-      if (viewport) {
-        viewport.scrollLeft = listScroll.left;
-        viewport.scrollTop = listScroll.top;
-      }
-    }
+    restoreState(this.activeView, this.activeProjectId);
   }
 
   private signedOAuthQuery(): string | undefined {
@@ -1698,21 +1673,13 @@ export class ShellWorkspaceRuntime {
       this.host.sessionProfile?.memberships.find(
         (m) => m.workspaceId === this.activeWorkspaceId,
       )?.role ?? null;
-    const savedFocus = this.realtimeBridge.captureFocusState(current);
-    const drawerOpen = current.querySelector("[data-mobile-drawer][open]");
-    const scroll = current.querySelector(".prood-sidebar-body")?.scrollTop ?? 0;
+    const restoreState = this.renderState.captureSidebar(current);
     const next = this.renderSidebar(
       role,
       current.querySelector<HTMLElement>("[data-workspace-select]"),
     );
     current.replaceWith(next);
-    if (drawerOpen) {
-      next.querySelector<HTMLButtonElement>("[data-mobile-menu]")?.click();
-    }
-    const body = next.querySelector(".prood-sidebar-body");
-    if (body) body.scrollTop = scroll;
-    this.lifecycle.showNewProjectDialog(next);
-    this.realtimeBridge.restoreFocusState(next, savedFocus);
+    restoreState(next);
   }
 
   private handleGlobalKeydown(keydown: KeyboardEvent): void {
