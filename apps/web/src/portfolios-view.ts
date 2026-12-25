@@ -331,8 +331,10 @@ export class PortfoliosViewController {
     tab(t("portfolios.tab.workload"),undefined,true);
     if (available && this.personal) nav.append(el("button",{cls:"prood-portfolios-tab",text:t("pf.digest"),
       attrs:{"data-pf-weekly":true},on:{click:()=>void import("./portfolio-editors.js").then(m=>{
-        if (this.canRender() && nav.isConnected && !isViewerRole(this.workspaceRole))
-          m.digest(selected,this.i18n,this.personal!,this.userId);
+        // The tab strip can outlive a portfolio rename.
+        const current = this.portfolios.find(p=>p.id===selected.id);
+        if (current && !current.archivedAt && this.canRender() && nav.isConnected && !isViewerRole(this.workspaceRole))
+          m.digest(current,this.i18n,this.personal!,this.userId);
       })}}));
     return nav;
   }
@@ -553,10 +555,12 @@ export class PortfoliosViewController {
     if (this.destroyed) return;
     const workspaceChanged = this.workspaceId !== ctx.workspaceId;
     const actorChanged = this.userId !== ctx.userId;
+    // The workspace merges active and archived projects into a new array on each render.
     const metaChanged =
       this.workspaceRole !== ctx.workspaceRole ||
-      this.userId !== ctx.userId ||
-      this.projects !== ctx.projects;
+      actorChanged ||
+      this.projects.length !== ctx.projects.length ||
+      this.projects.some((project, index) => project !== ctx.projects[index]);
 
     if (this.workspaceRole !== ctx.workspaceRole) {
       this.unmountPage();
@@ -2291,6 +2295,24 @@ export class PortfoliosViewController {
       this.renderWorkloadDetail(workload), table);
   }
 
+  private refreshHeader(next: HTMLElement): HTMLElement {
+    const current = this.element.querySelector<HTMLElement>(":scope > .prood-portfolios-header");
+    if (!current) {
+      this.element.prepend(next);
+      return next;
+    }
+    // Update the optional selector, title and tabs independently so unchanged
+    // controls keep their focus and horizontal scroll during background refreshes.
+    for (const selector of [".prood-portfolios-list", ".prood-portfolios-header-top", ".prood-portfolios-tabs"]) {
+      const before = current.querySelector(selector);
+      const after = next.querySelector(selector);
+      if (!after) before?.remove();
+      else if (!before) current.prepend(after);
+      else if (!before.isEqualNode(after)) before.replaceWith(after);
+    }
+    return current;
+  }
+
   private render(): void {
     if (!this.canRender()) return;
     if (this.isComposing) {
@@ -2331,8 +2353,8 @@ export class PortfoliosViewController {
     if (this.surface && this.element.contains(this.surface.host) && !this.createFormOpen &&
         !this.element.querySelector("[data-testid=portfolio-create-form]")) {
       this.element.querySelector(":scope > .prood-auth-feedback, :scope > .prood-status-banner")?.remove();
-      this.element.querySelector(".prood-portfolios-header")?.replaceWith(header);
-      if (feedback) header.after(feedback);
+      const updated = this.refreshHeader(header);
+      if (feedback) updated.after(feedback);
       return;
     }
     const body =

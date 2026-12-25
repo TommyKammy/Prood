@@ -89,6 +89,51 @@ test("switching projects flushes the current task before disposing its pane", as
   } finally { await server.close(); }
 });
 
+test("a workspace redraw during autosave keeps the newer edit until project navigation saves it", async ({ page }) => {
+  const server = await startE2EServer();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  try {
+    const { first, jar, ws, url } = await prepareWorkspace(page, server);
+    const other = await createProject(server, jar, ws.id, "Second project");
+    await page.goto(url + "&view=list&task=" + first.id);
+    const title = page.locator("[data-task-pane-title]");
+    await expect(title).toHaveValue(first.title);
+    await page.click("[data-task-pane-more]");
+    await page.click("[data-task-pane-more-compare]");
+    const edits: string[] = [];
+    await page.route("**/api/v1/tasks/" + first.id, async route => {
+      if (route.request().method() === "PATCH") {
+        edits.push(route.request().postDataJSON().title);
+        await gate;
+      }
+      await route.continue();
+    });
+    await title.fill("First edit");
+    await expect.poll(() => edits).toEqual(["First edit"]);
+    const latest = "編集中のタイトル";
+    await title.fill(latest);
+    await title.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(1, 4, "backward"));
+    const list = await page.locator("[data-list-scroll]").elementHandle();
+    await page.evaluate(() => window.dispatchEvent(new Event("prood:view-tabs-refresh")));
+    await list.waitForElementState("hidden");
+    await expect(title).toBeFocused();
+    await expect(title).toHaveValue(latest);
+    expect(await title.evaluate((el: HTMLTextAreaElement) =>
+      [el.selectionStart, el.selectionEnd, el.selectionDirection])).toEqual([1, 4, "backward"]);
+    await page.locator(`[data-project-id="${other.id}"]`).first().click();
+    await expect(title).toHaveValue(latest);
+    release();
+    await expect(page).toHaveURL(new RegExp("project=" + other.id));
+    await expect(title).toHaveCount(0);
+    expect(edits).toEqual(["First edit", latest]);
+    expect((await getTask(server, jar, first.id)).task?.title).toBe(latest);
+  } finally {
+    release();
+    await server.close();
+  }
+});
+
 test("My tasks restores keyboard focus to the task after closing details and saving edits", async ({ page }) => {
   const server = await startE2EServer();
   try {
