@@ -361,11 +361,28 @@ test("retrying the initial tab read restores defaults and respects explicit dest
   const { server, jar, path, url } = await setup(page);
   try {
     const openOffline = async (target: string) => {
-      await page.route("**/views", route => route.abort("internetdisconnected"));
-      await page.goto(target);
-      await expect(page.locator("[data-tab-retry]")).toBeVisible();
-      await page.unroute("**/views");
-      await page.click("[data-tab-retry]");
+      // A late SSE ready reloads the workspace. Keep both reads offline so
+      // the automatic refresh cannot remove Retry just before the click.
+      const stream = gate();
+      await page.route("**/workspaces/*/events*", async route => {
+        await stream.waiting;
+        await route.continue();
+      }, { times: 1 });
+      const views = server.baseURL + path;
+      await page.route(views, route => route.abort("internetdisconnected"));
+      const retry = page.locator("[data-tab-retry]");
+      try {
+        await page.goto(target);
+        await expect(retry).toBeVisible();
+        const refresh = page.waitForEvent("requestfailed", req => req.url() === views);
+        stream.release();
+        await refresh;
+        await expect(retry).toBeEnabled();
+      } finally {
+        stream.release();
+        await page.unroute(views);
+      }
+      await retry.click();
       await expect(page.locator("[data-tab-revision]")).toBeVisible();
       await expect(page.locator("[data-view-tabs-error]")).toHaveCount(0);
     };
