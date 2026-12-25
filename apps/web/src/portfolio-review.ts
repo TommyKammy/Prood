@@ -178,6 +178,7 @@ export class PortfolioReview {
           canEdit && differs(row) && btn(t("pf.apply"), "apply", () => void import("./portfolio-editors.js").then(m => m.applyHealth(row,i18n,refresh))),
           !row.archivedAt && report),
         el("td", { attrs: { "data-label": progressLabel } }, progress(row)),
+        ...["approvedCost","forecast","difference"].map(field=>el("td",{attrs:{"data-pf-money":field,hidden:true}})),
         show("milestone") && el("td", { attrs: { "data-label": t("pf.milestone") } }, mark ?
           btn(mark.title + " · " + mark.dueOn, "milestone", () => open(mark.id)) : "—"),
         show("counts") && el("td", { attrs: { "data-label": t("pf.counts") } }, metric("open",row), " / ", metric("completed",row)),
@@ -188,6 +189,7 @@ export class PortfolioReview {
       !filtered.length ? el("p", { text: t(projects.length ? "pf.none" : "portfolios.noProjectsLinked") }) :
         el("div", { cls:"prood-portfolios-table-wrap" }, el("table", { cls: "pf-table", attrs:{ "data-testid":"portfolio-rollup-table" } },
           el("thead", {}, el("tr", {}, th(t("portfolios.col.project")), th(t("portfolios.col.status")), th(progressLabel),
+            ...["approvedCost","forecast","difference"].map(field=>el("th",{attrs:{scope:"col","data-pf-money":field,hidden:true}})),
             show("milestone") && th(t("pf.milestone")), show("counts") && th(t("pf.counts")), th(t("portfolios.col.overdue")))), body)));
   }
 }

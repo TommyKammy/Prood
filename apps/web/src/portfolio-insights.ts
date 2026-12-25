@@ -3,59 +3,80 @@ import { aggregateInvestmentCosts, overlapsQuarters, quarterRange } from "@prood
 import { apiRequest } from "./api.js";
 import { el } from "./dom.js";
 import type { I18nInstance } from "./i18n/messages.js";
-import { modal } from "./planning.js";
+import { currentQuarter, type PortfolioSurface, type OutlookRoute } from "./portfolio-route.js";
 
 const line = (...nodes:(Node|string)[])=>el("div",{cls:"inv-row"},...nodes);
 const note = (text:string)=>el("small",{text});
 const money = (n:number|bigint|null)=>n===null ? "—" : "¥"+n.toLocaleString("en-US");
-function relativeQuarter(offset:number) {
-  const date = new Date();
-  date.setMonth(date.getMonth()+offset*3,1);
-  return date.getFullYear()+"-Q"+(Math.floor(date.getMonth()/3)+1);
-}
-function quarterInput(key:string,offset:number) {
-  return el("input",{cls:"prood-input",val:relativeQuarter(offset),attrs:{maxlength:7,placeholder:"YYYY-Q1","data-quarter":key}});
+function quarterInput(key:string,value:string) {
+  return el("input",{cls:"prood-input",val:value,attrs:{maxlength:7,placeholder:"YYYY-Q1","data-quarter":key}});
 }
 
-export function outlook(selected:PortfolioDto,all:PortfolioDto[],i18n:I18nInstance) {
+export function outlook(selected:PortfolioDto,all:PortfolioDto[],i18n:I18nInstance,page:PortfolioSurface<OutlookRoute>) {
   const {t} = i18n;
-  const {dialog,body,status,busy} = modal(t("wf.outlook"),i18n);
-  dialog.classList.add("pf-outlook");
-  const names = new Map<string,string>(all.map(p=>[p.id,p.name]));
-  const options = all.filter(p=>!p.archivedAt).map(p=>el("input",{type:"checkbox",val:p.id,
-    checked:p.id===selected.id,attrs:{"data-outlook-id":p.id}}));
-  const from = quarterInput("from",-1), to = quarterInput("to",2);
+  const {host,route,signal} = page;
+  const body = el("div",{cls:"prood-planning-body"});
+  const status = el("div",{attrs:{role:"status"}});
+  function busy(value:boolean) {
+    body.inert = value;
+    body.setAttribute("aria-busy",String(value));
+    status.textContent = value ? t("auth.loading") : "";
+  }
+  host.classList.add("prood-planning","pf-outlook");
+  host.replaceChildren(el("header",{},el("h2",{text:t("wf.outlook")}),
+    el("button",{cls:"prood-btn-secondary",text:t("pf.overview"),on:{click:page.close}})),status,body);
+  const names = new Map<string,string>();
+  const choices = line();
+  let options:HTMLInputElement[] = [];
+  function setChoices(list:PortfolioDto[],ids:string[]) {
+    names.clear();
+    options = list.filter(p=>!p.archivedAt).map(p=>{
+      names.set(p.id,p.name);
+      return el("input",{type:"checkbox",val:p.id,checked:ids.includes(p.id),attrs:{"data-outlook-id":p.id}});
+    });
+    choices.replaceChildren(...options.map(n=>el("label",{cls:"inv-check"},n,names.get(n.value)!)));
+  }
+  setChoices(all,route.ids);
+  const from = quarterInput("from",route.from), to = quarterInput("to",route.to);
   const suggestions = el("datalist",{attrs:{id:"pf-quarter-options"}},
-    ...Array.from({length:17},(_,i)=>el("option",{val:relativeQuarter(i-8)})));
+    ...Array.from({length:17},(_,i)=>el("option",{val:currentQuarter(i-8)})));
   for (const field of [from,to]) field.setAttribute("list",suggestions.id);
   const mode = el("select",{cls:"prood-select",attrs:{"data-outlook-mode":true}},
     el("option",{val:"investment",text:t("wf.fundingPeriod")}),el("option",{val:"execution",text:t("wf.executionPeriod")}));
+  mode.value = route.mode;
   const apply = el("button",{cls:"prood-btn-primary",text:t("wf.aggregate"),attrs:{"data-outlook-apply":true}});
   const charts = el("div",{cls:"inv-stack"});
   const controls = el("div",{cls:"inv-stack"},note(t("wf.scopeHint")),
-    line(...options.map(n=>el("label",{cls:"inv-check"},n,names.get(n.value)!))),
+    choices,
     line(el("label",{cls:"inv-field"},t("wf.scopeMode"),mode),
       el("label",{cls:"inv-field"},t("wf.fromQuarter"),from),
       el("label",{cls:"inv-field"},t("wf.toQuarter"),to),apply));
   body.append(suggestions,controls,charts);
-  controls.oninput = ()=>{charts.replaceChildren();status.textContent="";};
-  const controller = new AbortController();
-  dialog.addEventListener("close",()=>controller.abort());
-  apply.onclick = ()=>void refresh();
-  window.addEventListener("focus",()=>{ if (charts.childElementCount) void refresh(); },{signal:controller.signal});
-  window.addEventListener("prood:portfolios-refresh",()=>void refresh(),{signal:controller.signal});
-  let split = false;
-  async function refresh() {
-    if (!dialog.open || body.inert) return;
+  let pending = route.ids.some(id=>!options.some(n=>n.value===id));
+  controls.oninput = ()=>{pending=true;charts.replaceChildren();status.textContent=t("pf.applyScope");};
+  apply.onclick = ()=>void refresh(true);
+  const revalidate = ()=>{ if (!pending) void refresh(); };
+  window.addEventListener("focus",revalidate,{signal});
+  window.addEventListener("prood:portfolios-refresh",revalidate,{signal});
+  let split = route.split;
+  let request = 0;
+  async function refresh(commit=false) {
+    if (signal.aborted) return;
+    // A permission change may arrive during the first request. Only the
+    // latest result may render or release the pending controls.
+    const seq = ++request;
     const quarters = quarterRange(from.value,to.value);
     const ids = options.filter(n=>n.checked).map(n=>n.value);
     charts.replaceChildren();
     if (!quarters.length || !ids.length || ids.length>12) {status.textContent=t("wf.scopeHint");return;}
+    pending = false;
+    const sync = ()=>page.update({view:"outlook",from:from.value,to:to.value,ids,split,
+      mode:mode.value==="execution" ? "execution" : "investment"});
+    if (commit) sync();
     busy(true);
-    status.textContent = t("auth.loading");
     const query = new URLSearchParams({ids:ids.join(","),from:from.value,to:to.value,mode:mode.value});
     const result = await apiRequest<PortfolioOutlook>("/api/v1/workspaces/"+selected.workspaceId+"/portfolio-outlook?"+query);
-    if (!dialog.open) return;
+    if (signal.aborted || seq!==request) return;
     busy(false);
     if (!result.ok) {status.textContent=t(result.status===404 ? "wf.denied" : "planning.failed");return;}
     const {rows} = result.data;
@@ -82,7 +103,7 @@ export function outlook(selected:PortfolioDto,all:PortfolioDto[],i18n:I18nInstan
         details.append(card);
       }
     };
-    allocation.onchange = show;
+    allocation.onchange = ()=>{show();sync();};
     show();
     const duplicates = totals.groups.reduce((n,g)=>n+g.occurrences-1,0);
     charts.append(el("section",{attrs:{"data-outlook-total":true}},
@@ -119,6 +140,17 @@ export function outlook(selected:PortfolioDto,all:PortfolioDto[],i18n:I18nInstan
       charts.append(chart);
     }
   }
-  void refresh();
-  return dialog;
+  if (pending) status.textContent=t("pf.unavailable");
+  else void refresh();
+  return (list:PortfolioDto[])=>{
+    if (signal.aborted || (list.length===names.size && list.every(p=>names.get(p.id)===p.name))) return;
+    const checked = options.filter(n=>n.checked).map(n=>n.value);
+    setChoices(list,checked);
+    // Do not apply the user's draft range or selection on a background update.
+    if (checked.some(id=>!names.has(id))) {
+      pending = true;
+      charts.replaceChildren();
+      status.textContent = t("pf.unavailable");
+    } else revalidate();
+  };
 }
