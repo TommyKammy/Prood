@@ -58,10 +58,11 @@ function validLog(value: unknown, quarter: string, roles: number, today: string)
       value.role >= 0 && value.role < roles));
 }
 
-export function scheduleDates({start,end,milestone,milestoneOn,dependsOn}:DeliveryPlan):ScheduleDates {
+export function scheduleDates({start,end,milestone,milestoneOn,dependsOn}:ScheduleDates):ScheduleDates {
   return {start,end,milestone,milestoneOn,dependsOn};
 }
-const sameDates = (a:DeliveryPlan,b:DeliveryPlan) => JSON.stringify(scheduleDates(a)) === JSON.stringify(scheduleDates(b));
+export const sameScheduleDates = (a:ScheduleDates,b:ScheduleDates) =>
+  JSON.stringify(scheduleDates(a)) === JSON.stringify(scheduleDates(b));
 const hasPlan = (s:DeliveryPlan) => !!(s.start || s.end || s.milestoneOn || s.dependsOn);
 
 function linkedProjects(flow: InvestmentFlow, proposal: InvestmentSnapshot) {
@@ -357,7 +358,7 @@ export function investmentOperations(runtime: WorkRuntime, resolve: ResolveProje
               const schedule = body.schedule;
               if (!validSchedule(schedule,included,flow.schedules)) return invalid();
               const prior = flow.schedules.find(s=>s.item === schedule.item);
-              const changed = prior && !sameDates(prior,schedule);
+              const changed = prior && !sameScheduleDates(prior,schedule);
               const tracked = flow.measurements?.filter(m=>m.item===schedule.item) ?? [];
               const pending = flow.changes?.some(c=>c.item===schedule.item && !c.decision);
               if (action === "requestChange") {

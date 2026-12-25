@@ -1,7 +1,7 @@
 import { compareInvestments, type InvestmentPlan } from "@prood/domain";
-import type { InvestmentResponse, InvestmentSnapshot } from "@prood/contracts";
+import type { InvestmentFlow, InvestmentResponse, InvestmentReview, InvestmentSnapshot } from "@prood/contracts";
 import { portfolioInsights } from "./portfolio-insights.js";
-import { investmentOperations } from "./investment-workflow.js";
+import { investmentOperations, sameScheduleDates } from "./investment-workflow.js";
 import { lockSources, validInvestment } from "./investments.js";
 import {
   CONTRACT_VERSION,
@@ -527,8 +527,46 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
           if (!snapshot || !readable(snapshot.plan) ||
               !(admin || snapshot.plan.owner === user || snapshot.plan.readers.includes(user))) return denied();
         }
+        // A submitted or approved plan may have a different reader list and sources
+        // from both the current plan and a requested historical comparison.
+        const reviewFor = async (shown:InvestmentSnapshot|null):Promise<InvestmentReview|undefined> => {
+          if (!shown || !latest) return;
+          const [flow] = await repos.portfolios.investmentFlows(ws.workspaceId,{portfolio:id,quarter}) as InvestmentFlow[];
+          if (!flow || flow.links.some(link=>!projects.has(link.project))) return;
+          const proposal = shown.revision===flow.revision ? shown : latest.revision===flow.revision ? latest :
+            await repos.portfolios.investment(id,quarter,flow.revision) as InvestmentSnapshot|null;
+          if (!proposal || !readable(proposal.plan) ||
+              !(admin || proposal.plan.owner===user || proposal.plan.readers.includes(user))) return;
+          const review:InvestmentReview = {stage:flow.stage,revision:flow.revision};
+          if (shown.revision!==flow.revision) return review;
+          const action = {approved:"approve",decision:"review",review:"submit",returned:"return",
+            deferred:"defer",withdrawn:"withdraw"}[flow.stage];
+          // Later delivery updates must never replace the reason for the decision.
+          const event = flow.history.slice().reverse().find(h=>h.revision===flow.revision &&
+            (h.action===action || (flow.stage==="review" && h.action==="reassign")));
+          if (!event) return review;
+          const next = flow.stage==="review" ? flow.reviewer : flow.stage==="decision" ? flow.approver : undefined;
+          const names = await resolveUserNamesMapInTx(repos,[event.by,next]);
+          const decision:NonNullable<InvestmentReview["decision"]> = {
+            by:names.get(event.by) ?? null,at:event.at,reason:event.reason,
+            pendingWith:next && names.get(next),
+          };
+          if (flow.stage==="approved" && flow.adopted) {
+            decision.adopted = flow.adopted;
+            const included = proposal.results.find(r=>r.id===flow.adopted)?.included ?? [];
+            decision.changedItems = proposal.plan.items.filter(item=>{
+              if (!included.includes(item.id)) return false;
+              const current = flow.schedules.find(s=>s.item===item.id);
+              if (!current) return false;
+              const original = flow.changes?.find(c=>c.item===item.id)?.before;
+              return (item.cost!==null && current.forecast!==null && item.cost!==current.forecast) ||
+                (original && !sameScheduleDates(original,current));
+            }).length;
+          }
+          return {...review,decision};
+        };
         if (!change) return { ok: true, data: { contractVersion: CONTRACT_VERSION, snapshot,
-          latest: latest?.revision ?? 0, editable: editable && !version && !target.archivedAt } };
+          review:await reviewFor(snapshot),latest: latest?.revision ?? 0, editable: editable && !version && !target.archivedAt } };
 
         if (!editable) return denied();
         const body = change.body;
@@ -547,7 +585,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
           plan, results: compareInvestments(plan) };
         if (!await repos.portfolios.recordInvestment(id, quarter, revision, saved)) return conflict();
         return { ok: true, data: { contractVersion: CONTRACT_VERSION, snapshot: saved, latest: revision,
-          editable: admin || plan.owner === user } };
+          review:await reviewFor(saved), editable: admin || plan.owner === user } };
       };
       return change ? runWorkTx(trackedUow, execute) : runRead(execute);
     },

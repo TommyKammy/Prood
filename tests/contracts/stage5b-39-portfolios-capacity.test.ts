@@ -1754,6 +1754,25 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect((await run(approver.jar,14,"acceptChange",decision)).data.flow?.schedules[0]?.reached).toBe(true);
     expect(rows[0]?.requested).toBeUndefined();
     expect((await reqJson(h.app,admin.jar,overview.replace("2024-Q2","2027-Q1"))).status).toBe(400);
+
+    // Core already has a date change. The second item keeps its dates and forecast.
+    const changedItems = async ()=>
+      (await reqJson<InvestmentResponse>(h.app,admin.jar,url)).data.review?.decision?.changedItems;
+    const next = {...schedule,item:"next",reached:false,forecast:2500000};
+    expect((await run(admin.jar,15,"schedule",{schedule:next})).status).toBe(200);
+    expect(await changedItems()).toBe(1);
+    let version = 16;
+    for (const [target,before,after] of [
+      [{...next,dependsOn:"core"},1,2],
+      [next,2,1],
+      [{...next,milestone:"Beta"},1,2],
+      [next,2,1],
+    ] as const) {
+      expect((await run(admin.jar,version++,"requestChange",{schedule:target,reason:"Adjust plan"})).status).toBe(200);
+      expect(await changedItems()).toBe(before);
+      expect((await run(approver.jar,version++,"acceptChange",{...decision,item:"next"})).status).toBe(200);
+      expect(await changedItems()).toBe(after);
+    }
   });
 
   it("pins weekly sources, expires earlier audiences and rechecks all project grants",async()=>{
