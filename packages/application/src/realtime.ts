@@ -1635,22 +1635,20 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
             if (requestedProjectId && access.project.id !== requestedProjectId) {
               continue;
             }
-            const rawTaskIds = Array.isArray(ev.payload.taskIds)
-              ? ev.payload.taskIds
-              : [];
-            const rawUpdatedTasks = Array.isArray(ev.payload.updatedTasks)
-              ? ev.payload.updatedTasks
-              : [];
-            const candidateIds: string[] = [
-              ...rawTaskIds.filter((entry): entry is string => typeof entry === "string"),
-              ...rawUpdatedTasks.flatMap((entry) =>
+            // Bulk edits record the full selection in taskIds, including unchanged
+            // tasks. An empty write list is meaningful. Older events and cycle
+            // operations may only have taskIds.
+            const candidateIds: string[] = Array.isArray(ev.payload.updatedTasks)
+              ? ev.payload.updatedTasks.flatMap((entry) =>
                 entry &&
                 typeof entry === "object" &&
                 typeof (entry as { taskId?: unknown }).taskId === "string"
                   ? [(entry as { taskId: string }).taskId]
                   : [],
-              ),
-            ];
+              )
+              : Array.isArray(ev.payload.taskIds)
+                ? ev.payload.taskIds.filter((entry): entry is string => typeof entry === "string")
+                : [];
             const validIds: TaskPublicId[] = [];
             const seenIds = new Set<string>();
             for (const entry of candidateIds) {
