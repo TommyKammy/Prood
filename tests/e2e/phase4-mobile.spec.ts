@@ -82,6 +82,17 @@ for (const locale of ["ja", "en"] as const) {
       await expect(menu).toHaveAttribute("aria-expanded", "true");
       const close = drawer.locator("[data-mobile-close]");
       await expect(close).toBeFocused();
+      // An unread count update replaces only the sidebar, including the open drawer.
+      const projectButton = drawer.locator(`[data-project-id="${project.id}"]`);
+      const replaced = await projectButton.evaluate((button, workspaceId) => {
+        button.focus();
+        window.dispatchEvent(new CustomEvent("prood:inbox-unread", { detail: { workspaceId, count: 7 } }));
+        return !button.isConnected;
+      }, ws.id);
+      expect(replaced).toBe(true);
+      await expect(drawer).toBeVisible();
+      await expect(menu).toHaveAttribute("aria-expanded", "true");
+      await expect(projectButton).toBeFocused();
       await close.tap();
       await expect(menu).toBeFocused();
       await menu.press("Enter");
