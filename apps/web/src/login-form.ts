@@ -106,6 +106,8 @@ export class ProodLoginFormElement extends BaseElement {
         typeof data.localPasswordLoginEnabled === "boolean" &&
         typeof data.breakGlassEnabled === "boolean"
       ) {
+        // An explicit profile supplied while the probe was in flight takes precedence.
+        if (this.authProfile) return;
         this.authProfile = {
           profile: data.profile,
           localPasswordLoginEnabled: data.localPasswordLoginEnabled,
@@ -116,7 +118,14 @@ export class ProodLoginFormElement extends BaseElement {
             ? { bootstrapRequired: data.bootstrapRequired }
             : {}),
         };
-        this.render();
+        // Standalone is already rendered while the probe runs. Replacing the
+        // form here can detach the focused input between keydown and input.
+        if (data.profile === "enterprise" ||
+            (this.mode === "bootstrap" && data.bootstrapRequired === false)) {
+          this.render();
+        } else if (data.bootstrapRequired === false) {
+          this.querySelector('[data-auth-mode-tab="bootstrap"]')?.remove();
+        }
       }
     } catch {
       // Ignore profile probe network errors so Standalone fallback keeps working.
