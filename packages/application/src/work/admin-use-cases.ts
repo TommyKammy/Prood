@@ -1,4 +1,4 @@
-import { MAX_CUSTOM_FIELDS_PER_PROJECT, MAX_CUSTOM_FIELD_OPTIONS, MAX_CUSTOM_FIELD_OPTION_LABEL_LENGTH } from "@prood/domain";
+import { isCustomFieldOptionColor, MAX_CUSTOM_FIELDS_PER_PROJECT, MAX_CUSTOM_FIELD_OPTIONS, MAX_CUSTOM_FIELD_OPTION_LABEL_LENGTH } from "@prood/domain";
 import {
   CONTRACT_VERSION,
   type AccessKitStatusResponse,
@@ -3365,6 +3365,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
       }
       const category = input.category;
       if (
+        (input.color !== undefined && !isCustomFieldOptionColor(input.color)) ||
         typeof category !== "string" ||
         !isValidStatusCategory(category)
       ) {
@@ -3394,6 +3395,9 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         }
         const { project } = resolved;
         const existing = await repos.statuses.listByProject(project.id);
+        if (input.expectedFieldId !== undefined && input.expectedFieldId !== (existing[0]?.fieldId ?? null)) {
+          return fail(409, "VERSION_CONFLICT", "error.conflict");
+        }
         if (!existing.length && (await repos.statuses.isDetached?.(project.id) ||
             await repos.customFields.countActiveDefinitionsByProject(project.id) >= MAX_CUSTOM_FIELDS_PER_PROJECT)) {
           return fail(409, "CONFLICT", "error.conflict");
@@ -3414,6 +3418,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           projectId: project.id,
           name,
           category: category as StatusCategory,
+          color: input.color,
           position,
           createdAt: nowIso,
         });
@@ -3438,6 +3443,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         return ok({
           contractVersion: CONTRACT_VERSION,
           status: toStatusDto(status),
+          statuses: (await repos.statuses.listByProject(project.id)).map(toStatusDto),
         });
       });
     },

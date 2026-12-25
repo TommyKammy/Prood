@@ -48,6 +48,7 @@ export interface AdminSettingsSectionOptions {
   i18n: I18nInstance;
   onRefreshSession?: () => void;
   onReloadWorkspace?: () => void;
+  manageStatuses?: import("./status-editor.js").StatusManager;
 }
 
 const ROLE_KEYS: Record<WorkspaceRole, MessageKey> = {
@@ -61,7 +62,7 @@ const CATEGORIES: StatusCategory[] = ["todo", "in_progress", "done"];
 function projectStatusesSignature(project: ProjectDto | null): string {
   if (!project) return "";
   return project.statuses
-    .map((status) => `${status.id}:${status.name}:${status.category}`)
+    .map((status) => `${status.id}:${status.name}:${status.category}:${status.color}:${status.fieldVersion}`)
     .join("|");
 }
 
@@ -141,6 +142,7 @@ class AdminSettingsSection {
       projectStatusesSignature(prev.project) !==
       projectStatusesSignature(options.project);
     const permsChanged =
+      !!prev.manageStatuses !== !!options.manageStatuses ||
       prev.workspaceRole !== options.workspaceRole ||
       prev.isInstanceAdmin !== options.isInstanceAdmin ||
       (prev.project?.myRole ?? null) !== (options.project?.myRole ?? null);
@@ -1161,6 +1163,14 @@ class AdminSettingsSection {
       ),
     );
 
+    if (project.archivedAt || project.deletedAt) return panel;
+    if (this.canManageProject && this.options.manageStatuses) {
+      panel.append(el("button", {
+        cls: "prood-btn-secondary", text: this.t("cf.edit"),
+        attrs: { "data-project-status-edit": true },
+        on: { click: () => this.options.manageStatuses?.("manage") },
+      }));
+    }
     if (this.canManageProject && project.statuses.length >= MAX_CUSTOM_FIELD_OPTIONS) {
       panel.append(el("p", {
         text: this.t("admin.projectStatuses.limit", { count: MAX_CUSTOM_FIELD_OPTIONS }),
@@ -1260,7 +1270,7 @@ class AdminSettingsSection {
     input: HTMLInputElement,
   ): Promise<void> {
     const result = await this.run(() =>
-      createProjectStatus(projectId, { name, category }),
+      createProjectStatus(projectId, { name, category, expectedFieldId: this.options.project?.statusFieldId }),
     );
     if (!result) return;
     this.statusNameDraft = "";

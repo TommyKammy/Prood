@@ -368,6 +368,7 @@ export function listCustomColumns(opts: TaskListViewOptions, state: ListViewLoca
       const sortBy = sortKeys[col.id];
       return columnHeader(col, prefs, t, {
         configure,
+        edit: col.id === "status" && manage && opts.manageStatuses ? () => opts.manageStatuses!("manage") : undefined,
         sortDir: sortBy && opts.layout?.sortBy === sortBy && !sortField ? opts.layout.sortDir ?? "asc" : undefined,
         sort: sortBy ? dir => {
           state.fieldSort = undefined;

@@ -61,6 +61,7 @@ import type { ViewTabsController } from "./view-tabs-controller.js";
 import { resolveWorkspaceTodayIso } from "./task-view-model.js";
 
 export interface ProjectViewsHostDeps {
+  statusManagerFor?: import("../status-editor.js").StatusManagerFor;
   host: ProodShellElement;
   guard: WorkspaceGenerationGuard;
   lazyLoader: LazyModuleLoader;
@@ -798,6 +799,7 @@ export class ProjectViewsHost {
       }
       if (activeProject && this.renderBoardFn) {
         return this.renderBoardFn({
+          manageStatuses: d.statusManagerFor?.(activeProject),
           viewKey,
           feedback: d.completionFeedback,
           placements,
@@ -1012,6 +1014,7 @@ export class ProjectViewsHost {
       );
       const tabVersion = listTab?.version;
       return this.renderTaskListFn({
+        manageStatuses: d.statusManagerFor?.(activeProject),
         fieldViewKey: [userId, activeProject.id, viewKey].join(":"),
         hasPendingPaneField: (id) => d.hasPendingPaneField(id),
         onViewFiltersCleared: () => {

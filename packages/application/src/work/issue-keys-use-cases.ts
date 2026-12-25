@@ -1,4 +1,4 @@
-import { MAX_CUSTOM_FIELD_OPTION_LABEL_LENGTH } from "@prood/domain";
+import { isCustomFieldOptionColor, MAX_CUSTOM_FIELD_OPTION_LABEL_LENGTH } from "@prood/domain";
 import {
   CONTRACT_VERSION,
   type DeleteProjectStatusRequest,
@@ -1129,7 +1129,12 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
       }
       const hasName = input.name !== undefined;
       const hasPosition = input.position !== undefined;
-      if (!hasName && !hasPosition) {
+      const { moveToIndex, color } = input;
+      if (
+        (!hasName && !hasPosition && moveToIndex === undefined && color === undefined) ||
+        (color !== undefined && !isCustomFieldOptionColor(color)) ||
+        (moveToIndex !== undefined && (hasPosition || !Number.isSafeInteger(moveToIndex) || moveToIndex < 0))
+      ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       let nextName: string | undefined;
@@ -1231,6 +1236,18 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         if (
+          (input.expectedFieldId !== undefined && input.expectedFieldId !== existingStatus.fieldId) ||
+          (input.expectedFieldVersion !== undefined && input.expectedFieldVersion !== existingStatus.fieldVersion)
+        ) {
+          return fail(409, "VERSION_CONFLICT", "error.conflict");
+        }
+        let orderedIds: StatusId[] | undefined;
+        if (moveToIndex !== undefined) {
+          if (moveToIndex >= projectStatuses.length) return fail(400, "VALIDATION_ERROR", "error.validation");
+          orderedIds = projectStatuses.map(s => s.id).filter(id => id !== statusId);
+          orderedIds.splice(moveToIndex, 0, statusId);
+        }
+        if (
           nextName !== undefined &&
           projectStatuses.some((s) => s.id !== statusId && s.name === nextName)
         ) {
@@ -1239,6 +1256,8 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
 
         const nowIso = deps.clock.now().toISOString();
         const updated = await repos.statuses.update(statusId, {
+          color,
+          orderedIds,
           ...(nextName !== undefined ? { name: nextName } : {}),
           ...(hasPosition ? { position: input.position } : {}),
           updatedAt: nowIso,
@@ -1271,6 +1290,7 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
           data: {
             contractVersion: CONTRACT_VERSION,
             status: toStatusDto(updated),
+            statuses: (await repos.statuses.listByProject(project.id)).map(toStatusDto),
           },
         };
       });
@@ -1376,6 +1396,12 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
 
+        if (
+          (input.expectedFieldId !== undefined && input.expectedFieldId !== targetStatus.fieldId) ||
+          (input.expectedFieldVersion !== undefined && input.expectedFieldVersion !== targetStatus.fieldVersion)
+        ) {
+          return fail(409, "VERSION_CONFLICT", "error.conflict");
+        }
         const remaining = projectStatuses.filter((s) => s.id !== statusId);
         let fallbackStatusId: StatusId | null;
         if (input.replacementStatusId !== undefined) {
@@ -1445,6 +1471,7 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
           ok: true,
           data: {
             contractVersion: CONTRACT_VERSION,
+            statuses: (await repos.statuses.listByProject(project.id)).map(toStatusDto),
             deletedStatusId: statusId,
             fallbackStatusId,
             startStatusId: nextStartStatusId,

@@ -7,6 +7,7 @@ import type {
   CustomFieldValue,
   CustomFieldId,
   CustomFieldOptionId,
+  CustomFieldOptionColor,
   CycleId,
   EventChannel,
   EventId,
@@ -378,12 +379,15 @@ export interface RemoveProjectMemberResponse {
 }
 
 export interface CreateProjectStatusRequest {
+  expectedFieldId?: CustomFieldId | null;
+  color?: CustomFieldOptionColor;
   name: string;
   category: StatusCategory;
   position?: number;
 }
 
 export interface CreateProjectStatusResponse {
+  statuses: ProjectStatusDto[];
   contractVersion: typeof CONTRACT_VERSION;
   status: ProjectStatusDto;
 }
@@ -453,6 +457,8 @@ export interface McpWhoamiResponse {
 }
 
 export interface ProjectStatusDto {
+  color?: CustomFieldOptionColor;
+  fieldVersion?: number;
   fieldId?: CustomFieldId;
   optionId?: CustomFieldOptionId;
   id: StatusId;
@@ -996,20 +1002,28 @@ export interface StartTaskResponse {
 }
 
 export interface UpdateProjectStatusRequest {
+  expectedFieldId?: CustomFieldId;
+  color?: CustomFieldOptionColor;
+  expectedFieldVersion?: number;
+  moveToIndex?: number;
   name?: string;
   position?: number;
 }
 
 export interface ProjectStatusResponse {
+  statuses: ProjectStatusDto[];
   contractVersion: typeof CONTRACT_VERSION;
   status: ProjectStatusDto;
 }
 
 export interface DeleteProjectStatusRequest {
+  expectedFieldId?: CustomFieldId;
+  expectedFieldVersion?: number;
   replacementStatusId?: StatusId | null;
 }
 
 export interface DeleteProjectStatusResponse {
+  statuses: ProjectStatusDto[];
   contractVersion: typeof CONTRACT_VERSION;
   deletedStatusId: StatusId;
   fallbackStatusId: StatusId | null;

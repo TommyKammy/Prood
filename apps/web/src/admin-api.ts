@@ -17,6 +17,10 @@ import type {
   CompletePasswordResetResponse,
   CreateProjectStatusRequest,
   CreateProjectStatusResponse,
+  DeleteProjectStatusRequest,
+  DeleteProjectStatusResponse,
+  ProjectStatusResponse,
+  UpdateProjectStatusRequest,
   CreateWorkspaceInvitationRequest,
   CreateWorkspaceInvitationResponse,
   CreateWorkspaceRequest,
@@ -40,7 +44,7 @@ import type {
   WorkspaceMemberListResponse,
   WorkspaceMemberResponse,
 } from "@prood/contracts";
-import type { ProjectId, UserId, WorkspaceId } from "@prood/domain";
+import type { ProjectId, StatusId, UserId, WorkspaceId } from "@prood/domain";
 
 export type AdminApiResult<T> =
   | { ok: true; data: T }
@@ -269,3 +273,9 @@ export const createProjectStatus = (
     "POST",
     body,
   );
+
+export const updateProjectStatus = (project: ProjectId, id: StatusId, body: UpdateProjectStatusRequest) =>
+  request<ProjectStatusResponse>(`${projectPath(project)}/statuses/${id}`, "PATCH", body);
+
+export const deleteProjectStatus = (project: ProjectId, id: StatusId, body: DeleteProjectStatusRequest) =>
+  request<DeleteProjectStatusResponse>(`${projectPath(project)}/statuses/${id}`, "DELETE", body);

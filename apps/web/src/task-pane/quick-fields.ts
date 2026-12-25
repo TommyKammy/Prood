@@ -1,3 +1,4 @@
+import { MAX_CUSTOM_FIELD_OPTIONS } from "@prood/domain";
 import type { TaskDto } from "@prood/contracts";
 import { el } from "../dom.js";
 import { isImeComposing } from "../ime.js";
@@ -111,6 +112,17 @@ export function searchPicker(host: TaskPaneSectionHost, select: HTMLSelectElemen
     }
   });
   dialog.append(search, results);
+  const manage = select.hasAttribute("data-task-pane-status") && host.opts.statusManagerFor?.(host.getProject());
+  if (manage) {
+    const action = (mode: "add" | "manage", text: string) => el("button", {
+      text, attrs: { "data-status-action": mode },
+      on: { click: () => { dismiss(); manage(mode, mode === "add" ? search.value.trim() : ""); } },
+    });
+    if (host.getProject().statuses.length < MAX_CUSTOM_FIELD_OPTIONS) {
+      dialog.append(action("add", "＋ " + t("cf.addOption")));
+    }
+    dialog.append(action("manage", t("cf.edit")));
+  }
   show();
   render();
   if (!people) return;

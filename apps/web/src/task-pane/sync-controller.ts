@@ -202,6 +202,8 @@ export class TaskPaneSyncController {
         !prev ||
         prev.id !== status.id ||
         prev.name !== status.name ||
+        prev.color !== status.color ||
+        prev.fieldVersion !== status.fieldVersion ||
         prev.category !== status.category ||
         prev.position !== status.position
       );

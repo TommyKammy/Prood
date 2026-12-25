@@ -595,7 +595,7 @@ export function buildBulkActionBar(params: {
   t: I18nInstance["t"];
   visibleTaskIds: TaskPublicId[];
   selectAll: () => void;
-  opts: Pick<TaskListViewOptions, "onRefresh" | "feedback" | "unsectioned">;
+  opts: Pick<TaskListViewOptions, "onRefresh" | "feedback" | "unsectioned" | "manageStatuses">;
   runMutation: RunListMutation;
   rerenderContainer: (selector?: string) => void;
 }): HTMLElement {
@@ -740,6 +740,7 @@ export function buildBulkActionBar(params: {
 
   const bulkStatusSelect = singleSelect(statusChoices(project.statuses), null, {
     cls: "prood-select prood-select-compact", unset: t("taskPane.statusNone"), emptyValue: "none",
+    addStatus: opts.manageStatuses && { label: t("cf.addOption"), open: () => opts.manageStatuses!("add") },
     attrs: { "data-bulk-status": true, "aria-label": t("bulk.setStatus") },
   });
   bulkStatusSelect.prepend(el("option", { val: "__prompt__", text: t("bulk.setStatus") }));

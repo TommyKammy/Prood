@@ -46,6 +46,18 @@ import {
 import { translateApiError } from "./runtime-context.js";
 import type { ViewTabsController } from "./view-tabs-controller.js";
 
+// A workspace refresh and a status mutation can complete in either order.
+// Revisions are only comparable within a field. If the role changed while
+// the request was pending, don't resurrect the previous definition.
+export function reconcileStatuses(
+  before: ProjectDto["statuses"], current: ProjectDto["statuses"], incoming: ProjectDto["statuses"],
+): ProjectDto["statuses"] {
+  if (current[0]?.fieldId !== incoming[0]?.fieldId) {
+    return current[0]?.fieldId !== before[0]?.fieldId ? current : incoming;
+  }
+  return (current[0]?.fieldVersion ?? 0) > (incoming[0]?.fieldVersion ?? 0) ? current : incoming;
+}
+
 export interface ProjectDataControllerDeps {
   guard: WorkspaceGenerationGuard;
   getRealtimeBridge: () => WorkspaceRealtimeBridge;
@@ -314,6 +326,7 @@ export class ProjectDataController {
     if (!silent || d.getUnreadInboxCount() === null) d.scheduleUnreadCount();
     const orderRevision = d.getSidebarOrders().revision;
     const projectSeqBefore = d.guard.getOpSeq("projectData");
+    const projectsBefore = this.projects;
     if (!silent) {
       this.loadingWorkspace = true;
       this.workspaceLoadError = "";
@@ -367,7 +380,19 @@ export class ProjectDataController {
       return;
     }
 
-    this.projects = projRes.data.projects;
+    if (this.projects === projectsBefore) {
+      this.projects = projRes.data.projects;
+    } else {
+      const previous = new Map(projectsBefore.map(p => [p.id, p.statuses]));
+      const current = new Map(this.projects.map(p => [p.id, p.statuses]));
+      this.projects = projRes.data.projects.map(p => {
+        const before = previous.get(p.id);
+        const now = current.get(p.id);
+        if (!before || !now || before === now) return p;
+        const statuses = reconcileStatuses(before, now, p.statuses);
+        return { ...p, statuses, statusFieldId: statuses[0]?.fieldId ?? null };
+      });
+    }
     d.syncSearchPaletteLabels();
     d.getSidebarOrders().load(
       "projects",

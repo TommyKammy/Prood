@@ -137,8 +137,19 @@ function toProjectMembershipRecord(
   };
 }
 
-function toProjectStatusRecord(row: Selectable<ProjectStatusTable>): ProjectStatusRecord {
+type StatusRow = Selectable<ProjectStatusTable> & { options?: string; fieldVersion?: number };
+
+function statusPalette(row?: StatusRow) {
+  const choices: import("@prood/domain").CustomFieldOptionDefinition[] = JSON.parse(row?.options ?? "[]");
+  return new Map(choices.map(option => [String(option.id), option.color]));
+}
+
+function toProjectStatusRecord(row: StatusRow, colors = statusPalette(row)): ProjectStatusRecord {
   return {
+    ...(row.options ? {
+      color: colors.get(row.option_id ?? ""),
+      fieldVersion: Number(row.fieldVersion),
+    } : {}),
     id: row.id as StatusId,
     ...(row.field_id && row.option_id ? {
       fieldId: row.field_id as import("@prood/domain").CustomFieldId,
@@ -716,6 +727,12 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
     },
   };
 
+  const statusRows = () => executor.selectFrom("project_statuses")
+    .selectAll("project_statuses")
+    .$if(statusFieldsEnabled(ctx), q => q
+      .innerJoin("custom_field_definitions as field", "field.id", "project_statuses.field_id")
+      .select(["field.options_json as options", "field.version as fieldVersion"]));
+
   const statuses: ProjectStatusRepository = {
     async isDetached(projectId) {
       if (!statusFieldsEnabled(ctx)) return false;
@@ -743,7 +760,7 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
         assertActive,
       );
       if (statusFieldsEnabled(ctx)) {
-        await syncStatusDefinition(executor, input.projectId, input.createdAt, driver);
+        await syncStatusDefinition(executor, input.projectId, input.createdAt, driver, input);
         return (await statuses.findById(input.id))!;
       }
       return toProjectStatusRecord(row);
@@ -752,11 +769,8 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
     async findById(id: StatusId): Promise<ProjectStatusRecord | null> {
       const row = await runQuery(
         () =>
-          executor
-            .selectFrom("project_statuses")
-            .$if(statusFieldsEnabled(ctx), q => q.where("field_id","is not",null))
-            .selectAll()
-            .where("id", "=", id)
+          statusRows()
+            .where("project_statuses.id", "=", id)
             .executeTakeFirst(),
         mapError,
         assertActive,
@@ -767,18 +781,17 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
     async listByProject(projectId: ProjectId): Promise<ProjectStatusRecord[]> {
       const rows = await runQuery(
         () =>
-          executor
-            .selectFrom("project_statuses")
-            .$if(statusFieldsEnabled(ctx), q => q.where("field_id","is not",null))
-            .selectAll()
-            .where("project_id", "=", projectId)
-            .orderBy("position", "asc")
-            .orderBy("id", "asc")
+          statusRows()
+            .where("project_statuses.project_id", "=", projectId)
+            .orderBy("project_statuses.position", "asc")
+            .orderBy("project_statuses.id", "asc")
             .execute(),
         mapError,
         assertActive,
       );
-      return rows.map(toProjectStatusRecord);
+      // One active status definition per project. Decode the shared palette once.
+      const colors = statusPalette(rows[0]);
+      return rows.map(row => toProjectStatusRecord(row, colors));
     },
 
     async update(
@@ -805,7 +818,17 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
         mapError,
         assertActive,
       );
-      if (row && statusFieldsEnabled(ctx)) await syncStatusDefinition(executor, row.project_id, input.updatedAt, driver);
+      if (row && input.orderedIds?.length) {
+        // Normalize gaps and ties under the project lock, then publish a single field revision.
+        const positions = input.orderedIds.map((key, index) => sql`when ${key} then ${sql.lit(index)}`);
+        await executor.updateTable("project_statuses")
+          .set({ position: sql<number>`case id ${sql.join(positions, sql` `)} else position end`, updated_at: input.updatedAt })
+          .where("project_id", "=", row.project_id).where("id", "in", input.orderedIds).execute();
+      }
+      if (row && statusFieldsEnabled(ctx)) {
+        await syncStatusDefinition(executor, row.project_id, input.updatedAt, driver, { id, color: input.color });
+        return statuses.findById(id);
+      }
       return row ? toProjectStatusRecord(row) : null;
     },
 
