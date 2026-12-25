@@ -1,0 +1,82 @@
+@media (prefers-reduced-motion: reduce) {
+  .prood-copy-tip {
+    transition: none;
+  }
+
+  .prood-home-kpi--interactive:active,
+  .prood-quick-filter-pill:active {
+    transform: none;
+  }
+}
+
+/* Stage 2 PR 12: List filters, status Board, and the shared right TaskPane. */
+
+.prood-quick-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.prood-quick-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.22rem 0.65rem;
+  border: 1px solid var(--prood-border);
+  border-radius: 999px;
+  background: var(--prood-surface);
+  color: var(--prood-fg-secondary);
+  font: inherit;
+  font-size: 0.76rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--prood-dur) var(--prood-ease-out),
+    border-color var(--prood-dur) var(--prood-ease-out),
+    color var(--prood-dur) var(--prood-ease-out);
+}
+
+.prood-quick-filter-pill:hover {
+  background: var(--prood-surface-subtle);
+  border-color: var(--prood-border-hover);
+  color: var(--prood-fg);
+}
+
+.prood-quick-filter-pill.is-active {
+  background: var(--prood-cta-bg);
+  border-color: var(--prood-cta-bg);
+  color: var(--prood-cta-fg);
+}
+
+.prood-quick-filter-pill:active {
+  transform: translateY(0.5px);
+}
+
+.prood-task-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.4rem 0.55rem;
+  border: 1px solid var(--prood-border);
+  border-radius: var(--prood-radius-md);
+  background: var(--prood-surface-subtle);
+}
+
+.prood-filter-item {
+  display: inline-flex;
+  align-items: center;
+}
+
+.prood-task-filters .prood-select,
+.prood-task-filters .prood-input {
+  width: auto;
+  min-height: 28px;
+  padding: 0.2rem 0.45rem;
+  font-size: 0.78rem;
+}
+
+.prood-filter-check {
+  font-size: 0.78rem;
+  margin-inline-start: 0.25rem;
+}

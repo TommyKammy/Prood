@@ -1,0 +1,131 @@
+/* List custom fields: the heading and its cells share a saved width. */
+.prood-table .prood-cf-col {
+  box-sizing: border-box;
+  width: var(--cf-width);
+  min-width: var(--cf-width);
+  max-width: var(--cf-width);
+  padding-inline: .4rem;
+  border-inline-start: 1px solid var(--prood-border-subtle);
+}
+.prood-table .prood-cf-end { width: 2.5rem; padding-inline: .3rem; }
+.prood-list-panel .prood-table thead .prood-cf-end {
+  position: sticky;
+  inset-inline-end: 0;
+  z-index: 3;
+  border-inline-start: 1px solid var(--prood-border);
+}
+.prood-table [data-cf-columns] { font-size: 1.2rem; min-width: 1.8rem; }
+/* Only resizing the title itself opts out of flexible sizing. */
+.prood-list-panel .prood-table {
+  table-layout: fixed;
+  width: var(--list-width);
+  /* Let an unusually wide title scroll partly away so the other fields remain reachable. */
+  --list-room: calc(100cqw - 20rem);
+  --list-pinned: clamp(0px, var(--list-room), var(--list-width-title, 220px));
+}
+.prood-list-panel .prood-table :is([data-column-button],[data-column-resize]):not([data-column-button=title],[data-column-resize=title]) {
+  scroll-margin-inline: var(--list-pinned) 2.5rem;
+}
+.prood-list-panel .prood-table[data-auto-title] { width: max(100%, var(--list-width)); }
+.prood-column-gutter { width: 4rem; }
+.prood-column-add { width: 2.5rem; }
+.prood-list-panel .prood-table .prood-col-title {
+  position: sticky;
+  inset-inline-start: calc(var(--list-pinned) - var(--list-width-title, 220px));
+  z-index: 1;
+  box-shadow: 1px 0 var(--prood-border);
+  min-width: 0;
+  width: auto;
+  background: var(--prood-surface);
+}
+.prood-list-panel .prood-table tbody tr:not(.is-selected):hover .prood-col-title { background: var(--prood-surface-subtle); }
+.prood-list-panel .prood-table thead .prood-col-title { z-index: 3; }
+.prood-list-panel .prood-table thead th { z-index: 2; }
+.prood-list-panel .prood-table thead [data-column-id] {
+  padding: .25rem .4rem;
+  border-inline-end: 1px solid var(--prood-border);
+  user-select: none;
+}
+.prood-list-panel .prood-table thead [data-column-id]:hover { background: var(--prood-surface-subtle); }
+.prood-list-panel [data-column-button] { touch-action: pan-y; }
+.prood-list-panel [data-column-button]:not([data-column-button=title]) { cursor: grab; }
+.prood-list-panel [data-column-button]:active { cursor: grabbing; }
+@media (hover: hover) {
+  [data-column-id]:not(:hover,:focus-within,[aria-sort]) [data-column-button] span:last-child { opacity: 0; }
+}
+.prood-list-panel .prood-table tbody td:is([data-task-assignee],[data-task-status],[data-task-section],[data-task-start],[data-task-due],[data-task-progress-cell],[data-list-key-column]) {
+  padding-inline: .45rem;
+  overflow-wrap: anywhere;
+}
+.prood-list-panel .prood-table td :is([data-inline-edit-assignee],.prood-inline-cell-inner,.prood-inline-select,.prood-inline-progress-input) { max-width: 100%; }
+.prood-list-panel .prood-inline-cell-inner > span:nth-child(2) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.prood-list-panel .prood-table td input:not([type=checkbox]), .prood-list-panel .prood-table td select { min-width: 0; max-width: 100%; }
+/* Float the active editor over adjacent cells, even at the minimum date width. */
+.prood-list-panel td:is([data-task-start],[data-task-due]):has(input[type=date]) {
+  position: relative;
+  z-index: 2;
+}
+.prood-list-panel .prood-inline-date-wrap,
+.prood-list-panel .prood-table td input[type=date] {
+  background: var(--prood-surface);
+  border-radius: var(--prood-radius-sm);
+  box-shadow: 0 0 0 2px var(--prood-surface);
+}
+.prood-list-panel .prood-table td input[type=date] { min-width: 8.25rem; }
+.prood-list-panel .is-column-moving { opacity: .42; }
+.prood-column-ghost,.prood-column-line { position: fixed; pointer-events: none; z-index: 1000; top: 0; left: 0; }
+.prood-column-ghost {
+  max-width: min(18rem,80vw);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  padding: .35rem .65rem;
+  background: var(--prood-surface);
+  box-shadow: 0 3px 12px var(--prood-shadow);
+  border: 1px solid var(--prood-border);
+  color: var(--prood-fg);
+  border-radius: var(--prood-radius-md);
+  font-size: .8125rem;
+}
+.prood-column-line { background: var(--prood-accent); }
+.prood-list-panel .prood-column-list .prood-column-config-row {
+  display: grid; grid-template-columns: 1.5rem minmax(0,1fr) 4.8rem auto;
+  min-height: 2.45rem; gap: .25rem;
+}
+.prood-column-list [data-column-grab] { touch-action: none; cursor: grab; }
+.prood-column-list [data-column-width] { padding: .2rem .3rem; font-size: .8125rem; text-align: end; width: 100%; }
+.prood-column-list .prood-checkbox-row { min-width: 0; }
+.prood-column-list .prood-checkbox-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prood-list-toolbar [data-list-panel=options] { width: min(24rem,100%); }
+.prood-column-list .prood-icon-btn { min-width: 1.5rem; padding: 0; }
+@container list-space (960px <= width < 1560px) {
+  /* The detail pane temporarily omits tracks, including in linked rows. */
+  .prood-list-panel .prood-table[data-compactable] {
+    --track-issueKey: 0px;
+    --track-section: 0px;
+    --track-startOn: 0px;
+    --track-progress: 0px;
+    --list-min-title: 9rem;
+    /* Hidden cells don't occupy a table column. Use the visible headers to
+       allocate the remaining tracks, in whatever order the user chose. */
+    & colgroup { display: none; }
+    & .prood-col-select { width: 4rem; }
+    & thead .prood-col-title { width: var(--list-width-title, 100%); }
+    & [data-column-id=status] { width: var(--list-width-status); }
+    & [data-column-id=assignee] { width: var(--list-width-assignee); }
+    & [data-column-id=dueOn] { width: var(--list-width-dueOn); }
+  }
+  .prood-list-panel [data-compactable] :is([data-list-col=section],[data-list-col=startOn],[data-list-col=progress],[data-list-col=issueKey]) { display: none; }
+}
+@container list-space (960px <= width < 1270px) {
+  .prood-list-panel [data-compactable] { --track-status: 0px; }
+  .prood-list-panel [data-compactable] [data-list-col=status] { display: none; }
+}
+@container list-space (960px <= width < 1050px) {
+  .prood-list-panel [data-compactable] { --track-assignee: 0px; }
+  .prood-list-panel [data-compactable] [data-list-col=assignee] { display: none; }
+}

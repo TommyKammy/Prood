@@ -1,0 +1,45 @@
+/* TaskPane integrated timeline (<timeline-kit>) token bridge & external action dialogs */
+.prood-task-timeline-host {
+  display: block;
+  min-width: 0;
+  --timeline-background: var(--prood-bg);
+  --timeline-surface: var(--prood-surface);
+  --timeline-text: var(--prood-fg);
+  --timeline-muted: var(--prood-muted);
+  --timeline-border: var(--prood-border);
+  --timeline-control-border: var(--prood-border-strong);
+  --timeline-accent: var(--prood-accent);
+  --timeline-on-accent: var(--prood-accent-fg);
+  --timeline-internal-background: var(--prood-surface-subtle);
+  --timeline-font-family: var(--prood-font-sans);
+  --timeline-radius: 6px;
+  --timeline-content-font-size: .875rem;
+  --timeline-meta-font-size: .75rem;
+  --timeline-composer-min-height: 1.8rem;
+}
+.prood-task-timeline-host timeline-kit::part(entry-action) {
+  border-color: transparent;
+  font-size: .78rem;
+}
+.prood-task-timeline-host timeline-kit::part(composer-text) {
+  resize: none;
+  background: transparent;
+}
+
+.prood-task-timeline-action-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+  padding: 0.75rem;
+  border: 1px solid var(--prood-border-strong);
+  border-radius: 8px;
+  background: var(--prood-surface-subtle);
+}
+
+.prood-task-timeline-action-title {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--prood-fg);
+}

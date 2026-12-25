@@ -1,0 +1,108 @@
+.prood-view-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+}
+
+.prood-view-title {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.prood-view-subtitle {
+  margin: 0;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.prood-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.14rem 0.5rem;
+  font-size: 0.72rem;
+  font-weight: 500;
+  border: 1px solid var(--prood-border);
+  border-radius: 999px;
+  color: var(--prood-fg-secondary);
+  background: var(--prood-surface-subtle);
+}
+
+.prood-key-badge {
+  font-family: var(--prood-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.75rem;
+  font-weight: 500;
+  padding: 0.12rem 0.4rem;
+  border-radius: 4px;
+  background: var(--prood-surface-subtle);
+  color: var(--prood-muted);
+  border: 1px solid var(--prood-border);
+}
+
+.prood-inline-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.65rem;
+}
+
+.prood-task-create-bar {
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.4rem 0.55rem;
+  border: 1px solid var(--prood-border);
+  border-radius: var(--prood-radius-md);
+  background: var(--prood-surface-subtle);
+}
+
+.prood-task-create-bar .prood-grow {
+  flex: 1 1 240px;
+}
+
+.prood-task-create-bar .prood-status-col {
+  flex: 0 1 135px;
+}
+
+.prood-task-create-bar .prood-kind-col {
+  flex: 0 1 115px;
+}
+
+.prood-grow {
+  flex: 1 1 220px;
+}
+
+.prood-status-col {
+  flex: 0 1 160px;
+}
+
+.prood-header-breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+  font-size: 0.8125rem;
+}
+
+.prood-breadcrumb-project {
+  font-weight: 500;
+  color: var(--prood-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 24ch;
+}
+
+.prood-breadcrumb-sep {
+  color: var(--prood-muted);
+}
+
+.prood-breadcrumb-view {
+  font-weight: 600;
+  color: var(--prood-fg);
+  white-space: nowrap;
+}

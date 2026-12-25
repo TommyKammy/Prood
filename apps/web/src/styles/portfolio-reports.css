@@ -1,0 +1,21 @@
+/* Quarterly outlook, measurements and meeting reports */
+.wf-panel .inv-field[hidden] { display:none; }
+.wf-panel progress { max-width:100%; accent-color:var(--prood-success); }
+.prood-planning.pf-outlook { inline-size:min(68rem,calc(100vw - 2rem)); }
+.prood-planning.pf-brief { inline-size:min(44rem,calc(100vw - 2rem)); }
+.pf-outlook section, .pf-brief section, .pf-outlook .prood-planning-body { grid-template-columns:minmax(0,1fr); }
+.pf-outlook .inv-field, .pf-outlook input, .pf-brief .prood-plan-field { min-width:0; }
+.pf-brief .prood-plan-field { flex:1 1 12rem; }
+.pf-brief .pf-check { padding-block:.3rem; }
+.pf-outlook .pf-total { flex:1 1 14rem; font-variant-numeric:tabular-nums; }
+.pf-total strong { font-size:1.3rem; line-height:1.8; }
+.pf-split { border-top:1px solid var(--prood-border); padding-block-start:.6rem; }
+.pf-outlook .inv-row:has([data-outlook-apply]) { align-items:end; }
+
+.pf-brief [hidden] { display:none !important; }
+.pf-brief details > :is(select,small,strong,button,.inv-row) { display:block; margin-block-start:.65rem; }
+.pf-brief details > select { width:100%; }
+.pf-brief details > .inv-row { display:flex; }
+.pf-brief [data-brief-review]:not(:empty) { display:grid; gap:.55rem; }
+.pf-brief [data-brief-withdraw] { justify-self:start; color:var(--prood-danger); }
+.pf-brief [data-brief-list] details .inv-row { column-gap:1rem; }

@@ -1,0 +1,35 @@
+@container portfolio (max-width: 48rem) {
+  .prood-portfolios-header .prood-portfolios-tabs { gap:1rem; }
+  .pf-summary { grid-template-columns:minmax(0,1fr); gap:.75rem; }
+  .pf-summary > a { padding:.95rem; gap:.72rem; }
+  .pf-amounts strong { font-size:1.25rem; }
+  .pf-table [data-pf-money] { white-space:normal; text-align:start; }
+}
+@container portfolio (max-width: 31rem) {
+  .prood-portfolios-view .prood-portfolios-header { gap:.5rem; }
+  .prood-portfolios-header .prood-view-title { font-size:1.14rem; }
+  .prood-portfolios-header .prood-portfolios-tabs { gap:.85rem; }
+  .prood-portfolios-tabs .prood-portfolios-tab { font-size:.8rem; }
+  .prood-portfolios-detail-header h2,.pf-quarter-summary summary strong,.pf-card-title { font-size:.95rem; }
+  .pf-page .inv-header { align-items:start; }
+  .pf-page .inv-content { padding-block:.5rem; }
+  .pf-page.inv-dialog footer { padding:.5rem; }
+  .pf-summary small,.pf-stage { font-size:.72rem; }
+}
+
+.prood-portfolios-header .prood-portfolios-detail-title { font-size:inherit; }
+.pf-emblem { display:grid; place-items:center; color:var(--prood-accent); background:var(--prood-accent-tint); width:2.1rem; height:2.1rem; border-radius:.62rem; flex:none; }
+.pf-card-title strong,.prood-portfolios-tabs .prood-portfolios-tab { display:flex; align-items:center; gap:.5rem; }
+.pf-card-title svg { color:var(--prood-accent); }
+.prood-portfolios-rollup-body .pf-kpis { display:flex; align-items:center; gap:.35rem 1rem; flex-wrap:wrap; }
+.pf-kpis .prood-portfolios-kpi { background:transparent; border:0; flex-direction:row; align-items:center; gap:.4rem; padding:.28rem 0; }
+.pf-kpis button.prood-portfolios-kpi:enabled:hover { color:var(--prood-accent); text-decoration:underline; }
+.pf-kpis .prood-portfolios-kpi-value,.pf-kpis [data-pf-toggle] .pf-progress { font-size:.9rem; }
+.pf-kpis progress { display:none; }
+.pf-table thead { background:var(--prood-surface-subtle); }
+@container portfolio (max-width: 40rem) {
+  .prood-portfolios-tab .prood-nav-icon { display:none; }
+  .prood-portfolios-rollup-body .pf-kpis { gap:.12rem .7rem; }
+  .pf-kpis .prood-portfolios-kpi { padding:0; min-height:1.6rem; }
+  .pf-emblem { width:1.65rem; height:1.65rem; }
+}

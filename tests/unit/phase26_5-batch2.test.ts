@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { Window } from "happy-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { viewStyles as css } from "./view-styles.js";
 import type { ProjectDto, ProjectSectionDto, TaskDto } from "@prood/contracts";
 import type {
   ProjectId,
@@ -387,7 +388,6 @@ describe("Phase 26.5 Batch 2: UX-190b task pane, UX-190c list click, UX-190f boa
   });
 
   it("keeps popover menu hidden until open and defines collapsed task-pane rules safely", () => {
-    const css = readFileSync("apps/web/src/styles-views.css", "utf8");
     expect(css).toContain(".prood-board-menu:popover-open");
     expect(css).toContain(
       ".prood-pane-group-body > section:has(> [data-task-pane-similar-tasks]:empty)",

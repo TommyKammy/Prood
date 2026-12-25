@@ -1,7 +1,8 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Window } from "happy-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { viewStyleFiles, viewStyles } from "./view-styles.js";
 import type { MeResponse, ProjectDto, ProjectViewTabDto } from "@prood/contracts";
 import type {
   MembershipId,
@@ -33,6 +34,7 @@ const prjId = "prj_00000000000000000000000000" as ProjectId;
 const usrId = "usr_00000000000000000000000000" as UserId;
 
 function readCss(relativePath: string): string {
+  if (relativePath === "apps/web/src/styles-views.css") return viewStyles;
   return readFileSync(resolve(rootDir, relativePath), "utf8");
 }
 
@@ -259,6 +261,20 @@ describe("WCAG 2.1 workbench token and stylesheet audit", () => {
       }
     });
   }
+
+  it("includes every view module once and bundles the imports into one lazy stylesheet", () => {
+    const files = readdirSync(resolve(rootDir, "apps/web/src/styles")).filter(file => file.endsWith(".css"));
+    expect([...viewStyleFiles].sort()).toEqual(files.sort());
+    const dist = resolve(rootDir, "apps/web/dist");
+    const manifest = JSON.parse(readFileSync(resolve(dist, "asset-manifest.json"), "utf8")) as { viewsCss: string };
+    const bundled = readFileSync(resolve(dist, manifest.viewsCss.replace(/^\//, "")), "utf8");
+    expect(bundled).not.toContain("@import");
+    expect(bundled).toContain(".prood-task-pane");
+    // Page-specific rules must follow the shared investment dialog styles.
+    const dialog = bundled.indexOf(".inv-dialog{");
+    expect(dialog).toBeGreaterThanOrEqual(0);
+    expect(bundled.indexOf(".pf-page.inv-dialog")).toBeGreaterThan(dialog);
+  });
 
   it("contains zero hardcoded colors in view and dashboard stylesheets", () => {
     const colorLiteral =
