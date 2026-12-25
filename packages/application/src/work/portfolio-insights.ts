@@ -1,6 +1,6 @@
-import { CONTRACT_VERSION, type InvestmentFlow, type InvestmentSnapshot, type OutlookRow,
+import { CONTRACT_VERSION, type InvestmentFlow, type InvestmentSummary, type InvestmentSnapshot, type OutlookRow,
   type PortfolioOutlook, type Briefing, type BriefingResponse } from "@prood/contracts";
-import { addDaysToIsoDate, completionWeek, DEFAULT_WORKSPACE_TIMEZONE, formatDateInTimezone,
+import { aggregateInvestmentCosts, addDaysToIsoDate, completionWeek, DEFAULT_WORKSPACE_TIMEZONE, formatDateInTimezone,
   isValidEntityId, isValidIsoDate, overlapsQuarters, quarterRange, MAX_PROJECTS_PER_PORTFOLIO,
   type AuditActorContext, type PortfolioId, type ProjectId, type UserId, type WorkspaceId } from "@prood/domain";
 import { fail, isPlainObject, runWorkTx, type WorkRuntime, type WorkUseCaseResult } from "./shared.js";
@@ -25,8 +25,100 @@ function validIds(ids:unknown,kind:"usr"|"prj",limit:number): ids is string[] {
     ids.every(id=>typeof id==="string" && isValidEntityId(kind,id));
 }
 
+// The overview and outlook must use the same visibility checks and the same
+// decision snapshot. null means absent, false means unavailable.
+async function readQuarter(repos:TransactionRepositories, portfolio:PortfolioId, quarter:string,
+  flow:InvestmentFlow|undefined, admin:boolean, user:UserId, getProjects:()=>Promise<ReadonlyMap<ProjectId,unknown>>,
+  outsideBudget=false) {
+  const readable = (s:InvestmentSnapshot|null):s is InvestmentSnapshot => !!s &&
+    (admin || s.plan.owner===user || s.plan.readers.includes(user));
+  const latest = await repos.portfolios.investment(portfolio,quarter) as InvestmentSnapshot|null;
+  if (!latest) return null;
+  if (!readable(latest)) return false;
+  const frozen = flow && flow.revision !== latest.revision ?
+    await repos.portfolios.investment(portfolio,quarter,flow.revision) as InvestmentSnapshot|null : latest;
+  if (!readable(frozen)) return false;
+  // An empty plan or one with no project sources needs no workspace-wide project scan.
+  const sources = new Set((flow?.links ?? []).map(l=>l.project));
+  for (const snapshot of [latest,frozen]) {
+    for (const item of snapshot.plan.items) if (item.projectId) sources.add(item.projectId);
+  }
+  if (sources.size) {
+    const projects = await getProjects();
+    for (const source of sources) if (!projects.has(source)) return false;
+  }
+  const stage: InvestmentFlow['stage'] | "draft" = flow && (flow.revision===latest.revision || ["review","decision","approved"].includes(flow.stage))
+    ? flow.stage : "draft";
+  const snapshot = stage==="draft" ? latest : frozen;
+  const included = snapshot.results.find(r=>r.id===flow?.adopted)?.included ?? [];
+  const rows: OutlookRow[] = [];
+  for (const item of snapshot.plan.items) {
+    if (stage==="approved" && !included.includes(item.id)) continue;
+    const project = item.projectId ?? flow?.links.find(l=>l.item===item.id)?.project ?? null;
+    const s = flow?.schedules.find(s=>s.item===item.id);
+    const changes = flow?.changes?.filter(c=>c.item===item.id) ?? [];
+    rows.push({portfolio,quarter,stage,project,name:item.name,item:item.id,sharedKey:item.sharedKey,
+      outsideBudget,cost:item.cost,forecast:s?.forecast ?? null,
+      original:changes[0]?.before ?? (s && scheduleDates(s)),current:s && scheduleDates(s),
+      requested:changes.find(c=>!c.decision)?.after});
+  }
+  return { snapshot, stage, rows, latest:latest.revision };
+}
+
 export function portfolioInsights({trackedUow,deps}:WorkRuntime,resolve:ResolveProjects) {
   return {
+    async investmentSummary(actor:AuditActorContext,workspace:string,id:string,quarter:string):
+      Promise<WorkUseCaseResult<InvestmentSummary>> {
+      const user = actor.userId;
+      if (!user || !isValidEntityId("wks",workspace) || !isValidEntityId("ptf",id)) return denied();
+      if (!quarterRange(quarter,quarter).length) return invalid();
+      const wid = workspace as WorkspaceId, portfolio = id as PortfolioId;
+      const read = async (repos:TransactionRepositories):Promise<WorkUseCaseResult<InvestmentSummary>>=>{
+        const m = await member(repos,wid,user);
+        if (!m) return denied();
+        const target = await repos.portfolios.findPortfolioById(portfolio);
+        if (!target || target.workspaceId!==wid || target.archivedAt || target.deletedAt) return denied();
+        const [flow] = await repos.portfolios.investmentFlows(wid,{portfolio,quarter}) as InvestmentFlow[];
+        const admin = m.role==="admin";
+        const result = await readQuarter(repos,portfolio,quarter,flow,admin,user,
+          ()=>resolve(repos,actor,wid,{includeArchived:true}));
+        const base = {contractVersion:CONTRACT_VERSION,quarter} as const;
+        if (!result) {
+          // Only admins can start a plan. Others cannot distinguish hidden from absent.
+          if (result===false || !admin) return denied();
+          return {ok:true,data:{...base,plan:null}};
+        }
+        const {snapshot,stage,rows} = result;
+        const {plan,revision} = snapshot;
+        const scenario = plan.scenarios.find(s=>s.id===(stage==="approved" ? flow?.adopted : plan.recommended));
+        const totals = aggregateInvestmentCosts(rows);
+        const lastQuarter = (date?:string|null) => date ? date.slice(0,4)+"-Q"+Math.ceil(Number(date.slice(5,7))/3) : null;
+        const delayed = rows.filter(r=>{
+          const before = lastQuarter(r.original?.end), now = lastQuarter(r.current?.end);
+          return r.stage==="approved" && before && now && before<=quarter && now>quarter;
+        }).length;
+        type Amount = typeof totals.cost;
+        const complete = (x:Amount) => x.missing || x.conflicts || x.total===null ? null : Number(x.total);
+        const groups = new Map<ProjectId,OutlookRow[]>();
+        for (const row of rows) if (row.stage==="approved" && row.project) {
+          const group = groups.get(row.project) ?? [];
+          group.push(row);
+          groups.set(row.project,group);
+        }
+        return {ok:true,data:{...base,plan:{
+          stage,revision,latest:result.latest,delayed,scenario:scenario?.name ?? null,comparisons:plan.visible.length,budget:plan.budget,
+          cost:complete(totals.cost),forecast:complete(totals.forecast),
+          missingCost:totals.cost.missing + totals.cost.conflicts,
+          missingForecast:totals.forecast.missing + totals.forecast.conflicts,
+          projects:[...groups].map(([id,items])=>{
+            const {cost,forecast} = aggregateInvestmentCosts(items);
+            return {id,cost:complete(cost),forecast:complete(forecast)};
+          }),
+        }}};
+      };
+      return deps.uow.runReadOnly ? deps.uow.runReadOnly(read) : deps.uow.run(read);
+    },
+
     async portfolioOutlook(actor:AuditActorContext,workspace:string,ids:string[],from:string,to:string,mode="investment"):
       Promise<WorkUseCaseResult<PortfolioOutlook>> {
       const user = actor.userId;
@@ -42,9 +134,6 @@ export function portfolioInsights({trackedUow,deps}:WorkRuntime,resolve:ResolveP
         const projects = await resolve(repos,actor,wid,{includeArchived:true,detailReadChecks:checks});
         const links = await repos.portfolios.listPortfolioProjectLinks(portfolios);
         const rows:OutlookRow[] = [];
-        const readable = (s:InvestmentSnapshot|null):s is InvestmentSnapshot => !!s &&
-          (m.role==="admin" || s.plan.owner===user || s.plan.readers.includes(user)) &&
-          s.plan.items.every(i=>!i.projectId || projects.has(i.projectId));
         for (const portfolio of portfolios) {
           const target = await repos.portfolios.findPortfolioById(portfolio);
           if (!target || target.workspaceId!==wid || target.archivedAt) return denied();
@@ -55,26 +144,12 @@ export function portfolioInsights({trackedUow,deps}:WorkRuntime,resolve:ResolveP
             for (const flow of flows) if (flow.stage==="approved") targets.add(flow.quarter);
           }
           for (const quarter of targets) {
-            const latest = await repos.portfolios.investment(portfolio,quarter) as InvestmentSnapshot|null;
-            if (!readable(latest)) continue;
-            const flow = flows.find(f=>f.quarter===quarter);
-            const frozen = flow && flow.revision !== latest.revision ?
-              await repos.portfolios.investment(portfolio,quarter,flow.revision) as InvestmentSnapshot|null : latest;
-            if (!readable(frozen) || flow?.links.some(l=>!projects.has(l.project))) continue;
-            const stage = flow && (flow.revision===latest.revision || ["review","decision","approved"].includes(flow.stage))
-              ? flow.stage : "draft";
-            const snapshot = stage==="draft" ? latest : frozen;
-            const included = snapshot.results.find(r=>r.id===flow?.adopted)?.included ?? [];
-            for (const item of snapshot.plan.items) {
-              if (stage==="approved" && !included.includes(item.id)) continue;
-              const project = item.projectId ?? flow?.links.find(l=>l.item===item.id)?.project ?? null;
-              if (project) represented.add(project);
-              const s = flow?.schedules.find(s=>s.item===item.id);
-              const changes = flow?.changes?.filter(c=>c.item===item.id) ?? [];
-              rows.push({portfolio,quarter,stage,project,name:item.name,item:item.id,sharedKey:item.sharedKey,
-                outsideBudget:!quarters.includes(quarter),cost:item.cost,forecast:s?.forecast ?? null,
-                original:changes[0]?.before ?? (s && scheduleDates(s)),current:s && scheduleDates(s),
-                requested:changes.find(c=>!c.decision)?.after});
+            const result = await readQuarter(repos,portfolio,quarter,flows.find(f=>f.quarter===quarter),
+              m.role==="admin",user,async ()=>projects,!quarters.includes(quarter));
+            if (!result) continue;
+            for (const row of result.rows) {
+              if (row.project) represented.add(row.project);
+              rows.push(row);
             }
           }
           for (const link of links) {

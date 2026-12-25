@@ -1,3 +1,7 @@
+import { createNavIcon } from "./nav-icons.js";
+import { PortfolioSummary } from "./portfolio-summary.js";
+import { readPortfolioPage, writePortfolioPage, planRoute, outlookRoute,
+  type PortfolioPage, type PortfolioSurface } from "./portfolio-route.js";
 import { PortfolioReview, metricField, metricLabel } from "./portfolio-review.js";
 import { actualSummary } from "./hours.js";
 import type {
@@ -205,6 +209,125 @@ export class PortfoliosViewController {
   private readonly onRouteChange?: (push?: boolean) => void;
   private readonly personal?: PortfoliosViewOptions["personal"];
 
+  private page?: PortfolioPage;
+  private surface?: Pick<PortfolioSurface<PortfolioPage>,"host"|"canLeave">;
+  private updateOutlookChoices?: (list:PortfolioDto[])=>void;
+  private lifetime?: AbortController;
+  private summary = new PortfolioSummary();
+
+  private unmountPage() {
+    this.lifetime?.abort();
+    this.lifetime = this.surface = this.updateOutlookChoices = undefined;
+    this.summary.clear();
+  }
+
+  leavePortfolio():boolean {
+    if (this.surface?.canLeave && !this.surface.canLeave()) return false;
+    if (this.page) this.unmountPage();
+    return true;
+  }
+
+  private openPage(target?:PortfolioPage, confirmed=false) {
+    if (this.activeTab==="workload") {
+      this.page = target;
+      this.switchTab("portfolios");
+      return;
+    }
+    if (!confirmed && this.surface?.canLeave && !this.surface.canLeave()) return;
+    this.unmountPage();
+    this.page = target;
+    this.rollupSeq++;
+    this.rollupLoading = false;
+    this.onRouteChange?.();
+    this.render();
+    this.element.querySelector<HTMLElement>(".prood-portfolios-tab.is-active")?.focus({preventScroll:true});
+    if (!target) void this.loadSelectedRollup({silent:true});
+  }
+
+  private pageLink(target?:PortfolioPage,workload=false) {
+    const params = new URLSearchParams(window.location.search);
+    params.set("view","portfolios");
+    const id = this.activeTab==="workload" ? this.workloadPortfolioFilter || this.selectedPortfolioId : this.selectedPortfolioId;
+    if (id) params.set("portfolio",id);
+    else params.delete("portfolio");
+    if (workload) params.set("workload",this.workloadPeriod);
+    else params.delete("workload");
+    writePortfolioPage(params,target);
+    const link = el("a",{attrs:{href:"?"+params}});
+    link.onclick = event=>{
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button!==0) return;
+      event.preventDefault();
+      if (link.getAttribute("aria-current")==="page") return;
+      if (workload) this.switchTab("workload");
+      else this.openPage(target);
+    };
+    return link;
+  }
+
+  private navigation(selected:PortfolioDto|null) {
+    const {t} = this.i18n;
+    const nav = el("nav",{cls:"prood-portfolios-tabs",attrs:{"aria-label":t("portfolios.title")}});
+    const tab = (text:string,target?:PortfolioPage,workload=false)=>{
+      const link = this.pageLink(target,workload);
+      const active = workload ? this.activeTab==="workload" : this.activeTab==="portfolios" && this.page?.view===target?.view;
+      link.className = "prood-portfolios-tab"+(active ? " is-active" : "");
+      const icon = createNavIcon(workload ? "invite" : !target ? "dashboard" : target.view==="investment" ? "notes" : "timeline");
+      if (icon) link.append(icon);
+      link.append(text);
+      if (active) link.setAttribute("aria-current","page");
+      if (target) link.setAttribute("data-pf-"+target.view,"");
+      else link.dataset.testid = "portfolios-tab-"+(workload ? "workload" : "portfolios");
+      nav.append(link);
+    };
+    tab(t("pf.overview"));
+    const available = selected && !selected.archivedAt && !isViewerRole(this.workspaceRole);
+    if (available) {
+      const q = this.page?.view==="investment" ? this.page.quarter :
+        this.page?.from===this.page?.to ? this.page?.from : undefined;
+      tab(t("inv.title"),this.page?.view==="investment" ? this.page : planRoute(q));
+      tab(t("wf.outlook"),this.page?.view==="outlook" ? this.page : outlookRoute(selected.id,q));
+    }
+    tab(t("portfolios.tab.workload"),undefined,true);
+    if (available && this.personal) nav.append(el("button",{cls:"prood-portfolios-tab",text:t("pf.digest"),
+      attrs:{"data-pf-weekly":true},on:{click:()=>void import("./portfolio-editors.js").then(m=>{
+        if (this.canRender() && nav.isConnected && !isViewerRole(this.workspaceRole))
+          m.digest(selected,this.i18n,this.personal!,this.userId);
+      })}}));
+    return nav;
+  }
+
+  private pageContent(selected:PortfolioDto,route:PortfolioPage) {
+    if (this.surface) return this.surface.host;
+    const host = el("section",{cls:"pf-page",attrs:{"data-pf-page":route.view}},loadingEl(this.i18n.t));
+    const {signal} = this.lifetime = new AbortController();
+    const close = ()=>{ if (!signal.aborted) this.openPage(undefined,true); };
+    const update = (next:PortfolioPage)=>{
+      if (signal.aborted) return;
+      this.page = next;
+      this.onRouteChange?.();
+      this.element.querySelector(".prood-portfolios-tabs")?.replaceWith(this.navigation(selected));
+    };
+    const common = {host,signal,close,update};
+    const failed = ()=>{
+      if (!signal.aborted) host.replaceChildren(el("p",{text:this.i18n.t("planning.failed"),attrs:{role:"alert"}}),
+        el("button",{text:this.i18n.t("pf.retry"),on:{click:()=>this.openPage(route)}}));
+    };
+    if (route.view==="investment") {
+      const page:PortfolioSurface<typeof route> = {...common,route};
+      this.surface = page;
+      void import("./investment-view.js").then(m=>{
+        if (!signal.aborted) m.mountInvestments(host,selected,this.userId,this.projects,this.i18n,undefined,this.onDelivery,page);
+      }).catch(failed);
+    } else {
+      const page:PortfolioSurface<typeof route> = {...common,route};
+      this.surface = page;
+      void import("./portfolio-insights.js").then(m=>{
+        if (!signal.aborted) this.updateOutlookChoices = m.outlook(selected,this.portfolios,this.i18n,page);
+      }).catch(failed);
+    }
+    return host;
+  }
+
   get routePeriod() {
     return this.activeTab === "workload" ? this.workloadPeriod : null;
   }
@@ -212,12 +335,14 @@ export class PortfoliosViewController {
   get routeScope() {
     return {
       id: this.activeTab === "workload" ? this.workloadPortfolioFilter : this.selectedPortfolioId ?? "",
+      ...(this.page ? {page:this.page} : {}),
       subtasks: this.includeSubtasks, spread: this.distribute, period: this.workloadPeriod,
     };
   }
 
   private readScope(params: URLSearchParams) {
     const period = validPeriod(params.get("workload"));
+    this.page = period || isViewerRole(this.workspaceRole) ? undefined : readPortfolioPage(params);
     this.activeTab = period ? "workload" : "portfolios";
     this.workloadPeriod = period ?? validPeriod(params.get("pfPeriod")) ?? "this_week";
     this.includeSubtasks = params.get("pfSub") !== "0";
@@ -232,6 +357,8 @@ export class PortfoliosViewController {
   }
 
   restoreRoute(params: URLSearchParams): void {
+    if (this.surface?.canLeave && !this.surface.canLeave()) { this.onRouteChange?.(false); return; }
+    this.unmountPage();
     this.dismissDrawer();
     this.readScope(params);
     this.detailGroup = undefined;
@@ -320,6 +447,7 @@ export class PortfoliosViewController {
       attrs: { "data-testid": "portfolios-view" },
     });
 
+
     this.element.addEventListener(
       "compositionstart",
       () => {
@@ -340,6 +468,16 @@ export class PortfoliosViewController {
     );
 
     if (typeof window !== "undefined") {
+      window.addEventListener("focus",()=>{
+        if (this.element.isConnected && !this.page && this.activeTab==="portfolios") this.summary.refresh();
+      },{signal:this.listeners.signal});
+      window.addEventListener("keydown",event=>{
+        if (this.page && this.element.isConnected && event.key==="Escape" && !event.defaultPrevented &&
+            !event.isComposing && !document.querySelector("dialog[open]") &&
+            (event.target===document.body || this.element.contains(event.target as Node))) {
+          this.openPage();
+        }
+      },{signal:this.listeners.signal});
       window.addEventListener(
         "prood:portfolios-refresh",
         () => {
@@ -364,6 +502,10 @@ export class PortfoliosViewController {
       this.userId !== ctx.userId ||
       this.projects !== ctx.projects;
 
+    if (this.workspaceRole !== ctx.workspaceRole) {
+      this.unmountPage();
+      if (isViewerRole(ctx.workspaceRole)) this.page = undefined;
+    }
     this.workspaceId = ctx.workspaceId;
     this.workspaceRole = ctx.workspaceRole;
     this.userId = ctx.userId;
@@ -410,6 +552,7 @@ export class PortfoliosViewController {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.unmountPage();
     this.investmentDialog?.close();
     this.dismissDrawer();
     this.listSeq += 1;
@@ -424,6 +567,8 @@ export class PortfoliosViewController {
   }
 
   private resetWorkspaceState(): void {
+    this.unmountPage();
+    this.page = undefined;
     this.investmentDialog?.close();
     this.dismissDrawer();
     this.review = new PortfolioReview();
@@ -491,11 +636,20 @@ export class PortfoliosViewController {
     }
 
     this.portfoliosLoading = false;
+    this.summary.clear();
     if (!res.ok) {
       this.errorMessage = resolveApiMessage(this.i18n, res.messageKey);
+      // A background list outage must not destroy a mounted investment editor.
+      // Authorization failures and disappearing scopes still clear the page.
+      if (this.page?.view==="investment" && this.surface &&
+          (res.status===0 || res.status===429 || res.status>=500)) {
+        this.render();
+        return;
+      }
       this.rollup = null;
       this.archived = [];
       this.portfolios = [];
+      this.unmountPage();
       this.dismissDrawer();
       this.rollupSeq++;
       this.workloadSeq++;
@@ -512,7 +666,12 @@ export class PortfoliosViewController {
       this.selectedPortfolioId = this.portfolios[0]!.id;
       if (this.activeTab === "portfolios") this.onRouteChange?.(false);
     }
+    if (this.page?.view==="outlook") {
+      if (this.page.ids.some(id=>!this.portfolios.some(p=>p.id===id))) this.unmountPage();
+      else this.updateOutlookChoices?.(this.portfolios);
+    }
     if (this.scopeMissing()) {
+      this.unmountPage();
       this.investmentDialog?.close();
       this.dismissDrawer();
       this.rollupSeq++;
@@ -524,7 +683,7 @@ export class PortfoliosViewController {
       this.errorMessage = this.i18n.t("pf.unavailable");
     }
     this.render();
-    if (!this.scopeMissing() && this.activeTab === "portfolios" && this.selectedPortfolioId) {
+    if (!this.page && !this.scopeMissing() && this.activeTab === "portfolios" && this.selectedPortfolioId) {
       void this.loadSelectedRollup(options);
     }
   }
@@ -640,6 +799,9 @@ export class PortfoliosViewController {
 
   private switchTab(tab: PortfoliosSubTab): void {
     if (this.activeTab === tab) return;
+    if (!this.leavePortfolio()) return;
+    if (tab==="workload") this.page = undefined;
+    this.summary.clear();
     if (tab === "workload") {
       this.workloadPortfolioFilter = this.selectedPortfolioId ?? "";
       this.detailUserId = null;
@@ -660,7 +822,7 @@ export class PortfoliosViewController {
     this.noticeMessage = "";
     this.render();
     if (tab === "portfolios") {
-      if (this.selectedPortfolioId) {
+      if (!this.page && this.selectedPortfolioId) {
         void this.loadSelectedRollup();
       }
     } else {
@@ -675,6 +837,7 @@ export class PortfoliosViewController {
     if (!name) return;
 
     const seq = ++this.createSeq;
+    const origin = this.selectedPortfolioId;
     const workspaceId = this.workspaceId;
     this.creatingPortfolio = true;
     this.errorMessage = "";
@@ -711,10 +874,12 @@ export class PortfoliosViewController {
     this.createProjectIds.clear();
     // The created scope is valid even if the user switches tabs before the list refresh finishes.
     this.portfolios = [res.data.portfolio, ...this.portfolios.filter(p => p.id !== res.data.portfolio.id)];
-    this.selectedPortfolioId = res.data.portfolio.id;
-    this.onRouteChange?.();
-    this.editingProjects = false;
-    this.rollup = null;
+    if (!this.page && this.activeTab==="portfolios" && this.selectedPortfolioId===origin) {
+      this.selectedPortfolioId = res.data.portfolio.id;
+      this.onRouteChange?.();
+      this.editingProjects = false;
+      this.rollup = null;
+    }
 
     await this.loadPortfoliosList();
   }
@@ -775,6 +940,7 @@ export class PortfoliosViewController {
     const { t } = this.i18n;
     if (this.deletingPortfolio || !this.canArchive(portfolio)) return;
     if (archived && !window.confirm(portfolio.name + "\n" + t("wf.archiveAsk"))) return;
+    const origin = this.selectedPortfolioId;
     const seq = ++this.deleteSeq;
     this.deletingPortfolio = true;
     this.errorMessage = "";
@@ -795,10 +961,14 @@ export class PortfoliosViewController {
       this.render();
       return;
     }
-    this.selectedPortfolioId = archived ? null : portfolio.id;
-    this.rollup = null;
-    this.editingProjects = false;
-    this.onRouteChange?.(false);
+    // The user may have opened another editor while the mutation was pending.
+    // Never change its header or URL to the target of the old request.
+    if (!this.page && this.activeTab==="portfolios" && this.selectedPortfolioId===origin) {
+      this.selectedPortfolioId = archived ? null : portfolio.id;
+      this.rollup = null;
+      this.editingProjects = false;
+      this.onRouteChange?.(false);
+    }
     await this.loadPortfoliosList();
   }
 
@@ -855,10 +1025,12 @@ export class PortfoliosViewController {
       return;
     }
 
-    this.selectedPortfolioId = null;
-    this.onRouteChange?.(false);
-    this.rollup = null;
-    this.editingProjects = false;
+    if (!this.page && this.selectedPortfolioId===selected.id) {
+      this.selectedPortfolioId = null;
+      this.onRouteChange?.(false);
+      this.rollup = null;
+      this.editingProjects = false;
+    }
     await this.loadPortfoliosList();
   }
 
@@ -1161,25 +1333,6 @@ export class PortfoliosViewController {
     const pin = this.personal && el("button", { cls: "prood-btn-secondary prood-btn-compact",
       attrs: { "data-pf-pin": true, "aria-pressed": String(pinned) }, text: t(pinned ? "pf.unpin" : "pf.pin"),
       on: { click: () => { this.personal?.write("pf-pin", pinned ? [] : [selected.id]); this.render(); } } });
-    const investment = !readOnly && el("button", {
-      cls: "prood-btn-secondary prood-btn-compact", text: t("inv.title"), attrs: { "data-pf-investment": true },
-      on: { click: () => void import("./investment-view.js").then(m => {
-        if (this.destroyed || this.investmentDialog?.open || !this.element.isConnected ||
-            this.selectedPortfolioId !== selected.id || isViewerRole(this.workspaceRole)) return;
-        this.investmentDialog = m.investments(selected, this.userId, this.projects, this.i18n, undefined, this.onDelivery);
-      }) },
-    });
-    const outlook = !readOnly && !selected.archivedAt && el("button", {
-      cls:"prood-btn-secondary prood-btn-compact",text:t("wf.outlook"),attrs:{"data-pf-outlook":true},
-      on:{click:()=>void import("./portfolio-insights.js").then(m=>{
-        if (!this.destroyed && !this.investmentDialog?.open && this.element.isConnected &&
-            this.selectedPortfolioId===selected.id && !isViewerRole(this.workspaceRole))
-          this.investmentDialog = m.outlook(selected,this.portfolios,this.i18n);
-      })},
-    });
-    const weekly = !readOnly && this.personal && el("button", { cls: "prood-btn-secondary prood-btn-compact",
-      attrs: { "data-pf-weekly": true }, text: t("pf.digest"),
-      on: { click: () => void import("./portfolio-editors.js").then(m => m.digest(selected, this.i18n, this.personal!, this.userId)) } });
     const actions = readOnly
       ? null
       : el(
@@ -1342,31 +1495,9 @@ export class PortfoliosViewController {
       el("span", { text: t("workload.includeSubtasks") }),
     );
 
-    const header = el(
-      "div",
-      { cls: "prood-portfolios-detail-header" },
-      el(
-        "div",
-        { cls: "prood-portfolios-detail-title-group" },
-        el("span", {
-          cls: `prood-portfolio-dot prood-portfolio-dot--${selected.color}`,
-          attrs: { "aria-hidden": "true" },
-        }),
-        el(
-          "div",
-          {},
-          el("h2", { cls: "prood-portfolios-detail-title", text: selected.name }),
-          selected.description
-            ? el("p", { cls: "prood-muted", text: selected.description })
-            : null,
-        ),
-      ),
-      el(
-        "div",
-        { cls: "prood-portfolios-detail-toolbar" },
-        subtasksToggle, pin, weekly, investment, outlook, actions,
-      ),
-    );
+    const header = el("div",{cls:"prood-portfolios-detail-header"},
+      el("h2",{text:t("pf.projects") + " · "+selected.projectIds.length}),
+      el("div",{cls:"prood-portfolios-detail-toolbar"},subtasksToggle,pin,actions));
 
     let body: HTMLElement;
     if (this.rollupLoading && !this.rollup) {
@@ -1479,6 +1610,8 @@ export class PortfoliosViewController {
         cls: "prood-portfolios-detail",
         attrs: { "data-testid": "portfolio-detail" },
       },
+      selected.description && el("p",{cls:"prood-muted",text:selected.description}),
+      !readOnly && this.summary.render(selected,this.userId,this.i18n,target=>this.pageLink(target),this.element),
       header,
       editProjectsPanel,
       body,
@@ -1501,6 +1634,66 @@ export class PortfoliosViewController {
       el("span", { cls: "prood-portfolios-kpi-label", text: label }),
       el("strong", { cls: "prood-portfolios-kpi-value", text: value }),
     );
+  }
+
+  private selector() {
+    const {t} = this.i18n;
+    const sidebarList = el(
+      "aside",
+      { cls: "prood-portfolios-list", attrs: { "aria-label": t("portfolios.tab.portfolios") } },
+      ...this.portfolios.map((pf) => {
+        const isSelected = pf.id === this.selectedPortfolioId;
+        return el(
+          "button",
+          {
+            cls: isSelected
+              ? "prood-portfolios-list-item is-selected"
+              : "prood-portfolios-list-item",
+            attrs: {
+              "aria-current": isSelected ? "true" : undefined,
+              "data-portfolio-id": pf.id,
+            },
+            on: {
+              click: () => {
+                if (this.selectedPortfolioId === pf.id) return;
+                if (!this.leavePortfolio()) return;
+                this.summary.clear();
+                if (this.page?.view==="outlook") this.page = {...this.page,ids:[pf.id]};
+                if (this.page?.view==="investment") this.page = planRoute(this.page.quarter,this.page.section);
+                this.selectedPortfolioId = pf.id;
+                this.errorMessage = "";
+                this.onRouteChange?.();
+                this.editingProjects = false;
+                this.editPortfolioVersion = null;
+                this.rollup = null;
+                this.render();
+                if (!this.page) void this.loadSelectedRollup();
+              },
+            },
+          },
+          el("span", {
+            cls: `prood-portfolio-dot prood-portfolio-dot--${pf.color}`,
+            attrs: { "aria-hidden": "true" },
+          }),
+          el("span", { cls: "prood-portfolios-list-name", text: pf.name }),
+          el("span", {
+            cls: "prood-portfolios-count-badge",
+            text: String(pf.projectIds.length),
+          }),
+        );
+      }),
+    );
+
+    if (this.portfolios.length>3) {
+      const search = el("input",{type:"search",cls:"prood-input",placeholder:t("pf.search"),attrs:{"aria-label":t("pf.search")}});
+      search.oninput = ()=>{
+        for (const item of sidebarList.querySelectorAll<HTMLElement>("button")) {
+          item.hidden = !item.textContent?.toLowerCase().includes(search.value.trim().toLowerCase());
+        }
+      };
+      sidebarList.prepend(search);
+    }
+    return sidebarList;
   }
 
   private renderPortfoliosTab(): HTMLElement {
@@ -1528,50 +1721,9 @@ export class PortfoliosViewController {
       );
     }
 
-    const sidebarList = el(
-      "aside",
-      { cls: "prood-portfolios-list", attrs: { "aria-label": t("portfolios.tab.portfolios") } },
-      ...this.portfolios.map((pf) => {
-        const isSelected = pf.id === this.selectedPortfolioId;
-        return el(
-          "button",
-          {
-            cls: isSelected
-              ? "prood-portfolios-list-item is-selected"
-              : "prood-portfolios-list-item",
-            attrs: {
-              "aria-current": isSelected ? "true" : undefined,
-              "data-portfolio-id": pf.id,
-            },
-            on: {
-              click: () => {
-                if (this.selectedPortfolioId === pf.id) return;
-                this.selectedPortfolioId = pf.id;
-                this.onRouteChange?.();
-                this.editingProjects = false;
-                this.editPortfolioVersion = null;
-                this.rollup = null;
-                this.render();
-                void this.loadSelectedRollup();
-              },
-            },
-          },
-          el("span", {
-            cls: `prood-portfolio-dot prood-portfolio-dot--${pf.color}`,
-            attrs: { "aria-hidden": "true" },
-          }),
-          el("span", { cls: "prood-portfolios-list-name", text: pf.name }),
-          el("span", {
-            cls: "prood-portfolios-count-badge",
-            text: String(pf.projectIds.length),
-          }),
-        );
-      }),
-    );
-
     const selected = this.getSelectedPortfolio();
     const detailPane = selected
-      ? this.renderPortfolioDetail(selected)
+      ? this.page ? this.pageContent(selected,this.page) : this.renderPortfolioDetail(selected)
       : el(
           "div",
           { cls: "prood-empty" },
@@ -1582,8 +1734,8 @@ export class PortfoliosViewController {
       "div",
       { cls: "prood-portfolios-tab-content" },
       createPanel,
-      this.archiveList(),
-      el("div", { cls: "prood-portfolios-layout" }, sidebarList, detailPane),
+      detailPane,
+      !this.page && this.archiveList(),
     );
   }
 
@@ -2097,63 +2249,31 @@ export class PortfoliosViewController {
           },
         });
 
-    const tabs = el(
-      "div",
-      {
-        cls: "prood-portfolios-tabs",
-        attrs: { role: "tablist" },
-      },
-      el("button", {
-        cls:
-          this.activeTab === "portfolios"
-            ? "prood-portfolios-tab is-active"
-            : "prood-portfolios-tab",
-        attrs: {
-          role: "tab",
-          "aria-selected": this.activeTab === "portfolios" ? "true" : "false",
-          "data-testid": "portfolios-tab-portfolios",
-        },
-        text: t("portfolios.tab.portfolios"),
-        on: {
-          click: () => this.switchTab("portfolios"),
-        },
-      }),
-      el("button", {
-        cls:
-          this.activeTab === "workload"
-            ? "prood-portfolios-tab is-active"
-            : "prood-portfolios-tab",
-        attrs: {
-          role: "tab",
-          "aria-selected": this.activeTab === "workload" ? "true" : "false",
-          "data-testid": "portfolios-tab-workload",
-        },
-        text: t("portfolios.tab.workload"),
-        on: {
-          click: () => this.switchTab("workload"),
-        },
-      }),
-    );
-
-    const header = el(
-      "header",
-      { cls: "prood-portfolios-header" },
-      el(
-        "div",
-        { cls: "prood-portfolios-header-top" },
-        el("h1", { cls: "prood-view-title", text: t("portfolios.title") }),
-        newButton,
-      ),
-      tabs,
-    );
-
+    const selected = this.activeTab==="workload" && this.workloadPortfolioFilter ?
+      this.portfolios.find(p=>p.id===this.workloadPortfolioFilter) ?? null : this.getSelectedPortfolio();
+    const header = el("header",{cls:"prood-portfolios-header"},
+      this.activeTab==="portfolios" && (this.portfolios.length>1 || !selected && !!this.portfolios.length) && this.selector(),
+      el("div",{cls:"prood-portfolios-header-top"},
+        el("h1",{cls:"prood-view-title"},
+          el("span",{cls:"pf-emblem"},createNavIcon("projects",20)),
+          el("span",{cls:"prood-portfolios-detail-title",text:selected?.name ?? t("portfolios.title")})),newButton),
+      this.navigation(selected));
     const feedback = alertBanner(this.errorMessage, this.noticeMessage);
+    // Refreshing the list must not detach the editor and interrupt IME or focus.
+    if (this.surface && this.element.contains(this.surface.host) && !this.createFormOpen &&
+        !this.element.querySelector("[data-testid=portfolio-create-form]")) {
+      this.element.querySelector(":scope > .prood-auth-feedback, :scope > .prood-status-banner")?.remove();
+      this.element.querySelector(".prood-portfolios-header")?.replaceWith(header);
+      if (feedback) header.after(feedback);
+      return;
+    }
     const body =
       this.activeTab === "portfolios"
         ? this.renderPortfoliosTab()
         : this.renderWorkloadTab();
 
     this.element.replaceChildren(header, ...(feedback ? [feedback] : []), body);
+    if (!this.page && !readOnly && this.activeTab==="portfolios") this.summary.columns(this.element,this.i18n);
     restoreFocusState(this.element, savedFocus);
   }
 }

@@ -22,6 +22,14 @@ export function registerPortfolioRoutes(
 ): void {
   const { workUseCases, requireSessionWithCore, resolveActorOrRespond } = deps;
 
+  app.get("/api/v1/workspaces/:workspaceId/portfolios/:portfolioId/investments/:quarter/summary",
+    requireSessionWithCore, async c => {
+      c.header("Cache-Control", "private, no-store");
+      const actor = await resolveActorOrRespond(c, c.get("session"));
+      if (!actor.ok) return actor.response;
+      return sendWorkResult(c, await workUseCases!.investmentSummary(actor.actor, c.req.param("workspaceId"),
+        c.req.param("portfolioId"), c.req.param("quarter")));
+    });
   app.get("/api/v1/workspaces/:workspaceId/portfolio-outlook",requireSessionWithCore,async c => {
     c.header("Cache-Control","private, no-store");
     const actor = await resolveActorOrRespond(c,c.get("session"));

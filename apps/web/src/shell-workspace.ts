@@ -783,11 +783,16 @@ export class ShellWorkspaceRuntime {
       "popstate",
       () => {
         const root = this.host.ensureMountNodes?.();
-        if (!root) return this.applyRouteFromLocation();
+        if (!root) {
+          if (this.leavePortfolio()) this.applyRouteFromLocation();
+          return;
+        }
         this.navigation.pop(
           root,
           () => {
-            if (this.host.signingOut) return Promise.resolve(false);
+            // Let navigation.pop roll back to the draft's history entry on
+            // cancellation. Replacing the target URL would erase the previous page.
+            if (this.host.signingOut || !this.leavePortfolio()) return Promise.resolve(false);
             const pane = this.paneHost.taskPane;
             // A tab change can temporarily hide the editor (e.g. Settings).
             // Returning to the same mounted task does not abandon its draft.
@@ -1604,7 +1609,7 @@ export class ShellWorkspaceRuntime {
       onOpenInvite: () => void this.openInviteDialog(),
       onSignOut: () => {
         const signOut = () => void this.requestSignOut();
-        if (!this.workbenchHost.deferMyTaskLeave(signOut)) signOut();
+        if (this.leavePortfolio() && !this.workbenchHost.deferMyTaskLeave(signOut)) signOut();
       },
       onToggleNewProject: (fromMenu = false) => {
         const open = () => {
@@ -2081,9 +2086,13 @@ export class ShellWorkspaceRuntime {
     await this.data.loadProjectData(projectId);
   }
 
+  private leavePortfolio(): boolean {
+    return this.activeView !== "portfolios" || (this.utilityHost.portfoliosCtrl?.leavePortfolio() ?? true);
+  }
+
   private async selectWorkspace(workspaceId: WorkspaceId): Promise<void> {
     if (workspaceId === this.activeWorkspaceId) return;
-    if (
+    if (!this.leavePortfolio() ||
       this.workbenchHost.deferMyTaskLeave(
         () => void this.selectWorkspace(workspaceId),
       )
@@ -2238,6 +2247,7 @@ export class ShellWorkspaceRuntime {
     ) {
       return;
     }
+    if (switchToList && !this.leavePortfolio()) return;
     const destination =
       openDefault && projectId === this.activeProjectId && !this.activeTaskId
         ? (resolveProjectTabs(
@@ -2306,6 +2316,7 @@ export class ShellWorkspaceRuntime {
     ) {
       return;
     }
+    if (!this.leavePortfolio()) return;
     this.historyNote = undefined;
     if (
       this.activeWorkspaceId &&

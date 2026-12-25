@@ -4,6 +4,7 @@ import {
   type InvestmentItem, type InvestmentMonths, type InvestmentPlan, type InvestmentScenario,
   type ProjectId, type UserId,
 } from "@prood/domain";
+import { currentQuarter, sections as tabs, type PortfolioSurface, type PlanRoute } from "./portfolio-route.js";
 import { workflowPanel } from "./investment-workflow.js";
 import { apiRequest } from "./api.js";
 import { listWorkspaceMembers } from "./admin-api.js";
@@ -19,7 +20,6 @@ const row = (...nodes: (Node | string | false | null)[]) => el("div", { cls: "in
 const field = (label: string, input: HTMLElement) => el("label", { cls: "inv-field" }, label, input);
 const hint = (text: string) => el("small", { text });
 const tag = (text: string, tone = "") => el("span", { cls: "inv-tag " + tone, text });
-const tabs = ["compare", "ledger", "resources", "settings", "workflow"] as const;
 type Tab = typeof tabs[number];
 
 function shift(period: string, step: number) {
@@ -30,11 +30,18 @@ function shift(period: string, step: number) {
 export function investments(p: PortfolioDto, user: UserId, projects: readonly ProjectDto[], i18n: I18nInstance,
   entry?: { quarter: string; revision: number; itemId?:string },
   onDelivery?: (project:ProjectId,create:boolean)=>void) {
+  const dialog = el("dialog", { cls: "inv-dialog" });
+  mountInvestments(dialog,p,user,projects,i18n,entry,onDelivery);
+  return dialog;
+}
+
+export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserId, projects:readonly ProjectDto[],
+  i18n:I18nInstance, entry?: {quarter:string;revision:number;itemId?:string},
+  onDelivery?: (project:ProjectId,create:boolean)=>void, page?:PortfolioSurface<PlanRoute>) {
   let focusItem = entry?.itemId;
   const { t } = i18n;
   const ja = i18n.getLocale() === "ja";
-  const now = new Date();
-  let quarter = now.getFullYear() + "-Q" + (Math.floor(now.getMonth() / 3) + 1);
+  let quarter = currentQuarter();
   let plan: InvestmentPlan;
   let members: WorkspaceMemberDto[] = [];
   let snapshot: InvestmentSnapshot | null = null;
@@ -45,21 +52,40 @@ export function investments(p: PortfolioDto, user: UserId, projects: readonly Pr
   let dirty = false;
   let saving = false;
   let seq = 0;
+  let grantSeq = 0;
+  let loading = false;
+  let pinnedVersion: number | undefined;
   const title = t("inv.title") + " · " + p.name + (p.archivedAt ? " · " + t("wf.archived") : "");
   const heading = el("header", { cls: "inv-header" });
   const content = el("div", { cls: "inv-content" });
   const status = el("span", { attrs: { role: "status" } });
   const footer = el("footer");
-  const dialog = el("dialog", { cls: "inv-dialog", attrs: { "aria-label": title } }, heading, content, footer);
+  dialog.classList.add("inv-dialog");
+  dialog.setAttribute("aria-label",title);
+  dialog.replaceChildren(heading,content,footer);
   let workflow: ReturnType<typeof workflowPanel> | undefined;
   const discard = () => dirty ? window.confirm(t("inv.discard")) : workflow?.discard() ?? true;
-  const close = button("close", t("action.close"), () => { if (!saving && discard()) dialog.close(); });
-  dialog.onkeydown = e => e.stopPropagation();
-  dialog.oncancel = e => { if (saving || !discard()) e.preventDefault(); };
+  const canLeave = () => !saving && discard();
+  const dismiss = () => {
+    if (page) page.close();
+    else if (dialog instanceof HTMLDialogElement) dialog.close();
+  };
+  const close = button("close", t(page ? "pf.overview" : "action.close"), () => { if (canLeave()) dismiss(); });
   const lifetime = new AbortController();
-  dialog.onclose = () => { lifetime.abort(); seq++; dialog.remove(); };
-  document.body.append(dialog);
-  dialog.showModal();
+  const active = () => !lifetime.signal.aborted && (!(dialog instanceof HTMLDialogElement) || dialog.open);
+  dialog.onkeydown = e => {
+    e.stopPropagation();
+    if (page && e.key==="Escape" && !e.isComposing && !e.defaultPrevented && canLeave()) dismiss();
+  };
+  if (page) {
+    page.canLeave = canLeave;
+    page.signal.addEventListener("abort",()=>lifetime.abort(),{once:true});
+  } else if (dialog instanceof HTMLDialogElement) {
+    dialog.oncancel = e => { if (!canLeave()) e.preventDefault(); };
+    dialog.onclose = () => { lifetime.abort(); dialog.remove(); };
+    document.body.append(dialog);
+    dialog.showModal();
+  }
   const endpoint = (q: string) => "/api/v1/workspaces/" + p.workspaceId + "/portfolios/" + p.id + "/investments/" + q;
   const money = (n: number | null) => n === null ? "—" : ja ?
     (n / 10000).toLocaleString("ja-JP", { maximumFractionDigits: 4 }) + "万円" : "¥" + n.toLocaleString("en-US");
@@ -131,30 +157,37 @@ export function investments(p: PortfolioDto, user: UserId, projects: readonly Pr
       actions.append(row(hint(t("inv.history")), history));
     }
     actions.append(close);
-    heading.replaceChildren(el("h2", { text: title }), actions);
+    heading.replaceChildren(el("h2", { text: page ? t("inv.title") : title }), actions);
   }
 
   // Recheck grants on membership changes and on return to the tab.
   async function revalidate() {
     const current = snapshot;
-    if (!dialog.open || !current || saving) return;
+    if (!active() || saving) return;
+    // Invalidate a response that was authorized before this refresh.
+    if (loading) return load(quarter,pinnedVersion,tab);
+    if (!current) return;
+    const request = ++grantSeq;
     void workflow?.refresh();
-    const historical = current.revision !== latest;
     const response = await apiRequest<InvestmentResponse>(endpoint(quarter) +
-      (historical ? "?revision=" + current.revision : ""));
-    if (!dialog.open || current !== snapshot || saving) return;
+      (pinnedVersion ? "?revision=" + pinnedVersion : ""));
+    if (!active() || request!==grantSeq || current !== snapshot || saving) return;
     if (!response.ok) {
       if ([401,403,404].includes(response.status)) denied();
     } else if (editable && !response.data.editable) {
       useResponse(response.data);
-    } else if (!historical && !dirty && !workflow?.changed() && response.data.latest > latest) {
+    } else if (pinnedVersion && response.data.latest !== latest) {
+      // A pinned version can be the latest on first load. Only refresh the selector.
+      latest = response.data.latest;
+      header(true);
+    } else if (!pinnedVersion && !dirty && !workflow?.changed() && response.data.latest > latest) {
       useResponse(response.data);
     }
   }
   window.addEventListener("prood:portfolios-refresh", revalidate, { signal: lifetime.signal });
   window.addEventListener("focus", revalidate, { signal: lifetime.signal });
   window.addEventListener("beforeunload", e => {
-    if ((dirty || workflow?.changed()) && dialog.open) e.preventDefault();
+    if ((dirty || workflow?.changed()) && active()) e.preventDefault();
   }, { signal: lifetime.signal });
 
   function navigate(q: string, version?: number) {
@@ -162,39 +195,46 @@ export function investments(p: PortfolioDto, user: UserId, projects: readonly Pr
   }
 
   function denied() {
-    dirty = editable = false;
+    loading = dirty = editable = false;
     previous = undefined;
     snapshot = null;
     workflow = undefined;
     plan = newInvestmentPlan(user, uid);
     header(false);
-    content.replaceChildren(el("p", { text: t("inv.disabled") }), button("reload", t("inv.reload"), () => navigate(quarter)));
+    content.replaceChildren(el("p", { text: t("inv.disabled") }), button("reload", t("inv.reload"), () => void load(quarter,pinnedVersion,tab)));
     footer.replaceChildren();
   }
-  async function load(q: string, version?: number) {
+  function syncRoute() {
+    page?.update({view:"investment",quarter,section:tab,version:pinnedVersion});
+  }
+  async function load(q: string, version?: number, initial?:Tab) {
     const request = ++seq;
+    loading = true;
     dirty = editable = false;
     quarter = q;
     previous = undefined;
     snapshot = null;
     workflow = undefined;
-    tab = entry ? "workflow" : "compare";
+    tab = entry ? "workflow" : initial ?? "compare";
+    pinnedVersion = version;
+    if (!initial) syncRoute();
     entry = undefined;
     header(false);
     content.replaceChildren(el("p", { text: t("auth.loading") }));
     footer.replaceChildren();
     const res = await apiRequest<InvestmentResponse>(endpoint(q) + (version ? "?revision=" + version : ""));
-    if (!dialog.open || request !== seq) return;
+    if (!active() || request !== seq) return;
     if (!res.ok) return denied();
     if (!members.length || res.data.editable) {
       const people = await listWorkspaceMembers(p.workspaceId);
-      if (!dialog.open || request !== seq) return;
+      if (!active() || request !== seq) return;
       if (people.ok) members = people.data.members.filter(m => !m.disabledAt && m.role !== "viewer");
     }
     useResponse(res.data);
     content.scrollTop = 0;
   }
   function useResponse(data: InvestmentResponse) {
+    loading = false;
     latest = data.latest;
     snapshot = data.snapshot;
     plan = snapshot?.plan ?? newInvestmentPlan(user, uid);
@@ -213,6 +253,7 @@ export function investments(p: PortfolioDto, user: UserId, projects: readonly Pr
       const identity = JSON.stringify([item.projectId,value]);
       if (seen.has(identity) || !/^[a-zA-Z0-9_-]{1,64}$/.test(value)) {
         tab = "ledger";
+        syncRoute();
         render();
         status.textContent = t("wf.invalidKey");
         content.querySelector<HTMLInputElement>('[data-inv="key-'+item.id+'"]')?.focus();
@@ -226,7 +267,7 @@ export function investments(p: PortfolioDto, user: UserId, projects: readonly Pr
     status.textContent = t("auth.loading");
     const result = await apiRequest<InvestmentResponse>(endpoint(quarter), "PUT", { revision: latest, plan });
     saving = false;
-    if (!dialog.open) return;
+    if (!active()) return;
     content.inert = footer.inert = false;
     if (result.ok) {
       useResponse(result.data);
@@ -250,9 +291,11 @@ export function investments(p: PortfolioDto, user: UserId, projects: readonly Pr
   }
 
   function switchTab(next: Tab) {
+    if (tab === next) return;
     if (workflow ? !workflow.discard() : !validInputs()) return;
     if (workflow) status.textContent = "";
     tab = next;
+    syncRoute();
     render();
     content.scrollTop = 0;
   }
@@ -276,7 +319,7 @@ export function investments(p: PortfolioDto, user: UserId, projects: readonly Pr
           header(true);
         },status,focusItem,onDelivery && ((id,create)=>{
           if (!saving && discard()) {
-            dialog.close();
+            dismiss();
             onDelivery(id,create);
           }
         })) : undefined;
@@ -380,7 +423,7 @@ export function investments(p: PortfolioDto, user: UserId, projects: readonly Pr
     const request = seq;
     const target = plan;
     const res = await apiRequest<InvestmentResponse>(endpoint(shift(quarter,-1)));
-    if (!dialog.open || request !== seq || plan !== target || saving) return;
+    if (!active() || request !== seq || plan !== target || saving) return;
     previous = res.ok ? res.data.snapshot?.plan.items ?? [] : [];
     render();
   }
@@ -467,11 +510,11 @@ export function investments(p: PortfolioDto, user: UserId, projects: readonly Pr
           },item.fixed),
           el("span", {}, el("strong", { text: item.name }), item.fixed && " · " + t("inv.fixed"),
             "　" + money(item.cost), item.benefit && hint(item.benefit)))),
-        el("div", { cls: "inv-cost" }, hint(t("inv.total")), el("strong", { text: result.cost === null ? t("wf.minimum") + " " + money(budget.known) : money(result.cost) }),
+        el("div", { cls: "inv-cost" }, hint(t("inv.total")), el("strong", { text: !plan.items.length ? "—" : result.cost === null ? t("wf.minimum") + " " + money(budget.known) : money(result.cost) }),
           !!budget.missing.length && hint(t("wf.missing") + " " + budget.missing.length + " · " + budget.missing.join(", ")),
-          isBase ? hint(t("inv.base")) : el("small", {}, !ja && t("inv.vs") + " ", el("span", { cls: "inv-base-name", text: base.name }),
+          !plan.items.length ? hint(t("wf.missing")) : isBase ? hint(t("inv.base")) : el("small", {}, !ja && t("inv.vs") + " ", el("span", { cls: "inv-base-name", text: base.name }),
             ja && t("inv.vs"), " ", (result.delta ?? 0) > 0 && "+", money(result.delta)),
-          el("b", { cls: budget.excess ? "inv-red" : "",
+          !!plan.items.length && el("b", { cls: budget.excess ? "inv-red" : "",
             text: budget.excess ? t("inv.over") + " " + (budget.missing.length ? t("wf.minimum") + " " : "") + money(budget.excess) :
               plan.budget === null ? t("wf.unsetBudget") : remaining === null ? t("wf.estimatePending") : t("inv.balance") + " " + money(remaining) })),
         ...plan.roles.map((role,i) => el("div", {}, el("strong", { text: role.name }), " · " + t("inv.days"),
@@ -513,6 +556,5 @@ export function investments(p: PortfolioDto, user: UserId, projects: readonly Pr
       !plan.items.length && row(hint(t("inv.empty")), button("start",t("inv.ledger") + " →", () => switchTab("ledger"))),
       !plan.roles.length && !!plan.items.length && hint(t("inv.noRole")), cards, field(t("inv.reason"),reason), hint(t("inv.help")));
   }
-  void load(entry?.quarter ?? quarter,entry?.revision);
-  return dialog;
+  void load(entry?.quarter ?? page?.route.quarter ?? quarter,entry?.revision ?? page?.route.version,page?.route.section);
 }

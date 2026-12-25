@@ -17,6 +17,24 @@ export interface OutlookRow {
   requested?: ScheduleDates;
   tasks?: { start:string|null; end:string|null; completed:number; count:number; partial:boolean };
 }
+export interface InvestmentSummary {
+  contractVersion: typeof CONTRACT_VERSION;
+  quarter: string;
+  plan: null | {
+    stage: InvestmentStage | "draft";
+    revision: number;
+    scenario: string | null;
+    comparisons: number;
+    delayed: number;
+    latest: number;
+    budget: number | null;
+    cost: number | null;
+    forecast: number | null;
+    missingCost: number;
+    missingForecast: number;
+    projects: { id: ProjectId; cost: number | null; forecast: number | null }[];
+  };
+}
 export interface PortfolioOutlook {
   contractVersion: typeof CONTRACT_VERSION;
   rows: OutlookRow[];

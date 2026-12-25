@@ -1,3 +1,4 @@
+import { writePortfolioPage, type PortfolioPage } from "../portfolio-route.js";
 import type { ProjectViewTabDto } from "@prood/contracts";
 import {
   isTaskDueFilter,
@@ -279,7 +280,7 @@ export function buildSyncedUrlHref(
     view: ShellView;
     customViewTabId: ProjectViewTabId | null;
     workload?: string | null;
-    portfolio?: { id: string; subtasks: boolean; spread: boolean; period: string };
+    portfolio?: { id: string; subtasks: boolean; spread: boolean; period: string; page?: PortfolioPage };
     taskId: TaskPublicId | null;
     filters: TaskFilterState;
   },
@@ -294,6 +295,9 @@ export function buildSyncedUrlHref(
   params.set("view", state.view);
   if (state.view !== "portfolios" || state.workload === null) params.delete("workload");
   else if (state.workload) params.set("workload", state.workload);
+  if (state.view !== "portfolios" || state.portfolio) {
+    writePortfolioPage(params, state.view === "portfolios" ? state.portfolio?.page : undefined);
+  }
   if (state.view !== "portfolios") {
     for (const key of ["portfolio", "pfSub", "pfAllocation", "pfPeriod"]) params.delete(key);
   } else if (state.portfolio) {
