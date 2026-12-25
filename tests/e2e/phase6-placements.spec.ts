@@ -70,7 +70,15 @@ test("a linked section opens the original task, shares completion and comments, 
       await button.click();
       await expect(page.locator("[data-task-pane-title]")).toHaveValue(task.title);
     }
-    await page.goto(url + "list");
+    // The workspace hint clears project-specific filters without losing completion.
+    await page.goto(url + "list&status=" + other.statuses[0]!.id);
+    const hint = page.locator(".prood-placement-hint");
+    await expect(hint).toBeVisible();
+    await hint.getByRole("button").click();
+    await expect(hint).toHaveCount(0);
+    await expect(page).toHaveURL(current =>
+      !current.searchParams.has("status") && current.searchParams.get("completion") === "incomplete",
+    );
     await expect(linked.locator('[data-list-col="dueOn"]')).toHaveText(asOfDate);
     await expect(page.locator("[data-task-count]")).toHaveAttribute("data-task-count", "1");
     await page.keyboard.press("Control+k");

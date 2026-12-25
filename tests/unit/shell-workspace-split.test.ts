@@ -30,6 +30,7 @@ import { ProjectDataController } from "../../apps/web/src/workspace/project-data
 import { ProjectLifecycleController } from "../../apps/web/src/workspace/project-lifecycle-controller.js";
 import { DEFAULT_TASK_FILTERS } from "../../apps/web/src/workspace/routing.js";
 import { LazyModuleLoader } from "../../apps/web/src/workspace/runtime-context.js";
+import { ShellChromeRenderer } from "../../apps/web/src/workspace/shell-chrome-renderer.js";
 import { TaskPaneHost } from "../../apps/web/src/workspace/task-pane-host.js";
 import { TemplatesController } from "../../apps/web/src/workspace/templates-controller.js";
 import { ViewTabsController } from "../../apps/web/src/workspace/view-tabs-controller.js";
@@ -139,6 +140,45 @@ function setupDom(): { win: Window; doc: Document } {
 }
 
 describe("shell-workspace split primitives & controllers", () => {
+  it("keeps workspace and project navigation available while the sidebar loads", () => {
+    const { doc } = setupDom();
+    const chrome = new ShellChromeRenderer();
+    const options = {
+      i18n: makeI18n(),
+      role: "member" as const,
+      workspaceSelect: doc.createElement("select"),
+      workspaceName: "Design",
+      hasMultipleWorkspaces: true,
+      activeProjectId: PRJ_1,
+      activeProjectListNav: true,
+      activeView: "inbox" as const,
+      sidebarWidth: 304,
+      sidebarCollapsed: false,
+      themeToggle: doc.createElement("button"),
+      onSelectView: vi.fn(),
+      onSelectProject: vi.fn(),
+      onOpenInvite: vi.fn(),
+    };
+    const sidebar = chrome.renderSidebarPlaceholder(options, "Roadmap");
+    expect(sidebar.querySelector("select")).toBe(options.workspaceSelect);
+    expect(sidebar.dataset.sidebarWidth).toBe("304");
+    expect(sidebar.querySelector('[data-nav-view="inbox"]')?.getAttribute("aria-current")).toBe("page");
+    expect(sidebar.querySelector("[data-open-invite-modal]")).toBeNull();
+    const project = sidebar.querySelector<HTMLButtonElement>("[data-project-id]")!;
+    expect(project.textContent).toBe("Roadmap");
+    project.click();
+    expect(options.onSelectProject).toHaveBeenCalledWith(PRJ_1);
+    sidebar.querySelector<HTMLButtonElement>('[data-nav-view="settings"]')!.click();
+    expect(options.onSelectView).toHaveBeenCalledWith("settings");
+
+    const admin = chrome.renderSidebarPlaceholder({
+      ...options, role: "admin", activeProjectListNav: false, activeView: "list",
+    });
+    expect(admin.querySelector("[data-project-id]")).toBeNull();
+    admin.querySelector<HTMLButtonElement>("[data-open-invite-modal]")!.click();
+    expect(options.onOpenInvite).toHaveBeenCalledOnce();
+  });
+
   it("invalidates unreadCount on workspace/session switch but NOT on invalidateProject", () => {
     const guard = new WorkspaceGenerationGuard();
     expect(guard.getSessionGeneration()).toBe(0);

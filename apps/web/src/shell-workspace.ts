@@ -1,11 +1,9 @@
 import type {
   MeResponse,
-  MoveSidebarProjectRequest,
   ProjectDto,
   ProjectSectionDto,
   ProjectViewLayoutDto,
   ProjectViewTabDto,
-  UserFavoriteItemDto,
   WorkspaceSearchItemDto,
 } from "@prood/contracts";
 import {
@@ -16,14 +14,12 @@ import {
   type TaskPublicId,
   type UserId,
   type WorkspaceId,
-  type WorkspaceRole,
 } from "@prood/domain";
 import { listProjects, recordUserRecent, type TaskFilterState } from "./api.js";
 import { CompletionFeedback } from "./completion-feedback.js";
-import { alertBanner, el } from "./dom.js";
+import { el } from "./dom.js";
 import { ProjectHeader } from "./project-header.js";
 import { canWriteProject } from "./project-permissions.js";
-import type { QuickKind } from "./quick-create.js";
 import { deferRender } from "./render-session.js";
 import type { SearchPaletteController } from "./search-dialog.js";
 import type { ShellView } from "./shell-views.js";
@@ -49,7 +45,6 @@ import {
   getSpecialRouteKind,
   hasActiveTaskFilters,
   isFilterView,
-  isProjectView,
   isScheduleView,
   isTaskPaneView,
   isWorkbenchView,
@@ -67,6 +62,8 @@ import { TaskPaneHost } from "./workspace/task-pane-host.js";
 import { TemplatesController } from "./workspace/templates-controller.js";
 import { ViewTabsController } from "./workspace/view-tabs-controller.js";
 import { WorkbenchHost } from "./workspace/personal-host.js";
+import { appendWorkspaceLayout } from "./workspace/workspace-layout.js";
+import { WorkspaceSidebar } from "./workspace/workspace-sidebar.js";
 import { WorkspaceUtilityHost } from "./workspace/workspace-utility-host.js";
 
 /**
@@ -86,6 +83,7 @@ export class ShellWorkspaceRuntime {
   private readonly completionFeedback: CompletionFeedback;
   private readonly realtimeBridge: WorkspaceRealtimeBridge;
   private readonly renderState: WorkspaceRenderState;
+  private readonly sidebar: WorkspaceSidebar;
   private readonly data: ProjectDataController;
   private readonly tabs: ViewTabsController;
   private readonly templates: TemplatesController;
@@ -106,9 +104,7 @@ export class ShellWorkspaceRuntime {
   private liveNotice = "";
   private statusEditor?: HTMLDialogElement;
   private routeExplicitView = false;
-  private mobileSidebar?: MediaQueryList;
   private emptyViewMod: typeof import("./empty-workspace-view.js") | null = null;
-  private sidebarMod: typeof import("./project-sidebar.js") | null = null;
   private clipboardReady = false;
   private clipboardLoadPromise: Promise<void> | null = null;
 
@@ -192,7 +188,7 @@ export class ShellWorkspaceRuntime {
         this.highlightedTaskId = taskId;
       },
       loadProjectData: (projectId) => this.loadProjectData(projectId),
-      refreshSidebar: () => this.refreshSidebar(),
+      refreshSidebar: () => this.sidebar.refresh(),
       render: () => this.render(),
     });
     this.lifecycle = new ProjectLifecycleController({
@@ -254,7 +250,7 @@ export class ShellWorkspaceRuntime {
       selectSearchNote: (item) => this.projectViews.selectSearchNote(item),
       syncUrlState: (push) => this.syncUrlState(push),
       render: () => this.render(),
-      refreshSidebar: () => this.refreshSidebar(),
+      refreshSidebar: () => this.sidebar.refresh(),
       clearTemplateFeedback: () => this.templates.clearFeedback(),
       syncHomeProjects: (projects, favoriteIds) =>
         this.workbenchHost.updateHomeProjects(projects, favoriteIds),
@@ -496,7 +492,7 @@ export class ShellWorkspaceRuntime {
         this.utilityHost.portfoliosCtrl?.refreshPreferences(),
       refreshSavedSearch: () => this.utilityHost.searchPalette?.refreshSaved(),
       syncUrlState: () => this.syncUrlState(),
-      refreshSidebar: () => this.refreshSidebar(),
+      refreshSidebar: () => this.sidebar.refresh(),
       render: () => this.render(),
     });
     this.projectViews = new ProjectViewsHost({
@@ -546,7 +542,7 @@ export class ShellWorkspaceRuntime {
         this.historyNote = undefined;
       },
       ensureCopySupport: () => this.ensureCopySupport(),
-      ensureSidebar: () => this.ensureSidebar(),
+      ensureSidebar: () => this.sidebar.ensure(),
       loadWorkspaceData: (wsId, silent) => this.loadWorkspaceData(wsId, silent),
       loadProjectData: (projectId) => this.loadProjectData(projectId),
       selectProject: (
@@ -627,7 +623,7 @@ export class ShellWorkspaceRuntime {
       },
       isSpecialRoute: () => this.isSpecialRoute(),
       ensureCopySupport: () => this.ensureCopySupport(),
-      ensureSidebar: () => this.ensureSidebar(),
+      ensureSidebar: () => this.sidebar.ensure(),
       loadWorkspaceData: (wsId, silent) => this.loadWorkspaceData(wsId, silent),
       reloadViewTabs: (force) => this.reloadViewTabs(force),
       selectProject: (projectId, switchToList, preserveHighlight) =>
@@ -774,6 +770,30 @@ export class ShellWorkspaceRuntime {
         this.activeWorkspaceId === wsId,
     });
     this.renderState = new WorkspaceRenderState(this.realtimeBridge, this.lifecycle);
+    this.sidebar = new WorkspaceSidebar({
+      host,
+      chrome: this.chrome,
+      lazyLoader: this.lazyLoader,
+      renderState: this.renderState,
+      data: this.data,
+      lifecycle: this.lifecycle,
+      prefs: this.prefs,
+      templates: this.templates,
+      workbench: this.workbenchHost,
+      getWorkspaceId: () => this.activeWorkspaceId,
+      getProjectId: () => this.activeProjectId,
+      getView: () => this.activeView,
+      onSelectView: (view) => this.switchView(view),
+      onSelectProject: (projectId) => void this.openProjectDefault(projectId),
+      onOpenSearch: () => void this.openSearch(),
+      onOpenInvite: () => void this.openInviteDialog(),
+      onSignOut: () => {
+        const signOut = () => void this.requestSignOut();
+        if (this.leavePortfolio() && !this.workbenchHost.deferMyTaskLeave(signOut)) signOut();
+      },
+      onToggleSidebar: () => this.toggleSidebar(),
+      onSidebarWidthCommit: (width) => this.commitSidebarWidth(width),
+    });
   }
 
   attach(signal: AbortSignal): void {
@@ -782,10 +802,7 @@ export class ShellWorkspaceRuntime {
     this.listenersController = controller;
     if (typeof window === "undefined") return;
 
-    this.mobileSidebar = window.matchMedia?.("(max-width: 760px)");
-    this.mobileSidebar?.addEventListener("change", () => this.refreshSidebar(), {
-      signal: controller.signal,
-    });
+    this.sidebar.attach(controller.signal);
     window.addEventListener(
       "popstate",
       () => {
@@ -1327,191 +1344,33 @@ export class ShellWorkspaceRuntime {
         return;
       }
 
-      const content = el("div", { cls: "prood-content-pane" });
-      if (this.activeWorkspaceId) {
-        content.append(
-          this.workbenchHost.personalFor(user.id, this.activeWorkspaceId).element,
-        );
-      }
-      if (this.activeView !== "settings") {
-        this.lifecycle.settingsCategory = "general";
-      }
-      if (this.activeView !== "automation" || !activeProject) {
-        this.projectViews.disposeAutomation();
-      }
-
-      const placements = this.data.placements.filter(
-        (p) =>
-          p.projectId === activeProject?.id &&
-          this.data.projects.some(
-            (source) =>
-              source.id === p.sourceProjectId &&
-              !source.archivedAt &&
-              !source.deletedAt,
-          ),
-      );
-      let projectHeader: HTMLElement | null = null;
-      if (activeProject && isProjectView(this.activeView)) {
-        content.appendChild(this.tabs.renderViewTabs(activeProject));
-        if (
-          this.data.shouldFilterTasksForActiveView() &&
-          (this.taskFilters.status ||
-            this.taskFilters.cycle ||
-            this.taskFilters.cf?.length)
-        ) {
-          content.append(
-            el(
-              "div",
-              { cls: "prood-placement-hint" },
-              el("span", { text: t("placement.excluded") }),
-              el("button", {
-                cls: "prood-btn-secondary prood-btn-compact",
-                text: t("filter.reset"),
-                on: {
-                  click: () =>
-                    this.setTaskFilters({
-                      ...this.taskFilters,
-                      status: "",
-                      cycle: "",
-                      cf: [],
-                    }),
-                },
-              }),
-            ),
-          );
-        }
-        projectHeader = this.projectHeader.render({
-          project: activeProject,
-          viewKey,
-          i18n: this.host.i18n,
-          canManage:
-            !this.lifecycle.savingProjectSettings &&
-            !this.lifecycle.projEditDirty &&
-            (this.data.activeDevSettings?.canManage ??
-              (activeMembership?.role === "admin" ||
-                activeProject.myRole === "admin")),
-          currentUserId: user.id,
-          workspaceRole: activeMembership?.role ?? null,
-          favorite: this.lifecycle.favorites.some(
-            (item) =>
-              item.targetType === "project" &&
-              item.targetId === activeProject.id,
-          ),
-          onFavorite: (current) =>
-            void this.lifecycle.handleToggleFavorite(
-              "project",
-              activeProject.id,
-              current,
-            ),
-          onSettings: () => this.switchView("settings"),
-          onSaved: () => {
-            if (
-              this.activeWorkspaceId === activeProject.workspaceId &&
-              this.activeProjectId === activeProject.id
-            ) {
-              void this.loadWorkspaceData(activeProject.workspaceId, true);
-            }
-          },
-          onShareChanged: () => {
-            invalidateProjectMembersCache(activeProject.id);
-            if (this.activeWorkspaceId === activeProject.workspaceId) {
-              void this.loadWorkspaceData(activeProject.workspaceId, true);
-            }
-          },
-        });
-        if (this.activeView !== "list" && this.activeView !== "board") {
-          content.appendChild(projectHeader);
-        }
-      } else {
-        this.projectHeader.reset();
-      }
-
-      if (this.data.workspaceLoadError) {
-        content.appendChild(alertBanner(this.data.workspaceLoadError)!);
-      } else if (this.data.loadingWorkspace && this.data.projects.length === 0) {
-        content.appendChild(loadingEl(t));
-      } else if (
-        !activeProject &&
-        this.activeView !== "settings" &&
-        this.activeView !== "audit" &&
-        this.activeView !== "portfolios" &&
-        this.activeView !== "notes" &&
-        !isWorkbenchView(this.activeView)
-      ) {
-        content.appendChild(
-          el(
-            "section",
-            { cls: "prood-empty" },
-            el("p", { text: t("project.selectPrompt") }),
-          ),
-        );
-      } else if (isWorkbenchView(this.activeView) && this.activeWorkspaceId) {
-        content.appendChild(
-          this.workbenchHost.renderWorkbench(
-            this.activeView,
-            this.activeWorkspaceId,
-            activeMembership?.role ?? null,
-            user.id,
-            this.host.i18n,
-          ),
-        );
-      } else if (this.activeView === "audit") {
-        content.appendChild(this.utilityHost.mountAuditViewer() ?? loadingEl(t));
-      } else if (this.activeView === "portfolios") {
-        content.appendChild(
-          this.utilityHost.mountPortfoliosView(
-            activeMembership?.role ?? null,
-            user.id,
-          ) ?? loadingEl(t),
-        );
-      } else if (this.activeView === "settings") {
-        content.appendChild(
-          this.utilityHost.renderSettingsSection({
-            user,
-            workspaceRole: activeMembership?.role ?? null,
-            activeProject,
-          }),
-        );
-      } else {
-        const viewEl = this.projectViews.renderProjectContent({
-          view: this.activeView,
-          viewKey,
-          activeProject,
-          projectHeader,
-          placements,
-          userId: user.id,
-          workspaceRole: activeMembership?.role ?? null,
-        });
-        if (viewEl) content.appendChild(viewEl);
-      }
-
-      main.appendChild(
-        el(
-          "div",
-          {
-            cls: "prood-workspace-layout",
-            attrs: {
-              "data-sidebar-width": this.prefs.sidebarWidth,
-              "data-sidebar-collapsed": String(this.prefs.sidebarCollapsed),
-            },
-          },
-          this.renderSidebar(activeMembership?.role ?? null, wsSelect),
-          this.activeView === "list" || this.activeView === "timeline"
-            ? el("div", { cls: "prood-list-space" }, content)
-            : content,
-        ),
-      );
-      main.appendChild(
-        el("div", {
-          cls: "prood-sr-only",
-          attrs: {
-            "aria-live": "polite",
-            "aria-atomic": "true",
-            "data-live-region": true,
-          },
-          text: this.liveNotice,
-        }),
-      );
+      appendWorkspaceLayout(main, {
+        i18n: this.host.i18n,
+        user,
+        workspaceId: this.activeWorkspaceId,
+        workspaceRole: activeMembership?.role ?? null,
+        project: activeProject,
+        view: this.activeView,
+        viewKey,
+        liveNotice: this.liveNotice,
+        prefs: this.prefs,
+        data: this.data,
+        lifecycle: this.lifecycle,
+        tabs: this.tabs,
+        header: this.projectHeader,
+        workbench: this.workbenchHost,
+        utilities: this.utilityHost,
+        views: this.projectViews,
+        getTaskFilters: () => this.taskFilters,
+        setTaskFilters: (filters) => this.setTaskFilters(filters),
+        openSettings: () => this.switchView("settings"),
+        refreshWorkspace: (workspaceId, projectId) => {
+          if (this.activeWorkspaceId !== workspaceId) return;
+          if (projectId !== undefined && this.activeProjectId !== projectId) return;
+          void this.loadWorkspaceData(workspaceId, true);
+        },
+        renderSidebar: () => this.sidebar.render(wsSelect),
+      });
     }
 
     root.append(main);
@@ -1552,134 +1411,6 @@ export class ShellWorkspaceRuntime {
       progress.close();
       progress.remove();
     }
-  }
-
-  private renderSidebar(
-    wsRole: WorkspaceRole | null,
-    wsSelect: HTMLElement | null = null,
-  ): HTMLElement {
-    const isPendingDevRetry =
-      this.lifecycle.pendingDevProjectId !== null &&
-      this.lifecycle.pendingDevWorkspaceId === this.activeWorkspaceId;
-    return this.chrome.renderSidebar(this.host, {
-      wsRole,
-      wsSelect,
-      sidebarMod: this.sidebarMod,
-      ensureSidebar: () => this.ensureSidebar(),
-      activeWorkspaceId: this.activeWorkspaceId,
-      activeProjectId: this.activeProjectId,
-      activeView: this.activeView,
-      projects: this.data.projects,
-      sidebarProjects: this.lifecycle.sidebarProjects(),
-      favorites: this.lifecycle.sidebarFavorites(),
-      orderError: this.lifecycle.sidebarOrders.error,
-      pendingDevRetry: isPendingDevRetry,
-      newProjectOpen: this.lifecycle.newProjectOpen,
-      newProjectName: this.lifecycle.newProjectName,
-      newProjectVisibility: this.lifecycle.newProjectVisibility,
-      newProjectEnableDev: this.lifecycle.newProjectEnableDev,
-      newProjectPrefix: this.lifecycle.newProjectPrefix,
-      creatingProject: this.lifecycle.creatingProject,
-      newProjectError: this.lifecycle.newProjectError,
-      workspaceSettings: this.data.workspaceSettings,
-      sidebarWidth: this.prefs.sidebarWidth,
-      sidebarCollapsed: this.prefs.sidebarCollapsed,
-      mobile: this.mobileSidebar?.matches,
-      unreadInboxCount: this.workbenchHost.unreadInboxCount,
-      archivedProjects: this.lifecycle.archivedProjects,
-      showArchivedProjects: this.lifecycle.showArchivedProjects,
-      restoringProject: this.lifecycle.restoringProject,
-      restoreProjectError: this.lifecycle.restoreProjectError,
-      projectTemplates: this.templates.projectTemplates,
-      newProjectTemplateId: this.lifecycle.newProjectTemplateId,
-      newProjectBaseDate: this.lifecycle.newProjectBaseDate,
-      createThemeToggle: (variant) => this.prefs.createThemeToggle(variant),
-      onMoveProject: (move: MoveSidebarProjectRequest) =>
-        this.lifecycle.moveProject(move),
-      onQuickCreate: (kind: QuickKind) => this.lifecycle.openQuickCreate(kind),
-      onSelectView: (view) => this.switchView(view),
-      onOpenSearch: () => void this.openSearch(),
-      onOpenInvite: () => void this.openInviteDialog(),
-      onSignOut: () => {
-        const signOut = () => void this.requestSignOut();
-        if (this.leavePortfolio() && !this.workbenchHost.deferMyTaskLeave(signOut)) signOut();
-      },
-      onToggleNewProject: (fromMenu = false) => {
-        const open = () => {
-          this.lifecycle.projectFromMenu = fromMenu;
-          if (this.lifecycle.newProjectOpen) return;
-          this.lifecycle.newProjectOpen = true;
-          this.refreshSidebar();
-        };
-        if (!this.workbenchHost.deferMyTaskLeave(open)) open();
-      },
-      onSelectProject: (projectId) => void this.openProjectDefault(projectId),
-      onNewProjectSubmit: () => void this.lifecycle.handleCreateProject(),
-      onCancelNewProject: () => {
-        this.lifecycle.resetNewProjectDraft();
-        this.refreshSidebar();
-        this.host
-          .querySelector<HTMLButtonElement>(
-            this.lifecycle.projectFromMenu
-              ? "[data-quick-create]"
-              : this.prefs.sidebarCollapsed && !this.mobileSidebar?.matches
-                ? '[data-sidebar-rail-open="projects"]'
-                : "[data-toggle-new-project]",
-          )
-          ?.focus();
-      },
-      onNameChange: (name) => {
-        this.lifecycle.newProjectName = name;
-      },
-      onVisibilityChange: (visibility) => {
-        this.lifecycle.newProjectVisibility = visibility;
-      },
-      onDevToggle: (enabled) => {
-        this.lifecycle.newProjectEnableDev = enabled;
-      },
-      onPrefixChange: (prefix) => {
-        this.lifecycle.newProjectPrefix = prefix;
-      },
-      onToggleSidebar: () => this.toggleSidebar(),
-      onSidebarWidthChange: (width) => this.prefs.applySidebarWidthChange(width),
-      onSidebarWidthCommit: (width) => this.commitSidebarWidth(width),
-      onToggleFavorite: (targetType, targetId, currentlyFavorited) =>
-        void this.lifecycle.handleToggleFavorite(
-          targetType,
-          targetId,
-          currentlyFavorited,
-        ),
-      onOpenFavorite: (item: UserFavoriteItemDto) =>
-        void this.lifecycle.handleOpenNavigationItem(item),
-      onToggleArchivedProjects: () =>
-        void this.lifecycle.handleToggleArchivedProjects(),
-      onRestoreArchivedProject: (projectId) =>
-        void this.lifecycle.handleRestoreProject(projectId),
-      onProjectTemplateChange: (tplId) => {
-        this.lifecycle.newProjectTemplateId = tplId;
-      },
-      onNewProjectBaseDateChange: (baseDate) => {
-        this.lifecycle.newProjectBaseDate = baseDate;
-      },
-    });
-  }
-
-  private refreshSidebar(): void {
-    const current = this.host
-      .ensureMountNodes()
-      ?.querySelector<HTMLElement>(".prood-sidebar");
-    if (!current || !this.sidebarMod) return;
-    const role =
-      this.host.sessionProfile?.memberships.find(
-        (m) => m.workspaceId === this.activeWorkspaceId,
-      )?.role ?? null;
-    const restoreState = this.renderState.captureSidebar(current);
-    const next = this.renderSidebar(
-      role,
-      current.querySelector<HTMLElement>("[data-workspace-select]"),
-    );
-    current.replaceWith(next);
-    restoreState(next);
   }
 
   private handleGlobalKeydown(keydown: KeyboardEvent): void {
@@ -1741,17 +1472,6 @@ export class ShellWorkspaceRuntime {
       ]);
       mod.registerProodLoginForm();
       this.host.loginFormMod = mod;
-    });
-  }
-
-  private ensureSidebar(): Promise<void> {
-    if (this.sidebarMod) return Promise.resolve();
-    return this.lazyLoader.load("sb", async () => {
-      const [mod] = await Promise.all([
-        import("./project-sidebar.js"),
-        this.host.ensureViewMessages(),
-      ]);
-      this.sidebarMod = mod;
     });
   }
 
