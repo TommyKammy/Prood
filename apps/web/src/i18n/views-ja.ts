@@ -358,6 +358,7 @@ export const viewsJaMessages = {
   "inv.saved": "比較を保存しました",
   "inv.discard": "未保存の変更を破棄しますか？",
   "inv.dirty": "未保存の変更あり",
+  "inv.loadFailed": "投資計画を読み込めませんでした。しばらくしてから再読み込みしてください。",
   "inv.disabled": "計画を開けません。対象期間、計画と元プロジェクトの閲覧権限を確認してください。",
   "inv.invalid": "名称の重複、未入力の名称、数値、共有先を確認してください。",
   "inv.period": "計画期間",

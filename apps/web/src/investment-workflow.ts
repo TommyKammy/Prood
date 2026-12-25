@@ -83,7 +83,8 @@ export function workflowPanel(url: string, snapshot: InvestmentSnapshot, user: U
     if (!res.ok) {
       if (!data || [401,403,404].includes(res.status)) {
         edited = null;
-        root.replaceChildren(note(t("inv.disabled")),btn("retry",t("inv.reload"),()=>void refresh()));
+        const message = [401,403,404].includes(res.status) ? "inv.disabled" : "inv.loadFailed";
+        root.replaceChildren(note(t(message)),btn("retry",t("inv.reload"),()=>void refresh()));
       }
       return;
     }

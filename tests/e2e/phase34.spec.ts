@@ -27,6 +27,186 @@ async function setup(page:Page,server:Awaited<ReturnType<typeof startE2EServer>>
   return {owner,ws,project,first,second,quarter,endpoint,url};
 }
 
+test("investment tabs share the page background and alignment on desktop and mobile",async ({page})=>{
+  const server = await startE2EServer();
+  try {
+    const {url,quarter,owner,endpoint} = await setup(page,server);
+    const user = (await api<MeResponse>(server.baseURL,"/api/v1/me",{jar:owner})).data.user;
+    let id = 0;
+    const plan = newInvestmentPlan(user.id,()=>String(++id));
+    plan.items.push({id:"core",name:"Core",fixed:true,projectId:null,cost:100,days:[],benefit:"",proposer:""});
+    expect((await api(server.baseURL,endpoint,{method:"PUT",jar:owner,json:{revision:0,plan}})).status).toBe(200);
+    await page.goto(url+"&pfView=investment&pfQuarter="+quarter);
+    const panel = page.locator(".pf-page.inv-dialog");
+    const content = panel.locator(".inv-content");
+    for (const width of [1280,390]) {
+      await page.setViewportSize({width,height:900});
+      for (const tab of ["compare","ledger","resources","settings","workflow"]) {
+        const button = content.locator(".inv-nav [data-inv="+tab+"]");
+        await button.click();
+        await expect(button).toHaveAttribute("aria-pressed","true");
+        await expect(content).toHaveCSS("background-color",await panel.evaluate(el=>getComputedStyle(el).backgroundColor));
+        await expect(content).toHaveCSS("padding-inline-start","0px");
+        await expect(content).toHaveCSS("padding-inline-end","0px");
+        if (["ledger","resources","settings"].includes(tab)) {
+          await expect(content.locator(".inv-section").first()).toHaveCSS("border-inline-start-width","0px");
+        }
+      }
+      const options = content.locator(".wf-option");
+      await page.mouse.move(0,0);
+      await options.first().focus();
+      await page.keyboard.press("Tab");
+      const selected = options.nth(1);
+      await expect(selected).toBeFocused();
+      await page.keyboard.press("Space");
+      await expect(selected).toHaveAttribute("aria-pressed","true");
+      await expect(selected).not.toHaveCSS("outline-style","none");
+      await expect(selected).toHaveCSS("box-shadow","none");
+      const normal = await options.first().evaluate(el=>{
+        const style = getComputedStyle(el);
+        return {border:style.borderColor,background:style.backgroundColor};
+      });
+      await expect(selected).toHaveCSS("border-color",normal.border);
+      await expect(selected).not.toHaveCSS("background-color",normal.background);
+    }
+  } finally { await server.close(); }
+});
+
+test("quarter navigation keeps the menu, focus and latest section while responses arrive out of order",async ({page})=>{
+  const server = await startE2EServer();
+  let release!:()=>void;
+  const wait = new Promise<void>(resolve=>{release=resolve;});
+  try {
+    const {url,owner,endpoint} = await setup(page,server);
+    const user = (await api<MeResponse>(server.baseURL,"/api/v1/me",{jar:owner})).data.user;
+    let id = 0;
+    const plan = newInvestmentPlan(user.id,()=>String(++id));
+    plan.budget = 500;
+    const base = endpoint.slice(0,endpoint.lastIndexOf("/")+1);
+    expect((await api(server.baseURL,base+"2027-Q1",{method:"PUT",jar:owner,json:{revision:0,plan}})).status).toBe(200);
+    await page.setViewportSize({width:390,height:844});
+    await page.goto(url+"&pfView=investment&pfQuarter=2027-Q1&pfSection=settings");
+    const budget = page.locator("[data-inv=budget]");
+    await expect(budget).toHaveValue("500");
+    const outlook = await page.locator(".prood-portfolios-tabs [data-pf-outlook]").elementHandle();
+    const nav = page.locator(".inv-nav");
+    const buttons = await nav.locator("button").elementHandles();
+    expect(buttons).toHaveLength(5);
+    const next = page.locator("[data-inv=next]");
+    const position = await nav.boundingBox();
+    const arrow = await next.boundingBox();
+    const pending = page.waitForRequest(req=>req.url().endsWith(base+"2027-Q2"));
+    await page.route("**"+base+"2027-Q2",async route=>{
+      await wait;
+      await route.fulfill({status:403,json:{}});
+    });
+    await next.click();
+    await pending;
+    await expect(next).toBeFocused();
+    await expect(page.locator("[data-inv=settings]")).toHaveAttribute("aria-pressed","true");
+    await expect(budget).toHaveCount(0);
+    await expect(page.locator(".inv-body")).toHaveAttribute("aria-busy","true");
+    expect(await nav.boundingBox()).toEqual(position);
+    expect(await next.boundingBox()).toEqual(arrow);
+    await page.click("[data-inv=ledger]");
+    await expect(page).toHaveURL(/pfSection=ledger/);
+    await next.click();
+    await expect(page).toHaveURL(/pfQuarter=2027-Q3/);
+    expect(await outlook.evaluate(el=>el.isConnected)).toBe(true);
+    await expect(page.locator("[data-pf-outlook]")).toHaveAttribute("href",/pfFrom=2027-Q3/);
+    await expect(page.locator("[data-inv=add-item]")).toBeVisible();
+    const late = page.waitForResponse(res=>res.url().endsWith(base+"2027-Q2"));
+    release();
+    await (await late).finished();
+    await expect(page.locator("[data-inv=add-item]")).toBeVisible();
+    await expect(page.locator("[data-inv=ledger]")).toHaveAttribute("aria-pressed","true");
+    await expect(next).toBeFocused();
+    expect(await nav.boundingBox()).toEqual(position);
+    for (const button of buttons) expect(await button.evaluate(el=>el.isConnected)).toBe(true);
+  } finally { release(); await server.close(); }
+});
+
+test("scrolled quarter controls stay under the pointer through a shorter plan and a retry",async ({page})=>{
+  const server = await startE2EServer();
+  let release!:()=>void;
+  const wait = new Promise<void>(resolve=>{release=resolve;});
+  try {
+    const {url,owner,endpoint} = await setup(page,server);
+    const user = (await api<MeResponse>(server.baseURL,"/api/v1/me",{jar:owner})).data.user;
+    let id = 0;
+    const plan = newInvestmentPlan(user.id,()=>String(++id));
+    plan.items.push({id:"one",name:"First proposal",fixed:true,projectId:null,cost:100,days:[],benefit:"",proposer:""});
+    const base = endpoint.slice(0,endpoint.lastIndexOf("/")+1);
+    expect((await api(server.baseURL,base+"2027-Q1",{method:"PUT",jar:owner,json:{revision:0,plan}})).status).toBe(200);
+    await page.setViewportSize({width:390,height:844});
+    await page.goto(url+"&pfView=investment&pfQuarter=2027-Q1&pfSection=ledger");
+    await expect(page.locator("[data-inv=name-one]")).toBeVisible();
+    await page.route("**"+base+"2027-Q2",async route=>{
+      await wait;
+      await route.fulfill({status:503,json:{}});
+    },{times:1});
+    await page.locator(".inv-header").evaluate(el=>el.scrollIntoView());
+    expect(await page.evaluate(()=>scrollY)).toBeGreaterThan(0);
+    const next = page.locator("[data-inv=next]");
+    const nav = page.locator(".inv-nav");
+    const arrow = await next.boundingBox();
+    const menu = await nav.boundingBox();
+    await next.click();
+    await expect(page.locator(".inv-body")).toHaveAttribute("aria-busy","true");
+    expect(await next.boundingBox()).toEqual(arrow);
+    expect(await nav.boundingBox()).toEqual(menu);
+    release();
+    const retry = page.locator("[data-inv=reload]");
+    await expect(retry).toBeVisible();
+    await expect(page.locator(".inv-body").getByRole("alert")).toContainText("Could not load the investment plan");
+    await expect(page.locator("[data-inv=name-one]")).toHaveCount(0);
+    expect(await next.boundingBox()).toEqual(arrow);
+    await retry.click();
+    await expect(page.locator("[data-inv=add-item]")).toBeVisible();
+    await expect(page.locator("[data-inv=ledger]")).toBeFocused();
+    await expect(page.locator("[data-inv=ledger]")).toHaveAttribute("aria-pressed","true");
+    expect(await nav.boundingBox()).toEqual(menu);
+    expect(await next.boundingBox()).toEqual(arrow);
+    await page.route("**"+base+"2027-Q3",route=>route.fulfill({status:403,json:{}}));
+    await next.click();
+    await expect(page.locator(".inv-body").getByRole("alert")).toContainText("access");
+    await expect(page.locator("[data-inv=ledger]")).toBeDisabled();
+    await page.click("[data-inv=prev]");
+    await expect(page.locator("[data-inv=add-item]")).toBeVisible();
+    await expect(page.locator("[data-inv=ledger]")).toBeEnabled();
+  } finally { release(); await server.close(); }
+});
+
+test("tabbing through ledger fields keeps the focused input above the sticky footer",async ({page})=>{
+  const server = await startE2EServer();
+  try {
+    const {url,quarter} = await setup(page,server);
+    await page.setViewportSize({width:390,height:640});
+    await page.goto(url+"&pfView=investment&pfQuarter="+quarter);
+    await page.click("[data-inv=ledger]");
+    await page.click("[data-inv=add-item]");
+    const panel = page.locator(".pf-page.inv-dialog");
+    const next = panel.locator('[data-inv^="benefit-"]');
+    await panel.locator('[data-inv^="drop-"]').focus();
+    // Position the next input inside the viewport but behind the save bar.
+    const clearance = () => next.evaluate(input=>{
+      const footer = input.closest(".inv-dialog")!.querySelector("footer")!;
+      return footer.getBoundingClientRect().top - input.getBoundingClientRect().bottom;
+    });
+    await next.evaluate(input=>{
+      // The footer may not be stuck to the viewport until after the scroll.
+      const footer = input.closest(".inv-dialog")!.querySelector("footer")!;
+      const stickyTop = window.innerHeight - footer.getBoundingClientRect().height;
+      window.scrollBy(0,input.getBoundingClientRect().bottom - stickyTop - 20);
+    });
+    await expect(next).toBeInViewport({ratio:1});
+    expect(await clearance()).toBeLessThan(0);
+    await page.keyboard.press("Tab");
+    await expect(next).toBeFocused();
+    expect(await clearance()).toBeGreaterThan(0);
+  } finally { await server.close(); }
+});
+
 test("portfolio page links, draft protection and outlook scope survive navigation",async ({page})=>{
   const server = await startE2EServer();
   try {
@@ -54,9 +234,15 @@ test("portfolio page links, draft protection and outlook scope survive navigatio
     await page.click("[data-pf-outlook]");
     await expect(page.locator("[data-inv=budget]")).toHaveValue("12345");
     await expect(page).toHaveURL(/pfSection=settings/);
+    const before = page.url();
+    page.once("dialog",dialog=>void dialog.dismiss());
+    await page.click("[data-inv=next]");
+    await expect(page).toHaveURL(before);
+    await expect(page.locator("[data-inv=budget]")).toHaveValue("12345");
     page.once("dialog",dialog=>void dialog.accept());
     await page.click("[data-inv=next]");
-    await expect(page.locator("[data-inv=compare]")).toBeVisible();
+    await expect(page.locator("[data-inv=settings]")).toHaveAttribute("aria-pressed","true");
+    await expect(page.locator("[data-inv=budget]")).toHaveValue("");
     const next = new URL(page.url()).searchParams.get("pfQuarter");
     expect(next).not.toBe(quarter);
     await page.reload();

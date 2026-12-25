@@ -359,6 +359,7 @@ export const viewsEnMessages = {
   "inv.saved": "Comparison saved",
   "inv.discard": "Discard your unsaved changes?",
   "inv.dirty": "Unsaved changes",
+  "inv.loadFailed": "Could not load the investment plan. Please try again shortly.",
   "inv.disabled": "This plan is unavailable. Check the quarter or your access to the plan and its source projects.",
   "inv.invalid": "Check names, duplicate entries, numbers and access settings.",
   "inv.period": "Planning quarter",

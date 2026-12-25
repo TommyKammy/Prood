@@ -281,6 +281,12 @@ export class PortfoliosViewController {
   }
 
   private pageLink(target?:PortfolioPage,workload=false) {
+    const link = el("a");
+    this.bindPageLink(link,target,workload);
+    return link;
+  }
+
+  private bindPageLink(link:HTMLAnchorElement,target?:PortfolioPage,workload=false) {
     const params = new URLSearchParams(window.location.search);
     params.set("view","portfolios");
     const id = this.activeTab==="workload" ? this.workloadPortfolioFilter || this.selectedPortfolioId : this.selectedPortfolioId;
@@ -289,7 +295,7 @@ export class PortfoliosViewController {
     if (workload) params.set("workload",this.workloadPeriod);
     else params.delete("workload");
     writePortfolioPage(params,target);
-    const link = el("a",{attrs:{href:"?"+params}});
+    link.setAttribute("href","?"+params);
     link.onclick = event=>{
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button!==0) return;
       event.preventDefault();
@@ -297,7 +303,6 @@ export class PortfoliosViewController {
       if (workload) this.switchTab("workload");
       else this.openPage(target);
     };
-    return link;
   }
 
   private navigation(selected:PortfolioDto|null) {
@@ -341,7 +346,14 @@ export class PortfoliosViewController {
       if (signal.aborted) return;
       this.page = next;
       this.onRouteChange?.();
-      this.element.querySelector(".prood-portfolios-tabs")?.replaceWith(this.navigation(selected));
+      const nav = this.element.querySelector(".prood-portfolios-tabs");
+      if (next.view==="investment") {
+        // Keep the tab strip and its scroll position while updating both link destinations.
+        const investment = nav?.querySelector<HTMLAnchorElement>("a[data-pf-investment]");
+        const outlook = nav?.querySelector<HTMLAnchorElement>("a[data-pf-outlook]");
+        if (investment) this.bindPageLink(investment,next);
+        if (outlook) this.bindPageLink(outlook,outlookRoute(selected.id,next.quarter));
+      } else nav?.replaceWith(this.navigation(selected));
     };
     const common = {host,signal,close,update};
     const failed = ()=>{
