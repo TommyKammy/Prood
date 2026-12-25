@@ -40,6 +40,12 @@ test("Project header shares project actions across views without overwriting sta
       await expect(tab.locator("[data-project-header] h1")).toHaveText("Roadmap");
     }
     await signIn(page, ADMIN_EMAIL, ADMIN_PASSWORD);
+    const layout = page.locator(".prood-workspace-layout");
+    const header = layout.locator("[data-project-header]");
+    await expect(layout.locator(":scope > .prood-sidebar")).toHaveCount(1);
+    await expect(layout.locator(".prood-list-space .prood-view-header [data-project-header]")).toBeVisible();
+    await expect(header).toHaveAttribute("data-header-view", "list");
+    await expect(page.locator("[data-live-region]")).toHaveAttribute("aria-live", "polite");
     // The header is usable before the first task snapshot replaces the list.
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
@@ -91,6 +97,8 @@ test("Project header shares project actions across views without overwriting sta
     await expect(sidebarStar).toHaveAttribute("aria-pressed", "true");
     await expect(page.locator(`[data-favorite-item="${project.id}"]`)).toBeVisible();
     await page.locator('[data-nav-view="board"]').click();
+    await expect(header).toHaveAttribute("data-header-view", "board");
+    await expect(layout.locator(":scope > .prood-content-pane .prood-view-header [data-project-header]")).toBeVisible();
     await expect(star).toHaveAttribute("aria-pressed", "true");
     await sidebarStar.click();
     await expect(star).toHaveAttribute("aria-pressed", "false");
@@ -125,6 +133,8 @@ test("Project header shares project actions across views without overwriting sta
     await page.reload();
     await expect(page.locator("[data-project-header] h1")).toHaveText("Launch");
     await page.locator('[data-nav-view="timeline"]').click();
+    await expect(header).toHaveAttribute("data-header-view", "timeline");
+    await expect(layout.locator(".prood-list-space > .prood-content-pane > [data-project-header]")).toBeVisible();
     await page.locator("[data-header-status]").click();
     await expect(dialog.locator("select")).toBeFocused();
     await expect(dialog.locator("select")).toHaveValue("at_risk");
@@ -144,6 +154,7 @@ test("Project header shares project actions across views without overwriting sta
     await page.locator("[data-header-settings]").click();
     await expect(page.locator("[data-proj-edit-name]")).toHaveValue("Newer project");
     await expect(page.locator("[data-project-header]")).toHaveCount(0);
+    await expect(layout.locator("[data-project-view-tabs]")).toHaveCount(0);
   } finally {
     if (!viewer.isClosed()) await viewer.close();
     await server.close();
