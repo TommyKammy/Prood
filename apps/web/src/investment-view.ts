@@ -52,7 +52,7 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
   let snapshot: InvestmentSnapshot | null = null;
   let previous: InvestmentItem[] | undefined;
   let latest = 0;
-  let tab: Tab = "compare";
+  let tab: Tab = entry ? "workflow" : page?.route.section ?? "compare";
   let editable = false;
   let dirty = false;
   let restored = false;
@@ -66,6 +66,11 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
   const title = t("inv.title") + " · " + p.name + (p.archivedAt ? " · " + t("wf.archived") : "");
   const heading = el("header", { cls: "inv-header" });
   const content = el("div", { cls: "inv-content" });
+  const tabButtons = tabs.map(key=>button(key,t(`inv.${key}`),()=>switchTab(key)));
+  const nav = row(...tabButtons);
+  nav.classList.add("inv-nav");
+  const body = el("div",{cls:"inv-body"});
+  content.append(nav,body);
   const status = el("span", { attrs: { role: "status" } });
   const footer = el("footer");
   dialog.classList.add("inv-dialog");
@@ -163,14 +168,24 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
     return node;
   }
 
+  const prev = button("prev", "‹", () => navigate(shift(quarter,-1)));
+  const next = button("next", "›", () => navigate(shift(quarter,1)));
+  prev.setAttribute("aria-label", t("inv.prev"));
+  next.setAttribute("aria-label", t("inv.next"));
+  const label = el("strong",{attrs:{"aria-live":"polite"}});
+  const period = row(prev,label,next);
+  period.setAttribute("aria-label", t("inv.period"));
+  const versionsSlot = row();
+  versionsSlot.classList.add("inv-versions");
+  const actions = row(period,versionsSlot,close);
+  actions.classList.add("inv-actions");
+  heading.append(el("h2", { text: page ? t("inv.title") : title }),actions);
+
   function header(loaded: boolean) {
-    const prev = button("prev", "‹", () => navigate(shift(quarter,-1)), saving || quarter === "1900-Q1");
-    const next = button("next", "›", () => navigate(shift(quarter,1)), saving || quarter === "2199-Q4");
-    prev.setAttribute("aria-label", t("inv.prev"));
-    next.setAttribute("aria-label", t("inv.next"));
-    const period = row(prev, el("strong", { text: quarter }), next);
-    period.setAttribute("aria-label", t("inv.period"));
-    const actions = row(period);
+    prev.disabled = saving || quarter === "1900-Q1";
+    next.disabled = saving || quarter === "2199-Q4";
+    if (label.textContent !== quarter) label.textContent = quarter;
+    versionsSlot.replaceChildren();
     if (loaded && latest && snapshot) {
       const versions = Array.from({length: latest}, (_,i) => [String(latest-i),
         "v" + (latest-i) + (i === 0 ? " · " + t("inv.latest") : "")]);
@@ -179,13 +194,11 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
         navigate(quarter, Number(val) === latest ? undefined : Number(val));
       });
       history.setAttribute("aria-label", t("inv.history"));
-      actions.append(row(hint(t("inv.history")), history));
+      versionsSlot.append(hint(t("inv.history")),history);
       if (page && pinnedVersion===latest && !editable) {
-        actions.append(button("latest",t("compare.openLatest"),()=>navigate(quarter),saving));
+        versionsSlot.append(button("latest",t("compare.openLatest"),()=>navigate(quarter),saving));
       }
     }
-    actions.append(close);
-    heading.replaceChildren(el("h2", { text: page ? t("inv.title") : title }), actions);
   }
 
   // Recheck grants on membership changes and on return to the tab.
@@ -193,7 +206,7 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
     const current = snapshot;
     if (!active() || saving) return;
     // Invalidate a response that was authorized before this refresh.
-    if (loading) return load(quarter,pinnedVersion,tab);
+    if (loading) return load(quarter,pinnedVersion);
     if (!current && !editable) return;
     const generation = seq;
     const request = ++grantSeq;
@@ -203,7 +216,7 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
       (pinnedVersion ? "?revision=" + pinnedVersion : ""));
     if (!valid()) return;
     if (!response.ok) {
-      if ([401,403,404].includes(response.status)) denied();
+      if ([401,403,404].includes(response.status)) unavailable(response.status);
     } else if (editable && !response.data.editable) {
       useResponse(response.data);
     } else if (!pinnedVersion && !dirty && !workflow?.changed() && response.data.latest > latest) {
@@ -217,7 +230,7 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
           const base = await apiRequest<InvestmentResponse>(endpoint(quarter)+"?revision="+current.revision);
           if (!valid()) return;
           if (!base.ok) {
-            if ([401,403,404].includes(base.status)) return load(quarter,undefined,tab);
+            if ([401,403,404].includes(base.status)) return load(quarter);
             return;
           }
           if (base.data.latest!==response.data.latest) return revalidate();
@@ -248,10 +261,18 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
   }, { signal: lifetime.signal });
 
   function navigate(q: string, version?: number) {
-    if (!saving && discard()) void load(q, version);
+    if (saving || !discard()) return;
+    if (page && q !== quarter) {
+      // A shorter quarter (or a pending request) must not clamp the page scroll
+      // and move the arrows away from the pointer.
+      const top = Math.floor(dialog.getBoundingClientRect().top);
+      dialog.style.minBlockSize = `calc(100dvh - ${top}px)`;
+    } else tab = "compare";
+    comparisonItem = focusItem = undefined;
+    void load(q,version,true);
   }
 
-  function denied() {
+  function unavailable(statusCode:number) {
     grantSeq++;
     loading = dirty = editable = false;
     previous = undefined;
@@ -259,33 +280,45 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
     workflow = undefined;
     plan = newInvestmentPlan(user, uid);
     header(false);
-    content.replaceChildren(el("p", { text: t("inv.disabled") }), button("reload", t("inv.reload"), () => void load(quarter,pinnedVersion,tab)));
+    for (const control of tabButtons) control.disabled = true;
+    body.removeAttribute("aria-busy");
+    const message = [401,403,404].includes(statusCode) ? "inv.disabled" : "inv.loadFailed";
+    body.replaceChildren(el("p",{text:t(message),attrs:{role:"alert"}}),button("reload",t("inv.reload"),()=>{
+      void load(quarter,pinnedVersion);
+      tabButtons.find(control=>control.dataset.inv===tab)?.focus({preventScroll:true});
+    }));
     footer.replaceChildren();
   }
   function syncRoute() {
     page?.update({view:"investment",quarter,section:tab,version:pinnedVersion,item:comparisonItem});
   }
-  async function load(q: string, version?: number, initial?:Tab) {
+  function syncTabs() {
+    for (const control of tabButtons) {
+      const pressed = String(control.dataset.inv === tab);
+      if (control.getAttribute("aria-pressed") !== pressed) control.setAttribute("aria-pressed",pressed);
+    }
+  }
+  async function load(q: string, version?: number, updateRoute = false) {
     const request = ++seq;
     loading = true;
     dirty = editable = false;
-    if (!initial) comparisonItem = undefined;
     quarter = q;
     previous = undefined;
     snapshot = null;
     workflow = undefined;
-    tab = entry ? "workflow" : initial ?? "compare";
     pinnedVersion = version;
-    if (!initial) syncRoute();
-    entry = undefined;
+    if (updateRoute) syncRoute();
     header(false);
-    content.replaceChildren(el("p", { text: t("auth.loading") }));
+    for (const control of tabButtons) control.disabled = false;
+    syncTabs();
+    body.setAttribute("aria-busy","true");
+    body.replaceChildren(el("p", { text: t("auth.loading"),attrs:{role:"status"} }));
     footer.replaceChildren();
     const res = await apiRequest<InvestmentResponse>(endpoint(q) + (version ? "?revision=" + version : ""));
     if (!active() || request !== seq) return;
     if (!res.ok) {
       if (page && !version && [401,403,404].includes(res.status)) checkpoint().clear();
-      return denied();
+      return unavailable(res.status);
     }
     if (!members.length || res.data.editable) {
       const people = await listWorkspaceMembers(p.workspaceId);
@@ -303,11 +336,11 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
         const base = await apiRequest<InvestmentResponse>(endpoint(q)+"?revision="+draft.revision);
         if (!active() || request !== seq) return;
         if (!base.ok) {
-          if (![401,403,404].includes(base.status)) return denied();
+          if (![401,403,404].includes(base.status)) return unavailable(base.status);
           checkpoint().clear();
-          return load(q,version,tab);
+          return load(q,version);
         }
-        if (base.data.latest!==data.latest) return load(q,version,tab);
+        if (base.data.latest!==data.latest) return load(q,version);
         baseSnapshot = base.data.snapshot;
       }
     }
@@ -370,7 +403,7 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
       useResponse(result.data);
       status.textContent = t("inv.saved");
     } else if (result.status === 403 || result.status === 404 || result.status === 401) {
-      denied();
+      unavailable(result.status);
     } else {
       header(true);
       if (result.status === 409) conflict();
@@ -393,6 +426,7 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
     const leavingWorkflow = !!workflow;
     tab = next;
     syncRoute();
+    if (loading) return syncTabs();
     render();
     if (leavingWorkflow) void revalidate();
     content.scrollTop = 0;
@@ -403,12 +437,7 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
     const position = viewport && {left:viewport.scrollLeft,top:viewport.scrollTop};
     const y = content.scrollTop;
     header(true);
-    const nav = row(...tabs.map(key => {
-      const control = button(key, t(`inv.${key}`), () => switchTab(key));
-      control.setAttribute("aria-pressed", String(key === tab));
-      return control;
-    }));
-    nav.classList.add("inv-nav");
+    syncTabs();
     workflow = tab === "workflow" && snapshot && !dirty ?
       workflowPanel(endpoint(quarter) + "/workflow",snapshot,user,members,i18n,money,month,uid,
         version=>navigate(quarter,version), locked=>{
@@ -421,8 +450,9 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
           }
         })) : undefined;
     focusItem = undefined;
-    content.replaceChildren(nav, tab === "workflow" ? workflow?.root ?? hint(t("wf.first")) : tab === "compare" ? comparison() : tab === "ledger" ? ledger() :
+    body.replaceChildren(tab === "workflow" ? workflow?.root ?? hint(t("wf.first")) : tab === "compare" ? comparison() : tab === "ledger" ? ledger() :
       tab === "resources" ? resources() : settings());
+    body.removeAttribute("aria-busy");
     refreshDecision();
     renderFooter();
     syncMoves();
@@ -590,8 +620,16 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
     }
   }
   if (typeof ResizeObserver!=="undefined") {
-    const resize = new ResizeObserver(syncMoves);
+    const resize = new ResizeObserver(entries=>{
+      for (const entry of entries) {
+        if (entry.target === footer) {
+          // The sticky footer can wrap when the viewport narrows or a draft message appears.
+          content.style.setProperty("--inv-footer-height",footer.offsetHeight+"px");
+        } else syncMoves();
+      }
+    });
     resize.observe(content);
+    if (page) resize.observe(footer,{box:"border-box"});
     lifetime.signal.addEventListener("abort",()=>resize.disconnect(),{once:true});
   }
 
@@ -670,5 +708,5 @@ export function mountInvestments(dialog: HTMLElement, p:PortfolioDto, user:UserI
       el("small",{cls:"inv-pin-help",text:t("compare.pinHelp")}),cards,
       el("div",{cls:"inv-record"}),field(t("inv.reason"),reason),editable && hint(t("inv.help")));
   }
-  void load(entry?.quarter ?? page?.route.quarter ?? quarter,entry?.revision ?? page?.route.version,page?.route.section);
+  void load(entry?.quarter ?? page?.route.quarter ?? quarter,entry?.revision ?? page?.route.version);
 }
