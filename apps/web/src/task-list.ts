@@ -150,6 +150,17 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     else restoreFocusState(replacement, savedFocus);
   };
   state.rerenderLatest = rerenderContainer;
+  // The double-click delay can span a full shell redraw. Resolve the click
+  // against the latest visible row, without carrying it into a different view.
+  const rowsById = new Map<TaskPublicId, HTMLElement>();
+  state.openLatestTitle = (id, origin) => {
+    if (!isListStateCurrent(state) || origin.fieldViewKey !== opts.fieldViewKey ||
+        origin.selectedTaskId !== opts.selectedTaskId) return;
+    const row = rowsById.get(id);
+    if (row?.isConnected && !row.hidden && row.querySelector("[data-inline-edit-title]")) {
+      opts.onSelectTask?.(id);
+    }
+  };
 
   const emitLayout = (patch: Partial<ProjectViewLayoutDto>) => {
     const next: ProjectViewLayoutDto = {
@@ -669,7 +680,6 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   const colSpan = headCells.length;
   let dragTaskId: TaskPublicId | null = null;
   let markedRow: HTMLElement | null = null;
-  const rowsById = new Map<TaskPublicId, HTMLElement>();
   const tasksById = new Map(tasks.map((task) => [task.id, task]));
 
   function clearDropMark() {
@@ -980,6 +990,12 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
                 title: currentTitle,
               },
               on: {
+                pointerdown: (event) => {
+                  const pointer = event as PointerEvent;
+                  if (!pointer.isPrimary || pointer.button !== 0) return;
+                  const viewport = titleText.closest<HTMLElement>("[data-list-scroll]");
+                  if (viewport) holdRender(viewport, "press");
+                },
                 click: (event) => {
                   const mouse = event as MouseEvent;
                   if (!opts.onSelectTask) return;
@@ -1005,12 +1021,9 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
                   }
                   cancelPendingOpen();
                   state.lastTitleClick = { taskId: task.id, at: now };
-                  const openTask = opts.onSelectTask;
                   state.pendingOpenTimer = setTimeout(() => {
                     state.pendingOpenTimer = null;
-                    if (titleText.isConnected && isListStateCurrent(state)) {
-                      openTask(task.id);
-                    }
+                    state.openLatestTitle?.(task.id, opts);
                   }, 220);
                 },
                 dblclick: (event) => {
