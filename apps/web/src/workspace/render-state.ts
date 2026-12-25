@@ -20,16 +20,22 @@ export class WorkspaceRenderState {
       left: listViewport.scrollLeft,
       top: listViewport.scrollTop,
     };
-    const calendar = view === "portfolios" ? root.querySelector<HTMLElement>(".pf-time-scroll") : null;
-    const offset = calendar && { left: calendar.scrollLeft, top: calendar.scrollTop };
+    const portfolioOffsets = view === "portfolios"
+      ? [...root.querySelectorAll<HTMLElement>(
+          ".prood-portfolios-list, .prood-portfolios-tabs, .pf-time-scroll, .pf-page .inv-cards",
+        )].map(node => ({ node, left: node.scrollLeft, top: node.scrollTop }))
+      : [];
     const restoreControls = this.captureControls(root);
 
     return (activeView: ShellView, projectId: ProjectId | null) => {
       restoreControls(root);
-      // Reattaching a calendar resets its scroll. A new calendar owns its own position.
-      if (calendar && offset && root.contains(calendar)) {
-        calendar.scrollLeft = offset.left;
-        calendar.scrollTop = offset.top;
+      // Reattaching resets scroll. Only restore the original portfolio controls.
+      if (activeView === "portfolios") {
+        for (const { node, left, top } of portfolioOffsets) {
+          if (!root.contains(node)) continue;
+          node.scrollLeft = left;
+          node.scrollTop = top;
+        }
       }
       if (list && activeView === "list" && projectId === list.project) {
         const next = root.querySelector<HTMLElement>("[data-list-scroll]");

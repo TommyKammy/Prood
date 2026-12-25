@@ -444,6 +444,43 @@ test("cancelled Back preserves both the draft and the previous investment sectio
   } finally { await server.close(); }
 });
 
+test("refreshing portfolio names keeps the focused investment navigation and current quarter",async ({page})=>{
+  const server = await startE2EServer();
+  try {
+    const {url,owner,first} = await setup(page,server);
+    await page.setViewportSize({width:390,height:844});
+    await page.goto(url+"&pfView=investment&pfQuarter=2027-Q1&pfSection=settings");
+    await page.click("[data-inv=next]");
+    await expect(page.locator("[data-inv=budget]")).toBeVisible();
+    const outlook = page.locator(".prood-portfolios-tabs [data-pf-outlook]");
+    await outlook.focus();
+    const link = await outlook.elementHandle();
+    const tabs = page.locator(".prood-portfolios-tabs");
+    const left = await tabs.evaluate(el=>{ el.scrollLeft = 60; return el.scrollLeft; });
+    expect(left).toBeGreaterThan(0);
+    const menu = await page.locator("[data-mobile-menu]").elementHandle();
+    await page.evaluate(()=>window.dispatchEvent(new Event("prood:view-tabs-refresh")));
+    await menu.waitForElementState("hidden");
+    await expect(outlook).toBeFocused();
+    expect(await tabs.evaluate(el=>el.scrollLeft)).toBe(left);
+    const path = "/api/v1/workspaces/"+first.workspaceId+"/portfolios/"+first.id;
+    expect((await api(server.baseURL,path,{method:"PATCH",jar:owner,
+      json:{expectedVersion:first.version,name:"Growth 2027"}})).status).toBe(200);
+    await page.evaluate(()=>window.dispatchEvent(new Event("prood:portfolios-refresh")));
+    await expect(page.locator(".prood-portfolios-detail-title")).toHaveText("Growth 2027");
+    expect(await link.evaluate(el=>el.isConnected)).toBe(true);
+    await expect(outlook).toBeFocused();
+    expect(await tabs.evaluate(el=>el.scrollLeft)).toBe(left);
+    await expect(outlook).toHaveAttribute("href",/pfFrom=2027-Q2/);
+    await page.click("[data-pf-weekly]");
+    await expect(page.locator("dialog.prood-planning[open] h2")).toContainText("Growth 2027");
+    await page.keyboard.press("Escape");
+    await outlook.focus();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/pfView=outlook.*pfFrom=2027-Q2/);
+  } finally { await server.close(); }
+});
+
 test("a transient portfolio refresh failure keeps the investment draft editable",async ({page})=>{
   const server = await startE2EServer();
   try {

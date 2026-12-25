@@ -70,28 +70,31 @@ describe("workspace redraws", () => {
     expect(next.scrollLeft).toBe(5);
   });
 
-  it("restores a reattached portfolio calendar but leaves a new calendar at its own position", () => {
-    const { root, state } = setup();
-    const calendar = document.createElement("div");
-    calendar.className = "pf-time-scroll";
-    root.append(calendar);
-    calendar.scrollLeft = 415;
-    calendar.scrollTop = 92;
-    const reattach = state.captureWorkspace(root, null, "portfolios");
-    calendar.remove();
-    calendar.scrollLeft = calendar.scrollTop = 0;
-    root.append(calendar);
-    reattach("portfolios", null);
-    expect([calendar.scrollLeft, calendar.scrollTop]).toEqual([415, 92]);
+  it.each(["pf-time-scroll", "prood-portfolios-tabs", "prood-portfolios-list", "inv-cards"])(
+    "restores a reattached %s but leaves a replacement at its own position", className => {
+      const { root, state } = setup();
+      root.className = "pf-page";
+      const viewport = document.createElement("div");
+      viewport.className = className;
+      root.append(viewport);
+      viewport.scrollLeft = 415;
+      viewport.scrollTop = 92;
+      const reattach = state.captureWorkspace(root, null, "portfolios");
+      viewport.remove();
+      viewport.scrollLeft = viewport.scrollTop = 0;
+      root.append(viewport);
+      reattach("portfolios", null);
+      expect([viewport.scrollLeft, viewport.scrollTop]).toEqual([415, 92]);
 
-    const replace = state.captureWorkspace(root, null, "portfolios");
-    const next = document.createElement("div");
-    next.className = calendar.className;
-    next.scrollLeft = 50;
-    root.replaceChildren(next);
-    replace("portfolios", null);
-    expect([next.scrollLeft, next.scrollTop]).toEqual([50, 0]);
-  });
+      const replace = state.captureWorkspace(root, null, "portfolios");
+      const next = document.createElement("div");
+      next.className = className;
+      next.scrollLeft = 50;
+      root.replaceChildren(next);
+      replace("portfolios", null);
+      expect([next.scrollLeft, next.scrollTop]).toEqual([50, 0]);
+    },
+  );
 
   it("reopens the mobile drawer before restoring the sidebar scroll, dialog and focus", () => {
     const { root, state, showNewProjectDialog } = setup();
