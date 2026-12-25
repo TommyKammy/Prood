@@ -49,6 +49,18 @@ export function outlook(selected:PortfolioDto,all:PortfolioDto[],i18n:I18nInstan
   mode.value = route.mode;
   const apply = el("button",{cls:"prood-btn-primary",text:t("wf.aggregate"),attrs:{"data-outlook-apply":true}});
   const charts = el("div",{cls:"inv-stack"});
+  // The outlook can load before the workspace mounts it. A detached timeline
+  // has no geometry and its zero offset is not a saved scroll position.
+  let alignment: ResizeObserver | undefined;
+  const stopAlignment = ()=>{
+    alignment?.disconnect();
+    alignment = undefined;
+  };
+  signal.addEventListener("abort",stopAlignment,{once:true});
+  const clearCharts = ()=>{
+    stopAlignment();
+    charts.replaceChildren();
+  };
   const controls = el("div",{cls:"pf-scope",attrs:{title:t("wf.scopeHint")}},
     choices,
     line(el("label",{cls:"inv-field"},t("wf.scopeMode"),mode),
@@ -56,7 +68,7 @@ export function outlook(selected:PortfolioDto,all:PortfolioDto[],i18n:I18nInstan
       el("label",{cls:"inv-field"},t("wf.toQuarter"),to),apply));
   body.append(suggestions,controls,charts);
   let pending = route.ids.some(id=>!options.some(n=>n.value===id));
-  controls.oninput = ()=>{pending=true;charts.replaceChildren();status.textContent=t("pf.applyScope");};
+  controls.oninput = ()=>{pending=true;clearCharts();status.textContent=t("pf.applyScope");};
   apply.onclick = ()=>void refresh(true);
   const revalidate = ()=>{ if (!pending) void refresh(); };
   window.addEventListener("focus",revalidate,{signal});
@@ -82,8 +94,8 @@ export function outlook(selected:PortfolioDto,all:PortfolioDto[],i18n:I18nInstan
     if (signal.aborted || seq!==request) return;
     busy(false);
     const previous = charts.querySelector(".pf-time-scroll");
-    const position = previous && {left:previous.scrollLeft,top:previous.scrollTop};
-    charts.replaceChildren();
+    const position = previous && !alignment && {left:previous.scrollLeft,top:previous.scrollTop};
+    clearCharts();
     if (!result.ok) {item.unavailable();status.textContent=t(result.status===404 ? "wf.denied" : "planning.failed");return;}
     const {rows} = result.data;
     charts.append(note(t(mode.value==="execution" ? "outlook.scopeExecution" : "outlook.scopeFunding")+
@@ -128,13 +140,24 @@ export function outlook(selected:PortfolioDto,all:PortfolioDto[],i18n:I18nInstan
     charts.append(el("div",{cls:"pf-count-notes"},note(t("outlook.subtotal")+" "+t("wf.countHint")),note(t("wf.scopeHint"))));
     status.textContent = "";
     const viewport = charts.querySelector(".pf-time-scroll");
-    if (viewport && position) viewport.scrollTo(position);
-    else if (viewport) requestAnimationFrame(()=>{
-      if (!viewport.isConnected || viewport.scrollWidth<=viewport.clientWidth || viewport.scrollLeft) return;
+    if (!viewport) return;
+    if (position) {
+      viewport.scrollTo(position);
+      return;
+    }
+    const alignQuarter = ()=>{
+      if (!viewport.isConnected || !viewport.clientWidth) return;
+      stopAlignment();
+      if (viewport.scrollWidth<=viewport.clientWidth || viewport.scrollLeft) return;
       const first = viewport.querySelector(".pf-selected-period");
       const label = viewport.querySelector(".pf-time-head > span");
       if (first && label) viewport.scrollLeft = first.getBoundingClientRect().left - label.getBoundingClientRect().right;
-    });
+    };
+    if (typeof ResizeObserver==="undefined") requestAnimationFrame(alignQuarter);
+    else {
+      alignment = new ResizeObserver(alignQuarter);
+      alignment.observe(viewport);
+    }
   }
   if (pending) { item.unavailable(); status.textContent=t("pf.unavailable"); }
   else void refresh();
@@ -145,7 +168,7 @@ export function outlook(selected:PortfolioDto,all:PortfolioDto[],i18n:I18nInstan
     // Do not apply the user's draft range or selection on a background update.
     if (checked.some(id=>!names.has(id))) {
       pending = true;
-      charts.replaceChildren();
+      clearCharts();
       status.textContent = t("pf.unavailable");
     } else revalidate();
   };
