@@ -374,9 +374,6 @@ export class TaskPaneHeaderController {
     readOnly: boolean;
     fieldsLocked: boolean;
     isEffectivelyComplete: () => boolean;
-    hasCopyAction: boolean;
-    hasMoveForm: boolean;
-    hasDeleteAction: boolean;
   }): HTMLElement {
     const {
       task,
@@ -385,9 +382,6 @@ export class TaskPaneHeaderController {
       readOnly,
       fieldsLocked,
       isEffectivelyComplete,
-      hasCopyAction,
-      hasMoveForm,
-      hasDeleteAction,
     } = input;
     const t = this.host.t;
 
@@ -568,7 +562,7 @@ export class TaskPaneHeaderController {
             },
           })
         : null,
-      hasCopyAction
+      !readOnly
         ? el("button", {
             type: "button",
             cls: "prood-popover-item",
@@ -582,7 +576,7 @@ export class TaskPaneHeaderController {
             },
           })
         : null,
-      hasMoveForm && !task.parentTaskId
+      !readOnly && !task.parentTaskId
         ? el("button", {
             cls: "prood-popover-item",
             attrs: { role: "menuitem", "data-task-pane-place": true },
@@ -596,7 +590,7 @@ export class TaskPaneHeaderController {
             },
           })
         : null,
-      hasMoveForm
+      !readOnly
         ? el("button", {
             type: "button",
             cls: "prood-popover-item",
@@ -628,7 +622,7 @@ export class TaskPaneHeaderController {
             },
           })
         : null,
-      hasDeleteAction
+      !readOnly
         ? el("button", {
             type: "button",
             cls: "prood-popover-item is-danger",

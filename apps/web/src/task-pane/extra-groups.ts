@@ -5,31 +5,31 @@ import type { TaskPanePropertiesController } from "./properties-form.js";
 import type { PaneFields } from "./state.js";
 import type { TaskPaneSectionHost } from "./types.js";
 
-interface ExtraGroups {
+type GroupKey = "fields" | "related" | "requests";
+
+export interface ExtraGroups {
   task: TaskDto;
   fields: PaneFields;
   comparison: HTMLElement;
   formBody: HTMLElement;
   readOnly: boolean;
   fieldsLocked: boolean;
-  attachmentList: HTMLElement;
-  attachmentUpload: HTMLElement;
-  deleteButton: HTMLElement | null;
-  copyButton: HTMLElement | null;
-  moveForm: HTMLElement | null;
   canWrite: boolean;
   t: TaskPaneSectionHost["t"];
-  properties: TaskPanePropertiesController;
-  placements: TaskPanePlacementsController;
+  properties: Pick<TaskPanePropertiesController, "dateField">;
+  placements: Pick<
+    TaskPanePlacementsController,
+    "handleCopy" | "handleDelete" | "renderMoveForm" | "renderMemberships" | "addWork"
+  >;
 }
 
 export function renderExtraGroups({
   task, fields, comparison, formBody, readOnly, fieldsLocked,
-  attachmentList, attachmentUpload, deleteButton, copyButton, moveForm, canWrite, t, properties, placements,
+  canWrite, t, properties, placements,
 }: ExtraGroups) {
   const { start, section, cycle, estimate, actual, kind, progress, progressRange, completedAt } = fields;
   const disclosure = (
-    key: "fields" | "related" | "requests",
+    key: GroupKey,
     label: string,
     summary: string | null,
     ...children: (Node | null)[]
@@ -167,22 +167,7 @@ export function renderExtraGroups({
         }),
         el("div", { attrs: { "data-task-pane-similar-tasks": true } }),
       ),
-      copyButton || deleteButton || moveForm
-        ? el(
-            "section",
-            {
-              cls: "prood-task-pane-section prood-task-pane-actions-section",
-              attrs: { "aria-label": t("taskPane.actions") },
-            },
-            el(
-              "div",
-              { cls: "prood-task-pane-row" },
-              copyButton,
-              deleteButton,
-            ),
-            moveForm,
-          )
-        : null,
+      readOnly ? null : renderActions(placements, t, fieldsLocked),
     ),
     disclosure(
       "related",
@@ -195,8 +180,11 @@ export function renderExtraGroups({
           cls: "prood-view-subtitle",
           text: t("taskPane.attachments"),
         }),
-        attachmentList,
-        attachmentUpload,
+        el("div", {
+          cls: "prood-task-pane-attachments",
+          attrs: { "data-task-pane-attachments": true },
+        }),
+        el("div", { attrs: { "data-task-pane-attachment-upload": true } }),
       ),
       el(
         "section",
@@ -265,4 +253,103 @@ export function renderExtraGroups({
       }),
     ),
   );
+}
+
+function renderActions(
+  placements: ExtraGroups["placements"],
+  t: ExtraGroups["t"],
+  fieldsLocked: boolean,
+) {
+  const copy = el("button", {
+    cls: "prood-btn-secondary prood-btn-compact",
+    disabled: fieldsLocked,
+    attrs: { "data-task-pane-copy": true },
+    text: t("taskPane.copy"),
+    on: { click: () => void placements.handleCopy() },
+  });
+  const remove = el("button", {
+    cls: "prood-btn-danger prood-btn-compact",
+    disabled: fieldsLocked,
+    attrs: { "data-task-pane-delete": true },
+    text: t("taskPane.delete"),
+  });
+  remove.addEventListener("click", () => void placements.handleDelete(remove));
+  return el(
+    "section",
+    {
+      cls: "prood-task-pane-section prood-task-pane-actions-section",
+      attrs: { "aria-label": t("taskPane.actions") },
+    },
+    el("div", { cls: "prood-task-pane-row" }, copy, remove),
+    placements.renderMoveForm(),
+  );
+}
+
+interface SectionCounts {
+  customFields: number;
+  recurring: boolean;
+  githubLinks: number;
+  pendingApprovals: number;
+  activeChanges: number;
+  pendingChange: boolean;
+  attachments: number;
+  dependencies: number;
+  blockers: number;
+}
+
+export function getGroupSummary(task: TaskDto, counts: SectionCounts) {
+  // The task may report a pending approval before its section finishes loading.
+  const approvals = Math.max(counts.pendingApprovals, task.approvalStatus === "pending" ? 1 : 0);
+  return {
+    fields:
+      counts.customFields +
+      (counts.recurring ? 1 : 0) +
+      counts.githubLinks +
+      (task.startOn ? 1 : 0) +
+      (task.sectionId ? 1 : 0) +
+      (task.estimateHours != null ? 1 : 0) +
+      (task.actualHours != null ? 1 : 0) +
+      (task.cycleId ? 1 : 0) +
+      (task.taskKind === "milestone" ? 1 : 0) +
+      (task.progress > 0 ? 1 : 0) +
+      (task.completedAt ? 1 : 0),
+    related: counts.attachments + counts.dependencies,
+    requests: approvals + counts.activeChanges,
+    // Approved changes still count, but only a pending decision needs an alert.
+    pending: approvals > 0 || counts.pendingChange,
+    blockers: counts.blockers,
+  };
+}
+
+export function renderGroupBadges(
+  root: HTMLElement,
+  t: ExtraGroups["t"],
+  summary: ReturnType<typeof getGroupSummary>,
+) {
+  const apply = (key: GroupKey, count: number) => {
+    const group = root.querySelector<HTMLDetailsElement>(
+      `[data-pane-group="${key}"]`,
+    );
+    if (group) {
+      if (key === "requests" && count > 0 && group.dataset.hasItems !== "true") {
+        group.open = true;
+      }
+      group.dataset.hasItems = count > 0 ? "true" : "false";
+    }
+    const badge = root.querySelector<HTMLElement>(
+      `[data-pane-group-badge="${key}"]`,
+    );
+    if (badge) {
+      badge.textContent = String(count);
+      badge.hidden = count === 0;
+    }
+  };
+  apply("fields", summary.fields);
+  apply("related", summary.related);
+  apply("requests", summary.requests);
+  const blockerBadge = root.querySelector<HTMLElement>("[data-task-pane-blockers]");
+  if (blockerBadge) {
+    blockerBadge.hidden = summary.blockers === 0;
+    blockerBadge.textContent = t("taskPane.blockersCount", { count: summary.blockers });
+  }
 }

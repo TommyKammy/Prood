@@ -39,16 +39,21 @@ test("Phase 32-A2 keeps completion and workflow independent across reloads", asy
     const done = project.statuses.find(s => s.category === "done")!;
     const progress = project.statuses.find(s => s.category === "in_progress")!;
     const toggle = pane.locator("[data-task-pane-complete-toggle]");
+    const due = pane.locator("[data-task-pane-due]");
     const overdue = pane.locator(".prood-task-pane-overdue");
     const read = async () => (await getTask(server, jar, task.id)).task;
     await pane.locator(`[data-quick-status="${done.id}"]`).click();
     await expect.poll(read).toMatchObject({ statusId: done.id, completedAt: null });
     await expect(toggle).toHaveAttribute("aria-pressed", "false");
     await expect(overdue).toBeVisible();
+    await expect(due).toHaveAttribute("aria-describedby", "prood-task-pane-overdue");
+    await expect(due).toHaveAccessibleName(/^(Due date|期限)$/);
+    await expect(due).toHaveAccessibleDescription(await overdue.innerText());
 
     await toggle.click();
     await expect(toggle).toHaveAttribute("aria-pressed", "true");
     await expect(overdue).toBeHidden();
+    await expect(due).not.toHaveAttribute("aria-describedby");
     await expect.poll(read).toMatchObject({ statusId: done.id, completedAt: expect.any(String) });
     const completedAt = (await read())!.completedAt;
     await pane.locator(`[data-quick-status="${progress.id}"]`).click();
@@ -62,6 +67,7 @@ test("Phase 32-A2 keeps completion and workflow independent across reloads", asy
     await expect.poll(read).toMatchObject({ statusId: progress.id, completedAt: null });
     await expect(toggle).toHaveAttribute("aria-pressed", "false");
     await expect(overdue).toBeVisible();
+    await expect(due).toHaveAttribute("aria-describedby", "prood-task-pane-overdue");
   } finally { await server.close(); }
 });
 
@@ -702,6 +708,33 @@ test("Markdown returns to preview outside, a failed close retains edits and reco
     await page.keyboard.press("Escape");
     await expect(pane).toHaveCount(0);
     expect((await getTask(server, jar, task.id)).task).toMatchObject({ title: "接続回復", description: "**下書き**" });
+  } finally { await server.close(); }
+});
+
+test("autosave keeps the original-item link in sync without replacing the description editor", async ({ page }) => {
+  const server = await startE2EServer();
+  try {
+    const { pane, task, before, jar, url, ws } = await setup(page, server);
+    const original = url.replace(task.id, before.id);
+    const link = pane.locator("[data-task-source]");
+    await pane.locator("[data-task-desc-mode=markdown]").click();
+    const description = pane.locator("[data-task-pane-description]");
+    await description.fill(original + "\n追記");
+    await expect(link).toHaveAttribute("href", original);
+    await expect(description).toBeFocused();
+
+    const inbox = server.baseURL + "/?workspace=" + ws.id + "&view=inbox";
+    await description.fill(inbox);
+    await expect(link).toHaveAttribute("href", inbox);
+    await expect(description).toBeFocused();
+
+    await description.fill("通常の説明");
+    await expect(link).toHaveCount(0);
+    await expect(description).toBeFocused();
+    expect((await getTask(server, jar, task.id)).task?.description).toBe("通常の説明");
+    await page.reload();
+    await expect(pane.locator("[data-task-desc-preview]")).toContainText("通常の説明");
+    await expect(link).toHaveCount(0);
   } finally { await server.close(); }
 });
 

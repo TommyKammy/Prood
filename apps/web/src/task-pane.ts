@@ -5,7 +5,7 @@ import type {
   TaskDto,
   UpdateTaskRequest,
 } from "@prood/contracts";
-import { el, fieldGroup } from "./dom.js";
+import { el } from "./dom.js";
 import type { MessageKey } from "./i18n/messages.js";
 import { getTask, updateTask } from "./task-api.js";
 import { TaskPaneAiSummarySection } from "./task-pane/ai-summary-section.js";
@@ -28,7 +28,8 @@ import {
   TaskReactionsStore,
 } from "./task-pane/reactions-bar.js";
 import { enhanceFields, type QuickKey } from "./task-pane/quick-fields.js";
-import { renderExtraGroups } from "./task-pane/extra-groups.js";
+import { getGroupSummary, renderGroupBadges } from "./task-pane/extra-groups.js";
+import { renderTaskFormBody } from "./task-pane/form-body.js";
 import { renderRelatedSummary } from "./task-pane/related-summary.js";
 import { paneWidth } from "./task-pane/pane-width.js";
 import { PersonalPriorityField } from "./task-pane/personal-priority.js";
@@ -85,7 +86,7 @@ export class TaskPaneController {
   private undo: { key: QuickKey; previous: string; version: number } | null = null;
   private readonly header: TaskPaneHeaderController;
   private readonly properties: TaskPanePropertiesController;
-  private syncDue?: () => void;
+  private syncFormDisplay?: (task: TaskDto) => void;
   private readonly placements: TaskPanePlacementsController;
   private readonly sync: TaskPaneSyncController;
 
@@ -776,48 +777,7 @@ export class TaskPaneController {
 
     const { fields, comparison, isEffectivelyComplete } =
       this.properties.createFields(task, fieldsLocked);
-    const {
-      title,
-      description,
-      status,
-      assignee,
-      due,
-      completedAt,
-    } = fields;
-
-    const deleteButton =
-      this.canWrite && !this.sync.isLocked()
-        ? el("button", {
-            type: "button",
-            cls: "prood-btn-danger prood-btn-compact",
-            disabled: fieldsLocked,
-            attrs: { "data-task-pane-delete": true },
-            text: this.t("taskPane.delete"),
-          })
-        : null;
-    if (deleteButton) {
-      deleteButton.addEventListener("click", () =>
-        this.placements.handleDelete(deleteButton),
-      );
-    }
-
-    const copyButton =
-      this.canWrite && !this.sync.isLocked()
-        ? el("button", {
-            type: "button",
-            cls: "prood-btn-secondary prood-btn-compact",
-            disabled: fieldsLocked,
-            attrs: { "data-task-pane-copy": true },
-            text: this.t("taskPane.copy"),
-            on: { click: () => void this.placements.handleCopy() },
-          })
-        : null;
-
-    const moveForm =
-      this.canWrite && !this.sync.isLocked()
-        ? this.placements.renderMoveForm()
-        : null;
-
+    const { title, description, status, assignee } = fields;
     const topBar = this.header.renderTopBar({
       task,
       title,
@@ -825,55 +785,9 @@ export class TaskPaneController {
       readOnly,
       fieldsLocked,
       isEffectivelyComplete,
-      hasCopyAction: copyButton !== null,
-      hasMoveForm: moveForm !== null,
-      hasDeleteAction: deleteButton !== null,
     });
 
     if (this.opts.onBack) topBar.querySelector(".prood-task-pane-context")?.prepend(this.backButton());
-    const parentTask = task.parentTaskId
-      ? (this.opts.getTasks?.() ?? []).find(
-          (item) => item.id === task.parentTaskId,
-        )
-      : undefined;
-    const parentCrumb = task.parentTaskId
-      ? el("button", {
-          type: "button",
-          cls: "prood-parent-crumb",
-          attrs: {
-            "data-task-pane-parent-crumb": task.parentTaskId,
-            "aria-label": this.t("taskPane.parentTask"),
-          },
-          text: parentTask
-            ? `← ${parentTask.issueKey ? `${parentTask.issueKey} ` : ""}${parentTask.title}`
-            : `← ${task.parentTaskId}`,
-          on: {
-            click: () => {
-              if (task.parentTaskId) {
-                (this.opts.onOpenRelated ?? this.opts.onOpenTask)(task.parentTaskId);
-              }
-            },
-          },
-        })
-      : null;
-
-    const subtaskList = el("div", {
-      cls: "prood-task-pane-subtasks",
-      attrs: { "data-task-pane-subtasks": true },
-    });
-    const subtaskForm =
-      this.canWrite && !this.sync.isLocked()
-        ? this.subtasksSection.renderForm()
-        : null;
-
-    const attachmentList = el("div", {
-      cls: "prood-task-pane-attachments",
-      attrs: { "data-task-pane-attachments": true },
-    });
-    const attachmentUpload = el("div", {
-      attrs: { "data-task-pane-attachment-upload": true },
-    });
-
     let inner = this.element.querySelector<HTMLElement>(
       ":scope > .prood-task-pane-inner",
     );
@@ -938,132 +852,19 @@ export class TaskPaneController {
       t: this.t,
     });
 
-    const dueField = this.properties.dateField(
-      "due",
-      due,
-      this.t("taskPane.dueOn"),
-      this.t("taskPane.clearDue"),
-      readOnly,
-      fieldsLocked,
-    );
-    const overdue = el("span", {
-      id: "prood-task-pane-overdue",
-      cls: "prood-task-pane-overdue",
-      attrs: { "aria-hidden": true, hidden: true },
-      text: this.t("filter.due.overdue"),
+    this.syncFormDisplay = renderTaskFormBody({
+      task, formBody, fields, comparison, readOnly, fieldsLocked, isEffectivelyComplete,
+      opts: this.opts,
+      t: this.t,
+      canWrite: this.canWrite,
+      deleted: this.sync.deleted,
+      properties: this.properties,
+      placements: this.placements,
+      description: this.descriptionSection.element,
+      reactions: this.taskReactionsBar.element,
+      priority: this.priority.render(task),
+      subtaskForm: readOnly ? null : this.subtasksSection.renderForm(),
     });
-    dueField.querySelector("label")?.append(overdue);
-    const syncDue = () => {
-      const today = this.opts.today?.() ?? new Date().toISOString().slice(0, 10);
-      const isOverdue = Boolean(due.value && due.value < today && !isEffectivelyComplete());
-      dueField.dataset.overdue = String(isOverdue);
-      overdue.hidden = !isOverdue;
-      if (isOverdue) overdue.textContent = this.t("taskPane.quick.overdue", {
-        days: Math.round((Date.parse(today) - Date.parse(due.value)) / 86400000),
-      });
-      if (isOverdue) {
-        due.setAttribute("aria-describedby", overdue.id);
-      } else {
-        due.removeAttribute("aria-describedby");
-      }
-    };
-    this.syncDue = syncDue;
-    syncDue();
-    for (const control of [due, completedAt]) {
-      control.addEventListener("input", syncDue);
-      control.addEventListener("change", syncDue);
-    }
-
-    const formNodes: Array<Node | null> = [
-      this.sync.deleted && this.canWrite
-        ? el("p", {
-            cls: "prood-notice",
-            attrs: { "data-task-pane-readonly": true },
-            text: this.t("taskPane.deleted"),
-          })
-        : null,
-      this.canWrite
-        ? null
-        : el("p", {
-            cls: "prood-notice",
-            attrs: { "data-task-pane-viewer": true },
-            text: this.t("taskPane.viewerNotice"),
-          }),
-      el("div", { attrs: { "data-task-pane-banners": true } }),
-      parentCrumb,
-      task.triageState !== "none"
-        ? el("span", {
-            cls: "prood-triage-badge",
-            attrs: { "data-task-pane-triage-badge": task.triageState },
-            text: this.t(`devFlow.triage.state.${task.triageState}`),
-          })
-        : null,
-      el("div", {
-        attrs: { "data-task-pane-ai-summary-host": true, hidden: true },
-      }),
-      el(
-        "div",
-        {
-          cls: "prood-pane-properties",
-          attrs: { "data-task-pane-primary-grid": "true" },
-        },
-        fieldGroup(
-          "prood-task-pane-assignee",
-          this.t("taskPane.assignee"),
-          assignee,
-        ),
-        dueField,
-        this.priority.render(task),
-      ),
-      el("div", { attrs: { "data-quick-alerts": true } }),
-      this.descriptionSection.element,
-      el("section", {
-        cls: "prood-task-pane-section prood-inline-subtasks",
-        attrs: { "data-subtask-drop": subtaskForm ? task.id : undefined, "aria-label": this.t("taskPane.subtasks") },
-      },
-        el("div", { cls: "prood-subtask-heading" },
-          el("h2", { cls: "prood-view-subtitle", text: this.t("taskPane.subtasks") }),
-          subtaskForm ? el("button", {
-            type: "button", cls: "prood-icon-btn", text: "＋",
-            attrs: { "aria-label": this.t("taskPane.addSubtask"), "data-subtask-add": true },
-            on: { click: () => subtaskForm.querySelector<HTMLInputElement>("[data-task-pane-subtask-title]")?.focus() },
-          }) : null,
-        ),
-        subtaskList, subtaskForm,
-      ),
-      el("div", { cls: "prood-task-social" },
-        this.taskReactionsBar.element,
-        el("div", {
-          cls: "prood-pane-followers",
-          attrs: {
-            "data-task-pane-followers": true,
-            role: "region",
-            "aria-label": this.t("taskPane.followers"),
-          },
-        }),
-      ),
-      el("div", { attrs: { "data-quick-links": true } }),
-      typeof location !== "undefined" &&
-        task.description?.startsWith(location.origin + "/?workspace=")
-        ? el("a", {
-            text: this.t("personal.source"),
-            attrs: {
-              href: task.description,
-              target: "_blank",
-              rel: "noopener noreferrer",
-              "data-task-source": true,
-            },
-          })
-        : null,
-      renderExtraGroups({
-        task, fields, comparison, formBody, readOnly, fieldsLocked,
-        attachmentList, attachmentUpload, deleteButton, copyButton, moveForm,
-        canWrite: this.canWrite, t: this.t, properties: this.properties, placements: this.placements,
-      }),
-    ];
-    formBody.replaceChildren(
-      ...formNodes.filter((node): node is Node => node !== null),
-    );
     this.header.renderBanners();
     enhanceFields(this.sectionHost, fields, task);
     const priority = this.element.querySelector<HTMLElement>(".prood-quick-priority");
@@ -1115,54 +916,19 @@ export class TaskPaneController {
     if (typeof document === "undefined") return;
     const task = this.sync.state?.task;
     if (!task) return;
-    const fieldsCount =
-      this.customFieldsSection.getFilledCount() +
-      (this.recurrenceSection.hasActiveRule() ? 1 : 0) +
-      this.devFlowSection.getGithubLinkCount() +
-      (task.startOn ? 1 : 0) +
-      (task.sectionId ? 1 : 0) +
-      (task.estimateHours != null ? 1 : 0) +
-      (task.actualHours != null ? 1 : 0) +
-      (task.cycleId ? 1 : 0) +
-      (task.taskKind === "milestone" ? 1 : 0) +
-      (task.progress > 0 ? 1 : 0) +
-      (task.completedAt ? 1 : 0);
-    const requestsCount =
-      Math.max(this.approvalsSection.getPendingCount(), task.approvalStatus === "pending" ? 1 : 0) +
-      this.dueChangeSection.getActiveCount();
-    const relatedCount =
-      this.attachmentsSection.getCount() +
-      this.dependenciesSection.getCount();
-    const apply = (key: "fields" | "related" | "requests", count: number) => {
-      const group = this.element.querySelector<HTMLDetailsElement>(
-        `[data-pane-group="${key}"]`,
-      );
-      if (group) {
-        if (key === "requests" && count > 0 && group.dataset.hasItems !== "true") {
-          group.open = true;
-        }
-        group.dataset.hasItems = count > 0 ? "true" : "false";
-      }
-      const badge = this.element.querySelector<HTMLElement>(
-        `[data-pane-group-badge="${key}"]`,
-      );
-      if (badge) {
-        badge.textContent = String(count);
-        badge.hidden = count === 0;
-      }
-    };
-    renderRelatedSummary(this.sectionHost, task, this.dependenciesSection,
-      this.approvalsSection.getPendingCount() > 0 ||
-        task.approvalStatus === "pending" || this.dueChangeSection.hasPendingApproval());
-    apply("fields", fieldsCount);
-    apply("related", relatedCount);
-    apply("requests", requestsCount);
-    const blockerBadge = this.element.querySelector<HTMLElement>("[data-task-pane-blockers]");
-    if (blockerBadge) {
-      const count = this.dependenciesSection.getBlockerCount();
-      blockerBadge.hidden = count === 0;
-      blockerBadge.textContent = this.t("taskPane.blockersCount", { count });
-    }
+    const summary = getGroupSummary(task, {
+      customFields: this.customFieldsSection.getFilledCount(),
+      recurring: this.recurrenceSection.hasActiveRule(),
+      githubLinks: this.devFlowSection.getGithubLinkCount(),
+      pendingApprovals: this.approvalsSection.getPendingCount(),
+      activeChanges: this.dueChangeSection.getActiveCount(),
+      pendingChange: this.dueChangeSection.hasPendingApproval(),
+      attachments: this.attachmentsSection.getCount(),
+      dependencies: this.dependenciesSection.getCount(),
+      blockers: this.dependenciesSection.getBlockerCount(),
+    });
+    renderRelatedSummary(this.sectionHost, task, this.dependenciesSection, summary.pending);
+    renderGroupBadges(this.element, this.t, summary);
   }
 
   private handleFailure(res: {
@@ -1413,8 +1179,6 @@ export class TaskPaneController {
         if (this.properties.fields.completedAt.value === submittedTimestamp) {
           this.properties.fields.completedAt.value =
             effectiveTask.completedAt ?? "";
-          // A retained form receives no input event for a programmatic change.
-          this.syncDue?.();
         }
         if (this.properties.fields.status.value === submittedStatus) {
           this.properties.fields.status.value = effectiveTask.statusId ?? "";
@@ -1427,6 +1191,7 @@ export class TaskPaneController {
         const priority = this.priority.render(effectiveTask);
         if (priority) this.element.querySelector("[data-task-pane-primary-grid]")?.append(priority);
       }
+      this.syncFormDisplay?.(this.sync.state.task);
       this.header.syncVersion();
       this.updateGroupBadges();
       this.header.renderBanners();
