@@ -26,6 +26,7 @@ import {
 } from "@prood/web";
 import { Window } from "happy-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { getGroupSummary, renderGroupBadges } from "../../apps/web/src/task-pane/extra-groups.js";
 import {
   areTaskCustomFieldsEqual,
   eventTargetsTask,
@@ -158,6 +159,8 @@ describe("Phase 28 PR-C: UX-209 TaskPane restructure & controller split", () => 
 
     for (const file of [
       "apps/web/src/task-pane/state.ts",
+      "apps/web/src/task-pane/form-body.ts",
+      "apps/web/src/task-pane/extra-groups.ts",
       "apps/web/src/task-pane/header-actions.ts",
       "apps/web/src/task-pane/properties-form.ts",
       "apps/web/src/task-pane/placements-and-actions.ts",
@@ -173,6 +176,48 @@ describe("Phase 28 PR-C: UX-209 TaskPane restructure & controller split", () => 
     expect(css).toContain('.prood-pane-description[data-pane-desc-empty="true"]:not(:focus-within) textarea');
     expect(css).toContain('[data-memberships-single="true"]');
     expect(css).toContain(".prood-pane-group-badge");
+  });
+
+  it("counts zero hours, reconciles pending approvals and distinguishes active requests from pending decisions", () => {
+    const counts = {
+      customFields: 0, recurring: false, githubLinks: 0,
+      pendingApprovals: 0, activeChanges: 1, pendingChange: false,
+      attachments: 2, dependencies: 3, blockers: 1,
+    };
+    const task = makeTask({ estimateHours: 0, actualHours: 0, approvalStatus: "pending" });
+    const summary = getGroupSummary(task, counts);
+    expect(summary).toEqual({ fields: 2, related: 5, requests: 2, pending: true, blockers: 1 });
+    expect(getGroupSummary(task, { ...counts, pendingApprovals: 1 })).toEqual(summary);
+    expect(getGroupSummary(makeTask(), counts)).toMatchObject({ requests: 1, pending: false });
+    expect(getGroupSummary(makeTask(), { ...counts, pendingChange: true })).toMatchObject({
+      requests: 1, pending: true,
+    });
+  });
+
+  it("respects a manually collapsed requests group until the next transition from empty", () => {
+    installDom();
+    const root = document.createElement("div");
+    const group = document.createElement("details");
+    group.dataset.paneGroup = "requests";
+    const badge = document.createElement("span");
+    badge.dataset.paneGroupBadge = "requests";
+    group.append(badge);
+    root.append(group);
+    const { t } = createI18n({ locale: "en" });
+    const update = (requests: number) => renderGroupBadges(root, t, {
+      fields: 0, related: 0, requests, pending: requests > 0, blockers: 0,
+    });
+    update(1);
+    expect(group.open).toBe(true);
+    group.open = false;
+    update(2);
+    expect(group.open).toBe(false);
+    expect(badge.textContent).toBe("2");
+    update(0);
+    expect(badge.hidden).toBe(true);
+    update(1);
+    expect(badge.hidden).toBe(false);
+    expect(group.open).toBe(true);
   });
 
   it("exports pure state helpers with unchanged semantics", () => {
@@ -840,6 +885,11 @@ describe("Phase 28 PR-C: UX-209 TaskPane restructure & controller split", () => 
       viewerPane.element.querySelector<HTMLElement>("[data-memberships]")!.dataset.membershipsSingle,
     ).toBe("true");
     expect(viewerPane.element.querySelector("[data-membership-add]")).toBeNull();
+    expect(viewerPane.element.querySelector("[data-subtask-add]")).toBeNull();
+    expect(viewerPane.element.querySelector(".prood-task-pane-actions-section")).toBeNull();
+    for (const action of ["copy", "move", "delete"]) {
+      expect(viewerPane.element.querySelector(`[data-task-pane-more-${action}]`)).toBeNull();
+    }
     viewerPane.destroy();
 
     // Subtask marks data-memberships-single="false"

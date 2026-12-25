@@ -529,6 +529,8 @@ test("an explicit revision stays pinned when a new latest plan is saved",async (
 
 test("a late portfolio restoration does not relabel an open editor",async ({page})=>{
   const server = await startE2EServer();
+  let finishRollup!:()=>void;
+  const rollup = new Promise<void>(resolve=>{finishRollup=resolve;});
   let release!:()=>void;
   const wait = new Promise<void>(resolve=>{release=resolve;});
   try {
@@ -536,11 +538,20 @@ test("a late portfolio restoration does not relabel an open editor",async ({page
     const path = endpoint.split("/investments/")[0]!;
     expect((await api(server.baseURL,path,{method:"PATCH",jar:owner,
       json:{expectedVersion:first.version,archived:true}})).status).toBe(200);
+    // Reproduce a late overview redraw after the archive was already expanded.
+    await page.route("**/portfolios/*/rollup*",async route=>{await rollup; await route.continue();});
     await page.goto(url.replace(first.id,second.id));
-    await page.click("[data-pf-archives] summary");
+    const summary = page.locator("[data-pf-archives] summary");
+    const restore = page.locator('[data-pf-restore="'+first.id+'"]');
+    await summary.click();
+    await expect(restore).toBeVisible();
+    finishRollup();
+    await expect(page.getByTestId("portfolio-rollup-table")).toBeVisible();
+    await expect(restore).toBeVisible();
+    await expect(summary).toBeFocused();
     await page.route("**"+path,async route=>{await wait; await route.continue();});
     const restoring = page.waitForRequest("**"+path);
-    await page.click("[data-pf-restore]");
+    await restore.click();
     await restoring;
     await page.click("[data-pf-investment]");
     await page.click("[data-inv=settings]");
@@ -554,7 +565,7 @@ test("a late portfolio restoration does not relabel an open editor",async ({page
     await page.click("[data-inv=save]");
     expect((await save).url()).toContain("/portfolios/"+second.id+"/");
     await expect(page.locator("[data-inv=history]")).toHaveValue("1");
-  } finally { release(); await server.close(); }
+  } finally { finishRollup(); release(); await server.close(); }
 });
 
 test("outlook scope choices follow list changes without applying pending filters",async ({page})=>{
@@ -581,6 +592,8 @@ test("outlook scope choices follow list changes without applying pending filters
 
 test("an outlook item opens its own portfolio, quarter and revision on a narrow screen",async ({page})=>{
   const server = await startE2EServer();
+  let releaseWorkspace!:()=>void;
+  const workspace = new Promise<void>(resolve=>{releaseWorkspace=resolve;});
   try {
     const {url,ws,project,owner,first,second,quarter} = await setup(page,server);
     const period = (Number(quarter.slice(0,4))-1)+"-Q4";
@@ -592,10 +605,24 @@ test("an outlook item opens its own portfolio, quarter and revision on a narrow 
     const endpoint = "/api/v1/workspaces/"+ws.id+"/portfolios/"+second.id+"/investments/"+period;
     expect((await api(server.baseURL,endpoint,{method:"PUT",jar:owner,json:{revision:0,plan}})).status).toBe(200);
     await page.setViewportSize({width:390,height:844});
+    // Finish the outlook while the shell is still waiting for its project list.
+    await page.route("**/workspaces/*/projects",async route=>{await workspace; await route.continue();});
+    const outlook = page.waitForResponse("**/portfolio-outlook?*");
     await page.goto(url+"&pfView=outlook&pfFrom="+period+"&pfIds="+first.id+","+second.id);
+    await (await outlook).finished();
+    // Let the first paint cycle finish with the timeline still detached.
+    await page.evaluate(()=>new Promise<void>(resolve=>{
+      requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()));
+    }));
+    releaseWorkspace();
     const viewport = page.locator(".pf-time-scroll");
     await expect(viewport).toBeVisible();
     await expect.poll(()=>viewport.evaluate(el=>el.scrollLeft)).toBeGreaterThan(0);
+    await expect.poll(()=>viewport.evaluate(el=>{
+      const selected = el.querySelector(".pf-selected-period")!;
+      const label = el.querySelector(".pf-time-head > span")!;
+      return Math.abs(selected.getBoundingClientRect().left - label.getBoundingClientRect().right);
+    })).toBeLessThan(1);
     const row = page.locator("[data-outlook-row=draft]");
     await row.click();
     const pane = page.locator(".pf-item-pane");
@@ -616,7 +643,16 @@ test("an outlook item opens its own portfolio, quarter and revision on a narrow 
     await expect(row).toBeFocused();
     expect(new URL(page.url()).searchParams.get("portfolio")).toBe(first.id);
     await expect(page.locator("[data-outlook-id="+second.id+"]")).toBeChecked();
-  } finally { await server.close(); }
+
+    // A deliberate scroll back to the preceding quarter survives a background refresh.
+    await viewport.evaluate(el=>{el.scrollLeft=0;});
+    const refreshed = page.waitForResponse("**/portfolio-outlook?*");
+    await page.evaluate(()=>window.dispatchEvent(new Event("focus")));
+    await refreshed;
+    await expect(page.locator(".pf-outlook .prood-planning-body")).toHaveAttribute("aria-busy","false");
+    await expect(viewport).toBeVisible();
+    expect(await viewport.evaluate(el=>el.scrollLeft)).toBe(0);
+  } finally { releaseWorkspace(); await server.close(); }
 });
 
 test("overview item progress and estimated dates follow the subtask toggle",async ({page})=>{
