@@ -17,7 +17,7 @@ export function createSessionController(ctx: ScopeContext, deps: SessionDependen
     // A reset or a newer profile can supersede either asynchronous step.
     const token = ctx.guard.begin("applySession", "session");
     ctx.routeExplicitView = parseRouteState().explicitView;
-    await ctx.host.ensureViewMessages();
+    await ctx.host.ensureViewMessages(profile.preferences?.locale ?? undefined);
     if (!ctx.guard.isCurrent(token)) return;
     await deps.prefs.applySessionPreferences(profile.preferences);
     if (!ctx.guard.isCurrent(token)) return;

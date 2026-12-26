@@ -165,3 +165,14 @@ describe("@prood/web shell i18n split", () => {
     expect(shell.formatTaskCount(2)).toBe("2 件のタスク");
   });
 });
+
+it("preloads a complete Japanese catalog without changing the active session locale", async () => {
+  const shell = createShellI18n();
+  const pending = shell.preloadCompleteCatalog!("ja");
+  expect(shell.getLocale()).toBe("en");
+  expect(await pending).toBe(true);
+  expect(shell.getLocale()).toBe("en");
+  expect(await shell.preloadCompleteCatalog!("en")).toBe(false);
+  shell.setLocale("ja");
+  expect(shell.t("action.createTask")).toBe("タスクを作成");
+});

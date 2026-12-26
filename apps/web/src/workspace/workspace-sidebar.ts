@@ -49,7 +49,7 @@ export class WorkspaceSidebar {
     return this.deps.lazyLoader.load("sb", async () => {
       const [mod] = await Promise.all([
         import("../project-sidebar.js"),
-        this.deps.host.ensureViewMessages(),
+        this.deps.host.ensureViewMessages(this.deps.host.sessionProfile?.preferences?.locale ?? undefined),
       ]);
       this.sidebarMod = mod;
     });
