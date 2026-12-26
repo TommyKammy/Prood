@@ -1,3 +1,4 @@
+import { boardCards } from "../../apps/web/src/task-board/model.js";
 import { indexScope, resolveRowDrop } from "../../apps/web/src/task-list/row-moves.js";
 import { Window } from "happy-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -156,6 +157,23 @@ function setupDom() {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe("Board filtered cards", () => {
+  const root = makeTask({ id: "tsk_00000000000000000000000001", title: "Root" });
+  const child = makeTask({ id: "tsk_00000000000000000000000002", title: "Child", parentTaskId: root.id });
+  const last = makeTask({ id: "tsk_00000000000000000000000003", title: "Last", parentTaskId: child.id });
+
+  it("shows a matching descendant under its root without exposing intermediate cards", () => {
+    const result = boardCards([last], [root, child], true);
+    expect(result.boardTasks).toEqual([root]);
+    expect(result.children.get(root.id)).toEqual([last]);
+  });
+
+  it("keeps a match visible when the root is inaccessible", () => {
+    expect(boardCards([last], [child], true).boardTasks).toEqual([last]);
+    expect(boardCards([last], [child], false).boardTasks).toEqual([]);
+  });
 });
 
 describe("List row drop placement", () => {
