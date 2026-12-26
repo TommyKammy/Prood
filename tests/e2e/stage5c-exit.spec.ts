@@ -618,7 +618,11 @@ test.describe("Stage 5C Exit Cross-Cutting E2E (Enterprise OIDC + MCP SDK + Capa
         "exit-admin@example.com",
         "--name",
         "Exit E2E Admin",
-      ], { db, writeLine: () => undefined });
+      ], {
+        db,
+        env: { NODE_ENV: "test", PROOD_AUTH_SECRET: AUTH_SECRET, PROOD_BASE_URL: baseURL },
+        writeLine: () => undefined,
+      });
       expect(cliCode).toBe(0);
 
       oidc.setNextUser({

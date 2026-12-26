@@ -1065,14 +1065,14 @@ describe("@prood/server Web-Standard app", () => {
     expect(() =>
       resolveServerConfig({ PORT: "not-a-port" }),
     ).toThrow(/Invalid PORT/);
-    expect(resolveServerConfig({})).toMatchObject({
+    expect(resolveServerConfig({ NODE_ENV: "development" })).toMatchObject({
       port: 3000,
       hostname: "127.0.0.1",
       baseURL: "http://127.0.0.1:3000",
     });
 
     // IPv6 host bracketing
-    const ipv6Cfg = resolveServerConfig({ HOST: "::1", PORT: "3000" });
+    const ipv6Cfg = resolveServerConfig({ NODE_ENV: "test", HOST: "::1", PORT: "3000" });
     expect(ipv6Cfg).toMatchObject({
       port: 3000,
       hostname: "::1",
@@ -1080,7 +1080,7 @@ describe("@prood/server Web-Standard app", () => {
       mcpResource: "http://[::1]:3000/mcp",
     });
     expect(() => new URL(ipv6Cfg.baseURL)).not.toThrow();
-    expect(resolveServerConfig({ HOST: "[::1]", PORT: "4000" })).toMatchObject({
+    expect(resolveServerConfig({ NODE_ENV: "test", HOST: "[::1]", PORT: "4000" })).toMatchObject({
       hostname: "::1",
       baseURL: "http://[::1]:4000",
     });

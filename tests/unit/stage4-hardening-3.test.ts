@@ -69,14 +69,14 @@ describe("Stage 4 Hardening Part 3 — Unit Verification", () => {
       expect(await cipher.decrypt(v1, wksA)).toBe("sk-legacy-beta");
     });
 
-    it("warns when falling back to dev secret outside production/test", () => {
+    it("warns only for explicit development fallback", () => {
       const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
 
-      const stagingCipher = createAiSecretCipherFromEnv(
-        { NODE_ENV: "staging" },
+      const devCipher = createAiSecretCipherFromEnv(
+        { NODE_ENV: "development" },
         "fallback-dev-secret-123456",
       );
-      expect(stagingCipher).toBeDefined();
+      expect(devCipher).toBeDefined();
       expect(warnSpy).toHaveBeenCalledTimes(1);
       expect(warnSpy.mock.calls[0]?.[0]).toContain("PROOD_AI_ENCRYPTION_KEY");
 

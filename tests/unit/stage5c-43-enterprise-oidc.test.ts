@@ -498,7 +498,7 @@ describe("@prood/web ProodLoginFormElement Enterprise profile", () => {
       ["admin", "--", "external-admin"],
       {
         // The CLI migrates the database before validating command arguments.
-        env: { PROOD_DB_DRIVER: "sqlite", PROOD_SQLITE_PATH: ":memory:" },
+        env: { NODE_ENV: "test", PROOD_DB_DRIVER: "sqlite", PROOD_SQLITE_PATH: ":memory:" },
         writeLine: (line) => lines.push(line),
       },
     );

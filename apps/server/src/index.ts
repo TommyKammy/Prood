@@ -23,6 +23,7 @@ import {
   createSystemIdGenerator,
   createWorkflowApprovalUseCases,
   createWorkUseCases,
+  isDevelopmentOrTest,
   resolveAuditBackpressurePolicyFromEnv,
   type Clock,
   type PostgresTxidGuardMode,
@@ -139,7 +140,6 @@ export function resolveServerConfig(
   const mcpResource = `${baseURL}/mcp`;
 
   const rawSecret = env.PROOD_AUTH_SECRET;
-  const isProduction = env.NODE_ENV === "production";
   let secret: string;
   if (rawSecret !== undefined) {
     if (rawSecret.trim().length < 32) {
@@ -148,9 +148,9 @@ export function resolveServerConfig(
       );
     }
     secret = rawSecret;
-  } else if (isProduction) {
+  } else if (!isDevelopmentOrTest(env.NODE_ENV)) {
     throw new Error(
-      "PROOD_AUTH_SECRET (>= 32 chars) is required when NODE_ENV=production",
+      "PROOD_AUTH_SECRET (>= 32 chars) is required unless NODE_ENV is development or test",
     );
   } else {
     secret = DEV_FALLBACK_AUTH_SECRET;
@@ -420,7 +420,9 @@ export async function runAdminCli(
 
   const ownsDb = deps.db === undefined;
   let db: KyselyBackedDatabaseClient;
+  let config: ServerConfig;
   try {
+    config = resolveServerConfig(env);
     db = deps.db ?? selectDatabaseClient(env);
     await db.migrate();
   } catch (error) {
@@ -435,7 +437,6 @@ export async function runAdminCli(
   try {
     const clock = deps.clock ?? { now: () => new Date() };
     const idGenerator = createSystemIdGenerator();
-    const config = resolveServerConfig(env);
     const auth = createBetterAuthAdapter({
       db,
       secret: config.secret,
