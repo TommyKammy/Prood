@@ -1,3 +1,4 @@
+import { indexScope, resolveRowDrop } from "../../apps/web/src/task-list/row-moves.js";
 import { Window } from "happy-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -155,6 +156,34 @@ function setupDom() {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe("List row drop placement", () => {
+  const root = makeTask({ id: "tsk_00000000000000000000000001", title: "Root" });
+  const child = makeTask({ id: "tsk_00000000000000000000000002", title: "Child", parentTaskId: root.id });
+  const last = makeTask({ id: "tsk_00000000000000000000000003", title: "Last", parentTaskId: child.id });
+  const next = makeTask({ id: "tsk_00000000000000000000000004", title: "Next" });
+  const source = makeTask({ id: "tsk_00000000000000000000000005", title: "Source", sectionId: SEC_2 });
+  const items = [root, child, last, next];
+  const scope = indexScope(items);
+  const tasks = new Map(items.map(task => [task.id, task]));
+  const ends = new Map([[root.id, last.id]]);
+  const group = { sectionId: SEC_1 };
+
+  it("places a root after the whole target tree and uses root siblings for persistence", () => {
+    expect(resolveRowDrop(source, child, "before", scope, { groupBy: "section", subGroupBy: "none" }, group, tasks, ends))
+      .toEqual({
+        markerId: last.id, edge: "after",
+        update: { sectionId: SEC_1, beforeTaskId: root.id, afterTaskId: next.id },
+      });
+  });
+
+  it("rejects drops on one's own subtree, across parents, and outside the active subgroup", () => {
+    expect(resolveRowDrop(root, last, "after", scope, { groupBy: "section", subGroupBy: "none" }, group, tasks, ends)).toBeNull();
+    expect(resolveRowDrop(child, next, "after", scope, { groupBy: "section", subGroupBy: "none" }, group, tasks, ends)).toBeNull();
+    expect(resolveRowDrop(source, root, "after", scope, { groupBy: "section", subGroupBy: "assignee" },
+      group, tasks, ends)).toBeNull();
+  });
 });
 
 describe("Stage 4.5 PR 31: task-view-model", () => {

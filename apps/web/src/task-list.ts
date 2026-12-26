@@ -22,27 +22,22 @@ import type { MessageKey } from "./i18n/messages.js";
 import { isImeComposing } from "./ime.js";
 import { captureFocusState, restoreFocusState } from "./realtime.js";
 import { canWriteProject } from "./project-permissions.js";
-import {
-  changeTaskPlacement,
-  reorderTask,
-} from "./task-api.js";
+import { changeTaskPlacement } from "./task-api.js";
 import { renderFilterBar } from "./task-list/filters.js";
-import { deferRender, holdRender } from "./render-session.js";
+import { deferRender } from "./render-session.js";
 import { projectPendingMoves } from "./task-list/pending-moves.js";
 import { createReparentControls, type SiblingMoves } from "./task-list/reparent.js";
 import { bindListNavigation, handleRowKey } from "./task-list/keyboard.js";
 import { buildRequiredTaskFields } from "./task-list/required-fields.js";
-import { appendSectionQuickAdd, insertionKey } from "./task-list/section-quick-add.js";
+import { createRowInsertion } from "./task-list/row-insertion.js";
+import { createRowMoves, indexScope, type RowScope } from "./task-list/row-moves.js";
 import { appendAddSectionControl, bindSectionDrag, buildSectionHeaderRow } from "./task-list/sections.js";
 import {
   advanceMutationVersions,
-  clearEditModes,
   getListState,
   isListStateCurrent,
   makeSvgIcon,
   resetTaskListState,
-  type ListInsertion,
-  type ListMove,
   type RunListMutation,
   type TaskListViewOptions,
 } from "./task-list/state.js";
@@ -51,7 +46,6 @@ import { listCustomColumns } from "./task-list/custom-columns.js";
 import { customCell } from "./task-list/custom-cell.js";
 import { buildBulkActionBar, buildListToolbar } from "./task-list/toolbar-and-bulk.js";
 import {
-  computeListDropNeighbors,
   groupTasksForView,
   normalizeViewLayout,
   resolveWorkspaceTodayIso,
@@ -587,19 +581,6 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     return container;
   }
 
-  // Index once per sorted group. Rows and drop targets share the same sibling order.
-  function indexScope(items: readonly TaskDto[]) {
-    const siblings = new Map<TaskPublicId | null, TaskDto[]>();
-    const positions = new Map<TaskPublicId, number>();
-    for (const item of items) {
-      const list = siblings.get(item.parentTaskId) ?? [];
-      positions.set(item.id, list.length);
-      list.push(item);
-      siblings.set(item.parentTaskId, list);
-    }
-    return { siblings, positions };
-  }
-  type RowScope = ReturnType<typeof indexScope>;
 
   const groups: TaskViewGroup[] = groupTasksForView(
     tasks,
@@ -658,94 +639,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       "aria-label": t("cf.columns"), "data-cf-columns": true, title: t("cf.columns"),
     }, on: { click: () => columns.open() } })));
   const colSpan = headCells.length;
-  let dragTaskId: TaskPublicId | null = null;
-  let markedRow: HTMLElement | null = null;
   const tasksById = new Map(tasks.map((task) => [task.id, task]));
-
-  function clearDropMark() {
-    markedRow?.removeAttribute("data-drop-edge");
-    markedRow = null;
-  }
-
-  function markDrop(row: HTMLElement, edge: "before" | "after") {
-    if (row === markedRow && row.dataset.dropEdge === edge) return;
-    clearDropMark();
-    row.dataset.dropEdge = edge;
-    markedRow = row;
-  }
-
-  function moveListTask(task: TaskDto, placement: ListMove["placement"]) {
-    const move: ListMove = { taskId: task.id, placement };
-    // A second drop can be based on this tab's still-visible optimistic move.
-    const predecessor = renderedMoves.find((pending) => pending.taskId === task.id);
-    state.pendingMoves.add(move);
-    rerenderContainer(`[data-task-row="${task.id}"]`);
-    void runMutation(async () => {
-      try {
-        if (predecessor && !predecessor.savedUpdatedAt) return { ok: true };
-        const res = await reorderTask(task.id, {
-          ...placement,
-          expectedUpdatedAt: predecessor?.savedUpdatedAt ?? task.updatedAt,
-        });
-        if (res.ok) move.savedUpdatedAt = res.data.task.updatedAt;
-        const conflict = !res.ok && res.code === "VERSION_CONFLICT";
-        if (conflict) {
-          state.pendingMoves.delete(move);
-          if (isListStateCurrent(state)) {
-            state.errorText = t("list.reorderConflict");
-            state.rerenderLatest?.();
-          }
-        }
-        if (isListStateCurrent(state)) await opts.onRefresh?.();
-        return conflict
-          ? { ...res, messageKey: "list.reorderConflict" }
-          : res;
-      } finally {
-        state.pendingMoves.delete(move);
-        if (isListStateCurrent(state)) state.rerenderLatest?.();
-      }
-    }, false);
-  }
-
-  function registerDropTarget(
-    target: HTMLElement,
-    resolve: (source: TaskDto, clientY: number) => {
-      row: HTMLElement;
-      edge: "before" | "after";
-      update: Parameters<typeof reorderTask>[1];
-    } | null,
-  ) {
-    function resolveEvent(event: DragEvent) {
-      const source = dragTaskId && tasksById.get(dragTaskId);
-      const drop = source && resolve(source, event.clientY);
-      if (!source || !drop) {
-        clearDropMark();
-        return;
-      }
-      event.preventDefault();
-      return { source, drop };
-    }
-    function previewDrop(event: DragEvent) {
-      const result = resolveEvent(event);
-      if (!result) return;
-      if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
-      markDrop(result.drop.row, result.drop.edge);
-    }
-    // Chrome can enter a different child control before the next dragover.
-    target.addEventListener("dragenter", previewDrop);
-    target.addEventListener("dragover", previewDrop);
-    target.addEventListener("dragleave", (event) => {
-      if (!(event.relatedTarget instanceof Node && target.contains(event.relatedTarget))) clearDropMark();
-    });
-    target.addEventListener("drop", (event) => {
-      const result = resolveEvent(event);
-      clearDropMark();
-      dragTaskId = null;
-      if (!result) return;
-      moveListTask(result.source, result.drop.update);
-    });
-  }
-
   const moves = new Map<TaskPublicId, SiblingMoves>();
   const reparent = createReparentControls(container, state, opts, runMutation, canWrite
     ? id => selectRow(id, false, '[data-task-row="' + id + '"]')
@@ -757,39 +651,14 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     ? groups.flatMap(group => group.section ?? opts.unsectioned ?? [])
     : [];
 
-  const isParentExpanded = (taskId: TaskPublicId): boolean =>
-    layout.subtasksExpanded
-      ? !state.collapsedParents.has(taskId)
-      : state.expandedParents.has(taskId);
-
-  const manualSections = allowManualDnd && layout.groupBy === "section" && (!layout.subGroupBy || layout.subGroupBy === "none");
-  const subtreeEnds = new Map<TaskPublicId, TaskPublicId>();
-  function beginInsertion(insertion: Omit<ListInsertion, "draft" | "fields">) {
-    const previous = state.insertion;
-    if (previous && (previous.draft || previous.fields?.size)) {
-      state.insertionDrafts.set(insertionKey(previous), { draft: previous.draft, fields: previous.fields });
-    }
-    const key = insertionKey(insertion);
-    clearEditModes(state);
-    state.insertion = { ...insertion, draft: "", ...state.insertionDrafts.get(key) };
-    state.insertionDrafts.delete(key);
-    state.collapsedGroups.delete(`${layout.groupBy}:${insertion.groupKey}`);
-    // An inline composer opened on a search-only row needs its ancestors
-    // mounted as well when the list renders again.
-    let parentId = insertion.parentId;
-    const ancestors = new Set<TaskPublicId>();
-    while (parentId && !ancestors.has(parentId)) {
-      ancestors.add(parentId);
-      state.expandedParents.add(parentId);
-      state.collapsedParents.delete(parentId);
-      parentId = state.searchOpen ? tasksById.get(parentId)?.parentTaskId ?? null : null;
-    }
-    rerenderContainer(insertion.originId
-      ? `[data-list-insertion="${insertion.originId}"]`
-      : insertion.parentId
-        ? `[data-subtask-quick-add="${insertion.parentId}"]`
-        : `[data-section-quick-add="${insertion.groupKey}"]`);
-  }
+  const rowMoves = createRowMoves({
+    opts, state, runMutation, rerenderContainer, layout, allowManualDnd, tasksById,
+    rowsById, renderedMoves, moves, beginPaneDrop: reparent.beginPaneDrop,
+  });
+  const insertion = createRowInsertion({
+    opts, state, layout, tasksById, rerenderContainer, canWrite, sectionsBlocked, allowManualDnd, colSpan,
+  });
+  const { isParentExpanded } = insertion;
 
   function buildTaskRow(
     task: TaskDto,
@@ -826,29 +695,6 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     const isOverdueDue =
       !effectivelyCompleted && Boolean(task.dueOn && task.dueOn < todayIso);
 
-    const siblingScope = scope.siblings.get(task.parentTaskId) ?? [];
-    const siblingIndex = scope.positions.get(task.id) ?? -1;
-    const moveSiblingTask = (direction: "up" | "down"): void => {
-      if (state.searchOpen || !allowManualDnd || siblingIndex < 0) return;
-      const swapIndex = direction === "up" ? siblingIndex - 1 : siblingIndex + 1;
-      const targetSibling = siblingScope[swapIndex];
-      if (!targetSibling) return;
-      const neighbors = computeListDropNeighbors(
-        siblingScope,
-        task.id,
-        targetSibling.id,
-        direction === "up" ? "before" : "after",
-      );
-      if (!neighbors) return;
-      moveListTask(task, neighbors);
-    };
-    if (allowManualDnd && siblingIndex >= 0) {
-      moves.set(task.id, {
-        up: siblingIndex > 0 ? () => moveSiblingTask("up") : undefined,
-        down: siblingIndex < siblingScope.length - 1 ? () => moveSiblingTask("down") : undefined,
-      });
-    }
-
     const cells = renderRowCells(task, tableColumns, content, {
       sectionName: (task.sectionId && sectionById.get(task.sectionId)?.name) || unsectionedLabel,
       canWrite, overdue: isOverdueDue, copyLabel: t("action.copyKey"),
@@ -865,10 +711,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         else overrides.add(task.id);
         rerenderContainer();
       },
-      addChild: canWrite && !sectionsBlocked ? () => beginInsertion({
-        originId: task.id, groupKey: group.key, parentId: task.id, sectionId: task.sectionId,
-        beforeId: !state.searchOpen && manualSections ? subTasks[0]?.id : undefined,
-      }) : undefined,
+      addChild: insertion.addChild(task, group, subTasks),
       open: opts.onSelectTask ? () => {
         if (state.pendingOpenTimer !== null) {
           clearTimeout(state.pendingOpenTimer);
@@ -891,10 +734,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
             keydown: event => handleRowKey(
               event as KeyboardEvent,
               () => opts.onSelectTask!(task.id),
-              !state.searchOpen && manualSections ? before => beginInsertion({
-                originId: task.id, groupKey: group.key, parentId: task.parentTaskId,
-                sectionId: task.sectionId, beforeId: before ? task.id : siblingScope[siblingIndex + 1]?.id,
-              }) : undefined,
+              insertion.insertSibling(task, group, scope),
             ),
           }
         : undefined,
@@ -927,80 +767,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       });
     }
 
-    if (allowManualDnd) {
-      row.addEventListener("dragstart", (event) => {
-        if (event.target !== row && (event.target as Element | null)?.closest?.("button, input, select, textarea, a")) {
-          event.preventDefault();
-          return;
-        }
-        dragTaskId = task.id;
-        reparent?.beginPaneDrop(task, row);
-        event.dataTransfer?.setData("text/plain", task.id);
-        if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
-        row.classList.add("is-dragging");
-      });
-      row.addEventListener("dragend", () => {
-        dragTaskId = null;
-        row.classList.remove("is-dragging");
-        clearDropMark();
-      });
-      registerDropTarget(row, (draggedTask, clientY) => {
-        if (draggedTask.id === task.id) return null;
-        if (
-          ((layout.groupBy !== "section" && layout.groupBy !== "none") ||
-            (layout.subGroupBy !== undefined && layout.subGroupBy !== "none")) &&
-          !scope.positions.has(draggedTask.id)
-        ) return null;
-        const rect = row.getBoundingClientRect();
-        const position =
-          rect.height > 0 && clientY < rect.top + rect.height / 2
-            ? "before"
-            : "after";
-        let effectiveTarget: TaskDto = task;
-        let effectivePosition: "before" | "after" = position;
-        if (
-          draggedTask.parentTaskId === null &&
-          effectiveTarget.parentTaskId !== null
-        ) {
-          let cur: TaskDto | undefined = effectiveTarget;
-          const seen = new Set<TaskPublicId>();
-          while (cur && cur.parentTaskId !== null && !seen.has(cur.id)) {
-            seen.add(cur.id);
-            cur = tasksById.get(cur.parentTaskId);
-          }
-          if (!cur || cur.parentTaskId !== null) return null;
-          effectiveTarget = cur;
-          effectivePosition = "after";
-        }
-        if (
-          effectiveTarget.parentTaskId !== draggedTask.parentTaskId ||
-          effectiveTarget.id === draggedTask.id
-        ) {
-          return null;
-        }
-        const dropScope = scope.siblings.get(draggedTask.parentTaskId) ?? [];
-        const neighbors = computeListDropNeighbors(
-          dropScope,
-          draggedTask.id,
-          effectiveTarget.id,
-          effectivePosition,
-        );
-        if (!neighbors) return null;
-        const sectionUpdate =
-          layout.groupBy === "section" &&
-          draggedTask.sectionId !== group.sectionId
-            ? { sectionId: group.sectionId }
-            : {};
-        // The drop line follows the last real descendant, never a composer or footer.
-        const markerId = effectivePosition === "after"
-          ? subtreeEnds.get(effectiveTarget.id) ?? effectiveTarget.id
-          : effectiveTarget.id;
-        const marker = rowsById.get(markerId);
-        if (!marker) return null;
-        return { row: marker, edge: effectivePosition, update: { ...neighbors, ...sectionUpdate } };
-      });
-    }
-
+    rowMoves.bindRow(row, task, group, scope);
     rowsById.set(task.id, row);
     return row;
   }
@@ -1062,9 +829,6 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     const isGroupCollapsed =
       showSectionChrome && state.collapsedGroups.has(collapseKey);
 
-    const openFooter = () => beginInsertion({
-      originId: null, groupKey: group.key, parentId: null, sectionId: group.sectionId,
-    });
     if (showSectionChrome) {
       const headerRow = buildSectionHeaderRow({
         project,
@@ -1085,37 +849,8 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         rerenderContainer,
       });
 
-      if (canWrite && !sectionsBlocked && layout.groupBy === "section") {
-        const add = el("button", {
-          type: "button", cls: "prood-section-toggle",
-          attrs: { "data-section-add-task": group.key, "aria-label": t("sections.addTask"), title: t("sections.addTask") },
-          text: "+",
-          on: { click: () => {
-            const first = group.tasks.find(task => !task.parentTaskId);
-            if (!state.searchOpen && first && manualSections) {
-              beginInsertion({ originId: first.id, groupKey: group.key, parentId: null, sectionId: group.sectionId, beforeId: first.id });
-            } else {
-              openFooter();
-            }
-          } },
-        });
-        const header = headerRow.querySelector(".prood-section-header-left");
-        header?.insertBefore(add, header.querySelector("[data-section-actions]"));
-      }
-      if (allowManualDnd && layout.groupBy === "section") {
-        registerDropTarget(headerRow, (dragged) => {
-          if (dragged.parentTaskId !== null) return null;
-          const roots = group.tasks.filter((item) => item.parentTaskId === null);
-          const neighbors = computeListDropNeighbors(roots, dragged.id, null, "end");
-          if (!neighbors) return null;
-          const visibleRows = tbody.querySelectorAll<HTMLElement>("[data-task-row]");
-          return {
-            row: visibleRows[visibleRows.length - 1] ?? headerRow,
-            edge: "after",
-            update: { ...neighbors, sectionId: group.sectionId },
-          };
-        });
-      }
+      insertion.bindHeader(headerRow, group);
+      rowMoves.bindSection(headerRow, tbody, group);
 
       tbody.appendChild(headerRow);
     }
@@ -1147,27 +882,8 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           }
           for (const child of children) appendTaskSubtree(child, depth + 1, before);
           if (extra) return;
-          subtreeEnds.set(task.id, visibleTaskIds[visibleTaskIds.length - 1]!);
-          if (!canWrite || sectionsBlocked) return;
-          const footer = el("tr", {
-            cls: "prood-list-add-row prood-child-footer",
-            attrs: { "data-subtask-footer": task.id },
-          }, el("td", { attrs: { colspan: colSpan } },
-            el("button", {
-              cls: "prood-list-add-trigger",
-              text: t("taskPane.addSubtask"),
-              attrs: {
-                "data-subtask-quick-open": task.id,
-                "aria-label": t("list.addSubtaskTo", { title: task.title }),
-              },
-              on: { click: () => beginInsertion({
-                originId: null, groupKey: group.key, parentId: task.id, sectionId: task.sectionId,
-              }) },
-            }),
-          ));
-          footer.style.setProperty("--prood-child-indent", `${(depth + 1) * 1.25}rem`);
-          childFooters.set(task.id, footer);
-          tbody.appendChild(footer);
+          rowMoves.subtreeEnds.set(task.id, visibleTaskIds[visibleTaskIds.length - 1]!);
+          insertion.appendChildFooter(tbody, group, task, depth, childFooters);
         };
         for (const task of items) {
           if (!task.parentTaskId || !scope.positions.has(task.parentTaskId)) appendTaskSubtree(task, 0);
@@ -1207,30 +923,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         tbody.append(row);
         if (temporary) temporaryRows.push(row);
       }
-      if (canWrite && !temporary) {
-        const footer = !sectionsBlocked && layout.groupBy === "section"
-          ? el("tr", { cls: "prood-list-add-row" },
-              el("td", { attrs: { colspan: colSpan } },
-                el("button", {
-                  cls: "prood-list-add-trigger",
-                  attrs: { "data-section-quick-open": group.key, "aria-label": group.label + " " + t("list.tools.add") },
-                  text: t("list.tools.add"), on: { click: openFooter },
-                }),
-              ),
-            )
-          : null;
-        if (footer) tbody.append(footer);
-        const insertions = new Set([...state.sectionSubmissions].map(item => item.insertion));
-        if (state.insertion) insertions.add(state.insertion);
-        for (const insertion of insertions) {
-          if (insertion.groupKey !== group.key) continue;
-          const parent = insertion.parentId ? tasksById.get(insertion.parentId) : undefined;
-          if (insertion.originId === insertion.parentId && parent && !isParentExpanded(parent.id)) continue;
-          const targetFooter = insertion.parentId ? childFooters.get(insertion.parentId) ?? null : footer;
-          if (insertion.originId ? !renderedIds.has(insertion.originId) : !targetFooter) continue;
-          appendSectionQuickAdd(tbody, group, colSpan, state, opts, insertion, targetFooter, parent);
-        }
-      }
+      if (!temporary) insertion.appendEditors(tbody, group, renderedIds, childFooters);
     };
     if (isGroupCollapsed) revealForSearch.push(() => populateGroup(true));
     else populateGroup(false);
@@ -1391,24 +1084,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   if (canWrite && !sectionsBlocked && layout.groupBy === "section") {
     bindSectionDrag(table, project, movableSections, runMutation, () => opts.onRefresh?.());
   }
-  if (allowManualDnd) {
-    const holdRows = () => {
-      const viewport = table.closest<HTMLElement>("[data-list-scroll]");
-      if (viewport) holdRender(viewport, "drag");
-    };
-    table.addEventListener("mousedown", event => {
-      if (event.button === 0 && !state.searchOpen &&
-          (event.target as Element).closest("[data-list-grip]")) holdRows();
-    });
-    table.addEventListener("dragstart", event => {
-      if (dragTaskId && !event.defaultPrevented) holdRows();
-    });
-  }
-  table.addEventListener("dragstart", event => {
-    if (!state.searchOpen) return;
-    event.preventDefault();
-    event.stopPropagation();
-  }, true);
+  rowMoves.bindTable(table);
   bindListNavigation(table, {
     container, state, visibleTaskIds, rowsById, canWrite, refresh: paintSelection,
     moveSibling: (id, direction) => moves.get(id)?.[direction]?.(),
