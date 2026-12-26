@@ -6,6 +6,7 @@ export type GenerationScope =
   | "authority";
 
 export type WorkspaceOperationKey =
+  | "applySession"
   | "workspaceData"
   | "searchOpen"
   | "searchSelection"
@@ -91,6 +92,7 @@ export class WorkspaceGenerationGuard {
   private authority = 0;
   private lastAuthority: AuthoritySnapshot | null = null;
   private readonly opSeqs: Record<WorkspaceOperationKey, number> = {
+    applySession: 0,
     workspaceData: 0,
     searchOpen: 0,
     searchSelection: 0,

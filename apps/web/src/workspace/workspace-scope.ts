@@ -17,7 +17,7 @@ import type { ProjectHeader } from "../project-header.js";
 import type { WorkspaceRealtimeBridge } from "./realtime-bridge.js";
 import type { ShellChromeRenderer } from "./shell-chrome-renderer.js";
 
-interface ScopeContext {
+export interface ScopeContext {
   readonly host: ProodShellElement;
   readonly guard: WorkspaceGenerationGuard;
   readonly tabs: ViewTabsController;
