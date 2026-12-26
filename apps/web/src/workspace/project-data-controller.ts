@@ -468,6 +468,10 @@ export class ProjectDataController {
       return;
     }
     const activeProjectId = d.getActiveProjectId();
+    // Start foreground requests before recents, favorites and archived projects
+    // compete for connection slots. The sidebar can still load in parallel.
+    tabs.viewTabsLoadedFor = null;
+    const loadingProject = activeProjectId ? d.loadProjectData(activeProjectId) : null;
     if (activeProjectId && d.getLastRecordedRecentProjectId() !== activeProjectId) {
       d.setLastRecordedRecentProjectId(activeProjectId);
       void recordUserRecent(workspaceId, {
@@ -479,9 +483,8 @@ export class ProjectDataController {
     if (d.getShowArchivedProjects()) {
       d.refreshArchivedProjects(workspaceId);
     }
-    tabs.viewTabsLoadedFor = null;
-    if (activeProjectId) {
-      await d.loadProjectData(activeProjectId);
+    if (loadingProject) {
+      await loadingProject;
     } else {
       d.refreshTemplates(workspaceId, null);
       this.clearActiveProjectSnapshot();
@@ -500,9 +503,6 @@ export class ProjectDataController {
     else realtimeBridge.clearPendingEvents();
     this.taskLoadError = "";
     const workspaceId = d.getActiveWorkspaceId();
-    if (workspaceId) {
-      d.refreshTemplates(workspaceId, projectId);
-    }
     const project = this.projects.find((item) => item.id === projectId) ?? null;
     d.syncTaskStatusDraft(project);
     const useFilter = this.shouldFilterTasksForActiveView();
@@ -517,16 +517,17 @@ export class ProjectDataController {
     }
     const sectionToken = this.beginSectionLoad(projectId);
 
-    const [tasksRes, devRes, tabsRes, sectionsRes, customFieldsRes] =
-      await Promise.all([
-        needsTasks
-          ? listProjectTasks(projectId, useFilter ? d.getTaskFilters() : undefined)
-          : null,
-        getProjectDevSettings(projectId),
-        needsViewTabs ? listProjectViewTabs(projectId) : Promise.resolve(null),
-        listProjectSections(projectId),
-        listCustomFields(projectId),
-      ]);
+    const snapshot = Promise.all([
+      needsTasks
+        ? listProjectTasks(projectId, useFilter ? d.getTaskFilters() : undefined)
+        : null,
+      getProjectDevSettings(projectId),
+      needsViewTabs ? listProjectViewTabs(projectId) : Promise.resolve(null),
+      listProjectSections(projectId),
+      listCustomFields(projectId),
+    ]);
+    if (workspaceId) d.refreshTemplates(workspaceId, projectId);
+    const [tasksRes, devRes, tabsRes, sectionsRes, customFieldsRes] = await snapshot;
     if (!d.guard.isCurrent(token) || d.getActiveProjectId() !== projectId) {
       return;
     }

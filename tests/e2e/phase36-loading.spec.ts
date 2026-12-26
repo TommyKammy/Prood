@@ -10,7 +10,9 @@ test("Japanese list avoids English view copy and retries schedule CSS once acros
       jar, method: "PATCH", json: { locale: "ja" },
     })).status).toBe(200);
     const english: string[] = [];
+    const requestsByPath: string[] = [];
     page.on("request", request => {
+      requestsByPath.push(new URL(request.url()).pathname);
       if (request.url().includes("/chunks/views-en-")) english.push(request.url());
     });
     let requests = 0;
@@ -20,6 +22,11 @@ test("Japanese list avoids English view copy and retries schedule CSS once acros
     await expect(page.locator('[data-task-row="' + a.id + '"]')).toBeVisible();
     await expect(page.locator("[data-nav-view=list]")).toHaveText("一覧");
     expect(english).toEqual([]);
+    const first = (suffix: string) => requestsByPath.findIndex(path => path.endsWith(suffix));
+    expect(first("/tasks")).toBeGreaterThanOrEqual(0);
+    for (const suffix of ["/me/recents", "/me/favorites", "/task-templates", "/project-templates"]) {
+      expect(first(suffix), suffix).toBeGreaterThan(first("/tasks"));
+    }
     expect(requests).toBe(0);
     await expect(page.locator("link[data-prood-feature-css]")).toHaveCount(0);
     for (const view of ["timeline", "calendar"]) {

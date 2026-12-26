@@ -763,7 +763,7 @@ describe("shell-workspace split primitives & controllers", () => {
 
 it("bounds the cursor wait and ignores view readiness from a previous workspace", async () => {
   vi.useFakeTimers();
-  vi.stubGlobal("EventSource", class {});
+  vi.stubGlobal("EventSource", class extends EventTarget { close() {} });
   const bridge = new WorkspaceRealtimeBridge({
     getActiveWorkspaceId: () => null,
     getActiveProjectId: () => null,
