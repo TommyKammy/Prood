@@ -5,6 +5,7 @@ import type { ProjectId, StatusId, UserId, WorkspaceId } from "@prood/domain";
 import { defaultProjectStatusSeeds } from "../../packages/application/src/work/projects-use-cases.js";
 import { createI18n } from "../../apps/web/src/i18n/messages.js";
 import { projectIconPicker } from "../../apps/web/src/project-icon-picker.js";
+import { renderSettingsLayout } from "../../apps/web/src/settings/layout.js";
 import { renderSettingsPanel } from "../../apps/web/src/settings-panel.js";
 import { renderSidebarFooter } from "../../apps/web/src/sidebar-footer.js";
 
@@ -113,6 +114,48 @@ describe("Phase 26.5 Batch 4: SVG project icon picker & 3-scope settings (UX-190
     expect(onChange).toHaveBeenCalledWith("star");
     expect(star.getAttribute("aria-pressed")).toBe("true");
     expect(rocket.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("keeps drafts mounted and synchronizes the picker and navigation across lazy pages", () => {
+    const win = installDom();
+    const input = document.createElement("input");
+    const actions = document.createElement("div");
+    const section = () => document.createElement("div");
+    const createCustomFields = vi.fn(section);
+    const createAiSection = vi.fn(section);
+    const onCategoryChange = vi.fn();
+    const panel = renderSettingsLayout({
+      category: "removed-category", i18n: createI18n(), onCategoryChange,
+      workspaceError: "", projectNotice: "", projectError: "",
+    }, {
+      general: input, actions, lifecycle: null, projSection: section(),
+      createCustomFields, wsSection: section(), templatesSection: section(),
+      profileOooSection: section(), languageSection: null, delegationsSection: null,
+      createAiSection, adminSection: null,
+    });
+    document.body.append(panel);
+    const picker = panel.querySelector<HTMLSelectElement>(".prood-settings-picker")!;
+    const choose = (id: string) => panel.querySelector<HTMLButtonElement>(
+      '[data-settings-category="' + id + '"]')!.click();
+    expect(picker.value).toBe("general");
+    expect(createCustomFields).not.toHaveBeenCalled();
+    expect(createAiSection).not.toHaveBeenCalled();
+    input.value = "Unsaved name";
+    choose("fields");
+    expect(picker.value).toBe("fields");
+    expect(actions.hidden).toBe(true);
+    picker.value = "ai";
+    picker.dispatchEvent(new win.Event("change") as unknown as Event);
+    expect(panel.querySelector("[aria-current=page]")?.getAttribute("data-settings-category")).toBe("ai");
+    choose("fields");
+    choose("ai");
+    choose("general");
+    expect(createCustomFields).toHaveBeenCalledOnce();
+    expect(createAiSection).toHaveBeenCalledOnce();
+    expect(panel.querySelector("#settings-general input")).toBe(input);
+    expect(input.value).toBe("Unsaved name");
+    expect(actions.hidden).toBe(false);
+    expect(onCategoryChange.mock.calls.flat()).toEqual(["fields", "ai", "fields", "ai", "general"]);
   });
 
   it("separates settings into project, personal, and workspace scopes and moves language to profile", () => {
