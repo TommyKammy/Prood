@@ -16,7 +16,7 @@ import {
   toggleSidebarTheme,
   type E2EServer,
 } from "./helpers.js";
-import { attachHealthListeners, assertCleanHealth, signIn } from "./stage3-19-helpers.js";
+import { attachHealthListeners, assertCleanHealth, signIn, visibleBox } from "./stage3-19-helpers.js";
 
 test.describe.configure({ mode: "parallel" });
 
@@ -62,8 +62,8 @@ test("Timeline distinguishes short dates and milestones, packs labels and keeps 
   await expect(bar(milestone.id).locator(".prood-timeline-milestone-diamond")).toBeVisible();
   await expect(bar(done.id).locator(".prood-timeline-done")).toBeVisible();
   await expect(bar(done.id)).toHaveAccessibleName(/Completed/);
-  expect((await bar(long.id).locator(".prood-timeline-title").boundingBox())!.height).toBe(24);
-  expect((await bar(one.id).locator(".prood-timeline-title").boundingBox())!.width).toBeGreaterThan(55);
+  expect((await visibleBox(bar(long.id).locator(".prood-timeline-title"))).height).toBe(24);
+  expect((await visibleBox(bar(one.id).locator(".prood-timeline-title"))).width).toBeGreaterThan(55);
   expect(await bar(due.id).getAttribute("data-track")).not.toBe(await bar(milestone.id).getAttribute("data-track"));
   const overlaps = await page.locator("[data-timeline-bar]").evaluateAll(bars => bars.some(b => {
     const name = b.querySelector(".prood-timeline-bar-label")!.getBoundingClientRect();
@@ -76,7 +76,7 @@ test("Timeline distinguishes short dates and milestones, packs labels and keeps 
   await bar(due.id).hover();
   await expect(page.locator(".prood-timeline-hover-date")).toContainText("Critical path");
   const check = page.locator('[data-timeline-complete="' + due.id + '"]');
-  const target = (await check.boundingBox())!;
+  const target = await visibleBox(check);
   await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 20 });
   await expect(check).toBeVisible();
   await expect(stamp).toBeVisible();
@@ -445,7 +445,18 @@ test("Timeline toolbar keeps filters across views, protects manual order and cre
   const tool = (name: string) => page.locator('[data-timeline-tool="' + name + '"]');
   const rows = page.locator("[data-timeline-row]");
   await expect(rows).toHaveCount(2);
-  expect(Math.abs((await tool("filter").boundingBox())!.y - (await tool("add").boundingBox())!.y)).toBeLessThan(4);
+  // Read both controls in one layout pass, including during toolbar replacement.
+  await expect.poll(() => page.evaluate(() => {
+    const bounds = (name: string) => {
+      const controls = document.querySelectorAll(`[data-timeline-tool="${name}"]`);
+      const control = controls.length === 1 ? controls.item(0) : null;
+      return control?.checkVisibility({ visibilityProperty: true }) ? control.getBoundingClientRect() : null;
+    };
+    const filter = bounds("filter");
+    const add = bounds("add");
+    if (!filter?.width || !filter.height || !add?.width || !add.height) return Infinity;
+    return Math.abs(filter.y - add.y);
+  })).toBeLessThan(4);
   await expect(page.locator(".prood-task-filters")).toBeHidden();
   await tool("filter").click();
   await page.locator("[data-quick-filter=today]").click();
@@ -482,10 +493,10 @@ test("Timeline toolbar keeps filters across views, protects manual order and cre
   const target = page.locator('[data-timeline-bar="' + last.id + '"]');
   const writes: string[] = [];
   page.on("request", r => { if (r.method() === "PATCH") writes.push(r.url()); });
-  const pos = (await bar.boundingBox())!;
+  const pos = await visibleBox(bar);
   await page.mouse.move(pos.x + 18, pos.y + 13);
   await page.mouse.down();
-  await page.mouse.move(pos.x + 18, (await target.boundingBox())!.y + 20, { steps: 5 });
+  await page.mouse.move(pos.x + 18, (await visibleBox(target)).y + 20, { steps: 5 });
   await expect(page.locator(".prood-timeline-insertion")).toBeHidden();
   await page.mouse.up();
   await expect(page.locator(".prood-schedule-notice")).toContainText("manual");
@@ -555,15 +566,15 @@ test("Timeline aligns civil months, keeps the zoom anchor and reveals offscreen 
   await bar(marker.id).focus();
   await expect(tip).toBeVisible();
   const text = bar(marker.id).locator(".prood-timeline-bar-label");
-  expect((await text.boundingBox())!.x).toBeGreaterThan((await bar(marker.id).boundingBox())!.x + 36);
+  expect((await visibleBox(text)).x).toBeGreaterThan((await visibleBox(bar(marker.id))).x + 36);
 
   for (const task of [future, distant]) {
     await rail(task.id).click();
     await expect(page.locator("[data-task-pane-start]")).toHaveValue(task.startOn!);
     await expect(page.locator("[data-task-pane-due]")).toHaveValue(task.dueOn!);
     await expect(bar(task.id)).toBeInViewport({ ratio: 1 });
-    const box = (await bar(task.id).boundingBox())!;
-    expect(box.x + box.width).toBeLessThan((await page.locator("aside[data-task-pane]").boundingBox())!.x);
+    const box = await visibleBox(bar(task.id));
+    expect(box.x + box.width).toBeLessThan((await visibleBox(page.locator("aside[data-task-pane]"))).x);
     await expect(rail(task.id).locator(".prood-timeline-locator")).toBeHidden();
     await page.locator("[data-task-pane-close]").click();
     await expect(rail(task.id)).toBeFocused();
@@ -591,7 +602,7 @@ test("Timeline aligns civil months, keeps the zoom anchor and reveals offscreen 
   await scale.selectOption("month");
   await expect.poll(center).toBeCloseTo(before, 0);
   await expect(page.locator('[data-timeline-month="2024-02"]')).toHaveCount(1);
-  expect((await page.locator('[data-timeline-month="2024-02"]').boundingBox())!.width).toBe(29 * 7);
+  expect((await visibleBox(page.locator('[data-timeline-month="2024-02"]'))).width).toBe(29 * 7);
   const ticks = await page.locator("[data-timeline-day]").evaluateAll(nodes => nodes.map(n => n.dataset.timelineDay));
   expect(ticks.every(date => new Date(date!).getUTCDay() === 0)).toBe(true);
   for (const level of ["quarter", "half", "year", "month", "day"]) {

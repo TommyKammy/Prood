@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 export interface PageHealth {
   cspViolations: string[];
@@ -61,4 +61,13 @@ export async function signIn(
   if (health) {
     health.consoleErrors.length = 0;
   }
+}
+
+export async function visibleBox(locator: Locator) {
+  let box: Awaited<ReturnType<Locator["boundingBox"]>>;
+  await expect.poll(async () => {
+    box = await locator.boundingBox();
+    return box;
+  }, { message: `Waiting for bounds of ${locator}` }).not.toBeNull();
+  return box!;
 }
