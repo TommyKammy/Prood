@@ -466,3 +466,64 @@ describe("Search pagination and request lifetime", () => {
     palette.destroy();
   });
 });
+
+describe("Search result keyboard and focus handling", () => {
+  async function openResults() {
+    setWebGlobals(new Window({ url: "http://localhost/" }));
+    const selected = vi.fn();
+    const restore = vi.fn();
+    const palette = new SearchPaletteController({
+      getContext: () => ({ workspaceId, activeProjectId: projectId, projects: [], i18n: fakeI18n() }),
+      onSelectItem: selected,
+    });
+    document.body.append(palette.element);
+    palette.open(restore);
+    const input = palette.element.querySelector<HTMLInputElement>("[data-search-input]")!;
+    const items = (["tsk_one", "tsk_two"] as const).map(id => item({ id, entityType: "task", matchField: "title_match" }));
+    input.value = "alpha";
+    apiMocks.searchWorkspace.mockResolvedValueOnce({ ok: true, data: { items } });
+    await palette.executeSearch();
+    const press = (key: string, composing = false) => {
+      const event = new KeyboardEvent("keydown", { key, cancelable: true });
+      if (composing) Object.defineProperty(event, "isComposing", { value: true });
+      input.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    return { palette, input, items, restore, selected, press };
+  }
+
+  it("wraps selection without replacing rows, closing actions or moving input focus", async () => {
+    const { palette, input, press, selected, items } = await openResults();
+    const rows = palette.element.querySelectorAll("[data-search-result-id]");
+    const menu = rows[0]!.querySelector("details")!;
+    menu.open = true;
+    expect(press("ArrowUp")).toBe(true);
+    expect(rows[1]!.classList.contains("is-active")).toBe(true);
+    expect(menu.isConnected && menu.open).toBe(true);
+    expect(document.activeElement).toBe(input);
+    expect(press("ArrowDown")).toBe(true);
+    expect(rows[0]!.classList.contains("is-active")).toBe(true);
+    expect(press("Enter")).toBe(true);
+    expect(selected).toHaveBeenCalledWith(items[0]);
+    palette.destroy();
+  });
+
+  it("leaves IME keys alone and restores the original opener once on Escape", async () => {
+    const { palette, press, selected, restore } = await openResults();
+    for (const key of ["ArrowDown", "ArrowUp", "Enter", "Escape"]) expect(press(key, true)).toBe(false);
+    expect(selected).not.toHaveBeenCalled();
+    expect(palette.element.open).toBe(true);
+    expect(press("Escape")).toBe(true);
+    palette.element.dispatchEvent(new Event("close"));
+    expect(restore).toHaveBeenCalledOnce();
+    palette.destroy();
+  });
+
+  it("restores focus without a native close event when dialog APIs are missing", async () => {
+    const { palette, restore } = await openResults();
+    Object.defineProperty(palette.element, "close", { value: undefined });
+    palette.close();
+    expect(restore).toHaveBeenCalledOnce();
+    palette.destroy();
+  });
+});

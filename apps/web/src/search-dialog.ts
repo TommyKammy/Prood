@@ -5,9 +5,9 @@ import type {
 } from "@prood/contracts";
 
 import { SearchExecution } from "./search-execution.js";
-import { createCopyControl } from "./clipboard.js";
+import { SearchResults } from "./search-results.js";
 import { el } from "./dom.js";
-import { isImeComposing } from "./ime.js";
+import { SearchDialogFocus } from "./search-dialog-focus.js";
 import type { MessageKey } from "./i18n/messages.js";
 import { SearchAiAssist } from "./search-ai-assist.js";
 
@@ -33,15 +33,13 @@ export class SearchPaletteController {
   private filterBar: HTMLDivElement;
   private filterButtons = new Map<SearchEntityFilter, HTMLButtonElement>();
   private statusEl: HTMLParagraphElement;
-  private resultsList: HTMLUListElement;
-  private items: WorkspaceSearchItemDto[] = [];
-  private activeIndex = -1;
+  private readonly results: SearchResults;
+  private readonly focus: SearchDialogFocus;
   private readonly search: SearchExecution;
   private callbacks: SearchPaletteCallbacks;
 
   private readonly details: SearchDetails;
   private more = el("button", { cls: "prood-btn-secondary", attrs: { "data-search-more": true, hidden: true } });
-  private restoreOpener?: () => void;
   private readonly ai: SearchAiAssist;
 
   refreshSaved(): void {
@@ -68,41 +66,18 @@ export class SearchPaletteController {
       applyFilters: filters => this.details.applySuggestedFilters(filters),
     });
 
+    this.results = new SearchResults({
+      getContext: () => this.callbacks.getContext(),
+      select: item => this.selectItem(item),
+      close: () => this.close(),
+    });
     this.searchInput = el("input", {
       type: "search",
       cls: "prood-input",
       attrs: { autofocus: true, "data-search-input": true },
       on: {
         input: () => this.scheduleSearch(),
-        keydown: (raw) => {
-          const event = raw as KeyboardEvent;
-          // Never react to Enter/Escape/arrow keys while an IME composition is
-          // active: the first keypress confirms the conversion instead.
-          if (isImeComposing(event)) return;
-          if (event.key === "Escape") {
-            event.preventDefault();
-            this.close();
-          } else if (event.key === "ArrowDown" && this.items.length > 0) {
-            event.preventDefault();
-            this.activeIndex = (this.activeIndex + 1) % this.items.length;
-            this.renderResults();
-          } else if (event.key === "ArrowUp" && this.items.length > 0) {
-            event.preventDefault();
-            this.activeIndex =
-              this.activeIndex <= 0
-                ? this.items.length - 1
-                : this.activeIndex - 1;
-            this.renderResults();
-          } else if (
-            event.key === "Enter" &&
-            this.items.length > 0 &&
-            this.activeIndex >= 0
-          ) {
-            event.preventDefault();
-            const chosen = this.items[this.activeIndex];
-            if (chosen) this.selectItem(chosen);
-          }
-        },
+        keydown: event => this.results.handleKeydown(event as KeyboardEvent),
       },
     });
 
@@ -125,10 +100,8 @@ export class SearchPaletteController {
         if (moreLabel) this.more.textContent = moreLabel;
       },
       showResults: (items, activeIndex, appended) => {
-        this.items = items;
-        this.activeIndex = activeIndex;
         if (appended) this.searchInput.focus();
-        this.renderResults();
+        this.results.render(items, activeIndex);
       },
     });
     this.more.onclick = () => void this.search.loadMore();
@@ -174,11 +147,6 @@ export class SearchPaletteController {
     }
 
     this.statusEl = el("p", { cls: "prood-count", attrs: { role: "status" } });
-    this.resultsList = el("ul", {
-      cls: "prood-search-results",
-      attrs: { "data-search-results": true },
-    });
-
     const dialog = el(
       "dialog",
       {
@@ -187,15 +155,6 @@ export class SearchPaletteController {
           closedby: "any",
           "aria-labelledby": "prood-search-dialog-title",
           "data-search-dialog": true,
-        },
-        on: {
-          close: () => {
-            dialog.returnValue = "";
-            if (dialog.open) return;
-            this.restoreFocusAfterClose();
-            this.search.cancel();
-            this.ai.reset();
-          },
         },
       },
       el("div", { cls: "prood-dialog-head" }, this.titleEl, this.closeBtn),
@@ -206,8 +165,7 @@ export class SearchPaletteController {
           on: {
             submit: (e) => {
               e.preventDefault();
-              const chosen =
-                this.activeIndex >= 0 ? this.items[this.activeIndex] : undefined;
+              const chosen = this.results.selected;
               if (chosen) {
                 this.selectItem(chosen);
               } else {
@@ -224,35 +182,15 @@ export class SearchPaletteController {
       ),
       this.ai.panel,
       this.statusEl,
-      this.resultsList,
+      this.results.element,
       this.more,
     );
 
-    if (
-      typeof HTMLDialogElement !== "undefined" &&
-      !("closedBy" in HTMLDialogElement.prototype)
-    ) {
-      let pressedOutside = false;
-      const isOutside = (e: MouseEvent) => {
-        const r = dialog.getBoundingClientRect();
-        return (
-          r.width > 0 &&
-          (e.clientX < r.left ||
-            e.clientX > r.right ||
-            e.clientY < r.top ||
-            e.clientY > r.bottom)
-        );
-      };
-      dialog.addEventListener("pointerdown", (e) => {
-        pressedOutside = isOutside(e);
-      });
-      dialog.addEventListener("pointerup", (e) => {
-        if (pressedOutside && isOutside(e)) this.close();
-        pressedOutside = false;
-      });
-    }
-
     this.element = dialog;
+    this.focus = new SearchDialogFocus(dialog, this.searchInput, () => {
+      this.search.cancel();
+      this.ai.reset();
+    });
     this.syncLabels();
   }
 
@@ -274,25 +212,17 @@ export class SearchPaletteController {
       button.classList.toggle("is-active", active);
       button.setAttribute("aria-pressed", active ? "true" : "false");
     }
-    this.resultsList.setAttribute("aria-label", t("aria.searchResults"));
-    if (!this.element.open && this.items.length === 0) {
+    this.results.element.setAttribute("aria-label", t("aria.searchResults"));
+    if (!this.element.open && this.results.empty) {
       this.statusEl.textContent = t("search.emptyPrompt");
     }
   }
 
   open(restoreOpener?: () => void, savedName?: string): void {
-    if (!this.element.open) this.restoreOpener = restoreOpener;
     this.more.hidden = true;
     this.details.setup();
     this.syncLabels();
-    if (!this.element.open) {
-      if (typeof this.element.showModal === "function") {
-        this.element.showModal();
-      } else {
-        this.element.setAttribute("open", "");
-      }
-    }
-    this.searchInput.focus();
+    this.focus.open(restoreOpener);
     if (savedName) {
       const button = Array.from(this.details.element.querySelectorAll<HTMLButtonElement>("[data-search-saved]"))
         .find(node => node.textContent === savedName);
@@ -302,24 +232,15 @@ export class SearchPaletteController {
   }
 
   close(): void {
-    this.search.cancel();
-    this.ai.reset();
-    if (typeof this.element.close === "function") {
-      this.element.close();
-    } else {
-      this.element.removeAttribute("open");
-      this.element.returnValue = "";
-    }
+    this.focus.close();
   }
 
   reset(): void {
-    this.restoreOpener = undefined;
+    this.focus.forgetOpener();
     this.search.cancel();
     this.details.reset();
     this.searchInput.value = "";
-    this.items = [];
-    this.activeIndex = -1;
-    this.resultsList.replaceChildren();
+    this.results.clear();
     this.statusEl.textContent = "";
     this.ai.reset();
     this.syncLabels();
@@ -345,102 +266,7 @@ export class SearchPaletteController {
   private selectItem(item: WorkspaceSearchItemDto): void {
     this.close();
     // Result navigation records the source focus before the native close event.
-    this.restoreFocusAfterClose();
+    this.focus.restore();
     this.callbacks.onSelectItem(item);
-  }
-
-  private restoreFocusAfterClose(): void {
-    const restore = this.restoreOpener;
-    this.restoreOpener = undefined;
-    const document = this.element.ownerDocument;
-    const active = document.activeElement;
-    if (active === document.body || this.element.contains(active)) restore?.();
-  }
-
-  private renderResults(): void {
-    const { projects, i18n } = this.callbacks.getContext();
-    const { t } = i18n;
-    const projectNameById = new Map(projects.map((p) => [p.id, p.name]));
-
-    this.resultsList.replaceChildren();
-    this.items.forEach((entry, index) => {
-      const projectName = entry.projectId
-        ? projectNameById.get(entry.projectId)
-        : undefined;
-      const idCode = el("code", {
-        id: `search-id-${entry.id}`,
-        cls: "prood-mono",
-        text: entry.id,
-      });
-
-      this.resultsList.appendChild(
-        el(
-          "li",
-          {
-            cls:
-              index === this.activeIndex
-                ? "prood-search-item is-active"
-                : "prood-search-item",
-            attrs: {
-              "data-search-result-id": entry.id,
-              "data-match-kind": entry.matchField,
-              "data-detail-match": entry.detailMatch?.kind,
-              "data-entity-type": entry.entityType,
-            },
-          },
-          el(
-            "div",
-            { cls: "prood-search-item-main" },
-            el("span", {
-              cls: "prood-count prood-search-entity",
-              text: entry.detailMatch ? t(`search.hit.${entry.detailMatch.kind}`) : t(`search.entity.${entry.entityType}`),
-            }),
-            entry.entityType === "task" && entry.issueKey
-              ? el("code", {
-                  id: `search-key-${entry.id}`,
-                  cls: "prood-key-badge",
-                  text: entry.issueKey,
-                })
-              : null,
-            el("button", {
-              cls: "prood-search-select-btn",
-              attrs: { "data-search-select": entry.id },
-              text: entry.title,
-              on: { click: () => this.selectItem(entry) },
-            }),
-            entry.snippet && entry.snippet.trim() !== entry.title.trim()
-              ? el("span", {
-                  cls: "prood-count prood-search-snippet",
-                  text: entry.snippet,
-                })
-              : null,
-            projectName && entry.entityType !== "project"
-              ? el("span", { cls: "prood-count", text: projectName })
-              : null,
-          ),
-          el(
-            "details",
-            { cls: "prood-search-item-meta" },
-            el("summary", { text: "•••", attrs: { "aria-label": t("search.actions"), title: t("search.actions") } }),
-            entry.entityType === "task" && entry.issueKey
-              ? createCopyControl({
-                  targetId: `search-key-${entry.id}`,
-                  buttonText: t("action.copyKey"),
-                  screenReaderSuffix: entry.issueKey,
-                  copyKind: "key",
-                })
-              : null,
-            idCode,
-            createCopyControl({
-              targetId: idCode.id,
-              buttonText: t("action.copyId"),
-              screenReaderSuffix: entry.id,
-              copyKind: "id",
-            }),
-          ),
-        ),
-      );
-    });
-    this.resultsList.children[this.activeIndex]?.scrollIntoView?.({ block: "nearest" });
   }
 }

@@ -100,6 +100,16 @@ test("Palette opens projects and reruns saved relative filters beyond the first 
     await input.fill("公開準備");
     const results = page.locator("[data-search-result-id]");
     await expect(results).toHaveCount(20);
+    const actions = results.first().locator("details");
+    await actions.locator("summary").click();
+    await input.focus();
+    await input.press("ArrowUp");
+    await expect(results.last().locator("[data-search-select]")).toHaveAttribute("aria-current", "true");
+    await expect(actions).toHaveJSProperty("open", true);
+    await input.press("ArrowDown");
+    await expect(results.first().locator("[data-search-select]")).toHaveAttribute("aria-current", "true");
+    await expect(input).toBeFocused();
+    await actions.locator("summary").click();
     await page.click("[data-search-more]");
     await expect(results).toHaveCount(22);
     await expect(page.locator("[data-search-more]")).toBeHidden();
