@@ -320,10 +320,15 @@ test.describe("Stage 5B Hardening-5Bc E2E (AccessKit dual, Viewer/SSE CF drafts,
       adminPageA.goto(settingsUrl),
       adminPageB.goto(settingsUrl),
     ]);
-    await adminPageA.locator('[data-settings-category="profile"]').click();
-    await adminPageB.locator('[data-settings-category="profile"]').click();
-    await adminPageA.locator("[data-profile-ooo-section]").waitFor();
-    await adminPageB.locator("[data-profile-ooo-section]").waitFor();
+    // Profile is clickable even in the loading layout. Wait for each tab's
+    // project settings before clicking so a layout replacement cannot swallow the click.
+    for (const tab of [adminPageA, adminPageB]) {
+      await expect(tab.locator("[data-project-general-form]")).toBeVisible();
+      const profile = tab.locator('[data-settings-category="profile"]');
+      await profile.click();
+      await expect(profile).toHaveAttribute("aria-current", "page");
+      await expect(tab.locator("[data-profile-ooo-section]")).toBeVisible();
+    }
 
     // Clean Tab A updates live when Tab B saves Profile & OOO
     await adminPageB
