@@ -43,6 +43,11 @@ async function buildCss(entryName, relativeEntry) {
 // the shell JS as a build-time constant (no inline script, CSP-safe).
 const shellCssPath = await buildCss("shell", "src/styles.css");
 const viewsCssPath = await buildCss("views", "src/styles-views.css");
+const featureCss = {};
+for (const name of ["schedule", "knowledge", "portfolio"]) {
+  const path = await buildCss(name, `src/styles-${name}-lazy.css`);
+  featureCss[name] = `/assets/${basename(path)}`;
+}
 const shellCssName = basename(shellCssPath);
 const viewsCssName = basename(viewsCssPath);
 const shellCssUrl = `/assets/${shellCssName}`;
@@ -200,6 +205,7 @@ const jsResult = await esbuild.build({
   entryNames: "assets/[name]-[hash]",
   chunkNames: "chunks/[name]-[hash]",
   define: {
+    __PROOD_FEATURE_CSS__: JSON.stringify(featureCss),
     __PROOD_VIEWS_CSS_PATH__: JSON.stringify(viewsCssUrl),
   },
 });
@@ -259,6 +265,7 @@ const hashedAssets = Array.from(
     shellJsUrl,
     shellCssUrl,
     viewsCssUrl,
+    ...Object.values(featureCss),
     enCatalogUrl,
     jaCatalogUrl,
     ...Object.keys(outputs)
@@ -280,6 +287,7 @@ writeFileSync(
       shellJs: shellJsUrl,
       shellCss: shellCssUrl,
       viewsCss: viewsCssUrl,
+      featureCss,
       defaultLocale: "en",
       defaultCatalogAsset: urlForMetaKey(defaultCatalogOutput),
       localeCatalogs: {

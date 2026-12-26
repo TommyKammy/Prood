@@ -68,3 +68,43 @@ export class LazyModuleLoader {
     });
   }
 }
+
+type StyledFeature = "knowledge" | "schedule" | "portfolio";
+declare const __PROOD_FEATURE_CSS__: Record<StyledFeature, string>;
+const styles = new WeakMap<Document, Map<StyledFeature, Promise<void>>>();
+
+/** Share concurrent loads, keeping feature order independent of navigation order. */
+export function ensureFeatureStylesheet(feature: StyledFeature): Promise<void> {
+  if (typeof document === "undefined" || typeof __PROOD_FEATURE_CSS__ === "undefined") {
+    return Promise.resolve();
+  }
+  ensureViewsStylesheet();
+  const doc = document;
+  const pending = styles.get(doc) ?? new Map<StyledFeature, Promise<void>>();
+  styles.set(doc, pending);
+  const existing = pending.get(feature);
+  if (existing) return existing;
+
+  const order: StyledFeature[] = ["knowledge", "schedule", "portfolio"];
+  const load = (retry: boolean): Promise<void> => new Promise(resolve => {
+    const link = doc.createElement("link");
+    link.rel = "stylesheet";
+    link.href = __PROOD_FEATURE_CSS__[feature];
+    link.dataset.proodFeatureCss = feature;
+    link.onload = () => resolve();
+    link.onerror = () => {
+      link.remove();
+      if (retry) return resolve(load(false));
+      // Keep the view usable after a repeated asset failure.
+      pending.delete(feature);
+      resolve();
+    };
+    const next = order.slice(order.indexOf(feature) + 1)
+      .map(key => doc.head.querySelector(`link[data-prood-feature-css="${key}"]`))
+      .find(Boolean);
+    doc.head.insertBefore(link, next ?? null);
+  });
+  const result = load(true);
+  pending.set(feature, result);
+  return result;
+}

@@ -262,12 +262,24 @@ describe("WCAG 2.1 workbench token and stylesheet audit", () => {
     });
   }
 
-  it("includes every view module once and bundles the imports into one lazy stylesheet", () => {
+  it("includes every view module once and keeps feature styles out of the shared stylesheet", () => {
     const files = readdirSync(resolve(rootDir, "apps/web/src/styles")).filter(file => file.endsWith(".css"));
     expect([...viewStyleFiles].sort()).toEqual(files.sort());
     const dist = resolve(rootDir, "apps/web/dist");
-    const manifest = JSON.parse(readFileSync(resolve(dist, "asset-manifest.json"), "utf8")) as { viewsCss: string };
-    const bundled = readFileSync(resolve(dist, manifest.viewsCss.replace(/^\//, "")), "utf8");
+    const manifest = JSON.parse(readFileSync(resolve(dist, "asset-manifest.json"), "utf8")) as { viewsCss: string; featureCss: Record<string, string>; hashedAssets: string[] };
+    const shared = readFileSync(resolve(dist, "." + manifest.viewsCss), "utf8");
+    expect(shared).toContain(".prood-shortcuts-btn");
+    const features = Object.entries(manifest.featureCss).map(([name, path]) => {
+      expect(manifest.hashedAssets).toContain(path);
+      const css = readFileSync(resolve(dist, "." + path), "utf8");
+      const selector = { schedule: ".prood-schedule{", knowledge: ".prood-knowledge{",
+        portfolio: ".pf-page.inv-dialog" }[name]!;
+      expect(css).toContain(selector);
+      expect(shared).not.toContain(selector);
+      return css;
+    });
+    expect(features).toHaveLength(3);
+    const bundled = [shared, ...features].join("\n");
     expect(bundled).not.toContain("@import");
     expect(bundled).toContain(".prood-task-pane");
     // Page-specific rules must follow the shared investment dialog styles.

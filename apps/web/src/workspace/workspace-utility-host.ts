@@ -22,6 +22,7 @@ import type { ProjectLifecycleController } from "./project-lifecycle-controller.
 import type { WorkspaceRealtimeBridge } from "./realtime-bridge.js";
 import { DEFAULT_TASK_FILTERS } from "./routing.js";
 import {
+  ensureFeatureStylesheet,
   ensureViewsStylesheet,
   type LazyModuleLoader,
   loadingEl,
@@ -378,6 +379,7 @@ export class WorkspaceUtilityHost {
     return d.lazyLoader.load("pf", async () => {
       const [mod] = await Promise.all([
         import("../portfolios-view.js"),
+        ensureFeatureStylesheet("portfolio"),
         d.host.ensureViewMessages(),
       ]);
       ensureViewsStylesheet();

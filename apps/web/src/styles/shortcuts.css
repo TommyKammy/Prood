@@ -58,3 +58,11 @@ dialog.prood-shortcuts-dialog::backdrop {
   font-weight: 500;
   box-shadow: inset 0 -1px 0 var(--prood-border);
 }
+
+.prood-shortcuts-btn {
+  border: 1px solid var(--prood-border);
+  background: var(--prood-surface);
+  color: var(--prood-fg);
+  min-width: 30px;
+  font-weight: 600;
+}

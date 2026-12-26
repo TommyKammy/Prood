@@ -52,6 +52,7 @@ import {
 } from "./routing.js";
 import {
   type ColumnSave,
+  ensureFeatureStylesheet,
   ensureViewsStylesheet,
   type LazyModuleLoader,
   loadingEl,
@@ -215,6 +216,7 @@ export class ProjectViewsHost {
     return this.deps.lazyLoader.load("kn", async () => {
       const [mod] = await Promise.all([
         import("../knowledge-view.js"),
+        ensureFeatureStylesheet("knowledge"),
         this.deps.host.ensureViewMessages(),
       ]);
       await mod.ensureKnowledgeFeature();
@@ -227,6 +229,7 @@ export class ProjectViewsHost {
     return this.deps.lazyLoader.load("tm", async () => {
       const [mod] = await Promise.all([
         import("../timeline-view.js"),
+        ensureFeatureStylesheet("schedule"),
         this.deps.host.ensureViewMessages(),
         this.deps.ensureSidebar(),
       ]);

@@ -2,7 +2,9 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 const src = resolve(import.meta.dirname, "../../apps/web/src");
-const entry = readFileSync(resolve(src, "styles-views.css"), "utf8");
+const entry = ["views", "knowledge-lazy", "schedule-lazy", "portfolio-lazy"]
+  .map(name => readFileSync(resolve(src, "styles-" + name + ".css"), "utf8"))
+  .join("\n");
 
 // Keep the original token audit scoped to the extracted rules. Standalone
 // sheets imported before the split have separate color policies.

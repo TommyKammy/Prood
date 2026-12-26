@@ -494,14 +494,6 @@
 }
 
 @media (max-width: 720px) {
-  .prood-timeline-split {
-    grid-template-columns: 140px minmax(0, 1fr);
-  }
-
-  .prood-knowledge {
-    grid-template-columns: 1fr;
-  }
-
   .prood-board-columns {
     grid-auto-columns: minmax(220px, 88vw);
   }
