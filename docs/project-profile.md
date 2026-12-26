@@ -20,6 +20,11 @@
 
 ## 1. Deployment Profiles
 
+<a id="company-boundary"></a>
+### 利用する会社の境界
+
+1つのProod環境を利用するのは1社だけです。ワークスペースは社内の組織・業務の区切りです。別会社には会社ごとにProodの実行環境とDBを分けます。取引先など社外の人のログインは対象外です。必要になった場合は、データと権限の分離方法を先に設計・承認してから利用範囲を変更してください。社内でもワークスペース・プロジェクト単位の認可は必要です。
+
 | Profile | Applicable Features / Target Environment | Runtime / DB / Driver / External Services | Verified / Unverified Scope |
 | --- | --- | --- | --- |
 | **Enterprise OLTP** | Multi-user Web + MCP + SSE + separate background worker + Dashboard + Knowledge + Automation + AI | Node.js `>=22.0.0` (`pnpm@10.34.9`), PostgreSQL `16` / `18` (`pg ^8.23.1`), separate `apps/worker` process, external Retraced, SMTP (`nodemailer ^6.10.1`), optional LiteLLM / OpenAI-compatible gateway, S3-compatible attachment storage, optional external OIDC/JWKS IdP | **Verified**: Dual-DB contracts, SLA (`db-sla` 50-conn SSE write p95 ~2.37 ms SQLite / ~8.95–17.15 ms PG), live Stage 4 exit integration, Playwright E2E (incl. `stage5c-exit.spec.ts`), encrypted backup/restore (`stage5c-exit-backup.test.ts`), local OIDC/JWKS & Retraced Capacity-Stop. **Unverified**: Live cloud IdP tenant quirks (Okta/Entra/Keycloak), SAML/SCIM (`PR 44`), OTel Collector SLOs, S3 Object Lock archive (`PR 46`) |
@@ -43,10 +48,62 @@
 | **AI Assist & Provider Credentials** | Prood DB (`ai_provider_configs` encrypted with `workspaceId`-bound AAD v2, AI logs/results) | Host restricts transmitted scope by caller authorization; provider calls happen strictly outside DB transactions; AI failures never block manual task CRUD | LiteLLM / OpenAI-compatible HTTP adapter (`@prood/integration-llm`) |
 
 - **Identity / OAuth Issuer & Revocation SLA**: Supports dual auth profiles via `PROOD_AUTH_PROFILE`: **Standalone** (`better-auth` + `@better-auth/oauth-provider`) and **Enterprise** (`@prood/integration-enterprise-oidc` — external OIDC 1.0 Authorization Code + PKCE Web login and external JWKS OAuth Resource Server for `/mcp`, verifying `iss`, `aud`, `resource`, `exp`, optional `acr`/`amr`, `scope`/`scp`, `disabled_at`, `tokens_valid_after`, and blocking cross-IdP email collisions per [`adr-0014-stage5c-enterprise-idp.md`](./adr-0014-stage5c-enterprise-idp.md)). SAML 2.0 / SCIM 2.0 remain deferred to `PR 44`.
-- **Entry Points**: `HTTP / Hono` (`apps/server`), `MCP / Official SDK` (`/mcp`), `Draflow Automation Adapter` (`apps/worker` & server), `Worker / Schedules` (`apps/worker`), `SSE Realtime` (`/api/v1/realtime`), and `CLI` (`admin`, `backup`, `restore` in `apps/server/src/index.ts`). All business mutations and queries route through `@prood/application` with no direct shortcut from transport routes to DB drivers.
+- **Entry Points**: 認証方式、操作、業務処理と例外は下記の[入口台帳](#entry-points)を参照。
 - **DB Transaction / Outbox / Recovery Boundaries**: Core parent tables (`workspaces`, `projects`, `users`, `tasks`) are protected against `DROP`/`RENAME` by `assertSafeMigrationSql` in [`packages/persistence/common/src/migrations.ts`](../packages/persistence/common/src/migrations.ts) and may only expand via `ALTER TABLE ... ADD COLUMN`. Full-table encrypted backup & restore requires `prood restore finalize` before serving traffic and triggers SSE `resync`.
 - **Audit / Timeline / Telemetry Separation**: Retraced holds audit trails (`OBS-01`); TimelineKit displays user-facing comments/activity (never used as audit SoT); OpenTelemetry OTLP/HTTP telemetry (`OBS-03`, `@prood/integration-otel`) exports redacted traces/metrics independently without sampling audit events.
 - **Failure Isolation & Degraded Operation**: External HTTP, SMTP, LLM, and Retraced calls execute outside DB transactions. If Retraced is unreachable, durable `outbox_events` queue for worker redelivery while core task/note reads, normal edits, authentication disable/revoke, and recovery remain 100% available; once undelivered backlog exceeds `PROOD_AUDIT_BACKPRESSURE_*` thresholds (`PR 45` / [`adr-0015`](./adr-0015-stage5c-retraced-capacity-stop.md)), high-risk mutations fail closed (`503 AUDIT_BACKPRESSURE`) until drained (optional S3 Object Lock WORM archive remains deferred to `PR 46`). If AI/LLM is offline or disabled, manual task/note workflows continue unaffected. Benchmarks and SLAs are tracked in [`benchmarks.md`](./benchmarks.md).
+
+<a id="entry-points"></a>
+### 入口台帳
+
+確認版 `050985d`。 [サーバー起動・CLI](../apps/server/src/index.ts)、[HTTP登録](../apps/server/src/app.ts)、[各ルート](../apps/server/src/routes)、[MCP](../packages/integrations/mcp-sdk/src)、[ワーカー](../apps/worker/src/worker.ts)と照合。Web管理画面もAPIの権限判定を通ります。以下の記録には業務監査と運用記録の両方を含みます。HTTP計測は監査の代替にはなりません。
+
+| 入口 | 認証・境界 | 操作と処理・記録 |
+| --- | --- | --- |
+| Web静的配信・画面遷移 | 公開 | HTML、アセット、同意・自動化画面の配信と転送のみ。業務データを返さず、必要なアクセス記録は配信元で取得 |
+| `/healthz`、`/api/v1/health`、`/api/v1/auth/profile`、`/.well-known/*` | 公開 | 稼働確認、ログイン方式・OAuth探索情報。サーバーが応答しHTTP計測で確認 |
+| `/api/auth/*` Standalone | Better Auth。登録・ログインはセッション確立前、ログアウトは本人セッション | アカウント・セッション管理。認証基盤が処理し、認証失敗記録とHTTP計測で確認 |
+| OAuth発行・登録・鍵公開 | StandaloneのOAuthプロバイダー。公開メタデータ・クライアント登録と利用者の同意・コード交換を区別 | プロバイダーがクライアント、同意、トークンを管理。登録の制限は #144 で追跡。HTTP計測と登録状態で確認 |
+| Enterpriseログイン・コールバック | 外部OIDC、コード＋PKCE | IdPの本人確認を経てローカルセッションを発行。IdP側の履歴と認証失敗記録 |
+| Enterprise緊急ログイン | 有効時のみ専用のローカル認証 | 通常のIdP経路が使えない場合の認証処理。認証失敗記録と運用側の利用記録 |
+| `/api/v1/bootstrap/status` | 公開 | 初期化可否のみ照会。初期管理者の作成前にも必要。HTTP計測 |
+| `/api/v1/bootstrap/admin` | 初期化トークン | bootstrapInitialAdmin による初期管理者作成 |
+| `/api/v1/invitations/accept` | 招待トークン、既存セッションがあれば本人も確認 | acceptInvitation による参加 |
+| `/api/v1/auth/password-reset/complete` | 再設定トークン | completePasswordReset による再設定 |
+| その他の `/api/v1/*` | Webセッション＋対象ごとの権限 | 本人・所属照会、仕事・ノート・添付・メッセージ・通知・ポートフォリオ・承認・AI・設定・自動化など。各ルートからアプリケーションの照会・更新処理へ。本人の認証情報は認証基盤を参照 |
+| 管理画面・管理API | Webセッション＋該当するインスタンス／ワークスペース管理権限 | 登録方針、メンバー・招待、監査閲覧、連携設定。管理処理を通し、AccessKit稼働状態は管理者向け診断として照会 |
+| SSE `/api/v1/workspaces/:workspaceId/events` | セッションと所属を接続時・配信中に再確認 | realtimeUseCases から変更通知・再同期を配信 |
+| GitHub Webhook `POST /api/webhooks/github/:webhookId` | Webhookごとの署名検証 | receiveGithubWebhook が配送を記録し、関連付け・設定に応じたタスク状態更新を処理 |
+| MCP `/mcp` と配下 | Standalone発行のBearer、またはEnterpriseの外部発行Bearer。スコープと現行権限 | SDKのツール登録から対象の照会・更新処理へ。返却時の監査強化は #193 |
+| ジョブ（組込・別プロセス） | 配備したワーカーのDB・連携権限 | 承認失効、予定実行、メール、期限通知、outbox配送、Draflow実行、保持期限処理・添付回収。業務処理と配送・保守処理の結果は実行状態、キュー、ワーカーのログ・計測で確認 |
+
+#### CLI
+
+全行ともホストの実行権限、DB接続権限、必要に応じて保管先・鍵の権限を前提とします。保守作業では担当者が実行日時・対象環境・操作・結果を作業記録に残します。標準出力と終了コードを確認し、トークン・本文・鍵は転記しません。保守用CLIの一律の自動監査は未完了です（#200）。
+
+| コマンド | 操作と処理・業務処理を経由しない理由 |
+| --- | --- |
+| `admin create` | 初期管理者作成 createInitialAdminDirect |
+| `admin external-admin` | 外部IDの初期管理者作成 createExternalInitialAdmin |
+| `admin bootstrap-token` | 初期化用トークン発行 issueBootstrapToken |
+| `admin reset-password-token` | 対象と管理者を照合し issuePasswordResetToken で再設定用トークン発行 |
+| `admin completion-preflight` | 移行前の旧スキーマを直接読み、完了状態の差分を報告 |
+| `admin completion-backfill` | 旧スキーマにレビュー済み計画を適用する移行専用処理 backfillTaskCompletion |
+| `admin status-field-preflight` | 移行前の定義と値を直接検査し、変換可否を報告 |
+| `admin status-field-role` | 書き込み停止中に changeStatusRole で定義と値を一括移行。[移行手順](phase32-b2-status-field-migration.md)を参照 |
+| `backup sqlite` | 業務単位で分割せず整合したDB全体を退避する backupSqliteDatabase |
+| `backup postgres` | 同じ目的でPostgreSQLを退避する backupPostgresDatabase |
+| `restore sqlite` | 業務処理を開始できる状態にDB全体を戻す restoreSqliteDatabase |
+| `restore postgres` | 同じ目的でPostgreSQLを復元する restorePostgresDatabase |
+| `restore finalize` | realtimeUseCases.finalizeRestore で復元後の再同期を確定 |
+
+#### 更新契約の確認状況
+
+| 操作 | 競合時の扱い | 再送時の扱い | 追跡 |
+| --- | --- | --- | --- |
+| MCPタスク更新 | 呼び出し元が読んだ版との照合を要改善 | 同じ要求の再送と別の編集を区別して検証する | #143 |
+| 期限変更依頼などの作成 | 対象版の検査と依頼の重複防止を個別に扱う | 応答消失後の再送に対する重複防止を要改善 | #197 |
+
 
 ---
 

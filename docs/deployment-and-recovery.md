@@ -1,5 +1,7 @@
 # Prood Deployment, Encrypted Backup, Restore & Disaster Recovery Runbook
 
+**導入前の確認**　1環境は1社専用です。会社ごとにProodとDBを分け、ワークスペースは社内の区切りにだけ使います。社外ユーザーのログインを計画する前に[会社の境界と分離方針](project-profile.md#company-boundary)を確認してください。
+
 This runbook defines the production deployment topologies, secret/key custody rules, encrypted online backup and full-table restore procedures, mandatory `prood restore finalize` execution, post-disaster event-ID reconciliation, and monitoring/recovery procedures (schema `v46`).
 
 ---
