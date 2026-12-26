@@ -72,7 +72,71 @@ async function authedFetch(
   });
 }
 
+// Each app owns a fresh database/schema. Include queued work, not just visible
+// HTTP state. Denial audit events are allowed and must not count as successes.
+async function workflowState(app: ProodU01App) {
+  const db = app.db.kysely;
+  return {
+    task: await db.selectFrom("tasks").select(["due_on", "version", "subject_content_version"])
+      .where("id", "=", app.taskRef).executeTakeFirstOrThrow(),
+    operations: await db.selectFrom("approval_operations").select(["id", "state"]).orderBy("id").execute(),
+    approvals: await db.selectFrom("task_approvals").select(["id", "status", "version"]).orderBy("id").execute(),
+    answers: await db.selectFrom("task_approval_answers").select("id").orderBy("id").execute(),
+    deliveries: await db.selectFrom("workflow_deliveries").select(["event_id", "event_type"]).orderBy("id").execute(),
+    inbox: await db.selectFrom("inbox_items").select("id").orderBy("id").execute(),
+    email: await db.selectFrom("email_notifications").select("id").orderBy("id").execute(),
+    successfulEvents: await db.selectFrom("outbox_events")
+      .select(["event_id", "event_type", "actor_user_id", "target_id"])
+      .where("outcome", "=", "succeeded").orderBy("event_id").execute(),
+  };
+}
+
 describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () => {
+  it("rejects a viewer's due change without creating a request, notifications or success audit", async () => {
+    const app = await openApp();
+    const { tenantId, requester } = app.scene;
+    const db = app.db.kysely;
+    const path = `/api/v1/tasks/${app.taskRef}/due-change-requests?workspaceId=${tenantId}`;
+    const setRole = async (role: "viewer" | "member") => {
+      const result = await db.updateTable("workspace_memberships").set({ role })
+        .where("workspace_id", "=", tenantId).where("user_id", "=", requester).executeTakeFirst();
+      expect(result.numUpdatedRows).toBe(1n);
+    };
+    const submit = () => authedFetch(app, requester, path, {
+      method: "POST",
+      headers: { "idempotency-key": "viewer-due-change" },
+      body: { requestedDueOn: "2027-02-15" },
+    });
+
+    await setRole("viewer");
+    expect((await authedFetch(app, requester, path)).status).toBe(200);
+    const before = await workflowState(app);
+    expect((await submit()).status).toBe(403);
+    expect(await workflowState(app)).toEqual(before);
+    expect(await db.selectFrom("idempotency_records").select("target_id")
+      .where("actor_user_id", "=", requester).where("idempotency_key", "=", "viewer-due-change")
+      .execute()).toEqual([]);
+
+    // Identical actor, body and key: only the write permission changes.
+    await setRole("member");
+    const accepted = await submit();
+    expect(accepted.status).toBe(201);
+    const { request } = await accepted.json() as { request: { operationId: string } };
+    const after = await workflowState(app);
+    expect(after.task).toEqual(before.task);
+    expect(after.operations.map(row => row.id)).toEqual([request.operationId]);
+    const events = after.successfulEvents.filter(row => row.event_type === "dueChange.requested");
+    expect(events).toEqual([expect.objectContaining({
+      actor_user_id: requester, target_id: request.operationId,
+    })]);
+    expect(after.deliveries).toEqual([{ event_type: "operation.requested", event_id: events[0]!.event_id }]);
+
+    // A stored success must not bypass the current role on replay.
+    await setRole("viewer");
+    expect((await submit()).status).toBe(403);
+    expect(await workflowState(app)).toEqual(after);
+  });
+
   it("enforces authentication, tenant isolation, and role checks across all 5 endpoints", async () => {
     const app = await openApp();
     const wsQuery = `?workspaceId=${encodeURIComponent(app.scene.tenantId)}`;
@@ -114,6 +178,7 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
     // Open workflow approval request via ApprovalPort (simulating Draflow worker)
     const requestId = await createApprovalForOp(app, operationId);
 
+    const pending = await workflowState(app);
     // Non-requester cannot withdraw -> 403
     const memberWithdraw = await authedFetch(
       app,
@@ -122,6 +187,7 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
       { method: "POST", body: {} },
     );
     expect(memberWithdraw.status).toBe(403);
+    expect(await workflowState(app)).toEqual(pending);
 
     // Foreign user cannot withdraw -> 404
     const foreignWithdraw = await authedFetch(
@@ -150,6 +216,7 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
       { method: "POST", body: { answer: "approve", requestKey: "rk-member" } },
     );
     expect(memberAnswer.status).toBe(403);
+    expect(await workflowState(app)).toEqual(pending);
 
     // Foreign user cannot list or answer -> 404 / 403
     const foreignApprovals = await authedFetch(
@@ -184,6 +251,7 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
       request: { operationId: string };
     };
 
+    const submitted = await workflowState(app);
     // Replay same key & payload -> 200 with same operationId
     const replay = await authedFetch(app, app.scene.requester, taskPath, {
       method: "POST",
@@ -195,6 +263,7 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
       request: { operationId: string };
     };
     expect(replayJson.request.operationId).toBe(firstJson.request.operationId);
+    expect(await workflowState(app)).toEqual(submitted);
 
     // Same key with different payload -> 409
     const conflict = await authedFetch(app, app.scene.requester, taskPath, {
@@ -203,6 +272,7 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
       body: { requestedDueOn: "2027-02-20" },
     });
     expect(conflict.status).toBe(409);
+    expect(await workflowState(app)).toEqual(submitted);
 
     // Create approval and test Idempotency-Key header fallback + mismatch on answer
     const requestId = await createApprovalForOp(
@@ -229,6 +299,13 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
       status: "accepted",
     });
 
+    const committed = await workflowState(app);
+    expect(committed.answers).toHaveLength(1);
+    const decisions = committed.successfulEvents.filter(row => row.event_type === "approval.decision.committed");
+    expect(decisions).toHaveLength(1);
+    expect(committed.deliveries.filter(row => row.event_type === "approval.decision.committed"))
+      .toEqual([{ event_type: "approval.decision.committed", event_id: decisions[0]!.event_id }]);
+
     // Idempotent replay of answer
     const answeredAgain = await authedFetch(app, app.scene.approver, answerPath, {
       method: "POST",
@@ -239,6 +316,7 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
     expect((await answeredAgain.json()) as { replayed?: boolean }).toMatchObject({
       replayed: true,
     });
+    expect(await workflowState(app)).toEqual(committed);
   });
 
   it("reports all 7 statuses and calendar reflection states accurately", async () => {
