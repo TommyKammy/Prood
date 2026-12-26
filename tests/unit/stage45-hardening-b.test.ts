@@ -1351,3 +1351,67 @@ describe("Stage 4.5 Hardening-4.5b Frontend", () => {
     expect(prj1TaskGets).toBeGreaterThanOrEqual(1);
   });
 });
+
+describe("Workspace switching", () => {
+  const destination = "wks_00000000000000000000000002" as WorkspaceId;
+  function setupSwitch() {
+    const { doc } = setupDom();
+    const runtime = makeRuntimeStub(doc, makeI18n()) as unknown as {
+      host: HTMLElement;
+      activeWorkspaceId: WorkspaceId;
+      activeUserId: UserId;
+      activeProjectId: ProjectId | null;
+      tabs: { viewTabsError: string; viewTabsLoading: boolean; defaultAppliedForProject: ProjectId | null };
+      paneHost: { taskPane: unknown; clearCommentDrafts(): void };
+      loadWorkspaceData(id: WorkspaceId): Promise<void>;
+      selectWorkspace(id: WorkspaceId): Promise<void>;
+      taskFilters: { status: string; section?: string; cf?: unknown[]; completion: string };
+      scope: { resetProjectScopedState(options?: { keepFilters: boolean }): void };
+      render(): void;
+    };
+    runtime.activeWorkspaceId = WS_1;
+    runtime.activeUserId = USR_1;
+    runtime.activeProjectId = PRJ_1;
+    vi.spyOn(runtime, "render").mockImplementation(() => {});
+    vi.spyOn(runtime, "loadWorkspaceData").mockResolvedValue(undefined);
+    return runtime;
+  }
+
+  it("preserves routed filters but drops project-specific constraints for a new project", () => {
+    const runtime = setupSwitch();
+    const filters = { status: "active", section: "section-a", cf: [{}], completion: "incomplete" };
+    runtime.taskFilters = filters;
+    runtime.scope.resetProjectScopedState({ keepFilters: true });
+    expect(runtime.taskFilters).toEqual(filters);
+    runtime.scope.resetProjectScopedState();
+    expect(runtime.taskFilters).toEqual({ status: "", completion: "incomplete" });
+  });
+
+  it("restores the workspace selector when task autosave blocks leaving", async () => {
+    const runtime = setupSwitch();
+    runtime.host.innerHTML = '<select data-workspace-select><option value="' + WS_1 +
+      '">Current</option><option value="' + destination + '">Other</option></select>';
+    const select = runtime.host.querySelector("select")!;
+    select.value = destination;
+    runtime.paneHost.taskPane = { blocksNavigation: () => true, flushEdits: async () => false };
+    await runtime.selectWorkspace(destination);
+    expect(select.value).toBe(WS_1);
+    expect(runtime.activeProjectId).toBe(PRJ_1);
+    expect(runtime.loadWorkspaceData).not.toHaveBeenCalled();
+  });
+
+  it("clears the previous workspace tab state without deleting comment drafts", async () => {
+    const runtime = setupSwitch();
+    const clear = vi.spyOn(runtime.paneHost, "clearCommentDrafts");
+    runtime.tabs.viewTabsError = "Previous error";
+    runtime.tabs.viewTabsLoading = true;
+    runtime.tabs.defaultAppliedForProject = PRJ_1;
+    await runtime.selectWorkspace(destination);
+    expect(runtime.activeWorkspaceId).toBe(destination);
+    expect(runtime.activeProjectId).toBeNull();
+    expect(runtime.tabs.viewTabsError).toBe("");
+    expect(runtime.tabs.viewTabsLoading).toBe(false);
+    expect(runtime.tabs.defaultAppliedForProject).toBeNull();
+    expect(clear).not.toHaveBeenCalled();
+  });
+});
