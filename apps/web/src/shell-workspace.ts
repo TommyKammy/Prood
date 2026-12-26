@@ -24,10 +24,10 @@ import type { SearchPaletteController } from "./search-dialog.js";
 import type { ShellView } from "./shell-views.js";
 import type { ProodShellElement } from "./shell.js";
 import { SidebarOrders } from "./sidebar-order.js";
-import { createWorkspaceScope } from "./workspace/workspace-scope.js";
+import { createSessionController } from "./workspace/session-controller.js";
+import { createWorkspaceScope, type ScopeContext } from "./workspace/workspace-scope.js";
 import type { TaskPaneController } from "./task-pane.js";
 import {
-  type AuthoritySnapshot,
   WorkspaceGenerationGuard,
 } from "./workspace/generation-guard.js";
 import { applyWorkspaceRoute, handleWorkspacePop, syncWorkspaceUrl, type RouteContext } from "./workspace/route-controller.js";
@@ -46,7 +46,6 @@ import {
   isScheduleView,
   isTaskPaneView,
   isWorkbenchView,
-  parseRouteState,
 } from "./workspace/routing.js";
 import {
   type ColumnSave,
@@ -914,6 +913,7 @@ export class ShellWorkspaceRuntime {
   }
 
   detach(): void {
+    this.guard.bumpOp("applySession");
     this.statusEditor?.close();
     this.completionFeedback.reset();
     this.paneHost.clearCommentDrafts();
@@ -949,84 +949,12 @@ export class ShellWorkspaceRuntime {
     this.prefs.syncLocaleToggles();
   }
 
-  async applySession(profile: MeResponse): Promise<void> {
-    this.routeExplicitView = parseRouteState().explicitView;
-    await this.host.ensureViewMessages();
-    await this.prefs.applySessionPreferences(profile.preferences);
-
-    const userChanged =
-      this.activeUserId !== null && this.activeUserId !== profile.user.id;
-    if (userChanged) {
-      this.paneHost.clearSessionDrafts();
-      this.scope.resetWorkspaceState();
-      this.projectViews.resetViewSingletons();
-    }
-    this.activeUserId = profile.user.id;
-
-    const memberships = profile.memberships ?? [];
-    if (memberships.length > 0 && !this.isSpecialRoute()) {
-      const initial = parseRouteState();
-      this.routeExplicitView = initial.explicitView;
-      const validWs = memberships.find(
-        (membership) => membership.workspaceId === initial.workspaceId,
-      );
-      if (
-        !this.activeWorkspaceId ||
-        !memberships.some(
-          (membership) => membership.workspaceId === this.activeWorkspaceId,
-        )
-      ) {
-        if (this.activeWorkspaceId) this.scope.resetWorkspaceState();
-        this.activeWorkspaceId = validWs
-          ? validWs.workspaceId
-          : memberships[0]!.workspaceId;
-        if (initial.projectId) this.activeProjectId = initial.projectId;
-        this.activeView = initial.view;
-        this.workbenchHost.personalViews.enter(
-          profile.user.id,
-          this.activeWorkspaceId,
-          new URLSearchParams(window.location.search),
-        );
-        this.tabs.activeCustomViewTabId = initial.customViewTabId;
-        this.taskFilters = initial.filters;
-        this.activeTaskId = initial.taskId;
-        if (initial.view === "messages") {
-          this.projectViews.setPendingMessageId(initial.messageId);
-        }
-      }
-      this.tabs.allowDefaultViewTab =
-        !initial.explicitView && initial.customViewTabId === null;
-      this.tabs.defaultAppliedForProject = null;
-      this.syncAuthorityState();
-      this.render();
-      await this.loadWorkspaceData(this.activeWorkspaceId);
-      return;
-    }
-
-    if (this.activeWorkspaceId) {
-      this.scope.resetWorkspaceState();
-    }
-    this.render();
+  applySession(profile: MeResponse): Promise<void> {
+    return this.controllers.session.applySession(profile);
   }
 
   resetSession(options: { clearPreferences: boolean }): void {
-    this.paneHost.clearSessionDrafts();
-    this.historyNote = undefined;
-    this.navigation.reset();
-    this.scope.cancelPendingWorkspaceMutations();
-    this.realtimeBridge.close();
-    this.guard.invalidateSession();
-    this.activeUserId = null;
-    this.activeWorkspaceId = null;
-    this.activeView = "list";
-    this.projectViews.resetViewSingletons();
-    this.scope.clearWorkspaceScopedData();
-    this.projectViews.destroy();
-    this.utilityHost.destroyAll();
-    this.tabs.resetSession();
-    this.workbenchHost.resetSession();
-    this.prefs.reset(options);
-    this.render();
+    this.controllers.session.resetSession(options);
   }
 
   private toggleSidebar(): void {
@@ -1482,53 +1410,17 @@ export class ShellWorkspaceRuntime {
     this.data.clearProjectDataFields();
   }
 
-  private buildAuthoritySnapshot(): AuthoritySnapshot | null {
-    const profile = this.host.sessionProfile;
-    if (this.host.authState !== "authenticated" || !profile) {
-      return null;
-    }
-    const workspaceId = this.activeWorkspaceId ?? "";
-    const workspaceRole =
-      profile.memberships.find((m) => m.workspaceId === workspaceId)?.role ?? "";
-    const projectId = this.activeProjectId ?? "";
-    const projectRole =
-      this.data.projects.find((p) => p.id === projectId)?.myRole ?? "";
-    return {
-      userId: profile.user.id,
-      workspaceId,
-      workspaceRole,
-      projectId,
-      projectRole,
-    };
-  }
-
   private syncAuthorityState(): boolean {
-    if (!this.guard.syncAuthority(this.buildAuthoritySnapshot())) {
-      return false;
-    }
-    this.statusEditor?.close();
-    this.guard.bumpOp("projectData");
-    this.tabs.clearPendingLayoutSaveState();
-    this.projectViews.resetViewSingletons();
-    this.projectHeader.reset();
-    this.lifecycle.clearDraftsOnAuthorityChange();
-    this.templates.clearDraftsOnAuthorityChange();
-    this.tabs.clearDraftsOnAuthorityChange();
-    this.clearFeedback();
-    this.liveNotice = "";
-    this.utilityHost.resetDialogs();
-    this.chrome.closeShortcutsDialog();
-    this.paneHost.dispose();
-    return true;
+    return this.controllers.session.syncAuthorityState();
   }
 
   private cancelPendingProjectMutations(): void {
     this.scope.cancelPendingProjectMutations();
   }
 
-  private createScope() {
+  private createControllers() {
     const shell = this;
-    return createWorkspaceScope({
+    const context: ScopeContext = {
       host: this.host,
       guard: this.guard,
       tabs: this.tabs,
@@ -1555,6 +1447,7 @@ export class ShellWorkspaceRuntime {
       get routeExplicitView() { return shell.routeExplicitView; },
       set routeExplicitView(value) { shell.routeExplicitView = value; },
       get activeUserId() { return shell.activeUserId; },
+      set activeUserId(value) { shell.activeUserId = value; },
       get liveNotice() { return shell.liveNotice; },
       set liveNotice(value) { shell.liveNotice = value; },
       get highlightedTaskId() { return shell.highlightedTaskId; },
@@ -1568,12 +1461,27 @@ export class ShellWorkspaceRuntime {
       loadProjectData: id => this.loadProjectData(id),
       loadWorkspaceData: id => this.loadWorkspaceData(id),
       syncUrlState: push => this.syncUrlState(push),
+    };
+    const scope = createWorkspaceScope(context);
+    const session = createSessionController(context, {
+      scope,
+      prefs: this.prefs,
+      isSpecialRoute: () => this.isSpecialRoute(),
+      resetHistory: () => {
+        this.historyNote = undefined;
+        this.navigation.reset();
+      },
     });
+    return { scope, session };
   }
 
-  private scopeController?: ReturnType<typeof createWorkspaceScope>;
+  private workspaceControllers?: ReturnType<ShellWorkspaceRuntime["createControllers"]>;
+  private get controllers() {
+    return this.workspaceControllers ??= this.createControllers();
+  }
+
   private get scope() {
-    return this.scopeController ??= this.createScope();
+    return this.controllers.scope;
   }
 
   private selectWorkspace(workspaceId: WorkspaceId) {

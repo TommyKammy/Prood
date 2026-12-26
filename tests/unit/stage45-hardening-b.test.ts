@@ -1415,3 +1415,86 @@ describe("Workspace switching", () => {
     expect(clear).not.toHaveBeenCalled();
   });
 });
+
+describe("Workspace session transitions", () => {
+  function setupSession() {
+    const { doc } = setupDom();
+    const runtime = makeRuntimeStub(doc, makeI18n());
+    const state = runtime as unknown as {
+      activeUserId: UserId | null;
+      host: ProodShellElement;
+      prefs: { applySessionPreferences(): Promise<void> };
+    };
+    vi.spyOn(runtime, "render").mockImplementation(() => {});
+    const preferences = vi.spyOn(state.prefs, "applySessionPreferences").mockResolvedValue(undefined);
+    const profile = (id: UserId): MeResponse => ({
+      contractVersion: CONTRACT_VERSION,
+      user: { id, email: "user@example.com", displayName: "User" },
+      memberships: [],
+    });
+    return { runtime, state, preferences, profile };
+  }
+
+  it("keeps drafts on an unchanged role and clears them once after a project demotion", () => {
+    const { runtime, state, profile } = setupSession();
+    const internals = runtime as unknown as {
+      activeProjectId: ProjectId;
+      projects: ProjectDto[];
+      tabs: { clearDraftsOnAuthorityChange(): void };
+      paneHost: { dispose(): void };
+      syncAuthorityState(): boolean;
+    };
+    state.host.sessionProfile = profile(USR_1);
+    internals.activeProjectId = PRJ_1;
+    internals.projects = [makeProject("member")];
+    const clear = vi.spyOn(internals.tabs, "clearDraftsOnAuthorityChange");
+    const dispose = vi.spyOn(internals.paneHost, "dispose");
+    expect(internals.syncAuthorityState()).toBe(false);
+    expect(internals.syncAuthorityState()).toBe(false);
+    expect(clear).not.toHaveBeenCalled();
+    expect(dispose).not.toHaveBeenCalled();
+    internals.projects = [makeProject("viewer")];
+    expect(internals.syncAuthorityState()).toBe(true);
+    expect(internals.syncAuthorityState()).toBe(false);
+    expect(clear).toHaveBeenCalledOnce();
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it("clears pending history decisions when a different user takes over", async () => {
+    const { runtime, profile } = setupSession();
+    const { navigation } = runtime as unknown as { navigation: { reset(): void } };
+    const reset = vi.spyOn(navigation, "reset");
+    await runtime.applySession(profile(USR_1));
+    await runtime.applySession(profile(USR_1));
+    expect(reset).not.toHaveBeenCalled();
+    await runtime.applySession(profile(USR_2));
+    expect(reset).toHaveBeenCalledOnce();
+  });
+
+  it("ignores messages loaded after a session reset before applying preferences", async () => {
+    const { runtime, state, preferences, profile } = setupSession();
+    let release!: () => void;
+    const waiting = new Promise<void>(done => { release = done; });
+    vi.spyOn(state.host, "ensureViewMessages").mockReturnValueOnce(waiting);
+    const pending = runtime.applySession(profile(USR_1));
+    runtime.resetSession({ clearPreferences: false });
+    release();
+    await pending;
+    expect(preferences).not.toHaveBeenCalled();
+    expect(state.activeUserId).toBeNull();
+  });
+
+  it("keeps the newer user when earlier preference loading finishes last", async () => {
+    const { runtime, state, preferences, profile } = setupSession();
+    let release!: () => void;
+    const waiting = new Promise<void>(done => { release = done; });
+    preferences.mockReturnValueOnce(waiting);
+    const pending = runtime.applySession(profile(USR_1));
+    await Promise.resolve();
+    expect(preferences).toHaveBeenCalledOnce();
+    await runtime.applySession(profile(USR_2));
+    release();
+    await pending;
+    expect(state.activeUserId).toBe(USR_2);
+  });
+});
