@@ -7,15 +7,13 @@ import { renderProfileOooSection } from "./profile-ooo-section.js";
 import type { SettingsPanelOptions } from "./settings/options.js";
 import { renderTemplateSettings } from "./settings/templates.js";
 import { renderProjectSettings } from "./settings/project.js";
-import { settingsRow } from "./settings/row.js";
+import { renderLanguageSettings } from "./settings/language.js";
+import { renderWorkspaceSettings } from "./settings/workspace.js";
 
 export type { SettingsPanelOptions } from "./settings/options.js";
 
 export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
   const { t } = opts.i18n;
-  const isWsAdmin = opts.workspaceRole === "admin";
-  const canEditWs =
-    isWsAdmin && opts.workspaceSettings !== null && !opts.savingWorkspace;
   const adminSection = opts.workspaceId
     ? renderAdminSettingsSection({
         userId: opts.userId,
@@ -53,108 +51,8 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
     onRefreshSession: opts.onRefreshSession,
   });
 
-  const currentLocale = opts.i18n.getLocale();
-  const isJa = currentLocale.toLowerCase().startsWith("ja");
-  const languageSection = opts.onSelectLocale
-    ? settingsRow(
-        t("settings.languageTitle"),
-        t("settings.languageHelp"),
-        el(
-          "div",
-          {
-            cls: "prood-settings-locale-group",
-            attrs: {
-              role: "group",
-              "aria-label": t("settings.languageTitle"),
-            },
-          },
-          ...([
-            ["en", t("settings.languageEn")],
-            ["ja", t("settings.languageJa")],
-          ] as const).map(([code, label]) => {
-            const isActive = code === "ja" ? isJa : !isJa;
-            return el("button", {
-              type: "button",
-              cls: isActive
-                ? "prood-settings-locale-btn is-active"
-                : "prood-settings-locale-btn",
-              attrs: {
-                "data-locale-option": code,
-                "aria-pressed": String(isActive),
-                ...(!isActive
-                  ? {
-                      "data-locale-toggle": true,
-                      "data-locale-state": currentLocale,
-                      "aria-label": t(
-                        code === "ja"
-                          ? "locale.switchToJapanese"
-                          : "locale.switchToEnglish",
-                      ),
-                    }
-                  : {}),
-              },
-              text: label,
-              on: { click: () => opts.onSelectLocale?.(code) },
-            });
-          }),
-        ),
-      )
-    : null;
-
-  const wsToggle = el("input", {
-    type: "checkbox",
-    checked:
-      opts.workspaceDevDraft ??
-      opts.workspaceSettings?.devProjectsEnabled ??
-      false,
-    disabled: !canEditWs,
-    attrs: { "data-ws-dev-toggle": true },
-    on: {
-      change: () => opts.onWorkspaceDevDraftChange(wsToggle.checked),
-    },
-  });
-
-  const wsSection = el(
-    "section",
-    { cls: "prood-panel" },
-    el("h2", { cls: "prood-view-subtitle", text: t("settings.workspaceTitle") }),
-    el(
-      "form",
-      {
-        cls: "prood-settings-form",
-        attrs: { "data-workspace-settings-form": true },
-        on: {
-          submit: (e) => {
-            e.preventDefault();
-            if (canEditWs) opts.onSaveWorkspaceSettings(wsToggle.checked);
-          },
-        },
-      },
-      el(
-        "label",
-        { cls: "prood-checkbox-row" },
-        wsToggle,
-        el("span", { text: t("settings.devFeatureLabel") }),
-      ),
-      el("p", { cls: "prood-count", text: t("settings.devFeatureHelp") }),
-      el("button", {
-        type: "submit",
-        cls: "prood-btn-primary",
-        disabled: !canEditWs,
-        attrs: { "data-ws-dev-save": true },
-        text: opts.savingWorkspace ? t("settings.saving") : t("action.save"),
-      }),
-    ),
-    !isWsAdmin
-      ? el("p", {
-          cls: "prood-notice",
-          attrs: { "data-ws-admin-notice": true },
-          text: t("settings.adminOnlyNotice"),
-        })
-      : null,
-    alertBanner("", opts.workspaceNotice),
-  );
-
+  const languageSection = renderLanguageSettings(opts);
+  const wsSection = renderWorkspaceSettings(opts);
   const templatesSection = renderTemplateSettings(opts);
   const { general, actions, lifecycle, projSection, createCustomFields } = renderProjectSettings(opts);
 
