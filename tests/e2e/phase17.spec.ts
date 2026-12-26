@@ -150,8 +150,23 @@ test("quarterly outlook, scheduled changes, measured outcomes and selective meet
     await page.click("[data-outlook-apply]");
     await expect(page.locator("[data-outlook-row=approved]")).toContainText("Funded outside");
     await expect(page.locator("[data-outlook-total]")).not.toContainText("3,000,000");
+    // Reproduce a rollup redraw between clicking Weekly digest and loading its editor.
+    let releaseRollup!: () => void;
+    const holdRollup = new Promise<void>(resolve => { releaseRollup = resolve; });
+    await page.route("**/portfolios/" + portfolio.id + "/rollup*", async route => {
+      await holdRollup;
+      await route.continue();
+    }, { times: 1 });
     await page.keyboard.press("Escape");
-    await page.click("[data-pf-weekly]");
+    const weekly = page.locator("[data-pf-weekly]");
+    const originalButton = await weekly.elementHandle();
+    await page.route("**/portfolio-editors-*.js", async route => {
+      releaseRollup();
+      await originalButton.waitForElementState("hidden", { timeout: 10000 });
+      await route.continue();
+    });
+    await weekly.click();
+    await expect(page.locator("[data-pf-note=changes]")).toBeVisible();
     await page.fill("[data-pf-note=changes]","Private only");
     await page.click("[data-pf-briefings]");
     await page.check("[data-brief-source="+project.id+"]");

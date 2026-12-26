@@ -53,6 +53,7 @@ export class PortfolioNavigation {
   surface?: Pick<PortfolioSurface<PortfolioPage>,"host"|"canLeave">;
   private updateOutlookChoices?: (list:PortfolioDto[])=>void;
   private lifetime?: AbortController;
+  private digestRequest = 0;
   readonly summary = new PortfolioSummary();
 
   readonly item = new PortfolioItem(()=>this.host.i18n,push=>this.host.onRouteChange?.(push),row=>{
@@ -66,6 +67,7 @@ export class PortfolioNavigation {
   });
 
   unmountPage() {
+    this.digestRequest++;
     this.events.onUnmount();
     this.item.reset();
     this.lifetime?.abort();
@@ -142,13 +144,24 @@ export class PortfolioNavigation {
     }
     tab(t("portfolios.tab.workload"),undefined,true);
     if (available && this.host.personal) nav.append(el("button",{cls:"prood-portfolios-tab",text:t("pf.digest"),
-      attrs:{"data-pf-weekly":true},on:{click:()=>void import("../portfolio-editors.js").then(m=>{
-        // The tab strip can outlive a portfolio rename.
-        const current = this.events.portfolios().find(p=>p.id===selected.id);
-        if (current && !current.archivedAt && this.host.canRender() && nav.isConnected && !isViewerRole(this.host.context.workspaceRole))
-          m.digest(current,this.host.i18n,this.host.personal!,this.host.context.userId);
-      })}}));
+      attrs:{"data-pf-weekly":true},on:{click:()=>void this.openDigest(selected.id)}}));
     return nav;
+  }
+
+  private async openDigest(id: PortfolioId) {
+    const request = ++this.digestRequest;
+    const { workspaceId, userId } = this.host.context;
+    const tab = this.activeTab;
+    const { digest } = await import("../portfolio-editors.js");
+    // A rollup refresh replaces the tab strip without changing the user's destination.
+    const { context, personal, element } = this.host;
+    const selectedId = this.activeTab === "workload" && this.workloadPortfolioFilter
+      ? this.workloadPortfolioFilter : this.selectedPortfolioId;
+    if (request !== this.digestRequest || !this.host.canRender() || !element.isConnected ||
+        tab !== this.activeTab || id !== selectedId || !personal ||
+        context.workspaceId !== workspaceId || context.userId !== userId || isViewerRole(context.workspaceRole)) return;
+    const current = this.events.portfolios().find(p => p.id === id);
+    if (current && !current.archivedAt) await digest(current, this.host.i18n, personal, userId);
   }
 
   pageContent(selected:PortfolioDto,route:PortfolioPage) {
