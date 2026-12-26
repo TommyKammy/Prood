@@ -356,3 +356,113 @@ describe("Search field loading", () => {
     palette.destroy();
   });
 });
+
+describe("Search pagination and request lifetime", () => {
+  const first = item({ id: "tsk_first", entityType: "task", matchField: "title_match" });
+  const second = item({ id: "tsk_second", entityType: "task", matchField: "title_match" });
+  function setupSearch() {
+    setWebGlobals(new Window({ url: "http://localhost/" }));
+    const context = { workspaceId, activeProjectId: projectId, projects: [], userId: "a", i18n: fakeI18n() };
+    const palette = new SearchPaletteController({ getContext: () => context, onSelectItem: vi.fn() });
+    document.body.append(palette.element);
+    palette.open();
+    const input = palette.element.querySelector<HTMLInputElement>("[data-search-input]")!;
+    input.value = "alpha";
+    const more = palette.element.querySelector<HTMLButtonElement>("[data-search-more]")!;
+    const ids = () => Array.from(palette.element.querySelectorAll<HTMLElement>("[data-search-result-id]"),
+      node => node.dataset.searchResultId);
+    return { palette, context, input, more, ids };
+  }
+
+  it("keeps prior results after a temporary failure and retries the same page without duplicates", async () => {
+    const { palette, more, ids } = setupSearch();
+    apiMocks.searchWorkspace
+      .mockResolvedValueOnce({ ok: true, data: { items: [first], nextOffset: 20 } })
+      .mockResolvedValueOnce({ ok: false, status: 503, messageKey: "error.generic" })
+      .mockResolvedValueOnce({ ok: true, data: { items: [first, second, second] } });
+    await palette.executeSearch();
+    more.click();
+    await Promise.resolve();
+    expect(ids()).toEqual([first.id]);
+    expect(more.hidden).toBe(false);
+    more.click();
+    await Promise.resolve();
+    expect(ids()).toEqual([first.id, second.id]);
+    expect(more.hidden).toBe(true);
+    expect(apiMocks.searchWorkspace.mock.calls.map(([, request]) => request.offset)).toEqual([0, 20, 20]);
+    palette.destroy();
+  });
+
+  it("ignores an older page after a newer query completes", async () => {
+    const { palette, input, more, ids } = setupSearch();
+    let release!: () => void;
+    const delayed = new Promise(resolve => {
+      release = () => resolve({ ok: true, data: { items: [first], nextOffset: 120 } });
+    });
+    apiMocks.searchWorkspace
+      .mockResolvedValueOnce({ ok: true, data: { items: [first], nextOffset: 20 } })
+      .mockReturnValueOnce(delayed)
+      .mockResolvedValueOnce({ ok: true, data: { items: [second] } });
+    await palette.executeSearch();
+    more.click();
+    input.value = "beta";
+    await palette.executeSearch();
+    release();
+    await delayed;
+    expect(ids()).toEqual([second.id]);
+    expect(more.hidden).toBe(true);
+    palette.destroy();
+  });
+
+  it("cancels a pending legacy task search on close", async () => {
+    const { palette, ids } = setupSearch();
+    let release!: () => void;
+    apiMocks.searchWorkspace.mockResolvedValueOnce({ ok: false, status: 405, messageKey: "error.generic" });
+    apiMocks.searchTasks.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve({ ok: true, data: { items: [
+        { task: { id: first.id, title: first.title }, matchKind: "title_match" },
+      ] } });
+    }));
+    const pending = palette.executeSearch();
+    await Promise.resolve();
+    expect(apiMocks.searchTasks).toHaveBeenCalledOnce();
+    palette.close();
+    release();
+    await pending;
+    expect(ids()).toEqual([]);
+    palette.destroy();
+  });
+
+  it("does not send a debounced query under a new identity", async () => {
+    const { palette, context, input } = setupSearch();
+    vi.useFakeTimers();
+    input.dispatchEvent(new Event("input"));
+    context.userId = "b";
+    await vi.advanceTimersByTimeAsync(200);
+    expect(apiMocks.searchWorkspace).not.toHaveBeenCalled();
+    palette.destroy();
+  });
+
+  it("clears the previous page when access is denied", async () => {
+    const { palette, more, ids } = setupSearch();
+    apiMocks.searchWorkspace
+      .mockResolvedValueOnce({ ok: true, data: { items: [first], nextOffset: 20 } })
+      .mockResolvedValueOnce({ ok: false, status: 403, messageKey: "error.generic" });
+    await palette.executeSearch();
+    more.click();
+    await Promise.resolve();
+    expect(ids()).toEqual([]);
+    expect(more.hidden).toBe(true);
+    palette.destroy();
+  });
+
+  it("ignores a pending response for a previous user of the same workspace", async () => {
+    const { palette, context, ids } = setupSearch();
+    apiMocks.searchWorkspace.mockResolvedValueOnce({ ok: true, data: { items: [first] } });
+    const pending = palette.executeSearch();
+    context.userId = "b";
+    await pending;
+    expect(ids()).toEqual([]);
+    palette.destroy();
+  });
+});

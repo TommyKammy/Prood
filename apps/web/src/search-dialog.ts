@@ -1,17 +1,14 @@
 import type { SearchContext } from "./search-context.js";
 import { SearchDetails, type SearchEntityFilter } from "./search-details.js";
 import type {
-  TaskSearchItemDto,
-  WorkspaceSearchEntityType,
   WorkspaceSearchItemDto,
-  WorkspaceSearchMatchField,
 } from "@prood/contracts";
 
-import { searchTasks, searchWorkspace } from "./api.js";
+import { SearchExecution } from "./search-execution.js";
 import { createCopyControl } from "./clipboard.js";
 import { el } from "./dom.js";
 import { isImeComposing } from "./ime.js";
-import { translateApiError, type MessageKey } from "./i18n/messages.js";
+import type { MessageKey } from "./i18n/messages.js";
 import { SearchAiAssist } from "./search-ai-assist.js";
 
 export interface SearchPaletteCallbacks {
@@ -19,29 +16,7 @@ export interface SearchPaletteCallbacks {
   onSelectItem: (item: WorkspaceSearchItemDto) => void;
 }
 
-const MATCH_FIELD_RANK: Record<WorkspaceSearchMatchField, number> = {
-  exact_id: 0,
-  exact_key: 1,
-  title_exact: 2,
-  title_prefix: 3,
-  title_match: 4,
-  body_match: 5,
-};
-
-/**
- * Sorts search matches so exact ID / exact issue-key hits always appear first
- * while preserving the server's secondary ordering within each tier.
- */
-export function sortSearchItems(
-  items: readonly WorkspaceSearchItemDto[],
-): WorkspaceSearchItemDto[] {
-  return [...items].sort((a, b) => {
-    const rankDiff =
-      (MATCH_FIELD_RANK[a.matchField] ?? 99) -
-      (MATCH_FIELD_RANK[b.matchField] ?? 99);
-    return rankDiff;
-  });
-}
+export { sortSearchItems } from "./search-execution.js";
 
 /**
  * Native modal cross-entity search palette triggered via button click or
@@ -61,13 +36,11 @@ export class SearchPaletteController {
   private resultsList: HTMLUListElement;
   private items: WorkspaceSearchItemDto[] = [];
   private activeIndex = -1;
-  private searchSeq = 0;
-  private debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly search: SearchExecution;
   private callbacks: SearchPaletteCallbacks;
 
   private readonly details: SearchDetails;
   private more = el("button", { cls: "prood-btn-secondary", attrs: { "data-search-more": true, hidden: true } });
-  private nextOffset?: number;
   private restoreOpener?: () => void;
   private readonly ai: SearchAiAssist;
 
@@ -142,7 +115,23 @@ export class SearchPaletteController {
       executeSearch: () => void this.executeSearch(),
       showError: message => { this.statusEl.textContent = message; },
     });
-    this.more.onclick = () => void this.executeSearch(this.nextOffset);
+    this.search = new SearchExecution({
+      getContext: () => this.callbacks.getContext(),
+      getQuery: () => this.searchInput.value.trim(),
+      details: this.details,
+      setStatus: (text, moreLabel) => {
+        this.statusEl.textContent = text;
+        this.more.hidden = !moreLabel;
+        if (moreLabel) this.more.textContent = moreLabel;
+      },
+      showResults: (items, activeIndex, appended) => {
+        this.items = items;
+        this.activeIndex = activeIndex;
+        if (appended) this.searchInput.focus();
+        this.renderResults();
+      },
+    });
+    this.more.onclick = () => void this.search.loadMore();
     this.scopeLabel = el("span");
 
     this.filterBar = el("div", {
@@ -204,8 +193,7 @@ export class SearchPaletteController {
             dialog.returnValue = "";
             if (dialog.open) return;
             this.restoreFocusAfterClose();
-            this.clearDebounce();
-            this.searchSeq += 1;
+            this.search.cancel();
             this.ai.reset();
           },
         },
@@ -268,13 +256,6 @@ export class SearchPaletteController {
     this.syncLabels();
   }
 
-  private clearDebounce(): void {
-    if (this.debounceTimer !== null) {
-      clearTimeout(this.debounceTimer);
-      this.debounceTimer = null;
-    }
-  }
-
   syncLabels(): void {
     const { i18n } = this.callbacks.getContext();
     const { t } = i18n;
@@ -317,24 +298,11 @@ export class SearchPaletteController {
         .find(node => node.textContent === savedName);
       if (button) { button.click(); return; }
     }
-    if (this.searchInput.value.trim()) {
-      this.items = [];
-      this.activeIndex = -1;
-      this.renderResults();
-      void this.executeSearch();
-    } else {
-      this.searchSeq += 1;
-      this.items = [];
-      this.activeIndex = -1;
-      this.statusEl.textContent =
-        this.callbacks.getContext().i18n.t("search.emptyPrompt");
-      this.renderResults();
-    }
+    void this.executeSearch();
   }
 
   close(): void {
-    this.clearDebounce();
-    this.searchSeq += 1;
+    this.search.cancel();
     this.ai.reset();
     if (typeof this.element.close === "function") {
       this.element.close();
@@ -346,8 +314,7 @@ export class SearchPaletteController {
 
   reset(): void {
     this.restoreOpener = undefined;
-    this.clearDebounce();
-    this.searchSeq += 1;
+    this.search.cancel();
     this.details.reset();
     this.searchInput.value = "";
     this.items = [];
@@ -367,128 +334,12 @@ export class SearchPaletteController {
   }
 
   private scheduleSearch(): void {
-    this.more.hidden = true;
-    this.clearDebounce();
-    this.searchSeq += 1;
-    this.items = [];
-    this.activeIndex = -1;
-    this.renderResults();
     this.ai.reset();
-    if (!this.searchInput.value.trim()) {
-      void this.executeSearch();
-      return;
-    }
-    this.statusEl.textContent = this.callbacks.getContext().i18n.t("search.loading");
-    this.debounceTimer = setTimeout(() => {
-      void this.executeSearch();
-    }, 150);
+    this.search.schedule();
   }
 
-  private fallbackMatchField(item: TaskSearchItemDto): WorkspaceSearchMatchField {
-    if (item.matchKind === "exact_id") return "exact_id";
-    if (item.matchKind === "exact_key") return "exact_key";
-    return "title_match";
-  }
-
-  private toCrossItem(item: TaskSearchItemDto): WorkspaceSearchItemDto {
-    return {
-      entityType: "task",
-      id: item.task.id,
-      projectId: item.task.effectiveProjectId,
-      title: item.task.title,
-      snippet: item.task.description,
-      matchField: this.fallbackMatchField(item),
-      issueKey: item.task.issueKey ?? null,
-      updatedAt: item.task.updatedAt,
-    };
-  }
-
-  async executeSearch(offset = 0): Promise<void> {
-    this.clearDebounce();
-    const seq = ++this.searchSeq;
-    const { workspaceId, i18n } = this.callbacks.getContext();
-    const { t } = i18n;
-    const query = this.searchInput.value.trim();
-    this.more.hidden = true;
-    if (!offset) {
-      this.items = [];
-      this.activeIndex = -1;
-      this.renderResults();
-    }
-    if (!workspaceId || (!query && !this.details.hasActiveFilter)) {
-      this.statusEl.textContent = t("search.emptyPrompt");
-      return;
-    }
-    this.statusEl.textContent = t("search.loading");
-    const types: WorkspaceSearchEntityType[] = this.details.filter === "all" ? ["task", "note", "project"] : [this.details.filter];
-    const scoped = this.details.scopeCheckbox.checked;
-    const projectId = this.details.projectId ?? undefined;
-    const res = await searchWorkspace(workspaceId, {
-      query, types, projectId,
-      limit: offset ? 100 : 20, offset,
-      ...this.details.taskFilters(),
-    });
-    const latestCtx = this.callbacks.getContext();
-    if (
-      seq !== this.searchSeq ||
-      latestCtx.workspaceId !== workspaceId ||
-      (scoped && latestCtx.activeProjectId !== projectId)
-    ) {
-      return;
-    }
-    if (res.ok) {
-      const seen = new Set(this.items.map(item => item.id));
-      const start = this.items.length;
-      this.items.push(...sortSearchItems(res.data.items).filter(item => !seen.has(item.id)));
-      this.nextOffset = res.data.nextOffset;
-      this.more.hidden = this.nextOffset === undefined;
-      this.more.textContent = t(offset ? "search.next" : "search.more");
-      this.activeIndex = Math.min(start, this.items.length - 1);
-      if (offset) this.searchInput.focus();
-      this.statusEl.textContent =
-        this.items.length === 0 ? t("search.noResults") : "";
-      this.renderResults();
-      return;
-    }
-
-    // Compatibility fallback for older servers (and legacy shell mocks) that
-    // only expose `/tasks/search`. Real deployments always hit the cross-search
-    // endpoint above.
-    if (
-      (res.status === 0 || res.status === 404 || res.status === 405) &&
-      this.details.filter !== "note" && this.details.filter !== "project" && !this.details.taskOnly && !offset && !projectId
-    ) {
-      const legacy = await searchTasks(workspaceId, {
-        query,
-        ...(projectId ? { projectId } : {}),
-        limit: 20,
-      });
-      const latestLegacyCtx = this.callbacks.getContext();
-      if (
-        seq !== this.searchSeq ||
-        latestLegacyCtx.workspaceId !== workspaceId ||
-        (projectId !== undefined &&
-          latestLegacyCtx.activeProjectId !== projectId)
-      ) {
-        return;
-      }
-      if (legacy.ok) {
-        this.items = sortSearchItems(
-          legacy.data.items.map((item) => this.toCrossItem(item)),
-        );
-        this.activeIndex = this.items.length > 0 ? 0 : -1;
-        this.statusEl.textContent =
-          this.items.length === 0 ? t("search.noResults") : "";
-        this.renderResults();
-        return;
-      }
-    }
-
-    this.items = [];
-    this.activeIndex = -1;
-    this.statusEl.textContent = res.status === 404 && projectId
-      ? t("search.unavailable") : translateApiError(i18n, res.messageKey);
-    this.renderResults();
+  executeSearch(offset = 0): Promise<void> {
+    return this.search.execute(offset);
   }
 
   private selectItem(item: WorkspaceSearchItemDto): void {
