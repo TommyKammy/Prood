@@ -1,5 +1,5 @@
 import { el } from "../dom.js";
-import type { I18nInstance, MessageKey } from "../i18n/messages.js";
+import type { I18nInstance } from "../i18n/messages.js";
 import type { WorkspaceGenerationGuard } from "./generation-guard.js";
 
 declare const __PROOD_VIEWS_CSS_PATH__: string;
@@ -23,10 +23,7 @@ export function ensureViewsStylesheet(): void {
   (document.head ?? document.documentElement)?.appendChild(link);
 }
 
-export function translateApiError(i18n: I18nInstance, messageKey: string): string {
-  const translated = i18n.t(messageKey as MessageKey);
-  return translated === messageKey ? i18n.t("error.generic") : translated;
-}
+export { translateApiError } from "../i18n/api-error.js";
 
 export function loadingEl(t: I18nInstance["t"]): HTMLElement {
   return el("p", { cls: "prood-count", text: t("auth.loading") });

@@ -2,7 +2,8 @@ import type { ProjectDto, WorkspaceSearchItemDto } from "@prood/contracts";
 import type { NoteId, ProjectId, TaskPublicId, WorkspaceId } from "@prood/domain";
 import { generateAiSearchAssist } from "./ai-api.js";
 import { el } from "./dom.js";
-import { translateApiError, type I18nInstance } from "./i18n/messages.js";
+import type { I18nInstance } from "./i18n/messages.js";
+import { translateApiError } from "./i18n/api-error.js";
 import { extractSuggestedSearchFilters, type SuggestedSearchFilterChip } from "./search-ai-filters.js";
 
 export type SuggestedSearchFilters = {
