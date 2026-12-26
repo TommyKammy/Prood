@@ -45,19 +45,33 @@ export class WorkspaceRealtimeBridge {
 
   // If the cursor arrives promptly, start the first snapshot after it. Slow
   // or unavailable streams must not block the UI. A late ready still reloads.
-  private waitForCursor(workspaceId: WorkspaceId): void {
+  private waitForCursor(workspaceId: WorkspaceId, viewsReady: Promise<unknown>): void {
     let release!: () => void;
     const promise = new Promise<void>((resolve) => { release = resolve; });
     const finish = () => {
-      clearTimeout(timer);
+      if (this.initialReady?.promise !== promise) return;
+      clearTimeout(deadline);
+      clearTimeout(grace);
       this.initialReady = null;
       release();
     };
-    const timer = setTimeout(finish, 80);
+    // Preserve the 80ms fallback for cached views. While code is still
+    // loading, let the cursor arrive first, but never wait indefinitely.
+    let viewsLoaded = false;
+    let graceExpired = false;
+    const grace = setTimeout(() => {
+      graceExpired = true;
+      if (viewsLoaded) finish();
+    }, 80);
+    const deadline = setTimeout(finish, 350);
+    void viewsReady.then(() => {
+      viewsLoaded = true;
+      if (graceExpired) finish();
+    }, finish);
     this.initialReady = { workspaceId, promise, finish };
   }
 
-  sync(wsId: WorkspaceId | null, userId?: string | null, beforeSnapshot = false): Promise<void> | undefined {
+  sync(wsId: WorkspaceId | null, userId?: string | null, viewsReady?: Promise<unknown>): Promise<void> | undefined {
     if (!wsId) {
       this.close();
       return;
@@ -65,7 +79,7 @@ export class WorkspaceRealtimeBridge {
     const nextKey = `${userId ?? ""}:${wsId}`;
     if (this.activeSessionKey !== nextKey) {
       if (this.activeSessionKey !== null) this.close();
-      if (beforeSnapshot && typeof EventSource === "function") this.waitForCursor(wsId);
+      if (viewsReady && typeof EventSource === "function") this.waitForCursor(wsId, viewsReady);
     }
     this.activeSessionKey = nextKey;
     if (this.realtime) {

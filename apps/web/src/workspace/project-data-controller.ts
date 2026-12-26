@@ -319,7 +319,7 @@ export class ProjectDataController {
   async loadWorkspaceData(
     workspaceId: WorkspaceId,
     silent = false,
-    syncRealtime: (beforeSnapshot?: boolean) => Promise<void> | undefined,
+    syncRealtime: (viewsReady: Promise<unknown>) => Promise<void> | undefined,
   ): Promise<void> {
     const d = this.deps;
     const token = d.guard.begin("workspaceData", "session");
@@ -332,7 +332,12 @@ export class ProjectDataController {
       this.workspaceLoadError = "";
       d.render();
     }
-    const ready = syncRealtime(true);
+    const viewsReady = Promise.all([
+      d.ensureTabUI(),
+      d.ensureViewMessages(),
+      d.ensureActiveView(),
+    ]);
+    const ready = syncRealtime(viewsReady);
     const snapshot = async () => {
       if (ready) {
         await ready;
@@ -352,9 +357,7 @@ export class ProjectDataController {
     };
     const [workspace] = await Promise.all([
       snapshot(),
-      d.ensureTabUI(),
-      d.ensureViewMessages(),
-      d.ensureActiveView(),
+      viewsReady,
     ]);
     if (!workspace) return;
     const { projRes, wsSettingsRes, aiSettingsRes, aiSeq } = workspace;

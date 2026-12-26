@@ -17,6 +17,11 @@ export function createSessionController(ctx: ScopeContext, deps: SessionDependen
     // A reset or a newer profile can supersede either asynchronous step.
     const token = ctx.guard.begin("applySession", "session");
     ctx.routeExplicitView = parseRouteState().explicitView;
+    // Warm the controller alongside translation loading. Only sync() may open
+    // the stream, once the current user and workspace have been selected.
+    if (profile.memberships?.length && !deps.isSpecialRoute() && typeof EventSource === "function") {
+      void import("../realtime.js").catch(() => undefined);
+    }
     await ctx.host.ensureViewMessages(profile.preferences?.locale ?? undefined);
     if (!ctx.guard.isCurrent(token)) return;
     await deps.prefs.applySessionPreferences(profile.preferences);
