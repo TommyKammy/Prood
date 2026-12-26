@@ -1,37 +1,39 @@
 {
   "repository": "https://github.com/TommyKammy/AccessKit.git",
-  "commit": "b301d2cc2463fc1e8830ed600848ec796adc789b",
-  "pr": 40,
-  "syncedAt": "2026-12-07",
+  "commit": "e323125ea96ce5357bcfbe2495f12d63d663023a",
+  "syncedAt": "2026-12-27",
   "license": "MIT",
   "packedWith": {
-    "node": "v22.23.0",
-    "pnpm": "10.34.9"
+    "node": "v26.13.0",
+    "pnpm": "12.23.0",
+    "npm": "11.20.0"
   },
   "packages": [
     {
       "name": "@accesskit/core",
-      "version": "0.0.0",
-      "tarball": "accesskit-core-0.0.0.tgz",
-      "bytes": 30344,
-      "sha256": "11f357256c2ce45310754ad49b10e35b52dc7b419e1a8c0b75c960e5f7d428ca"
+      "version": "0.1.0",
+      "tarball": "accesskit-core-0.1.0.tgz",
+      "bytes": 31138,
+      "sha256": "d632ed6772c2781971433625bc44d31e1e7fd77b27a2f4f831b40d67fce73c8a"
     },
     {
       "name": "@accesskit/provider-casl",
-      "version": "0.0.0",
-      "tarball": "accesskit-provider-casl-0.0.0.tgz",
-      "bytes": 3119,
-      "sha256": "fe1fc3e59b1759f74cb19c8712dabd02f36afee7f17045923f2cbdc09cb8e094"
+      "version": "0.1.0",
+      "tarball": "accesskit-provider-casl-0.1.0.tgz",
+      "bytes": 3785,
+      "sha256": "1618a8f4b6c6bf33c589af4aa848f55ded5f344d3831a946f75874958356c845"
     },
     {
       "name": "@accesskit/plan-kysely",
-      "version": "0.0.0",
-      "tarball": "accesskit-plan-kysely-0.0.0.tgz",
-      "bytes": 6819,
-      "sha256": "a21306802eed8fd42466b81c1332dfb512b1d61a6c73c9ee0f98b6f80f73413b"
+      "version": "0.1.0",
+      "tarball": "accesskit-plan-kysely-0.1.0.tgz",
+      "bytes": 21166,
+      "sha256": "fd9a383d4b7142a96981b0f0852cfebbf3720e41f96614f1469ee1d763931404"
     }
   ],
   "localPatches": [
-    "packaging: stripped devDependencies/private, replaced @accesskit/* workspace:* peerDependencies with 0.0.0, and relaxed engines.node to >=22.0.0 in packed tarballs (source code untouched)"
-  ]
+    "packaging: stripped devDependencies/private, replaced @accesskit/* workspace:* peerDependencies with 0.1.0, and relaxed engines.node to >=22.0.0 in packed tarballs (source code untouched)"
+  ],
+  "release": "https://github.com/TommyKammy/AccessKit/releases/tag/v0.1.0",
+  "sourceState": "Developer Preview v0.1.0 (source only). Built with pnpm install --frozen-lockfile --ignore-scripts and pnpm exec tsc -b packages/core packages/provider-casl packages/plan-kysely. Packed dist, normalized package.json and upstream LICENSE with npm pack --ignore-scripts."
 }

@@ -36,8 +36,8 @@
     "@draflow/host-conformance": "file:./packages/vendor/draflow-host-conformance-0.6.0.tgz",
     "@draflow/rules": "file:./packages/vendor/draflow-rules-0.1.0.tgz",
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "@nobita/core": "file:./packages/vendor/nobita-core-0.1.0.tgz",
-    "@nobita/element": "file:./packages/vendor/nobita-element-0.1.0.tgz",
+    "@nobita/core": "file:./packages/vendor/nobita-core-0.1.1.tgz",
+    "@nobita/element": "file:./packages/vendor/nobita-element-0.1.1.tgz",
     "@playwright/test": "^1.65.1",
     "@prood/application": "workspace:*",
     "@prood/contracts": "workspace:*",
@@ -71,12 +71,12 @@
   },
   "pnpm": {
     "overrides": {
-      "@accesskit/core": "file:./packages/vendor/accesskit-core-0.0.0.tgz",
-      "@accesskit/plan-kysely": "file:./packages/vendor/accesskit-plan-kysely-0.0.0.tgz",
-      "@accesskit/provider-casl": "file:./packages/vendor/accesskit-provider-casl-0.0.0.tgz",
+      "@accesskit/core": "file:./packages/vendor/accesskit-core-0.1.0.tgz",
+      "@accesskit/plan-kysely": "file:./packages/vendor/accesskit-plan-kysely-0.1.0.tgz",
+      "@accesskit/provider-casl": "file:./packages/vendor/accesskit-provider-casl-0.1.0.tgz",
       "@draflow/host-conformance": "file:./packages/vendor/draflow-host-conformance-0.6.0.tgz",
       "@draflow/rules": "file:./packages/vendor/draflow-rules-0.1.0.tgz",
-      "@nobita/core": "file:./packages/vendor/nobita-core-0.1.0.tgz",
+      "@nobita/core": "file:./packages/vendor/nobita-core-0.1.1.tgz",
       "@timelinekit/core": "file:./packages/vendor/timelinekit-core-0.5.1.tgz",
       "@draflow/core": "file:./packages/vendor/draflow-core-0.1.0.tgz",
       "@draflow/nodes": "file:./packages/vendor/draflow-nodes-0.1.0.tgz"

@@ -3,7 +3,7 @@
 - **Status**: Accepted
 - **Date**: 2026-12-07
 - **Stage / PR**: Stage 5B / PR 37 (`I3-02`)
-- **Upstream Pin**: `TommyKammy/AccessKit @ b301d2cc2463fc1e8830ed600848ec796adc789b` (PR #40, `MIT` license), vendored in [`packages/vendor/accesskit-UPSTREAM.json`](../packages/vendor/accesskit-UPSTREAM.json)
+- **Upstream Pin**: `TommyKammy/AccessKit @ e323125ea96ce5357bcfbe2495f12d63d663023a` (v0.1.0 Developer Preview, 2026-12-27, `MIT` license), vendored in [`packages/vendor/accesskit-UPSTREAM.json`](../packages/vendor/accesskit-UPSTREAM.json)
 
 ## 1. Context
 
