@@ -15,7 +15,8 @@ import {
   type TaskTemplateId,
 } from "@prood/domain";
 import { appendInlineAssigneeSelectOptions } from "./assignee-options.js";
-import { createCopyControl } from "./clipboard.js";
+import { renderTaskRow } from "./task-list/row.js";
+import { renderRowCells } from "./task-list/row-cells.js";
 import { alertBanner, el } from "./dom.js";
 import type { MessageKey } from "./i18n/messages.js";
 import { isImeComposing } from "./ime.js";
@@ -38,12 +39,10 @@ import { appendSectionQuickAdd, insertionKey } from "./task-list/section-quick-a
 import { appendAddSectionControl, bindSectionDrag, buildSectionHeaderRow } from "./task-list/sections.js";
 import {
   advanceMutationVersions,
-  approvalBadge,
   clearEditModes,
   getListState,
   isListStateCurrent,
   makeSvgIcon,
-  milestoneBadge,
   renderTaskProgressBar,
   resetTaskListState,
   scheduleFocus,
@@ -563,12 +562,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
 
   const tableColumns = columns.prefs.visible.slice(1);
   const visibleKeys = new Set(tableColumns.map(c => c.id));
-  const showKeyColumn = visibleKeys.has("issueKey");
   const showSectionColumn = visibleKeys.has("section");
-  const statusColumn = tableColumns.find(c => c.id === "status");
-  const showAssigneeColumn = visibleKeys.has("assignee");
-  const showStartColumn = visibleKeys.has("startOn");
-  const showDueColumn = visibleKeys.has("dueOn");
   const showProgressColumn = visibleKeys.has("progress");
 
   const statusById = new Map(stages.map(stage => [stage.id, stage]));
@@ -818,35 +812,8 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     scope: RowScope,
     depth = 0,
   ): HTMLElement {
-    const isChild = depth > 0;
     const subTasks = scope.siblings.get(task.id) ?? [];
-    const hasSubtasks = subTasks.length > 0;
     const isParentCollapsed = !isParentExpanded(task.id);
-
-    const keyCell = showKeyColumn
-      ? el(
-          "td",
-          { attrs: { "data-label": t("task.col.key"), "data-list-key-column": true } },
-          task.issueKey
-            ? el(
-                "div",
-                { cls: "prood-id-cell" },
-                el("code", {
-                  id: `key-${task.id}`,
-                  cls: "prood-key-badge",
-                  attrs: { "data-task-key": task.issueKey },
-                  text: task.issueKey,
-                }),
-                createCopyControl({
-                  targetId: `key-${task.id}`,
-                  buttonText: t("action.copyKey"),
-                  screenReaderSuffix: task.issueKey,
-                  copyKind: "key",
-                }),
-              )
-            : "—",
-        )
-      : null;
 
     const control = completion(task);
     const effectivelyCompleted = control.completed;
@@ -898,62 +865,6 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       rerenderContainer(`[data-inline-edit-${field}="${task.id}"]`);
     }
 
-    const subToggleBtn = hasSubtasks
-      ? el(
-          "button",
-          {
-            type: "button",
-            cls: "prood-icon-btn",
-            attrs: {
-              "data-subtask-toggle": task.id,
-              disabled: state.searchOpen,
-              "aria-expanded": String(!isParentCollapsed),
-              "aria-label": isParentCollapsed
-                ? t("list.expandSubtasks")
-                : t("list.collapseSubtasks"),
-            },
-            on: {
-              click: () => {
-                if (layout.subtasksExpanded) {
-                  if (state.collapsedParents.has(task.id)) {
-                    state.collapsedParents.delete(task.id);
-                  } else {
-                    state.collapsedParents.add(task.id);
-                  }
-                } else {
-                  if (state.expandedParents.has(task.id)) {
-                    state.expandedParents.delete(task.id);
-                  } else {
-                    state.expandedParents.add(task.id);
-                  }
-                }
-                rerenderContainer();
-              },
-            },
-          },
-          makeSvgIcon(isParentCollapsed ? "M6 4l4 4-4 4" : "M4 6l4 4 4-4"),
-        )
-      : null;
-
-    const leadingCell = el(
-      "td",
-      { cls: "prood-list-leading-cell", attrs: canWrite ? { "data-list-gutter": task.id, title: t("bulk.selectTask", { title: task.title }) } : {} },
-      el("span", { cls: "prood-leading-controls" },
-      canWrite ? el("span", {
-        cls: "prood-list-grip",
-        attrs: { "data-list-grip": task.id, title: allowManualDnd ? t("list.dragToMove") : t("bulk.selectTask", { title: task.title }) },
-        text: allowManualDnd ? "⠿" : "",
-      }) : null,
-      subToggleBtn,
-      completeBtn),
-    );
-
-    const titleLine = el("div", { cls: "prood-list-title-line" });
-    const titleCell = el("th", {
-      cls: isChild ? "prood-col-title prood-subtask-title-cell" : "prood-col-title",
-      attrs: { scope: "row" },
-    }, titleLine);
-    if (isChild) titleCell.style.paddingInlineStart = `${depth * 1.25}rem`;
     let currentTitle = state.pendingTitles.get(task.id)?.title ?? task.title;
     const titleText = el("span", {
       cls: effectivelyCompleted
@@ -1106,22 +1017,6 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     }
     if (canWrite && state.editingTitleTaskId === task.id) editTitle();
     else showTitle();
-    const titleContent = el("div", { cls: "prood-list-title-content" },
-      milestoneBadge(task, t), titleText, approvalBadge(task, t));
-    titleLine.append(titleContent);
-
-    const sectionCell = showSectionColumn
-      ? el("td", {
-          attrs: {
-            "data-label": t("list.col.section"),
-            "data-task-section": task.sectionId ?? "",
-          },
-          text:
-            (task.sectionId && sectionById.get(task.sectionId)?.name) ||
-            unsectionedLabel,
-        })
-      : null;
-
     const stage = task.statusId ? statusById.get(task.statusId) : undefined;
     const statusLabel = stage?.label ?? "—";
     function statusTrigger() {
@@ -1182,19 +1077,6 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         choiceTag(stage, t("cf.retired")),
       );
     }
-    const statusCell = statusColumn
-      ? el(
-          "td",
-          {
-            cls: canWrite ? "prood-inline-cell prood-col-nowrap" : "prood-col-nowrap",
-            attrs: {
-              "data-label": statusColumn.name,
-              "data-task-status": task.statusId ?? "",
-            },
-          },
-          statusCellContent,
-        )
-      : null;
 
     const assigneeTrigger = () =>
       editValue("assignee", task.assigneeDisplayName ?? task.assigneeId ?? "—", t("list.editAssignee"), () => {
@@ -1269,19 +1151,6 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     } else if (canWrite) {
       assigneeCellContent = assigneeTrigger();
     }
-    const assigneeCell = showAssigneeColumn
-      ? el(
-          "td",
-          {
-            cls: canWrite ? "prood-inline-cell prood-col-nowrap" : "prood-col-nowrap",
-            attrs: {
-              "data-label": t("task.col.assignee"),
-              "data-task-assignee": task.assigneeId ?? "",
-            },
-          },
-          assigneeCellContent,
-        )
-      : null;
 
     function startTrigger() {
       return el("button", {
@@ -1350,7 +1219,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
               return;
             }
             state.editingStartTaskId = null;
-            startCell?.replaceChildren(startTrigger());
+            startInput.closest("td")?.replaceChildren(startTrigger());
           },
         },
       });
@@ -1382,7 +1251,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
               return;
             }
             state.editingStartTaskId = null;
-            startCell?.replaceChildren(startTrigger());
+            clearStartBtn.closest("td")?.replaceChildren(startTrigger());
           },
           click: () => {
             startActionActive = false;
@@ -1400,19 +1269,6 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     } else if (canWrite) {
       startCellContent = startTrigger();
     }
-    const startCell = showStartColumn
-      ? el(
-          "td",
-          {
-            cls: canWrite ? "prood-inline-cell prood-col-nowrap" : "prood-col-nowrap",
-            attrs: {
-              "data-label": t("list.col.startOn"),
-              "data-task-start": task.startOn ?? "",
-            },
-          },
-          startCellContent,
-        )
-      : null;
 
     const dueTrigger = () =>
       editValue("due", task.dueOn ?? "—", t("list.editDue"), () => {
@@ -1459,25 +1315,6 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     }
     const isOverdueDue =
       !effectivelyCompleted && Boolean(task.dueOn && task.dueOn < todayIso);
-    const dueCell = showDueColumn
-      ? el(
-          "td",
-          {
-            cls: [
-              canWrite ? "prood-inline-cell" : "",
-              "prood-col-nowrap",
-              isOverdueDue ? "prood-due-overdue" : "",
-            ]
-              .filter(Boolean)
-              .join(" "),
-            attrs: {
-              "data-label": t("list.col.dueOn"),
-              "data-task-due": task.dueOn ?? "",
-            },
-          },
-          dueCellContent,
-        )
-      : null;
 
     function progressTrigger(progress: number) {
       const barEl = effectivelyCompleted
@@ -1559,67 +1396,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         progressCellContent = progressTrigger(task.progress);
       }
     }
-    const progressCell = showProgressColumn
-      ? el(
-          "td",
-          {
-            cls: canWrite ? "prood-inline-cell prood-progress-cell" : "prood-progress-cell",
-            attrs: {
-              "data-label": t("list.col.progress"),
-              "data-task-progress-cell": String(task.progress),
-            },
-          },
-          progressCellContent,
-        )
-      : null;
 
-    const addSubtaskBtn =
-      canWrite && !sectionsBlocked
-        ? el(
-            "button",
-            {
-              type: "button",
-              cls: "prood-icon-btn",
-              attrs: {
-                "data-inline-add-subtask": task.id,
-                "aria-label": t("taskPane.addSubtask"),
-                title: t("taskPane.addSubtask"),
-              },
-              on: {
-                click: () => {
-                  beginInsertion({
-                    originId: task.id, groupKey: group.key, parentId: task.id, sectionId: task.sectionId,
-                    beforeId: !state.searchOpen && manualSections ? subTasks[0]?.id : undefined,
-                  });
-                },
-              },
-            },
-          )
-        : null;
-
-    const openTask = opts.onSelectTask ? el("button", {
-      cls: "prood-icon-btn prood-list-open",
-      attrs: { "data-list-open-task": task.id, "aria-label": t("aria.taskRow", { title: task.title }), title: t("aria.taskRow", { title: task.title }) },
-      on: { click: () => {
-        if (state.pendingOpenTimer !== null) {
-          clearTimeout(state.pendingOpenTimer);
-          state.pendingOpenTimer = null;
-        }
-        opts.onSelectTask?.(task.id);
-      } },
-    }) : null;
-    addSubtaskBtn?.classList.add("prood-list-subtask-add");
-    titleLine.append(el("span", { cls: "prood-row-actions" },
-      addSubtaskBtn, reparent.trigger(task), openTask));
-    if (hasSubtasks) {
-      subToggleBtn?.setAttribute("title", t("list.subtaskCount", { count: subTasks.length }));
-      titleContent.append(el("button", {
-        type: "button", cls: "prood-list-child-count", disabled: state.searchOpen,
-        attrs: { "data-subtask-count": task.id, "data-count": subTasks.length, "aria-label": t("list.subtaskCount", { count: subTasks.length }),
-          "aria-expanded": String(!isParentCollapsed) },
-        on: { click: () => subToggleBtn?.click() },
-      }));
-    }
     const siblingScope = scope.siblings.get(task.parentTaskId) ?? [];
     const siblingIndex = scope.positions.get(task.id) ?? -1;
     const moveSiblingTask = (direction: "up" | "down"): void => {
@@ -1643,85 +1420,70 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       });
     }
 
-    const rowClasses = [
-      opts.highlightedTaskId === task.id || opts.selectedTaskId === task.id
-        ? "prood-row-highlight"
-        : "",
-      isChild ? "prood-subtask-row" : "",
-    ]
-      .filter(Boolean)
-      .join(" ");
-
-    const dataCellsByCol: Record<ListDataColumnId | "issueKey", HTMLElement | null> = {
-      issueKey: keyCell,
-      section: sectionCell,
-      status: statusCell,
-      assignee: assigneeCell,
-      startOn: startCell,
-      dueOn: dueCell,
-      progress: progressCell,
-    };
-    const orderedRowCells = tableColumns.map(col => col.field
-      ? customCell(opts, state, task, col.field, canWrite, runMutation)
-      : dataCellsByCol[col.id as keyof typeof dataCellsByCol]);
-
-    const row = el(
-      "tr",
-      {
-        cls: rowClasses || undefined,
-        attrs: {
-          "data-task-row": task.id,
-          "data-task-depth": depth,
-          "data-completed": String(effectivelyCompleted),
-          "data-task-kind": task.taskKind,
-          ...(task.sectionId ? { "data-task-section-id": task.sectionId } : {}),
-          ...(allowManualDnd ? { draggable: "true" } : {}),
-          ...(opts.onSelectTask
-            ? {
-                tabindex: 0,
-                "aria-label": t("aria.taskRow", { title: task.title }),
-              }
-            : {}),
-        },
-        on: opts.onSelectTask
-          ? {
-              click: (event) => {
-                const target = event.target as Element | null;
-                if (target?.closest("button, a, input, select, textarea, [data-list-grip]")) return;
-                const cell = target?.closest("td.prood-inline-cell");
-                if (cell && canWrite) {
-                  cell.querySelector<HTMLButtonElement>("button[data-inline-edit-status], button[data-inline-edit-assignee], button[data-inline-edit-start], button[data-inline-edit-due], button[data-inline-edit-progress]")?.click();
-                  return;
-                }
-                opts.onSelectTask!(task.id);
-              },
-              keydown: (event) => {
-                if (
-                  isImeComposing(event as KeyboardEvent) ||
-                  event.target !== event.currentTarget
-                ) {
-                  return;
-                }
-                const kb = event as KeyboardEvent;
-                if (kb.metaKey || kb.ctrlKey || kb.altKey) return;
-                if (kb.key === "Enter" && !state.searchOpen && manualSections) {
-                  event.preventDefault();
-                  const beforeId = kb.shiftKey ? task.id : siblingScope[siblingIndex + 1]?.id;
-                  beginInsertion({ originId: task.id, groupKey: group.key, parentId: task.parentTaskId,
-                    sectionId: task.sectionId, beforeId });
-                } else if (kb.key === "Enter" || kb.key === " ") {
-                  event.preventDefault();
-                  opts.onSelectTask!(task.id);
-                }
-              },
-            }
-          : undefined,
+    const cells = renderRowCells(task, tableColumns, {
+      status: statusCellContent, assignee: assigneeCellContent,
+      startOn: startCellContent, dueOn: dueCellContent, progress: progressCellContent,
+    }, {
+      sectionName: (task.sectionId && sectionById.get(task.sectionId)?.name) || unsectionedLabel,
+      canWrite, overdue: isOverdueDue, copyLabel: t("action.copyKey"),
+      custom: field => customCell(opts, state, task, field, canWrite, runMutation),
+    });
+    const row = renderTaskRow(task, {
+      t, depth, completed: effectivelyCompleted, canWrite, draggable: allowManualDnd,
+      highlighted: opts.highlightedTaskId === task.id || opts.selectedTaskId === task.id,
+      searchOpen: state.searchOpen, collapsed: isParentCollapsed, childCount: subTasks.length,
+      completion: completeBtn, menu: reparent.trigger(task), titleText, cells, columnTools: columns.available,
+      toggleChildren: () => {
+        const overrides = layout.subtasksExpanded ? state.collapsedParents : state.expandedParents;
+        if (overrides.has(task.id)) overrides.delete(task.id);
+        else overrides.add(task.id);
+        rerenderContainer();
       },
-      leadingCell,
-      titleCell,
-      ...orderedRowCells,
-      columns.available && el("td", { cls: "prood-cf-end" }),
-    );
+      addChild: canWrite && !sectionsBlocked ? () => beginInsertion({
+        originId: task.id, groupKey: group.key, parentId: task.id, sectionId: task.sectionId,
+        beforeId: !state.searchOpen && manualSections ? subTasks[0]?.id : undefined,
+      }) : undefined,
+      open: opts.onSelectTask ? () => {
+        if (state.pendingOpenTimer !== null) {
+          clearTimeout(state.pendingOpenTimer);
+          state.pendingOpenTimer = null;
+        }
+        opts.onSelectTask?.(task.id);
+      } : undefined,
+      on: opts.onSelectTask
+        ? {
+            click: (event) => {
+              const target = event.target as Element | null;
+              if (target?.closest("button, a, input, select, textarea, [data-list-grip]")) return;
+              const cell = target?.closest("td.prood-inline-cell");
+              if (cell && canWrite) {
+                cell.querySelector<HTMLButtonElement>("button[data-inline-edit-status], button[data-inline-edit-assignee], button[data-inline-edit-start], button[data-inline-edit-due], button[data-inline-edit-progress]")?.click();
+                return;
+              }
+              opts.onSelectTask!(task.id);
+            },
+            keydown: (event) => {
+              if (
+                isImeComposing(event as KeyboardEvent) ||
+                event.target !== event.currentTarget
+              ) {
+                return;
+              }
+              const kb = event as KeyboardEvent;
+              if (kb.metaKey || kb.ctrlKey || kb.altKey) return;
+              if (kb.key === "Enter" && !state.searchOpen && manualSections) {
+                event.preventDefault();
+                const beforeId = kb.shiftKey ? task.id : siblingScope[siblingIndex + 1]?.id;
+                beginInsertion({ originId: task.id, groupKey: group.key, parentId: task.parentTaskId,
+                  sectionId: task.sectionId, beforeId });
+              } else if (kb.key === "Enter" || kb.key === " ") {
+                event.preventDefault();
+                opts.onSelectTask!(task.id);
+              }
+            },
+          }
+        : undefined,
+    });
 
     if (canWrite) {
       // Handle row gestures before a title or other display cell enters edit mode.

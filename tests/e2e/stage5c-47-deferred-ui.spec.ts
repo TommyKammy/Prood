@@ -215,6 +215,18 @@ test.describe("Stage 5C PR 47 Deferred UI Completion (Real Browser)", () => {
       adminPage.locator(`[data-task-row="${adminTaskId}"] [data-task-start="2026-12-09"]`),
     ).toBeVisible();
 
+    // Leaving either control restores the trigger in the same cell without saving.
+    const startCell = adminPage.locator(`[data-task-row="${adminTaskId}"] [data-task-start="2026-12-09"]`);
+    const trigger = startCell.locator("[data-inline-edit-start]");
+    for (const control of ["[data-inline-start-input]", "[data-inline-clear-start]"]) {
+      await trigger.click();
+      const editor = startCell.locator(control);
+      await editor.focus();
+      await editor.blur();
+      await expect(trigger).toBeVisible();
+      await expect(startCell.locator("[data-inline-start-input]")).toHaveCount(0);
+    }
+
     // Clear startOn inline
     await adminPage.locator(`[data-inline-edit-start="${adminTaskId}"]`).click();
     await adminPage.locator(`[data-inline-clear-start="${adminTaskId}"]`).click();
