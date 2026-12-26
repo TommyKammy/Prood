@@ -18,8 +18,8 @@ import { listProjects, type TaskFilterState } from "./api.js";
 import { CompletionFeedback } from "./completion-feedback.js";
 import { el } from "./dom.js";
 import { ProjectHeader } from "./project-header.js";
-import { canWriteProject } from "./project-permissions.js";
-import { deferRender } from "./render-session.js";
+import { attachShellEvents } from "./workspace/shell-events.js";
+import { renderWorkspaceShell } from "./workspace/shell-renderer.js";
 import type { SearchPaletteController } from "./search-dialog.js";
 import type { ShellView } from "./shell-views.js";
 import type { ProodShellElement } from "./shell.js";
@@ -49,9 +49,7 @@ import {
 } from "./workspace/routing.js";
 import {
   type ColumnSave,
-  ensureViewsStylesheet,
   LazyModuleLoader,
-  loadingEl,
 } from "./workspace/runtime-context.js";
 import { ShellChromeRenderer } from "./workspace/shell-chrome-renderer.js";
 import { handleWorkspaceKeydown } from "./workspace/shortcuts.js";
@@ -59,7 +57,6 @@ import { TaskPaneHost } from "./workspace/task-pane-host.js";
 import { TemplatesController } from "./workspace/templates-controller.js";
 import { ViewTabsController } from "./workspace/view-tabs-controller.js";
 import { WorkbenchHost } from "./workspace/personal-host.js";
-import { appendWorkspaceLayout } from "./workspace/workspace-layout.js";
 import { WorkspaceSidebar } from "./workspace/workspace-sidebar.js";
 import { WorkspaceUtilityHost } from "./workspace/workspace-utility-host.js";
 
@@ -130,7 +127,23 @@ export class ShellWorkspaceRuntime {
   constructor(host: ProodShellElement) {
     this.host = host;
     this.lazyLoader = new LazyModuleLoader(this.guard, () => this.render());
-    this.completionFeedback = new CompletionFeedback({
+    this.completionFeedback = this.createCompletionFeedback();
+    this.prefs = this.createPreferencesController();
+    this.templates = this.createTemplatesController();
+    this.lifecycle = this.createProjectLifecycleController();
+    this.paneHost = this.createTaskPaneHost();
+    this.tabs = this.createViewTabsController();
+    this.data = this.createProjectDataController();
+    this.workbenchHost = this.createWorkbenchHost();
+    this.projectViews = this.createProjectViewsHost();
+    this.utilityHost = this.createWorkspaceUtilityHost();
+    this.realtimeBridge = this.createWorkspaceRealtimeBridge();
+    this.renderState = new WorkspaceRenderState(this.realtimeBridge, this.lifecycle);
+    this.sidebar = this.createWorkspaceSidebar();
+  }
+
+  private createCompletionFeedback(): CompletionFeedback {
+    return new CompletionFeedback({
       scope: () =>
         [
           this.activeUserId,
@@ -152,7 +165,10 @@ export class ShellWorkspaceRuntime {
       },
       open: (id) => void this.openTaskPane(id),
     });
-    this.prefs = new PreferencesController({
+  }
+
+  private createPreferencesController(): PreferencesController {
+    return new PreferencesController({
       getAuthState: () => this.host.authState,
       getI18n: () => this.host.i18n,
       setLocale: (locale) => this.host.setLocale(locale),
@@ -160,7 +176,10 @@ export class ShellWorkspaceRuntime {
       ensureMountNodes: () => this.host.ensureMountNodes(),
       render: () => this.render(),
     });
-    this.templates = new TemplatesController({
+  }
+
+  private createTemplatesController(): TemplatesController {
+    return new TemplatesController({
       guard: this.guard,
       getI18n: () => this.host.i18n,
       ensureMountNodes: () => this.host.ensureMountNodes(),
@@ -188,7 +207,10 @@ export class ShellWorkspaceRuntime {
       refreshSidebar: () => this.sidebar.refresh(),
       render: () => this.render(),
     });
-    this.lifecycle = new ProjectLifecycleController({
+  }
+
+  private createProjectLifecycleController(): ProjectLifecycleController {
+    return new ProjectLifecycleController({
       host: this.host,
       guard: this.guard,
       getI18n: () => this.host.i18n,
@@ -264,7 +286,10 @@ export class ShellWorkspaceRuntime {
       syncHeaderFavorite: (favorites) =>
         this.projectHeader.syncFavorite(favorites),
     });
-    this.paneHost = new TaskPaneHost({
+  }
+
+  private createTaskPaneHost(): TaskPaneHost {
+    return new TaskPaneHost({
       statusManagerFor: this.statusManagerFor,
       onPrioritySaved: () => this.workbenchHost.refreshWorkbenchView(),
       host: this.host,
@@ -312,7 +337,10 @@ export class ShellWorkspaceRuntime {
       syncUrlState: () => this.syncUrlState(),
       render: () => this.render(),
     });
-    this.tabs = new ViewTabsController({
+  }
+
+  private createViewTabsController(): ViewTabsController {
+    return new ViewTabsController({
       guard: this.guard,
       getI18n: () => this.host.i18n,
       getEnsureMountNodes: () => this.host.ensureMountNodes(),
@@ -348,7 +376,10 @@ export class ShellWorkspaceRuntime {
       reloadViewTabs: (force) => this.reloadViewTabs(force),
       deferMyTaskLeave: (retry) => this.workbenchHost.deferMyTaskLeave(retry),
     });
-    this.data = new ProjectDataController({
+  }
+
+  private createProjectDataController(): ProjectDataController {
+    return new ProjectDataController({
       guard: this.guard,
       getRealtimeBridge: () => this.realtimeBridge,
       getI18n: () => this.host.i18n,
@@ -438,7 +469,10 @@ export class ShellWorkspaceRuntime {
         this.lifecycle.lastRecordedRecentProjectId = id;
       },
     });
-    this.workbenchHost = new WorkbenchHost({
+  }
+
+  private createWorkbenchHost(): WorkbenchHost {
+    return new WorkbenchHost({
       host: this.host,
       guard: this.guard,
       lazyLoader: this.lazyLoader,
@@ -492,7 +526,10 @@ export class ShellWorkspaceRuntime {
       refreshSidebar: () => this.sidebar.refresh(),
       render: () => this.render(),
     });
-    this.projectViews = new ProjectViewsHost({
+  }
+
+  private createProjectViewsHost(): ProjectViewsHost {
+    return new ProjectViewsHost({
       statusManagerFor: this.statusManagerFor,
       host: this.host,
       guard: this.guard,
@@ -589,7 +626,10 @@ export class ShellWorkspaceRuntime {
       deferMyTaskLeave: (retry) => this.workbenchHost.deferMyTaskLeave(retry),
       render: () => this.render(),
     });
-    this.utilityHost = new WorkspaceUtilityHost({
+  }
+
+  private createWorkspaceUtilityHost(): WorkspaceUtilityHost {
+    return new WorkspaceUtilityHost({
       statusManagerFor: this.statusManagerFor,
       host: this.host,
       guard: this.guard,
@@ -637,7 +677,10 @@ export class ShellWorkspaceRuntime {
       syncUrlState: (push) => this.syncUrlState(push),
       render: () => this.render(),
     });
-    this.realtimeBridge = new WorkspaceRealtimeBridge({
+  }
+
+  private createWorkspaceRealtimeBridge(): WorkspaceRealtimeBridge {
+    return new WorkspaceRealtimeBridge({
       getActiveWorkspaceId: () => this.activeWorkspaceId,
       getActiveProjectId: () => this.activeProjectId,
       getTasks: () => this.data.tasks,
@@ -766,9 +809,11 @@ export class ShellWorkspaceRuntime {
         !this.isSpecialRoute() &&
         this.activeWorkspaceId === wsId,
     });
-    this.renderState = new WorkspaceRenderState(this.realtimeBridge, this.lifecycle);
-    this.sidebar = new WorkspaceSidebar({
-      host,
+  }
+
+  private createWorkspaceSidebar(): WorkspaceSidebar {
+    return new WorkspaceSidebar({
+      host: this.host,
       chrome: this.chrome,
       lazyLoader: this.lazyLoader,
       renderState: this.renderState,
@@ -795,121 +840,21 @@ export class ShellWorkspaceRuntime {
 
   attach(signal: AbortSignal): void {
     this.listenersController?.abort();
-    const controller = new AbortController();
-    this.listenersController = controller;
-    if (typeof window === "undefined") return;
-
-    this.sidebar.attach(controller.signal);
-    window.addEventListener("popstate", () => {
-      handleWorkspacePop(this.routeContext(), note => this.applyRouteFromLocation(note));
-    }, { signal: controller.signal });
-    window.addEventListener(
-      "beforeunload",
-      (event) => {
-        if (
-          this.workbenchHost.personal?.unsynced ||
-          this.paneHost.taskPane?.blocksNavigation() ||
-          this.workbenchHost.hasMyTaskChanges()
-        ) {
-          event.preventDefault();
-          event.returnValue = true;
-        }
-      },
-      { signal: controller.signal },
-    );
-    const hostWindow = window;
-    const syncTimer = hostWindow.setInterval(() => {
-      if (!document.hidden) void this.workbenchHost.personal?.refresh();
-    }, 60_000);
-    controller.signal.addEventListener(
-      "abort",
-      () => {
-        hostWindow.clearInterval(syncTimer);
-        this.workbenchHost.destroyPersonalSync();
-      },
-      { once: true },
-    );
-    for (const event of ["online", "focus"]) {
-      window.addEventListener(
-        event,
-        () => void this.workbenchHost.personal?.refresh(),
-        { signal: controller.signal },
-      );
-    }
-    window.addEventListener(
-      "storage",
-      (event) => {
-        if (event.key?.endsWith(":sync") && event.key.startsWith("prood:")) {
-          void this.workbenchHost.personal?.refresh();
-        }
-        if (
-          this.activeWorkspaceId &&
-          event.key === "prood:inbox-changed:" + this.activeWorkspaceId
-        ) {
-          if (this.activeView !== "home" && this.activeView !== "inbox") {
-            this.workbenchHost.scheduleUnreadCount();
-          }
-          if (this.activeView !== "my-tasks" && this.activeView !== "trash") {
-            this.workbenchHost.refreshWorkbenchView();
-          }
-        }
-      },
-      { signal: controller.signal },
-    );
-    window.addEventListener(
-      "prood:workbench-refresh",
-      () => {
-        if (this.activeView !== "home" && this.activeView !== "inbox") {
-          this.workbenchHost.scheduleUnreadCount();
-        }
-      },
-      { signal: controller.signal },
-    );
-    controller.signal.addEventListener("abort", () => {
-      this.workbenchHost.cancelUnreadTimer();
-      this.navigation.reset();
-    });
-    window.addEventListener(
-      "keydown",
-      (event) => this.handleGlobalKeydown(event as KeyboardEvent),
-      { signal: controller.signal },
-    );
-    window.addEventListener(
-      "prood:view-tabs-refresh",
-      () => void this.reloadViewTabs(true),
-      { signal: controller.signal },
-    );
-    window.addEventListener(
-      "prood:preferences-refresh",
-      () => void this.prefs.refreshUiPreferences(),
-      { signal: controller.signal },
-    );
-    window.addEventListener(
-      "prood:templates-refresh",
-      () => {
-        if (this.activeWorkspaceId) {
-          void this.templates.refreshTemplates(
-            this.activeWorkspaceId,
-            this.activeProjectId,
-          );
-        }
-      },
-      { signal: controller.signal },
-    );
-    window.addEventListener(
-      "prood:inbox-unread",
-      (event) => {
-        const detail = (
-          event as CustomEvent<{ count?: unknown; workspaceId?: string }>
-        ).detail;
-        this.workbenchHost.applyUnreadCountEvent(detail);
-      },
-      { signal: controller.signal },
-    );
-    signal.addEventListener("abort", () => controller.abort(), {
-      once: true,
-      signal: controller.signal,
-    });
+    const shell = this;
+    this.listenersController = attachShellEvents({
+      sidebar: this.sidebar,
+      navigation: this.navigation,
+      prefs: this.prefs,
+      paneHost: this.paneHost,
+      workbenchHost: this.workbenchHost,
+      templates: this.templates,
+      get activeWorkspaceId() { return shell.activeWorkspaceId; },
+      get activeProjectId() { return shell.activeProjectId; },
+      get activeView() { return shell.activeView; },
+      onPop: () => handleWorkspacePop(this.routeContext(), note => this.applyRouteFromLocation(note)),
+      handleGlobalKeydown: event => this.handleGlobalKeydown(event),
+      reloadTabs: () => this.reloadViewTabs(true),
+    }, signal);
   }
 
   detach(): void {
@@ -1013,251 +958,39 @@ export class ShellWorkspaceRuntime {
   }
 
   render(): void {
-    const root = this.host.ensureMountNodes();
-    if (!root) return;
-
-    if (this.host.authState !== "unauthenticated") {
-      this.host.loginFormEl = null;
-    }
-
-    const viewKey = this.tabs.activeCustomViewTabId ?? this.activeView;
-    const listViewport = root.querySelector<HTMLElement>("[data-list-scroll]");
-    if (this.host.authState === "authenticated" && !this.data.workspaceLoadError) {
-      const resume = () => {
-        if (this.host.isConnected) this.render();
-      };
-      const tabs = root.querySelector<HTMLElement>("[data-project-view-tabs]");
-      if (
-        tabs &&
-        tabs.dataset.tabProject === this.activeProjectId &&
-        tabs.dataset.tabView === viewKey &&
-        this.data.projects.some((p) => p.id === this.activeProjectId) &&
-        deferRender(tabs, "shell", resume)
-      ) {
-        return;
-      }
-      const header = root.querySelector<HTMLElement>("[data-project-header]");
-      if (
-        header &&
-        header.dataset.projectHeader === this.activeProjectId &&
-        header.dataset.headerView === viewKey &&
-        deferRender(header, "shell", resume)
-      ) {
-        return;
-      }
-      if (
-        listViewport &&
-        this.activeView === "list" &&
-        this.activeProjectId === listViewport.dataset.listScroll &&
-        this.data.projects.some(
-          (p) => p.id === this.activeProjectId && canWriteProject(p),
-        ) &&
-        deferRender(listViewport, "shell", resume)
-      ) {
-        return;
-      }
-      const boardEl = root.querySelector<HTMLElement>("[data-board-project]");
-      if (
-        boardEl &&
-        this.activeView === "board" &&
-        boardEl.dataset.boardProject === this.activeProjectId &&
-        this.data.projects.some((p) => p.id === this.activeProjectId) &&
-        (!tabs || tabs.dataset.tabView === viewKey) &&
-        deferRender(boardEl, "shell", resume)
-      ) {
-        return;
-      }
-    }
-    const restoreState = this.renderState.captureWorkspace(root, listViewport, this.activeView);
-    const t = this.host.i18n.t;
-    const route = this.routeKind();
-    const isInvite = route === "invite";
-    const isConsent = route === "consent";
-    const memberships = this.host.sessionProfile?.memberships ?? [];
-    const activeMembership =
-      memberships.find((m) => m.workspaceId === this.activeWorkspaceId) ?? null;
-    const hasSession =
-      this.host.authState === "authenticated" &&
-      this.host.sessionProfile !== null;
-    const hasWorkspace =
-      hasSession && !isConsent && !isInvite && memberships.length > 0;
-
-    if (this.host.authState !== "loading") {
-      ensureViewsStylesheet();
-    }
-    this.paneHost.syncVisibility(hasWorkspace);
-    this.utilityHost.ensureInviteDialogMounted();
-    root.replaceChildren();
-
-    const wsSelect = hasWorkspace
-      ? this.chrome.buildWorkspaceSelect(
-          this.host,
-          this.activeWorkspaceId,
-          (workspaceId) => void this.selectWorkspace(workspaceId),
-        )
-      : null;
-    const activeProject = hasWorkspace
-      ? (this.data.projects.find((p) => p.id === this.activeProjectId) ?? null)
-      : null;
-    const buildNonWorkspaceHeader = (): HTMLElement =>
-      this.chrome.buildNonWorkspaceHeader({
-        host: this.host,
-        hasSession,
-        onSignOut: () => void this.requestSignOut(),
-        createThemeToggle: (variant) => this.prefs.createThemeToggle(variant),
-        createLocaleToggle: () => this.prefs.createLocaleToggle(),
-        onResetChrome: () => {
-          this.lifecycle.quickCreate.reset();
-          this.projectHeader.reset();
-        },
-      });
-
-    root.classList.toggle("prood-shell-root--workspace", hasWorkspace);
-    const main = el("main", {
-      cls: hasWorkspace ? "prood-main prood-main--workspace" : "prood-main",
+    const shell = this;
+    renderWorkspaceShell({
+      host: this.host,
+      tabs: this.tabs,
+      data: this.data,
+      paneHost: this.paneHost,
+      utilityHost: this.utilityHost,
+      chrome: this.chrome,
+      lifecycle: this.lifecycle,
+      projectHeader: this.projectHeader,
+      projectViews: this.projectViews,
+      workbenchHost: this.workbenchHost,
+      renderState: this.renderState,
+      sidebar: this.sidebar,
+      completionFeedback: this.completionFeedback,
+      prefs: this.prefs,
+      get activeWorkspaceId() { return shell.activeWorkspaceId; },
+      get activeProjectId() { return shell.activeProjectId; },
+      get activeView() { return shell.activeView; },
+      get taskFilters() { return shell.taskFilters; },
+      get liveNotice() { return shell.liveNotice; },
+      get emptyViewMod() { return shell.emptyViewMod; },
+      render: () => this.render(),
+      routeKind: () => this.routeKind(),
+      requestSignOut: () => this.requestSignOut(),
+      ensureLoginForm: () => this.ensureLoginForm(),
+      ensureEmptyWorkspaceView: () => this.ensureEmptyWorkspaceView(),
+      signedOAuthQuery: () => this.signedOAuthQuery(),
+      selectWorkspace: id => this.selectWorkspace(id),
+      setTaskFilters: filters => this.setTaskFilters(filters),
+      switchView: view => this.switchView(view),
+      loadWorkspaceData: (id, silent) => this.loadWorkspaceData(id, silent),
     });
-
-    if (this.host.authState === "loading") {
-      main.appendChild(loadingEl(t));
-      root.append(buildNonWorkspaceHeader(), main);
-      return;
-    }
-
-    if (this.host.authState === "unauthenticated") {
-      if (this.host.loginFormMod) {
-        if (!this.host.loginFormEl) {
-          this.host.loginFormEl =
-            new this.host.loginFormMod.ProodLoginFormElement();
-        }
-        this.host.loginFormEl.setI18n(this.host.i18n);
-        main.appendChild(this.host.loginFormEl);
-      } else {
-        main.appendChild(loadingEl(t));
-        void this.ensureLoginForm();
-      }
-      root.append(buildNonWorkspaceHeader(), main);
-      return;
-    }
-
-    if (this.host.sessionProfile) {
-      const user = this.host.sessionProfile.user;
-      if (this.host.signOutError) {
-        main.appendChild(
-          el("p", {
-            cls: "prood-auth-feedback",
-            attrs: { role: "alert", "data-signout-error": true },
-            text: this.host.signOutError,
-          }),
-        );
-      }
-      if (isConsent) {
-        if (!this.host.consentViewMod) {
-          main.appendChild(loadingEl(t));
-          void this.host.ensureConsentView().then(() => this.render());
-        } else {
-          const signedQuery =
-            typeof window !== "undefined" ? this.signedOAuthQuery() : undefined;
-          if (signedQuery) {
-            const { clientId } =
-              this.host.consentViewMod.parseConsentQuery(signedQuery);
-            if (clientId && this.host.consentClientFetchedFor !== clientId) {
-              this.host.consentClientFetchedFor = clientId;
-              void this.host.consentViewMod
-                .fetchConsentClientName(clientId)
-                .then((name) => {
-                  if (name) {
-                    this.host.consentClientName = name;
-                    this.render();
-                  }
-                });
-            }
-          }
-          main.appendChild(
-            this.host.consentViewMod.renderConsentView({
-              i18n: this.host.i18n,
-              signedQuery: signedQuery ?? "",
-              clientName: this.host.consentClientName,
-              error: this.host.consentError,
-              submitting: this.host.consentSubmitting,
-              onApprove: () => void this.host.submitConsent(true),
-              onDeny: () => void this.host.submitConsent(false),
-            }),
-          );
-        }
-        root.append(buildNonWorkspaceHeader(), main);
-        return;
-      }
-
-      main.appendChild(
-        el("p", {
-          cls: "prood-identity-bar",
-          text: t("auth.signedInAs", {
-            name: user.displayName,
-            email: user.email,
-          }),
-        }),
-      );
-
-      if (memberships.length === 0 || isInvite) {
-        main.setAttribute("aria-label", t("aria.taskList"));
-        if (this.emptyViewMod) {
-          if (isInvite) {
-            main.appendChild(
-              this.emptyViewMod.renderAuthenticatedInviteRoute({
-                i18n: this.host.i18n,
-                userEmail: user.email,
-                onLeave: () => void this.host.refreshSession(),
-              }),
-            );
-          } else {
-            main.append(
-              ...this.emptyViewMod.renderEmptyWorkspaceView(this.host.i18n, {
-                canCreateWorkspace: Boolean(user.isInstanceAdmin),
-                onWorkspaceCreated: () => void this.host.refreshSession(),
-              }),
-            );
-          }
-        } else {
-          main.appendChild(loadingEl(t));
-          void this.ensureEmptyWorkspaceView();
-        }
-        this.projectViews.disposeAutomation();
-        root.append(buildNonWorkspaceHeader(), main);
-        return;
-      }
-
-      appendWorkspaceLayout(main, {
-        i18n: this.host.i18n,
-        user,
-        workspaceId: this.activeWorkspaceId,
-        workspaceRole: activeMembership?.role ?? null,
-        project: activeProject,
-        view: this.activeView,
-        viewKey,
-        liveNotice: this.liveNotice,
-        prefs: this.prefs,
-        data: this.data,
-        lifecycle: this.lifecycle,
-        tabs: this.tabs,
-        header: this.projectHeader,
-        workbench: this.workbenchHost,
-        utilities: this.utilityHost,
-        views: this.projectViews,
-        getTaskFilters: () => this.taskFilters,
-        setTaskFilters: (filters) => this.setTaskFilters(filters),
-        openSettings: () => this.switchView("settings"),
-        refreshWorkspace: (workspaceId, projectId) => {
-          if (this.activeWorkspaceId !== workspaceId) return;
-          if (projectId !== undefined && this.activeProjectId !== projectId) return;
-          void this.loadWorkspaceData(workspaceId, true);
-        },
-        renderSidebar: () => this.sidebar.render(wsSelect),
-      });
-    }
-
-    root.append(main);
-    this.completionFeedback.sync();
-    restoreState(this.activeView, this.activeProjectId);
   }
 
   private signedOAuthQuery(): string | undefined {

@@ -249,6 +249,44 @@ describe("Stage 4 Hardening Part 2 — Unit Verification", () => {
   });
 
   describe("Web Shell detach() & Automation Studio locale/lifecycle cleanup", () => {
+    it("skips an aborted attachment and keeps only the latest live listener set", () => {
+      const win = new Window({ url: "http://localhost/" });
+      vi.stubGlobal("window", win);
+      vi.stubGlobal("document", win.document);
+      const runtime = new ShellWorkspaceRuntime({
+        i18n: { getLocale: () => "en", t: (key: string) => key },
+      } as unknown as ProodShellElement);
+      const route = vi.spyOn(runtime as unknown as { applyRouteFromLocation(): void },
+        "applyRouteFromLocation").mockImplementation(() => {});
+      const timer = vi.spyOn(win, "setInterval");
+      const clear = vi.spyOn(win, "clearInterval");
+      const cancelled = new AbortController();
+      cancelled.abort();
+      const first = new AbortController();
+      const second = new AbortController();
+      try {
+        runtime.attach(cancelled.signal);
+        win.dispatchEvent(new win.Event("popstate"));
+        expect(route).not.toHaveBeenCalled();
+        expect(timer).not.toHaveBeenCalled();
+        runtime.attach(first.signal);
+        runtime.attach(second.signal);
+        expect(timer).toHaveBeenCalledTimes(2);
+        expect(clear).toHaveBeenCalledWith(timer.mock.results[0]!.value);
+        first.abort();
+        win.dispatchEvent(new win.Event("popstate"));
+        expect(route).toHaveBeenCalledOnce();
+        second.abort();
+        expect(clear).toHaveBeenCalledWith(timer.mock.results[1]!.value);
+        win.dispatchEvent(new win.Event("popstate"));
+        expect(route).toHaveBeenCalledOnce();
+      } finally {
+        runtime.detach();
+        clear.mockRestore();
+        timer.mockRestore();
+      }
+    });
+
     it("removes window listeners immediately on ShellWorkspaceController.detach() even when parent signal stays active", () => {
       const win = new Window({ url: "http://localhost/" });
       vi.stubGlobal("window", win);
