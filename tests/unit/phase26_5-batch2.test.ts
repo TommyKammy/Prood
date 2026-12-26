@@ -146,6 +146,30 @@ describe("Phase 26.5 Batch 2: UX-190b task pane, UX-190c list click, UX-190f boa
     return { list, click, onSelectTask };
   }
 
+  it("keeps row shortcuts out of IME composition and nested editors", () => {
+    installHappyDom();
+    const { list, onSelectTask } = mountList();
+    const row = list.querySelector<HTMLElement>("[data-task-row]")!;
+    const press = (target: Element, key: string, init: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    expect(press(row, " ", { isComposing: true })).toBe(false);
+    expect(press(row, "Enter", { altKey: true })).toBe(false);
+    expect(onSelectTask).not.toHaveBeenCalled();
+    expect(press(row, " ")).toBe(true);
+    expect(onSelectTask).toHaveBeenCalledWith(TSK_1);
+    press(row, "F2");
+    const input = document.querySelector<HTMLInputElement>("[data-inline-title-input]")!;
+    expect(press(input, "Enter", { isComposing: true })).toBe(false);
+    expect(press(input, "Escape", { isComposing: true })).toBe(false);
+    expect(input.isConnected).toBe(true);
+    expect(press(input, "Escape")).toBe(true);
+    expect(document.querySelector("[data-inline-title-input]")).toBeNull();
+    expect(onSelectTask).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps a title press intact and opens the current row exactly once after a refresh", () => {
     vi.useFakeTimers();
     try {

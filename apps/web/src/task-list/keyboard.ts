@@ -187,3 +187,16 @@ export function bindListNavigation(table: HTMLElement, options: ListNavigation) 
     }
   });
 }
+
+export function handleRowKey(
+  event: KeyboardEvent,
+  open: () => void,
+  insert?: (before: boolean) => void,
+) {
+  if (event.target !== event.currentTarget || isImeComposing(event) ||
+      event.metaKey || event.ctrlKey || event.altKey) return;
+  if (event.key !== "Enter" && event.key !== " ") return;
+  event.preventDefault();
+  if (event.key === "Enter" && insert) insert(event.shiftKey);
+  else open();
+}
