@@ -1,35 +1,23 @@
 import type {
-  ListNotesResponse,
-  NoteSummaryDto,
   PlanningResponse,
   ProjectDto,
-  ProjectMemberListResponse,
   ProjectOverviewDto,
-  ProjectOverviewResponse,
 } from "@prood/contracts";
 import {
-  MAX_PROJECT_DESCRIPTION_LENGTH,
   type NoteId,
   type PortfolioId,
-  type ProjectHealthStatus,
   type ProjectId,
   type TaskPublicId,
   type UserId,
   type WorkspaceId,
 } from "@prood/domain";
 import { generateAiNoteDraft } from "./ai-api.js";
-import { apiRequest, listProjectTasks, updateProject, type TaskFilterState } from "./api.js";
+import { apiRequest, listProjectTasks, type TaskFilterState } from "./api.js";
 import { el } from "./dom.js";
 import { translateApiError, type I18nInstance, type MessageKey } from "./i18n/messages.js";
-import { invalidateProjectMembersCache, loadProjectMembersSnapshotCached } from "./task-api.js";
-import { type OverviewPatch, toResourceInputs } from "./project-overview/shared.js";
-import {
-  DescriptionDraft,
-  DatesDraft,
-  GoalsDraft,
-  StatusDraft,
-  ResourcesDraft,
-} from "./project-overview/drafts.js";
+import { invalidateProjectMembersCache } from "./task-api.js";
+import { createOverviewData } from "./project-overview/data.js";
+import { createDrafts } from "./project-overview/drafts.js";
 import { renderOverview } from "./project-overview/layout.js";
 import {
   renderMetricsCard,
@@ -72,16 +60,6 @@ export interface ProjectOverviewViewController {
   destroy(): void;
 }
 
-function createDrafts(project: ProjectDto) {
-  return {
-    description: new DescriptionDraft(project.version),
-    dates: new DatesDraft(),
-    goals: new GoalsDraft(),
-    resources: new ResourcesDraft(),
-    status: new StatusDraft(),
-  };
-}
-
 export function renderProjectOverviewView(
   opts: ProjectOverviewViewOptions,
 ): ProjectOverviewViewController {
@@ -91,22 +69,8 @@ export function renderProjectOverviewView(
   let i18n = opts.i18n;
   let renderedLocale = i18n.getLocale();
   let destroyed = false;
-  let loadGen = 0;
   let contextGen = 0;
-  let noteSearchGen = 0;
-  let noteSearchQuery = "";
-  let noteSearchTimer: ReturnType<typeof setTimeout> | undefined;
-
-  let overview: ProjectOverviewDto | null = null;
-  let members: ProjectMemberListResponse | null = null;
-  let availableNotes: NoteSummaryDto[] = [];
-  let loading = true;
-  let loadError = "";
-  let saving = false;
-  let saveError = "";
-  let overviewConflict = false;
-
-  let draft = createDrafts(project);
+  let draft = createDrafts(project.version);
   let aiDraftSeq = 0;
 
   function resetOverviewAiDraft(): void {
@@ -129,231 +93,16 @@ export function renderProjectOverviewView(
   const t = (key: MessageKey, params?: Record<string, string | number>) =>
     i18n.t(key, params);
 
-  function syncDraftsFromOverview(next: ProjectOverviewDto): void {
-    if (!draft.dates.dirty) {
-      draft.dates.startDate = next.dates.explicitStartDate ?? "";
-      draft.dates.dueDate = next.dates.explicitDueDate ?? "";
-    }
-    if (!draft.description.editing) {
-      draft.description.text = next.description;
-      draft.description.baseVersion = next.projectVersion;
-      draft.description.conflict = false;
-      draft.description.error = "";
-    } else if (next.projectVersion !== draft.description.baseVersion) {
-      draft.description.conflict = true;
-    }
-  }
-
-  async function fetchOverview(silent = false): Promise<void> {
-    if (destroyed || typeof document === "undefined") return;
-    const gen = ++loadGen;
-    const targetProjectId = project.id;
-    const targetWorkspaceId = workspaceId;
-    if (!silent && !overview) {
-      loading = true;
-      loadError = "";
-      render();
-    }
-    const capturedNoteSearchGen = noteSearchGen;
-    const capturedNoteQuery = noteSearchQuery.trim();
-    const notesUrl = capturedNoteQuery
-      ? `/api/v1/workspaces/${targetWorkspaceId}/notes?q=${encodeURIComponent(capturedNoteQuery)}&limit=50`
-      : `/api/v1/workspaces/${targetWorkspaceId}/notes`;
-    const [ovRes, memSnap, notesRes] = await Promise.all([
-      apiRequest<ProjectOverviewResponse>(
-        `/api/v1/projects/${targetProjectId}/overview`,
-      ),
-      loadProjectMembersSnapshotCached(targetProjectId).catch(() => null),
-      apiRequest<ListNotesResponse>(notesUrl).catch(() => null),
-    ]);
-    if (
-      destroyed ||
-      typeof document === "undefined" ||
-      gen !== loadGen ||
-      project.id !== targetProjectId
-    ) {
-      return;
-    }
-    loading = false;
-    if (!ovRes.ok) {
-      loadError = t("overview.loadError");
-      render();
-      return;
-    }
-    loadError = "";
-    overview = ovRes.data.overview;
-    if (memSnap) members = memSnap;
-    if (
-      notesRes &&
-      notesRes.ok &&
-      capturedNoteSearchGen === noteSearchGen &&
-      capturedNoteQuery === noteSearchQuery.trim()
-    ) {
-      availableNotes = notesRes.data.notes;
-    }
-    syncDraftsFromOverview(overview);
-    render();
-  }
-
-  async function saveOverviewContent(
-    patch: OverviewPatch,
-    onSaved?: () => void,
-  ): Promise<boolean> {
-    if (!overview || !overview.canManage || saving) return false;
-    const targetProjectId = project.id;
-    const ctxGen = contextGen;
-    const savedDates =
-      patch.startDate !== undefined || patch.dueDate !== undefined;
-    saving = true;
-    saveError = "";
-    overviewConflict = false;
-    render();
-    const res = await apiRequest<ProjectOverviewResponse>(
-      `/api/v1/projects/${targetProjectId}/overview`,
-      "PUT",
-      {
-        expectedRevision: overview.revision,
-        startDate:
-          patch.startDate !== undefined
-            ? patch.startDate
-            : overview.dates.explicitStartDate,
-        dueDate:
-          patch.dueDate !== undefined
-            ? patch.dueDate
-            : overview.dates.explicitDueDate,
-        goals: patch.goals ?? overview.goals,
-        successCriteria: patch.successCriteria ?? overview.successCriteria,
-        resources: patch.resources ?? toResourceInputs(overview),
+  function createData() {
+    return createOverviewData({
+      workspaceId, projectId: project.id, draft, t, render,
+      onProjectUpdated(updated) {
+        project = updated;
+        opts.onProjectUpdated();
       },
-    );
-    if (
-      destroyed ||
-      typeof document === "undefined" ||
-      ctxGen !== contextGen ||
-      project.id !== targetProjectId
-    ) {
-      return false;
-    }
-    saving = false;
-    if (!res.ok) {
-      if (res.status === 409) {
-        overviewConflict = true;
-      } else {
-        saveError = t("overview.saveError");
-      }
-      render();
-      return false;
-    }
-    overview = res.data.overview;
-    if (
-      savedDates &&
-      draft.dates.startDate === (patch.startDate ?? "") &&
-      draft.dates.dueDate === (patch.dueDate ?? "")
-    ) {
-      draft.dates.dirty = false;
-    }
-    syncDraftsFromOverview(overview);
-    onSaved?.();
-    render();
-    return true;
-  }
-
-  async function saveDescription(): Promise<void> {
-    if (!overview || !overview.canManage || saving) return;
-    const targetProjectId = project.id;
-    const ctxGen = contextGen;
-    const submittedDraft = draft.description.text.slice(0, MAX_PROJECT_DESCRIPTION_LENGTH);
-    saving = true;
-    draft.description.error = "";
-    render();
-    const res = await updateProject(targetProjectId, {
-      expectedVersion: draft.description.baseVersion,
-      description: submittedDraft,
     });
-    if (
-      destroyed ||
-      typeof document === "undefined" ||
-      ctxGen !== contextGen ||
-      project.id !== targetProjectId
-    ) {
-      return;
-    }
-    saving = false;
-    if (!res.ok) {
-      if (res.status === 409) {
-        draft.description.conflict = true;
-      } else {
-        draft.description.error = t("overview.saveError");
-      }
-      render();
-      return;
-    }
-    project = res.data.project;
-    draft.description.baseVersion = project.version;
-    if (draft.description.text.slice(0, MAX_PROJECT_DESCRIPTION_LENGTH) === submittedDraft) {
-      draft.description.editing = false;
-      draft.description.conflict = false;
-      draft.description.text = project.description;
-    } else {
-      draft.description.conflict = true;
-    }
-    if (overview && overview.projectId === targetProjectId) {
-      overview = {
-        ...overview,
-        description: project.description,
-        projectVersion: project.version,
-      };
-    }
-    opts.onProjectUpdated();
-    render();
   }
-
-  async function saveProjectStatus(nextStatus: ProjectHealthStatus | null): Promise<void> {
-    if (!overview || !overview.canManage || saving) return;
-    const targetProjectId = project.id;
-    const ctxGen = contextGen;
-    saving = true;
-    saveError = "";
-    render();
-    const res = await updateProject(targetProjectId, {
-      expectedVersion: overview.projectVersion,
-      projectStatus: nextStatus,
-    });
-    if (
-      destroyed ||
-      typeof document === "undefined" ||
-      ctxGen !== contextGen ||
-      project.id !== targetProjectId
-    ) {
-      return;
-    }
-    saving = false;
-    if (!res.ok) {
-      if (res.status === 409) {
-        overviewConflict = true;
-      } else {
-        saveError = t("overview.saveError");
-      }
-      render();
-      return;
-    }
-    project = res.data.project;
-    if (overview && overview.projectId === targetProjectId) {
-      overview = {
-        ...overview,
-        projectVersion: project.version,
-        statusSummary: {
-          ...overview.statusSummary,
-          projectStatus: project.projectStatus,
-        },
-      };
-    }
-    if (!draft.description.editing) {
-      draft.description.baseVersion = project.version;
-    }
-    opts.onProjectUpdated();
-    render();
-  }
+  let data = createData();
 
   async function openStatusComposer(): Promise<void> {
     const targetProjectId = project.id;
@@ -394,7 +143,7 @@ export function renderProjectOverviewView(
         section,
       }));
     } else {
-      draft.status.health = overview?.statusSummary.projectStatus ?? "on_track";
+      draft.status.health = data.overview?.statusSummary.projectStatus ?? "on_track";
       draft.status.progress = "";
       draft.status.concerns = "";
       draft.status.next = "";
@@ -478,38 +227,7 @@ export function renderProjectOverviewView(
         resetOverviewAiDraft();
       }
     }
-    void fetchOverview(true);
-  }
-
-  function reloadDescription(): void {
-    const targetProjectId = project.id;
-    const ctxGen = contextGen;
-    void apiRequest<ProjectOverviewResponse>(
-      `/api/v1/projects/${targetProjectId}/overview`,
-    ).then((res) => {
-      if (
-        destroyed ||
-        typeof document === "undefined" ||
-        ctxGen !== contextGen ||
-        project.id !== targetProjectId ||
-        !res.ok
-      ) {
-        return;
-      }
-      overview = res.data.overview;
-      draft.description.baseVersion = res.data.overview.projectVersion;
-      draft.description.conflict = false;
-      draft.description.error = "";
-      render();
-    });
-  }
-
-  function discardDescription(): void {
-    draft.description.editing = false;
-    draft.description.conflict = false;
-    draft.description.text = overview?.description ?? "";
-    draft.description.baseVersion = overview?.projectVersion ?? project.version;
-    render();
+    void data.fetchOverview(true);
   }
 
   function reloadStatus(): void {
@@ -543,43 +261,6 @@ export function renderProjectOverviewView(
       draft.status.error = "";
       render();
     });
-  }
-
-  function searchNotes(value: string): void {
-    noteSearchQuery = value;
-    if (noteSearchTimer) clearTimeout(noteSearchTimer);
-    const targetWsId = workspaceId;
-    const targetProjectId = project.id;
-    const ctxGen = contextGen;
-    const query = noteSearchQuery.trim();
-    const searchGen = ++noteSearchGen;
-    noteSearchTimer = setTimeout(() => {
-      const url = query
-        ? `/api/v1/workspaces/${targetWsId}/notes?q=${encodeURIComponent(query)}&limit=50`
-        : `/api/v1/workspaces/${targetWsId}/notes`;
-      void apiRequest<ListNotesResponse>(url)
-        .then((res) => {
-          if (
-            destroyed ||
-            typeof document === "undefined" ||
-            searchGen !== noteSearchGen ||
-            ctxGen !== contextGen ||
-            project.id !== targetProjectId ||
-            !res.ok
-          ) {
-            return;
-          }
-          availableNotes = res.data.notes;
-          if (
-            draft.resources.selectedNoteId &&
-            !availableNotes.some((n) => n.id === draft.resources.selectedNoteId)
-          ) {
-            draft.resources.selectedNoteId = "";
-          }
-          render();
-        })
-        .catch(() => {});
-    }, 200);
   }
 
   async function runOverviewAiDraft(ov: ProjectOverviewDto): Promise<void> {
@@ -667,13 +348,15 @@ export function renderProjectOverviewView(
 
   function render(): void {
     if (destroyed || typeof document === "undefined") return;
-    const editor = { saving, render, saveOverviewContent };
+    const {
+      overview, members, availableNotes, noteSearchQuery, loading, loadError,
+      saving, saveError, overviewConflict,
+    } = data.snapshot();
+    const { saveDescription, reloadDescription, discardDescription, saveProjectStatus, searchNotes } = data;
+    const editor = { saving, render, saveOverviewContent: data.saveOverviewContent };
     renderOverview(root, {
       projectId: project.id, t, overview, loading, loadError, saveError, overviewConflict,
-      retry(silent) {
-        if (silent) overviewConflict = false;
-        void fetchOverview(silent);
-      },
+      retry: data.retry,
       cards: (ov) => ({
         main: [
           renderDescriptionCard(ov, t, draft.description, {
@@ -702,11 +385,11 @@ export function renderProjectOverviewView(
   }
 
   const onOverviewRefresh = () => {
-    void fetchOverview(true);
+    void data.fetchOverview(true);
   };
   const onAdminRefresh = () => {
     invalidateProjectMembersCache(project.id);
-    void fetchOverview(true);
+    void data.fetchOverview(true);
   };
 
   if (typeof window !== "undefined") {
@@ -716,7 +399,7 @@ export function renderProjectOverviewView(
     document.addEventListener("prood:admin-refresh", onAdminRefresh);
   }
 
-  void fetchOverview(false);
+  void data.fetchOverview(false);
 
   return {
     element: root,
@@ -734,17 +417,10 @@ export function renderProjectOverviewView(
       if (changedProject || changedWorkspace) {
         resetOverviewAiDraft();
         contextGen += 1;
-        saving = false;
-        saveError = "";
-        overviewConflict = false;
-        overview = null;
-        members = null;
-        availableNotes = [];
-        noteSearchQuery = "";
-        noteSearchGen += 1;
-        if (noteSearchTimer) clearTimeout(noteSearchTimer);
-        draft = createDrafts(project);
-        void fetchOverview(false);
+        data.destroy();
+        draft = createDrafts(project.version);
+        data = createData();
+        void data.fetchOverview(false);
       } else if (changedAi) {
         if (!nextAiEnabled) {
           resetOverviewAiDraft();
@@ -760,14 +436,11 @@ export function renderProjectOverviewView(
       render();
     },
     refresh() {
-      void fetchOverview(true);
+      void data.fetchOverview(true);
     },
     destroy() {
       destroyed = true;
-      loadGen += 1;
-      contextGen += 1;
-      noteSearchGen += 1;
-      if (noteSearchTimer) clearTimeout(noteSearchTimer);
+      data.destroy();
       if (typeof window !== "undefined") {
         window.removeEventListener("prood:overview-refresh", onOverviewRefresh);
       }
