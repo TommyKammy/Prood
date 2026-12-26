@@ -16,12 +16,13 @@ import {
 } from "@prood/domain";
 
 const apiMocks = vi.hoisted(() => ({
+  apiRequest: vi.fn(async (_url: string): Promise<unknown> => ({ ok: true, data: { fields: [] } })),
   searchWorkspace: vi.fn(),
   searchTasks: vi.fn(),
 }));
 
 vi.mock("../../apps/web/src/api.js", () => ({
-  apiRequest: vi.fn(async () => ({ ok: true, data: { fields: [] } })),
+  apiRequest: apiMocks.apiRequest,
   searchWorkspace: apiMocks.searchWorkspace,
   searchTasks: apiMocks.searchTasks,
 }));
@@ -296,5 +297,62 @@ describe("Stage 3 PR 22 cross-entity search palette", () => {
       expect(enKeys).toContain(key);
       expect(jaKeys).toContain(key);
     }
+  });
+});
+
+describe("Search field loading", () => {
+  const fields = { ok: true, data: { fields: [
+    { id: "field-a", name: "Priority", fieldType: "text", options: [] },
+  ] } };
+
+  function setup() {
+    setWebGlobals(new Window({ url: "http://localhost/" }));
+    const palette = new SearchPaletteController({
+      getContext: () => ({ workspaceId, activeProjectId: projectId, projects: [], i18n: fakeI18n() }),
+      onSelectItem: vi.fn(),
+    });
+    document.body.append(palette.element);
+    palette.open();
+    const add = () => palette.element.querySelector<HTMLButtonElement>('[data-testid="search-cf-add"]')!;
+    return { palette, add };
+  }
+
+  it("keeps saved clauses in the request while field definitions are unavailable", async () => {
+    const clause = { libraryFieldId: "field-a", operator: "contains", value: "urgent" };
+    const saved = { name: "Priority", filter: "task", query: "", project: "",
+      assignee: "", due: "", completion: "", cfFilters: [clause] };
+    vi.stubGlobal("localStorage", { getItem: () => JSON.stringify([saved]) });
+    apiMocks.searchWorkspace.mockResolvedValueOnce({ ok: true, data: { items: [] } });
+    const { palette } = setup();
+    palette.element.querySelector<HTMLButtonElement>("[data-search-saved]")!.click();
+    expect(apiMocks.searchWorkspace).toHaveBeenCalledWith(workspaceId,
+      expect.objectContaining({ cfFilters: [clause], types: ["task"] }));
+    await vi.waitFor(() => expect(palette.element.querySelector("[data-search-cf-field]")?.textContent)
+      .toContain("search.cf.unavailable"));
+    palette.destroy();
+  });
+
+  it("does not restore field choices from a request that finished after reset", async () => {
+    let release!: () => void;
+    apiMocks.apiRequest.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve(fields);
+    }));
+    const { palette, add } = setup();
+    palette.reset();
+    release();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    palette.open();
+    expect(add().disabled).toBe(true);
+    palette.destroy();
+  });
+
+  it("clears stale choices immediately on reopen while the next request is pending", async () => {
+    apiMocks.apiRequest.mockResolvedValueOnce(fields);
+    const { palette, add } = setup();
+    await vi.waitFor(() => expect(add().disabled).toBe(false));
+    palette.close();
+    palette.open();
+    expect(add().disabled).toBe(true);
+    palette.destroy();
   });
 });
