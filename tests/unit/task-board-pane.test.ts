@@ -382,6 +382,10 @@ describe("web shell lazy chunk budget", () => {
         `${name} must stay lazy`,
       ).toBe(false);
     }
+    expect(
+      Array.from(eagerInputs).filter((input) => input.includes("/task-board/")),
+      "Board internals must stay lazy",
+    ).toEqual([]);
     const allInputs = Object.values(outputs).flatMap((output) =>
       Object.keys((output as { inputs?: Record<string, unknown> }).inputs ?? {}),
     );
