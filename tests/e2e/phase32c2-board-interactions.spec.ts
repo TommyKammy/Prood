@@ -111,7 +111,25 @@ test("keyboard moves under an assignee filter can be undone without reordering",
     const move = mine.locator("[data-board-move-column]");
     await move.focus();
     await expect(move).toBeFocused();
-    await move.press("u");
+    // Reproduce a background redraw between closing the menu and the PATCH.
+    const trigger = mine.locator("[data-board-card-menu]");
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/tasks/" + a.id, async route => {
+      if (route.request().method() === "PATCH") await gate;
+      await route.continue();
+    });
+    const pending = page.waitForRequest(r => r.method() === "PATCH" && r.url().endsWith("/tasks/" + a.id));
+    try {
+      await move.press("u");
+      await pending;
+      await trigger.evaluate(node => node.classList.add("before-move-refresh"));
+      await page.evaluate(() => window.dispatchEvent(new Event("prood:preferences-refresh")));
+      await expect(trigger).not.toHaveClass(/before-move-refresh/);
+      await expect(trigger).toBeFocused();
+    } finally {
+      release();
+    }
     await expect(mine).toHaveCount(0);
     expect((await getTask(server, jar, a.id)).task?.assigneeId).toBeNull();
     await expect(page.locator("[data-completion-action]")).toBeFocused();

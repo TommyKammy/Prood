@@ -899,6 +899,50 @@ describe("Phase 27: UX-199 Search Palette AI Assist", () => {
     expect(palette.element.textContent).toContain("Architecture Spec");
   });
 
+  it.each(["apply", "disable", "workspace", "user"])(
+    "discards pending AI results after %s", async change => {
+      installDom();
+      const context = {
+        workspaceId: WS, userId: "first", activeProjectId: PRJ_A,
+        projects: [makeProject(PRJ_A, "Atlas")], aiSearchAssistEnabled: true,
+        i18n: createI18n({ locale: "en", catalogs: { en: enMessages } }),
+      };
+      let release!: (res: Response) => void;
+      const pending = new Promise<Response>(resolve => { release = resolve; });
+      vi.stubGlobal("fetch", vi.fn(async (input: string | URL) =>
+        String(input).endsWith("/ai/search-assist") ? pending :
+          Response.json({ contractVersion: CONTRACT_VERSION, items: [] })));
+      const palette = new SearchPaletteController({ getContext: () => context, onSelectItem: vi.fn() });
+      document.body.replaceChildren(palette.element);
+      palette.open();
+      const root = palette.element;
+      const trigger = root.querySelector<HTMLButtonElement>("[data-search-ai-trigger]")!;
+      root.querySelector<HTMLInputElement>("[data-search-input]")!.value = "Atlas notes";
+      trigger.click();
+      expect(trigger.disabled).toBe(true);
+      if (change === "apply") {
+        root.querySelector<HTMLButtonElement>("[data-search-ai-apply-filters]")!.click();
+        expect(trigger.disabled).toBe(false);
+      } else if (change === "disable") {
+        context.aiSearchAssistEnabled = false;
+      } else if (change === "workspace") {
+        context.workspaceId = "wks_01J00000000000000000000002" as WorkspaceId;
+        palette.syncLabels();
+        expect(root.querySelector("[data-search-ai-chips]")).toBeNull();
+      } else {
+        context.userId = "second";
+      }
+      release(Response.json({ contractVersion: CONTRACT_VERSION,
+        proposal: { content: { answer: "Obsolete answer" } } }, { status: 201 }));
+      await flush();
+      expect(trigger.disabled).toBe(false);
+      expect(root.querySelector("[data-search-ai-answer]")).toBeNull();
+      if (change === "apply") expect(root.querySelector("[data-search-ai-notice]")).not.toBeNull();
+      else expect(root.querySelector("[data-search-ai-chips]")).toBeNull();
+      palette.destroy();
+    },
+  );
+
   it("invalidates in-flight Ask AI response when the search query changes to another nonempty query", async () => {
     installDom();
     const i18n = createI18n({ locale: "en", catalogs: { en: enMessages } });
@@ -1009,6 +1053,7 @@ describe("Phase 27: CSP & i18n integrity", () => {
       "apps/web/src/ai-api.ts",
       "apps/web/src/ai-settings-section.ts",
       "apps/web/src/search-ai-filters.ts",
+      "apps/web/src/search-ai-assist.ts",
       "apps/web/src/overview-ai-draft.ts",
       "apps/web/src/task-pane/ai-summary-section.ts",
       "apps/web/src/search-dialog.ts",

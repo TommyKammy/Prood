@@ -62,9 +62,11 @@ export function createBoardCard(ctx: BoardContext, actions: BoardActions, moves:
     } : undefined);
     const childMatches = children.get(task.id) ?? [];
     // One task can occur in multiple option columns on a multi-select board.
-    const copyTarget = `prood-board-id-${task.id}` + "-" + columnKey + (rowKey ? "-" + rowKey : "");
+    const cardKey = task.id + "-" + columnKey + (rowKey ? "-" + rowKey : "");
+    const copyTarget = "prood-board-id-" + cardKey;
     const isOverdueDue = !control.completed && Boolean(task.dueOn && task.dueOn < todayIso);
     const cardMenuTrigger = el("button", {
+      id: "prood-board-menu-" + cardKey,
       type: "button",
       cls: "prood-icon-btn prood-board-card-menu-btn",
       attrs: {

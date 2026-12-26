@@ -16,12 +16,13 @@ import {
 } from "@prood/domain";
 
 const apiMocks = vi.hoisted(() => ({
+  apiRequest: vi.fn(async (_url: string): Promise<unknown> => ({ ok: true, data: { fields: [] } })),
   searchWorkspace: vi.fn(),
   searchTasks: vi.fn(),
 }));
 
 vi.mock("../../apps/web/src/api.js", () => ({
-  apiRequest: vi.fn(async () => ({ ok: true, data: { fields: [] } })),
+  apiRequest: apiMocks.apiRequest,
   searchWorkspace: apiMocks.searchWorkspace,
   searchTasks: apiMocks.searchTasks,
 }));
@@ -296,5 +297,233 @@ describe("Stage 3 PR 22 cross-entity search palette", () => {
       expect(enKeys).toContain(key);
       expect(jaKeys).toContain(key);
     }
+  });
+});
+
+describe("Search field loading", () => {
+  const fields = { ok: true, data: { fields: [
+    { id: "field-a", name: "Priority", fieldType: "text", options: [] },
+  ] } };
+
+  function setup() {
+    setWebGlobals(new Window({ url: "http://localhost/" }));
+    const palette = new SearchPaletteController({
+      getContext: () => ({ workspaceId, activeProjectId: projectId, projects: [], i18n: fakeI18n() }),
+      onSelectItem: vi.fn(),
+    });
+    document.body.append(palette.element);
+    palette.open();
+    const add = () => palette.element.querySelector<HTMLButtonElement>('[data-testid="search-cf-add"]')!;
+    return { palette, add };
+  }
+
+  it("keeps saved clauses in the request while field definitions are unavailable", async () => {
+    const clause = { libraryFieldId: "field-a", operator: "contains", value: "urgent" };
+    const saved = { name: "Priority", filter: "task", query: "", project: "",
+      assignee: "", due: "", completion: "", cfFilters: [clause] };
+    vi.stubGlobal("localStorage", { getItem: () => JSON.stringify([saved]) });
+    apiMocks.searchWorkspace.mockResolvedValueOnce({ ok: true, data: { items: [] } });
+    const { palette } = setup();
+    palette.element.querySelector<HTMLButtonElement>("[data-search-saved]")!.click();
+    expect(apiMocks.searchWorkspace).toHaveBeenCalledWith(workspaceId,
+      expect.objectContaining({ cfFilters: [clause], types: ["task"] }));
+    await vi.waitFor(() => expect(palette.element.querySelector("[data-search-cf-field]")?.textContent)
+      .toContain("search.cf.unavailable"));
+    palette.destroy();
+  });
+
+  it("does not restore field choices from a request that finished after reset", async () => {
+    let release!: () => void;
+    apiMocks.apiRequest.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve(fields);
+    }));
+    const { palette, add } = setup();
+    palette.reset();
+    release();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    palette.open();
+    expect(add().disabled).toBe(true);
+    palette.destroy();
+  });
+
+  it("clears stale choices immediately on reopen while the next request is pending", async () => {
+    apiMocks.apiRequest.mockResolvedValueOnce(fields);
+    const { palette, add } = setup();
+    await vi.waitFor(() => expect(add().disabled).toBe(false));
+    palette.close();
+    palette.open();
+    expect(add().disabled).toBe(true);
+    palette.destroy();
+  });
+});
+
+describe("Search pagination and request lifetime", () => {
+  const first = item({ id: "tsk_first", entityType: "task", matchField: "title_match" });
+  const second = item({ id: "tsk_second", entityType: "task", matchField: "title_match" });
+  function setupSearch() {
+    setWebGlobals(new Window({ url: "http://localhost/" }));
+    const context = { workspaceId, activeProjectId: projectId, projects: [], userId: "a", i18n: fakeI18n() };
+    const palette = new SearchPaletteController({ getContext: () => context, onSelectItem: vi.fn() });
+    document.body.append(palette.element);
+    palette.open();
+    const input = palette.element.querySelector<HTMLInputElement>("[data-search-input]")!;
+    input.value = "alpha";
+    const more = palette.element.querySelector<HTMLButtonElement>("[data-search-more]")!;
+    const ids = () => Array.from(palette.element.querySelectorAll<HTMLElement>("[data-search-result-id]"),
+      node => node.dataset.searchResultId);
+    return { palette, context, input, more, ids };
+  }
+
+  it("keeps prior results after a temporary failure and retries the same page without duplicates", async () => {
+    const { palette, more, ids } = setupSearch();
+    apiMocks.searchWorkspace
+      .mockResolvedValueOnce({ ok: true, data: { items: [first], nextOffset: 20 } })
+      .mockResolvedValueOnce({ ok: false, status: 503, messageKey: "error.generic" })
+      .mockResolvedValueOnce({ ok: true, data: { items: [first, second, second] } });
+    await palette.executeSearch();
+    more.click();
+    await Promise.resolve();
+    expect(ids()).toEqual([first.id]);
+    expect(more.hidden).toBe(false);
+    more.click();
+    await Promise.resolve();
+    expect(ids()).toEqual([first.id, second.id]);
+    expect(more.hidden).toBe(true);
+    expect(apiMocks.searchWorkspace.mock.calls.map(([, request]) => request.offset)).toEqual([0, 20, 20]);
+    palette.destroy();
+  });
+
+  it("ignores an older page after a newer query completes", async () => {
+    const { palette, input, more, ids } = setupSearch();
+    let release!: () => void;
+    const delayed = new Promise(resolve => {
+      release = () => resolve({ ok: true, data: { items: [first], nextOffset: 120 } });
+    });
+    apiMocks.searchWorkspace
+      .mockResolvedValueOnce({ ok: true, data: { items: [first], nextOffset: 20 } })
+      .mockReturnValueOnce(delayed)
+      .mockResolvedValueOnce({ ok: true, data: { items: [second] } });
+    await palette.executeSearch();
+    more.click();
+    input.value = "beta";
+    await palette.executeSearch();
+    release();
+    await delayed;
+    expect(ids()).toEqual([second.id]);
+    expect(more.hidden).toBe(true);
+    palette.destroy();
+  });
+
+  it("cancels a pending legacy task search on close", async () => {
+    const { palette, ids } = setupSearch();
+    let release!: () => void;
+    apiMocks.searchWorkspace.mockResolvedValueOnce({ ok: false, status: 405, messageKey: "error.generic" });
+    apiMocks.searchTasks.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve({ ok: true, data: { items: [
+        { task: { id: first.id, title: first.title }, matchKind: "title_match" },
+      ] } });
+    }));
+    const pending = palette.executeSearch();
+    await Promise.resolve();
+    expect(apiMocks.searchTasks).toHaveBeenCalledOnce();
+    palette.close();
+    release();
+    await pending;
+    expect(ids()).toEqual([]);
+    palette.destroy();
+  });
+
+  it("does not send a debounced query under a new identity", async () => {
+    const { palette, context, input } = setupSearch();
+    vi.useFakeTimers();
+    input.dispatchEvent(new Event("input"));
+    context.userId = "b";
+    await vi.advanceTimersByTimeAsync(200);
+    expect(apiMocks.searchWorkspace).not.toHaveBeenCalled();
+    palette.destroy();
+  });
+
+  it("clears the previous page when access is denied", async () => {
+    const { palette, more, ids } = setupSearch();
+    apiMocks.searchWorkspace
+      .mockResolvedValueOnce({ ok: true, data: { items: [first], nextOffset: 20 } })
+      .mockResolvedValueOnce({ ok: false, status: 403, messageKey: "error.generic" });
+    await palette.executeSearch();
+    more.click();
+    await Promise.resolve();
+    expect(ids()).toEqual([]);
+    expect(more.hidden).toBe(true);
+    palette.destroy();
+  });
+
+  it("ignores a pending response for a previous user of the same workspace", async () => {
+    const { palette, context, ids } = setupSearch();
+    apiMocks.searchWorkspace.mockResolvedValueOnce({ ok: true, data: { items: [first] } });
+    const pending = palette.executeSearch();
+    context.userId = "b";
+    await pending;
+    expect(ids()).toEqual([]);
+    palette.destroy();
+  });
+});
+
+describe("Search result keyboard and focus handling", () => {
+  async function openResults() {
+    setWebGlobals(new Window({ url: "http://localhost/" }));
+    const selected = vi.fn();
+    const restore = vi.fn();
+    const palette = new SearchPaletteController({
+      getContext: () => ({ workspaceId, activeProjectId: projectId, projects: [], i18n: fakeI18n() }),
+      onSelectItem: selected,
+    });
+    document.body.append(palette.element);
+    palette.open(restore);
+    const input = palette.element.querySelector<HTMLInputElement>("[data-search-input]")!;
+    const items = (["tsk_one", "tsk_two"] as const).map(id => item({ id, entityType: "task", matchField: "title_match" }));
+    input.value = "alpha";
+    apiMocks.searchWorkspace.mockResolvedValueOnce({ ok: true, data: { items } });
+    await palette.executeSearch();
+    const press = (key: string, composing = false) => {
+      const event = new KeyboardEvent("keydown", { key, cancelable: true });
+      if (composing) Object.defineProperty(event, "isComposing", { value: true });
+      input.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    return { palette, input, items, restore, selected, press };
+  }
+
+  it("wraps selection without replacing rows, closing actions or moving input focus", async () => {
+    const { palette, input, press, selected, items } = await openResults();
+    const rows = palette.element.querySelectorAll("[data-search-result-id]");
+    const menu = rows[0]!.querySelector("details")!;
+    menu.open = true;
+    expect(press("ArrowUp")).toBe(true);
+    expect(rows[1]!.classList.contains("is-active")).toBe(true);
+    expect(menu.isConnected && menu.open).toBe(true);
+    expect(document.activeElement).toBe(input);
+    expect(press("ArrowDown")).toBe(true);
+    expect(rows[0]!.classList.contains("is-active")).toBe(true);
+    expect(press("Enter")).toBe(true);
+    expect(selected).toHaveBeenCalledWith(items[0]);
+    palette.destroy();
+  });
+
+  it("leaves IME keys alone and restores the original opener once on Escape", async () => {
+    const { palette, press, selected, restore } = await openResults();
+    for (const key of ["ArrowDown", "ArrowUp", "Enter", "Escape"]) expect(press(key, true)).toBe(false);
+    expect(selected).not.toHaveBeenCalled();
+    expect(palette.element.open).toBe(true);
+    expect(press("Escape")).toBe(true);
+    palette.element.dispatchEvent(new Event("close"));
+    expect(restore).toHaveBeenCalledOnce();
+    palette.destroy();
+  });
+
+  it("restores focus without a native close event when dialog APIs are missing", async () => {
+    const { palette, restore } = await openResults();
+    Object.defineProperty(palette.element, "close", { value: undefined });
+    palette.close();
+    expect(restore).toHaveBeenCalledOnce();
+    palette.destroy();
   });
 });
