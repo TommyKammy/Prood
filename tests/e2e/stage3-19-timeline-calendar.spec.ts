@@ -305,10 +305,14 @@ test("Timeline previews bar moves and both resizes, then reloads the saved dates
   await assertDates(0, 2);
   async function drag(mode: "move" | "start" | "end", days: number, start: number, end: number,
                       zoom: "day" | "week", cancel = false) {
-    await page.locator("[data-timeline-scale]").selectOption(zoom);
+    const scale = page.locator("[data-timeline-scale]");
+    await scale.selectOption(zoom);
+    await expect(scale).toHaveValue(zoom);
     const grip = mode === "move" ? bar : bar.locator(`[data-timeline-resize="${mode}"]`);
-    await grip.scrollIntoViewIfNeeded();
-    const box = (await grip.boundingBox())!;
+    // Zoom can replace the grip during scrolling. Hover resolves the replacement
+    // and waits for it to be stable and receive pointer events before mouse-down.
+    await grip.hover();
+    const box = await visibleBox(grip);
     const x = box.x + box.width / 2;
     const y = box.y + box.height / 2;
     const before = saves;
