@@ -6,6 +6,7 @@
 - **参照ベースライン**:
   - Prood: `main @ fa34044`（Stage 0–2 完了時点、DB スキーマ `v12`）
   - Nobita: `https://github.com/TommyKammy/Nobita.git` `main @ a493770`（`@nobita/core@0.1.0`・`@nobita/element@0.1.0`、MIT ライセンス、実行時外部依存ゼロ）
+- **現行の取込版（2026-12-27）**: [Nobita v0.1.1](../packages/vendor/nobita-UPSTREAM.json)（core・element）。文書の保存形式は v1 のまま。
 
 ## Context
 

@@ -5,12 +5,12 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  '@accesskit/core': file:./packages/vendor/accesskit-core-0.0.0.tgz
-  '@accesskit/plan-kysely': file:./packages/vendor/accesskit-plan-kysely-0.0.0.tgz
-  '@accesskit/provider-casl': file:./packages/vendor/accesskit-provider-casl-0.0.0.tgz
+  '@accesskit/core': file:./packages/vendor/accesskit-core-0.1.0.tgz
+  '@accesskit/plan-kysely': file:./packages/vendor/accesskit-plan-kysely-0.1.0.tgz
+  '@accesskit/provider-casl': file:./packages/vendor/accesskit-provider-casl-0.1.0.tgz
   '@draflow/host-conformance': file:./packages/vendor/draflow-host-conformance-0.6.0.tgz
   '@draflow/rules': file:./packages/vendor/draflow-rules-0.1.0.tgz
-  '@nobita/core': file:./packages/vendor/nobita-core-0.1.0.tgz
+  '@nobita/core': file:./packages/vendor/nobita-core-0.1.1.tgz
   '@timelinekit/core': file:./packages/vendor/timelinekit-core-0.5.1.tgz
   '@draflow/core': file:./packages/vendor/draflow-core-0.1.0.tgz
   '@draflow/nodes': file:./packages/vendor/draflow-nodes-0.1.0.tgz
@@ -31,11 +31,11 @@ importers:
         specifier: ^1.32.2
         version: 1.32.2(zod@4.6.7)
       '@nobita/core':
-        specifier: file:packages/vendor/nobita-core-0.1.0.tgz
-        version: file:packages/vendor/nobita-core-0.1.0.tgz
+        specifier: file:packages/vendor/nobita-core-0.1.1.tgz
+        version: file:packages/vendor/nobita-core-0.1.1.tgz
       '@nobita/element':
-        specifier: file:./packages/vendor/nobita-element-0.1.0.tgz
-        version: file:packages/vendor/nobita-element-0.1.0.tgz
+        specifier: file:./packages/vendor/nobita-element-0.1.1.tgz
+        version: file:packages/vendor/nobita-element-0.1.1.tgz
       '@playwright/test':
         specifier: ^1.65.1
         version: 1.65.1
@@ -323,8 +323,8 @@ importers:
   packages/features/knowledge:
     dependencies:
       '@nobita/core':
-        specifier: file:../../vendor/nobita-core-0.1.0.tgz
-        version: file:packages/vendor/nobita-core-0.1.0.tgz
+        specifier: file:../../vendor/nobita-core-0.1.1.tgz
+        version: file:packages/vendor/nobita-core-0.1.1.tgz
       '@prood/application':
         specifier: workspace:*
         version: link:../../application
@@ -336,8 +336,8 @@ importers:
         version: link:../../domain
     devDependencies:
       '@nobita/element':
-        specifier: file:../../vendor/nobita-element-0.1.0.tgz
-        version: file:packages/vendor/nobita-element-0.1.0.tgz
+        specifier: file:../../vendor/nobita-element-0.1.1.tgz
+        version: file:packages/vendor/nobita-element-0.1.1.tgz
 
   packages/features/task-timeline:
     dependencies:
@@ -375,14 +375,14 @@ importers:
   packages/integrations/accesskit:
     dependencies:
       '@accesskit/core':
-        specifier: file:../../vendor/accesskit-core-0.0.0.tgz
-        version: file:packages/vendor/accesskit-core-0.0.0.tgz
+        specifier: file:../../vendor/accesskit-core-0.1.0.tgz
+        version: file:packages/vendor/accesskit-core-0.1.0.tgz
       '@accesskit/plan-kysely':
-        specifier: file:../../vendor/accesskit-plan-kysely-0.0.0.tgz
-        version: file:packages/vendor/accesskit-plan-kysely-0.0.0.tgz(@accesskit/core@file:packages/vendor/accesskit-core-0.0.0.tgz)(kysely@0.29.9)
+        specifier: file:../../vendor/accesskit-plan-kysely-0.1.0.tgz
+        version: file:packages/vendor/accesskit-plan-kysely-0.1.0.tgz(@accesskit/core@file:packages/vendor/accesskit-core-0.1.0.tgz)(kysely@0.29.9)
       '@accesskit/provider-casl':
-        specifier: file:../../vendor/accesskit-provider-casl-0.0.0.tgz
-        version: file:packages/vendor/accesskit-provider-casl-0.0.0.tgz(@accesskit/core@file:packages/vendor/accesskit-core-0.0.0.tgz)
+        specifier: file:../../vendor/accesskit-provider-casl-0.1.0.tgz
+        version: file:packages/vendor/accesskit-provider-casl-0.1.0.tgz(@accesskit/core@file:packages/vendor/accesskit-core-0.1.0.tgz)
       '@prood/application':
         specifier: workspace:*
         version: link:../../application
@@ -578,25 +578,25 @@ importers:
 
 packages:
 
-  '@accesskit/core@file:packages/vendor/accesskit-core-0.0.0.tgz':
-    resolution: {integrity: sha512-CHbEyD2GVxuob09Dv5m8mTySP2HdfxidD/aC/apsjOyn7XwZFsTJK7QOdqWeGCiDaLlVuUw6VItb37R2bOkj6g==, tarball: file:packages/vendor/accesskit-core-0.0.0.tgz}
-    version: 0.0.0
+  '@accesskit/core@file:packages/vendor/accesskit-core-0.1.0.tgz':
+    resolution: {integrity: sha512-nNybVJq91Lwndml90gpfLjMPiPhjKe2m649FG5wygyxNxc5z8uje/rTif0bswYDG+wlfp00ssNvipgXrdkblNA==, tarball: file:packages/vendor/accesskit-core-0.1.0.tgz}
+    version: 0.1.0
     engines: {node: '>=22.0.0'}
 
-  '@accesskit/plan-kysely@file:packages/vendor/accesskit-plan-kysely-0.0.0.tgz':
-    resolution: {integrity: sha512-dxBIWK5ZNEQV+s77GRtumqQvgTlufgFoxHUb39r183CqxqbvR4mwikjanSKzNhk3HDMN5JesVCTuSC3+g6TrXg==, tarball: file:packages/vendor/accesskit-plan-kysely-0.0.0.tgz}
-    version: 0.0.0
+  '@accesskit/plan-kysely@file:packages/vendor/accesskit-plan-kysely-0.1.0.tgz':
+    resolution: {integrity: sha512-AgX7uCD10zP+PGPc/CRWaGn/kSw5jQli9lRCPbrZ7KlYDkvoW913MAPkb6NLjzWNJYLbUde5meIJAujfXkzR9g==, tarball: file:packages/vendor/accesskit-plan-kysely-0.1.0.tgz}
+    version: 0.1.0
     engines: {node: '>=22.0.0'}
     peerDependencies:
-      '@accesskit/core': 0.0.0
+      '@accesskit/core': 0.1.0
       kysely: 0.29.9
 
-  '@accesskit/provider-casl@file:packages/vendor/accesskit-provider-casl-0.0.0.tgz':
-    resolution: {integrity: sha512-zzxUOVUl2MbmEssdKo3eurVtsHJLtkWy9QUQrJ7kVhIMrwlHjXwnDnBqyNH3ao5TE+OQadIcEzqoLvefL8h56g==, tarball: file:packages/vendor/accesskit-provider-casl-0.0.0.tgz}
-    version: 0.0.0
+  '@accesskit/provider-casl@file:packages/vendor/accesskit-provider-casl-0.1.0.tgz':
+    resolution: {integrity: sha512-FChtTF01AsoPXSlS+GQuVvdkHubjWDK8Cp7KUQvEuEeOfEbx6cM/20NXF84A73gxbAEJ5MSmH9rdlc+4mYwp1g==, tarball: file:packages/vendor/accesskit-provider-casl-0.1.0.tgz}
+    version: 0.1.0
     engines: {node: '>=22.0.0'}
     peerDependencies:
-      '@accesskit/core': 0.0.0
+      '@accesskit/core': 0.1.0
 
   '@better-auth/core@1.7.28':
     resolution: {integrity: sha512-hg2RD1FWup0zAbdVG+LqOquho7LW166OzcQXFp05a/GKlLZyYzhSDussFd5Rlzh8sNnwWKeiSK5Wz3QEBzoWWA==}
@@ -1033,13 +1033,13 @@ packages:
       '@cfworker/json-schema':
         optional: true
 
-  '@nobita/core@file:packages/vendor/nobita-core-0.1.0.tgz':
-    resolution: {integrity: sha512-XF0FUqVAfnuHOwkVKtyoWdzKUN8MH6wOZY3O1feFFo9zFZNL3ak3xZDunlVOQWhi6R2SHlkZoBAxehNZmncgyg==, tarball: file:packages/vendor/nobita-core-0.1.0.tgz}
-    version: 0.1.0
+  '@nobita/core@file:packages/vendor/nobita-core-0.1.1.tgz':
+    resolution: {integrity: sha512-w5gCZzxSzDTaUsrEgJTKKMJw3cF6ubEsIfTIWWgwACXz1cXth4kG1fIkGiAZzxWZhLy6OyxucMkwB4sxi0XaHQ==, tarball: file:packages/vendor/nobita-core-0.1.1.tgz}
+    version: 0.1.1
 
-  '@nobita/element@file:packages/vendor/nobita-element-0.1.0.tgz':
-    resolution: {integrity: sha512-EIpeDpPIzfTW47u5dGJGurSyeXMV2gJM+KfOwbSxDuVodx1/2M9dVBCht6wXY3M30yYLNICSdj7qIoz7IiM9ow==, tarball: file:packages/vendor/nobita-element-0.1.0.tgz}
-    version: 0.1.0
+  '@nobita/element@file:packages/vendor/nobita-element-0.1.1.tgz':
+    resolution: {integrity: sha512-pjloDcItvItoLjuBFsPn7Dn0j68KwJvro2e6r5F7OHugXP1MxNATwiiq+UTP9LHc4v5w8oE5rTiAF4aHfGwy1A==, tarball: file:packages/vendor/nobita-element-0.1.1.tgz}
+    version: 0.1.1
 
   '@noble/ciphers@2.4.0':
     resolution: {integrity: sha512-AnjFn0Jv92laAkvMrghlFZq4qQCIN/4DxFV/eooqtC2YTjB7kBeLMS2T9KJX4Dn+ZVXLOwK0lSgqDtx9gvxtiw==}
@@ -2050,16 +2050,16 @@ packages:
 
 snapshots:
 
-  '@accesskit/core@file:packages/vendor/accesskit-core-0.0.0.tgz': {}
+  '@accesskit/core@file:packages/vendor/accesskit-core-0.1.0.tgz': {}
 
-  '@accesskit/plan-kysely@file:packages/vendor/accesskit-plan-kysely-0.0.0.tgz(@accesskit/core@file:packages/vendor/accesskit-core-0.0.0.tgz)(kysely@0.29.9)':
+  '@accesskit/plan-kysely@file:packages/vendor/accesskit-plan-kysely-0.1.0.tgz(@accesskit/core@file:packages/vendor/accesskit-core-0.1.0.tgz)(kysely@0.29.9)':
     dependencies:
-      '@accesskit/core': file:packages/vendor/accesskit-core-0.0.0.tgz
+      '@accesskit/core': file:packages/vendor/accesskit-core-0.1.0.tgz
       kysely: 0.29.9
 
-  '@accesskit/provider-casl@file:packages/vendor/accesskit-provider-casl-0.0.0.tgz(@accesskit/core@file:packages/vendor/accesskit-core-0.0.0.tgz)':
+  '@accesskit/provider-casl@file:packages/vendor/accesskit-provider-casl-0.1.0.tgz(@accesskit/core@file:packages/vendor/accesskit-core-0.1.0.tgz)':
     dependencies:
-      '@accesskit/core': file:packages/vendor/accesskit-core-0.0.0.tgz
+      '@accesskit/core': file:packages/vendor/accesskit-core-0.1.0.tgz
       '@casl/ability': 7.1.3
 
   '@better-auth/core@1.7.28(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-call@1.4.6(zod@4.6.7))(jose@6.2.18)(kysely@0.29.9)(nanostores@1.5.5)':
@@ -2320,11 +2320,11 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@nobita/core@file:packages/vendor/nobita-core-0.1.0.tgz': {}
+  '@nobita/core@file:packages/vendor/nobita-core-0.1.1.tgz': {}
 
-  '@nobita/element@file:packages/vendor/nobita-element-0.1.0.tgz':
+  '@nobita/element@file:packages/vendor/nobita-element-0.1.1.tgz':
     dependencies:
-      '@nobita/core': file:packages/vendor/nobita-core-0.1.0.tgz
+      '@nobita/core': file:packages/vendor/nobita-core-0.1.1.tgz
 
   '@noble/ciphers@2.4.0': {}
 
