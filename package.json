@@ -13,6 +13,7 @@
     "build": "pnpm build:ts && pnpm build:web",
     "typecheck": "tsc -b && tsc -p tsconfig.tests.json --noEmit",
     "check:boundaries": "node scripts/check-boundaries.mjs",
+    "measure:list": "PROOD_TEST_DB=sqlite playwright test -c tests/loading/playwright.config.ts",
     "measure:shell": "node scripts/measure-shell.mjs",
     "test:unit": "vitest run --project unit",
     "test:draflow": "node --test tests/integration/draflow/*.test.mjs",

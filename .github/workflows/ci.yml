@@ -93,6 +93,10 @@ jobs:
       - name: Install Playwright Chromium
         if: steps.pw-cache.outputs.cache-hit != 'true'
         run: pnpm exec playwright install chromium
+      - name: Report initial list assets (advisory)
+        if: matrix.shard == 1
+        continue-on-error: true
+        run: pnpm measure:list
       - name: Run SQLite E2E shard ${{ matrix.shard }}/3
         run: pnpm exec playwright test --shard=${{ matrix.shard }}/3 --workers=2
         env:
