@@ -153,6 +153,19 @@
 | 期限変更依頼などの作成 | 対象版の検査と依頼の重複防止を個別に扱う | 応答消失後の再送に対する重複防止を要改善 | #197 |
 
 
+#### 入口・表を変更する開発手順
+
+1. 入口を追加・変更・廃止するPRでは、この台帳の認証、許可する操作、対応する業務処理を見直します。直接処理する場合は理由と記録先を記載します。CLIはサブコマンドごとに1行とし、更新処理には競合・再送の扱いも記載します。
+2. [登録一覧](entry-points.md)は `pnpm exec vitest run --project unit project-profile -u` で更新し、差分を実装と照合してコミットします。通常のCIでは更新せず比較します。対象はサーバーの静的ルート登録、MCPカタログとワーカーの実行フェーズです。新しい登録方式・動的ルート・別の起動元を導入するときは抽出処理も更新します。ワイルドカード内部の分岐と実際の認可はコードレビューと個別試験で確認します。
+3. 表を追加・改名・廃止するPRでは、移行と同時に正本の所有者、外部入力元、再生成元、保持・削除と復元への影響を確認します。全表の分類にDB別の適用範囲を記載し、各表は1回だけ列挙します。移行後の実表を両DBの契約試験で照合し、確認版を更新します。
+
+```sh
+pnpm exec vitest run --project unit project-profile
+PROOD_TEST_DB=sqlite pnpm exec vitest run --project db-contracts migration-runner -t 'project profile'
+# DATABASE_URL は専用のテスト用PostgreSQLに設定
+PROOD_TEST_DB=postgres pnpm exec vitest run --project db-contracts migration-runner -t 'project profile'
+```
+
 ---
 
 ## 3. OSS 採用と保守 (Adopted OSS & Reusable Kits)

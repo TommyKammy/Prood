@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -140,6 +140,29 @@ function runNodeScript(
 }
 
 describe(`Migration runner extensions (${targetDb})`, () => {
+  it("matches the project profile classification against every migrated table", async () => {
+    const env = await createIsolatedMigrationDb();
+    const db = env.openClient();
+    await db.migrate();
+    const tables = await db.kysely.introspection.getTables();
+    const actual = tables
+      .filter((table) => !env.schema || table.schema === env.schema)
+      .map((table) => table.name);
+    const profile = readFileSync(join(repoRoot, "docs/project-profile.md"), "utf8");
+    const documented: string[] = [];
+    for (const row of profile.split("\n")) {
+      const match = /^\| (共通|SQLite|PostgreSQL) \| (正本|再生成|その他) \| [^|]+ \| (.+) \|$/.exec(row);
+      if (!match || (match[1] !== "共通" && match[1]?.toLowerCase() !== targetDb)) continue;
+      for (const name of match[3]!.split("、")) {
+        expect(name).toMatch(/^`\w+`$/);
+        documented.push(name.slice(1, -1));
+      }
+    }
+    expect(actual.length).toBeGreaterThan(0);
+    // Keep duplicates so double classification also fails.
+    expect(documented.sort()).toEqual(actual.sort());
+  });
+
   it("runs TypeScript up(ctx) data backfill inside the migration transaction and is idempotent", async () => {
     const env = await createIsolatedMigrationDb();
     const ids = createSystemIdGenerator();
