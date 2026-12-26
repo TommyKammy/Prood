@@ -1,6 +1,6 @@
 import type { TaskPublicId } from "@prood/domain";
 import { isImeComposing } from "../ime.js";
-import type { ListViewLocalState } from "./state.js";
+import type { ListSelection } from "./selection.js";
 
 const editButton = ".prood-list-edit-value";
 const triggers = editButton + ",[data-inline-edit-title],[data-cf-value]";
@@ -38,18 +38,16 @@ export function moveToEditor(cell: HTMLTableCellElement, back: boolean): boolean
 
 interface ListNavigation {
   container: HTMLElement;
-  state: ListViewLocalState;
+  selection: ListSelection;
   visibleTaskIds: TaskPublicId[];
   rowsById: ReadonlyMap<TaskPublicId, HTMLElement>;
   canWrite: boolean;
-  refresh: (focusSelector: string) => void;
   moveSibling: (id: TaskPublicId, direction: "up" | "down") => void;
-  selectRange: (id: TaskPublicId) => void;
 }
 
 export function bindListNavigation(table: HTMLElement, options: ListNavigation) {
-  const { container, state, visibleTaskIds, rowsById, canWrite, refresh, selectRange } = options;
-  const selected = state.selectedTaskIds;
+  const { container, selection, visibleTaskIds, rowsById, canWrite } = options;
+  const { selected, focusRow } = selection;
 
   // Let Tab move normally. A second key while Tab is held acts on its original row.
   let tabOrigin: HTMLElement | null = null;
@@ -113,14 +111,6 @@ export function bindListNavigation(table: HTMLElement, options: ListNavigation) 
       event.preventDefault();
       event.stopPropagation();
     };
-    const focusRow = (next: TaskPublicId) => {
-      state.selectionAnchor = next;
-      if (selected.size) {
-        selected.clear();
-        state.bulkConfirmDelete = false;
-        refresh(`[data-task-row="${next}"]`);
-      } else rowsById.get(next)?.focus();
-    };
     if (command) {
       if (!canWrite || event.shiftKey) return;
       if (key === "Enter") {
@@ -135,11 +125,7 @@ export function bindListNavigation(table: HTMLElement, options: ListNavigation) 
         options.moveSibling(id, direction);
       } else if (key.toLowerCase() === "a") {
         handle();
-        selected.clear();
-        for (const taskId of visibleTaskIds) selected.add(taskId);
-        state.selectionAnchor = id;
-        state.bulkConfirmDelete = false;
-        refresh(`[data-task-row="${id}"]`);
+        selection.selectAll(id);
       }
       return;
     }
@@ -153,14 +139,10 @@ export function bindListNavigation(table: HTMLElement, options: ListNavigation) 
       const next = visibleTaskIds[index + (key === "ArrowDown" || key === "j" ? 1 : -1)];
       if (!next) return;
       if (event.shiftKey && canWrite) {
-        if (!state.selectionAnchor || !visibleTaskIds.includes(state.selectionAnchor)) state.selectionAnchor = id;
-        selectRange(next);
+        selection.selectRow(next, true, id);
       } else if (target.matches(editButton) && !selected.size) {
         const field = Array.from(target.attributes).find(attr => attr.name.startsWith("data-inline-edit-"));
-        const nextRow = rowsById.get(next)!;
-        const cell = field && nextRow.querySelector<HTMLElement>(`[${field.name}]`);
-        (cell || nextRow).focus();
-        state.selectionAnchor = next;
+        focusRow(next, field?.name);
       } else focusRow(next);
       return;
     }

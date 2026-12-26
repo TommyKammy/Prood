@@ -595,6 +595,7 @@ export function buildBulkActionBar(params: {
   t: I18nInstance["t"];
   visibleTaskIds: TaskPublicId[];
   selectAll: () => void;
+  clearSelection: () => void;
   opts: Pick<TaskListViewOptions, "onRefresh" | "feedback" | "unsectioned" | "manageStatuses">;
   runMutation: RunListMutation;
   rerenderContainer: (selector?: string) => void;
@@ -903,13 +904,7 @@ export function buildBulkActionBar(params: {
     disclosure,
     el("button", {
       cls: "prood-bulk-tool", attrs: { "data-bulk-clear": true, "aria-label": t("bulk.clear"), title: t("bulk.clear") },
-      on: { click: () => {
-        const anchor = state.selectionAnchor ?? state.selectedTaskIds.values().next().value;
-        state.selectionAnchor = null;
-        state.selectedTaskIds.clear();
-        state.bulkConfirmDelete = false;
-        rerenderContainer(anchor ? `[data-task-row="${anchor}"]` : undefined);
-      } },
+      on: { click: params.clearSelection },
     }, makeSvgIcon("M4 4l8 8M4 12l8-8")),
   );
   return root;
