@@ -320,7 +320,21 @@ copyFileSync(shellCssPath, resolve(distDir, "shell.css"));
 copyFileSync(resolve(__dirname, "public/favicon.ico"), resolve(distDir, "favicon.ico"));
 
 const publicHtml = readFileSync(resolve(__dirname, "public/index.html"), "utf8");
+// connectedCallback imports the workspace immediately. Start its fetch during
+// HTML parsing and take one small shared request off the next network wave.
+const workspaceKey = Object.keys(outputs).find(
+  key => outputs[key].entryPoint === "src/shell-workspace.ts",
+);
+if (!workspaceKey) throw new Error("Missing workspace entry");
+const shared = eagerOutputKeys(jsResult.metafile, workspaceKey)
+  .filter(key => key !== workspaceKey && !eagerKeys.includes(key) &&
+    outputs[key]?.bytes < 1024 && outputs[key].imports.length === 0)
+  .sort((a, b) => outputs[a].bytes - outputs[b].bytes)[0];
+const preload = [workspaceKey, shared].filter(Boolean)
+  .map(key => `<link rel="modulepreload" href="${urlForMetaKey(key)}" />`)
+  .join("\n    ");
 const hashedHtml = publicHtml
+  .replace("</head>", `  ${preload}\n  </head>`)
   .replaceAll('href="/shell.css"', `href="${shellCssUrl}"`)
   .replaceAll('src="/shell.js"', `src="${shellJsUrl}"`);
 writeFileSync(resolve(distDir, "index.html"), hashedHtml);

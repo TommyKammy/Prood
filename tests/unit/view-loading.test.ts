@@ -27,3 +27,16 @@ it("keeps the English view catalog out of the list, detail and search static gra
     visit(entry!);
   }
 });
+
+it("preloads the workspace and at most one small static dependency", () => {
+  const dist = resolve(process.cwd(), "apps/web/dist");
+  const html = readFileSync(resolve(dist, "index.html"), "utf8");
+  const { outputs } = JSON.parse(readFileSync(resolve(dist, "metafile.json"), "utf8"));
+  const keys = [...html.matchAll(/rel="modulepreload" href="([^"]+)"/g)].map(m => "dist" + m[1]);
+  expect(outputs[keys[0]!].entryPoint).toBe("src/shell-workspace.ts");
+  expect(keys.length).toBeLessThanOrEqual(2);
+  if (keys[1]) {
+    expect(outputs[keys[1]].bytes).toBeLessThan(1024);
+    expect(outputs[keys[1]].imports).toEqual([]);
+  }
+});
