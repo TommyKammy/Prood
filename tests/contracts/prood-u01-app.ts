@@ -65,6 +65,7 @@ export interface ProodU01Session {
 }
 
 export interface ProodU01App {
+  db: KyselyBackedDatabaseClient;
   host: ConformanceHost;
   scene: Scene;
   taskRef: string;
@@ -974,6 +975,7 @@ export async function openProodU01App(
   };
 
   return {
+    db,
     host,
     scene,
     taskRef: mainTarget.taskId,
