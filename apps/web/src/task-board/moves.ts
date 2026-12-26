@@ -132,8 +132,13 @@ export function createBoardMoves(ctx: BoardContext, actions: BoardActions, rende
       // Do not steal focus if the user continued working while the save ran.
       const live = boardState.latestBoardElement;
       if (!live?.isConnected || live.dataset.boardView !== viewKey ||
-          live.querySelector<HTMLSelectElement>("[data-board-group-by]")?.value !== sourceAxis ||
-          (document.activeElement !== document.body && document.activeElement !== returnFocus)) return;
+          live.querySelector<HTMLSelectElement>("[data-board-group-by]")?.value !== sourceAxis) return;
+      // A shell redraw can restore focus to a new instance of the same
+      // task/column/row trigger while the move request is still pending.
+      const active = document.activeElement;
+      const restored = !returnFocus.isConnected && !!returnFocus.id &&
+        active?.id === returnFocus.id && live.contains(active);
+      if (active !== document.body && active !== returnFocus && !restored) return;
       const destination = live.querySelector<HTMLElement>(
         `[data-board-column="${to}"] [data-board-card-menu="${task.id}"]`);
       const undo = filtered ? document.querySelector<HTMLElement>("[data-completion-action]") : null;
