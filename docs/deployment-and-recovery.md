@@ -2,6 +2,8 @@
 
 **導入前の確認**　1環境は1社専用です。会社ごとにProodとDBを分け、ワークスペースは社内の区切りにだけ使います。社外ユーザーのログインを計画する前に[会社の境界と分離方針](project-profile.md#company-boundary)を確認してください。
 
+**Before upgrading** — Only exact `NODE_ENV=development` and `NODE_ENV=test` enable local defaults. Missing, empty or unknown values use production checks. Set a persistent `PROOD_AUTH_SECRET` (at least 32 characters) for the server and authentication CLI before starting. Preserve the encryption key separately. If an environment previously used a development fallback, plan for new sessions, AI credential re-entry and GitHub webhook secret regeneration on both sides. See the [local setup](../README.md).
+
 This runbook defines the production deployment topologies, secret/key custody rules, encrypted online backup and full-table restore procedures, mandatory `prood restore finalize` execution, post-disaster event-ID reconciliation, and monitoring/recovery procedures (schema `v46`).
 
 ---
@@ -63,7 +65,7 @@ Backup archives contain **all** Prood persistence tables, including `users` (inc
    - Maintain an offline break-glass copy of:
      - `PROOD_BACKUP_KEY_FILE` (or backup passphrase)
      - `PROOD_AUTH_SECRET`
-     - `PROOD_AI_ENCRYPTION_KEY` (required in `NODE_ENV=production` to decrypt `workspace_ai_settings.api_key_encrypted` and `project_github_webhooks.secret_encrypted`)
+     - `PROOD_AI_ENCRYPTION_KEY` (required outside explicit development and test modes to decrypt `workspace_ai_settings.api_key_encrypted` and `project_github_webhooks.secret_encrypted`)
      - `PROOD_SMTP_HOST`, `PROOD_SMTP_USER`, `PROOD_SMTP_PASS` (when SMTP notifications are enabled)
      - `PROOD_DRAFLOW_SERVICE_TOKEN` and `PROOD_RETRACED_API_TOKEN`
 3. **File Permissions & Transport**:

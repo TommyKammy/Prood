@@ -48,6 +48,7 @@ jobs:
       - run: pnpm build:ts
       - run: docker build -t prood:ci .
       - run: node --experimental-strip-types scripts/smoke-runtime.mjs prood:ci
+      - run: node scripts/smoke-compose.mjs prood:ci
 
   sqlite:
     name: sqlite (file persistence & FK)

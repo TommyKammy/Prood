@@ -2,6 +2,7 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import * as http from "node:http";
 import * as https from "node:https";
 import { isIP } from "node:net";
+import { isDevelopmentOrTest } from "@prood/application";
 import type {
   AiSecretCipherPort,
   LlmChatCompletionRequest,
@@ -1197,8 +1198,8 @@ export function createAiSecretCipher(masterSecret: string): AiSecretCipherPort {
 
 /**
  * Resolves the AI secret cipher from `PROOD_AI_ENCRYPTION_KEY`.
- * In `NODE_ENV=production`, saving/decrypting API keys requires an explicit
- * `PROOD_AI_ENCRYPTION_KEY` (>= 32 chars). Outside production, falls back to
+ * Outside explicit development and test modes, saving/decrypting API keys requires an explicit
+ * `PROOD_AI_ENCRYPTION_KEY` (>= 32 chars). In those local modes, falls back to
  * `fallbackSecret` (e.g. dev `PROOD_AUTH_SECRET`) with a dedicated HKDF domain
  * and emits a warning unless running under a test environment.
  */
@@ -1215,11 +1216,11 @@ export function createAiSecretCipherFromEnv(
     }
     return createAiSecretCipher(configured);
   }
-  if (env.NODE_ENV === "production") {
+  if (!isDevelopmentOrTest(env.NODE_ENV)) {
     return undefined;
   }
   if (fallbackSecret && fallbackSecret.trim().length >= 16) {
-    if (env.NODE_ENV !== "test" && !env.VITEST) {
+    if (env.NODE_ENV === "development") {
       console.warn(
         "[prood:ai] PROOD_AI_ENCRYPTION_KEY is not configured; falling back to development secret derivation. Set PROOD_AI_ENCRYPTION_KEY (>= 32 chars) in staging/production.",
       );

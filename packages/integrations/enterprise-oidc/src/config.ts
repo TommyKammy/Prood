@@ -1,4 +1,4 @@
-import type { AuthProfile } from "@prood/application";
+import { isDevelopmentOrTest, type AuthProfile } from "@prood/application";
 import { MCP_READ_SCOPE, MCP_WRITE_SCOPE } from "@prood/contracts";
 import { normalizeEmail } from "@prood/domain";
 
@@ -177,9 +177,8 @@ export function resolveEnterpriseOidcConfigFromEnv(
   env: Record<string, string | undefined>,
   server: { baseURL: string; mcpResource: string },
 ): EnterpriseOidcConfig {
-  const isProduction = env.NODE_ENV === "production";
   const allowInsecureHttp =
-    !isProduction ||
+    isDevelopmentOrTest(env.NODE_ENV) ||
     parseBooleanFlag(
       env.PROOD_OIDC_ALLOW_INSECURE_HTTP,
       "PROOD_OIDC_ALLOW_INSECURE_HTTP",
