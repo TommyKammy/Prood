@@ -24,11 +24,13 @@ function position(root: HTMLElement) {
 // Keep positions in this document only. History entries contain no drafts or task text.
 export class WorkspaceNavigation {
   private index = 0;
+  private generation = 0;
   private positions = new Map<number, ReturnType<typeof position>>();
   private stopRestore?: () => void;
   private reverting: { delta: number; decision: Promise<boolean> } | null = null;
 
   reset() {
+    this.generation++;
     this.stopRestore?.();
     this.positions.clear();
     this.reverting = null;
@@ -56,12 +58,14 @@ export class WorkspaceNavigation {
   }
 
   pop(root: HTMLElement, confirm: () => Promise<boolean> | null, apply: (note?: NoteId) => void) {
+    // A leave decision can outlive the session that requested it.
+    const generation = this.generation;
     const index = window.history.state?.proodIndex;
     if (this.reverting !== null) {
       if (index === this.index) {
         const { delta, decision } = this.reverting;
         this.reverting = null;
-        void decision.then(allowed => { if (allowed) window.history.go(delta); });
+        void decision.then(allowed => { if (allowed && generation === this.generation) window.history.go(delta); });
       } else if (Number.isSafeInteger(index)) {
         window.history.go(this.index - index);
       }
@@ -76,7 +80,7 @@ export class WorkspaceNavigation {
         this.reverting = { delta, decision };
         window.history.go(-delta);
       } else {
-        void decision.then(allowed => { if (allowed) apply(); });
+        void decision.then(allowed => { if (allowed && generation === this.generation) apply(); });
       }
       return;
     }

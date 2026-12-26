@@ -31,6 +31,7 @@ import {
   type AuthoritySnapshot,
   WorkspaceGenerationGuard,
 } from "./workspace/generation-guard.js";
+import { applyWorkspaceRoute, handleWorkspacePop, syncWorkspaceUrl, type RouteContext } from "./workspace/route-controller.js";
 import { WorkspaceNavigation } from "./workspace/navigation.js";
 import type { HomeFilter } from "./workspace/personal-views.js";
 import { PreferencesController } from "./workspace/preferences-controller.js";
@@ -40,7 +41,6 @@ import { ProjectViewsHost } from "./workspace/project-views-host.js";
 import { WorkspaceRealtimeBridge } from "./workspace/realtime-bridge.js";
 import { WorkspaceRenderState } from "./workspace/render-state.js";
 import {
-  buildSyncedUrlHref,
   DEFAULT_TASK_FILTERS,
   getSpecialRouteKind,
   hasActiveTaskFilters,
@@ -803,53 +803,9 @@ export class ShellWorkspaceRuntime {
     if (typeof window === "undefined") return;
 
     this.sidebar.attach(controller.signal);
-    window.addEventListener(
-      "popstate",
-      () => {
-        const root = this.host.ensureMountNodes?.();
-        if (!root) {
-          if (this.leavePortfolio()) this.applyRouteFromLocation();
-          return;
-        }
-        let returnedToList = false;
-        this.navigation.pop(
-          root,
-          () => {
-            if (this.activeView==="portfolios" && this.utilityHost.portfoliosCtrl?.backToItemList()) {
-              returnedToList = true;
-              return null;
-            }
-            // Let navigation.pop roll back to the draft's history entry on
-            // cancellation. Replacing the target URL would erase the previous page.
-            if (this.host.signingOut || !this.leavePortfolio()) return Promise.resolve(false);
-            const pane = this.paneHost.taskPane;
-            // A tab change can temporarily hide the editor (e.g. Settings).
-            // Returning to the same mounted task does not abandon its draft.
-            const target = parseRouteState();
-            if (pane && target.taskId === this.paneHost.taskPaneTaskId &&
-              target.taskId === this.activeTaskId && target.projectId === this.activeProjectId &&
-              target.workspaceId === this.activeWorkspaceId) {
-              return pane.canChangeView() ? this.workbenchHost.confirmMyTaskLeave() : Promise.resolve(false);
-            }
-            const leave = pane?.confirmLeave("history");
-            if (leave) return leave.then(async (allowed) => {
-              if (!allowed) {
-                this.syncUrlState();
-                return false;
-              }
-              if (this.paneHost.taskPane !== pane) return false;
-              const workbench = this.workbenchHost.confirmMyTaskLeave();
-              if (workbench && !await workbench) return false;
-              this.paneHost.dispose();
-              return true;
-            });
-            return this.workbenchHost.confirmMyTaskLeave();
-          },
-          (note) => { if (!returnedToList) this.applyRouteFromLocation(note); },
-        );
-      },
-      { signal: controller.signal },
-    );
+    window.addEventListener("popstate", () => {
+      handleWorkspacePop(this.routeContext(), note => this.applyRouteFromLocation(note));
+    }, { signal: controller.signal });
     window.addEventListener(
       "beforeunload",
       (event) => {
@@ -1622,161 +1578,61 @@ export class ShellWorkspaceRuntime {
     this.chrome.removeShortcutsDialog();
   }
 
+  private routeContext(): RouteContext {
+    const shell = this;
+    return {
+      host: this.host,
+      guard: this.guard,
+      navigation: this.navigation,
+      tabs: this.tabs,
+      projectViews: this.projectViews,
+      workbenchHost: this.workbenchHost,
+      utilityHost: this.utilityHost,
+      paneHost: this.paneHost,
+      data: this.data,
+      get activeWorkspaceId() { return shell.activeWorkspaceId; },
+      get activeProjectId() { return shell.activeProjectId; },
+      get activeTaskId() { return shell.activeTaskId; },
+      set activeTaskId(value) { shell.activeTaskId = value; },
+      get activeView() { return shell.activeView; },
+      set activeView(value) { shell.activeView = value; },
+      get historyNote() { return shell.historyNote; },
+      set historyNote(value) { shell.historyNote = value; },
+      get taskFilters() { return shell.taskFilters; },
+      set taskFilters(value) { shell.taskFilters = value; },
+      get routeExplicitView() { return shell.routeExplicitView; },
+      set routeExplicitView(value) { shell.routeExplicitView = value; },
+      leavePortfolio: () => this.leavePortfolio(),
+      isSpecialRoute: () => this.isSpecialRoute(),
+      beginNavigationTransition: () => this.beginNavigationTransition(),
+      syncRealtime: () => this.syncRealtime(),
+      ensureActiveView: () => this.ensureActiveView(),
+      loadProjectData: id => this.loadProjectData(id),
+      loadWorkspaceData: id => this.loadWorkspaceData(id),
+      openTaskPane: id => this.openTaskPane(id),
+      render: () => this.render(),
+      changeWorkspace: (id, route) => {
+        this.cancelPendingWorkspaceMutations();
+        this.clearWorkspaceScopedData();
+        this.guard.invalidateWorkspace();
+        this.activeWorkspaceId = id;
+        this.activeProjectId = route.projectId;
+      },
+      clearProject: () => {
+        this.resetProjectScopedState({ preserveView: true, keepFilters: true });
+        this.activeProjectId = null;
+      },
+      selectRouteProject: (id, route) =>
+        this.selectProject(id, false, false, true, route.customViewTabId, false),
+    };
+  }
+
   private applyRouteFromLocation(note?: NoteId): void {
-    if (
-      this.host.authState !== "authenticated" ||
-      !this.host.sessionProfile
-    ) {
-      return;
-    }
-    const memberships = this.host.sessionProfile.memberships;
-    if (memberships.length === 0) return;
-    const route = parseRouteState();
-    this.routeExplicitView = route.explicitView;
-    const targetWs =
-      memberships.find(
-        (membership) => membership.workspaceId === route.workspaceId,
-      )?.workspaceId ?? memberships[0]!.workspaceId;
-    const previousView = this.activeView;
-    this.workbenchHost.personalViews.enter(
-      this.host.sessionProfile.user.id,
-      targetWs,
-      new URLSearchParams(window.location.search),
-    );
-    const previousTaskId = this.activeTaskId;
-    this.beginNavigationTransition();
-    this.activeView = route.view;
-    if (route.view === "portfolios" && targetWs === this.activeWorkspaceId) {
-      this.utilityHost.portfoliosCtrl?.restoreRoute(
-        new URLSearchParams(window.location.search),
-      );
-    }
-    if (route.view === "messages") {
-      this.projectViews.setPendingMessageId(route.messageId);
-    }
-    this.historyNote = route.view === "notes" ? note : undefined;
-    this.taskFilters = route.filters;
-    this.activeTaskId = route.taskId;
-    this.tabs.activeCustomViewTabId = route.customViewTabId;
-    const tab = this.tabs.viewTabs.find(
-      (item) => item.id === route.customViewTabId,
-    );
-    this.tabs.activeViewLayout = tab ? this.tabs.resolveTabLayout(tab) : {};
-    if (targetWs !== this.activeWorkspaceId) {
-      this.cancelPendingWorkspaceMutations();
-      this.clearWorkspaceScopedData();
-      this.guard.invalidateWorkspace();
-      this.activeWorkspaceId = targetWs;
-      this.activeProjectId = route.projectId;
-      this.tabs.activeCustomViewTabId = route.customViewTabId;
-      this.activeTaskId = route.taskId;
-      this.taskFilters = route.filters;
-      this.tabs.allowDefaultViewTab =
-        !route.explicitView && route.customViewTabId === null;
-      this.tabs.defaultAppliedForProject = null;
-      const taskToOpen = route.taskId;
-      const loadPromise = this.loadWorkspaceData(targetWs);
-      const routeToken = this.guard.begin("routeNavigation", "workspace");
-      void loadPromise.then(() => {
-        if (
-          taskToOpen &&
-          this.guard.isCurrent(routeToken) &&
-          this.activeWorkspaceId === targetWs &&
-          this.activeTaskId === taskToOpen &&
-          !this.paneHost.taskPane
-        ) {
-          void this.openTaskPane(taskToOpen);
-        }
-      });
-      return;
-    }
-    if (route.view === "notes" && !route.projectId && this.activeProjectId) {
-      this.resetProjectScopedState({ preserveView: true, keepFilters: true });
-      this.activeProjectId = null;
-      this.syncRealtime();
-    }
-    if (
-      route.projectId &&
-      route.projectId !== this.activeProjectId &&
-      this.data.projects.some((project) => project.id === route.projectId)
-    ) {
-      const taskToOpen = route.taskId;
-      this.taskFilters = route.filters;
-      this.tabs.allowDefaultViewTab =
-        !route.explicitView && route.customViewTabId === null;
-      this.tabs.defaultAppliedForProject = null;
-      const selectPromise = this.selectProject(
-        route.projectId,
-        false,
-        false,
-        true,
-        route.customViewTabId,
-        false,
-      );
-      const routeToken = this.guard.begin("routeNavigation", "project");
-      void selectPromise.then(() => {
-        if (
-          taskToOpen &&
-          this.guard.isCurrent(routeToken) &&
-          this.activeProjectId === route.projectId &&
-          !this.paneHost.taskPane
-        ) {
-          void this.openTaskPane(taskToOpen);
-        }
-      });
-      if (previousView !== "audit" && route.view === "audit") {
-        void this.utilityHost.ensureAuditViewer(true);
-      }
-      if (previousView !== "portfolios" && route.view === "portfolios") {
-        void this.utilityHost.ensurePortfoliosView(true);
-      }
-      return;
-    }
-    void this.ensureActiveView();
-    if (previousView !== "audit" && route.view === "audit") {
-      void this.utilityHost.ensureAuditViewer(true);
-    }
-    if (previousView !== "portfolios" && route.view === "portfolios") {
-      void this.utilityHost.ensurePortfoliosView(true);
-    }
-    if (this.activeProjectId) void this.loadProjectData(this.activeProjectId);
-    if (route.taskId && (route.taskId !== previousTaskId || !this.paneHost.taskPane)) {
-      this.render();
-      void this.openTaskPane(route.taskId);
-    } else if (!route.taskId && previousTaskId && this.paneHost.taskPane) {
-      this.paneHost.closeTaskPane();
-    } else {
-      this.render();
-    }
+    applyWorkspaceRoute(this.routeContext(), note);
   }
 
   private syncUrlState(push = false): void {
-    if (
-      typeof window === "undefined" ||
-      this.isSpecialRoute() ||
-      !this.activeWorkspaceId ||
-      !window.history?.replaceState
-    ) {
-      return;
-    }
-    const nextHref = buildSyncedUrlHref(window.location, {
-      workload: this.utilityHost.portfoliosCtrl?.routePeriod,
-      portfolio: this.utilityHost.portfoliosCtrl?.routeScope,
-      workspaceId: this.activeWorkspaceId,
-      projectId: this.activeProjectId,
-      view: this.activeView,
-      customViewTabId: this.tabs.activeCustomViewTabId,
-      taskId: this.activeTaskId,
-      filters: this.taskFilters,
-    });
-    const root = this.host.ensureMountNodes();
-    if (root) {
-      this.navigation.sync(
-        root,
-        this.workbenchHost.personalViews.sync(this.activeView, nextHref),
-        push,
-      );
-    }
+    syncWorkspaceUrl(this.routeContext(), push);
   }
 
   private async loadWorkspaceData(
