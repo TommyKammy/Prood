@@ -328,16 +328,24 @@ test("Switching workspaces and returning preserves a kept comment", async ({ pag
 test("Back to the same task with a picker open does not request draft discard", async ({ page }) => {
   const server = await startE2EServer();
   try {
-    const { title } = await openComparison(page, server);
+    const { title, first, jar } = await openComparison(page, server);
     const source = page.url();
+    // Test Back with an unsaved draft. An in-flight autosave intentionally blocks navigation.
+    const now = Date.now();
+    await page.clock.install({ time: now });
+    await page.clock.pauseAt(now + 1000);
     await title.fill("Editing with a picker");
     await page.locator("[data-nav-view=board]").click();
     await page.locator("[data-quick-person]").click();
     await expect(page.locator("[data-quick-search]")).toBeVisible();
+    await expect(page).toHaveURL(/view=board(&|$)/);
     await page.goBack();
     await expect(page).toHaveURL(source);
     await expect(page.locator("[data-task-pane-leave-dialog]")).toHaveCount(0);
     await expect(title).toHaveValue("Editing with a picker");
+    expect((await getTask(server, jar, first.id)).task?.title).toBe(first.title);
+    await page.clock.resume();
+    await expect.poll(async () => (await getTask(server, jar, first.id)).task?.title).toBe("Editing with a picker");
   } finally {
     await server.close();
   }

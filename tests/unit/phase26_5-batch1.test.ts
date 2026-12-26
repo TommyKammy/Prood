@@ -118,7 +118,10 @@ describe("Phase 26.5 Batch 1: UX-190a tab overflow & UX-190d CSP/overview fixes"
   });
 
   it("removes inline style attributes from project-overview-view and uses CSP-safe classes & date tokens", () => {
-    const src = readFileSync("apps/web/src/project-overview-view.ts", "utf8");
+    const src = [
+      "apps/web/src/project-overview-view.ts",
+      ...walkTsFiles("apps/web/src/project-overview"),
+    ].map(file => readFileSync(file, "utf8")).join("\n");
     expect(src).not.toMatch(/style:\s*`/);
     expect(src).not.toContain("portfolioColorVar");
     expect(src).toContain("prood-avatar-tone--");

@@ -30,6 +30,42 @@ async function openOverviewTab(page: Page) {
   await expect(page.locator('[data-overview-section="description"]')).toBeVisible();
 }
 
+test("overview redraw keeps both columns' drafts and focus within the current project", async ({ page }) => {
+  const server = await startE2EServer();
+  try {
+    const jar = await bootstrapAdmin(server);
+    const ws = await createWorkspace(server, jar, "Overview drafts", "overview-drafts");
+    const first = await createProject(server, jar, ws.id, "First");
+    const second = await createProject(server, jar, ws.id, "Second");
+    await loginPage(page, server.baseURL, ADMIN_EMAIL, ADMIN_PASSWORD);
+    await page.goto(`${server.baseURL}/?workspace=${ws.id}&project=${first.id}&view=overview`);
+    const goal = page.locator("[data-overview-goal-title]");
+    const link = page.locator("[data-overview-link-title]");
+    await goal.fill("Launch goal");
+    await link.fill("Project resource");
+    const previous = await link.elementHandle();
+    await link.evaluate((input: HTMLInputElement) => {
+      input.setSelectionRange(2, 6);
+      window.dispatchEvent(new Event("prood:overview-refresh"));
+    });
+    await expect.poll(() => previous.evaluate(node => node.isConnected)).toBe(false);
+    await expect(goal).toHaveValue("Launch goal");
+    await expect(link).toHaveValue("Project resource");
+    await expect(link).toBeFocused();
+    expect(await link.evaluate((input: HTMLInputElement) =>
+      [input.selectionStart, input.selectionEnd])).toEqual([2, 6]);
+
+    await page.locator(`[data-project-id="${second.id}"]`).first().click();
+    await expect(page).toHaveURL(new RegExp("project=" + second.id));
+    if (new URL(page.url()).searchParams.get("view") !== "overview") await openOverviewTab(page);
+    await expect(page.getByTestId("project-overview-view")).toHaveAttribute("data-project-id", second.id);
+    await expect(goal).toHaveValue("");
+    await expect(link).toHaveValue("");
+  } finally {
+    await server.close();
+  }
+});
+
 test("Phase 22 Overview covers UX-144..155 including lazy load, conflicts, isolation, and narrow dark JA layout", async ({
   page,
   browser,
