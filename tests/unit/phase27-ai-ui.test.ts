@@ -1014,6 +1014,7 @@ describe("Phase 27: CSP & i18n integrity", () => {
       "apps/web/src/search-dialog.ts",
       "apps/web/src/project-overview-view.ts",
       "apps/web/src/project-overview/status-updates.ts",
+      "apps/web/src/project-overview/status-ai.ts",
       "apps/web/src/settings-panel.ts",
       "apps/web/src/automation-view.ts",
       "packages/features/knowledge/browser/index.ts",
