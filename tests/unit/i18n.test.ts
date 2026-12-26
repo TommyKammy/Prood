@@ -1,3 +1,4 @@
+import { translateApiError } from "../../apps/web/src/i18n/api-error.js";
 import { describe, expect, it } from "vitest";
 import { createI18n, createShellI18n } from "@prood/web/i18n";
 import { shellEnMessages, viewsEnMessages } from "@prood/web";
@@ -164,4 +165,23 @@ describe("@prood/web shell i18n split", () => {
     expect(shell.t("auth.signInTitle")).toBe("Prood にサインイン");
     expect(shell.formatTaskCount(2)).toBe("2 件のタスク");
   });
+});
+
+it("preloads a complete Japanese catalog without changing the active session locale", async () => {
+  const shell = createShellI18n();
+  const pending = shell.preloadCompleteCatalog!("ja");
+  expect(shell.getLocale()).toBe("en");
+  expect(await pending).toBe(true);
+  expect(shell.getLocale()).toBe("en");
+  expect(await shell.preloadCompleteCatalog!("en")).toBe(false);
+  shell.setLocale("ja");
+  expect(shell.t("action.createTask")).toBe("タスクを作成");
+});
+
+it("translates API errors from the active catalog and handles missing keys", async () => {
+  for (const i18n of [createI18n(), createShellI18n({ locale: "ja" })]) {
+    if ("ready" in i18n && typeof i18n.ready === "function") await i18n.ready();
+    expect(translateApiError(i18n, "action.createTask")).toBe(i18n.t("action.createTask"));
+    expect(translateApiError(i18n, "error.notInCatalog")).toBe(i18n.t("error.generic"));
+  }
 });

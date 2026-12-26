@@ -1052,12 +1052,12 @@ export class ShellWorkspaceRuntime {
     });
   }
 
-  private syncRealtime(beforeSnapshot = false) {
+  private syncRealtime(viewsReady?: Promise<unknown>) {
     const wsId =
       this.host.authState === "authenticated" && !this.isSpecialRoute()
         ? this.activeWorkspaceId
         : null;
-    return this.realtimeBridge.sync(wsId, this.activeUserId, beforeSnapshot);
+    return this.realtimeBridge.sync(wsId, this.activeUserId, viewsReady);
   }
 
   private ensureCopySupport(): Promise<void> {
@@ -1287,8 +1287,8 @@ export class ShellWorkspaceRuntime {
     workspaceId: WorkspaceId,
     silent = false,
   ): Promise<void> {
-    await this.data.loadWorkspaceData(workspaceId, silent, (before) =>
-      this.syncRealtime(before),
+    await this.data.loadWorkspaceData(workspaceId, silent, (viewsReady) =>
+      this.syncRealtime(viewsReady),
     );
   }
 

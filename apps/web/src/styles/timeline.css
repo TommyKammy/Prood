@@ -57,18 +57,13 @@
   border-color: var(--prood-focus);
   outline: none;
 }
-.prood-schedule-nav-btn,
-.prood-shortcuts-btn {
+.prood-schedule-nav-btn {
   border: 1px solid var(--prood-border);
   background: var(--prood-surface);
   color: var(--prood-fg);
 }
 .prood-schedule-nav-btn {
   padding-inline: 0.6rem;
-}
-.prood-shortcuts-btn {
-  min-width: 30px;
-  font-weight: 600;
 }
 .prood-schedule-toolbar .prood-list-tool:disabled { opacity: .4; cursor: default; }
 .prood-schedule-toolbar [data-zoom-step="-1"] { margin-inline-end: .55rem; }
@@ -1316,4 +1311,10 @@
 .prood-timeline-unlink span:last-child {
   color: var(--prood-danger);
   font-weight: 600;
+}
+
+@media (max-width: 720px) {
+  .prood-timeline-split {
+    grid-template-columns: 140px minmax(0, 1fr);
+  }
 }

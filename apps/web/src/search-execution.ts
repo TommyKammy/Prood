@@ -2,7 +2,7 @@ import type {
   TaskSearchItemDto, WorkspaceSearchEntityType, WorkspaceSearchItemDto, WorkspaceSearchMatchField,
 } from "@prood/contracts";
 import { searchTasks, searchWorkspace } from "./api.js";
-import { translateApiError } from "./i18n/messages.js";
+import { translateApiError } from "./i18n/api-error.js";
 import type { SearchContext } from "./search-context.js";
 import type { SearchDetails } from "./search-details.js";
 

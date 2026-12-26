@@ -28,10 +28,7 @@
 @import "./styles/task-filters.css";
 @import "./styles/task-board.css";
 @import "./styles/task-pane.css";
-@import "./styles/knowledge.css";
 @import "./styles/task-dependencies.css";
-@import "./styles/timeline.css";
-@import "./styles/calendar.css";
 @import "./styles/workbench.css";
 @import "./styles/project-tabs.css";
 @import "./styles/typography.css";
@@ -81,10 +78,3 @@
 @import "./styles/project-files.css";
 @import "./styles/project-messages.css";
 @import "./styles/task-pane-actions.css";
-
-/* Portfolio pages and comparison layouts */
-@import "./styles/portfolio-overview.css";
-@import "./styles/investment-page.css";
-@import "./styles/portfolio-responsive.css";
-@import "./styles/portfolio-outlook.css";
-@import "./styles/investment-comparison.css";

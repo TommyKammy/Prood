@@ -157,7 +157,9 @@ export class ProodShellElement extends BaseElement {
     return this.shellRoot;
   }
 
-  ensureViewMessages(): Promise<void> {
+  async ensureViewMessages(locale: LocaleCode = this.i18n.getLocale()): Promise<void> {
+    if (locale !== "en" && await this.shellI18n?.preloadCompleteCatalog?.(locale)) return;
+    // Keep the English view catalog for English sessions and incomplete locales.
     if (this.viewsCatalogReady) return Promise.resolve();
     if (!this.viewsCatalogPromise) {
       this.viewsCatalogPromise = import("./i18n/views-en.js")
@@ -216,6 +218,7 @@ export class ProodShellElement extends BaseElement {
     this.i18n.setLocale(locale);
     if (this.shellI18n) {
       await this.shellI18n.loadLocale(locale);
+      await this.ensureViewMessages(locale);
     }
     this.syncDocumentLocale();
     const runtime = await this.ensureRuntime();

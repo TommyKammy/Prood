@@ -760,3 +760,38 @@ describe("shell-workspace split primitives & controllers", () => {
     expect(syncDocumentLocale).toHaveBeenCalledTimes(1);
   });
 });
+
+it("bounds the cursor wait and ignores view readiness from a previous workspace", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("EventSource", class extends EventTarget { close() {} });
+  const bridge = new WorkspaceRealtimeBridge({
+    getActiveWorkspaceId: () => null,
+    getActiveProjectId: () => null,
+    getTasks: () => [],
+    setTasks: vi.fn(), reloadWorkspace: vi.fn(), reloadProject: vi.fn(),
+    refreshSession: vi.fn(), formatTaskNotice: title => title,
+    onTaskChange: () => undefined, onResync: vi.fn(), isStillAuthenticatedFor: () => false,
+  });
+  try {
+    let loaded!: () => void;
+    const first = bridge.sync(WS_1, "user", new Promise<void>(resolve => { loaded = resolve; }));
+    const released = vi.fn();
+    const next = bridge.sync(WS_2, "user", new Promise<void>(() => {}))!;
+    void next.then(released);
+    await first;
+    await vi.advanceTimersByTimeAsync(100);
+    loaded();
+    await vi.advanceTimersByTimeAsync(249);
+    expect(released).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(released).toHaveBeenCalledOnce();
+    const cached = bridge.sync(WS_1, "user", Promise.resolve())!;
+    void cached.then(released);
+    await vi.advanceTimersByTimeAsync(80);
+    expect(released).toHaveBeenCalledTimes(2);
+  } finally {
+    bridge.close();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});

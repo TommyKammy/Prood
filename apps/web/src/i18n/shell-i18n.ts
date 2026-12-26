@@ -19,6 +19,7 @@ export interface ShellI18nInstance extends I18nInstance {
   registerCatalog(locale: LocaleCode, catalog: PartialMessageCatalog): void;
   markLocaleComplete(locale: LocaleCode): void;
   loadLocale(locale: LocaleCode): Promise<void>;
+  preloadCompleteCatalog?(locale: LocaleCode): Promise<boolean>;
   ready(): Promise<void>;
 }
 
@@ -138,7 +139,10 @@ export function createShellI18n(options: I18nOptions = {}): ShellI18nInstance {
 
   function loadLocale(locale: LocaleCode): Promise<void> {
     currentLocale = normalizeLocaleTag(locale);
-    const base = baseLanguage(currentLocale);
+    return preload(baseLanguage(currentLocale));
+  }
+
+  function preload(base: string): Promise<void> {
     if (base === "en" || loadedLocales.has(base) || !localeLoaders[base]) {
       return Promise.resolve();
     }
@@ -229,6 +233,13 @@ export function createShellI18n(options: I18nOptions = {}): ShellI18nInstance {
     },
 
     loadLocale,
+
+    // Session discovery can be superseded. Loading must never select a locale.
+    async preloadCompleteCatalog(locale) {
+      const base = baseLanguage(normalizeLocaleTag(locale));
+      await preload(base);
+      return loadedCompleteLocales.has(base);
+    },
 
     ready(): Promise<void> {
       const base = baseLanguage(currentLocale);

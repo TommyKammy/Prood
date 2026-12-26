@@ -4,7 +4,7 @@ import { generateAiTaskSummary } from "../ai-api.js";
 import { apiRequest } from "../api.js";
 import { copyTextToClipboard } from "../clipboard.js";
 import { el } from "../dom.js";
-import { translateApiError } from "../i18n/messages.js";
+import { translateApiError } from "../i18n/api-error.js";
 import { idempotencyKey, type TaskPaneSectionHost } from "./types.js";
 
 function makeNobitaId(prefix: string, index: number): string {
