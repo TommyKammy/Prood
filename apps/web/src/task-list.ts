@@ -20,11 +20,11 @@ import { renderRowCells } from "./task-list/row-cells.js";
 import { alertBanner, el } from "./dom.js";
 import type { MessageKey } from "./i18n/messages.js";
 import { isImeComposing } from "./ime.js";
-import { captureFocusState, restoreFocusState } from "./realtime.js";
+import { completionFocus, redrawList } from "./task-list/focus.js";
+import { createListSelection } from "./task-list/selection.js";
 import { canWriteProject } from "./project-permissions.js";
 import { changeTaskPlacement } from "./task-api.js";
 import { renderFilterBar } from "./task-list/filters.js";
-import { deferRender } from "./render-session.js";
 import { projectPendingMoves } from "./task-list/pending-moves.js";
 import { createReparentControls, type SiblingMoves } from "./task-list/reparent.js";
 import { bindListNavigation, handleRowKey } from "./task-list/keyboard.js";
@@ -44,7 +44,7 @@ import {
 import { sizeListTable } from "./task-list/column-resize.js";
 import { listCustomColumns } from "./task-list/custom-columns.js";
 import { customCell } from "./task-list/custom-cell.js";
-import { buildBulkActionBar, buildListToolbar } from "./task-list/toolbar-and-bulk.js";
+import { buildListToolbar } from "./task-list/toolbar-and-bulk.js";
 import {
   groupTasksForView,
   normalizeViewLayout,
@@ -92,39 +92,13 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   let liveDraftStatusId = opts.draftStatusId;
   let liveDraftTaskKind: TaskKind = opts.draftTaskKind ?? "task";
 
-  const rerenderContainer = (focusSelector?: string) => {
-    const parent = container.parentNode;
-    if (!parent) return;
-    const viewport = container.querySelector<HTMLElement>(".prood-table-wrap");
-    if (viewport && deferRender(viewport, "list", () => {
-      if (container.isConnected) rerenderContainer(focusSelector);
-    })) return;
-    const savedFocus = focusSelector ? null : captureFocusState(container);
-    const replacement = renderTaskListView({
-      ...opts,
-      revealTaskId: undefined,
-      draftTitle: liveDraftTitle,
-      draftStatusId: liveDraftStatusId,
-      draftTaskKind: liveDraftTaskKind,
-    });
-    const newTable = replacement.querySelector(".prood-table-wrap");
-    const left = viewport?.scrollLeft ?? 0;
-    const top = viewport?.scrollTop ?? 0;
-    parent.replaceChild(replacement, container);
-    if (newTable) {
-      newTable.scrollLeft = left;
-      newTable.scrollTop = top;
-    }
-    if (focusSelector) {
-      const target = replacement.querySelector<HTMLElement>(focusSelector);
-      target?.focus({ preventScroll: true });
-      if (target?.matches("[data-column-button],[data-column-resize],[data-column-grab],[data-column-width],[data-column-toggle]")) {
-        target.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-      }
-      if (target?.matches("[data-task-row], [data-list-insertion], [data-subtask-quick-add], [data-section-quick-add]")) target.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-    }
-    else restoreFocusState(replacement, savedFocus);
-  };
+  const rerenderContainer = (focusSelector?: string) => redrawList(container, () => renderTaskListView({
+    ...opts,
+    revealTaskId: undefined,
+    draftTitle: liveDraftTitle,
+    draftStatusId: liveDraftStatusId,
+    draftTaskKind: liveDraftTaskKind,
+  }), focusSelector);
   state.rerenderLatest = rerenderContainer;
   // The double-click delay can span a full shell redraw. Resolve the click
   // against the latest visible row, without carrying it into a different view.
@@ -611,24 +585,6 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   }
   const visibleTaskIds: TaskPublicId[] = [];
 
-  function selectRow(id: TaskPublicId, range: boolean, focusSelector: string) {
-    const selected = state.selectedTaskIds;
-    if (range) {
-      const end = visibleTaskIds.indexOf(id);
-      const start = state.selectionAnchor ? visibleTaskIds.indexOf(state.selectionAnchor) : -1;
-      selected.clear();
-      if (start < 0) selected.add(id);
-      else for (const taskId of visibleTaskIds.slice(Math.min(start, end), Math.max(start, end) + 1)) selected.add(taskId);
-    } else if (selected.has(id)) {
-      selected.delete(id);
-    } else {
-      selected.add(id);
-    }
-    if (!range || !state.selectionAnchor || !visibleTaskIds.includes(state.selectionAnchor)) state.selectionAnchor = id;
-    state.bulkConfirmDelete = false;
-    paintSelection(focusSelector);
-  }
-
   const headCells: HTMLElement[] = [
     el("th", { cls: "prood-col-select", attrs: { scope: "col", "aria-label": t("list.rowActions") } }),
   ];
@@ -640,9 +596,12 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     }, on: { click: () => columns.open() } })));
   const colSpan = headCells.length;
   const tasksById = new Map(tasks.map((task) => [task.id, task]));
+  const selection = createListSelection({
+    container, state, opts, canWrite, tasks, tasksById, rowsById, visibleTaskIds, sectionsBlocked, runMutation,
+  });
   const moves = new Map<TaskPublicId, SiblingMoves>();
   const reparent = createReparentControls(container, state, opts, runMutation, canWrite
-    ? id => selectRow(id, false, '[data-task-row="' + id + '"]')
+    ? id => selection.selectRow(id)
     : null, moves);
   const allowManualDnd = canWrite && !columns.sortField && layout.sortBy === "manual" && !sectionsBlocked;
   const showSectionChrome = sections.length > 0 || !!opts.unsectioned || layout.groupBy !== "section";
@@ -673,20 +632,11 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     const effectivelyCompleted = control.completed;
     const completeBtn = completionControl(task, control, t, "data-task-complete-toggle", canWrite ? () => {
       if (task.approvalStatus === "pending") return opts.onSelectTask?.(task.id);
-      // Keep the next keyboard target even if a filtered SSE snapshot arrives before the PATCH.
-      const index = visibleTaskIds.indexOf(task.id);
-      const neighbor = visibleTaskIds[index + 1] ?? visibleTaskIds[index - 1];
-      const restore = row.contains(document.activeElement);
+      const restore = completionFocus(row, project.id, task.id, visibleTaskIds);
       void runMutation(control.toggle, false).then(async saved => {
         if (!saved || !isListStateCurrent(state)) return;
         await opts.onRefresh?.();
-        if (!restore || !isListStateCurrent(state) || document.activeElement !== document.body) return;
-        const view = document.querySelector<HTMLElement>(`[data-list-scroll="${project.id}"]`);
-        if (!view) return;
-        const target = view.querySelector<HTMLElement>(`[data-task-row="${task.id}"]`) ??
-          view.querySelector<HTMLElement>(`[data-task-row="${neighbor}"]`) ??
-          view.closest(".prood-list-panel")?.querySelector<HTMLElement>("[data-list-add], [data-list-tool=filter]");
-        (target ?? view).focus({ preventScroll: true });
+        if (isListStateCurrent(state)) restore?.();
       });
     } : undefined);
     completeBtn.classList.add("prood-complete-btn");
@@ -740,33 +690,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         : undefined,
     });
 
-    if (canWrite) {
-      // Handle row gestures before a title or other display cell enters edit mode.
-      const handleSelection = (event: MouseEvent) => {
-        const gutter = (event.target as Element).closest("[data-list-gutter]");
-        if (!gutter && !event.shiftKey && !event.metaKey && !event.ctrlKey) return;
-        const control = (event.target as Element).closest("a,button,input,select,textarea,[contenteditable]");
-        if (control && !control.matches(".prood-list-edit-value")) return;
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        selectRow(task.id, event.shiftKey, `[data-task-row="${task.id}"]`);
-      };
-      row.addEventListener("click", handleSelection, true);
-      // macOS sends contextmenu in place of click for Control + primary click.
-      row.addEventListener("contextmenu", (event) => {
-        if (event.ctrlKey) handleSelection(event);
-        else if (!(event.target as Element).closest("input, select, textarea, a, [contenteditable]")) {
-          event.preventDefault();
-          reparent?.openMenu(task, event.clientX, event.clientY);
-        }
-      }, true);
-      row.addEventListener("mousedown", (event) => {
-        if (event.shiftKey && !(event.target as Element).closest("input,select,textarea,[contenteditable]")) {
-          event.preventDefault(); // Keep Shift-click from selecting table text.
-        }
-      });
-    }
-
+    selection.bindRow(row, task, reparent.openMenu);
     rowMoves.bindRow(row, task, group, scope);
     rowsById.set(task.id, row);
     return row;
@@ -1086,9 +1010,8 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   }
   rowMoves.bindTable(table);
   bindListNavigation(table, {
-    container, state, visibleTaskIds, rowsById, canWrite, refresh: paintSelection,
+    container, visibleTaskIds, rowsById, canWrite, selection,
     moveSibling: (id, direction) => moves.get(id)?.[direction]?.(),
-    selectRange: id => selectRow(id, true, `[data-task-row="${id}"]`),
   });
 
   container.appendChild(
@@ -1121,56 +1044,10 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   const normalIds = [...visibleTaskIds];
   let allIds = normalIds;
   let searching = false;
-  let painted = new Set<TaskPublicId>();
   const emptySearch = el("p", { cls: "prood-count", text: t("list.tools.noMatches"), attrs: { role: "status", hidden: true } });
   container.append(emptySearch);
 
-  // Keep the live region mounted across changes so assistive technology hears each count.
-  const selectionStatus = el("span", {
-    cls: "prood-sr-only", attrs: { role: "status", "aria-atomic": "true", "data-list-selection-status": true },
-  });
-  if (canWrite) container.append(selectionStatus);
-  function paintSelection(focusSelector?: string) {
-    const visible = new Set(visibleTaskIds);
-    const selected = state.selectedTaskIds;
-    for (const id of selected) {
-      if (!visible.has(id)) {
-        selected.delete(id);
-        state.bulkConfirmDelete = false;
-      }
-    }
-    if (state.selectionAnchor && !visible.has(state.selectionAnchor)) state.selectionAnchor = null;
-    for (const id of new Set([...painted, ...selected])) {
-      const row = rowsById.get(id);
-      const active = selected.has(id);
-      if (!row || active === painted.has(id)) continue;
-      row.classList.toggle("is-selected", active);
-      const task = tasksById.get(id)!;
-      const label = t("aria.taskRow", { title: task.title });
-      row.setAttribute("aria-label", active ? label + ", " + t("list.tools.selected") : label);
-    }
-    if (selected.size !== painted.size) {
-      selectionStatus.textContent = t("bulk.selectedCount", { count: selected.size });
-    }
-    painted = new Set(selected);
-    container.querySelector(".prood-bulk-dock")?.remove();
-    if (canWrite && selected.size) {
-      container.append(el("div", { cls: "prood-bulk-dock" }, buildBulkActionBar({
-        project, tasks, sections, sectionsBlocked, state, t, opts, runMutation, visibleTaskIds,
-        rerenderContainer: paintSelection,
-        selectAll: () => {
-          for (const id of visibleTaskIds) selected.add(id);
-          state.bulkConfirmDelete = false;
-          paintSelection("[data-bulk-more]");
-        },
-      })));
-    }
-    if (focusSelector) {
-      const target = container.querySelector<HTMLElement>(focusSelector);
-      target?.focus({ preventScroll: true });
-      target?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-    }
-  }
+  if (canWrite) container.append(selection.selectionStatus);
 
   const hiddenForSearch: HTMLElement[] = [];
   function setSearchMode(open: boolean) {
@@ -1276,12 +1153,12 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       countEl.dataset.taskCount = String(count);
     }
     refreshCfFooter?.(query ? new Set(visibleTaskIds) : undefined);
-    paintSelection();
+    selection.paintSelection();
     opts.onVisibleTaskIdsChange?.([...visibleTaskIds]);
   };
   if (state.searchOpen) updateSearch();
   else {
-    paintSelection();
+    selection.paintSelection();
     opts.onVisibleTaskIdsChange?.(visibleTaskIds);
   }
   return container;

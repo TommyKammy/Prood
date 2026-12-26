@@ -845,6 +845,19 @@ test("List selects visible ranges and individually toggles rows, then reorders b
   await expect(adminPage.locator("[data-task-filter-bar]")).toBeVisible();
   expect(await top()).toBe(before);
   await adminPage.keyboard.press("Escape");
+  const rowB = adminPage.locator("[data-task-row]").filter({ has: cell("B") });
+  await rowB.press("Control+a");
+  await expect(selected).toHaveCount(4);
+  await expect(rowB).toBeFocused();
+  await adminPage.locator("[data-bulk-clear]").click();
+  await expect(rowB).toBeFocused();
+  await expect(selected).toHaveCount(0);
+  await adminPage.keyboard.press("Shift+ArrowDown");
+  await expect(selected).toHaveText(["B", "C"]);
+  await adminPage.keyboard.press("Escape");
+  await expect(adminPage.locator("[data-task-row]").filter({ has: cell("C") })).toBeFocused();
+  await expect(selected).toHaveCount(0);
+
   await adminPage.locator("[data-list-grip]").nth(1).click();
   await adminPage.locator("[data-list-row-actions]").last().click();
   await adminPage.locator("[data-list-select-action]").click();
@@ -863,6 +876,8 @@ test("List selects visible ranges and individually toggles rows, then reorders b
   await search.press("Escape");
   await expect(adminPage.locator("[data-list-search-toggle]")).toBeFocused();
   await expect(adminPage.locator("[data-task-row]:visible")).toHaveCount(4);
+  // A filtered-out anchor must not reappear after clearing the search.
+  await expect(selected).toHaveCount(0);
   await cell("B").click({ modifiers: ["Shift"] });
   await expect(selected).toHaveText(["B"]);
   await cell("D").click({ modifiers: ["Shift"] });
