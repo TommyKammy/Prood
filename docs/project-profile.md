@@ -20,6 +20,11 @@
 
 ## 1. Deployment Profiles
 
+<a id="company-boundary"></a>
+### 利用する会社の境界
+
+1つのProod環境を利用するのは1社だけです。ワークスペースは社内の組織・業務の区切りです。別会社には会社ごとにProodの実行環境とDBを分けます。取引先など社外の人のログインは対象外です。必要になった場合は、データと権限の分離方法を先に設計・承認してから利用範囲を変更してください。社内でもワークスペース・プロジェクト単位の認可は必要です。
+
 | Profile | Applicable Features / Target Environment | Runtime / DB / Driver / External Services | Verified / Unverified Scope |
 | --- | --- | --- | --- |
 | **Enterprise OLTP** | Multi-user Web + MCP + SSE + separate background worker + Dashboard + Knowledge + Automation + AI | Node.js `>=22.0.0` (`pnpm@10.34.9`), PostgreSQL `16` / `18` (`pg ^8.23.1`), separate `apps/worker` process, external Retraced, SMTP (`nodemailer ^6.10.1`), optional LiteLLM / OpenAI-compatible gateway, S3-compatible attachment storage, optional external OIDC/JWKS IdP | **Verified**: Dual-DB contracts, SLA (`db-sla` 50-conn SSE write p95 ~2.37 ms SQLite / ~8.95–17.15 ms PG), live Stage 4 exit integration, Playwright E2E (incl. `stage5c-exit.spec.ts`), encrypted backup/restore (`stage5c-exit-backup.test.ts`), local OIDC/JWKS & Retraced Capacity-Stop. **Unverified**: Live cloud IdP tenant quirks (Okta/Entra/Keycloak), SAML/SCIM (`PR 44`), OTel Collector SLOs, S3 Object Lock archive (`PR 46`) |
@@ -34,19 +39,132 @@
 | Data / Operation Domain | Source of Truth & Owner | AuthZ Enforcement Point & Commit Point | Derived / Public Contracts |
 | --- | --- | --- | --- |
 | **Users & Auth Identities** | Prood `users` (`usr_*`) & `auth_identities` (`(auth_provider, auth_subject) -> user_id`); Better Auth owns `auth_user`, `auth_session`, `auth_account`, `auth_verification` | Session/OAuth middleware + Better Auth adapter (`@prood/integration-better-auth`); unverified email auto-linking blocked (`PR 05`) | `@prood/contracts` `MeResponse`; HTTP `/api/v1/me` |
-| **Workspaces, Projects, Memberships, Favorites & Recents, ACL** | Prood DB (`workspaces`, `projects` incl. `archived_at`/`color`/`icon`/`project_status`, `workspace_memberships`, `project_memberships`, `project_favorites`, `user_recent_items`, `workspace_settings`, `project_dev_settings`) | `@prood/application` use cases + SQL `WHERE` / `JOIN` project-visibility & role checks before `COUNT`/`LIMIT`/projection | REST `/api/v1/workspaces/*`, `/api/v1/projects/*`, `/api/v1/me/{favorites,recents}`; SSE scoped notifications |
+| **Workspaces, Projects, Memberships, Favorites & Recents, ACL** | Prood DB (`workspaces`, `projects` incl. `archived_at`/`color`/`icon`/`project_status`, `workspace_memberships`, `project_memberships`, `user_favorites`, `user_recent_items`, `workspace_settings`) | `@prood/application` use cases + SQL `WHERE` / `JOIN` project-visibility & role checks before `COUNT`/`LIMIT`/projection | REST `/api/v1/workspaces/*`, `/api/v1/projects/*`, `/api/v1/me/{favorites,recents}`; SSE scoped notifications |
 | **Tasks, Sections, View Tabs, Templates, Recurrence, CSV, Subtasks, Dependencies, Issue Keys, Attachments** | Prood DB (`tasks` incl. `task_kind`/`progress`, `project_sections`, `project_view_tabs`, `project_statuses`, `task_templates`, `project_templates`, `task_recurrences`, `task_recurrence_runs`, `csv_export_jobs`, `issue_key_namespaces`, `issue_key_prefixes`, `issue_key_counters`, `task_issue_keys`, `task_dependencies`, `attachments`) | Single transactional `UnitOfWork.run` / `runWorkTx` in `@prood/application/work/*` enforcing workspace/project/parent-inherited role, optimistic locking (`expectedVersion`), idempotency, bulk per-item re-auth, section-scoped ordering, and atomic outbox enqueue | Immutable `tsk_*` / `sec_*` / `vtb_*` IDs + resolved `issueKey`; REST `/api/v1/tasks/*`, `/api/v1/projects/*/sections`, `/api/v1/projects/*/views`, `/api/v1/projects/*/tasks/bulk`, `/api/v1/workspaces/*/{task-templates,project-templates}`, `/api/v1/projects/*/tasks/{import-csv,export.csv}`, `@modelcontextprotocol/sdk` MCP tools, SSE events, S3/local storage adapter |
-| **Comments, Reactions & Activity Timeline** | Prood DB (`task_comments`, `task_reactions`, `task_comment_reactions`, `task_timeline_*` per [`adr-0005-stage35-timelinekit-task-timeline.md`](./adr-0005-stage35-timelinekit-task-timeline.md)); canonical Markdown with ADR-0004 attachment validation (`PR 48`, Schema `v64`) | Host `@prood/application` enforces task read/write access (Viewer read-only on reactions), `audience` filtering, idempotent `submissionId`, and ADR-0004 media validation; `@timelinekit/element` handles UI DTO/pagination rendering only | TimelineKit browser/host contract; REST `/api/v1/tasks/:ref/reactions*`; `getSubmissionStatus` returns `{ status: 'unknown' }` for unrecorded IDs |
+| **Comments, Reactions & Activity Timeline** | Prood DB (`task_comments`, `task_reactions`, `task_comment_reactions`, `task_timeline_bookmarks`, `timeline_task_events` per [`adr-0005-stage35-timelinekit-task-timeline.md`](./adr-0005-stage35-timelinekit-task-timeline.md)); canonical Markdown with ADR-0004 attachment validation (`PR 48`, Schema `v64`) | Host `@prood/application` enforces task read/write access (Viewer read-only on reactions), `audience` filtering, idempotent `submissionId`, and ADR-0004 media validation; `@timelinekit/element` handles UI DTO/pagination rendering only | TimelineKit browser/host contract; REST `/api/v1/tasks/:ref/reactions*`; `getSubmissionStatus` returns `{ status: 'unknown' }` for unrecorded IDs |
 | **Knowledge Notes** | Prood DB (`notes`, note revisions) storing Nobita document payloads per [`adr-0004-stage3-nobita-csp-and-attachments.md`](./adr-0004-stage3-nobita-csp-and-attachments.md) | Host enforces note/project visibility, version conflict checks, and CSP/sanitized attachment upload rules; AI proposals saved separately without overwriting source notes | REST `/api/v1/notes/*`; cross-entity search (`tasks_fts` / `notes_fts`, `pg_trgm`) |
-| **Workflow Rules, Runs & Approvals** | Prood DB (`automation_rules`, `automation_runs`, `task_approvals`, `approval_policies`, `approval_operations`, `approval_delegations`, `approval_receipts`) | `@prood/application` owns entity permissions, `start_task`/approval state transitions, delegation bounds, and operation idempotency; `@draflow/rules` evaluates graph order/rules per [`adr-0006-stage4-draflow-phase9-10-and-schema.md`](./adr-0006-stage4-draflow-phase9-10-and-schema.md) | REST `/api/v1/rules/*`, `/api/v1/approvals/*`, Draflow Host Conformance `0.6.0` |
+| **Workflow Rules, Runs & Approvals** | Prood DB (`automation_rules`, `automation_deliveries`, `task_approvals`, `approval_policies`, `approval_operations`, `approval_delegations`, `task_approval_receipts`) | `@prood/application` owns entity permissions, `start_task`/approval state transitions, delegation bounds, and operation idempotency; `@draflow/rules` evaluates graph order/rules per [`adr-0006-stage4-draflow-phase9-10-and-schema.md`](./adr-0006-stage4-draflow-phase9-10-and-schema.md) | REST `/api/v1/rules/*`, `/api/v1/approvals/*`, Draflow Host Conformance `0.6.0` |
 | **Audit Events** | Prood DB `outbox_events` (atomic source commit) → Retraced (delivered searchable store) per [`adr-0003-retraced-delivery-and-scope.md`](./adr-0003-retraced-delivery-and-scope.md) | Host writes allowed & denied audit records inside/at enforcement boundary; host issues project-scoped Retraced viewer tokens after live permission re-check; Capacity-Stop (`PR 45`, [`adr-0015`](./adr-0015-stage5c-retraced-capacity-stop.md)) fails closed (`503 AUDIT_BACKPRESSURE`) on high-risk mutations past backlog threshold | Retraced Viewer UI & export API; recovery reconciliation in [`deployment-and-recovery.md`](./deployment-and-recovery.md) |
-| **AI Assist & Provider Credentials** | Prood DB (`ai_provider_configs` encrypted with `workspaceId`-bound AAD v2, AI logs/results) | Host restricts transmitted scope by caller authorization; provider calls happen strictly outside DB transactions; AI failures never block manual task CRUD | LiteLLM / OpenAI-compatible HTTP adapter (`@prood/integration-llm`) |
+| **AI Assist & Provider Credentials** | Prood DB (`workspace_ai_settings` encrypted with `workspaceId`-bound AAD v2, AI logs/results) | Host restricts transmitted scope by caller authorization; provider calls happen strictly outside DB transactions; AI failures never block manual task CRUD | LiteLLM / OpenAI-compatible HTTP adapter (`@prood/integration-llm`) |
+| **ポートフォリオ・投資計画** | Prood が案件構成、四半期の報告、投資比較、審査・実行と稼働枠を管理 | ポートフォリオ・案件のアクセス範囲を検査して保存 | 進捗・余力は元の案件、タスクと計画から集計 |
+| **プロジェクトメッセージ** | Prood が投稿、返信、双方のリアクションを管理 | プロジェクトの閲覧・操作権限を検査して保存 | 通知は本文の正本には使わない |
+| **カスタム項目** | Prood が定義、利用範囲、各タスクの値を管理 | 対象タスク・項目の権限を検査して保存 | 複数選択検索用の行は値から展開 |
+
+#### 外部データと保管先
+
+- GitHubのIssue・PR・コミットはGitHubが正本です。ProodはWebhookから受け取った配送履歴、タスクとの関連、反映後のタスク状態を管理します。
+- Enterpriseの本人情報は外部IdPが発行し、Proodが本人との対応と所属・権限を管理します。CSVは利用者が渡した取込時の入力です。取込後のタスクはProodが管理します。
+- 添付のバイト列はProodの添付ストレージ、所有関係はDBにあります。Nobitaは編集を担い、保存済み文書はProodが管理します。
+- AI提供元の応答、Draflowの実行結果は外部由来です。Prood側の提案、受領記録、反映した業務状態を区別します。Draflowの実行台帳は別途保全します。Retracedは監査イベントの配送先です。
+
+#### DB全表の分類
+
+確認版 `050985d`、スキーマ v68。SQLite と PostgreSQL 18 の新規DBに移行を適用し、物理表と照合しました。「正本」はProodが管理する業務データ（組込認証のローカル記録を含む）です。「再生成」は入力が残る場合に再構築可能な索引です。「その他」には失うと再送制御や監査に影響する記録も含みます。この分類はバックアップからの除外や削除の許可を意味しません。活動投影は元イベントの保持期間を超えて再生成できると仮定しません。
+
+| DB | 分類 | 内容 | 表名 |
+| --- | --- | --- | --- |
+| 共通 | 正本 | 利用者・本人対応 | `users`、`auth_identities` |
+| 共通 | 正本 | 認証基盤のローカルアカウントとOAuth登録・同意 | `auth_user`、`auth_account`、`oauthClient`、`oauthClientResource`、`oauthConsent`、`oauthResource` |
+| 共通 | 正本 | インスタンス・組織・設定・所属・招待 | `instance_settings`、`workspaces`、`workspace_settings`、`workspace_memberships`、`workspace_invitations` |
+| 共通 | 正本 | 個人の表示・通知・優先度・代理設定 | `personal_lists`、`user_favorites`、`user_notification_preferences`、`user_sidebar_project_order`、`user_task_priorities`、`user_ui_preferences`、`user_workspace_ooo_delegations` |
+| 共通 | 正本 | プロジェクト・概要・計画・サイクル・権限 | `projects`、`project_memberships`、`project_overviews`、`project_planning`、`project_cycles` |
+| 共通 | 正本 | ビュー・レイアウト・区分・状態 | `project_view_tabs`、`project_tab_settings`、`dashboard_layouts`、`project_sections`、`project_statuses` |
+| 共通 | 正本 | テンプレートとその版 | `project_templates`、`project_template_versions`、`task_templates` |
+| 共通 | 正本 | 投稿・返信・各リアクション | `project_messages`、`project_message_replies`、`project_message_reactions`、`project_message_reply_reactions` |
+| 共通 | 正本 | 項目定義・共有範囲・タスクの値 | `custom_field_definitions`、`workspace_custom_fields`、`task_custom_field_values` |
+| 共通 | 正本 | タスク・配置・依存・フォロー・繰り返し | `tasks`、`task_project_placements`、`task_dependencies`、`task_followers`、`task_recurrences` |
+| 共通 | 正本 | 課題キーと採番状態 | `task_issue_keys`、`issue_key_counters`、`issue_key_namespaces`、`issue_key_prefixes` |
+| 共通 | 正本 | コメント・反応・ブックマーク | `task_comments`、`task_comment_reactions`、`task_reactions`、`task_timeline_bookmarks` |
+| 共通 | 正本 | ノート・履歴・添付メタデータ | `notes`、`note_revisions`、`attachments` |
+| 共通 | 正本 | ポートフォリオ・参加案件・報告 | `portfolios`、`portfolio_projects`、`portfolio_briefings` |
+| 共通 | 正本 | 投資比較・審査実行・個人の稼働枠 | `investment_comparisons`、`investment_workflows`、`user_capacities` |
+| 共通 | 正本 | 申請・回答・割当と変更・受領 | `task_approvals`、`task_approval_answers`、`task_approval_assignees`、`task_approval_reassignments`、`task_approval_receipts` |
+| 共通 | 正本 | 承認規則・代理・確定時点の内容と反映履歴 | `approval_policies`、`approval_delegations`、`approval_operations`、`approval_operation_changes`、`approval_operation_reflections`、`approval_snapshots` |
+| 共通 | 正本 | 自動化・公開版・定期実行定義 | `automation_rules`、`published_rule_revisions`、`scheduled_jobs` |
+| 共通 | 正本 | GitHub受信設定とタスクへの関連付け | `project_github_webhooks`、`task_github_links` |
+| 共通 | 正本 | AI設定・提案と採否 | `workspace_ai_settings`、`ai_proposals` |
+| 共通 | 正本 | 受信箱と既読状態 | `inbox_items` |
+| 共通 | 再生成 | 複数選択値から展開する検索索引 | `task_custom_field_multi_options` |
+| SQLite | 再生成 | タスク本文から作る全文索引と内部表 | `tasks_fts`、`tasks_fts_config`、`tasks_fts_data`、`tasks_fts_docsize`、`tasks_fts_idx` |
+| SQLite | 再生成 | ノート検索文から作る全文索引と内部表 | `notes_fts`、`notes_fts_config`、`notes_fts_data`、`notes_fts_docsize`、`notes_fts_idx` |
+| 共通 | その他 | 認証セッション・検証・鍵・一時資格 | `auth_session`、`auth_verification`、`jwks`、`oauthAccessToken`、`oauthRefreshToken`、`oauthClientAssertion`、`bootstrap_tokens`、`password_reset_tokens` |
+| 共通 | その他 | 移行履歴 | `prood_schema_migrations` |
+| 共通 | その他 | 監査原本を含む配送待ち・リアルタイム配信と保持位置 | `outbox_events`、`realtime_events`、`realtime_retention_state` |
+| 共通 | その他 | 活動投影・閲覧位置・投稿再送記録 | `timeline_task_events`、`timeline_cursors`、`timeline_comment_submissions`、`user_recent_items` |
+| 共通 | その他 | 再送判定と処理結果 | `idempotency_records`、`approval_command_results`、`workflow_command_results` |
+| 共通 | その他 | 実行・配送・確認・受領の記録 | `automation_checks`、`automation_deliveries`、`automation_receipts`、`workflow_deliveries`、`scheduled_job_runs`、`task_recurrence_runs` |
+| 共通 | その他 | 外部受信履歴・送信・出力・AI実行記録 | `github_webhook_deliveries`、`email_notifications`、`csv_export_jobs`、`ai_execution_logs` |
 
 - **Identity / OAuth Issuer & Revocation SLA**: Supports dual auth profiles via `PROOD_AUTH_PROFILE`: **Standalone** (`better-auth` + `@better-auth/oauth-provider`) and **Enterprise** (`@prood/integration-enterprise-oidc` — external OIDC 1.0 Authorization Code + PKCE Web login and external JWKS OAuth Resource Server for `/mcp`, verifying `iss`, `aud`, `resource`, `exp`, optional `acr`/`amr`, `scope`/`scp`, `disabled_at`, `tokens_valid_after`, and blocking cross-IdP email collisions per [`adr-0014-stage5c-enterprise-idp.md`](./adr-0014-stage5c-enterprise-idp.md)). SAML 2.0 / SCIM 2.0 remain deferred to `PR 44`.
-- **Entry Points**: `HTTP / Hono` (`apps/server`), `MCP / Official SDK` (`/mcp`), `Draflow Automation Adapter` (`apps/worker` & server), `Worker / Schedules` (`apps/worker`), `SSE Realtime` (`/api/v1/realtime`), and `CLI` (`admin`, `backup`, `restore` in `apps/server/src/index.ts`). All business mutations and queries route through `@prood/application` with no direct shortcut from transport routes to DB drivers.
+- **Entry Points**: 認証方式、操作、業務処理と例外は下記の[入口台帳](#entry-points)を参照。
 - **DB Transaction / Outbox / Recovery Boundaries**: Core parent tables (`workspaces`, `projects`, `users`, `tasks`) are protected against `DROP`/`RENAME` by `assertSafeMigrationSql` in [`packages/persistence/common/src/migrations.ts`](../packages/persistence/common/src/migrations.ts) and may only expand via `ALTER TABLE ... ADD COLUMN`. Full-table encrypted backup & restore requires `prood restore finalize` before serving traffic and triggers SSE `resync`.
 - **Audit / Timeline / Telemetry Separation**: Retraced holds audit trails (`OBS-01`); TimelineKit displays user-facing comments/activity (never used as audit SoT); OpenTelemetry OTLP/HTTP telemetry (`OBS-03`, `@prood/integration-otel`) exports redacted traces/metrics independently without sampling audit events.
 - **Failure Isolation & Degraded Operation**: External HTTP, SMTP, LLM, and Retraced calls execute outside DB transactions. If Retraced is unreachable, durable `outbox_events` queue for worker redelivery while core task/note reads, normal edits, authentication disable/revoke, and recovery remain 100% available; once undelivered backlog exceeds `PROOD_AUDIT_BACKPRESSURE_*` thresholds (`PR 45` / [`adr-0015`](./adr-0015-stage5c-retraced-capacity-stop.md)), high-risk mutations fail closed (`503 AUDIT_BACKPRESSURE`) until drained (optional S3 Object Lock WORM archive remains deferred to `PR 46`). If AI/LLM is offline or disabled, manual task/note workflows continue unaffected. Benchmarks and SLAs are tracked in [`benchmarks.md`](./benchmarks.md).
+
+<a id="entry-points"></a>
+### 入口台帳
+
+確認版 `050985d`。 [サーバー起動・CLI](../apps/server/src/index.ts)、[HTTP登録](../apps/server/src/app.ts)、[各ルート](../apps/server/src/routes)、[MCP](../packages/integrations/mcp-sdk/src)、[ワーカー](../apps/worker/src/worker.ts)と照合。Web管理画面もAPIの権限判定を通ります。以下の記録には業務監査と運用記録の両方を含みます。HTTP計測は監査の代替にはなりません。
+
+| 入口 | 認証・境界 | 操作と処理・記録 |
+| --- | --- | --- |
+| Web静的配信・画面遷移 | 公開 | HTML、アセット、同意・自動化画面の配信と転送のみ。業務データを返さず、必要なアクセス記録は配信元で取得 |
+| `/healthz`、`/api/v1/health`、`/api/v1/auth/profile`、`/.well-known/*` | 公開 | 稼働確認、ログイン方式・OAuth探索情報。サーバーが応答しHTTP計測で確認 |
+| `/api/auth/*` Standalone | Better Auth。登録・ログインはセッション確立前、ログアウトは本人セッション | アカウント・セッション管理。認証基盤が処理し、認証失敗記録とHTTP計測で確認 |
+| OAuth発行・登録・鍵公開 | StandaloneのOAuthプロバイダー。公開メタデータ・クライアント登録と利用者の同意・コード交換を区別 | プロバイダーがクライアント、同意、トークンを管理。登録の制限は #144 で追跡。HTTP計測と登録状態で確認 |
+| Enterpriseログイン・コールバック | 外部OIDC、コード＋PKCE | IdPの本人確認を経てローカルセッションを発行。IdP側の履歴と認証失敗記録 |
+| Enterprise緊急ログイン | 有効時のみ専用のローカル認証 | 通常のIdP経路が使えない場合の認証処理。認証失敗記録と運用側の利用記録 |
+| `/api/v1/bootstrap/status` | 公開 | 初期化可否のみ照会。初期管理者の作成前にも必要。HTTP計測 |
+| `/api/v1/bootstrap/admin` | 初期化トークン | bootstrapInitialAdmin による初期管理者作成 |
+| `/api/v1/invitations/accept` | 招待トークン、既存セッションがあれば本人も確認 | acceptInvitation による参加 |
+| `/api/v1/auth/password-reset/complete` | 再設定トークン | completePasswordReset による再設定 |
+| その他の `/api/v1/*` | Webセッション＋対象ごとの権限 | 本人・所属照会、仕事・ノート・添付・メッセージ・通知・ポートフォリオ・承認・AI・設定・自動化など。各ルートからアプリケーションの照会・更新処理へ。本人の認証情報は認証基盤を参照 |
+| 管理画面・管理API | Webセッション＋該当するインスタンス／ワークスペース管理権限 | 登録方針、メンバー・招待、監査閲覧、連携設定。管理処理を通し、AccessKit稼働状態は管理者向け診断として照会 |
+| SSE `/api/v1/workspaces/:workspaceId/events` | セッションと所属を接続時・配信中に再確認 | realtimeUseCases から変更通知・再同期を配信 |
+| GitHub Webhook `POST /api/webhooks/github/:webhookId` | Webhookごとの署名検証 | receiveGithubWebhook が配送を記録し、関連付け・設定に応じたタスク状態更新を処理 |
+| MCP `/mcp` と配下 | Standalone発行のBearer、またはEnterpriseの外部発行Bearer。スコープと現行権限 | SDKのツール登録から対象の照会・更新処理へ。返却時の監査強化は #193 |
+| ジョブ（組込・別プロセス） | 配備したワーカーのDB・連携権限 | 承認失効、予定実行、メール、期限通知、outbox配送、Draflow実行、保持期限処理・添付回収。業務処理と配送・保守処理の結果は実行状態、キュー、ワーカーのログ・計測で確認 |
+
+#### CLI
+
+全行ともホストの実行権限、DB接続権限、必要に応じて保管先・鍵の権限を前提とします。保守作業では担当者が実行日時・対象環境・操作・結果を作業記録に残します。標準出力と終了コードを確認し、トークン・本文・鍵は転記しません。保守用CLIの一律の自動監査は未完了です（#200）。
+
+| コマンド | 操作と処理・業務処理を経由しない理由 |
+| --- | --- |
+| `admin create` | 初期管理者作成 createInitialAdminDirect |
+| `admin external-admin` | 外部IDの初期管理者作成 createExternalInitialAdmin |
+| `admin bootstrap-token` | 初期化用トークン発行 issueBootstrapToken |
+| `admin reset-password-token` | 対象と管理者を照合し issuePasswordResetToken で再設定用トークン発行 |
+| `admin completion-preflight` | 移行前の旧スキーマを直接読み、完了状態の差分を報告 |
+| `admin completion-backfill` | 旧スキーマにレビュー済み計画を適用する移行専用処理 backfillTaskCompletion |
+| `admin status-field-preflight` | 移行前の定義と値を直接検査し、変換可否を報告 |
+| `admin status-field-role` | 書き込み停止中に changeStatusRole で定義と値を一括移行。[移行手順](phase32-b2-status-field-migration.md)を参照 |
+| `backup sqlite` | 業務単位で分割せず整合したDB全体を退避する backupSqliteDatabase |
+| `backup postgres` | 同じ目的でPostgreSQLを退避する backupPostgresDatabase |
+| `restore sqlite` | 業務処理を開始できる状態にDB全体を戻す restoreSqliteDatabase |
+| `restore postgres` | 同じ目的でPostgreSQLを復元する restorePostgresDatabase |
+| `restore finalize` | realtimeUseCases.finalizeRestore で復元後の再同期を確定 |
+
+#### 更新契約の確認状況
+
+| 操作 | 競合時の扱い | 再送時の扱い | 追跡 |
+| --- | --- | --- | --- |
+| MCPタスク更新 | 呼び出し元が読んだ版との照合を要改善 | 同じ要求の再送と別の編集を区別して検証する | #143 |
+| 期限変更依頼などの作成 | 対象版の検査と依頼の重複防止を個別に扱う | 応答消失後の再送に対する重複防止を要改善 | #197 |
+
+
+#### 入口・表を変更する開発手順
+
+1. 入口を追加・変更・廃止するPRでは、この台帳の認証、許可する操作、対応する業務処理を見直します。直接処理する場合は理由と記録先を記載します。CLIはサブコマンドごとに1行とし、更新処理には競合・再送の扱いも記載します。
+2. [登録一覧](entry-points.md)は `pnpm exec vitest run --project unit project-profile -u` で更新し、差分を実装と照合してコミットします。通常のCIでは更新せず比較します。対象はサーバーの静的ルート登録、MCPカタログとワーカーの実行フェーズです。新しい登録方式・動的ルート・別の起動元を導入するときは抽出処理も更新します。ワイルドカード内部の分岐と実際の認可はコードレビューと個別試験で確認します。
+3. 表を追加・改名・廃止するPRでは、移行と同時に正本の所有者、外部入力元、再生成元、保持・削除と復元への影響を確認します。全表の分類にDB別の適用範囲を記載し、各表は1回だけ列挙します。移行後の実表を両DBの契約試験で照合し、確認版を更新します。
+
+```sh
+pnpm exec vitest run --project unit project-profile
+PROOD_TEST_DB=sqlite pnpm exec vitest run --project db-contracts migration-runner -t 'project profile'
+# DATABASE_URL は専用のテスト用PostgreSQLに設定
+PROOD_TEST_DB=postgres pnpm exec vitest run --project db-contracts migration-runner -t 'project profile'
+```
 
 ---
 
