@@ -27,7 +27,15 @@ test("completion drag and initial values never change the workflow or the displa
     const rows = page.locator("[data-board-subgroup-by]");
     await rows.selectOption("assignee");
     await expect.poll(async () => (await views())[0]?.layout.subGroupBy).toBe("assignee");
-    await card(column("incomplete"), a.id).dragTo(card(column("completed"), b.id));
+    // A persisted layout can still be redrawing the board via the view refresh.
+    // Start the gesture on the saved layout, with both subgroup cards mounted.
+    await page.reload();
+    await expect(rows).toHaveValue("assignee");
+    const source = card(column("incomplete").locator(`[data-board-subgroup="incomplete:${me}"]`), a.id);
+    const target = card(column("completed").locator('[data-board-subgroup="completed:unassigned"]'), b.id);
+    await expect(source).toBeVisible();
+    await expect(target).toBeVisible();
+    await source.dragTo(target);
     await expect(card(column("completed"), a.id)).toBeVisible();
     const saved = (await getTask(server, jar, a.id)).task;
     expect(saved).toMatchObject({ assigneeId: me, statusId: done.id, completedAt: expect.any(String) });

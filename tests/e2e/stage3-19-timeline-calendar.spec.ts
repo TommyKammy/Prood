@@ -21,7 +21,7 @@ import {
   startE2EServer,
   type E2EServer,
 } from "./helpers.js";
-import { attachHealthListeners, assertCleanHealth, signIn } from "./stage3-19-helpers.js";
+import { attachHealthListeners, assertCleanHealth, signIn, visibleBox } from "./stage3-19-helpers.js";
 
 test.describe.configure({ mode: "parallel" });
 
@@ -392,14 +392,6 @@ test("Timeline shows the insertion line and persists vertical drops in List and 
     if (r.method() === "PATCH" && r.url().endsWith(`/tasks/${review.id}`)) writes.push(r.url());
   });
   // Switching back from List can replace a visible bar before Playwright reads its bounds.
-  async function visibleBox(locator: Locator) {
-    let box: Awaited<ReturnType<Locator["boundingBox"]>>;
-    await expect.poll(async () => {
-      box = await locator.boundingBox();
-      return box;
-    }, { message: `Waiting for bounds of ${locator}` }).not.toBeNull();
-    return box!;
-  }
   async function drag(target: Locator, after: boolean, label: string, cancel = false) {
     await expect(source).toBeInViewport();
     const [from, to] = await Promise.all([visibleBox(source), visibleBox(target)]);
