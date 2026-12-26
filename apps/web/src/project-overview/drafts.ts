@@ -50,3 +50,13 @@ export class ResourcesDraft {
   linkError = "";
   selectedNoteId = "";
 }
+
+export function createDrafts(version: number) {
+  return {
+    description: new DescriptionDraft(version),
+    dates: new DatesDraft(),
+    goals: new GoalsDraft(),
+    resources: new ResourcesDraft(),
+    status: new StatusDraft(),
+  };
+}
