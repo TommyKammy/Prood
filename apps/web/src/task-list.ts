@@ -1,4 +1,4 @@
-import { choiceTag, singleSelect, statusChoices } from "./single-select.js";
+import { singleSelect, statusChoices } from "./single-select.js";
 import { completionControl, completionMark, completionSummary, projectCompletion } from "./task-completion.js";
 import type {
   ProjectSectionDto,
@@ -14,7 +14,7 @@ import {
   type TaskPublicId,
   type TaskTemplateId,
 } from "@prood/domain";
-import { appendInlineAssigneeSelectOptions } from "./assignee-options.js";
+import { createInlineEditors } from "./task-list/inline-edit.js";
 import { renderTaskRow } from "./task-list/row.js";
 import { renderRowCells } from "./task-list/row-cells.js";
 import { alertBanner, el } from "./dom.js";
@@ -24,16 +24,13 @@ import { captureFocusState, restoreFocusState } from "./realtime.js";
 import { canWriteProject } from "./project-permissions.js";
 import {
   changeTaskPlacement,
-  loadProjectMembersCached,
-  peekProjectMembersCached,
   reorderTask,
-  updateTask,
 } from "./task-api.js";
 import { renderFilterBar } from "./task-list/filters.js";
 import { deferRender, holdRender } from "./render-session.js";
 import { projectPendingMoves } from "./task-list/pending-moves.js";
 import { createReparentControls, type SiblingMoves } from "./task-list/reparent.js";
-import { bindListNavigation } from "./task-list/keyboard.js";
+import { bindListNavigation, handleRowKey } from "./task-list/keyboard.js";
 import { buildRequiredTaskFields } from "./task-list/required-fields.js";
 import { appendSectionQuickAdd, insertionKey } from "./task-list/section-quick-add.js";
 import { appendAddSectionControl, bindSectionDrag, buildSectionHeaderRow } from "./task-list/sections.js";
@@ -43,9 +40,7 @@ import {
   getListState,
   isListStateCurrent,
   makeSvgIcon,
-  renderTaskProgressBar,
   resetTaskListState,
-  scheduleFocus,
   type ListInsertion,
   type ListMove,
   type RunListMutation,
@@ -67,18 +62,6 @@ import {
 
 export type { TaskListViewOptions } from "./task-list/state.js";
 export { renderFilterBar, resetTaskListState };
-
-// Browser hit testing follows the rendered glyphs, including mixed-width text and emoji.
-function titleCaret(event: MouseEvent): number | undefined {
-  if (!event.detail) return undefined; // Keyboard activation selects the whole title.
-  const button = event.currentTarget as HTMLButtonElement;
-  const { clientX: x, clientY: y } = event;
-  const pos = document.caretPositionFromPoint?.(x, y);
-  if (pos && pos.offsetNode === button.firstChild) return pos.offset;
-  const range = document.caretRangeFromPoint?.(x, y);
-  if (range && range.startContainer === button.firstChild) return range.startOffset;
-  return x < button.getBoundingClientRect().left + button.offsetWidth / 2 ? 0 : button.textContent?.length;
-}
 
 /** Renders the project List View table, toolbar, filters, bulk bar, and inline editing/reordering controls. */
 export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
@@ -565,7 +548,9 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   const showSectionColumn = visibleKeys.has("section");
   const showProgressColumn = visibleKeys.has("progress");
 
-  const statusById = new Map(stages.map(stage => [stage.id, stage]));
+  const inlineEditors = createInlineEditors({
+    opts, state, canWrite, stages, showProgressColumn, runMutation, resolveTaskVersion, rerenderContainer,
+  });
   const completion = projectCompletion(resolveTaskVersion, opts.feedback, opts.filters?.completion === "incomplete");
   const sectionById = new Map(sections.map((s) => [s.id, s]));
   const sectionsBlocked = Boolean(opts.sectionsLoadError);
@@ -837,565 +822,9 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     } : undefined);
     completeBtn.classList.add("prood-complete-btn");
 
-    function editValue(
-      field: "assignee" | "due",
-      value: string,
-      label: string,
-      beginEdit: () => void,
-    ): HTMLButtonElement {
-      return el("button", {
-        type: "button",
-        cls: "prood-list-edit-value",
-        text: value,
-        attrs: { [`data-inline-edit-${field}`]: task.id, "aria-label": `${label}: ${value}`, title: field === "assignee" && value !== "—" ? value : label },
-        on: {
-          click: () => {
-            clearEditModes(state);
-            beginEdit();
-            rerenderContainer();
-          },
-        },
-      });
-    }
-
-    function cancelCellEdit(event: KeyboardEvent, field: "title" | "assignee" | "due" | "status" | "start" | "progress") {
-      event.preventDefault();
-      event.stopPropagation();
-      clearEditModes(state);
-      rerenderContainer(`[data-inline-edit-${field}="${task.id}"]`);
-    }
-
-    let currentTitle = state.pendingTitles.get(task.id)?.title ?? task.title;
-    const titleText = el("span", {
-      cls: effectivelyCompleted
-        ? "prood-task-title is-completed prood-row-title-completed"
-        : "prood-task-title",
-    });
-    function showTitle() {
-      titleText.title = currentTitle;
-      const openOrEditLabel = opts.onSelectTask
-        ? t("aria.taskRow", { title: currentTitle })
-        : currentTitle;
-      const cancelPendingOpen = () => {
-        if (state.pendingOpenTimer !== null) {
-          clearTimeout(state.pendingOpenTimer);
-          state.pendingOpenTimer = null;
-        }
-      };
-      const startEdit = (caret?: number) => {
-        state.lastTitleClick = null;
-        cancelPendingOpen();
-        if (!canWrite) return;
-        clearEditModes(state);
-        state.editingTitleTaskId = task.id;
-        editTitle(caret);
-      };
-      titleText.replaceChildren(
-        canWrite || opts.onSelectTask
-          ? el("button", {
-              type: "button",
-              cls: "prood-list-edit-value",
-              text: currentTitle,
-              attrs: {
-                "data-inline-edit-title": task.id,
-                "aria-label": openOrEditLabel,
-                title: currentTitle,
-              },
-              on: {
-                pointerdown: (event) => {
-                  const pointer = event as PointerEvent;
-                  if (!pointer.isPrimary || pointer.button !== 0) return;
-                  const viewport = titleText.closest<HTMLElement>("[data-list-scroll]");
-                  if (viewport) holdRender(viewport, "press");
-                },
-                click: (event) => {
-                  const mouse = event as MouseEvent;
-                  if (!opts.onSelectTask) return;
-                  if (!canWrite || mouse.detail === 0) {
-                    state.lastTitleClick = null;
-                    cancelPendingOpen();
-                    opts.onSelectTask(task.id);
-                    return;
-                  }
-                  if (mouse.detail >= 2) {
-                    state.lastTitleClick = null;
-                    cancelPendingOpen();
-                    return;
-                  }
-                  const now = Date.now();
-                  if (
-                    state.lastTitleClick &&
-                    state.lastTitleClick.taskId === task.id &&
-                    now - state.lastTitleClick.at <= 500
-                  ) {
-                    startEdit(titleCaret(mouse));
-                    return;
-                  }
-                  cancelPendingOpen();
-                  state.lastTitleClick = { taskId: task.id, at: now };
-                  state.pendingOpenTimer = setTimeout(() => {
-                    state.pendingOpenTimer = null;
-                    state.openLatestTitle?.(task.id, opts);
-                  }, 220);
-                },
-                dblclick: (event) => {
-                  if (!canWrite) return;
-                  event.stopPropagation();
-                  if (state.editingTitleTaskId === task.id) return;
-                  const caret = titleCaret(event as MouseEvent);
-                  startEdit(caret);
-                },
-                "prood-edit-title": () => startEdit(),
-              },
-            })
-          : currentTitle,
-      );
-    }
-    function editTitle(caret?: number) {
-      const input = el("input", {
-        type: "text",
-        cls: "prood-input prood-inline-title-input",
-        val: state.titleDrafts.get(task.id) ?? currentTitle,
-        attrs: { "data-inline-title-input": task.id, "aria-label": t("list.editTitle") },
-        on: {
-          input: () => state.titleDrafts.set(task.id, input.value),
-          blur: (event) => {
-            // A shell refresh can detach the focused input. Its replacement owns the draft.
-            if ((event as FocusEvent).relatedTarget) finish(false);
-            else queueMicrotask(() => { if (input.isConnected) finish(false); });
-          },
-          keydown: (raw) => {
-            const event = raw as KeyboardEvent;
-            if (isImeComposing(event)) return;
-            if (event.key === "Escape") cancelCellEdit(event, "title");
-            if (event.key === "Enter") {
-              event.preventDefault();
-              if (input.value.trim()) finish(true);
-            }
-          },
-        },
-      });
-      function finish(restoreFocus: boolean) {
-        if (state.editingTitleTaskId !== task.id || !isListStateCurrent(state)) return;
-        const title = input.value.trim() || currentTitle;
-        clearEditModes(state);
-        // Keep the neighboring cell mounted between pointer-down and click.
-        const changed = title !== currentTitle;
-        currentTitle = title;
-        showTitle();
-        if (restoreFocus) titleText.querySelector("button")?.focus();
-        if (!changed) return;
-        const submission = { title };
-        state.pendingTitles.set(task.id, submission);
-        void runMutation(async () => {
-          const result = await updateTask(task.id, { title, expectedVersion: resolveTaskVersion(task) });
-          if (!isListStateCurrent(state)) return result;
-          if (state.pendingTitles.get(task.id) === submission) {
-            state.pendingTitles.delete(task.id);
-            if (!result.ok && !state.titleDrafts.has(task.id)) {
-              state.titleDrafts.set(task.id, title);
-              if (restoreFocus && document.activeElement?.getAttribute("data-inline-edit-title") === task.id) {
-                state.editingTitleTaskId = task.id;
-              }
-            }
-          }
-          if (result.ok) {
-            if (opts.onListTaskSaved) opts.onListTaskSaved(result.data.task);
-            else opts.onRefresh?.();
-          }
-          return result;
-        }, false);
-      }
-      const selectTitle = !state.titleDrafts.has(task.id);
-      queueMicrotask(() => {
-        if (!input.isConnected) return;
-        input.focus({ preventScroll: true });
-        if (caret !== undefined) input.setSelectionRange(caret, caret);
-        else if (selectTitle) input.select();
-      });
-      titleText.replaceChildren(input);
-    }
-    if (canWrite && state.editingTitleTaskId === task.id) editTitle();
-    else showTitle();
-    const stage = task.statusId ? statusById.get(task.statusId) : undefined;
-    const statusLabel = stage?.label ?? "—";
-    function statusTrigger() {
-      return el("button", {
-        type: "button",
-        cls: "prood-list-edit-value prood-inline-cell-inner",
-        attrs: {
-          "data-inline-edit-status": task.id,
-          "aria-label": t("list.editStatus") + ": " + statusLabel,
-          title: t("list.editStatus"),
-        },
-        on: { click: () => {
-          clearEditModes(state);
-          state.editingStatusTaskId = task.id;
-          rerenderContainer();
-        } },
-      }, choiceTag(stage, t("cf.retired")));
-    }
-    let statusCellContent: HTMLElement;
-    if (canWrite && state.editingStatusTaskId === task.id) {
-      const sel = singleSelect(stages, task.statusId, {
-        cls: "prood-select prood-select-compact", unset: t("taskPane.statusNone"), emptyValue: "none",
-        addStatus: opts.manageStatuses && { label: t("cf.addOption"), open: () => opts.manageStatuses!("add") },
-        attrs: { "data-inline-status-select": task.id, "aria-label": t("list.editStatus") },
-        on: {
-          change: () => {
-            const val = sel.value === "none" ? null : (sel.value as StatusId);
-            clearEditModes(state);
-            rerenderContainer();
-            void runMutation(() =>
-              updateTask(task.id, {
-                statusId: val,
-                expectedVersion: resolveTaskVersion(task),
-              }),
-            );
-          },
-          keydown: (raw) => {
-            const kb = raw as KeyboardEvent;
-            if (kb.key === "Escape" && !isImeComposing(kb)) {
-              cancelCellEdit(kb, "status");
-            }
-          },
-          blur: () => queueMicrotask(() => {
-            if (!sel.isConnected || state.editingStatusTaskId !== task.id) return;
-            state.editingStatusTaskId = null;
-            sel.replaceWith(statusTrigger());
-          }),
-        },
-      });
-      scheduleFocus(sel);
-      statusCellContent = sel;
-    } else if (canWrite) {
-      statusCellContent = statusTrigger();
-    } else {
-      statusCellContent = el(
-        "span",
-        { cls: "prood-inline-cell-inner" },
-        choiceTag(stage, t("cf.retired")),
-      );
-    }
-
-    const assigneeTrigger = () =>
-      editValue("assignee", task.assigneeDisplayName ?? task.assigneeId ?? "—", t("list.editAssignee"), () => {
-        state.editingAssigneeTaskId = task.id;
-      });
-    let assigneeCellContent: string | HTMLElement =
-      task.assigneeDisplayName ?? task.assigneeId ?? "—";
-    if (canWrite && state.editingAssigneeTaskId === task.id) {
-      const cached = peekProjectMembersCached(project.id);
-      const cachedMembers = cached?.members ?? [];
-      const sel = el("select", {
-        cls: "prood-select prood-select-compact",
-        attrs: { "data-inline-assignee-select": task.id },
-        on: {
-          change: () => {
-            const val = sel.value === "" ? null : sel.value;
-            clearEditModes(state);
-            rerenderContainer(`[data-inline-edit-assignee="${task.id}"]`);
-            void runMutation(() =>
-              updateTask(task.id, {
-                assigneeId: val as TaskDto["assigneeId"],
-                expectedVersion: resolveTaskVersion(task),
-              }),
-            );
-          },
-          keydown: (raw) => {
-            const kb = raw as KeyboardEvent;
-            if (kb.key === "Escape" && !isImeComposing(kb)) {
-              cancelCellEdit(kb, "assignee");
-            }
-          },
-          blur: () => queueMicrotask(() => {
-            if (!sel.isConnected || state.editingAssigneeTaskId !== task.id) {
-              return;
-            }
-            state.editingAssigneeTaskId = null;
-            sel.replaceWith(assigneeTrigger());
-          }),
-        },
-      });
-      appendInlineAssigneeSelectOptions(
-        sel,
-        cachedMembers,
-        task.assigneeId ?? "",
-        t,
-      );
-      if (!cached?.fresh) {
-        void loadProjectMembersCached(project.id).then((members) => {
-          if (
-            !isListStateCurrent(state) ||
-            state.editingAssigneeTaskId !== task.id
-          ) {
-            return;
-          }
-          if (sel.isConnected) {
-            appendInlineAssigneeSelectOptions(
-              sel,
-              members,
-              sel.value || (task.assigneeId ?? ""),
-              t,
-            );
-          } else if (
-            members.length > 0 ||
-            Boolean(peekProjectMembersCached(project.id)?.fresh)
-          ) {
-            state.rerenderLatest?.();
-          }
-        });
-      }
-      scheduleFocus(sel);
-      assigneeCellContent = sel;
-    } else if (canWrite) {
-      assigneeCellContent = assigneeTrigger();
-    }
-
-    function startTrigger() {
-      return el("button", {
-        type: "button",
-        cls: "prood-list-edit-value prood-inline-cell-inner",
-        attrs: {
-          "data-inline-edit-start": task.id,
-          "aria-label": t("list.editStart") + ": " + (task.startOn ?? "—"),
-          title: t("list.editStart"),
-        },
-        on: { click: () => {
-          clearEditModes(state);
-          state.editingStartTaskId = task.id;
-          rerenderContainer();
-        } },
-      }, el("span", { text: task.startOn ?? "—" }));
-    }
-    let startCellContent: string | HTMLElement = task.startOn ?? "—";
-    if (canWrite && state.editingStartTaskId === task.id) {
-      let startActionActive = false;
-      const commitStartDate = (nextVal: string | null) => {
-        if (nextVal === task.startOn) {
-          clearEditModes(state);
-          rerenderContainer();
-          return;
-        }
-        if (nextVal !== null && task.dueOn !== null && nextVal > task.dueOn) {
-          state.errorText = t("error.invalidDateRange");
-          clearEditModes(state);
-          rerenderContainer();
-          return;
-        }
-        clearEditModes(state);
-        rerenderContainer();
-        void runMutation(() =>
-          updateTask(task.id, {
-            startOn: nextVal,
-            expectedVersion: resolveTaskVersion(task),
-          }),
-        );
-      };
-      const startInput = el("input", {
-        type: "date",
-        cls: "prood-input prood-input-compact",
-        val: task.startOn ?? "",
-        attrs: {
-          "data-inline-start-input": task.id,
-          "aria-label": t("list.editStart"),
-        },
-        on: {
-          change: () => commitStartDate(startInput.value === "" ? null : startInput.value),
-          keydown: (raw) => {
-            const kb = raw as KeyboardEvent;
-            if (kb.key === "Escape" && !isImeComposing(kb)) {
-              cancelCellEdit(kb, "start");
-            }
-          },
-          blur: (raw) => {
-            const focusEvent = raw as FocusEvent;
-            if (
-              startActionActive ||
-              focusEvent.relatedTarget === clearStartBtn ||
-              !startInput.isConnected ||
-              state.editingStartTaskId !== task.id
-            ) {
-              return;
-            }
-            state.editingStartTaskId = null;
-            startInput.closest("td")?.replaceChildren(startTrigger());
-          },
-        },
-      });
-      const clearStartBtn = el("button", {
-        type: "button",
-        cls: "prood-icon-btn",
-        attrs: {
-          "data-inline-clear-start": task.id,
-          "aria-label": t("list.clearStart"),
-          title: t("list.clearStart"),
-        },
-        text: "×",
-        on: {
-          mousedown: (event) => {
-            event.preventDefault();
-            startActionActive = true;
-          },
-          mouseleave: () => {
-            startActionActive = false;
-          },
-          blur: (raw) => {
-            startActionActive = false;
-            const focusEvent = raw as FocusEvent;
-            if (
-              focusEvent.relatedTarget === startInput ||
-              !clearStartBtn.isConnected ||
-              state.editingStartTaskId !== task.id
-            ) {
-              return;
-            }
-            state.editingStartTaskId = null;
-            clearStartBtn.closest("td")?.replaceChildren(startTrigger());
-          },
-          click: () => {
-            startActionActive = false;
-            commitStartDate(null);
-          },
-        },
-      });
-      scheduleFocus(startInput);
-      startCellContent = el(
-        "span",
-        { cls: "prood-inline-date-wrap" },
-        startInput,
-        clearStartBtn,
-      );
-    } else if (canWrite) {
-      startCellContent = startTrigger();
-    }
-
-    const dueTrigger = () =>
-      editValue("due", task.dueOn ?? "—", t("list.editDue"), () => {
-        state.editingDueTaskId = task.id;
-      });
-    let dueCellContent: string | HTMLElement = task.dueOn ?? "—";
-    if (canWrite && state.editingDueTaskId === task.id) {
-      const dateInput = el("input", {
-        type: "date",
-        cls: "prood-input prood-input-compact",
-        val: task.dueOn ?? "",
-        attrs: { "data-inline-due-input": task.id, "aria-label": t("list.editDue") },
-        on: {
-          change: () => {
-            const val = dateInput.value === "" ? null : dateInput.value;
-            clearEditModes(state);
-            rerenderContainer(`[data-inline-edit-due="${task.id}"]`);
-            void runMutation(() =>
-              updateTask(task.id, {
-                dueOn: val,
-                expectedVersion: resolveTaskVersion(task),
-              }),
-            );
-          },
-          keydown: (raw) => {
-            const kb = raw as KeyboardEvent;
-            if (kb.key === "Escape" && !isImeComposing(kb)) {
-              cancelCellEdit(kb, "due");
-            }
-          },
-          blur: () => queueMicrotask(() => {
-            if (!dateInput.isConnected || state.editingDueTaskId !== task.id) {
-              return;
-            }
-            state.editingDueTaskId = null;
-            dateInput.replaceWith(dueTrigger());
-          }),
-        },
-      });
-      scheduleFocus(dateInput);
-      dueCellContent = dateInput;
-    } else if (canWrite) {
-      dueCellContent = dueTrigger();
-    }
+    const { titleText, content } = inlineEditors(task, effectivelyCompleted);
     const isOverdueDue =
       !effectivelyCompleted && Boolean(task.dueOn && task.dueOn < todayIso);
-
-    function progressTrigger(progress: number) {
-      const barEl = effectivelyCompleted
-        ? el("span", { text: "—", attrs: { title: t("complete.progress", { value: progress }) } })
-        : renderTaskProgressBar(progress);
-      if (!canWrite) return barEl;
-      return el("button", {
-        type: "button",
-        cls: "prood-list-edit-value prood-inline-cell-inner",
-        attrs: {
-          "data-inline-edit-progress": task.id,
-          "aria-label": t("list.editProgress") + ": " + t("complete.progress", { value: progress }),
-          title: t("list.editProgress"),
-        },
-        on: { click: () => {
-          clearEditModes(state);
-          state.editingProgressTaskId = task.id;
-          rerenderContainer();
-        } },
-      }, barEl);
-    }
-    let progressCellContent: HTMLElement | null = null;
-    if (showProgressColumn) {
-      if (canWrite && state.editingProgressTaskId === task.id) {
-        let committed = false;
-        const commitProgress = (restoreFocus: boolean) => {
-          if (committed) return;
-          committed = true;
-          const raw = progressInput.valueAsNumber;
-          clearEditModes(state);
-          const valid = Number.isInteger(raw) && raw >= 0 && raw <= 100;
-          const trigger = progressTrigger(valid ? raw : task.progress);
-          progressInput.replaceWith(trigger);
-          if (restoreFocus) trigger.focus();
-          if (!valid || raw === task.progress) return;
-          void runMutation(() =>
-            updateTask(task.id, {
-              progress: raw,
-              expectedVersion: resolveTaskVersion(task),
-            }),
-          );
-        };
-        const progressInput = el("input", {
-          type: "number",
-          cls: "prood-input prood-input-compact prood-inline-progress-input",
-          val: state.progressDraft ?? String(task.progress),
-          attrs: {
-            "data-inline-progress-input": task.id,
-            min: "0",
-            max: "100",
-            step: "1",
-          },
-          on: {
-            keydown: (raw) => {
-              const kb = raw as KeyboardEvent;
-              if (isImeComposing(kb)) return;
-              if (kb.key === "Escape") {
-                committed = true;
-                cancelCellEdit(kb, "progress");
-              } else if (kb.key === "Enter") {
-                kb.preventDefault();
-                commitProgress(true);
-              }
-            },
-            input: () => { state.progressDraft = progressInput.value; },
-            blur: event => {
-              // DOM replacement can fire blur while the old input is still connected.
-              // Leave the draft for its replacement, including an empty numeric input.
-              if ((event as FocusEvent).relatedTarget) commitProgress(false);
-              else queueMicrotask(() => {
-                if (progressInput.isConnected && state.editingProgressTaskId === task.id) commitProgress(false);
-              });
-            },
-          },
-        });
-        scheduleFocus(progressInput);
-        progressCellContent = progressInput;
-      } else {
-        progressCellContent = progressTrigger(task.progress);
-      }
-    }
 
     const siblingScope = scope.siblings.get(task.parentTaskId) ?? [];
     const siblingIndex = scope.positions.get(task.id) ?? -1;
@@ -1420,10 +849,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       });
     }
 
-    const cells = renderRowCells(task, tableColumns, {
-      status: statusCellContent, assignee: assigneeCellContent,
-      startOn: startCellContent, dueOn: dueCellContent, progress: progressCellContent,
-    }, {
+    const cells = renderRowCells(task, tableColumns, content, {
       sectionName: (task.sectionId && sectionById.get(task.sectionId)?.name) || unsectionedLabel,
       canWrite, overdue: isOverdueDue, copyLabel: t("action.copyKey"),
       custom: field => customCell(opts, state, task, field, canWrite, runMutation),
@@ -1462,25 +888,14 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
               }
               opts.onSelectTask!(task.id);
             },
-            keydown: (event) => {
-              if (
-                isImeComposing(event as KeyboardEvent) ||
-                event.target !== event.currentTarget
-              ) {
-                return;
-              }
-              const kb = event as KeyboardEvent;
-              if (kb.metaKey || kb.ctrlKey || kb.altKey) return;
-              if (kb.key === "Enter" && !state.searchOpen && manualSections) {
-                event.preventDefault();
-                const beforeId = kb.shiftKey ? task.id : siblingScope[siblingIndex + 1]?.id;
-                beginInsertion({ originId: task.id, groupKey: group.key, parentId: task.parentTaskId,
-                  sectionId: task.sectionId, beforeId });
-              } else if (kb.key === "Enter" || kb.key === " ") {
-                event.preventDefault();
-                opts.onSelectTask!(task.id);
-              }
-            },
+            keydown: event => handleRowKey(
+              event as KeyboardEvent,
+              () => opts.onSelectTask!(task.id),
+              !state.searchOpen && manualSections ? before => beginInsertion({
+                originId: task.id, groupKey: group.key, parentId: task.parentTaskId,
+                sectionId: task.sectionId, beforeId: before ? task.id : siblingScope[siblingIndex + 1]?.id,
+              }) : undefined,
+            ),
           }
         : undefined,
     });
