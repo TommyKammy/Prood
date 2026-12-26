@@ -144,10 +144,17 @@ describe(`Migration runner extensions (${targetDb})`, () => {
     const env = await createIsolatedMigrationDb();
     const db = env.openClient();
     await db.migrate();
-    const tables = await db.kysely.introspection.getTables();
-    const actual = tables
-      .filter((table) => !env.schema || table.schema === env.schema)
-      .map((table) => table.name);
+    // Filter in PostgreSQL itself. Global introspection can race with other
+    // test workers dropping their schemas before the JS filter runs.
+    const tables = env.schema
+      ? await db.kysely.withTables<{
+          "pg_catalog.pg_tables": { schemaname: string; tablename: string };
+        }>().selectFrom("pg_catalog.pg_tables")
+          .select("tablename as name")
+          .where("schemaname", "=", env.schema)
+          .execute()
+      : await db.kysely.introspection.getTables();
+    const actual = tables.map((table) => table.name);
     const profile = readFileSync(join(repoRoot, "docs/project-profile.md"), "utf8");
     const documented: string[] = [];
     for (const row of profile.split("\n")) {
