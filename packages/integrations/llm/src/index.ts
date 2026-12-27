@@ -166,12 +166,8 @@ export function resolveAiEgressPolicyFromEnv(
         .map((entry) => entry.trim())
         .filter((entry) => entry.length > 0)
     : [];
-  const strictRaw = env.PROOD_AI_STRICT_ALLOWLIST?.trim().toLowerCase();
-  const strictAllowlist = strictRaw === "true" || strictRaw === "1";
-  return {
-    allowedHosts,
-    strictAllowlist,
-  };
+  // Workspace settings cannot grant network access.
+  return { allowedHosts, strictAllowlist: true };
 }
 
 function parseIpv4Octets(ip: string): [number, number, number, number] | null {

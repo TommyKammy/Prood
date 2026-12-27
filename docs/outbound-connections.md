@@ -1,6 +1,6 @@
 # 外部通信台帳と接続先の管理方針
 
-[Project Profile](project-profile.md) · Phase 33-B2-1 · #147
+[Project Profile](project-profile.md) · Phase 33-B2-1〜4 · #147
 
 対象はProodが実行時に開始する通信。サーバー、組込・独立ワーカー、保守CLIを含む。下表は接続目的と検証すべき契約を示す。すべての経路で実装・試験が完了したという意味ではない。実際のホスト名、資格情報、業務データは記載しない。
 
@@ -47,7 +47,7 @@ S3はパス形式と仮想ホスト形式の両方で最終ホストを確認す
 |---|---|---|
 | W | [メール](../packages/integrations/email/src/index.ts)からNodemailerへ通知・宛先を渡す | 接続先は固定のSMTPリレー。宛先メールアドレスとは別。名前解決とTLS、メールキューの再試行・停止を確認 |
 | S・W・CLI | [永続化](../packages/persistence/postgres/src/database.ts)、[即時通知](../packages/persistence/postgres/src/realtime-listener.ts)、[保守](../packages/persistence/postgres/src/backup.ts) | pgの接続プール、専用接続、pg_dump・pg_restoreは自環境のDB限定。接続不能時は該当処理を停止。SQLiteとローカル添付はファイル操作 |
-| S | [組込認証](../packages/integrations/better-auth/src/index.ts) | 自前の署名検証用JWKSはプロセス内で取得。OAuthプロバイダーのクライアント鍵取得・メタデータ取得・バックチャネルログアウトは機能と登録内容次第。利用可否を版ごとに確認し、有効なら派生先として個別検証 |
+| S | [組込認証](../packages/integrations/better-auth/src/index.ts) | 自前の署名検証用JWKSはプロセス内で取得。クライアントの外部鍵・ログアウト先の登録を拒否し、保存済みの該当URLもSDKに渡さない。外部クライアント探索は有効化しない。SDK更新時に再確認 |
 | S | [MCP](../packages/integrations/mcp-sdk/src/index.ts)、GitHub Webhook | MCPの受信と応答、署名付きWebhookの受信は接続開始に含めない。そこから発生する配送は対応する行で管理 |
 | Web | 同一オリジンのAPI、SSE、画面遷移 | ブラウザー起点。外部サービスをサーバー経由で呼ぶ場合はサーバー側に登録 |
 | 試験 | Mailpitのメッセージ一覧・取得・ヘッダー取得・消去 | 試験環境専用。SMTP実送信と分ける。ビルド・CI・開発ツールは配備実行時の集計外 |
@@ -62,7 +62,7 @@ S3はパス形式と仮想ホスト形式の両方で最終ホストを確認す
 | DF2〜4 | [公開](../packages/integrations/draflow/src/operator-client.ts) | 1 |
 | RT1〜6 | [監査](../packages/integrations/retraced/src/client.ts) | 1 |
 | OT1〜2 | [計測](../packages/integrations/otel/src/otlp-exporter.ts) | 1 |
-| ST1〜4 | [添付](../packages/integrations/storage/src/s3.ts) | 2 |
+| ST1〜4 | [添付](../packages/integrations/storage/src/s3.ts) | 1 |
 | ID1〜4 | [企業認証](../packages/integrations/enterprise-oidc/src/index.ts) | 1 |
 | AI1 | [AI](../packages/integrations/llm/src/index.ts) | 2 |
 | 試験 | [Mailpit](../packages/integrations/email/src/index.ts) | 4 |
@@ -71,4 +71,6 @@ S3はパス形式と仮想ホスト形式の両方で最終ホストを確認す
 
 1. 新規・変更・削除時は同じPRで経路、送信主体、データ、許可の根拠、停止単位と照合表を更新する。担当は連携の実装者、接続先を承認するのは運用担当。
 2. `pnpm exec vitest run --project unit outbound-connections` で既知の送信形式と台帳を比較する。関数の別名、新SDK内部の通信、同数の置換、同一送信関数の新用途は件数だけでは検出できない。依存更新時にも通信機能と有効条件をレビューする。
-3. B2-2はDF・RT・OT、B2-3はST・ID・AI・認証SDK・SMTP。各HTTP経路の試験は通常応答、転送先の受信ゼロ、失敗分類、再試行と停止を確認する。B2-4では未登録の送信と転送拒否の欠落を検出するCI、実配備構成での確認を完了する。台帳一致だけで #147 を閉じない。
+3. CIの単体テストは件数に加え、既知のfetch呼出しで転送拒否が明示され、後続の展開や計算プロパティで上書きされないことを確認する。Node HTTPの例外はAIの接続先固定処理に限る。
+4. `outbound-redirects` と `stage4-hardening-1` はローカルHTTPサーバーで転送先の受信ゼロを確認する。企業認証は `stage5c-43-enterprise-oidc`、OAuth登録は `stage2-hardening` のDB契約テストも実行する。
+5. [配備手順](deployment-and-recovery.md)でAIの全候補と企業認証の別オリジンを確認してから配布イメージを作成する。CIと同じ `scripts/smoke-runtime.mjs` と `scripts/smoke-compose.mjs` にイメージ名を渡し、SQLite・PostgreSQLで起動と主要機能を確認する。実サービスの疎通・停止・再試行は配備先で別途確認する。

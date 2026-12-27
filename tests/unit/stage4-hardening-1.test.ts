@@ -156,10 +156,16 @@ describe("Stage 4 Hardening Part 1 (unit)", () => {
     ).rejects.toMatchObject({ code: "egress_blocked" });
 
     // Real local server testing 3xx redirect prohibition & response byte cap
+    let followed = 0;
     let serverMode: "redirect" | "oversized" = "redirect";
     const srv = createServer((_req, res) => {
+      if (_req.url === "/destination") {
+        followed++;
+        res.end();
+        return;
+      }
       if (serverMode === "redirect") {
-        res.writeHead(302, { location: "http://169.254.169.254/latest" });
+        res.writeHead(302, { location: "/destination" });
         res.end();
         return;
       }
@@ -191,6 +197,7 @@ describe("Stage 4 Hardening Part 1 (unit)", () => {
       }),
     ).rejects.toMatchObject({ code: "egress_blocked" });
 
+    expect(followed).toBe(0);
     serverMode = "oversized";
     await expect(
       boundedClient.completeChat({

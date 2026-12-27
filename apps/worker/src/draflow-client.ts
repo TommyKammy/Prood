@@ -199,6 +199,7 @@ export function createDraflowHttpDispatcher(
     try {
       const requestPromise = (async () => {
         const res = await fetchImpl(url, {
+          redirect: "error",
           method: "POST",
           headers: {
             Authorization: `Bearer ${serviceToken}`,

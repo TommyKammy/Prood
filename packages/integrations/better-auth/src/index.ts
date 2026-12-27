@@ -1,3 +1,4 @@
+import { APIError, createAuthMiddleware } from "better-auth/api";
 import { betterAuth } from "better-auth";
 import { hashPassword, verifyPassword } from "better-auth/crypto";
 import { jwt } from "better-auth/plugins";
@@ -374,12 +375,30 @@ export function createBetterAuthAdapter(
   const auth = betterAuth({
     database: {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      db: options.db.kysely as any,
+      db: options.db.kysely.withPlugin({
+        transformQuery: ({ node }) => node,
+        // Existing clients may predate the registration policy. Never pass
+        // remote key or logout targets from stored rows to the provider.
+        async transformResult({ result }) {
+          for (const row of result.rows) {
+            if ("jwksUri" in row) row.jwksUri = null;
+            if ("backchannelLogoutUri" in row) row.backchannelLogoutUri = null;
+          }
+          return result;
+        },
+      }) as any,
       type: options.db.driver,
     },
     secret: options.secret,
     baseURL: normalizedBaseUrl,
     trustedOrigins: options.trustedOrigins,
+    hooks: {
+      before: createAuthMiddleware(async ({ body }) => {
+        if (body?.jwks_uri != null || body?.backchannel_logout_uri != null) {
+          throw new APIError("BAD_REQUEST", { message: "Remote client services are unsupported" });
+        }
+      }),
+    },
     disabledPaths: ["/token"],
     emailAndPassword: {
       enabled: true,

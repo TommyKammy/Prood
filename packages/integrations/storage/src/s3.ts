@@ -124,7 +124,7 @@ export function createS3AttachmentStorage(
   }
   const forcePathStyle = options.forcePathStyle ?? true;
   const timeoutMs = options.timeoutMs ?? DEFAULT_S3_TIMEOUT_MS;
-  const fetchImpl: S3Fetch = options.fetch ?? ((input, init) => fetch(input, init));
+  const fetchImpl: S3Fetch = options.fetch ?? globalThis.fetch;
   const now = options.now ?? (() => new Date());
 
   function buildRequestUrl(
@@ -263,6 +263,7 @@ export function createS3AttachmentStorage(
       headers,
       ...(requestBody !== undefined ? { body: requestBody } : {}),
       signal,
+      redirect: "error",
     });
   }
 

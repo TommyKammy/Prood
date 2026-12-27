@@ -236,7 +236,7 @@ function sendNodeJson(
 
 async function startLocalOidcServer(
   getNowMs: () => number,
-  options: { trailingSlash?: boolean; clientSecretBasicOnly?: boolean } = {},
+  options: { redirect?: { path: string; sent: number; followed: number }; trailingSlash?: boolean; clientSecretBasicOnly?: boolean } = {},
 ) {
   let keys: SigningKeyMaterial[] = [createRsaSigningKey("kid-1")];
   const rogueKey = createRsaSigningKey("kid-rogue");
@@ -268,6 +268,15 @@ async function startLocalOidcServer(
     const prefix = options.trailingSlash ? "/tenant" : "";
     const endpointOrigin = `http://127.0.0.1:${port}${prefix}`;
     const issuer = options.trailingSlash ? `${endpointOrigin}/` : endpointOrigin;
+    if (options.redirect && url.pathname === options.redirect.path) {
+      options.redirect.sent++;
+      res.writeHead(307, { location: "/destination" });
+      return res.end();
+    }
+    if (options.redirect && url.pathname === "/destination") {
+      options.redirect.followed++;
+      return sendNodeJson(res, 400, {});
+    }
     const discoveryPath = `${prefix}/.well-known/openid-configuration`;
 
     if (req.method === "GET" && url.pathname === discoveryPath) {
@@ -744,6 +753,18 @@ async function performEnterpriseOidcLogin(
   returnTo = "/",
   expectedLocation = returnTo,
 ): Promise<CookieJar> {
+  const { jar, cbRes } = await enterpriseCallback(baseURL, returnTo);
+  expect(cbRes.status).toBe(302);
+  expect(cbRes.headers.get("location")).toBe(expectedLocation);
+  jar.updateFrom(cbRes);
+  expect(jar.has("prood_ent_session")).toBe(true);
+  return jar;
+}
+
+async function enterpriseCallback(
+  baseURL: string,
+  returnTo = "/",
+) {
   const jar = new CookieJar();
   const startRes = await fetch(
     `${baseURL}/api/auth/enterprise/login?return_to=${encodeURIComponent(returnTo)}`,
@@ -764,11 +785,7 @@ async function performEnterpriseOidcLogin(
     redirect: "manual",
     headers: { cookie: jar.toHeader() },
   });
-  expect(cbRes.status).toBe(302);
-  expect(cbRes.headers.get("location")).toBe(expectedLocation);
-  jar.updateFrom(cbRes);
-  expect(jar.has("prood_ent_session")).toBe(true);
-  return jar;
+  return { jar, cbRes };
 }
 
 async function connectMcpClient(
@@ -960,6 +977,25 @@ describe(`Stage 5C PR 43 (5C-02) Enterprise IdP & MCP External Token Verificatio
     expect(whoamiPayload.userId).toBe(me.user.id);
     expect(whoamiPayload.email).toBe("standalone-user@example.com");
   });
+
+  it.each(["/oauth/token", "/.well-known/jwks.json", "/oauth/userinfo"])(
+    "stops login on a redirect from %s", async (path) => {
+      const redirect = { path, sent: 0, followed: 0 };
+      const oidc = await startLocalOidcServer(Date.now, { redirect });
+      oidc.setNextAuthSpec({
+        sub: "test", email: "user@example.com", email_verified: true, omitEmailFromIdToken: true,
+      });
+      const server = await startProodHost(await createIsolatedDb(), {
+        profile: "enterprise", issuer: oidc.issuer,
+      });
+      const { jar, cbRes } = await enterpriseCallback(server.baseURL);
+      jar.updateFrom(cbRes);
+      expect(redirect.sent).toBeGreaterThan(0);
+      expect(redirect.followed).toBe(0);
+      expect(jar.has("prood_ent_session")).toBe(false);
+      expect(cbRes.status).toBeGreaterThanOrEqual(400);
+    },
+  );
 
   it("supports Enterprise OIDC PKCE Web login -> /api/v1 -> /mcp external JWKS with key rotation & sign-out (AC-04, AC-06, AC-19, AC-22, AC-38)", async () => {
     let nowMs = Date.now();
