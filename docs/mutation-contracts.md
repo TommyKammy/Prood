@@ -15,9 +15,11 @@
 | 新規申請・コメント追記 | due-change-requests・request_task_approval・create_task_comment | 新規レコードのため既存レコードの版は不要。再送識別は別途必要 |
 | 期限切れ処理 | runExpirySweep | 処理時に状態を読み直す自動処理 |
 
-## 版を省略できる別契約の確認対象
+## 既存設定の更新と削除
 
-MCPの delete_project_view、upsert_task_recurrence、reorder_project_section、delete_project_section、create_task_dependency、delete_note、upsert_user_capacity は、削除・順序変更・初回作成と既存更新の区別、対応するHTTP側の互換性を個別に確認する。上表の必須化の対象外。
+delete_project_view、reorder_project_section、delete_project_section、delete_note は対象の版、create_task_dependency は依存元タスクの版を渡す。HTTP の対応操作も同じ。upsert_task_recurrence と upsert_user_capacity は新規作成時のみ版の省略を許す。既存設定は取得した版を渡す。
+
+[更新入口一覧](mutation-inventory.md) はルートやツールの変更時に `node scripts/mutation-inventory.mjs` で再生成する。
 
 ## 再送の識別
 
@@ -31,3 +33,27 @@ MCPの delete_project_view、upsert_task_recurrence、reorder_project_section、
 - 変更系のURLパラメーターはセッション確認後に検査する。新しい検索条件を追加するときは利用するルートとHTTPメソッドを絞り、誤記を含む要求の回帰テストを追加する。
 - 動的なカスタム項目のID、入れ子の構造、操作ごとの条件や書込権限は業務側の検査も必要。入口の項目一覧だけではこれらを保証できない。MCPの更新ツールではオブジェクトスキーマを厳格に扱う。
 - 変更時は `tests/unit/mutation-fields.test.ts` で一覧の検査を実行し、DB契約テストで拒否時の対象・版・監査・イベントを確認する。従来無視されていた項目を送るクライアントは、移行前に契約で定義された名前へ修正する。
+
+### 33-C7 再送キーの移行
+
+MCP の create_project_view、apply_task_template、create_project_section、create_task_dependency、create_task_comment、request_task_approval、request_task_change_set、create_note はキー必須。ツール定義を再取得し、操作ごとに UUID を発行して応答喪失時だけ同じ引数で再送する。タスク詳細の承認依頼は同じ画面での失敗後の再送にキーを引き継ぎ、成功後や依頼内容変更時に更新する。
+
+HTTP の互換性確認が残る任意キーはタスク作成・一括編集、セクション作成、テンプレート適用、コメント投稿、承認依頼、メッセージからのタスク化、ビュー作成。キーなしの旧クライアントには一律の再送保証はない。移行時に同一内容の別操作と再送を区別する。
+
+### 33-C8 拒否の記録と入れ子の検査
+
+コマンド結果照会の権限拒否は approval.command.read.denied、ワーカー実行時の権限拒否は approval.operation.execute.denied として保存する。外部指定のコマンド文字列は監査対象 ID に採用しない。ワーカーの保存済み結果の再生は実行拒否を再記録しない。
+
+portfolio-memberships の changes 各要素、タスク一括編集の scheduleShift、エージェント変更申請の各タスクに定義外の項目があれば更新前に拒否する。expectedVersions の動的キーは業務側で対象タスクとの一致を検査する。
+
+## 33-C9 受入判定
+
+| Issue | 確認した範囲 | 残る確認 |
+| --- | --- | --- |
+| #143 | セクションの版なし拒否と版付き成功、既存設定の条件付き更新 | 一覧の各操作で競合時の再取得手順と版を使わない理由を精査 |
+| #197 | 承認依頼の連打・再送・成功後の再発行、MCP 変更申請のキー欠落拒否と再送 | 任意キーの HTTP クライアント移行、画面再読込をまたぐ再送 |
+| #142 | コマンド照会を拒否した際の監査件数、対象、理由、業務状態の不変性 | ワーカー実行の個別拒否経路と再送時の監査件数 |
+| #145 | 一括登録の一部が不正な場合の全件不変、MCP 変更申請の未定義項目拒否 | 他の入れ子構造と動的項目の契約確認 |
+| #199 | 実際の公開操作を使った拒否・監査・副作用の検証 | 制御を取り除いた改変版での検出率は未評価 |
+
+入口の増減は tests/unit/mutation-inventory.test.ts で検出する。登録コードを変更したら一覧を再生成し、差分と該当する DB 契約テストをレビューする。拒否時はレスポンスだけでなく、保存状態と成功イベントが変わらないこと、拒否記録が意図した主体・対象・件数であることを照合する。

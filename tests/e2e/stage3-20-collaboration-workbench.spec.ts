@@ -470,10 +470,16 @@ test("Collaboration workbench: lazy load, comment IME/SSE inbox, revocation, app
       { method: "DELETE", jar: adminJar },
     );
     expect(deleteTrashTask.status).toBe(200);
-    const deleteTrashNote = await api(
+    const unversionedDelete = await api(
       server.baseURL,
       `/api/v1/notes/${trashNote.id}`,
       { method: "DELETE", jar: adminJar, json: {} },
+    );
+    expect(unversionedDelete.status).toBe(400);
+    const deleteTrashNote = await api(
+      server.baseURL,
+      `/api/v1/notes/${trashNote.id}`,
+      { method: "DELETE", jar: adminJar, json: { expectedVersion: trashNote.version } },
     );
     expect(deleteTrashNote.status).toBe(200);
 

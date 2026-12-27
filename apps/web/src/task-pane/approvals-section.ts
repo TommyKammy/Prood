@@ -22,6 +22,7 @@ export class TaskPaneApprovalsSection {
   private approvalsSeq = 0;
   private approvalError = "";
   private approvalNotice = "";
+  private pendingSubmission?: { signature: string; key: string };
   private approvalApproverDraft = "";
   private approvalNoteDraft = "";
   private approvalDecisionNotes = new Map<TaskApprovalId, string>();
@@ -419,10 +420,19 @@ export class TaskPaneApprovalsSection {
     this.approvalError = "";
     this.approvalNotice = "";
     this.render();
-    const res = await requestTaskApproval(this.host.opts.taskId, {
+    const payload = {
       approverUserId: approverDraft ? (approverDraft as UserId) : null,
       ...(noteDraft.trim() !== "" ? { note: noteDraft.trim() } : {}),
-      ...(idempotencyKey() ? { idempotencyKey: idempotencyKey() } : {}),
+    };
+    const signature = JSON.stringify([this.host.opts.taskId, payload]);
+    if (this.pendingSubmission?.signature !== signature) {
+      this.pendingSubmission = {
+        signature,
+        key: idempotencyKey() ?? `approval_${Date.now()}_${Math.random().toString(36).slice(2)}`,
+      };
+    }
+    const res = await requestTaskApproval(this.host.opts.taskId, {
+      ...payload, idempotencyKey: this.pendingSubmission.key,
     });
     if (this.host.isDestroyed()) return;
     this.approvalRequesting = false;
@@ -432,6 +442,7 @@ export class TaskPaneApprovalsSection {
       this.render();
       return;
     }
+    this.pendingSubmission = undefined;
     this.approvalApproverDraft = "";
     this.approvalNoteDraft = "";
     this.approvalNotice = this.host.t("taskPane.approvalRequested");

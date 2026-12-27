@@ -16,7 +16,7 @@ async function setup(page: Page, server: E2EServer) {
     dueOn: "2025-06-20", statusId: project.statuses.find(s => s.category === "todo")!.id,
   });
   const dep = await api(server.baseURL, "/api/v1/tasks/" + task.id + "/dependencies", {
-    method: "POST", jar, json: { type: "blocked_by", targetTaskId: before.id },
+    method: "POST", jar, json: { type: "blocked_by", expectedVersion: task.version, targetTaskId: before.id },
   });
   expect(dep.status).toBe(201);
   const login = await page.request.post(server.baseURL + "/api/auth/sign-in/email", {

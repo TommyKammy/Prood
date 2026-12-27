@@ -360,7 +360,9 @@ async function deleteTask(h: Harness, jar: CookieJar, taskId: string): Promise<v
 }
 
 async function deleteNote(h: Harness, jar: CookieJar, noteId: string): Promise<void> {
-  const res = await api(h, jar, "DELETE", `/api/v1/notes/${noteId}`, {});
+  const path = `/api/v1/notes/${noteId}`;
+  const read = await api<{ note: { version: number } }>(h, jar, "GET", path);
+  const res = await api(h, jar, "DELETE", path, { expectedVersion: read.data.note.version });
   expect(res.status).toBe(200);
 }
 
@@ -2339,7 +2341,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       admin.jar,
       "DELETE",
       `/api/v1/notes/${noteId}`,
-      {},
+      { expectedVersion: noteRes.data.note.version },
     );
     expect(delNote.status).toBe(200);
 

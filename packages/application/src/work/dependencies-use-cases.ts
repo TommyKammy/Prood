@@ -555,7 +555,6 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
             }
 
             if (
-              input.expectedVersion !== undefined &&
               freshAnchor.version !== input.expectedVersion
             ) {
               return fail(409, "VERSION_CONFLICT", "error.versionConflict", {

@@ -549,7 +549,6 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
       );
       if (existing) {
         if (
-          input.expectedVersion !== undefined &&
           existing.version !== input.expectedVersion
         ) {
           return { kind: "version_conflict" };

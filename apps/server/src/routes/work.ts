@@ -47,6 +47,7 @@ import {
 } from "@prood/domain";
 import {
   errorBody,
+  checkInputFields,
   parseJsonBody,
   parseOptionalJsonBody,
   parseWorkspaceQueryParam,
@@ -272,6 +273,9 @@ export function registerWorkRoutes(
       >(c, ["action", "taskIds", "scheduleShift", "sectionId", "statusId", "assigneeId", "idempotencyKey"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      if (body.scheduleShift && typeof body.scheduleShift === "object") {
+        checkInputFields(Object.keys(body.scheduleShift), ["days", "dueOn", "expectedVersions"]);
       }
       const headerIdempotencyKey = c.req.header("idempotency-key");
       if (headerIdempotencyKey !== undefined) {

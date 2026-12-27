@@ -201,11 +201,11 @@ describe(`Phase 26 project templates & reuse contracts (${targetDb})`, () => {
     // Intra-project + external dependencies
     await h.work.createTaskDependency(h.adminActor, t1Res.data.task.id, {
       type: "blocks",
-      targetTaskId: t2Res.data.task.id,
+      expectedVersion: t1Res.data.task.version, targetTaskId: t2Res.data.task.id,
     });
     await h.work.createTaskDependency(h.adminActor, extTaskRes.data.task.id, {
       type: "blocks",
-      targetTaskId: t2Res.data.task.id,
+      expectedVersion: extTaskRes.data.task.version, targetTaskId: t2Res.data.task.id,
     });
 
     // Shared view tab + shared & personal layouts
@@ -473,7 +473,7 @@ describe(`Phase 26 project templates & reuse contracts (${targetDb})`, () => {
 
     await h.work.createTaskDependency(h.adminActor, root.data.task.id, {
       type: "blocks",
-      targetTaskId: sub.data.task.id,
+      expectedVersion: root.data.task.version, targetTaskId: sub.data.task.id,
     });
 
     // Save built-in shared tab layout (no custom view tabs)

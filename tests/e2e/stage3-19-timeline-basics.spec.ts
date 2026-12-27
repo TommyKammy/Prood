@@ -43,7 +43,7 @@ test("Timeline distinguishes short dates and milestones, packs labels and keeps 
   expect((await patchTask(server, jar, done.id, { completedAt: new Date().toISOString(), expectedVersion: done.version })).status).toBe(200);
   const long = await seed({ title: "スマートフォン向けナビゲーションの設計", startOn: day(0), dueOn: day(4) });
   const dep = await api<TaskDependencyResponse>(server.baseURL, "/api/v1/tasks/" + due.id + "/dependencies", {
-    method: "POST", jar, json: { type: "blocks", targetTaskId: milestone.id },
+    method: "POST", jar, json: { type: "blocks", expectedVersion: due.version, targetTaskId: milestone.id },
   });
   expect(dep.status).toBe(201);
   const health = await attachHealthListeners(page);

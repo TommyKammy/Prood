@@ -909,7 +909,7 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
     expect(listed.projectTemplates.some((t) => t.id === ptm.id)).toBe(true);
 
     // Read-only token must fail 403 on write apply tools
-    const deniedApply = await callMcp("read", 3, "apply_task_template", {
+    const deniedApply = await callMcp("read", 3, "apply_task_template", { idempotencyKey: "test-op-0",
       projectId: proj.id,
       templateId: ttm.id,
     });
@@ -953,7 +953,7 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
           method: "tools/call",
           params: {
             name: "apply_task_template",
-            arguments: { projectId: proj.id, templateId: ttm.id },
+            arguments: { idempotencyKey: "test-retry-0", projectId: proj.id, templateId: ttm.id },
           },
         }),
       }),

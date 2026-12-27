@@ -946,7 +946,7 @@ describe(`Stage 3 Independent Review Hardening (${targetDb})`, () => {
     await expect(
       readClient.callTool({
         name: "create_note",
-        arguments: { workspaceId: wsId, title: "Should Fail Without Write Scope" },
+        arguments: { idempotencyKey: "test-retry-0", workspaceId: wsId, title: "Should Fail Without Write Scope" },
       }),
     ).rejects.toThrow(/403|insufficient_scope/i);
   });

@@ -306,7 +306,7 @@ describe("Phase 22 project overview contracts", () => {
     if (!tBlocked.ok) throw new Error("blocked task failed");
 
     const dep = await h.work.createTaskDependency(h.admin, tBlocked.data.task.id, {
-      targetTaskId: tSecret.data.task.id,
+      expectedVersion: tBlocked.data.task.version, targetTaskId: tSecret.data.task.id,
       type: "blocked_by",
     });
     expect(dep.ok).toBe(true);

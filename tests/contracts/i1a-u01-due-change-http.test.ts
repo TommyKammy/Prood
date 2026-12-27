@@ -92,6 +92,23 @@ async function workflowState(app: ProodU01App) {
 }
 
 describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () => {
+  it.each(["external", "foreign"])("audits denied command lookup (%s) without using caller text as a target", async kind => {
+    const app = await openApp();
+    const before = await workflowState(app);
+    const actor = kind === "foreign" ? app.scene.foreign.user : "external-principal";
+    const result = await app.host.commandResult({
+      tenantId: app.scene.tenantId, actor,
+      commandType: "execute", commandId: "untrusted-command-text",
+    });
+    expect(result).toEqual({ status: "rejected", reason: "forbidden" });
+    expect(await workflowState(app)).toEqual(before);
+    expect(await app.db.kysely.selectFrom("outbox_events")
+      .select(["target_id", "actor_user_id", "reason_code"])
+      .where("event_type", "=", "approval.command.read.denied")
+      .where("outcome", "=", "denied").execute())
+      .toEqual([{ target_id: null, actor_user_id: kind === "foreign" ? actor : null, reason_code: "FORBIDDEN" }]);
+  });
+
   it.each([true, false])("serializes duplicate due requests (keyed=%s)", async (keyed) => {
     const app = await openApp();
     const { tenantId, requester } = app.scene;

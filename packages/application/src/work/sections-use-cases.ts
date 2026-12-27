@@ -770,7 +770,6 @@ export function createSectionUseCases(runtime: WorkRuntime) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         if (
-          input.expectedVersion !== undefined &&
           existing.version !== input.expectedVersion
         ) {
           return fail(409, "VERSION_CONFLICT", "error.versionConflict", {
@@ -945,7 +944,6 @@ export function createSectionUseCases(runtime: WorkRuntime) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         if (
-          input.expectedVersion !== undefined &&
           existing.version !== input.expectedVersion
         ) {
           return fail(409, "VERSION_CONFLICT", "error.versionConflict", {

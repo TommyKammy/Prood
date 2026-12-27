@@ -1119,7 +1119,7 @@ describe(`Stage 5C Exit Backup & Recovery Contract (${targetDb})`, () => {
 
     const mcpBlockedSection = await mcpRestored.callTool({
       name: "delete_project_section",
-      arguments: { projectId, sectionId },
+      arguments: { projectId, sectionId, expectedVersion: 1 },
     });
     expect(mcpBlockedSection.isError).toBe(true);
     const mcpErrJson = JSON.parse(
