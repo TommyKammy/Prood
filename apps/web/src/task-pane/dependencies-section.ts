@@ -219,10 +219,13 @@ export class TaskPaneDependenciesSection {
     type: TaskDependencyType,
   ): Promise<void> {
     if (!this.host.canWrite() || this.host.isDeleted() || this.addingDep) return;
+    const expectedVersion = this.host.getState()?.task.version;
+    if (expectedVersion === undefined) return;
     this.addingDep = true;
     this.depError = "";
     this.render();
     const res = await createTaskDependency(this.host.opts.taskId, {
+      expectedVersion,
       targetTaskId,
       type,
     });

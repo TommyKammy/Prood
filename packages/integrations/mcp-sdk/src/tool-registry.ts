@@ -1088,11 +1088,11 @@ export function createProodMcpToolRegistry(
   defineTool({
     name: "delete_project_view",
     description:
-      "Delete a saved project view tab, optionally guarded by expectedVersion.",
+      "Delete a saved project view tab, read the view first and provide expectedVersion.",
     parameters: z.object({
       projectId: z.string().min(1),
       tabId: z.string().min(1),
-      expectedVersion: z.number().int().positive().optional(),
+      expectedVersion: z.number().int().positive().describe("Read the current record first and pass its version."),
     }),
     scopes: [MCP_WRITE_SCOPE],
     annotations: {
@@ -1396,7 +1396,7 @@ export function createProodMcpToolRegistry(
   defineTool({
     name: "upsert_task_recurrence",
     description:
-      "Create or update a single-task completion-triggered recurrence rule with optional optimistic expectedVersion.",
+      "Create or update a single-task completion-triggered recurrence rule using expectedVersion for updates. Omit only for creation.",
     parameters: z
       .object({
         taskRef: z.string().min(1).max(64),
@@ -1595,7 +1595,7 @@ export function createProodMcpToolRegistry(
         sectionId: z.string().min(1),
         beforeSectionId: z.string().min(1).nullable().optional(),
         afterSectionId: z.string().min(1).nullable().optional(),
-        expectedVersion: z.number().int().positive().optional(),
+        expectedVersion: z.number().int().min(0).describe("Read the current record first and pass its version."),
       })
       .strict(),
     scopes: [MCP_WRITE_SCOPE],
@@ -1641,7 +1641,7 @@ export function createProodMcpToolRegistry(
         projectId: z.string().min(1),
         sectionId: z.string().min(1),
         fallbackSectionId: z.string().min(1).nullable().optional(),
-        expectedVersion: z.number().int().positive().optional(),
+        expectedVersion: z.number().int().positive().describe("Read the current record first and pass its version."),
       })
       .strict(),
     scopes: [MCP_WRITE_SCOPE],
@@ -2027,7 +2027,7 @@ export function createProodMcpToolRegistry(
       targetTaskId: z.string().min(1),
       type: z.enum(["blocks", "blocked_by"]),
       idempotencyKey: z.string().min(1).max(128).optional(),
-      expectedVersion: z.number().int().positive().optional(),
+      expectedVersion: z.number().int().positive().describe("Read the current record first and pass its version."),
       workspaceId: z.string().optional(),
     }),
     scopes: [MCP_WRITE_SCOPE],
@@ -2849,10 +2849,10 @@ export function createProodMcpToolRegistry(
     defineTool({
       name: "delete_note",
       description:
-        "Soft-delete a knowledge note into Trash. Supports optional expectedVersion and idempotencyKey.",
+        "Soft-delete a knowledge note into Trash. Read the note first and supply expectedVersion.",
       parameters: z.object({
         noteId: z.string().min(1),
-        expectedVersion: z.number().int().min(1).optional(),
+        expectedVersion: z.number().int().min(1).describe("Read the current record first and pass its version."),
         idempotencyKey: z.string().min(1).max(255).optional(),
       }),
       scopes: [MCP_WRITE_SCOPE],

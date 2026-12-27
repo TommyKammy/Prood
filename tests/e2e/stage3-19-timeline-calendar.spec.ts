@@ -52,7 +52,7 @@ test("Timeline folds each subtree independently and filters children without orp
   const other = await createTask(server, jar, project.id, { title: "Review", startOn: later, dueOn: later });
   const otherChild = await createTask(server, jar, project.id, { title: "Notes", parentTaskId: other.id });
   const link = await api<TaskDependencyResponse>(server.baseURL, "/api/v1/tasks/" + leaf.id + "/dependencies", {
-    method: "POST", jar, json: { type: "blocks", targetTaskId: other.id },
+    method: "POST", jar, json: { type: "blocks", expectedVersion: leaf.version, targetTaskId: other.id },
   });
   expect(link.status).toBe(201);
   const health = await attachHealthListeners(page);
@@ -575,7 +575,7 @@ test("Timeline unlinks just the selected line and persists both task detail list
   const ship = await seed("Ship", 9);
   async function link(from: typeof brief, to: typeof brief) {
     const result = await api<TaskDependencyResponse>(server!.baseURL, `/api/v1/tasks/${from.id}/dependencies`, {
-      method: "POST", jar, json: { type: "blocks", targetTaskId: to.id },
+      method: "POST", jar, json: { type: "blocks", expectedVersion: from.version, targetTaskId: to.id },
     });
     expect(result.status).toBe(201);
     return result.data.dependency.id;
@@ -729,14 +729,14 @@ test("Timeline & Calendar: lazy load, critical path, SVG deps, drag & IME-safe k
   const depAB = await api<TaskDependencyResponse>(
     server.baseURL,
     `/api/v1/tasks/${taskA.id}/dependencies`,
-    { method: "POST", jar: adminJar, json: { targetTaskId: taskB.id, type: "blocks" } },
+    { method: "POST", jar: adminJar, json: { expectedVersion: taskA.version, targetTaskId: taskB.id, type: "blocks" } },
   );
   expect(depAB.status).toBe(201);
 
   const depBC = await api<TaskDependencyResponse>(
     server.baseURL,
     `/api/v1/tasks/${taskB.id}/dependencies`,
-    { method: "POST", jar: adminJar, json: { targetTaskId: taskC.id, type: "blocks" } },
+    { method: "POST", jar: adminJar, json: { expectedVersion: taskB.version, targetTaskId: taskC.id, type: "blocks" } },
   );
   expect(depBC.status).toBe(201);
 

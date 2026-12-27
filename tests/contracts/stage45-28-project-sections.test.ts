@@ -1022,7 +1022,7 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
       member.jar,
       "POST",
       `/api/v1/projects/${projectId}/sections/${sec2}/reorder`,
-      { beforeSectionId: sec3, afterSectionId: sec1 },
+      { beforeSectionId: sec3, afterSectionId: sec1, expectedVersion: 1 },
     );
     expect(rebalancedReorder.status).toBe(200);
     expect(
@@ -1072,7 +1072,7 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
           member.jar,
           "DELETE",
           `/api/v1/projects/${projectId}/sections/${sec1}`,
-          { fallbackSectionId: sec1 },
+          { fallbackSectionId: sec1, expectedVersion: 2 },
         )
       ).status,
     ).toBe(400);
@@ -1083,7 +1083,7 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
           admin.jar,
           "DELETE",
           `/api/v1/projects/${projectId}/sections/${sec1}`,
-          { fallbackSectionId: privSec.data.section.id },
+          { fallbackSectionId: privSec.data.section.id, expectedVersion: 2 },
         )
       ).status,
     ).toBe(400);
@@ -1127,6 +1127,7 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
       member.jar,
       "DELETE",
       `/api/v1/projects/${projectId}/sections/${sec2}`,
+      { expectedVersion: rebalancedReorder.data.section.version },
     );
     expect(delDefaultNull.status).toBe(200);
     expect(delDefaultNull.data.fallbackSectionId).toBeNull();
@@ -1525,7 +1526,7 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
 
     const actor = actorForUser(owner.userId);
     const [delRes, createRes, updateRes] = await Promise.all([
-      h.work.deleteProjectSection(actor, prjId, secTarget),
+      h.work.deleteProjectSection(actor, prjId, secTarget, { expectedVersion: 1 }),
       h.work.createTask(actor, prjId, {
         title: "Racing create",
         sectionId: secTarget,
@@ -1703,7 +1704,7 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
       "tok-owner",
       sessionId,
       "delete_project_section",
-      { projectId: privPrj, sectionId: baseSec.id, fallbackSectionId: mcpSec },
+      { projectId: privPrj, sectionId: baseSec.id, fallbackSectionId: mcpSec, expectedVersion: 1 },
       9,
     );
     expect(mcpDeleteSec.isError).toBe(false);
@@ -1848,7 +1849,7 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
           owner.jar,
           "DELETE",
           `/api/v1/projects/${prjId}/sections/${secFirst}`,
-          { fallbackSectionId: secLast },
+          { fallbackSectionId: secLast, expectedVersion: 1 },
         )
       ).status,
     ).toBe(200);
@@ -1859,6 +1860,7 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
           owner.jar,
           "DELETE",
           `/api/v1/projects/${prjId}/sections/${secBetween}`,
+          { expectedVersion: 1 },
         )
       ).status,
     ).toBe(200);
@@ -2017,12 +2019,20 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
       secAa,
       secMid,
     ]);
-    const betweenAscii = await api<ProjectSectionResponse>(
+    const missingVersion = await api<ProjectSectionResponse>(
       h,
       owner.jar,
       "POST",
       `/api/v1/projects/${prjId}/sections/${secMid}/reorder`,
       { beforeSectionId: secAZ, afterSectionId: secAa },
+    );
+    expect(missingVersion.status).toBe(409);
+    const betweenAscii = await api<ProjectSectionResponse>(
+      h,
+      owner.jar,
+      "POST",
+      `/api/v1/projects/${prjId}/sections/${secMid}/reorder`,
+      { expectedVersion: asciiOrdered.data.sections.find(s => s.id === secMid)!.version, beforeSectionId: secAZ, afterSectionId: secAa },
     );
     expect(betweenAscii.status).toBe(200);
   });

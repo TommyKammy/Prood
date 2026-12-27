@@ -111,7 +111,7 @@ test("Phase 22 Overview covers UX-144..155 including lazy load, conflicts, isola
     await api(server.baseURL, `/api/v1/tasks/${blockedOverdue.id}/dependencies`, {
       method: "POST",
       jar,
-      json: { targetTaskId: secretBlocker.id, type: "blocked_by" },
+      json: { expectedVersion: blockedOverdue.version, targetTaskId: secretBlocker.id, type: "blocked_by" },
     });
 
     // Private note linked as resource -> viewer must NOT see it

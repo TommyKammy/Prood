@@ -620,6 +620,7 @@ describe(`Stage 5C PR 45 Retraced Capacity-Stop [${targetDb}]`, () => {
     const mcpDeleteSection = await mcpClient.callTool({
       name: "delete_project_section",
       arguments: {
+        expectedVersion: 1,
         projectId,
         sectionId,
       },
@@ -696,7 +697,7 @@ describe(`Stage 5C PR 45 Retraced Capacity-Stop [${targetDb}]`, () => {
     ).note.id;
     const mcpDeleteNote = await mcpClient.callTool({
       name: "delete_note",
-      arguments: { noteId: createdNoteId },
+      arguments: { noteId: createdNoteId, expectedVersion: 1 },
     });
     expect(mcpDeleteNote.isError).toBe(true);
     expect(

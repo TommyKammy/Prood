@@ -477,7 +477,9 @@ export function createScheduleView(
     pendingLinks.add(key);
     setNotice("");
     try {
-      const result = await opts.onCreateDependency(source, { targetTaskId: target, type });
+      const expectedVersion = opts.tasks.find(task => task.id === source)?.version;
+      if (expectedVersion === undefined) return;
+      const result = await opts.onCreateDependency(source, { targetTaskId: target, type, expectedVersion });
       if (destroyed || projectGeneration !== generation) return;
       if (result.ok) {
         const saved = result.data.dependency;

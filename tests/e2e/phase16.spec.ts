@@ -15,7 +15,7 @@ test("list schedule changes keep the selection, distinguish undated work and rej
     const undated = await createTask(server, jar, project.id, { title: "Review", parentTaskId:task.id });
     const blocked = await createTask(server, jar, project.id, { title:"Launch",dueOn:"2026-06-12" });
     expect((await api(server.baseURL,"/api/v1/tasks/"+task.id+"/dependencies", {
-      jar,method:"POST",json:{type:"blocks",targetTaskId:blocked.id},
+      jar,method:"POST",json:{type:"blocks",expectedVersion: task.version, targetTaskId:blocked.id},
     })).status).toBe(201);
     const get = async (id:string) => (await getTask(server, jar, id)).task!;
     const base = server.baseURL + "/?workspace=" + ws.id + "&project=" + project.id;

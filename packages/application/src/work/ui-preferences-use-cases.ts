@@ -1332,6 +1332,7 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
         if (!existing || existing.projectId !== projectId) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
+        if (expectedVersion === undefined) return fail(400, "VALIDATION_ERROR", "error.validation");
         const deleted = await repos.projectViewTabs.deleteWithVersion({
           id: existing.id,
           ...(expectedVersion !== undefined ? { expectedVersion } : {}),

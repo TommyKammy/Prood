@@ -15,9 +15,11 @@
 | 新規申請・コメント追記 | due-change-requests・request_task_approval・create_task_comment | 新規レコードのため既存レコードの版は不要。再送識別は別途必要 |
 | 期限切れ処理 | runExpirySweep | 処理時に状態を読み直す自動処理 |
 
-## 版を省略できる別契約の確認対象
+## 既存設定の更新と削除
 
-MCPの delete_project_view、upsert_task_recurrence、reorder_project_section、delete_project_section、create_task_dependency、delete_note、upsert_user_capacity は、削除・順序変更・初回作成と既存更新の区別、対応するHTTP側の互換性を個別に確認する。上表の必須化の対象外。
+delete_project_view、reorder_project_section、delete_project_section、delete_note は対象の版、create_task_dependency は依存元タスクの版を渡す。HTTP の対応操作も同じ。upsert_task_recurrence と upsert_user_capacity は新規作成時のみ版の省略を許す。既存設定は取得した版を渡す。
+
+[更新入口一覧](mutation-inventory.md) はルートやツールの変更時に `node scripts/mutation-inventory.mjs` で再生成する。
 
 ## 再送の識別
 

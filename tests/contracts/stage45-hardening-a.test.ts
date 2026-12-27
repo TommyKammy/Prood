@@ -603,7 +603,7 @@ describe("Stage 4.5 Hardening-a Backend Security, Concurrency & Parity", () => {
 
       const [restoreRes, delSecRes] = await Promise.all([
         h.work.restoreTrashItem(actor, wsId, "task", task.id),
-        h.work.deleteProjectSection(actor, prj.id, sec.id),
+        h.work.deleteProjectSection(actor, prj.id, sec.id, { expectedVersion: sec.version }),
       ]);
       expect(restoreRes.ok).toBe(true);
       expect(delSecRes.ok).toBe(true);
@@ -660,7 +660,7 @@ describe("Stage 4.5 Hardening-a Backend Security, Concurrency & Parity", () => {
       `/api/v1/tasks/${seqTask.id}`,
     );
     expect(seqDelTaskRes.status).toBe(200);
-    const seqDelSecRes = await h.work.deleteProjectSection(actor, prj.id, seqSec.id);
+    const seqDelSecRes = await h.work.deleteProjectSection(actor, prj.id, seqSec.id, { expectedVersion: seqSec.version });
     expect(seqDelSecRes.ok).toBe(true);
     const seqRestoreRes = await h.work.restoreTrashItem(actor, wsId, "task", seqTask.id);
     expect(seqRestoreRes.ok).toBe(true);

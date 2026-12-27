@@ -3396,7 +3396,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       member.jar,
       "POST",
       `/api/v1/tasks/${aTask1Id}/dependencies?workspaceId=${wsId}`,
-      { targetTaskId: aTask2Id, type: "blocks" },
+      { expectedVersion: aTask1.data.task.version, targetTaskId: aTask2Id, type: "blocks" },
     );
     expect(depCreated.status).toBe(201);
     const depId = depCreated.data.dependency.id;
@@ -3456,7 +3456,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
           member.jar,
           "POST",
           `/api/v1/tasks/${aTask2Id}/dependencies?workspaceId=${wsId}`,
-          { targetTaskId: aTask1Id, type: "blocks" },
+          { expectedVersion: aTask2.data.task.version, targetTaskId: aTask1Id, type: "blocks" },
         )
       ).status,
     ).toBe(403);

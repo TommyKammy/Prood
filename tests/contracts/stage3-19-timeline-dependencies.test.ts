@@ -394,7 +394,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
           cookie: admin.jar.toHeader(),
           "content-type": "application/json",
         },
-        body: JSON.stringify({ targetTaskId: taskA.id, type: "blocks" }),
+        body: JSON.stringify({ expectedVersion: updatedA.version, targetTaskId: taskA.id, type: "blocks" }),
       },
     );
     expect(selfDep.status).toBe(400);
@@ -409,7 +409,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
           cookie: admin.jar.toHeader(),
           "content-type": "application/json",
         },
-        body: JSON.stringify({ targetTaskId: otherWsTask.id, type: "blocks" }),
+        body: JSON.stringify({ expectedVersion: updatedA.version, targetTaskId: otherWsTask.id, type: "blocks" }),
       },
     );
     expect(crossWsDep.status).toBe(404);
@@ -424,7 +424,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
           cookie: viewer.jar.toHeader(),
           "content-type": "application/json",
         },
-        body: JSON.stringify({ targetTaskId: taskB.id, type: "blocks" }),
+        body: JSON.stringify({ expectedVersion: updatedA.version, targetTaskId: taskB.id, type: "blocks" }),
       },
     );
     expect(viewerCreate.status).toBe(403);
@@ -464,7 +464,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
           "Idempotency-Key": "dep-ab-key-1",
         },
         body: JSON.stringify({
-          targetTaskId: taskB.id,
+          expectedVersion: updatedA.version, targetTaskId: taskB.id,
           type: "blocks",
         }),
       },
@@ -484,7 +484,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
           cookie: admin.jar.toHeader(),
           "content-type": "application/json",
         },
-        body: JSON.stringify({ targetTaskId: taskA.id, type: "blocked_by" }),
+        body: JSON.stringify({ expectedVersion: taskB.version, targetTaskId: taskA.id, type: "blocked_by" }),
       },
     );
     expect(dupPair.status).toBe(409);
@@ -499,7 +499,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
           cookie: admin.jar.toHeader(),
           "content-type": "application/json",
         },
-        body: JSON.stringify({ targetTaskId: taskB.id, type: "blocked_by" }),
+        body: JSON.stringify({ expectedVersion: taskC.version, targetTaskId: taskB.id, type: "blocked_by" }),
       },
     );
     expect(depBC.status).toBe(201);
@@ -514,7 +514,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
           cookie: admin.jar.toHeader(),
           "content-type": "application/json",
         },
-        body: JSON.stringify({ targetTaskId: taskA.id, type: "blocks" }),
+        body: JSON.stringify({ expectedVersion: taskB.version, targetTaskId: taskA.id, type: "blocks" }),
       },
     );
     expect(cycle2.status).toBe(409);
@@ -528,7 +528,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
           cookie: admin.jar.toHeader(),
           "content-type": "application/json",
         },
-        body: JSON.stringify({ targetTaskId: taskA.id, type: "blocks" }),
+        body: JSON.stringify({ expectedVersion: taskC.version, targetTaskId: taskA.id, type: "blocks" }),
       },
     );
     expect(cycle3.status).toBe(409);
@@ -546,7 +546,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
           cookie: admin.jar.toHeader(),
           "content-type": "application/json",
         },
-        body: JSON.stringify({ targetTaskId: privTask.id, type: "blocks" }),
+        body: JSON.stringify({ expectedVersion: updatedA.version, targetTaskId: privTask.id, type: "blocks" }),
       },
     );
     expect(adminPrivDep.status).toBe(201);
@@ -573,7 +573,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
           cookie: member.jar.toHeader(),
           "content-type": "application/json",
         },
-        body: JSON.stringify({ targetTaskId: privTask.id, type: "blocks" }),
+        body: JSON.stringify({ expectedVersion: taskB.version, targetTaskId: privTask.id, type: "blocks" }),
       },
     );
     expect(memberPrivCreate.status).toBe(404);
@@ -653,11 +653,11 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     };
     const [r1, r2] = await Promise.all([
       h.workUseCases.createTaskDependency(actor, taskX.id, {
-        targetTaskId: taskY.id,
+        expectedVersion: taskX.version, targetTaskId: taskY.id,
         type: "blocks",
       }),
       h.workUseCases.createTaskDependency(actor, taskY.id, {
-        targetTaskId: taskX.id,
+        expectedVersion: taskY.version, targetTaskId: taskX.id,
         type: "blocks",
       }),
     ]);
@@ -891,7 +891,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     // create_task_dependency + list_task_dependencies + delete_task_dependency
     const createdDep = await callTool(5, "create_task_dependency", {
       taskRef: t1Id,
-      targetTaskId: t2Id,
+      expectedVersion: (upd.payload.task as { version: number }).version, targetTaskId: t2Id,
       type: "blocks",
       idempotencyKey: "mcp-dep-1",
     });
