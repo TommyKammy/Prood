@@ -246,7 +246,7 @@ describe("createProodWorker (unit)", () => {
     vi.useFakeTimers();
     const write = vi.fn(async () => new Date().toISOString());
     const worker = createProodWorker({ uow: createFakeUow(createFakeRepos()), clock: fixedClock(),
-      recoveryExport: write, pollIntervalMs: 3600000, retentionEnabled: false });
+      recoveryExport: write, pollIntervalMs: 3600000, retentionEnabled: false, dueSoonEnabled: false });
     try {
       await worker.start();
       expect(worker.getHealth().ok).toBe(true);

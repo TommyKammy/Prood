@@ -332,13 +332,15 @@ describe("Stage 4 Hardening Part 1 (unit)", () => {
       }),
     ).toThrow(RangeError);
 
+    const secret = "private-task user@example.invalid token=synthetic";
+    const lastError = { phase: "email" as const, message: secret };
     let isRunning = true;
     const fakeWorker = {
       getHealth: () => ({
         ok: isRunning,
         workerId: "wrk_test_metrics",
         running: isRunning,
-        lastError: null,
+        lastError,
       }),
       getMetrics: async (): Promise<ProodWorkerMetrics> => ({
         workerId: "wrk_test_metrics",
@@ -366,6 +368,12 @@ describe("Stage 4 Hardening Part 1 (unit)", () => {
           totalTokens: 300,
           estimatedCostMicros: 500,
         },
+        telemetry: {
+          serviceName: secret, enabled: true, tracesEndpointConfigured: true,
+          metricsEndpointConfigured: true, sampleRate: 1, queuedSpans: 0,
+          spansExported: 0, spansDropped: 0, metricsExported: 0,
+          exportErrors: 2, lastExportError: secret,
+        },
         counters: {
           outboxClaimed: 0,
           outboxDelivered: 0,
@@ -388,7 +396,7 @@ describe("Stage 4 Hardening Part 1 (unit)", () => {
           approvalExpiredCount: 0,
         },
         retention: { enabled: false, runCount: 0, lastRunAt: null, lastResult: null },
-        lastError: null,
+        lastError,
       }),
     } as unknown as ProodWorker;
 
@@ -401,14 +409,21 @@ describe("Stage 4 Hardening Part 1 (unit)", () => {
     const healthOk = await fetch(`${handle.url}/healthz`);
     expect(healthOk.status).toBe(200);
     expect(healthOk.headers.get("cache-control")).toBe("no-store");
-    expect(await healthOk.json()).toMatchObject({
+    const health = await healthOk.json();
+    expect(JSON.stringify(health)).not.toContain(secret);
+    expect(health).toMatchObject({
+      lastError: { phase: "email", code: "worker_error" },
       ok: true,
       workerId: "wrk_test_metrics",
     });
 
     const metricsRes = await fetch(`${handle.url}/metrics`);
     expect(metricsRes.status).toBe(200);
-    expect(await metricsRes.json()).toMatchObject({
+    const metrics = await metricsRes.json();
+    expect(JSON.stringify(metrics)).not.toContain(secret);
+    expect(metrics).toMatchObject({
+      lastError: { phase: "email", code: "worker_error" },
+      telemetry: { exportErrors: 2, lastExportError: "export_failed" },
       workerId: "wrk_test_metrics",
       ai: { succeeded: 2, totalTokens: 300 },
     });
