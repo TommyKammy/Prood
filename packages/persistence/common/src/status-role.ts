@@ -1,3 +1,4 @@
+import { activeOperator, maintenanceActor } from "./maintenance.js";
 import { createSystemIdGenerator, type TransactionRepositories } from "@prood/application";
 import { OUTBOX_SCHEMA_VERSION, type UserId, type WorkspaceId, isValidEntityId, validateCustomFieldName, validateCustomFieldOptions,
   type CustomFieldOptionDefinition } from "@prood/domain";
@@ -20,7 +21,7 @@ const action = "maintenance.statusFieldRole";
 /** Offline only. A valid operator ID is required even for direct callers.
  * Never copy or erase task values. All legacy references must be mapped. */
 export async function changeStatusRole(client: KyselyBackedDatabaseClient, plan: unknown, actorId: string) {
-  const actor = typeof actorId === "string" && isValidEntityId("usr", actorId) ? actorId : null;
+  const actor = maintenanceActor(actorId);
   const projectId = object(plan) && typeof plan.projectId === "string" && isValidEntityId("prj", plan.projectId)
     ? plan.projectId : null;
   const ids = createSystemIdGenerator();
@@ -42,10 +43,7 @@ export async function changeStatusRole(client: KyselyBackedDatabaseClient, plan:
   try {
     return await client.kysely.transaction().execute(async db => {
       const repos = createKyselyRepositories(db, error => { throw error; }, undefined, client.driver);
-      const lookup = actor && db.selectFrom("users").select(["id", "is_instance_admin", "disabled_at"])
-        .where("id", "=", actor);
-      const operator = lookup && await (client.driver === "postgres" ? lookup.forUpdate() : lookup).executeTakeFirst();
-      if (!actor || !operator || operator.disabled_at !== null || operator.is_instance_admin !== 1) {
+      if (!actor || !await activeOperator(db, client.driver, actor)) {
         reason = "FORBIDDEN";
         throw new Error("Active instance administrator required");
       }

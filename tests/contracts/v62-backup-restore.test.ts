@@ -1077,6 +1077,8 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
         chmodSync(keyFile, 0o600);
         const cliArchivePath = join(tempDir, "v62-cli.prood.bak");
         const cliTargetPath = join(tempDir, "restored-cli.sqlite");
+        const journal = { PROOD_OPERATOR_ID: "usr_01j00000000000000000000000",
+          PROOD_MAINTENANCE_AUDIT_DIR: mkdtempSync(join(tempDir, "journal-")) };
         const cliBackupLines: string[] = [];
         const cliBackupCode = await runBackupCli(
           [
@@ -1089,7 +1091,7 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
             "--key-file",
             keyFile,
           ],
-          { env: {}, writeLine: (line) => cliBackupLines.push(line) },
+          { env: journal, writeLine: (line) => cliBackupLines.push(line) },
         );
         expect(cliBackupCode).toBe(0);
         expect(JSON.parse(cliBackupLines[0]!).schemaVersion).toBe(69);
@@ -1106,7 +1108,7 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
             "--key-file",
             keyFile,
           ],
-          { env: {}, clock, writeLine: (line) => cliRestoreLines.push(line) },
+          { env: journal, clock, writeLine: (line) => cliRestoreLines.push(line) },
         );
         expect(cliRestoreCode).toBe(0);
         const cliRestoreJson = JSON.parse(cliRestoreLines[0]!) as {

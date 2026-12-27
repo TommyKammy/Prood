@@ -56,6 +56,7 @@ async function smoke(driver) {
     await once(socket, "close");
     const baseURL = "http://127.0.0.1:" + port;
     env.PROOD_BASE_URL = baseURL;
+    env.PROOD_MAINTENANCE_AUDIT_DIR = "/backups/audit";
     const flags = Object.entries(env).flatMap(([k, v]) => ["-e", k + "=" + v]);
     const server = run(...flags, "-e", "HOST=0.0.0.0", "-p", "127.0.0.1:" + port + ":3000", image);
     const cli = (...args) => JSON.parse(docker("exec", server, "node", "apps/server/dist/index.js", ...args).split("\n").at(-1));
@@ -77,13 +78,24 @@ async function smoke(driver) {
     });
     assert.equal(admin.status, 201);
     const jar = await signInWithJar(baseURL, email, password);
-    assert.equal((await api(baseURL, "/api/v1/me", { jar })).data.user.email, email);
+    const operator = (await api(baseURL, "/api/v1/me", { jar })).data.user;
+    assert.equal(operator.email, email);
     const { accessToken } = await issueMcpToken(baseURL, jar);
     const client = await connectMcp(baseURL, accessToken);
     try {
       assert.equal((await callMcpTool(client, "whoami", {})).email, email);
     } finally { await client.close(); }
-    const result = cli("backup", driver, "--output", "/backups/smoke.bak");
+    docker("exec", server, "mkdir", "-m", "700", env.PROOD_MAINTENANCE_AUDIT_DIR);
+    const result = cli("backup", driver, "--output", "/backups/smoke.bak", "--actor-id", operator.id);
+    const audit = docker("exec", server, "node", "-e", `
+      const fs = require("node:fs"), dir = process.env.PROOD_MAINTENANCE_AUDIT_DIR;
+      const [file] = fs.readdirSync(dir);
+      console.log(fs.readFileSync(dir + "/" + file, "utf8").trim());
+    `);
+    const outcome = JSON.parse(audit.split("\n").at(-1));
+    assert.equal(outcome.command, "backup." + driver);
+    assert.equal(outcome.actor, operator.id);
+    assert.equal(outcome.result, "succeeded");
     assert(result.backedUp && result.encrypted);
     docker("exec", server, "test", "-s", "/backups/smoke.bak");
     assert.equal(docker("inspect", "-f", "{{.State.Running}}", worker), "true");

@@ -1,3 +1,4 @@
+import { runJournaledRestoreCli } from "../journaled-restore.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server as HttpServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -52,7 +53,6 @@ import {
 import {
   createApp,
   createNodeAppListener,
-  runRestoreCli,
   shutdownServerResources,
   type RealtimeAppOptions,
 } from "@prood/server";
@@ -2018,7 +2018,7 @@ describe(`Stage 2 PR 13a read-only reads & restore guards (${targetDb})`, () => 
     const oldCursor = open.parsedCursor;
 
     const lines: string[] = [];
-    const exitCode = await runRestoreCli(["restore", "finalize"], {
+    const exitCode = await runJournaledRestoreCli(["restore", "finalize"], {
       db,
       clock,
       writeLine: (line) => lines.push(line),

@@ -1,3 +1,4 @@
+import { runJournaledRestoreCli } from "../journaled-restore.js";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server as HttpServer } from "node:http";
@@ -54,7 +55,6 @@ import {
   createApp,
   createNodeAppListener,
   mountWebShellAssets,
-  runRestoreCli,
 } from "@prood/server";
 
 const targetDb = process.env.PROOD_TEST_DB as DbDriverKind | undefined;
@@ -1156,7 +1156,7 @@ describe(`Stage 3 PR 22 search / FTS contracts (${targetDb})`, () => {
       });
       const restored = createSqliteDatabase({ filePath: restoredPath });
       cleanups.push(() => restored.close());
-      const exit = await runRestoreCli(["restore", "finalize"], {
+      const exit = await runJournaledRestoreCli(["restore", "finalize"], {
         db: restored,
         writeLine: () => undefined,
       });
@@ -1221,7 +1221,7 @@ describe(`Stage 3 PR 22 search / FTS contracts (${targetDb})`, () => {
       inputPath: snapshotPath,
       decryptionKey: key,
     });
-    const exit = await runRestoreCli(["restore", "finalize"], {
+    const exit = await runJournaledRestoreCli(["restore", "finalize"], {
       db: restored,
       writeLine: () => undefined,
     });

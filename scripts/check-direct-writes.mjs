@@ -20,7 +20,15 @@ export function writeSites(path, source) {
     }
   }
   function record(node, operation) {
-    sites.push({ operation, line: file.getLineAndCharacterOfPosition(node.getStart()).line + 1 });
+    // Distinguish moves between named functions even if table and count stay equal.
+    const owners = [];
+    for (let parent = node.parent; parent; parent = parent.parent) {
+      if (!ts.isFunctionLike(parent)) continue;
+      const name = parent.name ?? parent.parent?.name;
+      if (name && (ts.isIdentifier(name) || ts.isStringLiteral(name))) owners.unshift(name.text);
+    }
+    const owner = owners.join(".") || "<module>";
+    sites.push({ operation, owner, line: file.getLineAndCharacterOfPosition(node.getStart()).line + 1 });
   }
   function visit(node) {
     if (ts.isCallExpression(node)) {
@@ -61,7 +69,10 @@ function scan(dir, inventory) {
       const sites = writeSites(path, readFileSync(path, "utf8"));
       if (sites.length) {
         const counts = {};
-        for (const { operation } of sites) counts[operation] = (counts[operation] ?? 0) + 1;
+        for (const { operation, owner } of sites) {
+          const key = owner + " " + operation;
+          counts[key] = (counts[key] ?? 0) + 1;
+        }
         inventory[path] = Object.keys(counts).sort().map(op => counts[op] + " " + op);
       }
     }

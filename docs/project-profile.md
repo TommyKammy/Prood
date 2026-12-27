@@ -139,18 +139,29 @@
 | `admin bootstrap-token` | 初期化用トークン発行 issueBootstrapToken | system として発行を記録。担当者IDなし |
 | `admin reset-password-token` | 対象と管理者を照合し issuePasswordResetToken で再設定用トークン発行 | 管理者による発行を記録。CLI入力エラーを含む全失敗の記録は未確認 |
 | `admin completion-preflight` | 移行前の旧スキーマを直接読み、完了状態の差分を報告 | 読取専用。作業記録で管理 |
-| `admin completion-backfill` | 旧スキーマにレビュー済み計画を適用する移行専用処理 backfillTaskCompletion | v66 の直接更新。実行者・結果の自動監査は未対応 |
+| `admin completion-backfill` | 旧スキーマにレビュー済み計画を適用する移行専用処理 backfillTaskCompletion | v66 に限定。管理者を照合しタスクごとの成功を同時確定。失敗時は別途記録 |
 | `admin status-field-preflight` | 移行前の定義と値を直接検査し、変換可否を報告 | 読取専用。作業記録で管理 |
 | `admin status-field-role` | 書き込み停止中に changeStatusRole で定義と値を一括移行。[移行手順](phase32-b2-status-field-migration.md)を参照 | 実行者ID必須。成功監査と更新を同時確定し、拒否・失敗は別途記録 |
-| `backup sqlite` | 業務単位で分割せず整合したDB全体を退避する backupSqliteDatabase | 退避先への書込。担当者・成否の自動監査は未対応 |
-| `backup postgres` | 同じ目的でPostgreSQLを退避する backupPostgresDatabase | 退避先への書込。担当者・成否の自動監査は未対応 |
-| `restore sqlite` | 業務処理を開始できる状態にDB全体を戻す restoreSqliteDatabase | DB置換。復元対象外の監査先が必要、未対応 |
-| `restore postgres` | 同じ目的でPostgreSQLを復元する restorePostgresDatabase | DB置換。復元対象外の監査先が必要、未対応 |
-| `restore finalize` | realtimeUseCases.finalizeRestore で復元後の再同期を確定 | 再同期の更新あり。担当者・結果の監査は未対応 |
+| `backup sqlite` | 業務単位で分割せず整合したDB全体を退避する backupSqliteDatabase | DB外の監査先に実行者、対象のハッシュ、開始・結果を記録 |
+| `backup postgres` | 同じ目的でPostgreSQLを退避する backupPostgresDatabase | DB外の監査先に実行者、対象のハッシュ、開始・結果を記録 |
+| `restore sqlite` | 業務処理を開始できる状態にDB全体を戻す restoreSqliteDatabase | 復元対象外に開始・DB復元・再同期・結果を記録 |
+| `restore postgres` | 同じ目的でPostgreSQLを復元する restorePostgresDatabase | 復元対象外に開始・DB復元・再同期・結果を記録 |
+| `restore finalize` | realtimeUseCases.finalizeRestore で復元後の再同期を確定 | 単独実行もDB外で記録。起動時の自動処理は別経路 |
 
-**直接書き込みの検査**　CI では `node scripts/check-direct-writes.mjs` が apps・packages・scripts のJS/TSを走査し、[許可一覧](../scripts/direct-writes.json)とファイル・操作・対象テーブル・出現数を照合する。保守CLIも対象。既存の永続化層・マイグレーション、認証とストレージのアダプター、添付処理、保守・計測・ビルド用スクリプトを個別に登録する。登録は監査要件の充足を意味しない。
+[バックアップ・復元の実行監査と中断時の手順](deployment-and-recovery.md#maintenance-journal)を参照。外部操作はDBと同時に確定できない。開始記録だけがある場合は成功と判定しない。実行者IDは申告値で、ホスト認証や実行権限の管理は別途必要。
 
-検出対象はKyselyの書き込み、静的に判別できるSQL、Nodeのファイル更新、ストレージ操作。動的SQLや独自のラッパー、同一ファイル内で件数が変わらない置換は個別レビューが必要。変更時は `node scripts/check-direct-writes.mjs --list` の差分を確認し、業務処理を通せない理由、権限確認、失敗時の整合性と監査をレビューしてから該当する行だけを更新する。
+**直接書き込みの検査**　CI では `node scripts/check-direct-writes.mjs` が apps・packages・scripts のJS/TSを走査し、[許可一覧](../scripts/direct-writes.json)とファイル・関数・操作・対象テーブル・出現数を照合する。保守CLIも対象。既存の永続化層・マイグレーション、認証とストレージのアダプター、添付処理、保守・計測・ビルド用スクリプトを個別に登録する。登録は監査要件の充足を意味しない。
+
+検出対象はKyselyの書き込み、静的に判別できるSQL、Nodeのファイル更新、ストレージ操作。動的SQLや独自のラッパー、同一関数内で件数が変わらない置換は個別レビューが必要。変更時は `node scripts/check-direct-writes.mjs --list` の差分を確認し、業務処理を通せない理由、権限確認、失敗時の整合性と監査をレビューしてから該当する行だけを更新する。
+
+**33-D2-5 受入判定**　次の範囲を自動検証する。外部監査先の永続性・保管期間・担当者本人との照合は運用環境で確認する。
+
+| 対象 | 受入条件 | 検証箇所 |
+| --- | --- | --- |
+| DB内の修復 | 成功監査の保存拒否で業務変更と途中の成功監査が残らず、失敗理由が残る | phase33d2-maintenance、phase32a1-completion-preflight の両DB契約 |
+| 退避・復元 | 開始記録を保存できないときは実行しない。復元と再同期を区別し、パスや認証情報を含めない | maintenance-audit、backup-restore の単体試験、smoke-runtime の両DB退避 |
+| 再同期 | 単独実行の外部記録と復元後の再同期を確認する | stage2-16、stage2-13a、stage3-22 のDB契約と復元E2E |
+| CI | 未登録の直接更新または別の名前付き関数への移動で許可一覧と不一致になる | direct-writes.test.ts と check-direct-writes.mjs |
 
 #### 更新契約の確認状況
 

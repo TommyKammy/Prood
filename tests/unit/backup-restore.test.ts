@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -292,9 +293,11 @@ describe("Backup & Restore CLI fail-closed enforcement", () => {
 
     // Fail-closed without key material unless --allow-unencrypted is passed.
     const deniedLines: string[] = [];
+    const journal = { PROOD_OPERATOR_ID: "usr_01j00000000000000000000000",
+      PROOD_MAINTENANCE_AUDIT_DIR: createTempDir("prood-audit-") };
     const deniedCode = await runBackupCli(
       ["backup", "sqlite", "--source", sourcePath, "--output", backupPath],
-      { env: {}, writeLine: (line) => deniedLines.push(line) },
+      { env: journal, writeLine: (line) => deniedLines.push(line) },
     );
     expect(deniedCode).toBe(1);
     expect(deniedLines[0]).toMatch(/encryption is required by default/i);
@@ -312,7 +315,7 @@ describe("Backup & Restore CLI fail-closed enforcement", () => {
         "--key-file",
         keyPath,
       ],
-      { env: {}, writeLine: (line) => backupLines.push(line) },
+      { env: journal, writeLine: (line) => backupLines.push(line) },
     );
     expect(backupCode).toBe(0);
     const backupJson = JSON.parse(backupLines[0]!);
@@ -321,6 +324,14 @@ describe("Backup & Restore CLI fail-closed enforcement", () => {
     expect(backupJson.rotatedEpoch).toBeTruthy();
     expect(backupJson.rotatedEpoch).not.toBe(backupJson.previousEpoch);
     expect(statSync(backupPath).mode & 0o777).toBe(0o600);
+
+    const restoreArgs = ["restore", "sqlite", "--input", backupPath, "--target", restoredPath, "--key-file", keyPath];
+    expect(await runRestoreCli(restoreArgs, { env: { PROOD_OPERATOR_ID: journal.PROOD_OPERATOR_ID },
+      writeLine: () => {} })).toBe(1);
+    expect(existsSync(restoredPath)).toBe(false);
+    expect(await runRestoreCli(restoreArgs, { env: { PROOD_MAINTENANCE_AUDIT_DIR: journal.PROOD_MAINTENANCE_AUDIT_DIR },
+      writeLine: () => {} })).toBe(1);
+    expect(existsSync(restoredPath)).toBe(false);
 
     // Encrypted restore runs finalizeRestore() automatically by default.
     const restoreLines: string[] = [];
@@ -335,7 +346,7 @@ describe("Backup & Restore CLI fail-closed enforcement", () => {
         "--key-file",
         keyPath,
       ],
-      { env: {}, writeLine: (line) => restoreLines.push(line) },
+      { env: journal, writeLine: (line) => restoreLines.push(line) },
     );
     expect(restoreCode).toBe(0);
     const restoreJson = JSON.parse(restoreLines[0]!);
@@ -345,10 +356,33 @@ describe("Backup & Restore CLI fail-closed enforcement", () => {
     expect(restoreJson.finalize.epoch).toBeTruthy();
     expect(restoreJson.finalize.epoch).not.toBe(backupJson.rotatedEpoch);
 
+    const staged = join(dir, "staged.sqlite");
+    expect(await runRestoreCli(["restore", "sqlite", "--input", backupPath, "--target", staged,
+      "--key-file", keyPath, "--no-finalize"], { env: journal, writeLine: () => {} })).toBe(0);
+    expect(await runRestoreCli(["restore", "finalize", "--actor-id", journal.PROOD_OPERATOR_ID], {
+      env: { PROOD_SQLITE_PATH: staged, PROOD_MAINTENANCE_AUDIT_DIR: journal.PROOD_MAINTENANCE_AUDIT_DIR },
+      writeLine: () => {},
+    })).toBe(0);
+    const records = readdirSync(journal.PROOD_MAINTENANCE_AUDIT_DIR).map(name => {
+      const text = readFileSync(join(journal.PROOD_MAINTENANCE_AUDIT_DIR, name), "utf8");
+      expect(text).not.toContain(dir);
+      return text.trim().split("\n").map(line => JSON.parse(line));
+    });
+    const outcomes = records.map(lines => lines.at(-1));
+    expect(outcomes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ command: "backup.sqlite", result: "failed", reason: "VALIDATION_FAILED" }),
+      expect.objectContaining({ command: "backup.sqlite", result: "succeeded" }),
+      expect.objectContaining({ command: "restore.sqlite", result: "denied", reason: "INVALID_OPERATOR" }),
+      expect.objectContaining({ command: "restore.sqlite", step: "finalize", result: "succeeded" }),
+      expect.objectContaining({ command: "restore.sqlite", step: "restore", skipFinalize: true, result: "succeeded" }),
+      expect.objectContaining({ command: "restore.finalize", step: "finalize", result: "succeeded" }),
+    ]));
+
     // Explicit --passphrase-env must override deployment PROOD_BACKUP_KEY_FILE default.
     const passBackupPath = join(dir, "passphrase.sqlite.bak");
     const passRestoredPath = join(dir, "passphrase-restored.sqlite");
     const passEnv = {
+      ...journal,
       PROOD_BACKUP_KEY_FILE: keyPath,
       OLD_BACKUP_PASSPHRASE: "override-passphrase-for-recovery",
     };

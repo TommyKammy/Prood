@@ -24,7 +24,7 @@ describe(`Phase 32-A1/A2 completion preflight and cutover (${driver})`, () => {
   it("requires an exact reviewed v66 inventory, rolls back stale input and never replays after cutover", () =>
     isolated(async (db, env) => {
       await db.migrate({ targetVersion: 66 });
-      const { task, done, project } = await seed(db);
+      const { task, done, project, admin } = await seed(db);
       const root = await task({ status_id: done });
       const child = await task({ status_id: done, parent_task_id: root, project_id: null, deleted_at: now });
       const dated = await task({ completed_at: now });
@@ -47,7 +47,7 @@ describe(`Phase 32-A1/A2 completion preflight and cutover (${driver})`, () => {
       async function apply(rows: unknown[]) {
         writeFileSync(file, JSON.stringify(rows));
         const lines: string[] = [];
-        const code = await runAdminCli(["admin", "completion-backfill", "--file", file], {
+        const code = await runAdminCli(["admin", "completion-backfill", "--file", file, "--actor-id", admin], {
           env, writeLine: line => lines.push(line),
         });
         expect(lines).toHaveLength(1);
@@ -62,13 +62,42 @@ describe(`Phase 32-A1/A2 completion preflight and cutover (${driver})`, () => {
           expect(await apply([plan[0], { ...plan[1], ...stale }])).toBe(1);
         }
         expect(await snapshot()).toEqual(before);
+        const ddl = (sql: string) => db.kysely.executeQuery({
+          sql, parameters: [], query: { kind: "RawNode", sqlFragments: [sql], parameters: [] },
+          queryId: { queryId: "v66-audit-test" },
+        });
+        // Fail the second audit after the first task and its audit were staged.
+        if (driver === "sqlite") {
+          await ddl(`CREATE TRIGGER reject_child BEFORE INSERT ON outbox_events
+            WHEN NEW.event_type = 'maintenance.completionBackfill.succeeded' AND NEW.target_id = '${child}'
+            BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END`);
+        } else {
+          await ddl(`ALTER TABLE outbox_events ADD CONSTRAINT reject_child CHECK
+            (event_type <> 'maintenance.completionBackfill.succeeded' OR target_id <> '${child}')`);
+        }
+        expect(await apply(plan)).toBe(1);
+        expect(await snapshot()).toEqual(before);
+        expect(await db.kysely.selectFrom("outbox_events").select("id")
+          .where("reason_code", "=", "AUDIT_FAILED").execute()).toHaveLength(1);
+        expect(await db.kysely.selectFrom("outbox_events").select("id")
+          .where("outcome", "=", "succeeded").execute()).toHaveLength(0);
+        await ddl(driver === "sqlite" ? "DROP TRIGGER reject_child" : "ALTER TABLE outbox_events DROP CONSTRAINT reject_child");
         expect(await apply(plan)).toBe(0);
         expect((await inspect(env)).code).toBe(0);
         const after = await snapshot();
         expect(after).toEqual(before.map(row => row.id === dated ? row : {
           ...row, completed_at: "2026-12-01T00:00:00Z", version: 2,
         }));
-        expect(await db.kysely.selectFrom("outbox_events").select("id").execute()).toHaveLength(0);
+        const audit = await db.kysely.selectFrom("outbox_events").selectAll().execute();
+        expect(audit.every(row => row.action === "maintenance.completionBackfill" && row.actor_user_id === admin)).toBe(true);
+        const committed = audit.filter(row => row.outcome === "succeeded");
+        expect(committed.map(row => row.target_id).sort()).toEqual([root, child].sort());
+        expect(audit.some(row => row.reason_code === "STALE_REVIEW")).toBe(true);
+        for (const row of committed) {
+          expect(row.project_id).toBe(project);
+          expect(JSON.parse(row.payload_json)).toMatchObject({ changedFields: ["completedAt"], version: 2 });
+          expect(row.payload_json).not.toContain("2026-12-01");
+        }
         const runner = driver === "postgres"
           ? createPostgresDatabase({ connectionString: env.DATABASE_URL!, schema: env.PROOD_PG_SCHEMA! })
           : db;
