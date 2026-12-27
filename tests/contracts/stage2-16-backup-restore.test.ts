@@ -1,3 +1,5 @@
+import { createKnowledgeUseCases } from "@prood/feature-knowledge/server";
+import { tablesWithMarker } from "../tables-with-marker.js";
 import { applyRecovery, assertRecoveryReady, captureRecovery } from "@prood/persistence-common";
 import { exportRecovery, reconcileRestore } from "@prood/worker";
 import { runJournaledRestoreCli } from "../journaled-restore.js";
@@ -555,8 +557,13 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     const inherited = await primarySrv.workUseCases.createTask(adminActor, shared.data.project.id,
       { title: "Inherited access", parentTaskId: rootId, statusId: shared.data.project.statuses[0]!.id });
     if (!inherited.ok) throw new Error(inherited.code);
-    const doomed = await primarySrv.workUseCases.createTask(adminActor, secret.id,
-      { title: "Purge after backup", statusId: secret.statuses[0]!.id });
+    // F3 × F4: a restored backup contains both the original and derived copies.
+    const marker = "purge" + randomBytes(10).toString("hex");
+    const createInput = {
+      title: marker + " parent", description: marker + " body",
+      statusId: secret.statuses[0]!.id, idempotencyKey: "f5-task-create",
+    };
+    const doomed = await primarySrv.workUseCases.createTask(adminActor, secret.id, createInput);
     if (!doomed.ok) throw new Error(doomed.code);
     const survivor = await primarySrv.workUseCases.createTask(adminActor, secret.id,
       { title: "Detached child", parentTaskId: doomed.data.task.id, statusId: secret.statuses[0]!.id });
@@ -586,10 +593,20 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     await live.insertInto("approval_delegations").values({ id: "old-grant", workspace_id: workspaceId,
       from_user_id: adminId, to_user_id: demoted, starts_at_ms: Date.now(), ends_at_ms: Date.now() + 3600000,
       revoked_at_ms: null, request_key: "old-grant", created_at: time }).execute();
-    const noteId = "not_01j00000000000000000000001";
-    await live.insertInto("notes").values({ id: noteId, workspace_id: workspaceId, project_id: secret.id,
-      title: "Removed", icon: null, doc_json: "{}", search_text: "", version: 1, created_by: adminId,
-      updated_by: adminId, deleted_at: null, ...timestamps }).execute();
+    const notesFor = (db: KyselyBackedDatabaseClient) => createKnowledgeUseCases({
+      uow: db.uow, idGenerator: createSystemIdGenerator(), clock: { now: () => new Date() },
+    });
+    const knowledge = notesFor(primaryDb);
+    const noteInput = { projectId: secret.id, title: marker + " note" };
+    const note = await knowledge.createNote(adminActor, workspaceId, noteInput, "f5-note-create");
+    if (!note.ok) throw new Error(note.code);
+    const noteId = note.data.note.id;
+    const edited = await knowledge.updateNote(adminActor, noteId, {
+      expectedVersion: note.data.note.version, title: noteInput.title,
+      docJson: JSON.stringify({ version: 1, id: noteId, title: noteInput.title,
+        blocks: [{ id: "b1", type: "paragraph", text: [{ text: marker + " content" }], props: {}, children: [] }] }),
+    });
+    if (!edited.ok) throw new Error(edited.code);
     const oauth = { id: "recovery", clientId: "recovery", disabled: null, userId: null,
       createdAt: time, name: "Recovery", redirectUris: "[]" };
     await live.insertInto("oauthClient").values(oauth).execute();
@@ -605,6 +622,7 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     }
     await exportRecovery(primaryDb, recoveryEnv);
     let restoredDb: KyselyBackedDatabaseClient;
+    let restoredSchema: string | null = null;
 
     if (driver === "sqlite") {
       // 1. Online SQLite backup (encrypted) pre-rotates backup epoch without touching live DB.
@@ -794,6 +812,7 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
 
       // 3. Full separate-schema PostgreSQL restore + mandatory `restore finalize`.
       const finalizedSchema = `pr16_dst_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      restoredSchema = finalizedSchema;
       await importPostgresSchemaSnapshot({
         connectionString: pgUrl!,
         schema: finalizedSchema,
@@ -811,6 +830,21 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     }
 
     await restoredDb.migrate();
+    const target = { db: restoredDb, schemaName: restoredSchema };
+    // A future table may return decoded JSONB objects rather than text.
+    const probe = restoredDb.kysely.withTables<{ purge_probe: { payload: string } }>();
+    await probe.schema.createTable("purge_probe")
+      .addColumn("payload", driver === "postgres" ? "jsonb" : "text").execute();
+    try {
+      await probe.insertInto("purge_probe").values({
+        payload: JSON.stringify({ results: [{ body: marker }] }),
+      }).execute();
+      expect(await tablesWithMarker(target, marker)).toEqual(expect.arrayContaining([
+        "tasks", "notes", "note_revisions", "business_event_data", "idempotency_records", "purge_probe",
+      ]));
+    } finally {
+      await probe.schema.dropTable("purge_probe").execute();
+    }
     await expect(assertRecoveryReady(restoredDb)).rejects.toThrow(/pending/);
     await expect(exportRecovery(restoredDb, recoveryEnv)).rejects.toThrow(/pending/);
     await expect(reconcileRestore(restoredDb, recoveryEnv)).rejects.toThrow(/follow this backup/);
@@ -824,13 +858,16 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     await live.updateTable("users").set({ disabled_at: time }).where("id", "=", removed).execute();
     await live.updateTable("project_memberships").set({ role: "viewer" }).where("user_id", "=", demoted).execute();
     await live.updateTable("workspace_memberships").set({ role: "member" }).where("user_id", "=", demoted).execute();
-    await live.deleteFrom("notes").where("id", "=", noteId).execute();
+    expect((await knowledge.deleteNote(adminActor, noteId, { expectedVersion: edited.data.note.version })).ok).toBe(true);
+    expect((await primarySrv.workUseCases.purgeTrashItem(adminActor, workspaceId, "note", noteId)).ok).toBe(true);
     await live.updateTable("approval_delegations").set({ revoked_at_ms: Date.now() }).where("id", "=", "old-grant").execute();
     await live.updateTable("oauthClient").set({ disabled: driver === "postgres" ? true : 1 }).where("id", "=", oauth.id).execute();
     await live.updateTable("tasks").set({ parent_task_id: null, project_id: secret.id }).where("id", "=", survivor.data.task.id).execute();
     await live.updateTable("tasks").set({ parent_task_id: destination.data.task.id })
       .where("id", "=", moved.data.task.id).execute();
-    await live.deleteFrom("tasks").where("id", "=", doomed.data.task.id).execute();
+    expect((await primarySrv.workUseCases.deleteTask(adminActor, doomed.data.task.id)).ok).toBe(true);
+    expect((await primarySrv.workUseCases.purgeTrashItem(adminActor, workspaceId, "task", doomed.data.task.id)).ok).toBe(true);
+    expect(await tablesWithMarker({ db: primaryDb, schemaName: primarySchema }, marker)).toEqual([]);
     await live.insertInto("project_memberships").values({ id: "restricted", project_id: devProjectId,
       user_id: demoted, role: "viewer", ...timestamps }).execute();
     await live.deleteFrom("oauthAccessToken").execute();
@@ -874,6 +911,7 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     });
     expect(exitCode).toBe(0);
     await assertRecoveryReady(restoredDb);
+    expect(await tablesWithMarker(target, marker)).toEqual([]);
     expect((await restored.selectFrom("tasks").select("parent_task_id")
       .where("id", "=", moved.data.task.id).executeTakeFirstOrThrow()).parent_task_id).toBe(destination.data.task.id);
     if (driver === "postgres") {
@@ -922,6 +960,14 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     // Start server against restored DB and verify SSE resync -> live update -> zero key collisions.
     const restoredSrv = await startHttpServerForDb(restoredDb);
     cleanups.push(() => restoredSrv.close());
+    const taskReplay = await restoredSrv.workUseCases.createTask(adminActor, secret.id, createInput);
+    const noteReplay = await notesFor(restoredDb).createNote(adminActor, workspaceId, noteInput, "f5-note-create");
+    for (const replay of [taskReplay, noteReplay]) {
+      if (replay.ok) throw new Error("Purged creation replay succeeded");
+      expect([404, 409]).toContain(replay.status);
+      expect(JSON.stringify(replay)).not.toContain(marker);
+    }
+    expect(await tablesWithMarker(target, marker)).toEqual([]);
     for (const id of [rootId, inherited.data.task.id]) {
       expect(await restoredSrv.workUseCases.getTask(reader, id)).toMatchObject({ ok: false, status: 404 });
       const visible = await restoredSrv.workUseCases.getTask(adminActor, id);

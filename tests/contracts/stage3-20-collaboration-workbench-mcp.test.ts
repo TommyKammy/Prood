@@ -1,3 +1,4 @@
+import { tablesWithMarker } from "../tables-with-marker.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -201,26 +202,6 @@ async function createHarness(): Promise<Harness> {
   };
   activeHarnesses.push(harness);
   return harness;
-}
-
-// Enumerate the migrated test schema including SQLite virtual and shadow tables.
-// Return only table names, never the contents of credentials or other records.
-async function tablesWithMarker(h: Harness, marker: string) {
-  const db = h.db.kysely;
-  const tables = h.driver === "postgres"
-    ? await db.withTables<{ "pg_catalog.pg_tables": { schemaname: string; tablename: string } }>()
-      .selectFrom("pg_catalog.pg_tables").select("tablename as name")
-      .where("schemaname", "=", h.schemaName!).execute()
-    : await db.introspection.getTables();
-  expect(tables.length).toBeGreaterThan(100);
-  const found: string[] = [];
-  for (const { name } of tables) {
-    const rows = await db.selectFrom(name as never).selectAll().execute();
-    if (rows.some(row => Object.values(row as Record<string, unknown>).some(value =>
-      (value instanceof Uint8Array ? Buffer.from(value).toString() : String(value))
-        .toLowerCase().includes(marker)))) found.push(name);
-  }
-  return found.sort();
 }
 
 async function signUpUser(
