@@ -2306,4 +2306,12 @@ export const SQLITE_MIGRATIONS: readonly MigrationDefinition[] = [
   independentCompletionMigration,
   statusFieldMigration,
   businessEventMigration,
+  {
+    version: 70,
+    name: "0070_mcp_control",
+    statements: [
+      "ALTER TABLE instance_settings ADD COLUMN mcp_enabled INTEGER NOT NULL DEFAULT 1 CHECK (mcp_enabled IN (0,1))",
+      "ALTER TABLE instance_settings ADD COLUMN mcp_clients TEXT NOT NULL DEFAULT '[]'",
+    ],
+  },
 ];

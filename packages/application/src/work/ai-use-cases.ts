@@ -24,7 +24,7 @@ import {
   DEFAULT_WORKSPACE_TIMEZONE,
   extractApiKeyLast4,
   isValidAiBudgetMicros,
-  isValidAiModelName,
+  isAuditableAiModel,
   isValidAiProviderKind,
   isValidAiPurpose,
   isValidAiTimeoutMs,
@@ -911,6 +911,21 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
     }
 
     try {
+      // Use the same immutable configuration as the dispatch. Never record
+      // credentials, query strings, gateway paths, messages or provider replies.
+      const origin = new URL(input.prepared.baseUrl).origin;
+      if (!isAuditableAiModel(input.prepared.model)) {
+        throw new Error("Cannot safely audit configured model");
+      }
+      await deps.uow.run(repos => appendAiOutbox(repos, {
+        workspaceId: input.workspaceId, projectId: input.projectId, actor: input.actor,
+        eventType: "ai.execution.dispatch_authorized", action: "ai.dispatch", outcome: "succeeded",
+        targetType: input.targetType, targetId: input.targetId,
+        payload: {
+          executionId: input.prepared.executionId, purpose: input.purpose,
+          destinationOrigin: origin, requestedModel: input.prepared.model,
+        },
+      }));
       const llmResult = await deps.llmGateway!.completeChat({
         providerKind: input.prepared.settings.providerKind,
         baseUrl: input.prepared.baseUrl,
@@ -1269,7 +1284,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
           }
           if (value === null || value === "") {
             modelsPatch[key] = null;
-          } else if (isValidAiModelName(value)) {
+          } else if (isAuditableAiModel(value)) {
             modelsPatch[key] = value.trim();
           } else {
             return fail(400, "VALIDATION_ERROR", "error.ai.invalidModel");

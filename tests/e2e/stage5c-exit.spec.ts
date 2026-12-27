@@ -1,3 +1,4 @@
+import { grantTestClient } from "../grant-mcp.js";
 import {
   createHash,
   generateKeyPairSync,
@@ -548,6 +549,7 @@ test.describe("Stage 5C Exit Cross-Cutting E2E (Enterprise OIDC + MCP SDK + Capa
       authzEvaluator,
       auditBackpressure,
     });
+    await grantTestClient(db.uow, "stage5c-e2e-mcp-client");
     const mcpHandler = createProodMcpServer({
       resource: mcpResource,
       tokenVerifier: auth,

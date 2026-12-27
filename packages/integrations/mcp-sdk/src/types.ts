@@ -38,6 +38,7 @@ export type McpPortResult<T> =
     };
 
 export interface KnowledgeMcpPort {
+  withTransaction(uow: UnitOfWork, realtimeHub: RealtimeHub, auditBackpressure?: AuditBackpressureGuard): Omit<KnowledgeMcpPort, "withTransaction">;
   listNotes(
     actor: import("@prood/domain").AuditActorContext,
     workspaceId: string,

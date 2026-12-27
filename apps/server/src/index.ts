@@ -64,6 +64,7 @@ import {
   resolveAttachmentLimitsFromEnv,
 } from "@prood/integration-storage";
 import {
+  OUTBOX_SCHEMA_VERSION,
   isValidEntityId,
   isValidSignupMode,
   normalizeSignupDomain,
@@ -295,6 +296,53 @@ export async function runAdminCli(
   const writeLine = deps.writeLine ?? ((line: string) => console.log(line));
   const afterAdmin = argv[0] === "admin" ? argv.slice(1) : argv;
   const commandArgs = afterAdmin[0] === "--" ? afterAdmin.slice(1) : afterAdmin;
+
+  if (commandArgs[0] === "mcp-control") {
+    const operation = commandArgs[1];
+    const clientOp = operation === "grant" || operation === "revoke";
+    const clientId = clientOp ? commandArgs[2] : undefined;
+    const actor = commandArgs.at(-1);
+    if (commandArgs.length !== (clientOp ? 5 : 4) || commandArgs.at(-2) !== "--actor-id"
+        || !actor || !isValidEntityId("usr", actor)
+        || (clientOp ? !clientId || !/^[A-Za-z0-9_.:-]{1,128}$/.test(clientId)
+          : operation !== "stop" && operation !== "resume")) {
+      writeLine(JSON.stringify({ error: "Usage: admin mcp-control (stop|resume|grant <client>|revoke <client>) --actor-id <usr_id>" }));
+      return 1;
+    }
+    let db: KyselyBackedDatabaseClient | undefined;
+    try {
+      db = deps.db ?? selectDatabaseClient(env);
+      const ids = createSystemIdGenerator();
+      const enabled = operation === "resume";
+      await db.uow.run(async repos => {
+        await repos.instanceSettings.lockForUpdate?.();
+        const user = await repos.users.findById(actor);
+        if (!user?.isInstanceAdmin || user.disabledAt != null) throw new Error("Forbidden");
+        if (clientId) {
+          const clients = new Set((await repos.instanceSettings.mcpPolicy()).clients);
+          if (operation === "grant") clients.add(clientId);
+          else clients.delete(clientId);
+          await repos.instanceSettings.setMcpClients([...clients].sort());
+        } else {
+          await repos.instanceSettings.setMcpEnabled(enabled);
+        }
+        await repos.outbox.append({
+          id: ids.next("out"), eventId: ids.next("evt"), schemaVersion: OUTBOX_SCHEMA_VERSION,
+          workspaceId: null, projectId: null, actorType: "user", actorUserId: user.id,
+          eventType: "mcp.control.changed", action: "mcp." + operation, channel: "system",
+          outcome: "succeeded", targetType: "instance", targetId: null, reasonCode: null,
+          payload: clientId ? { clientId } : { enabled }, occurredAt: new Date().toISOString(),
+        });
+      });
+      writeLine(JSON.stringify(clientId ? { operation, clientId } : { enabled }));
+      return 0;
+    } catch {
+      writeLine(JSON.stringify({ error: "Cannot change MCP policy. Check administrator, database and audit." }));
+      return 1;
+    } finally {
+      if (!deps.db) await db?.close();
+    }
+  }
 
   // Repair runs on v66 before startup. Never apply migrations via this command.
   if (commandArgs[0] === "completion-backfill") {

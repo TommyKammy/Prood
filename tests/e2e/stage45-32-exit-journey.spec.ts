@@ -40,7 +40,7 @@ import {
   createProject,
   createWorkspace,
   inviteUser,
-  issueMcpToken,
+  issueGrantedToken,
   startE2EServer,
   toggleSidebarTheme,
   type CookieJar,
@@ -334,7 +334,7 @@ test("Stage 4.5 Exit: Section List -> Board move -> Bulk edit -> Task Detail ove
   await toggleSidebarTheme(adminPage);
 
   // Keep pane open for MCP start_task SSE check!
-  const { accessToken } = await issueMcpToken(server.baseURL, adminJar);
+  const { accessToken } = await issueGrantedToken(server, adminJar);
   const mcp = await connectMcp(server.baseURL, accessToken);
   try {
     const startResult = await callMcpTool<{ task: TaskDto }>(

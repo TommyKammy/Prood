@@ -42,7 +42,7 @@ import {
   createTask,
   createWorkspace,
   inviteUser,
-  issueMcpToken,
+  issueGrantedToken,
   startE2EServer,
   todayIso,
   type CookieJar,
@@ -262,8 +262,8 @@ test("Stage 2 Initial Release Journey: Web create -> concurrent MCP start_task -
 
   // --- Step 2: Two concurrent MCP clients race on start_task("REL-1") ---
   const [tok1, tok2] = await Promise.all([
-    issueMcpToken(server.baseURL, member1Jar),
-    issueMcpToken(server.baseURL, member2Jar),
+    issueGrantedToken(server, member1Jar),
+    issueGrantedToken(server, member2Jar),
   ]);
   const [mcp1, mcp2] = await Promise.all([
     connectMcp(server.baseURL, tok1.accessToken),
@@ -453,7 +453,7 @@ test("Stage 2 Initial Release Journey: Web create -> concurrent MCP start_task -
   // Disable loser member and confirm both Web session and MCP token are immediately rejected.
   const loserUserId = winnerUserId === member1Id ? member2Id : member1Id;
   const loserJar = winnerUserId === member1Id ? member2Jar : member1Jar;
-  const loserTokenBeforeDisable = await issueMcpToken(server.baseURL, loserJar);
+  const loserTokenBeforeDisable = await issueGrantedToken(server, loserJar);
 
   const disableRes = await api(
     server.baseURL,

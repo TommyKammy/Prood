@@ -1,3 +1,4 @@
+import { releaseToolResult } from "../../packages/integrations/mcp-sdk/src/disclosure.js";
 import { describe, expect, it } from "vitest";
 import type { McpTokenVerifier, UnitOfWork } from "@prood/application";
 import {
@@ -207,7 +208,34 @@ describe("MCP Common Tool Registry metadata completeness (5C-01)", () => {
     }
   });
 
-  it("wires optional knowledge (7) and attachment (1) capabilities cleanly onto the 68 core tools", () => {
+  it("audits every catalog entry before release and refuses missing audit storage", async () => {
+    const deps = createTestDeps({ value: Date.now() });
+    const actor = { actorType: "agent" as const, channel: "mcp" as const, userId: "usr_01jf8x9z2k3m4n5p6q7r8s9t0v" as never };
+    const records: { action: string }[] = [];
+    let fail = false;
+    const repos = { outbox: { append: async (event: { action: string }) => {
+      if (fail) throw new Error("storage");
+      records.push(event);
+    } } };
+    deps.uow = { run: async (fn: (r: unknown) => Promise<unknown>) => fn(repos) } as unknown as UnitOfWork;
+    for (const meta of MCP_TOOL_CATALOG) {
+      expect(meta.riskLevel === "read").toBe(meta.annotations.readOnlyHint);
+      const invoke = () => releaseToolResult(deps, meta, actor, "client_1", { query: "private" }, async scope => {
+        expect(Boolean(scope)).toBe(meta.riskLevel !== "read");
+        return JSON.stringify({ items: [{ title: "private" }] });
+      });
+      fail = false;
+      await invoke();
+      expect(records.at(-1)).toMatchObject({ action: meta.name, actorUserId: actor.userId,
+        payload: { clientId: "client_1", filters: ["query"], resultCount: 1 } });
+      fail = true;
+      await expect(invoke()).rejects.toMatchObject({ messageKey: "error.mcpAuditUnavailable" });
+    }
+    expect(records).toHaveLength(MCP_TOOL_CATALOG.length);
+    expect(JSON.stringify(records)).not.toContain("private");
+  });
+
+  it("wires optional knowledge (7) and attachment (1) capabilities cleanly onto the 68 core tools", async () => {
     const baseDeps = createTestDeps({ value: Date.now() });
     const coreOnly = createProodMcpToolRegistry(baseDeps);
     expect(coreOnly.tools).toHaveLength(68);
@@ -230,6 +258,17 @@ describe("MCP Common Tool Registry metadata completeness (5C-01)", () => {
       attachmentUseCases: {} as unknown as AttachmentMcpPort,
     });
     expect(full.tools).toHaveLength(76);
+    const stopped = createProodMcpToolRegistry({
+      ...baseDeps, knowledgeUseCases: {} as KnowledgeMcpPort, attachmentUseCases: {} as AttachmentMcpPort,
+      uow: { run: async () => ({ enabled: false, clients: ["client_1"] }) } as unknown as UnitOfWork,
+    });
+    for (const tool of stopped.tools) {
+      await expect(tool.execute({}, { clientId: "client_1" } as never)).rejects.toMatchObject({ messageKey: "error.mcpStopped" });
+    }
+    for (const tool of full.tools) {
+      // Missing policy must fail closed, including optional and future tools.
+      await expect(tool.execute({}, undefined)).rejects.toMatchObject({ messageKey: "error.mcpStopped" });
+    }
     const decide = full.tools.find(tool => tool.meta.name === "decide_task_approval")!;
     const valid = { taskRef: "task", approvalId: "approval", decision: "approved", expectedVersion: 1 };
     expect(decide.parameters.safeParse(valid).success).toBe(true);
@@ -493,6 +532,8 @@ describe("MCP HTTP/session guard [@prood/integration-mcp-sdk] (5C-01b)", () => {
       const uow = {
         run: async (fn: (repos: unknown) => Promise<unknown>) =>
           fn({
+            outbox: { append: async () => ({}) },
+            instanceSettings: { mcpPolicy: async () => ({ enabled: true, clients: ["client_1", "client_2", "cli_1"] }) },
             users: {
               findByAuthIdentity: async () => ({
                 id: "usr_01jf8x9z2k3m4n5p6q7r8s9t0v",
@@ -557,6 +598,8 @@ describe("MCP HTTP/session guard [@prood/integration-mcp-sdk] (5C-01b)", () => {
       const uow = {
         run: async (fn: (repos: unknown) => Promise<unknown>) =>
           fn({
+            outbox: { append: async () => ({}) },
+            instanceSettings: { mcpPolicy: async () => ({ enabled: true, clients: ["client_1", "client_2", "cli_1"] }) },
             users: {
               findByAuthIdentity: async () => ({
                 id: "usr_01jf8x9z2k3m4n5p6q7r8s9t0v",
@@ -579,6 +622,7 @@ describe("MCP HTTP/session guard [@prood/integration-mcp-sdk] (5C-01b)", () => {
         content: [{ type: "paragraph", text: "n".repeat(600_000) }],
       });
       const knowledge = {
+        withTransaction() { return this; },
         createNote: async () => {
           committedCount += 1;
           return {

@@ -1,3 +1,4 @@
+import { grantTestClient } from "../grant-mcp.js";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -213,6 +214,7 @@ async function createHarness(options?: {
     authzEvaluator,
   });
 
+  await grantTestClient(db.uow, "mcp-5b-41-client");
   const mcpHandler = createProodMcpServer({
     resource: "http://prood.test/mcp",
     trustedOrigins: ["http://prood.test"],
@@ -412,8 +414,8 @@ describe(`Stage 5B PR 41 Profile / OOO & OpenTelemetry (${driver})`, () => {
     });
 
     const upgraded = await iso.db.migrate();
-    expect(upgraded.appliedVersions).toEqual([43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69]);
-    expect(upgraded.currentVersion).toBe(69);
+    expect(upgraded.appliedVersions).toEqual([43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70]);
+    expect(upgraded.currentVersion).toBe(70);
 
     const found = await iso.db.uow.run((repos) => repos.users.findById(userId));
     expect(found).toMatchObject({

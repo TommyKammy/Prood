@@ -1,3 +1,4 @@
+import { grantTestClient } from "../grant-mcp.js";
 import {
   createHash,
   generateKeyPairSync,
@@ -565,6 +566,7 @@ async function startStage5cEnterpriseHost(params: {
     auditBackpressure,
   });
 
+  await grantTestClient(params.db.uow, "stage5c-exit-mcp-client");
   const mcpHandler = createProodMcpServer({
     resource: mcpResource,
     tokenVerifier: auth,
@@ -727,7 +729,7 @@ describe(`Stage 5C Exit Backup & Recovery Contract (${targetDb})`, () => {
     }
 
     const migration = await primaryDb.migrate();
-    expect(migration.currentVersion).toBe(69);
+    expect(migration.currentVersion).toBe(70);
 
     // Threshold maxPending = 6 allows seeding base records without blocking once drained,
     // then creating 7 undelivered events before taking the backup snapshot.
@@ -919,7 +921,7 @@ describe(`Stage 5C Exit Backup & Recovery Contract (${targetDb})`, () => {
         encryptionKey: backupKey,
       });
       expect(backupOut.encrypted).toBe(true);
-      expect(backupOut.schemaVersion).toBe(69);
+      expect(backupOut.schemaVersion).toBe(70);
 
       await expect(
         restoreSqliteDatabase({
@@ -946,7 +948,7 @@ describe(`Stage 5C Exit Backup & Recovery Contract (${targetDb})`, () => {
         encryptionKey: backupKey,
       });
       expect(exported.encrypted).toBe(true);
-      expect(exported.schemaVersion).toBe(69);
+      expect(exported.schemaVersion).toBe(70);
 
       const badSchema = `prood_5c_bad_${Date.now().toString(36)}`;
       await expect(
@@ -966,7 +968,7 @@ describe(`Stage 5C Exit Backup & Recovery Contract (${targetDb})`, () => {
         decryptionKey: backupKey,
       });
       expect(imported.encrypted).toBe(true);
-      expect(imported.schemaVersion).toBe(69);
+      expect(imported.schemaVersion).toBe(70);
       restoredDb = createPostgresDatabase({
         connectionString: pgUrl!,
         schema: restoredSchema,
@@ -978,7 +980,7 @@ describe(`Stage 5C Exit Backup & Recovery Contract (${targetDb})`, () => {
     }
 
     const postMigration = await restoredDb.migrate();
-    expect(postMigration.currentVersion).toBe(69);
+    expect(postMigration.currentVersion).toBe(70);
     expect(postMigration.appliedVersions).toEqual([]);
 
     const realtimeUc = createRealtimeUseCases({

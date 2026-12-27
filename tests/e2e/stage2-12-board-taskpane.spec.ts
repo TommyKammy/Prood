@@ -16,7 +16,7 @@ import {
   createWorkspace,
   getTask,
   inviteUser,
-  issueMcpToken,
+  issueGrantedToken,
   patchTask,
   signInWithJar,
   startE2EServer,
@@ -487,7 +487,7 @@ test("3. MCP start_task reaches the open TaskPane through SSE and fresh opens", 
     await pane.locator("[data-task-pane-version]").textContent()
   )!.trim();
 
-  const token = await issueMcpToken(server.baseURL, adminJar);
+  const token = await issueGrantedToken(server, adminJar);
   const client = await connectMcp(server.baseURL, token.accessToken);
   try {
     await callMcpTool<{ task: TaskDto }>(client, "start_task", {

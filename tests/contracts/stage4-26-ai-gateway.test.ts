@@ -1,3 +1,4 @@
+import { rejectDisclosure } from "./reject-disclosure.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -498,10 +499,10 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
     expect(atV29.currentVersion).toBe(29);
 
     const upgraded = await db.migrate();
-    expect(upgraded).toEqual({ appliedVersions: [30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69], currentVersion: 69 });
+    expect(upgraded).toEqual({ appliedVersions: [30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70], currentVersion: 70 });
 
     const again = await db.migrate();
-    expect(again).toEqual({ appliedVersions: [], currentVersion: 69 });
+    expect(again).toEqual({ appliedVersions: [], currentVersion: 70 });
   });
 
   it("enforces admin-only AI settings, encrypts API keys at rest, and never leaks secrets", async () => {
@@ -658,6 +659,14 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
     );
     expect(sourceNoteRes.status).toBe(201);
     const sourceNote = ((await sourceNoteRes.json()) as NoteResponse).note;
+
+    const restore = await rejectDisclosure(h.db);
+    try {
+      const blocked = await h.reqAs("member", "POST",
+        `/api/v1/workspaces/${h.workspaceId}/ai/task-summary`, { taskId: createdTask.id });
+      expect(blocked.status).toBe(503);
+      expect(mockLlm.captured).toHaveLength(0);
+    } finally { await restore(); }
 
     // 1) Task summary -> creates SEPARATE new Nobita note, leaves source task untouched!
     mockLlm.customResponse = () =>
@@ -824,6 +833,13 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
     const outbox = await h.db.uow.run((repos) =>
       repos.outbox.listByWorkspace(h.workspaceId),
     );
+    const dispatches = await h.db.kysely.selectFrom("outbox_events").selectAll()
+      .where("event_type", "=", "ai.execution.dispatch_authorized").execute();
+    expect(dispatches).toHaveLength(mockLlm.captured.length);
+    expect(dispatches.map(row => JSON.parse(row.payload_json))).toContainEqual(expect.objectContaining({
+      purpose: "task_summary", requestedModel: "gpt-4o-mini", destinationOrigin: new URL(mockLlm.baseUrl).origin,
+    }));
+    expect(JSON.stringify(dispatches)).not.toContain(secretKey);
     const aiCompletedEvents = outbox.filter(
       (evt) => evt.eventType === "ai.execution.completed",
     );

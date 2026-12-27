@@ -919,7 +919,10 @@ export function createBetterAuthAdapter(
           ? verifiedPayload.client_id
           : typeof verifiedPayload.azp === "string"
             ? verifiedPayload.azp
-            : "unknown";
+            : "";
+      if (!clientId) {
+        return { ok: false, status: 401, error: "invalid_token", description: "Missing OAuth client ID" };
+      }
 
       const audience = Array.isArray(verifiedPayload.aud)
         ? verifiedPayload.aud.map(String)

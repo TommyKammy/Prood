@@ -1,3 +1,4 @@
+import { grantTestClient } from "../grant-mcp.js";
 import {
   createHash,
   generateKeyPairSync,
@@ -700,6 +701,7 @@ async function startProodHost(
     authzEvaluator,
   });
 
+  if (options.profile === "enterprise") await grantTestClient(db.uow, "external-mcp-cli");
   const mcpHandler = createProodMcpServer({
     resource: mcpResource,
     tokenVerifier: auth,
@@ -810,7 +812,7 @@ async function connectMcpClient(
   return client;
 }
 
-async function issueStandaloneOAuthToken(params: {
+async function issueStandaloneOAuthToken(db: Awaited<ReturnType<typeof createIsolatedDb>>, params: {
   baseURL: string;
   cookieJar: CookieJar;
   scope: string;
@@ -841,6 +843,7 @@ async function issueStandaloneOAuthToken(params: {
   });
   expect(regRes.status).toBe(201);
   const clientReg = (await regRes.json()) as { client_id: string };
+  await grantTestClient(db.uow, clientReg.client_id);
 
   const { verifier, challenge } = createPkcePair();
   const state = randomBytes(12).toString("hex");
@@ -960,7 +963,7 @@ describe(`Stage 5C PR 43 (5C-02) Enterprise IdP & MCP External Token Verificatio
     expect(meRes.status).toBe(200);
     const me = (await meRes.json()) as MeResponse;
 
-    const token = await issueStandaloneOAuthToken({
+    const token = await issueStandaloneOAuthToken(db, {
       baseURL: server.baseURL,
       cookieJar: jar,
       scope: MCP_REQUIRED_WHOAMI_SCOPE,

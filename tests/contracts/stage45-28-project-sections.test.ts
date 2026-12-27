@@ -1,3 +1,4 @@
+import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -441,6 +442,7 @@ interface McpToolResult {
 
 async function createMcpHarness(h: Harness) {
   const subjects = new Map<string, { subject: string; email: string }>();
+  await grantTestClient(h.db.uow, "mcp-section-test-client");
   const server = createProodMcpServer({
     resource: "http://prood.test/mcp",
     trustedOrigins: ["http://prood.test"],
@@ -619,10 +621,10 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
 
     const seedPostUpgradeAndVerify = async (db: KyselyBackedDatabaseClient) => {
       const upgraded = await db.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69], currentVersion: 69 });
+      expect(upgraded).toEqual({ appliedVersions: [33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70], currentVersion: 70 });
       expect(await db.migrate()).toEqual({
         appliedVersions: [],
-        currentVersion: 69,
+        currentVersion: 70,
       });
 
       await db.uow.run(async (repos) => {
@@ -699,7 +701,7 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
         nextEpoch: idGen.next("epc"),
       });
       expect(backup.encrypted).toBe(true);
-      expect(backup.schemaVersion).toBe(69);
+      expect(backup.schemaVersion).toBe(70);
       await srcDb.close();
 
       const restored = await restoreSqliteDatabase({
@@ -741,7 +743,7 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
         encryptionKey: keyMaterial,
       });
       expect(exported.encrypted).toBe(true);
-      expect(exported.schemaVersion).toBe(69);
+      expect(exported.schemaVersion).toBe(70);
       await srcDb.close();
 
       const dstDb = createPostgresDatabase({

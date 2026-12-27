@@ -80,7 +80,8 @@ async function smoke(driver) {
     const jar = await signInWithJar(baseURL, email, password);
     const operator = (await api(baseURL, "/api/v1/me", { jar })).data.user;
     assert.equal(operator.email, email);
-    const { accessToken } = await issueMcpToken(baseURL, jar);
+    const { accessToken, clientId } = await issueMcpToken(baseURL, jar);
+    cli("admin", "mcp-control", "grant", clientId, "--actor-id", operator.id);
     const client = await connectMcp(baseURL, accessToken);
     try {
       assert.equal((await callMcpTool(client, "whoami", {})).email, email);

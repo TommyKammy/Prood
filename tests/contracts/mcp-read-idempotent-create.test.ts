@@ -1,3 +1,4 @@
+import { grantTestClient } from "../grant-mcp.js";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server as HttpServer } from "node:http";
@@ -313,6 +314,7 @@ async function startTestHttpServer(db: KyselyBackedDatabaseClient) {
     });
     expect(regRes.status).toBe(201);
     const clientReg = (await regRes.json()) as { client_id: string };
+    await grantTestClient(db.uow, clientReg.client_id);
 
     const { verifier, challenge } = createPkcePair();
     const state = randomBytes(12).toString("hex");
@@ -557,8 +559,8 @@ describe(`MCP read tools & idempotent task creation (${targetDb})`, () => {
 
     const upgrade = await db.migrate();
     expect(upgrade).toEqual({
-      appliedVersions: [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69],
-      currentVersion: 69,
+      appliedVersions: [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70],
+      currentVersion: 70,
     });
 
     const fetched = await work.getTask(actor, "LEG-1", { workspaceId: wksId });

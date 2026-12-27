@@ -1,3 +1,4 @@
+import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -848,6 +849,7 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
       getAuthorizationServerMetadata: async () => ({}),
     };
 
+    await grantTestClient(h.db.uow, "cli_test");
     const mcp = createProodMcpServer({
       resource: "http://prood.test/mcp",
       trustedOrigins: ["http://prood.test"],
@@ -1015,9 +1017,9 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
 
     async function seedAndVerifyTemplates(db: KyselyBackedDatabaseClient) {
       const upgraded = await db.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69], currentVersion: 69 });
+      expect(upgraded).toEqual({ appliedVersions: [37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70], currentVersion: 70 });
       const rerun = await db.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 69 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 70 });
 
       const wksId = idGen.next("wks");
       const usrId = idGen.next("usr");
@@ -1098,7 +1100,7 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
         encryptionKey: keyMaterial,
         nextEpoch: idGen.next("epc"),
       });
-      expect(bak.schemaVersion).toBe(69);
+      expect(bak.schemaVersion).toBe(70);
       await srcDb.close();
 
       await restoreSqliteDatabase({
@@ -1144,7 +1146,7 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
         outputPath: bakPath,
         encryptionKey: keyMaterial,
       });
-      expect(exported.schemaVersion).toBe(69);
+      expect(exported.schemaVersion).toBe(70);
       await srcDb.close();
 
       const dstDb = createPostgresDatabase({

@@ -632,7 +632,15 @@ export async function patchTask(
 }
 
 interface OAuthToken {
+  clientId: string;
   accessToken: string;
+}
+
+export async function issueGrantedToken(host: E2EServer, jar: CookieJar) {
+  const { grantTestClient } = await import("../grant-mcp.js");
+  const token = await issueMcpToken(host.baseURL, jar);
+  await grantTestClient(host.db.uow, token.clientId);
+  return token;
 }
 
 export async function issueMcpToken(
@@ -716,7 +724,7 @@ export async function issueMcpToken(
       }).toString(),
     })
   ).json()) as { access_token: string };
-  return { accessToken: token.access_token };
+  return { accessToken: token.access_token, clientId: client.client_id };
 }
 
 export async function connectMcp(

@@ -1,3 +1,4 @@
+import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -444,6 +445,7 @@ interface McpToolResult {
 
 async function createMcpHarness(h: Harness) {
   const subjects = new Map<string, { subject: string; email: string }>();
+  await grantTestClient(h.db.uow, "mcp-29a-client");
   const server = createProodMcpServer({
     resource: "http://prood.test/mcp",
     trustedOrigins: ["http://prood.test"],
@@ -767,13 +769,13 @@ describe(`Stage 4.5 PR 29a view layout, icon & createdBy filter contracts (${pro
       await seedBeforeUpgrade(srcDb);
       const upgraded = await srcDb.migrate();
       expect(upgraded).toEqual({
-        appliedVersions: [34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69],
-        currentVersion: 69,
+        appliedVersions: [34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70],
+        currentVersion: 70,
       });
       const rerun = await srcDb.migrate();
       expect(rerun).toEqual({
         appliedVersions: [],
-        currentVersion: 69,
+        currentVersion: 70,
       });
       await verifyPreV34IdempotencyReplay(srcDb);
       await createExtendedTab(srcDb);
@@ -784,7 +786,7 @@ describe(`Stage 4.5 PR 29a view layout, icon & createdBy filter contracts (${pro
         encryptionKey: keyMaterial,
         nextEpoch: idGen.next("epc"),
       });
-      expect(backup.schemaVersion).toBe(69);
+      expect(backup.schemaVersion).toBe(70);
       await srcDb.close();
 
       await restoreSqliteDatabase({
@@ -815,13 +817,13 @@ describe(`Stage 4.5 PR 29a view layout, icon & createdBy filter contracts (${pro
       await seedBeforeUpgrade(srcDb);
       const upgraded = await srcDb.migrate();
       expect(upgraded).toEqual({
-        appliedVersions: [34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69],
-        currentVersion: 69,
+        appliedVersions: [34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70],
+        currentVersion: 70,
       });
       const rerun = await srcDb.migrate();
       expect(rerun).toEqual({
         appliedVersions: [],
-        currentVersion: 69,
+        currentVersion: 70,
       });
       await verifyPreV34IdempotencyReplay(srcDb);
       await createExtendedTab(srcDb);
@@ -835,7 +837,7 @@ describe(`Stage 4.5 PR 29a view layout, icon & createdBy filter contracts (${pro
         outputPath: bakPath,
         encryptionKey: keyMaterial,
       });
-      expect(exported.schemaVersion).toBe(69);
+      expect(exported.schemaVersion).toBe(70);
       await srcDb.close();
 
       const dstDb = createPostgresDatabase({

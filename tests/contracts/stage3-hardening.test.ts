@@ -1,3 +1,4 @@
+import { grantTestClient } from "../grant-mcp.js";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server as HttpServer } from "node:http";
@@ -728,6 +729,7 @@ describe(`Stage 3 Independent Review Hardening (${targetDb})`, () => {
           }),
         })
       ).json()) as { client_id: string };
+      await grantTestClient(db.uow, clientReg.client_id);
       const verifier = randomBytes(32).toString("base64url");
       const challenge = createHash("sha256")
         .update(verifier)

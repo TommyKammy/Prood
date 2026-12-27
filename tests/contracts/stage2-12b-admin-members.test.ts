@@ -1,3 +1,4 @@
+import { grantTestClient } from "../grant-mcp.js";
 import {
   createHash,
   generateKeyPairSync,
@@ -566,6 +567,7 @@ async function startTestHttpServer(
         }),
       })
     ).json()) as { client_id: string };
+    await grantTestClient(db.uow, clientReg.client_id);
 
     const { verifier, challenge } = createPkcePair();
     const state = randomBytes(12).toString("hex");
@@ -709,12 +711,14 @@ async function startTestHttpServer(
     subject: string,
     scope = `openid profile email ${MCP_READ_SCOPE} ${MCP_WRITE_SCOPE}`,
     issuedAtSeconds = Math.floor(Date.now() / 1000),
+    clientId: string | null = null,
   ): string {
     const header = { alg: "EdDSA", typ: "at+jwt", kid: key.kid };
     const payload = {
       iss: `${baseURL}/api/auth`,
       aud: mcpResource,
       sub: subject,
+      ...(clientId ? { client_id: clientId } : {}),
       scope,
       iat: issuedAtSeconds,
       exp: issuedAtSeconds + 3600,
@@ -1279,7 +1283,7 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
 
       const authSubject = await server.authSubjectForUser(targetUserId);
       const signingKey = await server.insertNoSidSigningKey();
-      const noSidToken = server.signNoSidJwt(signingKey, authSubject);
+      const noSidToken = server.signNoSidJwt(signingKey, authSubject, undefined, undefined, oauth.clientId);
       const noSidBefore = await server.request("/mcp", {
         method: "POST",
         headers: {
@@ -1817,6 +1821,7 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         user: AuthUserSummary;
       }).user.id;
       const authSubject = await server.authSubjectForUser(memberId);
+      const { clientId } = await server.issueOAuthAccessToken(admin.jar);
       const signingKey = await server.insertNoSidSigningKey();
       const scope = `openid profile email ${MCP_READ_SCOPE} ${MCP_WRITE_SCOPE}`;
       const oldToken = server.signNoSidJwt(
@@ -1824,6 +1829,7 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         authSubject,
         scope,
         Math.floor(Date.now() / 1000) - 5,
+        clientId,
       );
 
       const mcpRequest = (token: string) =>
@@ -1842,6 +1848,8 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
           },
         });
 
+      const anonymousClient = server.signNoSidJwt(signingKey, authSubject, scope, undefined, null);
+      expect((await mcpRequest(anonymousClient)).status).toBe(401);
       const beforeReset = await mcpRequest(oldToken);
       expect(beforeReset.status).not.toBe(401);
 
@@ -1883,6 +1891,7 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         authSubject,
         scope,
         newIssuedAt,
+        clientId,
       );
       const afterNewToken = await mcpRequest(newToken);
       expect(afterNewToken.status).not.toBe(401);
@@ -2254,8 +2263,8 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
       const dbV12 = ctx.openClient();
       const upgraded = await dbV12.migrate();
       expect(upgraded).toEqual({
-        appliedVersions: [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69],
-        currentVersion: 69,
+        appliedVersions: [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70],
+        currentVersion: 70,
       });
 
       const userRow = await dbV12.kysely

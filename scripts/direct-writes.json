@@ -402,6 +402,8 @@
     "1 createWorkspacesAndAdminRepositories.savePersonalList updateTable:personal_lists",
     "1 createWorkspacesAndAdminRepositories.setDisabled updateTable:users",
     "1 createWorkspacesAndAdminRepositories.setInstanceAdmin updateTable:users",
+    "1 createWorkspacesAndAdminRepositories.setMcpClients updateTable:instance_settings",
+    "1 createWorkspacesAndAdminRepositories.setMcpEnabled updateTable:instance_settings",
     "1 createWorkspacesAndAdminRepositories.setTokensValidAfter updateTable:users",
     "1 createWorkspacesAndAdminRepositories.update insertInto:instance_settings",
     "1 createWorkspacesAndAdminRepositories.updateName updateTable:workspaces",
@@ -464,6 +466,7 @@
     "6 <module> sql:ALTER TABLE:automation_receipts",
     "15 <module> sql:ALTER TABLE:automation_rules",
     "8 <module> sql:ALTER TABLE:inbox_items",
+    "2 <module> sql:ALTER TABLE:instance_settings",
     "1 <module> sql:ALTER TABLE:investment_workflows",
     "2 <module> sql:ALTER TABLE:notes",
     "2 <module> sql:ALTER TABLE:outbox_events",
@@ -534,6 +537,7 @@
     "1 <module> sql:ALTER TABLE:inbox_items",
     "1 <module> sql:ALTER TABLE:inbox_items_v63",
     "1 <module> sql:ALTER TABLE:inbox_items_v66",
+    "2 <module> sql:ALTER TABLE:instance_settings",
     "1 <module> sql:ALTER TABLE:investment_workflows",
     "2 <module> sql:ALTER TABLE:notes",
     "1 <module> sql:ALTER TABLE:outbox_events_v11",
@@ -614,6 +618,9 @@
   ],
   "scripts/bench-task-write.mjs": [
     "1 <module> fs:rmSync"
+  ],
+  "scripts/mcp-outputs.mjs": [
+    "1 <module> fs:writeFileSync"
   ],
   "scripts/mutation-inventory.mjs": [
     "1 <module> fs:writeFileSync"
