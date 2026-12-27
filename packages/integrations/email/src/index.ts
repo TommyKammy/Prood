@@ -1,4 +1,5 @@
-import nodemailer, { type Transporter } from "nodemailer";
+import nodemailer from "nodemailer";
+import addressparser from "nodemailer/lib/addressparser";
 import type {
   EmailSendResult,
   EmailTransportPort,
@@ -92,6 +93,7 @@ export function isPermanentSmtpError(error: unknown): {
     };
     const isAuthFailure =
       rec.code === "EAUTH" ||
+      rec.code === "ENOAUTH" ||
       rec.command === "AUTH" ||
       (typeof rec.responseCode === "number" &&
         SMTP_AUTH_FAILURE_CODES.has(rec.responseCode));
@@ -147,30 +149,39 @@ export function isPermanentSmtpError(error: unknown): {
   return { permanent: false, recipientBounce: false, message };
 }
 
-function assertNoCrLf(value: string, field: string): void {
-  if (/[\r\n]/.test(value)) {
-    throw new EmailSendError(`Invalid CR/LF characters in email ${field}`, {
+function assertHeaderText(value: string, field: string): void {
+  if (typeof value !== "string" || /[\u0000-\u001f\u007f\u0085\u2028\u2029]/u.test(value)) {
+    throw new EmailSendError(`Invalid CR/LF or control characters in email ${field}`, {
       permanent: true,
       recipientBounce: false,
     });
   }
 }
 
-function assertSingleRecipientAddress(to: string): void {
-  const trimmed = to.trim();
-  assertNoCrLf(trimmed, "recipient");
+// Parse the entire input. Do not let a list with one valid entry and
+// additional malformed entries silently become a single delivery.
+function mailbox(raw: string, field: "from" | "recipient") {
+  assertHeaderText(raw, field);
+  const entries = addressparser(raw);
+  const entry = entries[0];
   if (
-    !trimmed ||
-    !trimmed.includes("@") ||
-    /[,;]/.test(trimmed) ||
-    /\s/.test(trimmed)
+    entries.length !== 1 ||
+    !entry?.address ||
+    /[,;]/.test(entry.address) ||
+    (/[,;]/.test(raw) && !/[,;]/.test(entry.name)) ||
+    (field === "recipient" && (entry.address !== raw.trim() || /\s/.test(entry.address)))
   ) {
-    throw new EmailSendError("Invalid single email recipient address", {
+    throw new EmailSendError(`Invalid single email ${field} address`, {
       permanent: true,
       recipientBounce: false,
     });
   }
+  return { name: entry.name, address: entry.address };
 }
+
+const notificationHeaders = new Set([
+  "auto-submitted", "x-prood-notification-kind", "x-prood-content-policy", "x-prood-dedupe-key",
+]);
 
 /**
  * Nodemailer SMTP transport implementing `EmailTransportPort` for Prood's
@@ -185,7 +196,8 @@ export function createSmtpEmailTransport(
   // relays (e.g. Mailpit) remain unaffected.
   const requireTLS =
     config.requireTLS ?? (!secure && Boolean(config.auth?.user));
-  const transporter: Transporter = nodemailer.createTransport({
+  const from = mailbox(config.from, "from");
+  const transporter = nodemailer.createTransport({
     disableUrlAccess: true,
     disableFileAccess: true,
     host: config.host,
@@ -203,23 +215,28 @@ export function createSmtpEmailTransport(
 
   return {
     async sendMail(message: OutboundEmailMessage): Promise<EmailSendResult> {
-      assertNoCrLf(config.from, "from");
-      assertSingleRecipientAddress(message.to);
-      assertNoCrLf(message.subject, "subject");
-      if (message.headers) {
-        for (const [k, v] of Object.entries(message.headers)) {
-          assertNoCrLf(k, "header name");
-          assertNoCrLf(v, "header value");
+      const to = mailbox(message.to, "recipient");
+      const subject = message.subject;
+      assertHeaderText(subject, "subject");
+      const headers: Record<string, string> = {};
+      for (const [key, value] of Object.entries(message.headers ?? {})) {
+        if (!notificationHeaders.has(key.toLowerCase())) {
+          throw new EmailSendError("Unsupported notification header", {
+            permanent: true, recipientBounce: false,
+          });
         }
+        assertHeaderText(value, "header value");
+        headers[key] = value;
       }
       try {
         const info = await transporter.sendMail({
-          from: config.from,
-          to: message.to,
-          subject: message.subject,
+          from,
+          to,
+          subject,
+          envelope: { from: from.address, to: [to.address] },
           text: message.text,
           html: message.html,
-          ...(message.headers ? { headers: { ...message.headers } } : {}),
+          headers,
         });
         return {
           messageId:
@@ -292,7 +309,7 @@ export function createSmtpEmailTransportFromEnv(
   const secure = parseBoolEnv(env.PROOD_SMTP_SECURE, port === 465);
   const user = env.PROOD_SMTP_USER?.trim();
   const pass = env.PROOD_SMTP_PASS;
-  const from = env.PROOD_SMTP_FROM?.trim() || "Prood <no-reply@prood.local>";
+  const from = env.PROOD_SMTP_FROM || "Prood <no-reply@prood.local>";
   const appBaseUrl =
     env.PROOD_APP_BASE_URL?.trim() || env.PROOD_BASE_URL?.trim() || null;
   const rejectUnauthorized =
