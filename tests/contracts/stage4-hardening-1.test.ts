@@ -703,6 +703,66 @@ describe(`Stage 4 Hardening Part 1 (PR 27H-1) (${targetDb})`, () => {
     ).toBe(false);
   });
 
+  it("measures only claimable backlog, starting at due time or lease expiry", async () => {
+    const ctx = await setupWorkspace();
+    const at = (ms: number) => new Date(ctx.clock.now().getTime() + ms).toISOString();
+    await ctx.db.uow.run(async (repos) => {
+      const ages = async (ms: number) => [
+        (await repos.automation.getDeliveryStats!(at(ms))).oldestDueAgeSeconds,
+        (await repos.schedules.getStats(at(ms))).oldestDueAgeSeconds,
+        (await repos.notifications.getQueueStats(at(ms))).oldestDueAgeSeconds,
+      ];
+      expect(await ages(0)).toEqual([null, null, null]);
+      const delivery = {
+        organization: ctx.workspaceId, project: ctx.projectId,
+        event: ctx.ids.next("evt"), rule: "monitor", revision: 1,
+        proposal: {
+          task: ctx.ids.next("tsk") as TaskPublicId, version: 1,
+          fields: { statusId: null, assigneeId: null }, origin: null,
+          delegate: ctx.adminId, delegation: 1,
+          definition: { when: "manual", action: { field: "assigneeId", value: null } },
+          ancestry: ["monitor"], cause: null,
+        },
+      } satisfies Parameters<typeof repos.automation.enqueue>[0];
+      await repos.automation.enqueue(delivery, null, at(0));
+      await repos.automation.enqueue({ ...delivery, rule: "held" }, "dispatch_unknown:expired", at(-60000));
+      await repos.schedules.create({
+        id: ctx.ids.next("sch") as ScheduledJobId,
+        workspaceId: ctx.workspaceId, projectId: ctx.projectId,
+        name: "Monitor", kind: "due_reminder", enabled: true, cronExpr: "0 9 * * *",
+        misfirePolicy: "fire_once", configJson: "{}", actorUserId: ctx.adminId,
+        nextRunAt: at(10000), createdAt: at(0),
+      });
+      for (const status of ["pending", "digest_pending"] as const) {
+        await repos.notifications.enqueueIfAbsent({
+          id: ctx.ids.next("eml") as EmailNotificationId,
+          workspaceId: ctx.workspaceId, projectId: ctx.projectId,
+          recipientUserId: ctx.memberId, kind: "mention",
+          sourceEventId: ctx.ids.next("evt") as EventId, dedupeKey: status,
+          taskId: null, commentId: null, approvalId: null, payloadJson: "{}",
+          deliveryStatus: status, nextAttemptAt: at(status === "pending" ? 10000 : 15000),
+          createdAt: at(0),
+        });
+      }
+      expect(await ages(9999)).toEqual([9, null, null]);
+      await repos.automation.claimAny!("first", at(9999), at(30000));
+      await repos.automation.releaseLease!(delivery, "first", at(10000), false, at(9999));
+      expect(await ages(9999)).toEqual([null, null, null]);
+      expect(await ages(10000)).toEqual([0, 0, 0]);
+      expect(await ages(17000)).toEqual([7, 7, 7]);
+      const lease = { workerId: "monitor", leaseToken: "active", nowIso: at(17000),
+        leaseExpiresAt: at(30000), limit: 1 };
+      await repos.automation.claimAny!("active", lease.nowIso, lease.leaseExpiresAt);
+      await repos.schedules.claimNextDueJob(lease);
+      await repos.notifications.claimNextImmediateBatch(lease);
+      expect(await ages(17000)).toEqual([null, null, 2]);
+      await repos.notifications.claimNextDueDigestGroup(lease);
+      expect(await ages(29999)).toEqual([null, null, null]);
+      expect(await ages(30000)).toEqual([0, 0, 0]);
+      expect(await ages(35999)).toEqual([5, 5, 5]);
+    });
+  });
+
   it("P0-3: finalizeRestore releases all 6 leased/in-flight tables and PG snapshot restore syncs BIGSERIAL sequences", async () => {
     const ctx = await setupWorkspace();
     const nowIso = ctx.clock.now().toISOString();

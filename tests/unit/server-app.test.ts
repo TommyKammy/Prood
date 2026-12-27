@@ -144,7 +144,7 @@ describe("@prood/server Web-Standard app", () => {
             insertRunSlotIfAbsent: async () => null,
             updateRunResult: async () => {},
             listRunsByJob: async () => [],
-            getStats: async () => ({ total: 0, enabled: 0, due: 0, leased: 0 }),
+            getStats: async () => ({ oldestDueAgeSeconds: null, total: 0, enabled: 0, due: 0, leased: 0 }),
           },
           publishedRules: {
             lockForPublish: async () => {},
@@ -750,6 +750,7 @@ describe("@prood/server Web-Standard app", () => {
             markRetryOrFailed: async () => 0,
             listByRecipient: async () => [],
             getQueueStats: async () => ({
+              oldestDueAgeSeconds: null,
               pending: 0,
               digestPending: 0,
               leased: 0,

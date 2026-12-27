@@ -346,10 +346,11 @@ describe("Stage 4 Hardening Part 1 (unit)", () => {
         workerId: "wrk_test_metrics",
         running: isRunning,
         outbox: { pending: 1, leased: 0, expiredLeases: 0, failed: 0, delivered: 5 },
-        automation: { pending: 0, leased: 0, expiredLeases: 0, confirmed: 2 },
-        schedules: { total: 1, enabled: 1, due: 0, leased: 0 },
+        automation: { oldestDueAgeSeconds: null, pending: 0, leased: 0, expiredLeases: 0, confirmed: 2 },
+        schedules: { oldestDueAgeSeconds: null, total: 1, enabled: 1, due: 0, leased: 0 },
         email: {
           pending: 0,
+          oldestDueAgeSeconds: null,
           digestPending: 0,
           leased: 0,
           sent: 3,

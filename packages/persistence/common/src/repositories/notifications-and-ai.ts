@@ -1,4 +1,4 @@
-import { type KyselyRepoContext, IN_CLAUSE_BATCH_SIZE, runQuery } from "./shared.js";
+import { dueAgeSeconds, type KyselyRepoContext, IN_CLAUSE_BATCH_SIZE, runQuery } from "./shared.js";
 import { sql } from "kysely";
 import type {
   AiExecutionLogRecord,
@@ -790,6 +790,13 @@ export function createNotificationAndAiRepositories(ctx: KyselyRepoContext) {
           executor
             .selectFrom("email_notifications")
             .select([
+              sql<string | null>`MIN(CASE
+                WHEN delivery_status = 'pending' AND next_attempt_at <= ${nowIso} THEN next_attempt_at
+                WHEN delivery_status = 'leased' AND lease_expires_at <= ${nowIso} THEN lease_expires_at
+                WHEN delivery_status = 'digest_pending' AND next_attempt_at <= ${nowIso}
+                  AND (lease_expires_at IS NULL OR lease_expires_at <= ${nowIso})
+                  THEN CASE WHEN lease_expires_at > next_attempt_at THEN lease_expires_at ELSE next_attempt_at END
+              END)`.as("oldest_due_at"),
               sql<number>`COALESCE(SUM(CASE WHEN delivery_status = 'pending' OR (delivery_status = 'leased' AND (lease_expires_at IS NULL OR lease_expires_at <= ${nowIso})) THEN 1 ELSE 0 END), 0)`.as(
                 "pending",
               ),
@@ -817,6 +824,7 @@ export function createNotificationAndAiRepositories(ctx: KyselyRepoContext) {
         assertActive,
       );
       return {
+        oldestDueAgeSeconds: dueAgeSeconds(nowIso, row?.oldest_due_at),
         pending: Number(row?.pending ?? 0),
         digestPending: Number(row?.digest_pending ?? 0),
         leased: Number(row?.leased ?? 0),

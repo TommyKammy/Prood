@@ -3162,6 +3162,8 @@ export interface CreateScheduledJobRunInput {
 }
 
 export interface ScheduledJobStats {
+  /** Seconds since the oldest currently claimable item became eligible; null if none. */
+  oldestDueAgeSeconds: number | null;
   total: number;
   enabled: number;
   due: number;
@@ -3344,6 +3346,8 @@ export interface EnqueueEmailNotificationInput {
 }
 
 export interface EmailNotificationStats {
+  /** Seconds since the oldest currently claimable item became eligible; null if none. */
+  oldestDueAgeSeconds: number | null;
   pending: number;
   digestPending: number;
   leased: number;

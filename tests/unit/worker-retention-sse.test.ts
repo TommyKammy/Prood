@@ -192,6 +192,7 @@ function createFakeRepos(overrides: FakeRepoOverrides = {}): TransactionReposito
     updateRunResult: async () => {},
     listRunsByJob: async () => [],
     getStats: async () => ({
+      oldestDueAgeSeconds: null,
       total: 0,
       enabled: 0,
       due: 0,
