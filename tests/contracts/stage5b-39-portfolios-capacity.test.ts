@@ -1564,6 +1564,14 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     }});
     const state = async () => (await reqJson<PortfolioListResponse>(h.app,admin.jar,root+"/portfolios")).data.portfolios;
     const before = await state();
+    const invalid = await reqJson(h.app, admin.jar, root + "/portfolio-memberships", {
+      method: "PUT", body: { changes: portfolios.map((p, i) => ({
+        portfolioId: p.id, projectIds: [project.id], expectedVersion: p.version,
+        ...(i === 1 ? { projectId: project.id } : {}),
+      })) },
+    });
+    expect(invalid.status).toBe(400);
+    expect(await state()).toEqual(before);
     expect((await send(true)).status).toBe(409);
     expect(await state()).toEqual(before);
     expect((await send(false)).status).toBe(200);

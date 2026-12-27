@@ -682,6 +682,7 @@ export function createWorkflowApprovalUseCases(
   async function auditDenial(
     repos: TransactionRepositories, workspaceId: WorkspaceId, userId: UserId,
     action: string, reason: string, ids: Record<string, unknown>,
+    channel: "api" | "system" = "api",
   ) {
     const prefixes = {
       requestId: "apr", operationId: "opr", taskId: "tsk", receiptRef: "arc",
@@ -704,7 +705,7 @@ export function createWorkflowApprovalUseCases(
     if (!user && isValidEntityId("usr", userId)) payload.principalId = userId;
     await workRuntime.appendOutbox(repos, {
       workspaceId: workspace?.id ?? null, projectId: null, eventType: action + ".denied", action,
-      outcome: "denied", actor: { userId: user?.id ?? null, actorType: "user", channel: "api" },
+      outcome: "denied", actor: { userId: user?.id ?? null, actorType: "user", channel },
       targetType: primaryKey?.replace(/Id$/, "") ?? (taskIds.length ? "task" : "workflow"),
       targetId, reasonCode: reason.toUpperCase(),
       payload: { ...payload, ...(taskIds.length ? { taskIds } : {}) },
@@ -4145,12 +4146,13 @@ export function createWorkflowApprovalUseCases(
       | WorkflowCancelOperationOutcome
       | { status: "rejected"; reason: "forbidden" | "not_found" }
     > {
-      return runRead(async (repos) => {
+      return deps.uow.run(async (repos) => {
         const membership = await repos.memberships.findByWorkspaceAndUser(
           input.workspaceId,
           input.actorUserId,
         );
         if (!membership) {
+          await auditDenial(repos, input.workspaceId, input.actorUserId, "approval.command.read", "forbidden", {});
           return { status: "rejected" as const, reason: "forbidden" as const };
         }
         const stored = await repos.approvalOperations.findCommandResult(
@@ -4173,6 +4175,8 @@ export function createWorkflowApprovalUseCases(
             storedOp.taskId,
           );
           if (!canAccess) {
+            await auditDenial(repos, input.workspaceId, input.actorUserId, "approval.command.read", "forbidden",
+              { operationId: stored.operationId, taskId: storedOp.taskId });
             return {
               status: "rejected" as const,
               reason: "forbidden" as const,
@@ -4471,6 +4475,8 @@ export function createWorkflowApprovalUseCases(
                         actorUserId,
                       );
                     if (!membership) {
+                      await auditDenial(repos, workspaceId, actorUserId, "approval.operation.execute", "forbidden",
+                        { operationId: command.operationId }, "system");
                       return saveOutcome({
                         status: "refused",
                         reason: "forbidden",
@@ -4591,6 +4597,8 @@ export function createWorkflowApprovalUseCases(
                           },
                         );
                         if (!writeAuthz.allowed) {
+                          await auditDenial(repos, workspaceId, actorUserId, "approval.operation.execute", "forbidden",
+                            { operationId: command.operationId, taskId: targetTask.id }, "system");
                           return saveOutcome({
                             status: "refused",
                             reason: "forbidden",
@@ -5016,6 +5024,8 @@ export function createWorkflowApprovalUseCases(
                       },
                     );
                     if (!writeAuthz.allowed) {
+                      await auditDenial(repos, workspaceId, actorUserId, "approval.operation.execute", "forbidden",
+                        { operationId: command.operationId, taskId: task.id }, "system");
                       return saveOutcome({
                         status: "refused",
                         reason: "forbidden",
@@ -6129,7 +6139,9 @@ export function createWorkflowApprovalUseCases(
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       for (const rawItem of input.changes) {
-        if (!isPlainRecord(rawItem)) {
+        if (!isPlainRecord(rawItem) || Object.keys(rawItem).some(
+          key => !["taskRef", "statusId", "assigneeId", "dueOn"].includes(key),
+        )) {
           return fail(400, "VALIDATION_ERROR", "error.validation");
         }
         if (

@@ -137,7 +137,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | POST | [`/api/v1/projects/:projectId/similar-tasks`](../apps/server/src/routes/dev-flow.ts) | — | — |
 | POST | [`/api/v1/projects/:projectId/statuses`](../apps/server/src/routes/admin.ts) | — | — |
 | POST | [`/api/v1/projects/:projectId/task-templates/:templateId/apply`](../apps/server/src/routes/work.ts) | — | ○ |
-| POST | [`/api/v1/projects/:projectId/tasks/bulk`](../apps/server/src/routes/work.ts) | — | ○ |
+| POST | [`/api/v1/projects/:projectId/tasks/bulk`](../apps/server/src/routes/work.ts) | ○ | ○ |
 | POST | [`/api/v1/projects/:projectId/tasks/import-csv`](../apps/server/src/routes/work.ts) | — | — |
 | POST | [`/api/v1/projects/:projectId/tasks`](../apps/server/src/routes/work.ts) | — | ○ |
 | POST | [`/api/v1/projects/:projectId/triage/:taskId/decide`](../apps/server/src/routes/dev-flow.ts) | ○ | — |
@@ -202,7 +202,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | PUT | [`/api/v1/workspaces/:workspaceId/me/favorites`](../apps/server/src/routes/work.ts) | — | — |
 | PUT | [`/api/v1/workspaces/:workspaceId/me/personal-lists`](../apps/server/src/routes/ui-preferences.ts) | ○ | — |
 | PUT | [`/api/v1/workspaces/:workspaceId/my-tasks/:taskId/priority`](../apps/server/src/routes/collaboration.ts) | — | — |
-| PUT | [`/api/v1/workspaces/:workspaceId/portfolio-memberships`](../apps/server/src/routes/portfolios.ts) | — | — |
+| PUT | [`/api/v1/workspaces/:workspaceId/portfolio-memberships`](../apps/server/src/routes/portfolios.ts) | ○ | — |
 | PUT | [`/api/v1/workspaces/:workspaceId/portfolios/:portfolioId/briefings`](../apps/server/src/routes/portfolios.ts) | ○ | — |
 | PUT | [`/api/v1/workspaces/:workspaceId/portfolios/:portfolioId/investment-recovery`](../apps/server/src/routes/portfolios.ts) | ○ | — |
 | PUT | [`/api/v1/workspaces/:workspaceId/portfolios/:portfolioId/investments/:quarter/workflow`](../apps/server/src/routes/portfolios.ts) | ○ | — |

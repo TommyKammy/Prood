@@ -39,3 +39,9 @@ delete_project_view、reorder_project_section、delete_project_section、delete_
 MCP の create_project_view、apply_task_template、create_project_section、create_task_dependency、create_task_comment、request_task_approval、request_task_change_set、create_note はキー必須。ツール定義を再取得し、操作ごとに UUID を発行して応答喪失時だけ同じ引数で再送する。タスク詳細の承認依頼は同じ画面での失敗後の再送にキーを引き継ぎ、成功後や依頼内容変更時に更新する。
 
 HTTP の互換性確認が残る任意キーはタスク作成・一括編集、セクション作成、テンプレート適用、コメント投稿、承認依頼、メッセージからのタスク化、ビュー作成。キーなしの旧クライアントには一律の再送保証はない。移行時に同一内容の別操作と再送を区別する。
+
+### 33-C8 拒否の記録と入れ子の検査
+
+コマンド結果照会の権限拒否は approval.command.read.denied、ワーカー実行時の権限拒否は approval.operation.execute.denied として保存する。外部指定のコマンド文字列は監査対象 ID に採用しない。ワーカーの保存済み結果の再生は実行拒否を再記録しない。
+
+portfolio-memberships の changes 各要素、タスク一括編集の scheduleShift、エージェント変更申請の各タスクに定義外の項目があれば更新前に拒否する。expectedVersions の動的キーは業務側で対象タスクとの一致を検査する。

@@ -3,6 +3,7 @@ import type { createWorkUseCases } from "@prood/application";
 import { isValidEntityId } from "@prood/domain";
 import {
   errorBody,
+  checkInputFields,
   parseJsonBody,
   sendWorkResult,
   type AppEnv,
@@ -59,8 +60,15 @@ export function registerPortfolioRoutes(
   app.put("/api/v1/workspaces/:workspaceId/portfolio-memberships",requireSessionWithCore,async c => {
     const actor = await resolveActorOrRespond(c,c.get("session"));
     if (!actor.ok) return actor.response;
-    return sendWorkResult(c,await workUseCases!.setPortfolioMemberships(actor.actor,c.req.param("workspaceId"),
-      await parseJsonBody(c, ["changes"],1024*1024)));
+    const body = await parseJsonBody<{ changes?: unknown }>(c, ["changes"], 1024 * 1024);
+    if (Array.isArray(body?.changes)) {
+      for (const change of body.changes) {
+        if (change && typeof change === "object") {
+          checkInputFields(Object.keys(change), ["portfolioId", "projectIds", "expectedVersion"]);
+        }
+      }
+    }
+    return sendWorkResult(c, await workUseCases!.setPortfolioMemberships(actor.actor, c.req.param("workspaceId"), body));
   });
   app.get("/api/v1/workspaces/:workspaceId/investment-queue", requireSessionWithCore, async c => {
     c.header("Cache-Control", "private, no-store");
