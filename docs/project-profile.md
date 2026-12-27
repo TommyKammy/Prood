@@ -104,6 +104,8 @@
 <a id="entry-points"></a>
 ### 入口台帳
 
+外部サービスへの送信は[外部通信台帳と接続先の管理方針](outbound-connections.md)を参照。
+
 確認版 `050985d`。 [サーバー起動・CLI](../apps/server/src/index.ts)、[HTTP登録](../apps/server/src/app.ts)、[各ルート](../apps/server/src/routes)、[MCP](../packages/integrations/mcp-sdk/src)、[ワーカー](../apps/worker/src/worker.ts)と照合。Web管理画面もAPIの権限判定を通ります。以下の記録には業務監査と運用記録の両方を含みます。HTTP計測は監査の代替にはなりません。
 
 | 入口 | 認証・境界 | 操作と処理・記録 |
