@@ -148,7 +148,14 @@ detects corruption only. Protect the directory against rollback and tampering.
 Never let a drill or a fork publish to the production directory.
 
 The embedded or standalone worker writes on startup and every 10 minutes.
-It retains the latest two consecutive generations. Alert on a missing worker,
+The worker reserves and commits a generation before reading the snapshot.
+A backup taken during that read already includes the reservation, so the
+overlapping export cannot be used to finalize that backup. Wait for the next
+successful export or run the source capture below. Failed exports can leave
+gaps. The worker keeps files within the latest two generation numbers.
+Use format v2 exports. The earlier v1 preview did not guarantee snapshot
+ordering and is rejected. After upgrading, capture again on the live source
+before relying on its backups. Alert on a missing worker,
 a failed start, worker `/healthz` returning 503, or worker `/metrics` JSON
 `recoveryExport.failed` or `recoveryExport.stale`. Monitor the off-host copy
 independently: page if its latest capture is missing or 15 minutes old.
@@ -223,9 +230,10 @@ grants, restricts project visibility and MCP policy, disables removed users,
 revokes obsolete approval delegations and disabled or removed OAuth clients,
 reapplies task/note purges and attachment deletions, clears CSV exports,
 invalidates credentials and all sessions, and writes the startup permit last.
-When a subtask was detached after backup its destination project must exist
-in the same workspace in the archive. Otherwise keep the target isolated and
-use a newer backup that contains that project. Reissue invitations and password reset links as needed. Verify external IdP
+When a subtask was detached or moved after backup, its new parent (if any)
+and any explicit destination project must exist in the same workspace in
+the archive. Otherwise keep the target isolated and use a newer backup
+that contains those destinations. Reissue invitations and password reset links as needed. Verify external IdP
 assignments, revoke upstream sessions and rotate any credentials changed
 since backup before reopening. A permitted DB only repeats the delivery and
 SSE reset. For a missing, stale, damaged or mismatched export, inspect the
@@ -246,9 +254,11 @@ complete the offline checks before starting either service.
   encrypted backup, removal of workspace and private project membership,
   disabled user, admin demotion, new viewer restriction on an open project,
   MCP allowlist change, revoked OAuth token and delegation, disabled OAuth
-  client, deleted task and note, and a surviving detached child. PostgreSQL
-  simultaneous captures yielded distinct generations. The old
-  generation and a stale export were refused. An invalid role midway through
+  client, deleted task and note, and surviving detached and reparented
+  children. A missing parent blocked startup. PostgreSQL simultaneous
+  captures yielded distinct generations. A backup made after inserting a
+  task during an in-flight capture refused that export and preserved the
+  new task after a fresh capture. A stale export was also refused. An invalid role midway through
   reconciliation left user state unchanged and startup blocked. Retrying
   with a fresh source export removed the purged IDs, applied restrictions,
   cleared the token and sessions, returned 401 for the old cookie and

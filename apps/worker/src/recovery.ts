@@ -10,6 +10,9 @@ import {
   type KyselyBackedDatabaseClient as Client,
 } from "@prood/persistence-common";
 
+// v1 could publish a PostgreSQL generation newer than its actual snapshot.
+const EXPORT_VERSION = 2;
+
 function directory(env: NodeJS.ProcessEnv, id: string) {
   if (!/^[a-f0-9]{32}$/.test(id)) throw new Error("Invalid recovery origin");
   return resolve(env.PROOD_RECOVERY_DIR?.trim() || join(homedir(), ".prood", "recovery"), id);
@@ -23,7 +26,7 @@ export async function exportRecovery(db: Client, env: NodeJS.ProcessEnv = proces
   const state = await captureRecovery(db);
   const dir = directory(env, state.origin);
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  const data = JSON.stringify({ version: 1, capturedAt, state });
+  const data = JSON.stringify({ version: EXPORT_VERSION, capturedAt, state });
   const temp = join(dir, randomUUID() + ".tmp");
   try {
     const file = await open(temp, "wx", 0o600);
@@ -65,7 +68,7 @@ export async function reconcileRestore(db: Client, env: NodeJS.ProcessEnv) {
   if (raw[64] !== "\n" || checksum(data) !== raw.slice(0, 64)) throw new Error("Recovery export damaged");
   const record = JSON.parse(data) as { version: number; capturedAt: string; state: RecoveryState };
   if (
-    record.version !== 1 ||
+    record.version !== EXPORT_VERSION ||
     record.state.generation + ".json" !== latest ||
     !(Date.parse(record.capturedAt) <= Date.now())
   )

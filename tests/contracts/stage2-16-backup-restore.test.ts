@@ -551,6 +551,13 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     const survivor = await primarySrv.workUseCases.createTask(adminActor, secret.id,
       { title: "Detached child", parentTaskId: doomed.data.task.id, statusId: secret.statuses[0]!.id });
     if (!survivor.ok) throw new Error(survivor.code);
+    const destination = await primarySrv.workUseCases.createTask(adminActor, secret.id,
+      { title: "New parent", statusId: secret.statuses[0]!.id });
+    if (!destination.ok) throw new Error(destination.code);
+    const moved = await primarySrv.workUseCases.createTask(adminActor, secret.id,
+      { title: "Reparented child", parentTaskId: doomed.data.task.id, statusId: secret.statuses[0]!.id });
+    if (!moved.ok) throw new Error(moved.code);
+    let concurrentTaskId: string | undefined;
     const live = primaryDb.kysely;
     const time = new Date().toISOString();
     const timestamps = { created_at: time, updated_at: time };
@@ -673,13 +680,28 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
       restoredDb = createSqliteDatabase({ filePath: finalizedPath });
       cleanups.push(() => restoredDb.close());
     } else {
-      // 1. Encrypted full-table PostgreSQL snapshot export.
-      const exportRes = await exportPostgresSchemaSnapshot({
-        connectionString: pgUrl!,
-        schema: primarySchema!,
-        outputPath: archivePath,
-        encryptionKey: backupKey,
+      // Freeze the recovery read after it saw the task set. A separate connection
+      // writes a task and snapshots the backup before recovery can publish.
+      let backup: ReturnType<typeof exportPostgresSchemaSnapshot> | undefined;
+      const overlapping = live.withPlugin({
+        transformQuery: ({ node }) => node,
+        async transformResult({ result }) {
+          if (!backup && result.rows.some(row => row.id === doomed.data.task.id && "parent_task_id" in row)) {
+            const added = await primarySrv.workUseCases.createTask(adminActor, secret.id,
+              { title: "Created during capture", statusId: secret.statuses[0]!.id });
+            if (!added.ok) throw new Error(added.code);
+            concurrentTaskId = added.data.task.id;
+            backup = exportPostgresSchemaSnapshot({
+              connectionString: pgUrl!, schema: primarySchema!, outputPath: archivePath, encryptionKey: backupKey,
+            });
+            await backup;
+          }
+          return result;
+        },
       });
+      await exportRecovery({ ...primaryDb, driver, kysely: overlapping }, recoveryEnv);
+      if (!backup) throw new Error("Recovery and backup did not overlap");
+      const exportRes = await backup;
       expect(exportRes.encrypted).toBe(true);
       expect(exportRes.tableCount).toBeGreaterThanOrEqual(20);
       expect(exportRes.schemaVersion).toBeGreaterThanOrEqual(11);
@@ -790,6 +812,8 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     await live.updateTable("approval_delegations").set({ revoked_at_ms: Date.now() }).where("id", "=", "old-grant").execute();
     await live.updateTable("oauthClient").set({ disabled: driver === "postgres" ? true : 1 }).where("id", "=", oauth.id).execute();
     await live.updateTable("tasks").set({ parent_task_id: null, project_id: secret.id }).where("id", "=", survivor.data.task.id).execute();
+    await live.updateTable("tasks").set({ parent_task_id: destination.data.task.id })
+      .where("id", "=", moved.data.task.id).execute();
     await live.deleteFrom("tasks").where("id", "=", doomed.data.task.id).execute();
     await live.insertInto("project_memberships").values({ id: "restricted", project_id: devProjectId,
       user_id: demoted, role: "viewer", ...timestamps }).execute();
@@ -808,6 +832,11 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     const restored = restoredDb.kysely;
     // Fail after updating users. The whole transaction, including the permit, must roll back.
     const interrupted = await captureRecovery(primaryDb);
+    const child = interrupted.tasks.find(t => t.id === moved.data.task.id)!;
+    child.parent_task_id = "missing-parent";
+    await expect(applyRecovery(restoredDb, interrupted, time)).rejects.toThrow(/surviving parent/);
+    await expect(assertRecoveryReady(restoredDb)).rejects.toThrow(/pending/);
+    child.parent_task_id = destination.data.task.id;
     interrupted.workspaces.find(m => m.user_id === demoted)!.role = "invalid";
     await expect(applyRecovery(restoredDb, interrupted, time)).rejects.toThrow(/Unknown recovery role/);
     expect((await restored.selectFrom("users").select("disabled_at").where("id", "=", removed)
@@ -824,6 +853,13 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     });
     expect(exitCode).toBe(0);
     await assertRecoveryReady(restoredDb);
+    expect((await restored.selectFrom("tasks").select("parent_task_id")
+      .where("id", "=", moved.data.task.id).executeTakeFirstOrThrow()).parent_task_id).toBe(destination.data.task.id);
+    if (driver === "postgres") {
+      expect(concurrentTaskId).toBeDefined();
+      expect(await restored.selectFrom("tasks").select("id").where("id", "=", concurrentTaskId!)
+        .executeTakeFirst()).toEqual({ id: concurrentTaskId });
+    }
     expect((await restored.selectFrom("approval_delegations").select("revoked_at_ms")
       .where("id", "=", "old-grant").executeTakeFirstOrThrow()).revoked_at_ms).not.toBeNull();
     expect((await restored.selectFrom("oauthClient").select("disabled")

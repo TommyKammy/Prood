@@ -64,20 +64,27 @@ async function readState(db: DbExecutor, driver: Client["driver"]) {
 export type RecoveryState = Awaited<ReturnType<typeof readState>>;
 
 export async function captureRecovery(client: Client) {
+  // Commit the reservation BEFORE taking the read snapshot. Any backup
+  // whose snapshot starts during this capture (including pg_dump) now sees at
+  // least this generation, so it cannot accept this potentially older state.
+  // Failed captures may leave gaps; never reuse the generation of a peer.
+  const reserved = await client.kysely
+    .updateTable("recovery_origin")
+    .set((eb) => ({ generation: eb("generation", "+", 1) }))
+    .where("singleton", "=", 1)
+    .where((eb) => eb.exists(eb.selectFrom("recovery_permit").select("singleton").where("singleton", "=", 1)))
+    .returning(["origin", "generation"])
+    .executeTakeFirst();
+  if (!reserved) throw new Error("Cannot export from a pending restore");
   return client.kysely.transaction().execute(async (db) => {
     if (client.driver === "postgres") {
-      await sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`.execute(db);
-      // Serialize exporters before the first snapshot read. Otherwise simultaneous
-      // worker starts can fail with 40001 while incrementing the same generation.
-      await sql`LOCK TABLE recovery_origin IN SHARE ROW EXCLUSIVE MODE`.execute(db);
+      await sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`.execute(db);
     }
     if (await recoveryPending(db)) throw new Error("Cannot export from a pending restore");
-    await db
-      .updateTable("recovery_origin")
-      .set((eb) => ({ generation: eb("generation", "+", 1) }))
-      .where("singleton", "=", 1)
-      .executeTakeFirstOrThrow();
-    return readState(db, client.driver);
+    const state = await readState(db, client.driver);
+    if (state.origin !== reserved.origin || state.generation < reserved.generation)
+      throw new Error("Recovery origin changed during capture");
+    return { ...state, generation: reserved.generation };
   });
 }
 
@@ -222,25 +229,36 @@ async function reapplyDeletion(db: DbExecutor, driver: Client["driver"], state: 
     .select(["id", "workspace_id", "deleted_at", "parent_task_id", "project_id"])
     .execute()) {
     const current = tasks.get(t.id);
-    // A project move can detach independently assigned children before a
-    // parent is purged. Remove this obsolete edge before collecting purge links.
-    if (current && !current.parent_task_id && t.parent_task_id) {
-      // Inherited children have no project_id in the archive. Never expose
-      // one as an unscoped root or attach it across workspace boundaries.
-      const project =
-        current.project_id &&
-        (await db
-          .selectFrom("projects")
+    // Restore surviving edges before prepareContentPurge checks that every
+    // descendant of a removed parent is included in the purge set.
+    if (current && current.parent_task_id !== t.parent_task_id) {
+      if (current.parent_task_id !== null) {
+        const parent = await db
+          .selectFrom("tasks")
           .select("id")
-          .where("id", "=", current.project_id)
+          .where("id", "=", current.parent_task_id)
           .where("workspace_id", "=", t.workspace_id)
-          .executeTakeFirst());
-      if (!project) throw new Error("Detached task requires its destination project in the backup");
+          .executeTakeFirst();
+        if (!parent || parent.id === t.id || !tasks.has(parent.id))
+          throw new Error("Reparented task requires its surviving parent in the backup workspace");
+      }
+      // Subtasks may inherit their project, but a detached root must have one.
+      if (current.project_id !== null || current.parent_task_id === null) {
+        const project =
+          current.project_id &&
+          (await db
+            .selectFrom("projects")
+            .select("id")
+            .where("id", "=", current.project_id)
+            .where("workspace_id", "=", t.workspace_id)
+            .executeTakeFirst());
+        if (!project) throw new Error("Moved task requires its destination project in the backup workspace");
+      }
       await db
         .updateTable("tasks")
         .set({
-          parent_task_id: null,
-          project_id: project.id,
+          parent_task_id: current.parent_task_id,
+          project_id: current.project_id,
           updated_at: now,
           version: sql<number>`version + 1`,
         })
