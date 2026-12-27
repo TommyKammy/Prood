@@ -294,17 +294,12 @@ export async function applyTaskCustomFieldsInTx(
   const nonEmptyFields = new Set<CustomFieldId>();
 
   for (const [rawKey, rawValue] of entries) {
-    if (!isValidEntityId("cfd", rawKey)) {
-      return {
-        ok: false,
-        failure: fail(400, "VALIDATION_ERROR", "error.validation"),
-      };
-    }
-    const def = defById.get(rawKey as CustomFieldId);
+    const def = isValidEntityId("cfd", rawKey) ? defById.get(rawKey as CustomFieldId) : undefined;
     if (!def) {
+      // Return only the supplied key, without revealing where else it may exist.
       return {
         ok: false,
-        failure: fail(400, "VALIDATION_ERROR", "error.validation"),
+        failure: fail(400, "VALIDATION_ERROR", "error.validation", { details: { fields: [rawKey] } }),
       };
     }
     // Retired choices already stored on this task may be retained when a

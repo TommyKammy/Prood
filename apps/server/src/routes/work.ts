@@ -41,6 +41,7 @@ import type {
 import {
   CSV_IMPORT_MAX_BYTES,
   isValidEntityId,
+  workLogInputFields,
   type ProjectId,
   type RawTaskFilterInput,
   type StatusId,
@@ -49,6 +50,7 @@ import {
 import {
   errorBody,
   checkInputFields,
+  UnknownInputFields,
   parseJsonBody,
   parseOptionalJsonBody,
   parseWorkspaceQueryParam,
@@ -60,6 +62,12 @@ import {
 } from "../middleware.js";
 
 const TASK_LIST_GZIP_MIN_BYTES = 4096;
+
+function checkCustomFieldIds(values: unknown): void {
+  if (!values || typeof values !== "object" || Array.isArray(values)) return;
+  const invalid = Object.keys(values).filter(key => !isValidEntityId("cfd", key));
+  if (invalid.length) throw new UnknownInputFields(invalid);
+}
 
 export interface WorkRouteDeps {
   workUseCases: ReturnType<typeof createWorkUseCases> | null;
@@ -193,6 +201,7 @@ export function registerWorkRoutes(
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
+      checkCustomFieldIds(body.customFields);
       if (!readSubmissionKey(body, c.req.header("idempotency-key"))) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -269,6 +278,12 @@ export function registerWorkRoutes(
       }
       if (body.scheduleShift && typeof body.scheduleShift === "object") {
         checkInputFields(Object.keys(body.scheduleShift), ["days", "dueOn", "expectedVersions"]);
+        const versions = body.scheduleShift.expectedVersions;
+        if (versions && typeof versions === "object" && Array.isArray(body.taskIds)) {
+          const targets = new Set<string>(body.taskIds);
+          const extra = Object.keys(versions).filter(id => !targets.has(id));
+          if (extra.length) throw new UnknownInputFields(extra);
+        }
       }
       if (!readSubmissionKey(body, c.req.header("idempotency-key"))) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
@@ -346,6 +361,11 @@ export function registerWorkRoutes(
       ]);
     if (!body) {
       return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+    }
+    checkCustomFieldIds(body.customFields);
+    const entry = body.workLog;
+    if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+      checkInputFields(Object.keys(entry), workLogInputFields(entry.action));
     }
     const actorResult = await resolveActorOrRespond(c, c.get("session"));
     if (!actorResult.ok) {
@@ -2241,6 +2261,7 @@ export function registerWorkRoutes(
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
+      checkCustomFieldIds(body.values);
       const actorResult = await resolveActorOrRespond(c, c.get("session"));
       if (!actorResult.ok) return actorResult.response;
       const result = await workUseCases!.setTaskCustomFieldValues({

@@ -77,6 +77,7 @@ async function authedFetch(
 async function workflowState(app: ProodU01App) {
   const db = app.db.kysely;
   return {
+    taskIds: await db.selectFrom("tasks").select("id").orderBy("id").execute(),
     task: await db.selectFrom("tasks").select(["due_on", "version", "subject_content_version"])
       .where("id", "=", app.taskRef).executeTakeFirstOrThrow(),
     operations: await db.selectFrom("approval_operations").select(["id", "state"]).orderBy("id").execute(),
@@ -223,6 +224,38 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
     const requestId = await createApprovalForOp(app, operationId);
 
     const pending = await workflowState(app);
+    const taskUrl = `/api/v1/tasks/${app.taskRef}`;
+    const version = pending.task.version;
+    const projectId = new URL(app.urls.task, app.baseUrl).searchParams.get("project");
+    expect(projectId).toBeTruthy();
+    const unknownFieldId = "cfd_01j00000000000000000000000";
+    const projectTasks = `/api/v1/projects/${projectId}/tasks`;
+    for (const [method, url, body, field] of [
+      ["POST", projectTasks, { title: "not created", customFields: { typo: "private-value" } }, "typo"],
+      ["POST", projectTasks, { title: "not created",
+        customFields: { [unknownFieldId]: "private-value" } }, unknownFieldId],
+      ["PATCH", taskUrl, { expectedVersion: version, dueOn: "2027-03-02",
+        customFields: { [unknownFieldId]: "private-value" } }, unknownFieldId],
+      ["POST", projectTasks + "/bulk", { action: "shiftSchedule", taskIds: [app.taskRef],
+        scheduleShift: { days: 1, expectedVersions: { [app.taskRef]: version, typo: "private-value" } } }, "typo"],
+      ["PATCH", taskUrl, { expectedVersion: version, workLog: {
+        id: "test-work-log", date: "2027-03-01", hours: 1, typo: "private-value",
+      } }, "typo"],
+      ["PATCH", taskUrl, { expectedVersion: version, workLog: {
+        action: "cancel", id: "test-work-log", reason: "private-value", hours: 1,
+      } }, "hours"],
+      ["PATCH", taskUrl, { expectedVersion: version, dueOn: "2027-03-02",
+        customFields: { typo: "private-value" } }, "typo"],
+      ["PUT", taskUrl + "/custom-fields", { expectedTaskVersion: version,
+        values: { typo: "private-value" } }, "typo"],
+    ] as const) {
+      const response = await authedFetch(app, app.scene.requester, method === "POST" ? url : url + wsQuery, { method, body });
+      expect(response.status).toBe(400);
+      const payload = await response.json();
+      expect(payload).toMatchObject({ error: { details: { fields: [field] } } });
+      expect(JSON.stringify(payload)).not.toContain("private-value");
+      expect(await workflowState(app)).toEqual(pending);
+    }
     // Reject the whole request before applying any valid subset.
     for (const [method, path, user, body] of [
       ["PATCH", `/api/v1/tasks/${app.taskRef}${wsQuery}`, app.scene.requester,

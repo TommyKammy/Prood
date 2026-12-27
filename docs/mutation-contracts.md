@@ -88,3 +88,40 @@ Web の通常の JSON POST では次の操作で既存のキーを優先し、�
 今回、プロジェクトのアーカイブ・復元・削除、タスク／プロジェクトテンプレートの編集・削除、添付の削除・復元、既存の GitHub Webhook 設定の変更で版指定を必須化した。権限確認後、版の不足は400、古い版は409。プロジェクト削除ではクエリ、復元ではJSON本文に expectedVersion を渡す。タスク詳細からの削除も表示時の版を送るが、タスク削除APIの旧クライアントによる省略は引き続き可能。
 
 登録を変更するときは scripts/mutation-policies.json でメソッドとパス、または MCP とツール名を分類し、node scripts/mutation-inventory.mjs で再生成する。未分類・重複・登録にない分類は検査で失敗する。別名のルーターや新しい登録方式を導入するときは抽出処理も更新する。台帳は HTTP と MCP を対象とし、ワーカー内部の全処理や各入口の両DBでの試験完了を示すものではない。
+
+## 33-C12 入力検証
+
+タスク作成・更新の `customFields` とカスタムフィールド一括設定の `values` はフィールドIDをキーにする。形式はHTTP入口で、対象プロジェクトで有効な定義かどうかはトランザクション内で照合する。形式が正しくても対象外のIDは拒否し、他プロジェクトでの存在や値を返さない。日程一括変更の `scheduleShift.expectedVersions` には対象外のタスクIDを指定できない。必要な版の不足・不正は業務側でも検査する。
+
+工数の登録・訂正・取消で許可する項目は [workLogInputFields](../packages/domain/src/work-log.ts) をHTTPと業務処理で共有する。余分な項目があれば要求全体を400で拒否し、`error.details.fields` に問題のキーだけを返す。取消時には日付・時間を送らない。
+
+## 33-C13 拒否監査
+
+- 承認適用の拒否は直接呼出しが `operation.execute.denied`、ホストコマンドが `approval.operation.execute.denied`。対象は操作IDとし、解決済みのタスクIDも記録する。複数件の変更を適用する際に書込権限で拒否された場合は、拒否されたタスクと対象一覧を区別する。
+- 同じホストコマンドの保存済み拒否を再生した場合は新たな実行として数えない。再評価した別の要求にはこの規則を適用しない。
+- 管理権限のないメンバーによる他人の工数の訂正・取消は404を維持し、`task.update.denied` にタスクと項目名 `workLog` を残す。作業時間・日付・理由・工数記録IDは含めない。存在しない工数記録は同じ404で、権限拒否としては記録しない。
+
+## 33-C14 受入判定
+
+C9以降の追加範囲について、次の表の「確認済み」は記載した経路に限る。Issue全体の完了条件は右列で管理する。
+
+| Issue | 確認済みの挙動と試験 | 残る確認 |
+|---|---|---|
+| [#145](https://github.com/TommyKammy/Prood/issues/145) | [HTTP契約](../tests/contracts/i1a-u01-due-change-http.test.ts) で不正な入れ子・動的キー8例を拒否。応答に入力値がなく、タスク一覧・対象の版と期限・申請・通知・成功イベントが不変 | 他の業務APIの入れ子、権限別の混在入力、画面・CLIの全経路 |
+| [#142](https://github.com/TommyKammy/Prood/issues/142) | [AccessKit契約](../tests/contracts/stage5b-37-accesskit.test.ts) で単件・複数件の拒否を同じコマンドで再送しても監査は各1件。直接実行も主体・対象・理由と版の不変性を確認。[工数契約](../tests/contracts/stage5b-39-portfolios-capacity.test.ts) で拒否と不存在を区別 | 承認・申請の全経路での拒否理由別、対象解決前の監査照合 |
+| [#143](https://github.com/TommyKammy/Prood/issues/143) | [プロジェクト契約](../tests/contracts/stage5a-34-project-lifecycle.test.ts) で版不足・競合・成功。[変更申請契約](../tests/contracts/i1b-change-set-u02.test.ts) で承認後の対象変更時に一部だけ適用されないことを確認 | 台帳全入口の両DBでの個別検証と旧クライアント移行 |
+| [#197](https://github.com/TommyKammy/Prood/issues/197) | [HTTP送信テスト](../tests/unit/http-submission.test.ts) で応答不明時のキー維持と成功後の再発行。HTTP契約で期限変更の同時送信を確認 | キーを送らない旧クライアントの移行と各操作の応答喪失試験 |
+| [#199](https://github.com/TommyKammy/Prood/issues/199) | 公開操作の応答とDBの状態・監査を合わせて検査 | 改変版に対する検出率は未評価 |
+
+### 再確認手順
+
+リポジトリ直下で型検査とビルドを済ませ、単体テストで入力項目・更新入口・監査台帳を検査する。DB契約は独立した試験用DBを使用し、PostgreSQLでは試験用の DATABASE_URL を設定する。スキップは成功件数に含めない。
+
+```sh
+pnpm typecheck && pnpm build && pnpm check:boundaries && pnpm test:unit
+for db in sqlite postgres; do
+  PROOD_TEST_DB="$db" pnpm exec vitest run --project db-contracts \
+    i1a-u01 i1b-change-set stage5b-37 stage5b-38 stage5b-39 stage45-29b stage5a-34 mcp-read-idempotent-create work-items-outbox \
+    --maxWorkers=2 --minWorkers=1 || exit 1
+done
+```

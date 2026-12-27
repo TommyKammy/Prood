@@ -15,7 +15,7 @@ const versions = new Set([
 const fields = new Set([
   "apiKey", "baseUrl", "model", "enabled", "triageMergedIntoTaskId", "title", "description", "body", "name", "email", "statusId", "sectionId", "parentTaskId",
   "startOn", "dueOn", "assigneeId", "priority", "progress", "taskKind", "completedAt",
-  "isCompleted", "completed", "customFields", "estimateMinutes", "sortOrder", "projectId",
+  "isCompleted", "completed", "customFields", "workLog", "estimateMinutes", "sortOrder", "projectId",
 ]);
 const reasons = new Set([
   "BREAK_GLASS_INVALID_CREDENTIALS", "BREAK_GLASS_IDENTITY_MISMATCH",

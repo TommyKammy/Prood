@@ -40,6 +40,7 @@ export * from "./telemetry.js";
 export * from "./templates.js";
 export * from "./timezone.js";
 export * from "./ui-preferences.js";
+export * from "./work-log.js";
 export * from "./workflow-approval.js";
 
 export type ProjectKind = "general" | "development";

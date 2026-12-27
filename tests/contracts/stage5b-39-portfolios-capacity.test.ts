@@ -918,6 +918,24 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     const cancel = {id:entry.id,action:"cancel",reason:"Duplicate"};
     const detail = (jar:CookieJar) => reqJson<TaskResponse>(h.app,jar,url+"?workLogs=true");
     expect((await detail(viewer.jar)).data.workLogDetails).toBeUndefined();
+    const peer = await bootstrapAndSignUp(h, "peer@example.com", "Peer");
+    await addWorkspaceMember(h, ws.id, peer.userId, "member");
+    for (const change of [correction, cancel, { ...cancel, id: "entry_missing_123" }]) {
+      expect((await put(change, saved.version, peer.jar)).status).toBe(404);
+    }
+    const denied = await h.db.kysely.selectFrom("outbox_events")
+      .select(["event_type", "reason_code", "payload_json", "outcome"])
+      .where("actor_user_id", "=", peer.userId).where("target_id", "=", task.id)
+      .where("action", "=", "task.update").execute();
+    expect(denied).toHaveLength(2);
+    for (const row of denied) {
+      expect(row).toMatchObject({ event_type: "task.update.denied", reason_code: "FORBIDDEN", outcome: "denied" });
+      expect(JSON.parse(row.payload_json)).toMatchObject({ taskId: task.id, changedFields: ["workLog"] });
+      for (const value of [entry.id, correction.reason, cancel.reason, correction.date]) {
+        expect(row.payload_json).not.toContain(value);
+      }
+    }
+    expect((await detail(member.jar)).data.task).toMatchObject({ version: saved.version, loggedHours: 1.25 });
     expect((await put({...correction,reason:" "},saved.version)).status).toBe(400);
     expect((await put({...correction,person:admin.userId},saved.version)).status).toBe(400);
     expect((await put({...correction,date:"2199-01-01"},saved.version)).status).toBe(400);

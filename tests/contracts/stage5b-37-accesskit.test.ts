@@ -3158,6 +3158,21 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
     );
     expect(dueReq.status).toBe(201);
 
+    const changeTargets = await Promise.all(["First", "Second"].map(async title => {
+      const task = await httpJson<TaskResponse>(h.app, member.jar, "POST",
+        `/api/v1/projects/${prjAId}/tasks`, { title });
+      expect(task.status).toBe(201);
+      return task.data.task.id;
+    }));
+    await approvalUseCases.upsertPolicy({
+      workspaceId: wsId, policyId: "agent-change.project-lead", revision: 1,
+      mode: "single", approvalMs: 86_400_000, approvers: [admin.userId],
+    });
+    const changeSet = await approvalUseCases.openChangeSetOperation({
+      workspaceId: wsId, requesterUserId: member.userId, agentId: "agent-client-1",
+      changes: changeTargets.map(taskRef => ({ taskRef, dueOn: "2027-04-02" })),
+    });
+
     // Deny task:write while keeping task:read allowed
     activeDenies = [
       {
@@ -3182,18 +3197,45 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       ).status,
     ).toBe(403);
 
-    const hostApplyRes = await approvalUseCases
-      .createHostCommandPort(wsId)
-      .execute(
-        {
-          type: "apply",
-          commandId: "cmd_c8_host_apply",
-          operationId: dueReq.data.request.operationId,
-          input: {},
-        },
+    const operationId = dueReq.data.request.operationId;
+    const taskState = () => h.db.kysely.selectFrom("tasks")
+      .select(["id", "version", "due_on", "subject_content_version"])
+      .where("id", "in", [aTaskId, ...changeTargets]).orderBy("id").execute();
+    const before = await taskState();
+    const checkDenied = async (action: string, target = operationId, ids?: string[]) => {
+      const rows = await h.db.kysely.selectFrom("outbox_events")
+        .select(["actor_user_id", "reason_code", "event_type", "payload_json", "outcome"])
+        .where("workspace_id", "=", wsId).where("target_id", "=", target)
+        .where("action", "=", action).execute();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        actor_user_id: member.userId, reason_code: "FORBIDDEN", outcome: "denied",
+        event_type: action + ".denied",
+      });
+      expect(JSON.parse(rows[0]!.payload_json)).toEqual({
+        schemaVersion: 1, actorUserId: member.userId, workspaceId: wsId,
+        operationId: target, taskId: ids?.[0] ?? aTaskId, ...(ids ? { taskIds: ids } : {}),
+      });
+      expect(await taskState()).toEqual(before);
+    };
+    const apply = () => approvalUseCases.createHostCommandPort(wsId).execute(
+      { type: "apply", commandId: "cmd_c8_host_apply", operationId, input: {} },
+      new AbortController().signal,
+    );
+    expect(await apply()).toEqual({ status: "refused", reason: "forbidden" });
+    await checkDenied("approval.operation.execute");
+    // A persisted refusal is replayed, not a second execution attempt.
+    expect(await apply()).toEqual({ status: "refused", reason: "forbidden" });
+    await checkDenied("approval.operation.execute");
+
+    for (let i = 0; i < 2; i++) {
+      const result = await approvalUseCases.createHostCommandPort(wsId).execute(
+        { type: "apply", commandId: "cmd_c8_changes", operationId: changeSet.id, input: {} },
         new AbortController().signal,
       );
-    expect(hostApplyRes).toEqual({ status: "refused", reason: "forbidden" });
+      expect(result).toEqual({ status: "refused", reason: "forbidden" });
+      await checkDenied("approval.operation.execute", changeSet.id, [...changeTargets].sort());
+    }
 
     const execOpRes = await approvalUseCases.executeOperation({
       tenantId: wsId,
@@ -3203,6 +3245,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       expectedRecordVersion: aTaskRes.data.task.version,
     });
     expect(execOpRes).toEqual({ status: "rejected", reason: "forbidden" });
+    await checkDenied("operation.execute");
   });
 
   it("enforces task:delete on bulk delete, read authz on favorites/recents, dest task:write rollback on clone, and anchor authz on dependencies (Codex P1)", async () => {
