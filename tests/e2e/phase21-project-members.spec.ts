@@ -207,7 +207,7 @@ test("Phase 21: header avatars, tooltip, popover, lead, sharing dialog, and revo
       const privRes = await api(server.baseURL, `/api/v1/projects/${project.id}`, {
         method: "PATCH",
         jar: adminJar,
-        json: { visibility: "private" },
+        json: { visibility: "private", expectedVersion: project.version },
       });
       expect(privRes.status).toBe(200);
       const remRes = await api(server.baseURL, `/api/v1/projects/${project.id}/members/${m1Id}`, {
