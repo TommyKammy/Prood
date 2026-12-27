@@ -7,6 +7,7 @@ import {
   inviteUser,
   MEMBER_EMAIL,
   USER_PASSWORD,
+  VALID_PNG_BASE64,
   startE2EServer,
   type E2EServer,
 } from "./helpers.js";
@@ -16,10 +17,6 @@ import type {
   ProjectResponse,
   TaskResponse,
 } from "@prood/contracts";
-
-// Valid 1x1 red PNG
-const VALID_PNG_BASE64 =
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP4z8AAAAMBAQAY3Y2wAAAAAElFTkSuQmCC";
 
 let server: E2EServer | null = null;
 
