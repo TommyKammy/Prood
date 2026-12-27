@@ -396,7 +396,13 @@ describe("Stage 4 Hardening Part 1 (unit)", () => {
           approvalExpiryRuns: 0,
           approvalExpiredCount: 0,
         },
-        retention: { enabled: false, runCount: 0, lastRunAt: null, lastResult: null },
+        retention: {
+          enabled: true, runCount: 0, lastRunAt: null, lastResult: null,
+          progress: {
+            lastSuccess: "2026-01-01T00:00:00.000Z", lastPreview: "2026-01-01T00:00:00.000Z",
+            counts: JSON.parse(JSON.stringify({ projects: 2, tasks: secret, [secret]: 1 })),
+          },
+        },
         lastError,
       }),
     } as unknown as ProodWorker;
@@ -422,6 +428,7 @@ describe("Stage 4 Hardening Part 1 (unit)", () => {
     expect(metricsRes.status).toBe(200);
     const metrics = await metricsRes.json();
     expect(JSON.stringify(metrics)).not.toContain(secret);
+    expect(metrics).toMatchObject({ retention: { progress: { counts: { projects: 2 } } } });
     expect(metrics).toMatchObject({
       lastError: { phase: "email", code: "worker_error" },
       telemetry: { exportErrors: 2, lastExportError: "export_failed" },

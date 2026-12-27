@@ -40,6 +40,30 @@ function publicError(error: ProodWorkerMetrics["lastError"]) {
   return error ? { phase: error.phase, code: "worker_error" } : null;
 }
 
+// The stored preview is JSON, so its TypeScript type alone does not
+// guarantee that only known numeric aggregates reach the HTTP response.
+const previewFields = new Set([
+  "projects", "tasks", "notes", "portfolios", "trashTasks", "trashNotes",
+  "inbox", "recent", "cursors", "responses", "disabledUsers",
+  "unknownDay", "unknownWeek", "overdueTransient",
+]);
+
+function publicRetention(retention: ProodWorkerMetrics["retention"]) {
+  const progress = retention.progress;
+  if (!progress) return retention;
+  return {
+    ...retention,
+    progress: {
+      lastSuccess: progress.lastSuccess,
+      lastPreview: progress.lastPreview,
+      counts: Object.fromEntries(
+        Object.entries(progress.counts ?? {}).filter(([key, value]) =>
+          previewFields.has(key) && Number.isSafeInteger(value) && value >= 0),
+      ),
+    },
+  };
+}
+
 function publicMetrics(metrics: ProodWorkerMetrics) {
   const t = metrics.telemetry;
   return {
@@ -52,7 +76,7 @@ function publicMetrics(metrics: ProodWorkerMetrics) {
     email: metrics.email,
     ai: metrics.ai,
     counters: metrics.counters,
-    retention: metrics.retention,
+    retention: publicRetention(metrics.retention),
     recoveryExport: metrics.recoveryExport,
     lastError: publicError(metrics.lastError),
     telemetry: t && {
