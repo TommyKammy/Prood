@@ -207,7 +207,7 @@ describe("MCP Common Tool Registry metadata completeness (5C-01)", () => {
     }
   });
 
-  it("wires optional knowledge (7) and attachment (1) capabilities cleanly onto the 68 core tools", () => {
+  it("wires optional knowledge (7) and attachment (1) capabilities cleanly onto the 68 core tools", async () => {
     const baseDeps = createTestDeps({ value: Date.now() });
     const coreOnly = createProodMcpToolRegistry(baseDeps);
     expect(coreOnly.tools).toHaveLength(68);
@@ -230,6 +230,10 @@ describe("MCP Common Tool Registry metadata completeness (5C-01)", () => {
       attachmentUseCases: {} as unknown as AttachmentMcpPort,
     });
     expect(full.tools).toHaveLength(76);
+    for (const tool of full.tools) {
+      // Missing policy must fail closed, including optional and future tools.
+      await expect(tool.execute({}, undefined)).rejects.toMatchObject({ messageKey: "error.mcpStopped" });
+    }
     const decide = full.tools.find(tool => tool.meta.name === "decide_task_approval")!;
     const valid = { taskRef: "task", approvalId: "approval", decision: "approved", expectedVersion: 1 };
     expect(decide.parameters.safeParse(valid).success).toBe(true);
@@ -493,7 +497,8 @@ describe("MCP HTTP/session guard [@prood/integration-mcp-sdk] (5C-01b)", () => {
       const uow = {
         run: async (fn: (repos: unknown) => Promise<unknown>) =>
           fn({
-            users: {
+            instanceSettings: { mcpEnabled: async () => true },
+          users: {
               findByAuthIdentity: async () => ({
                 id: "usr_01jf8x9z2k3m4n5p6q7r8s9t0v",
                 email: "large@example.com",
@@ -557,7 +562,8 @@ describe("MCP HTTP/session guard [@prood/integration-mcp-sdk] (5C-01b)", () => {
       const uow = {
         run: async (fn: (repos: unknown) => Promise<unknown>) =>
           fn({
-            users: {
+            instanceSettings: { mcpEnabled: async () => true },
+          users: {
               findByAuthIdentity: async () => ({
                 id: "usr_01jf8x9z2k3m4n5p6q7r8s9t0v",
                 email: "note-writer@example.com",

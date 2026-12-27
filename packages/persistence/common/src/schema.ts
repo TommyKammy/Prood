@@ -459,6 +459,8 @@ export interface RealtimeRetentionStateTable {
 }
 
 export interface InstanceSettingsTable {
+  mcp_enabled: import("kysely").Generated<number>;
+  mcp_clients: import("kysely").Generated<string>;
   id: number;
   signup_mode: string;
   allowed_domains_json: string;

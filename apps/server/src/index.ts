@@ -64,6 +64,7 @@ import {
   resolveAttachmentLimitsFromEnv,
 } from "@prood/integration-storage";
 import {
+  OUTBOX_SCHEMA_VERSION,
   isValidEntityId,
   isValidSignupMode,
   normalizeSignupDomain,
@@ -295,6 +296,41 @@ export async function runAdminCli(
   const writeLine = deps.writeLine ?? ((line: string) => console.log(line));
   const afterAdmin = argv[0] === "admin" ? argv.slice(1) : argv;
   const commandArgs = afterAdmin[0] === "--" ? afterAdmin.slice(1) : afterAdmin;
+
+  if (commandArgs[0] === "mcp-control") {
+    const [, operation, flag, actor] = commandArgs;
+    if (commandArgs.length !== 4 || flag !== "--actor-id" || !actor || !isValidEntityId("usr", actor)
+        || (operation !== "stop" && operation !== "resume")) {
+      writeLine(JSON.stringify({ error: "Usage: admin mcp-control stop|resume --actor-id <usr_id>" }));
+      return 1;
+    }
+    let db: KyselyBackedDatabaseClient | undefined;
+    try {
+      db = deps.db ?? selectDatabaseClient(env);
+      const ids = createSystemIdGenerator();
+      const enabled = operation === "resume";
+      await db.uow.run(async repos => {
+        await repos.instanceSettings.lockForUpdate?.();
+        const user = await repos.users.findById(actor);
+        if (!user?.isInstanceAdmin || user.disabledAt != null) throw new Error("Forbidden");
+        await repos.instanceSettings.setMcpEnabled(enabled);
+        await repos.outbox.append({
+          id: ids.next("out"), eventId: ids.next("evt"), schemaVersion: OUTBOX_SCHEMA_VERSION,
+          workspaceId: null, projectId: null, actorType: "user", actorUserId: user.id,
+          eventType: "mcp.control.changed", action: "mcp." + operation, channel: "system",
+          outcome: "succeeded", targetType: "instance", targetId: null, reasonCode: null,
+          payload: { enabled }, occurredAt: new Date().toISOString(),
+        });
+      });
+      writeLine(JSON.stringify({ enabled }));
+      return 0;
+    } catch {
+      writeLine(JSON.stringify({ error: "Cannot change MCP policy. Check administrator, database and audit." }));
+      return 1;
+    } finally {
+      if (!deps.db) await db?.close();
+    }
+  }
 
   // Repair runs on v66 before startup. Never apply migrations via this command.
   if (commandArgs[0] === "completion-backfill") {

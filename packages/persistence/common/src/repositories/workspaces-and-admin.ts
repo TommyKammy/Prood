@@ -188,7 +188,7 @@ function parseAllowedDomains(raw: string): string[] {
 }
 
 function toInstanceSettingsRecord(
-  row: InstanceSettingsTable,
+  row: import("kysely").Selectable<InstanceSettingsTable>,
 ): InstanceSettingsRecord {
   return {
     signupMode: row.signup_mode as SignupMode,
@@ -1187,6 +1187,17 @@ export function createWorkspacesAndAdminRepositories(ctx: KyselyRepoContext) {
         mapError,
         assertActive,
       );
+    },
+
+    async mcpEnabled() {
+      const row = await runQuery(() => executor.selectFrom("instance_settings")
+        .select("mcp_enabled").where("id", "=", 1).executeTakeFirstOrThrow(), mapError, assertActive);
+      return row.mcp_enabled === 1;
+    },
+    async setMcpEnabled(enabled) {
+      await runQuery(() => executor.updateTable("instance_settings")
+        .set({ mcp_enabled: enabled ? 1 : 0 }).where("id", "=", 1)
+        .returning("id").executeTakeFirstOrThrow(), mapError, assertActive);
     },
 
     async get(): Promise<InstanceSettingsRecord> {

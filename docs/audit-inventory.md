@@ -57,6 +57,7 @@ scripts/audit-inventory.mjs で生成。eventType を持つオブジェクトを
 | `maintenance.completionBackfill.succeeded` | [completion-preflight.ts](../packages/persistence/common/src/completion-preflight.ts) |
 | `maintenance.statusFieldRole.denied` | [status-role.ts](../packages/persistence/common/src/status-role.ts) |
 | `maintenance.statusFieldRole.succeeded` | [status-role.ts](../packages/persistence/common/src/status-role.ts) |
+| `mcp.control.changed` | [index.ts](../apps/server/src/index.ts) |
 | `note.create.denied` | [use-cases.ts](../packages/features/knowledge/server/use-cases.ts) |
 | `note.created` | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) [use-cases.ts](../packages/features/knowledge/server/use-cases.ts) |
 | `note.delete.denied` | [use-cases.ts](../packages/features/knowledge/server/use-cases.ts) |

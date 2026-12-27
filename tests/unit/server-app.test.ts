@@ -445,6 +445,8 @@ describe("@prood/server Web-Standard app", () => {
             rotateEpoch: async () => {},
           },
           instanceSettings: {
+            mcpEnabled: async () => false,
+            setMcpEnabled: async () => {},
             get: async () => ({
               signupMode: "invite_only",
               allowedDomains: [],

@@ -507,6 +507,7 @@ describe("@prood/integration-mcp-sdk bounded session retention", () => {
     const uow = {
       run: async (fn: (repos: unknown) => Promise<unknown>) =>
         fn({
+          instanceSettings: { mcpEnabled: async () => true },
           users: {
             findByAuthIdentity: async () => null,
             findByEmail: async () => ({
@@ -646,6 +647,7 @@ describe("@prood/integration-mcp-sdk bounded session retention", () => {
         enteredInFlight();
         await inFlightGate;
         return fn({
+          instanceSettings: { mcpEnabled: async () => true },
           users: {
             findByAuthIdentity: async () => ({
               id: "usr_1",

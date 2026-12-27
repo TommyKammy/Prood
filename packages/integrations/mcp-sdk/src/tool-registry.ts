@@ -806,6 +806,9 @@ export function createProodMcpToolRegistry(
         ? def.parameters.strict() as z.ZodType<TArgs>
         : def.parameters,
       execute: async (args, sessionAuth) => {
+        const read = deps.uow.runReadOnly?.bind(deps.uow) ?? deps.uow.run.bind(deps.uow);
+        const enabled = await read(repos => repos.instanceSettings.mcpEnabled()).catch(() => false);
+        if (enabled !== true) throwMcpToolError(403, "FORBIDDEN", "error.mcpStopped");
         if (meta.riskLevel === "destructive" && deps.auditBackpressure) {
           const blocked =
             await deps.auditBackpressure.assertAllowed<never>(

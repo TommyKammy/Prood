@@ -1,3 +1,4 @@
+import { runAdminCli } from "@prood/server";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server as HttpServer } from "node:http";
@@ -386,8 +387,8 @@ describe(`MCP OAuth 2.1 interoperability with Better Auth & FastMCP (${targetDb}
 
     const v4 = await db.migrate();
     expect(v4).toEqual({
-      appliedVersions: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69],
-      currentVersion: 69,
+      appliedVersions: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70],
+      currentVersion: 70,
     });
 
     const loaded = await db.uow.run(async (repos) => ({
@@ -488,6 +489,22 @@ describe(`MCP OAuth 2.1 interoperability with Better Auth & FastMCP (${targetDb}
     try {
       const toolsResult = await client.listTools();
       expect(toolsResult.tools.map((t) => t.name)).toContain("whoami");
+
+      const control = (op: string) => runAdminCli(["admin", "mcp-control", op, "--actor-id", me.user.id],
+        { db, writeLine: () => {} });
+      await db.kysely.updateTable("users").set({ is_instance_admin: 0 }).where("id", "=", me.user.id).execute();
+      expect(await control("stop")).toBe(1);
+      await db.kysely.updateTable("users").set({ is_instance_admin: 1 }).where("id", "=", me.user.id).execute();
+      expect(await control("stop")).toBe(0);
+      const stopped = await client.callTool({ name: "whoami", arguments: {} });
+      expect(stopped.isError).toBe(true);
+      expect(JSON.stringify(stopped)).toContain("error.mcpStopped");
+      expect(server.getWhoamiExecutedCount()).toBe(0);
+      expect(await control("resume")).toBe(0);
+      const changes = await db.kysely.selectFrom("outbox_events").select(["actor_user_id", "action", "occurred_at"])
+        .where("event_type", "=", "mcp.control.changed").execute();
+      expect(changes.map(row => row.action).sort()).toEqual(["mcp.resume", "mcp.stop"]);
+      expect(changes.every(row => row.actor_user_id === me.user.id && Date.parse(row.occurred_at))).toBe(true);
 
       const callResult = await client.callTool({
         name: "whoami",

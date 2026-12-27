@@ -1130,7 +1130,7 @@ describe(`Stage 5C PR 42b — Official MCP SDK Production Contracts & OTel Telem
     expect(s5b.spans.find((s) => s.name === "mcp.tool.get_my_profile")!.status.code).toBe(2);
 
     activeCid = "cid-s5c";
-    failOnUowRunCountdown = 2;
+    failOnUowRunCountdown = 3; // policy, identity, use case
     const s5cRes = await adminClient.callTool({
       name: "get_my_profile",
       arguments: { workspaceId: wsId },
@@ -1230,7 +1230,7 @@ describe(`Stage 5C PR 42b — Official MCP SDK Production Contracts & OTel Telem
 
     // S9 (Hardening-5Ca): non-get_my_profile unexpected error emits redacted OTel error span
     activeCid = "cid-s9-unexpected";
-    failOnUowRunCountdown = 2;
+    failOnUowRunCountdown = 3; // policy, identity, use case
     const s9Res = await adminClient.callTool({
       name: "list_projects",
       arguments: { workspaceId: wsId },

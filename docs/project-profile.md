@@ -141,6 +141,7 @@
 | `admin completion-preflight` | 移行前の旧スキーマを直接読み、完了状態の差分を報告 | 読取専用。作業記録で管理 |
 | `admin completion-backfill` | 旧スキーマにレビュー済み計画を適用する移行専用処理 backfillTaskCompletion | v66 に限定。管理者を照合しタスクごとの成功を同時確定。失敗時は別途記録 |
 | `admin status-field-preflight` | 移行前の定義と値を直接検査し、変換可否を報告 | 読取専用。作業記録で管理 |
+| `admin mcp-control` | [MCPの緊急停止と再開](mcp-control.md) | 有効なインスタンス管理者。設定と監査を同時確定 |
 | `admin status-field-role` | 書き込み停止中に changeStatusRole で定義と値を一括移行。[移行手順](phase32-b2-status-field-migration.md)を参照 | 実行者ID必須。成功監査と更新を同時確定し、拒否・失敗は別途記録 |
 | `backup sqlite` | 業務単位で分割せず整合したDB全体を退避する backupSqliteDatabase | DB外の監査先に実行者、対象のハッシュ、開始・結果を記録 |
 | `backup postgres` | 同じ目的でPostgreSQLを退避する backupPostgresDatabase | DB外の監査先に実行者、対象のハッシュ、開始・結果を記録 |
