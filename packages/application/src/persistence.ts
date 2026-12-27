@@ -1639,7 +1639,8 @@ export interface TaskRepository {
   ): Promise<TaskPublicId[]>;
   restoreByIds(ids: readonly TaskPublicId[], restoredAt: string,
     remapped?: ReadonlyMap<TaskPublicId, StatusId | null>): Promise<number>;
-  purgeByIds(ids: readonly TaskPublicId[]): Promise<number>;
+  /** Delete only the trashed roots; cascadeIds are for cleanup, never additional delete targets. */
+  purgeByIds(ids: readonly TaskPublicId[], cascadeIds: readonly TaskPublicId[]): Promise<number>;
   deleteById(id: TaskPublicId): Promise<boolean>;
 }
 

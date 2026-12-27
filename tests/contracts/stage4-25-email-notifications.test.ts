@@ -1194,6 +1194,10 @@ describe(`Stage 4 PR 25: Email notifications (${targetDb})`, () => {
     );
     expect(purged.ok).toBe(true);
 
+    // The suppression event is appended after deletion and must not recreate a snapshot.
+    expect(await db.kysely.selectFrom("business_event_data").select("event_id")
+      .where("subject_id", "=", tPurge.data.task.id).execute()).toEqual([]);
+
     // Worker must NOT send anything for the purged task
     const afterPurge = await worker.runEmailNotificationsOnce();
     expect(afterPurge.claimed).toBe(0);

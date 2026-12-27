@@ -27,6 +27,8 @@ export function businessSnapshot(
   if (original === projected || /^(auth\.|user\.password|workspace\.invitation|ai\.settings\.)/.test(type)
       || type === "task.purged" || type === "note.purged") return;
   const payload = data as Record<string, unknown> | null;
+  // Notification suppression is recorded after the subtree is gone.
+  if (type === "notification.email.suppressed" && payload?.purged === true) return;
   const subject = [target, payload?.taskId, payload?.noteId].find((id): id is string =>
     typeof id === "string" && (isValidEntityId("tsk", id) || isValidEntityId("not", id)));
   return { event_id: eventId, subject_id: subject ?? null, snapshot_json: original };

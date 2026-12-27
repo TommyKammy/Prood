@@ -1527,7 +1527,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     h.clock.advance(1000);
     await deleteNote(h, admin.jar, noteDeleted.id);
     const snapshots = (id: string) => h.db.kysely.selectFrom("business_event_data")
-      .select("event_id").where("subject_id", "=", id).execute();
+      .select("event_id").where("subject_id", "=", id).orderBy("event_id").execute();
     expect((await snapshots(noteDeleted.id)).length).toBeGreaterThan(0);
     const purgeNote = await api(
       h,
@@ -1554,8 +1554,17 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
 
     // Task purge -> restore and read both 404.
     h.clock.advance(1000);
+    const purgeChild = await createTask(h, admin.jar, project, {
+      title: "Purge Child", parentTaskId: purgeTask.id, inheritParentProject: true,
+    });
+    const purgeGrandchild = await createTask(h, admin.jar, project, {
+      title: "Purge Grandchild", parentTaskId: purgeChild.id, inheritParentProject: true,
+    });
+    const subtree = [purgeTask.id, purgeChild.id, purgeGrandchild.id];
+    const unrelated = await snapshots(liveTask.id);
+    expect(unrelated.length).toBeGreaterThan(0);
     await deleteTask(h, admin.jar, purgeTask.id);
-    expect((await snapshots(purgeTask.id)).length).toBeGreaterThan(0);
+    for (const id of subtree) expect((await snapshots(id)).length).toBeGreaterThan(0);
     const purgeTaskRes = await api(
       h,
       admin.jar,
@@ -1563,7 +1572,9 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       `/api/v1/workspaces/${ws}/trash/task/${purgeTask.id}`,
     );
     expect(purgeTaskRes.status).toBe(200);
-    expect(await snapshots(purgeTask.id)).toEqual([]);
+    expect(await h.db.kysely.selectFrom("tasks").select("id").where("id", "in", subtree).execute()).toEqual([]);
+    for (const id of subtree) expect(await snapshots(id)).toEqual([]);
+    expect(await snapshots(liveTask.id)).toEqual(unrelated);
     expect(await h.db.kysely.selectFrom("outbox_events").select("event_id")
       .where("target_id", "=", purgeTask.id).where("event_type", "=", "task.purged")
       .executeTakeFirst()).toBeDefined();

@@ -1,4 +1,3 @@
-import { purgeBusinessSnapshots } from "../business-events.js";
 import { migrateStatusFilters } from "../status-fields.js";
 import { statusExpression, statusFieldsEnabled, setStatusValues } from "./status-values.js";
 import { type KyselyRepoContext, IN_CLAUSE_BATCH_SIZE, buildSqliteFtsMatch, computeTextMatchRank, escapeSqlLikePattern, escapeSqlPrefixPattern, hasProjectLifecycleColumns, runQuery } from "./shared.js";
@@ -202,6 +201,19 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
             SELECT 1 FROM task_custom_field_multi_options m
             WHERE m.task_id = v.task_id AND m.field_id = v.field_id AND m.option_id = ${optionId}))
       ) terms WHERE lower(content) LIKE ${pattern} ESCAPE '\\'`;
+  }
+
+  // DELETE RETURNING omits cascaded rows. Only erase snapshots of subjects
+  // that actually disappeared, even if a descendant moved before deletion.
+  async function cleanupDeletedTasks(ids: readonly TaskPublicId[]) {
+    if (ctx.schemaCapabilities?.hasBusinessEvents === false) return;
+    for (let i = 0; i < ids.length; i += IN_CLAUSE_BATCH_SIZE) {
+      const chunk = ids.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+      await runQuery(() => executor.deleteFrom("business_event_data")
+        .where("subject_id", "in", chunk)
+        .where("subject_id", "not in", executor.selectFrom("tasks").select("id").where("id", "in", chunk))
+        .execute(), mapError, assertActive);
+    }
   }
 
   const tasks: TaskRepository = {
@@ -1459,7 +1471,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
       return Array.from(visited);
     },
 
-    async purgeByIds(ids: readonly TaskPublicId[]): Promise<number> {
+    async purgeByIds(ids, cascadeIds): Promise<number> {
       const uniqueIds = Array.from(new Set(ids));
       let total = 0;
       for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
@@ -1475,13 +1487,14 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
           mapError,
           assertActive,
         );
-        await purgeBusinessSnapshots(ctx, rows.map(r => r.id));
         total += rows.length;
       }
+      if (total > 0) await cleanupDeletedTasks([...new Set([...uniqueIds, ...cascadeIds])]);
       return total;
     },
 
     async deleteById(id: TaskPublicId): Promise<boolean> {
+      const subtree = await tasks.listSubtreeIdsIncludingDeleted(id);
       const row = await runQuery(
         () =>
           executor
@@ -1492,7 +1505,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
         mapError,
         assertActive,
       );
-      if (row) await purgeBusinessSnapshots(ctx, [row.id]);
+      if (row) await cleanupDeletedTasks(subtree);
       return row !== undefined;
     },
   };
