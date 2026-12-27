@@ -24,7 +24,7 @@ describe(`Phase 32-A1/A2 completion preflight and cutover (${driver})`, () => {
   it("requires an exact reviewed v66 inventory, rolls back stale input and never replays after cutover", () =>
     isolated(async (db, env) => {
       await db.migrate({ targetVersion: 66 });
-      const { task, done, project } = await seed(db);
+      const { task, done, project, admin } = await seed(db);
       const root = await task({ status_id: done });
       const child = await task({ status_id: done, parent_task_id: root, project_id: null, deleted_at: now });
       const dated = await task({ completed_at: now });
@@ -47,7 +47,7 @@ describe(`Phase 32-A1/A2 completion preflight and cutover (${driver})`, () => {
       async function apply(rows: unknown[]) {
         writeFileSync(file, JSON.stringify(rows));
         const lines: string[] = [];
-        const code = await runAdminCli(["admin", "completion-backfill", "--file", file], {
+        const code = await runAdminCli(["admin", "completion-backfill", "--file", file, "--actor-id", admin], {
           env, writeLine: line => lines.push(line),
         });
         expect(lines).toHaveLength(1);
@@ -68,7 +68,16 @@ describe(`Phase 32-A1/A2 completion preflight and cutover (${driver})`, () => {
         expect(after).toEqual(before.map(row => row.id === dated ? row : {
           ...row, completed_at: "2026-12-01T00:00:00Z", version: 2,
         }));
-        expect(await db.kysely.selectFrom("outbox_events").select("id").execute()).toHaveLength(0);
+        const audit = await db.kysely.selectFrom("outbox_events").selectAll().execute();
+        expect(audit.every(row => row.action === "maintenance.completionBackfill" && row.actor_user_id === admin)).toBe(true);
+        const committed = audit.filter(row => row.outcome === "succeeded");
+        expect(committed.map(row => row.target_id).sort()).toEqual([root, child].sort());
+        expect(audit.some(row => row.reason_code === "STALE_REVIEW")).toBe(true);
+        for (const row of committed) {
+          expect(row.project_id).toBe(project);
+          expect(JSON.parse(row.payload_json)).toMatchObject({ changedFields: ["completedAt"], version: 2 });
+          expect(row.payload_json).not.toContain("2026-12-01");
+        }
         const runner = driver === "postgres"
           ? createPostgresDatabase({ connectionString: env.DATABASE_URL!, schema: env.PROOD_PG_SCHEMA! })
           : db;

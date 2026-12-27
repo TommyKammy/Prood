@@ -1,5 +1,7 @@
-import { MAX_TASK_PROJECT_HOPS } from "@prood/application";
-import { isValidIsoTimestamp } from "@prood/domain";
+import { createSystemIdGenerator, MAX_TASK_PROJECT_HOPS } from "@prood/application";
+import { activeOperator, maintenanceActor } from "./maintenance.js";
+import { createKyselyRepositories } from "./repositories.js";
+import { OUTBOX_SCHEMA_VERSION, isValidEntityId, isValidIsoTimestamp } from "@prood/domain";
 import { sql } from "kysely";
 import type { KyselyBackedDatabaseClient, MigrationDefinition } from "./migrations.js";
 
@@ -170,40 +172,85 @@ export const independentCompletionMigration: MigrationDefinition = {
 };
 
 /** Offline, operator-reviewed v66 repair. Does not dispatch task events or create recurring tasks. */
-export async function backfillTaskCompletion(db: PreflightDatabase, plan: unknown) {
-  if (!Array.isArray(plan) || !plan.length) throw new Error("Expected a nonempty review array");
-  const byTask = new Map<string, Record<string, unknown>>();
-  for (const item of plan) {
-    if (!item || typeof item !== "object" || typeof item.taskId !== "string" || byTask.has(item.taskId) ||
-        item.issue !== "missingCompletedAt" || !isValidIsoTimestamp(item.completedAt)) {
-      throw new Error("Invalid completion review");
-    }
-    byTask.set(item.taskId, item);
-  }
-  return db.kysely.transaction().execute(async tx => {
-    const connection = { driver: db.driver, kysely: tx };
-    await lockInventory(connection);
-    const latest = await tx.selectFrom("prood_schema_migrations").select("version")
-      .orderBy("version", "desc").limit(1).executeTakeFirst();
-    if (latest?.version !== 66) throw new Error("Expected schema version 66");
-    const { review = [] } = await inventory(connection, true);
-    if (review.length !== byTask.size) throw new Error("Incomplete review");
-    for (const row of review) {
-      const entry = byTask.get(row.taskId);
-      if (row.issue !== "missingCompletedAt" || !entry || !row.statusId ||
-          entry.workspaceId !== row.workspaceId || entry.projectId !== row.projectId ||
-          entry.statusId !== row.statusId || entry.version !== row.version ||
-          entry.source !== row.source || entry.deleted !== row.deleted || entry.subtask !== row.subtask ||
-          typeof entry.completedAt !== "string") {
-        throw new Error("Stale or inconsistent completion review");
+export async function backfillTaskCompletion(db: KyselyBackedDatabaseClient, plan: unknown, actorId: string) {
+  const actor = maintenanceActor(actorId);
+  const ids = createSystemIdGenerator();
+  const action = "maintenance.completionBackfill";
+  let reason = "EXECUTION_FAILED";
+  try {
+    return await db.kysely.transaction().execute(async tx => {
+      if (!actor || !await activeOperator(tx, db.driver, actor)) {
+        reason = "FORBIDDEN";
+        throw new Error("Active instance administrator required");
       }
-      const result = await tx.updateTable("tasks")
-        .set({ completed_at: entry.completedAt, version: row.version + 1 })
-        .where("id", "=", row.taskId).where("version", "=", row.version)
-        .where("status_id", "=", row.statusId).where("completed_at", "is", null)
-        .executeTakeFirstOrThrow();
-      if (result.numUpdatedRows !== 1n) throw new Error("Task changed during review");
-    }
-    return { updated: review.length };
-  });
+      reason = "INVALID_PLAN";
+      if (!Array.isArray(plan) || !plan.length) throw new Error("Expected a nonempty review array");
+      const byTask = new Map<string, Record<string, unknown>>();
+      for (const item of plan) {
+        if (!item || typeof item !== "object" || typeof item.taskId !== "string" || byTask.has(item.taskId) ||
+            item.issue !== "missingCompletedAt" || !isValidIsoTimestamp(item.completedAt)) {
+          throw new Error("Invalid completion review");
+        }
+        byTask.set(item.taskId, item);
+      }
+      reason = "EXECUTION_FAILED";
+      const connection = { driver: db.driver, kysely: tx };
+      await lockInventory(connection);
+      const latest = await tx.selectFrom("prood_schema_migrations").select("version")
+        .orderBy("version", "desc").limit(1).executeTakeFirst();
+      reason = "WRONG_SCHEMA";
+      if (latest?.version !== 66) throw new Error("Expected schema version 66");
+      const { review = [] } = await inventory(connection, true);
+      reason = "STALE_REVIEW";
+      const repos = createKyselyRepositories(tx, error => { throw error; }, undefined, db.driver, { hasBusinessEvents: false });
+      if (review.length !== byTask.size) throw new Error("Incomplete review");
+      for (const row of review) {
+        const entry = byTask.get(row.taskId);
+        if (row.issue !== "missingCompletedAt" || !entry || !row.statusId ||
+            entry.workspaceId !== row.workspaceId || entry.projectId !== row.projectId ||
+            entry.statusId !== row.statusId || entry.version !== row.version ||
+            entry.source !== row.source || entry.deleted !== row.deleted || entry.subtask !== row.subtask ||
+            typeof entry.completedAt !== "string") {
+          throw new Error("Stale or inconsistent completion review");
+        }
+        if (!row.projectId || !isValidEntityId("prj", row.projectId) || !isValidEntityId("wks", row.workspaceId) ||
+            !isValidEntityId("tsk", row.taskId)) throw new Error("Invalid review target");
+        reason = "EXECUTION_FAILED";
+        const result = await tx.updateTable("tasks")
+          .set({ completed_at: entry.completedAt, version: row.version + 1 })
+          .where("id", "=", row.taskId).where("version", "=", row.version)
+          .where("status_id", "=", row.statusId).where("completed_at", "is", null)
+          .executeTakeFirstOrThrow();
+        if (result.numUpdatedRows !== 1n) throw new Error("Task changed during review");
+        reason = "AUDIT_FAILED";
+        await repos.outbox.append({
+          id: ids.next("out"), eventId: ids.next("evt"), schemaVersion: OUTBOX_SCHEMA_VERSION,
+          workspaceId: row.workspaceId, projectId: row.projectId, actorType: "user", actorUserId: actor,
+          action, eventType: "maintenance.completionBackfill.succeeded", outcome: "succeeded",
+          targetType: "task", targetId: row.taskId, channel: "system", reasonCode: null,
+          payload: { taskId: row.taskId, projectId: row.projectId, previousVersion: row.version,
+            version: row.version + 1, changedFields: ["completedAt"] },
+          occurredAt: new Date().toISOString(),
+        });
+        reason = "STALE_REVIEW";
+      }
+      reason = "EXECUTION_FAILED";
+      return { updated: review.length };
+    });
+  } catch (error) {
+    await db.uow.run(async repos => {
+      const user = actor && await repos.users.findById(actor);
+      const taskIds = Array.isArray(plan) ? plan.flatMap(item =>
+        typeof item?.taskId === "string" && isValidEntityId("tsk", item.taskId) ? [item.taskId] : []) : [];
+      await repos.outbox.append({
+        id: ids.next("out"), eventId: ids.next("evt"), schemaVersion: OUTBOX_SCHEMA_VERSION,
+        workspaceId: null, projectId: null, actorUserId: user?.id ?? null, actorType: user ? "user" : "anonymous",
+        action, eventType: "maintenance.completionBackfill.denied", outcome: "denied",
+        targetType: "task", targetId: taskIds[0] ?? null, channel: "system", reasonCode: reason,
+        payload: { taskIds, ...(!user && actor ? { principalId: actor } : {}) },
+        occurredAt: new Date().toISOString(),
+      });
+    });
+    throw error;
+  }
 }

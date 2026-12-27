@@ -1,3 +1,4 @@
+import { auditedCommand, operatorId } from "./maintenance-audit.js";
 import { selectContentEncoding } from "./content-encoding.js";
 import { getRequestListener, serve } from "@hono/node-server";
 import { Hono, type Context } from "hono";
@@ -264,6 +265,7 @@ function parseCliArgs(
     if (value === undefined || value.startsWith("--")) {
       throw new Error(`Missing value for --${key}`);
     }
+    if (key === "actor-id" && options.has(key)) throw new Error("Duplicate --actor-id");
     options.set(key, value);
     index += 1;
   }
@@ -297,23 +299,26 @@ export async function runAdminCli(
   // Repair runs on v66 before startup. Never apply migrations via this command.
   if (commandArgs[0] === "completion-backfill") {
     const file = commandArgs[2];
-    if (commandArgs.length !== 3 || commandArgs[1] !== "--file" || !file) {
-      writeLine(JSON.stringify({ error: "Usage: admin completion-backfill --file <review.json>" }));
-      return 1;
-    }
+    const valid = commandArgs[1] === "--file" && file && (commandArgs.length === 3 ||
+      (commandArgs.length === 5 && commandArgs[3] === "--actor-id"));
+    const actor = commandArgs[4] ?? env.PROOD_OPERATOR_ID;
     let db: KyselyBackedDatabaseClient | undefined;
     try {
-      const plan: unknown = JSON.parse(readFileSync(file, "utf8"));
+      let plan: unknown;
+      if (valid) {
+        try { plan = JSON.parse(readFileSync(file, "utf8")); }
+        catch { plan = null; }
+      }
       const driver = env.PROOD_DB_DRIVER ?? (env.DATABASE_URL ? "postgres" : "sqlite");
       if (!deps.db && driver === "sqlite" && !existsSync(env.PROOD_SQLITE_PATH ?? resolve("prood.sqlite"))) {
         throw new Error("Missing SQLite file");
       }
       db = deps.db ?? selectDatabaseClient(env);
-      const result = await backfillTaskCompletion(db, plan);
+      const result = await backfillTaskCompletion(db, plan, actor ?? "");
       writeLine(JSON.stringify({ driver: db.driver, ...result }));
       return 0;
     } catch {
-      writeLine(JSON.stringify({ error: "Cannot apply review. Check the v66 database, permissions and current completion-preflight --details." }));
+      writeLine(JSON.stringify({ error: "Cannot apply review. Check --actor-id, the v66 database, audit and completion-preflight --details." }));
       return 1;
     } finally {
       if (!deps.db) await db?.close();
@@ -737,63 +742,70 @@ export async function runBackupCli(
   }
 
   const outputPath = parsed.options.get("output")?.trim();
-  if (!outputPath) {
-    writeLine(
-      JSON.stringify({
-        error: `Usage: backup ${parsed.command} --output <path> [--key-file <path> | --passphrase-env <VAR> | --allow-unencrypted]`,
-      }),
-    );
-    return 1;
-  }
+  const sourcePath = parsed.options.get("source")?.trim() || env.PROOD_SQLITE_PATH?.trim() ||
+    resolve(process.cwd(), "prood.sqlite");
+  return auditedCommand({
+    env, command: `backup.${parsed.command}`, actor: operatorId(parsed.options, env), writeLine,
+    paths: [...(parsed.command === "sqlite" ? [sourcePath] : []), ...(outputPath ? [outputPath] : [])],
+    database: parsed.command === "postgres" ? env.DATABASE_URL : undefined,
+    schema: parsed.options.get("schema")?.trim() || env.PROOD_PG_SCHEMA?.trim(),
+  }, async (step, writeLine) => {
+    if (!outputPath) {
+      writeLine(
+        JSON.stringify({
+          error: `Usage: backup ${parsed.command} --output <path> [--key-file <path> | --passphrase-env <VAR> | --allow-unencrypted]`,
+        }),
+      );
+      return 1;
+    }
 
-  try {
-    const encryptionKey = resolveCliBackupKeyMaterial(
-      parsed.options,
-      parsed.flags,
-      env,
-      true,
-    );
+    try {
+      const encryptionKey = resolveCliBackupKeyMaterial(
+        parsed.options,
+        parsed.flags,
+        env,
+        true,
+      );
 
-    if (parsed.command === "sqlite") {
-      const sourcePath =
-        parsed.options.get("source")?.trim() ||
-        env.PROOD_SQLITE_PATH?.trim() ||
-        resolve(process.cwd(), "prood.sqlite");
-      const result = await backupSqliteDatabase({
-        sourcePath,
+      if (parsed.command === "sqlite") {
+        step("backup");
+        const result = await backupSqliteDatabase({
+          sourcePath,
+          outputPath,
+          ...(encryptionKey ? { encryptionKey } : {}),
+          ...(deps.clock ? { clock: deps.clock } : {}),
+        });
+        writeLine(JSON.stringify({ backedUp: true, ...result }));
+        return 0;
+      }
+
+      const connectionString = env.DATABASE_URL?.trim();
+      if (!connectionString) {
+        throw new Error("DATABASE_URL is required for backup postgres");
+      }
+      const schema =
+        parsed.options.get("schema")?.trim() || env.PROOD_PG_SCHEMA?.trim();
+      const pgDumpBin = parsed.options.get("pg-dump-bin")?.trim();
+      step("backup");
+      const result = await backupPostgresDatabase({
+        connectionString,
         outputPath,
+        ...(schema ? { schema } : {}),
         ...(encryptionKey ? { encryptionKey } : {}),
-        ...(deps.clock ? { clock: deps.clock } : {}),
+        ...(pgDumpBin ? { pgDumpBin } : {}),
+        env,
       });
       writeLine(JSON.stringify({ backedUp: true, ...result }));
       return 0;
+    } catch (error) {
+      writeLine(
+        JSON.stringify({
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+      return 1;
     }
-
-    const connectionString = env.DATABASE_URL?.trim();
-    if (!connectionString) {
-      throw new Error("DATABASE_URL is required for backup postgres");
-    }
-    const schema =
-      parsed.options.get("schema")?.trim() || env.PROOD_PG_SCHEMA?.trim();
-    const pgDumpBin = parsed.options.get("pg-dump-bin")?.trim();
-    const result = await backupPostgresDatabase({
-      connectionString,
-      outputPath,
-      ...(schema ? { schema } : {}),
-      ...(encryptionKey ? { encryptionKey } : {}),
-      ...(pgDumpBin ? { pgDumpBin } : {}),
-      env,
-    });
-    writeLine(JSON.stringify({ backedUp: true, ...result }));
-    return 0;
-  } catch (error) {
-    writeLine(
-      JSON.stringify({
-        error: error instanceof Error ? error.message : String(error),
-      }),
-    );
-    return 1;
-  }
+  });
 }
 
 export interface RestoreCliDeps {

@@ -292,9 +292,11 @@ describe("Backup & Restore CLI fail-closed enforcement", () => {
 
     // Fail-closed without key material unless --allow-unencrypted is passed.
     const deniedLines: string[] = [];
+    const journal = { PROOD_OPERATOR_ID: "usr_01j00000000000000000000000",
+      PROOD_MAINTENANCE_AUDIT_DIR: createTempDir("prood-audit-") };
     const deniedCode = await runBackupCli(
       ["backup", "sqlite", "--source", sourcePath, "--output", backupPath],
-      { env: {}, writeLine: (line) => deniedLines.push(line) },
+      { env: journal, writeLine: (line) => deniedLines.push(line) },
     );
     expect(deniedCode).toBe(1);
     expect(deniedLines[0]).toMatch(/encryption is required by default/i);
@@ -312,7 +314,7 @@ describe("Backup & Restore CLI fail-closed enforcement", () => {
         "--key-file",
         keyPath,
       ],
-      { env: {}, writeLine: (line) => backupLines.push(line) },
+      { env: journal, writeLine: (line) => backupLines.push(line) },
     );
     expect(backupCode).toBe(0);
     const backupJson = JSON.parse(backupLines[0]!);
@@ -335,7 +337,7 @@ describe("Backup & Restore CLI fail-closed enforcement", () => {
         "--key-file",
         keyPath,
       ],
-      { env: {}, writeLine: (line) => restoreLines.push(line) },
+      { env: journal, writeLine: (line) => restoreLines.push(line) },
     );
     expect(restoreCode).toBe(0);
     const restoreJson = JSON.parse(restoreLines[0]!);
@@ -349,6 +351,7 @@ describe("Backup & Restore CLI fail-closed enforcement", () => {
     const passBackupPath = join(dir, "passphrase.sqlite.bak");
     const passRestoredPath = join(dir, "passphrase-restored.sqlite");
     const passEnv = {
+      ...journal,
       PROOD_BACKUP_KEY_FILE: keyPath,
       OLD_BACKUP_PASSPHRASE: "override-passphrase-for-recovery",
     };
