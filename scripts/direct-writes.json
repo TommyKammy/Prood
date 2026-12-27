@@ -718,5 +718,11 @@
   ],
   "scripts/verify-timelinekit-rollback.mjs": [
     "1 <module> fs:rmSync"
+  ],
+  "scripts/zabbix/configure.mjs": [
+    "1 <module> fs:writeFileSync"
+  ],
+  "scripts/zabbix/probe.mjs": [
+    "1 <module> fs:writeFileSync"
   ]
 }
