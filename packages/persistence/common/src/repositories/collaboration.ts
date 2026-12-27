@@ -1,3 +1,4 @@
+import { businessEvents, purgeBusinessSnapshots } from "../business-events.js";
 import { toOutboxEventRecord, type KyselyRepoContext, IN_CLAUSE_BATCH_SIZE, buildSqliteFtsMatch, computeTextMatchRank, escapeSqlLikePattern, escapeSqlPrefixPattern, runQuery } from "./shared.js";
 import { MAX_PARENT_HOPS } from "../task-filter.js";
 import { sql } from "kysely";
@@ -1384,6 +1385,7 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
         mapError,
         assertActive,
       );
+      if (row) await purgeBusinessSnapshots(ctx, [row.id]);
       return row !== undefined;
     },
   };
@@ -2020,7 +2022,7 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
         const eventRows = includeEvents ? await executor.selectFrom(events
           .select("event_id").orderBy("occurred_at", direction).orderBy("event_id", direction)
           .limit(limit).as("page"))
-          .innerJoin("outbox_events as e", "e.event_id", "page.event_id")
+          .innerJoin(businessEvents(ctx).as("e"), "e.event_id", "page.event_id")
           .where("e.workspace_id", "=", workspaceId).selectAll("e").execute() : [];
         return { comments: commentRows.map(toTaskCommentRecord), events: eventRows.map(toOutboxEventRecord), hasOlder };
       }, mapError, assertActive);

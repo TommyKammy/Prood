@@ -397,11 +397,14 @@ describe(`Stage 5A PR 33 taskKind & progress contracts (${process.env.PROOD_TEST
       .where("target_id", "=", updated.data.task.id)
       .where("event_type", "=", "task.updated")
       .executeTakeFirstOrThrow();
-    const outboxPayload = JSON.parse(outboxUpdate.payload_json) as {
-      changes?: Record<string, unknown>;
-    };
-    expect(outboxPayload.changes?.progress).toBe(75);
-    expect(outboxPayload.changes?.taskKind).toBe("milestone");
+    const outboxPayload = JSON.parse(outboxUpdate.payload_json);
+    expect(outboxPayload.changedFields).toEqual(expect.arrayContaining(["progress", "taskKind"]));
+    expect(outboxPayload).not.toHaveProperty("changes");
+    const snapshot = await h.db.kysely.selectFrom("business_event_data as b")
+      .innerJoin("outbox_events as o", "o.event_id", "b.event_id")
+      .select("b.snapshot_json").where("o.target_id", "=", updated.data.task.id)
+      .where("o.event_type", "=", "task.updated").executeTakeFirstOrThrow();
+    expect(JSON.parse(snapshot.snapshot_json).changes).toMatchObject({ progress: 75, taskKind: "milestone" });
 
     const badPatch = await api<ApiErrorResponse>(
       h,
@@ -628,9 +631,9 @@ describe(`Stage 5A PR 33 taskKind & progress contracts (${process.env.PROOD_TEST
       const seeded = await seedBeforeUpgrade(srcDb);
 
       const upgraded = await srcDb.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68], currentVersion: 68 });
+      expect(upgraded).toEqual({ appliedVersions: [35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69], currentVersion: 69 });
       const rerun = await srcDb.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 68 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 69 });
 
       const milestoneId = await verifyAfterUpgradeAndCreateMilestone(srcDb, seeded);
 
@@ -640,7 +643,7 @@ describe(`Stage 5A PR 33 taskKind & progress contracts (${process.env.PROOD_TEST
         encryptionKey: keyMaterial,
         nextEpoch: idGen.next("epc"),
       });
-      expect(bak.schemaVersion).toBe(68);
+      expect(bak.schemaVersion).toBe(69);
       await srcDb.close();
 
       await restoreSqliteDatabase({
@@ -670,9 +673,9 @@ describe(`Stage 5A PR 33 taskKind & progress contracts (${process.env.PROOD_TEST
       const seeded = await seedBeforeUpgrade(srcDb);
 
       const upgraded = await srcDb.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68], currentVersion: 68 });
+      expect(upgraded).toEqual({ appliedVersions: [35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69], currentVersion: 69 });
       const rerun = await srcDb.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 68 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 69 });
 
       const milestoneId = await verifyAfterUpgradeAndCreateMilestone(srcDb, seeded);
 
@@ -685,7 +688,7 @@ describe(`Stage 5A PR 33 taskKind & progress contracts (${process.env.PROOD_TEST
         outputPath: bakPath,
         encryptionKey: keyMaterial,
       });
-      expect(exported.schemaVersion).toBe(68);
+      expect(exported.schemaVersion).toBe(69);
       await srcDb.close();
 
       const dstDb = createPostgresDatabase({ connectionString: databaseUrl, schema: dstSchema });

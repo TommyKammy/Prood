@@ -543,7 +543,8 @@ describe(`Stage 5B Hardening-5Bb Contracts (${driver})`, () => {
 
     const repointOutbox = await h.db.kysely
       .selectFrom("outbox_events")
-      .select(["event_type", "payload_json"])
+      .innerJoin("business_event_data as b", "b.event_id", "outbox_events.event_id")
+      .select(["event_type", "b.snapshot_json as payload_json"])
       .where("target_id", "=", tC.id)
       .where("event_type", "=", "task.updated")
       .execute();

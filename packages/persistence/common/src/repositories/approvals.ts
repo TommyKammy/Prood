@@ -1,3 +1,4 @@
+import { businessEvents } from "../business-events.js";
 import { type KyselyRepoContext, IN_CLAUSE_BATCH_SIZE, isMissingRelationError, runQuery, toOutboxEventRecord } from "./shared.js";
 import { sql } from "kysely";
 import type {
@@ -1114,7 +1115,7 @@ export function createApprovalRepositories(ctx: KyselyRepoContext) {
       const rows = await runQuery(
         () =>
           executor
-            .selectFrom("outbox_events")
+            .selectFrom(businessEvents(ctx).as("outbox_events"))
             .selectAll()
             .where("workspace_id", "=", workspaceId)
             .where("event_type", "in", [
@@ -2129,7 +2130,7 @@ export function createApprovalRepositories(ctx: KyselyRepoContext) {
       const rows = await runQuery(
         () =>
           executor
-            .selectFrom("outbox_events")
+            .selectFrom(businessEvents(ctx).as("outbox_events"))
             .selectAll()
             .where("workspace_id", "=", workspaceId)
             .where("event_type", "=", "approval.decision.committed")

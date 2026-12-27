@@ -1,3 +1,4 @@
+import { businessEvents } from "../business-events.js";
 import { type KyselyRepoContext, IN_CLAUSE_BATCH_SIZE, runQuery, toOutboxEventRecord } from "./shared.js";
 import { sql } from "kysely";
 import type {
@@ -287,7 +288,7 @@ export function createAutomationRepositories(ctx: KyselyRepoContext) {
         ? sql<string>`payload_json::jsonb -> 'taskTransitions' -> ${task}::text`
         : sql<string>`json_extract(payload_json, ${path})`;
       const row = await runQuery(
-        () => executor.selectFrom("outbox_events")
+        () => executor.selectFrom(businessEvents(ctx).as("outbox_events"))
           .select(sql<string>`cast(${transition} as text)`.as("sample"))
           .where("project_id", "=", project)
           .where("outcome", "=", "succeeded")
@@ -310,7 +311,7 @@ export function createAutomationRepositories(ctx: KyselyRepoContext) {
       const rows = await runQuery(
         () => {
           let query = executor
-            .selectFrom("outbox_events")
+            .selectFrom(businessEvents(ctx).as("outbox_events"))
             .selectAll()
             .where("project_id", "=", project)
             .where("event_type", "in", [

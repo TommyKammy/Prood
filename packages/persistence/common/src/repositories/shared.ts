@@ -21,6 +21,7 @@ export interface KyselySchemaCapabilities {
   hasStatusFields?: boolean;
   hasPortfolioTables?: boolean;
   hasSidebarProjectOrder?: boolean;
+  hasBusinessEvents?: boolean;
   hasTaskTimelineIndex?: boolean;
 }
 

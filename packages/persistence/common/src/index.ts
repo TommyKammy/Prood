@@ -7,6 +7,7 @@ export { changeStatusRole } from "./status-role.js";
 export { statusFieldMigration, readStatusFieldPreflight } from "./status-fields.js";
 export * from "./errors.js";
 export * from "./migrations.js";
+export { businessEventMigration } from "./business-events.js";
 export { timelineIndexMigration } from "./timeline-index.js";
 export * from "./repositories.js";
 export * from "./retry.js";

@@ -1,3 +1,4 @@
+import { purgeBusinessSnapshots } from "../business-events.js";
 import { migrateStatusFilters } from "../status-fields.js";
 import { statusExpression, statusFieldsEnabled, setStatusValues } from "./status-values.js";
 import { type KyselyRepoContext, IN_CLAUSE_BATCH_SIZE, buildSqliteFtsMatch, computeTextMatchRank, escapeSqlLikePattern, escapeSqlPrefixPattern, hasProjectLifecycleColumns, runQuery } from "./shared.js";
@@ -1474,6 +1475,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
           mapError,
           assertActive,
         );
+        await purgeBusinessSnapshots(ctx, rows.map(r => r.id));
         total += rows.length;
       }
       return total;
@@ -1490,6 +1492,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
         mapError,
         assertActive,
       );
+      if (row) await purgeBusinessSnapshots(ctx, [row.id]);
       return row !== undefined;
     },
   };

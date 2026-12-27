@@ -1207,6 +1207,7 @@ export interface ProodDatabase {
   issue_key_prefixes: IssueKeyPrefixTable;
   task_issue_keys: TaskIssueKeyTable;
   outbox_events: OutboxEventTable;
+  business_event_data: { event_id: string; subject_id: string | null; snapshot_json: string };
   task_timeline_bookmarks: {
     workspace_id: string;
     task_id: string;

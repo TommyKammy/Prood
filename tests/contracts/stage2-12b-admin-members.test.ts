@@ -2254,8 +2254,8 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
       const dbV12 = ctx.openClient();
       const upgraded = await dbV12.migrate();
       expect(upgraded).toEqual({
-        appliedVersions: [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68],
-        currentVersion: 68,
+        appliedVersions: [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69],
+        currentVersion: 69,
       });
 
       const userRow = await dbV12.kysely
@@ -2294,10 +2294,10 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         .select(["event_id", "payload_json"])
         .where("event_id", "=", outboxEventId)
         .executeTakeFirstOrThrow();
-      expect(JSON.parse(outboxRow.payload_json)).toEqual({
-        taskId: tskId,
-        legacy: true,
-      });
+      expect(JSON.parse(outboxRow.payload_json)).toEqual({ taskId: tskId });
+      const snapshot = await dbV12.kysely.selectFrom("business_event_data")
+        .select("snapshot_json").where("event_id", "=", outboxEventId).executeTakeFirstOrThrow();
+      expect(JSON.parse(snapshot.snapshot_json)).toEqual({ taskId: tskId, legacy: true });
 
       // The v11 users row is the same physical row after the upgrade (only
       // ALTER TABLE ADD COLUMN), and no replacement table exists.

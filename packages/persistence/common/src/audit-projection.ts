@@ -1,7 +1,7 @@
 import { PUBLIC_ENTITY_PREFIXES, isValidEntityId } from "@prood/domain";
 
 const idFields = new Set([
-  "workspaceId", "projectId", "taskId", "actorUserId", "targetUserId", "userId",
+  "sourceTaskId", "targetTaskId", "sourceProjectId", "targetProjectId", "workspaceId", "projectId", "taskId", "actorUserId", "targetUserId", "userId",
   "recipientUserId", "assigneeId", "approverUserId", "principalId", "memberId",
   "fromUserId", "toUserId", "onBehalfOfUserId", "requesterUserId", "ownerId",
   "requestId", "operationId", "approvalId", "snapshotId", "delegationId", "receiptRef",
@@ -9,15 +9,17 @@ const idFields = new Set([
   "portfolioId", "fieldId", "ruleId", "eventId", "targetId", "taskIds", "userIds", "projectIds",
 ]);
 const versions = new Set([
-  "schemaVersion", "version", "taskVersion", "expectedVersion", "previousVersion",
+  "reassignedTaskCount", "schemaVersion", "version", "taskVersion", "expectedVersion", "previousVersion",
   "newVersion", "recordVersion", "policyRevision", "revision", "resourceVersion",
 ]);
 const fields = new Set([
-  "title", "description", "body", "name", "email", "statusId", "sectionId", "parentTaskId",
+  "apiKey", "baseUrl", "model", "enabled", "triageMergedIntoTaskId", "title", "description", "body", "name", "email", "statusId", "sectionId", "parentTaskId",
   "startOn", "dueOn", "assigneeId", "priority", "progress", "taskKind", "completedAt",
   "isCompleted", "completed", "customFields", "estimateMinutes", "sortOrder", "projectId",
 ]);
 const reasons = new Set([
+  "BREAK_GLASS_INVALID_CREDENTIALS", "BREAK_GLASS_IDENTITY_MISMATCH",
+  "BREAK_GLASS_USER_DISABLED", "BREAK_GLASS_RATE_LIMITED",
   "MANDATORY_DENY", "FORBIDDEN", "INSTANCE_ADMIN_TARGET", "IDENTITY_CONFLICT",
   "OIDC_INVALID_STATE", "EMAIL_VERIFICATION_REQUIRED", "OIDC_NONCE_MISMATCH",
   "LOCAL_SIGNUP_DISABLED_IN_ENTERPRISE", "LOCAL_SIGNIN_DISABLED_IN_ENTERPRISE",
@@ -33,7 +35,8 @@ function entity(value: unknown): value is string {
   return PUBLIC_ENTITY_PREFIXES.some(p => p === prefix && isValidEntityId(p, value));
 }
 
-export function auditTarget(value: string | null): string | null {
+export function auditTarget(value: string | null, type?: string): string | null {
+  if (type === "rule.definition.published" && value && /^[a-zA-Z][a-zA-Z0-9_.-]{0,127}@[1-9][0-9]{0,14}$/.test(value)) return value;
   return value !== null && (routes.has(value) || entity(value)) ? value : null;
 }
 
@@ -44,7 +47,8 @@ export function auditProjection(input: unknown): Record<string, unknown> {
   if (!input || typeof input !== "object" || Array.isArray(input)) return result;
   const changed = new Set<string>();
   for (const [key, value] of Object.entries(input)) {
-    if (idFields.has(key)) {
+    if (key === "apiKeyChanged" && typeof value === "boolean") result.apiKeyChanged = value;
+    else if (idFields.has(key)) {
       if (entity(value)) result[key] = value;
       else if (Array.isArray(value) && key.endsWith("Ids")) result[key] = value.filter(entity);
     } else if (versions.has(key) && typeof value === "number" && Number.isSafeInteger(value) && value >= 0) {
