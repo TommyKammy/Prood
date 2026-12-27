@@ -430,11 +430,15 @@ test("Timeline touch menu edits a short task while preserving its resize and con
 });
 
 test("Timeline toolbar keeps filters across views, protects manual order and creates scheduled work", async ({ page }) => {
-  server = await startE2EServer();
+  // Reload must exercise filter persistence on the same workspace day, even
+  // when the CI runner crosses UTC midnight between the two task requests.
+  const now = Date.now();
+  await page.clock.setFixedTime(new Date(now));
+  server = await startE2EServer({ now: () => new Date(now) });
   const jar = await bootstrapAdmin(server);
   const ws = await createWorkspace(server, jar, "Timeline controls", "timeline-controls");
   const project = await createProject(server, jar, ws.id, "Studio");
-  const today = formatDateInTimezone(new Date(), "UTC");
+  const today = formatDateInTimezone(new Date(now), "UTC");
   const later = addDaysToIsoDate(today, 4);
   const last = await createTask(server, jar, project.id, { title: "Later", startOn: later, dueOn: later });
   const first = await createTask(server, jar, project.id, { title: "Now", startOn: today, dueOn: today });
