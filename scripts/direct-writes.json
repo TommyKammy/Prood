@@ -101,8 +101,7 @@
     "1 createApprovalRepositories.upsert insertInto:approval_policies"
   ],
   "packages/persistence/common/src/repositories/automation.ts": [
-    "1 createAutomationRepositories.claim updateTable:automation_deliveries",
-    "1 createAutomationRepositories.claimAny updateTable:automation_deliveries",
+    "1 createAutomationRepositories.acquire updateTable:automation_deliveries",
     "1 createAutomationRepositories.claimNext updateTable:workflow_deliveries",
     "1 createAutomationRepositories.claimNextDueJob updateTable:scheduled_jobs",
     "1 createAutomationRepositories.confirm updateTable:automation_deliveries",
@@ -462,7 +461,7 @@
   "packages/persistence/postgres/src/migrations.ts": [
     "5 <module> sql:ALTER TABLE:approval_operations",
     "3 <module> sql:ALTER TABLE:automation_checks",
-    "10 <module> sql:ALTER TABLE:automation_deliveries",
+    "12 <module> sql:ALTER TABLE:automation_deliveries",
     "6 <module> sql:ALTER TABLE:automation_receipts",
     "15 <module> sql:ALTER TABLE:automation_rules",
     "8 <module> sql:ALTER TABLE:inbox_items",
@@ -499,6 +498,7 @@
     "1 <module> sql:INSERT INTO:realtime_retention_state",
     "2 <module> sql:INSERT INTO:task_followers",
     "1 <module> sql:INSERT INTO:workspace_settings",
+    "1 <module> sql:UPDATE:automation_deliveries",
     "1 <module> sql:UPDATE:automation_rules",
     "1 <module> sql:UPDATE:inbox_items",
     "1 <module> sql:UPDATE:task_approval_answers"
@@ -528,7 +528,7 @@
   "packages/persistence/sqlite/src/migrations.ts": [
     "5 <module> sql:ALTER TABLE:approval_operations",
     "1 <module> sql:ALTER TABLE:automation_checks_v26",
-    "1 <module> sql:ALTER TABLE:automation_deliveries",
+    "3 <module> sql:ALTER TABLE:automation_deliveries",
     "1 <module> sql:ALTER TABLE:automation_deliveries_v11",
     "1 <module> sql:ALTER TABLE:automation_deliveries_v26",
     "1 <module> sql:ALTER TABLE:automation_receipts",
@@ -599,6 +599,7 @@
     "1 <module> sql:INSERT INTO:workspace_settings",
     "1 <module> sql:INSERT OR IGNORE INTO:instance_settings",
     "1 <module> sql:INSERT OR IGNORE INTO:realtime_retention_state",
+    "1 <module> sql:UPDATE:automation_deliveries",
     "1 <module> sql:UPDATE:inbox_items",
     "2 up sql:INSERT INTO:notes_fts",
     "2 up sql:INSERT INTO:tasks_fts"

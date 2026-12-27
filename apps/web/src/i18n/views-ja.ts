@@ -2016,6 +2016,8 @@ export const viewsJaMessages = {
   "automation.history.skipped": "実行をスキップ",
   "automation.history.kept": "変更を確定",
   "automation.history.undone": "変更を取り消し",
+  "automation.history.dispatchUnknown": "配送結果不明（要照合）",
+  "automation.history.dispatchFailed": "配送失敗",
   "automation.history.pending": "実行待ち",
   "automation.history.prepared": "実行準備が完了",
   "automation.history.heading": "実行履歴",

@@ -1101,6 +1101,8 @@ export interface ProodDatabase {
     updated_at: string;
   };
   automation_deliveries: {
+    dispatch_attempts: import("kysely").Generated<number>;
+    dispatch_uncertain: import("kysely").Generated<number>;
     workspace_id: string;
     project_id: string;
     event_id: string;

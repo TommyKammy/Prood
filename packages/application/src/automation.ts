@@ -287,6 +287,8 @@ export interface EffectReceipt {
   effects?: AutomationCompoundEffectSummary;
 }
 export interface AutomationDeliveryStats {
+  /** Unconfirmed deliveries held for operator reconciliation. */
+  unknown?: number;
   pending: number;
   leased: number;
   expiredLeases: number;
@@ -348,8 +350,10 @@ export interface AutomationRepository {
     d: Delivery,
     token: string,
     nextAttemptAt?: string | null,
+    uncertain?: boolean,
+    now?: string,
   ): Promise<boolean>;
-  failLease?(d: Delivery, token: string, reason: string): Promise<boolean>;
+  failLease?(d: Delivery, token: string, reason: string, now?: string): Promise<boolean>;
   getDeliveryStats?(nowIso: string): Promise<AutomationDeliveryStats>;
   purgeUnconfirmedBefore?(
     beforeIso: string,
