@@ -1,3 +1,4 @@
+import { runJournaledRestoreCli } from "../journaled-restore.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,7 +28,6 @@ import {
   createSqliteDatabase,
   restoreSqliteDatabase,
 } from "@prood/persistence-sqlite";
-import { runRestoreCli } from "@prood/server";
 import {
   ADMIN_EMAIL,
   ADMIN_PASSWORD,
@@ -499,7 +499,7 @@ test("Stage 2 Initial Release Journey: Web create -> concurrent MCP start_task -
       const clonedDb = createSqliteDatabase({ filePath: clonedSqlitePath });
       try {
         const out: string[] = [];
-        const code = await runRestoreCli(["restore", "finalize"], {
+        const code = await runJournaledRestoreCli(["restore", "finalize"], {
           db: clonedDb,
           writeLine: (l) => out.push(l),
         });
@@ -537,7 +537,7 @@ test("Stage 2 Initial Release Journey: Web create -> concurrent MCP start_task -
         });
         try {
           const out: string[] = [];
-          const code = await runRestoreCli(["restore", "finalize"], {
+          const code = await runJournaledRestoreCli(["restore", "finalize"], {
             db: clonedDb,
             writeLine: (l) => out.push(l),
           });
@@ -569,7 +569,7 @@ test("Stage 2 Initial Release Journey: Web create -> concurrent MCP start_task -
 
   // Execute `prood restore finalize` (clears realtime_events & rotates epoch).
   const liveFinalizeOut: string[] = [];
-  const finalizeCode = await runRestoreCli(["restore", "finalize"], {
+  const finalizeCode = await runJournaledRestoreCli(["restore", "finalize"], {
     db: server.db,
     writeLine: (l) => liveFinalizeOut.push(l),
   });

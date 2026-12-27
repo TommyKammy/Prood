@@ -1,3 +1,4 @@
+import { runJournaledRestoreCli } from "../journaled-restore.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server as HttpServer } from "node:http";
@@ -33,7 +34,6 @@ import {
   createApp,
   createNodeAppListener,
   runAdminCli,
-  runRestoreCli,
   shutdownServerResources,
 } from "@prood/server";
 
@@ -733,7 +733,7 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
 
     // Run mandatory `prood restore finalize` CLI on the restored DB.
     const finalizeOutput: string[] = [];
-    const exitCode = await runRestoreCli(["restore", "finalize"], {
+    const exitCode = await runJournaledRestoreCli(["restore", "finalize"], {
       db: restoredDb,
       writeLine: (line) => finalizeOutput.push(line),
     });

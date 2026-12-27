@@ -1,3 +1,4 @@
+import { runJournaledRestoreCli } from "../journaled-restore.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,7 +28,6 @@ import {
   createSqliteDatabase,
   restoreSqliteDatabase,
 } from "@prood/persistence-sqlite";
-import { runRestoreCli } from "@prood/server";
 import {
   ADMIN_EMAIL,
   ADMIN_PASSWORD,
@@ -483,7 +483,7 @@ test("Stage 4.5 Exit: Section List -> Board move -> Bulk edit -> Task Detail ove
       const clonedDb = createSqliteDatabase({ filePath: clonedSqlitePath });
       try {
         const out: string[] = [];
-        const code = await runRestoreCli(["restore", "finalize"], {
+        const code = await runJournaledRestoreCli(["restore", "finalize"], {
           db: clonedDb,
           writeLine: (l) => out.push(l),
         });
@@ -513,7 +513,7 @@ test("Stage 4.5 Exit: Section List -> Board move -> Bulk edit -> Task Detail ove
         });
         try {
           const out: string[] = [];
-          const code = await runRestoreCli(["restore", "finalize"], {
+          const code = await runJournaledRestoreCli(["restore", "finalize"], {
             db: clonedDb,
             writeLine: (l) => out.push(l),
           });

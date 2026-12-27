@@ -841,55 +841,7 @@ export async function runRestoreCli(
     return 1;
   }
 
-  if (parsed.command === "finalize") {
-    if (parsed.options.size > 0 || parsed.flags.size > 0) {
-      writeLine(
-        JSON.stringify({
-          error: "Usage: restore finalize (takes no options)",
-        }),
-      );
-      return 1;
-    }
-
-    const ownsDb = deps.db === undefined;
-    let db: KyselyBackedDatabaseClient;
-    try {
-      db = deps.db ?? selectDatabaseClient(env);
-      await db.migrate();
-    } catch (error) {
-      writeLine(
-        JSON.stringify({
-          error: error instanceof Error ? error.message : String(error),
-        }),
-      );
-      return 1;
-    }
-
-    try {
-      const clock = deps.clock ?? { now: () => new Date() };
-      const realtimeUseCases = createRealtimeUseCases({
-        uow: db.uow,
-        clock,
-        idGenerator: createSystemIdGenerator(),
-      });
-      const result = await realtimeUseCases.finalizeRestore();
-      writeLine(JSON.stringify({ restored: true, ...result }));
-      return 0;
-    } catch (error) {
-      writeLine(
-        JSON.stringify({
-          error: error instanceof Error ? error.message : String(error),
-        }),
-      );
-      return 1;
-    } finally {
-      if (ownsDb) {
-        await db.close();
-      }
-    }
-  }
-
-  if (parsed.command !== "sqlite" && parsed.command !== "postgres") {
+  if (parsed.command !== "finalize" && parsed.command !== "sqlite" && parsed.command !== "postgres") {
     writeLine(
       JSON.stringify({
         error: `Usage: restore <finalize|sqlite|postgres> (received: ${parsed.command || "(missing)"})`,
@@ -899,34 +851,145 @@ export async function runRestoreCli(
   }
 
   const inputPath = parsed.options.get("input")?.trim();
-  if (!inputPath) {
-    writeLine(
-      JSON.stringify({
-        error: `Usage: restore ${parsed.command} --input <path> [--key-file <path> | --passphrase-env <VAR>] [--no-finalize]`,
-      }),
-    );
-    return 1;
-  }
-
   const skipFinalize = parsed.flags.has("no-finalize");
-  try {
-    const decryptionKey = resolveCliBackupKeyMaterial(
-      parsed.options,
-      parsed.flags,
-      env,
-      false,
-    );
+  const targetPath = parsed.options.get("target")?.trim() || env.PROOD_SQLITE_PATH?.trim() ||
+    resolve(process.cwd(), "prood.sqlite");
+  const postgres = parsed.command === "finalize"
+    ? (deps.db?.driver ?? env.PROOD_DB_DRIVER ?? (env.DATABASE_URL ? "postgres" : "sqlite")) === "postgres"
+    : parsed.command === "postgres";
+  return auditedCommand({
+    env, command: `restore.${parsed.command}`, actor: operatorId(parsed.options, env), writeLine,
+    paths: [...(inputPath ? [inputPath] : []), ...(postgres ? [] : [targetPath])],
+    database: postgres ? env.DATABASE_URL : undefined,
+    schema: parsed.options.get("schema")?.trim() || env.PROOD_PG_SCHEMA?.trim(),
+    force: parsed.flags.has("force"), skipFinalize,
+  }, async (step, writeLine) => {
+    if (parsed.command === "finalize") {
+      if ([...parsed.options.keys()].some(key => key !== "actor-id") || parsed.flags.size > 0) {
+        writeLine(
+          JSON.stringify({
+            error: "Usage: restore finalize [--actor-id <usr_id>]",
+          }),
+        );
+        return 1;
+      }
 
-    if (parsed.command === "sqlite") {
-      const targetPath =
-        parsed.options.get("target")?.trim() ||
-        env.PROOD_SQLITE_PATH?.trim() ||
-        resolve(process.cwd(), "prood.sqlite");
-      const restoreResult = await restoreSqliteDatabase({
+      step("finalize");
+      const ownsDb = deps.db === undefined;
+      let db: KyselyBackedDatabaseClient;
+      try {
+        db = deps.db ?? selectDatabaseClient(env);
+        await db.migrate();
+      } catch (error) {
+        writeLine(
+          JSON.stringify({
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+        return 1;
+      }
+
+      try {
+        const clock = deps.clock ?? { now: () => new Date() };
+        const realtimeUseCases = createRealtimeUseCases({
+          uow: db.uow,
+          clock,
+          idGenerator: createSystemIdGenerator(),
+        });
+        const result = await realtimeUseCases.finalizeRestore();
+        writeLine(JSON.stringify({ restored: true, ...result }));
+        return 0;
+      } catch (error) {
+        writeLine(
+          JSON.stringify({
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+        return 1;
+      } finally {
+        if (ownsDb) {
+          await db.close();
+        }
+      }
+    }
+
+    if (!inputPath) {
+      writeLine(
+        JSON.stringify({
+          error: `Usage: restore ${parsed.command} --input <path> [--key-file <path> | --passphrase-env <VAR>] [--no-finalize]`,
+        }),
+      );
+      return 1;
+    }
+
+    try {
+      const decryptionKey = resolveCliBackupKeyMaterial(
+        parsed.options,
+        parsed.flags,
+        env,
+        false,
+      );
+
+      if (parsed.command === "sqlite") {
+        step("restore");
+        const restoreResult = await restoreSqliteDatabase({
+          inputPath,
+          targetPath,
+          ...(decryptionKey ? { decryptionKey } : {}),
+          overwrite: parsed.flags.has("force"),
+        });
+
+        if (skipFinalize) {
+          writeLine(
+            JSON.stringify({
+              restored: true,
+              ...restoreResult,
+              finalized: false,
+            }),
+          );
+          return 0;
+        }
+
+        step("finalize");
+        const restoredDb = createSqliteDatabase({ filePath: restoreResult.targetPath });
+        try {
+          await restoredDb.migrate();
+          const clock = deps.clock ?? { now: () => new Date() };
+          const realtimeUseCases = createRealtimeUseCases({
+            uow: restoredDb.uow,
+            clock,
+            idGenerator: createSystemIdGenerator(),
+          });
+          const finalize = await realtimeUseCases.finalizeRestore();
+          writeLine(
+            JSON.stringify({
+              restored: true,
+              ...restoreResult,
+              finalized: true,
+              finalize,
+            }),
+          );
+          return 0;
+        } finally {
+          await restoredDb.close();
+        }
+      }
+
+      const connectionString = env.DATABASE_URL?.trim();
+      if (!connectionString) {
+        throw new Error("DATABASE_URL is required for restore postgres");
+      }
+      const schema =
+        parsed.options.get("schema")?.trim() || env.PROOD_PG_SCHEMA?.trim();
+      const pgRestoreBin = parsed.options.get("pg-restore-bin")?.trim();
+      step("restore");
+      const restoreResult = await restorePostgresDatabase({
+        connectionString,
         inputPath,
-        targetPath,
+        ...(schema ? { schema } : {}),
         ...(decryptionKey ? { decryptionKey } : {}),
-        overwrite: parsed.flags.has("force"),
+        ...(pgRestoreBin ? { pgRestoreBin } : {}),
+        env,
       });
 
       if (skipFinalize) {
@@ -940,7 +1003,11 @@ export async function runRestoreCli(
         return 0;
       }
 
-      const restoredDb = createSqliteDatabase({ filePath: restoreResult.targetPath });
+      step("finalize");
+      const restoredDb = createPostgresDatabase({
+        connectionString,
+        ...(schema ? { schema } : {}),
+      });
       try {
         await restoredDb.migrate();
         const clock = deps.clock ?? { now: () => new Date() };
@@ -962,68 +1029,15 @@ export async function runRestoreCli(
       } finally {
         await restoredDb.close();
       }
-    }
-
-    const connectionString = env.DATABASE_URL?.trim();
-    if (!connectionString) {
-      throw new Error("DATABASE_URL is required for restore postgres");
-    }
-    const schema =
-      parsed.options.get("schema")?.trim() || env.PROOD_PG_SCHEMA?.trim();
-    const pgRestoreBin = parsed.options.get("pg-restore-bin")?.trim();
-    const restoreResult = await restorePostgresDatabase({
-      connectionString,
-      inputPath,
-      ...(schema ? { schema } : {}),
-      ...(decryptionKey ? { decryptionKey } : {}),
-      ...(pgRestoreBin ? { pgRestoreBin } : {}),
-      env,
-    });
-
-    if (skipFinalize) {
+    } catch (error) {
       writeLine(
         JSON.stringify({
-          restored: true,
-          ...restoreResult,
-          finalized: false,
+          error: error instanceof Error ? error.message : String(error),
         }),
       );
-      return 0;
+      return 1;
     }
-
-    const restoredDb = createPostgresDatabase({
-      connectionString,
-      ...(schema ? { schema } : {}),
-    });
-    try {
-      await restoredDb.migrate();
-      const clock = deps.clock ?? { now: () => new Date() };
-      const realtimeUseCases = createRealtimeUseCases({
-        uow: restoredDb.uow,
-        clock,
-        idGenerator: createSystemIdGenerator(),
-      });
-      const finalize = await realtimeUseCases.finalizeRestore();
-      writeLine(
-        JSON.stringify({
-          restored: true,
-          ...restoreResult,
-          finalized: true,
-          finalize,
-        }),
-      );
-      return 0;
-    } finally {
-      await restoredDb.close();
-    }
-  } catch (error) {
-    writeLine(
-      JSON.stringify({
-        error: error instanceof Error ? error.message : String(error),
-      }),
-    );
-    return 1;
-  }
+  });
 }
 
 export function resolvePostgresTxidGuardMode(
