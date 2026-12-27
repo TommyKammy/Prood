@@ -1,3 +1,5 @@
+import type { WorkspaceId } from "@prood/domain";
+import { createDraflowOperatorClient } from "../../packages/integrations/draflow/src/operator-client.js";
 import { createS3AttachmentStorage } from "../../packages/integrations/storage/src/s3.js";
 import { createMailpitClient } from "../../packages/integrations/email/src/index.js";
 import { resolveAiEgressPolicyFromEnv } from "../../packages/integrations/llm/src/index.js";
@@ -46,8 +48,9 @@ it("rejects audit redirects through the shared Retraced transport", () =>
       .rejects.toMatchObject({ retryable: true });
   }));
 
-it("reports a failed OTLP export without following redirects", () =>
-  rejectRedirect(async (endpoint) => {
+it.each(["traces", "metrics"])("reports a failed OTLP %s export without following redirects", (signal) =>
+  rejectRedirect(async (origin) => {
+    const endpoint = `${origin}/v1/${signal}`;
     const result = await postOtlpJson({ endpoint, headers: {}, timeoutMs: 5000, payload: {} });
     expect(result.ok).toBe(false);
   }));
@@ -104,3 +107,36 @@ it("requires operator approval for AI destinations even with legacy settings", (
   expect(resolveAiEgressPolicyFromEnv({ PROOD_AI_STRICT_ALLOWLIST: "false" }))
     .toEqual({ allowedHosts: [], strictAllowlist: true });
 });
+
+it.each(["checkHttpGrants", "previewPublication", "releaseWorkflow"] as const)(
+  "rejects workflow %s redirects", (operation) =>
+    rejectRedirect(async (baseUrl) => {
+      const client = createDraflowOperatorClient({ baseUrl, serviceToken: "a".repeat(32) });
+      const input = {
+        workspaceId: "wks_00000000000000000000000000" as WorkspaceId,
+        workflow: {
+          schema: "draflow/v1" as const, id: "wf", name: "Test", nodes: [], connections: [], settings: {},
+        },
+        review: "a".repeat(64), idempotencyKey: "request-00000001", requireHttpGrants: false,
+      };
+      await expect(client[operation](input)).rejects.toThrow();
+    }),
+);
+
+it.each(["ingest", "token", "session", "viewer", "publisher"] as const)(
+  "rejects audit %s redirects", (operation) =>
+    rejectRedirect(async (baseUrl) => {
+      const client = createRetracedClient({ baseUrl, projectId: "project", apiToken: "test" });
+      const requests = {
+        ingest: () => client.ingestEvent({
+          action: "test", crud: "c", created: new Date().toISOString(), external_id: "event",
+          group: { id: "group", name: "Group" }, is_failure: false, is_anonymous: false, fields: {},
+        }),
+        token: () => client.createViewerToken({ groupId: "group", actorId: "actor" }),
+        session: () => client.exchangeViewerSession("token"),
+        viewer: () => client.searchViewerEvents({ sessionToken: "token" }),
+        publisher: () => client.searchPublisherEvents({}),
+      };
+      await expect(requests[operation]()).rejects.toThrow();
+    }),
+);
