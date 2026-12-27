@@ -27,6 +27,7 @@ import {
   isValidEntityId,
   formatDateInTimezone,
   isValidIsoDate,
+  workLogInputFields,
   isValidIsoTimestamp,
   isValidTaskDateRange,
   isTaskKind,
@@ -2144,14 +2145,21 @@ export function createTaskUseCases(
           const prior = logs.find(l => l.id === entry.id);
           const cancel = entry.action === "cancel";
           const correcting = cancel || entry.action === "correct";
-          const fields = cancel ? ["id","action","reason"] : correcting ?
-            ["id","action","reason","date","hours"] : ["id","date","hours"];
+          const fields = workLogInputFields(entry.action);
           if (Object.keys(entry).some(key => !fields.includes(key)) ||
               (correcting && (typeof entry.reason !== "string" || !entry.reason.trim() || entry.reason.length > 500))) {
             return fail(400,"VALIDATION_ERROR","error.validation");
           }
-          if (correcting && (!prior || (prior.person !== actor.userId && !canManageProject(sourceRole))))
-            return fail(404,"NOT_FOUND","error.notFound");
+          if (correcting && !prior) return fail(404, "NOT_FOUND", "error.notFound");
+          if (correcting && prior && prior.person !== actor.userId && !canManageProject(sourceRole)) {
+            await appendOutbox(repos, {
+              workspaceId: sourceProject.workspaceId, projectId: sourceProject.id,
+              eventType: "task.update.denied", action: "task.update", outcome: "denied",
+              actor, targetType: "task", targetId: existing.id, reasonCode: "FORBIDDEN",
+              payload: { taskId: existing.id, projectId: sourceProject.id, changedFields: ["workLog"] },
+            });
+            return fail(404, "NOT_FOUND", "error.notFound");
+          }
           if (patch.expectedVersion !== existing.version || (correcting ? !prior?.hours : !!prior))
             return fail(409,"VERSION_CONFLICT","error.versionConflict",{currentVersion:existing.version});
 

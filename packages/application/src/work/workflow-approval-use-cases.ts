@@ -3577,7 +3577,7 @@ export function createWorkflowApprovalUseCases(
                     storedOp.taskId,
                   );
                   if (!canAccess) {
-                    await auditDenial(repos, workspaceId, actorUserId, "operation.execute", "forbidden", { operationId: command.operationId, receiptRef: command.receiptRef });
+                    await auditDenial(repos, workspaceId, actorUserId, "operation.execute", "forbidden", { operationId: command.operationId, taskId: storedOp.taskId, receiptRef: command.receiptRef });
                     return {
                       result: {
                         status: "rejected" as const,
@@ -3641,7 +3641,7 @@ export function createWorkflowApprovalUseCases(
 
               const resolved = await resolveTaskEffectiveProject(repos, task);
               if (!resolved || resolved.project.workspaceId !== workspaceId) {
-                await auditDenial(repos, workspaceId, actorUserId, "operation.execute", "forbidden", { operationId: command.operationId, receiptRef: command.receiptRef });
+                await auditDenial(repos, workspaceId, actorUserId, "operation.execute", "forbidden", { operationId: command.operationId, taskId: task.id, receiptRef: command.receiptRef });
                 return {
                   result: { status: "rejected" as const, reason: "forbidden" },
                   mutated: false,
@@ -3666,7 +3666,7 @@ export function createWorkflowApprovalUseCases(
                 },
               );
               if (!writeAuthz.allowed) {
-                await auditDenial(repos, workspaceId, actorUserId, "operation.execute", "forbidden", { operationId: command.operationId, receiptRef: command.receiptRef });
+                await auditDenial(repos, workspaceId, actorUserId, "operation.execute", "forbidden", { operationId: command.operationId, taskId: task.id, receiptRef: command.receiptRef });
                 return {
                   result: { status: "rejected" as const, reason: "forbidden" },
                   mutated: false,
@@ -4476,7 +4476,7 @@ export function createWorkflowApprovalUseCases(
                       );
                     if (!membership) {
                       await auditDenial(repos, workspaceId, actorUserId, "approval.operation.execute", "forbidden",
-                        { operationId: command.operationId }, "system");
+                        { operationId: command.operationId, taskId: operation.taskId }, "system");
                       return saveOutcome({
                         status: "refused",
                         reason: "forbidden",
@@ -4598,7 +4598,7 @@ export function createWorkflowApprovalUseCases(
                         );
                         if (!writeAuthz.allowed) {
                           await auditDenial(repos, workspaceId, actorUserId, "approval.operation.execute", "forbidden",
-                            { operationId: command.operationId, taskId: targetTask.id }, "system");
+                            { operationId: command.operationId, taskId: targetTask.id, taskIds: taskIdsSorted }, "system");
                           return saveOutcome({
                             status: "refused",
                             reason: "forbidden",
