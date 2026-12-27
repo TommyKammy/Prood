@@ -20,6 +20,14 @@ function paths(arg) {
   throw Error("Unsupported mutation route: " + arg.getText());
 }
 
+const policies = new Map();
+for (const [policy, routes] of Object.entries(JSON.parse(readFileSync("scripts/mutation-policies.json", "utf8")))) {
+  for (const route of routes) {
+    if (policies.has(route)) throw Error("Duplicate policy: " + route);
+    policies.set(route, policy);
+  }
+}
+
 function scan(file) {
   const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
   function visit(node) {
@@ -29,12 +37,16 @@ function scan(file) {
       const code = node.getText();
       const add = (kind, name) => {
         if (!name) throw Error("Unknown route in " + file);
+        const route = kind + " " + name;
+        const policy = policies.get(route);
+        if (!policy) throw Error("Missing mutation policy: " + route);
+        policies.delete(route);
         const version = /expectedVersion|expectedUpdatedAt|expectedRevision|revision|\bversion\b/i.test(code);
-        const key = /idempotencyKey|submissionId|requestKey/i.test(code);
-        rows.push(`| ${kind} | [\`${name}\`](../${file}) | ${version ? "○" : "—"} | ${key ? "○" : "—"} |`);
+        const key = /readSubmissionKey|idempotencyKey|submissionId|requestKey/i.test(code);
+        rows.push(`| ${kind} | [\`${name}\`](../${file}) | ${version ? "○" : "—"} | ${key ? "○" : "—"} | ${policy} |`);
       };
-      if (/^app\.(post|put|patch|delete|on)$/.test(call)) {
-        const multi = call === "app.on";
+      if (/^(?:app|api)\.(post|put|patch|delete|on)$/.test(call)) {
+        const multi = call.endsWith(".on");
         const methods = multi ? args[0].getText().match(/POST|PUT|PATCH|DELETE/g) ?? [] : [call.slice(4).toUpperCase()];
         for (const method of methods) {
           for (const path of paths(args[multi ? 1 : 0])) add(method, path);
@@ -51,11 +63,12 @@ function scan(file) {
 const dir = "apps/server/src/routes";
 for (const name of readdirSync(dir).sort()) if (name.endsWith(".ts")) scan(dir + "/" + name);
 scan("packages/integrations/mcp-sdk/src/tool-registry.ts");
+if (policies.size) throw Error("Unmatched policies: " + [...policies.keys()].join(", "));
 const path = "docs/mutation-inventory.md";
 const report = [
   "# 更新入口一覧", "",
   "HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙。○ は登録コードに版・再送キー関連の識別子あり。— は委譲先を含め個別確認が必要。必須性や再送の保証はこの表だけでは判定できない。", "",
-  "| 種別 | 入口 | 版 | 再送キー |", "|---|---|---|---|", ...rows.sort(), ""
+  "| 種別 | 入口 | 版 | 再送キー | 確認すべき前提 |", "|---|---|---|---|---|", ...rows.sort(), ""
 ].join("\n");
 if (process.argv.includes("--check")) {
   if (readFileSync(path, "utf8") !== report) throw Error("Run node scripts/mutation-inventory.mjs");

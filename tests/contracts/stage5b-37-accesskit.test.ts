@@ -855,7 +855,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       admin.jar,
       "POST",
       `/api/v1/projects/${prjId}/archive`,
-      {},
+      { expectedVersion: 1 },
     );
     expect(archivedOk.status).toBe(200);
     activeDenies = savedDenies;
@@ -875,7 +875,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       admin.jar,
       "POST",
       `/api/v1/projects/${prjId}/restore`,
-      {},
+      { expectedVersion: archivedOk.data.project.version },
     );
     expect(restoredOk.status).toBe(200);
 
@@ -992,7 +992,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       h.app,
       admin.jar,
       "DELETE",
-      `/api/v1/projects/${softDelId}`,
+      `/api/v1/projects/${softDelId}?expectedVersion=1`,
     );
     expect(delOk.status).toBe(200);
 
@@ -1009,7 +1009,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       admin.jar,
       "POST",
       `/api/v1/projects/${softDelId}/restore`,
-      {},
+      { expectedVersion: 2 },
     );
     expect(restoreDeletedOk.status).toBe(200);
     expect(restoreDeletedOk.data.project.deletedAt).toBeNull();

@@ -153,8 +153,8 @@ export const moveTask = (taskId: TaskPublicId, body: MoveTaskRequest) =>
 export const copyTask = (taskId: TaskPublicId, body: CopyTaskRequest = {}) =>
   apiRequest<TaskResponse>(`${taskPath(taskId)}/copy`, "POST", body);
 
-export const deleteTask = (taskId: TaskPublicId) =>
-  apiRequest<DeleteTaskResponse>(taskPath(taskId), "DELETE");
+export const deleteTask = (taskId: TaskPublicId, expectedVersion: number) =>
+  apiRequest<DeleteTaskResponse>(taskPath(taskId) + "?expectedVersion=" + expectedVersion, "DELETE");
 
 export const listProjectSections = (projectId: ProjectId) =>
   apiRequest<ProjectSectionListResponse>(

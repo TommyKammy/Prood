@@ -1,3 +1,4 @@
+import { readSubmissionKey } from "../submission-key.js";
 import type { Hono, MiddlewareHandler } from "hono";
 import type {
   ConvertProjectMessageToTaskRequest,
@@ -198,17 +199,14 @@ export function registerMessageRoutes(
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
-      const headerIdem = c.req.header("idempotency-key")?.trim();
+      if (!readSubmissionKey(body, c.req.header("idempotency-key"))) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
       const result = await workUseCases!.convertProjectMessageToTask(
         actorResult.actor,
         c.req.param("projectId"),
         c.req.param("messageId"),
-        {
-          ...body,
-          ...(headerIdem && !body.idempotencyKey
-            ? { idempotencyKey: headerIdem }
-            : {}),
-        },
+        body,
       );
       return sendWorkResult(c, result, 201);
     },

@@ -855,10 +855,10 @@ export function createProjectUseCases(runtime: WorkRuntime) {
         if (project.archivedAt !== null) {
           return fail(409, "CONFLICT", "error.projectArchived");
         }
-        if (
-          expectedVersionParsed.value !== undefined &&
-          project.version !== expectedVersionParsed.value
-        ) {
+        if (expectedVersionParsed.value === undefined) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (project.version !== expectedVersionParsed.value) {
           return fail(409, "VERSION_CONFLICT", "error.conflict", {
             currentVersion: project.version,
           });
@@ -1066,10 +1066,10 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
-        if (
-          expectedVersionParsed.value !== undefined &&
-          project.version !== expectedVersionParsed.value
-        ) {
+        if (expectedVersionParsed.value === undefined) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (project.version !== expectedVersionParsed.value) {
           return fail(409, "VERSION_CONFLICT", "error.conflict", {
             currentVersion: project.version,
           });
@@ -1244,10 +1244,10 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
-        if (
-          expectedVersionParsed.value !== undefined &&
-          project.version !== expectedVersionParsed.value
-        ) {
+        if (expectedVersionParsed.value === undefined) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (project.version !== expectedVersionParsed.value) {
           return fail(409, "VERSION_CONFLICT", "error.conflict", {
             currentVersion: project.version,
           });
@@ -1419,10 +1419,10 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
-        if (
-          expectedVersionParsed.value !== undefined &&
-          project.version !== expectedVersionParsed.value
-        ) {
+        if (expectedVersionParsed.value === undefined) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (project.version !== expectedVersionParsed.value) {
           return fail(409, "VERSION_CONFLICT", "error.conflict", {
             currentVersion: project.version,
           });

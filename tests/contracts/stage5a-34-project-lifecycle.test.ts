@@ -604,8 +604,12 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(schedCreate.status).toBe(201);
     const jobId = schedCreate.data.job.id;
 
+    const version = (mcpOk.payload.project as { version: number }).version;
+    for (const [body, status] of [[{}, 400], [{ expectedVersion: version - 1 }, 409]] as const) {
+      expect((await api(h, admin.jar, "POST", `/api/v1/projects/${prj.id}/archive`, body)).status).toBe(status);
+    }
     const latestBeforeArchive = (
-      await api<ProjectResponse>(h, admin.jar, "POST", `/api/v1/projects/${prj.id}/archive`, {})
+      await api<ProjectResponse>(h, admin.jar, "POST", `/api/v1/projects/${prj.id}/archive`, { expectedVersion: version })
     );
     expect(latestBeforeArchive.status).toBe(200);
 
@@ -632,7 +636,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       admin.jar,
       "POST",
       `/api/v1/projects/${prj.id}/restore`,
-      {},
+      { expectedVersion: latestBeforeArchive.data.project.version },
     );
     expect(restoredScheduleProj.status).toBe(200);
 
@@ -865,13 +869,13 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     const extra = await create("Extra");
     expect((await read()).sidebarProjectIds).toEqual([b, a, d, c, extra]);
     await api(h, owner.jar, "PATCH", `/api/v1/projects/${a}`, { expectedVersion: 1, visibility: "private" });
-    await api(h, owner.jar, "POST", `/api/v1/projects/${d}/archive`, {});
+    await api(h, owner.jar, "POST", `/api/v1/projects/${d}/archive`, { expectedVersion: 1 });
     expect((await read()).sidebarProjectIds).toEqual([b, c, extra]);
     expect((await move(a, c)).status).toBe(404);
     expect((await move(b, d)).status).toBe(404);
     expect((await move(b, a, { scope: "favorites" })).status).toBe(404);
     expect((await move(extra, b)).data.projectIds).toEqual([extra, b, c]);
-    await api(h, owner.jar, "POST", `/api/v1/projects/${d}/restore`, {});
+    await api(h, owner.jar, "POST", `/api/v1/projects/${d}/restore`, { expectedVersion: 2 });
     expect((await read()).sidebarProjectIds).toEqual([extra, d, b, c]);
 
     await h.db.uow.run(async repos => {

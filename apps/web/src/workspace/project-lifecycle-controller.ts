@@ -1024,6 +1024,8 @@ export class ProjectLifecycleController {
     if (!workspaceId || this.savingProjectSettings || this.restoringProject) {
       return;
     }
+    const project = this.archivedProjects.find(item => item.id === projectId);
+    if (!project) return;
     const token = d.guard.begin("projectSettingsSave", "workspaceAuthority");
     this.savingProjectSettings = true;
     this.restoringProject = true;
@@ -1031,7 +1033,7 @@ export class ProjectLifecycleController {
     this.clearFeedback();
     d.render();
 
-    const res = await restoreProject(projectId);
+    const res = await restoreProject(projectId, { expectedVersion: project.version });
     if (
       !d.guard.isCurrent(token) ||
       d.getActiveWorkspaceId() !== workspaceId

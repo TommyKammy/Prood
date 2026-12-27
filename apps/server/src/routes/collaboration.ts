@@ -1,3 +1,4 @@
+import { readSubmissionKey } from "../submission-key.js";
 import type { Hono, MiddlewareHandler } from "hono";
 import type {
   createWorkUseCases,
@@ -120,16 +121,8 @@ export function registerCollaborationRoutes(
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
-      const headerIdempotencyKey = c.req.header("idempotency-key");
-      if (headerIdempotencyKey !== undefined) {
-        if (
-          body.idempotencyKey !== undefined &&
-          (typeof body.idempotencyKey !== "string" ||
-            body.idempotencyKey.trim() !== headerIdempotencyKey.trim())
-        ) {
-          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
-        }
-        body.idempotencyKey = headerIdempotencyKey;
+      if (!readSubmissionKey(body, c.req.header("idempotency-key"))) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
       const actorResult = await resolveActorOrRespond(c, c.get("session"));
       if (!actorResult.ok) {
@@ -497,16 +490,8 @@ export function registerCollaborationRoutes(
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
-      const headerIdempotencyKey = c.req.header("idempotency-key");
-      if (headerIdempotencyKey !== undefined) {
-        if (
-          body.idempotencyKey !== undefined &&
-          (typeof body.idempotencyKey !== "string" ||
-            body.idempotencyKey.trim() !== headerIdempotencyKey.trim())
-        ) {
-          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
-        }
-        body.idempotencyKey = headerIdempotencyKey;
+      if (!readSubmissionKey(body, c.req.header("idempotency-key"))) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
       const actorResult = await resolveActorOrRespond(c, c.get("session"));
       if (!actorResult.ok) {
@@ -1044,16 +1029,8 @@ export function registerCollaborationRoutes(
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
-      const headerIdempotencyKey = c.req.header("idempotency-key");
-      if (headerIdempotencyKey !== undefined) {
-        if (
-          body.idempotencyKey !== undefined &&
-          (typeof body.idempotencyKey !== "string" ||
-            body.idempotencyKey.trim() !== headerIdempotencyKey.trim())
-        ) {
-          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
-        }
-        body.idempotencyKey = headerIdempotencyKey;
+      if (!readSubmissionKey(body, c.req.header("idempotency-key"))) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
       const actorResult = await resolveActorOrRespond(c, c.get("session"));
       if (!actorResult.ok) {
@@ -1092,16 +1069,8 @@ export function registerCollaborationRoutes(
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
-      const headerIdempotencyKey = c.req.header("idempotency-key");
-      if (headerIdempotencyKey !== undefined) {
-        if (
-          body.idempotencyKey !== undefined &&
-          (typeof body.idempotencyKey !== "string" ||
-            body.idempotencyKey.trim() !== headerIdempotencyKey.trim())
-        ) {
-          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
-        }
-        body.idempotencyKey = headerIdempotencyKey;
+      if (!readSubmissionKey(body, c.req.header("idempotency-key"))) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
       const actorResult = await resolveActorOrRespond(c, c.get("session"));
       if (!actorResult.ok) {

@@ -921,10 +921,10 @@ export function createTemplateUseCases(
           }
         }
 
-        if (
-          expectedVersion.value !== undefined &&
-          existing.version !== expectedVersion.value
-        ) {
+        if (expectedVersion.value === undefined) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (existing.version !== expectedVersion.value) {
           return fail(409, "VERSION_CONFLICT", "error.conflict", {
             currentVersion: existing.version,
           });
@@ -1055,10 +1055,10 @@ export function createTemplateUseCases(
           }
         }
 
-        if (
-          expectedVersion.value !== undefined &&
-          existing.version !== expectedVersion.value
-        ) {
+        if (expectedVersion.value === undefined) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (existing.version !== expectedVersion.value) {
           return fail(409, "VERSION_CONFLICT", "error.conflict", {
             currentVersion: existing.version,
           });
@@ -2009,10 +2009,10 @@ export function createTemplateUseCases(
         if (wsMembership.role !== "admin" && !isCreatorEditor) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
-        if (
-          expectedVersion.value !== undefined &&
-          existing.version !== expectedVersion.value
-        ) {
+        if (expectedVersion.value === undefined) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (existing.version !== expectedVersion.value) {
           return fail(409, "VERSION_CONFLICT", "error.conflict", {
             currentVersion: existing.version,
           });
@@ -2162,10 +2162,10 @@ export function createTemplateUseCases(
         if (wsMembership.role !== "admin" && !isCreatorEditor) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
-        if (
-          expectedVersion.value !== undefined &&
-          existing.version !== expectedVersion.value
-        ) {
+        if (expectedVersion.value === undefined) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (existing.version !== expectedVersion.value) {
           return fail(409, "VERSION_CONFLICT", "error.conflict", {
             currentVersion: existing.version,
           });

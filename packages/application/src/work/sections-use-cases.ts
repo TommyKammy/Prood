@@ -769,9 +769,8 @@ export function createSectionUseCases(runtime: WorkRuntime) {
         if (!existing) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        if (
-          existing.version !== input.expectedVersion
-        ) {
+        if (input.expectedVersion === undefined) return fail(400, "VALIDATION_ERROR", "error.validation");
+        if (existing.version !== input.expectedVersion) {
           return fail(409, "VERSION_CONFLICT", "error.versionConflict", {
             currentVersion: existing.version,
           });
@@ -943,9 +942,8 @@ export function createSectionUseCases(runtime: WorkRuntime) {
         if (!existing || existing.projectId !== projectId) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        if (
-          existing.version !== input.expectedVersion
-        ) {
+        if (input.expectedVersion === undefined) return fail(400, "VALIDATION_ERROR", "error.validation");
+        if (existing.version !== input.expectedVersion) {
           return fail(409, "VERSION_CONFLICT", "error.versionConflict", {
             currentVersion: existing.version,
           });
