@@ -198,6 +198,7 @@ export async function postOtlpJson(input: {
       },
       body: JSON.stringify(input.payload),
       ...(signal ? { signal } : {}),
+      redirect: "error",
     });
     try {
       if (!response.ok) {

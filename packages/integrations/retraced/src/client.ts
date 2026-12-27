@@ -606,6 +606,7 @@ export function createRetracedClient(
           ...(input.headers ? { headers: input.headers } : {}),
           ...(input.body !== undefined ? { body: input.body } : {}),
           signal: controller.signal,
+          redirect: "error",
         });
         // Keep the abort timer armed until the body has been fully read so a
         // stalled server cannot hold the worker or an HTTP request open.
