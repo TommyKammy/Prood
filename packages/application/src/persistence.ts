@@ -3042,7 +3042,11 @@ interface TaskBookmarkRecord {
   operationId: string;
 }
 
+export type TaskActivityRecord = Pick<OutboxEventRecord,
+  "id" | "eventId" | "eventType" | "action" | "actorUserId" | "targetType" | "targetId" | "occurredAt" | "payload">;
+
 export interface TaskTimelineRepository {
+  listActivity(workspaceId: WorkspaceId, taskId: TaskPublicId): Promise<TaskActivityRecord[]>;
   bookmarkCommentVersion(key: TaskBookmarkKey, id: string, lock: boolean): Promise<number | null>;
   readBookmark(key: TaskBookmarkKey): Promise<TaskBookmarkRecord | null>;
   writeBookmark(key: TaskBookmarkKey, next: TaskBookmarkRecord): Promise<boolean>;
@@ -3061,7 +3065,7 @@ export interface TaskTimelineRepository {
     before?: string;
     eventTypes: readonly string[];
     limit: number;
-  }): Promise<{ comments: TaskCommentRecord[]; events: OutboxEventRecord[]; hasOlder?: boolean }>;
+  }): Promise<{ comments: TaskCommentRecord[]; events: TaskActivityRecord[]; hasOlder?: boolean }>;
   createCursor(input: TimelineCursorRecord): Promise<TimelineCursorRecord>;
   findCursorByToken(token: string): Promise<TimelineCursorRecord | null>;
   deleteExpiredCursors(nowIso: string): Promise<number>;

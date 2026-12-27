@@ -203,7 +203,7 @@ export async function backfillTaskCompletion(db: KyselyBackedDatabaseClient, pla
       reason = "EXECUTION_FAILED";
       const { review = [] } = await inventory(connection, true);
       reason = "STALE_REVIEW";
-      const repos = createKyselyRepositories(tx, error => { throw error; }, undefined, db.driver, { hasBusinessEvents: false });
+      const repos = createKyselyRepositories(tx, error => { throw error; }, undefined, db.driver, { hasBusinessEvents: false, hasTaskActivity: false });
       if (review.length !== byTask.size) throw new Error("Incomplete review");
       for (const row of review) {
         const entry = byTask.get(row.taskId);

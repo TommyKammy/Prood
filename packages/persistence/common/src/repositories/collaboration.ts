@@ -1,6 +1,6 @@
 import { prepareContentPurge } from "./purge-content.js";
-import { businessEvents } from "../business-events.js";
-import { toOutboxEventRecord, type KyselyRepoContext, IN_CLAUSE_BATCH_SIZE, buildSqliteFtsMatch, computeTextMatchRank, escapeSqlLikePattern, escapeSqlPrefixPattern, runQuery } from "./shared.js";
+import { activityEvents, toActivity } from "../task-activity.js";
+import { type KyselyRepoContext, IN_CLAUSE_BATCH_SIZE, buildSqliteFtsMatch, computeTextMatchRank, escapeSqlLikePattern, escapeSqlPrefixPattern, runQuery } from "./shared.js";
 import { MAX_PARENT_HOPS } from "../task-filter.js";
 import { sql } from "kysely";
 import type {
@@ -1894,6 +1894,23 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
   };
 
   const taskTimeline: TaskTimelineRepository = {
+    async listActivity(workspaceId, taskId) {
+      return runQuery(async () => {
+        if (ctx.schemaCapabilities?.hasTaskActivity === false) {
+          const rows = await executor.selectFrom(activityEvents(ctx)).selectAll()
+            .where("workspace_id", "=", workspaceId).execute();
+          return rows.map(toActivity);
+        }
+        const indexed = executor.selectFrom("timeline_task_events").select("event_id")
+          .where("workspace_id", "=", workspaceId).where("task_id", "=", taskId);
+        const rows = await executor.selectFrom("task_activity_events").selectAll()
+          .where("workspace_id", "=", workspaceId)
+          .where(eb => eb.or([eb("task_id", "=", taskId), eb("event_id", "in", indexed)]))
+          .orderBy("occurred_at", "desc").orderBy("id", "desc").limit(200).execute();
+        return rows.map(toActivity);
+      }, mapError, assertActive);
+    },
+
     async bookmarkCommentVersion({ workspaceId, taskId }, id, lock) {
       return runQuery(async () => {
         const query = executor.selectFrom("task_comments").select("version")
@@ -2020,9 +2037,9 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
         const eventRows = includeEvents ? await executor.selectFrom(events
           .select("event_id").orderBy("occurred_at", direction).orderBy("event_id", direction)
           .limit(limit).as("page"))
-          .innerJoin(businessEvents(ctx).as("e"), "e.event_id", "page.event_id")
+          .innerJoin(activityEvents(ctx), "e.event_id", "page.event_id")
           .where("e.workspace_id", "=", workspaceId).selectAll("e").execute() : [];
-        return { comments: commentRows.map(toTaskCommentRecord), events: eventRows.map(toOutboxEventRecord), hasOlder };
+        return { comments: commentRows.map(toTaskCommentRecord), events: eventRows.map(toActivity), hasOlder };
       }, mapError, assertActive);
     },
 

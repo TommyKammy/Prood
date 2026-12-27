@@ -2,9 +2,11 @@
 
 **導入前の確認**　1環境は1社専用です。会社ごとにProodとDBを分け、ワークスペースは社内の区切りにだけ使います。社外ユーザーのログインを計画する前に[会社の境界と分離方針](project-profile.md#company-boundary)を確認してください。
 
+**v74への移行**　[活動履歴の移行手順](audit-separation.md)を確認し、旧サーバーとワーカーを停止してからバックアップを取得する。移行後は活動一覧とタイムラインの両方を確認する。
+
 **Before upgrading** — Only exact `NODE_ENV=development` and `NODE_ENV=test` enable local defaults. Missing, empty or unknown values use production checks. Set a persistent `PROOD_AUTH_SECRET` (at least 32 characters) for the server and authentication CLI before starting. Preserve the encryption key separately. If an environment previously used a development fallback, plan for new sessions, AI credential re-entry and GitHub webhook secret regeneration on both sides. See the [local setup](../README.md).
 
-This runbook defines the production deployment topologies, secret/key custody rules, encrypted online backup and full-table restore procedures, mandatory `prood restore finalize` execution, post-disaster event-ID reconciliation, and monitoring/recovery procedures (schema `v73`).
+This runbook defines the production deployment topologies, secret/key custody rules, encrypted online backup and full-table restore procedures, mandatory `prood restore finalize` execution, post-disaster event-ID reconciliation, and monitoring/recovery procedures (schema `v74`).
 
 ---
 

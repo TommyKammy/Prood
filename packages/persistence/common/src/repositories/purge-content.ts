@@ -107,6 +107,22 @@ export async function prepareContentPurge(
       if (projects.size) await execute(sql`DELETE FROM csv_export_jobs
         WHERE workspace_id=${workspace} AND project_id IN (${members([...projects])})`);
     }
+    if (ctx.schemaCapabilities?.hasTaskActivity !== false) {
+      // A bulk event may still belong to other tasks. Keep only its routing
+      // metadata for those tasks, never the original shared changes.
+      const affected = sql`a.workspace_id=${workspace}
+        AND (a.target_id IN (${related}) OR a.task_id IN (${roots}) OR ${references(sql`a.payload_json`)})`;
+      const remaining = sql`FROM timeline_task_events t
+        WHERE t.workspace_id=a.workspace_id AND t.event_id=a.event_id`;
+      const minimal = driver === "postgres"
+        ? sql`json_build_object('taskIds',json_agg(t.task_id ORDER BY t.task_id))::text`
+        : sql`json_object('taskIds',json_group_array(t.task_id))`;
+      await execute(sql`UPDATE task_activity_events AS a
+        SET task_id=NULL, target_id=NULL, payload_json=(SELECT ${minimal} ${remaining})
+        WHERE ${affected} AND EXISTS (SELECT 1 ${remaining})`);
+      await execute(sql`DELETE FROM task_activity_events AS a
+        WHERE ${affected} AND NOT EXISTS (SELECT 1 ${remaining})`);
+    }
     await execute(sql`DELETE FROM business_event_data WHERE event_id IN (
       SELECT o.event_id FROM outbox_events o JOIN business_event_data b ON b.event_id=o.event_id
       WHERE o.workspace_id=${workspace} AND (o.target_id IN (${related})

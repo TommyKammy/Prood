@@ -1,3 +1,4 @@
+import { saveActivity } from "../task-activity.js";
 import { archiveAudit } from "./retention.js";
 import { auditProjection, auditTarget } from "../audit-projection.js";
 import { businessEvents, businessSnapshot } from "../business-events.js";
@@ -96,7 +97,12 @@ export function createOutboxAndRealtimeRepositories(ctx: KyselyRepoContext) {
       }
       // On an explicitly older migration target, v57 will backfill these rows.
       if (ctx.schemaCapabilities?.hasTaskTimelineIndex !== false) {
-        await runQuery(() => indexTimelineEvents(executor, [{ ...row, payload_json: original }]), mapError, assertActive);
+        await runQuery(async () => {
+          const event = { ...row, payload_json: snapshot ? snapshot.snapshot_json : row.payload_json };
+          const activity = ctx.schemaCapabilities?.hasTaskActivity === false
+            ? event : await saveActivity(executor, event);
+          if (activity) await indexTimelineEvents(executor, [activity]);
+        }, mapError, assertActive);
       }
       // In-transaction routing needs the full business event. The audit
       // worker reads its own projection later via claimNext.

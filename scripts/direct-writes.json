@@ -358,13 +358,15 @@
     "1 prepareContentPurge sql:DELETE FROM:ai_proposals",
     "1 prepareContentPurge sql:DELETE FROM:business_event_data",
     "1 prepareContentPurge sql:DELETE FROM:csv_export_jobs",
+    "1 prepareContentPurge sql:DELETE FROM:task_activity_events",
     "1 prepareContentPurge sql:DELETE FROM:timeline_task_events",
     "1 prepareContentPurge sql:DELETE FROM:user_favorites",
     "1 prepareContentPurge sql:DELETE FROM:user_recent_items",
     "1 prepareContentPurge sql:UPDATE:attachments",
     "1 prepareContentPurge sql:UPDATE:email_notifications",
     "1 prepareContentPurge sql:UPDATE:idempotency_records",
-    "1 prepareContentPurge sql:UPDATE:realtime_events"
+    "1 prepareContentPurge sql:UPDATE:realtime_events",
+    "1 prepareContentPurge sql:UPDATE:task_activity_events"
   ],
   "packages/persistence/common/src/repositories/recurrence-csv.ts": [
     "1 createRecurrenceCsvRepositories.consumeForDelivery updateTable:csv_export_jobs",
@@ -484,6 +486,15 @@
     "2 changeStatusRole updateTable:custom_field_definitions",
     "3 changeStatusRole updateTable:project_statuses",
     "1 changeStatusRole updateTable:projects"
+  ],
+  "packages/persistence/common/src/task-activity.ts": [
+    "1 <module> sql:CREATE TABLE:task_activity_events",
+    "1 <module> sql:CREATE TABLE:timeline_activity_v74",
+    "1 migrateBatch insertInto:task_activity_events",
+    "1 saveActivity insertInto:task_activity_events",
+    "1 up sql:ALTER TABLE:timeline_activity_v74",
+    "1 up sql:DROP TABLE:timeline_task_events",
+    "1 up sql:INSERT INTO:timeline_activity_v74"
   ],
   "packages/persistence/common/src/timeline-index.ts": [
     "1 <module> sql:CREATE TABLE:timeline_task_events",

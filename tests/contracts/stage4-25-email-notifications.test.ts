@@ -242,10 +242,10 @@ describe(`Stage 4 PR 25: Email notifications (${targetDb})`, () => {
     expect(atV28.currentVersion).toBe(28);
 
     const upgraded = await db.migrate();
-    expect(upgraded).toEqual({ appliedVersions: [29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73], currentVersion: 73 });
+    expect(upgraded).toEqual({ appliedVersions: [29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74], currentVersion: 74 });
 
     const again = await db.migrate();
-    expect(again).toEqual({ appliedVersions: [], currentVersion: 73 });
+    expect(again).toEqual({ appliedVersions: [], currentVersion: 74 });
   });
 
   it("delivers task_assigned, mention, due_reminder, and approval_requested once with zero duplicates on replay or concurrent workers", async () => {
@@ -560,6 +560,9 @@ describe(`Stage 4 PR 25: Email notifications (${targetDb})`, () => {
       (e) => e.eventType === "notification.email.suppressed",
     );
     expect(suppressedEvents).toHaveLength(4);
+    const history = await db.kysely.selectFrom("task_activity_events").select("event_id")
+      .where("event_type", "=", "notification.email.suppressed").execute();
+    expect(history.map(row => row.event_id).sort()).toEqual(suppressedEvents.map(e => e.eventId).sort());
 
     const byReason = new Map(suppressedEvents.map((e) => [e.reasonCode, e]));
     expect(byReason.get("project_hidden")?.outcome).toBe("denied");
@@ -1197,6 +1200,9 @@ describe(`Stage 4 PR 25: Email notifications (${targetDb})`, () => {
     // The suppression event is appended after deletion and must not recreate a snapshot.
     expect(await db.kysely.selectFrom("business_event_data").select("event_id")
       .where("subject_id", "=", tPurge.data.task.id).execute()).toEqual([]);
+
+    expect(await db.kysely.selectFrom("task_activity_events").select("event_id")
+      .where("task_id", "=", tPurge.data.task.id).execute()).toEqual([]);
 
     // Worker must NOT send anything for the purged task
     const afterPurge = await worker.runEmailNotificationsOnce();
