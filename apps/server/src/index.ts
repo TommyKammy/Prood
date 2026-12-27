@@ -322,22 +322,27 @@ export async function runAdminCli(
 
   if (commandArgs[0] === "status-field-role") {
     const file = commandArgs[2];
-    if (commandArgs.length !== 3 || commandArgs[1] !== "--file" || !file) {
-      writeLine(JSON.stringify({ error: "Usage: admin status-field-role --file <plan.json>" }));
-      return 1;
-    }
+    const actor = commandArgs[4];
+    const valid = commandArgs.length === 5 && commandArgs[1] === "--file" && file &&
+      commandArgs[3] === "--actor-id" && actor && isValidEntityId("usr", actor);
     let db: KyselyBackedDatabaseClient | undefined;
     try {
-      const plan: unknown = JSON.parse(readFileSync(file, "utf8"));
+      let plan: unknown;
+      if (file && commandArgs[1] === "--file") {
+        try { plan = JSON.parse(readFileSync(file, "utf8")); }
+        catch { plan = null; }
+      }
       const driver = env.PROOD_DB_DRIVER ?? (env.DATABASE_URL ? "postgres" : "sqlite");
       if (!deps.db && driver === "sqlite" && !existsSync(env.PROOD_SQLITE_PATH ?? resolve("prood.sqlite"))) {
         throw new Error("Missing SQLite file");
       }
       db = deps.db ?? selectDatabaseClient(env);
-      writeLine(JSON.stringify(await changeStatusRole(db, plan)));
+      writeLine(JSON.stringify(await changeStatusRole(db, plan, valid ? actor : "")));
       return 0;
     } catch {
-      writeLine(JSON.stringify({ error: "Cannot change status role. Check project, field versions, name conflicts and option mapping." }));
+      writeLine(JSON.stringify({ error: valid
+        ? "Cannot change status role. Check operator, plan, project versions and audit availability."
+        : "Usage: admin status-field-role --file <plan.json> --actor-id <usr_id>" }));
       return 1;
     } finally {
       if (!deps.db) await db?.close();

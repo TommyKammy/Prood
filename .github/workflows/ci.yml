@@ -30,6 +30,7 @@ jobs:
       - run: pnpm build
       - run: pnpm typecheck
       - run: pnpm check:boundaries
+      - run: node scripts/check-direct-writes.mjs
       - run: pnpm test:unit
       - run: pnpm measure:shell
 

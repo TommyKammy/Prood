@@ -66,7 +66,7 @@ describe(`v68 project status cutover (${driver})`, () => {
   it("detaches without deleting values and rejects stale or incomplete role changes atomically", () =>
     isolated(async db => {
       await db.migrate({ targetVersion: 67 });
-      const { task, project, done } = await seed(db);
+      const { admin, task, project, done } = await seed(db);
       const id = await task({ status_id: done });
       await db.migrate();
       const active = await db.kysely.selectFrom("custom_field_definitions").selectAll()
@@ -78,18 +78,21 @@ describe(`v68 project status cutover (${driver})`, () => {
       const choices = await links();
       const mapping = Object.fromEntries(choices.map(s => [s.optionId!, { statusId: s.id }]));
       const clear = { projectId: project, expectedFieldId: active.id, expectedVersion: active.version, fieldId: null };
-      await expect(changeStatusRole(db, { ...clear, expectedVersion: 0 })).rejects.toThrow("Stale");
+      await expect(changeStatusRole(db, { ...clear, expectedVersion: 0 }, admin)).rejects.toThrow("Stale");
       expect(await status()).toBe(done);
-      await changeStatusRole(db, clear);
+      await changeStatusRole(db, { ...clear, releasedName: " " + active.name + " " }, admin);
+      const detached = await db.kysely.selectFrom("outbox_events").select("payload_json")
+        .where("event_type", "=", "maintenance.statusFieldRole.succeeded").executeTakeFirstOrThrow();
+      expect(JSON.parse(detached.payload_json).changedFields).toEqual(["statusRole"]);
       expect(await links()).toEqual([]);
       expect(await status()).toBeNull();
       expect(await values()).toEqual(before);
       const bind = { projectId: project, expectedFieldId: null, fieldId: active.id, targetVersion: active.version + 1, mapping };
-      await expect(changeStatusRole(db, { ...bind, targetVersion: active.version })).rejects.toThrow("Invalid target");
+      await expect(changeStatusRole(db, { ...bind, targetVersion: active.version }, admin)).rejects.toThrow("Invalid target");
       const duplicate = Object.fromEntries(choices.map(s => [s.optionId!, { statusId: done }]));
-      await expect(changeStatusRole(db, { ...bind, mapping: duplicate })).rejects.toThrow("Unmapped");
+      await expect(changeStatusRole(db, { ...bind, mapping: duplicate }, admin)).rejects.toThrow("Unmapped");
       expect(await links()).toEqual([]);
-      await changeStatusRole(db, bind);
+      await changeStatusRole(db, bind, admin);
       expect((await links()).map(s => s.id)).toEqual(choices.map(s => s.id));
       expect(await status()).toBe(done);
       expect(await values()).toEqual(before);
@@ -98,7 +101,7 @@ describe(`v68 project status cutover (${driver})`, () => {
   it("switches to an existing field by ID and keeps the previous field and its values independent", () =>
     isolated(async db => {
       await db.migrate({ targetVersion: 67 });
-      const { task, project, done, progress } = await seed(db);
+      const { admin, task, project, done, progress } = await seed(db);
       const id = await task({ status_id: done });
       await db.migrate();
       const ids = createSystemIdGenerator();
@@ -120,7 +123,11 @@ describe(`v68 project status cutover (${driver})`, () => {
         fieldId: target, targetVersion: previous.version, releasedName: "Earlier workflow",
         mapping: { [options[0]!.id]: { statusId: progress }, [options[1]!.id]: { statusId: done } },
       };
-      await changeStatusRole(db, plan);
+      await changeStatusRole(db, plan, admin);
+      const event = await db.kysely.selectFrom("outbox_events").select("payload_json")
+        .where("event_type", "=", "maintenance.statusFieldRole.succeeded").executeTakeFirstOrThrow();
+      expect(JSON.parse(event.payload_json)).toMatchObject({ previousFieldId: previous.id, fieldId: target });
+      expect(event.payload_json).not.toContain(plan.releasedName);
       expect((await db.uow.run(repos => repos.tasks.findById(id)))?.statusId).toBe(progress);
       expect(await db.uow.run(repos => repos.statuses.listByProject(project))).toMatchObject([
         { id: progress, name: "Draft", fieldId: target }, { id: done, name: "Ready", fieldId: target },

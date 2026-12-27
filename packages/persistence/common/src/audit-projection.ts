@@ -6,7 +6,7 @@ const idFields = new Set([
   "fromUserId", "toUserId", "onBehalfOfUserId", "requesterUserId", "ownerId",
   "requestId", "operationId", "approvalId", "snapshotId", "delegationId", "receiptRef",
   "commentId", "noteId", "messageId", "replyId", "attachmentId", "sectionId", "statusId",
-  "portfolioId", "fieldId", "ruleId", "eventId", "targetId", "taskIds", "userIds", "projectIds",
+  "portfolioId", "fieldId", "previousFieldId", "ruleId", "eventId", "targetId", "taskIds", "userIds", "projectIds",
 ]);
 const versions = new Set([
   "reassignedTaskCount", "schemaVersion", "version", "taskVersion", "expectedVersion", "previousVersion",
@@ -15,7 +15,7 @@ const versions = new Set([
 const fields = new Set([
   "apiKey", "baseUrl", "model", "enabled", "triageMergedIntoTaskId", "title", "description", "body", "name", "email", "statusId", "sectionId", "parentTaskId",
   "startOn", "dueOn", "assigneeId", "priority", "progress", "taskKind", "completedAt",
-  "isCompleted", "completed", "customFields", "workLog", "estimateMinutes", "sortOrder", "projectId",
+  "isCompleted", "completed", "customFields", "workLog", "statusRole", "estimateMinutes", "sortOrder", "projectId",
 ]);
 const reasons = new Set([
   "BREAK_GLASS_INVALID_CREDENTIALS", "BREAK_GLASS_IDENTITY_MISMATCH",

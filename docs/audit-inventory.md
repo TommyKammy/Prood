@@ -53,6 +53,8 @@ scripts/audit-inventory.mjs で生成。eventType を持つオブジェクトを
 | `instance.signup_policy.read.denied` | [admin-use-cases.ts](../packages/application/src/work/admin-use-cases.ts) |
 | `instance.signup_policy.update.denied` | [admin-use-cases.ts](../packages/application/src/work/admin-use-cases.ts) |
 | `instance.signup_policy.updated` | [admin-use-cases.ts](../packages/application/src/work/admin-use-cases.ts) |
+| `maintenance.statusFieldRole.denied` | [status-role.ts](../packages/persistence/common/src/status-role.ts) |
+| `maintenance.statusFieldRole.succeeded` | [status-role.ts](../packages/persistence/common/src/status-role.ts) |
 | `note.create.denied` | [use-cases.ts](../packages/features/knowledge/server/use-cases.ts) |
 | `note.created` | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) [use-cases.ts](../packages/features/knowledge/server/use-cases.ts) |
 | `note.delete.denied` | [use-cases.ts](../packages/features/knowledge/server/use-cases.ts) |
