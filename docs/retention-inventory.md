@@ -41,6 +41,7 @@
 | `auth_session`、`auth_verification`、`jwks`、`oauthAccessToken`、`oauthRefreshToken`、`oauthClientAssertion`、`bootstrap_tokens`、`password_reset_tokens` | 認証ごとに失効条件あり | 資格は失効後30日以内に回収、鍵は検証対象の失効・ローテーション完了後 |
 | `prood_schema_migrations` | なし | DB廃止まで。業務本文を格納しない |
 | `business_event_data` | 配送済み監査と連動、対象限定の完全削除あり | 本文は監査と別管理。利用終了後30日以内、完全削除を優先 |
+| `retention_audit_archive`、`retention_progress` | v72追加。監査投影と最終成功・集計 | 発生から5年、進捗は単一行を更新 |
 | `outbox_events`、`realtime_events`、`realtime_retention_state` | 配送済み30日、即時履歴7日 | 監査の保存確認を必須化。配信位置はDB廃止まで維持 |
 | `timeline_task_events`、`timeline_cursors`、`timeline_comment_submissions`、`user_recent_items` | カーソル30分、次の発行時に回収。最近の項目は件数制御 | 活動は親起算。閲覧履歴30日、投稿再送は下記。失効カーソルは日次回収 |
 | `idempotency_records`、`approval_command_results`、`workflow_command_results` | 添付等で個別削除、全体期限なし | 再送の本文と識別子を分離。下記の再実行防止条件を適用 |

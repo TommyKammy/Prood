@@ -24,6 +24,16 @@ export type RetentionPreview = Record<
   "inbox" | "recent" | "cursors" | "responses" | "disabledUsers" |
   "unknownDay" | "unknownWeek", number>;
 
+export interface RetentionProgress {
+  lastSuccess: string;
+  lastPreview: string;
+  counts: RetentionPreview;
+}
+
 export interface RetentionRepository {
+  progress(): Promise<RetentionProgress | null>;
+  checkpoint(c: RetentionCutoffs): Promise<void>;
+  // Only called by isolated acceptance tests until F3 verifies cross-store deletion.
+  collectTransient(c: RetentionCutoffs, introducedAt: string): Promise<void>;
   preview(cutoffs: RetentionCutoffs): Promise<RetentionPreview>;
 }

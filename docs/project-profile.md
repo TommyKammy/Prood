@@ -59,7 +59,7 @@
 
 #### DB全表の分類
 
-スキーマ v71。[保持期間・削除方法の棚卸しとPO決定事項](retention-inventory.md)に現行値と未決事項を記載。監査原本に IP アドレスを保存しない。[監査と業務イベントの分離](audit-separation.md) に移行と保持条件を記載。「正本」はProodが管理する業務データ（組込認証のローカル記録を含む）です。「再生成」は入力が残る場合に再構築可能な索引です。「その他」には失うと再送制御や監査に影響する記録も含みます。この分類はバックアップからの除外や削除の許可を意味しません。活動投影は元イベントの保持期間を超えて再生成できると仮定しません。
+スキーマ v72。[保持期間・削除方法の棚卸しとPO決定事項](retention-inventory.md)に現行値と未決事項を記載。監査原本に IP アドレスを保存しない。[監査と業務イベントの分離](audit-separation.md) に移行と保持条件を記載。「正本」はProodが管理する業務データ（組込認証のローカル記録を含む）です。「再生成」は入力が残る場合に再構築可能な索引です。「その他」には失うと再送制御や監査に影響する記録も含みます。この分類はバックアップからの除外や削除の許可を意味しません。活動投影は元イベントの保持期間を超えて再生成できると仮定しません。
 
 | DB | 分類 | 内容 | 表名 |
 | --- | --- | --- | --- |
@@ -90,6 +90,7 @@
 | 共通 | その他 | 認証セッション・検証・鍵・一時資格 | `auth_session`、`auth_verification`、`jwks`、`oauthAccessToken`、`oauthRefreshToken`、`oauthClientAssertion`、`bootstrap_tokens`、`password_reset_tokens` |
 | 共通 | その他 | 移行履歴 | `prood_schema_migrations` |
 | 共通 | その他 | 活動・自動化・承認の業務用スナップショット（監査配送対象外） | `business_event_data` |
+| 共通 | その他 | 監査の5年保存と保持処理の最終成功・試算 | `retention_audit_archive`、`retention_progress` |
 | 共通 | その他 | 監査原本を含む配送待ち・リアルタイム配信と保持位置 | `outbox_events`、`realtime_events`、`realtime_retention_state` |
 | 共通 | その他 | 活動投影・閲覧位置・投稿再送記録 | `timeline_task_events`、`timeline_cursors`、`timeline_comment_submissions`、`user_recent_items` |
 | 共通 | その他 | 再送判定と処理結果 | `idempotency_records`、`approval_command_results`、`workflow_command_results` |
