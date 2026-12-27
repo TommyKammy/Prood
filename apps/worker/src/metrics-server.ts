@@ -45,6 +45,7 @@ function publicMetrics(metrics: ProodWorkerMetrics) {
   return {
     workerId: metrics.workerId,
     running: metrics.running,
+    poll: metrics.poll,
     outbox: metrics.outbox,
     automation: metrics.automation,
     schedules: metrics.schedules,
@@ -110,6 +111,7 @@ export async function startWorkerMetricsServer(input: {
             ok: health.ok,
             workerId: health.workerId,
             running: health.running,
+            poll: health.poll,
             lastError: publicError(health.lastError),
           }),
         );

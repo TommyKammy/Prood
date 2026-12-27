@@ -242,6 +242,46 @@ async function waitUntil(
 }
 
 describe("createProodWorker (unit)", () => {
+  it("tracks a blocked poll independently of health, empty queues and restart", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW_MS);
+    let resume!: () => void;
+    const blocked = new Promise<void>((resolve) => { resume = resolve; });
+    const worker = createProodWorker({
+      uow: createFakeUow(createFakeRepos({
+        outbox: { claimNext: async () => { await blocked; return []; } },
+      })),
+      outboxDispatcher: async () => {},
+      approvalExpiryEnabled: false, schedulesEnabled: false,
+      dueSoonEnabled: false, retentionEnabled: false, pollIntervalMs: 5000,
+    });
+    try {
+      expect(worker.getHealth().poll?.overdueSeconds).toBeNull();
+      await worker.start();
+      await vi.advanceTimersByTimeAsync(3200);
+      expect(worker.getHealth()).toMatchObject({
+        ok: true, poll: { lastCompletedAt: null, overdueSeconds: 3, intervalMs: 5000,
+          enabled: { outbox: true, schedules: false, automation: false, email: false } },
+      });
+      expect((await worker.getMetrics()).poll).toEqual(worker.getHealth().poll);
+      resume();
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(worker.getHealth().poll).toMatchObject({
+        lastCompletedAt: new Date(NOW_MS + 3200).toISOString(), overdueSeconds: 0,
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(worker.getHealth().poll?.lastCompletedAt).toBe(new Date(NOW_MS + 8200).toISOString());
+      await worker.stop();
+      expect(worker.getHealth().poll?.overdueSeconds).toBeNull();
+      await worker.start();
+      expect(worker.getHealth().poll?.lastCompletedAt).toBeNull();
+    } finally {
+      resume();
+      await worker.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it("signals failed exports, staleness at 15 minutes and recovery on retry", async () => {
     vi.useFakeTimers();
     const write = vi.fn(async () => new Date().toISOString());
