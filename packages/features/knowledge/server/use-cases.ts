@@ -1,6 +1,8 @@
 import { parseDoc } from "@nobita/core";
 import {
   evaluateProjectAuthzInTx,
+  lockLiveAiSources,
+  type AiSourceIds,
   resolveActorProjectRole,
   resolveTaskEffectiveProject,
   validateNewMediaRefs,
@@ -561,6 +563,7 @@ function buildKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
       workspaceIdRaw: string,
       input: CreateNoteRequest,
       idempotencyKeyRaw?: string | null,
+      aiSources?: AiSourceIds,
     ): Promise<KnowledgeUseCaseResult<NoteResponse>> {
       if (!actor.userId) {
         return fail(401, "UNAUTHORIZED", "error.unauthorized");
@@ -724,6 +727,9 @@ function buildKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
               );
             }
 
+            if (aiSources && !await lockLiveAiSources(repos, workspaceId, aiSources)) {
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
             const noteId = deps.idGenerator.next("not");
             const created = await repos.notes.create({
               id: noteId,

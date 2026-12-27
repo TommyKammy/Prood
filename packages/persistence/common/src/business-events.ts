@@ -34,12 +34,6 @@ export function businessSnapshot(
   return { event_id: eventId, subject_id: subject ?? null, snapshot_json: original };
 }
 
-export async function purgeBusinessSnapshots(ctx: KyselyRepoContext, ids: string[]) {
-  if (ids.length && ctx.schemaCapabilities?.hasBusinessEvents !== false) {
-    await ctx.executor.deleteFrom("business_event_data").where("subject_id", "in", ids).execute();
-  }
-}
-
 export const businessEventMigration: MigrationDefinition = {
   version: 69,
   name: "0069_business_event_data",

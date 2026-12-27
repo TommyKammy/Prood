@@ -114,6 +114,7 @@ interface MockLlmController {
   nextCostUsd: string;
   nextPromptTokens: number;
   nextCompletionTokens: number;
+  beforeReply?: () => Promise<void>;
   customResponse: ((req: CapturedLlmRequest) => string) | null;
 }
 
@@ -131,7 +132,7 @@ async function startMockLlmServer(): Promise<MockLlmController> {
   const server: Server = createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (chunk: Buffer) => chunks.push(chunk));
-    req.on("end", () => {
+    req.on("end", async () => {
       const raw = Buffer.concat(chunks).toString("utf8");
       const parsed = JSON.parse(raw) as CapturedLlmRequest["body"];
       const entry: CapturedLlmRequest = {
@@ -140,6 +141,7 @@ async function startMockLlmServer(): Promise<MockLlmController> {
         body: parsed,
       };
       controller.captured.push(entry);
+      await controller.beforeReply?.();
 
       if (controller.mode === "503") {
         res.writeHead(503, { "content-type": "application/json" });
@@ -598,7 +600,7 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
     expect(clearedJson.settings?.apiKeyLast4).toBeNull();
   });
 
-  it("executes all 4 AI capabilities non-destructively (separate Nobita notes, uncommitted rule drafts, Retraced audit)", async () => {
+  async function configuredMockAi() {
     const h = await setupHarness();
     const mockLlm = await startMockLlmServer();
     const secretKey = "sk-litellm-e2e-4321";
@@ -626,6 +628,38 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
     );
     expect(cfgRes.status).toBe(200);
 
+    return { h, mockLlm, secretKey };
+  }
+
+  it.each([false, true])("discards late AI output after permanent purge (saveAsNewNote=%s)", async (saveAsNewNote) => {
+    const { h, mockLlm } = await configuredMockAi();
+    const task = await h.reqAs("admin", "POST", `/api/v1/projects/${h.publicProjectId}/tasks`,
+      { title: "Late summary", statusId: h.todoStatusId });
+    expect(task.status).toBe(201);
+    const taskId = ((await task.json()) as TaskResponse).task.id;
+    let release!: () => void;
+    const reply = new Promise<void>(resolve => { release = resolve; });
+    const captured = new Promise<void>(resolve => {
+      mockLlm.beforeReply = () => { resolve(); return reply; };
+    });
+    const pending = h.reqAs("admin", "POST", `/api/v1/workspaces/${h.workspaceId}/ai/task-summary`, { taskId, saveAsNewNote });
+    try {
+      await Promise.race([captured, pending.then(res => { throw new Error("Unexpected response " + res.status); })]);
+      expect((await h.reqAs("admin", "DELETE", `/api/v1/tasks/${taskId}`)).status).toBe(200);
+      expect((await h.reqAs("admin", "DELETE",
+        `/api/v1/workspaces/${h.workspaceId}/trash/task/${taskId}`)).status).toBe(200);
+    } finally {
+      release();
+    }
+    expect((await pending).status).toBe(404);
+    expect(await h.db.kysely.selectFrom("notes").select("id")
+      .where("title", "=", "Summary: Late summary").execute()).toEqual([]);
+    expect(await h.db.kysely.selectFrom("ai_proposals").select("id")
+      .where("source_id", "=", taskId).execute()).toEqual([]);
+  });
+
+  it("executes all 4 AI capabilities non-destructively (separate Nobita notes, uncommitted rule drafts, Retraced audit)", async () => {
+    const { h, mockLlm, secretKey } = await configuredMockAi();
     // Seed an authorized task + comment + authorized note
     const taskRes = await h.reqAs(
       "member",

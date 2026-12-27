@@ -42,7 +42,6 @@
   ],
   "packages/persistence/common/src/business-events.ts": [
     "1 <module> sql:CREATE TABLE:business_event_data",
-    "1 purgeBusinessSnapshots deleteFrom:business_event_data",
     "1 up deleteFrom:business_event_data",
     "1 up insertInto:business_event_data",
     "1 up updateTable:outbox_events"
@@ -318,6 +317,18 @@
     "1 createProjectRepositories.upsert insertInto:user_favorites",
     "1 createProjectRepositories.upsert insertInto:user_recent_items",
     "1 createProjectRepositories.upsertMembership insertInto:project_memberships"
+  ],
+  "packages/persistence/common/src/repositories/purge-content.ts": [
+    "1 prepareContentPurge sql:DELETE FROM:ai_proposals",
+    "1 prepareContentPurge sql:DELETE FROM:business_event_data",
+    "1 prepareContentPurge sql:DELETE FROM:csv_export_jobs",
+    "1 prepareContentPurge sql:DELETE FROM:timeline_task_events",
+    "1 prepareContentPurge sql:DELETE FROM:user_favorites",
+    "1 prepareContentPurge sql:DELETE FROM:user_recent_items",
+    "1 prepareContentPurge sql:UPDATE:attachments",
+    "1 prepareContentPurge sql:UPDATE:email_notifications",
+    "1 prepareContentPurge sql:UPDATE:idempotency_records",
+    "1 prepareContentPurge sql:UPDATE:realtime_events"
   ],
   "packages/persistence/common/src/repositories/recurrence-csv.ts": [
     "1 createRecurrenceCsvRepositories.consumeForDelivery updateTable:csv_export_jobs",

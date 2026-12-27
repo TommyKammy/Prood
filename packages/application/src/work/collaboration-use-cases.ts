@@ -4849,7 +4849,7 @@ export function createCollaborationUseCases(
         }
 
         if (itemType === "note") {
-          const note = await repos.notes.findById(itemId as NoteId);
+          const note = await repos.notes.findById(itemId as NoteId, true);
           if (!note || note.workspaceId !== workspaceId) {
             return fail(404, "NOT_FOUND", "error.notFound");
           }
@@ -4919,7 +4919,6 @@ export function createCollaborationUseCases(
             reasonCode: null,
             payload: {
               noteId: note.id,
-              title: note.title,
             },
           });
           return {
@@ -4971,6 +4970,15 @@ export function createCollaborationUseCases(
         const subtreeTaskIds = await repos.tasks.listSubtreeIdsIncludingDeleted(
           task.id,
         );
+        // A concurrent restore must not leave a live task with its mail suppressed.
+        // Lock in the same order as restore, then recheck before the first write.
+        const locked = await repos.tasks.lockByIdsForUpdate(subtreeTaskIds, { includeDeleted: true });
+        const root = locked.find(row => row.id === task.id);
+        if (!root || root.deletedAt === null || root.version !== task.version ||
+            root.deletedBatchId !== task.deletedBatchId || locked.length !== subtreeTaskIds.length ||
+            (await resolveTrashTaskProjectInTx(repos, root))?.id !== project.id) {
+          return fail(409, "CONFLICT", "error.conflict");
+        }
         const suppressedNotifications =
           await repos.notifications.suppressByTaskIds({
             workspaceId,
@@ -4978,7 +4986,7 @@ export function createCollaborationUseCases(
             reason: "task_deleted",
             updatedAt: purgedAt,
           });
-        const purgedCount = await repos.tasks.purgeByIds([task.id], subtreeTaskIds);
+        const purgedCount = await repos.tasks.purgeByIds([task.id], subtreeTaskIds, project.id);
         if (purgedCount === 0) {
           return fail(409, "CONFLICT", "error.conflict");
         }
@@ -5026,7 +5034,6 @@ export function createCollaborationUseCases(
             taskId: task.id,
             projectId: project.id,
             deletedBatchId: task.deletedBatchId,
-            title: task.title,
           },
         });
         return {

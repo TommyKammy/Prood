@@ -1,3 +1,4 @@
+import { prepareContentPurge } from "./purge-content.js";
 import { migrateStatusFilters } from "../status-fields.js";
 import { statusExpression, statusFieldsEnabled, setStatusValues } from "./status-values.js";
 import { type KyselyRepoContext, IN_CLAUSE_BATCH_SIZE, buildSqliteFtsMatch, computeTextMatchRank, escapeSqlLikePattern, escapeSqlPrefixPattern, hasProjectLifecycleColumns, runQuery } from "./shared.js";
@@ -1471,8 +1472,11 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
       return Array.from(visited);
     },
 
-    async purgeByIds(ids, cascadeIds): Promise<number> {
+    async purgeByIds(ids, cascadeIds, effectiveProjectId): Promise<number> {
       const uniqueIds = Array.from(new Set(ids));
+      const cleanup = await prepareContentPurge(
+        ctx, "task", [...new Set([...uniqueIds, ...cascadeIds])], effectiveProjectId,
+      );
       let total = 0;
       for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
         const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
@@ -1489,7 +1493,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
         );
         total += rows.length;
       }
-      if (total > 0) await cleanupDeletedTasks([...new Set([...uniqueIds, ...cascadeIds])]);
+      if (total > 0) await cleanup();
       return total;
     },
 

@@ -31,7 +31,7 @@ import type {
   TaskResponse,
   TrashListResponse,
 } from "@prood/contracts";
-import type { AuditActorContext, UserId } from "@prood/domain";
+import type { AuditActorContext, UserId, WorkspaceId, ProjectId } from "@prood/domain";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
 import { createProodMcpServer } from "@prood/integration-mcp-sdk";
 import { createLocalFsAttachmentStorage } from "@prood/integration-storage";
@@ -87,6 +87,7 @@ class CookieJar {
 }
 
 interface Harness {
+  schemaName: string | null;
   driver: DbDriverKind;
   db: KyselyBackedDatabaseClient;
   app: ReturnType<typeof createApp>;
@@ -183,6 +184,7 @@ async function createHarness(): Promise<Harness> {
   });
 
   const harness: Harness = {
+    schemaName,
     driver,
     db,
     app,
@@ -199,6 +201,26 @@ async function createHarness(): Promise<Harness> {
   };
   activeHarnesses.push(harness);
   return harness;
+}
+
+// Enumerate the migrated test schema including SQLite virtual and shadow tables.
+// Return only table names, never the contents of credentials or other records.
+async function tablesWithMarker(h: Harness, marker: string) {
+  const db = h.db.kysely;
+  const tables = h.driver === "postgres"
+    ? await db.withTables<{ "pg_catalog.pg_tables": { schemaname: string; tablename: string } }>()
+      .selectFrom("pg_catalog.pg_tables").select("tablename as name")
+      .where("schemaname", "=", h.schemaName!).execute()
+    : await db.introspection.getTables();
+  expect(tables.length).toBeGreaterThan(100);
+  const found: string[] = [];
+  for (const { name } of tables) {
+    const rows = await db.selectFrom(name as never).selectAll().execute();
+    if (rows.some(row => Object.values(row as Record<string, unknown>).some(value =>
+      (value instanceof Uint8Array ? Buffer.from(value).toString() : String(value))
+        .toLowerCase().includes(marker)))) found.push(name);
+  }
+  return found.sort();
 }
 
 async function signUpUser(
@@ -2273,21 +2295,53 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     }
   });
 
+  it("revokes inherited project CSVs on child purge and leaves unrelated exports intact", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h.app, "purge-csv@example.com", "Owner");
+    await h.db.uow.run(async repos => {
+      await repos.users.setInstanceAdmin(admin.userId, true, h.clock.now().toISOString());
+    });
+    const ws = await createWorkspace(h, admin.jar, "CSV");
+    const project = await createProject(h, admin.jar, ws, "Shared");
+    const other = await createProject(h, admin.jar, ws, "Other");
+    const parent = await createTask(h, admin.jar, project, { title: "Parent" });
+    const child = await createTask(h, admin.jar, project, {
+      title: "Child", parentTaskId: parent.id, inheritParentProject: true,
+    });
+    const created = h.clock.now().toISOString();
+    for (const id of [project, other]) {
+      await h.db.kysely.insertInto("csv_export_jobs").values({
+        id, workspace_id: ws, project_id: id, requested_by_user_id: admin.userId, token_hash: id,
+        status: "ready", format: "csv", row_count: 1, byte_count: 5, csv_payload: "Child",
+        expires_at: new Date(Date.parse(created)+300000).toISOString(),
+        generated_at: created, downloaded_at: null, created_at: created,
+      }).execute();
+    }
+    expect((await api(h, admin.jar, "DELETE", `/api/v1/tasks/${child.id}`)).status).toBe(200);
+    expect((await api(h, admin.jar, "DELETE",
+      `/api/v1/workspaces/${ws}/trash/task/${child.id}`)).status).toBe(200);
+    expect(await h.db.kysely.selectFrom("csv_export_jobs").select("id").execute()).toEqual([{ id: other }]);
+    expect((await api(h, admin.jar, "GET", `/api/v1/tasks/${parent.id}`)).status).toBe(200);
+  });
+
   it("schedules owned attachments (including cascaded task descendants and notes) for GC on permanent purge", async () => {
     const h = await createHarness();
     const admin = await signUpUser(h.app, "purge-att-admin@example.com", "Purge Admin");
     await h.db.uow.run(async (repos) => {
       await repos.users.setInstanceAdmin(admin.userId, true, h.clock.now().toISOString());
     });
-    const workspaceId = await createWorkspace(h, admin.jar, "Purge Attachments WS");
-    const projectId = await createProject(h, admin.jar, workspaceId, "Purge Project");
+    const workspaceId = await createWorkspace(h, admin.jar, "Purge Attachments WS") as WorkspaceId;
+    const projectId = await createProject(h, admin.jar, workspaceId, "Purge Project") as ProjectId;
 
+    const marker = "erase" + randomBytes(10).toString("hex");
+    const body = { title: marker + " parent", description: marker + " description" };
+    const headers = { "Idempotency-Key": "purged-parent" };
     const parentRes = await api<TaskResponse>(
       h,
       admin.jar,
       "POST",
       `/api/v1/projects/${projectId}/tasks`,
-      { title: "Parent Task With Attachment" },
+      body, headers,
     );
     expect(parentRes.status).toBe(201);
     const parentTaskId = parentRes.data.task.id;
@@ -2297,7 +2351,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       admin.jar,
       "POST",
       `/api/v1/projects/${projectId}/tasks`,
-      { title: "Subtask With Attachment", parentTaskId },
+      { title: marker + " child", parentTaskId },
     );
     expect(childRes.status).toBe(201);
     const childTaskId = childRes.data.task.id;
@@ -2307,11 +2361,19 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       admin.jar,
       "POST",
       `/api/v1/workspaces/${workspaceId}/notes`,
-      { projectId, title: "Note With Attachment" },
+      { projectId, title: marker + " note" },
     );
     expect(noteRes.status).toBe(201);
     const noteId = noteRes.data.note.id;
 
+    const edited = await api<NoteResponse>(h, admin.jar, "PATCH", `/api/v1/notes/${noteId}`, {
+      title: marker + " note", expectedVersion: noteRes.data.note.version,
+      docJson: JSON.stringify({ version: 1, id: noteId, title: marker + " note",
+        blocks: [{ id: "b1", type: "paragraph", text: [{ text: marker + " content" }], props: {}, children: [] }] }),
+    });
+    expect(edited.status).toBe(200);
+    expect((await api(h, admin.jar, "POST", `/api/v1/tasks/${childTaskId}/comments`,
+      { body: marker + " comment" }, { "Idempotency-Key": "purged-comment" })).status).toBe(201);
     const storageDir = mkdtempSync(join(tmpdir(), "prood-20-purge-att-"));
     extraTempDirs.push(storageDir);
     const storage = createLocalFsAttachmentStorage({ rootDir: storageDir });
@@ -2352,8 +2414,61 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     };
 
     const parentAtt = await seedReadyAttachment("task", parentTaskId, "parent.txt");
-    const childAtt = await seedReadyAttachment("task", childTaskId, "child.txt");
+    const childAtt = await seedReadyAttachment("task", childTaskId, marker + ".txt");
     const noteAtt = await seedReadyAttachment("note", noteId, "note.txt");
+
+    const created = h.clock.now().toISOString();
+    const batchId = idGen.next("evt");
+    const batchPayload = { taskIds: [parentTaskId, childTaskId], description: marker };
+    await h.db.uow.run(async repos => {
+      await repos.outbox.append({
+        id: idGen.next("out"), eventId: batchId, schemaVersion: 1, workspaceId, projectId,
+        eventType: "task.updated", action: "task.update", outcome: "succeeded",
+        actorUserId: admin.userId, actorType: "user", channel: "api",
+        targetType: "project", targetId: projectId, reasonCode: null,
+        payload: batchPayload, occurredAt: created,
+      });
+      await repos.realtimeEvents.append({
+        eventId: batchId, workspaceId, projectId, eventType: "task.updated",
+        targetType: "project", targetId: projectId, payload: batchPayload,
+        occurredAt: created, createdAt: created,
+      });
+    });
+    await h.db.kysely.insertInto("idempotency_records").values({
+      workspace_id: workspaceId, project_id: projectId, actor_user_id: admin.userId,
+      operation: "convert", idempotency_key: "converted-message", target_type: "project_message",
+      target_id: "message", response_json: JSON.stringify({ task: { id: childTaskId, title: marker } }),
+      request_fingerprint: JSON.stringify({ title: marker }), created_at: created,
+    }).execute();
+    await h.db.kysely.insertInto("ai_proposals").values({
+      id: "ai-test", workspace_id: workspaceId, project_id: projectId,
+      actor_user_id: admin.userId, purpose: "task_summary", source_type: "task",
+      source_id: childTaskId, title: marker, content_json: JSON.stringify({ text: marker }),
+      status: "pending", saved_note_id: null, created_at: created, updated_at: created,
+    }).execute();
+    await h.db.kysely.insertInto("ai_proposals").values({
+      id: "citation-test", workspace_id: workspaceId, project_id: projectId,
+      actor_user_id: admin.userId, purpose: "search_assist", source_type: "workspace",
+      source_id: workspaceId, title: marker,
+      content_json: JSON.stringify({ citations: [{ entityType: "note", id: noteId, title: marker }] }),
+      status: "pending", saved_note_id: null, created_at: created, updated_at: created,
+    }).execute();
+    await h.db.kysely.insertInto("csv_export_jobs").values({
+      id: "csv-test", workspace_id: workspaceId, project_id: projectId,
+      requested_by_user_id: admin.userId, token_hash: "csv-token", status: "ready",
+      format: "csv", row_count: 1, byte_count: marker.length, csv_payload: marker,
+      expires_at: new Date(Date.parse(created)+300000).toISOString(),
+      generated_at: created, downloaded_at: null, created_at: created,
+    }).execute();
+    await h.db.kysely.insertInto("email_notifications").values({
+      id: "email-test", workspace_id: workspaceId, project_id: projectId,
+      recipient_user_id: admin.userId, kind: "comment", source_event_id: batchId,
+      dedupe_key: "purge-mail", task_id: childTaskId, comment_id: null, approval_id: null,
+      payload_json: JSON.stringify({ title: marker }), delivery_status: "pending",
+      suppression_reason: null, attempts: 0, lease_owner: null, lease_token: null,
+      lease_expires_at: null, next_attempt_at: created, sent_at: null, message_id: null,
+      last_error: null, created_at: created, updated_at: created,
+    }).execute();
 
     // Soft-delete parent task (cascades soft-delete to subtask) and note.
     const delTask = await api(h, admin.jar, "DELETE", `/api/v1/tasks/${parentTaskId}`);
@@ -2363,10 +2478,16 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       admin.jar,
       "DELETE",
       `/api/v1/notes/${noteId}`,
-      { expectedVersion: noteRes.data.note.version },
+      { expectedVersion: edited.data.note.version },
     );
     expect(delNote.status).toBe(200);
 
+    expect(await tablesWithMarker(h, marker)).toEqual(expect.arrayContaining([
+      "tasks", "notes", "task_comments", "attachments", "idempotency_records",
+      "ai_proposals", "business_event_data", "realtime_events", "csv_export_jobs", "email_notifications",
+    ]));
+    const sse = await connectSse(h, admin.jar, workspaceId);
+    await sse.waitForFrame(ev => ev.event === "ready", "purge subscription");
     // Permanently purge parent task and note from Trash.
     const purgeTask = await api(
       h,
@@ -2383,6 +2504,22 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     );
     expect(purgeNote.status).toBe(200);
 
+    expect(await tablesWithMarker(h, marker)).toEqual([]);
+    expect(await h.db.kysely.selectFrom("email_notifications").select("delivery_status")
+      .where("id", "=", "email-test").executeTakeFirst()).toEqual({ delivery_status: "suppressed" });
+    const audit = await h.db.kysely.selectFrom("outbox_events")
+      .select(["payload_json", "delivery_status"]).where("event_id", "=", batchId).executeTakeFirstOrThrow();
+    expect(audit.delivery_status).toBe("pending");
+    expect(JSON.parse(audit.payload_json)).toMatchObject({ taskIds: [parentTaskId, childTaskId] });
+    const replay = await api(h, admin.jar, "POST", `/api/v1/projects/${projectId}/tasks`, body, headers);
+    expect([404, 409]).toContain(replay.status);
+    expect(replay.raw).not.toContain(marker);
+    for (const eventType of ["task.purged", "note.purged"]) {
+      const frame = await sse.waitForFrame(ev =>
+        (ev.data as { eventType?: string } | null)?.eventType === eventType, eventType);
+      expect(JSON.stringify(frame.data)).not.toContain(marker);
+    }
+    expect(await tablesWithMarker(h, marker)).toEqual([]);
     // All three attachments must now be in `deleting` status with `deletedAt` set.
     await h.db.uow.run(async (repos) => {
       for (const id of [parentAtt.attId, childAtt.attId, noteAtt.attId]) {

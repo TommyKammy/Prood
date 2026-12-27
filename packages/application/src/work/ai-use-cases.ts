@@ -192,8 +192,27 @@ function computeSearchCandidateRank(
   return 4;
 }
 
+class ProposalSourceGone extends Error {}
+
+// Check inside each write transaction, including the independent note save.
+export async function lockLiveAiSources(
+  repos: TransactionRepositories,
+  workspaceId: WorkspaceId,
+  sources: import("../ai-ports.js").AiSourceIds,
+): Promise<boolean> {
+  if (sources.taskIds.length) {
+    const live = await repos.tasks.lockByIdsForUpdate(sources.taskIds);
+    if (live.length !== sources.taskIds.length || live.some(t => t.workspaceId !== workspaceId)) return false;
+  }
+  for (const id of [...sources.noteIds].sort()) {
+    const note = await repos.notes.findById(id, true);
+    if (!note || note.deletedAt || note.workspaceId !== workspaceId) return false;
+  }
+  return true;
+}
+
 function extractProposalReferencedSources(
-  row: AiProposalRecord,
+  row: Pick<AiProposalRecord, "projectId" | "sourceType" | "sourceId" | "savedNoteId">,
   content: Record<string, unknown>,
 ): {
   projectIds: ProjectId[];
@@ -1009,6 +1028,12 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
     const savedNoteId = input.createdNote?.id ?? null;
 
     const { proposal, execution } = await deps.uow.run(async (repos) => {
+      // An LLM call runs outside the database transaction. Serialize the
+      // result with permanent deletion so late responses cannot recreate it.
+      const sources = extractProposalReferencedSources({
+        projectId: input.projectId, sourceType: input.targetType, sourceId: input.targetId, savedNoteId,
+      }, input.contentObject);
+      if (!await lockLiveAiSources(repos, input.workspaceId, sources)) throw new ProposalSourceGone();
       const createdProposal = await repos.ai.createProposal({
         id: proposalId,
         workspaceId: input.workspaceId,
@@ -1877,6 +1902,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
             projectId: prep.projectId,
             title: noteTitle,
             paragraphs: splitParagraphs(summaryText),
+            sources: { taskIds: [taskId], noteIds: [] },
           });
         } catch (error) {
           await recordFailedExecution({
@@ -1964,6 +1990,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
           totalTokens: llmCall.llmResult.totalTokens,
           estimatedCostMicros: llmCall.llmResult.estimatedCostMicros,
         }).catch(() => undefined);
+        if (error instanceof ProposalSourceGone) return fail(404, "NOT_FOUND", "error.notFound");
         throw error;
       }
     },
@@ -2348,6 +2375,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
             projectId,
             title: noteTitle,
             paragraphs: splitParagraphs(draftBody),
+            sources: { taskIds: sourceTaskIds, noteIds: sourceNoteIds },
           });
         } catch (error) {
           await recordFailedExecution({
@@ -2437,6 +2465,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
           totalTokens: llmCall.llmResult.totalTokens,
           estimatedCostMicros: llmCall.llmResult.estimatedCostMicros,
         }).catch(() => undefined);
+        if (error instanceof ProposalSourceGone) return fail(404, "NOT_FOUND", "error.notFound");
         throw error;
       }
     },
@@ -2934,6 +2963,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
             totalTokens: 0,
             estimatedCostMicros: 0,
           }).catch(() => undefined);
+          if (error instanceof ProposalSourceGone) return fail(404, "NOT_FOUND", "error.notFound");
           throw error;
         }
       }
@@ -3045,6 +3075,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
           totalTokens: llmCall.llmResult.totalTokens,
           estimatedCostMicros: llmCall.llmResult.estimatedCostMicros,
         }).catch(() => undefined);
+        if (error instanceof ProposalSourceGone) return fail(404, "NOT_FOUND", "error.notFound");
         throw error;
       }
     },
@@ -3380,6 +3411,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
           totalTokens: llmCall.llmResult.totalTokens,
           estimatedCostMicros: llmCall.llmResult.estimatedCostMicros,
         }).catch(() => undefined);
+        if (error instanceof ProposalSourceGone) return fail(404, "NOT_FOUND", "error.notFound");
         throw error;
       }
     },

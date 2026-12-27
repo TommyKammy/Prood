@@ -1,4 +1,5 @@
-import { businessEvents, purgeBusinessSnapshots } from "../business-events.js";
+import { prepareContentPurge } from "./purge-content.js";
+import { businessEvents } from "../business-events.js";
 import { toOutboxEventRecord, type KyselyRepoContext, IN_CLAUSE_BATCH_SIZE, buildSqliteFtsMatch, computeTextMatchRank, escapeSqlLikePattern, escapeSqlPrefixPattern, runQuery } from "./shared.js";
 import { MAX_PARENT_HOPS } from "../task-filter.js";
 import { sql } from "kysely";
@@ -825,14 +826,10 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
       return toNoteRecord(row);
     },
 
-    async findById(id: NoteId): Promise<NoteRecord | null> {
+    async findById(id: NoteId, lock = false): Promise<NoteRecord | null> {
+      const query = executor.selectFrom("notes").selectAll().where("id", "=", id);
       const row = await runQuery(
-        () =>
-          executor
-            .selectFrom("notes")
-            .selectAll()
-            .where("id", "=", id)
-            .executeTakeFirst(),
+        () => (lock && driver === "postgres" ? query.forUpdate() : query).executeTakeFirst(),
         mapError,
         assertActive,
       );
@@ -1374,6 +1371,7 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
     },
 
     async purgeById(id: NoteId): Promise<boolean> {
+      const cleanup = await prepareContentPurge(ctx, "note", [id]);
       const row = await runQuery(
         () =>
           executor
@@ -1385,7 +1383,7 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
         mapError,
         assertActive,
       );
-      if (row) await purgeBusinessSnapshots(ctx, [row.id]);
+      if (row) await cleanup();
       return row !== undefined;
     },
   };
