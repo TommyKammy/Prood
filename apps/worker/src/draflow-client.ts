@@ -69,15 +69,16 @@ function resolveDeliveryUrl(baseUrl: string, path: string): string {
 }
 
 function isRetryableStatus(status: number): boolean {
-  return (
-    status === 408 ||
-    status === 425 ||
-    status === 429 ||
-    status === 500 ||
-    status === 502 ||
-    status === 503 ||
-    status === 504
-  );
+  return status === 408 || status === 425 || status === 429 || status >= 500;
+}
+
+function isCapacityRejection(status: number, body: string): boolean {
+  if (status === 429) return true;
+  if (status !== 503) return false;
+  try {
+    const parsed = JSON.parse(body);
+    return parsed?.code === "QueueFull" || parsed?.error === "QueueFull";
+  } catch { return false; }
 }
 
 // This is Draflow describeDelivery().key. Revision and proposal are checked
@@ -219,7 +220,8 @@ export function createDraflowHttpDispatcher(
         {
           retryable,
           status: response.status,
-          code: retryable ? "DRAFLOW_RETRYABLE" : "DRAFLOW_TERMINAL",
+          code: isCapacityRejection(response.status, text) ? "DRAFLOW_CAPACITY"
+            : retryable ? "DRAFLOW_RETRYABLE" : "DRAFLOW_TERMINAL",
         },
       );
     }

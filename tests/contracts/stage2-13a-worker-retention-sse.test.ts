@@ -1254,6 +1254,31 @@ describe(`Stage 2 PR 13a unified worker, retention & SSE (${targetDb})`, () => {
     expect(metrics.outbox?.leased).toBe(0);
   });
 
+  it("preserves uncertain intake when restore clears a live lease before a rejection", async () => {
+    const isolated = await createIsolatedDb();
+    const db = isolated.openClient();
+    await db.migrate();
+    const ids = createSystemIdGenerator();
+    const workspaceId = await seedWorkspace(db, ids, { slug: "restore-dispatch" });
+    const projectId = await seedProject(db, ids, workspaceId, "Recovery");
+    const clock = createTestClock();
+    const expiry = new Date(clock.currentMs() + 60000).toISOString();
+    await db.uow.run(async r => {
+      await enqueueAutomationDelivery(r, ids, {
+        workspaceId, projectId, eventId: ids.next("evt"), rule: "recovery", createdAt: RETENTION_NOW,
+      });
+      expect(await r.automation.claimAny!("before", RETENTION_NOW, expiry)).toBeTruthy();
+    });
+    await db.uow.run(r => r.realtimeEvents.finalizeRestore!(ids.next("epc"), RETENTION_NOW));
+    await db.uow.run(async r => {
+      const d = await r.automation.claimAny!("after", RETENTION_NOW, expiry);
+      expect(d).toBeTruthy();
+      expect(await r.automation.confirm(d!, "before", "stale", RETENTION_NOW)).toBe(false);
+      expect(await r.automation.failLease!(d!, "after", "dispatch_failed:rejected", RETENTION_NOW)).toBe(true);
+      expect(await r.automation.getDeliveryStats!(RETENTION_NOW)).toMatchObject({ unknown: 1, failed: 0 });
+    });
+  });
+
   it("holds unknown receipts across restarts, late rejections and retention", async () => {
     const isolated = await createIsolatedDb();
     const db = isolated.openClient();

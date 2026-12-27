@@ -588,6 +588,7 @@ describe("createDraflowHttpDispatcher (unit)", () => {
       expect(error).toBeInstanceOf(DraflowDispatchError);
       expect(error.retryable).toBe(true);
       expect(error.status).toBe(entry.status);
+      expect(error.code).toBe(entry.status === 500 ? "DRAFLOW_RETRYABLE" : "DRAFLOW_CAPACITY");
     }
 
     const terminalCases = [400, 401, 403, 422];

@@ -61,7 +61,7 @@ export function createAutomationRepositories(ctx: KyselyRepoContext) {
         .where("run_id", "is", null).where("reason", "is", null)
         .where(eb => eb.or([eb("lease_expires_at", "is", null), eb("lease_expires_at", "<=", now)]))
         .orderBy(sql`COALESCE(lease_expires_at, '')`).orderBy("event_id").orderBy("rule_id").limit(1);
-      if (workspace) query = query.where("workspace_id", "=", workspace);
+      if (workspace !== undefined) query = query.where("workspace_id", "=", workspace);
       if (driver === "postgres") query = query.forUpdate().skipLocked();
       return query.executeTakeFirst();
     }, mapError, assertActive);
