@@ -92,6 +92,30 @@ async function workflowState(app: ProodU01App) {
 }
 
 describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () => {
+  it.each([true, false])("serializes duplicate due requests (keyed=%s)", async (keyed) => {
+    const app = await openApp();
+    const { tenantId, requester } = app.scene;
+    const path = `/api/v1/tasks/${app.taskRef}/due-change-requests?workspaceId=${tenantId}`;
+    const submit = (key: string) => authedFetch(app, requester, path, {
+      method: "POST", body: { requestedDueOn: "2027-03-11", ...(keyed ? { idempotencyKey: key } : {}) },
+    });
+    // Set up one authenticated session before racing the two business requests.
+    expect((await authedFetch(app, requester, path)).status).toBe(200);
+    const responses = await Promise.all([submit("first-operation"), submit("first-operation")]);
+    expect(responses.map(r => r.status).sort()).toEqual([200, 201]);
+    const state = await workflowState(app);
+    expect(state.operations).toHaveLength(1);
+    expect(state.successfulEvents.filter(e => e.event_type === "dueChange.requested")).toHaveLength(1);
+    expect((await submit("first-operation")).status).toBe(200);
+    expect(await workflowState(app)).toEqual(state);
+    const withdrawal = await authedFetch(app, requester,
+      `/api/v1/due-change-requests/${state.operations[0]!.id}/withdraw?workspaceId=${tenantId}`,
+      { method: "POST", body: {} });
+    expect(withdrawal.status).toBe(200);
+    expect((await submit("second-operation")).status).toBe(201);
+    expect((await workflowState(app)).operations).toHaveLength(2);
+  });
+
   it("rejects a viewer's due change without creating a request, notifications or success audit", async () => {
     const app = await openApp();
     const { tenantId, requester } = app.scene;

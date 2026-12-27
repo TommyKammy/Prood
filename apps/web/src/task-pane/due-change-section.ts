@@ -42,6 +42,7 @@ export class TaskPaneDueChangeSection {
   private dueChangeDateDraft = "";
   private dueChangeInitialDate = "";
   private dueChangeSubmitting = false;
+  private submission: { date: string; key: string } | null = null;
   private dueChangeWithdrawingId: string | null = null;
   private withdrawConfirmOp: DueChangeRequestDto | null = null;
   private answeringRequestId: TaskApprovalId | null = null;
@@ -660,6 +661,7 @@ export class TaskPaneDueChangeSection {
               ),
               on: {
                 click: () => {
+                  this.submission = null;
                   this.dueChangeFormOpen = true;
                   this.dueChangeError = "";
                   this.pendingFocusSelector = "[data-due-change-date]";
@@ -832,10 +834,16 @@ export class TaskPaneDueChangeSection {
     this.dueChangeSubmitting = true;
     this.dueChangeError = "";
     this.render();
-    const key = idempotencyKey();
+    // Keep the operation identity when the response was lost.
+    if (this.submission?.date !== trimmed) {
+      this.submission = {
+        date: trimmed,
+        key: idempotencyKey() ?? `due_${Date.now()}_${Math.random().toString(36).slice(2)}`,
+      };
+    }
     const res = await createDueChangeRequest(this.host.opts.taskId, workspaceId, {
       requestedDueOn: trimmed,
-      ...(key ? { idempotencyKey: key } : {}),
+      idempotencyKey: this.submission.key,
     });
     if (this.host.isDestroyed()) return;
     this.dueChangeSubmitting = false;
@@ -846,6 +854,7 @@ export class TaskPaneDueChangeSection {
       this.render();
       return;
     }
+    this.submission = null;
     this.dueChangeFormOpen = false;
     this.dueChangeDateDraft = "";
     this.dueChangeRequests = [

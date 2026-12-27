@@ -5555,7 +5555,8 @@ export function createWorkflowApprovalUseCases(
         if (!taskId) {
           return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
         }
-        const task = await repos.tasks.findById(taskId);
+        // Serialize legacy submissions before checking for an open operation.
+        const [task] = await repos.tasks.lockByIdsForUpdate([taskId]);
         if (!task || task.deletedAt !== null) {
           return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
         }
@@ -5693,6 +5694,21 @@ export function createWorkflowApprovalUseCases(
                       idempotentReplay: true,
                     },
                   },
+                  mutated: false,
+                };
+              }
+            }
+
+            if (!idempotencyKey) {
+              const operations = await repos.approvalOperations.listByTask(workspaceId, task.id);
+              for (const operation of operations.reverse()) {
+                if (operation.state !== "open" || operation.requesterUserId !== actorUserId ||
+                    operation.requestedDueOn !== input.requestedDueOn || operation.reason !== reason ||
+                    operation.subjectContentVersion !== (task.subjectContentVersion ?? 1)) continue;
+                const request = await buildDto(repos, operation, nowMs);
+                if (request.status !== "pending" && request.status !== "approved") continue;
+                return {
+                  result: { ok: true, data: { contractVersion: CONTRACT_VERSION, request, idempotentReplay: true } },
                   mutated: false,
                 };
               }
