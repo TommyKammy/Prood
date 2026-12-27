@@ -163,6 +163,10 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | POST | [`/api/v1/workspaces/:workspaceId/ai/search-assist`](../apps/server/src/routes/ai.ts) | — | — |
 | POST | [`/api/v1/workspaces/:workspaceId/ai/task-summary`](../apps/server/src/routes/ai.ts) | — | — |
 | POST | [`/api/v1/workspaces/:workspaceId/custom-fields`](../apps/server/src/routes/work.ts) | — | — |
+| POST | [`/api/v1/workspaces/:workspaceId/inbox/:inboxItemId/archive`](../apps/server/src/routes/collaboration.ts) | — | — |
+| POST | [`/api/v1/workspaces/:workspaceId/inbox/:inboxItemId/read`](../apps/server/src/routes/collaboration.ts) | — | — |
+| POST | [`/api/v1/workspaces/:workspaceId/inbox/:inboxItemId/unarchive`](../apps/server/src/routes/collaboration.ts) | — | — |
+| POST | [`/api/v1/workspaces/:workspaceId/inbox/:inboxItemId/unread`](../apps/server/src/routes/collaboration.ts) | — | — |
 | POST | [`/api/v1/workspaces/:workspaceId/inbox/read-all`](../apps/server/src/routes/collaboration.ts) | — | — |
 | POST | [`/api/v1/workspaces/:workspaceId/invitations`](../apps/server/src/routes/admin.ts) | — | — |
 | POST | [`/api/v1/workspaces/:workspaceId/me/recents`](../apps/server/src/routes/work.ts) | — | — |
@@ -186,7 +190,6 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | POST | [`/api/v1/workspaces/:workspaceId/trash/:itemType/:itemId/restore`](../apps/server/src/routes/collaboration.ts) | — | — |
 | POST | [`/api/v1/workspaces`](../apps/server/src/routes/admin.ts) | — | — |
 | POST | [`/api/webhooks/github/:webhookId`](../apps/server/src/routes/dev-flow.ts) | — | — |
-| POST | [``/api/v1/workspaces/:workspaceId/inbox/:inboxItemId/${action}``](../apps/server/src/routes/collaboration.ts) | — | — |
 | PUT | [`/api/v1/me/out-of-office`](../apps/server/src/routes/profile.ts) | — | — |
 | PUT | [`/api/v1/projects/:projectId/custom-fields/reorder`](../apps/server/src/routes/work.ts) | — | — |
 | PUT | [`/api/v1/projects/:projectId/dashboard/layout`](../apps/server/src/routes/dashboard.ts) | — | — |

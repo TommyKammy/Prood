@@ -2,6 +2,24 @@ import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import ts from "typescript";
 
 const rows = [];
+function paths(arg) {
+  if (ts.isStringLiteralLike(arg)) return [arg.text];
+  if (ts.isTemplateExpression(arg) && arg.templateSpans.length === 1) {
+    const span = arg.templateSpans[0];
+    for (let parent = arg.parent; parent; parent = parent.parent) {
+      if (!ts.isForOfStatement(parent)) continue;
+      const binding = parent.initializer;
+      if (!ts.isVariableDeclarationList(binding) ||
+          binding.declarations[0].name.getText() !== span.expression.getText()) continue;
+      const list = ts.isAsExpression(parent.expression) ? parent.expression.expression : parent.expression;
+      if (ts.isArrayLiteralExpression(list) && list.elements.every(ts.isStringLiteral)) {
+        return list.elements.map(item => arg.head.text + item.text + span.literal.text);
+      }
+    }
+  }
+  throw Error("Unsupported mutation route: " + arg.getText());
+}
+
 function scan(file) {
   const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
   function visit(node) {
@@ -11,14 +29,16 @@ function scan(file) {
       const code = node.getText();
       const add = (kind, name) => {
         if (!name) throw Error("Unknown route in " + file);
-        const version = /expectedVersion|expectedUpdatedAt|revision|\bversion\b/i.test(code);
+        const version = /expectedVersion|expectedUpdatedAt|expectedRevision|revision|\bversion\b/i.test(code);
         const key = /idempotencyKey|submissionId|requestKey/i.test(code);
         rows.push(`| ${kind} | [\`${name}\`](../${file}) | ${version ? "○" : "—"} | ${key ? "○" : "—"} |`);
       };
       if (/^app\.(post|put|patch|delete|on)$/.test(call)) {
         const multi = call === "app.on";
         const methods = multi ? args[0].getText().match(/POST|PUT|PATCH|DELETE/g) ?? [] : [call.slice(4).toUpperCase()];
-        for (const method of methods) add(method, args[multi ? 1 : 0].text ?? args[multi ? 1 : 0].getText());
+        for (const method of methods) {
+          for (const path of paths(args[multi ? 1 : 0])) add(method, path);
+        }
       }
       if (call === "defineTool" && /readOnlyHint:\s*false/.test(code)) {
         add("MCP", code.match(/name:\s*"([^"]+)"/)?.[1]);

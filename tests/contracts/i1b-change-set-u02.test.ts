@@ -522,6 +522,16 @@ describe(`I1b-04 Agent Change Set & U-02 Contracts (${targetDb})`, () => {
         { taskId: tasks[4]!.id, dueOn: "2027-04-30" },
       ],
     };
+    const { idempotencyKey: _key, ...withoutKey } = callArgs;
+    for (const args of [
+      withoutKey,
+      { ...callArgs, changes: [{ ...callArgs.changes[0], dueDate: "2027-04-26" }] },
+    ]) {
+      const rejected = await writeMcp.callTool({
+        name: "request_task_change_set", arguments: args,
+      });
+      expect(rejected.isError).toBe(true);
+    }
     const mcpCreated = await writeMcp.callTool({
       name: "request_task_change_set",
       arguments: callArgs,

@@ -647,6 +647,7 @@ describe("MCP HTTP/session guard [@prood/integration-mcp-sdk] (5C-01b)", () => {
               params: {
                 name: "create_note",
                 arguments: {
+                  idempotencyKey: "large-note-create",
                   workspaceId: "ws_1",
                   title: "Large Note",
                   docJson: oversizedDocJson,
