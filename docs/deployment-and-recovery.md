@@ -382,6 +382,8 @@ Attachment binary payloads live outside the database in either:
 
 ## 7. Stage 4 Monitoring Metrics, Alert Thresholds & Fault Recovery Runbook (PR 27)
 
+現行の[監視指標の棚卸しと不足項目](phase33-g2-monitoring-inventory.md)に、以下の表を利用する際の注意点、配備構成ごとの取得範囲、未検証の項目を整理しています。
+
 障害時は、導入組織が事前に記入した[障害連絡票](operations-template.md)の非公開の写しで、一次対応担当と未応答時の対応手順を確認します。復元や利用再開の判断は、連絡票に指定した判断者に依頼します。
 
 All Stage 4 external integrations (Draflow automation, cron/due-date schedules, SMTP email notifications, OpenAI-compatible AI gateway, and Retraced audit delivery) execute **strictly outside core Prood DB transactions** and expose a unified operational snapshot via `worker.getMetrics()` (`ProodWorkerMetrics`).
