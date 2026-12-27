@@ -110,6 +110,29 @@ async function buildDraflowReleaseIdempotencyKey(
   return `prood_rel_${hex.slice(0, 32)}`;
 }
 
+// Use the same finite set for command validation, event emission and the audit inventory.
+const RULE_OPERATION_EVENT_MAP = {
+  preview: "automation.rule.preview",
+  preview_resume: "automation.rule.preview_resume",
+  check_grants: "automation.rule.check_grants",
+  publish: "automation.rule.publish",
+  stop: "automation.rule.stop",
+  resume: "automation.rule.resume",
+} as const;
+
+function isRuleOperation(value: unknown): value is keyof typeof RULE_OPERATION_EVENT_MAP {
+  return typeof value === "string" && Object.hasOwn(RULE_OPERATION_EVENT_MAP, value);
+}
+
+const AUTOMATION_RESULT_EVENT_MAP = {
+  denied: "automation.denied",
+  skipped: "automation.skipped",
+  prepared: "automation.prepared",
+  applied: "automation.applied",
+  undo: "automation.undo",
+  keep: "automation.keep",
+} as const;
+
 function buildAutomationNoteDocJson(
   idGenerator: IdGenerator,
   title: string,
@@ -789,7 +812,7 @@ export function createAutomationUseCases(
     else if (authorized && task && completionTarget(p.definition) !== undefined &&
         await hasPendingApproval(repos, task)) skipReason = "approval_pending";
 
-    const status = !authorized
+    const status: "denied" | "skipped" | "prepared" = !authorized
       ? "denied"
       : skipReason
         ? "skipped"
@@ -1851,8 +1874,7 @@ export function createAutomationUseCases(
       const op = command.op;
       if (
         !/^[A-Za-z0-9_-]{1,80}$/.test(rule) ||
-        typeof op !== "string" ||
-        !["preview", "preview_resume", "check_grants", "publish", "stop", "resume"].includes(op) ||
+        !isRuleOperation(op) ||
         Object.keys(command).some(
           (k) =>
             ![
@@ -2562,7 +2584,7 @@ export function createAutomationUseCases(
         await appendOutbox(repos, {
           workspaceId: project.workspaceId,
           projectId,
-          eventType: "automation.rule." + op,
+          eventType: RULE_OPERATION_EVENT_MAP[op],
           action: "automation." + op,
           outcome: "succeeded",
           actor,
@@ -2677,7 +2699,7 @@ export function createAutomationUseCases(
           await appendOutbox(repos, {
             workspaceId: workspace,
             projectId: d.project,
-            eventType: "automation." + status,
+            eventType: AUTOMATION_RESULT_EVENT_MAP[status],
             action: "automation.prepare",
             outcome: authorized ? "succeeded" : "denied",
             actor: { userId: p.delegate, actorType: "user", channel: "automation" },
@@ -3026,7 +3048,7 @@ export function createAutomationUseCases(
             await appendOutbox(repos, {
               workspaceId: workspace,
               projectId,
-              eventType: "automation." + outcome,
+              eventType: AUTOMATION_RESULT_EVENT_MAP[outcome],
               action: "automation.execute",
               outcome: outcome === "denied" ? "denied" : "succeeded",
               actor: {
@@ -4303,7 +4325,7 @@ export function createAutomationUseCases(
         await appendOutbox(repos, {
           workspaceId: pr.workspaceId,
           projectId: project,
-          eventType: "automation." + decision,
+          eventType: AUTOMATION_RESULT_EVENT_MAP[decision],
           action: "automation.decide",
           outcome: "succeeded",
           actor,
