@@ -13,7 +13,7 @@ type Source = Pick<
   | "payload_json"
 >;
 
-// Keep the projection narrow. The outbox remains the authority for activity.
+// Keep the projection narrow. Use the business snapshot, before audit projection.
 export async function indexTimelineEvents(db: Kysely<ProodDatabase>, events: Source[]) {
   const rows: ProodDatabase["timeline_task_events"][] = [];
   for (const event of events) {

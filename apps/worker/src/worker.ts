@@ -614,7 +614,8 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
               id: event.id,
               leaseOwner: workerId,
               nextAttemptAt,
-              error: errorMessage(error),
+              error: error instanceof RetracedDispatchError && error.statusCode !== undefined
+                ? `HTTP_${error.statusCode}` : "DELIVERY_FAILED",
               terminal,
             });
           });

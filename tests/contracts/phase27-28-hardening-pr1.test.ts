@@ -429,13 +429,13 @@ describe("Hardening PR-1: Contract regressions", () => {
     }
     const firstAudit = JSON.parse(outboxRows[0]!.payload_json) as Record<string, unknown>;
     expect(firstAudit.apiKeyChanged).toBe(true);
-    expect(firstAudit.baseUrlOrigin).toBe("https://origin-a.example.test");
+    expect(firstAudit).not.toHaveProperty("baseUrlOrigin");
     expect(Array.isArray(firstAudit.changedFields)).toBe(true);
     expect((firstAudit.changedFields as string[])).toContain("apiKey");
 
     const clearAudit = JSON.parse(outboxRows[1]!.payload_json) as Record<string, unknown>;
     expect(clearAudit.apiKeyChanged).toBe(true);
-    expect(clearAudit.baseUrlOrigin).toBeNull();
+    expect(clearAudit).not.toHaveProperty("baseUrlOrigin");
     expect((clearAudit.changedFields as string[])).toContain("baseUrl");
     expect((clearAudit.changedFields as string[])).toContain("apiKey");
   });

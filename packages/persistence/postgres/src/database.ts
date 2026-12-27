@@ -450,6 +450,7 @@ export function createPostgresDatabase(
             schemaCapabilities.hasSidebarProjectOrder = currentVersion >= 45;
             schemaCapabilities.hasTaskTimelineIndex = currentVersion >= 57;
             schemaCapabilities.hasStatusFields = currentVersion >= 68;
+            schemaCapabilities.hasBusinessEvents = currentVersion >= 69;
             return {
               appliedVersions: newlyApplied,
               currentVersion,

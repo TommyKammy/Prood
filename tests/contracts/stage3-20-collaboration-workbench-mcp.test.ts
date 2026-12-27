@@ -1526,6 +1526,9 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     );
     h.clock.advance(1000);
     await deleteNote(h, admin.jar, noteDeleted.id);
+    const snapshots = (id: string) => h.db.kysely.selectFrom("business_event_data")
+      .select("event_id").where("subject_id", "=", id).orderBy("event_id").execute();
+    expect((await snapshots(noteDeleted.id)).length).toBeGreaterThan(0);
     const purgeNote = await api(
       h,
       admin.jar,
@@ -1533,6 +1536,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       `/api/v1/workspaces/${ws}/trash/note/${noteDeleted.id}`,
     );
     expect(purgeNote.status).toBe(200);
+    expect(await snapshots(noteDeleted.id)).toEqual([]);
     const restorePurgedNote = await api<ApiErrorResponse>(
       h,
       admin.jar,
@@ -1550,7 +1554,17 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
 
     // Task purge -> restore and read both 404.
     h.clock.advance(1000);
+    const purgeChild = await createTask(h, admin.jar, project, {
+      title: "Purge Child", parentTaskId: purgeTask.id, inheritParentProject: true,
+    });
+    const purgeGrandchild = await createTask(h, admin.jar, project, {
+      title: "Purge Grandchild", parentTaskId: purgeChild.id, inheritParentProject: true,
+    });
+    const subtree = [purgeTask.id, purgeChild.id, purgeGrandchild.id];
+    const unrelated = await snapshots(liveTask.id);
+    expect(unrelated.length).toBeGreaterThan(0);
     await deleteTask(h, admin.jar, purgeTask.id);
+    for (const id of subtree) expect((await snapshots(id)).length).toBeGreaterThan(0);
     const purgeTaskRes = await api(
       h,
       admin.jar,
@@ -1558,6 +1572,12 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       `/api/v1/workspaces/${ws}/trash/task/${purgeTask.id}`,
     );
     expect(purgeTaskRes.status).toBe(200);
+    expect(await h.db.kysely.selectFrom("tasks").select("id").where("id", "in", subtree).execute()).toEqual([]);
+    for (const id of subtree) expect(await snapshots(id)).toEqual([]);
+    expect(await snapshots(liveTask.id)).toEqual(unrelated);
+    expect(await h.db.kysely.selectFrom("outbox_events").select("event_id")
+      .where("target_id", "=", purgeTask.id).where("event_type", "=", "task.purged")
+      .executeTakeFirst()).toBeDefined();
     const restorePurgedTask = await api<ApiErrorResponse>(
       h,
       admin.jar,
@@ -2178,7 +2198,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       const srcDb = createSqliteDatabase({ filePath: srcPath });
       await srcDb.migrate({ targetVersion: 17 });
       const upgraded = await srcDb.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68], currentVersion: 68 });
+      expect(upgraded).toEqual({ appliedVersions: [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69], currentVersion: 69 });
       await seed(srcDb);
 
       const backup = await backupSqliteDatabase({
@@ -2217,7 +2237,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       });
       await srcDb.migrate({ targetVersion: 17 });
       const upgraded = await srcDb.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68], currentVersion: 68 });
+      expect(upgraded).toEqual({ appliedVersions: [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69], currentVersion: 69 });
       await seed(srcDb);
 
       const pgTmpDir = mkdtempSync(join(tmpdir(), "prood-20-pg-bak-"));

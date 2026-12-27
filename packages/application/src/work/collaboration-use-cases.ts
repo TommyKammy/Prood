@@ -4978,7 +4978,7 @@ export function createCollaborationUseCases(
             reason: "task_deleted",
             updatedAt: purgedAt,
           });
-        const purgedCount = await repos.tasks.purgeByIds([task.id]);
+        const purgedCount = await repos.tasks.purgeByIds([task.id], subtreeTaskIds);
         if (purgedCount === 0) {
           return fail(409, "CONFLICT", "error.conflict");
         }

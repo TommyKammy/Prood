@@ -1,3 +1,5 @@
+import { auditProjection, auditTarget } from "../audit-projection.js";
+import { businessEvents, businessSnapshot } from "../business-events.js";
 import { type KyselyRepoContext, runQuery, toOutboxEventRecord } from "./shared.js";
 import { indexTimelineEvents } from "../timeline-index.js";
 import { sql } from "kysely";
@@ -47,6 +49,9 @@ export function createOutboxAndRealtimeRepositories(ctx: KyselyRepoContext) {
   const { executor, mapError, assertActive, driver } = ctx;
   const outbox: OutboxRepository = {
     async append(input: AppendOutboxEventInput): Promise<OutboxEventRecord> {
+      const split = ctx.schemaCapabilities?.hasBusinessEvents !== false;
+      const original = JSON.stringify(input.payload);
+      const projected = split ? JSON.stringify(auditProjection(input.payload, input.eventType)) : original;
       const row = await runQuery(
         () =>
           executor
@@ -64,9 +69,9 @@ export function createOutboxAndRealtimeRepositories(ctx: KyselyRepoContext) {
               actor_type: input.actorType,
               channel: input.channel,
               target_type: input.targetType,
-              target_id: input.targetId,
+              target_id: split ? auditTarget(input.targetId, input.eventType) : input.targetId,
               reason_code: input.reasonCode,
-              payload_json: JSON.stringify(input.payload),
+              payload_json: projected,
               occurred_at: input.occurredAt,
               delivery_status: "pending",
               attempts: 0,
@@ -82,11 +87,19 @@ export function createOutboxAndRealtimeRepositories(ctx: KyselyRepoContext) {
         mapError,
         assertActive,
       );
+      const snapshot = split && businessSnapshot(input.eventType, row.event_id, input.targetId,
+        input.payload, original, projected);
+      if (snapshot) {
+        await runQuery(() => executor.insertInto("business_event_data")
+          .values(snapshot).execute(), mapError, assertActive);
+      }
       // On an explicitly older migration target, v57 will backfill these rows.
       if (ctx.schemaCapabilities?.hasTaskTimelineIndex !== false) {
-        await runQuery(() => indexTimelineEvents(executor, [row]), mapError, assertActive);
+        await runQuery(() => indexTimelineEvents(executor, [{ ...row, payload_json: original }]), mapError, assertActive);
       }
-      return toOutboxEventRecord(row);
+      // In-transaction routing needs the full business event. The audit
+      // worker reads its own projection later via claimNext.
+      return toOutboxEventRecord({ ...row, target_id: input.targetId, payload_json: original });
     },
 
     async listByWorkspace(
@@ -95,7 +108,7 @@ export function createOutboxAndRealtimeRepositories(ctx: KyselyRepoContext) {
       const rows = await runQuery(
         () =>
           executor
-            .selectFrom("outbox_events")
+            .selectFrom(businessEvents(ctx).as("outbox_events"))
             .selectAll()
             .where("workspace_id", "=", workspaceId)
             .orderBy("occurred_at", "asc")
@@ -111,7 +124,7 @@ export function createOutboxAndRealtimeRepositories(ctx: KyselyRepoContext) {
       const rows = await runQuery(
         () =>
           executor
-            .selectFrom("outbox_events")
+            .selectFrom(businessEvents(ctx).as("outbox_events"))
             .selectAll()
             .orderBy("occurred_at", "asc")
             .orderBy("id", "asc")
@@ -232,7 +245,7 @@ export function createOutboxAndRealtimeRepositories(ctx: KyselyRepoContext) {
               lease_owner: null,
               lease_expires_at: null,
               next_attempt_at: input.nextAttemptAt,
-              last_error: input.error,
+              last_error: /^HTTP_[45][0-9]{2}$/.test(input.error) ? input.error : "DELIVERY_FAILED",
             })
             .where("id", "=", input.id)
             .where("lease_owner", "=", input.leaseOwner)

@@ -1542,7 +1542,7 @@ describe("worker non-retryable Retraced failure handling", () => {
     expect(markRetry).toHaveBeenCalledTimes(1);
     const [retryInput] = markRetry.mock.calls[0]!;
     expect(retryInput.terminal).toBe(true);
-    expect(retryInput.error).toBe("payload rejected");
+    expect(retryInput.error).toBe("HTTP_400");
     expect(retryInput.nextAttemptAt).toBe(
       new Date(Date.parse(NOW_ISO) + 1_000).toISOString(),
     );
@@ -1570,6 +1570,7 @@ describe("worker non-retryable Retraced failure handling", () => {
     await worker.runOutboxBatchOnce();
     const [retryInput] = markRetry.mock.calls[0]!;
     expect(retryInput.terminal).toBe(false);
+    expect(retryInput.error).toBe("HTTP_503");
   });
 
   it("still marks attempts at the maxOutboxAttempts limit terminal", async () => {

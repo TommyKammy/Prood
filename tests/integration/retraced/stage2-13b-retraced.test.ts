@@ -911,9 +911,8 @@ describe(`Stage 2 PR 13b real Retraced delivery & scope (${targetDb})`, () => {
     expect(auth.actor?.id ?? null).toBeNull();
     expect(fieldValue(auth, "auth.path")).toBe("/mcp");
     expect(fieldValue(auth, "prood_reason_code")).toBe("INVALID_TOKEN");
-    expect(fieldValue(auth, "auth.detail")).not.toContain(
-      "super-secret-token",
-    );
+    expect(fieldValue(auth, "auth.detail")).toBeUndefined();
+    expect(JSON.stringify(auth)).not.toContain("super-secret-token");
 
     const metrics = await worker.getMetrics();
     expect(metrics.outbox?.failed).toBe(0);
@@ -1017,7 +1016,7 @@ describe(`Stage 2 PR 13b real Retraced delivery & scope (${targetDb})`, () => {
     const afterFirst = (await loadOutbox(db))[0]!;
     expect(afterFirst.deliveryStatus).toBe("pending");
     expect(afterFirst.attempts).toBe(1);
-    expect(afterFirst.lastError).toContain("simulated lost response");
+    expect(afterFirst.lastError).toBe("DELIVERY_FAILED");
 
     // The first HTTP 201 is already visible in Retraced.
     const firstIndexed = await waitForEvents([scenario.eventId]);
@@ -1100,7 +1099,7 @@ describe(`Stage 2 PR 13b real Retraced delivery & scope (${targetDb})`, () => {
     expect(deferred.deliveryStatus).toBe("pending");
     expect(deferred.attempts).toBe(1);
     expect(deferred.leaseOwner).toBeNull();
-    expect(deferred.lastError).toContain("503");
+    expect(deferred.lastError).toBe("HTTP_503");
     expect(Date.parse(deferred.nextAttemptAt)).toBe(
       clock.currentMs() + retryDelayMs,
     );
