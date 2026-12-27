@@ -252,7 +252,7 @@ describe(`P1-01 Prood unified inbox (D1), manual-path guard, and backup/restore 
       approverActor,
       task.data.task.id,
       created.requestId,
-      { decision: "approved", note: "Bypass attempt" },
+      { expectedVersion: 1, decision: "approved", note: "Bypass attempt" },
     );
     expect(manualDecide.ok).toBe(false);
     if (!manualDecide.ok) expect(manualDecide.status).toBe(409);

@@ -2429,7 +2429,6 @@ export function createCollaborationUseCases(
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       if (
-        input.expectedVersion !== undefined &&
         (typeof input.expectedVersion !== "number" ||
           !Number.isSafeInteger(input.expectedVersion) ||
           input.expectedVersion < 1)

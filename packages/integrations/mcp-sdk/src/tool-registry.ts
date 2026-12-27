@@ -1145,7 +1145,7 @@ export function createProodMcpToolRegistry(
   defineTool({
     name: "update_project",
     description:
-      "Update a project's metadata (name, description, color, icon, projectStatus) with optional optimistic concurrency.",
+      "Update a project's metadata (name, description, color, icon, projectStatus). Read the project first and supply its version as expectedVersion.",
     parameters: z
       .object({
         projectId: z.string().min(1),
@@ -1154,7 +1154,7 @@ export function createProodMcpToolRegistry(
         color: z.enum(PROJECT_COLORS).nullable().optional(),
         icon: z.string().max(32).nullable().optional(),
         projectStatus: z.enum(PROJECT_HEALTH_STATUSES).nullable().optional(),
-        expectedVersion: z.number().int().positive().optional(),
+        expectedVersion: z.number().int().positive().describe("Required. Read the current record first and pass its version."),
       })
       .strict(),
     scopes: [MCP_WRITE_SCOPE],
@@ -1164,6 +1164,9 @@ export function createProodMcpToolRegistry(
     },
     execute: async (args, sessionAuth) => {
       const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+      if (args.expectedVersion === undefined) {
+        throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
+      }
       if (!isValidEntityId("prj", args.projectId)) {
         throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
       }
@@ -1916,7 +1919,7 @@ export function createProodMcpToolRegistry(
   defineTool({
     name: "update_task",
     description:
-      "Update a task's description, status, section, assignee, start date, or due date.",
+      "Update a task's description, status, section, assignee, start date, or due date. Read the task first and supply its version as expectedVersion.",
     parameters: z
       .object({
         taskId: z.string().min(1),
@@ -1929,7 +1932,7 @@ export function createProodMcpToolRegistry(
         taskKind: z.enum(["task", "milestone"]).optional(),
         progress: z.number().int().min(0).max(100).optional(),
         customFields: z.record(z.string(), z.unknown()).optional(),
-        expectedVersion: z.number().int().positive().optional(),
+        expectedVersion: z.number().int().positive().describe("Required. Read the current record first and pass its version."),
       })
       .strict(),
     scopes: [MCP_WRITE_SCOPE],
@@ -1939,6 +1942,9 @@ export function createProodMcpToolRegistry(
     },
     execute: async (args, sessionAuth) => {
       const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+      if (args.expectedVersion === undefined) {
+        throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
+      }
       if (
         !isValidEntityId("tsk", args.taskId) ||
         (args.description === undefined &&
@@ -2376,13 +2382,13 @@ export function createProodMcpToolRegistry(
   defineTool({
     name: "decide_task_approval",
     description:
-      "Approve or reject a pending task approval. The designated approver or a workspace admin may decide.",
+      "Approve or reject a pending task approval. The designated approver or a workspace admin may decide. Read the approval first and supply its version as expectedVersion.",
     parameters: z.object({
       taskRef: z.string().min(1),
       approvalId: z.string().min(1),
       decision: z.enum(["approved", "rejected"]),
       note: z.string().optional(),
-      expectedVersion: z.number().int().positive().optional(),
+      expectedVersion: z.number().int().positive().describe("Required. Read the current record first and pass its version."),
       workspaceId: z.string().optional(),
     }),
     scopes: [MCP_WRITE_SCOPE],
@@ -2392,6 +2398,9 @@ export function createProodMcpToolRegistry(
     },
     execute: async (args, sessionAuth) => {
       const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+      if (args.expectedVersion === undefined) {
+        throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
+      }
       const result = await workUseCases.decideTaskApproval(
         actor,
         args.taskRef,
@@ -2416,11 +2425,11 @@ export function createProodMcpToolRegistry(
   defineTool({
     name: "complete_task",
     description:
-      "Mark a task complete by setting completedAt to the current clock time.",
+      "Mark a task complete by setting completedAt to the current clock time. Read the task first and supply its version as expectedVersion.",
     parameters: z.object({
       taskRef: z.string().min(1).optional(),
       taskId: z.string().min(1).optional(),
-      expectedVersion: z.number().int().positive().optional(),
+      expectedVersion: z.number().int().positive().describe("Required. Read the current record first and pass its version."),
       workspaceId: z.string().optional(),
     }),
     scopes: [MCP_WRITE_SCOPE],
@@ -2430,6 +2439,9 @@ export function createProodMcpToolRegistry(
     },
     execute: async (args, sessionAuth) => {
       const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+      if (args.expectedVersion === undefined) {
+        throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
+      }
       const taskRef = args.taskRef ?? args.taskId;
       if (!taskRef || (args.taskRef !== undefined && args.taskId !== undefined)) {
         throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
@@ -2456,7 +2468,7 @@ export function createProodMcpToolRegistry(
   defineTool({
     name: "move_task",
     description:
-      "Move a task to another project, optionally changing status with an expected version.",
+      "Move a task to another project, optionally changing status. Read the task first and supply its version as expectedVersion.",
     parameters: z
       .object({
         taskRef: z.string().min(1).optional(),
@@ -2464,7 +2476,7 @@ export function createProodMcpToolRegistry(
         projectId: z.string().min(1),
         statusId: z.string().nullable().optional(),
         sectionId: z.string().nullable().optional(),
-        expectedVersion: z.number().int().positive().optional(),
+        expectedVersion: z.number().int().positive().describe("Required. Read the current record first and pass its version."),
         workspaceId: z.string().optional(),
       })
       .strict(),
@@ -2475,6 +2487,9 @@ export function createProodMcpToolRegistry(
     },
     execute: async (args, sessionAuth) => {
       const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+      if (args.expectedVersion === undefined) {
+        throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
+      }
       const taskRef = args.taskRef ?? args.taskId;
       if (
         !taskRef ||

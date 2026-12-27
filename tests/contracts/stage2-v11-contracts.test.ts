@@ -821,7 +821,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     expect(nextTask.issueKey).toBe("NEWDEL-4");
   });
 
-  it("enforces optimistic locking (409 VERSION_CONFLICT + currentVersion), MCP optional version, start_task version bump, and SSE version", async () => {
+  it("enforces optimistic locking (409 VERSION_CONFLICT + currentVersion), MCP required version, start_task version bump, and SSE version", async () => {
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();
     await db.migrate();
@@ -964,7 +964,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     expect(outsiderProbe.status).toBe(404);
     expect(outsiderProbe.data.error.currentVersion).toBeUndefined();
 
-    // 5. MCP update_task: optional expectedVersion (last-write-wins when omitted, 409 when stale)
+    // 5. MCP update_task: require expectedVersion and reject stale writes
     const memberToken = await server.issueOAuthAccessToken(
       member.jar,
       `openid profile email ${MCP_READ_SCOPE} ${MCP_WRITE_SCOPE}`,
@@ -972,10 +972,14 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     const mcp = await server.connectMcpClient(memberToken);
 
     const inProgressId = projA.statuses.find((s) => s.category === "in_progress")!.id;
+    const missingVersion = await mcp.callTool({
+      name: "update_task", arguments: { taskId: created.id, statusId: inProgressId },
+    });
+    expect(missingVersion.isError).toBe(true);
     const mcpLastWrite = parseToolSuccess<TaskResponse>(
       await mcp.callTool({
         name: "update_task",
-        arguments: { taskId: created.id, statusId: inProgressId },
+        arguments: { taskId: created.id, statusId: inProgressId, expectedVersion: 2 },
       }),
     );
     expect(mcpLastWrite.task.version).toBe(3);

@@ -324,7 +324,9 @@ describe("Phase 21 project lead and members contracts", () => {
     }
 
     // Re-open, set inherited WS member as lead (no explicit membership), then upsert as viewer -> clears stored leadId
-    await h.work.updateProject(h.adminActor, h.project.id, {
+    if (!privatized.ok) throw new Error("Expected private project");
+    const reopened = await h.work.updateProject(h.adminActor, h.project.id, {
+      expectedVersion: privatized.data.project.version,
       visibility: "workspace",
     });
     await h.work.updateProjectLead(h.adminActor, h.project.id, { leadId: h.memberId });
@@ -342,7 +344,9 @@ describe("Phase 21 project lead and members contracts", () => {
 
     // Re-set inherited WS member as lead (no explicit membership), then privatize -> clears leadId
     await h.work.updateProjectLead(h.adminActor, h.project.id, { leadId: h.memberId });
+    if (!reopened.ok) throw new Error("Expected reopened project");
     await h.work.updateProject(h.adminActor, h.project.id, {
+      expectedVersion: reopened.data.project.version,
       visibility: "private",
     });
     const afterPrivatize = await h.work.listProjectMembers(h.adminActor, h.project.id);

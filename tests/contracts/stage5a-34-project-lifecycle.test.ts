@@ -376,12 +376,16 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(prj.version).toBe(1);
 
     // Non-admin member cannot PATCH or archive workspace project (403)
+    const missing = await api<ApiErrorResponse>(
+      h, admin.jar, "PATCH", `/api/v1/projects/${prj.id}`, { name: "Missing version" },
+    );
+    expect(missing.status).toBe(400);
     const memberPatch = await api<ApiErrorResponse>(
       h,
       member.jar,
       "PATCH",
       `/api/v1/projects/${prj.id}`,
-      { name: "Hijack" },
+      { expectedVersion: 1, name: "Hijack" },
     );
     expect(memberPatch.status).toBe(403);
 
@@ -391,7 +395,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       admin.jar,
       "PATCH",
       `/api/v1/projects/${prj.id}`,
-      { color: "#ff0000" },
+      { expectedVersion: 1, color: "#ff0000" },
     );
     expect(badColor.status).toBe(400);
     const unknownKey = await api<ApiErrorResponse>(
@@ -399,7 +403,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       admin.jar,
       "PATCH",
       `/api/v1/projects/${prj.id}`,
-      { name: "Okay", unknownField: 1 },
+      { expectedVersion: 1, name: "Okay", unknownField: 1 },
     );
     expect(unknownKey.status).toBe(400);
 
@@ -442,7 +446,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       member.jar,
       "PATCH",
       `/api/v1/projects/${prj.id}`,
-      { name: "Private Leak Test" },
+      { expectedVersion: 2, name: "Private Leak Test" },
     );
     expect(memberPrivatePatch.status).toBe(404);
 
@@ -860,7 +864,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
 
     const extra = await create("Extra");
     expect((await read()).sidebarProjectIds).toEqual([b, a, d, c, extra]);
-    await api(h, owner.jar, "PATCH", `/api/v1/projects/${a}`, { visibility: "private" });
+    await api(h, owner.jar, "PATCH", `/api/v1/projects/${a}`, { expectedVersion: 1, visibility: "private" });
     await api(h, owner.jar, "POST", `/api/v1/projects/${d}/archive`, {});
     expect((await read()).sidebarProjectIds).toEqual([b, c, extra]);
     expect((await move(a, c)).status).toBe(404);
@@ -993,6 +997,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     if (!subOpen.ok) throw new Error("Failed to open realtime subscription");
 
     await api(h, admin.jar, "PATCH", `/api/v1/projects/${pubProj.id}`, {
+      expectedVersion: 1,
       visibility: "private",
     });
     const revokePoll = await realtime.pollSubscription(
@@ -1010,6 +1015,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
 
     // Subsequent edits to now-private project must NOT be emitted to non-member subscriber
     await api(h, admin.jar, "PATCH", `/api/v1/projects/${pubProj.id}`, {
+      expectedVersion: 2,
       name: "Secret Rename",
     });
     const afterRenamePoll = await realtime.pollSubscription(
@@ -1039,6 +1045,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
 
     // Restore visibility & verify DELETE favorite
     await api(h, admin.jar, "PATCH", `/api/v1/projects/${pubProj.id}`, {
+      expectedVersion: 3,
       visibility: "workspace",
     });
     const delFav = await api<DeleteUserFavoriteResponse>(
