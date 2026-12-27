@@ -201,6 +201,35 @@ function createMailpitTransport() {
 }
 
 describe(`Stage 4 PR 25: Real Mailpit SMTP integration (${targetDb})`, () => {
+  it("delivers Japanese display names, subject and bodies to exactly one mailbox", async () => {
+    const transport = createSmtpEmailTransport({
+      host: MAILPIT_SMTP_HOST,
+      port: MAILPIT_SMTP_PORT,
+      from: '"Prood, プロジェクト通知" <notify@prood.local>',
+    });
+    cleanups.push(async () => { await transport.close?.(); });
+    const message = {
+      to: "member+notice@example.test",
+      subject: "【承認依頼】来期の投資計画をご確認ください",
+      text: "四半期の見通しを更新しました。",
+      html: "<p>四半期の見通しを更新しました。</p>",
+    };
+    await transport.sendMail(message);
+    const messages = await mailpit.listMessages();
+    expect(messages).toHaveLength(1);
+    const detail = await mailpit.getMessage(messages[0]!.ID);
+    expect(detail.From).toMatchObject({ Name: "Prood, プロジェクト通知", Address: "notify@prood.local" });
+    expect(detail.To.map(recipient => recipient.Address)).toEqual([message.to]);
+    expect(detail.Subject).toBe(message.subject);
+    expect(detail.Text.trim()).toBe(message.text);
+    expect(detail.HTML).toContain(message.html);
+    const headers = await mailpit.getHeaders(detail.ID);
+    expect(headers.To).toHaveLength(1);
+    expect(headers.From).toHaveLength(1);
+    expect(headers.Cc).toBeUndefined();
+    expect(headers.Bcc).toBeUndefined();
+  });
+
   it("delivers task_assigned, mention, due_reminder, and approval_requested through real Nodemailer -> Mailpit with zero duplicates and minimal content", async () => {
     const db = await createIsolatedDb();
     const seed = await seedWorkspace(db, "UTC");
