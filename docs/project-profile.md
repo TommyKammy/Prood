@@ -34,6 +34,15 @@
 
 ---
 
+<a id="operations-ownership"></a>
+### 運用の責任分界（Phase 33-G1）
+
+Proodは[運用体制・障害連絡票のひな形](operations-template.md)、[導入前チェックリスト](deployment-and-recovery.md#operations-readiness)、監視指標と復旧手順を提供します。公開リポジトリの管理者やPOが、各導入環境の障害対応を引き受ける前提はありません。
+
+導入組織は本番利用前に運用責任者を決め、一次対応、復旧作業、再開判断、利用者窓口を割り当てます。代理を置くかどうかを決め、置かない場合は不在時の案内と保留する操作を定めます。兼務、対応時間、SLAの有無、通知先と連絡先の保管場所は組織ごとに決定します。記入済みの連絡票と訓練記録は、Prood停止中も参照できる非公開の場所で管理します。
+
+[#201](https://github.com/TommyKammy/Prood/issues/201) の製品側の受入対象は、空の様式、記入手順、文書間の導線です。[F5の受入記録](phase33-f5-acceptance.md)にあるPO兼務の前提はG1で見直しました。導入環境での担当者の任命、通知到達、復旧訓練の結果は導入組織が別途確認します。
+
 ## 2. 責務・正本・信頼境界 (Ownership, Sources of Truth & Trust Boundaries)
 
 | Data / Operation Domain | Source of Truth & Owner | AuthZ Enforcement Point & Commit Point | Derived / Public Contracts |

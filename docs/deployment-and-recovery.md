@@ -10,6 +10,18 @@ This runbook defines the production deployment topologies, secret/key custody ru
 
 ---
 
+<a id="operations-readiness"></a>
+## 本番導入前の運用体制チェックリスト
+
+[運用の責任分界](project-profile.md#operations-ownership)に沿って、導入組織が環境ごとに確認します。結果は[運用体制・障害連絡票](operations-template.md)の非公開の写しに記録し、この公開文書には書き込みません。
+
+- [ ] 運用責任者が一次対応、復旧作業、再開判断、利用者窓口を割り当て、代理の有無、対応時間と未応答時の対応を決めた。
+- [ ] 一次対応担当と代理（いる場合）が、Prood停止時にも連絡先と利用中の版の手順書を参照できることを確認した。代理を置かない場合は不在時の案内と保留する操作を決めた。
+- [ ] 利用者窓口が通常時と停止時の通報方法を周知し、代替経路から試験通報を受け付けた。
+- [ ] 一次対応担当が第7章の監視項目に沿って導入先の監視システムに通知先を設定し、障害・復旧の試験通知を受領した。未応答時の引き継ぎ、または代理を置かない場合の案内と操作保留も試した。監視指標の取得だけでは到達確認を完了としない。
+- [ ] 復旧作業担当が隔離環境で第4〜6章の復旧訓練を行い、判断者が照合結果と再開可否を記録した。
+- [ ] 運用責任者が未確認事項の担当と期限、連絡票の見直し担当と次回確認日を記録した。
+
 ## 1. Supported Deployment Topologies
 
 Prood ships two officially verified production topologies (both tested in CI and release E2E):
@@ -370,6 +382,8 @@ Attachment binary payloads live outside the database in either:
 
 ## 7. Stage 4 Monitoring Metrics, Alert Thresholds & Fault Recovery Runbook (PR 27)
 
+障害時は、導入組織が事前に記入した[障害連絡票](operations-template.md)の非公開の写しで、一次対応担当と未応答時の対応手順を確認します。復元や利用再開の判断は、連絡票に指定した判断者に依頼します。
+
 All Stage 4 external integrations (Draflow automation, cron/due-date schedules, SMTP email notifications, OpenAI-compatible AI gateway, and Retraced audit delivery) execute **strictly outside core Prood DB transactions** and expose a unified operational snapshot via `worker.getMetrics()` (`ProodWorkerMetrics`).
 
 When `PROOD_WORKER_METRICS_PORT` is configured (default `9091` on loopback `PROOD_WORKER_METRICS_HOST=127.0.0.1` in `deploy/*/docker-compose.yml`), both standalone `prood-worker` and embedded-worker `prood-server` expose:
@@ -520,6 +534,8 @@ Per [`docs/adr-0013-mcp-sdk-evaluation.md`](./adr-0013-mcp-sdk-evaluation.md), `
 ---
 
 ## 13. Stage 5C Production Readiness Checklist & Exit Gate Summary (`PR 50`)
+
+本番切り替え時には[運用体制チェックリスト](#operations-readiness)も確認します。
 
 Before cutting traffic to a Stage 5C release (`Conditional Go` per [`docs/project-profile.md`](./project-profile.md) and [`docs/stage5c-implementation-plan.md`](./stage5c-implementation-plan.md)):
 
