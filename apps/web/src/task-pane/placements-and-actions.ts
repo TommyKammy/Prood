@@ -866,12 +866,14 @@ export class TaskPanePlacementsController {
       button.setAttribute("data-task-pane-delete-confirm", "");
       return;
     }
+    const version = this.host.getState()?.baseVersion;
+    if (version === undefined) return;
     this.taskMutationPending = true;
     let res: Awaited<ReturnType<typeof deleteTask>> | null;
     try {
       button.disabled = true;
       this.host.setContentLocked(true);
-      res = await deleteTask(this.host.opts.taskId);
+      res = await deleteTask(this.host.opts.taskId, version);
     } catch {
       res = null;
     } finally {

@@ -560,7 +560,7 @@ export function createRecurrenceUseCases(
         });
       } else {
         if (expectedVersion === undefined) {
-          return fail(409, "VERSION_CONFLICT", "error.versionConflict", { currentVersion: existing.version });
+          return fail(400, "VALIDATION_ERROR", "error.validation");
         }
         const versionToUse = expectedVersion;
         const updatedRes = await repos.taskRecurrences.updateWithVersion({

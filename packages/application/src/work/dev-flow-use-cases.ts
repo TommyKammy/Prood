@@ -2102,6 +2102,12 @@ export function createDevFlowUseCases(
           project.id,
           { forUpdate: true },
         );
+        if (existingInTx && input.expectedVersion === undefined) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (existingInTx && existingInTx.version !== input.expectedVersion) {
+          return fail(409, "VERSION_CONFLICT", "error.conflict", { currentVersion: existingInTx.version });
+        }
         let rawPlainSecretToReturn: string | undefined;
         let secretEncrypted: string | undefined;
         let secretHint: string | undefined;

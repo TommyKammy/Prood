@@ -1809,6 +1809,9 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
           nowIso,
         });
         if (saved.kind === "version_conflict") {
+          if (expectedVersion === undefined) {
+            throw new RollbackWorkResultError(fail(400, "VALIDATION_ERROR", "error.validation"));
+          }
           const current = await repos.portfolios.findUserCapacity(
             wsCtx.workspaceId,
             targetUserId,

@@ -2026,7 +2026,7 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
       `/api/v1/projects/${prjId}/sections/${secMid}/reorder`,
       { beforeSectionId: secAZ, afterSectionId: secAa },
     );
-    expect(missingVersion.status).toBe(409);
+    expect(missingVersion.status).toBe(400);
     const betweenAscii = await api<ProjectSectionResponse>(
       h,
       owner.jar,

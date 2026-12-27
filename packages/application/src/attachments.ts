@@ -1535,6 +1535,9 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
               return fail(404, "NOT_FOUND", "error.notFound");
             }
 
+            if (input.expectedVersion === undefined) {
+              return fail(400, "VALIDATION_ERROR", "error.validation");
+            }
             const restored = await repos.attachments.restore({
               id: current.id,
               expectedVersion: input.expectedVersion,
@@ -1801,6 +1804,9 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
               return fail(404, "NOT_FOUND", "error.notFound");
             }
 
+            if (input.expectedVersion === undefined) {
+              return fail(400, "VALIDATION_ERROR", "error.validation");
+            }
             const deleted = await repos.attachments.softDelete({
               id: current.id,
               expectedVersion: input.expectedVersion,

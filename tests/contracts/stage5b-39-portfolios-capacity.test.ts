@@ -1602,7 +1602,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     const [submit,remove] = await Promise.all([
       reqJson(h.app,admin.jar,url+"/workflow",{method:"PUT",body:{action:"submit",version:0,revision:1,
         reviewer:reviewer.userId,approver:approver.userId}}),
-      reqJson(h.app,admin.jar,"/api/v1/projects/"+project.id,{method:"DELETE"}),
+      reqJson(h.app,admin.jar,"/api/v1/projects/"+project.id+"?expectedVersion="+project.version,{method:"DELETE"}),
     ]);
     expect([submit.status,remove.status]).toEqual(submit.status === 200 ? [200,409] : [404,200]);
   });
@@ -1635,7 +1635,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       reqJson<InvestmentWorkflowResponse>(h.app,jar,path,{method:"PUT",body});
     const submit = (jar:CookieJar,version:number,revision:number) => put(jar,workflow,
       {action:"submit",revision,version,reviewer:reviewer.userId,approver:approver.userId});
-    const remove = () => reqJson(h.app,admin.jar,"/api/v1/projects/"+project.id,{method:"DELETE"});
+    const remove = () => reqJson(h.app,admin.jar,"/api/v1/projects/"+project.id+"?expectedVersion="+project.version,{method:"DELETE"});
     expect((await put(admin.jar,url,{plan,revision:0})).status).toBe(200);
     expect((await submit(admin.jar,0,1)).status).toBe(200);
     expect((await remove()).status).toBe(409);
