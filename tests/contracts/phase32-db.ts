@@ -68,5 +68,10 @@ export async function seed(db: KyselyBackedDatabaseClient) {
     }).execute();
     return id;
   };
-  return { workspace, project, other, done, progress, task };
+  const admin = ids.next("usr");
+  await sql.insertInto("users").values({
+    id: admin, email: "operator@example.test", display_name: "Operator", disabled_at: null,
+    is_instance_admin: 1, tokens_valid_after: null, created_at: now, updated_at: now,
+  }).execute();
+  return { workspace, project, other, done, progress, task, admin };
 }

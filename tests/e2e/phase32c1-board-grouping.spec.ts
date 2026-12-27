@@ -173,12 +173,12 @@ test("a failed field load retains saved card fields and retries without a layout
 test("a project without sections or workflow defaults to completion and keeps detached values", async ({ page }) => {
   const server = await startE2EServer();
   try {
-    const { a, done, project, url, group, column, createView } = await setup(server, page);
+    const { me, a, done, project, url, group, column, createView } = await setup(server, page);
     const tab = await createView({ groupBy: "status" });
     const field = await server.db.kysely.selectFrom("custom_field_definitions").selectAll()
       .where("id", "=", project.statusFieldId!).executeTakeFirstOrThrow();
     await changeStatusRole(server.db, { projectId: project.id, fieldId: null,
-      expectedFieldId: field.id, expectedVersion: field.version, releasedName: "Previous stages" });
+      expectedFieldId: field.id, expectedVersion: field.version, releasedName: "Previous stages" }, me);
     await page.goto(url);
     await expect(group).toHaveValue("completion");
     await expect(group.locator('option[value="status"]')).toHaveCount(0);

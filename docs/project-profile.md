@@ -132,21 +132,25 @@
 
 全行ともホストの実行権限、DB接続権限、必要に応じて保管先・鍵の権限を前提とします。保守作業では担当者が実行日時・対象環境・操作・結果を作業記録に残します。標準出力と終了コードを確認し、トークン・本文・鍵は転記しません。保守用CLIの一律の自動監査は未完了です（#200）。
 
-| コマンド | 操作と処理・業務処理を経由しない理由 |
-| --- | --- |
-| `admin create` | 初期管理者作成 createInitialAdminDirect |
-| `admin external-admin` | 外部IDの初期管理者作成 createExternalInitialAdmin |
-| `admin bootstrap-token` | 初期化用トークン発行 issueBootstrapToken |
-| `admin reset-password-token` | 対象と管理者を照合し issuePasswordResetToken で再設定用トークン発行 |
-| `admin completion-preflight` | 移行前の旧スキーマを直接読み、完了状態の差分を報告 |
-| `admin completion-backfill` | 旧スキーマにレビュー済み計画を適用する移行専用処理 backfillTaskCompletion |
-| `admin status-field-preflight` | 移行前の定義と値を直接検査し、変換可否を報告 |
-| `admin status-field-role` | 書き込み停止中に changeStatusRole で定義と値を一括移行。[移行手順](phase32-b2-status-field-migration.md)を参照 |
-| `backup sqlite` | 業務単位で分割せず整合したDB全体を退避する backupSqliteDatabase |
-| `backup postgres` | 同じ目的でPostgreSQLを退避する backupPostgresDatabase |
-| `restore sqlite` | 業務処理を開始できる状態にDB全体を戻す restoreSqliteDatabase |
-| `restore postgres` | 同じ目的でPostgreSQLを復元する restorePostgresDatabase |
-| `restore finalize` | realtimeUseCases.finalizeRestore で復元後の再同期を確定 |
+| コマンド | 操作と処理・業務処理を経由しない理由 | 実行監査（#200） |
+| --- | --- | --- |
+| `admin create` | 初期管理者作成 createInitialAdminDirect | admin.created。初期化担当者IDの必須指定なし |
+| `admin external-admin` | 外部IDの初期管理者作成 createExternalInitialAdmin | admin.created。初期化担当者IDの必須指定なし |
+| `admin bootstrap-token` | 初期化用トークン発行 issueBootstrapToken | system として発行を記録。担当者IDなし |
+| `admin reset-password-token` | 対象と管理者を照合し issuePasswordResetToken で再設定用トークン発行 | 管理者による発行を記録。CLI入力エラーを含む全失敗の記録は未確認 |
+| `admin completion-preflight` | 移行前の旧スキーマを直接読み、完了状態の差分を報告 | 読取専用。作業記録で管理 |
+| `admin completion-backfill` | 旧スキーマにレビュー済み計画を適用する移行専用処理 backfillTaskCompletion | v66 の直接更新。実行者・結果の自動監査は未対応 |
+| `admin status-field-preflight` | 移行前の定義と値を直接検査し、変換可否を報告 | 読取専用。作業記録で管理 |
+| `admin status-field-role` | 書き込み停止中に changeStatusRole で定義と値を一括移行。[移行手順](phase32-b2-status-field-migration.md)を参照 | 実行者ID必須。成功監査と更新を同時確定し、拒否・失敗は別途記録 |
+| `backup sqlite` | 業務単位で分割せず整合したDB全体を退避する backupSqliteDatabase | 退避先への書込。担当者・成否の自動監査は未対応 |
+| `backup postgres` | 同じ目的でPostgreSQLを退避する backupPostgresDatabase | 退避先への書込。担当者・成否の自動監査は未対応 |
+| `restore sqlite` | 業務処理を開始できる状態にDB全体を戻す restoreSqliteDatabase | DB置換。復元対象外の監査先が必要、未対応 |
+| `restore postgres` | 同じ目的でPostgreSQLを復元する restorePostgresDatabase | DB置換。復元対象外の監査先が必要、未対応 |
+| `restore finalize` | realtimeUseCases.finalizeRestore で復元後の再同期を確定 | 再同期の更新あり。担当者・結果の監査は未対応 |
+
+**直接書き込みの検査**　CI では `node scripts/check-direct-writes.mjs` が apps・packages・scripts のJS/TSを走査し、[許可一覧](../scripts/direct-writes.json)とファイル・操作・対象テーブル・出現数を照合する。保守CLIも対象。既存の永続化層・マイグレーション、認証とストレージのアダプター、添付処理、保守・計測・ビルド用スクリプトを個別に登録する。登録は監査要件の充足を意味しない。
+
+検出対象はKyselyの書き込み、静的に判別できるSQL、Nodeのファイル更新、ストレージ操作。動的SQLや独自のラッパー、同一ファイル内で件数が変わらない置換は個別レビューが必要。変更時は `node scripts/check-direct-writes.mjs --list` の差分を確認し、業務処理を通せない理由、権限確認、失敗時の整合性と監査をレビューしてから該当する行だけを更新する。
 
 #### 更新契約の確認状況
 

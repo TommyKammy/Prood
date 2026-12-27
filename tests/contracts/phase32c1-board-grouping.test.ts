@@ -7,7 +7,7 @@ describe(`Phase 32-C1 board layout (${driver})`, () => {
   it.each(["detach", "delete last choice"])("pins a legacy board on %s, leaving lists and other boards alone", action =>
     isolated(async db => {
       await db.migrate({ targetVersion: 67 });
-      const { project, workspace, progress, done } = await seed(db);
+      const { admin, project, workspace, progress, done } = await seed(db);
       await db.migrate();
       const field = await db.kysely.selectFrom("custom_field_definitions").selectAll()
         .where("status_role", "=", 1).executeTakeFirstOrThrow();
@@ -25,7 +25,7 @@ describe(`Phase 32-C1 board layout (${driver})`, () => {
       }
       const before = await views();
       if (action === "detach") {
-        await changeStatusRole(db, { projectId: project, expectedFieldId: field.id, expectedVersion: field.version, fieldId: null });
+        await changeStatusRole(db, { projectId: project, expectedFieldId: field.id, expectedVersion: field.version, fieldId: null }, admin);
       } else {
         await db.uow.run(repos => repos.statuses.deleteById(progress, now));
         expect(await views()).toEqual(before);
