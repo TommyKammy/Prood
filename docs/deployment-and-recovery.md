@@ -382,9 +382,7 @@ Attachment binary payloads live outside the database in either:
 
 ## 7. Stage 4 Monitoring Metrics, Alert Thresholds & Fault Recovery Runbook (PR 27)
 
-G2-2実装前の[監視指標の棚卸しと不足項目](phase33-g2-monitoring-inventory.md)に、以下の表を利用する際の注意点、配備構成ごとの取得範囲、未検証の項目を整理しています。
-
-障害時は、導入組織が事前に記入した[障害連絡票](operations-template.md)の非公開の写しで、一次対応担当と未応答時の対応手順を確認します。復元や利用再開の判断は、連絡票に指定した判断者に依頼します。
+[外部監視連携仕様](external-monitoring.md) に、接続方法・障害判定・解除条件・復旧確認をまとめています。[G2-1の棚卸し](phase33-g2-monitoring-inventory.md) は実装前の記録です。
 
 All Stage 4 external integrations (Draflow automation, cron/due-date schedules, SMTP email notifications, OpenAI-compatible AI gateway, and Retraced audit delivery) execute **strictly outside core Prood DB transactions** and expose a unified operational snapshot via `worker.getMetrics()` (`ProodWorkerMetrics`).
 
@@ -401,24 +399,18 @@ When `PROOD_WORKER_METRICS_PORT` is configured (default `9091` on loopback `PROO
 
 ### 7.1 Unified Worker & Subsystem Metrics (`ProodWorkerMetrics`)
 
-| Subsystem | Metric Field | Healthy Baseline | Warning / Page Threshold | Operational Meaning |
-|---|---|---|---|---|
-| **Retraced Outbox** | `outbox.pending`, `outbox.undelivered`, `outbox.oldestUndeliveredAgeSeconds`, `outbox.expiredLeases`, `outbox.failed`, `outbox.backpressureActive` | `failed = 0`, `expiredLeases = 0`, `backpressureActive = false` | `pending > 500` for >5m or `failed > 0`; hard Capacity-Stop triggers at `undelivered >= 10000`, `oldestUndeliveredAgeSeconds >= 1800`, or `failed >= 100` | Retraced sink unreachable, backlog age exceeded, or retry budget (`PROOD_WORKER_MAX_OUTBOX_ATTEMPTS=25`) exhausted |
-| **Draflow Automation** | `automation.pending`, `automation.expiredLeases`, `counters.automationFailed` | `pending` drains within seconds | `pending > 100` for >5m or `expiredLeases > 0` | Draflow unreachable, token mismatch, or worker crashed mid-dispatch |
-| **Scheduled Jobs** | `schedules.due`, `schedules.leased`, `counters.scheduleJobsFailed` | `due = 0` after tick | `due > 0` for >2m or `counters.scheduleJobsFailed` rising | Schedule worker stalled or failing (`schedules.due` counts enabled overdue jobs whose lease is unset or expired) |
-| **SMTP Notifications** | `email.pending`, `email.digestPending`, `email.failed`, `email.bounced`, `email.suppressed` | `failed = 0`, `pending` drains cleanly | `pending > 200` for >5m or `failed > 0` | SMTP relay outage, credential error (`535`), or hard bounce spike |
-| **AI Gateway** | `ai.inFlight`, `ai.expiredInFlight`, `ai.failed`, `ai.timeout`, `ai.budgetExceeded`, `ai.totalTokens`, `ai.estimatedCostMicros` | `expiredInFlight = 0` | `expiredInFlight > 0` or sudden spike in `timeout` / `failed` / `budgetExceeded` | Upstream LiteLLM/local LLM latency, outage, crashed in-flight request, or exhausted workspace monthly cap |
+Use the [external monitoring rules](external-monitoring.md) for thresholds and recovery criteria. The Worker JSON describes the current state. HTTP status class counters come from the API process via OTLP (§9).
 
-### 7.2 Fault Isolation Guarantees (Zero Core Business Downtime)
+### 7.2 Fault Isolation
 
-During any combination of Draflow, SMTP, AI Gateway, or Retraced outages:
-- Core task CRUD, status transitions, comments, approvals, Nobita note CRUD, full-text search, MCP reads/writes, and SSE realtime **continue operating at 100% availability** because all external calls happen outside DB transactions.
-- Failed or throttled AI calls return deterministic `503 SERVICE_UNAVAILABLE` / `429 BUDGET_EXCEEDED` / `429 RATE_LIMITED` responses and never mutate source tasks, source notes, or `automation_rules`.
+External calls run outside core business transactions. Check the affected paths independently. For example, AI requests can return `503 SERVICE_UNAVAILABLE` or `429 BUDGET_EXCEEDED` while core reads remain available. Audit backpressure can also temporarily reject high-risk writes (§7.3).
+
+<a id="subsystem-recovery"></a>
 
 ### 7.3 Subsystem Fault Recovery Playbooks
 
 1. **Draflow Outage / Callback Replay / Publication Drift**:
-   - Pending `automation_deliveries` retry automatically once Draflow recovers; `(event_id, rule_id)` and `automation_receipts` enforce exactly-once side-effect application on callback replay.
+   - Eligible pending deliveries retry after backoff. Reconcile unknown outcomes with Draflow before any replay. Held and terminal failures do not retry automatically. For callback replay, `(event_id, rule_id)` and `automation_receipts` enforce exactly-once side-effect application.
    - If publication returns `409 CONFLICT` (revision/review mismatch) or `422 HTTP_GRANT_DRIFT` (credential grant changed), re-run Phase 9 `preview` and re-confirm Phase 10 `publish` after checking `PROOD_DRAFLOW_OPERATOR_URL`.
 2. **Scheduled Job Worker Crash / Misfire**:
    - Leases expire automatically (`lease_expires_at`); surviving workers reclaim due jobs without duplicates because `scheduled_job_runs` enforces `UNIQUE(job_id, slot_key)`.
