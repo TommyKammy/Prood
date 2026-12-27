@@ -1,10 +1,12 @@
+import { applyRecovery, assertRecoveryReady, captureRecovery } from "@prood/persistence-common";
+import { exportRecovery, reconcileRestore } from "@prood/worker";
 import { runJournaledRestoreCli } from "../journaled-restore.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server as HttpServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createRealtimeHub,
   createRealtimeUseCases,
@@ -540,6 +542,49 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     const wrongKey = parseBackupKeyMaterial(randomBytes(32));
     const archivePath = join(tempDir, `backup-${driver}.prood.bak`);
 
+    // Keep the purge fixture outside the existing outbox replay assertions.
+    if (!privateProjRes.ok) throw new Error(privateProjRes.code);
+    const secret = privateProjRes.data.project;
+    const doomed = await primarySrv.workUseCases.createTask(adminActor, secret.id,
+      { title: "Purge after backup", statusId: secret.statuses[0]!.id });
+    if (!doomed.ok) throw new Error(doomed.code);
+    const survivor = await primarySrv.workUseCases.createTask(adminActor, secret.id,
+      { title: "Detached child", parentTaskId: doomed.data.task.id, statusId: secret.statuses[0]!.id });
+    if (!survivor.ok) throw new Error(survivor.code);
+    const live = primaryDb.kysely;
+    const time = new Date().toISOString();
+    const timestamps = { created_at: time, updated_at: time };
+    const removed = "usr_01j00000000000000000000001";
+    const demoted = "usr_01j00000000000000000000002";
+    for (const id of [removed, demoted]) {
+      await live.insertInto("users").values({ id, email: id + "@example.test", display_name: id,
+        disabled_at: null, tokens_valid_after: null, ...timestamps }).execute();
+      await live.insertInto("workspace_memberships").values({ id, workspace_id: workspaceId,
+        user_id: id, role: "admin", ...timestamps }).execute();
+      await live.insertInto("project_memberships").values({ id, project_id: secret.id,
+        user_id: id, role: "admin", ...timestamps }).execute();
+    }
+    await live.insertInto("approval_delegations").values({ id: "old-grant", workspace_id: workspaceId,
+      from_user_id: adminId, to_user_id: demoted, starts_at_ms: Date.now(), ends_at_ms: Date.now() + 3600000,
+      revoked_at_ms: null, request_key: "old-grant", created_at: time }).execute();
+    const noteId = "not_01j00000000000000000000001";
+    await live.insertInto("notes").values({ id: noteId, workspace_id: workspaceId, project_id: secret.id,
+      title: "Removed", icon: null, doc_json: "{}", search_text: "", version: 1, created_by: adminId,
+      updated_by: adminId, deleted_at: null, ...timestamps }).execute();
+    const oauth = { id: "recovery", clientId: "recovery", disabled: null, userId: null,
+      createdAt: time, name: "Recovery", redirectUris: "[]" };
+    await live.insertInto("oauthClient").values(oauth).execute();
+    await live.insertInto("oauthAccessToken").values({ id: "old", clientId: oauth.clientId,
+      token: "prior-token", sessionId: null, userId: null, referenceId: null, authorizationCodeId: null,
+      requestedUserInfoClaims: null, resources: null, refreshId: null, createdAt: time, revoked: null,
+      expiresAt: new Date(Date.now() + 3600000).toISOString(), scopes: '["mcp:read"]', confirmation: null }).execute();
+    await live.updateTable("instance_settings").set({ mcp_clients: '["recovery"]' }).execute();
+    const recoveryEnv = { PROOD_RECOVERY_DIR: join(tempDir, "exports") };
+    if (driver === "postgres") {
+      const snapshots = await Promise.all([captureRecovery(primaryDb), captureRecovery(primaryDb)]);
+      expect(new Set(snapshots.map(s => s.generation)).size).toBe(2);
+    }
+    await exportRecovery(primaryDb, recoveryEnv);
     let restoredDb: KyselyBackedDatabaseClient;
 
     if (driver === "sqlite") {
@@ -731,13 +776,76 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
       });
     }
 
+    await restoredDb.migrate();
+    await expect(assertRecoveryReady(restoredDb)).rejects.toThrow(/pending/);
+    await expect(exportRecovery(restoredDb, recoveryEnv)).rejects.toThrow(/pending/);
+    await expect(reconcileRestore(restoredDb, recoveryEnv)).rejects.toThrow(/follow this backup/);
+    await expect(assertRecoveryReady(restoredDb)).rejects.toThrow(/pending/);
+    await live.deleteFrom("project_memberships").where("user_id", "=", removed).execute();
+    await live.deleteFrom("workspace_memberships").where("user_id", "=", removed).execute();
+    await live.updateTable("users").set({ disabled_at: time }).where("id", "=", removed).execute();
+    await live.updateTable("project_memberships").set({ role: "viewer" }).where("user_id", "=", demoted).execute();
+    await live.updateTable("workspace_memberships").set({ role: "member" }).where("user_id", "=", demoted).execute();
+    await live.deleteFrom("notes").where("id", "=", noteId).execute();
+    await live.updateTable("approval_delegations").set({ revoked_at_ms: Date.now() }).where("id", "=", "old-grant").execute();
+    await live.updateTable("oauthClient").set({ disabled: driver === "postgres" ? true : 1 }).where("id", "=", oauth.id).execute();
+    await live.updateTable("tasks").set({ parent_task_id: null, project_id: secret.id }).where("id", "=", survivor.data.task.id).execute();
+    await live.deleteFrom("tasks").where("id", "=", doomed.data.task.id).execute();
+    await live.insertInto("project_memberships").values({ id: "restricted", project_id: devProjectId,
+      user_id: demoted, role: "viewer", ...timestamps }).execute();
+    await live.deleteFrom("oauthAccessToken").execute();
+    await live.updateTable("instance_settings").set({ mcp_clients: '["new-client"]' }).execute();
+    await exportRecovery(primaryDb, recoveryEnv);
+    await expect(reconcileRestore(restoredDb, { ...recoveryEnv, PROOD_RECOVERY_STOPPED_AT: "invalid" }))
+      .rejects.toThrow(/invalid source stop time/);
+    const future = Date.now() + 901000;
+    const clockSpy = vi.spyOn(Date, "now").mockReturnValue(future);
+    try {
+      await expect(reconcileRestore(restoredDb, recoveryEnv)).rejects.toThrow(/Stale recovery export/);
+    } finally {
+      clockSpy.mockRestore();
+    }
+    const restored = restoredDb.kysely;
+    // Fail after updating users. The whole transaction, including the permit, must roll back.
+    const interrupted = await captureRecovery(primaryDb);
+    interrupted.workspaces.find(m => m.user_id === demoted)!.role = "invalid";
+    await expect(applyRecovery(restoredDb, interrupted, time)).rejects.toThrow(/Unknown recovery role/);
+    expect((await restored.selectFrom("users").select("disabled_at").where("id", "=", removed)
+      .executeTakeFirstOrThrow()).disabled_at).toBeNull();
+    await expect(assertRecoveryReady(restoredDb)).rejects.toThrow(/pending/);
+    expect(await restored.selectFrom("oauthAccessToken").select("id").execute()).toEqual([{ id: "old" }]);
+    expect(await restored.selectFrom("auth_session").select("id").executeTakeFirst()).toBeDefined();
     // Run mandatory `prood restore finalize` CLI on the restored DB.
     const finalizeOutput: string[] = [];
     const exitCode = await runJournaledRestoreCli(["restore", "finalize"], {
+      source: primaryDb,
       db: restoredDb,
       writeLine: (line) => finalizeOutput.push(line),
     });
     expect(exitCode).toBe(0);
+    await assertRecoveryReady(restoredDb);
+    expect((await restored.selectFrom("approval_delegations").select("revoked_at_ms")
+      .where("id", "=", "old-grant").executeTakeFirstOrThrow()).revoked_at_ms).not.toBeNull();
+    expect((await restored.selectFrom("oauthClient").select("disabled")
+      .where("id", "=", oauth.id).executeTakeFirstOrThrow()).disabled).toBeTruthy();
+    expect(await restored.selectFrom("tasks").select(["parent_task_id", "project_id"])
+      .where("id", "=", survivor.data.task.id).executeTakeFirstOrThrow()).toEqual({ parent_task_id: null, project_id: secret.id });
+    expect(await restored.selectFrom("oauthAccessToken").select("id").execute()).toEqual([]);
+    expect((await restored.selectFrom("instance_settings").select("mcp_clients").executeTakeFirstOrThrow()).mcp_clients).toBe("[]");
+    expect((await restored.selectFrom("users").select("tokens_valid_after").where("id", "=", adminId)
+      .executeTakeFirstOrThrow()).tokens_valid_after).toBeTruthy();
+    expect(await restored.selectFrom("auth_session").select("id").execute()).toEqual([]);
+    expect(await restored.selectFrom("users").select("disabled_at").where("id", "=", removed)
+      .executeTakeFirstOrThrow()).toEqual({ disabled_at: time });
+    expect(await restored.selectFrom("project_memberships").select("role")
+      .where("user_id", "=", demoted).where("project_id", "=", devProjectId).execute()).toEqual([{ role: "viewer" }]);
+    for (const table of ["project_memberships", "workspace_memberships"] as const) {
+      expect(await restored.selectFrom(table).select("id").where("user_id", "=", removed).execute()).toEqual([]);
+      expect(await restored.selectFrom(table).select("role").where("id", "=", demoted)
+        .executeTakeFirstOrThrow()).toEqual({ role: table === "project_memberships" ? "viewer" : "member" });
+    }
+    expect(await restored.selectFrom("tasks").select("id").where("id", "=", doomed.data.task.id).execute()).toEqual([]);
+    expect(await restored.selectFrom("notes").select("id").where("id", "=", noteId).execute()).toEqual([]);
     const finalizeJson = JSON.parse(finalizeOutput[0]!) as {
       restored: boolean;
       epoch: string;
@@ -757,6 +865,9 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     // Start server against restored DB and verify SSE resync -> live update -> zero key collisions.
     const restoredSrv = await startHttpServerForDb(restoredDb);
     cleanups.push(() => restoredSrv.close());
+    expect((await fetch(`${restoredSrv.baseUrl}/api/v1/me`, {
+      headers: { cookie: adminJar.toHeader() },
+    })).status).toBe(401);
     const restoredAdminJar = await restoredSrv.signIn(
       "backup-admin@example.test",
       password,

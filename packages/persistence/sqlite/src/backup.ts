@@ -192,6 +192,7 @@ export async function backupSqliteDatabase(
       backupDb.pragma("foreign_keys = ON");
       assertSqliteIntegrity(backupDb);
       schemaVersion = readSchemaVersion(backupDb);
+      if (tableExists(backupDb, "recovery_permit")) backupDb.exec("DELETE FROM recovery_permit");
 
       if (tableExists(backupDb, "realtime_retention_state")) {
         const nowIso = (options.clock?.now() ?? new Date()).toISOString();
@@ -347,10 +348,16 @@ export async function restoreSqliteDatabase(
 
     let schemaVersion: number | null = null;
     let epoch: string | null = null;
-    const verifyDb = new Database(stagingPath, { readonly: true });
+    const verifyDb = new Database(stagingPath);
     try {
       assertSqliteIntegrity(verifyDb);
       schemaVersion = readSchemaVersion(verifyDb);
+      if ((schemaVersion ?? 0) >= 73) {
+        verifyDb.exec("DELETE FROM recovery_permit");
+      } else {
+        // Preserve offline migration support without granting a legacy restore startup permission.
+        verifyDb.exec("CREATE TABLE recovery_origin (singleton INTEGER PRIMARY KEY CHECK(singleton=1), origin TEXT NOT NULL, generation INTEGER NOT NULL); INSERT INTO recovery_origin VALUES (1, 'legacy', 0)");
+      }
       if (tableExists(verifyDb, "realtime_retention_state")) {
         const row = verifyDb
           .prepare("SELECT epoch FROM realtime_retention_state WHERE id = 1")

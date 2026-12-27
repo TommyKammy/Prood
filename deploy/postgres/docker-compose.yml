@@ -135,6 +135,7 @@ services:
       PROOD_ATTACHMENT_UPLOAD_GRACE_SECONDS: ${PROOD_ATTACHMENT_UPLOAD_GRACE_SECONDS:-3600}
     volumes:
       - prood_attachments:/data/attachments
+      - prood_backups:/backups
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:' + (process.env.PROOD_WORKER_METRICS_PORT || '9091') + '/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 15s

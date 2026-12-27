@@ -500,6 +500,7 @@ test("Stage 2 Initial Release Journey: Web create -> concurrent MCP start_task -
       try {
         const out: string[] = [];
         const code = await runJournaledRestoreCli(["restore", "finalize"], {
+          source: server.db,
           db: clonedDb,
           writeLine: (l) => out.push(l),
         });
@@ -538,6 +539,7 @@ test("Stage 2 Initial Release Journey: Web create -> concurrent MCP start_task -
         try {
           const out: string[] = [];
           const code = await runJournaledRestoreCli(["restore", "finalize"], {
+            source: server.db,
             db: clonedDb,
             writeLine: (l) => out.push(l),
           });

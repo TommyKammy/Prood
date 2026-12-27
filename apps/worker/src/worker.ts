@@ -48,6 +48,7 @@ export type WorkerPhase =
   | "automation"
   | "schedule"
   | "email"
+  | "recovery_export"
   | "retention"
   | "due_soon"
   | "attachment_gc"
@@ -105,6 +106,7 @@ export interface ProodWorkerMetrics {
   ai: AiExecutionStats | null;
   counters: WorkerCounters;
   retention: WorkerRetentionState;
+  recoveryExport?: { lastSuccess: string | null; failed: boolean; stale: boolean };
   telemetry?: TelemetryHealthSnapshot | null;
   lastError: { phase: WorkerPhase; message: string } | null;
 }
@@ -119,6 +121,7 @@ export interface ProodWorkerOptions {
   maxOutboxAttempts?: number;
   retryBaseDelayMs?: number;
   maxRetryDelayMs?: number;
+  recoveryExport?: () => Promise<string>;
   retentionIntervalMs?: number;
   retentionWindows?: RetentionWindows;
   retentionEnabled?: boolean;
@@ -461,6 +464,10 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
   let lastError: ProodWorkerMetrics["lastError"] = null;
   let running = false;
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastExport: string | null = null;
+  let exportFailed = false;
+  let exporting = false;
+  let exportTimer: ReturnType<typeof setInterval> | undefined;
   let retentionTimer: ReturnType<typeof setInterval> | undefined;
   let retentionInFlight = false;
   let dueSoonTimer: ReturnType<typeof setInterval> | undefined;
@@ -916,9 +923,13 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       retracedConfigured: Boolean(options.outboxDispatcher),
     });
 
+  function exportStale(): boolean {
+    return !lastExport || Date.now() - Date.parse(lastExport) >= 900_000;
+  }
+
   function getHealth(): WorkerHealthSnapshot {
     return {
-      ok: running,
+      ok: running && (!options.recoveryExport || (!exportFailed && !exportStale())),
       workerId,
       running,
       lastError,
@@ -983,6 +994,10 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       email: queues.email,
       ai: queues.ai,
       counters: { ...counters },
+      ...(options.recoveryExport ? { recoveryExport: {
+        lastSuccess: lastExport, failed: exportFailed,
+        stale: exportStale(),
+      } } : {}),
       retention: {
         ...retentionState,
         ...(queues.progress === undefined ? {} : {
@@ -1103,6 +1118,23 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     if (running) {
       return;
     }
+    if (options.recoveryExport) {
+      const write = options.recoveryExport;
+      lastExport = await write();
+      exportTimer = setInterval(() => {
+        if (exporting || !running) return;
+        exporting = true;
+        track(runPhase("recovery_export", async () => {
+          try {
+            lastExport = await write();
+            exportFailed = false;
+          } catch (error) {
+            exportFailed = true;
+            throw error;
+          }
+        }).finally(() => { exporting = false; }));
+      }, 600_000);
+    }
     running = true;
     schedulePoll(0);
     scheduleRetention();
@@ -1120,6 +1152,7 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       return;
     }
     running = false;
+    if (exportTimer) clearInterval(exportTimer);
     if (pollTimer !== undefined) {
       clearTimeout(pollTimer);
       pollTimer = undefined;

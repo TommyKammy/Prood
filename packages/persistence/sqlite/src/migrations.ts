@@ -2342,4 +2342,14 @@ export const SQLITE_MIGRATIONS: readonly MigrationDefinition[] = [
       )`,
     ],
   },
+  {
+    version: 73,
+    name: "0073_restore_gate",
+    statements: [
+      "CREATE TABLE IF NOT EXISTS recovery_origin (singleton INTEGER PRIMARY KEY CHECK(singleton=1), origin TEXT NOT NULL, generation INTEGER NOT NULL)",
+      "INSERT INTO recovery_origin VALUES (1, lower(hex(randomblob(16))), 0) ON CONFLICT(singleton) DO NOTHING",
+      "CREATE TABLE recovery_permit (singleton INTEGER PRIMARY KEY CHECK(singleton=1))",
+      "INSERT INTO recovery_permit SELECT singleton FROM recovery_origin WHERE origin <> 'legacy'",
+    ],
+  },
 ];

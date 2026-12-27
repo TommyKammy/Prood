@@ -242,6 +242,29 @@ async function waitUntil(
 }
 
 describe("createProodWorker (unit)", () => {
+  it("signals failed exports, staleness at 15 minutes and recovery on retry", async () => {
+    vi.useFakeTimers();
+    const write = vi.fn(async () => new Date().toISOString());
+    const worker = createProodWorker({ uow: createFakeUow(createFakeRepos()), clock: fixedClock(),
+      recoveryExport: write, pollIntervalMs: 3600000, retentionEnabled: false });
+    try {
+      await worker.start();
+      expect(worker.getHealth().ok).toBe(true);
+      write.mockRejectedValueOnce(new Error("no storage"));
+      await vi.advanceTimersByTimeAsync(600000);
+      expect(worker.getHealth().ok).toBe(false);
+      expect((await worker.getMetrics()).recoveryExport).toMatchObject({ failed: true, stale: false });
+      await vi.advanceTimersByTimeAsync(300000);
+      expect((await worker.getMetrics()).recoveryExport?.stale).toBe(true);
+      await vi.advanceTimersByTimeAsync(300000);
+      expect(worker.getHealth().ok).toBe(true);
+      expect(write).toHaveBeenCalledTimes(3);
+    } finally {
+      await worker.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it("never claims outbox or automation rows when the dispatchers are not configured", async () => {
     const claimNext = vi.fn(async () => []);
     const claimAny = vi.fn(async () => null);

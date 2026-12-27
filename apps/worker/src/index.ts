@@ -1,3 +1,6 @@
+import { assertRecoveryReady } from "@prood/persistence-common";
+import { exportRecovery } from "./recovery.js";
+export * from "./recovery.js";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -152,6 +155,7 @@ export async function startWorkerProcess(
   let telemetry: ReturnType<typeof createOtelTelemetryFromEnv> | undefined;
   try {
     await db.migrate();
+    await assertRecoveryReady(db);
 
     if (db.driver === "postgres") {
       const guard = await createRealtimeUseCases({
@@ -206,6 +210,7 @@ export async function startWorkerProcess(
       retracedConfigured: Boolean(outboxDispatcher),
     });
     const worker = createProodWorker({
+      recoveryExport: () => exportRecovery(db, env),
       uow: db.uow,
       authzEvaluator,
       telemetry,

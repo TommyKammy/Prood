@@ -10,7 +10,7 @@
 
 ## DB全表の対応
 
-[Profile](project-profile.md) の共通114表（v72で2表追加）とSQLite専用10表。現行の「なし」は共通の定期処理で期間による削除を確認できなかったという意味。手動削除・親削除への連動・認証上の失効とは区別する。右列は決定済み方針を適用する場合も含む設計案。
+[Profile](project-profile.md) の共通116表（v72とv73で各2表追加）とSQLite専用10表。現行の「なし」は共通の定期処理で期間による削除を確認できなかったという意味。手動削除・親削除への連動・認証上の失効とは区別する。右列は決定済み方針を適用する場合も含む設計案。
 
 | 対象表 | 現行の期限・回収 | 推奨する起算・消去 |
 | --- | --- | --- |
@@ -41,6 +41,7 @@
 | `auth_session`、`auth_verification`、`jwks`、`oauthAccessToken`、`oauthRefreshToken`、`oauthClientAssertion`、`bootstrap_tokens`、`password_reset_tokens` | 認証ごとに失効条件あり | 資格は失効後30日以内に回収、鍵は検証対象の失効・ローテーション完了後 |
 | `prood_schema_migrations` | なし | DB廃止まで。業務本文を格納しない |
 | `business_event_data` | 配送済み監査と連動、対象限定の完全削除あり | 本文は監査と別管理。利用終了後30日以内、完全削除を優先 |
+| `recovery_origin`、`recovery_permit` | v73追加。復元元・世代と起動許可 | DB廃止まで。外部記録は直近2世代 |
 | `retention_audit_archive`、`retention_progress` | v72追加。監査投影と最終成功・集計 | 発生から5年、進捗は単一行を更新 |
 | `outbox_events`、`realtime_events`、`realtime_retention_state` | 配送済み30日、即時履歴7日 | 監査の保存確認を必須化。配信位置はDB廃止まで維持 |
 | `timeline_task_events`、`timeline_cursors`、`timeline_comment_submissions`、`user_recent_items` | カーソル30分、次の発行時に回収。最近の項目は件数制御 | 活動は親起算。閲覧履歴30日、投稿再送は下記。失効カーソルは日次回収 |

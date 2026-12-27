@@ -1,3 +1,5 @@
+import { assertRecoveryReady } from "@prood/persistence-common";
+import { exportRecovery, reconcileRestore } from "@prood/worker";
 import { selectContentEncoding } from "./content-encoding.js";
 import { getRequestListener, serve } from "@hono/node-server";
 import { Hono, type Context } from "hono";
@@ -1037,6 +1039,7 @@ export async function runRestoreCli(
           idGenerator: createSystemIdGenerator(),
         });
         const result = await realtimeUseCases.finalizeRestore();
+        await reconcileRestore(db, env);
         writeLine(JSON.stringify({ restored: true, ...result }));
         return 0;
       } catch (error) {
@@ -1099,6 +1102,7 @@ export async function runRestoreCli(
             idGenerator: createSystemIdGenerator(),
           });
           const finalize = await realtimeUseCases.finalizeRestore();
+          await reconcileRestore(restoredDb, env);
           writeLine(
             JSON.stringify({
               restored: true,
@@ -1155,6 +1159,7 @@ export async function runRestoreCli(
           idGenerator: createSystemIdGenerator(),
         });
         const finalize = await realtimeUseCases.finalizeRestore();
+        await reconcileRestore(restoredDb, env);
         writeLine(
           JSON.stringify({
             restored: true,
@@ -1689,6 +1694,7 @@ export async function startNodeServer(): Promise<void> {
 
   try {
     await db.migrate();
+    await assertRecoveryReady(db);
     await applyStartupInstanceSettings(db);
 
     const origin = new URL(config.baseURL).origin;
@@ -2011,6 +2017,7 @@ export async function startNodeServer(): Promise<void> {
 
     embeddedWorker = embeddedWorkerEnabled
       ? createProodWorker({
+          recoveryExport: () => exportRecovery(db),
           uow: db.uow,
           clock,
           idGenerator,

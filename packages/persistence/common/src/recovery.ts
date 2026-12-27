@@ -1,0 +1,332 @@
+import { sql } from "kysely";
+import type { WorkspaceId, TaskPublicId, NoteId } from "@prood/domain";
+import type { KyselyBackedDatabaseClient as Client } from "./migrations.js";
+import { createKyselyRepositories } from "./repositories.js";
+import type { DbExecutor } from "./repositories/shared.js";
+import { prepareContentPurge } from "./repositories/purge-content.js";
+
+const rethrow = (error: unknown): never => {
+  throw error;
+};
+
+export async function recoveryPending(db: DbExecutor) {
+  return !(await db
+    .selectFrom("recovery_permit")
+    .select("singleton")
+    .where("singleton", "=", 1)
+    .executeTakeFirst());
+}
+
+export async function assertRecoveryReady(client: Client) {
+  if (await recoveryPending(client.kysely))
+    throw new Error("Recovery pending: run restore finalize before startup");
+}
+
+async function origin(db: DbExecutor) {
+  return db
+    .selectFrom("recovery_origin")
+    .select(["origin", "generation"])
+    .where("singleton", "=", 1)
+    .executeTakeFirstOrThrow();
+}
+
+// The set of surviving IDs lets us recognize purges even after outbox expiry.
+// No document, password, session identifier or bearer token leaves the database.
+async function readState(db: DbExecutor, driver: Client["driver"]) {
+  const repos = createKyselyRepositories(db, rethrow, undefined, driver);
+  return {
+    ...(await origin(db)),
+    users: await db.selectFrom("users").select(["id", "disabled_at", "is_instance_admin"]).execute(),
+    workspaces: await db
+      .selectFrom("workspace_memberships")
+      .select(["workspace_id", "user_id", "role"])
+      .execute(),
+    projects: await db
+      .selectFrom("project_memberships")
+      .select(["id", "project_id", "user_id", "role"])
+      .execute(),
+    visibility: await db.selectFrom("projects").select(["id", "visibility", "deleted_at"]).execute(),
+    delegations: await db
+      .selectFrom("approval_delegations")
+      .select("id")
+      .where("revoked_at_ms", "is", null)
+      .execute(),
+    oauthClients: await db.selectFrom("oauthClient").select(["clientId", "disabled"]).execute(),
+    tasks: await db
+      .selectFrom("tasks")
+      .select(["id", "deleted_at", "parent_task_id", "project_id"])
+      .execute(),
+    notes: await db.selectFrom("notes").select(["id", "deleted_at"]).execute(),
+    attachments: await db.selectFrom("attachments").select(["id", "deleted_at", "upload_status"]).execute(),
+    mcp: await repos.instanceSettings.mcpPolicy(),
+  };
+}
+export type RecoveryState = Awaited<ReturnType<typeof readState>>;
+
+export async function captureRecovery(client: Client) {
+  return client.kysely.transaction().execute(async (db) => {
+    if (client.driver === "postgres") {
+      await sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`.execute(db);
+      // Serialize exporters before the first snapshot read. Otherwise simultaneous
+      // worker starts can fail with 40001 while incrementing the same generation.
+      await sql`LOCK TABLE recovery_origin IN SHARE ROW EXCLUSIVE MODE`.execute(db);
+    }
+    if (await recoveryPending(db)) throw new Error("Cannot export from a pending restore");
+    await db
+      .updateTable("recovery_origin")
+      .set((eb) => ({ generation: eb("generation", "+", 1) }))
+      .where("singleton", "=", 1)
+      .executeTakeFirstOrThrow();
+    return readState(db, client.driver);
+  });
+}
+
+function lesser(old: string, current: string) {
+  const rank = ["viewer", "member", "admin"];
+  if (!rank.includes(current) || !rank.includes(old)) throw new Error("Unknown recovery role");
+  return rank[Math.min(rank.indexOf(old), rank.indexOf(current))]!;
+}
+
+async function restrictAccess(db: DbExecutor, driver: Client["driver"], state: RecoveryState, now: string) {
+  const users = new Map(state.users.map((u) => [u.id, u]));
+  for (const u of await db
+    .selectFrom("users")
+    .select(["id", "disabled_at", "is_instance_admin", "tokens_valid_after"])
+    .execute()) {
+    const current = users.get(u.id);
+    await db
+      .updateTable("users")
+      .set({
+        disabled_at: u.disabled_at ?? (current ? current.disabled_at : now),
+        is_instance_admin: current?.is_instance_admin === 1 ? u.is_instance_admin : 0,
+        tokens_valid_after: u.tokens_valid_after && u.tokens_valid_after > now ? u.tokens_valid_after : now,
+      })
+      .where("id", "=", u.id)
+      .execute();
+  }
+  const ws = new Map(state.workspaces.map((m) => [m.workspace_id + "/" + m.user_id, m.role]));
+  for (const row of await db.selectFrom("workspace_memberships").selectAll().execute()) {
+    const role = ws.get(row.workspace_id + "/" + row.user_id);
+    if (!role) await db.deleteFrom("workspace_memberships").where("id", "=", row.id).execute();
+    else if (role !== row.role)
+      await db
+        .updateTable("workspace_memberships")
+        .set({ role: lesser(row.role, role) })
+        .where("id", "=", row.id)
+        .execute();
+  }
+  const projects = new Map(state.visibility.map((p) => [p.id, p]));
+  const open = new Map<string, string>();
+  for (const p of await db
+    .selectFrom("projects")
+    .select(["id", "visibility", "deleted_at", "workspace_id"])
+    .execute()) {
+    if (p.visibility === "workspace" && projects.get(p.id)?.visibility === "workspace")
+      open.set(p.id, p.workspace_id);
+    const latest = projects.get(p.id);
+    if (!latest || latest.deleted_at || latest.visibility === "private") {
+      await db
+        .updateTable("projects")
+        .set({ visibility: "private", deleted_at: p.deleted_at ?? (latest ? latest.deleted_at : now) })
+        .where("id", "=", p.id)
+        .execute();
+    }
+  }
+  const memberships = new Map(state.projects.map((m) => [m.project_id + "/" + m.user_id, m.role]));
+  const existing = new Set<string>();
+  for (const row of await db.selectFrom("project_memberships").selectAll().execute()) {
+    existing.add(row.project_id + "/" + row.user_id);
+    const role = memberships.get(row.project_id + "/" + row.user_id);
+    if (!role) await db.deleteFrom("project_memberships").where("id", "=", row.id).execute();
+    else if (role !== row.role)
+      await db
+        .updateTable("project_memberships")
+        .set({ role: lesser(row.role, role) })
+        .where("id", "=", row.id)
+        .execute();
+  }
+  // An explicit viewer on a workspace-visible project can restrict an
+  // inherited member. Restore that restriction even if added after backup.
+  const members = new Set(
+    (
+      await db
+        .selectFrom("workspace_memberships")
+        .select(["workspace_id", "user_id"])
+        .where("role", "=", "member")
+        .execute()
+    ).map((m) => m.workspace_id + "/" + m.user_id),
+  );
+  for (const m of state.projects) {
+    const workspace = open.get(m.project_id);
+    if (
+      m.role === "viewer" &&
+      workspace &&
+      members.has(workspace + "/" + m.user_id) &&
+      !existing.has(m.project_id + "/" + m.user_id)
+    ) {
+      await db
+        .insertInto("project_memberships")
+        .values({ ...m, created_at: now, updated_at: now })
+        .execute();
+    }
+  }
+  // A workspace membership alone does not determine delegated approval rights.
+  const active = new Set(state.delegations.map((d) => d.id));
+  for (const d of await db
+    .selectFrom("approval_delegations")
+    .select("id")
+    .where("revoked_at_ms", "is", null)
+    .execute()) {
+    if (!active.has(d.id)) {
+      await db
+        .updateTable("approval_delegations")
+        .set({ revoked_at_ms: Date.parse(now) })
+        .where("id", "=", d.id)
+        .execute();
+      await db.deleteFrom("user_workspace_ooo_delegations").where("delegation_id", "=", d.id).execute();
+    }
+  }
+  const clients = new Set(state.oauthClients.filter((c) => !c.disabled).map((c) => c.clientId));
+  for (const c of await db.selectFrom("oauthClient").select(["clientId", "disabled"]).execute()) {
+    if (!c.disabled && !clients.has(c.clientId)) {
+      await db
+        .updateTable("oauthClient")
+        .set({ disabled: driver === "postgres" ? true : 1 })
+        .where("clientId", "=", c.clientId)
+        .execute();
+    }
+  }
+  const prior = await db
+    .selectFrom("instance_settings")
+    .select("mcp_clients")
+    .where("id", "=", 1)
+    .executeTakeFirstOrThrow();
+  const allowed = new Set<string>(JSON.parse(prior.mcp_clients));
+  await db
+    .updateTable("instance_settings")
+    .set({
+      mcp_clients: JSON.stringify(state.mcp.clients.filter((id) => allowed.has(id))),
+      ...(state.mcp.enabled ? {} : { mcp_enabled: 0 }),
+    })
+    .where("id", "=", 1)
+    .execute();
+}
+
+async function reapplyDeletion(db: DbExecutor, driver: Client["driver"], state: RecoveryState, now: string) {
+  const ctx = { executor: db, mapError: rethrow, driver };
+  const repos = createKyselyRepositories(db, rethrow, undefined, driver);
+  const tasks = new Map(state.tasks.map((t) => [t.id, t]));
+  const groups = new Map<string, TaskPublicId[]>();
+  for (const t of await db
+    .selectFrom("tasks")
+    .select(["id", "workspace_id", "deleted_at", "parent_task_id", "project_id"])
+    .execute()) {
+    const current = tasks.get(t.id);
+    // A project move can detach independently assigned children before a
+    // parent is purged. Remove this obsolete edge before collecting purge links.
+    if (current && !current.parent_task_id && t.parent_task_id) {
+      // Inherited children have no project_id in the archive. Never expose
+      // one as an unscoped root or attach it across workspace boundaries.
+      const project =
+        current.project_id &&
+        (await db
+          .selectFrom("projects")
+          .select("id")
+          .where("id", "=", current.project_id)
+          .where("workspace_id", "=", t.workspace_id)
+          .executeTakeFirst());
+      if (!project) throw new Error("Detached task requires its destination project in the backup");
+      await db
+        .updateTable("tasks")
+        .set({
+          parent_task_id: null,
+          project_id: project.id,
+          updated_at: now,
+          version: sql<number>`version + 1`,
+        })
+        .where("id", "=", t.id)
+        .execute();
+    }
+    if (!current) {
+      const group = groups.get(t.workspace_id) ?? [];
+      group.push(t.id as TaskPublicId);
+      groups.set(t.workspace_id, group);
+    } else if (current.deleted_at && !t.deleted_at) {
+      await db.updateTable("tasks").set({ deleted_at: current.deleted_at }).where("id", "=", t.id).execute();
+    }
+  }
+  for (const [ws, ids] of groups) {
+    const cleanup = await prepareContentPurge(ctx, "task", ids);
+    await repos.notifications.suppressByTaskIds({
+      workspaceId: ws as WorkspaceId,
+      taskIds: ids,
+      reason: "task_deleted",
+      updatedAt: now,
+    });
+    for (let i = 0; i < ids.length; i += 200) {
+      await db
+        .deleteFrom("tasks")
+        .where("id", "in", ids.slice(i, i + 200))
+        .execute();
+    }
+    await cleanup();
+    await repos.attachments.markDeletingByOwners("task", ids, now);
+  }
+  const notes = new Map(state.notes.map((n) => [n.id, n]));
+  for (const n of await db.selectFrom("notes").select(["id", "deleted_at"]).execute()) {
+    const current = notes.get(n.id);
+    if (!current) {
+      await db.updateTable("notes").set({ deleted_at: now }).where("id", "=", n.id).execute();
+      if (!(await repos.notes.purgeById(n.id as NoteId))) throw new Error("Note reconciliation failed");
+      await repos.attachments.markDeletingByOwners("note", [n.id], now);
+    } else if (current.deleted_at && !n.deleted_at) {
+      await db.updateTable("notes").set({ deleted_at: current.deleted_at }).where("id", "=", n.id).execute();
+    }
+  }
+  const attachments = new Map(state.attachments.map((a) => [a.id, a]));
+  for (const a of await db.selectFrom("attachments").select(["id", "deleted_at"]).execute()) {
+    const current = attachments.get(a.id);
+    if (!current || current.upload_status === "deleting") {
+      await db
+        .updateTable("attachments")
+        .set({ filename: "deleted", upload_status: "deleting", deleted_at: now, updated_at: now })
+        .where("id", "=", a.id)
+        .execute();
+    } else if (!a.deleted_at && current.deleted_at) {
+      await db
+        .updateTable("attachments")
+        .set({ deleted_at: current.deleted_at })
+        .where("id", "=", a.id)
+        .execute();
+    }
+  }
+  await db.deleteFrom("csv_export_jobs").execute();
+}
+
+export async function applyRecovery(client: Client, state: RecoveryState, now: string) {
+  return client.kysely.transaction().execute(async (db) => {
+    const source = await origin(db);
+    if (!(await recoveryPending(db))) throw new Error("Database already finalized");
+    if (
+      source.origin !== state.origin ||
+      !Number.isSafeInteger(state.generation) ||
+      state.generation <= source.generation
+    )
+      throw new Error("Recovery export must follow this backup");
+    await restrictAccess(db, client.driver, state, now);
+    await reapplyDeletion(db, client.driver, state, now);
+    await db.deleteFrom("oauthAccessToken").execute();
+    await db.deleteFrom("oauthRefreshToken").execute();
+    await db.deleteFrom("auth_verification").execute();
+    await db.deleteFrom("password_reset_tokens").execute();
+    await db.deleteFrom("bootstrap_tokens").execute();
+    await db.deleteFrom("workspace_invitations").execute();
+    await db.deleteFrom("auth_session").execute();
+    await db
+      .updateTable("recovery_origin")
+      .set({ generation: state.generation })
+      .where("singleton", "=", 1)
+      .execute();
+    await db.insertInto("recovery_permit").values({ singleton: 1 }).execute();
+  });
+}
