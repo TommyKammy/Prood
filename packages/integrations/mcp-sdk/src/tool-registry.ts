@@ -1,3 +1,4 @@
+import { releaseToolResult } from "./disclosure.js";
 import { z } from "zod";
 import {
   createMcpIdentityUseCase,
@@ -791,7 +792,13 @@ export function createProodMcpToolRegistry(
     annotations: McpToolAnnotations;
     execute: (
       args: TArgs,
-      sessionAuth: ProodMcpSessionAuth | undefined,
+      sessionAuth: ProodMcpSessionAuth,
+      services: {
+        actor: AuditActorContext;
+        workUseCases: typeof workUseCases;
+        workflowApprovals: Pick<typeof workflowApprovals, "requestAgentTaskChangeSet">;
+        knowledge?: Omit<NonNullable<ProodMcpServerDeps["knowledgeUseCases"]>, "withTransaction">;
+      },
     ) => Promise<string>;
   }): void {
     const meta = buildToolMetadata({
@@ -808,7 +815,11 @@ export function createProodMcpToolRegistry(
       execute: async (args, sessionAuth) => {
         const read = deps.uow.runReadOnly?.bind(deps.uow) ?? deps.uow.run.bind(deps.uow);
         const policy = await read(repos => repos.instanceSettings.mcpPolicy()).catch(() => null);
-        if (policy?.enabled !== true) throwMcpToolError(403, "FORBIDDEN", "error.mcpStopped");
+        if (policy?.enabled !== true) {
+          throwMcpToolError(403, "FORBIDDEN", "error.mcpStopped", {
+            details: { message: "管理者によるMCP停止中、または停止状態を確認できません。" },
+          });
+        }
         if (!sessionAuth || !policy.clients.includes(sessionAuth.clientId)) {
           throwMcpToolError(403, "FORBIDDEN", "error.mcpClientDenied");
         }
@@ -825,7 +836,24 @@ export function createProodMcpToolRegistry(
             });
           }
         }
-        return def.execute(args, sessionAuth);
+        const actor: AuditActorContext = meta.name === "whoami"
+          ? { actorType: "agent", channel: "mcp", userId: null }
+          : await resolveMcpToolActor(sessionAuth, meta.requiredScopes[0]!);
+        return releaseToolResult(deps, meta, actor, sessionAuth.clientId, args, async scope => {
+          if (!scope) return def.execute(args, sessionAuth, {
+            actor, workUseCases, workflowApprovals, knowledge: deps.knowledgeUseCases,
+          });
+          return def.execute(args, sessionAuth, {
+            actor,
+            workUseCases: createWorkUseCases({
+              ...scope, clock: deps.clock, idGenerator: deps.idGenerator, authzEvaluator: deps.authzEvaluator,
+            }),
+            workflowApprovals: workflowApprovals.withTransaction(scope),
+            knowledge: meta.optionalCapability === "knowledge"
+              ? deps.knowledgeUseCases?.withTransaction(scope.uow, scope.realtimeHub, scope.auditBackpressure)
+              : undefined,
+          });
+        });
       },
     });
   }
@@ -884,8 +912,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: true,
       title: "List projects",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.listAccessibleProjects(actor, {
         ...(args.workspaceId !== undefined
           ? { workspaceId: args.workspaceId as WorkspaceId }
@@ -911,8 +938,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: true,
       title: "Get project",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.getProjectByRef(
         actor,
         args.projectRef,
@@ -939,8 +965,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: true,
       title: "List project views",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       if (!isValidEntityId("prj", args.projectId)) {
         throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
       }
@@ -974,8 +999,7 @@ export function createProodMcpToolRegistry(
       idempotentHint: true,
       title: "Create project view",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       if (!isValidEntityId("prj", args.projectId)) {
         throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
       }
@@ -1026,8 +1050,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: false,
       title: "Update project view",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       if (
         !isValidEntityId("prj", args.projectId) ||
         !isValidEntityId("vtb", args.tabId)
@@ -1074,8 +1097,7 @@ export function createProodMcpToolRegistry(
       idempotentHint: true,
       title: "Reorder project views",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       if (
         !isValidEntityId("prj", args.projectId) ||
         args.tabIds.some((tabId) => !isValidEntityId("vtb", tabId))
@@ -1106,8 +1128,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: false,
       title: "Delete project view",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       if (
         !isValidEntityId("prj", args.projectId) ||
         !isValidEntityId("vtb", args.tabId)
@@ -1137,8 +1158,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: true,
       title: "List project sections",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       if (!isValidEntityId("prj", args.projectId)) {
         throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
       }
@@ -1170,8 +1190,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: false,
       title: "Update project metadata",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       if (args.expectedVersion === undefined) {
         throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
       }
@@ -1214,8 +1233,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: true,
       title: "List workspace templates",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       if (!isValidEntityId("wks", args.workspaceId)) {
         throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
       }
@@ -1273,8 +1291,7 @@ export function createProodMcpToolRegistry(
       idempotentHint: true,
       title: "Apply task template",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       if (
         !isValidEntityId("prj", args.projectId) ||
         !isValidEntityId("ttm", args.templateId)
@@ -1331,8 +1348,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: false,
       title: "Apply project template",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       if (
         !isValidEntityId("wks", args.workspaceId) ||
         !isValidEntityId("ptm", args.templateId)
@@ -1378,8 +1394,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: true,
       title: "Get task recurrence",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       if (
         args.workspaceId !== undefined &&
         !isValidEntityId("wks", args.workspaceId)
@@ -1431,8 +1446,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: false,
       title: "Upsert task recurrence",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       if (
         args.workspaceId !== undefined &&
         !isValidEntityId("wks", args.workspaceId)
@@ -1488,8 +1502,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: false,
       title: "Delete task recurrence",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       if (
         args.workspaceId !== undefined &&
         !isValidEntityId("wks", args.workspaceId)
@@ -1528,8 +1541,7 @@ export function createProodMcpToolRegistry(
       idempotentHint: true,
       title: "Create project section",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       if (!isValidEntityId("prj", args.projectId)) {
         throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
       }
@@ -1570,8 +1582,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: false,
       title: "Update project section",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       if (
         !isValidEntityId("prj", args.projectId) ||
         !isValidEntityId("sec", args.sectionId)
@@ -1610,8 +1621,7 @@ export function createProodMcpToolRegistry(
       idempotentHint: true,
       title: "Reorder project section",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       if (
         !isValidEntityId("prj", args.projectId) ||
         !isValidEntityId("sec", args.sectionId)
@@ -1656,8 +1666,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: false,
       title: "Delete project section",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       if (
         !isValidEntityId("prj", args.projectId) ||
         !isValidEntityId("sec", args.sectionId)
@@ -1702,8 +1711,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: true,
       title: "List tasks",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const filterInput =
         args.section !== undefined ||
         args.createdBy !== undefined ||
@@ -1745,8 +1753,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: true,
       title: "Get task",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.getTask(actor, args.taskRef, {
         ...(args.workspaceId !== undefined
           ? { workspaceId: args.workspaceId as WorkspaceId }
@@ -1771,8 +1778,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: true,
       title: "Search tasks",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.searchTasksByRef(actor, {
         query: args.query,
         ...(args.workspaceId !== undefined
@@ -1803,8 +1809,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: true,
       title: "Search workspace",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.searchWorkspace(
         actor,
         args.workspaceId as WorkspaceId,
@@ -1836,8 +1841,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: true,
       title: "Search notes",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.searchWorkspaceNotes(
         actor,
         args.workspaceId as WorkspaceId,
@@ -1882,8 +1886,7 @@ export function createProodMcpToolRegistry(
       idempotentHint: true,
       title: "Create task",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.createTaskByProjectRef(
         actor,
         args.projectRef,
@@ -1946,8 +1949,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: false,
       title: "Update task",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       if (args.expectedVersion === undefined) {
         throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
       }
@@ -2009,8 +2011,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: true,
       title: "List task dependencies",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.listTaskDependencies(
         actor,
         args.taskRef,
@@ -2042,8 +2043,7 @@ export function createProodMcpToolRegistry(
       idempotentHint: true,
       title: "Create task dependency",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.createTaskDependency(
         actor,
         args.taskRef,
@@ -2083,8 +2083,7 @@ export function createProodMcpToolRegistry(
       idempotentHint: true,
       title: "Delete task dependency",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.deleteTaskDependency(
         actor,
         args.taskRef,
@@ -2117,8 +2116,7 @@ export function createProodMcpToolRegistry(
       idempotentHint: true,
       title: "Start task",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.startTask(
         actor,
         args.taskRef,
@@ -2148,8 +2146,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: true,
       title: "List task comments",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.listTaskComments(actor, args.taskRef, {
         ...(args.workspaceId !== undefined
           ? { workspaceId: args.workspaceId as WorkspaceId }
@@ -2175,8 +2172,7 @@ export function createProodMcpToolRegistry(
       idempotentHint: true,
       title: "Create task comment",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.createTaskComment(
         actor,
         args.taskRef,
@@ -2214,8 +2210,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: false,
       title: "Update task comment",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.updateTaskComment(
         actor,
         args.taskRef,
@@ -2247,8 +2242,7 @@ export function createProodMcpToolRegistry(
       idempotentHint: true,
       title: "Delete task comment",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.deleteTaskComment(
         actor,
         args.taskRef,
@@ -2276,8 +2270,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: true,
       title: "List task approvals",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.listTaskApprovals(actor, args.taskRef, {
         ...(args.workspaceId !== undefined
           ? { workspaceId: args.workspaceId as WorkspaceId }
@@ -2304,8 +2297,7 @@ export function createProodMcpToolRegistry(
       idempotentHint: true,
       title: "Request task approval",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.requestTaskApproval(
         actor,
         args.taskRef,
@@ -2358,9 +2350,8 @@ export function createProodMcpToolRegistry(
       idempotentHint: true,
       title: "Request task change set",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
-      const agentId = actor.clientId ?? sessionAuth?.clientId ?? "mcp-agent";
+    execute: async (args, _auth, { actor, workflowApprovals }) => {
+      const agentId = actor.clientId ?? "mcp-agent";
       const result = await workflowApprovals.requestAgentTaskChangeSet(actor, {
         workspaceId: args.workspaceId as WorkspaceId,
         agentId,
@@ -2400,8 +2391,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: false,
       title: "Decide task approval",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       if (args.expectedVersion === undefined) {
         throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
       }
@@ -2439,8 +2429,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: false,
       title: "Complete task",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       if (args.expectedVersion === undefined) {
         throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
       }
@@ -2485,8 +2474,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: false,
       title: "Move task",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       if (args.expectedVersion === undefined) {
         throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
       }
@@ -2531,8 +2519,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: true,
       title: "List trash",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.listTrash(
         actor,
         args.workspaceId as WorkspaceId,
@@ -2556,8 +2543,7 @@ export function createProodMcpToolRegistry(
       idempotentHint: true,
       title: "Restore trash item",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.restoreTrashItem(
         actor,
         args.workspaceId as WorkspaceId,
@@ -2583,8 +2569,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: false,
       title: "Purge trash item",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.purgeTrashItem(
         actor,
         args.workspaceId as WorkspaceId,
@@ -2604,8 +2589,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: true,
       title: "List workspace members",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.listWorkspaceMembers(
         actor,
         args.workspaceId as WorkspaceId,
@@ -2627,8 +2611,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: true,
       title: "List project members",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       let projectId = args.projectId;
       if (!projectId && args.projectRef) {
         const project = await workUseCases.getProjectByRef(
@@ -2672,8 +2655,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: true,
       title: "List inbox",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.listInbox(
         actor,
         args.workspaceId as WorkspaceId,
@@ -2695,8 +2677,7 @@ export function createProodMcpToolRegistry(
       idempotentHint: true,
       title: "Mark inbox item read",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.markInboxRead(
         actor,
         args.workspaceId as WorkspaceId,
@@ -2719,8 +2700,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: true,
       title: "List task activity",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.listTaskActivity(actor, args.taskRef, {
         ...(args.workspaceId !== undefined
           ? { workspaceId: args.workspaceId as WorkspaceId }
@@ -2731,7 +2711,7 @@ export function createProodMcpToolRegistry(
   });
 
   if (deps.knowledgeUseCases) {
-    const knowledge = deps.knowledgeUseCases;
+
 
     defineTool({
       name: "list_notes",
@@ -2747,9 +2727,8 @@ export function createProodMcpToolRegistry(
         readOnlyHint: true,
         title: "List notes",
       },
-      execute: async (args, sessionAuth) => {
-        const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
-        const result = await knowledge.listNotes(actor, args.workspaceId, {
+      execute: async (args, _auth, { actor, knowledge }) => {
+        const result = await knowledge!.listNotes(actor, args.workspaceId, {
           ...(args.projectId !== undefined ? { projectId: args.projectId } : {}),
           ...(args.limit !== undefined ? { limit: args.limit } : {}),
         });
@@ -2769,9 +2748,8 @@ export function createProodMcpToolRegistry(
         readOnlyHint: true,
         title: "Get note",
       },
-      execute: async (args, sessionAuth) => {
-        const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
-        const result = await knowledge.getNote(actor, args.noteId);
+      execute: async (args, _auth, { actor, knowledge }) => {
+        const result = await knowledge!.getNote(actor, args.noteId);
         return unwrapWorkResult(result);
       },
     });
@@ -2793,12 +2771,8 @@ export function createProodMcpToolRegistry(
         readOnlyHint: false,
         title: "Create note",
       },
-      execute: async (args, sessionAuth) => {
-        const actor = await resolveMcpToolActor(
-          sessionAuth,
-          MCP_WRITE_SCOPE,
-        );
-        const result = await knowledge.createNote(
+      execute: async (args, _auth, { actor, knowledge }) => {
+        const result = await knowledge!.createNote(
           actor,
           args.workspaceId,
           {
@@ -2832,12 +2806,8 @@ export function createProodMcpToolRegistry(
         readOnlyHint: false,
         title: "Update note",
       },
-      execute: async (args, sessionAuth) => {
-        const actor = await resolveMcpToolActor(
-          sessionAuth,
-          MCP_WRITE_SCOPE,
-        );
-        const result = await knowledge.updateNote(
+      execute: async (args, _auth, { actor, knowledge }) => {
+        const result = await knowledge!.updateNote(
           actor,
           args.noteId,
           {
@@ -2867,12 +2837,8 @@ export function createProodMcpToolRegistry(
         destructiveHint: true,
         title: "Delete note",
       },
-      execute: async (args, sessionAuth) => {
-        const actor = await resolveMcpToolActor(
-          sessionAuth,
-          MCP_WRITE_SCOPE,
-        );
-        const result = await knowledge.deleteNote(
+      execute: async (args, _auth, { actor, knowledge }) => {
+        const result = await knowledge!.deleteNote(
           actor,
           args.noteId,
           {
@@ -2898,9 +2864,8 @@ export function createProodMcpToolRegistry(
         readOnlyHint: true,
         title: "List note revisions",
       },
-      execute: async (args, sessionAuth) => {
-        const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
-        const result = await knowledge.listRevisions(
+      execute: async (args, _auth, { actor, knowledge }) => {
+        const result = await knowledge!.listRevisions(
           actor,
           args.noteId,
           args.limit,
@@ -2924,12 +2889,8 @@ export function createProodMcpToolRegistry(
         readOnlyHint: false,
         title: "Restore note revision",
       },
-      execute: async (args, sessionAuth) => {
-        const actor = await resolveMcpToolActor(
-          sessionAuth,
-          MCP_WRITE_SCOPE,
-        );
-        const result = await knowledge.restoreRevision(
+      execute: async (args, _auth, { actor, knowledge }) => {
+        const result = await knowledge!.restoreRevision(
           actor,
           args.noteId,
           {
@@ -2957,8 +2918,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: true,
       title: "List custom fields",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.listCustomFields({
         actor,
         projectId: args.projectId,
@@ -2996,8 +2956,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: false,
       title: "Create custom field",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.createCustomField({
         actor,
         projectId: args.projectId,
@@ -3046,8 +3005,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: false,
       title: "Update custom field",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.updateCustomField({
         actor,
         projectId: args.projectId,
@@ -3084,8 +3042,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: false,
       title: "Set task custom fields",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.setTaskCustomFieldValues({
         actor,
         taskId: args.taskRef,
@@ -3115,8 +3072,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: true,
       title: "List portfolios",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.listPortfolios({
         actor,
         workspaceId: args.workspaceId,
@@ -3144,8 +3100,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: false,
       title: "Create portfolio",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.createPortfolio({
         actor,
         workspaceId: args.workspaceId,
@@ -3182,8 +3137,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: false,
       title: "Set portfolio projects",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.setPortfolioProjects({
         actor,
         workspaceId: args.workspaceId,
@@ -3212,8 +3166,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: true,
       title: "Get portfolio rollup",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.getPortfolioRollup({
         actor,
         workspaceId: args.workspaceId,
@@ -3245,8 +3198,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: true,
       title: "Get workspace workload",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.getWorkspaceWorkload({
         actor,
         workspaceId: args.workspaceId,
@@ -3282,8 +3234,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: false,
       title: "Upsert user capacity",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.upsertUserCapacity({
         actor,
         workspaceId: args.workspaceId,
@@ -3315,8 +3266,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: true,
       title: "List project cycles",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.listProjectCycles(actor, args.projectId);
       return unwrapWorkResult(result);
     },
@@ -3339,8 +3289,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: false,
       title: "Create project cycle",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.createProjectCycle(
         actor,
         args.projectId,
@@ -3373,8 +3322,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: false,
       title: "Complete project cycle",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.completeProjectCycle(
         actor,
         args.projectId,
@@ -3406,8 +3354,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: true,
       title: "List triage tasks",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.listProjectTriageTasks(
         actor,
         args.projectId,
@@ -3443,8 +3390,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: false,
       title: "Decide triage task",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_WRITE_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.decideTriageTask(
         actor,
         args.projectId,
@@ -3484,8 +3430,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: true,
       title: "Find similar tasks",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.findSimilarTasksForTask(
         actor,
         args.taskRef,
@@ -3510,8 +3455,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: true,
       title: "List task GitHub links",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       const result = await workUseCases.listTaskGithubLinks(actor, args.taskRef);
       return unwrapWorkResult(result);
     },
@@ -3529,8 +3473,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: true,
       title: "Get my profile",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       let span: TelemetrySpanHandle | undefined;
       try {
         span = deps.telemetry?.startSpan({
@@ -3577,8 +3520,7 @@ export function createProodMcpToolRegistry(
       readOnlyHint: true,
       title: "Get workspace member availability",
     },
-    execute: async (args, sessionAuth) => {
-      const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
+    execute: async (args, _auth, { actor, workUseCases }) => {
       if (args.userId !== undefined && !isValidEntityId("usr", args.userId)) {
         throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
       }
@@ -3626,8 +3568,7 @@ export function createProodMcpToolRegistry(
         readOnlyHint: true,
         title: "List attachments",
       },
-      execute: async (args, sessionAuth) => {
-        const actor = await resolveMcpToolActor(sessionAuth, MCP_READ_SCOPE);
+      execute: async (args, _auth, { actor }) => {
         const result = await attachments.listOwnerAttachments(actor, {
           ownerType: args.ownerType,
           ownerId: args.ownerId,

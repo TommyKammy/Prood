@@ -619,6 +619,9 @@
   "scripts/bench-task-write.mjs": [
     "1 <module> fs:rmSync"
   ],
+  "scripts/mcp-outputs.mjs": [
+    "1 <module> fs:writeFileSync"
+  ],
   "scripts/mutation-inventory.mjs": [
     "1 <module> fs:writeFileSync"
   ],

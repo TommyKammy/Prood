@@ -18,6 +18,7 @@ function fields(type, seen = new Set()) {
     const nested = fields(checker.getTypeOfSymbolAtLocation(p, root), next);
     return p.name + (nested ? " " + nested : "");
   });
+  parts.sort();
   return parts.length ? "{ " + parts.join(", ") + " }" : "{…}";
 }
 function visit(node) {

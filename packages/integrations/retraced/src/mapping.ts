@@ -410,6 +410,17 @@ function buildAuditFields(
     }
   }
 
+  if (event.eventType === "mcp.disclosure.authorized" || event.eventType === "mcp.control.changed") {
+    assignIfPresent(fields, "mcp.clientId", payload.clientId);
+    assignIfPresent(fields, "mcp.resultCount", payload.resultCount);
+    if (Array.isArray(payload.filters)) assignIfPresent(fields, "mcp.filters", payload.filters.join(","));
+    if (Array.isArray(payload.targetIds)) assignIfPresent(fields, "mcp.targetIds", payload.targetIds.join(","));
+  }
+  if (event.eventType === "ai.execution.dispatch_authorized") {
+    assignIfPresent(fields, "ai.destinationOrigin", payload.destinationOrigin);
+    assignIfPresent(fields, "ai.requestedModel", payload.requestedModel);
+  }
+
   const isAiEvent =
     event.eventType.startsWith("ai.") || event.action.startsWith("ai.");
   if (isAiEvent) {

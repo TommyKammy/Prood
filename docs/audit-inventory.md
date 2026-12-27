@@ -12,6 +12,7 @@ scripts/audit-inventory.mjs で生成。eventType を持つオブジェクトを
 | `admin.created` | [admin-use-cases.ts](../packages/application/src/work/admin-use-cases.ts) |
 | `ai.execution.completed` | [ai-use-cases.ts](../packages/application/src/work/ai-use-cases.ts) |
 | `ai.execution.denied` | [ai-use-cases.ts](../packages/application/src/work/ai-use-cases.ts) |
+| `ai.execution.dispatch_authorized` | [ai-use-cases.ts](../packages/application/src/work/ai-use-cases.ts) |
 | `ai.execution.failed` | [ai-use-cases.ts](../packages/application/src/work/ai-use-cases.ts) |
 | `ai.settings.update.denied` | [ai-use-cases.ts](../packages/application/src/work/ai-use-cases.ts) |
 | `ai.settings.updated` | [ai-use-cases.ts](../packages/application/src/work/ai-use-cases.ts) |
@@ -58,6 +59,7 @@ scripts/audit-inventory.mjs で生成。eventType を持つオブジェクトを
 | `maintenance.statusFieldRole.denied` | [status-role.ts](../packages/persistence/common/src/status-role.ts) |
 | `maintenance.statusFieldRole.succeeded` | [status-role.ts](../packages/persistence/common/src/status-role.ts) |
 | `mcp.control.changed` | [index.ts](../apps/server/src/index.ts) |
+| `mcp.disclosure.authorized` | [disclosure.ts](../packages/integrations/mcp-sdk/src/disclosure.ts) |
 | `note.create.denied` | [use-cases.ts](../packages/features/knowledge/server/use-cases.ts) |
 | `note.created` | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) [use-cases.ts](../packages/features/knowledge/server/use-cases.ts) |
 | `note.delete.denied` | [use-cases.ts](../packages/features/knowledge/server/use-cases.ts) |

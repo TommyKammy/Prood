@@ -1,5 +1,7 @@
 # MCP OAuth 2.1 Interoperability Record (PR 04, Phase 0 & Stage 5C `5C-01b`)
 
+> v70 onward requires an explicit administrator [grant](mcp-control.md) in addition to OAuth. Tokens must identify the client with client_id or azp. Existing grants of user consent alone cannot release data.
+
 ## 1. Selected Package Versions (from `pnpm-lock.yaml`)
 - `better-auth`: `1.7.28` (`^1.7.28`)
 - `@better-auth/oauth-provider`: `1.7.28` (`^1.7.28`)

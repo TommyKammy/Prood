@@ -711,12 +711,14 @@ async function startTestHttpServer(
     subject: string,
     scope = `openid profile email ${MCP_READ_SCOPE} ${MCP_WRITE_SCOPE}`,
     issuedAtSeconds = Math.floor(Date.now() / 1000),
+    clientId: string | null = null,
   ): string {
     const header = { alg: "EdDSA", typ: "at+jwt", kid: key.kid };
     const payload = {
       iss: `${baseURL}/api/auth`,
       aud: mcpResource,
       sub: subject,
+      ...(clientId ? { client_id: clientId } : {}),
       scope,
       iat: issuedAtSeconds,
       exp: issuedAtSeconds + 3600,
@@ -1281,7 +1283,7 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
 
       const authSubject = await server.authSubjectForUser(targetUserId);
       const signingKey = await server.insertNoSidSigningKey();
-      const noSidToken = server.signNoSidJwt(signingKey, authSubject);
+      const noSidToken = server.signNoSidJwt(signingKey, authSubject, undefined, undefined, oauth.clientId);
       const noSidBefore = await server.request("/mcp", {
         method: "POST",
         headers: {
@@ -1819,6 +1821,7 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         user: AuthUserSummary;
       }).user.id;
       const authSubject = await server.authSubjectForUser(memberId);
+      const { clientId } = await server.issueOAuthAccessToken(admin.jar);
       const signingKey = await server.insertNoSidSigningKey();
       const scope = `openid profile email ${MCP_READ_SCOPE} ${MCP_WRITE_SCOPE}`;
       const oldToken = server.signNoSidJwt(
@@ -1826,6 +1829,7 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         authSubject,
         scope,
         Math.floor(Date.now() / 1000) - 5,
+        clientId,
       );
 
       const mcpRequest = (token: string) =>
@@ -1844,6 +1848,8 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
           },
         });
 
+      const anonymousClient = server.signNoSidJwt(signingKey, authSubject, scope, undefined, null);
+      expect((await mcpRequest(anonymousClient)).status).toBe(401);
       const beforeReset = await mcpRequest(oldToken);
       expect(beforeReset.status).not.toBe(401);
 
@@ -1885,6 +1891,7 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         authSubject,
         scope,
         newIssuedAt,
+        clientId,
       );
       const afterNewToken = await mcpRequest(newToken);
       expect(afterNewToken.status).not.toBe(401);

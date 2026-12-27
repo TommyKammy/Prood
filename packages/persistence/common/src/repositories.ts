@@ -1,3 +1,4 @@
+import { sql } from "kysely";
 import type { TransactionRepositories } from "@prood/application";
 import type { DbDriverKind } from "@prood/contracts";
 import { createApprovalRepositories } from "./repositories/approvals.js";
@@ -94,7 +95,27 @@ export function createKyselyRepositories(
   const { devFlow } = createDevFlowRepositories(ctx);
   const { projectMessages } = createProjectMessageRepositories(ctx);
 
+  let inAttempt = false;
   return {
+    async withSavepoint(attempt) {
+      assertActive?.();
+      if (inAttempt) throw new Error("Concurrent savepoint attempts are not supported");
+      inAttempt = true;
+      try {
+        await sql`SAVEPOINT prood_attempt`.execute(executor);
+        try {
+          const result = await attempt();
+          await sql`RELEASE SAVEPOINT prood_attempt`.execute(executor);
+          return result;
+        } catch (error) {
+          await sql`ROLLBACK TO SAVEPOINT prood_attempt`.execute(executor);
+          await sql`RELEASE SAVEPOINT prood_attempt`.execute(executor);
+          throw error;
+        }
+      } finally {
+        inAttempt = false;
+      }
+    },
     automation,
     schedules,
     publishedRules,

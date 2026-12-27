@@ -1,3 +1,4 @@
+import { rejectDisclosure } from "./reject-disclosure.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { runAdminCli } from "@prood/server";
 import { createHash, randomBytes } from "node:crypto";
@@ -577,6 +578,22 @@ describe(`MCP OAuth 2.1 interoperability with Better Auth & FastMCP (${targetDb}
         });
         expect(rule.status).toBe(200);
       }
+      const restore = await rejectDisclosure(db);
+      try {
+        for (const call of [
+          { name: "whoami", arguments: {} },
+          { name: "create_task", arguments: {
+            projectRef: project.id, title: "Must roll back", idempotencyKey: "audit-rollback",
+          } },
+        ]) {
+          const blocked = await client.callTool(call);
+          expect(blocked.isError).toBe(true);
+          expect(JSON.stringify(blocked)).toContain("error.mcpAuditUnavailable");
+          expect(JSON.stringify(blocked)).not.toMatch(/Must roll back|mcp-user@|audit unavailable/);
+        }
+        expect(await db.kysely.selectFrom("tasks").select("id").where("title", "=", "Must roll back").execute()).toEqual([]);
+      } finally { await restore(); }
+
       const result = await client.callTool({
         name: "create_task",
         arguments: {
@@ -589,6 +606,14 @@ describe(`MCP OAuth 2.1 interoperability with Better Auth & FastMCP (${targetDb}
       const createdBody = JSON.parse((result.content as { text: string }[])[0]!.text);
       expect(createdBody.idempotentReplay).toBe(false);
       const task = createdBody.task;
+      const disclosure = await db.kysely.selectFrom("outbox_events").selectAll()
+        .where("event_type", "=", "mcp.disclosure.authorized").where("action", "=", "create_task")
+        .executeTakeFirstOrThrow();
+      expect(disclosure.actor_user_id).toBe(me.user.id);
+      expect(JSON.parse(disclosure.payload_json)).toMatchObject({
+        clientId, targetIds: expect.arrayContaining([task.id]),
+      });
+      expect(disclosure.payload_json).not.toMatch(/From MCP|mcp-auto-create/);
       const replayResult = await client.callTool({
         name: "create_task",
         arguments: {

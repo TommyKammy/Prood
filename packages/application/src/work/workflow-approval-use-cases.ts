@@ -646,7 +646,16 @@ function parseDecisionEventFromPayload(
  * answers, atomic expiry sweeps, receipts, and decision outbox events)
  * integrated into Prood's unified `task_approvals` & `inbox_items` model (D1).
  */
-export function createWorkflowApprovalUseCases(
+export function createWorkflowApprovalUseCases(deps: WorkflowApprovalUseCasesDeps) {
+  return {
+    ...buildWorkflowApprovalUseCases(deps),
+    withTransaction(scope: Pick<WorkflowApprovalUseCasesDeps, "uow" | "realtimeHub" | "auditBackpressure">) {
+      return buildWorkflowApprovalUseCases({ ...deps, ...scope });
+    },
+  };
+}
+
+function buildWorkflowApprovalUseCases(
   deps: WorkflowApprovalUseCasesDeps,
 ) {
   const workRuntime = createWorkRuntime({

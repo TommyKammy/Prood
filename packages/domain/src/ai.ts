@@ -67,6 +67,11 @@ export function isValidAiModelName(value: unknown): value is string {
   );
 }
 
+/** A configured model identifier, never a provider-supplied response or credential. */
+export function isAuditableAiModel(value: unknown): value is string {
+  return isValidAiModelName(value) && !/(^sk-|[A-Za-z0-9._-]+@[A-Za-z0-9.-]+\.[a-z]{2,})/i.test(value);
+}
+
 export function isValidAiTimeoutMs(value: unknown): value is number {
   return (
     typeof value === "number" &&

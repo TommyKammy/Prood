@@ -1,4 +1,4 @@
-import { PUBLIC_ENTITY_PREFIXES, isValidEntityId } from "@prood/domain";
+import { PUBLIC_ENTITY_PREFIXES, isValidEntityId, isAuditableAiModel } from "@prood/domain";
 
 const idFields = new Set([
   "sourceTaskId", "targetTaskId", "sourceProjectId", "targetProjectId", "workspaceId", "projectId", "taskId", "actorUserId", "targetUserId", "userId",
@@ -6,7 +6,7 @@ const idFields = new Set([
   "fromUserId", "toUserId", "onBehalfOfUserId", "requesterUserId", "ownerId",
   "requestId", "operationId", "approvalId", "snapshotId", "delegationId", "receiptRef",
   "commentId", "noteId", "messageId", "replyId", "attachmentId", "sectionId", "statusId",
-  "portfolioId", "fieldId", "previousFieldId", "ruleId", "eventId", "targetId", "taskIds", "userIds", "projectIds",
+  "portfolioId", "fieldId", "previousFieldId", "ruleId", "eventId", "targetId", "targetIds", "taskIds", "userIds", "projectIds",
 ]);
 const versions = new Set([
   "reassignedTaskCount", "schemaVersion", "version", "taskVersion", "expectedVersion", "previousVersion",
@@ -50,6 +50,12 @@ export function auditProjection(input: unknown, eventType = ""): Record<string, 
     if (eventType === "mcp.control.changed" && key === "enabled" && typeof value === "boolean") result.enabled = value;
     else if (eventType.startsWith("mcp.") && key === "clientId" && typeof value === "string" &&
       /^[A-Za-z0-9_.:-]{1,128}$/.test(value)) result.clientId = value;
+    else if (eventType === "mcp.disclosure.authorized" && key === "resultCount" &&
+      typeof value === "number" && Number.isSafeInteger(value) && value >= 0) result.resultCount = value;
+    else if (eventType === "mcp.disclosure.authorized" && key === "filters" && Array.isArray(value)) {
+      result.filters = value.filter(item => ["workspaceId", "projectId", "projectRef", "taskRef", "query", "q",
+        "status", "assigneeId", "includeArchived", "kind", "limit", "cursor", "filters", "userId"].includes(item));
+    }
     else if (key === "apiKeyChanged" && typeof value === "boolean") result.apiKeyChanged = value;
     else if (idFields.has(key)) {
       if (entity(value)) result[key] = value;
@@ -63,6 +69,13 @@ export function auditProjection(input: unknown, eventType = ""): Record<string, 
       if (eventType.startsWith("automation.")) {
         if ((key === "rule" || key === "run") && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(value)) result[key] = value;
         if (key === "delegate" && isValidEntityId("usr", value)) result.delegate = value;
+      }
+      if (eventType === "ai.execution.dispatch_authorized") {
+        if (key === "executionId" && isValidEntityId("air", value)) result.executionId = value;
+        if (key === "destinationOrigin" && /^https?:\/\/[a-zA-Z0-9.:[\]-]+$/.test(value)) {
+          try { if (new URL(value).origin === value) result.destinationOrigin = value; } catch { /* omit */ }
+        }
+        if (key === "requestedModel" && isAuditableAiModel(value)) result.requestedModel = value;
       }
       if (eventType.startsWith("ai.execution.")) {
         if (key === "purpose" && ["task_summary", "note_draft", "search_assist", "automation_rule_draft"].includes(value)) result.purpose = value;

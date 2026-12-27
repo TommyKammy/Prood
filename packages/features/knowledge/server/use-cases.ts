@@ -540,6 +540,15 @@ function parseOptionalIdempotencyKey(
 }
 
 export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
+  return {
+    ...buildKnowledgeUseCases(deps),
+    withTransaction(uow: UnitOfWork, realtimeHub: RealtimeHub, auditBackpressure?: AuditBackpressureGuard) {
+      return buildKnowledgeUseCases({ ...deps, uow, realtimeHub, auditBackpressure });
+    },
+  };
+}
+
+function buildKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
   const maxNoteBytes = resolveNoteMaxBytes(deps.maxNoteBytes);
 
   function generateFileId(): string {
