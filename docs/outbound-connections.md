@@ -62,7 +62,7 @@ S3はパス形式と仮想ホスト形式の両方で最終ホストを確認す
 | DF2〜4 | [公開](../packages/integrations/draflow/src/operator-client.ts) | 1 |
 | RT1〜6 | [監査](../packages/integrations/retraced/src/client.ts) | 1 |
 | OT1〜2 | [計測](../packages/integrations/otel/src/otlp-exporter.ts) | 1 |
-| ST1〜4 | [添付](../packages/integrations/storage/src/s3.ts) | 2 |
+| ST1〜4 | [添付](../packages/integrations/storage/src/s3.ts) | 1 |
 | ID1〜4 | [企業認証](../packages/integrations/enterprise-oidc/src/index.ts) | 1 |
 | AI1 | [AI](../packages/integrations/llm/src/index.ts) | 2 |
 | 試験 | [Mailpit](../packages/integrations/email/src/index.ts) | 4 |

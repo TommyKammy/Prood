@@ -648,6 +648,18 @@ export function createEnterpriseOidcAdapter(
           }
         : {}),
     };
+    // Discovery may supply paths, but a separate service origin needs
+    // an explicit operator override for that endpoint.
+    const issuerOrigin = new URL(config.issuer).origin;
+    for (const [endpoint, configured] of [
+      [merged.token_endpoint, config.tokenEndpoint],
+      [merged.jwks_uri, config.jwksUri],
+      [merged.userinfo_endpoint, config.userinfoEndpoint],
+    ] as const) {
+      if (endpoint && !configured && new URL(endpoint).origin !== issuerOrigin) {
+        throw new Error("OIDC discovery requires explicit configuration for cross-origin service endpoints");
+      }
+    }
     cachedDiscovery = { data: merged, fetchedAtMs: nowMs };
     return merged;
   }

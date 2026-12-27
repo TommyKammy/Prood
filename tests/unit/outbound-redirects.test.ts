@@ -1,3 +1,7 @@
+import { createS3AttachmentStorage } from "../../packages/integrations/storage/src/s3.js";
+import { createMailpitClient } from "../../packages/integrations/email/src/index.js";
+import { resolveAiEgressPolicyFromEnv } from "../../packages/integrations/llm/src/index.js";
+import { createEnterpriseOidcAdapter, resolveEnterpriseOidcConfigFromEnv } from "../../packages/integrations/enterprise-oidc/src/index.js";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { expect, it } from "vitest";
@@ -47,3 +51,56 @@ it("reports a failed OTLP export without following redirects", () =>
     const result = await postOtlpJson({ endpoint, headers: {}, timeoutMs: 5000, payload: {} });
     expect(result.ok).toBe(false);
   }));
+
+it.each(["put", "get", "delete", "list"] as const)("rejects S3 %s redirects", (method) =>
+  rejectRedirect(async (endpoint) => {
+    const storage = createS3AttachmentStorage({
+      endpoint, bucket: "test", region: "us-east-1", accessKeyId: "key", secretAccessKey: "test",
+    });
+    const request = async () => {
+      if (method === "put") return storage.put("file", new Uint8Array([1]));
+      if (method === "list") return storage.list("files/")[Symbol.asyncIterator]().next();
+      return storage[method]("file");
+    };
+    await expect(request()).rejects.toThrow();
+  }));
+
+it.each(["listMessages", "getMessage", "getHeaders", "deleteAll"] as const)(
+  "rejects Mailpit %s redirects", (method) =>
+    rejectRedirect(async (url) => {
+      await expect(createMailpitClient(url)[method]("id")).rejects.toThrow();
+    }),
+);
+
+function oidc(issuer: string, fetchImpl?: typeof fetch, jwksUri?: string) {
+  const baseURL = "https://prood.example.org";
+  const config = resolveEnterpriseOidcConfigFromEnv({
+    NODE_ENV: "test", PROOD_OIDC_ISSUER: issuer, PROOD_OIDC_CLIENT_ID: "client",
+    ...(jwksUri ? { PROOD_OIDC_JWKS_URI: jwksUri } : {}),
+  }, { baseURL, mcpResource: baseURL + "/mcp" });
+  return createEnterpriseOidcAdapter({
+    config, baseURL, secret: "test", uow: {} as never, idGenerator: {} as never,
+    ...(fetchImpl ? { fetchImpl } : {}),
+  });
+}
+
+it("rejects discovery redirects", () =>
+  rejectRedirect(async (issuer) => {
+    await expect(oidc(issuer).getAuthorizationServerMetadata()).rejects.toThrow();
+  }));
+
+it("requires a configured origin for separate OIDC key services", async () => {
+  const issuer = "https://issuer.example.org";
+  const jwks = "https://keys.example.org/keys";
+  const discovery = async () => Response.json({
+    issuer, jwks_uri: jwks, authorization_endpoint: issuer + "/auth", token_endpoint: issuer + "/token",
+  });
+  await expect(oidc(issuer, discovery).getAuthorizationServerMetadata()).rejects.toThrow(/cross-origin/);
+  await expect(oidc(issuer, discovery, jwks).getAuthorizationServerMetadata())
+    .resolves.toMatchObject({ jwks_uri: jwks });
+});
+
+it("requires operator approval for AI destinations even with legacy settings", () => {
+  expect(resolveAiEgressPolicyFromEnv({ PROOD_AI_STRICT_ALLOWLIST: "false" }))
+    .toEqual({ allowedHosts: [], strictAllowlist: true });
+});

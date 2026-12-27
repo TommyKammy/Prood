@@ -186,6 +186,8 @@ export function createSmtpEmailTransport(
   const requireTLS =
     config.requireTLS ?? (!secure && Boolean(config.auth?.user));
   const transporter: Transporter = nodemailer.createTransport({
+    disableUrlAccess: true,
+    disableFileAccess: true,
     host: config.host,
     port: config.port,
     secure,
@@ -349,7 +351,7 @@ export function createMailpitClient(
   const base = apiBaseUrl.replace(/\/+$/, "");
   return {
     async listMessages(): Promise<MailpitMessageSummary[]> {
-      const res = await fetchImpl(`${base}/api/v1/messages`);
+      const res = await fetchImpl(`${base}/api/v1/messages`, { redirect: "error" });
       if (!res.ok) {
         throw new Error(`Mailpit listMessages failed (${res.status})`);
       }
@@ -359,6 +361,7 @@ export function createMailpitClient(
     async getMessage(id: string): Promise<MailpitMessageDetail> {
       const res = await fetchImpl(
         `${base}/api/v1/message/${encodeURIComponent(id)}`,
+        { redirect: "error" },
       );
       if (!res.ok) {
         throw new Error(`Mailpit getMessage failed (${res.status})`);
@@ -368,6 +371,7 @@ export function createMailpitClient(
     async getHeaders(id: string): Promise<Record<string, string[]>> {
       const res = await fetchImpl(
         `${base}/api/v1/message/${encodeURIComponent(id)}/headers`,
+        { redirect: "error" },
       );
       if (!res.ok) {
         throw new Error(`Mailpit getHeaders failed (${res.status})`);
@@ -377,6 +381,7 @@ export function createMailpitClient(
     async deleteAll(): Promise<void> {
       const res = await fetchImpl(`${base}/api/v1/messages`, {
         method: "DELETE",
+        redirect: "error",
       });
       if (!res.ok) {
         throw new Error(`Mailpit deleteAll failed (${res.status})`);

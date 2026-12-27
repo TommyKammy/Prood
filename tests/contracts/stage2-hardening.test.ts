@@ -294,6 +294,27 @@ async function startHardeningServer(
 }
 
 describe(`Stage 2 independent review hardening (${targetDb})`, () => {
+  it("declines OAuth clients requiring remote services", async () => {
+    const server = await startHardeningServer(await createIsolatedDb(), {
+      maxUnauthenticatedClients: 5,
+      maxRegistrationsPerWindow: 5,
+    });
+    for (const field of ["jwks_uri", "backchannel_logout_uri"]) {
+      const response = await fetch(`${server.baseURL}/api/auth/oauth2/register`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          client_name: "remote-services",
+          redirect_uris: ["http://127.0.0.1:49152/callback"],
+          token_endpoint_auth_method: "none",
+          [field]: "https://client.example.org/service",
+        }),
+      });
+      expect(response.status).toBe(400);
+      expect(await response.text()).toContain("Remote client services are unsupported");
+    }
+  });
+
   it("blocks Authorization header bypass of unauthenticated OAuth DCR limits", async () => {
     const db = await createIsolatedDb();
     const server = await startHardeningServer(db, {
