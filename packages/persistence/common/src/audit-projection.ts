@@ -27,7 +27,7 @@ const reasons = new Set([
   "BREAK_GLASS_REQUIRES_INSTANCE_ADMIN", "BREAK_GLASS_AUTHENTICATED", "ACCESSKIT_DUAL_DENY",
 ]);
 const routes = new Set([
-  "/api/v1/bootstrap/admin", "/api/v1/invitations/accept", "/api/v1/auth/password-reset/complete",
+  "/mcp", "/api/v1/bootstrap/admin", "/api/v1/invitations/accept", "/api/v1/auth/password-reset/complete",
 ]);
 function entity(value: unknown): value is string {
   if (typeof value !== "string") return false;
@@ -42,7 +42,7 @@ export function auditTarget(value: string | null, type?: string): string | null 
 
 // A positive list of both names and values. Never traverse a document or copy
 // a caller-controlled field name, object, URL, error message or display label.
-export function auditProjection(input: unknown): Record<string, unknown> {
+export function auditProjection(input: unknown, eventType = ""): Record<string, unknown> {
   const result: Record<string, unknown> = {};
   if (!input || typeof input !== "object" || Array.isArray(input)) return result;
   const changed = new Set<string>();
@@ -57,6 +57,16 @@ export function auditProjection(input: unknown): Record<string, unknown> {
       const names = Array.isArray(value) ? value : value && typeof value === "object" ? Object.keys(value) : [];
       for (const name of names) if (typeof name === "string" && fields.has(name)) changed.add(name);
     } else if (typeof value === "string") {
+      if (eventType.startsWith("automation.")) {
+        if ((key === "rule" || key === "run") && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(value)) result[key] = value;
+        if (key === "delegate" && isValidEntityId("usr", value)) result.delegate = value;
+      }
+      if (eventType.startsWith("ai.execution.")) {
+        if (key === "purpose" && ["task_summary", "note_draft", "search_assist", "automation_rule_draft"].includes(value)) result.purpose = value;
+        if (key === "resultNoteId" && isValidEntityId("not", value)) result.resultNoteId = value;
+        // Provider responses can contain arbitrary text. Keep only known model names.
+        if (key === "model" && /^gpt-(?:4o|4\.1|5)(?:-mini|-nano)?(?:-\d{4}-\d{2}-\d{2})?$/.test(value)) result.model = value;
+      }
       if (key === "path" && routes.has(value)) result.path = value;
       if ((key === "reasonCode" || key === "accessKitReasonCode" || key === "detail") &&
           (reasons.has(value) || /^HTTP_[1-5][0-9]{2}$/.test(value))) result[key] = value;

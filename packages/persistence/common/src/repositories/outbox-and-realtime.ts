@@ -51,7 +51,7 @@ export function createOutboxAndRealtimeRepositories(ctx: KyselyRepoContext) {
     async append(input: AppendOutboxEventInput): Promise<OutboxEventRecord> {
       const split = ctx.schemaCapabilities?.hasBusinessEvents !== false;
       const original = JSON.stringify(input.payload);
-      const projected = split ? JSON.stringify(auditProjection(input.payload)) : original;
+      const projected = split ? JSON.stringify(auditProjection(input.payload, input.eventType)) : original;
       const row = await runQuery(
         () =>
           executor
@@ -245,7 +245,7 @@ export function createOutboxAndRealtimeRepositories(ctx: KyselyRepoContext) {
               lease_owner: null,
               lease_expires_at: null,
               next_attempt_at: input.nextAttemptAt,
-              last_error: "DELIVERY_FAILED",
+              last_error: /^HTTP_[45][0-9]{2}$/.test(input.error) ? input.error : "DELIVERY_FAILED",
             })
             .where("id", "=", input.id)
             .where("lease_owner", "=", input.leaseOwner)

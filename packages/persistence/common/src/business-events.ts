@@ -59,7 +59,7 @@ export const businessEventMigration: MigrationDefinition = {
       if (!rows.length) break;
       for (const row of rows) {
         const data: unknown = JSON.parse(row.payload_json);
-        const projected = JSON.stringify(auditProjection(data));
+        const projected = JSON.stringify(auditProjection(data, row.event_type));
         const snapshot = businessSnapshot(row.event_type, row.event_id, row.target_id, data, row.payload_json, projected);
         if (snapshot) await db.insertInto("business_event_data").values(snapshot).execute();
         await db.updateTable("outbox_events").set({

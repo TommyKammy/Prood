@@ -15,3 +15,22 @@ it("retains identifiers, version and known changed field names without copying t
   expect(auditTarget(marker)).toBeNull();
   expect(auditTarget(userId)).toBe(userId);
 });
+
+it("limits Retraced correlation fields to the corresponding event family and validated values", () => {
+  const delegate = "usr_01j00000000000000000000000";
+  const resultNoteId = "not_01j00000000000000000000000";
+  const automation = { rule: "rule-triage", run: "run-01", delegate };
+  const ai = { purpose: "task_summary", model: "gpt-4o-mini", resultNoteId };
+  const payload = { ...automation, ...ai, detail: "private@example.org" };
+  expect(auditProjection(payload, "automation.applied")).toEqual(automation);
+  expect(auditProjection(payload, "ai.execution.completed")).toEqual(ai);
+  expect(auditProjection(payload, "task.updated")).toEqual({});
+  expect(auditProjection({
+    rule: "private@example.org", run: "https://host.invalid/", delegate: "name",
+  }, "automation.applied")).toEqual({});
+  expect(auditProjection({
+    model: "gpt-4o-mini?token=private", purpose: "private", resultNoteId: delegate,
+  }, "ai.execution.completed")).toEqual({});
+  expect(auditProjection({ path: "/mcp", detail: "token=private" }, "auth.failed")).toEqual({ path: "/mcp" });
+  expect(auditProjection({ path: "/mcp?token=private" }, "auth.failed")).toEqual({});
+});
