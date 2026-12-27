@@ -200,6 +200,7 @@ export async function backfillTaskCompletion(db: KyselyBackedDatabaseClient, pla
         .orderBy("version", "desc").limit(1).executeTakeFirst();
       reason = "WRONG_SCHEMA";
       if (latest?.version !== 66) throw new Error("Expected schema version 66");
+      reason = "EXECUTION_FAILED";
       const { review = [] } = await inventory(connection, true);
       reason = "STALE_REVIEW";
       const repos = createKyselyRepositories(tx, error => { throw error; }, undefined, db.driver, { hasBusinessEvents: false });

@@ -17,6 +17,9 @@ export async function runJournaledRestoreCli(...[args, deps]: Parameters<typeof 
     assert.deepEqual(records.map(row => row.result), ["started", "progress", "succeeded"]);
     assert.equal(records[2].command, "restore.finalize");
     assert.equal(records[2].actor, actor);
+    assert.equal(records[2].suppliedDriver, deps?.db?.driver);
+    assert.deepEqual(records[2].paths, []);
+    assert.equal(records[2].database, undefined);
     return code;
   } finally {
     rmSync(dir, { recursive: true, force: true });

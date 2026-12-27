@@ -662,6 +662,7 @@ type MaintenanceOptions = {
   schema?: string | undefined;
   force?: boolean;
   skipFinalize?: boolean;
+  suppliedDriver?: "sqlite" | "postgres" | undefined;
   writeLine: (line: string) => void;
 };
 
@@ -682,7 +683,8 @@ function databaseFingerprint(connection: string | undefined, schema: string | un
 export async function auditedCommand(options: MaintenanceOptions,
   execute: (step: (next: Step) => void, output: (line: string) => void) => Promise<number>,
 ): Promise<number> {
-  const { env, command, actor, writeLine } = options;
+  const { env, command, writeLine } = options;
+  const actor = options.actor && isValidEntityId("usr", options.actor) ? options.actor : null;
   const runId = randomUUID();
   let fd: number | undefined;
   let step: Step = "validation";
@@ -697,7 +699,7 @@ export async function auditedCommand(options: MaintenanceOptions,
     const record = (result: "started" | "succeeded" | "failed" | "denied" | "progress", reason?: string) => {
       writeFileSync(file, JSON.stringify({
         version: 1, runId, command, actor, uid: process.getuid?.(), at: new Date().toISOString(),
-        step, result, reason, force: options.force, skipFinalize: options.skipFinalize,
+        step, result, reason, suppliedDriver: options.suppliedDriver, force: options.force, skipFinalize: options.skipFinalize,
         paths: options.paths.map(path => digest(resolve(path))),
         database: databaseFingerprint(options.database, options.schema),
       }) + "\n");
@@ -711,9 +713,11 @@ export async function auditedCommand(options: MaintenanceOptions,
       return 1;
     }
     for (const path of options.paths) {
-      let parent = dirname(resolve(path));
-      try { parent = realpathSync(parent); } catch { /* the destination may be new */ }
-      if (parent === root || parent.startsWith(root + sep)) {
+      // Resolve the closest existing ancestor even for a new nested output.
+      let ancestor = resolve(path);
+      while (!existsSync(ancestor) && dirname(ancestor) !== ancestor) ancestor = dirname(ancestor);
+      const real = realpathSync(ancestor);
+      if (real === root || real.startsWith(root + sep)) {
         record("denied", "AUDIT_PATH_CONFLICT");
         writeLine(JSON.stringify({ error: "Keep maintenance data outside the audit directory." }));
         return 1;
@@ -721,7 +725,14 @@ export async function auditedCommand(options: MaintenanceOptions,
     }
     record("started");
     started = true;
-    const code = await execute(next => { step = next; record("progress"); }, line => { output = line; });
+    let code: number;
+    try {
+      code = await execute(next => { step = next; record("progress"); }, line => { output = line; });
+    } catch {
+      record("failed", step.toUpperCase() + "_FAILED");
+      writeLine(JSON.stringify({ runId, error: "Maintenance interrupted. Verify the target before retrying." }));
+      return 1;
+    }
     if (code === 0) record("succeeded");
     else record("failed", step.toUpperCase() + "_FAILED");
     if (output !== undefined) writeLine(output);
@@ -944,13 +955,15 @@ export async function runRestoreCli(
   const skipFinalize = parsed.flags.has("no-finalize");
   const targetPath = parsed.options.get("target")?.trim() || env.PROOD_SQLITE_PATH?.trim() ||
     resolve(process.cwd(), "prood.sqlite");
+  const suppliedDriver = parsed.command === "finalize" ? deps.db?.driver : undefined;
   const postgres = parsed.command === "finalize"
     ? (deps.db?.driver ?? env.PROOD_DB_DRIVER ?? (env.DATABASE_URL ? "postgres" : "sqlite")) === "postgres"
     : parsed.command === "postgres";
   return auditedCommand({
     env, command: `restore.${parsed.command}`, actor: operatorId(parsed.options, env), writeLine,
-    paths: [...(inputPath ? [inputPath] : []), ...(postgres ? [] : [targetPath])],
-    database: postgres ? env.DATABASE_URL : undefined,
+    suppliedDriver,
+    paths: suppliedDriver ? [] : [...(inputPath ? [inputPath] : []), ...(postgres ? [] : [targetPath])],
+    database: postgres && !suppliedDriver ? env.DATABASE_URL : undefined,
     schema: parsed.options.get("schema")?.trim() || env.PROOD_PG_SCHEMA?.trim(),
     force: parsed.flags.has("force"), skipFinalize,
   }, async (step, writeLine) => {
@@ -965,21 +978,10 @@ export async function runRestoreCli(
       }
 
       step("finalize");
-      const ownsDb = deps.db === undefined;
-      let db: KyselyBackedDatabaseClient;
+      let db: KyselyBackedDatabaseClient | undefined;
       try {
         db = deps.db ?? selectDatabaseClient(env);
         await db.migrate();
-      } catch (error) {
-        writeLine(
-          JSON.stringify({
-            error: error instanceof Error ? error.message : String(error),
-          }),
-        );
-        return 1;
-      }
-
-      try {
         const clock = deps.clock ?? { now: () => new Date() };
         const realtimeUseCases = createRealtimeUseCases({
           uow: db.uow,
@@ -997,9 +999,7 @@ export async function runRestoreCli(
         );
         return 1;
       } finally {
-        if (ownsDb) {
-          await db.close();
-        }
+        if (!deps.db) await db?.close();
       }
     }
 
