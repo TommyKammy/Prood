@@ -1189,10 +1189,19 @@ export function createWorkspacesAndAdminRepositories(ctx: KyselyRepoContext) {
       );
     },
 
-    async mcpEnabled() {
+    async mcpPolicy() {
       const row = await runQuery(() => executor.selectFrom("instance_settings")
-        .select("mcp_enabled").where("id", "=", 1).executeTakeFirstOrThrow(), mapError, assertActive);
-      return row.mcp_enabled === 1;
+        .select(["mcp_enabled", "mcp_clients"]).where("id", "=", 1).executeTakeFirstOrThrow(), mapError, assertActive);
+      const clients: unknown = JSON.parse(row.mcp_clients);
+      if (!Array.isArray(clients) || !clients.every(id => typeof id === "string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(id))) {
+        throw new Error("Invalid MCP policy");
+      }
+      return { enabled: row.mcp_enabled === 1, clients };
+    },
+    async setMcpClients(clients) {
+      await runQuery(() => executor.updateTable("instance_settings")
+        .set({ mcp_clients: JSON.stringify(clients) }).where("id", "=", 1)
+        .returning("id").executeTakeFirstOrThrow(), mapError, assertActive);
     },
     async setMcpEnabled(enabled) {
       await runQuery(() => executor.updateTable("instance_settings")

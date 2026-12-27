@@ -2128,7 +2128,8 @@ export interface NoteRepository {
 }
 
 export interface InstanceSettingsRepository {
-  mcpEnabled(): Promise<boolean>;
+  mcpPolicy(): Promise<{ enabled: boolean; clients: string[] }>;
+  setMcpClients(clients: readonly string[]): Promise<void>;
   setMcpEnabled(enabled: boolean): Promise<void>;
   get(): Promise<InstanceSettingsRecord>;
   lockForUpdate?(): Promise<void>;

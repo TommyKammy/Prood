@@ -1,3 +1,4 @@
+import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -224,6 +225,7 @@ async function callMcpTool(
     .where("user_id", "=", userId)
     .executeTakeFirstOrThrow();
 
+  await grantTestClient(h.db.uow, "mcp-33-client");
   const server = createProodMcpServer({
     resource: "http://prood.test/mcp",
     trustedOrigins: ["http://prood.test"],

@@ -402,6 +402,7 @@
     "1 createWorkspacesAndAdminRepositories.savePersonalList updateTable:personal_lists",
     "1 createWorkspacesAndAdminRepositories.setDisabled updateTable:users",
     "1 createWorkspacesAndAdminRepositories.setInstanceAdmin updateTable:users",
+    "1 createWorkspacesAndAdminRepositories.setMcpClients updateTable:instance_settings",
     "1 createWorkspacesAndAdminRepositories.setMcpEnabled updateTable:instance_settings",
     "1 createWorkspacesAndAdminRepositories.setTokensValidAfter updateTable:users",
     "1 createWorkspacesAndAdminRepositories.update insertInto:instance_settings",

@@ -1,3 +1,4 @@
+import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -769,6 +770,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
       .executeTakeFirstOrThrow();
     const adminAuthSubject = identityRow.auth_subject;
 
+    await grantTestClient(h.db.uow, "mcp-test-client");
     const mcp = createProodMcpServer({
       resource: "http://prood.test/mcp",
       trustedOrigins: ["http://prood.test"],

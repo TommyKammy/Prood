@@ -1,3 +1,4 @@
+import { grantTestClient } from "../grant-mcp.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1074,6 +1075,7 @@ describe("Stage 4.5 Hardening-a Backend Security, Concurrency & Parity", () => {
     expect(validView.status).toBe(201);
 
     // MCP .strict() check on list_project_sections
+    await grantTestClient(h.db.uow, "cli_1");
     const mcp = createProodMcpServer({
       resource: "http://prood.test/mcp",
       tokenVerifier: {

@@ -1,3 +1,4 @@
+import { grantTestClient } from "../grant-mcp.js";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server as HttpServer } from "node:http";
@@ -313,6 +314,7 @@ async function startTestHttpServer(db: KyselyBackedDatabaseClient) {
     });
     expect(regRes.status).toBe(201);
     const clientReg = (await regRes.json()) as { client_id: string };
+    await grantTestClient(db.uow, clientReg.client_id);
 
     const { verifier, challenge } = createPkcePair();
     const state = randomBytes(12).toString("hex");

@@ -311,7 +311,7 @@ describe("Stage 5C PR 45: Audit Backpressure Policy & Guard (unit)", () => {
     const uow = {
       runReadOnly: async <T>(fn: (repos: unknown) => Promise<T>): Promise<T> =>
         fn({
-          instanceSettings: { mcpEnabled: async () => true },
+          instanceSettings: { mcpPolicy: async () => ({ enabled: true, clients: ["client_1", "client_2", "cli_1"] }) },
           outbox: {
             getUndeliveredBacklogStats: async () => ({
               pending: 25,

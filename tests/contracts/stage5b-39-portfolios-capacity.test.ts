@@ -1,3 +1,4 @@
+import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -217,6 +218,7 @@ async function createHarness(options?: {
     getAuthorizationServerMetadata: async () => ({}),
   };
 
+  await grantTestClient(db.uow, "mcp-5b-39-client");
   const mcpHandler = createProodMcpServer({
     resource: "http://prood.test/mcp",
     trustedOrigins: ["http://prood.test"],

@@ -1,3 +1,4 @@
+import { grantTestClient } from "../grant-mcp.js";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import {
@@ -148,6 +149,7 @@ async function signUp(
 }
 
 async function issueOAuthAccessToken(params: {
+  db: KyselyBackedDatabaseClient;
   baseURL: string;
   cookieJar: CookieJar;
   scope: string;
@@ -178,6 +180,7 @@ async function issueOAuthAccessToken(params: {
   });
   expect(regRes.status).toBe(201);
   const clientReg = (await regRes.json()) as { client_id: string };
+  await grantTestClient(params.db.uow, clientReg.client_id);
 
   const { verifier, challenge } = createPkcePair();
   const state = randomBytes(12).toString("hex");
@@ -375,6 +378,7 @@ describe(`Stage 5C PR 42b — Official MCP SDK Production Contracts & OTel Telem
     );
 
     const tok = await issueOAuthAccessToken({
+      db: srv.db,
       baseURL: srv.baseURL,
       cookieJar: admin.jar,
       scope: `${MCP_REQUIRED_WHOAMI_SCOPE} ${MCP_READ_SCOPE} ${MCP_WRITE_SCOPE}`,
@@ -522,18 +526,21 @@ describe(`Stage 5C PR 42b — Official MCP SDK Production Contracts & OTel Telem
         const fullScope = `${MCP_REQUIRED_WHOAMI_SCOPE} ${MCP_READ_SCOPE} ${MCP_WRITE_SCOPE}`;
         const [adminTok, viewerTok, outsiderTok] = await Promise.all([
           issueOAuthAccessToken({
+            db: srv.db,
             baseURL: srv.baseURL,
             cookieJar: admin.jar,
             scope: fullScope,
             resource: srv.mcpResource,
           }),
           issueOAuthAccessToken({
+            db: srv.db,
             baseURL: srv.baseURL,
             cookieJar: viewer.jar,
             scope: fullScope,
             resource: srv.mcpResource,
           }),
           issueOAuthAccessToken({
+            db: srv.db,
             baseURL: srv.baseURL,
             cookieJar: outsider.jar,
             scope: fullScope,
@@ -949,24 +956,28 @@ describe(`Stage 5C PR 42b — Official MCP SDK Production Contracts & OTel Telem
     const prjId = ((await prjRes.json()) as ProjectResponse).project.id;
 
     const adminWriteTok = await issueOAuthAccessToken({
+      db,
       baseURL,
       cookieJar: admin.jar,
       scope: `${MCP_REQUIRED_WHOAMI_SCOPE} ${MCP_READ_SCOPE} ${MCP_WRITE_SCOPE}`,
       resource: mcpResource,
     });
     const adminReadTok = await issueOAuthAccessToken({
+      db,
       baseURL,
       cookieJar: admin.jar,
       scope: `${MCP_REQUIRED_WHOAMI_SCOPE} ${MCP_READ_SCOPE}`,
       resource: mcpResource,
     });
     const viewerWriteTok = await issueOAuthAccessToken({
+      db,
       baseURL,
       cookieJar: viewer.jar,
       scope: `${MCP_REQUIRED_WHOAMI_SCOPE} ${MCP_READ_SCOPE} ${MCP_WRITE_SCOPE}`,
       resource: mcpResource,
     });
     const outsiderTok = await issueOAuthAccessToken({
+      db,
       baseURL,
       cookieJar: outsider.jar,
       scope: `${MCP_REQUIRED_WHOAMI_SCOPE} ${MCP_READ_SCOPE}`,

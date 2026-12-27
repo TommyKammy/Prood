@@ -1,3 +1,4 @@
+import { grantTestClient } from "../grant-mcp.js";
 import { runJournaledRestoreCli } from "../journaled-restore.js";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -1271,6 +1272,7 @@ function createPkcePair() {
 }
 
 interface McpTestServer {
+  db: Harness["db"];
   baseURL: string;
   mcpResource: string;
   httpServer: HttpServer;
@@ -1324,7 +1326,7 @@ async function startMcpServer(h: Harness): Promise<McpTestServer> {
   });
   mountWebShellAssets(app, resolve(process.cwd(), "apps/web/dist"));
   httpServer.on("request", createNodeAppListener(app));
-  return { baseURL, mcpResource, httpServer };
+  return { db: h.db, baseURL, mcpResource, httpServer };
 }
 
 async function signIn(baseURL: string, _existing: CookieJar): Promise<CookieJar> {
@@ -1368,6 +1370,7 @@ async function issueOAuthAccessToken(
   });
   expect(regRes.status).toBe(201);
   const clientReg = (await regRes.json()) as { client_id: string };
+  await grantTestClient(server.db.uow, clientReg.client_id);
   const { verifier, challenge } = createPkcePair();
   const state = randomBytes(12).toString("hex");
   const authUrl = new URL(asMeta.authorization_endpoint);

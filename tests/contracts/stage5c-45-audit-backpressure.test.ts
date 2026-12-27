@@ -1,3 +1,4 @@
+import { grantTestClient } from "../grant-mcp.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server as HttpServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -381,6 +382,7 @@ describe(`Stage 5C PR 45 Retraced Capacity-Stop [${targetDb}]`, () => {
       auditBackpressure,
     });
 
+    await grantTestClient(db.uow, "cli_test_backpressure");
     const mcpHandler = createProodMcpServer({
       resource: mcpResource,
       tokenVerifier: auth,

@@ -1,3 +1,4 @@
+import { grantTestClient } from "../grant-mcp.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -983,6 +984,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       .select("auth_subject")
       .where("user_id", "=", owner.userId)
       .executeTakeFirstOrThrow();
+    await grantTestClient(h.db.uow, "mcp-29b-check");
     const mcpServer = createProodMcpServer({
       resource: "http://prood.test/mcp",
       trustedOrigins: ["http://prood.test"],

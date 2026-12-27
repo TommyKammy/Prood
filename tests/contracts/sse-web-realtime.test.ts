@@ -1,3 +1,4 @@
+import { grantTestClient } from "../grant-mcp.js";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server as HttpServer } from "node:http";
@@ -630,6 +631,7 @@ async function startRealtimeTestServer(
     });
     expect([200, 201]).toContain(regRes.status);
     const registered = (await regRes.json()) as { client_id: string };
+    await grantTestClient(db.uow, registered.client_id);
 
     const { verifier, challenge } = createPkcePair();
     const authUrl = new URL(`${baseUrl}/api/auth/oauth2/authorize`);

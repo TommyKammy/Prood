@@ -1,3 +1,4 @@
+import { grantTestClient } from "../grant-mcp.js";
 import {
   createHash,
   generateKeyPairSync,
@@ -566,6 +567,7 @@ async function startTestHttpServer(
         }),
       })
     ).json()) as { client_id: string };
+    await grantTestClient(db.uow, clientReg.client_id);
 
     const { verifier, challenge } = createPkcePair();
     const state = randomBytes(12).toString("hex");

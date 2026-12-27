@@ -497,7 +497,7 @@ describe("MCP HTTP/session guard [@prood/integration-mcp-sdk] (5C-01b)", () => {
       const uow = {
         run: async (fn: (repos: unknown) => Promise<unknown>) =>
           fn({
-            instanceSettings: { mcpEnabled: async () => true },
+            instanceSettings: { mcpPolicy: async () => ({ enabled: true, clients: ["client_1", "client_2", "cli_1"] }) },
           users: {
               findByAuthIdentity: async () => ({
                 id: "usr_01jf8x9z2k3m4n5p6q7r8s9t0v",
@@ -562,7 +562,7 @@ describe("MCP HTTP/session guard [@prood/integration-mcp-sdk] (5C-01b)", () => {
       const uow = {
         run: async (fn: (repos: unknown) => Promise<unknown>) =>
           fn({
-            instanceSettings: { mcpEnabled: async () => true },
+            instanceSettings: { mcpPolicy: async () => ({ enabled: true, clients: ["client_1", "client_2", "cli_1"] }) },
           users: {
               findByAuthIdentity: async () => ({
                 id: "usr_01jf8x9z2k3m4n5p6q7r8s9t0v",

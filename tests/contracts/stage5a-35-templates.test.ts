@@ -1,3 +1,4 @@
+import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -848,6 +849,7 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
       getAuthorizationServerMetadata: async () => ({}),
     };
 
+    await grantTestClient(h.db.uow, "cli_test");
     const mcp = createProodMcpServer({
       resource: "http://prood.test/mcp",
       trustedOrigins: ["http://prood.test"],

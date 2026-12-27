@@ -1,3 +1,4 @@
+import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -441,6 +442,7 @@ interface McpToolResult {
 
 async function createMcpHarness(h: Harness) {
   const subjects = new Map<string, { subject: string; email: string }>();
+  await grantTestClient(h.db.uow, "mcp-section-test-client");
   const server = createProodMcpServer({
     resource: "http://prood.test/mcp",
     trustedOrigins: ["http://prood.test"],

@@ -47,7 +47,10 @@ export function auditProjection(input: unknown, eventType = ""): Record<string, 
   if (!input || typeof input !== "object" || Array.isArray(input)) return result;
   const changed = new Set<string>();
   for (const [key, value] of Object.entries(input)) {
-    if (key === "apiKeyChanged" && typeof value === "boolean") result.apiKeyChanged = value;
+    if (eventType === "mcp.control.changed" && key === "enabled" && typeof value === "boolean") result.enabled = value;
+    else if (eventType.startsWith("mcp.") && key === "clientId" && typeof value === "string" &&
+      /^[A-Za-z0-9_.:-]{1,128}$/.test(value)) result.clientId = value;
+    else if (key === "apiKeyChanged" && typeof value === "boolean") result.apiKeyChanged = value;
     else if (idFields.has(key)) {
       if (entity(value)) result[key] = value;
       else if (Array.isArray(value) && key.endsWith("Ids")) result[key] = value.filter(entity);

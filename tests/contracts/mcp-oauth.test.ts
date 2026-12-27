@@ -1,3 +1,4 @@
+import { grantTestClient } from "../grant-mcp.js";
 import { runAdminCli } from "@prood/server";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -506,6 +507,15 @@ describe(`MCP OAuth 2.1 interoperability with Better Auth & FastMCP (${targetDb}
       expect(changes.map(row => row.action).sort()).toEqual(["mcp.resume", "mcp.stop"]);
       expect(changes.every(row => row.actor_user_id === me.user.id && Date.parse(row.occurred_at))).toBe(true);
 
+      const authorize = (op: string) => runAdminCli(["admin", "mcp-control", op, clientId, "--actor-id", me.user.id],
+        { db, writeLine: () => {} });
+      const denied = async () => {
+        const result = await client.callTool({ name: "whoami", arguments: {} });
+        expect(result.isError).toBe(true);
+        expect(JSON.stringify(result)).toContain("error.mcpClientDenied");
+      };
+      await denied();
+      expect(await authorize("grant")).toBe(0);
       const callResult = await client.callTool({
         name: "whoami",
         arguments: {},
@@ -528,6 +538,14 @@ describe(`MCP OAuth 2.1 interoperability with Better Auth & FastMCP (${targetDb}
       expect(whoami.workspaces).toHaveLength(1);
       expect(whoami.workspaces[0]?.workspaceId).toBe(wksId);
       expect(server.getWhoamiExecutedCount()).toBe(1);
+      expect(await authorize("revoke")).toBe(0);
+      await denied();
+      expect(await authorize("grant")).toBe(0);
+      const grants = await db.kysely.selectFrom("outbox_events").selectAll()
+        .where("action", "in", ["mcp.grant", "mcp.revoke"]).execute();
+      expect(grants).toHaveLength(3);
+      expect(grants.every(row => row.actor_user_id === me.user.id && Date.parse(row.occurred_at)
+        && JSON.parse(row.payload_json).clientId === clientId)).toBe(true);
 
       const req = async (path: string, body: unknown, method = "POST") =>
         fetch(server.baseURL + path, {
@@ -994,6 +1012,7 @@ describe(`MCP OAuth 2.1 interoperability with Better Auth & FastMCP (${targetDb}
       access_token: string;
     };
 
+    await grantTestClient(db.uow, clientId);
     // 5. Connect real MCP client and confirm whoami returns the same user ID
     const client = new Client({ name: "resume-mcp-client", version: "1.0.0" });
     const transport = new StreamableHTTPClientTransport(

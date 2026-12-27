@@ -1,3 +1,4 @@
+import { grantTestClient } from "../grant-mcp.js";
 import {
   createHash,
   generateKeyPairSync,
@@ -565,6 +566,7 @@ async function startStage5cEnterpriseHost(params: {
     auditBackpressure,
   });
 
+  await grantTestClient(params.db.uow, "stage5c-exit-mcp-client");
   const mcpHandler = createProodMcpServer({
     resource: mcpResource,
     tokenVerifier: auth,

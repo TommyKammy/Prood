@@ -807,8 +807,11 @@ export function createProodMcpToolRegistry(
         : def.parameters,
       execute: async (args, sessionAuth) => {
         const read = deps.uow.runReadOnly?.bind(deps.uow) ?? deps.uow.run.bind(deps.uow);
-        const enabled = await read(repos => repos.instanceSettings.mcpEnabled()).catch(() => false);
-        if (enabled !== true) throwMcpToolError(403, "FORBIDDEN", "error.mcpStopped");
+        const policy = await read(repos => repos.instanceSettings.mcpPolicy()).catch(() => null);
+        if (policy?.enabled !== true) throwMcpToolError(403, "FORBIDDEN", "error.mcpStopped");
+        if (!sessionAuth || !policy.clients.includes(sessionAuth.clientId)) {
+          throwMcpToolError(403, "FORBIDDEN", "error.mcpClientDenied");
+        }
         if (meta.riskLevel === "destructive" && deps.auditBackpressure) {
           const blocked =
             await deps.auditBackpressure.assertAllowed<never>(
@@ -1220,8 +1223,8 @@ export function createProodMcpToolRegistry(
         throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
       }
       const wantKind = args.kind ?? "all";
-      let taskTemplates: unknown[] = [];
-      let projectTemplates: unknown[] = [];
+      let taskTemplates: import("@prood/contracts").TaskTemplateDto[] = [];
+      let projectTemplates: import("@prood/contracts").ProjectTemplateDto[] = [];
       if (wantKind === "all" || wantKind === "task") {
         const res = await workUseCases.listTaskTemplates(
           actor,
