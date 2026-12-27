@@ -2493,7 +2493,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       admin.jar,
       "POST",
       `/api/v1/tasks/${task1.id}/approvals`,
-      { approverUserId: admin.userId, requestNote: "Sign off" },
+      { approverUserId: admin.userId, note: "Sign off" },
     );
     expect(reqApr.status).toBe(201);
 
@@ -2530,7 +2530,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       `/api/v1/tasks/${task1.id}/reorder`,
       {
         afterTaskId: task2.id,
-        expectedVersion: patchRes.data.task.version,
+        expectedUpdatedAt: patchRes.data.task.updatedAt,
       },
     );
     expect(reorderRes.status).toBe(200);

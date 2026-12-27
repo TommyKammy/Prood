@@ -589,7 +589,7 @@ export interface UpdateProjectRequest {
   color?: ProjectColor | null;
   icon?: string | null;
   projectStatus?: ProjectHealthStatus | null;
-  expectedVersion?: number;
+  expectedVersion: number;
 }
 
 export interface ProjectLifecycleRequest {

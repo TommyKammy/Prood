@@ -4315,7 +4315,7 @@ export function createTaskUseCases(
     async deleteTask(
       actor: AuditActorContext,
       taskRef: string,
-      options?: { workspaceId?: WorkspaceId },
+      options?: { workspaceId?: WorkspaceId; expectedVersion?: number },
     ): Promise<WorkUseCaseResult<DeleteTaskResponse>> {
       if (actor.channel === "automation") return fail(403, "FORBIDDEN", "error.forbidden");
       const blocked =
@@ -4461,6 +4461,9 @@ export function createTaskUseCases(
             }
 
             const existingKey = await repos.issueKeys.findByTaskId(existing.id);
+            if (options?.expectedVersion !== undefined && existing.version !== options.expectedVersion) {
+              return fail(409, "VERSION_CONFLICT", "error.versionConflict", { currentVersion: existing.version });
+            }
             const lockedSubtree = new Map<TaskPublicId, TaskRecord>([
               [existing.id, existing],
             ]);

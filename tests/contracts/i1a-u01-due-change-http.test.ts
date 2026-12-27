@@ -206,6 +206,26 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
     const requestId = await createApprovalForOp(app, operationId);
 
     const pending = await workflowState(app);
+    // Reject the whole request before applying any valid subset.
+    for (const [method, path, user, body] of [
+      ["PATCH", `/api/v1/tasks/${app.taskRef}${wsQuery}`, app.scene.requester,
+        { dueOn: "2027-03-02", expectedVersion: pending.task.version }],
+      ["POST", taskPath, app.scene.requester, { requestedDueOn: "2027-03-02" }],
+      ["POST", `/api/v1/approval-requests/${requestId}/answer${wsQuery}`, app.scene.approver,
+        { answer: "approve", requestKey: "unknown-field-answer" }],
+    ] as const) {
+      for (const inQuery of [true, false]) {
+        const response = await authedFetch(app, user, path + (inQuery ? "&typo=private-value" : ""), {
+          method, body: inQuery ? body : { ...body, typo: "private-value" },
+        });
+        expect(response.status).toBe(400);
+        const payload = await response.json();
+        expect(payload).toMatchObject({ error: { details: { fields: ["typo"] } } });
+        expect(JSON.stringify(payload)).not.toContain("private-value");
+        expect(await workflowState(app)).toEqual(pending);
+      }
+    }
+
     // Non-requester cannot withdraw -> 403
     const memberWithdraw = await authedFetch(
       app,
@@ -224,6 +244,13 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
       { method: "POST", body: {} },
     );
     expect(foreignWithdraw.status).toBe(404);
+    const withdrawals = await app.db.kysely.selectFrom("outbox_events")
+      .select(["actor_user_id", "target_id"]).where("event_type", "=", "dueChange.withdraw.denied")
+      .where("outcome", "=", "denied").execute();
+    expect(withdrawals).toEqual(expect.arrayContaining([
+      { actor_user_id: app.scene.member, target_id: operationId },
+      { actor_user_id: app.scene.foreign.user, target_id: operationId },
+    ]));
 
     // Non-approver sees empty approval-requests list and cannot answer -> 403
     const memberApprovals = await authedFetch(

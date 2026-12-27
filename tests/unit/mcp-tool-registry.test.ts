@@ -230,6 +230,11 @@ describe("MCP Common Tool Registry metadata completeness (5C-01)", () => {
       attachmentUseCases: {} as unknown as AttachmentMcpPort,
     });
     expect(full.tools).toHaveLength(76);
+    const decide = full.tools.find(tool => tool.meta.name === "decide_task_approval")!;
+    const valid = { taskRef: "task", approvalId: "approval", decision: "approved", expectedVersion: 1 };
+    expect(decide.parameters.safeParse(valid).success).toBe(true);
+    expect(decide.parameters.safeParse({ ...valid, typo: true }).success).toBe(false);
+    expect(decide.parameters.safeParse({ ...valid, expectedVersion: undefined }).success).toBe(false);
     expect(full.metadata.map((m) => m.name)).toEqual(
       MCP_TOOL_CATALOG.map((m) => m.name),
     );

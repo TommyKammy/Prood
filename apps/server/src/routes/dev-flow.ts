@@ -79,7 +79,7 @@ export function registerDevFlowRoutes(
       if (!isValidEntityId("prj", projectId)) {
         return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
       }
-      const body = await parseJsonBody<Record<string, unknown>>(c);
+      const body = await parseJsonBody<Record<string, unknown>>(c, ["name", "description", "startsOn", "endsOn", "status"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -106,7 +106,7 @@ export function registerDevFlowRoutes(
       ) {
         return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
       }
-      const body = await parseJsonBody<Record<string, unknown>>(c);
+      const body = await parseJsonBody<Record<string, unknown>>(c, ["name", "description", "startsOn", "endsOn", "status", "expectedVersion"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -134,7 +134,7 @@ export function registerDevFlowRoutes(
       ) {
         return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
       }
-      const body = await parseJsonBody<Record<string, unknown>>(c);
+      const body = await parseJsonBody<Record<string, unknown>>(c, ["carryOverCycleId", "expectedVersion"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -219,7 +219,7 @@ export function registerDevFlowRoutes(
       ) {
         return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
       }
-      const body = await parseJsonBody<Record<string, unknown>>(c);
+      const body = await parseJsonBody<Record<string, unknown>>(c, ["assigneeId", "cycleId", "decision", "dueOn", "duplicateOfTaskId", "expectedVersion", "sectionId", "snoozedUntil", "statusId", "markCompleted"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -272,7 +272,7 @@ export function registerDevFlowRoutes(
       if (!isValidEntityId("prj", projectId)) {
         return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
       }
-      const body = await parseJsonBody<Record<string, unknown>>(c);
+      const body = await parseJsonBody<Record<string, unknown>>(c, ["description", "excludeTaskId", "limit", "scope", "title"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -313,7 +313,7 @@ export function registerDevFlowRoutes(
       if (!isValidEntityId("prj", projectId)) {
         return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
       }
-      const body = await parseJsonBody<Record<string, unknown>>(c);
+      const body = await parseJsonBody<Record<string, unknown>>(c, ["enabled", "expectedVersion", "issueClosedStatusId", "prMergedStatusId", "prOpenedStatusId", "repositoryFullName", "rotateSecret", "secret", "triageNewIssues"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }

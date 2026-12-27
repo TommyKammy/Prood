@@ -357,8 +357,9 @@ export function registerAttachmentRoutes(
           return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
         }
         expectedVersion = parsed;
-      } else if (c.req.header("content-type")) {
-        const body = await parseOptionalJsonBody(c);
+      }
+      if (c.req.header("content-type")) {
+        const body = await parseOptionalJsonBody(c, ["expectedVersion"]);
         if (!body) {
           return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
         }
@@ -368,6 +369,9 @@ export function registerAttachmentRoutes(
             !Number.isSafeInteger(body.expectedVersion) ||
             body.expectedVersion < 1
           ) {
+            return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+          }
+          if (expectedVersion !== undefined && expectedVersion !== body.expectedVersion) {
             return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
           }
           expectedVersion = body.expectedVersion;
@@ -398,7 +402,7 @@ export function registerAttachmentRoutes(
 
       let expectedVersion: number | undefined;
       if (c.req.header("content-type")) {
-        const body = await parseOptionalJsonBody(c);
+        const body = await parseOptionalJsonBody(c, ["expectedVersion"]);
         if (!body) {
           return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
         }

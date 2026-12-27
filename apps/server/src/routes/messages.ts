@@ -87,7 +87,7 @@ export function registerMessageRoutes(
       if (!actorResult.ok) return actorResult.response;
       const body = await parseOptionalJsonBody<
         Partial<CreateProjectMessageRequest> & Record<string, unknown>
-      >(c);
+      >(c, ["title", "body"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -126,7 +126,7 @@ export function registerMessageRoutes(
       if (!actorResult.ok) return actorResult.response;
       const body = await parseOptionalJsonBody<
         Partial<UpdateProjectMessageRequest> & Record<string, unknown>
-      >(c);
+      >(c, ["expectedVersion", "title", "body"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -148,7 +148,7 @@ export function registerMessageRoutes(
       if (!actorResult.ok) return actorResult.response;
       const body = await parseOptionalJsonBody<
         Partial<PinProjectMessageRequest> & Record<string, unknown>
-      >(c);
+      >(c, ["expectedVersion", "pinned"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -168,7 +168,7 @@ export function registerMessageRoutes(
     async (c) => {
       const actorResult = await resolveActorOrRespond(c, c.get("session"));
       if (!actorResult.ok) return actorResult.response;
-      const body = await parseOptionalJsonBody<Record<string, unknown>>(c);
+      const body = await parseOptionalJsonBody<Record<string, unknown>>(c, ["expectedVersion"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -194,7 +194,7 @@ export function registerMessageRoutes(
       if (!actorResult.ok) return actorResult.response;
       const body = await parseOptionalJsonBody<
         ConvertProjectMessageToTaskRequest & Record<string, unknown>
-      >(c);
+      >(c, ["replyId", "title", "sectionId", "assigneeId", "dueOn", "idempotencyKey"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -222,7 +222,7 @@ export function registerMessageRoutes(
       if (!actorResult.ok) return actorResult.response;
       const body = await parseOptionalJsonBody<
         Partial<CreateProjectMessageReplyRequest> & Record<string, unknown>
-      >(c);
+      >(c, ["body"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -244,7 +244,7 @@ export function registerMessageRoutes(
       if (!actorResult.ok) return actorResult.response;
       const body = await parseOptionalJsonBody<
         Partial<UpdateProjectMessageReplyRequest> & Record<string, unknown>
-      >(c);
+      >(c, ["expectedVersion", "body"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -265,7 +265,7 @@ export function registerMessageRoutes(
     async (c) => {
       const actorResult = await resolveActorOrRespond(c, c.get("session"));
       if (!actorResult.ok) return actorResult.response;
-      const body = await parseOptionalJsonBody<Record<string, unknown>>(c);
+      const body = await parseOptionalJsonBody<Record<string, unknown>>(c, ["expectedVersion"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -291,7 +291,7 @@ export function registerMessageRoutes(
     async (c) => {
       const actorResult = await resolveActorOrRespond(c, c.get("session"));
       if (!actorResult.ok) return actorResult.response;
-      const body = await parseOptionalJsonBody<Record<string, unknown>>(c);
+      const body = await parseOptionalJsonBody<Record<string, unknown>>(c, ["emoji"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -330,7 +330,7 @@ export function registerMessageRoutes(
     async (c) => {
       const actorResult = await resolveActorOrRespond(c, c.get("session"));
       if (!actorResult.ok) return actorResult.response;
-      const body = await parseOptionalJsonBody<Record<string, unknown>>(c);
+      const body = await parseOptionalJsonBody<Record<string, unknown>>(c, ["emoji"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }

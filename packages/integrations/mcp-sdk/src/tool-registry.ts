@@ -802,7 +802,9 @@ export function createProodMcpToolRegistry(
     });
     tools.push({
       meta,
-      parameters: def.parameters,
+      parameters: !def.annotations.readOnlyHint && def.parameters instanceof z.ZodObject
+        ? def.parameters.strict() as z.ZodType<TArgs>
+        : def.parameters,
       execute: async (args, sessionAuth) => {
         if (meta.riskLevel === "destructive" && deps.auditBackpressure) {
           const blocked =
@@ -1183,9 +1185,7 @@ export function createProodMcpToolRegistry(
           ...(args.projectStatus !== undefined
             ? { projectStatus: args.projectStatus }
             : {}),
-          ...(args.expectedVersion !== undefined
-            ? { expectedVersion: args.expectedVersion }
-            : {}),
+          expectedVersion: args.expectedVersion,
         },
       );
       return unwrapWorkResult(result);
@@ -1985,9 +1985,7 @@ export function createProodMcpToolRegistry(
                 >,
             }
           : {}),
-        ...(args.expectedVersion !== undefined
-          ? { expectedVersion: args.expectedVersion }
-          : {}),
+        expectedVersion: args.expectedVersion,
       });
       return unwrapWorkResult(result);
     },
@@ -2408,9 +2406,7 @@ export function createProodMcpToolRegistry(
         {
           decision: args.decision,
           ...(args.note !== undefined ? { note: args.note } : {}),
-          ...(args.expectedVersion !== undefined
-            ? { expectedVersion: args.expectedVersion }
-            : {}),
+          expectedVersion: args.expectedVersion,
         },
         {
           ...(args.workspaceId !== undefined
@@ -2451,9 +2447,7 @@ export function createProodMcpToolRegistry(
         taskRef,
         {
           completedAt: deps.clock.now().toISOString(),
-          ...(args.expectedVersion !== undefined
-            ? { expectedVersion: args.expectedVersion }
-            : {}),
+          expectedVersion: args.expectedVersion,
         },
         {
           ...(args.workspaceId !== undefined
@@ -2509,9 +2503,7 @@ export function createProodMcpToolRegistry(
           ...(args.sectionId !== undefined
             ? { sectionId: args.sectionId as SectionId | null }
             : {}),
-          ...(args.expectedVersion !== undefined
-            ? { expectedVersion: args.expectedVersion }
-            : {}),
+          expectedVersion: args.expectedVersion,
         },
         {
           ...(args.workspaceId !== undefined

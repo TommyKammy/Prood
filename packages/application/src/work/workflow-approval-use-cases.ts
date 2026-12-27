@@ -693,6 +693,11 @@ export function createWorkflowApprovalUseCases(
       const value = ids[key];
       if (typeof value === "string" && isValidEntityId(prefixes[key], value)) payload[key] = value;
     }
+    const taskIds = Array.isArray(ids.taskIds)
+      ? ids.taskIds.filter((id): id is string => typeof id === "string" && isValidEntityId("tsk", id))
+      : [];
+    const primaryKey = Object.keys(payload)[0];
+    const targetId = Object.values(payload)[0] ?? taskIds[0] ?? null;
     // Principals supplied by a workflow can be external to the local user table.
     const user = await repos.users.findById(userId);
     const workspace = await repos.workspaces.findById(workspaceId);
@@ -700,8 +705,9 @@ export function createWorkflowApprovalUseCases(
     await workRuntime.appendOutbox(repos, {
       workspaceId: workspace?.id ?? null, projectId: null, eventType: action + ".denied", action,
       outcome: "denied", actor: { userId: user?.id ?? null, actorType: "user", channel: "api" },
-      targetType: Object.keys(payload)[0] ?? "workflow",
-      targetId: Object.values(payload)[0] ?? null, reasonCode: reason.toUpperCase(), payload,
+      targetType: primaryKey?.replace(/Id$/, "") ?? (taskIds.length ? "task" : "workflow"),
+      targetId, reasonCode: reason.toUpperCase(),
+      payload: { ...payload, ...(taskIds.length ? { taskIds } : {}) },
     });
   }
 
@@ -5985,12 +5991,13 @@ export function createWorkflowApprovalUseCases(
         commandId = `withdraw:${operationId}`;
       }
 
-      const precheck = await runRead(async (repos) => {
+      const precheck = await deps.uow.run(async (repos) => {
         const membership = await repos.memberships.findByWorkspaceAndUser(
           workspaceId,
           actorUserId,
         );
         if (!membership) {
+          await auditDenial(repos, workspaceId, actorUserId, "dueChange.withdraw", "forbidden", { operationId });
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         const op = await repos.approvalOperations.findByWorkspaceAndId(
@@ -6001,6 +6008,7 @@ export function createWorkflowApprovalUseCases(
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         if (op.requesterUserId !== actorUserId) {
+          await auditDenial(repos, workspaceId, actorUserId, "dueChange.withdraw", "forbidden", { operationId });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const approvals = await repos.workflowApprovals.listByOperation(
@@ -6273,7 +6281,9 @@ export function createWorkflowApprovalUseCases(
               workspaceId,
               actorUserId,
             );
+            const deniedTargets = { taskIds: input.changes.map(item => item.taskRef.trim()) };
             if (!membership) {
+              await auditDenial(repos, workspaceId, actorUserId, "changeSet.request", "forbidden", deniedTargets);
               return {
                 result: fail(404, "NOT_FOUND", "error.notFound"),
                 mutated: false,
@@ -6342,6 +6352,9 @@ export function createWorkflowApprovalUseCases(
                 };
               }
               const task = await repos.tasks.findById(taskId);
+              if (task && task.workspaceId !== workspaceId) {
+                await auditDenial(repos, workspaceId, actorUserId, "changeSet.request", "forbidden", deniedTargets);
+              }
               if (
                 !task ||
                 task.workspaceId !== workspaceId ||
@@ -6386,7 +6399,7 @@ export function createWorkflowApprovalUseCases(
                 },
               );
               if (!dueReadAuthz.allowed) {
-                await auditDenial(repos, workspaceId, actorUserId, "changeSet.request", "forbidden", { taskId: task.id });
+                await auditDenial(repos, workspaceId, actorUserId, "changeSet.request", "forbidden", { ...deniedTargets, taskId: task.id });
                 return {
                   result: fail(404, "NOT_FOUND", "error.notFound"),
                   mutated: false,
@@ -6406,7 +6419,7 @@ export function createWorkflowApprovalUseCases(
                 },
               );
               if (!dueWriteAuthz.allowed) {
-                await auditDenial(repos, workspaceId, actorUserId, "changeSet.request", "forbidden", { taskId: task.id });
+                await auditDenial(repos, workspaceId, actorUserId, "changeSet.request", "forbidden", { ...deniedTargets, taskId: task.id });
                 return {
                   result: fail(403, "FORBIDDEN", "error.forbidden"),
                   mutated: false,

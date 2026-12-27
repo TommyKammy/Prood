@@ -41,7 +41,7 @@ export function registerProfileRoutes(
   app.patch("/api/v1/me/profile", requireSessionWithCore, async (c) => {
     const body = await parseJsonBody<
       UpdateUserProfileRequest & Record<string, unknown>
-    >(c);
+    >(c, ["displayName", "title", "department", "bio", "timezone", "avatarColor"]);
     if (!body) {
       return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
     }
@@ -61,7 +61,10 @@ export function registerProfileRoutes(
   app.put("/api/v1/me/out-of-office", requireSessionWithCore, async (c) => {
     const body = await parseJsonBody<
       UpdateUserOutOfOfficeRequest & Record<string, unknown>
-    >(c);
+    >(c, [
+        "enabled", "startsAt", "endsAt", "message", "workspaceId",
+        "delegateApprovalsToUserId", "revokeExistingOooDelegation",
+      ]);
     if (!body) {
       return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
     }

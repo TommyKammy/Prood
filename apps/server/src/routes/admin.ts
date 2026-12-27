@@ -96,7 +96,7 @@ export function registerAdminRoutes(
     }
     const body = await parseJsonBody<
       BootstrapAdminRequest & Record<string, unknown>
-    >(c);
+    >(c, ["token", "email", "displayName", "password"]);
     if (!body) {
       return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
     }
@@ -111,7 +111,7 @@ export function registerAdminRoutes(
     }
     const body = await parseJsonBody<
       AcceptInvitationRequest & Record<string, unknown>
-    >(c);
+    >(c, ["token", "displayName", "password"]);
     if (!body) {
       return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
     }
@@ -162,7 +162,7 @@ export function registerAdminRoutes(
     }
     const body = await parseJsonBody<
       CompletePasswordResetRequest & Record<string, unknown>
-    >(c);
+    >(c, ["token", "newPassword"]);
     if (!body) {
       return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
     }
@@ -199,7 +199,7 @@ export function registerAdminRoutes(
       }
       const body = await parseJsonBody<
         UpdateInstanceSignupPolicyRequest & Record<string, unknown>
-      >(c);
+      >(c, ["signupMode", "allowedDomains"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -242,7 +242,7 @@ export function registerAdminRoutes(
       }
       const body = await parseJsonBody<
         CreateWorkspaceRequest & Record<string, unknown>
-      >(c);
+      >(c, ["name", "slug", "defaultLocale", "timezone"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -296,7 +296,7 @@ export function registerAdminRoutes(
       }
       const body = await parseJsonBody<
         AddWorkspaceMemberRequest & Record<string, unknown>
-      >(c);
+      >(c, ["userId", "email", "role"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -331,7 +331,7 @@ export function registerAdminRoutes(
       }
       const body = await parseJsonBody<
         UpdateWorkspaceMemberRoleRequest & Record<string, unknown>
-      >(c);
+      >(c, ["role"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -465,7 +465,7 @@ export function registerAdminRoutes(
       }
       const body = await parseOptionalJsonBody<
         IssuePasswordResetTokenRequest & Record<string, unknown>
-      >(c);
+      >(c, ["ttlMinutes"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -521,7 +521,7 @@ export function registerAdminRoutes(
       }
       const body = await parseJsonBody<
         CreateWorkspaceInvitationRequest & Record<string, unknown>
-      >(c);
+      >(c, ["email", "role", "ttlHours"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -605,7 +605,7 @@ export function registerAdminRoutes(
       }
       const body = await parseJsonBody<
         UpsertProjectMemberRequest & Record<string, unknown>
-      >(c);
+      >(c, ["userId", "role"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -640,7 +640,7 @@ export function registerAdminRoutes(
       }
       const body = await parseJsonBody<
         UpdateProjectMemberRoleRequest & Record<string, unknown>
-      >(c);
+      >(c, ["role"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -701,7 +701,7 @@ export function registerAdminRoutes(
       }
       const body = await parseJsonBody<
         UpdateProjectLeadRequest & Record<string, unknown>
-      >(c);
+      >(c, ["leadId", "expectedRevision"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -732,7 +732,7 @@ export function registerAdminRoutes(
       }
       const body = await parseJsonBody<
         CreateProjectStatusRequest & Record<string, unknown>
-      >(c);
+      >(c, ["expectedFieldId", "color", "name", "category", "position"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }

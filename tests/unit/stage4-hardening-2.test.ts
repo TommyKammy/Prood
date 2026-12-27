@@ -192,16 +192,16 @@ describe("Stage 4 Hardening Part 2 — Unit Verification", () => {
         makeJsonContext(
           JSON.stringify({ hello: "world" }),
           "application/json; charset=utf-8",
-        ),
+        ), ["hello"],
       );
       expect(ok).toEqual({ hello: "world" });
 
       const hugePayload = JSON.stringify({
         blob: "x".repeat(DEFAULT_JSON_BODY_MAX_BYTES + 1024),
       });
-      expect(await parseJsonBody(makeJsonContext(hugePayload))).toBeNull();
+      expect(await parseJsonBody(makeJsonContext(hugePayload), ["blob"])).toBeNull();
       expect(
-        await parseOptionalJsonBody(makeJsonContext(hugePayload)),
+        await parseOptionalJsonBody(makeJsonContext(hugePayload), ["blob"]),
       ).toBeNull();
     });
   });

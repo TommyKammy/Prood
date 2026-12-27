@@ -1,3 +1,4 @@
+import { checkInputFields, UnknownInputFields } from "../middleware.js";
 import type { Hono, MiddlewareHandler } from "hono";
 import type { AiUseCases } from "@prood/application";
 import type {
@@ -26,6 +27,7 @@ export interface AiRouteDeps {
 
 async function readBoundedJsonBody<T extends Record<string, unknown>>(
   c: AppContext,
+  fields: readonly string[],
 ): Promise<
   | { ok: true; body: T }
   | { ok: false; response: Response }
@@ -94,8 +96,10 @@ async function readBoundedJsonBody<T extends Record<string, unknown>>(
         response: c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400),
       };
     }
+    checkInputFields(Object.keys(parsed), fields);
     return { ok: true, body: parsed as T };
-  } catch {
+  } catch (error) {
+    if (error instanceof UnknownInputFields) throw error;
     return {
       ok: false,
       response: c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400),
@@ -167,7 +171,10 @@ export function registerAiRoutes(app: Hono<AppEnv>, deps: AiRouteDeps): void {
       }
       const bodyResult = await readBoundedJsonBody<
         UpdateWorkspaceAiSettingsRequest & Record<string, unknown>
-      >(c);
+      >(c, [
+        "enabled", "providerKind", "baseUrl", "apiKey", "clearApiKey",
+        "models", "monthlyBudgetMicros", "monthlyTokenLimit", "timeoutMs", "expectedUpdatedAt",
+      ]);
       if (!bodyResult.ok) return bodyResult.response;
       const actor = await resolveActorOrRespond(c, c.get("session"));
       if (!actor.ok) return actor.response;
@@ -193,7 +200,7 @@ export function registerAiRoutes(app: Hono<AppEnv>, deps: AiRouteDeps): void {
       }
       const bodyResult = await readBoundedJsonBody<
         AiTaskSummaryRequest & Record<string, unknown>
-      >(c);
+      >(c, ["taskId", "saveAsNewNote", "instructions"]);
       if (!bodyResult.ok) return bodyResult.response;
       const actor = await resolveActorOrRespond(c, c.get("session"));
       if (!actor.ok) return actor.response;
@@ -219,7 +226,7 @@ export function registerAiRoutes(app: Hono<AppEnv>, deps: AiRouteDeps): void {
       }
       const bodyResult = await readBoundedJsonBody<
         AiNoteDraftRequest & Record<string, unknown>
-      >(c);
+      >(c, ["projectId", "title", "prompt", "sourceTaskIds", "sourceNoteIds", "saveAsNewNote"]);
       if (!bodyResult.ok) return bodyResult.response;
       const actor = await resolveActorOrRespond(c, c.get("session"));
       if (!actor.ok) return actor.response;
@@ -245,7 +252,7 @@ export function registerAiRoutes(app: Hono<AppEnv>, deps: AiRouteDeps): void {
       }
       const bodyResult = await readBoundedJsonBody<
         AiSearchAssistRequest & Record<string, unknown>
-      >(c);
+      >(c, ["query", "projectId"]);
       if (!bodyResult.ok) return bodyResult.response;
       const actor = await resolveActorOrRespond(c, c.get("session"));
       if (!actor.ok) return actor.response;
@@ -271,7 +278,7 @@ export function registerAiRoutes(app: Hono<AppEnv>, deps: AiRouteDeps): void {
       }
       const bodyResult = await readBoundedJsonBody<
         AiAutomationRuleDraftRequest & Record<string, unknown>
-      >(c);
+      >(c, ["projectId", "prompt"]);
       if (!bodyResult.ok) return bodyResult.response;
       const actor = await resolveActorOrRespond(c, c.get("session"));
       if (!actor.ok) return actor.response;

@@ -417,7 +417,7 @@ describe(`Stage 5B Hardening-5Bb Contracts (${driver})`, () => {
       admin.jar,
       "POST",
       `/api/v1/tasks/${taskRes.data.task.id}/copy`,
-      { targetProjectId: prj.id, title: "Copied Task" },
+      { projectId: prj.id, title: "Copied Task" },
     );
     expect(copyRes.status).toBe(201);
     expect(copyRes.data.task.customFields).toEqual({ [selField.id]: goldOpt.id });

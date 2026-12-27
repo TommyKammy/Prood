@@ -2429,9 +2429,9 @@ export function createCollaborationUseCases(
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       if (
-        (typeof input.expectedVersion !== "number" ||
-          !Number.isSafeInteger(input.expectedVersion) ||
-          input.expectedVersion < 1)
+        typeof input.expectedVersion !== "number" ||
+        !Number.isSafeInteger(input.expectedVersion) ||
+        input.expectedVersion < 1
       ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
@@ -2530,9 +2530,7 @@ export function createCollaborationUseCases(
           decision: input.decision,
           decisionNote: note,
           decidedBy: actor.userId,
-          ...(input.expectedVersion !== undefined
-            ? { expectedVersion: input.expectedVersion }
-            : {}),
+          expectedVersion: input.expectedVersion,
           decidedAt: deps.clock.now().toISOString(),
         });
         if (!decided.ok) {

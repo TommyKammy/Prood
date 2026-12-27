@@ -60,7 +60,7 @@ export function registerScheduleRoutes(
       if (!isValidEntityId("prj", projectId)) {
         return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
       }
-      const body = await parseJsonBody(c);
+      const body = await parseJsonBody(c, ["config", "cronExpr", "enabled", "kind", "misfirePolicy", "name"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -88,7 +88,7 @@ export function registerScheduleRoutes(
       if (!isValidEntityId("prj", projectId) || !isValidEntityId("sch", jobId)) {
         return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
       }
-      const body = await parseJsonBody(c);
+      const body = await parseJsonBody(c, ["config", "cronExpr", "enabled", "expectedVersion", "misfirePolicy", "name"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }

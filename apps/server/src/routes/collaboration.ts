@@ -116,7 +116,7 @@ export function registerCollaborationRoutes(
       }
       const body = await parseJsonBody<
         CreateTaskCommentRequest & Record<string, unknown>
-      >(c);
+      >(c, ["body", "idempotencyKey"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -158,7 +158,7 @@ export function registerCollaborationRoutes(
       }
       const body = await parseJsonBody<
         UpdateTaskCommentRequest & Record<string, unknown>
-      >(c);
+      >(c, ["body", "expectedVersion"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -187,7 +187,7 @@ export function registerCollaborationRoutes(
       if (!parsedWs.ok) {
         return parsedWs.response;
       }
-      const body = await parseOptionalJsonBody<{ expectedVersion?: number }>(c);
+      const body = await parseOptionalJsonBody<{ expectedVersion?: number }>(c, ["expectedVersion"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -245,7 +245,7 @@ export function registerCollaborationRoutes(
       }
       const body = await parseJsonBody<
         SetMyTaskFollowRequest & Record<string, unknown>
-      >(c);
+      >(c, ["following"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -275,7 +275,7 @@ export function registerCollaborationRoutes(
       }
       const body = await parseJsonBody<
         AddTaskFollowerRequest & Record<string, unknown>
-      >(c);
+      >(c, ["userId"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -355,7 +355,7 @@ export function registerCollaborationRoutes(
       }
       const body = await parseJsonBody<
         ToggleReactionRequest & Record<string, unknown>
-      >(c);
+      >(c, ["emoji"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -411,7 +411,7 @@ export function registerCollaborationRoutes(
       }
       const body = await parseJsonBody<
         ToggleReactionRequest & Record<string, unknown>
-      >(c);
+      >(c, ["emoji"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -493,7 +493,7 @@ export function registerCollaborationRoutes(
       }
       const body = await parseOptionalJsonBody<
         RequestTaskApprovalRequest & Record<string, unknown>
-      >(c);
+      >(c, ["approverUserId", "note", "idempotencyKey"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -535,7 +535,7 @@ export function registerCollaborationRoutes(
       }
       const body = await parseJsonBody<
         DecideTaskApprovalRequest & Record<string, unknown>
-      >(c);
+      >(c, ["decision", "note", "expectedVersion"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -564,7 +564,7 @@ export function registerCollaborationRoutes(
       if (!parsedWs.ok) {
         return parsedWs.response;
       }
-      const body = await parseOptionalJsonBody<{ expectedVersion?: number }>(c);
+      const body = await parseOptionalJsonBody<{ expectedVersion?: number }>(c, ["expectedVersion"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -677,7 +677,7 @@ export function registerCollaborationRoutes(
     const resolved = await resolveActorOrRespond(c, c.get("session"));
     if (!resolved.ok) return resolved.response;
     const update = c.req.method === "PUT";
-    const body = update ? await parseJsonBody<TaskBookmarkChange & Record<string, unknown>>(c) : undefined;
+    const body = update ? await parseJsonBody<TaskBookmarkChange & Record<string, unknown>>(c, ["accessVersion", "operationId", "expectedRevision", "target"]) : undefined;
     if (update && !body) return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
     return sendWorkResult(c, await workUseCases!.taskTimelineBookmark(
       resolved.actor, c.req.param("taskRef") ?? "", parsed.workspaceId, body ?? undefined,
@@ -711,7 +711,7 @@ export function registerCollaborationRoutes(
       }
       const body = await parseJsonBody<
         SubmitTaskTimelineCommentRequest & Record<string, unknown>
-      >(c);
+      >(c, ["submissionId", "audience", "body"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -809,7 +809,7 @@ export function registerCollaborationRoutes(
     async (c) => {
       const resolved = await resolveWorkspaceActor(c);
       if (!resolved.ok) return resolved.response;
-      const input = await parseJsonBody<SetPersonalTaskPriorityRequest & Record<string, unknown>>(c);
+      const input = await parseJsonBody<SetPersonalTaskPriorityRequest & Record<string, unknown>>(c, ["priority", "expectedPriority"]);
       if (!input) return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       return sendWorkResult(c, await workUseCases!.setPersonalTaskPriority(
         resolved.actor, resolved.workspaceId, c.req.param("taskId"), input,
@@ -874,25 +874,11 @@ export function registerCollaborationRoutes(
         return resolved.response;
       }
       let category: InboxCategoryFilter | undefined;
-      const rawText = await c.req.text();
-      if (rawText.trim().length > 0) {
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(rawText);
-        } catch {
-          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
-        }
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
-        }
-        const rawCategory = (parsed as Record<string, unknown>).category;
-        if (rawCategory !== undefined) {
-          if (!isValidInboxCategoryFilter(rawCategory)) {
-            return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
-          }
-          category = rawCategory;
-        }
+      const body = await parseOptionalJsonBody(c, ["category"]);
+      if (!body || (body.category !== undefined && !isValidInboxCategoryFilter(body.category))) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
+      category = body.category;
       const result = await workUseCases!.markAllInboxRead(
         resolved.actor,
         resolved.workspaceId,
@@ -1054,7 +1040,7 @@ export function registerCollaborationRoutes(
       }
       const body = await parseJsonBody<
         CreateDueChangeRequestBody & Record<string, unknown>
-      >(c);
+      >(c, ["requestedDueOn", "reason", "idempotencyKey"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -1102,7 +1088,7 @@ export function registerCollaborationRoutes(
       }
       const body = await parseOptionalJsonBody<
         WithdrawDueChangeRequestBody & Record<string, unknown>
-      >(c);
+      >(c, ["idempotencyKey"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -1182,7 +1168,7 @@ export function registerCollaborationRoutes(
       }
       const body = await parseJsonBody<
         AnswerApprovalRequestBody & Record<string, unknown>
-      >(c);
+      >(c, ["answer", "onBehalfOfUserId", "requestKey"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -1227,7 +1213,7 @@ export function registerCollaborationRoutes(
       }
       const body = await parseJsonBody<
         ReassignApprovalRequestBody & Record<string, unknown>
-      >(c, 16_384);
+      >(c, ["fromUserId", "toUserId", "reason", "requestKey"], 16_384);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -1299,7 +1285,7 @@ export function registerCollaborationRoutes(
       }
       const body = await parseJsonBody<
         CreateApprovalDelegationBody & Record<string, unknown>
-      >(c, 16_384);
+      >(c, ["toUserId", "startsAt", "endsAt", "requestKey"], 16_384);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }

@@ -52,6 +52,7 @@ import {
 } from "@prood/domain";
 import {
   applyAuditBackpressureHeaders,
+  UnknownInputFields,
   createActorResolver,
   createMutatingApiGuardMiddleware,
   createRouteRateLimiter,
@@ -255,6 +256,11 @@ export function createApp(deps: AppDeps): Hono {
   });
 
   app.onError((err, c) => {
+    if (err instanceof UnknownInputFields) {
+      return c.json(errorBody("VALIDATION_ERROR", "error.validation", {
+        details: { fields: err.fields },
+      }), 400);
+    }
     if (isAuditBackpressureError(err)) {
       applyAuditBackpressureHeaders(c, err.details);
       return c.json(

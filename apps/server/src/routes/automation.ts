@@ -45,7 +45,7 @@ export function registerAutomationRoutes(
       if (!actor.ok) return actor.response;
       const project = c.req.param("projectId");
       const rule = c.req.param("rule");
-      const body = await parseJsonBody<Record<string, unknown>>(c);
+      const body = await parseJsonBody<Record<string, unknown>>(c, ["op", "task", "allRules", "run", "definition", "revision", "requireHttpGrants", "review", "delegate", "compareActive"]);
       if (!isValidEntityId("prj", project) || !body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }

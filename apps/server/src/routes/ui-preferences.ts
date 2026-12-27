@@ -52,7 +52,7 @@ export function registerUiPreferencesRoutes(
     async (c) => {
       const body = await parseJsonBody<
         UpdateUserUiPreferencesRequest & Record<string, unknown>
-      >(c);
+      >(c, ["theme", "sidebarWidth", "sidebarCollapsed", "locale"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -71,7 +71,7 @@ export function registerUiPreferencesRoutes(
   app.on(["GET", "PUT"], "/api/v1/workspaces/:workspaceId/me/personal-lists", requireSessionWithCore, async c => {
     const result = await resolveActorOrRespond(c, c.get("session"));
     if (!result.ok) return result.response;
-    const change = c.req.method === "PUT" ? { body: await parseJsonBody(c) } : undefined;
+    const change = c.req.method === "PUT" ? { body: await parseJsonBody(c, ["items", "kind", "revision", "userId"]) } : undefined;
     return sendWorkResult(c, await workUseCases!.personalLists(result.actor, c.req.param("workspaceId"), change));
   });
 
@@ -117,7 +117,7 @@ export function registerUiPreferencesRoutes(
       }
       const body = await parseJsonBody<
         CreateProjectViewTabRequest & Record<string, unknown>
-      >(c);
+      >(c, ["name", "viewKind", "filters", "icon", "layout", "isDefault", "idempotencyKey"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -149,7 +149,7 @@ export function registerUiPreferencesRoutes(
   app.put("/api/v1/projects/:projectId/views/settings", requireSessionWithCore, async c => {
     const parsed = parseProjectId(c);
     if (!parsed.ok) return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
-    const body = await parseJsonBody<SaveProjectTabsRequest & Record<string, unknown>>(c);
+    const body = await parseJsonBody<SaveProjectTabsRequest & Record<string, unknown>>(c, ["expectedRevision", "scope", "layout"]);
     if (!body) return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
     const auth = await resolveActorOrRespond(c, c.get("session"));
     if (!auth.ok) return auth.response;
@@ -166,7 +166,7 @@ export function registerUiPreferencesRoutes(
       }
       const body = await parseJsonBody<
         ReorderProjectViewTabsRequest & Record<string, unknown>
-      >(c);
+      >(c, ["tabIds"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -193,7 +193,7 @@ export function registerUiPreferencesRoutes(
       }
       const body = await parseJsonBody<
         UpdateProjectViewTabRequest & Record<string, unknown>
-      >(c);
+      >(c, ["name", "viewKind", "filters", "icon", "layout", "isDefault", "expectedVersion"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -219,7 +219,7 @@ export function registerUiPreferencesRoutes(
       if (!parsed.ok) {
         return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
       }
-      const body = await parseOptionalJsonBody<{ expectedVersion?: number }>(c);
+      const body = await parseOptionalJsonBody<{ expectedVersion?: number }>(c, ["expectedVersion"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
