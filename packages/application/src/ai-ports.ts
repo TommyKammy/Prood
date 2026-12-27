@@ -2,6 +2,7 @@ import type {
   AiProviderKind,
   AuditActorContext,
   NoteId,
+  TaskPublicId,
   ProjectId,
   WorkspaceId,
 } from "@prood/domain";
@@ -51,6 +52,11 @@ export interface AiCreatedNoteSummary {
   readonly projectId: ProjectId | null;
 }
 
+export interface AiSourceIds {
+  readonly taskIds: readonly TaskPublicId[];
+  readonly noteIds: readonly NoteId[];
+}
+
 export interface AiNoteCreatorPort {
   createPlainTextNote(input: {
     readonly actor: AuditActorContext;
@@ -58,6 +64,7 @@ export interface AiNoteCreatorPort {
     readonly projectId: ProjectId | null;
     readonly title: string;
     readonly paragraphs: readonly string[];
+    readonly sources: AiSourceIds;
   }): Promise<
     | { readonly ok: true; readonly note: AiCreatedNoteSummary }
     | {

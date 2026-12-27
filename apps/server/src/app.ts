@@ -463,6 +463,8 @@ export function createApp(deps: AppDeps): Hono {
                 projectId: input.projectId,
                 docJson,
               },
+              null,
+              input.sources,
             );
             if (!created.ok) {
               return {

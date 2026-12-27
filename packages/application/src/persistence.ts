@@ -1640,7 +1640,9 @@ export interface TaskRepository {
   restoreByIds(ids: readonly TaskPublicId[], restoredAt: string,
     remapped?: ReadonlyMap<TaskPublicId, StatusId | null>): Promise<number>;
   /** Delete only the trashed roots; cascadeIds are for cleanup, never additional delete targets. */
-  purgeByIds(ids: readonly TaskPublicId[], cascadeIds: readonly TaskPublicId[]): Promise<number>;
+  purgeByIds(
+    ids: readonly TaskPublicId[], cascadeIds: readonly TaskPublicId[], effectiveProjectId: ProjectId,
+  ): Promise<number>;
   deleteById(id: TaskPublicId): Promise<boolean>;
 }
 
@@ -2089,7 +2091,7 @@ export interface CreateNoteRevisionInput {
 
 export interface NoteRepository {
   create(input: CreateNoteRecordInput): Promise<NoteRecord>;
-  findById(id: NoteId): Promise<NoteRecord | null>;
+  findById(id: NoteId, lock?: boolean): Promise<NoteRecord | null>;
   findByIds(ids: readonly NoteId[]): Promise<NoteRecord[]>;
   listVisible(input: {
     workspaceId: WorkspaceId;
