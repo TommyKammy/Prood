@@ -1,5 +1,7 @@
 import { sql } from "kysely";
-import type { WorkspaceId, TaskPublicId, NoteId } from "@prood/domain";
+import { MAX_TASK_PROJECT_HOPS, movedSubtaskStatusResolver } from "@prood/application";
+import { setStatusValues, statusExpression } from "./repositories/status-values.js";
+import type { WorkspaceId, ProjectId, TaskPublicId, NoteId } from "@prood/domain";
 import type { KyselyBackedDatabaseClient as Client } from "./migrations.js";
 import { createKyselyRepositories } from "./repositories.js";
 import type { DbExecutor } from "./repositories/shared.js";
@@ -224,46 +226,81 @@ async function reapplyDeletion(db: DbExecutor, driver: Client["driver"], state: 
   const repos = createKyselyRepositories(db, rethrow, undefined, driver);
   const tasks = new Map(state.tasks.map((t) => [t.id, t]));
   const groups = new Map<string, TaskPublicId[]>();
-  for (const t of await db
+  const archived = await db
     .selectFrom("tasks")
     .select(["id", "workspace_id", "deleted_at", "parent_task_id", "project_id"])
-    .execute()) {
+    .execute();
+  const before = new Map(archived.map((t) => [t.id, t]));
+  const projects = new Map(
+    (await db.selectFrom("projects").select(["id", "workspace_id"]).execute()).map((p) => [
+      p.id,
+      p.workspace_id,
+    ]),
+  );
+  const survivingProjects = new Set(state.visibility.map((p) => p.id));
+
+  // Inherited children change authorization with their ancestor even when
+  // neither of their own edges changes. Resolve both graphs before mutation.
+  function effectiveProject(id: string, graph: ReadonlyMap<string, RecoveryState["tasks"][number]>) {
+    for (let hop = 0; hop < MAX_TASK_PROJECT_HOPS; hop++) {
+      const row = graph.get(id);
+      if (!row || row.project_id !== null) return row?.project_id;
+      if (!row.parent_task_id) return;
+      id = row.parent_task_id;
+    }
+  }
+
+  for (const t of archived) {
     const current = tasks.get(t.id);
-    // Restore surviving edges before prepareContentPurge checks that every
-    // descendant of a removed parent is included in the purge set.
-    if (current && current.parent_task_id !== t.parent_task_id) {
-      if (current.parent_task_id !== null) {
-        const parent = await db
+    const target = current && effectiveProject(t.id, tasks);
+    const original = effectiveProject(t.id, before);
+    const moved = current && target !== original;
+    if (
+      current &&
+      (moved || current.parent_task_id !== t.parent_task_id || current.project_id !== t.project_id)
+    ) {
+      const parent = current.parent_task_id;
+      if (
+        parent !== null &&
+        (parent === t.id || !tasks.has(parent) || before.get(parent)?.workspace_id !== t.workspace_id)
+      )
+        throw new Error("Reparented task requires its surviving parent in the backup workspace");
+      if (!target || projects.get(target) !== t.workspace_id || !survivingProjects.has(target))
+        throw new Error("Moved task requires its destination project in the backup workspace");
+
+      const id = t.id as TaskPublicId;
+      const prior =
+        moved &&
+        (await db
           .selectFrom("tasks")
-          .select("id")
-          .where("id", "=", current.parent_task_id)
-          .where("workspace_id", "=", t.workspace_id)
-          .executeTakeFirst();
-        if (!parent || parent.id === t.id || !tasks.has(parent.id))
-          throw new Error("Reparented task requires its surviving parent in the backup workspace");
-      }
-      // Subtasks may inherit their project, but a detached root must have one.
-      if (current.project_id !== null || current.parent_task_id === null) {
-        const project =
-          current.project_id &&
-          (await db
-            .selectFrom("projects")
-            .select("id")
-            .where("id", "=", current.project_id)
-            .where("workspace_id", "=", t.workspace_id)
-            .executeTakeFirst());
-        if (!project) throw new Error("Moved task requires its destination project in the backup workspace");
-      }
+          .select(statusExpression().as("status"))
+          .where("id", "=", id)
+          .executeTakeFirstOrThrow());
       await db
         .updateTable("tasks")
         .set({
-          parent_task_id: current.parent_task_id,
+          parent_task_id: parent,
           project_id: current.project_id,
+          ...(moved ? { section_id: null, cycle_id: null } : {}),
           updated_at: now,
           version: sql<number>`version + 1`,
         })
         .where("id", "=", t.id)
         .execute();
+      if (moved) {
+        // Mirror the project-scoped cleanup in moveTask. A source placement
+        // or a scheduled recurrence must not publish the task back there.
+        const project = target as ProjectId;
+        if (prior && prior.status) {
+          const source = original ? await repos.statuses.listByProject(original as ProjectId) : [];
+          const resolve = movedSubtaskStatusResolver(await repos.statuses.listByProject(project));
+          await setStatusValues(ctx, [id], resolve(source.find((s) => s.id === prior.status)), now);
+        }
+        await repos.customFields.deleteAllValuesForTask(id);
+        await db.deleteFrom("task_project_placements").where("task_id", "=", id).execute();
+        await repos.taskRecurrences.updateProjectForTaskIds?.([id], project, now);
+        await repos.devFlow.updateTaskGithubLinksProject?.([id], project, now);
+      }
     }
     if (!current) {
       const group = groups.get(t.workspace_id) ?? [];

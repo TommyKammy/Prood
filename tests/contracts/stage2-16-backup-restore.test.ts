@@ -545,6 +545,16 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     // Keep the purge fixture outside the existing outbox replay assertions.
     if (!privateProjRes.ok) throw new Error(privateProjRes.code);
     const secret = privateProjRes.data.project;
+    const shared = await primarySrv.workUseCases.createProject(adminActor, workspaceId,
+      { name: "Recovery public source", kind: "general", visibility: "workspace" });
+    if (!shared.ok) throw new Error(shared.code);
+    const root = await primarySrv.workUseCases.createTask(adminActor, shared.data.project.id,
+      { title: "Moved to private", statusId: shared.data.project.statuses[0]!.id });
+    if (!root.ok) throw new Error(root.code);
+    const rootId = root.data.task.id;
+    const inherited = await primarySrv.workUseCases.createTask(adminActor, shared.data.project.id,
+      { title: "Inherited access", parentTaskId: rootId, statusId: shared.data.project.statuses[0]!.id });
+    if (!inherited.ok) throw new Error(inherited.code);
     const doomed = await primarySrv.workUseCases.createTask(adminActor, secret.id,
       { title: "Purge after backup", statusId: secret.statuses[0]!.id });
     if (!doomed.ok) throw new Error(doomed.code);
@@ -563,11 +573,13 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     const timestamps = { created_at: time, updated_at: time };
     const removed = "usr_01j00000000000000000000001";
     const demoted = "usr_01j00000000000000000000002";
-    for (const id of [removed, demoted]) {
+    const reader = { ...adminActor, userId: "usr_01j00000000000000000000003" as UserId };
+    for (const id of [removed, demoted, reader.userId]) {
       await live.insertInto("users").values({ id, email: id + "@example.test", display_name: id,
         disabled_at: null, tokens_valid_after: null, ...timestamps }).execute();
       await live.insertInto("workspace_memberships").values({ id, workspace_id: workspaceId,
-        user_id: id, role: "admin", ...timestamps }).execute();
+        user_id: id, role: id === reader.userId ? "member" : "admin", ...timestamps }).execute();
+      if (id === reader.userId) continue;
       await live.insertInto("project_memberships").values({ id, project_id: secret.id,
         user_id: id, role: "admin", ...timestamps }).execute();
     }
@@ -803,6 +815,10 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     await expect(exportRecovery(restoredDb, recoveryEnv)).rejects.toThrow(/pending/);
     await expect(reconcileRestore(restoredDb, recoveryEnv)).rejects.toThrow(/follow this backup/);
     await expect(assertRecoveryReady(restoredDb)).rejects.toThrow(/pending/);
+    expect((await primarySrv.workUseCases.getTask(reader, rootId)).ok).toBe(true);
+    const transfer = await primarySrv.workUseCases.moveTask(adminActor, rootId, { projectId: secret.id });
+    if (!transfer.ok) throw new Error(transfer.code);
+    expect(await primarySrv.workUseCases.getTask(reader, rootId)).toMatchObject({ ok: false, status: 404 });
     await live.deleteFrom("project_memberships").where("user_id", "=", removed).execute();
     await live.deleteFrom("workspace_memberships").where("user_id", "=", removed).execute();
     await live.updateTable("users").set({ disabled_at: time }).where("id", "=", removed).execute();
@@ -832,6 +848,11 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     const restored = restoredDb.kysely;
     // Fail after updating users. The whole transaction, including the permit, must roll back.
     const interrupted = await captureRecovery(primaryDb);
+    const relocated = interrupted.tasks.find(t => t.id === rootId)!;
+    relocated.project_id = "missing-project";
+    await expect(applyRecovery(restoredDb, interrupted, time)).rejects.toThrow(/destination project/);
+    await expect(assertRecoveryReady(restoredDb)).rejects.toThrow(/pending/);
+    relocated.project_id = secret.id;
     const child = interrupted.tasks.find(t => t.id === moved.data.task.id)!;
     child.parent_task_id = "missing-parent";
     await expect(applyRecovery(restoredDb, interrupted, time)).rejects.toThrow(/surviving parent/);
@@ -901,6 +922,12 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     // Start server against restored DB and verify SSE resync -> live update -> zero key collisions.
     const restoredSrv = await startHttpServerForDb(restoredDb);
     cleanups.push(() => restoredSrv.close());
+    for (const id of [rootId, inherited.data.task.id]) {
+      expect(await restoredSrv.workUseCases.getTask(reader, id)).toMatchObject({ ok: false, status: 404 });
+      const visible = await restoredSrv.workUseCases.getTask(adminActor, id);
+      if (!visible.ok) throw new Error(visible.code);
+      expect(visible.data.task.statusId).toBe(secret.statuses[0]!.id);
+    }
     expect((await fetch(`${restoredSrv.baseUrl}/api/v1/me`, {
       headers: { cookie: adminJar.toHeader() },
     })).status).toBe(401);

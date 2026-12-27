@@ -27,6 +27,7 @@ export * from "./draflow-adapter.js";
 export * from "./draflow-decisions.js";
 export {
   MAX_PARENT_HOPS as MAX_TASK_PROJECT_HOPS,
+  movedSubtaskStatusResolver,
   evaluateProjectAuthzInTx,
   hydrateTasksCustomFieldsInTx,
   resolveActorProjectRole,

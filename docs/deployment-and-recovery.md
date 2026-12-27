@@ -230,7 +230,13 @@ grants, restricts project visibility and MCP policy, disables removed users,
 revokes obsolete approval delegations and disabled or removed OAuth clients,
 reapplies task/note purges and attachment deletions, clears CSV exports,
 invalidates credentials and all sessions, and writes the startup permit last.
-When a subtask was detached or moved after backup, its new parent (if any)
+Recovery checks changes to both parent and project, including moves of root
+tasks and project access inherited by their children. For a project change,
+source placements, section, cycle and custom field values are cleared, status
+is mapped to a destination status by category (falling back to its first
+status), and recurrence and GitHub links follow the destination. Verify the
+destination and review those fields before enabling automation.
+When a task was detached or moved after backup, its new parent (if any)
 and any explicit destination project must exist in the same workspace in
 the archive. Otherwise keep the target isolated and use a newer backup
 that contains those destinations. Reissue invitations and password reset links as needed. Verify external IdP
@@ -255,7 +261,10 @@ complete the offline checks before starting either service.
   disabled user, admin demotion, new viewer restriction on an open project,
   MCP allowlist change, revoked OAuth token and delegation, disabled OAuth
   client, deleted task and note, and surviving detached and reparented
-  children. A missing parent blocked startup. PostgreSQL simultaneous
+  children. Moving a root from a workspace-visible project to a private
+  project denied the former reader access to both root and inherited child
+  (404) while the admin retained access. A missing parent or destination
+  project blocked startup. PostgreSQL simultaneous
   captures yielded distinct generations. A backup made after inserting a
   task during an in-flight capture refused that export and preserved the
   new task after a fresh capture. A stale export was also refused. An invalid role midway through
