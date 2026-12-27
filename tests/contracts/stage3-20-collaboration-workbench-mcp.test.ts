@@ -1526,6 +1526,9 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     );
     h.clock.advance(1000);
     await deleteNote(h, admin.jar, noteDeleted.id);
+    const snapshots = (id: string) => h.db.kysely.selectFrom("business_event_data")
+      .select("event_id").where("subject_id", "=", id).execute();
+    expect((await snapshots(noteDeleted.id)).length).toBeGreaterThan(0);
     const purgeNote = await api(
       h,
       admin.jar,
@@ -1533,6 +1536,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       `/api/v1/workspaces/${ws}/trash/note/${noteDeleted.id}`,
     );
     expect(purgeNote.status).toBe(200);
+    expect(await snapshots(noteDeleted.id)).toEqual([]);
     const restorePurgedNote = await api<ApiErrorResponse>(
       h,
       admin.jar,
@@ -1551,6 +1555,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     // Task purge -> restore and read both 404.
     h.clock.advance(1000);
     await deleteTask(h, admin.jar, purgeTask.id);
+    expect((await snapshots(purgeTask.id)).length).toBeGreaterThan(0);
     const purgeTaskRes = await api(
       h,
       admin.jar,
@@ -1558,6 +1563,10 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       `/api/v1/workspaces/${ws}/trash/task/${purgeTask.id}`,
     );
     expect(purgeTaskRes.status).toBe(200);
+    expect(await snapshots(purgeTask.id)).toEqual([]);
+    expect(await h.db.kysely.selectFrom("outbox_events").select("event_id")
+      .where("target_id", "=", purgeTask.id).where("event_type", "=", "task.purged")
+      .executeTakeFirst()).toBeDefined();
     const restorePurgedTask = await api<ApiErrorResponse>(
       h,
       admin.jar,

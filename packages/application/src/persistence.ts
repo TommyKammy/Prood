@@ -1807,9 +1807,13 @@ export interface MarkOutboxRetryInput {
  * v12 interface remain source-compatible.
  */
 export interface OutboxRepository {
+  /** Returns the transactional business event for immediate routing, not an audit export. */
   append(input: AppendOutboxEventInput): Promise<OutboxEventRecord>;
+  /** Business history may contain user content. Apply viewer authorization before display. */
   listByWorkspace(workspaceId: WorkspaceId): Promise<OutboxEventRecord[]>;
+  /** Internal business snapshots, never for audit delivery. */
   listAll(): Promise<OutboxEventRecord[]>;
+  /** Leases only the minimized audit projection. */
   claimNext?(input: ClaimOutboxInput): Promise<OutboxEventRecord[]>;
   renewLease?(input: RenewOutboxLeaseInput): Promise<boolean>;
   markDelivered?(input: MarkOutboxDeliveredInput): Promise<boolean>;

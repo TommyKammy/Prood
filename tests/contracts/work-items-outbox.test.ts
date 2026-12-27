@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -235,6 +235,54 @@ function createServerHarness(db: KyselyBackedDatabaseClient) {
 }
 
 describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
+  it("projects every inventoried event before audit storage and worker delivery", async () => {
+    const db = (await createIsolatedDb()).openClient();
+    await db.migrate();
+    const types = readFileSync("docs/audit-inventory.md", "utf8").split("\n")
+      .flatMap(line => /^\| `([a-zA-Z][\w.-]*)` \|/.exec(line)?.[1] ?? []);
+    expect(types.length).toBeGreaterThan(150);
+    types.push("future.event");
+    const ids = createSystemIdGenerator();
+    const now = "2026-12-01T12:00:00.000Z";
+    const marker = "D1_PRIVATE_MARKER";
+    const taskId = ids.next("tsk");
+    const record = (eventType: string) => ({
+      id: ids.next("out"), eventId: ids.next("evt"), schemaVersion: OUTBOX_SCHEMA_VERSION,
+      workspaceId: null, projectId: null, eventType, action: "test.update", outcome: "succeeded",
+      actorUserId: null, actorType: "user", channel: "web", targetType: "task", targetId: taskId,
+      reasonCode: null, occurredAt: now,
+      payload: {
+        taskId, taskVersion: 7, changes: { title: marker, body: marker, [marker]: marker },
+        email: marker + "@example.org", displayName: marker, token: marker, message: marker,
+        comment: marker, note: { text: marker }, ipAddress: "192.0.2.44", path: "/" + marker,
+        userId: marker, fields: [marker], detail: marker,
+      },
+    } as const);
+    await expect(db.uow.run(async repos => {
+      await repos.outbox.append(record("task.updated"));
+      throw new Error("rollback snapshot");
+    })).rejects.toThrow("rollback snapshot");
+    expect(await db.kysely.selectFrom("business_event_data").select("event_id").execute()).toEqual([]);
+    await db.uow.run(async repos => {
+      for (const type of types) await repos.outbox.append(record(type));
+    });
+    const rows = await db.kysely.selectFrom("outbox_events").selectAll().execute();
+    expect(rows).toHaveLength(types.length);
+    for (const row of rows) {
+      expect(JSON.stringify(row), row.event_type).not.toMatch(/D1_PRIVATE_MARKER|192\.0\.2\.44/);
+      expect(JSON.parse(row.payload_json)).toMatchObject({ taskId, taskVersion: 7, changedFields: ["body", "title"] });
+    }
+    const claimed = await db.uow.run(repos => repos.outbox.claimNext!({
+      leaseOwner: "audit-test", nowIso: now, leaseExpiresAt: "2026-12-01T12:01:00.000Z", limit: types.length,
+    }));
+    expect(claimed).toHaveLength(types.length);
+    expect(JSON.stringify(claimed)).not.toContain(marker);
+    const business = await db.kysely.selectFrom("business_event_data").selectAll().execute();
+    expect(business.some(row => row.snapshot_json.includes(marker))).toBe(true);
+    await db.kysely.deleteFrom("outbox_events").execute();
+    expect(await db.kysely.selectFrom("business_event_data").selectAll().execute()).toEqual([]);
+  });
+
   it("upgrades from v4 to v5 preserving existing workspaces and users", async () => {
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();
@@ -883,6 +931,11 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     expect(latestUpdate?.payload.changes).toEqual({
       description: "Updated audit description",
     });
+
+    const audit = await db.kysely.selectFrom("outbox_events").selectAll()
+      .where("event_id", "=", latestUpdate!.eventId).executeTakeFirstOrThrow();
+    expect(JSON.stringify(audit)).not.toContain("Updated audit description");
+    expect(JSON.parse(audit.payload_json).changedFields).toContain("description");
 
     // 4. Unverified sign-up session sharing pre-existing email returns 403 error.emailVerificationRequired across all work routes
     const unverifiedJar = new CookieJar();

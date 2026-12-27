@@ -12,10 +12,13 @@ scripts/audit-inventory.mjs で生成。eventType を持つオブジェクトを
 | `admin.created` | [admin-use-cases.ts](../packages/application/src/work/admin-use-cases.ts) |
 | `ai.execution.completed` | [ai-use-cases.ts](../packages/application/src/work/ai-use-cases.ts) |
 | `ai.execution.denied` | [ai-use-cases.ts](../packages/application/src/work/ai-use-cases.ts) |
+| `ai.execution.failed` | [ai-use-cases.ts](../packages/application/src/work/ai-use-cases.ts) |
 | `ai.settings.update.denied` | [ai-use-cases.ts](../packages/application/src/work/ai-use-cases.ts) |
 | `ai.settings.updated` | [ai-use-cases.ts](../packages/application/src/work/ai-use-cases.ts) |
-| `approval.delegation.created` | [profile-use-cases.ts](../packages/application/src/work/profile-use-cases.ts) |
-| `approval.delegation.revoked` | [admin-use-cases.ts](../packages/application/src/work/admin-use-cases.ts) [profile-use-cases.ts](../packages/application/src/work/profile-use-cases.ts) |
+| `approval.decision.committed` | [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
+| `approval.delegation.created` | [profile-use-cases.ts](../packages/application/src/work/profile-use-cases.ts) [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
+| `approval.delegation.revoked` | [admin-use-cases.ts](../packages/application/src/work/admin-use-cases.ts) [profile-use-cases.ts](../packages/application/src/work/profile-use-cases.ts) [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
+| `approval.reassigned` | [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
 | `attachment.delete.denied` | [attachments.ts](../packages/application/src/attachments.ts) |
 | `attachment.deleted` | [attachments.ts](../packages/application/src/attachments.ts) |
 | `attachment.download.denied` | [attachments.ts](../packages/application/src/attachments.ts) |
@@ -24,17 +27,25 @@ scripts/audit-inventory.mjs で生成。eventType を持つオブジェクトを
 | `attachment.restored` | [attachments.ts](../packages/application/src/attachments.ts) |
 | `attachment.upload.denied` | [attachments.ts](../packages/application/src/attachments.ts) |
 | `attachment.uploaded` | [attachments.ts](../packages/application/src/attachments.ts) |
+| `audit.exported` | [audit.ts](../packages/application/src/audit.ts) |
+| `audit.read.denied` | [audit.ts](../packages/application/src/audit.ts) |
+| `auth.break_glass.denied` | [projects-use-cases.ts](../packages/application/src/work/projects-use-cases.ts) |
+| `auth.break_glass.succeeded` | [projects-use-cases.ts](../packages/application/src/work/projects-use-cases.ts) |
 | `auth.failed` | [projects-use-cases.ts](../packages/application/src/work/projects-use-cases.ts) |
 | `automation.denied` | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) |
+| `automation.http.failed` | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) |
+| `automation.http.succeeded` | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) |
 | `automation.notification.sent` | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) |
 | `automation.review` | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) |
 | `automation.rule.cloned_paused` | [project-reuse-helpers.ts](../packages/application/src/work/project-reuse-helpers.ts) |
 | `automation.rule.publish.denied` | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) |
+| `changeSet.requested` | [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
 | `comment.created` | [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts) |
 | `csv_export.delivered` | [csv-use-cases.ts](../packages/application/src/work/csv-use-cases.ts) |
 | `csv_export.denied` | [csv-use-cases.ts](../packages/application/src/work/csv-use-cases.ts) |
 | `csv_export.generated` | [csv-use-cases.ts](../packages/application/src/work/csv-use-cases.ts) |
 | `csv_export.started` | [csv-use-cases.ts](../packages/application/src/work/csv-use-cases.ts) |
+| `dueChange.requested` | [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
 | `github.webhook.processed` | [realtime.ts](../packages/application/src/realtime.ts) [dev-flow-use-cases.ts](../packages/application/src/work/dev-flow-use-cases.ts) |
 | `github.webhook.signature_invalid` | [dev-flow-use-cases.ts](../packages/application/src/work/dev-flow-use-cases.ts) |
 | `inbox.created` | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts) [project-messages-use-cases.ts](../packages/application/src/work/project-messages-use-cases.ts) [task-followers-use-cases.ts](../packages/application/src/work/task-followers-use-cases.ts) [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
@@ -50,11 +61,14 @@ scripts/audit-inventory.mjs で生成。eventType を持つオブジェクトを
 | `note.restored` | [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts) [use-cases.ts](../packages/features/knowledge/server/use-cases.ts) |
 | `note.update.denied` | [use-cases.ts](../packages/features/knowledge/server/use-cases.ts) |
 | `note.updated` | [use-cases.ts](../packages/features/knowledge/server/use-cases.ts) |
+| `notification.email.bounce.reset` | [notification-use-cases.ts](../packages/application/src/work/notification-use-cases.ts) |
 | `notification.email.bounced` | [notification-use-cases.ts](../packages/application/src/work/notification-use-cases.ts) |
 | `notification.email.failed` | [notification-use-cases.ts](../packages/application/src/work/notification-use-cases.ts) |
 | `notification.email.sent` | [notification-use-cases.ts](../packages/application/src/work/notification-use-cases.ts) |
 | `notification.email.suppressed` | [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts) [notification-use-cases.ts](../packages/application/src/work/notification-use-cases.ts) |
 | `notification.preferences.updated` | [notification-use-cases.ts](../packages/application/src/work/notification-use-cases.ts) |
+| `operation.canceled` | [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
+| `operation.requested` | [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
 | `portfolio.create` | [portfolios-use-cases.ts](../packages/application/src/work/portfolios-use-cases.ts) |
 | `portfolio.created` | [portfolios-use-cases.ts](../packages/application/src/work/portfolios-use-cases.ts) |
 | `portfolio.delete` | [portfolios-use-cases.ts](../packages/application/src/work/portfolios-use-cases.ts) |
@@ -119,9 +133,12 @@ scripts/audit-inventory.mjs で生成。eventType を持つオブジェクトを
 | `project.update.denied` | [projects-use-cases.ts](../packages/application/src/work/projects-use-cases.ts) |
 | `project.updated` | [admin-use-cases.ts](../packages/application/src/work/admin-use-cases.ts) [overview-use-cases.ts](../packages/application/src/work/overview-use-cases.ts) [planning.ts](../packages/application/src/work/planning.ts) [projects-use-cases.ts](../packages/application/src/work/projects-use-cases.ts) |
 | `project.view_tab.created` | [ui-preferences-use-cases.ts](../packages/application/src/work/ui-preferences-use-cases.ts) |
+| `project.view_tab.delete.denied` | [ui-preferences-use-cases.ts](../packages/application/src/work/ui-preferences-use-cases.ts) |
 | `project.view_tab.deleted` | [ui-preferences-use-cases.ts](../packages/application/src/work/ui-preferences-use-cases.ts) |
 | `project.view_tab.reordered` | [ui-preferences-use-cases.ts](../packages/application/src/work/ui-preferences-use-cases.ts) |
 | `project.view_tab.updated` | [custom-fields-use-cases.ts](../packages/application/src/work/custom-fields-use-cases.ts) [ui-preferences-use-cases.ts](../packages/application/src/work/ui-preferences-use-cases.ts) |
+| `project.view_tab.write.denied` | [ui-preferences-use-cases.ts](../packages/application/src/work/ui-preferences-use-cases.ts) |
+| `project.write.denied` | [dev-flow-use-cases.ts](../packages/application/src/work/dev-flow-use-cases.ts) |
 | `project_template.applied` | [templates-use-cases.ts](../packages/application/src/work/templates-use-cases.ts) |
 | `project_template.created` | [templates-use-cases.ts](../packages/application/src/work/templates-use-cases.ts) |
 | `project_template.deleted` | [templates-use-cases.ts](../packages/application/src/work/templates-use-cases.ts) |
@@ -134,19 +151,22 @@ scripts/audit-inventory.mjs で生成。eventType を持つオブジェクトを
 | `schedule.job.denied` | [schedule-use-cases.ts](../packages/application/src/work/schedule-use-cases.ts) |
 | `schedule.job.skipped` | [schedule-use-cases.ts](../packages/application/src/work/schedule-use-cases.ts) |
 | `schedule.job.updated` | [schedule-use-cases.ts](../packages/application/src/work/schedule-use-cases.ts) |
+| `task.activity` | [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts) |
 | `task.approval.cancel.denied` | [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts) |
-| `task.approval.cancelled` | [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts) |
+| `task.approval.cancelled` | [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts) [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
 | `task.approval.decide.denied` | [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts) |
-| `task.approval.decided` | [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts) |
+| `task.approval.decided` | [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts) [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
 | `task.approval.request.denied` | [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts) |
 | `task.approval.requested` | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts) [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
 | `task.bulk_deleted` | [bulk-tasks-use-cases.ts](../packages/application/src/work/bulk-tasks-use-cases.ts) |
 | `task.bulk_edit.denied` | [bulk-tasks-use-cases.ts](../packages/application/src/work/bulk-tasks-use-cases.ts) |
 | `task.bulk_updated` | [bulk-tasks-use-cases.ts](../packages/application/src/work/bulk-tasks-use-cases.ts) [dev-flow-use-cases.ts](../packages/application/src/work/dev-flow-use-cases.ts) |
+| `task.changeSetApplied` | [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
 | `task.comment.create.denied` | [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts) |
 | `task.comment.created` | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts) |
 | `task.comment.delete.denied` | [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts) |
 | `task.comment.deleted` | [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts) |
+| `task.comment.reaction.updated` | [task-reactions-use-cases.ts](../packages/application/src/work/task-reactions-use-cases.ts) |
 | `task.comment.update.denied` | [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts) |
 | `task.comment.updated` | [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts) |
 | `task.copy.denied` | [tasks-use-cases.ts](../packages/application/src/work/tasks-use-cases.ts) |
@@ -162,10 +182,16 @@ scripts/audit-inventory.mjs で生成。eventType を持つオブジェクトを
 | `task.dependency.created` | [dependencies-use-cases.ts](../packages/application/src/work/dependencies-use-cases.ts) |
 | `task.dependency.delete.denied` | [dependencies-use-cases.ts](../packages/application/src/work/dependencies-use-cases.ts) |
 | `task.dependency.deleted` | [dependencies-use-cases.ts](../packages/application/src/work/dependencies-use-cases.ts) |
+| `task.due.before_1h` | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) [schedule-use-cases.ts](../packages/application/src/work/schedule-use-cases.ts) |
+| `task.due.overdue` | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) [schedule-use-cases.ts](../packages/application/src/work/schedule-use-cases.ts) |
+| `task.due.today` | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) [schedule-use-cases.ts](../packages/application/src/work/schedule-use-cases.ts) |
+| `task.dueDateChanged` | [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
 | `task.followers.updated` | [task-followers-use-cases.ts](../packages/application/src/work/task-followers-use-cases.ts) |
 | `task.manual` | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) [schedule-use-cases.ts](../packages/application/src/work/schedule-use-cases.ts) |
 | `task.move.denied` | [tasks-use-cases.ts](../packages/application/src/work/tasks-use-cases.ts) |
+| `task.moved` | [tasks-use-cases.ts](../packages/application/src/work/tasks-use-cases.ts) |
 | `task.purged` | [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts) |
+| `task.reaction.updated` | [task-reactions-use-cases.ts](../packages/application/src/work/task-reactions-use-cases.ts) |
 | `task.read.denied` | [project-messages-use-cases.ts](../packages/application/src/work/project-messages-use-cases.ts) [shared.ts](../packages/application/src/work/shared.ts) [tasks-use-cases.ts](../packages/application/src/work/tasks-use-cases.ts) [templates-use-cases.ts](../packages/application/src/work/templates-use-cases.ts) |
 | `task.removed` | [realtime.ts](../packages/application/src/realtime.ts) |
 | `task.restored` | [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts) |
@@ -185,6 +211,8 @@ scripts/audit-inventory.mjs で生成。eventType を持つオブジェクトを
 | `task_template.created` | [templates-use-cases.ts](../packages/application/src/work/templates-use-cases.ts) |
 | `task_template.deleted` | [templates-use-cases.ts](../packages/application/src/work/templates-use-cases.ts) |
 | `task_template.updated` | [templates-use-cases.ts](../packages/application/src/work/templates-use-cases.ts) |
+| `user.disabled` | [admin-use-cases.ts](../packages/application/src/work/admin-use-cases.ts) |
+| `user.enabled` | [admin-use-cases.ts](../packages/application/src/work/admin-use-cases.ts) |
 | `user.out_of_office.updated` | [profile-use-cases.ts](../packages/application/src/work/profile-use-cases.ts) |
 | `user.password_reset.completed` | [admin-use-cases.ts](../packages/application/src/work/admin-use-cases.ts) |
 | `user.password_reset.denied` | [admin-use-cases.ts](../packages/application/src/work/admin-use-cases.ts) |
@@ -229,22 +257,13 @@ scripts/audit-inventory.mjs で生成。eventType を持つオブジェクトを
 | `式 OPERATION_CANCELED_EVENT_TYPE` | [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
 | `式 OPERATION_REQUESTED_DELIVERY_EVENT_TYPE` | [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
 | `式 action + ".denied"` | [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
-| `式 def.dueTriggerKind === "due_before_1h" ? "task.due.before_1h" : def.dueTriggerKind === "due_overdue" ? "task.due.overdue" : "task.due.today"` | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) |
 | `式 deniedEventType` | [admin-use-cases.ts](../packages/application/src/work/admin-use-cases.ts) [sections-use-cases.ts](../packages/application/src/work/sections-use-cases.ts) |
-| `式 disabled ? "user.disabled" : "user.enabled"` | [admin-use-cases.ts](../packages/application/src/work/admin-use-cases.ts) |
 | `式 ev.eventType as RealtimeChangeKind` | [realtime.ts](../packages/application/src/realtime.ts) |
 | `式 event.eventType` | [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts) [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
 | `式 eventType` | [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts) |
-| `式 httpResult.ok ? "automation.http.succeeded" : "automation.http.failed"` | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) |
 | `式 input.eventType` | [attachments.ts](../packages/application/src/attachments.ts) [admin-use-cases.ts](../packages/application/src/work/admin-use-cases.ts) [ai-use-cases.ts](../packages/application/src/work/ai-use-cases.ts) [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) [use-cases.ts](../packages/features/knowledge/server/use-cases.ts) |
-| `式 input.outcome === "allowed" ? "auth.break_glass.succeeded" : "auth.break_glass.denied"` | [projects-use-cases.ts](../packages/application/src/work/projects-use-cases.ts) |
-| `式 isComment ? "task.comment.reaction.updated" : "task.reaction.updated"` | [task-reactions-use-cases.ts](../packages/application/src/work/task-reactions-use-cases.ts) |
-| `式 isDelete ? "project.view_tab.delete.denied" : "project.view_tab.write.denied"` | [ui-preferences-use-cases.ts](../packages/application/src/work/ui-preferences-use-cases.ts) |
-| `式 isDenied ? "ai.execution.denied" : "ai.execution.failed"` | [ai-use-cases.ts](../packages/application/src/work/ai-use-cases.ts) |
-| `式 isMovingProject ? "task.moved" : "task.updated"` | [tasks-use-cases.ts](../packages/application/src/work/tasks-use-cases.ts) |
-| `式 isReset ? "notification.email.bounce.reset" : "notification.email.bounced"` | [notification-use-cases.ts](../packages/application/src/work/notification-use-cases.ts) |
-| `式 opts?.auditAction ? ˋ${opts.auditAction}.deniedˋ : "project.write.denied"` | [dev-flow-use-cases.ts](../packages/application/src/work/dev-flow-use-cases.ts) |
+| `式 key.slice("eventType.".length)` | [index.ts](../packages/features/task-timeline/browser/index.ts) |
 | `式 params.eventType` | [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts) [shared.ts](../packages/application/src/work/shared.ts) |
 | `式 record.eventType` | [shared.ts](../packages/application/src/work/shared.ts) |
-| `式 result === "canceled" ? "task.approval.cancelled" : "task.approval.decided"` | [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
 | `式 row.event_type` | [automation.ts](../packages/persistence/common/src/repositories/automation.ts) [outbox-and-realtime.ts](../packages/persistence/common/src/repositories/outbox-and-realtime.ts) [shared.ts](../packages/persistence/common/src/repositories/shared.ts) |
+| `式 ˋ${opts.auditAction}.deniedˋ` | [dev-flow-use-cases.ts](../packages/application/src/work/dev-flow-use-cases.ts) |

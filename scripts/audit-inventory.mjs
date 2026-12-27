@@ -12,17 +12,30 @@ function scan(dir) {
     }
     if (!path.endsWith(".ts") || /\.(test|spec|d)\.ts$/.test(path)) continue;
     const source = readFileSync(path, "utf8");
-    if (!source.includes("eventType")) continue;
+    if (!/eventType|_EVENT_TYPE|_EVENT_MAP/.test(source)) continue;
     const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
+    function record(expr) {
+      if (ts.isConditionalExpression(expr)) {
+        record(expr.whenTrue);
+        record(expr.whenFalse);
+        return;
+      }
+      const value = ts.isStringLiteralLike(expr) ? expr.text :
+        "式 " + expr.getText().replace(/\s+/g, " ").replaceAll("|", "&#124;").replaceAll("`", "ˋ");
+      const files = entries.get(value) ?? new Set();
+      files.add(path);
+      entries.set(value, files);
+    }
     function visit(n) {
       if ((ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n)) &&
           n.name.text === "eventType") {
-        const expr = ts.isPropertyAssignment(n) ? n.initializer : n.name;
-        const value = ts.isStringLiteralLike(expr) ? expr.text :
-          "式 " + expr.getText().replace(/\s+/g, " ").replaceAll("|", "&#124;").replaceAll("`", "ˋ");
-        const files = entries.get(value) ?? new Set();
-        files.add(path);
-        entries.set(value, files);
+        record(ts.isPropertyAssignment(n) ? n.initializer : n.name);
+      }
+      if (ts.isVariableDeclaration(n) && n.initializer && ts.isIdentifier(n.name)) {
+        if (n.name.text.endsWith("_EVENT_TYPE") || n.name.text === "eventType") record(n.initializer);
+        if (n.name.text.endsWith("_EVENT_MAP") && ts.isObjectLiteralExpression(n.initializer)) {
+          for (const prop of n.initializer.properties) if (ts.isPropertyAssignment(prop)) record(prop.initializer);
+        }
       }
       ts.forEachChild(n, visit);
     }
