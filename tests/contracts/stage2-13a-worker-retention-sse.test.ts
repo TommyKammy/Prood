@@ -869,7 +869,7 @@ describe(`Stage 2 PR 13a unified worker, retention & SSE (${targetDb})`, () => {
 
     const dbV13 = isolated.openClient();
     const upgrade = await dbV13.migrate();
-    expect(upgrade).toEqual({ appliedVersions: [13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70], currentVersion: 70 });
+    expect(upgrade).toEqual({ appliedVersions: [13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71], currentVersion: 71 });
 
     const deliveryRow = await dbV13.kysely
       .selectFrom("automation_deliveries")
@@ -1252,6 +1252,83 @@ describe(`Stage 2 PR 13a unified worker, retention & SSE (${targetDb})`, () => {
     expect(metrics.outbox?.failed).toBe(1);
     expect(metrics.outbox?.pending).toBe(0);
     expect(metrics.outbox?.leased).toBe(0);
+  });
+
+  it("preserves uncertain intake when restore clears a live lease before a rejection", async () => {
+    const isolated = await createIsolatedDb();
+    const db = isolated.openClient();
+    await db.migrate();
+    const ids = createSystemIdGenerator();
+    const workspaceId = await seedWorkspace(db, ids, { slug: "restore-dispatch" });
+    const projectId = await seedProject(db, ids, workspaceId, "Recovery");
+    const clock = createTestClock();
+    const expiry = new Date(clock.currentMs() + 60000).toISOString();
+    await db.uow.run(async r => {
+      await enqueueAutomationDelivery(r, ids, {
+        workspaceId, projectId, eventId: ids.next("evt"), rule: "recovery", createdAt: RETENTION_NOW,
+      });
+      expect(await r.automation.claimAny!("before", RETENTION_NOW, expiry)).toBeTruthy();
+    });
+    await db.uow.run(r => r.realtimeEvents.finalizeRestore!(ids.next("epc"), RETENTION_NOW));
+    await db.uow.run(async r => {
+      const d = await r.automation.claimAny!("after", RETENTION_NOW, expiry);
+      expect(d).toBeTruthy();
+      expect(await r.automation.confirm(d!, "before", "stale", RETENTION_NOW)).toBe(false);
+      expect(await r.automation.failLease!(d!, "after", "dispatch_failed:rejected", RETENTION_NOW)).toBe(true);
+      expect(await r.automation.getDeliveryStats!(RETENTION_NOW)).toMatchObject({ unknown: 1, failed: 0 });
+    });
+  });
+
+  it("holds unknown receipts across restarts, late rejections and retention", async () => {
+    const isolated = await createIsolatedDb();
+    const db = isolated.openClient();
+    await db.migrate();
+    const ids = createSystemIdGenerator();
+    const workspaceId = await seedWorkspace(db, ids, { slug: "unknown" });
+    const projectId = await seedProject(db, ids, workspaceId, "Unknown");
+    const clock = createTestClock();
+    const seed = (eventId: string) => db.uow.run(repos => enqueueAutomationDelivery(repos, ids, {
+      workspaceId, projectId, eventId, rule: "delivery", createdAt: RETENTION_NOW,
+    }));
+    let attempts = 0;
+    const send = (status?: number) => createProodWorker({
+      uow: db.uow, clock, retryBaseDelayMs: 0, onError: () => {},
+      automationDispatcher: async () => {
+        attempts++;
+        throw new DraflowDispatchError("private", { retryable: !status || status === 429, status });
+      },
+    }).runAutomationOnce();
+    const lost = await seed("evt_lost");
+    for (let i = 0; i < 9; i++) await send();
+    expect(attempts).toBe(8);
+    // A worker that vanishes during the final attempt leaves no retry callback.
+    const crash = await seed("evt_crash");
+    const claim = (token: string) => db.uow.run(r => r.automation.claim(
+      workspaceId, token, clock.now().toISOString(), new Date(clock.currentMs() + 10).toISOString(),
+    ));
+    for (let i = 0; i < 8; i++) {
+      expect(await claim("lease-" + i)).toEqual(crash);
+      clock.advanceMs(11);
+    }
+    expect(await claim("extra")).toBeNull();
+    expect(await db.uow.run(r => r.automation.confirm(crash, "lease-7", "late", clock.now().toISOString()))).toBe(false);
+    expect(await db.uow.run(r => r.automation.confirm(lost, "other", "late", clock.now().toISOString()))).toBe(false);
+    await seed("evt_rejected");
+    await send();
+    await send(422);
+    await seed("evt_conflict");
+    await send(409);
+    await seed("evt_capacity");
+    for (let i = 0; i < 8; i++) await send(429);
+    expect(await db.uow.run(r => r.automation.getDeliveryStats!(RETENTION_NOW)))
+      .toMatchObject({ unknown: 4, failed: 1, confirmed: 0 });
+    clock.advanceMs(86400000);
+    const later = clock.now().toISOString();
+    expect(await db.uow.run(r => r.automation.purgeUnconfirmedBefore!(later, 100, later))).toBe(1);
+    const rows = await db.kysely.selectFrom("automation_deliveries").select("reason").execute();
+    expect(rows.map(r => r.reason).sort()).toEqual([
+      "dispatch_unknown:conflict", "dispatch_unknown:expired", "dispatch_unknown:limit", "dispatch_unknown:rejected",
+    ]);
   });
 
   it("defers transient automation failures, quarantines terminal failures, and never starves other deliveries", async () => {

@@ -52,6 +52,34 @@ export function createAutomationRepositories(ctx: KyselyRepoContext) {
     return chunks;
   }
 
+  // Both the workspace host and the global HTTP worker share the same
+  // durable budget. Never put retry metadata into the immutable envelope.
+  const attemptLimit = 8;
+  async function acquire(token: string, now: string, expires: string, workspace?: WorkspaceId) {
+    const row = await runQuery(() => {
+      let query = executor.selectFrom("automation_deliveries").selectAll()
+        .where("run_id", "is", null).where("reason", "is", null)
+        .where(eb => eb.or([eb("lease_expires_at", "is", null), eb("lease_expires_at", "<=", now)]))
+        .orderBy(sql`COALESCE(lease_expires_at, '')`).orderBy("event_id").orderBy("rule_id").limit(1);
+      if (workspace !== undefined) query = query.where("workspace_id", "=", workspace);
+      if (driver === "postgres") query = query.forUpdate().skipLocked();
+      return query.executeTakeFirst();
+    }, mapError, assertActive);
+    if (!row) return null;
+    // A worker may have crashed during its last attempt without releasing.
+    const exhausted = row.dispatch_attempts >= attemptLimit;
+    await runQuery(() => executor.updateTable("automation_deliveries")
+      .set(exhausted ? {
+        reason: "dispatch_unknown:expired", lease_token: null, lease_expires_at: null, dispatch_uncertain: 1,
+      } : {
+        lease_token: token, lease_expires_at: expires, dispatch_attempts: row.dispatch_attempts + 1,
+        dispatch_uncertain: row.lease_token !== null ? 1 : row.dispatch_uncertain,
+      })
+      .where("event_id", "=", row.event_id).where("rule_id", "=", row.rule_id)
+      .returning("event_id").executeTakeFirstOrThrow(), mapError, assertActive);
+    return exhausted ? null : JSON.parse(row.envelope_json);
+  }
+
   const automation: TransactionRepositories["automation"] = {
     async rules(project) {
       const rows = await runQuery(
@@ -172,45 +200,15 @@ export function createAutomationRepositories(ctx: KyselyRepoContext) {
       );
     },
     async claim(workspace, token, now, expires) {
-      const row = await runQuery(
-        () =>
-          executor
-            .selectFrom("automation_deliveries")
-            .selectAll()
-            .where("workspace_id", "=", workspace)
-            .where("run_id", "is", null)
-            .where("reason", "is", null)
-            .where((eb) =>
-              eb.or([eb("lease_expires_at", "is", null), eb("lease_expires_at", "<=", now)]),
-            )
-            .orderBy("event_id")
-            .orderBy("rule_id")
-            .limit(1)
-            .$if(driver === "postgres", (q) => q.forUpdate().skipLocked())
-            .executeTakeFirst(),
-        mapError,
-        assertActive,
-      );
-      if (!row) return null;
-      await runQuery(
-        () =>
-          executor
-            .updateTable("automation_deliveries")
-            .set({ lease_token: token, lease_expires_at: expires })
-            .where("event_id", "=", row.event_id)
-            .where("rule_id", "=", row.rule_id)
-            .execute(),
-        mapError,
-        assertActive,
-      );
-      return JSON.parse(row.envelope_json);
+      return acquire(token, now, expires, workspace);
     },
     async confirm(d, token, run, now) {
       const row = await runQuery(
         () =>
           executor
             .updateTable("automation_deliveries")
-            .set({ run_id: run, lease_token: null, lease_expires_at: null })
+            .set({ run_id: run, lease_token: null, lease_expires_at: null, dispatch_uncertain: 0 })
+            .where("reason", "is", null).where("run_id", "is", null)
             .where("workspace_id", "=", d.organization)
             .where("event_id", "=", d.event)
             .where("rule_id", "=", d.rule)
@@ -534,53 +532,22 @@ export function createAutomationRepositories(ctx: KyselyRepoContext) {
       return row ? JSON.parse(row.envelope_json) : null;
     },
     async claimAny(token, now, expires) {
-      const row = await runQuery(
-        () => {
-          let query = executor
-            .selectFrom("automation_deliveries")
-            .selectAll()
-            .where("run_id", "is", null)
-            .where("reason", "is", null)
-            .where((eb) =>
-              eb.or([eb("lease_expires_at", "is", null), eb("lease_expires_at", "<=", now)]),
-            )
-            // Prefer untouched deliveries (lease_expires_at IS NULL) and earlier retry
-            // deadlines so a deferred failing delivery cannot starve newer work.
-            .orderBy(sql`COALESCE(lease_expires_at, '')`, "asc")
-            .orderBy("event_id")
-            .orderBy("rule_id")
-            .limit(1);
-          if (driver === "postgres") {
-            query = query.forUpdate().skipLocked();
-          }
-          return query.executeTakeFirst();
-        },
-        mapError,
-        assertActive,
-      );
-      if (!row) return null;
-      await runQuery(
-        () =>
-          executor
-            .updateTable("automation_deliveries")
-            .set({ lease_token: token, lease_expires_at: expires })
-            .where("event_id", "=", row.event_id)
-            .where("rule_id", "=", row.rule_id)
-            .where((eb) =>
-              eb.or([eb("lease_token", "is", null), eb("lease_expires_at", "<=", now)]),
-            )
-            .execute(),
-        mapError,
-        assertActive,
-      );
-      return JSON.parse(row.envelope_json);
+      return acquire(token, now, expires);
     },
-    async releaseLease(d, token, nextAttemptAt = null) {
+    async releaseLease(d, token, nextAttemptAt = null, uncertain = true, now) {
       const row = await runQuery(
         () =>
           executor
             .updateTable("automation_deliveries")
-            .set({ lease_token: null, lease_expires_at: nextAttemptAt })
+            .set({
+              lease_token: null,
+              lease_expires_at: sql<string | null>`CASE WHEN dispatch_attempts >= ${attemptLimit} THEN NULL ELSE ${nextAttemptAt} END`,
+              dispatch_uncertain: uncertain ? 1 : sql<number>`dispatch_uncertain`,
+              reason: sql<string | null>`CASE WHEN dispatch_attempts < ${attemptLimit} THEN NULL
+                WHEN dispatch_uncertain = 1 OR ${uncertain ? 1 : 0} = 1 THEN 'dispatch_unknown:limit'
+                ELSE 'dispatch_failed:limit' END`,
+            })
+            .$if(now !== undefined, q => q.where("lease_expires_at", ">", now!))
             .where("workspace_id", "=", d.organization)
             .where("event_id", "=", d.event)
             .where("rule_id", "=", d.rule)
@@ -593,12 +560,16 @@ export function createAutomationRepositories(ctx: KyselyRepoContext) {
       );
       return row !== undefined;
     },
-    async failLease(d, token, reason) {
+    async failLease(d, token, reason, now) {
       const row = await runQuery(
         () =>
           executor
             .updateTable("automation_deliveries")
-            .set({ lease_token: null, lease_expires_at: null, reason })
+            .set({ lease_token: null, lease_expires_at: null,
+              dispatch_uncertain: reason.startsWith("dispatch_unknown:") ? 1 : sql<number>`dispatch_uncertain`,
+              reason: sql<string>`CASE WHEN dispatch_uncertain = 1 THEN 'dispatch_unknown:rejected' ELSE ${reason} END`,
+            })
+            .$if(now !== undefined, q => q.where("lease_expires_at", ">", now!))
             .where("workspace_id", "=", d.organization)
             .where("event_id", "=", d.event)
             .where("rule_id", "=", d.rule)
@@ -619,6 +590,7 @@ export function createAutomationRepositories(ctx: KyselyRepoContext) {
             leased: number | string;
             expired_leases: number | string;
             confirmed: number | string;
+            held: number | string;
             failed: number | string;
           }>`
             SELECT
@@ -626,7 +598,8 @@ export function createAutomationRepositories(ctx: KyselyRepoContext) {
               COALESCE(SUM(CASE WHEN run_id IS NULL AND reason IS NULL AND lease_token IS NOT NULL THEN 1 ELSE 0 END), 0) AS leased,
               COALESCE(SUM(CASE WHEN run_id IS NULL AND reason IS NULL AND lease_token IS NOT NULL AND lease_expires_at IS NOT NULL AND lease_expires_at <= ${nowIso} THEN 1 ELSE 0 END), 0) AS expired_leases,
               COALESCE(SUM(CASE WHEN run_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS confirmed,
-              COALESCE(SUM(CASE WHEN run_id IS NULL AND reason IS NOT NULL AND reason LIKE 'dispatch_failed:%' THEN 1 ELSE 0 END), 0) AS failed
+              COALESCE(SUM(CASE WHEN run_id IS NULL AND reason IS NOT NULL AND reason LIKE 'dispatch_failed:%' THEN 1 ELSE 0 END), 0) AS failed,
+              COALESCE(SUM(CASE WHEN run_id IS NULL AND reason LIKE 'dispatch_unknown:%' THEN 1 ELSE 0 END), 0) AS held
             FROM automation_deliveries
           `.execute(executor),
         mapError,
@@ -639,6 +612,7 @@ export function createAutomationRepositories(ctx: KyselyRepoContext) {
         expiredLeases: Number(row?.expired_leases ?? 0),
         confirmed: Number(row?.confirmed ?? 0),
         failed: Number(row?.failed ?? 0),
+        unknown: Number(row?.held ?? 0),
       };
     },
     async purgeUnconfirmedBefore(beforeIso, limit, nowIso) {
@@ -659,6 +633,7 @@ export function createAutomationRepositories(ctx: KyselyRepoContext) {
             SELECT d.event_id, d.rule_id
             FROM automation_deliveries d
             WHERE d.run_id IS NULL
+              AND d.dispatch_uncertain = 0 AND (d.lease_token IS NULL OR d.dispatch_attempts = 0)
               AND d.created_at < ${beforeIso}
               AND (d.lease_token IS NULL OR d.lease_expires_at IS NULL OR d.lease_expires_at <= ${effectiveNow})
               AND NOT EXISTS (
@@ -697,6 +672,7 @@ export function createAutomationRepositories(ctx: KyselyRepoContext) {
               DELETE FROM automation_deliveries
               WHERE (event_id, rule_id) IN (${pairs})
                 AND run_id IS NULL
+                AND dispatch_uncertain = 0 AND (lease_token IS NULL OR dispatch_attempts = 0)
                 AND created_at < ${beforeIso}
                 AND (lease_token IS NULL OR lease_expires_at IS NULL OR lease_expires_at <= ${effectiveNow})
                 AND NOT EXISTS (

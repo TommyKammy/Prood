@@ -2314,4 +2314,14 @@ export const SQLITE_MIGRATIONS: readonly MigrationDefinition[] = [
       "ALTER TABLE instance_settings ADD COLUMN mcp_clients TEXT NOT NULL DEFAULT '[]'",
     ],
   },
+  {
+    version: 71,
+    name: "0071_automation_dispatch_attempts",
+    statements: [
+      "ALTER TABLE automation_deliveries ADD COLUMN dispatch_attempts INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE automation_deliveries ADD COLUMN dispatch_uncertain INTEGER NOT NULL DEFAULT 0",
+      // A deferred or leased delivery may already have reached the old receiver.
+      "UPDATE automation_deliveries SET dispatch_uncertain = 1 WHERE run_id IS NULL AND reason IS NULL AND lease_expires_at IS NOT NULL",
+    ],
+  },
 ];

@@ -2023,6 +2023,8 @@ export const viewsEnMessages = {
   "automation.history.skipped": "Run skipped",
   "automation.history.kept": "Changes kept",
   "automation.history.undone": "Changes reversed",
+  "automation.history.dispatchUnknown": "Delivery unknown (reconcile)",
+  "automation.history.dispatchFailed": "Delivery failed",
   "automation.history.pending": "Pending",
   "automation.history.prepared": "Ready to run",
   "automation.history.heading": "Execution history",

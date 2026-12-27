@@ -687,15 +687,19 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
         !terminal && retryBaseDelayMs > 0
           ? new Date(clock.now().getTime() + retryBaseDelayMs).toISOString()
           : null;
-      const terminalReason = `dispatch_failed:${errorMessage(error).slice(0, 200)}`;
+      const settledAt = clock.now().toISOString();
+      const uncertain = !(error instanceof DraflowDispatchError) ||
+        (error.status !== 429 && error.code !== "DRAFLOW_CAPACITY");
+      const terminalReason = error instanceof DraflowDispatchError && error.status === 409
+        ? "dispatch_unknown:conflict" : "dispatch_failed:rejected";
       try {
         await options.uow.run(async (repos) => {
           if (terminal && repos.automation.failLease) {
-            await repos.automation.failLease(delivery, token, terminalReason);
+            await repos.automation.failLease(delivery, token, terminalReason, settledAt);
             return;
           }
           if (repos.automation.releaseLease) {
-            await repos.automation.releaseLease(delivery, token, nextAttemptAt);
+            await repos.automation.releaseLease(delivery, token, nextAttemptAt, uncertain, settledAt);
           }
         });
       } catch (releaseError) {

@@ -3955,7 +3955,7 @@ export function createAutomationUseCases(
           taskId,
           rule,
         )) {
-          if (!d.proposal.definition.apply || entries.some((e) => run && e.run === run))
+          if ((!d.proposal.definition.apply && !reason?.startsWith("dispatch_")) || entries.some((e) => run && e.run === run))
             continue;
           const task = await repos.tasks.findById(d.proposal.task);
           if (
@@ -3963,8 +3963,10 @@ export function createAutomationUseCases(
             (await resolveTaskEffectiveProject(repos, task))?.project.id !== projectId
           )
             continue;
+          const dispatchStatus = reason?.startsWith("dispatch_unknown:") ? "automation.dispatch_unknown"
+            : reason?.startsWith("dispatch_failed:") ? "automation.dispatch_failed" : null;
           entries.push({
-            event: reason ? "automation.skipped" : "automation.pending",
+            event: dispatchStatus ?? (reason ? "automation.skipped" : "automation.pending"),
             task: task.id,
             rule: d.rule,
             revision: d.revision,
@@ -3973,7 +3975,7 @@ export function createAutomationUseCases(
             actor: d.proposal.delegate,
             origin: d.proposal.origin,
             run,
-            reason: reason ?? "pending",
+            reason: dispatchStatus ? null : reason ?? "pending",
             decision: null,
             actions: [],
           });

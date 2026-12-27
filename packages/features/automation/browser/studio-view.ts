@@ -3612,6 +3612,8 @@ export function createAutomationStudioView(
       ["automation.keep", t("automation.history.kept")],
       ["automation.undo", t("automation.history.undone")],
       ["automation.pending", t("automation.history.pending")],
+      ["automation.dispatch_unknown", t("automation.history.dispatchUnknown")],
+      ["automation.dispatch_failed", t("automation.history.dispatchFailed")],
       ["automation.prepared", t("automation.history.prepared")],
     ]);
     const dateFormat = new Intl.DateTimeFormat(options.locale || document.documentElement.lang || undefined, {

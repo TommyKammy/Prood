@@ -1120,6 +1120,8 @@ export function createOutboxAndRealtimeRepositories(ctx: KyselyRepoContext) {
           executor
             .updateTable("automation_deliveries")
             .set({
+              // A snapshot taken after POST cannot prove non-acceptance.
+              dispatch_uncertain: sql<number>`CASE WHEN lease_token IS NOT NULL THEN 1 ELSE dispatch_uncertain END`,
               lease_token: null,
               lease_expires_at: null,
             })
