@@ -1,4 +1,8 @@
 {
+  "apps/server/src/maintenance-audit.ts": [
+    "1 fs:openSync",
+    "1 fs:writeFileSync"
+  ],
   "apps/web/build.mjs": [
     "4 fs:copyFileSync",
     "3 fs:mkdirSync",
