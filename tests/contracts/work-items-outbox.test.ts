@@ -240,6 +240,11 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     await db.migrate();
     const types = readFileSync("docs/audit-inventory.md", "utf8").split("\n")
       .flatMap(line => /^\| `([a-zA-Z][\w.-]*)` \|/.exec(line)?.[1] ?? []);
+    expect(types).toEqual(expect.arrayContaining([
+      "approval.answer.denied", "operation.execute.denied", "dueChange.request.denied",
+      "project.section.create.denied", "task.activity.read.denied", "task.timeline.read.denied",
+      "automation.rule.publish", "automation.applied", "automation.undo",
+    ]));
     expect(types.length).toBeGreaterThan(150);
     types.push("future.event");
     const ids = createSystemIdGenerator();
@@ -267,16 +272,23 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
       for (const type of types) await repos.outbox.append(record(type));
     });
     const rows = await db.kysely.selectFrom("outbox_events").selectAll().execute();
-    expect(rows).toHaveLength(types.length);
+    const expectedTypes = [...types].sort();
+    expect(rows.map(row => row.event_type).sort()).toEqual(expectedTypes);
     for (const row of rows) {
       expect(JSON.stringify(row), row.event_type).not.toMatch(/D1_PRIVATE_MARKER|192\.0\.2\.44/);
       expect(JSON.parse(row.payload_json)).toMatchObject({ taskId, taskVersion: 7, changedFields: ["body", "title"] });
     }
-    const claimed = await db.uow.run(repos => repos.outbox.claimNext!({
-      leaseOwner: "audit-test", nowIso: now, leaseExpiresAt: "2026-12-01T12:01:00.000Z", limit: types.length,
-    }));
-    expect(claimed).toHaveLength(types.length);
-    expect(JSON.stringify(claimed)).not.toContain(marker);
+    // Keep checking every type even when the inventory outgrows one worker batch.
+    const claimedTypes: string[] = [];
+    while (claimedTypes.length < types.length) {
+      const claimed = await db.uow.run(repos => repos.outbox.claimNext!({
+        leaseOwner: "audit-test", nowIso: now, leaseExpiresAt: "2026-12-01T12:01:00.000Z", limit: 100,
+      }));
+      expect(claimed.length).toBeGreaterThan(0);
+      expect(JSON.stringify(claimed)).not.toMatch(/D1_PRIVATE_MARKER|192\.0\.2\.44/);
+      claimedTypes.push(...claimed.map(event => event.eventType));
+    }
+    expect(claimedTypes.sort()).toEqual(expectedTypes);
     const business = await db.kysely.selectFrom("business_event_data").selectAll().execute();
     expect(business.some(row => row.snapshot_json.includes(marker))).toBe(true);
     await db.kysely.deleteFrom("outbox_events").execute();

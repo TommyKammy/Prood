@@ -1,6 +1,6 @@
 import { grantTestClient } from "../grant-mcp.js";
 import { createHmac, randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -448,6 +448,44 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
       }
     } finally {
       await db.close();
+    }
+  });
+
+  it("inventories all cycle and webhook denials without retaining submitted values", async () => {
+    const h = await createHarness();
+    const admin = await signUp(h, "inventory-admin@example.com", "Admin", true);
+    const marker = "AuditInventoryMarker";
+    const viewer = await signUp(h, "inventory-viewer@example.com", marker);
+    const ws = (await httpJson<CreateWorkspaceResponse>(h.app, admin.jar, "POST", "/api/v1/workspaces",
+      { name: "Inventory WS", slug: "inventory-ws" })).data.workspace;
+    await addWorkspaceMember(h, ws.id, viewer.userId, "viewer");
+    const project = (await httpJson<ProjectResponse>(h.app, admin.jar, "POST",
+      `/api/v1/workspaces/${ws.id}/projects`, { name: "Inventory", visibility: "workspace" })).data.project;
+    const base = `/api/v1/projects/${project.id}`;
+    const cycle = { name: marker, startsOn: "2026-12-01", endsOn: "2026-12-14" };
+    const created = await httpJson<ProjectCycleResponse>(h.app, admin.jar, "POST", base + "/cycles", cycle);
+    expect(created.status).toBe(201);
+    const path = "/cycles/" + created.data.cycle.id;
+    const requests = [
+      ["project.cycle.create", "POST", "/cycles", cycle],
+      ["project.cycle.update", "PATCH", path, { name: marker, expectedVersion: 1 }],
+      ["project.cycle.complete", "POST", path + "/complete", { expectedVersion: 1 }],
+      ["project.cycle.delete", "DELETE", path + "?expectedVersion=1"],
+      ["project.github_webhook.update", "PUT", "/github-webhook",
+        { repositoryFullName: "Acme/" + marker, secret: marker.repeat(3) }],
+      ["project.github_webhook.delete", "DELETE", "/github-webhook?expectedVersion=1"],
+    ] as const;
+    const inventory = readFileSync("docs/audit-inventory.md", "utf8");
+    for (const [action, method, suffix, body] of requests) {
+      const response = await httpJson(h.app, viewer.jar, method, base + suffix, body);
+      expect(response.status, action).toBe(403);
+      const eventType = action + ".denied";
+      expect(inventory).toContain("| `" + eventType + "` |");
+      const rows = await h.db.kysely.selectFrom("outbox_events").selectAll()
+        .where("event_type", "=", eventType).where("project_id", "=", project.id).execute();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ action, outcome: "denied", actor_user_id: viewer.userId, target_id: project.id });
+      expect(JSON.stringify(rows)).not.toMatch(/AuditInventoryMarker|inventory-viewer@example\.com/);
     }
   });
 
