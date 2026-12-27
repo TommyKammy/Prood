@@ -41,9 +41,11 @@
    監査履歴や管理者への確認で裏付けた最後の完了日時をタイムゾーン付きの ISO 8601 形式で記入する。更新日時や移行日で代用しない。確認できない場合は切り替えを保留する。ほかの項目は検査時の値を保持する。
 
    ```sh
-   pnpm -s admin completion-backfill --file reviewed.json
+   pnpm -s admin completion-backfill --file reviewed.json --actor-id "$PROOD_OPERATOR_ID"
    pnpm -s admin completion-preflight
    ```
+
+   実行者自身の有効なインスタンス管理者ID（usr_…）を PROOD_OPERATOR_ID に設定する。成功時は対象タスクごとに maintenance.completionBackfill.succeeded を同一トランザクションで記録する。完了日時の値は監査対象に含めない。監査を保存できない場合は全件ロールバックし、DBが利用できる場合は拒否理由を maintenance.completionBackfill.denied に記録する。
 
    補完は v66 専用。対象の漏れ、重複、分類・バージョン・所属の変更などを検出した場合は全件ロールバックし、手順 3 から再確認する。成功時は `completed_at` を設定して `version` を 1 増やす。更新日時は維持し、通知や繰り返しの次回生成は行わない。
 

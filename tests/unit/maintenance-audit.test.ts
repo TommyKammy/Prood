@@ -2,7 +2,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { auditedCommand, operatorId } from "../../apps/server/src/maintenance-audit.js";
+import { auditedCommand, operatorId } from "@prood/server";
 
 it("requires a durable external journal and keeps paths and credentials out of it", async () => {
   const dir = mkdtempSync(join(tmpdir(), "prood-journal-"));

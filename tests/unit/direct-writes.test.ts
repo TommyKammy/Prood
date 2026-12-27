@@ -14,10 +14,19 @@ it("identifies direct writes even in CLI code, including repeated writes and ali
     'await deps.storage.get(key);',
   ].join("\n"));
   expect(sites).toEqual([
-    { operation: "updateTable:tasks", line: 2 },
-    { operation: "updateTable:tasks", line: 3 },
-    { operation: "sql:DELETE FROM:notes", line: 4 },
-    { operation: "fs:writeFile", line: 5 },
-    { operation: "object:put", line: 6 },
+    { owner: "<module>", operation: "updateTable:tasks", line: 2 },
+    { owner: "<module>", operation: "updateTable:tasks", line: 3 },
+    { owner: "<module>", operation: "sql:DELETE FROM:notes", line: 4 },
+    { owner: "<module>", operation: "fs:writeFile", line: 5 },
+    { owner: "<module>", operation: "object:put", line: 6 },
   ]);
+});
+
+it("distinguishes direct writes moved between maintenance commands", () => {
+  const operation = 'db.updateTable("tasks").set(patch)';
+  const [original] = writeSites("cli.ts", "function repair() { " + operation + " }");
+  const [moved] = writeSites("cli.ts", "const reset = () => " + operation);
+  expect(original.operation).toEqual(moved.operation);
+  expect(original.owner).toBe("repair");
+  expect(moved.owner).toBe("reset");
 });

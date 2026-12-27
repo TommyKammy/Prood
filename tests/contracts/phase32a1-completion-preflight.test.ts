@@ -62,6 +62,26 @@ describe(`Phase 32-A1/A2 completion preflight and cutover (${driver})`, () => {
           expect(await apply([plan[0], { ...plan[1], ...stale }])).toBe(1);
         }
         expect(await snapshot()).toEqual(before);
+        const ddl = (sql: string) => db.kysely.executeQuery({
+          sql, parameters: [], query: { kind: "RawNode", sqlFragments: [sql], parameters: [] },
+          queryId: { queryId: "v66-audit-test" },
+        });
+        // Fail the second audit after the first task and its audit were staged.
+        if (driver === "sqlite") {
+          await ddl(`CREATE TRIGGER reject_child BEFORE INSERT ON outbox_events
+            WHEN NEW.event_type = 'maintenance.completionBackfill.succeeded' AND NEW.target_id = '${child}'
+            BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END`);
+        } else {
+          await ddl(`ALTER TABLE outbox_events ADD CONSTRAINT reject_child CHECK
+            (event_type <> 'maintenance.completionBackfill.succeeded' OR target_id <> '${child}')`);
+        }
+        expect(await apply(plan)).toBe(1);
+        expect(await snapshot()).toEqual(before);
+        expect(await db.kysely.selectFrom("outbox_events").select("id")
+          .where("reason_code", "=", "AUDIT_FAILED").execute()).toHaveLength(1);
+        expect(await db.kysely.selectFrom("outbox_events").select("id")
+          .where("outcome", "=", "succeeded").execute()).toHaveLength(0);
+        await ddl(driver === "sqlite" ? "DROP TRIGGER reject_child" : "ALTER TABLE outbox_events DROP CONSTRAINT reject_child");
         expect(await apply(plan)).toBe(0);
         expect((await inspect(env)).code).toBe(0);
         const after = await snapshot();

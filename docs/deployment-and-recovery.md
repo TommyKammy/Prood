@@ -74,6 +74,22 @@ Backup archives contain **all** Prood persistence tables, including `users` (inc
 
 ---
 
+<a id="maintenance-journal"></a>
+## Maintenance journal
+
+Before running any backup, restore or standalone finalize, mount a persistent audit directory outside the restored database and archive location. Use a dedicated directory owned by the CLI account with mode 0700. Set both variables in the process running the CLI, including inside containers.
+
+```sh
+export PROOD_MAINTENANCE_AUDIT_DIR=/var/lib/prood-audit
+export PROOD_OPERATOR_ID=usr_…  # replace with the operator's actual ID
+```
+
+An explicit `--actor-id` overrides the environment. An offline restore can start without a database. The operator ID is a declaration, validated for format only. Retain host authentication logs to establish identity and restrict access to this directory. Each run creates an exclusive 0600 JSONL file. The journal records the run ID, command, operator ID, available OS UID, UTC timestamp, step and outcome. SQLite paths and archive paths are SHA-256 digests of absolute paths. The PostgreSQL identifier is a digest of host, database path and schema. These identify locations, not contents. No plan, key, password, raw path or exception message is copied.
+
+- If the start record cannot be flushed, the CLI exits before the operation. An invalid operator produces a denial when the journal is available. Syntax errors before command dispatch can occur before a journal exists.
+- A progress record indicates entry into a step. For a combined restore, reaching finalize means the database restore returned successfully. With `--no-finalize`, run standalone finalize before reopening traffic.
+- The filesystem, external tools and journal cannot commit atomically. A missing terminal record, interrupted restore or failed final write requires manual reconciliation. Keep traffic stopped, inspect the target and host logs, verify the archive and database, then decide whether only finalize remains. Never retry a destructive restore solely because the command exited nonzero. Archive journals separately from the restored data.
+
 ## 3. Online Backup Procedures
 
 Always record **App Version**, **Schema Version** (`MAX(version)` from `prood_schema_migrations`, currently `v46`), and **UTC Timestamp** alongside each backup bundle.
