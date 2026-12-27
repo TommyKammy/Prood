@@ -32,7 +32,7 @@ import type {
   TaskResponse,
   TrashListResponse,
 } from "@prood/contracts";
-import type { AuditActorContext, UserId, WorkspaceId, ProjectId } from "@prood/domain";
+import type { AuditActorContext, UserId, WorkspaceId, ProjectId, TaskPublicId } from "@prood/domain";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
 import { createProodMcpServer } from "@prood/integration-mcp-sdk";
 import { createLocalFsAttachmentStorage } from "@prood/integration-storage";
@@ -2203,7 +2203,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       const srcDb = createSqliteDatabase({ filePath: srcPath });
       await srcDb.migrate({ targetVersion: 17 });
       const upgraded = await srcDb.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73], currentVersion: 73 });
+      expect(upgraded).toEqual({ appliedVersions: [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74], currentVersion: 74 });
       await seed(srcDb);
 
       const backup = await backupSqliteDatabase({
@@ -2242,7 +2242,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       });
       await srcDb.migrate({ targetVersion: 17 });
       const upgraded = await srcDb.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73], currentVersion: 73 });
+      expect(upgraded).toEqual({ appliedVersions: [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74], currentVersion: 74 });
       await seed(srcDb);
 
       const pgTmpDir = mkdtempSync(join(tmpdir(), "prood-20-pg-bak-"));
@@ -2274,6 +2274,68 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
         await dstDb.close();
       }
     }
+  });
+
+  it("retains task activity after audit expiration and erases it on permanent deletion", async () => {
+    const h = await createHarness();
+    const owner = await signUpUser(h.app, "activity-retention@example.com", "Owner");
+    await h.db.uow.run(async repos => {
+      await repos.users.setInstanceAdmin(owner.userId, true, h.clock.now().toISOString());
+    });
+    const ws = await createWorkspace(h, owner.jar, "Activity retention") as WorkspaceId;
+    const project = await createProject(h, owner.jar, ws, "Project");
+    const task = await createTask(h, owner.jar, project, { title: "Original" });
+    const marker = "activity" + randomBytes(10).toString("hex");
+    const kept = await createTask(h, owner.jar, project, { title: "Surviving task" });
+    const ids = createSystemIdGenerator();
+    const eventId = ids.next("evt");
+    await h.db.uow.run(repos => repos.outbox.append({
+      id: ids.next("out"), eventId, schemaVersion: 1, workspaceId: ws, projectId: project as ProjectId,
+      eventType: "task.updated", action: "task.update", outcome: "succeeded",
+      actorUserId: owner.userId, actorType: "user", channel: "api",
+      targetType: "project", targetId: project, reasonCode: null,
+      payload: { taskIds: [task.id, kept.id], changes: { title: marker } },
+      occurredAt: h.clock.now().toISOString(),
+    }));
+    const path = `/api/v1/tasks/${task.id}`;
+    expect((await api(h, owner.jar, "PATCH", path, { title: marker, expectedVersion: task.version })).status).toBe(200);
+    const history = async () => {
+      const activity = await api<{ items: unknown[] }>(h, owner.jar, "GET", path + "/activity");
+      const timeline = await api<{ page: { entries: unknown[] } }>(h, owner.jar, "GET", path + "/timeline?workspaceId=" + ws);
+      expect(activity.status).toBe(200);
+      expect(timeline.status).toBe(200);
+      return [activity.data.items, timeline.data.page.entries];
+    };
+    const before = await history();
+    for (const items of before) expect(JSON.stringify(items)).toContain("task.updated");
+    const snapshots = () => h.db.kysely.selectFrom("task_activity_events").selectAll()
+      .where("target_id", "=", task.id).orderBy("event_id").execute();
+    const saved = await snapshots();
+    expect(JSON.stringify(saved)).toContain(marker);
+    await h.db.kysely.updateTable("outbox_events")
+      .set({ delivery_status: "delivered", delivered_at: "2020-01-01T00:00:00.000Z" })
+      .where(eb => eb.or([eb("target_id", "=", task.id), eb("event_id", "=", eventId)])).execute();
+    expect(await h.db.uow.run(repos => repos.outbox.purgeDeliveredBefore!("2020-02-02T00:00:00.000Z")))
+      .toBeGreaterThan(0);
+    expect(await h.db.kysely.selectFrom("outbox_events").select("event_id")
+      .where("target_id", "=", task.id).execute()).toEqual([]);
+    expect(await snapshots()).toEqual(saved);
+    expect(await history()).toEqual(before);
+    await deleteTask(h, owner.jar, task.id);
+    expect((await api(h, owner.jar, "DELETE", `/api/v1/workspaces/${ws}/trash/task/${task.id}`)).status).toBe(200);
+    expect(await snapshots()).toEqual([]);
+    expect(await tablesWithMarker(h, marker)).toEqual([]);
+    const surviving = await api<{ items: { eventId: string }[] }>(h, owner.jar, "GET",
+      `/api/v1/tasks/${kept.id}/activity`);
+    expect(surviving.data.items.map(item => item.eventId)).toContain(eventId);
+    const shared = await h.db.kysely.selectFrom("task_activity_events")
+      .select("payload_json").where("event_id", "=", eventId).executeTakeFirstOrThrow();
+    expect(JSON.parse(shared.payload_json)).toEqual({ taskIds: [kept.id] });
+    expect(await h.db.uow.run(repos => repos.tasks.deleteById(kept.id as TaskPublicId))).toBe(true);
+    expect(await h.db.kysely.selectFrom("task_activity_events").select("event_id")
+      .where("workspace_id", "=", ws).execute()).toEqual([]);
+    expect(await h.db.kysely.selectFrom("timeline_task_events").select("event_id")
+      .where("workspace_id", "=", ws).execute()).toEqual([]);
   });
 
   it("scrubs bulk responses containing a purged task but keeps unrelated batches replayable", async () => {

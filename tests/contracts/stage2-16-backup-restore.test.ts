@@ -565,6 +565,9 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     };
     const doomed = await primarySrv.workUseCases.createTask(adminActor, secret.id, createInput);
     if (!doomed.ok) throw new Error(doomed.code);
+    expect((await primarySrv.workUseCases.updateTask(adminActor, doomed.data.task.id, {
+      title: marker + " edited", expectedVersion: doomed.data.task.version,
+    })).ok).toBe(true);
     const survivor = await primarySrv.workUseCases.createTask(adminActor, secret.id,
       { title: "Detached child", parentTaskId: doomed.data.task.id, statusId: secret.statuses[0]!.id });
     if (!survivor.ok) throw new Error(survivor.code);
@@ -840,7 +843,8 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
         payload: JSON.stringify({ results: [{ body: marker }] }),
       }).execute();
       expect(await tablesWithMarker(target, marker)).toEqual(expect.arrayContaining([
-        "tasks", "notes", "note_revisions", "business_event_data", "idempotency_records", "purge_probe",
+        "tasks", "notes", "note_revisions", "business_event_data", "task_activity_events",
+        "idempotency_records", "purge_probe",
       ]));
     } finally {
       await probe.schema.dropTable("purge_probe").execute();

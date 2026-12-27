@@ -272,5 +272,5 @@ scripts/audit-inventory.mjs で生成。eventType を持つオブジェクトを
 | `式 key.slice("eventType.".length)` | [index.ts](../packages/features/task-timeline/browser/index.ts) |
 | `式 params.eventType` | [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts) [shared.ts](../packages/application/src/work/shared.ts) |
 | `式 record.eventType` | [shared.ts](../packages/application/src/work/shared.ts) |
-| `式 row.event_type` | [automation.ts](../packages/persistence/common/src/repositories/automation.ts) [outbox-and-realtime.ts](../packages/persistence/common/src/repositories/outbox-and-realtime.ts) [shared.ts](../packages/persistence/common/src/repositories/shared.ts) |
+| `式 row.event_type` | [automation.ts](../packages/persistence/common/src/repositories/automation.ts) [outbox-and-realtime.ts](../packages/persistence/common/src/repositories/outbox-and-realtime.ts) [shared.ts](../packages/persistence/common/src/repositories/shared.ts) [task-activity.ts](../packages/persistence/common/src/task-activity.ts) |
 | `式 ˋ${opts.auditAction}.deniedˋ` | [dev-flow-use-cases.ts](../packages/application/src/work/dev-flow-use-cases.ts) |

@@ -1499,6 +1499,9 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
 
     async deleteById(id: TaskPublicId): Promise<boolean> {
       const subtree = await tasks.listSubtreeIdsIncludingDeleted(id);
+      const cleanup = ctx.schemaCapabilities?.hasTaskActivity === false
+        ? () => cleanupDeletedTasks(subtree)
+        : await prepareContentPurge(ctx, "task", subtree);
       const row = await runQuery(
         () =>
           executor
@@ -1509,7 +1512,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
         mapError,
         assertActive,
       );
-      if (row) await cleanupDeletedTasks(subtree);
+      if (row) await cleanup();
       return row !== undefined;
     },
   };

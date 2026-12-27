@@ -10,7 +10,7 @@
 
 ## DB全表の対応
 
-[Profile](project-profile.md) の共通116表（v72とv73で各2表追加）とSQLite専用10表。現行の「なし」は共通の定期処理で期間による削除を確認できなかったという意味。手動削除・親削除への連動・認証上の失効とは区別する。右列は決定済み方針を適用する場合も含む設計案。
+[Profile](project-profile.md) の共通117表（v72とv73で各2表、v74で1表追加）とSQLite専用10表。現行の「なし」は共通の定期処理で期間による削除を確認できなかったという意味。手動削除・親削除への連動・認証上の失効とは区別する。右列は決定済み方針を適用する場合も含む設計案。
 
 | 対象表 | 現行の期限・回収 | 推奨する起算・消去 |
 | --- | --- | --- |
@@ -44,6 +44,7 @@
 | `recovery_origin`、`recovery_permit` | v73追加。復元元・世代と起動許可 | DB廃止まで。外部記録は直近2世代 |
 | `retention_audit_archive`、`retention_progress` | v72追加。監査投影と最終成功・集計 | 発生から5年、進捗は単一行を更新 |
 | `outbox_events`、`realtime_events`、`realtime_retention_state` | 配送済み30日、即時履歴7日 | 監査の保存確認を必須化。配信位置はDB廃止まで維持 |
+| `task_activity_events` | v74で追加。監査の配送日から独立して保持し、完全削除時に消去 | タスクの保持期間に従う。経年消去の有効化は #205 で管理 |
 | `timeline_task_events`、`timeline_cursors`、`timeline_comment_submissions`、`user_recent_items` | カーソル30分、次の発行時に回収。最近の項目は件数制御 | 活動は親起算。閲覧履歴30日、投稿再送は下記。失効カーソルは日次回収 |
 | `idempotency_records`、`approval_command_results`、`workflow_command_results` | 添付等で個別削除、全体期限なし | 再送の本文と識別子を分離。下記の再実行防止条件を適用 |
 | `automation_checks`、`automation_deliveries`、`automation_receipts`、`workflow_deliveries`、`scheduled_job_runs`、`task_recurrence_runs` | 自動化・定期実行に一部30日、詳細は下記 | 解決済みは再送可能期間を確認。未解決は期限で消さない |

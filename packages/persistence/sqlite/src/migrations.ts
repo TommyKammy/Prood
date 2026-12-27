@@ -2,6 +2,7 @@ import { sql } from "kysely";
 import {
   independentCompletionMigration,
   statusFieldMigration,
+  taskActivityMigration,
   businessEventMigration,
   timelineIndexMigration,
   projectTabSettingsMigration,
@@ -2352,4 +2353,5 @@ export const SQLITE_MIGRATIONS: readonly MigrationDefinition[] = [
       "INSERT INTO recovery_permit SELECT singleton FROM recovery_origin WHERE origin <> 'legacy'",
     ],
   },
+  taskActivityMigration,
 ];

@@ -7,7 +7,7 @@ import type { OutboxEventTable, ProodDatabase } from "./schema.js";
 
 // Existing activity/automation readers need the event-time snapshot, whereas
 // the audit worker must always claim the projected outbox row directly.
-export function businessEvents({ executor, schemaCapabilities }: KyselyRepoContext) {
+export function businessEvents({ executor, schemaCapabilities }: Pick<KyselyRepoContext, "executor" | "schemaCapabilities">) {
   const base = executor.selectFrom("outbox_events as o");
   if (schemaCapabilities?.hasBusinessEvents === false) return base.selectAll();
   return base.leftJoin("business_event_data as b", "b.event_id", "o.event_id")

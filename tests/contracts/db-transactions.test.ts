@@ -134,15 +134,15 @@ describe(`DB migrations, UnitOfWork, error mapping & concurrency (${targetDb})`,
 
     const first = await db.migrate();
     expect(first).toEqual({
-      appliedVersions: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73],
-      currentVersion: 73,
+      appliedVersions: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74],
+      currentVersion: 74,
     });
     expect(await db.getAppliedMigrationVersions()).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74,
     ]);
 
     const second = await db.migrate();
-    expect(second).toEqual({ appliedVersions: [], currentVersion: 73 });
+    expect(second).toEqual({ appliedVersions: [], currentVersion: 74 });
   });
 
   it("serializes concurrent migrate() calls on a fresh DB without duplicate application", async () => {
@@ -157,18 +157,18 @@ describe(`DB migrations, UnitOfWork, error mapping & concurrency (${targetDb})`,
       (a, b) => a - b,
     );
 
-    expect(allApplied).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73]);
-    expect(resA.currentVersion).toBe(73);
-    expect(resB.currentVersion).toBe(73);
+    expect(allApplied).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74]);
+    expect(resA.currentVersion).toBe(74);
+    expect(resB.currentVersion).toBe(74);
     expect(await clientA.getAppliedMigrationVersions()).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74,
     ]);
     expect(await clientB.getAppliedMigrationVersions()).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74,
     ]);
   });
 
-  it("indexes pre-v57 activity once per task, including bulk changes, with cascade cleanup", async () => {
+  it("retains pre-v57 bulk activity across audit expiry and cascades only from activity", async () => {
     const ctx = await createIsolatedDbContext();
     const db = ctx.openClient() as KyselyBackedDatabaseClient;
     await db.migrate({ targetVersion: 56 });
@@ -181,18 +181,58 @@ describe(`DB migrations, UnitOfWork, error mapping & concurrency (${targetDb})`,
       id: "row", event_id: "event", schema_version: 1, workspace_id: workspaceId, project_id: null,
       event_type: "task.updated", action: "update", outcome: "succeeded", actor_user_id: null,
       actor_type: "system", channel: "system", target_type: "task", target_id: "a", reason_code: null,
-      payload_json: JSON.stringify({ taskId: "b", taskIds: ["a", "c"], deletedDescendantIds: ["b", "d"] }),
+      payload_json: JSON.stringify({
+        taskId: "b", taskIds: ["a", "c"], deletedDescendantIds: ["b", "d"],
+        before: { title: "Earlier" }, after: { title: "Revised" },
+      }),
       occurred_at: now, delivery_status: "pending", attempts: 0, lease_owner: null, lease_expires_at: null,
       next_attempt_at: now, delivered_at: null, last_error: null, created_at: now,
     };
     await db.kysely.insertInto("outbox_events").values([
       source, { ...source, id: "denied", event_id: "second", event_type: "task.read.denied" },
     ]).execute();
-    expect((await db.migrate()).appliedVersions).toEqual([57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73]);
+    expect((await db.migrate()).appliedVersions).toEqual([57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74]);
     const read = () => db.kysely.selectFrom("timeline_task_events").select("task_id").orderBy("task_id").execute();
     expect((await read()).map(row => row.task_id)).toEqual(["a", "b", "c", "d"]);
     await db.kysely.deleteFrom("outbox_events").where("event_id", "=", "event").execute();
+    expect((await read()).map(row => row.task_id)).toEqual(["a", "b", "c", "d"]);
+    const retained = await db.kysely.selectFrom("task_activity_events").selectAll().execute();
+    expect(retained.map(row => row.event_id)).toEqual(["event"]);
+    expect(JSON.parse(retained[0]!.payload_json)).toMatchObject({
+      before: { title: "Earlier" }, after: { title: "Revised" },
+    });
+    await db.kysely.deleteFrom("task_activity_events").where("event_id", "=", "event").execute();
     expect(await read()).toEqual([]);
+  });
+
+  it("does not rebuild purged activity from surviving v73 audit IDs", async () => {
+    const ctx = await createIsolatedDbContext();
+    const db = ctx.openClient() as KyselyBackedDatabaseClient;
+    await db.migrate({ targetVersion: 73 });
+    const ids = createSystemIdGenerator();
+    const workspaceId = ids.next("wks");
+    const removed = ids.next("tsk");
+    const kept = ids.next("tsk");
+    const now = "2026-11-27T10:00:00.000Z";
+    await db.uow.run(async repos => {
+      await repos.workspaces.create({ id: workspaceId, slug: "purged", name: "Purged", createdAt: now });
+      for (const taskIds of [[removed], [removed, kept]]) {
+        await repos.outbox.append({
+          id: ids.next("out"), eventId: ids.next("evt"), schemaVersion: 1, workspaceId, projectId: null,
+          eventType: "task.bulk_updated", action: "task.bulk_update", outcome: "succeeded",
+          actorUserId: null, actorType: "system", channel: "system", targetType: "project", targetId: null,
+          reasonCode: null, payload: { taskIds, changes: { title: "gone" } }, occurredAt: now,
+        });
+      }
+    });
+    // v73 purge keeps both audit envelopes but removes the shared snapshot and this task's links.
+    await db.kysely.deleteFrom("business_event_data").execute();
+    await db.kysely.deleteFrom("timeline_task_events").where("task_id", "=", removed).execute();
+    await db.migrate();
+    const rows = await db.kysely.selectFrom("task_activity_events").selectAll().execute();
+    expect(rows).toHaveLength(1);
+    expect(JSON.parse(rows[0]!.payload_json)).toEqual({ taskIds: [kept] });
+    expect(await db.kysely.selectFrom("outbox_events").select("event_id").execute()).toHaveLength(2);
   });
 
   it("upgrades from v1 with existing workspace rows and backfills workspace_settings", async () => {
@@ -216,8 +256,8 @@ describe(`DB migrations, UnitOfWork, error mapping & concurrency (${targetDb})`,
 
     const v2Result = await db.migrate();
     expect(v2Result).toEqual({
-      appliedVersions: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73],
-      currentVersion: 73,
+      appliedVersions: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74],
+      currentVersion: 74,
     });
 
     const verify = await db.uow.run(async (repos) => ({

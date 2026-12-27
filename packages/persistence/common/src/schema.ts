@@ -1213,6 +1213,8 @@ export interface ProodDatabase {
   issue_key_prefixes: IssueKeyPrefixTable;
   task_issue_keys: TaskIssueKeyTable;
   outbox_events: OutboxEventTable;
+  task_activity_events: Pick<OutboxEventTable, "id" | "event_id" | "event_type" | "action" |
+    "actor_user_id" | "target_type" | "target_id" | "occurred_at" | "payload_json"> & { workspace_id: string; task_id: string | null };
   business_event_data: { event_id: string; subject_id: string | null; snapshot_json: string };
   task_timeline_bookmarks: {
     workspace_id: string;

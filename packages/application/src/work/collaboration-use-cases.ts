@@ -2752,8 +2752,8 @@ export function createCollaborationUseCases(
         options,
         async (repos, ctx) => {
           const { task, effectiveProject } = ctx;
-          const allEvents = await repos.outbox.listByWorkspace(
-            effectiveProject.workspaceId,
+          const allEvents = await repos.taskTimeline.listActivity(
+            effectiveProject.workspaceId, task.id,
           );
           const relevant = allEvents.filter((event) => {
             if (
