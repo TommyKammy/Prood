@@ -1158,6 +1158,7 @@ describe(`Stage 3 PR 22 search / FTS contracts (${targetDb})`, () => {
       const restored = createSqliteDatabase({ filePath: restoredPath });
       cleanups.push(() => restored.close());
       const exit = await runJournaledRestoreCli(["restore", "finalize"], {
+        source: h.db,
         db: restored,
         writeLine: () => undefined,
       });
@@ -1223,6 +1224,7 @@ describe(`Stage 3 PR 22 search / FTS contracts (${targetDb})`, () => {
       decryptionKey: key,
     });
     const exit = await runJournaledRestoreCli(["restore", "finalize"], {
+      source: h.db,
       db: restored,
       writeLine: () => undefined,
     });

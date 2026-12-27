@@ -1,3 +1,5 @@
+import { assertRecoveryReady } from "@prood/persistence-common";
+import { exportRecovery } from "@prood/worker";
 import { randomBytes } from "node:crypto";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -256,7 +258,7 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
       }
 
       const initMig = await primaryDb.migrate();
-      expect(initMig.currentVersion).toBe(72);
+      expect(initMig.currentVersion).toBe(73);
       await primaryDb.uow.run(async (repos) => {
         await repos.instanceSettings.update({
           signupMode: "allowed_domains",
@@ -1048,7 +1050,7 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
           encryptionKey: backupKey,
         });
         expect(backupOut.encrypted).toBe(true);
-        expect(backupOut.schemaVersion).toBe(72);
+        expect(backupOut.schemaVersion).toBe(73);
         expect(backupOut.rotatedEpoch).toBeTruthy();
         if (liveRetention?.epoch) {
           expect(backupOut.rotatedEpoch).not.toBe(liveRetention.epoch);
@@ -1069,7 +1071,7 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
           decryptionKey: backupKey,
         });
         expect(restoreOut.encrypted).toBe(true);
-        expect(restoreOut.schemaVersion).toBe(72);
+        expect(restoreOut.schemaVersion).toBe(73);
 
         // Also exercise CLI backup + restore finalize path end-to-end
         const keyFile = join(tempDir, "backup.key");
@@ -1077,7 +1079,7 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
         chmodSync(keyFile, 0o600);
         const cliArchivePath = join(tempDir, "v62-cli.prood.bak");
         const cliTargetPath = join(tempDir, "restored-cli.sqlite");
-        const journal = { PROOD_OPERATOR_ID: "usr_01j00000000000000000000000",
+        const journal = { PROOD_RECOVERY_DIR: join(tempDir, "recovery"), PROOD_OPERATOR_ID: "usr_01j00000000000000000000000",
           PROOD_MAINTENANCE_AUDIT_DIR: mkdtempSync(join(tempDir, "journal-")) };
         const cliBackupLines: string[] = [];
         const cliBackupCode = await runBackupCli(
@@ -1094,8 +1096,9 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
           { env: journal, writeLine: (line) => cliBackupLines.push(line) },
         );
         expect(cliBackupCode).toBe(0);
-        expect(JSON.parse(cliBackupLines[0]!).schemaVersion).toBe(72);
+        expect(JSON.parse(cliBackupLines[0]!).schemaVersion).toBe(73);
 
+        await exportRecovery(primaryDb, journal);
         const cliRestoreLines: string[] = [];
         const cliRestoreCode = await runRestoreCli(
           [
@@ -1141,7 +1144,7 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
           encryptionKey: backupKey,
         });
         expect(exported.encrypted).toBe(true);
-        expect(exported.schemaVersion).toBe(72);
+        expect(exported.schemaVersion).toBe(73);
 
         const badSchema = `prood_v62_bad_${Date.now().toString(36)}`;
         await expect(
@@ -1161,7 +1164,7 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
           decryptionKey: backupKey,
         });
         expect(imported.encrypted).toBe(true);
-        expect(imported.schemaVersion).toBe(72);
+        expect(imported.schemaVersion).toBe(73);
 
         restoredDb = createPostgresDatabase({
           connectionString: pgUrl!,
@@ -1173,7 +1176,7 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
         });
 
         const postMig = await restoredDb.migrate();
-        expect(postMig.currentVersion).toBe(72);
+        expect(postMig.currentVersion).toBe(73);
         expect(postMig.appliedVersions).toEqual([]);
 
         const rtUc = createRealtimeUseCases({
@@ -2020,9 +2023,10 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
         cleanups.push(async () => upgradedDb.close().catch(() => undefined));
         const migRes = await upgradedDb.migrate();
         expect(migRes.appliedVersions).toEqual([
-          47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72,
+          47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
         ]);
-        expect(migRes.currentVersion).toBe(72);
+        expect(migRes.currentVersion).toBe(73);
+        await expect(assertRecoveryReady(upgradedDb)).rejects.toThrow(/pending/);
         await createRealtimeUseCases({
           uow: upgradedDb.uow,
           clock,
@@ -2057,9 +2061,10 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
         });
         const migRes = await upgradedDb.migrate();
         expect(migRes.appliedVersions).toEqual([
-          47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72,
+          47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
         ]);
-        expect(migRes.currentVersion).toBe(72);
+        expect(migRes.currentVersion).toBe(73);
+        await expect(assertRecoveryReady(upgradedDb)).rejects.toThrow(/pending/);
         await createRealtimeUseCases({
           uow: upgradedDb.uow,
           clock,

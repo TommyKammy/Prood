@@ -162,6 +162,7 @@ describe("PostgreSQL pg_dump / pg_restore wrapper helpers", () => {
       "--no-privileges",
       "--schema",
       "tenant_a",
+      "--exclude-table-data=*.recovery_permit",
       "--file",
       "/tmp/out.dump",
     ]);
@@ -226,6 +227,10 @@ import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 const args = process.argv.slice(2);
 if (args.some((a) => a.includes("pgpass"))) process.exit(97);
+if (args.includes("--list")) {
+  writeFileSync(args[args.indexOf("--file") + 1], "12; 1259 123 TABLE public recovery_permit owner");
+  process.exit(0);
+}
 const dbIdx = args.indexOf("--dbname");
 if (dbIdx === -1 || args[dbIdx + 1] !== "prood_db") process.exit(95);
 if (process.env.PGPASSWORD !== "pgpass-secret" || process.env.PGDATABASE !== "prood_db") process.exit(96);
@@ -294,6 +299,7 @@ describe("Backup & Restore CLI fail-closed enforcement", () => {
     // Fail-closed without key material unless --allow-unencrypted is passed.
     const deniedLines: string[] = [];
     const journal = { PROOD_OPERATOR_ID: "usr_01j00000000000000000000000",
+      PROOD_RECOVERY_DIR: join(dir, "recovery"),
       PROOD_MAINTENANCE_AUDIT_DIR: createTempDir("prood-audit-") };
     const deniedCode = await runBackupCli(
       ["backup", "sqlite", "--source", sourcePath, "--output", backupPath],
@@ -333,6 +339,12 @@ describe("Backup & Restore CLI fail-closed enforcement", () => {
       writeLine: () => {} })).toBe(1);
     expect(existsSync(restoredPath)).toBe(false);
 
+    const live = createSqliteDatabase({ filePath: sourcePath });
+    try {
+      await (await import("@prood/worker")).exportRecovery(live, journal);
+    } finally {
+      await live.close();
+    }
     // Encrypted restore runs finalizeRestore() automatically by default.
     const restoreLines: string[] = [];
     const restoreCode = await runRestoreCli(
@@ -360,7 +372,7 @@ describe("Backup & Restore CLI fail-closed enforcement", () => {
     expect(await runRestoreCli(["restore", "sqlite", "--input", backupPath, "--target", staged,
       "--key-file", keyPath, "--no-finalize"], { env: journal, writeLine: () => {} })).toBe(0);
     expect(await runRestoreCli(["restore", "finalize", "--actor-id", journal.PROOD_OPERATOR_ID], {
-      env: { PROOD_SQLITE_PATH: staged, PROOD_MAINTENANCE_AUDIT_DIR: journal.PROOD_MAINTENANCE_AUDIT_DIR },
+      env: { PROOD_RECOVERY_DIR: journal.PROOD_RECOVERY_DIR, PROOD_SQLITE_PATH: staged, PROOD_MAINTENANCE_AUDIT_DIR: journal.PROOD_MAINTENANCE_AUDIT_DIR },
       writeLine: () => {},
     })).toBe(0);
     const records = readdirSync(journal.PROOD_MAINTENANCE_AUDIT_DIR).map(name => {
@@ -405,6 +417,12 @@ describe("Backup & Restore CLI fail-closed enforcement", () => {
       "passphrase",
     );
 
+    const passSource = createSqliteDatabase({ filePath: sourcePath });
+    try {
+      await (await import("@prood/worker")).exportRecovery(passSource, passEnv);
+    } finally {
+      await passSource.close();
+    }
     const passRestoreLines: string[] = [];
     const passRestoreCode = await runRestoreCli(
       [

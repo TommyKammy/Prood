@@ -4,7 +4,7 @@
 
 **Before upgrading** — Only exact `NODE_ENV=development` and `NODE_ENV=test` enable local defaults. Missing, empty or unknown values use production checks. Set a persistent `PROOD_AUTH_SECRET` (at least 32 characters) for the server and authentication CLI before starting. Preserve the encryption key separately. If an environment previously used a development fallback, plan for new sessions, AI credential re-entry and GitHub webhook secret regeneration on both sides. See the [local setup](../README.md).
 
-This runbook defines the production deployment topologies, secret/key custody rules, encrypted online backup and full-table restore procedures, mandatory `prood restore finalize` execution, post-disaster event-ID reconciliation, and monitoring/recovery procedures (schema `v46`).
+This runbook defines the production deployment topologies, secret/key custody rules, encrypted online backup and full-table restore procedures, mandatory `prood restore finalize` execution, post-disaster event-ID reconciliation, and monitoring/recovery procedures (schema `v73`).
 
 ---
 
@@ -134,11 +134,52 @@ What `pnpm backup postgres` guarantees:
 
 > **CRITICAL**: Every restore into a new or recovered environment MUST restore **all** Prood tables (plus the Draflow ledger DB if automation is enabled) and execute **`prood restore finalize`** before accepting user or worker traffic.
 
+### Recovery exports (Phase 33-F4, #195)
+
+Before taking the first production backup, configure the same dedicated
+`PROOD_RECOVERY_DIR` for every worker and the restore CLI. Docker defaults to
+`/backups/recovery` on the persistent backup volume, other hosts to
+`~/.prood/recovery`. Replicate it off-host independently of DB snapshots.
+Restrict writers to trusted workers, encrypt the volume and replicas, and
+mount it read-only during recovery. Each DB origin has its own directory
+(0700). A 0600 snapshot contains IDs, roles, visibility, MCP policy and
+deletion/disable state, including unrevoked approval delegation IDs, OAuth client IDs and task parent/project IDs, without document bodies or bearer tokens. SHA-256
+detects corruption only. Protect the directory against rollback and tampering.
+Never let a drill or a fork publish to the production directory.
+
+The embedded or standalone worker writes on startup and every 10 minutes.
+The worker reserves and commits a generation before reading the snapshot.
+A backup taken during that read already includes the reservation, so the
+overlapping export cannot be used to finalize that backup. Wait for the next
+successful export or run the source capture below. Failed exports can leave
+gaps. The worker keeps files within the latest two generation numbers.
+Use format v2 exports. The earlier v1 preview did not guarantee snapshot
+ordering and is rejected. After upgrading, capture again on the live source
+before relying on its backups. Alert on a missing worker,
+a failed start, worker `/healthz` returning 503, or worker `/metrics` JSON
+`recoveryExport.failed` or `recoveryExport.stale`. Monitor the off-host copy
+independently: page if its latest capture is missing or 15 minutes old.
+Check disk space, mount ownership, replication lag and DB availability.
+A backup becomes usable only after a newer export exists. During planned
+cutovers stop writes first, then capture once on the **source** with the
+same DB and storage variables from the application root:
+
+```bash
+node --input-type=module -e '
+  import { selectWorkerDatabaseClient, exportRecovery } from "./apps/worker/dist/index.js";
+  const db = selectWorkerDatabaseClient();
+  try { console.log(await exportRecovery(db)); } finally { await db.close(); }
+'
+```
+
 ### 4.1 Pre-Restore Checklist
 
 1. Stop all `prood-server` and `prood-worker` processes targeting the restore destination.
 2. Verify the target backup archive decrypts and matches the expected app/schema version.
-3. Confirm `PROOD_AUTH_SECRET` matches the backed-up deployment (or be prepared to invalidate active sessions).
+3. Confirm `PROOD_AUTH_SECRET` matches the deployment. All sessions will be invalidated.
+4. Isolate both hosts. Record the last possible write time from independent logs. If recovery is delayed, set `PROOD_RECOVERY_STOPPED_AT` to that verified UTC timestamp (ISO 8601). Default is now. The newest export must follow the backup and be within 15 minutes of the stop or later. Do not infer stop time from the export. Reconcile any intervening changes from audit and IdP logs under isolation. If a gap cannot be accounted for, keep traffic and workers off.
+5. Use a v73+ Prood backup. Legacy restores lack lineage and cannot be brought online by this procedure. Upgrade a trusted live DB and create fresh backups and exports before retiring the original. A raw disk copy, PITR or provider snapshot carries its live permit and cannot be detected automatically. For such a v73+ copy, while isolated remove the permit on the **target only** with `DELETE FROM recovery_permit;` and verify the table is empty before running any Prood process. Never insert a permit manually.
+6. Restore attachment objects into a separate protected location. Compare storage keys, size and digest against surviving metadata after finalize. Quarantine unreferenced or newer objects, leave deleted objects inaccessible, and recover missing or mismatched objects only from matching verified versions. Keep downloads and GC disabled until reconciliation is complete. Expire quarantined copies under the backup retention policy.
 
 ### 4.2 SQLite Restore
 
@@ -178,15 +219,70 @@ pnpm restore finalize
 
 ### 4.4 What `prood restore finalize` Does & Unfinalized Restore Guards
 
-`pnpm restore finalize` executes a single transaction that:
+For Prood archives the server and worker require a startup permit, including
+when PostgreSQL automatic SSE repair is enabled. `--no-finalize` leaves it
+absent. The first transaction of `pnpm restore finalize` resets delivery leases and:
 1. Deletes all rows from `realtime_events` (`deletedCount`).
 2. Resets `realtime_retention_state.pruned_through_txid = '0'`, `pruned_through_seq = 0`, and rotates `realtime_retention_state.epoch` to a fresh UUID (`previousEpoch` → `epoch`).
+
+A second transaction on a pending target intersects membership and role
+grants, restricts project visibility and MCP policy, disables removed users,
+revokes obsolete approval delegations and disabled or removed OAuth clients,
+reapplies task/note purges and attachment deletions, clears CSV exports,
+invalidates credentials and all sessions, and writes the startup permit last.
+Recovery checks changes to both parent and project, including moves of root
+tasks and project access inherited by their children. For a project change,
+source placements, section, cycle and custom field values are cleared, status
+is mapped to a destination status by category (falling back to its first
+status), and recurrence and GitHub links follow the destination. Verify the
+destination and review those fields before enabling automation.
+When a task was detached or moved after backup, its new parent (if any)
+and any explicit destination project must exist in the same workspace in
+the archive. Otherwise keep the target isolated and use a newer backup
+that contains those destinations. Reissue invitations and password reset links as needed. Verify external IdP
+assignments, revoke upstream sessions and rotate any credentials changed
+since backup before reopening. A permitted DB only repeats the delivery and
+SSE reset. For a missing, stale, damaged or mismatched export, inspect the
+maintenance journal, restore the authentic latest export and rerun standalone
+`restore finalize` on the same target. Never export from the target to fill a gap.
+Repeated epoch rotation is safe. Verify the permit and journal outcome, then
+complete the offline checks before starting either service.
 
 **Defense-in-Depth Guards if `finalize` Is Forgotten**:
 - **PostgreSQL (`txid` wrap/epoch mismatch)**: On server startup (and SSE read-only polls), Prood checks `MAX(txid) >= pg_snapshot_xmax(pg_current_snapshot())` without consuming an XID. If restored rows carry a `txid` from a higher-XID source cluster:
   - `PROOD_PG_TXID_GUARD_MODE=refuse` (**default**): Server startup fails closed with an explicit error instructing the operator to run `pnpm restore finalize`.
   - `PROOD_PG_TXID_GUARD_MODE=auto-finalize`: Server automatically executes `finalizeRestore()` during startup before opening traffic.
 - **SQLite (pre-rotated backup `epoch`)**: Because `pnpm backup sqlite` rotated `epoch` inside the backup copy, any existing browser tab reconnecting with its pre-restore `Last-Event-ID` cursor sees an `epoch` mismatch and immediately receives `event: resync`, performing a full state reload with zero missed updates.
+
+### F4 isolated restore drill (2026-12-27)
+
+- SQLite and PostgreSQL 18, `tests/contracts/stage2-16-backup-restore.test.ts`:
+  encrypted backup, removal of workspace and private project membership,
+  disabled user, admin demotion, new viewer restriction on an open project,
+  MCP allowlist change, revoked OAuth token and delegation, disabled OAuth
+  client, deleted task and note, and surviving detached and reparented
+  children. Moving a root from a workspace-visible project to a private
+  project denied the former reader access to both root and inherited child
+  (404) while the admin retained access. A missing parent or destination
+  project blocked startup. PostgreSQL simultaneous
+  captures yielded distinct generations. A backup made after inserting a
+  task during an in-flight capture refused that export and preserved the
+  new task after a fresh capture. A stale export was also refused. An invalid role midway through
+  reconciliation left user state unchanged and startup blocked. Retrying
+  with a fresh source export removed the purged IDs, applied restrictions,
+  cleared the token and sessions, returned 401 for the old cookie and
+  allowed a new login. PostgreSQL used the portable schema snapshot.
+- Runtime image `prood:phase33-f4-review`, SQLite and PostgreSQL 16,
+  `node --experimental-strip-types scripts/smoke-runtime.mjs prood:phase33-f4-review`:
+  authenticated, issued a real MCP token and called whoami, made an encrypted
+  backup and revoked the MCP client. Restored to a distinct DB with
+  `--no-finalize` (native pg_dump and pg_restore for PostgreSQL). Both server and
+  worker refused startup. Captured the source, finalized and started the
+  restored server. Both prior credentials returned HTTP 401 on their
+  respective endpoints. Containers and test volumes were discarded.
+- Worker unit test with a simulated clock: failed write at 10 minutes,
+  stale at 15, successful retry at 20. Off-host replication, operator paging,
+  production IdP and object storage recovery require site-specific drills.
 
 ### 4.5 Post-Restore Verification Checklist
 

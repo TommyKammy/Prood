@@ -19,7 +19,9 @@ async function setup(server: E2EServer) {
   )).data.comment.id;
   const open = async (page: Page, email: string, password: string) => {
     expect((await page.request.post(server.baseURL + "/api/auth/sign-in/email", {
-      headers: { origin: server.baseURL }, data: { email, password },
+      // A second sign-in after revocation can coincide with the server's
+      // idle socket close. Keep the browser cookies, not the API connection.
+      headers: { origin: server.baseURL, connection: "close" }, data: { email, password },
     })).ok()).toBe(true);
     const response = await page.goto(server.baseURL + "/?workspace=" + ws.id + "&project=" + project.id + "&view=list");
     await page.locator("[data-task-row=" + task.id + "] [data-list-open-task]").first().click();

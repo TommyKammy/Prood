@@ -57,9 +57,13 @@
 - 添付のバイト列はProodの添付ストレージ、所有関係はDBにあります。Nobitaは編集を担い、保存済み文書はProodが管理します。
 - AI提供元の応答、Draflowの実行結果は外部由来です。Prood側の提案、受領記録、反映した業務状態を区別します。Draflowの実行台帳は別途保全します。Retracedは監査イベントの配送先です。
 
+#### 復元時に使うDB外の記録
+
+権限取消・削除を再適用するため、Workerは起動時と10分間隔（PO上限15分）でID・状態の一覧をDB外の `PROOD_RECOVERY_DIR` に書き出す。失敗または最終成功から15分以上は要対応。[復元手順](deployment-and-recovery.md) を参照。
+
 #### DB全表の分類
 
-スキーマ v72。[保持期間・削除方法の棚卸しとPO決定事項](retention-inventory.md)に現行値と段階導入の条件を記載。監査原本に IP アドレスを保存しない。[監査と業務イベントの分離](audit-separation.md) に移行と保持条件を記載。「正本」はProodが管理する業務データ（組込認証のローカル記録を含む）です。「再生成」は入力が残る場合に再構築可能な索引です。「その他」には失うと再送制御や監査に影響する記録も含みます。この分類はバックアップからの除外や削除の許可を意味しません。活動投影は元イベントの保持期間を超えて再生成できると仮定しません。
+スキーマ v73。[保持期間・削除方法の棚卸しとPO決定事項](retention-inventory.md)に現行値と段階導入の条件を記載。監査原本に IP アドレスを保存しない。[監査と業務イベントの分離](audit-separation.md) に移行と保持条件を記載。「正本」はProodが管理する業務データ（組込認証のローカル記録を含む）です。「再生成」は入力が残る場合に再構築可能な索引です。「その他」には失うと再送制御や監査に影響する記録も含みます。この分類はバックアップからの除外や削除の許可を意味しません。活動投影は元イベントの保持期間を超えて再生成できると仮定しません。
 
 | DB | 分類 | 内容 | 表名 |
 | --- | --- | --- | --- |
@@ -90,6 +94,7 @@
 | 共通 | その他 | 認証セッション・検証・鍵・一時資格 | `auth_session`、`auth_verification`、`jwks`、`oauthAccessToken`、`oauthRefreshToken`、`oauthClientAssertion`、`bootstrap_tokens`、`password_reset_tokens` |
 | 共通 | その他 | 移行履歴 | `prood_schema_migrations` |
 | 共通 | その他 | 活動・自動化・承認の業務用スナップショット（監査配送対象外） | `business_event_data` |
+| 共通 | その他 | 復元元の識別・世代と起動許可 | `recovery_origin`、`recovery_permit` |
 | 共通 | その他 | 監査の5年保存と保持処理の最終成功・試算 | `retention_audit_archive`、`retention_progress` |
 | 共通 | その他 | 監査原本を含む配送待ち・リアルタイム配信と保持位置 | `outbox_events`、`realtime_events`、`realtime_retention_state` |
 | 共通 | その他 | 活動投影・閲覧位置・投稿再送記録 | `timeline_task_events`、`timeline_cursors`、`timeline_comment_submissions`、`user_recent_items` |
@@ -127,7 +132,7 @@
 | SSE `/api/v1/workspaces/:workspaceId/events` | セッションと所属を接続時・配信中に再確認 | realtimeUseCases から変更通知・再同期を配信 |
 | GitHub Webhook `POST /api/webhooks/github/:webhookId` | Webhookごとの署名検証 | receiveGithubWebhook が配送を記録し、関連付け・設定に応じたタスク状態更新を処理 |
 | MCP `/mcp` と配下 | Standalone発行のBearer、またはEnterpriseの外部発行Bearer。スコープと現行権限 | SDKのツール登録から対象の照会・更新処理へ。返却時の監査強化は #193 |
-| ジョブ（組込・別プロセス） | 配備したワーカーのDB・連携権限 | 承認失効、予定実行、メール、期限通知、outbox配送、Draflow実行、保持期限処理・添付回収。業務処理と配送・保守処理の結果は実行状態、キュー、ワーカーのログ・計測で確認 |
+| ジョブ（組込・別プロセス） | 配備したワーカーのDB・連携権限 | 承認失効、予定実行、メール、期限通知、outbox配送、Draflow実行、保持期限処理・添付回収・復元用の権限と削除状態の書き出し。業務処理と配送・保守処理の結果は実行状態、キュー、ワーカーのログ・計測で確認 |
 
 #### CLI
 

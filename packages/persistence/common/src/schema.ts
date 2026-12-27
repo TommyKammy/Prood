@@ -1069,6 +1069,8 @@ export interface AiExecutionLogTable {
 }
 
 export interface ProodDatabase {
+  recovery_origin: { singleton: number; origin: string; generation: number };
+  recovery_permit: { singleton: number };
   automation_receipts: {
     workspace_id: string;
     run_id: string;

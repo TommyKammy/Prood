@@ -55,6 +55,10 @@ import {
 import { createProodWorker } from "@prood/worker";
 
 export const AUTH_SECRET = "prood-stage2-12-e2e-secret-at-least-32-chars";
+// 1x1 RGB red. Keep the IDAT checksum valid for strict PNG decoders.
+export const VALID_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP4z8AAAAMBAQD3A0FDAAAAAElFTkSuQmCC";
+
 export const ADMIN_EMAIL = "e2e-admin@example.com";
 export const ADMIN_PASSWORD = "e2e-admin-password-123";
 export const MEMBER_EMAIL = "e2e-member@example.com";

@@ -19,14 +19,12 @@ import {
   startE2EServer,
   VIEWER_EMAIL,
   USER_PASSWORD,
+  VALID_PNG_BASE64,
   type CookieJar,
   type E2EServer,
 } from "./helpers.js";
 
-const VALID_PNG = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP4z8AAAAMBAQAY3Y2wAAAAAElFTkSuQmCC",
-  "base64",
-);
+const VALID_PNG = Buffer.from(VALID_PNG_BASE64, "base64");
 
 interface PageHealth {
   cspViolations: string[];

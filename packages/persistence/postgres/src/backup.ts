@@ -194,6 +194,8 @@ export function buildPgDumpArgs(options: {
   if (schema) {
     args.push("--schema", schema);
   }
+  // An archive must never grant permission to bring its own contents online.
+  args.push("--exclude-table-data=*.recovery_permit");
   args.push("--file", options.outputFile);
   return args;
 }
@@ -372,6 +374,16 @@ export async function restorePostgresDatabase(
       options.connectionString,
       options.env,
     );
+    // Validate before pg_restore --clean touches the target. Older dumps have
+    // no lineage, and external dumps may accidentally include live permits.
+    const toc = join(stagingDir, "contents.txt");
+    await runBinary(options.pgRestoreBin ?? "pg_restore", ["--list", "--file", toc, stagingDump], pgEnv);
+    const entries = readFileSync(toc, "utf8").split("\n");
+    if (!entries.some(line => / TABLE [^ ]+ recovery_permit /.test(line) &&
+          (!schema || line.includes(" TABLE " + schema + " recovery_permit "))) ||
+        entries.some(line => / TABLE DATA [^ ]+ recovery_permit /.test(line))) {
+      throw new Error("PostgreSQL dump missing recovery guard or includes startup permission");
+    }
     const args = buildPgRestoreArgs({
       inputFile: stagingDump,
       database: pgEnv.PGDATABASE!,
@@ -538,7 +550,7 @@ export async function exportPostgresSchemaSnapshot(options: {
         const res = await client.query<Record<string, unknown>>(
           `SELECT * FROM ${quoteIdent(schema)}.${quoteIdent(table)}`,
         );
-        const serializedRows = res.rows.map((row) => {
+        const serializedRows = (table === "recovery_permit" ? [] : res.rows).map((row) => {
           const out: Record<string, unknown> = {};
           for (const [col, val] of Object.entries(row)) {
             out[col] = serializeSnapshotValue(val);
@@ -826,6 +838,12 @@ export async function importPostgresSchemaSnapshot(options: {
         }
       }
 
+      if ((parsed.schemaVersion ?? 0) >= 73) {
+        await client.query(`DELETE FROM ${quoteIdent(schema)}.recovery_permit`);
+      } else {
+        await client.query(`CREATE TABLE ${quoteIdent(schema)}.recovery_origin (singleton INTEGER PRIMARY KEY CHECK(singleton=1), origin TEXT NOT NULL, generation INTEGER NOT NULL)`);
+        await client.query(`INSERT INTO ${quoteIdent(schema)}.recovery_origin VALUES (1, 'legacy', 0)`);
+      }
       await client.query("COMMIT");
       return {
         driver: "postgres",

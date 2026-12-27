@@ -484,6 +484,7 @@ test("Stage 4.5 Exit: Section List -> Board move -> Bulk edit -> Task Detail ove
       try {
         const out: string[] = [];
         const code = await runJournaledRestoreCli(["restore", "finalize"], {
+          source: server.db,
           db: clonedDb,
           writeLine: (l) => out.push(l),
         });
@@ -514,6 +515,7 @@ test("Stage 4.5 Exit: Section List -> Board move -> Bulk edit -> Task Detail ove
         try {
           const out: string[] = [];
           const code = await runJournaledRestoreCli(["restore", "finalize"], {
+            source: server.db,
             db: clonedDb,
             writeLine: (l) => out.push(l),
           });

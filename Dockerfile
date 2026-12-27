@@ -46,6 +46,7 @@ RUN mkdir -p /data /data/attachments /backups \
   && chown -R node:node /data /backups \
   && chmod 0700 /data /data/attachments /backups
 
+ENV PROOD_RECOVERY_DIR=/backups/recovery
 USER node
 EXPOSE 3000
 CMD ["node", "apps/server/dist/index.js"]

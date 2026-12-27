@@ -39,9 +39,10 @@ async function smoke(driver) {
       PROOD_BACKUP_PASSPHRASE: key(), PROOD_EMBEDDED_WORKER: String(!postgres),
       PROOD_ATTACHMENT_LOCAL_DIR: "/data/attachments", PROOD_SQLITE_PATH: "/data/prood.sqlite",
     };
+    let db;
     if (postgres) {
       const password = key();
-      const db = run("--network-alias", "db", "-e", "POSTGRES_PASSWORD=" + password, "postgres:16-alpine");
+      db = run("--network-alias", "db", "-e", "POSTGRES_PASSWORD=" + password, "postgres:16-alpine");
       await waitFor(() => {
         try { return docker("exec", db, "pg_isready", "-h", "127.0.0.1", "-U", "postgres").includes("accepting"); }
         catch { return false; }
@@ -100,7 +101,62 @@ async function smoke(driver) {
     assert(result.backedUp && result.encrypted);
     docker("exec", server, "test", "-s", "/backups/smoke.bak");
     assert.equal(docker("inspect", "-f", "{{.State.Running}}", worker), "true");
-    console.log(driver, "OK: shell, worker, admin, login, OAuth, MCP whoami, encrypted backup");
+    cli("admin", "mcp-control", "revoke", clientId, "--actor-id", operator.id);
+    // Rehearse on a separate target. Never point the offline CLI at the live DB.
+    if (postgres) docker("exec", db, "createdb", "-U", "postgres", "restored");
+    const target = postgres ? "DATABASE_URL=" + env.DATABASE_URL.replace(/postgres$/, "restored")
+      : "PROOD_SQLITE_PATH=/data/restored.sqlite";
+    const offline = (...args) => docker("exec", "-e", target, server, "node", ...args);
+    const restore = (...args) => JSON.parse(offline("apps/server/dist/index.js", "restore", ...args,
+      "--actor-id", operator.id).split("\n").at(-1));
+    assert.equal(restore(driver, "--input", "/backups/smoke.bak", "--no-finalize").finalized, false);
+    for (const app of ["server", "worker"]) {
+      offline("--input-type=module", "-e", `
+        import { spawnSync } from "node:child_process";
+        const result = spawnSync("node", ["apps/${app}/dist/index.js"], { timeout: 10000, encoding: "utf8" });
+        if (!result.status || !/Recovery pending/.test(result.stderr + result.stdout))
+          throw new Error("${app} startup did not refuse pending restore: " + result.stderr);
+      `);
+    }
+    docker("exec", server, "node", "--input-type=module", "-e", `
+      import { selectWorkerDatabaseClient, exportRecovery } from "./apps/worker/dist/index.js";
+      const source = selectWorkerDatabaseClient();
+      try { await exportRecovery(source); } finally { await source.close(); }
+    `);
+    assert.equal(restore("finalize").restored, true);
+    offline("--input-type=module", "-e", `
+      import { selectWorkerDatabaseClient } from "./apps/worker/dist/index.js";
+      const db = selectWorkerDatabaseClient();
+      try {
+        await db.kysely.selectFrom("recovery_permit").select("singleton").executeTakeFirstOrThrow();
+        for (const table of ["auth_session", "oauthAccessToken", "oauthRefreshToken"]) {
+          if (await db.kysely.selectFrom(table).select("id").executeTakeFirst()) throw new Error(table);
+        }
+      } finally { await db.close(); }
+    `);
+    // Keep credentials off argv and exercise the actual auth adapters after recovery.
+    execFileSync("docker", ["exec", "-i", "-e", target, "-e", "PORT=3101", "-e",
+      "PROOD_EMBEDDED_WORKER=false", server, "node", "--input-type=module", "-e", `
+      import { spawn } from "node:child_process";
+      import { readFileSync } from "node:fs";
+      import { setTimeout as delay } from "node:timers/promises";
+      const { token, cookie } = JSON.parse(readFileSync(0, "utf8"));
+      const child = spawn("node", ["apps/server/dist/index.js"], { stdio: "ignore" });
+      const url = "http://127.0.0.1:3101";
+      try {
+        for (let i = 0; i < 80; i++) {
+          if ((await fetch(url + "/healthz").catch(() => null))?.ok) break;
+          await delay(250);
+        }
+        const me = await fetch(url + "/api/v1/me", { headers: { cookie } });
+        if (me.status !== 401) throw new Error("old cookie response " + me.status);
+        const mcp = await fetch(url + "/mcp", { method: "POST",
+          headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }) });
+        if (mcp.status !== 401) throw new Error("old MCP response " + mcp.status);
+      } finally { child.kill(); }
+    `], { input: JSON.stringify({ token: accessToken, cookie: jar.toHeader() }), timeout: 45000 });
+    console.log(driver, "OK: shell, worker, admin, login, OAuth, MCP whoami, encrypted backup, guarded restore, old cookie and token rejected");
   } finally {
     if (containers.length) docker("rm", "-fv", ...containers);
     docker("network", "rm", network);

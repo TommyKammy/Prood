@@ -64,7 +64,7 @@ export async function startWorkerMetricsServer(input: {
     if (pathname === "/healthz") {
       try {
         const health = input.worker.getHealth();
-        res.statusCode = health.running ? 200 : 503;
+        res.statusCode = health.ok ? 200 : 503;
         res.setHeader("content-type", "application/json; charset=utf-8");
         if (method === "HEAD") {
           res.end();
