@@ -18,3 +18,25 @@
 | Draflow からの業務コマンド | Prood が run 単位で確定済み効果を照合する。逆向きの配送の受付とは別に検証する |
 
 運用の前提は [ADR-0002](adr-0002-worker-and-draflow-boundary.md) と [復旧手順](deployment-and-recovery.md) を参照。
+
+## 再送・保留の運用
+
+1. 全送信元を停止してDBをv71へ移行する。旧ワーカーを混在させない。移行前の試行回数は不明のため0から開始し、保留期限・リースが残る未確定分は結果不明の可能性を引き継ぐ。移行前の配送は受信台帳との連続性を確認してから再開する。
+2. HTTP 送信時の Idempotency-Key は上記のキー。受信側が deliveryId を返す場合はこの値と照合する。runId を含む JSON オブジェクトを返すこと。プレーンテキストや空の2xx、複数の異なる番号は受領と認めない。失われた応答は元の内容で同じ台帳へ再提示する。新しいイベントを作り直さない。
+3. 初回を含め最大8回。ワーカーが応答を受け取れず停止しても、次の取得時に期限切れリースを判定する。未確定の試行の後に拒否されても、過去の受付を否定できない。内容衝突は直ちに保留する。
+4. ワーカーのメトリクス automation.unknown と automation.failed を分けて監視する。自動化の履歴では「配送結果不明（要照合）」と「配送失敗」を区別する。前者は未実行とは限らず、未確認配送の期限削除から除外する。
+
+運用担当者は下記の読み取りで配送を特定する。受信側で同じ組織・台帳・配送キーの business_receipts と run の進行状況を照合する。受付番号や内容の整合性を確かめられないときは保留を維持する。業務操作の再実行やDBの直接更新で保留を解除しない。照合後の例外復旧は運用責任者に引き継ぐ。
+
+```sql
+SELECT workspace_id, project_id, event_id, rule_id, dispatch_attempts, reason, created_at
+FROM automation_deliveries
+WHERE run_id IS NULL AND reason LIKE 'dispatch_unknown:%'
+ORDER BY created_at;
+```
+
+## 結合検証
+
+Prood c30e160 のワーカーと Draflow df99c5d004b830c00bd614e17fa565115c330d1c（028e57c と同一の Git ツリー）を Node.js 22 でビルドし、SQLite と PostgreSQL 18 で検証した。両製品のビルド後、DRAFLOW_CHECKOUT を指定して PROOD_TEST_DB=sqlite または postgres で `pnpm run test:draflow` を実行する。PostgreSQL は DATABASE_URL と DRAFLOW_TEST_POSTGRES に別々の使い捨てDBを指定する。
+
+delivery-recovery.test.mjs はローカルHTTPの試験用受信アダプターを介し、Draflow実装が台帳を確定した直後に接続を切断する。ホスト再起動後に2度目の応答を遅らせ、リースを取り直した3度目の受付を確定してから返す。3件の受付番号が同じ、業務ノードの呼出が1回、古い所有者の確定が拒否されること、内容変更が衝突することを確認する。個別の配備先の受信アダプターで同じ保証が成立するかは配備前に確認する。
