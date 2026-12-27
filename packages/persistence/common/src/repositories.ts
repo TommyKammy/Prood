@@ -1,3 +1,4 @@
+import { retentionRepository } from "./repositories/retention.js";
 import { sql } from "kysely";
 import type { TransactionRepositories } from "@prood/application";
 import type { DbDriverKind } from "@prood/contracts";
@@ -97,6 +98,7 @@ export function createKyselyRepositories(
 
   let inAttempt = false;
   return {
+    retention: retentionRepository(ctx),
     async withSavepoint(attempt) {
       assertActive?.();
       if (inAttempt) throw new Error("Concurrent savepoint attempts are not supported");
