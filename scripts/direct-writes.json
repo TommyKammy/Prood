@@ -331,6 +331,14 @@
     "1 createRecurrenceCsvRepositories.updateProjectForTaskIds updateTable:task_recurrences",
     "1 createRecurrenceCsvRepositories.updateWithVersion updateTable:task_recurrences"
   ],
+  "packages/persistence/common/src/repositories/retention.ts": [
+    "1 archiveAudit sql:INSERT INTO:retention_audit_archive",
+    "1 retentionRepository.checkpoint sql:INSERT INTO:retention_progress",
+    "1 retentionRepository.collectTransient sql:DELETE FROM:inbox_items",
+    "1 retentionRepository.collectTransient sql:DELETE FROM:retention_audit_archive",
+    "1 retentionRepository.collectTransient sql:DELETE FROM:timeline_cursors",
+    "1 retentionRepository.collectTransient sql:DELETE FROM:user_recent_items"
+  ],
   "packages/persistence/common/src/repositories/status-values.ts": [
     "1 setStatusValues deleteFrom:task_custom_field_values",
     "1 setStatusValues insertInto:task_custom_field_values"
@@ -490,6 +498,8 @@
     "1 <module> sql:CREATE TABLE:portfolio_briefings",
     "1 <module> sql:CREATE TABLE:project_planning",
     "1 <module> sql:CREATE TABLE:published_rule_revisions",
+    "1 <module> sql:CREATE TABLE:retention_audit_archive",
+    "1 <module> sql:CREATE TABLE:retention_progress",
     "1 <module> sql:CREATE TABLE:scheduled_job_runs",
     "1 <module> sql:CREATE TABLE:scheduled_jobs",
     "1 <module> sql:CREATE TABLE:user_notification_preferences",
@@ -571,6 +581,8 @@
     "1 <module> sql:CREATE TABLE:portfolio_briefings",
     "1 <module> sql:CREATE TABLE:project_planning",
     "1 <module> sql:CREATE TABLE:published_rule_revisions",
+    "1 <module> sql:CREATE TABLE:retention_audit_archive",
+    "1 <module> sql:CREATE TABLE:retention_progress",
     "1 <module> sql:CREATE TABLE:scheduled_job_runs",
     "1 <module> sql:CREATE TABLE:scheduled_jobs",
     "1 <module> sql:CREATE TABLE:task_approval_answers_v32",

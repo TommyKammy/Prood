@@ -2052,4 +2052,22 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
       "UPDATE automation_deliveries SET dispatch_uncertain = 1 WHERE run_id IS NULL AND reason IS NULL AND lease_expires_at IS NOT NULL",
     ],
   },
+  {
+    version: 72,
+    name: "0072_retention",
+    statements: [
+      `CREATE TABLE retention_audit_archive (
+        event_id TEXT PRIMARY KEY NOT NULL, schema_version INTEGER NOT NULL,
+        workspace_id TEXT, project_id TEXT, event_type TEXT NOT NULL,
+        action TEXT NOT NULL, outcome TEXT NOT NULL, actor_user_id TEXT,
+        actor_type TEXT NOT NULL, channel TEXT NOT NULL, target_type TEXT NOT NULL,
+        target_id TEXT, reason_code TEXT, payload_json TEXT NOT NULL, occurred_at TEXT NOT NULL
+      )`,
+      "CREATE INDEX retention_archive_age ON retention_audit_archive (occurred_at, event_id)",
+      `CREATE TABLE retention_progress (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        last_success TEXT NOT NULL, last_preview TEXT NOT NULL, counts_json TEXT NOT NULL
+      )`,
+    ],
+  },
 ];

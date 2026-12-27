@@ -4500,6 +4500,7 @@ export interface DevFlowRepository {
 }
 
 export interface TransactionRepositories {
+  readonly retention?: import("./retention-policy.js").RetentionRepository;
   /** Restore the attempt boundary when a retrying use case joins a larger transaction. */
   withSavepoint?<T>(attempt: () => Promise<T>): Promise<T>;
   readonly automation: import("./automation.js").AutomationRepository;

@@ -1,6 +1,8 @@
 import {
   createAttachmentGcUseCase,
   createRetentionPurgeUseCase,
+  retentionCutoffs,
+  type RetentionProgress,
   createSystemIdGenerator,
   createWorkUseCases,
   createWorkflowApprovalUseCases,
@@ -79,6 +81,9 @@ export interface WorkerRetentionState {
   runCount: number;
   lastRunAt: string | null;
   lastResult: RetentionPurgeResult | null;
+  progress?: RetentionProgress | null;
+  stalled?: boolean;
+  cleanupOverdue?: boolean;
 }
 
 export interface WorkerOutboxMetrics extends OutboxQueueStats {
@@ -117,6 +122,8 @@ export interface ProodWorkerOptions {
   retentionIntervalMs?: number;
   retentionWindows?: RetentionWindows;
   retentionEnabled?: boolean;
+  /** No environment or production entry point enables this before F3 acceptance. */
+  transientRetention?: { introducedAt: string };
   dueSoonEnabled?: boolean;
   dueSoonIntervalMs?: number;
   /**
@@ -874,6 +881,15 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
   async function runRetentionCore(): Promise<RetentionPurgeResult> {
     const nowIso = clock.now().toISOString();
     const result = await retentionPurge.purge({ nowIso });
+    if (attachmentGc) await runAttachmentGcOnce();
+    await options.uow.run(async repos => {
+      if (!repos.retention) return;
+      const cutoffs = retentionCutoffs(new Date(nowIso));
+      if (options.transientRetention) {
+        await repos.retention.collectTransient(cutoffs, options.transientRetention.introducedAt);
+      }
+      await repos.retention.checkpoint(cutoffs);
+    });
     counters.retentionRuns += 1;
     retentionState = {
       ...retentionState,
@@ -881,9 +897,6 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       lastRunAt: nowIso,
       lastResult: result,
     };
-    if (attachmentGc) {
-      await runAttachmentGcOnce();
-    }
     return result;
   }
 
@@ -930,7 +943,8 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       const ai = repos.ai?.getExecutionStats
         ? await repos.ai.getExecutionStats(nowIso)
         : null;
-      return { outbox, automation, schedules, email, ai };
+      const progress = await repos.retention?.progress();
+      return { outbox, automation, schedules, email, ai, progress };
     });
     let enrichedOutbox: WorkerOutboxMetrics | null = null;
     if (queues.outbox) {
@@ -969,7 +983,17 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       email: queues.email,
       ai: queues.ai,
       counters: { ...counters },
-      retention: { ...retentionState },
+      retention: {
+        ...retentionState,
+        ...(queues.progress === undefined ? {} : {
+          progress: queues.progress,
+          cleanupOverdue: !!options.transientRetention &&
+            Date.parse(options.transientRetention.introducedAt) <= Date.parse(nowIso) - 31 * 86_400_000 &&
+            (queues.progress?.counts.overdueTransient ?? 0) > 0,
+          stalled: !queues.progress || !(Date.parse(queues.progress.lastSuccess) <= Date.parse(nowIso)) ||
+            Date.parse(nowIso) - Date.parse(queues.progress.lastSuccess) >= 15 * 60_000,
+        }),
+      },
       telemetry: options.telemetry?.getHealthSnapshot?.() ?? null,
       lastError,
     };

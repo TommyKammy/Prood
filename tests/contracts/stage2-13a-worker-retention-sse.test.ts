@@ -9,6 +9,7 @@ import {
   createRealtimeHub,
   createRealtimeUseCases,
   createRetentionPurgeUseCase,
+  retentionCutoffs,
   createSystemIdGenerator,
   createWorkUseCases,
   encodeRealtimeCursor,
@@ -869,7 +870,7 @@ describe(`Stage 2 PR 13a unified worker, retention & SSE (${targetDb})`, () => {
 
     const dbV13 = isolated.openClient();
     const upgrade = await dbV13.migrate();
-    expect(upgrade).toEqual({ appliedVersions: [13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71], currentVersion: 71 });
+    expect(upgrade).toEqual({ appliedVersions: [13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72], currentVersion: 72 });
 
     const deliveryRow = await dbV13.kysely
       .selectFrom("automation_deliveries")
@@ -1453,6 +1454,103 @@ describe(`Stage 2 PR 13a unified worker, retention & SSE (${targetDb})`, () => {
 });
 
 describe(`Stage 2 PR 13a retention windows (${targetDb})`, () => {
+  it("previews all placements and recomputes expiry after reopening without deleting tasks", async () => {
+    const db = (await createIsolatedDb()).openClient();
+    await db.migrate();
+    const ids = createSystemIdGenerator();
+    const workspaceId = await seedWorkspace(db, ids, { slug: "policy" });
+    const a = await seedProject(db, ids, workspaceId, "A");
+    const b = await seedProject(db, ids, workspaceId, "B");
+    const at = "2024-02-29T12:00:00.000Z";
+    const clock = createTestClock("2029-02-28T11:59:59.999Z");
+    const task = ids.next("tsk");
+    await db.kysely.insertInto("tasks").values({
+      id: task, workspace_id: workspaceId, project_id: a, parent_task_id: null, status_id: null,
+      title: "retained", description: "", assignee_id: null, created_by: null, due_on: null,
+      completed_at: at, position: 0, created_at: at, updated_at: at,
+    }).execute();
+    await db.kysely.insertInto("task_project_placements").values({
+      task_id: task, source_project_id: a, project_id: b, section_id: null, created_at: at,
+    }).execute();
+    const archive = (id: string, archived_at: string | null) =>
+      db.kysely.updateTable("projects").set({ archived_at }).where("id", "=", id).execute();
+    const preview = () => db.uow.run(r => r.retention!.preview(retentionCutoffs(clock.now())));
+    await archive(a, at);
+    expect((await preview()).projects).toBe(0);
+    clock.advanceMs(1);
+    expect(await preview()).toMatchObject({ projects: 1, tasks: 0 });
+    await archive(b, at);
+    expect((await preview()).tasks).toBe(1);
+    clock.advanceMs(1);
+    expect((await preview()).tasks).toBe(1);
+    await archive(b, null);
+    expect((await preview()).tasks).toBe(0);
+    await archive(b, clock.now().toISOString());
+    expect((await preview()).tasks).toBe(0);
+    expect(await countAll(db, "tasks")).toBe(1);
+    await db.close();
+  });
+
+  it("protects audit copies, persists worker health and gates transient cleanup", async () => {
+    const db = (await createIsolatedDb()).openClient();
+    await db.migrate();
+    const ids = createSystemIdGenerator();
+    const workspaceId = await seedWorkspace(db, ids, { slug: "checkpoint" });
+    const projectId = await seedProject(db, ids, workspaceId);
+    const clock = createTestClock();
+    const c = retentionCutoffs(clock.now());
+    const event = await db.uow.run(r => appendOutboxEvent(r, ids, {
+      workspaceId, projectId, occurredAt: c.unread,
+    }));
+    const uid = ids.next("usr");
+    await db.kysely.insertInto("users").values({
+      id: uid, display_name: "reader", email: "reader@example.test",
+      disabled_at: null, tokens_valid_after: null, created_at: c.unread, updated_at: c.unread,
+    }).execute();
+    for (const [id, created, read] of [["old", c.unread, null], ["read", c.month, c.month],
+      ["keep", c.at, null]] as const) {
+      await db.kysely.insertInto("inbox_items").values({
+        id, workspace_id: workspaceId, recipient_user_id: uid, kind: "mention",
+        actor_user_id: null, project_id: null, task_id: null, comment_id: null, approval_id: null,
+        message_id: null, reply_id: null, title: "private", body_preview: "", read_at: read,
+        archived_at: null, dedupe_key: null, created_at: created,
+      }).execute();
+    }
+    const worker = (introducedAt?: string) => createProodWorker({
+      uow: db.uow, clock, workerId: "check", onError: () => {},
+      ...(introducedAt ? { transientRetention: { introducedAt } } : {}),
+    });
+    await worker().runRetentionOnce();
+    expect(await countAll(db, "retention_audit_archive")).toBe(1);
+    expect(await countAll(db, "inbox_items")).toBe(3);
+    const health = (await worker().getMetrics()).retention;
+    expect(health.stalled).toBe(false);
+    expect(health.progress?.counts.inbox).toBe(2);
+    expect(JSON.stringify(health)).not.toContain("private");
+    clock.advanceMs(-1);
+    expect((await worker().getMetrics()).retention.stalled).toBe(true);
+    clock.advanceMs(900_001);
+    expect((await worker().getMetrics()).retention.stalled).toBe(true);
+    await worker(c.at).runRetentionOnce();
+    expect(await countAll(db, "inbox_items")).toBe(3);
+    await worker(c.unread).runRetentionOnce();
+    expect(await db.kysely.selectFrom("inbox_items").select("id").execute()).toEqual([{ id: "keep" }]);
+    await db.kysely.updateTable("outbox_events").set({
+      delivery_status: "delivered", delivered_at: c.unread, action: "mismatched",
+    }).where("event_id", "=", event).execute();
+    await expect(worker().runRetentionOnce()).rejects.toThrow(/archive verification/);
+    expect(await countAll(db, "outbox_events")).toBe(1);
+    await db.kysely.updateTable("outbox_events").set({ action: "task.create" })
+      .where("event_id", "=", event).execute();
+    await worker().runRetentionOnce();
+    expect(await countAll(db, "outbox_events")).toBe(0);
+    expect(await countAll(db, "retention_audit_archive")).toBe(1);
+    clock.advanceMs(6 * 366 * DAY_MS);
+    await worker(c.unread).runRetentionOnce();
+    expect(await countAll(db, "retention_audit_archive")).toBe(0);
+    await db.close();
+  });
+
   it("purges each independent retention window without FK violations, early receipt loss, or cross-tenant interference, including a 220-row SQLite chunk", async () => {
     const isolated = await createIsolatedDb();
     const db = isolated.openClient();

@@ -1,3 +1,4 @@
+import { archiveAudit } from "./retention.js";
 import { auditProjection, auditTarget } from "../audit-projection.js";
 import { businessEvents, businessSnapshot } from "../business-events.js";
 import { type KyselyRepoContext, runQuery, toOutboxEventRecord } from "./shared.js";
@@ -354,21 +355,36 @@ export function createOutboxAndRealtimeRepositories(ctx: KyselyRepoContext) {
       }
       const limitClause =
         bounded === undefined ? sql`` : sql`LIMIT ${bounded}`;
+      const candidates = sql`delivery_status = 'delivered' AND delivered_at < ${beforeIso}
+          ORDER BY delivered_at ASC, id ASC ${limitClause}`;
+      await archiveAudit(ctx, candidates);
+      // Detect collisions or corrupted copies before permitting cascading deletion.
+      // Reuse this comparison in DELETE: READ COMMITTED can see a different
+      // candidate batch if a second worker finishes between the statements.
+      const verified = sql`EXISTS (
+        SELECT 1 FROM retention_audit_archive a WHERE a.event_id=o.event_id
+          AND a.occurred_at=o.occurred_at AND a.payload_json=o.payload_json
+          AND a.event_type=o.event_type AND a.workspace_id IS NOT DISTINCT FROM o.workspace_id
+          AND a.actor_user_id IS NOT DISTINCT FROM o.actor_user_id
+          AND a.action=o.action AND a.outcome=o.outcome
+          AND a.target_type=o.target_type AND a.target_id IS NOT DISTINCT FROM o.target_id
+          AND a.channel=o.channel AND a.reason_code IS NOT DISTINCT FROM o.reason_code
+          AND a.schema_version=o.schema_version AND a.actor_type=o.actor_type
+          AND a.project_id IS NOT DISTINCT FROM o.project_id
+      )`;
+      const mismatch = await runQuery(() => sql`
+        SELECT 1 FROM (SELECT * FROM outbox_events WHERE ${candidates}) o
+        WHERE NOT ${verified} LIMIT 1
+      `.execute(executor), mapError, assertActive);
+      if (mismatch.rows.length) throw new Error("Audit archive verification failed");
       const res = await runQuery(
-        () =>
-          sql<{ id: string }>`
-            DELETE FROM outbox_events
-            WHERE id IN (
-              SELECT id
-              FROM outbox_events
-              WHERE delivery_status = 'delivered'
-                AND delivered_at IS NOT NULL
-                AND delivered_at < ${beforeIso}
-              ORDER BY delivered_at ASC, id ASC
-              ${limitClause}
-            )
-            RETURNING id
-          `.execute(executor),
+        () => sql<{ id: string }>`
+          DELETE FROM outbox_events AS o
+          WHERE o.id IN (SELECT id FROM outbox_events WHERE ${candidates})
+            AND o.delivery_status='delivered' AND o.delivered_at < ${beforeIso}
+            AND ${verified}
+          RETURNING id
+        `.execute(executor),
         mapError,
         assertActive,
       );
