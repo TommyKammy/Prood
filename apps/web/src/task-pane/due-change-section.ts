@@ -1,3 +1,4 @@
+import { submissionKey } from "../submission-key.js";
 import type {
   ApprovalUnanswerableReason,
   DueChangeRequestDto,
@@ -42,7 +43,6 @@ export class TaskPaneDueChangeSection {
   private dueChangeDateDraft = "";
   private dueChangeInitialDate = "";
   private dueChangeSubmitting = false;
-  private submission: { date: string; key: string } | null = null;
   private dueChangeWithdrawingId: string | null = null;
   private withdrawConfirmOp: DueChangeRequestDto | null = null;
   private answeringRequestId: TaskApprovalId | null = null;
@@ -661,7 +661,6 @@ export class TaskPaneDueChangeSection {
               ),
               on: {
                 click: () => {
-                  this.submission = null;
                   this.dueChangeFormOpen = true;
                   this.dueChangeError = "";
                   this.pendingFocusSelector = "[data-due-change-date]";
@@ -835,16 +834,14 @@ export class TaskPaneDueChangeSection {
     this.dueChangeError = "";
     this.render();
     // Keep the operation identity when the response was lost.
-    if (this.submission?.date !== trimmed) {
-      this.submission = {
-        date: trimmed,
-        key: idempotencyKey() ?? `due_${Date.now()}_${Math.random().toString(36).slice(2)}`,
-      };
-    }
+    const submission = submissionKey("due-change",
+      [this.host.opts.currentUserId, workspaceId, this.host.opts.taskId, trimmed]);
+    if (this.host.isDestroyed()) return;
     const res = await createDueChangeRequest(this.host.opts.taskId, workspaceId, {
       requestedDueOn: trimmed,
-      idempotencyKey: this.submission.key,
+      idempotencyKey: submission.key,
     });
+    submission.settle(res);
     if (this.host.isDestroyed()) return;
     this.dueChangeSubmitting = false;
     this.host.onMutationSettled?.();
@@ -854,7 +851,6 @@ export class TaskPaneDueChangeSection {
       this.render();
       return;
     }
-    this.submission = null;
     this.dueChangeFormOpen = false;
     this.dueChangeDateDraft = "";
     this.dueChangeRequests = [

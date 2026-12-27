@@ -57,3 +57,21 @@ portfolio-memberships の changes 各要素、タスク一括編集の scheduleS
 | #199 | 実際の公開操作を使った拒否・監査・副作用の検証 | 制御を取り除いた改変版での検出率は未評価 |
 
 入口の増減は tests/unit/mutation-inventory.test.ts で検出する。登録コードを変更したら一覧を再生成し、差分と該当する DB 契約テストをレビューする。拒否時はレスポンスだけでなく、保存状態と成功イベントが変わらないこと、拒否記録が意図した主体・対象・件数であることを照合する。
+
+## 33-C10 HTTP 再送キーの移行
+
+Web の通常の JSON POST では次の操作で既存のキーを優先し、未指定時に Idempotency-Key を送る。期限変更・承認依頼フォームでは利用者・対象・入力に対応するキーを本文に指定する。同一タブ内の未確定操作に限り、入力ハッシュ・乱数キー・有効期限を sessionStorage に保管する。本文は保存しない。通信途絶・408・5xx は最長15分間再利用し、成功または確定した拒否の後は新しいキーを発行する。ブラウザ保存不可の場合はメモリのみ。明示キーを指定するクライアントは操作単位でそのキーを管理する。
+
+| POST（/api/v1 以下） | 再送で重複させない対象 |
+|---|---|
+| projects/:id/tasks | タスク・採番 |
+| projects/:id/tasks/bulk | 一括処理と副作用 |
+| projects/:id/sections | セクション |
+| projects/:id/views | ビュー |
+| projects/:id/task-templates/:templateId/apply | 親タスク・子タスク・採番 |
+| projects/:id/messages/:messageId/convert-to-task | 変換結果 |
+| tasks/:id/comments | コメント・通知 |
+| tasks/:id/approvals | 承認依頼 |
+| tasks/:id/due-change-requests | 期限変更依頼 |
+
+旧HTTPクライアントは送信前にUUIDを発行し、応答不明時には同じ本文と同じキーで再送する。本文の idempotencyKey とヘッダーを併用する場合は一致させる。空文字・不一致は400。未指定の旧要求は引き続き受け付ける。期限変更の保留中照合などを除き、キーなし要求の重複排除は保証されない。明示的な別操作に同じ入力を使う場合は新しいキーを発行する。キーの有効期限を越えた後は結果を照会してから再操作する。

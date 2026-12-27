@@ -1,3 +1,4 @@
+import { needsSubmissionKey, submissionKey } from "./submission-key.js";
 import type {
   ApiErrorResponse,
   ApplyProjectTemplateRequest,
@@ -91,6 +92,17 @@ async function req<T>(
   body?: unknown,
   idempotencyKey?: string,
 ): Promise<ApiCallResult<T>> {
+  if (method !== "POST" || !needsSubmissionKey(url) || idempotencyKey !== undefined ||
+      (body && typeof body === "object" && "idempotencyKey" in body && body.idempotencyKey !== undefined)) {
+    return send<T>(url, method, body, idempotencyKey);
+  }
+  const submission = submissionKey(url, body);
+  const result = await send<T>(url, method, body, submission.key);
+  submission.settle(result);
+  return result;
+}
+
+async function send<T>(url: string, method: string, body?: unknown, idempotencyKey?: string): Promise<ApiCallResult<T>> {
   if (typeof fetch === "undefined") {
     return { ok: false, status: 0, code: "NETWORK_ERROR", messageKey: "auth.networkError" };
   }
@@ -98,7 +110,7 @@ async function req<T>(
     const res = await fetch(url, {
       method,
       credentials: "same-origin",
-      ...(body !== undefined
+      ...(body !== undefined || idempotencyKey !== undefined
         ? {
             headers: {
               "Content-Type": "application/json",

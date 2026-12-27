@@ -1,3 +1,4 @@
+import { submissionKey } from "../submission-key.js";
 import type { TaskApprovalDto } from "@prood/contracts";
 import type { TaskApprovalId, UserId } from "@prood/domain";
 import { el, fieldGroup } from "../dom.js";
@@ -11,7 +12,6 @@ import {
 } from "../task-api.js";
 import {
   formatPaneDateTime,
-  idempotencyKey,
   type TaskPaneSectionHost,
 } from "./types.js";
 
@@ -22,7 +22,6 @@ export class TaskPaneApprovalsSection {
   private approvalsSeq = 0;
   private approvalError = "";
   private approvalNotice = "";
-  private pendingSubmission?: { signature: string; key: string };
   private approvalApproverDraft = "";
   private approvalNoteDraft = "";
   private approvalDecisionNotes = new Map<TaskApprovalId, string>();
@@ -424,16 +423,13 @@ export class TaskPaneApprovalsSection {
       approverUserId: approverDraft ? (approverDraft as UserId) : null,
       ...(noteDraft.trim() !== "" ? { note: noteDraft.trim() } : {}),
     };
-    const signature = JSON.stringify([this.host.opts.taskId, payload]);
-    if (this.pendingSubmission?.signature !== signature) {
-      this.pendingSubmission = {
-        signature,
-        key: idempotencyKey() ?? `approval_${Date.now()}_${Math.random().toString(36).slice(2)}`,
-      };
-    }
+    const submission = submissionKey("task-approval",
+      [this.host.opts.currentUserId, this.host.opts.taskId, payload]);
+    if (this.host.isDestroyed()) return;
     const res = await requestTaskApproval(this.host.opts.taskId, {
-      ...payload, idempotencyKey: this.pendingSubmission.key,
+      ...payload, idempotencyKey: submission.key,
     });
+    submission.settle(res);
     if (this.host.isDestroyed()) return;
     this.approvalRequesting = false;
     this.host.onMutationSettled?.();
@@ -442,7 +438,6 @@ export class TaskPaneApprovalsSection {
       this.render();
       return;
     }
-    this.pendingSubmission = undefined;
     this.approvalApproverDraft = "";
     this.approvalNoteDraft = "";
     this.approvalNotice = this.host.t("taskPane.approvalRequested");

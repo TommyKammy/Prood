@@ -229,10 +229,12 @@ async function api<T>(
   method: string,
   path: string,
   body?: unknown,
+  key?: string,
 ): Promise<{ status: number; data: T }> {
   const headers: Record<string, string> = {
     origin: "http://prood.test",
   };
+  if (key) headers["Idempotency-Key"] = key;
   if (jar) headers.cookie = jar.toHeader();
   if (body !== undefined) headers["content-type"] = "application/json";
   const res = await h.app.request(`http://prood.test${path}`, {
@@ -411,8 +413,8 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
       {
         title: "Investigate DB latency",
         baseDate: "2026-12-10",
-        idempotencyKey: "tpl-apply-001",
       },
+      "tpl-apply-001",
     );
     expect(replayed.status).toBe(201);
     expect(replayed.data.idempotentReplay).toBe(true);
@@ -420,6 +422,11 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
     expect(replayed.data.subtasks.map((s) => s.id)).toEqual(
       applied1.data.subtasks.map((s) => s.id),
     );
+
+    const mixed = await api(h, admin.jar, "POST",
+      `/api/v1/projects/${devProject.id}/task-templates/${tpl.id}/apply`,
+      { idempotencyKey: "another-key" }, "tpl-apply-001");
+    expect(mixed.status).toBe(400);
 
     // Conflicting params under same idempotencyKey -> 409 CONFLICT
     const conflict = await api<ApiErrorResponse>(
