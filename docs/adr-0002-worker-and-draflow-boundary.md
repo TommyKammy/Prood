@@ -58,3 +58,7 @@ and makes the direction of ownership unclear.
 - Draflow can evolve its API independently behind the pinned HTTP contract and
   service token. Until `23a`, the legacy reverse-import deployment remains
   supported but is deprecated.
+
+## Phase 33-F1
+
+[現行の配送契約と対応版](draflow-delivery.md)を参照。HTTP経路には別途受信アダプターが必要。
