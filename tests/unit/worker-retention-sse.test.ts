@@ -548,6 +548,28 @@ describe("createDraflowHttpDispatcher (unit)", () => {
     expect(headers.get("authorization")).toBe("Bearer service-token");
     expect(headers.get("content-type")).toBe("application/json");
     expect(JSON.parse(String(init.body))).toEqual(delivery);
+    expect(headers.get("idempotency-key")).toBe("abe2e539a5893ed38693edb87afe1c424c9710beb6ccb58908f3845bdda9483e");
+    await dispatcher({ ...delivery, revision: 2 });
+    await dispatcher({ ...delivery, rule: "different" });
+    expect(new Headers(calls[1]!.init.headers).get("idempotency-key")).toBe(headers.get("idempotency-key"));
+    expect(new Headers(calls[2]!.init.headers).get("idempotency-key")).not.toBe(headers.get("idempotency-key"));
+  });
+
+  it.each(["OK", "<html>error</html>", '{"accepted":false,"runId":"run"}',
+    '{"run":"a","receipt":{"runId":"b"}}', '{"deliveryId":"wrong","runId":"a"}'])(
+    "requires an unambiguous receipt on HTTP success (%s)", async body => {
+      const dispatch = createDraflowHttpDispatcher({
+        baseUrl: "https://bridge.test", serviceToken: "token", fetch: async () => new Response(body),
+      });
+      await expect(dispatch(makeDelivery("event"))).rejects.toMatchObject({ code: "DRAFLOW_MISSING_RECEIPT" });
+    },
+  );
+
+  it("does not turn a content conflict into a capacity retry", async () => {
+    const dispatch = createDraflowHttpDispatcher({
+      baseUrl: "https://bridge.test", serviceToken: "token", fetch: async () => new Response("QueueFull", { status: 409 }),
+    });
+    await expect(dispatch(makeDelivery("event"))).rejects.toMatchObject({ retryable: false, status: 409 });
   });
 
   it("classifies retryable and terminal Draflow HTTP failures", async () => {

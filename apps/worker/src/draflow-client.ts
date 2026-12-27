@@ -80,69 +80,34 @@ function isRetryableStatus(status: number): boolean {
   );
 }
 
-function bodyMentionsQueueFull(text: string): boolean {
-  return /queue[\s_-]?full/i.test(text);
+// This is Draflow describeDelivery().key. Revision and proposal are checked
+// separately by the receiver so a conflicting replay cannot create a second run.
+async function deliveryKey(d: Delivery): Promise<string> {
+  const identity = JSON.stringify([d.organization, d.project, d.event, d.rule]);
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity));
+  return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-function extractRunId(value: unknown, depth = 0): string | null {
-  if (depth > 4) {
-    return null;
-  }
-  if (typeof value === "string") {
-    const trimmed = value.trim();
-    return trimmed ? trimmed : null;
-  }
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return null;
-  }
-  const record = value as Record<string, unknown>;
-  for (const key of ["run", "runId", "run_id", "deliveryRun", "delivery_run"]) {
-    const candidate = record[key];
-    if (typeof candidate === "string" && candidate.trim()) {
-      return candidate.trim();
+function parseRunId(text: string, key: string): string | null {
+  const ids = new Set<string>();
+  function collect(value: unknown, depth: number): boolean {
+    if (!value || typeof value !== "object" || Array.isArray(value) || depth > 4) return false;
+    const record = value as Record<string, unknown>;
+    if (record.accepted === false || record.error || (record.deliveryId !== undefined && record.deliveryId !== key)) return false;
+    for (const field of ["run", "runId", "run_id", "deliveryRun", "delivery_run"]) {
+      const id = record[field];
+      if (id === undefined) continue;
+      if (typeof id !== "string" || !/^[a-zA-Z0-9_.:-]{1,256}$/.test(id)) return false;
+      ids.add(id);
     }
-  }
-  for (const key of ["delivery", "receipt", "data", "result"]) {
-    const nested = extractRunId(record[key], depth + 1);
-    if (nested) {
-      return nested;
+    for (const field of ["delivery", "receipt", "data", "result"]) {
+      if (record[field] !== undefined && !collect(record[field], depth + 1)) return false;
     }
-  }
-  return null;
-}
-
-function parseRunId(text: string): string | null {
-  const trimmed = text.trim();
-  if (!trimmed) {
-    return null;
+    return true;
   }
   try {
-    return extractRunId(JSON.parse(trimmed));
-  } catch {
-    return trimmed;
-  }
-}
-
-function describeBody(text: string): string {
-  const trimmed = text.trim();
-  if (!trimmed) {
-    return "(empty response)";
-  }
-  try {
-    const parsed = JSON.parse(trimmed) as unknown;
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      const record = parsed as Record<string, unknown>;
-      for (const key of ["error", "code", "message", "detail"]) {
-        const value = record[key];
-        if (typeof value === "string" && value.trim()) {
-          return value.trim();
-        }
-      }
-    }
-  } catch {
-    // Fall through to the raw response below.
-  }
-  return trimmed.length > 500 ? `${trimmed.slice(0, 500)}...` : trimmed;
+    return collect(JSON.parse(text), 0) && ids.size === 1 ? [...ids][0]! : null;
+  } catch { return null; }
 }
 
 /**
@@ -174,6 +139,8 @@ export function createDraflowHttpDispatcher(
   }
 
   return async function dispatchDelivery(delivery: Delivery): Promise<string> {
+    const body = JSON.stringify(delivery);
+    const key = await deliveryKey(delivery);
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeoutError = new Promise<never>((_resolve, reject) => {
@@ -202,11 +169,12 @@ export function createDraflowHttpDispatcher(
           redirect: "error",
           method: "POST",
           headers: {
+            "Idempotency-Key": key,
             Authorization: `Bearer ${serviceToken}`,
             "Content-Type": "application/json",
             Accept: "application/json",
           },
-          body: JSON.stringify(delivery),
+          body,
           signal: controller.signal,
         });
         // Keep the abort timer armed while reading the response body so a
@@ -230,9 +198,7 @@ export function createDraflowHttpDispatcher(
       throw new DraflowDispatchError(
         aborted
           ? `Draflow delivery timed out after ${timeoutMs}ms`
-          : `Draflow delivery request failed: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
+          : "Draflow delivery request failed",
         {
           retryable: true,
           code: aborted ? "DRAFLOW_TIMEOUT" : "DRAFLOW_TRANSPORT_ERROR",
@@ -247,9 +213,9 @@ export function createDraflowHttpDispatcher(
 
     if (!response.ok) {
       const retryable =
-        isRetryableStatus(response.status) || bodyMentionsQueueFull(text);
+        isRetryableStatus(response.status);
       throw new DraflowDispatchError(
-        `Draflow delivery rejected (${response.status}): ${describeBody(text)}`,
+        `Draflow delivery rejected (${response.status})`,
         {
           retryable,
           status: response.status,
@@ -258,7 +224,7 @@ export function createDraflowHttpDispatcher(
       );
     }
 
-    const run = parseRunId(text);
+    const run = parseRunId(text, key);
     if (!run) {
       throw new DraflowDispatchError(
         "Draflow accepted the delivery without returning a durable receipt id",
