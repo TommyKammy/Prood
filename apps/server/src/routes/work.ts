@@ -119,7 +119,7 @@ export function registerWorkRoutes(
       }
       const body = await parseJsonBody<
         CreateProjectRequest & Record<string, unknown>
-      >(c);
+      >(c, ["name", "description", "kind", "visibility", "color", "icon", "projectStatus", "locale"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -182,7 +182,12 @@ export function registerWorkRoutes(
       }
       const body = await parseJsonBody<
         CreateTaskRequest & Record<string, unknown>
-      >(c);
+      >(c, [
+        "completed", "insertBeforeTaskId", "title", "description", "parentTaskId",
+        "parentTaskRef", "inheritParentProject", "statusId", "sectionId", "cycleId",
+        "triageState", "assigneeId", "estimateHours", "startOn", "dueOn",
+        "taskKind", "progress", "customFields", "idempotencyKey",
+      ]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -264,7 +269,7 @@ export function registerWorkRoutes(
       }
       const body = await parseJsonBody<
         BulkTaskEditRequest & Record<string, unknown>
-      >(c);
+      >(c, ["action", "taskIds", "scheduleShift", "sectionId", "statusId", "assigneeId", "idempotencyKey"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -344,7 +349,12 @@ export function registerWorkRoutes(
     const taskRef = c.req.param("taskRef") ?? "";
     const body = await parseJsonBody<
       UpdateTaskRequest & Record<string, unknown>
-    >(c);
+    >(c, [
+        "parentTaskId", "title", "description", "projectId", "statusId",
+        "sectionId", "cycleId", "assigneeId", "workLog", "actualHours",
+        "estimateHours", "startOn", "dueOn", "completedAt", "taskKind",
+        "progress", "customFields", "expectedVersion",
+      ]);
     if (!body) {
       return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
     }
@@ -376,7 +386,7 @@ export function registerWorkRoutes(
     }
     const taskRef = c.req.param("taskRef") ?? "";
     const body = await parseJsonBody<MoveTaskRequest & Record<string, unknown>>(
-      c,
+      c, ["customFieldGuard", "projectId", "statusId", "sectionId", "expectedVersion"],
     );
     if (!body) {
       return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
@@ -410,7 +420,7 @@ export function registerWorkRoutes(
     const taskRef = c.req.param("taskRef") ?? "";
     const body = await parseOptionalJsonBody<
       ReorderTaskRequest & Record<string, unknown>
-    >(c);
+    >(c, ["expectedUpdatedAt", "beforeTaskId", "afterTaskId", "sectionId"]);
     if (!body) {
       return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
     }
@@ -442,7 +452,7 @@ export function registerWorkRoutes(
     const taskRef = c.req.param("taskRef") ?? "";
     const body = await parseOptionalJsonBody<
       StartTaskRequest & Record<string, unknown>
-    >(c);
+    >(c, ["reopen"]);
     if (!body) {
       return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
     }
@@ -473,7 +483,7 @@ export function registerWorkRoutes(
     const actor = await resolveActorOrRespond(c, c.get("session"));
     if (!actor.ok) return actor.response;
     return sendWorkResult(c, await workUseCases!.changeTaskPlacement(
-      actor.actor, c.req.param("taskRef"), await parseJsonBody(c),
+      actor.actor, c.req.param("taskRef"), await parseJsonBody(c, ["projectId", "action", "expectedVersion", "sectionId", "createdAt", "previousSectionId"]),
     ));
   });
   app.post("/api/v1/tasks/:taskRef/move", requireSessionWithCore, (c) =>
@@ -668,7 +678,7 @@ export function registerWorkRoutes(
       }
       const body = await parseJsonBody<
         UpdateWorkspaceSettingsRequest & Record<string, unknown>
-      >(c);
+      >(c, ["devProjectsEnabled", "defaultLocale", "timezone"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -715,7 +725,7 @@ export function registerWorkRoutes(
       }
       const body = await parseJsonBody<
         EnableDevProjectRequest & Record<string, unknown>
-      >(c);
+      >(c, ["prefix", "startStatusId"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -742,7 +752,7 @@ export function registerWorkRoutes(
       }
       const body = await parseJsonBody<
         UpdateDevProjectSettingsRequest & Record<string, unknown>
-      >(c);
+      >(c, ["prefix", "startStatusId"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -770,7 +780,7 @@ export function registerWorkRoutes(
       }
       const body = await parseJsonBody<
         UpdateProjectStatusRequest & Record<string, unknown>
-      >(c);
+      >(c, ["expectedFieldId", "color", "expectedFieldVersion", "moveToIndex", "name", "position"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -799,7 +809,7 @@ export function registerWorkRoutes(
       }
       const body = await parseOptionalJsonBody<
         DeleteProjectStatusRequest & Record<string, unknown>
-      >(c);
+      >(c, ["expectedFieldId", "expectedFieldVersion", "replacementStatusId"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -828,7 +838,7 @@ export function registerWorkRoutes(
       const taskRef = c.req.param("taskRef");
       const body = await parseOptionalJsonBody<
         CopyTaskRequest & Record<string, unknown>
-      >(c);
+      >(c, ["title", "projectId", "parentTaskId", "inheritParentProject", "sectionId"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -858,7 +868,12 @@ export function registerWorkRoutes(
     if (!actorResult.ok) {
       return actorResult.response;
     }
+    const version = c.req.query("expectedVersion");
+    if (version !== undefined && !/^[1-9]\d*$/.test(version)) {
+      return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+    }
     const result = await workUseCases!.deleteTask(actorResult.actor, taskRef, {
+      ...(version !== undefined ? { expectedVersion: Number(version) } : {}),
       ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
     });
     return sendWorkResult(c, result);
@@ -919,7 +934,7 @@ export function registerWorkRoutes(
       const taskRef = c.req.param("taskRef");
       const body = await parseJsonBody<
         CreateTaskDependencyRequest & Record<string, unknown>
-      >(c);
+      >(c, ["targetTaskId", "type", "expectedVersion"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -1002,7 +1017,7 @@ export function registerWorkRoutes(
       }
       const body = await parseJsonBody<
         CreateProjectSectionRequest & Record<string, unknown>
-      >(c);
+      >(c, ["name", "beforeSectionId", "afterSectionId", "idempotencyKey"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -1046,7 +1061,7 @@ export function registerWorkRoutes(
       }
       const body = await parseJsonBody<
         UpdateProjectSectionRequest & Record<string, unknown>
-      >(c);
+      >(c, ["name", "expectedVersion"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -1079,7 +1094,7 @@ export function registerWorkRoutes(
       }
       const body = await parseJsonBody<
         ReorderProjectSectionRequest & Record<string, unknown>
-      >(c);
+      >(c, ["beforeSectionId", "afterSectionId", "expectedVersion"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -1112,7 +1127,7 @@ export function registerWorkRoutes(
       }
       const body = await parseOptionalJsonBody<
         DeleteProjectSectionRequest & Record<string, unknown>
-      >(c);
+      >(c, ["fallbackSectionId", "expectedVersion"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -1156,7 +1171,7 @@ export function registerWorkRoutes(
       }
       const body = await parseJsonBody<
         UpdateProjectRequest & Record<string, unknown>
-      >(c);
+      >(c, ["name", "description", "visibility", "color", "icon", "projectStatus", "expectedVersion"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -1183,7 +1198,7 @@ export function registerWorkRoutes(
       }
       const body = await parseOptionalJsonBody<
         ProjectLifecycleRequest & Record<string, unknown>
-      >(c);
+      >(c, ["expectedVersion"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -1210,7 +1225,7 @@ export function registerWorkRoutes(
       }
       const body = await parseOptionalJsonBody<
         ProjectLifecycleRequest & Record<string, unknown>
-      >(c);
+      >(c, ["expectedVersion"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -1237,7 +1252,7 @@ export function registerWorkRoutes(
       }
       const body = await parseOptionalJsonBody<
         ProjectLifecycleRequest & Record<string, unknown>
-      >(c);
+      >(c, ["expectedVersion"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -1319,7 +1334,10 @@ export function registerWorkRoutes(
       }
       const body = await parseOptionalJsonBody<
         CloneProjectRequest & Record<string, unknown>
-      >(c);
+      >(c, [
+        "name", "description", "visibility", "includeSections", "includeTasks",
+        "includeViewTabs", "includeCustomFields", "includeDependencies", "includeAutomations", "baseDate",
+      ]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -1344,7 +1362,7 @@ export function registerWorkRoutes(
       if (!isValidEntityId("wks", workspaceId)) {
         return c.json(errorBody("FORBIDDEN", "error.forbidden"), 403);
       }
-      const body = await parseJsonBody<MoveSidebarProjectRequest & Record<string, unknown>>(c);
+      const body = await parseJsonBody<MoveSidebarProjectRequest & Record<string, unknown>>(c, ["projectId", "targetId", "placement", "scope"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -1388,7 +1406,7 @@ export function registerWorkRoutes(
       }
       const body = await parseJsonBody<
         UpsertUserFavoriteRequest & Record<string, unknown>
-      >(c);
+      >(c, ["targetType", "targetId"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -1469,7 +1487,7 @@ export function registerWorkRoutes(
       }
       const body = await parseJsonBody<
         RecordUserRecentRequest & Record<string, unknown>
-      >(c);
+      >(c, ["targetType", "targetId"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -1521,7 +1539,7 @@ export function registerWorkRoutes(
       }
       const body = await parseJsonBody<
         CreateTaskTemplateRequest & Record<string, unknown>
-      >(c);
+      >(c, ["projectId", "name", "description", "payload"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -1548,7 +1566,7 @@ export function registerWorkRoutes(
       }
       const body = await parseJsonBody<
         UpdateTaskTemplateRequest & Record<string, unknown>
-      >(c);
+      >(c, ["name", "description", "payload", "expectedVersion"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -1575,7 +1593,7 @@ export function registerWorkRoutes(
       }
       const body = await parseOptionalJsonBody<
         { expectedVersion?: number } & Record<string, unknown>
-      >(c);
+      >(c, ["expectedVersion"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -1606,7 +1624,7 @@ export function registerWorkRoutes(
       }
       const body = await parseOptionalJsonBody<
         ApplyTaskTemplateRequest & Record<string, unknown>
-      >(c);
+      >(c, ["title", "sectionId", "statusId", "assigneeId", "parentTaskId", "baseDate", "idempotencyKey"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -1654,7 +1672,11 @@ export function registerWorkRoutes(
       }
       const body = await parseJsonBody<
         CreateProjectTemplateRequest & Record<string, unknown>
-      >(c);
+      >(c, [
+        "name", "description", "visibility", "payload", "sourceProjectId",
+        "includeTasks", "includeCustomFields", "includeViewTabs", "includeDependencies", "includeAutomations",
+        "changeNote",
+      ]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -1701,7 +1723,11 @@ export function registerWorkRoutes(
       }
       const body = await parseJsonBody<
         UpdateProjectTemplateRequest & Record<string, unknown>
-      >(c);
+      >(c, [
+        "name", "description", "visibility", "payload", "sourceProjectId",
+        "includeTasks", "includeCustomFields", "includeViewTabs", "includeDependencies", "includeAutomations",
+        "changeNote", "expectedVersion",
+      ]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -1728,7 +1754,7 @@ export function registerWorkRoutes(
       }
       const body = await parseOptionalJsonBody<
         { expectedVersion?: number } & Record<string, unknown>
-      >(c);
+      >(c, ["expectedVersion"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -1759,7 +1785,11 @@ export function registerWorkRoutes(
       }
       const body = await parseJsonBody<
         ApplyProjectTemplateRequest & Record<string, unknown>
-      >(c);
+      >(c, [
+        "name", "description", "visibility", "color", "icon",
+        "projectStatus", "baseDate", "templateVersion", "includeCustomFields", "includeViewTabs",
+        "includeDependencies", "includeAutomations",
+      ]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -1795,7 +1825,10 @@ export function registerWorkRoutes(
     if (!ws.ok) return ws.response;
     const body = await parseJsonBody<
       UpsertTaskRecurrenceRequest & Record<string, unknown>
-    >(c);
+    >(c, [
+        "frequency", "interval", "daysOfWeek", "dayOfMonth", "endMode",
+        "endDate", "maxOccurrences", "enabled", "expectedVersion",
+      ]);
     if (!body) {
       return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
     }
@@ -1836,7 +1869,7 @@ export function registerWorkRoutes(
       if (!ws.ok) return ws.response;
       const body = await parseOptionalJsonBody<
         StartCsvExportRequest & Record<string, unknown>
-      >(c);
+      >(c, ["format"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -1861,7 +1894,7 @@ export function registerWorkRoutes(
       if (!ws.ok) return ws.response;
       const body = await parseJsonBody<
         GenerateCsvExportRequest & Record<string, unknown>
-      >(c);
+      >(c, ["downloadToken"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -1887,7 +1920,7 @@ export function registerWorkRoutes(
       if (!ws.ok) return ws.response;
       const body = await parseJsonBody<
         DownloadCsvExportRequest & Record<string, unknown>
-      >(c);
+      >(c, ["downloadToken"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -1965,7 +1998,7 @@ export function registerWorkRoutes(
     "/api/v1/workspaces/:workspaceId/custom-fields",
     requireSessionWithCore,
     async (c) => {
-      const body = await parseJsonBody<Record<string, unknown>>(c);
+      const body = await parseJsonBody<Record<string, unknown>>(c, ["description", "fieldType", "name", "options", "required", "unit"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -1999,7 +2032,7 @@ export function registerWorkRoutes(
     "/api/v1/workspaces/:workspaceId/custom-fields/:libraryFieldId",
     requireSessionWithCore,
     async (c) => {
-      const body = await parseJsonBody<Record<string, unknown>>(c);
+      const body = await parseJsonBody<Record<string, unknown>>(c, ["description", "expectedVersion", "name", "options", "required", "unit"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -2075,7 +2108,7 @@ export function registerWorkRoutes(
     async (c) => {
       const ws = parseWorkspaceQueryParam(c);
       if (!ws.ok) return ws.response;
-      const body = await parseJsonBody<Record<string, unknown>>(c);
+      const body = await parseJsonBody<Record<string, unknown>>(c, ["description", "fieldType", "libraryFieldId", "name", "options", "required", "unit"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -2097,7 +2130,7 @@ export function registerWorkRoutes(
     async (c) => {
       const ws = parseWorkspaceQueryParam(c);
       if (!ws.ok) return ws.response;
-      const body = await parseJsonBody<Record<string, unknown>>(c);
+      const body = await parseJsonBody<Record<string, unknown>>(c, ["fieldIds"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -2119,7 +2152,7 @@ export function registerWorkRoutes(
     async (c) => {
       const ws = parseWorkspaceQueryParam(c);
       if (!ws.ok) return ws.response;
-      const body = await parseJsonBody<Record<string, unknown>>(c);
+      const body = await parseJsonBody<Record<string, unknown>>(c, ["description", "expectedVersion", "name", "options", "required", "unit"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -2142,7 +2175,7 @@ export function registerWorkRoutes(
     async (c) => {
       const ws = parseWorkspaceQueryParam(c);
       if (!ws.ok) return ws.response;
-      const body = await parseOptionalJsonBody<{ expectedVersion?: unknown }>(c);
+      const body = await parseOptionalJsonBody<{ expectedVersion?: unknown }>(c, ["expectedVersion"]);
       if (body === null) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -2186,7 +2219,7 @@ export function registerWorkRoutes(
     async (c) => {
       const ws = parseWorkspaceQueryParam(c);
       if (!ws.ok) return ws.response;
-      const body = await parseOptionalJsonBody<{ expectedVersion?: unknown }>(c);
+      const body = await parseOptionalJsonBody<{ expectedVersion?: unknown }>(c, ["expectedVersion"]);
       if (body === null) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -2220,7 +2253,7 @@ export function registerWorkRoutes(
     async (c) => {
       const ws = parseWorkspaceQueryParam(c);
       if (!ws.ok) return ws.response;
-      const body = await parseJsonBody<Record<string, unknown>>(c);
+      const body = await parseJsonBody<Record<string, unknown>>(c, ["expectedTaskVersion", "values"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }

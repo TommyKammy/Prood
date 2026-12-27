@@ -198,7 +198,7 @@ test.beforeAll(async ({ browser }) => {
   );
   const secretTask = await createTask(server, adminJar, privateProject.id, {
     title: "Classified Roadmap Secret",
-    dueDate: todayIso(0),
+    dueOn: todayIso(0),
   });
   privateTaskId = secretTask.id;
 
@@ -250,7 +250,7 @@ test("Stage 2 Initial Release Journey: Web create -> concurrent MCP start_task -
   // Create REL-2 and soft-delete it so deleted_at filtering & counter monotonicity are proven.
   const ghostTask = await createTask(server, adminJar, devProject.id, {
     title: "Deleted Ghost Task",
-    dueDate: todayIso(0),
+    dueOn: todayIso(0),
   });
   expect(ghostTask.issueKey).toBe("REL-2");
   deletedTaskId = ghostTask.id;

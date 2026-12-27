@@ -505,7 +505,7 @@ describe(`Stage 5C PR 45 Retraced Capacity-Stop [${targetDb}]`, () => {
     const blockedVisRes = await fetch(`${baseURL}/api/v1/projects/${projectId}`, {
       method: "PATCH",
       headers: adminHeaders,
-      body: JSON.stringify({ visibility: "private" }),
+      body: JSON.stringify({ visibility: "private", expectedVersion: 1 }),
     });
     expect(blockedVisRes.status).toBe(503);
     expect(blockedVisRes.headers.get("retry-after")).toBe("42");
@@ -723,7 +723,7 @@ describe(`Stage 5C PR 45 Retraced Capacity-Stop [${targetDb}]`, () => {
       {
         method: "PATCH",
         headers: adminHeaders,
-        body: JSON.stringify({ name: "Renamed Safely During Backpressure" }),
+        body: JSON.stringify({ name: "Renamed Safely During Backpressure", expectedVersion: 1 }),
       },
     );
     expect(renameProjectRes.status).toBe(200);

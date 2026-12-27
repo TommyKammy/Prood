@@ -208,6 +208,22 @@ export function createSessionMiddleware(
     if (options?.requireCoreDeps && !options.hasCoreDeps) {
       return c.json(errorBody("INTERNAL_ERROR", "error.generic"), 500);
     }
+    if (["PATCH", "POST", "PUT", "DELETE"].includes(c.req.method)) {
+      const route = c.req.routePath;
+      const fields: string[] = [];
+      if (/^\/api\/v1\/(tasks|approval-requests|approval-delegations|due-change-requests)(\/|$)/.test(route) ||
+          /\/(csv-exports|custom-fields|import-csv)(\/|$)/.test(route) ||
+          route === "/api/v1/me/profile") fields.push("workspaceId");
+      if (c.req.method === "DELETE") {
+        if (/\/(tasks|notes|views|messages|replies|portfolios|sections|projects|custom-fields|cycles|attachments)\/:[^/]+$|\/github-webhook$/.test(route)) {
+          fields.push("expectedVersion");
+        }
+        if (route.endsWith("/custom-fields/:libraryFieldId")) fields.push("unlinkProjects");
+        if (route.endsWith("/custom-fields/:fieldId")) fields.push("removalGuard", "undoCreation", "clearViewFilters");
+      }
+      if (route.endsWith("/investments/:quarter")) fields.push("revision");
+      checkInputFields(new URL(c.req.url).searchParams.keys(), fields);
+    }
     c.set("session", session);
     return next();
   };
@@ -332,8 +348,20 @@ async function readBoundedTextBody(
   return { ok: true, text: new TextDecoder("utf-8").decode(combined) };
 }
 
+export class UnknownInputFields extends Error {
+  constructor(readonly fields: string[]) {
+    super("Unknown request fields");
+  }
+}
+
+export function checkInputFields(keys: Iterable<string>, fields: readonly string[]): void {
+  const unknown = [...new Set(keys)].filter(key => !fields.includes(key));
+  if (unknown.length) throw new UnknownInputFields(unknown);
+}
+
 export async function parseJsonBody<T extends Record<string, unknown>>(
   c: Context,
+  fields: readonly string[],
   maxBytes: number = DEFAULT_JSON_BODY_MAX_BYTES,
 ): Promise<T | null> {
   if (!hasJsonContentType(c)) {
@@ -348,14 +376,17 @@ export async function parseJsonBody<T extends Record<string, unknown>>(
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
       return null;
     }
+    checkInputFields(Object.keys(parsed), fields);
     return parsed as T;
-  } catch {
+  } catch (error) {
+    if (error instanceof UnknownInputFields) throw error;
     return null;
   }
 }
 
 export async function parseOptionalJsonBody<T extends Record<string, unknown>>(
   c: Context,
+  fields: readonly string[],
   maxBytes: number = DEFAULT_JSON_BODY_MAX_BYTES,
 ): Promise<T | null> {
   const body = await readBoundedTextBody(c, maxBytes);
@@ -373,8 +404,10 @@ export async function parseOptionalJsonBody<T extends Record<string, unknown>>(
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
       return null;
     }
+    checkInputFields(Object.keys(parsed), fields);
     return parsed as T;
-  } catch {
+  } catch (error) {
+    if (error instanceof UnknownInputFields) throw error;
     return null;
   }
 }

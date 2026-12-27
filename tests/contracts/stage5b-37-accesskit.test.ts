@@ -3624,15 +3624,12 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       `/api/v1/notes/${secretNote.data.note.id}`,
       {
         expectedVersion: secretNote.data.note.version,
-        doc: {
-          type: "doc",
-          content: [
-            {
-              type: "paragraph",
-              content: [{ type: "text", text: "quantum-note-secret" }],
-            },
-          ],
-        },
+        docJson: JSON.stringify({
+          version: 1,
+          id: secretNote.data.note.id,
+          title: "Quantum Note Plan",
+          blocks: [{ id: "b1", type: "paragraph", text: [{ text: "quantum-note-secret" }], props: {}, children: [] }],
+        }),
       },
     );
     expect(updNote.status).toBe(200);

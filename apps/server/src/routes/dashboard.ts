@@ -79,7 +79,7 @@ export function registerDashboardRoutes(
       }
       const body = await parseJsonBody<
         UpdateDashboardLayoutRequest & Record<string, unknown>
-      >(c);
+      >(c, ["widgets"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }

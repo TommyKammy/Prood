@@ -43,7 +43,7 @@ export function registerPortfolioRoutes(
       c.header("Cache-Control","private, no-store");
       const actor = await resolveActorOrRespond(c,c.get("session"));
       if (!actor.ok) return actor.response;
-      const change = c.req.method === "PUT" ? {body:await parseJsonBody(c)} : undefined;
+      const change = c.req.method === "PUT" ? {body:await parseJsonBody(c, ["action", "due", "mode", "notes", "owner", "pins", "projects", "readers", "revision", "week"])} : undefined;
       return sendWorkResult(c,await workUseCases!.portfolioBriefings(actor.actor,c.req.param("workspaceId"),
         c.req.param("portfolioId"),change));
     });
@@ -52,7 +52,7 @@ export function registerPortfolioRoutes(
       c.header("Cache-Control","private, no-store");
       const actor = await resolveActorOrRespond(c,c.get("session"));
       if (!actor.ok) return actor.response;
-      const change = c.req.method === "PUT" ? {body:await parseJsonBody(c)} : undefined;
+      const change = c.req.method === "PUT" ? {body:await parseJsonBody(c, ["action", "quarter", "version"])} : undefined;
       return sendWorkResult(c,await workUseCases!.investmentRecovery(actor.actor,c.req.param("workspaceId"),
         c.req.param("portfolioId"),change));
     });
@@ -60,7 +60,7 @@ export function registerPortfolioRoutes(
     const actor = await resolveActorOrRespond(c,c.get("session"));
     if (!actor.ok) return actor.response;
     return sendWorkResult(c,await workUseCases!.setPortfolioMemberships(actor.actor,c.req.param("workspaceId"),
-      await parseJsonBody(c,1024*1024)));
+      await parseJsonBody(c, ["changes"],1024*1024)));
   });
   app.get("/api/v1/workspaces/:workspaceId/investment-queue", requireSessionWithCore, async c => {
     c.header("Cache-Control", "private, no-store");
@@ -73,7 +73,7 @@ export function registerPortfolioRoutes(
       c.header("Cache-Control", "private, no-store");
       const actor = await resolveActorOrRespond(c, c.get("session"));
       if (!actor.ok) return actor.response;
-      const change = c.req.method === "PUT" ? { body: await parseJsonBody(c) } : undefined;
+      const change = c.req.method === "PUT" ? { body: await parseJsonBody(c, ["action", "reason", "revision", "version", "reviewer", "approver", "scenario", "item", "schedule", "baseline", "direction", "owner", "date", "lateDays", "milestoneDays", "log", "id", "confirm"]) } : undefined;
       return sendWorkResult(c, await workUseCases!.investmentWorkflow(actor.actor, c.req.param("workspaceId"),
         { portfolio: c.req.param("portfolioId"), quarter: c.req.param("quarter") }, change));
     });
@@ -82,7 +82,7 @@ export function registerPortfolioRoutes(
       c.header("Cache-Control", "private, no-store");
       const actor = await resolveActorOrRespond(c, c.get("session"));
       if (!actor.ok) return actor.response;
-      const change = c.req.method === "PUT" ? { body: await parseJsonBody(c, 1024 * 1024) } : undefined;
+      const change = c.req.method === "PUT" ? { body: await parseJsonBody(c, ["plan", "revision"], 1024 * 1024) } : undefined;
       return sendWorkResult(c, await workUseCases!.investmentComparison(actor.actor,
         c.req.param("workspaceId"), c.req.param("portfolioId"), c.req.param("quarter"), c.req.query("revision"), change));
     });
@@ -91,7 +91,7 @@ export function registerPortfolioRoutes(
     const actor = await resolveActorOrRespond(c, c.get("session"));
     if (!actor.ok) return actor.response;
     if (c.req.method === "PUT") {
-      const body = await parseJsonBody(c);
+      const body = await parseJsonBody(c, ["dueDate", "expectedRevision", "goals", "resources", "startDate", "successCriteria"]);
       return sendWorkResult(c, await workUseCases!.updateProjectOverview(actor.actor, c.req.param("projectId"), body));
     }
     return sendWorkResult(c, await workUseCases!.getProjectOverview(actor.actor, c.req.param("projectId")));
@@ -100,14 +100,14 @@ export function registerPortfolioRoutes(
     c.header("Cache-Control", "private, no-store");
     const actor = await resolveActorOrRespond(c, c.get("session"));
     if (!actor.ok) return actor.response;
-    const change = c.req.method === "PUT" ? { body: await parseJsonBody(c) } : undefined;
+    const change = c.req.method === "PUT" ? { body: await parseJsonBody(c, ["action", "concerns", "descriptionRequired", "dueRequired", "enabled", "fieldId", "fieldVersion", "health", "highlights", "name", "next", "progress", "questions", "revision", "sectionId", "priority", "leadId"]) } : undefined;
     return sendWorkResult(c, await workUseCases!.projectPlanning(actor.actor, c.req.param("projectId"), change));
   });
   app.on(["GET", "POST"], "/api/v1/workspaces/:workspaceId/requests", requireSessionWithCore, async c => {
     const actor = await resolveActorOrRespond(c, c.get("session"));
     if (!actor.ok) return actor.response;
     c.header("Cache-Control", "private, no-store");
-    const submit = c.req.method === "POST" ? { body: await parseJsonBody(c) } : undefined;
+    const submit = c.req.method === "POST" ? { body: await parseJsonBody(c, ["answers", "description", "dueOn", "key", "requestType", "title", "token"]) } : undefined;
     return sendWorkResult(c, await workUseCases!.internalRequests(actor.actor, c.req.param("workspaceId"), submit));
   });
 
@@ -139,7 +139,7 @@ export function registerPortfolioRoutes(
       if (!isValidEntityId("wks", workspaceId)) {
         return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
       }
-      const body = await parseJsonBody<Record<string, unknown>>(c);
+      const body = await parseJsonBody<Record<string, unknown>>(c, ["color", "description", "name", "ownerUserId", "projectIds"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -168,7 +168,7 @@ export function registerPortfolioRoutes(
       ) {
         return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
       }
-      const body = await parseJsonBody<Record<string, unknown>>(c);
+      const body = await parseJsonBody<Record<string, unknown>>(c, ["archived", "color", "description", "expectedVersion", "name", "ownerUserId"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -233,7 +233,7 @@ export function registerPortfolioRoutes(
       ) {
         return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
       }
-      const body = await parseJsonBody<Record<string, unknown>>(c);
+      const body = await parseJsonBody<Record<string, unknown>>(c, ["expectedVersion", "projectIds"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -315,7 +315,7 @@ export function registerPortfolioRoutes(
       if (!isValidEntityId("wks", workspaceId) || !isValidEntityId("usr", userId)) {
         return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
       }
-      const body = await parseJsonBody<Record<string, unknown>>(c);
+      const body = await parseJsonBody<Record<string, unknown>>(c, ["defaultTaskHours", "expectedVersion", "weeklyCapacityHours", "weeklyCapacityTasks"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }

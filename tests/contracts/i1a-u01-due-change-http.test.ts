@@ -92,6 +92,30 @@ async function workflowState(app: ProodU01App) {
 }
 
 describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () => {
+  it.each([true, false])("serializes duplicate due requests (keyed=%s)", async (keyed) => {
+    const app = await openApp();
+    const { tenantId, requester } = app.scene;
+    const path = `/api/v1/tasks/${app.taskRef}/due-change-requests?workspaceId=${tenantId}`;
+    const submit = (key: string) => authedFetch(app, requester, path, {
+      method: "POST", body: { requestedDueOn: "2027-03-11", ...(keyed ? { idempotencyKey: key } : {}) },
+    });
+    // Set up one authenticated session before racing the two business requests.
+    expect((await authedFetch(app, requester, path)).status).toBe(200);
+    const responses = await Promise.all([submit("first-operation"), submit("first-operation")]);
+    expect(responses.map(r => r.status).sort()).toEqual([200, 201]);
+    const state = await workflowState(app);
+    expect(state.operations).toHaveLength(1);
+    expect(state.successfulEvents.filter(e => e.event_type === "dueChange.requested")).toHaveLength(1);
+    expect((await submit("first-operation")).status).toBe(200);
+    expect(await workflowState(app)).toEqual(state);
+    const withdrawal = await authedFetch(app, requester,
+      `/api/v1/due-change-requests/${state.operations[0]!.id}/withdraw?workspaceId=${tenantId}`,
+      { method: "POST", body: {} });
+    expect(withdrawal.status).toBe(200);
+    expect((await submit("second-operation")).status).toBe(201);
+    expect((await workflowState(app)).operations).toHaveLength(2);
+  });
+
   it("rejects a viewer's due change without creating a request, notifications or success audit", async () => {
     const app = await openApp();
     const { tenantId, requester } = app.scene;
@@ -113,6 +137,9 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
     const before = await workflowState(app);
     expect((await submit()).status).toBe(403);
     expect(await workflowState(app)).toEqual(before);
+    expect(await db.selectFrom("outbox_events").select(["actor_user_id", "target_id", "reason_code"])
+      .where("event_type", "=", "dueChange.request.denied").where("outcome", "=", "denied")
+      .execute()).toEqual([{ actor_user_id: requester, target_id: app.taskRef, reason_code: "FORBIDDEN" }]);
     expect(await db.selectFrom("idempotency_records").select("target_id")
       .where("actor_user_id", "=", requester).where("idempotency_key", "=", "viewer-due-change")
       .execute()).toEqual([]);
@@ -179,6 +206,26 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
     const requestId = await createApprovalForOp(app, operationId);
 
     const pending = await workflowState(app);
+    // Reject the whole request before applying any valid subset.
+    for (const [method, path, user, body] of [
+      ["PATCH", `/api/v1/tasks/${app.taskRef}${wsQuery}`, app.scene.requester,
+        { dueOn: "2027-03-02", expectedVersion: pending.task.version }],
+      ["POST", taskPath, app.scene.requester, { requestedDueOn: "2027-03-02" }],
+      ["POST", `/api/v1/approval-requests/${requestId}/answer${wsQuery}`, app.scene.approver,
+        { answer: "approve", requestKey: "unknown-field-answer" }],
+    ] as const) {
+      for (const inQuery of [true, false]) {
+        const response = await authedFetch(app, user, path + (inQuery ? "&typo=private-value" : ""), {
+          method, body: inQuery ? body : { ...body, typo: "private-value" },
+        });
+        expect(response.status).toBe(400);
+        const payload = await response.json();
+        expect(payload).toMatchObject({ error: { details: { fields: ["typo"] } } });
+        expect(JSON.stringify(payload)).not.toContain("private-value");
+        expect(await workflowState(app)).toEqual(pending);
+      }
+    }
+
     // Non-requester cannot withdraw -> 403
     const memberWithdraw = await authedFetch(
       app,
@@ -197,6 +244,13 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
       { method: "POST", body: {} },
     );
     expect(foreignWithdraw.status).toBe(404);
+    const withdrawals = await app.db.kysely.selectFrom("outbox_events")
+      .select(["actor_user_id", "target_id"]).where("event_type", "=", "dueChange.withdraw.denied")
+      .where("outcome", "=", "denied").execute();
+    expect(withdrawals).toEqual(expect.arrayContaining([
+      { actor_user_id: app.scene.member, target_id: operationId },
+      { actor_user_id: app.scene.foreign.user, target_id: operationId },
+    ]));
 
     // Non-approver sees empty approval-requests list and cannot answer -> 403
     const memberApprovals = await authedFetch(
@@ -216,6 +270,9 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
       { method: "POST", body: { answer: "approve", requestKey: "rk-member" } },
     );
     expect(memberAnswer.status).toBe(403);
+    expect(await app.db.kysely.selectFrom("outbox_events").select(["actor_user_id", "target_id"])
+      .where("event_type", "=", "approval.answer.denied").where("outcome", "=", "denied")
+      .execute()).toContainEqual({ actor_user_id: app.scene.member, target_id: requestId });
     expect(await workflowState(app)).toEqual(pending);
 
     // Foreign user cannot list or answer -> 404 / 403

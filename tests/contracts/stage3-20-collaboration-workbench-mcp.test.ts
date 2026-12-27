@@ -971,20 +971,25 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
 
     // Concurrent approve/reject race: exactly one 200 winner, one 409 conflict.
     const approvalId = requested.data.approval.id;
+    const missingVersion = await api<ApiErrorResponse>(
+      h, admin.jar, "POST", `/api/v1/tasks/${task.id}/approvals/${approvalId}/decide`,
+      { decision: "approved" },
+    );
+    expect(missingVersion.status).toBe(400);
     const [decisionA, decisionB] = await Promise.all([
       api<TaskApprovalResponse | ApiErrorResponse>(
         h,
         admin.jar,
         "POST",
         `/api/v1/tasks/${task.id}/approvals/${approvalId}/decide`,
-        { decision: "approved", note: "admin approves" },
+        { expectedVersion: requested.data.approval.version, decision: "approved", note: "admin approves" },
       ),
       api<TaskApprovalResponse | ApiErrorResponse>(
         h,
         member.jar,
         "POST",
         `/api/v1/tasks/${task.id}/approvals/${approvalId}/decide`,
-        { decision: "rejected", note: "member rejects" },
+        { expectedVersion: requested.data.approval.version, decision: "rejected", note: "member rejects" },
       ),
     ]);
     const statuses = [decisionA.status, decisionB.status].sort((a, b) => a - b);
@@ -1030,7 +1035,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       viewer.jar,
       "POST",
       `/api/v1/tasks/${task.id}/approvals/${pendingAgain.data.approval.id}/decide`,
-      { decision: "approved" },
+      { expectedVersion: pendingAgain.data.approval.version, decision: "approved" },
     );
     expect(viewerDecision.status).toBe(403);
 
@@ -1048,7 +1053,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       admin.jar,
       "POST",
       `/api/v1/tasks/${task.id}/approvals/${pendingAgain.data.approval.id}/decide`,
-      { decision: "approved" },
+      { expectedVersion: pendingAgain.data.approval.version, decision: "approved" },
     );
     expect(decideCancelled.status).toBe(409);
 
@@ -1905,6 +1910,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     const decided = await callTool("decide_task_approval", {
       taskRef: task1.id,
       approvalId: approval.id,
+      expectedVersion: approval.version,
       decision: "approved",
       note: "MCP approved",
     });
@@ -1913,7 +1919,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       (decided.payload.approval as { status: string }).status,
     ).toBe("approved");
 
-    const completed = await callTool("complete_task", { taskRef: task2.id });
+    const completed = await callTool("complete_task", { taskRef: task2.id, expectedVersion: task2.version });
     expect(completed.isError).toBe(false);
     expect(
       (completed.payload.task as { completedAt: string | null }).completedAt,
@@ -1921,6 +1927,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
 
     const moved = await callTool("move_task", {
       taskRef: task2.id,
+      expectedVersion: (completed.payload.task as { version: number }).version,
       projectId: projectB,
     });
     expect(moved.isError).toBe(false);
@@ -2486,7 +2493,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       admin.jar,
       "POST",
       `/api/v1/tasks/${task1.id}/approvals`,
-      { approverUserId: admin.userId, requestNote: "Sign off" },
+      { approverUserId: admin.userId, note: "Sign off" },
     );
     expect(reqApr.status).toBe(201);
 
@@ -2523,7 +2530,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       `/api/v1/tasks/${task1.id}/reorder`,
       {
         afterTaskId: task2.id,
-        expectedVersion: patchRes.data.task.version,
+        expectedUpdatedAt: patchRes.data.task.updatedAt,
       },
     );
     expect(reorderRes.status).toBe(200);
@@ -2734,13 +2741,13 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       })).toBe(0);
     });
 
-    await api(h, admin.jar, "PATCH", `/api/v1/projects/${projectId}`, { visibility: "private" });
+    await api(h, admin.jar, "PATCH", `/api/v1/projects/${projectId}`, { expectedVersion: 1, visibility: "private" });
     expect((await list("?archived=true")).items).toEqual([]);
     expect((await detail()).status).toBe(404);
     for (const action of ["read", "unread", "archive", "unarchive"]) {
       expect((await update(action)).status).toBe(404);
     }
-    await api(h, admin.jar, "PATCH", `/api/v1/projects/${projectId}`, { visibility: "workspace" });
+    await api(h, admin.jar, "PATCH", `/api/v1/projects/${projectId}`, { expectedVersion: 2, visibility: "workspace" });
     expect((await update("unarchive")).data).toMatchObject({
       item: { archivedAt: null, readAt: null }, unreadCount: 1,
     });

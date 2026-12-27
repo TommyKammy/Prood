@@ -1,3 +1,4 @@
+import type { ProjectOverviewResponse } from "@prood/contracts";
 import { expect, test, type Page } from "@playwright/test";
 import {
   ADMIN_EMAIL,
@@ -22,7 +23,7 @@ test("Project header shares project actions across views without overwriting sta
     const project = await createProject(server, jar, workspace.id, "Roadmap");
     const task = await createTask(server, jar, project.id, { title: "Plan release" });
     const icon = await api(server.baseURL, `/api/v1/projects/${project.id}`, {
-      method: "PATCH", jar, json: { icon: "rocket" },
+      method: "PATCH", jar, json: { icon: "rocket", expectedVersion: project.version },
     });
     expect(icon.status).toBe(200);
     await inviteUser(server, jar, workspace.id, VIEWER_EMAIL, "viewer");
@@ -139,8 +140,12 @@ test("Project header shares project actions across views without overwriting sta
     await expect(dialog.locator("select")).toBeFocused();
     await expect(dialog.locator("select")).toHaveValue("at_risk");
     await name.fill("Private draft");
+    const latest = await api<ProjectOverviewResponse>(
+      server.baseURL, `/api/v1/projects/${project.id}/overview`, { jar },
+    );
+    expect(latest.status).toBe(200);
     const changed = await api(server.baseURL, `/api/v1/projects/${project.id}`, {
-      method: "PATCH", jar, json: { name: "Newer project" },
+      method: "PATCH", jar, json: { name: "Newer project", expectedVersion: latest.data.overview.projectVersion },
     });
     expect(changed.status).toBe(200);
     await save.click();

@@ -2006,8 +2006,11 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     let id = 0;
     const plan = newInvestmentPlan(admin.userId, () => String(++id));
     const save = (revision: number, jar = admin.jar) => reqJson<InvestmentResponse>(h.app, jar, url,
-      { method: "PUT", body: { revision, plan, results: [{ cost: 123 }] } });
+      { method: "PUT", body: { revision, plan } });
     expect((await read(reader.jar)).status).toBe(404);
+    expect((await reqJson(h.app, admin.jar, url, {
+      method: "PUT", body: { revision: 0, plan, results: [{ cost: 123 }] },
+    })).status).toBe(400);
     expect((await save(0,reader.jar)).status).toBe(404);
     plan.readers = [reader.userId];
     plan.budget = 5000000;

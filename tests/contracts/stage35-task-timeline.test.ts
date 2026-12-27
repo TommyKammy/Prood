@@ -410,8 +410,9 @@ describe(`Stage 3.5 — Task Timeline v23 contracts (${targetDriver()})`, () => 
         },
       },
     );
-    expect(spoofed.status).toBe(422);
-    expect(spoofed.data.error.code).toBe("CONTRACT_INVALID");
+    expect(spoofed.status).toBe(400);
+    expect(spoofed.data.error.code).toBe("VALIDATION_ERROR");
+    expect(spoofed.data.error.details).toEqual({ fields: ["actor"] });
 
     const internalAudience = await reqJson<ApiErrorResponse>(
       harness.app,

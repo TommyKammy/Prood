@@ -78,12 +78,7 @@ test("Phase 22 Overview covers UX-144..155 including lazy load, conflicts, isola
     const jar = await bootstrapAdmin(server);
     const ws = await createWorkspace(server, jar, "Overview WS", "overview-ws");
     const proj = await createProject(server, jar, ws.id, "Launch Project");
-    const privProj = await createProject(server, jar, ws.id, "Private Vault");
-    await api(server.baseURL, `/api/v1/projects/${privProj.id}`, {
-      method: "PATCH",
-      jar,
-      json: { visibility: "private" },
-    });
+    const privProj = await createProject(server, jar, ws.id, "Private Vault", "private");
     await inviteUser(server, jar, ws.id, VIEWER_EMAIL, "viewer");
 
     // Tasks: 1 completed, 1 overdue milestone, 1 overdue + blocked task, 1 secret blocker
@@ -129,7 +124,6 @@ test("Phase 22 Overview covers UX-144..155 including lazy load, conflicts, isola
         json: {
           projectId: privProj.id,
           title: "SECRET SPEC NOTE",
-          contentJson: { type: "doc", content: [] },
         },
       },
     );

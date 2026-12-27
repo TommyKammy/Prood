@@ -477,7 +477,7 @@ describe(`Stage 5B Hardening-5Bc Real-Data Backup & Restore (${targetDriver()})`
       "PUT",
       `/api/v1/tasks/${canonicalTask.id}/custom-fields`,
       {
-        expectedVersion: canonicalTask.version,
+        expectedTaskVersion: canonicalTask.version,
         values: {
           [textCf.id]: "EXT-42",
           [numCf.id]: 5,

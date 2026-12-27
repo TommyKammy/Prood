@@ -881,6 +881,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     // update_task supports startOn & dueOn
     const upd = await callTool(4, "update_task", {
       taskId: t1Id,
+      expectedVersion: (t1.payload.task as { version: number }).version,
       startOn: "2026-12-02",
       dueOn: "2026-12-04",
     });

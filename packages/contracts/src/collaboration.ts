@@ -103,7 +103,7 @@ export interface RequestTaskApprovalRequest {
 export interface DecideTaskApprovalRequest {
   decision: ApprovalDecision;
   note?: string;
-  expectedVersion?: number;
+  expectedVersion: number;
 }
 
 export interface TaskApprovalResponse {

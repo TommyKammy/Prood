@@ -570,6 +570,7 @@ describe(`MCP OAuth 2.1 interoperability with Better Auth & FastMCP (${targetDb}
             name: "update_task",
             arguments: {
               taskId: task.id,
+              expectedVersion: task.version,
               assigneeId: me.user.id,
               statusId: project.statuses[1].id,
             },

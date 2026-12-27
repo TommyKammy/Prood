@@ -740,7 +740,7 @@ export function createProjectUseCases(runtime: WorkRuntime) {
       const expectedVersionParsed = parseOptionalExpectedVersion(
         input.expectedVersion,
       );
-      if (!expectedVersionParsed.ok) {
+      if (!expectedVersionParsed.ok || expectedVersionParsed.value === undefined) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       const hasMutationField =

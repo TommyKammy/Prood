@@ -1,3 +1,4 @@
+import { checkInputFields, UnknownInputFields } from "../middleware.js";
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import type {
   KnowledgeUseCaseResult,
@@ -50,6 +51,7 @@ function respondKnowledgeResult<T>(
 
 async function readBoundedJsonBody<T>(
   c: Context<AppEnv>,
+  fields: readonly string[],
   maxBodyBytes: number,
   options: { allowEmpty?: boolean } = {},
 ): Promise<
@@ -140,8 +142,10 @@ async function readBoundedJsonBody<T>(
         messageKey: "error.validation",
       };
     }
+    checkInputFields(Object.keys(parsed), fields);
     return { ok: true, data: parsed as T };
-  } catch {
+  } catch (error) {
+    if (error instanceof UnknownInputFields) throw error;
     return {
       ok: false,
       status: 400,
@@ -272,7 +276,7 @@ export function registerNoteRoutes(
       if (!resolved.ok) return resolved.response;
 
       const parsed = await readBoundedJsonBody<CreateNoteRequest>(
-        c,
+        c, ["workspaceId", "projectId", "title", "icon", "docJson"],
         maxJsonBodyBytes,
       );
       if (!parsed.ok) {
@@ -305,7 +309,7 @@ export function registerNoteRoutes(
     if (!resolved.ok) return resolved.response;
 
     const parsed = await readBoundedJsonBody<UpdateNoteRequest>(
-      c,
+      c, ["title", "icon", "docJson", "expectedVersion"],
       maxJsonBodyBytes,
     );
     if (!parsed.ok || !parsed.data) {
@@ -329,7 +333,7 @@ export function registerNoteRoutes(
     if (!resolved.ok) return resolved.response;
 
     const parsed = await readBoundedJsonBody<DeleteNoteRequest>(
-      c,
+      c, ["expectedVersion"],
       16 * 1024,
       { allowEmpty: true },
     );
@@ -337,10 +341,15 @@ export function registerNoteRoutes(
       return c.json(errorBody(parsed.code, parsed.messageKey), parsed.status);
     }
 
+    const version = c.req.query("expectedVersion");
+    if (version !== undefined && (!/^[1-9]\d*$/.test(version) ||
+        (parsed.data?.expectedVersion !== undefined && parsed.data.expectedVersion !== Number(version)))) {
+      return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+    }
     const result = await knowledgeUseCases!.deleteNote(
       resolved.actor,
       c.req.param("noteId"),
-      parsed.data ?? {},
+      version === undefined ? parsed.data ?? {} : { expectedVersion: Number(version) },
       c.req.header("idempotency-key") ?? null,
     );
     return respondKnowledgeResult(c, result);
@@ -385,7 +394,7 @@ export function registerNoteRoutes(
       if (!resolved.ok) return resolved.response;
 
       const parsed = await readBoundedJsonBody<{ expectedVersion: number }>(
-        c,
+        c, ["expectedVersion"],
         16 * 1024,
       );
       if (!parsed.ok || !parsed.data) {

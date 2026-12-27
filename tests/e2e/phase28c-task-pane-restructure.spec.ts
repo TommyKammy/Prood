@@ -122,7 +122,7 @@ test("Task detail prioritizes description and keeps secondary fields accessible 
     await api(server.baseURL, `/api/v1/tasks/${task.id}/approvals?workspaceId=${ws.id}`, {
       method: "POST",
       jar: adminJar,
-      json: { requestNote: "Review layout" },
+      json: { note: "Review layout" },
     });
 
     await page.setViewportSize({ width: 1280, height: 800 });

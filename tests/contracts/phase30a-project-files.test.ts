@@ -296,7 +296,7 @@ describe("Phase 30 PR-A: Project Files tab, restore API, and inline PDF preview 
     const noteRes = await req(app, `/api/v1/workspaces/${workspaceId}/notes`, {
       method: "POST",
       jar: adminJar,
-      json: { projectId: prjA.id, title: "Spec Note", content: "Details" },
+      json: { projectId: prjA.id, title: "Spec Note" },
     });
     expect(noteRes.status).toBe(201);
     const noteId = ((await noteRes.json()) as { note: { id: string } }).note.id;

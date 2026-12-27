@@ -1,3 +1,4 @@
+import { checkInputFields } from "../middleware.js";
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import {
   isEmailVerificationRequiredError,
@@ -290,10 +291,8 @@ export function registerRulePublicationRoutes(
         );
       }
       const body = bodyResult.data;
-      if (
-        !("definition" in body) ||
-        Object.keys(body).some((key) => !ALLOWED_PUBLISH_BODY_KEYS.has(key))
-      ) {
+      checkInputFields(Object.keys(body), [...ALLOWED_PUBLISH_BODY_KEYS]);
+      if (!("definition" in body)) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
 
