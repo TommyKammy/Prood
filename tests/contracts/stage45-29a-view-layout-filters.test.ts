@@ -1106,7 +1106,7 @@ describe(`Stage 4.5 PR 29a view layout, icon & createdBy filter contracts (${pro
       "member-29a-token",
       sessionId,
       "create_project_view",
-      {
+      { idempotencyKey: "test-op-0",
         projectId: prjId,
         name: "MCP Grouped List",
         viewKind: "list",

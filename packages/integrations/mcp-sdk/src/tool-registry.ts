@@ -959,7 +959,7 @@ export function createProodMcpToolRegistry(
         icon: z.string().min(1).max(32).nullable().optional(),
         layout: PROJECT_VIEW_LAYOUT_SCHEMA.optional(),
         isDefault: z.boolean().optional(),
-        idempotencyKey: z.string().min(1).max(128).optional(),
+        idempotencyKey: z.string().min(1).max(128),
       })
       .strict(),
     scopes: [MCP_WRITE_SCOPE],
@@ -1258,7 +1258,7 @@ export function createProodMcpToolRegistry(
         assigneeId: z.string().min(1).nullable().optional(),
         parentTaskId: z.string().min(1).nullable().optional(),
         baseDate: z.string().min(1).optional(),
-        idempotencyKey: z.string().min(1).max(128).optional(),
+        idempotencyKey: z.string().min(1).max(128),
       })
       .strict(),
     scopes: [MCP_WRITE_SCOPE],
@@ -1506,14 +1506,14 @@ export function createProodMcpToolRegistry(
   defineTool({
     name: "create_project_section",
     description:
-      "Create a project section at the end or between neighboring sections, with an optional idempotencyKey.",
+      "Create a project section at the end or between neighboring sections, with a required idempotencyKey.",
     parameters: z
       .object({
         projectId: z.string().min(1),
         name: z.string().min(1).max(80),
         beforeSectionId: z.string().min(1).nullable().optional(),
         afterSectionId: z.string().min(1).nullable().optional(),
-        idempotencyKey: z.string().min(1).max(128).optional(),
+        idempotencyKey: z.string().min(1).max(128),
       })
       .strict(),
     scopes: [MCP_WRITE_SCOPE],
@@ -2026,7 +2026,7 @@ export function createProodMcpToolRegistry(
       taskRef: z.string().min(1),
       targetTaskId: z.string().min(1),
       type: z.enum(["blocks", "blocked_by"]),
-      idempotencyKey: z.string().min(1).max(128).optional(),
+      idempotencyKey: z.string().min(1).max(128),
       expectedVersion: z.number().int().positive().describe("Read the current record first and pass its version."),
       workspaceId: z.string().optional(),
     }),
@@ -2160,7 +2160,7 @@ export function createProodMcpToolRegistry(
     parameters: z.object({
       taskRef: z.string().min(1),
       body: z.string().min(1),
-      idempotencyKey: z.string().min(1).max(128).optional(),
+      idempotencyKey: z.string().min(1).max(128),
       workspaceId: z.string().optional(),
     }),
     scopes: [MCP_WRITE_SCOPE],
@@ -2289,7 +2289,7 @@ export function createProodMcpToolRegistry(
       taskRef: z.string().min(1),
       approverUserId: z.string().nullable().optional(),
       note: z.string().optional(),
-      idempotencyKey: z.string().min(1).max(128).optional(),
+      idempotencyKey: z.string().min(1).max(128),
       workspaceId: z.string().optional(),
     }),
     scopes: [MCP_WRITE_SCOPE],
@@ -2343,7 +2343,7 @@ export function createProodMcpToolRegistry(
           .min(1)
           .max(20),
         reason: z.string().max(2000).optional(),
-        idempotencyKey: z.string().min(1).max(128).optional(),
+        idempotencyKey: z.string().min(1).max(128),
       })
       .strict(),
     scopes: [MCP_WRITE_SCOPE],
@@ -2773,14 +2773,14 @@ export function createProodMcpToolRegistry(
     defineTool({
       name: "create_note",
       description:
-        "Create a new knowledge note in a workspace or readable/writable project. Supports optional idempotencyKey.",
+        "Create a new knowledge note in a workspace or readable/writable project. Requires idempotencyKey.",
       parameters: z.object({
         workspaceId: z.string().min(1),
         projectId: z.string().min(1).nullable().optional(),
         title: z.string().max(500).optional(),
         icon: z.string().max(32).nullable().optional(),
         docJson: z.string().optional(),
-        idempotencyKey: z.string().min(1).max(255).optional(),
+        idempotencyKey: z.string().min(1).max(255),
       }),
       scopes: [MCP_WRITE_SCOPE],
       annotations: {

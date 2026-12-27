@@ -33,3 +33,9 @@ delete_project_view、reorder_project_section、delete_project_section、delete_
 - 変更系のURLパラメーターはセッション確認後に検査する。新しい検索条件を追加するときは利用するルートとHTTPメソッドを絞り、誤記を含む要求の回帰テストを追加する。
 - 動的なカスタム項目のID、入れ子の構造、操作ごとの条件や書込権限は業務側の検査も必要。入口の項目一覧だけではこれらを保証できない。MCPの更新ツールではオブジェクトスキーマを厳格に扱う。
 - 変更時は `tests/unit/mutation-fields.test.ts` で一覧の検査を実行し、DB契約テストで拒否時の対象・版・監査・イベントを確認する。従来無視されていた項目を送るクライアントは、移行前に契約で定義された名前へ修正する。
+
+### 33-C7 再送キーの移行
+
+MCP の create_project_view、apply_task_template、create_project_section、create_task_dependency、create_task_comment、request_task_approval、request_task_change_set、create_note はキー必須。ツール定義を再取得し、操作ごとに UUID を発行して応答喪失時だけ同じ引数で再送する。タスク詳細の承認依頼は同じ画面での失敗後の再送にキーを引き継ぎ、成功後や依頼内容変更時に更新する。
+
+HTTP の互換性確認が残る任意キーはタスク作成・一括編集、セクション作成、テンプレート適用、コメント投稿、承認依頼、メッセージからのタスク化、ビュー作成。キーなしの旧クライアントには一律の再送保証はない。移行時に同一内容の別操作と再送を区別する。

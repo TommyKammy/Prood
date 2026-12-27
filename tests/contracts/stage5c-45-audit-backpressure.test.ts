@@ -684,7 +684,7 @@ describe(`Stage 5C PR 45 Retraced Capacity-Stop [${targetDb}]`, () => {
     // Seed a note before backpressure test would also block delete_note: verify Category B create_note then Category A delete_note
     const createdNoteDuringBp = await mcpClient.callTool({
       name: "create_note",
-      arguments: {
+      arguments: { idempotencyKey: "test-retry-0",
         workspaceId,
         title: "BP Temp Note",
       },

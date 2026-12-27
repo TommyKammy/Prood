@@ -1442,7 +1442,7 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       "member-token",
       memberSession,
       "create_project_view",
-      { projectId, name: "MCP Timeline", viewKind: "timeline" },
+      { idempotencyKey: "test-op-2", projectId, name: "MCP Timeline", viewKind: "timeline" },
       requestId++,
     );
     expect(second.isError).toBe(false);
@@ -1482,7 +1482,7 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       "admin-token",
       adminSession,
       "create_project_view",
-      { projectId, name: "Admin view", viewKind: "calendar" },
+      { idempotencyKey: "test-op-1", projectId, name: "Admin view", viewKind: "calendar" },
       requestId++,
     );
     expect(adminCreated.isError).toBe(false);
@@ -1525,7 +1525,7 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       "viewer-token",
       viewerSession,
       "create_project_view",
-      { projectId, name: "Viewer write", viewKind: "list" },
+      { idempotencyKey: "test-op-0", projectId, name: "Viewer write", viewKind: "list" },
       requestId++,
     );
     expect(viewerWrite.isError).toBe(true);

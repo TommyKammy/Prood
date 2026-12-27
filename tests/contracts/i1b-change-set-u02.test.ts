@@ -468,7 +468,7 @@ describe(`I1b-04 Agent Change Set & U-02 Contracts (${targetDb})`, () => {
     await expect(
       readMcp.callTool({
         name: "request_task_change_set",
-        arguments: {
+        arguments: { idempotencyKey: "test-retry-2",
           workspaceId: wsId,
           changes: [{ taskId: tasks[0]!.id, dueOn: "2027-04-20" }],
         },
@@ -485,7 +485,7 @@ describe(`I1b-04 Agent Change Set & U-02 Contracts (${targetDb})`, () => {
     // Invalid requests: duplicate task, empty array, 21 items -> error, nothing queued
     const dupRes = await writeMcp.callTool({
       name: "request_task_change_set",
-      arguments: {
+      arguments: { idempotencyKey: "test-retry-1",
         workspaceId: wsId,
         changes: [
           { taskId: tasks[0]!.id, dueOn: "2027-04-20" },
@@ -497,7 +497,7 @@ describe(`I1b-04 Agent Change Set & U-02 Contracts (${targetDb})`, () => {
 
     const emptyRes = await writeMcp.callTool({
       name: "request_task_change_set",
-      arguments: {
+      arguments: { idempotencyKey: "test-retry-0",
         workspaceId: wsId,
         changes: [],
       },

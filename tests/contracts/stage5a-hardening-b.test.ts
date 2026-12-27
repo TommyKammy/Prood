@@ -964,7 +964,7 @@ describe("Stage 5A Hardening-5Ab Contracts", () => {
 
     // create_project_view accepts taskKind filter & progress column/sortBy
     const viewTabRes = await parseMcpJsonOrSse(
-      await callWrite(3, "create_project_view", {
+      await callWrite(3, "create_project_view", { idempotencyKey: "test-op-0",
         projectId: pubProj.id,
         name: "Milestones by Progress",
         viewKind: "list",
