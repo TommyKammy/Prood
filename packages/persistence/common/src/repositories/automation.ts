@@ -1,5 +1,5 @@
 import { businessEvents } from "../business-events.js";
-import { type KyselyRepoContext, IN_CLAUSE_BATCH_SIZE, runQuery, toOutboxEventRecord } from "./shared.js";
+import { dueAgeSeconds, type KyselyRepoContext, IN_CLAUSE_BATCH_SIZE, runQuery, toOutboxEventRecord } from "./shared.js";
 import { sql } from "kysely";
 import type {
   ApprovalOperationReflectionRecord,
@@ -586,6 +586,7 @@ export function createAutomationRepositories(ctx: KyselyRepoContext) {
       const res = await runQuery(
         () =>
           sql<{
+            oldest_due_at: string | null;
             pending: number | string;
             leased: number | string;
             expired_leases: number | string;
@@ -594,6 +595,10 @@ export function createAutomationRepositories(ctx: KyselyRepoContext) {
             failed: number | string;
           }>`
             SELECT
+              MIN(CASE WHEN run_id IS NULL AND reason IS NULL
+                AND (lease_expires_at IS NULL OR lease_expires_at <= ${nowIso})
+                THEN CASE WHEN lease_expires_at > created_at THEN lease_expires_at ELSE created_at END
+              END) AS oldest_due_at,
               COALESCE(SUM(CASE WHEN run_id IS NULL AND reason IS NULL AND lease_token IS NULL THEN 1 ELSE 0 END), 0) AS pending,
               COALESCE(SUM(CASE WHEN run_id IS NULL AND reason IS NULL AND lease_token IS NOT NULL THEN 1 ELSE 0 END), 0) AS leased,
               COALESCE(SUM(CASE WHEN run_id IS NULL AND reason IS NULL AND lease_token IS NOT NULL AND lease_expires_at IS NOT NULL AND lease_expires_at <= ${nowIso} THEN 1 ELSE 0 END), 0) AS expired_leases,
@@ -607,6 +612,7 @@ export function createAutomationRepositories(ctx: KyselyRepoContext) {
       );
       const row = res.rows[0];
       return {
+        oldestDueAgeSeconds: dueAgeSeconds(nowIso, row?.oldest_due_at),
         pending: Number(row?.pending ?? 0),
         leased: Number(row?.leased ?? 0),
         expiredLeases: Number(row?.expired_leases ?? 0),
@@ -1517,6 +1523,10 @@ export function createAutomationRepositories(ctx: KyselyRepoContext) {
           executor
             .selectFrom("scheduled_jobs")
             .select([
+              sql<string | null>`MIN(CASE WHEN enabled = 1 AND next_run_at <= ${nowIso}
+                AND (lease_expires_at IS NULL OR lease_expires_at <= ${nowIso})
+                THEN CASE WHEN lease_expires_at > next_run_at THEN lease_expires_at ELSE next_run_at END
+              END)`.as("oldest_due_at"),
               sql<number>`COUNT(*)`.as("total"),
               sql<number>`COALESCE(SUM(CASE WHEN enabled = 1 THEN 1 ELSE 0 END), 0)`.as(
                 "enabled",
@@ -1533,6 +1543,7 @@ export function createAutomationRepositories(ctx: KyselyRepoContext) {
         assertActive,
       );
       return {
+        oldestDueAgeSeconds: dueAgeSeconds(nowIso, row?.oldest_due_at),
         total: Number(row?.total ?? 0),
         enabled: Number(row?.enabled ?? 0),
         due: Number(row?.due ?? 0),

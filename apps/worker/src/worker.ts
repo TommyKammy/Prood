@@ -96,7 +96,15 @@ export interface WorkerOutboxMetrics extends OutboxQueueStats {
   backpressureReasons?: AuditBackpressureReason[];
 }
 
+interface PollProgress {
+  readonly enabled: Readonly<Record<"approvalExpiry" | "schedules" | "email" | "outbox" | "automation", boolean>>;
+  readonly lastCompletedAt: string | null;
+  readonly intervalMs: number;
+  readonly overdueSeconds: number | null;
+}
+
 export interface ProodWorkerMetrics {
+  poll?: PollProgress;
   workerId: string;
   running: boolean;
   outbox: WorkerOutboxMetrics | null;
@@ -179,6 +187,7 @@ export interface ProodWorkerOptions {
 }
 
 export interface WorkerHealthSnapshot {
+  readonly poll?: PollProgress;
   readonly ok: boolean;
   readonly workerId: string;
   readonly running: boolean;
@@ -463,6 +472,28 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
   };
   let lastError: ProodWorkerMetrics["lastError"] = null;
   let running = false;
+  let pollDueAt: number | null = null;
+  let lastPollCompletedAt: string | null = null;
+
+  // Measure a whole cycle, not individual job success. Independent timers
+  // (retention, recovery export) must never advance this heartbeat.
+  function pollProgress(): PollProgress {
+    return {
+      enabled: {
+        approvalExpiry: approvalExpiryEnabled,
+        schedules: schedulesEnabled,
+        email: emailEnabled && !!options.emailTransport,
+        outbox: !!options.outboxDispatcher,
+        automation: !!options.automationDispatcher,
+      },
+      intervalMs: pollIntervalMs,
+      lastCompletedAt: lastPollCompletedAt,
+      overdueSeconds: running && pollDueAt !== null
+        ? Math.max(0, Math.floor((Date.now() - pollDueAt) / 1000))
+        : null,
+    };
+  }
+
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
   let lastExport: string | null = null;
   let exportFailed = false;
@@ -929,6 +960,7 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
 
   function getHealth(): WorkerHealthSnapshot {
     return {
+      poll: pollProgress(),
       ok: running && (!options.recoveryExport || (!exportFailed && !exportStale())),
       workerId,
       running,
@@ -988,6 +1020,7 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     return {
       workerId,
       running,
+      poll: pollProgress(),
       outbox: enrichedOutbox,
       automation: queues.automation,
       schedules: queues.schedules,
@@ -1056,6 +1089,7 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
   }
 
   function schedulePoll(delayMs: number): void {
+    pollDueAt = Date.now() + delayMs;
     pollTimer = setTimeout(() => {
       pollTimer = undefined;
       if (!running) {
@@ -1068,6 +1102,7 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
           await runPhase("email", () => runEmailNotificationsCore());
           await runPhase("outbox", () => runOutboxBatchOnce());
           await runPhase("automation", () => runAutomationBatchOnce());
+          lastPollCompletedAt = new Date().toISOString();
         } finally {
           if (running) {
             schedulePoll(pollIntervalMs);
@@ -1135,6 +1170,7 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
         }).finally(() => { exporting = false; }));
       }, 600_000);
     }
+    lastPollCompletedAt = null;
     running = true;
     schedulePoll(0);
     scheduleRetention();

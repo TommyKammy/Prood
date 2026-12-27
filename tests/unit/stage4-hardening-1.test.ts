@@ -332,22 +332,25 @@ describe("Stage 4 Hardening Part 1 (unit)", () => {
       }),
     ).toThrow(RangeError);
 
+    const secret = "private-task user@example.invalid token=synthetic";
+    const lastError = { phase: "email" as const, message: secret };
     let isRunning = true;
     const fakeWorker = {
       getHealth: () => ({
         ok: isRunning,
         workerId: "wrk_test_metrics",
         running: isRunning,
-        lastError: null,
+        lastError,
       }),
       getMetrics: async (): Promise<ProodWorkerMetrics> => ({
         workerId: "wrk_test_metrics",
         running: isRunning,
         outbox: { pending: 1, leased: 0, expiredLeases: 0, failed: 0, delivered: 5 },
-        automation: { pending: 0, leased: 0, expiredLeases: 0, confirmed: 2 },
-        schedules: { total: 1, enabled: 1, due: 0, leased: 0 },
+        automation: { oldestDueAgeSeconds: null, pending: 0, leased: 0, expiredLeases: 0, confirmed: 2 },
+        schedules: { oldestDueAgeSeconds: null, total: 1, enabled: 1, due: 0, leased: 0 },
         email: {
           pending: 0,
+          oldestDueAgeSeconds: null,
           digestPending: 0,
           leased: 0,
           sent: 3,
@@ -365,6 +368,12 @@ describe("Stage 4 Hardening Part 1 (unit)", () => {
           timeout: 0,
           totalTokens: 300,
           estimatedCostMicros: 500,
+        },
+        telemetry: {
+          serviceName: secret, enabled: true, tracesEndpointConfigured: true,
+          metricsEndpointConfigured: true, sampleRate: 1, queuedSpans: 0,
+          spansExported: 0, spansDropped: 0, metricsExported: 0,
+          exportErrors: 2, lastExportError: secret,
         },
         counters: {
           outboxClaimed: 0,
@@ -387,8 +396,14 @@ describe("Stage 4 Hardening Part 1 (unit)", () => {
           approvalExpiryRuns: 0,
           approvalExpiredCount: 0,
         },
-        retention: { enabled: false, runCount: 0, lastRunAt: null, lastResult: null },
-        lastError: null,
+        retention: {
+          enabled: true, runCount: 0, lastRunAt: null, lastResult: null,
+          progress: {
+            lastSuccess: "2026-01-01T00:00:00.000Z", lastPreview: "2026-01-01T00:00:00.000Z",
+            counts: JSON.parse(JSON.stringify({ projects: 2, tasks: secret, [secret]: 1 })),
+          },
+        },
+        lastError,
       }),
     } as unknown as ProodWorker;
 
@@ -401,14 +416,22 @@ describe("Stage 4 Hardening Part 1 (unit)", () => {
     const healthOk = await fetch(`${handle.url}/healthz`);
     expect(healthOk.status).toBe(200);
     expect(healthOk.headers.get("cache-control")).toBe("no-store");
-    expect(await healthOk.json()).toMatchObject({
+    const health = await healthOk.json();
+    expect(JSON.stringify(health)).not.toContain(secret);
+    expect(health).toMatchObject({
+      lastError: { phase: "email", code: "worker_error" },
       ok: true,
       workerId: "wrk_test_metrics",
     });
 
     const metricsRes = await fetch(`${handle.url}/metrics`);
     expect(metricsRes.status).toBe(200);
-    expect(await metricsRes.json()).toMatchObject({
+    const metrics = await metricsRes.json();
+    expect(JSON.stringify(metrics)).not.toContain(secret);
+    expect(metrics).toMatchObject({ retention: { progress: { counts: { projects: 2 } } } });
+    expect(metrics).toMatchObject({
+      lastError: { phase: "email", code: "worker_error" },
+      telemetry: { exportErrors: 2, lastExportError: "export_failed" },
       workerId: "wrk_test_metrics",
       ai: { succeeded: 2, totalTokens: 300 },
     });

@@ -287,6 +287,8 @@ export interface EffectReceipt {
   effects?: AutomationCompoundEffectSummary;
 }
 export interface AutomationDeliveryStats {
+  /** Seconds since the oldest currently claimable item became eligible; null if none. */
+  oldestDueAgeSeconds: number | null;
   /** Unconfirmed deliveries held for operator reconciliation. */
   unknown?: number;
   pending: number;

@@ -382,13 +382,22 @@ Attachment binary payloads live outside the database in either:
 
 ## 7. Stage 4 Monitoring Metrics, Alert Thresholds & Fault Recovery Runbook (PR 27)
 
+G2-2実装前の[監視指標の棚卸しと不足項目](phase33-g2-monitoring-inventory.md)に、以下の表を利用する際の注意点、配備構成ごとの取得範囲、未検証の項目を整理しています。
+
 障害時は、導入組織が事前に記入した[障害連絡票](operations-template.md)の非公開の写しで、一次対応担当と未応答時の対応手順を確認します。復元や利用再開の判断は、連絡票に指定した判断者に依頼します。
 
 All Stage 4 external integrations (Draflow automation, cron/due-date schedules, SMTP email notifications, OpenAI-compatible AI gateway, and Retraced audit delivery) execute **strictly outside core Prood DB transactions** and expose a unified operational snapshot via `worker.getMetrics()` (`ProodWorkerMetrics`).
 
 When `PROOD_WORKER_METRICS_PORT` is configured (default `9091` on loopback `PROOD_WORKER_METRICS_HOST=127.0.0.1` in `deploy/*/docker-compose.yml`), both standalone `prood-worker` and embedded-worker `prood-server` expose:
-- `GET http://127.0.0.1:<port>/healthz` — liveness check (`200` while running, `503` when stopped)
-- `GET http://127.0.0.1:<port>/metrics` — JSON snapshot of `ProodWorkerMetrics` (`Cache-Control: no-store`)
+- `GET http://127.0.0.1:<port>/healthz` — liveness check (`200` while running with healthy recovery export when configured, `503` for unhealthy state, no response after process exit)
+- `GET http://127.0.0.1:<port>/metrics` — filtered JSON snapshot of `ProodWorkerMetrics` (`Cache-Control: no-store`)
+
+<a id="worker-observation"></a>
+#### Worker HTTP fields (33-G2-2)
+
+- Both endpoints report `poll.enabled` (approvalExpiry, schedules, email, outbox, automation), `intervalMs`, `lastCompletedAt` (UTC, null until the first full cycle) and `overdueSeconds` (whole seconds since the scheduled start of the outstanding cycle, zero during the normal wait, null when stopped). A slow cycle also accumulates time. Monitor sustained delay independently of HTTP status. Completion does not imply job success.
+- On both endpoints, `lastError` is null or contains only `phase` and `code: "worker_error"`. In `/metrics`, `telemetry.lastExportError` is null or `"export_failed"`; collectors must no longer depend on exception messages or `telemetry.serviceName`. Use the monitored target to identify the service.
+- In `/metrics`, each of `automation`, `schedules` and `email` exposes `oldestDueAgeSeconds`. This is the maximum whole seconds since an item became claimable, including expired leases and excluding active leases, future retries and scheduled waits. A due item starts at zero. Null indicates no eligible timestamp. A missing subsystem is unavailable. Evaluate each queue against the workers enabled for it. A claim removes an item from the eligible backlog before success, so check failures and held deliveries separately.
 
 ### 7.1 Unified Worker & Subsystem Metrics (`ProodWorkerMetrics`)
 

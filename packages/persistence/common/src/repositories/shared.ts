@@ -273,3 +273,10 @@ export async function hasPortfolioTables(
   }
   return present;
 }
+
+/** DB timestamps are UTC ISO strings. Zero means due now, null means no sample. */
+export function dueAgeSeconds(nowIso: string, dueAt: string | null | undefined): number | null {
+  if (!dueAt) return null;
+  const elapsed = Date.parse(nowIso) - Date.parse(dueAt);
+  return Number.isFinite(elapsed) ? Math.max(0, Math.floor(elapsed / 1000)) : null;
+}

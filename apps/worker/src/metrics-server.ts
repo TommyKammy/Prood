@@ -1,5 +1,5 @@
 import { createServer, type Server } from "node:http";
-import type { ProodWorker } from "./worker.js";
+import type { ProodWorker, ProodWorkerMetrics } from "./worker.js";
 
 export interface WorkerMetricsServerConfig {
   readonly host: string;
@@ -35,10 +35,70 @@ export function resolveWorkerMetricsServerConfig(
   return { host, port };
 }
 
+// Internal diagnostics contain exception text. Never forward it to collectors.
+function publicError(error: ProodWorkerMetrics["lastError"]) {
+  return error ? { phase: error.phase, code: "worker_error" } : null;
+}
+
+// The stored preview is JSON, so its TypeScript type alone does not
+// guarantee that only known numeric aggregates reach the HTTP response.
+const previewFields = new Set([
+  "projects", "tasks", "notes", "portfolios", "trashTasks", "trashNotes",
+  "inbox", "recent", "cursors", "responses", "disabledUsers",
+  "unknownDay", "unknownWeek", "overdueTransient",
+]);
+
+function publicRetention(retention: ProodWorkerMetrics["retention"]) {
+  const progress = retention.progress;
+  if (!progress) return retention;
+  return {
+    ...retention,
+    progress: {
+      lastSuccess: progress.lastSuccess,
+      lastPreview: progress.lastPreview,
+      counts: Object.fromEntries(
+        Object.entries(progress.counts ?? {}).filter(([key, value]) =>
+          previewFields.has(key) && Number.isSafeInteger(value) && value >= 0),
+      ),
+    },
+  };
+}
+
+function publicMetrics(metrics: ProodWorkerMetrics) {
+  const t = metrics.telemetry;
+  return {
+    workerId: metrics.workerId,
+    running: metrics.running,
+    poll: metrics.poll,
+    outbox: metrics.outbox,
+    automation: metrics.automation,
+    schedules: metrics.schedules,
+    email: metrics.email,
+    ai: metrics.ai,
+    counters: metrics.counters,
+    retention: publicRetention(metrics.retention),
+    recoveryExport: metrics.recoveryExport,
+    lastError: publicError(metrics.lastError),
+    telemetry: t && {
+      enabled: t.enabled,
+      tracesEndpointConfigured: t.tracesEndpointConfigured,
+      metricsEndpointConfigured: t.metricsEndpointConfigured,
+      sampleRate: t.sampleRate,
+      queuedSpans: t.queuedSpans,
+      spansExported: t.spansExported,
+      spansDropped: t.spansDropped,
+      metricsExported: t.metricsExported,
+      metricSeriesDropped: t.metricSeriesDropped,
+      exportErrors: t.exportErrors,
+      lastExportError: t.lastExportError === null ? null : "export_failed",
+    },
+  };
+}
+
 /**
- * Exposes `GET /healthz` and `GET /metrics` (JSON snapshot of `ProodWorkerMetrics`)
+ * Exposes `GET /healthz` and `GET /metrics` (filtered worker snapshot)
  * on a dedicated loopback HTTP listener for container healthchecks and operator
- * monitoring (docs/deployment-and-recovery.md §8.1).
+ * monitoring (docs/deployment-and-recovery.md §7.1).
  */
 export async function startWorkerMetricsServer(input: {
   readonly worker: ProodWorker;
@@ -75,7 +135,8 @@ export async function startWorkerMetricsServer(input: {
             ok: health.ok,
             workerId: health.workerId,
             running: health.running,
-            lastError: health.lastError,
+            poll: health.poll,
+            lastError: publicError(health.lastError),
           }),
         );
       } catch {
@@ -96,7 +157,7 @@ export async function startWorkerMetricsServer(input: {
             res.end();
             return;
           }
-          res.end(JSON.stringify(metrics));
+          res.end(JSON.stringify(publicMetrics(metrics)));
         })
         .catch(() => {
           res.statusCode = 500;

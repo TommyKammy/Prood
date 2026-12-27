@@ -229,6 +229,7 @@ describe("Stage 4 Hardening Part 2 — Unit Verification", () => {
       const healthBody = (await healthRes.json()) as { ok: boolean; running: boolean };
       expect(healthBody.ok).toBe(true);
       expect(healthBody.running).toBe(true);
+      expect(healthBody).toMatchObject({ poll: { overdueSeconds: expect.any(Number) } });
 
       const metricsRes = await fetch(`${baseUrl}/metrics`);
       expect(metricsRes.status).toBe(200);
@@ -239,6 +240,12 @@ describe("Stage 4 Hardening Part 2 — Unit Verification", () => {
         email: { pending: number };
         ai: { inFlight: number };
       };
+      expect(metricsBody).toMatchObject({
+        poll: { intervalMs: expect.any(Number), enabled: { schedules: true } },
+        automation: { oldestDueAgeSeconds: null },
+        schedules: { oldestDueAgeSeconds: null },
+        email: { oldestDueAgeSeconds: null },
+      });
       expect(metricsBody.outbox.pending).toBe(0);
       expect(metricsBody.schedules.due).toBe(0);
       expect(metricsBody.email.pending).toBe(0);
