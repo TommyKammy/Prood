@@ -35,14 +35,43 @@ it.each([
   expect(keys[2]).not.toBe(keys[0]);
 });
 
-it("recovers ambiguous submissions across reloads without storing content or reusing expired keys", async () => {
-  vi.useFakeTimers();
+function mockSessionStorage() {
   const rows = new Map<string, string>();
   vi.stubGlobal("sessionStorage", {
     get length() { return rows.size; }, key: (n: number) => [...rows.keys()][n],
     setItem: (k: string, v: string) => rows.set(k, v),
     getItem: (k: string) => rows.get(k), removeItem: (k: string) => rows.delete(k),
   });
+  return rows;
+}
+
+it("reuses the key after an unreadable 201 response, including after reload", async () => {
+  const rows = mockSessionStorage();
+  const send = vi.fn()
+    .mockResolvedValueOnce(new Response('{"id":', { status: 201 }))
+    .mockResolvedValueOnce(new Response("", { status: 201 }))
+    .mockImplementation(async () => Response.json({ id: "t" }, { status: 201 }));
+  vi.stubGlobal("fetch", send);
+  const submit = async () => {
+    const { apiRequest } = await import("../../apps/web/src/api.js");
+    return apiRequest("/api/v1/projects/p/tasks", "POST", { title: "A" });
+  };
+  expect(await submit()).toMatchObject({ ok: false, status: 201 });
+  expect(await submit()).toMatchObject({ ok: false, status: 201 });
+  vi.resetModules();
+  expect(await submit()).toMatchObject({ ok: true });
+  expect(rows.size).toBe(0);
+  await submit();
+  const keys = send.mock.calls.map(([, opts]) => opts.headers["Idempotency-Key"]);
+  expect(keys[0]).toBeTruthy();
+  expect(keys[1]).toBe(keys[0]);
+  expect(keys[2]).toBe(keys[0]);
+  expect(keys[3]).not.toBe(keys[0]);
+});
+
+it("recovers ambiguous submissions across reloads without storing content or reusing expired keys", async () => {
+  vi.useFakeTimers();
+  const rows = mockSessionStorage();
   const args = ["actor-a", "private note"];
   const first = await (await import("../../apps/web/src/submission-key.js")).submissionKey("approval", args);
   first.settle({ ok: false, status: 503 });

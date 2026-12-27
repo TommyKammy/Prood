@@ -45,7 +45,9 @@ export function submissionKey(scope: string, input: unknown) {
   return {
     key,
     settle(result: { ok: boolean; status?: number }) {
-      if (!result.ok && (!result.status || result.status >= 500 || result.status === 408)) return;
+      const { status } = result;
+      // A 2xx response with an unreadable body may already have committed the operation.
+      if (!result.ok && (!status || (status >= 200 && status < 300) || status === 408 || status >= 500)) return;
       if (pending.get(slot)?.key === key) pending.delete(slot);
       try {
         const saved = storage?.getItem(slot);
