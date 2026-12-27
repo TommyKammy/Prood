@@ -11,7 +11,7 @@ export function retentionCutoffs(now: Date) {
   const extra = new Date(earlier.getTime() + day);
   const leap = extra.getUTCMonth() === 1 && extra.getUTCDate() === 29;
   return {
-    at, month: ago(30), unread: ago(90), warn: ago(1), escalate: ago(7),
+    at, month: ago(30), overdueMonth: ago(31), overdueUnread: ago(91), unread: ago(90), warn: ago(1), escalate: ago(7),
     fiveYears: earlier.toISOString(),
     leapStart: leap ? extra.toISOString().slice(0, 10) + "T00:00:00.000Z" : null,
     leapEnd: leap ? extra.toISOString() : null,
@@ -22,7 +22,7 @@ export type RetentionCutoffs = ReturnType<typeof retentionCutoffs>;
 export type RetentionPreview = Record<
   "projects" | "tasks" | "notes" | "portfolios" | "trashTasks" | "trashNotes" |
   "inbox" | "recent" | "cursors" | "responses" | "disabledUsers" |
-  "unknownDay" | "unknownWeek", number>;
+  "unknownDay" | "unknownWeek" | "overdueTransient", number>;
 
 export interface RetentionProgress {
   lastSuccess: string;

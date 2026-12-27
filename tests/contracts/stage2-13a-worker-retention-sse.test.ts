@@ -1517,7 +1517,7 @@ describe(`Stage 2 PR 13a retention windows (${targetDb})`, () => {
       }).execute();
     }
     const worker = (introducedAt?: string) => createProodWorker({
-      uow: db.uow, clock, workerId: "check",
+      uow: db.uow, clock, workerId: "check", onError: () => {},
       ...(introducedAt ? { transientRetention: { introducedAt } } : {}),
     });
     await worker().runRetentionOnce();
@@ -1527,7 +1527,9 @@ describe(`Stage 2 PR 13a retention windows (${targetDb})`, () => {
     expect(health.stalled).toBe(false);
     expect(health.progress?.counts.inbox).toBe(2);
     expect(JSON.stringify(health)).not.toContain("private");
-    clock.advanceMs(900_000);
+    clock.advanceMs(-1);
+    expect((await worker().getMetrics()).retention.stalled).toBe(true);
+    clock.advanceMs(900_001);
     expect((await worker().getMetrics()).retention.stalled).toBe(true);
     await worker(c.at).runRetentionOnce();
     expect(await countAll(db, "inbox_items")).toBe(3);

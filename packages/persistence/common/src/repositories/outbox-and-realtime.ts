@@ -359,25 +359,30 @@ export function createOutboxAndRealtimeRepositories(ctx: KyselyRepoContext) {
           ORDER BY delivered_at ASC, id ASC ${limitClause}`;
       await archiveAudit(ctx, candidates);
       // Detect collisions or corrupted copies before permitting cascading deletion.
+      // Reuse this comparison in DELETE: READ COMMITTED can see a different
+      // candidate batch if a second worker finishes between the statements.
+      const verified = sql`EXISTS (
+        SELECT 1 FROM retention_audit_archive a WHERE a.event_id=o.event_id
+          AND a.occurred_at=o.occurred_at AND a.payload_json=o.payload_json
+          AND a.event_type=o.event_type AND a.workspace_id IS NOT DISTINCT FROM o.workspace_id
+          AND a.actor_user_id IS NOT DISTINCT FROM o.actor_user_id
+          AND a.action=o.action AND a.outcome=o.outcome
+          AND a.target_type=o.target_type AND a.target_id IS NOT DISTINCT FROM o.target_id
+          AND a.channel=o.channel AND a.reason_code IS NOT DISTINCT FROM o.reason_code
+          AND a.schema_version=o.schema_version AND a.actor_type=o.actor_type
+          AND a.project_id IS NOT DISTINCT FROM o.project_id
+      )`;
       const mismatch = await runQuery(() => sql`
         SELECT 1 FROM (SELECT * FROM outbox_events WHERE ${candidates}) o
-        LEFT JOIN retention_audit_archive a ON a.event_id=o.event_id
-        WHERE a.event_id IS NULL OR a.occurred_at <> o.occurred_at
-          OR a.payload_json <> o.payload_json OR a.event_type <> o.event_type
-          OR a.workspace_id IS DISTINCT FROM o.workspace_id
-          OR a.actor_user_id IS DISTINCT FROM o.actor_user_id
-          OR a.action <> o.action OR a.outcome <> o.outcome
-          OR a.target_type <> o.target_type OR a.target_id IS DISTINCT FROM o.target_id
-          OR a.channel <> o.channel OR a.reason_code IS DISTINCT FROM o.reason_code
-          OR a.schema_version <> o.schema_version OR a.actor_type <> o.actor_type
-          OR a.project_id IS DISTINCT FROM o.project_id LIMIT 1
+        WHERE NOT ${verified} LIMIT 1
       `.execute(executor), mapError, assertActive);
       if (mismatch.rows.length) throw new Error("Audit archive verification failed");
       const res = await runQuery(
         () => sql<{ id: string }>`
-          DELETE FROM outbox_events WHERE id IN (SELECT id FROM outbox_events WHERE ${candidates})
-            AND EXISTS (SELECT 1 FROM retention_audit_archive a
-              WHERE a.event_id=outbox_events.event_id AND a.payload_json=outbox_events.payload_json)
+          DELETE FROM outbox_events AS o
+          WHERE o.id IN (SELECT id FROM outbox_events WHERE ${candidates})
+            AND o.delivery_status='delivered' AND o.delivered_at < ${beforeIso}
+            AND ${verified}
           RETURNING id
         `.execute(executor),
         mapError,

@@ -64,6 +64,8 @@ export function retentionRepository(ctx: KyselyRepoContext): RetentionRepository
           WHERE last_opened_at <= ${c.month} ORDER BY last_opened_at LIMIT 500)
       `.execute(executor), mapError, assertActive);
       await runQuery(() => sql`DELETE FROM timeline_cursors WHERE expires_at <= ${c.at}
+        AND token IN (SELECT token FROM timeline_cursors WHERE expires_at <= ${c.at}
+          ORDER BY expires_at LIMIT 500)
       `.execute(executor), mapError, assertActive);
       await runQuery(() => sql`DELETE FROM retention_audit_archive WHERE event_id IN (
         SELECT event_id FROM retention_audit_archive WHERE ${aged(sql`occurred_at`, c)}
@@ -98,6 +100,10 @@ export function retentionRepository(ctx: KyselyRepoContext): RetentionRepository
             OR created_at <= ${c.unread}) AS inbox,
           (SELECT count(*) FROM user_recent_items WHERE last_opened_at <= ${c.month}) AS recent,
           (SELECT count(*) FROM timeline_cursors WHERE expires_at <= ${c.at}) AS cursors,
+          ((SELECT count(*) FROM timeline_cursors WHERE expires_at <= ${c.warn})
+            + (SELECT count(*) FROM user_recent_items WHERE last_opened_at <= ${c.overdueMonth})
+            + (SELECT count(*) FROM inbox_items WHERE read_at <= ${c.overdueMonth}
+              OR created_at <= ${c.overdueUnread})) AS "overdueTransient",
           (SELECT count(*) FROM idempotency_records WHERE created_at <= ${c.month}) AS responses,
           (SELECT count(*) FROM users WHERE disabled_at <= ${c.month}) AS "disabledUsers",
           (SELECT count(*) FROM automation_deliveries WHERE dispatch_uncertain=1

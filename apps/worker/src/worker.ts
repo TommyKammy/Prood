@@ -83,6 +83,7 @@ export interface WorkerRetentionState {
   lastResult: RetentionPurgeResult | null;
   progress?: RetentionProgress | null;
   stalled?: boolean;
+  cleanupOverdue?: boolean;
 }
 
 export interface WorkerOutboxMetrics extends OutboxQueueStats {
@@ -986,7 +987,10 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
         ...retentionState,
         ...(queues.progress === undefined ? {} : {
           progress: queues.progress,
-          stalled: !queues.progress ||
+          cleanupOverdue: !!options.transientRetention &&
+            Date.parse(options.transientRetention.introducedAt) <= Date.parse(nowIso) - 31 * 86_400_000 &&
+            (queues.progress?.counts.overdueTransient ?? 0) > 0,
+          stalled: !queues.progress || !(Date.parse(queues.progress.lastSuccess) <= Date.parse(nowIso)) ||
             Date.parse(nowIso) - Date.parse(queues.progress.lastSuccess) >= 15 * 60_000,
         }),
       },
