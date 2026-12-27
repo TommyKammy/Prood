@@ -113,6 +113,9 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
     const before = await workflowState(app);
     expect((await submit()).status).toBe(403);
     expect(await workflowState(app)).toEqual(before);
+    expect(await db.selectFrom("outbox_events").select(["actor_user_id", "target_id", "reason_code"])
+      .where("event_type", "=", "dueChange.request.denied").where("outcome", "=", "denied")
+      .execute()).toEqual([{ actor_user_id: requester, target_id: app.taskRef, reason_code: "FORBIDDEN" }]);
     expect(await db.selectFrom("idempotency_records").select("target_id")
       .where("actor_user_id", "=", requester).where("idempotency_key", "=", "viewer-due-change")
       .execute()).toEqual([]);
@@ -216,6 +219,9 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
       { method: "POST", body: { answer: "approve", requestKey: "rk-member" } },
     );
     expect(memberAnswer.status).toBe(403);
+    expect(await app.db.kysely.selectFrom("outbox_events").select(["actor_user_id", "target_id"])
+      .where("event_type", "=", "approval.answer.denied").where("outcome", "=", "denied")
+      .execute()).toContainEqual({ actor_user_id: app.scene.member, target_id: requestId });
     expect(await workflowState(app)).toEqual(pending);
 
     // Foreign user cannot list or answer -> 404 / 403

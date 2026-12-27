@@ -679,6 +679,32 @@ export function createWorkflowApprovalUseCases(
     deps.allowedStepIds ?? DEFAULT_APPROVAL_STEP_IDS,
   );
 
+  async function auditDenial(
+    repos: TransactionRepositories, workspaceId: WorkspaceId, userId: UserId,
+    action: string, reason: string, ids: Record<string, unknown>,
+  ) {
+    const prefixes = {
+      requestId: "apr", operationId: "opr", taskId: "tsk", receiptRef: "arc",
+      fromUserId: "usr", toUserId: "usr", onBehalfOfUserId: "usr",
+      snapshotId: "asn", delegationId: "adg",
+    } as const;
+    const payload: Record<string, string> = {};
+    for (const key of Object.keys(prefixes) as Array<keyof typeof prefixes>) {
+      const value = ids[key];
+      if (typeof value === "string" && isValidEntityId(prefixes[key], value)) payload[key] = value;
+    }
+    // Principals supplied by a workflow can be external to the local user table.
+    const user = await repos.users.findById(userId);
+    const workspace = await repos.workspaces.findById(workspaceId);
+    if (!user && isValidEntityId("usr", userId)) payload.principalId = userId;
+    await workRuntime.appendOutbox(repos, {
+      workspaceId: workspace?.id ?? null, projectId: null, eventType: action + ".denied", action,
+      outcome: "denied", actor: { userId: user?.id ?? null, actorType: "user", channel: "api" },
+      targetType: Object.keys(payload)[0] ?? "workflow",
+      targetId: Object.values(payload)[0] ?? null, reasonCode: reason.toUpperCase(), payload,
+    });
+  }
+
   function runRead<T>(
     fn: (repos: TransactionRepositories) => Promise<T>,
   ): Promise<T> {
@@ -2461,6 +2487,7 @@ export function createWorkflowApprovalUseCases(
                 approval.taskId,
               );
               if (!active) {
+                await auditDenial(repos, input.workspaceId, input.actorUserId, "approval.answer", "forbidden", { requestId: input.requestId, onBehalfOfUserId: input.onBehalfOfUserId });
                 return {
                   result: { status: "denied" as const, reason: "forbidden" },
                   mutated: false,
@@ -2505,6 +2532,7 @@ export function createWorkflowApprovalUseCases(
                 (linkedOperation?.agentId &&
                   input.actorUserId === linkedOperation.agentId)
               ) {
+                await auditDenial(repos, input.workspaceId, input.actorUserId, "approval.answer", "self_approval", { requestId: input.requestId, onBehalfOfUserId: input.onBehalfOfUserId });
                 return {
                   result: { status: "denied" as const, reason: "self_approval" },
                   mutated: false,
@@ -2518,6 +2546,7 @@ export function createWorkflowApprovalUseCases(
               let slotUserId: UserId;
               if (input.onBehalfOfUserId !== undefined) {
                 if (input.onBehalfOfUserId === input.actorUserId) {
+                  await auditDenial(repos, input.workspaceId, input.actorUserId, "approval.answer", "invalid_delegation", { requestId: input.requestId, onBehalfOfUserId: input.onBehalfOfUserId });
                   return {
                     result: {
                       status: "denied" as const,
@@ -2527,6 +2556,7 @@ export function createWorkflowApprovalUseCases(
                   };
                 }
                 if (assignees.includes(input.actorUserId)) {
+                  await auditDenial(repos, input.workspaceId, input.actorUserId, "approval.answer", "co_assignee_delegate", { requestId: input.requestId, onBehalfOfUserId: input.onBehalfOfUserId });
                   return {
                     result: {
                       status: "denied" as const,
@@ -2536,6 +2566,7 @@ export function createWorkflowApprovalUseCases(
                   };
                 }
                 if (!assignees.includes(input.onBehalfOfUserId)) {
+                  await auditDenial(repos, input.workspaceId, input.actorUserId, "approval.answer", "not_assigned", { requestId: input.requestId, onBehalfOfUserId: input.onBehalfOfUserId });
                   return {
                     result: {
                       status: "denied" as const,
@@ -2560,6 +2591,7 @@ export function createWorkflowApprovalUseCases(
                   ),
                 ]);
                 if (!hasDelegation || !delegatorActive) {
+                  await auditDenial(repos, input.workspaceId, input.actorUserId, "approval.answer", "no_active_delegation", { requestId: input.requestId, onBehalfOfUserId: input.onBehalfOfUserId });
                   return {
                     result: {
                       status: "denied" as const,
@@ -2571,6 +2603,7 @@ export function createWorkflowApprovalUseCases(
                 slotUserId = input.onBehalfOfUserId;
               } else {
                 if (!assignees.includes(input.actorUserId)) {
+                  await auditDenial(repos, input.workspaceId, input.actorUserId, "approval.answer", "not_assigned", { requestId: input.requestId, onBehalfOfUserId: input.onBehalfOfUserId });
                   return {
                     result: {
                       status: "denied" as const,
@@ -2747,6 +2780,7 @@ export function createWorkflowApprovalUseCases(
                 input.actorUserId,
               );
               if (!actorMembership || actorMembership.role !== "admin") {
+                await auditDenial(repos, input.workspaceId, input.actorUserId, "approval.reassign", "forbidden", { requestId: input.requestId, fromUserId: input.fromUserId, toUserId: input.toUserId });
                 return {
                   result: { status: "refused" as const, reason: "forbidden" },
                   mutated: false,
@@ -2808,6 +2842,7 @@ export function createWorkflowApprovalUseCases(
                 approval.id,
               );
               if (!assignees.includes(input.fromUserId)) {
+                await auditDenial(repos, input.workspaceId, input.actorUserId, "approval.reassign", "not_assigned", { requestId: input.requestId, fromUserId: input.fromUserId, toUserId: input.toUserId });
                 return {
                   result: {
                     status: "refused" as const,
@@ -2840,6 +2875,7 @@ export function createWorkflowApprovalUseCases(
                 (linkedOperation?.agentId &&
                   input.toUserId === linkedOperation.agentId)
               ) {
+                await auditDenial(repos, input.workspaceId, input.actorUserId, "approval.reassign", "self_approval", { requestId: input.requestId, fromUserId: input.fromUserId, toUserId: input.toUserId });
                 return {
                   result: {
                     status: "refused" as const,
@@ -2867,6 +2903,7 @@ export function createWorkflowApprovalUseCases(
                 approval.taskId,
               );
               if (!targetActive) {
+                await auditDenial(repos, input.workspaceId, input.actorUserId, "approval.reassign", "invalid_target", { requestId: input.requestId, fromUserId: input.fromUserId, toUserId: input.toUserId });
                 return {
                   result: {
                     status: "refused" as const,
@@ -2885,6 +2922,7 @@ export function createWorkflowApprovalUseCases(
                   updatedAt: nowIso,
                 });
               if (!replaced) {
+                await auditDenial(repos, input.workspaceId, input.actorUserId, "approval.reassign", "not_assigned", { requestId: input.requestId, fromUserId: input.fromUserId, toUserId: input.toUserId });
                 return {
                   result: {
                     status: "refused" as const,
@@ -3061,6 +3099,7 @@ export function createWorkflowApprovalUseCases(
               input.fromUserId,
             );
             if (!fromMembership) {
+              await auditDenial(repos, input.workspaceId, input.fromUserId, "approval.delegate", "forbidden", { toUserId: input.toUserId });
               return {
                 result: { status: "refused" as const, reason: "forbidden" },
                 mutated: false,
@@ -3109,6 +3148,7 @@ export function createWorkflowApprovalUseCases(
             }
 
             if (input.toUserId === input.fromUserId) {
+              await auditDenial(repos, input.workspaceId, input.fromUserId, "approval.delegate", "invalid_target", { toUserId: input.toUserId });
               return {
                 result: {
                   status: "refused" as const,
@@ -3124,6 +3164,7 @@ export function createWorkflowApprovalUseCases(
               input.toUserId,
             );
             if (!toMembership) {
+              await auditDenial(repos, input.workspaceId, input.fromUserId, "approval.delegate", "invalid_target", { toUserId: input.toUserId });
               return {
                 result: {
                   status: "refused" as const,
@@ -3213,6 +3254,7 @@ export function createWorkflowApprovalUseCases(
           input.actorUserId,
         );
         if (!actorMembership || delegation.fromUserId !== input.actorUserId) {
+          await auditDenial(repos, input.workspaceId, input.actorUserId, "approval.revoke", "forbidden", { delegationId: input.delegationId });
           return {
             result: { status: "refused" as const, reason: "forbidden" },
             mutated: false,
@@ -3298,6 +3340,7 @@ export function createWorkflowApprovalUseCases(
             approval.taskId,
           );
           if (!active || input.actorUserId !== approval.requestedBy) {
+            await auditDenial(repos, input.workspaceId, input.actorUserId, "approval.cancel", "forbidden", { requestId: input.requestId });
             return {
               result: { status: "denied" as const, reason: "forbidden" },
               mutated: false,
@@ -3494,6 +3537,7 @@ export function createWorkflowApprovalUseCases(
                   actorUserId,
                 );
               if (!membership) {
+                await auditDenial(repos, workspaceId, actorUserId, "operation.execute", "forbidden", { operationId: command.operationId, receiptRef: command.receiptRef });
                 return {
                   result: { status: "rejected" as const, reason: "forbidden" },
                   mutated: false,
@@ -3526,6 +3570,7 @@ export function createWorkflowApprovalUseCases(
                     storedOp.taskId,
                   );
                   if (!canAccess) {
+                    await auditDenial(repos, workspaceId, actorUserId, "operation.execute", "forbidden", { operationId: command.operationId, receiptRef: command.receiptRef });
                     return {
                       result: {
                         status: "rejected" as const,
@@ -3589,6 +3634,7 @@ export function createWorkflowApprovalUseCases(
 
               const resolved = await resolveTaskEffectiveProject(repos, task);
               if (!resolved || resolved.project.workspaceId !== workspaceId) {
+                await auditDenial(repos, workspaceId, actorUserId, "operation.execute", "forbidden", { operationId: command.operationId, receiptRef: command.receiptRef });
                 return {
                   result: { status: "rejected" as const, reason: "forbidden" },
                   mutated: false,
@@ -3613,6 +3659,7 @@ export function createWorkflowApprovalUseCases(
                 },
               );
               if (!writeAuthz.allowed) {
+                await auditDenial(repos, workspaceId, actorUserId, "operation.execute", "forbidden", { operationId: command.operationId, receiptRef: command.receiptRef });
                 return {
                   result: { status: "rejected" as const, reason: "forbidden" },
                   mutated: false,
@@ -3844,6 +3891,7 @@ export function createWorkflowApprovalUseCases(
                   actorUserId,
                 );
               if (!membership) {
+                await auditDenial(repos, workspaceId, actorUserId, "operation.cancel", "forbidden", { operationId: command.operationId });
                 return {
                   result: { status: "rejected" as const, reason: "forbidden" },
                   mutated: false,
@@ -3876,6 +3924,7 @@ export function createWorkflowApprovalUseCases(
                     storedOp.taskId,
                   );
                   if (!canAccess) {
+                    await auditDenial(repos, workspaceId, actorUserId, "operation.cancel", "forbidden", { operationId: command.operationId });
                     return {
                       result: {
                         status: "rejected" as const,
@@ -3911,6 +3960,7 @@ export function createWorkflowApprovalUseCases(
                 operation.taskId,
               );
               if (!activeForOp) {
+                await auditDenial(repos, workspaceId, actorUserId, "operation.cancel", "forbidden", { operationId: command.operationId });
                 return {
                   result: { status: "rejected" as const, reason: "forbidden" },
                   mutated: false,
@@ -3921,6 +3971,7 @@ export function createWorkflowApprovalUseCases(
                 command.reason === "withdrawn" &&
                 actorUserId !== operation.requesterUserId
               ) {
+                await auditDenial(repos, workspaceId, actorUserId, "operation.cancel", "forbidden", { operationId: command.operationId });
                 return {
                   result: { status: "rejected" as const, reason: "forbidden" },
                   mutated: false,
@@ -5509,6 +5560,7 @@ export function createWorkflowApprovalUseCases(
           return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
         }
         if (options?.workspaceId && task.workspaceId !== options.workspaceId) {
+          await auditDenial(repos, task.workspaceId, actorUserId, "dueChange.request", "forbidden", { taskId: task.id });
           return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
         }
         const membership = await repos.memberships.findByWorkspaceAndUser(
@@ -5516,6 +5568,7 @@ export function createWorkflowApprovalUseCases(
           actorUserId,
         );
         if (!membership) {
+          await auditDenial(repos, task.workspaceId, actorUserId, "dueChange.request", "forbidden", { taskId: task.id });
           return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
         }
         const resolved = await resolveTaskEffectiveProject(repos, task);
@@ -5546,6 +5599,7 @@ export function createWorkflowApprovalUseCases(
           },
         );
         if (!readAuthz.allowed) {
+          await auditDenial(repos, task.workspaceId, actorUserId, "dueChange.request", "forbidden", { taskId: task.id });
           return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
         }
         const writeAuthz = await workRuntime.evaluateProjectAuthz(
@@ -5580,6 +5634,7 @@ export function createWorkflowApprovalUseCases(
               return { result: loaded.result, mutated: false };
             }
             if (!loaded.canWrite) {
+              await auditDenial(repos, loaded.workspaceId, actorUserId, "dueChange.request", "forbidden", { taskId: loaded.task.id });
               return {
                 result: fail(403, "FORBIDDEN", "error.forbidden"),
                 mutated: false,
@@ -5777,7 +5832,7 @@ export function createWorkflowApprovalUseCases(
       if (!actorUserId) {
         return fail(401, "UNAUTHORIZED", "error.unauthorized");
       }
-      return runRead(async (repos) => {
+      return deps.uow.run(async (repos) => {
         const trimmedRef = taskRef.trim();
         let taskId: TaskPublicId | null = null;
         if (isValidEntityId("tsk", trimmedRef)) {
@@ -5801,6 +5856,7 @@ export function createWorkflowApprovalUseCases(
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         if (options?.workspaceId && task.workspaceId !== options.workspaceId) {
+          await auditDenial(repos, task.workspaceId, actorUserId, "dueChange.read", "forbidden", { taskId: task.id });
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         const membership = await repos.memberships.findByWorkspaceAndUser(
@@ -5808,6 +5864,7 @@ export function createWorkflowApprovalUseCases(
           actorUserId,
         );
         if (!membership) {
+          await auditDenial(repos, task.workspaceId, actorUserId, "dueChange.read", "forbidden", { taskId: task.id });
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         const resolved = await resolveTaskEffectiveProject(repos, task);
@@ -5833,6 +5890,7 @@ export function createWorkflowApprovalUseCases(
           },
         );
         if (!taskReadAuthz.allowed) {
+          await auditDenial(repos, task.workspaceId, actorUserId, "dueChange.read", "forbidden", { taskId: task.id });
           return fail(404, "NOT_FOUND", "error.notFound");
         }
 
@@ -6312,6 +6370,7 @@ export function createWorkflowApprovalUseCases(
                 },
               );
               if (!dueReadAuthz.allowed) {
+                await auditDenial(repos, workspaceId, actorUserId, "changeSet.request", "forbidden", { taskId: task.id });
                 return {
                   result: fail(404, "NOT_FOUND", "error.notFound"),
                   mutated: false,
@@ -6331,6 +6390,7 @@ export function createWorkflowApprovalUseCases(
                 },
               );
               if (!dueWriteAuthz.allowed) {
+                await auditDenial(repos, workspaceId, actorUserId, "changeSet.request", "forbidden", { taskId: task.id });
                 return {
                   result: fail(403, "FORBIDDEN", "error.forbidden"),
                   mutated: false,
@@ -7065,12 +7125,13 @@ export function createWorkflowApprovalUseCases(
       if (!actorUserId) {
         return fail(401, "UNAUTHORIZED", "error.unauthorized");
       }
-      return runRead(async (repos) => {
+      return deps.uow.run(async (repos) => {
         const membership = await repos.memberships.findByWorkspaceAndUser(
           workspaceId,
           actorUserId,
         );
         if (!membership) {
+          await auditDenial(repos, workspaceId, actorUserId, "approval.read", "forbidden", { requestId });
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         const progressSnapshot =
@@ -7111,6 +7172,7 @@ export function createWorkflowApprovalUseCases(
           !isWorkspaceAdmin &&
           !isAuthorizedDelegate
         ) {
+          await auditDenial(repos, workspaceId, actorUserId, "approval.read", "forbidden", { requestId });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const opAccess = await evaluateOperationTaskReadAccess(
@@ -7121,6 +7183,7 @@ export function createWorkflowApprovalUseCases(
           operation.taskId,
         );
         if (opAccess.deniedByDual || (!opAccess.active && !isWorkspaceAdmin)) {
+          await auditDenial(repos, workspaceId, actorUserId, "approval.read", "forbidden", { requestId });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
 
@@ -7260,12 +7323,13 @@ export function createWorkflowApprovalUseCases(
       if (!actorUserId) {
         return fail(401, "UNAUTHORIZED", "error.unauthorized");
       }
-      return runRead(async (repos) => {
+      return deps.uow.run(async (repos) => {
         const membership = await repos.memberships.findByWorkspaceAndUser(
           workspaceId,
           actorUserId,
         );
         if (!membership) {
+          await auditDenial(repos, workspaceId, actorUserId, "approval.snapshot.read", "forbidden", { snapshotId });
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         const record =
@@ -7312,6 +7376,7 @@ export function createWorkflowApprovalUseCases(
           !isWorkspaceAdmin &&
           !isAuthorizedDelegate
         ) {
+          await auditDenial(repos, workspaceId, actorUserId, "approval.snapshot.read", "forbidden", { snapshotId });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const active = operation
@@ -7324,6 +7389,7 @@ export function createWorkflowApprovalUseCases(
             )
           : true;
         if (!active && !isWorkspaceAdmin) {
+          await auditDenial(repos, workspaceId, actorUserId, "approval.snapshot.read", "forbidden", { snapshotId });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         return {
