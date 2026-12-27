@@ -2295,6 +2295,40 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     }
   });
 
+  it("scrubs bulk responses containing a purged task but keeps unrelated batches replayable", async () => {
+    const h = await createHarness();
+    const owner = await signUpUser(h.app, "bulk-purge@example.com", "Owner");
+    await h.db.uow.run(async repos => {
+      await repos.users.setInstanceAdmin(owner.userId, true, h.clock.now().toISOString());
+    });
+    const ws = await createWorkspace(h, owner.jar, "Bulk purge");
+    const project = await createProject(h, owner.jar, ws, "Project");
+    const marker = "purge" + randomBytes(10).toString("hex");
+    const removed = await createTask(h, owner.jar, project, { title: marker, description: marker + " body" });
+    const kept = await createTask(h, owner.jar, project, { title: "Keep" });
+    const other = await createTask(h, owner.jar, project, { title: "Other" });
+    const bulk = (taskIds: string[], idempotencyKey: string) =>
+      api<{ idempotentReplay: boolean }>(h, owner.jar, "POST", `/api/v1/projects/${project}/tasks/bulk`,
+        { action: "complete", taskIds, idempotencyKey });
+    const mixed = () => bulk([kept.id, removed.id], "mixed");
+    const unrelated = () => bulk([other.id], "unrelated");
+    expect((await mixed()).status).toBe(200);
+    expect((await unrelated()).status).toBe(200);
+    const saved = () => h.db.kysely.selectFrom("idempotency_records")
+      .select(["response_json", "request_fingerprint"]).where("target_type", "=", "bulk_task_operation")
+      .where("idempotency_key", "=", "mixed").executeTakeFirstOrThrow();
+    await deleteTask(h, owner.jar, removed.id);
+    expect((await saved()).response_json).toContain(marker);
+    expect((await api(h, owner.jar, "DELETE",
+      `/api/v1/workspaces/${ws}/trash/task/${removed.id}`)).status).toBe(200);
+    expect(await tablesWithMarker(h, marker)).toEqual([]);
+    expect(await saved()).toEqual({ request_fingerprint: "purged", response_json: "{}" });
+    const retry = await mixed();
+    expect([404, 409]).toContain(retry.status);
+    expect(retry.raw).not.toContain(marker);
+    expect((await unrelated()).data.idempotentReplay).toBe(true);
+  });
+
   it("revokes inherited project CSVs on child purge and leaves unrelated exports intact", async () => {
     const h = await createHarness();
     const admin = await signUpUser(h.app, "purge-csv@example.com", "Owner");

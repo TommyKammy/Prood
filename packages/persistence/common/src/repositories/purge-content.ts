@@ -59,17 +59,21 @@ export async function prepareContentPurge(
     // non-JSON sentinel keeps the unique key occupied and forces a conflict.
     // Message conversion targets the message; applying a template targets
     // the parent even when a single saved subtask is later purged.
+    // Bulk edits target the operation ID. Match each saved DTO by ID, not
+    // by a substring in user-authored content or by the operation's project.
+    const arrayKey = sql`CASE WHEN target_type='bulk_task_operation' THEN 'tasks' ELSE 'subtasks' END`;
+    const items = sql`response_json::jsonb -> (${arrayKey})`;
     const nested = driver === "postgres"
       ? sql`(response_json::jsonb #>> '{task,id}') IN (${roots}) OR EXISTS (
-          SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(response_json::jsonb->'subtasks')='array'
-            THEN response_json::jsonb->'subtasks' ELSE '[]'::jsonb END) child
+          SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(${items})='array'
+            THEN ${items} ELSE '[]'::jsonb END) child
           WHERE child->>'id' IN (${roots}))`
       : sql`json_extract(response_json,'$.task.id') IN (${roots}) OR EXISTS (
-          SELECT 1 FROM json_each(response_json,'$.subtasks') child
+          SELECT 1 FROM json_each(response_json, '$.' || (${arrayKey})) child
           WHERE child.type='object' AND json_extract(child.value,'$.id') IN (${roots}))`;
     await execute(sql`UPDATE idempotency_records SET request_fingerprint='purged', response_json='{}'
       WHERE workspace_id=${workspace} AND (target_id IN (${related})
-        OR (target_type IN ('task','project_message') AND (${nested})))`);
+        OR (target_type IN ('task','project_message','bulk_task_operation') AND (${nested})))`);
     await execute(sql`UPDATE attachments SET filename='deleted'
       WHERE workspace_id=${workspace} AND owner_type=${kind} AND owner_id IN (${roots})`);
     // Some events target a project or a batch. Only follow typed identity
