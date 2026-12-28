@@ -8,6 +8,7 @@ import { verifiedRejections } from "./mutation-evidence.mjs";
 // These suites send their own concurrent pair. Injecting another copy can
 // obscure which request won the race or turn a two-way race into three writes.
 export const nativePairs = new Map([
+  ["POST /api/v1/approval-requests/:requestId/answer", "c1-p1b-approval-ui-api"],
   ["DELETE /api/v1/notes/:noteId", "stage3-18-knowledge"],
   ["POST /api/v1/projects/:projectId/tasks/bulk", "stage45-29b-bulk-tasks"],
   ["PUT /api/v1/workspaces/:workspaceId/my-tasks/:taskId/priority", "stage3-20-collaboration-workbench-mcp"],

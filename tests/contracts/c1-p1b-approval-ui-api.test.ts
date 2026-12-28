@@ -315,14 +315,21 @@ describe(`C1-P1b Approval UI API contracts (${targetDb})`, () => {
       "2027-03-04",
       app.scene.allPolicy,
     );
-    const firstAns = await authedFetch(
+    const answerOnce = () => authedFetch(
       app,
       app.scene.approver,
       `/api/v1/approval-requests/${encodeURIComponent(r3)}/answer${wsQuery}`,
       { method: "POST", body: { answer: "approve", requestKey: "k-all-1" } },
     );
-    expect(firstAns.status).toBe(200);
-    expect(await firstAns.json()).toMatchObject({ status: "recorded" });
+    const answers = await Promise.all([answerOnce(), answerOnce()]);
+    for (const response of answers) {
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ status: "recorded" });
+    }
+    const rows = await app.db.kysely.selectFrom("task_approval_answers")
+      .select(["actor_user_id", "request_key"])
+      .where("approval_id", "=", r3).execute();
+    expect(rows).toEqual([{ actor_user_id: app.scene.approver, request_key: "k-all-1" }]);
 
     const answeredInboxRes = await authedFetch(
       app,
