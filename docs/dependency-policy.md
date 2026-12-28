@@ -49,3 +49,29 @@ due は発見日から Critical 7日以内、High 30日以内。期限当日は�
 
 未登録、期限超過（解消後の残存記録を含む）、不正な期限・延長、重複、取得失敗は開発中は警告し、release では失敗させる。
 有効化と定期実行の成功を確認するまで #204 の正式リリース前の受入は完了しない。
+
+## 配布する依存のライセンス（C-11c）
+
+[共通検査ひな形](https://github.com/TommyKammy/ComposableCoreStandard/tree/98373ba5f690aadabaeff9b1a986b4557895f568/検査のひな形/checks) に合わせ、
+MIT、MIT-0、Apache-2.0、0BSD、BSD-2-Clause、BSD-3-Clause、ISC を許可する。
+[棚卸し手順](phase33-g4-dependency-inventory.md#4-再計測) の実行後、リポジトリのルートで以下を実行する。
+
+```sh
+node scripts/dependency-licenses.mjs "$out/inventory.json"
+node --test scripts/dependency-licenses.test.mjs
+```
+
+Dependencies の inventory ジョブは一覧を保存してから同じ検査を実行する。開発中も失敗時にはCIを止める。
+通知の取得権限や期限管理モードには依存しない。検査するのは runtime または web が true の名前・版の組。
+prod の値にかかわらず、Webに取り込まれた開発依存を含め、配布外の開発ツールは一覧に残すだけとする。
+同じ版の重複、空の集計、集計値の不一致、配布分の記載漏れ・不明なライセンスは失敗となる。
+
+複数の選択肢（OR）は許可されたものが1つ以上、併用（AND）はすべてが許可されていることを確認する。
+括弧を優先し、次に AND、最後に OR を評価する。SPDXの未定義識別子、WITH、+、LicenseRef など未対応の表記は、OR の片側でも検査を失敗させる。
+検査はパッケージ単位の記載値が対象。内包された素材や個別の告知・再配布条件は別途確認する。
+
+許可リスト外は一律に追加せず、対象の版について依頼者の承認を確認し、POが判断する。
+OFL-1.1 は書体のみの部品に限り共通の前提で許可されているため、書体のみと確認した根拠を記す。
+[例外一覧](license-exceptions.json) に id（名前@版）、license（元の表記）、reason（理由と確認根拠）、approvedBy（PO）を記録する。
+承認の事実はレビューで確認する。版や表記が変わった場合は再確認し、使われなくなった例外は削除する。
+重複・未使用の例外は失敗となる。不明なライセンスや未対応の表記は例外で通せない。
