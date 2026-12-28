@@ -399,6 +399,12 @@ async function addWorkspaceMember(
   });
 }
 
+// A rejected plan or membership change must also preserve linked projects and review history.
+const portfolioTargets = [
+  "portfolios", "portfolio_projects", "projects", "project_planning", "portfolio_briefings",
+  "investment_comparisons", "investment_workflows", "personal_lists", "user_capacities",
+] as const;
+
 describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
   it("upgrades v40 -> v41 idempotently and supports SQLite backup/restore round-trip", async () => {
     const driver = targetDriver();
@@ -552,13 +558,17 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     // Member updates portfolio projects -> adds Public B (replacing Public A), MUST preserve Admin's hidden privatePrj!
     const portfolioPath = `/api/v1/workspaces/${wsId}/portfolios/${ptf.id}`;
     for (const [expectedVersion, status] of [[undefined, 400], [ptf.version - 1, 409]] as const) {
+      const verifyProjects = await guardRejectedWrite(h.db, portfolioTargets);
       expect((await reqJson(h.app, member.jar, portfolioPath + "/projects", {
         method: "PUT", body: { expectedVersion, projectIds: [wsPrj2.id] },
       })).status).toBe(status);
+      await verifyProjects();
     }
+    const verifyMissingVersion = await guardRejectedWrite(h.db, portfolioTargets);
     expect((await reqJson(h.app, admin.jar, portfolioPath, {
       method: "PATCH", body: { name: "Missing version" },
     })).status).toBe(400);
+    await verifyMissingVersion();
     const memberSetProjects = await reqJson<PortfolioResponse>(
       h.app,
       member.jar,
@@ -613,6 +623,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     ]);
 
     // Stale version conflict on PATCH and DELETE
+    const verifyRename = await guardRejectedWrite(h.db, portfolioTargets);
     const stalePatch = await reqJson<{ error: { code: string } }>(
       h.app,
       admin.jar,
@@ -620,6 +631,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       { method: "PATCH", body: { expectedVersion: 1, name: "Stale Name" } },
     );
     expect(stalePatch.status).toBe(409);
+    await verifyRename();
 
     const patched = await reqJson<PortfolioResponse>(
       h.app,
@@ -631,9 +643,11 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect(patched.data.portfolio.version).toBe(5);
 
     for (const [query, status] of [["", 400], ["?expectedVersion=0", 400], ["?expectedVersion=4", 409]] as const) {
+      const verifyDelete = await guardRejectedWrite(h.db, portfolioTargets);
       const rejected = await reqJson(h.app, admin.jar,
         `/api/v1/workspaces/${wsId}/portfolios/${ptf.id}${query}`, { method: "DELETE" });
       expect(rejected.status).toBe(status);
+      await verifyDelete();
       if (status === 409) expect(rejected.data).toMatchObject({ error: { code: "VERSION_CONFLICT" } });
     }
     expect(await h.db.kysely.selectFrom("outbox_events").select("target_id")
@@ -1297,9 +1311,11 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect(memberSelfEdit.data.capacity.isCustom).toBe(true);
 
     // Stale expectedVersion -> 409
+    const verifyCapacity = await guardRejectedWrite(h.db, ["user_capacities"]);
     expect((await reqJson(h.app, admin.jar, `/api/v1/workspaces/${wsId}/capacities/${member.userId}`, {
       method: "PUT", body: { weeklyCapacityTasks: 5, weeklyCapacityHours: 25, defaultTaskHours: 4 },
     })).status).toBe(400);
+    await verifyCapacity();
     const staleCap = await reqJson<{ error: { code: string } }>(
       h.app,
       admin.jar,
@@ -1314,6 +1330,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       },
     );
     expect(staleCap.status).toBe(409);
+    await verifyCapacity();
 
     // Workload shows member overloaded (3 open > 2 tasks, 12h > 10h -> 150%) and 1 unassigned
     const workload = await reqJson<WorkspaceWorkloadResponse>(
@@ -1373,7 +1390,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     ).toHaveLength(1);
 
     const rejectedWrite = async (name: string, args: Record<string, unknown>) => {
-      const verify = await guardRejectedWrite(h.db, ["portfolios", "portfolio_projects", "user_capacities"]);
+      const verify = await guardRejectedWrite(h.db, portfolioTargets);
       const response = await callMcp(h.app, mcpSess.subject, mcpSess.sessionId, "tools/call",
         { name, arguments: { workspaceId: wsId, ...args } });
       const result = response.body.result as { isError: boolean; content: { text: string }[] };
@@ -1532,9 +1549,17 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect((await write(0, ["tasks"], member.jar)).status).toBe(400);
     expect((await write(0, ["tasks", "tasks"])).status).toBe(400);
     expect((await write(0, ["tasks"])).status).toBe(200);
+    const verifyList = await guardRejectedWrite(h.db, ["personal_lists"]);
+    expect((await reqJson(h.app, admin.jar, url(), {
+      method: "PUT", body: { userId: admin.userId, kind: "home", items: ["saved"] },
+    })).status).toBe(400);
+    await verifyList();
     expect((await write(0, ["saved"])).status).toBe(409);
+    await verifyList();
     expect((await write(1, ["projects"])).status).toBe(200);
+    const verifyClear = await guardRejectedWrite(h.db, ["personal_lists"]);
     expect((await write(1, [])).status).toBe(409);
+    await verifyClear();
     expect((await read()).data.lists).toEqual([{ kind: "home", revision: 2, items: ["projects"] }]);
     expect((await read(member.jar)).data.lists).toEqual([]);
     expect((await read(admin.jar, second)).data.lists).toEqual([]);
@@ -1636,6 +1661,13 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     }});
     const state = async () => (await reqJson<PortfolioListResponse>(h.app,admin.jar,root+"/portfolios")).data.portfolios;
     const before = await state();
+    const verifyMemberships = await guardRejectedWrite(h.db, portfolioTargets);
+    expect((await reqJson(h.app, admin.jar, root + "/portfolio-memberships", {
+      method: "PUT", body: { changes: portfolios.map((p, i) => ({
+        portfolioId: p.id, projectIds: [project.id], expectedVersion: i === 1 ? undefined : p.version,
+      })) },
+    })).status).toBe(400);
+    await verifyMemberships();
     const invalid = await reqJson(h.app, admin.jar, root + "/portfolio-memberships", {
       method: "PUT", body: { changes: portfolios.map((p, i) => ({
         portfolioId: p.id, projectIds: [project.id], expectedVersion: p.version,
@@ -1643,8 +1675,10 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       })) },
     });
     expect(invalid.status).toBe(400);
+    await verifyMemberships();
     expect(await state()).toEqual(before);
     expect((await send(true)).status).toBe(409);
+    await verifyMemberships();
     expect(await state()).toEqual(before);
     expect((await send(false)).status).toBe(200);
     expect((await state()).map(p=>p.projectIds)).toEqual([[project.id],[project.id]]);
@@ -1705,12 +1739,19 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     plan.items.push({id:"core",name:"Core",fixed:true,cost:4000,days:[],benefit:"",proposer:"",projectId:project.id});
     const put = (jar:CookieJar,path:string,body:unknown) =>
       reqJson<InvestmentWorkflowResponse>(h.app,jar,path,{method:"PUT",body});
-    const submit = (jar:CookieJar,version:number,revision:number) => put(jar,workflow,
+    const submit = (jar: CookieJar, version: number | undefined, revision: number | undefined) => put(jar, workflow,
       {action:"submit",revision,version,reviewer:reviewer.userId,approver:approver.userId});
     const remove = () => reqJson(h.app,admin.jar,"/api/v1/projects/"+project.id+"?expectedVersion="+project.version,{method:"DELETE"});
     expect((await put(admin.jar,url,{plan,revision:0})).status).toBe(200);
-    expect((await put(admin.jar,workflow,{action:"submit", revision:1})).status).toBe(400);
-    expect((await put(admin.jar,workflow,{action:"submit", version:0})).status).toBe(400);
+    const verifyProposal = await guardRejectedWrite(h.db, portfolioTargets);
+    expect((await put(admin.jar, url, { plan })).status).toBe(400);
+    await verifyProposal();
+    expect((await put(admin.jar, url, { plan: { ...plan, rationale: "Stale" }, revision: 0 })).status).toBe(409);
+    await verifyProposal();
+    expect((await submit(admin.jar, undefined, 1)).status).toBe(400);
+    await verifyProposal();
+    expect((await submit(admin.jar, 0, undefined)).status).toBe(400);
+    await verifyProposal();
     expect((await submit(admin.jar,0,1)).status).toBe(200);
     expect((await remove()).status).toBe(409);
     expect((await put(reviewer.jar,workflow,{action:"return",revision:1,version:1,reason:"Private feedback"})).status).toBe(200);
@@ -1720,7 +1761,9 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     const handoff = await reqJson<InvestmentWorkflowResponse>(h.app,next.jar,workflow);
     expect(handoff.data).toMatchObject({handoffVersion:2,flow:null,proposal:null});
     expect((await reqJson(h.app,next.jar,url+"?revision=1")).status).toBe(404);
+    const verifyHandoff = await guardRejectedWrite(h.db, portfolioTargets);
     expect((await submit(next.jar,0,2)).status).toBe(409);
+    await verifyHandoff();
     const resubmitted = await submit(next.jar,2,2);
     expect(resubmitted.data.flow?.history.map(h=>h.action)).toEqual(["submit"]);
     expect(resubmitted.data.previous).toBeUndefined();
@@ -1730,17 +1773,24 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect((await put(next.jar,url,{plan,revision:2})).status).toBe(200);
     expect((await remove()).status).toBe(409); // the frozen proposal still uses this project
     const withdraw = {action:"withdraw",quarter:"2024-Q1",version:4};
+    const verifyActivePlan = await guardRejectedWrite(h.db, portfolioTargets);
     expect((await put(admin.jar,recovery,withdraw)).status).toBe(409);
+    await verifyActivePlan();
     // Simulate a project deleted before the lifecycle guard was introduced.
     await h.db.kysely.updateTable("projects").set({deleted_at:h.clock.now().toISOString()}).where("id","=",project.id).execute();
     expect((await reqJson(h.app,next.jar,recovery)).status).toBe(404);
     expect((await put(next.jar,recovery,withdraw)).status).toBe(404);
     expect((await reqJson(h.app,admin.jar,recovery)).data).toEqual({
       contractVersion:expect.anything(),pending:[{quarter:"2024-Q1",version:4}]});
+    const verifyRecovery = await guardRejectedWrite(h.db, portfolioTargets);
     expect((await put(admin.jar, recovery, { action: withdraw.action, quarter: withdraw.quarter })).status).toBe(400);
+    await verifyRecovery();
     expect((await put(admin.jar,recovery,{...withdraw,version:3})).status).toBe(409);
+    await verifyRecovery();
     expect((await put(admin.jar,recovery,withdraw)).status).toBe(200);
+    const verifyRepeatWithdrawal = await guardRejectedWrite(h.db, portfolioTargets);
     expect((await put(admin.jar,recovery,withdraw)).status).toBe(409);
+    await verifyRepeatWithdrawal();
     expect((await reqJson(h.app,admin.jar,path,{method:"PATCH",body:{archived:true,expectedVersion:pf.version}})).status).toBe(200);
   });
 
@@ -1886,7 +1936,10 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       notes:{changes:"Launch",concerns:"",decisions:"Check budget"},owner:admin.userId,due:"2027-01-01"};
     const send = (fields={})=>reqJson<import("@prood/contracts").BriefingResponse>(h.app,admin.jar,url,
       {method:"PUT",body:{...body,mode:"content",...fields}});
-    expect((await send({action:"publish", revision:undefined})).status).toBe(400);
+    const initialPins = (await send({ action: "preview" })).data.preview!.pins;
+    const verifyBriefing = await guardRejectedWrite(h.db, portfolioTargets);
+    expect((await send({ action: "publish", pins: initialPins, revision: undefined })).status).toBe(400);
+    await verifyBriefing();
     const publish = async (fields={})=>{
       const preview = await send({action:"preview",...fields});
       if (preview.status!==200) return preview;
@@ -1894,9 +1947,13 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     };
     expect(week).toBe("2026-12-06");
     expect((await send({action:"publish"})).status).toBe(409);
+    await verifyBriefing();
     expect((await publish({due:null})).status).toBe(400);
+    await verifyBriefing();
     expect((await publish()).status).toBe(200);
-    expect((await publish()).status).toBe(409);
+    const verifyRepeatPublish = await guardRejectedWrite(h.db, portfolioTargets);
+    expect((await send({ action: "publish", pins: initialPins })).status).toBe(409);
+    await verifyRepeatPublish();
     const preview = (await send({action:"preview",revision:1})).data.preview!;
     expect(preview.report.sources[0]?.progress).toBe("Current");
     expect((await report(2,"Later","on_track")).status).toBe(200);
@@ -2154,7 +2211,11 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect(draft.data.published).toEqual([]);
     expect((await rollup()).projects[0]).toMatchObject({ reportStale: true, reportDate: null });
     expect(draft.data.editor?.draft).toMatchObject(report);
+    const verifyPublish = await guardRejectedWrite(h.db, portfolioTargets);
+    expect((await write({ ...report, action: "publish" })).status).toBe(400);
+    await verifyPublish();
     expect((await write({ ...report, action: "publish", revision: 0 })).status).toBe(409);
+    await verifyPublish();
     const published = await write({ ...report, action: "publish", revision: 1 });
     expect(published.data.published).toMatchObject([report]);
     expect(published.data.editor?.draft).toBeNull();
@@ -2184,8 +2245,11 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
         items: [{ id: portfolio.id, projects: [project.id], changes: "", concerns: "", decisions: "" }] },
     })).status).toBe(403);
     const profile = { action: "profile", priority: "high", leadId: admin.userId };
+    const verifyProfile = await guardRejectedWrite(h.db, portfolioTargets);
     expect((await write({ ...profile, revision: 2 })).status).toBe(409);
+    await verifyProfile();
     expect((await write({ ...profile, revision: 3, leadId: viewer.userId })).status).toBe(400);
+    await verifyProfile();
     expect((await write({ ...profile, revision: 3 })).data.editor?.draft?.progress).toBe("Unpublished change");
     expect((await reqJson(h.app, member.jar, base + "/planning")).status).toBe(404);
     const form = { action: "form", name: "Support", descriptionRequired: true, dueRequired: false, enabled: true, revision: 0 };
