@@ -7,6 +7,30 @@ const dbWrite = /^(insertInto|updateTable|deleteFrom|replaceInto|mergeInto|creat
 const fileWrite = /^(writeFile|appendFile|createWriteStream|unlink|rename|rm|rmdir|copyFile|truncate|mkdir|cp)(Sync)?$/;
 const statement = /(?:^|;|\)\s*)\s*(insert(?:\s+or\s+\w+)?\s+into|replace\s+into|update|delete\s+from|truncate(?:\s+table)?|(?:create|alter|drop)\s+table)\s+["`]?([\w.$]+)/i;
 
+// Keep composition roots reviewable at the imported-symbol level. Type-only
+// references carry no runtime access to the store.
+function entryAccess(node) {
+  const declaration = ts.isImportDeclaration(node) || ts.isExportDeclaration(node);
+  const call = ts.isCallExpression(node) &&
+    (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+      (ts.isIdentifier(node.expression) && node.expression.text === "require"));
+  const spec = declaration ? node.moduleSpecifier : call ? node.arguments[0] : undefined;
+  if (!spec || !ts.isStringLiteralLike(spec)) return [];
+  const id = spec.text;
+  if (!/^(?:(?:node:)?(?:fs|sqlite)|pg|mysql2|postgres|better-sqlite3|kysely|@aws-sdk\/client-s3|@prood\/(?:persistence-[\w-]+|integration-storage))(?:\/|$)/.test(id) &&
+      !/(^|\/)(persistence|integrations\/storage)\//.test(id)) return [];
+  if (call) return [id + ":*"];
+  const clause = node.importClause ?? node.exportClause;
+  if (node.isTypeOnly || clause?.isTypeOnly) return [];
+  const bindings = clause?.namedBindings ?? clause;
+  if (!bindings?.elements) return [id + ":*"];
+  const names = bindings.elements.filter(item => !item.isTypeOnly)
+    .map(item => (item.propertyName ?? item.name).text);
+  if (clause.name) names.push("default");
+  if (!bindings.elements.length) names.push("*");
+  return names.map(name => id + ":" + name);
+}
+
 export function writeSites(path, source) {
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
   const sites = [];
@@ -30,7 +54,11 @@ export function writeSites(path, source) {
     const owner = owners.join(".") || "<module>";
     sites.push({ operation, owner, line: file.getLineAndCharacterOfPosition(node.getStart()).line + 1 });
   }
+  const entry = /^(apps\/|packages\/(features|integrations\/mcp-sdk)\/)/.test(path);
   function visit(node) {
+    if (entry) {
+      for (const access of entryAccess(node)) record(node, "import:" + access);
+    }
     if (ts.isCallExpression(node)) {
       const fn = node.expression;
       const name = ts.isPropertyAccessExpression(fn) ? fn.name.text :
