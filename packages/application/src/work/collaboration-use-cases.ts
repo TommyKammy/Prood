@@ -2114,11 +2114,12 @@ export function createCollaborationUseCases(
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
 
+        if (options?.expectedVersion === undefined) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
         const deleted = await repos.taskComments.softDelete({
           id: comment.id,
-          ...(options?.expectedVersion !== undefined
-            ? { expectedVersion: options.expectedVersion }
-            : {}),
+          expectedVersion: options.expectedVersion,
           deletedAt: deps.clock.now().toISOString(),
         });
         if (!deleted.ok) {
@@ -2734,11 +2735,12 @@ export function createCollaborationUseCases(
           });
         }
 
+        if (options?.expectedVersion === undefined) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
         const cancelled = await repos.taskApprovals.cancelWithVersion({
           id: locked.id,
-          ...(options?.expectedVersion !== undefined
-            ? { expectedVersion: options.expectedVersion }
-            : {}),
+          expectedVersion: options.expectedVersion,
           updatedAt: deps.clock.now().toISOString(),
         });
         if (!cancelled.ok) {

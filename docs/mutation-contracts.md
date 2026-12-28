@@ -12,6 +12,9 @@
 | 完了 | タスクPATCH・complete_task | タスク版必須 |
 | 移動 | タスク移動・move_task | 移動元のタスク版必須 |
 | プロジェクト編集 | プロジェクトPATCH・update_project | プロジェクト版必須 |
+| タスク削除 | DELETE tasks/:taskRef | 表示した親または単体タスクの版をクエリに指定 |
+| コメント削除 | DELETE tasks/:taskRef/comments/:commentId・delete_task_comment | 表示したコメントの版をJSON本文またはツール引数に指定 |
+| 通常承認の取消 | POST tasks/:taskRef/approvals/:approvalId/cancel | 保留中の承認の版をJSON本文に指定 |
 | 通常承認 | approvals/:id/decide・decide_task_approval | 承認版必須。保留中の1件に対して決定は1回 |
 | ワークフロー承認・適用 | approval-requests/:id/answer・executeOperation | 申請と紐づいた対象内容の版、スナップショット、適用時の前提をトランザクション内で確認 |
 | 新規申請・コメント追記 | due-change-requests・request_task_approval・create_task_comment | 新規レコードのため既存レコードの版は不要。再送識別は別途必要 |
@@ -87,7 +90,7 @@ Web の通常の JSON POST では次の操作で既存のキーを優先し、�
 - 開始・既読・リアクション等は、現在の状態・本人・対象の存在条件を更新と同じトランザクションで確認する。自動処理は同じトランザクションで対象を読み直す。生成・出力から更新を起動する場合は更新側の条件も適用する。
 - 通常承認は承認レコードの版と保留状態を確認する。申請の決定と適用が分かれる場合は、確定時にも承認対象の内容と版を照合する。投資計画では計画の revision とワークフローの version を区別する。
 
-今回、プロジェクトのアーカイブ・復元・削除、タスク／プロジェクトテンプレートの編集・削除、添付の削除・復元、既存の GitHub Webhook 設定の変更で版指定を必須化した。権限確認後、版の不足は400、古い版は409。プロジェクト削除ではクエリ、復元ではJSON本文に expectedVersion を渡す。タスク詳細からの削除も表示時の版を送るが、タスク削除APIの旧クライアントによる省略は引き続き可能。
+今回、プロジェクトのアーカイブ・復元・削除、タスク／プロジェクトテンプレートの編集・削除、添付の削除・復元、既存の GitHub Webhook 設定の変更で版指定を必須化した。権限確認後、版の不足は400、古い版は409。プロジェクト削除ではクエリ、復元ではJSON本文に expectedVersion を渡す。タスク詳細からの削除も表示時の版を送る。旧クライアントで許容していたタスク削除時の版省略は、[#143の追加対応](issue143-acceptance.md)で廃止した。
 
 登録を変更するときは scripts/mutation-policies.json でメソッドとパス、または MCP とツール名を分類し、node scripts/mutation-inventory.mjs で再生成する。未分類・重複・登録にない分類は検査で失敗する。別名のルーターや新しい登録方式を導入するときは抽出処理も更新する。台帳は HTTP と MCP を対象とし、ワーカー内部の全処理や各入口の両DBでの試験完了を示すものではない。
 

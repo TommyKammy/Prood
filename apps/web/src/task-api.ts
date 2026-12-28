@@ -374,12 +374,12 @@ export const updateTaskComment = (
 export const deleteTaskComment = (
   taskId: TaskPublicId,
   commentId: TaskCommentId,
-  expectedVersion?: number,
+  expectedVersion: number,
 ) =>
   apiRequest<TaskCommentResponse>(
     `${taskPath(taskId)}/comments/${encodeURIComponent(commentId)}`,
     "DELETE",
-    expectedVersion !== undefined ? { expectedVersion } : undefined,
+    { expectedVersion },
   );
 
 export const listTaskApprovals = (taskId: TaskPublicId) =>
@@ -404,12 +404,12 @@ export const decideTaskApproval = (
 export const cancelTaskApproval = (
   taskId: TaskPublicId,
   approvalId: TaskApprovalId,
-  expectedVersion?: number,
+  expectedVersion: number,
 ) =>
   apiRequest<TaskApprovalResponse>(
     `${taskPath(taskId)}/approvals/${encodeURIComponent(approvalId)}/cancel`,
     "POST",
-    expectedVersion !== undefined ? { expectedVersion } : undefined,
+    { expectedVersion },
   );
 
 export const listDueChangeRequests = (

@@ -459,7 +459,7 @@ describe(`Stage 1 review hardening (${targetDb})`, () => {
 
       const [enableSettled, deleteSettled] = await Promise.allSettled([
         workUseCases.enableDevProject(actor, projectId, { prefix: "DEV" }),
-        workUseCases.deleteTask(actor, t2.data.task.id),
+        workUseCases.deleteTask(actor, t2.data.task.id, { expectedVersion: t2.data.task.version }),
       ]);
 
       expect(enableSettled.status).toBe("fulfilled");

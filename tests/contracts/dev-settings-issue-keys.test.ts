@@ -475,7 +475,7 @@ describe(`Dev settings & issue key issuance (${targetDb})`, () => {
     expect(createdRoot.branchName).toBe("prd-4");
     const automation = { actorType: "user", channel: "automation", userId: member1.userId } as const;
     expect((await harness.workUseCases.copyTask(automation, createdRoot.id, {})).ok).toBe(false);
-    expect((await harness.workUseCases.deleteTask(automation, createdRoot.id)).ok).toBe(false);
+    expect((await harness.workUseCases.deleteTask(automation, createdRoot.id, { expectedVersion: createdRoot.version })).ok).toBe(false);
     const createdEvent = await db.uow.run(async (repos) =>
       (await repos.outbox.listByWorkspace(wks1)).find((e) => e.eventType === "task.created" && e.targetId === createdRoot.id),
     );
@@ -513,7 +513,7 @@ describe(`Dev settings & issue key issuance (${targetDb})`, () => {
     expect(copiedToGeneral.issueKey).toBeNull();
     expect(copiedToGeneral.branchName).toBeNull();
 
-    const delRes = await harness.request(`/api/v1/tasks/${createdSub.id}`, {
+    const delRes = await harness.request(`/api/v1/tasks/${createdSub.id}?expectedVersion=${createdSub.version}`, {
       method: "DELETE",
       cookieHeader: member1.jar.toHeader(),
     });

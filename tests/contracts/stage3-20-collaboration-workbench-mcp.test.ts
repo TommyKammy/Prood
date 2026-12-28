@@ -358,8 +358,18 @@ async function createNote(
   return res.data.note;
 }
 
+async function commentState(h: Harness) {
+  return {
+    comments: await h.db.kysely.selectFrom("task_comments").selectAll().orderBy("id").execute(),
+    events: await h.db.kysely.selectFrom("outbox_events").select("event_id")
+      .where("outcome", "=", "succeeded").orderBy("event_id").execute(),
+  };
+}
+
 async function deleteTask(h: Harness, jar: CookieJar, taskId: string): Promise<void> {
-  const res = await api(h, jar, "DELETE", `/api/v1/tasks/${taskId}`);
+  const current = await api<TaskResponse>(h, jar, "GET", `/api/v1/tasks/${taskId}`);
+  expect(current.status).toBe(200);
+  const res = await api(h, jar, "DELETE", `/api/v1/tasks/${taskId}?expectedVersion=${current.data.task.version}`);
   expect(res.status).toBe(200);
 }
 
@@ -710,13 +720,21 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     );
     expect(outsideDelete.status).toBe(403);
 
-    // Logical delete removes the comment from subsequent listing; repeat -> 404.
-    const del = await api<TaskCommentResponse>(
-      h,
-      member.jar,
-      "DELETE",
-      `/api/v1/tasks/${publicTask.id}/comments/${memberCommentId}`,
-    );
+    const deletePath = `/api/v1/tasks/${publicTask.id}/comments/${memberCommentId}`;
+    const beforeDelete = await commentState(h);
+    const missingDelete = await api<ApiErrorResponse>(h, member.jar, "DELETE", deletePath);
+    expect(missingDelete.status).toBe(400);
+    expect(missingDelete.data.error.code).toBe("VALIDATION_ERROR");
+    const staleDelete = await api<ApiErrorResponse>(h, member.jar, "DELETE", deletePath, {
+      expectedVersion: memberComment.data.comment.version + 1,
+    });
+    expect(staleDelete.status).toBe(409);
+    expect(staleDelete.data.error.code).toBe("VERSION_CONFLICT");
+    expect(await commentState(h)).toEqual(beforeDelete);
+
+    const del = await api<TaskCommentResponse>(h, member.jar, "DELETE", deletePath, {
+      expectedVersion: memberComment.data.comment.version,
+    });
     expect(del.status).toBe(200);
     expect(del.data.comment.deletedAt).not.toBeNull();
     const afterDelete = await api<TaskCommentListResponse>(
@@ -884,6 +902,44 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       );
     });
     expect(leaked).toEqual([]);
+  });
+
+  it("requires the displayed task version before deleting a subtree and emits one success", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h.app, "delete143@example.com", "Task owner");
+    await h.db.uow.run(repos => repos.users.setInstanceAdmin(admin.userId, true, h.clock.now().toISOString()));
+    const ws = await createWorkspace(h, admin.jar, "Delete WS");
+    const project = await createProject(h, admin.jar, ws, "Delete Project");
+    const task = await createTask(h, admin.jar, project, { title: "Before" });
+    await createTask(h, admin.jar, project, { title: "Child", parentTaskId: task.id });
+    const path = `/api/v1/tasks/${task.id}`;
+    const edit = await api<TaskResponse>(h, admin.jar, "PATCH", path, {
+      title: "After", expectedVersion: task.version,
+    });
+    expect(edit.status).toBe(200);
+    const state = async () => ({
+      tasks: await h.db.kysely.selectFrom("tasks").selectAll().orderBy("id").execute(),
+      events: await h.db.kysely.selectFrom("outbox_events").select("event_id")
+        .where("outcome", "=", "succeeded").orderBy("event_id").execute(),
+    });
+    const before = await state();
+    const remove = (query: string) => api<ApiErrorResponse>(h, admin.jar, "DELETE", path + query);
+    for (const suffix of ["", "?expectedVersion=0", "?expectedVersion=9007199254740992"]) {
+      const missing = await remove(suffix);
+      expect(missing.status).toBe(400);
+      expect(missing.data.error.code).toBe("VALIDATION_ERROR");
+    }
+    const stale = await remove("?expectedVersion=" + task.version);
+    expect(stale.status).toBe(409);
+    expect(stale.data.error.code).toBe("VERSION_CONFLICT");
+    expect(await state()).toEqual(before);
+    const query = "?expectedVersion=" + edit.data.task.version;
+    const results = await Promise.all([remove(query), remove(query)]);
+    expect(results.map(r => r.status).sort()).toEqual([200, 404]);
+    const deleted = await h.db.kysely.selectFrom("outbox_events").select("event_id")
+      .where("event_type", "=", "task.deleted").where("target_id", "=", task.id).execute();
+    expect(deleted).toHaveLength(1);
+    expect((await state()).tasks.filter(t => t.deleted_at !== null)).toHaveLength(2);
   });
 
   it("enforces normal-task approval lifecycle and exactly one winner under concurrent decisions", async () => {
@@ -1122,15 +1178,24 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       ...auditBase(viewer.userId), approvalId: pendingAgain.data.approval.id,
     });
 
-    // Requester may cancel; terminal approvals reject further decisions.
-    const cancelled = await api<TaskApprovalResponse>(
-      h,
-      member.jar,
-      "POST",
-      `/api/v1/tasks/${task.id}/approvals/${pendingAgain.data.approval.id}/cancel`,
-    );
-    expect(cancelled.status).toBe(200);
-    expect(cancelled.data.approval.status).toBe("cancelled");
+    const cancelPath = `/api/v1/tasks/${task.id}/approvals/${pendingAgain.data.approval.id}/cancel`;
+    const version = pendingAgain.data.approval.version;
+    const beforeCancel = await snapshot();
+    const missingCancel = await api<ApiErrorResponse>(h, member.jar, "POST", cancelPath);
+    expect(missingCancel.status).toBe(400);
+    expect(missingCancel.data.error.code).toBe("VALIDATION_ERROR");
+    const staleCancel = await api<ApiErrorResponse>(h, member.jar, "POST", cancelPath, { expectedVersion: version + 1 });
+    expect(staleCancel.status).toBe(409);
+    expect(staleCancel.data.error.code).toBe("VERSION_CONFLICT");
+    expect(await snapshot()).toEqual(beforeCancel);
+
+    const cancel = () => api<TaskApprovalResponse>(h, member.jar, "POST", cancelPath, { expectedVersion: version });
+    const cancellations = await Promise.all([cancel(), cancel()]);
+    expect(cancellations.map(r => r.status).sort()).toEqual([200, 409]);
+    expect(cancellations.find(r => r.status === 200)?.data.approval.status).toBe("cancelled");
+    const cancelledEvents = await h.db.kysely.selectFrom("outbox_events").select("event_id")
+      .where("event_type", "=", "task.approval.cancelled").where("target_id", "=", pendingAgain.data.approval.id).execute();
+    expect(cancelledEvents).toHaveLength(1);
     const decideCancelled = await api<ApiErrorResponse>(
       h,
       admin.jar,
@@ -1908,7 +1973,11 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       try {
         payload = JSON.parse(text) as Record<string, unknown>;
       } catch {
-        throw new Error(`MCP tool ${name} returned non-JSON: ${text}`);
+        // The SDK reports schema validation failures as plain text before tool dispatch.
+        if (!rpc.result?.isError || !text.startsWith("MCP error -32602:")) {
+          throw new Error(`MCP tool ${name} returned non-JSON: ${text}`);
+        }
+        payload = { message: text };
       }
       return { isError: Boolean(rpc.result?.isError), payload };
     };
@@ -1980,10 +2049,16 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       (updatedComment.payload.comment as { version: number }).version,
     ).toBe(2);
 
-    const deletedComment = await callTool("delete_task_comment", {
-      taskRef: task1.id,
-      commentId: mcpComment.id,
-    });
+    const target = { taskRef: task1.id, commentId: mcpComment.id };
+    const beforeDelete = await commentState(h);
+    const missingDelete = await callTool("delete_task_comment", target);
+    expect(missingDelete.isError).toBe(true);
+    expect(missingDelete.payload.message).toContain("expectedVersion");
+    const staleDelete = await callTool("delete_task_comment", { ...target, expectedVersion: 1 });
+    expect(staleDelete.isError).toBe(true);
+    expect(JSON.stringify(staleDelete.payload)).toContain("VERSION_CONFLICT");
+    expect(await commentState(h)).toEqual(beforeDelete);
+    const deletedComment = await callTool("delete_task_comment", { ...target, expectedVersion: 2 });
     expect(deletedComment.isError).toBe(false);
     expect(
       (deletedComment.payload.comment as { deletedAt: string | null }).deletedAt,
@@ -2476,7 +2551,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
         generated_at: created, downloaded_at: null, created_at: created,
       }).execute();
     }
-    expect((await api(h, admin.jar, "DELETE", `/api/v1/tasks/${child.id}`)).status).toBe(200);
+    expect((await api(h, admin.jar, "DELETE", `/api/v1/tasks/${child.id}?expectedVersion=${child.version}`)).status).toBe(200);
     expect((await api(h, admin.jar, "DELETE",
       `/api/v1/workspaces/${ws}/trash/task/${child.id}`)).status).toBe(200);
     expect(await h.db.kysely.selectFrom("csv_export_jobs").select("id").execute()).toEqual([{ id: other }]);
@@ -2630,7 +2705,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     }).execute();
 
     // Soft-delete parent task (cascades soft-delete to subtask) and note.
-    const delTask = await api(h, admin.jar, "DELETE", `/api/v1/tasks/${parentTaskId}`);
+    const delTask = await api(h, admin.jar, "DELETE", `/api/v1/tasks/${parentTaskId}?expectedVersion=1`);
     expect(delTask.status).toBe(200);
     const delNote = await api(
       h,
@@ -2950,7 +3025,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     const childId = childRes.data.task.id;
 
     // Soft-delete while project is still general (no issue keys exist).
-    const delRes = await api(h, admin.jar, "DELETE", `/api/v1/tasks/${parentId}`);
+    const delRes = await api(h, admin.jar, "DELETE", `/api/v1/tasks/${parentId}?expectedVersion=1`);
     expect(delRes.status).toBe(200);
 
     // Enable dev mode on the project while the tasks are in Trash.
@@ -3326,9 +3401,9 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     const cId = cRes.data.task.id;
 
     // Batch 1: delete P (deletes P and C together).
-    expect((await api(h, admin.jar, "DELETE", `/api/v1/tasks/${pId}`)).status).toBe(200);
+    expect((await api(h, admin.jar, "DELETE", `/api/v1/tasks/${pId}?expectedVersion=1`)).status).toBe(200);
     // Batch 2: delete G separately.
-    expect((await api(h, admin.jar, "DELETE", `/api/v1/tasks/${gId}`)).status).toBe(200);
+    expect((await api(h, admin.jar, "DELETE", `/api/v1/tasks/${gId}?expectedVersion=1`)).status).toBe(200);
 
     // Restoring P must fail with 409 because G is deleted in another batch.
     const restoreP = await api(
@@ -3396,11 +3471,11 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       const childId = childRes.data.task.id;
 
       // Soft-delete only the child first.
-      expect((await api(h, admin.jar, "DELETE", `/api/v1/tasks/${childId}`)).status).toBe(200);
+      expect((await api(h, admin.jar, "DELETE", `/api/v1/tasks/${childId}?expectedVersion=1`)).status).toBe(200);
 
       // Concurrently delete the active parent and restore the deleted child.
       const [delParent, restoreChild] = await Promise.all([
-        api(h, admin.jar, "DELETE", `/api/v1/tasks/${parentId}`),
+        api(h, admin.jar, "DELETE", `/api/v1/tasks/${parentId}?expectedVersion=1`),
         api(
           h,
           admin.jar,

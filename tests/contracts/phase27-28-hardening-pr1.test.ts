@@ -317,10 +317,12 @@ describe("Hardening PR-1: Contract regressions", () => {
       expect(row.body_preview).toContain("redacted safely");
     }
 
+    if (!editRes.ok) throw new Error(editRes.code);
     const delRes = await h.work.deleteTaskComment(
       humanActor(h.adminId),
       taskRes.data.task.id,
       commentRes.data.comment.id,
+      { expectedVersion: editRes.data.comment.version },
     );
     expect(delRes.ok).toBe(true);
 

@@ -322,6 +322,41 @@ test("a pending attachment upload keeps task details open and its failure visibl
   }
 });
 
+test("a delete conflict requires a reload and fresh confirmation", async ({ page }) => {
+  const server = await startE2EServer();
+  try {
+    const { first, row } = await setup(page, server);
+    const pane = page.locator("[data-task-pane]");
+    const confirm = pane.locator("[data-task-pane-delete-confirm]");
+    const versions: Array<string | null> = [];
+    await page.route(url => url.pathname === `/api/v1/tasks/${first.id}`, async route => {
+      if (route.request().method() !== "DELETE") return route.continue();
+      versions.push(new URL(route.request().url()).searchParams.get("expectedVersion"));
+      await route.fulfill({ status: 409, json: {
+        contractVersion: 1,
+        error: { code: "VERSION_CONFLICT", messageKey: "error.versionConflict", currentVersion: first.version + 1 },
+      } });
+    });
+    await row(first.id).locator("[data-list-open-task]").click();
+    const arm = async () => {
+      await pane.locator("[data-task-pane-more]").click();
+      await pane.locator("[data-task-pane-more-delete]").click();
+    };
+    await arm();
+    await confirm.click();
+    await expect(pane.locator("[data-task-pane-conflict]")).toContainText(`current version ${first.version + 1}`);
+    await expect(confirm).toHaveCount(0);
+    await expect(pane.locator("[data-task-pane-delete]")).toBeDisabled();
+    await pane.locator("[data-task-pane-reload-latest]").click();
+    await expect(pane.locator("[data-task-pane-conflict]")).toHaveCount(0);
+    await arm();
+    await expect(confirm).toBeEnabled();
+    expect(versions).toEqual([String(first.version)]);
+  } finally {
+    await server.close();
+  }
+});
+
 test("a task delete in flight blocks closing and leaves its error in the pane", async ({ page }) => {
   const server = await startE2EServer();
   try {

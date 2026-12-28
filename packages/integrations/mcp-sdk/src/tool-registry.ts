@@ -2230,10 +2230,11 @@ export function createProodMcpToolRegistry(
   defineTool({
     name: "delete_task_comment",
     description:
-      "Soft-delete a comment. Only the author or a workspace admin may delete it.",
+      "Soft-delete a comment. Only the author or a workspace admin may delete it. Read list_task_comments first and pass the displayed comment version as expectedVersion. On conflict, reload and confirm the deletion again.",
     parameters: z.object({
       taskRef: z.string().min(1),
       commentId: z.string().min(1),
+      expectedVersion: z.number().int().positive(),
       workspaceId: z.string().optional(),
     }),
     scopes: [MCP_WRITE_SCOPE],
@@ -2249,6 +2250,7 @@ export function createProodMcpToolRegistry(
         args.taskRef,
         args.commentId,
         {
+          expectedVersion: args.expectedVersion,
           ...(args.workspaceId !== undefined
             ? { workspaceId: args.workspaceId as WorkspaceId }
             : {}),

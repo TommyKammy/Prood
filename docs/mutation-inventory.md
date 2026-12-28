@@ -54,7 +54,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | MCP | [`delete_note`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | ○ | ○ | 版照合（対象レコード） |
 | MCP | [`delete_project_section`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | ○ | — | 版照合（対象レコード） |
 | MCP | [`delete_project_view`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | ○ | — | 版照合（対象レコード） |
-| MCP | [`delete_task_comment`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | — | — | 版照合（対象レコード） |
+| MCP | [`delete_task_comment`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | ○ | — | 版照合（対象レコード） |
 | MCP | [`delete_task_dependency`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | — | ○ | 版照合（対象レコード） |
 | MCP | [`delete_task_recurrence`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | — | — | 版照合（対象レコード） |
 | MCP | [`mark_inbox_read`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | — | — | 本人の選択・反応・既読状態 |

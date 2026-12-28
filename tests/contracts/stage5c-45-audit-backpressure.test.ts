@@ -558,7 +558,7 @@ describe(`Stage 5C PR 45 Retraced Capacity-Stop [${targetDb}]`, () => {
     expect(blockedBulkRes.status).toBe(503);
 
     const blockedDeleteTaskRes = await fetch(
-      `${baseURL}/api/v1/tasks/${secondaryTaskId}`,
+      `${baseURL}/api/v1/tasks/${secondaryTaskId}?expectedVersion=1`,
       {
         method: "DELETE",
         headers: { "x-test-session": "admin-tok", origin: baseURL },
@@ -793,7 +793,7 @@ describe(`Stage 5C PR 45 Retraced Capacity-Stop [${targetDb}]`, () => {
     expect(metricsRecovered.outbox?.undelivered).toBe(0);
 
     const recoveredDeleteRes = await fetch(
-      `${baseURL}/api/v1/tasks/${secondaryTaskId}`,
+      `${baseURL}/api/v1/tasks/${secondaryTaskId}?expectedVersion=1`,
       {
         method: "DELETE",
         headers: { "x-test-session": "admin-tok", origin: baseURL },

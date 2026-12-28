@@ -1409,7 +1409,7 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
         cycleId: cyc.id,
       })
     ).data.task;
-    await httpJson(h.app, admin.jar, "DELETE", `/api/v1/tasks/${tTrashed.id}`);
+    await httpJson(h.app, admin.jar, "DELETE", `/api/v1/tasks/${tTrashed.id}?expectedVersion=${tTrashed.version}`);
     await httpJson(
       h.app,
       admin.jar,

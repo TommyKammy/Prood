@@ -466,7 +466,7 @@ test("Collaboration workbench: lazy load, comment IME/SSE inbox, revocation, app
     // Delete a task and a note, then verify Viewer sees no trash write controls.
     const deleteTrashTask = await api(
       server.baseURL,
-      `/api/v1/tasks/${trashTask.id}`,
+      `/api/v1/tasks/${trashTask.id}?expectedVersion=1`,
       { method: "DELETE", jar: adminJar },
     );
     expect(deleteTrashTask.status).toBe(200);

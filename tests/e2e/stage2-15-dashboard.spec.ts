@@ -256,7 +256,7 @@ test.beforeAll(async ({ browser }) => {
   });
   const deletedRes = await api<{ contractVersion: number }>(
     server.baseURL,
-    `/api/v1/tasks/${deleted.id}`,
+    `/api/v1/tasks/${deleted.id}?expectedVersion=1`,
     { method: "DELETE", jar: adminJar },
   );
   expect(deletedRes.status).toBe(200);
@@ -317,7 +317,7 @@ test("1. renders GridStack widgets and ECharts canvases with zero CSP or console
   ).toHaveText(String(before + 1));
   const deleteLive = await api<{ contractVersion: number }>(
     server.baseURL,
-    `/api/v1/tasks/${liveTask.id}`,
+    `/api/v1/tasks/${liveTask.id}?expectedVersion=1`,
     { method: "DELETE", jar: adminJar },
   );
   expect(deleteLive.status).toBe(200);

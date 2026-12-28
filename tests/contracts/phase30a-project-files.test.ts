@@ -481,7 +481,7 @@ describe("Phase 30 PR-A: Project Files tab, restore API, and inline PDF preview 
     expect(deletedOrder.items.slice(0, 2).map((i) => i.attachment.id)).toEqual([subAtt.id, pngAtt.id]);
 
     // 11. Trash linkage: trashing parent task hides its files & blocks restore
-    const trashTaskRes = await req(app, `/api/v1/tasks/${taskA.id}`, { method: "DELETE", jar: adminJar });
+    const trashTaskRes = await req(app, `/api/v1/tasks/${taskA.id}?expectedVersion=1`, { method: "DELETE", jar: adminJar });
     expect(trashTaskRes.status).toBe(200);
     const afterTrashDeleted = (await (await req(app, `/api/v1/projects/${prjA.id}/files?status=deleted`, { jar: adminJar })).json()) as ListProjectFilesResponse;
     expect(afterTrashDeleted.items).toHaveLength(0);

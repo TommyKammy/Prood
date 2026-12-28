@@ -1005,7 +1005,7 @@ describe(`Issue resolution, move visibility & search (${targetDb})`, () => {
     expect(patchC2.status).toBe(200);
 
     // 3. B-only writer (no access to privA) deletes P -> C2 & G2 cascade, C1/C1Sub/G1 in privA survive intact!
-    const delPRes = await harness.request(`/api/v1/tasks/${pTask.id}`, {
+    const delPRes = await harness.request(`/api/v1/tasks/${pTask.id}?expectedVersion=${movedP.version}`, {
       method: "DELETE",
       cookieHeader: bWriter.jar.toHeader(),
     });

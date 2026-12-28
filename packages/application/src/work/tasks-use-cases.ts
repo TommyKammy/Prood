@@ -4471,10 +4471,6 @@ export function createTaskUseCases(
               return fail(403, "FORBIDDEN", "error.forbidden");
             }
 
-            const existingKey = await repos.issueKeys.findByTaskId(existing.id);
-            if (options?.expectedVersion !== undefined && existing.version !== options.expectedVersion) {
-              return fail(409, "VERSION_CONFLICT", "error.versionConflict", { currentVersion: existing.version });
-            }
             const lockedSubtree = new Map<TaskPublicId, TaskRecord>([
               [existing.id, existing],
             ]);
@@ -4659,6 +4655,15 @@ export function createTaskUseCases(
               }
             }
 
+            // Authorize the entire cascade before exposing a version conflict.
+            const expectedVersion = options?.expectedVersion;
+            if (expectedVersion === undefined || !Number.isSafeInteger(expectedVersion) || expectedVersion < 1) {
+              return fail(400, "VALIDATION_ERROR", "error.validation");
+            }
+            if (existing.version !== expectedVersion) {
+              return fail(409, "VERSION_CONFLICT", "error.versionConflict", { currentVersion: existing.version });
+            }
+            const existingKey = await repos.issueKeys.findByTaskId(existing.id);
             const allTargetIds = [existing.id, ...verifiedDescendantIds];
 
             const deletedAt = deps.clock.now().toISOString();

@@ -485,6 +485,7 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     const deleteRes = await primarySrv.workUseCases.deleteTask(
       adminActor,
       t3Res.data.task.id,
+      { expectedVersion: t3Res.data.task.version },
     );
     expect(deleteRes.ok).toBe(true);
 
@@ -869,7 +870,11 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     await live.updateTable("tasks").set({ parent_task_id: null, project_id: secret.id }).where("id", "=", survivor.data.task.id).execute();
     await live.updateTable("tasks").set({ parent_task_id: destination.data.task.id })
       .where("id", "=", moved.data.task.id).execute();
-    expect((await primarySrv.workUseCases.deleteTask(adminActor, doomed.data.task.id)).ok).toBe(true);
+    const liveDoomed = await primarySrv.workUseCases.getTask(adminActor, doomed.data.task.id);
+    if (!liveDoomed.ok) throw new Error(liveDoomed.code);
+    expect((await primarySrv.workUseCases.deleteTask(adminActor, doomed.data.task.id, {
+      expectedVersion: liveDoomed.data.task.version,
+    })).ok).toBe(true);
     expect((await primarySrv.workUseCases.purgeTrashItem(adminActor, workspaceId, "task", doomed.data.task.id)).ok).toBe(true);
     expect(await tablesWithMarker({ db: primaryDb, schemaName: primarySchema }, marker)).toEqual([]);
     await live.insertInto("project_memberships").values({ id: "restricted", project_id: devProjectId,
