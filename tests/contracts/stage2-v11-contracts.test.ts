@@ -694,10 +694,12 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
         json: { name: "Del Dev Proj", visibility: "workspace" },
       })
     ).data.project;
-    await server.webJson(`/api/v1/projects/${proj.id}/dev-settings/enable`, admin.jar, {
+    const enableDev = () => server.webJson(`/api/v1/projects/${proj.id}/dev-settings/enable`, admin.jar, {
       method: "POST",
       json: { prefix: "DEL" },
     });
+    const enabled = await Promise.all([enableDev(), enableDev()]);
+    expect(enabled.map(r => r.status).sort()).toEqual([200, 409]);
 
     const parent = (
       await server.webJson<TaskResponse>(`/api/v1/projects/${proj.id}/tasks`, admin.jar, {
@@ -1131,6 +1133,13 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     expect(starts.map(r => r.status)).toEqual([200, 200]);
     expect(starts.map(r => r.data.changed).sort()).toEqual([false, true]);
     for (const result of starts) expect(result.data.task.version).toBe(moved.data.task.version + 1);
+
+    const startAnchor = () => server.webJson<StartTaskResponse>(
+      `/api/v1/tasks/${anchor.id}/start`, admin.jar, { method: "POST", json: {} });
+    const pair = await Promise.all([startAnchor(), startAnchor()]);
+    expect(pair.map(r => r.status)).toEqual([200, 200]);
+    expect(pair.map(r => r.data.changed).sort()).toEqual([false, true]);
+    for (const result of pair) expect(result.data.task.version).toBe(anchor.version + 1);
   });
 
   it("maintains Base62 COLLATE C sort_order, reorders without bumping version, and rebalances >48-char / equal keys under FOR UPDATE without deadlock", async () => {

@@ -2329,11 +2329,15 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       "task",
     ]);
 
-    const restoreTask = await callTool("restore_trash_item", {
+    const restoreTaskCall = () => callTool("restore_trash_item", {
       workspaceId: ws,
       itemType: "task",
       itemId: trashTask1.id,
     });
+    const restoreTaskPair = await Promise.all([restoreTaskCall(), restoreTaskCall()]);
+    expect(restoreTaskPair.map(r => r.isError).sort()).toEqual([false, true]);
+    expect(restoreTaskPair.find(r => r.isError)?.payload).toMatchObject({ error: { code: "CONFLICT", status: 409 } });
+    const restoreTask = restoreTaskPair.find(r => !r.isError)!;
     expect(restoreTask.isError).toBe(false);
     expect(restoreTask.payload).toMatchObject({
       itemType: "task",
@@ -2353,11 +2357,21 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       restored: true,
     });
 
-    const purgeTask = await callTool("purge_trash_item", {
+    const purgeTaskCall = () => callTool("purge_trash_item", {
       workspaceId: ws,
       itemType: "task",
       itemId: trashTask2.id,
     });
+    const purgeTaskPair = await Promise.all([purgeTaskCall(), purgeTaskCall()]);
+    expect(purgeTaskPair.map(r => r.isError).sort()).toEqual([false, true]);
+    // Already gone at lookup (404), or lost the conditional delete (409).
+    expect(purgeTaskPair.find(r => r.isError)?.payload).toMatchObject({
+      error: expect.toBeOneOf([
+        expect.objectContaining({ code: "NOT_FOUND", status: 404 }),
+        expect.objectContaining({ code: "CONFLICT", status: 409 }),
+      ]),
+    });
+    const purgeTask = purgeTaskPair.find(r => !r.isError)!;
     expect(purgeTask.isError).toBe(false);
     expect(purgeTask.payload).toMatchObject({
       itemType: "task",
@@ -2910,13 +2924,14 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     const sse = await connectSse(h, admin.jar, workspaceId);
     await sse.waitForFrame(ev => ev.event === "ready", "purge subscription");
     // Permanently purge parent task and note from Trash.
-    const purgeTask = await api(
+    const purgeTaskCall = () => api(
       h,
       admin.jar,
       "DELETE",
       `/api/v1/workspaces/${workspaceId}/trash/task/${parentTaskId}`,
     );
-    expect(purgeTask.status).toBe(200);
+    const purgeTaskPair = await Promise.all([purgeTaskCall(), purgeTaskCall()]);
+    expect(purgeTaskPair.map(r => r.status).sort()).toEqual([200, expect.toBeOneOf([404, 409])]);
     const purgeNote = await api(
       h,
       admin.jar,
@@ -3229,13 +3244,14 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     expect(enableDev.status).toBe(200);
 
     // Restore parent task (and same-batch child subtask) from Trash.
-    const restoreRes = await api(
+    const restoreResCall = () => api(
       h,
       admin.jar,
       "POST",
       `/api/v1/workspaces/${workspaceId}/trash/task/${parentId}/restore`,
     );
-    expect(restoreRes.status).toBe(200);
+    const restoreResPair = await Promise.all([restoreResCall(), restoreResCall()]);
+    expect(restoreResPair.map(r => r.status).sort()).toEqual([200, 409]);
 
     // Both restored tasks must now have sequential RST-* issue keys and branch names.
     const getParent = await api<TaskResponse>(h, admin.jar, "GET", `/api/v1/tasks/${parentId}`);
