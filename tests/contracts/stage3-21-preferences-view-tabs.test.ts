@@ -1,3 +1,4 @@
+import { guardRejectedWrite } from "./rejected-write.js";
 import { expectMcpPreconditions } from "./mcp-preconditions.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
@@ -1463,8 +1464,12 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
     expect(second.isError).toBe(false);
     const secondTab = second.payload.tab as { id: string; version: number };
 
-    const asMember = (name: string) => (args: Record<string, unknown>) =>
-      mcp.callTool("member-token", memberSession, name, { projectId, ...args }, requestId++);
+    const asMember = (name: string) => async (args: Record<string, unknown>) => {
+      const verify = await guardRejectedWrite(h.db, ["project_view_tabs", "project_tab_settings"]);
+      const result = await mcp.callTool("member-token", memberSession, name, { projectId, ...args }, requestId++);
+      await verify();
+      return result;
+    };
     await expectMcpPreconditions(asMember("update_project_view"),
       { tabId: createdTab.id, name: "Rejected" }, createdTab.version + 1);
     await expectMcpPreconditions(asMember("delete_project_view"),

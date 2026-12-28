@@ -1,3 +1,4 @@
+import { guardRejectedWrite } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -1372,10 +1373,12 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     ).toHaveLength(1);
 
     const rejectedWrite = async (name: string, args: Record<string, unknown>) => {
+      const verify = await guardRejectedWrite(h.db, ["portfolios", "portfolio_projects", "user_capacities"]);
       const response = await callMcp(h.app, mcpSess.subject, mcpSess.sessionId, "tools/call",
         { name, arguments: { workspaceId: wsId, ...args } });
       const result = response.body.result as { isError: boolean; content: { text: string }[] };
       expect(result.isError, name).toBe(true);
+      await verify();
       return result.content[0]!.text;
     };
     const projects = { portfolioId: mcpPtf.id, projectIds: [prj.id] };

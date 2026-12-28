@@ -1,3 +1,4 @@
+import { approvalTargets, guardRejectedWrite, mutationState, taskTargets } from "./rejected-write.js";
 import { expectMcpPreconditions } from "./mcp-preconditions.js";
 import { taskReorderPreconditions } from "@prood/domain";
 import { tablesWithMarker } from "../tables-with-marker.js";
@@ -365,13 +366,8 @@ async function createNote(
   return res.data.note;
 }
 
-async function commentState(h: Harness) {
-  return {
-    comments: await h.db.kysely.selectFrom("task_comments").selectAll().orderBy("id").execute(),
-    events: await h.db.kysely.selectFrom("outbox_events").select("event_id")
-      .where("outcome", "=", "succeeded").orderBy("event_id").execute(),
-  };
-}
+const commentTargets = [...taskTargets, "task_comments", "task_comment_reactions"] as const;
+const commentState = (h: Harness) => mutationState(h.db, commentTargets);
 
 async function deleteTask(h: Harness, jar: CookieJar, taskId: string): Promise<void> {
   const current = await api<TaskResponse>(h, jar, "GET", `/api/v1/tasks/${taskId}`);
@@ -763,6 +759,11 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     expect(edit.status).toBe(200);
     expect(edit.data.comment.version).toBe(2);
     expect(edit.data.comment.body).toBe("Edited body @member20@example.com");
+    const verifyComment = await guardRejectedWrite(h.db, commentTargets);
+    const missingEdit = await api<ApiErrorResponse>(h, admin.jar, "PATCH",
+      `/api/v1/tasks/${publicTask.id}/comments/${comment.id}`, { body: "Missing version" });
+    expect(missingEdit.status).toBe(400);
+    await verifyComment();
     const staleEdit = await api<ApiErrorResponse>(
       h,
       admin.jar,
@@ -772,6 +773,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     );
     expect(staleEdit.status).toBe(409);
     expect(staleEdit.data.error.code).toBe("VERSION_CONFLICT");
+    await verifyComment();
 
     // Non-author non-admin cannot edit/delete another user's comment.
     const memberComment = await api<TaskCommentResponse>(
@@ -804,6 +806,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     const missingDelete = await api<ApiErrorResponse>(h, member.jar, "DELETE", deletePath);
     expect(missingDelete.status).toBe(400);
     expect(missingDelete.data.error.code).toBe("VALIDATION_ERROR");
+    expect(await commentState(h)).toEqual(beforeDelete);
     const staleDelete = await api<ApiErrorResponse>(h, member.jar, "DELETE", deletePath, {
       expectedVersion: memberComment.data.comment.version + 1,
     });
@@ -1002,16 +1005,19 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
         .where("outcome", "=", "succeeded").orderBy("event_id").execute(),
     });
     const before = await state();
+    const verifySubtree = await guardRejectedWrite(h.db, taskTargets);
     const remove = (query: string) => api<ApiErrorResponse>(h, admin.jar, "DELETE", path + query);
     for (const suffix of ["", "?expectedVersion=0", "?expectedVersion=9007199254740992"]) {
       const missing = await remove(suffix);
       expect(missing.status).toBe(400);
       expect(missing.data.error.code).toBe("VALIDATION_ERROR");
+      await verifySubtree();
     }
     const stale = await remove("?expectedVersion=" + task.version);
     expect(stale.status).toBe(409);
     expect(stale.data.error.code).toBe("VERSION_CONFLICT");
     expect(await state()).toEqual(before);
+    await verifySubtree();
     const query = "?expectedVersion=" + edit.data.task.version;
     const results = await Promise.all([remove(query), remove(query)]);
     expect(results.map(r => r.status).sort()).toEqual([200, 404]);
@@ -1149,9 +1155,11 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     const pending = await snapshot();
     const decidePath = `/api/v1/tasks/${task.id}/approvals/${approvalId}/decide`;
     const valid = { decision: "approved", expectedVersion: requested.data.approval.version };
+    const verifyPending = await guardRejectedWrite(h.db, approvalTargets);
     const mismatch = await api(h, admin.jar, "POST", decidePath, { ...valid, expectedVersion: valid.expectedVersion + 1 });
     expect(mismatch.status).toBe(409);
     expect(mismatch.data).toMatchObject({ error: { code: "VERSION_CONFLICT" } });
+    await verifyPending();
     for (const inQuery of [true, false]) {
       const response = await api(h, admin.jar, "POST", decidePath + (inQuery ? "?typo=private-value" : ""),
         inQuery ? valid : { ...valid, typo: "private-value" });
@@ -1182,11 +1190,13 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       expect(rows[0]).toMatchObject({ target_id: wrongTask.id, reason_code: "APPROVAL_TASK_MISMATCH" });
       expect(JSON.parse(rows[0]!.payload_json)).toEqual({ ...auditBase(admin.userId), taskId: wrongTask.id, approvalId });
     }
+    const verifyMissingDecision = await guardRejectedWrite(h.db, approvalTargets);
     const missingVersion = await api<ApiErrorResponse>(
       h, admin.jar, "POST", `/api/v1/tasks/${task.id}/approvals/${approvalId}/decide`,
       { decision: "approved" },
     );
     expect(missingVersion.status).toBe(400);
+    await verifyMissingDecision();
     expect(await snapshot()).toEqual(pending);
     // Concurrent approve/reject race: exactly one 200 winner, one 409 conflict.
     const [decisionA, decisionB] = await Promise.all([
@@ -1260,12 +1270,15 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     const cancelPath = `/api/v1/tasks/${task.id}/approvals/${pendingAgain.data.approval.id}/cancel`;
     const version = pendingAgain.data.approval.version;
     const beforeCancel = await snapshot();
+    const verifyCancellation = await guardRejectedWrite(h.db, approvalTargets);
     const missingCancel = await api<ApiErrorResponse>(h, member.jar, "POST", cancelPath);
     expect(missingCancel.status).toBe(400);
     expect(missingCancel.data.error.code).toBe("VALIDATION_ERROR");
+    await verifyCancellation();
     const staleCancel = await api<ApiErrorResponse>(h, member.jar, "POST", cancelPath, { expectedVersion: version + 1 });
     expect(staleCancel.status).toBe(409);
     expect(staleCancel.data.error.code).toBe("VERSION_CONFLICT");
+    await verifyCancellation();
     expect(await snapshot()).toEqual(beforeCancel);
 
     const cancel = () => api<TaskApprovalResponse>(h, member.jar, "POST", cancelPath, { expectedVersion: version });
@@ -2147,7 +2160,12 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     ).toBe(mcpComment.id);
 
     const rejectVersion = (name: string, args: Record<string, unknown>, wrongVersion: number) =>
-      expectMcpPreconditions(input => callTool(name, input), args, wrongVersion);
+      expectMcpPreconditions(async input => {
+        const verify = await guardRejectedWrite(h.db, [...approvalTargets, "task_comments", "task_comment_reactions"]);
+        const result = await callTool(name, input);
+        await verify();
+        return result;
+      }, args, wrongVersion);
     await rejectVersion("update_task_comment", {
       taskRef: task1.id, commentId: mcpComment.id, body: "Rejected edit",
     }, 2);
@@ -2167,6 +2185,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     const missingDelete = await callTool("delete_task_comment", target);
     expect(missingDelete.isError).toBe(true);
     expect(missingDelete.payload.message).toContain("expectedVersion");
+    expect(await commentState(h)).toEqual(beforeDelete);
     const staleDelete = await callTool("delete_task_comment", { ...target, expectedVersion: 1 });
     expect(staleDelete.isError).toBe(true);
     expect(JSON.stringify(staleDelete.payload)).toContain("VERSION_CONFLICT");

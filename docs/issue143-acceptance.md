@@ -181,6 +181,29 @@ HTTPクライアントはDELETE本文を送信し、MCPクライアントはツ�
 
 プロジェクトとワークスペースのカスタムフィールド定義の更新で版が一致しない場合、409のエラーコードを `CONFLICT` から `VERSION_CONFLICT` に変更した。現在の版は引き続き `currentVersion` で返す。名前重複は従来どおり `CONFLICT`。外部クライアントは版競合時に最新の内容を再表示して確認を求める。
 
+## 第6-4段階（初回） 拒否前後のDB比較
+
+照合・条件付119入口のうち52入口（HTTP 26/93、MCP 26/26）に[共通の比較処理](../tests/contracts/rejected-write.ts)を適用した。件数は入口単位で、試験数や拒否パターン数とは異なる。第6-3段階の応答確認に加え、版指定の不足や版不一致を拒否した前後で次の差分がないことを調べる。
+
+- 各試験が指定した対象表と関連表。件数と全行の内容を比較し、同じIDの上書きも検出する。失敗ログに本文を出さないよう行を並べ替えてハッシュ化する。
+- 成功監査とそれに紐づく業務データ。拒否自体の監査は許容する。
+- リアルタイムイベント、活動履歴、タイムライン、受信箱、メール通知、自動化配信、冪等性記録。
+
+正常なタスク編集でタスク・成功監査・リアルタイムイベントの差分を検出できることも試験する。比較は他の書き込みがない独立した試験DBを前提とし、外部配信先や添付ファイル本体は対象外。
+
+| 操作 | HTTP | MCP | 契約試験 |
+| --- | ---: | ---: | --- |
+| タスク編集・移動・並べ替え（ワークスペース指定を含む）と MCP 編集 | 6 | 1 | [stage2-v11-contracts](../tests/contracts/stage2-v11-contracts.test.ts) |
+| タスク削除、コメント編集・削除、承認決定・取消、MCP 完了・移動・コメント編集・削除・承認決定 | 5 | 5 | [stage3-20-collaboration-workbench-mcp](../tests/contracts/stage3-20-collaboration-workbench-mcp.test.ts) |
+| 依存関係の追加・解除 | 2 | 2 | [stage3-19-timeline-dependencies](../tests/contracts/stage3-19-timeline-dependencies.test.ts) |
+| ノート編集・削除・版復元 | 3 | 3 | [stage3-18-knowledge](../tests/contracts/stage3-18-knowledge.test.ts)、[stage3-hardening](../tests/contracts/stage3-hardening.test.ts) |
+| プロジェクト編集・アーカイブ・復元・削除と MCP 編集 | 4 | 1 | [stage5a-34-project-lifecycle](../tests/contracts/stage5a-34-project-lifecycle.test.ts) |
+| タスク所属変更、添付削除・復元 | 3 | 0 | [phase30a-project-files](../tests/contracts/phase30a-project-files.test.ts) |
+| 一括更新（操作種別によらず1入口） | 1 | 0 | [stage45-29b-bulk-tasks](../tests/contracts/stage45-29b-bulk-tasks.test.ts) |
+| 繰り返し設定の更新・削除 | 2 | 2 | [stage5a-36-recurrence-csv](../tests/contracts/stage5a-36-recurrence-csv.test.ts) |
+| ビューとセクションの編集・削除・並べ替え | 0 | 6 | [stage3-21-preferences-view-tabs](../tests/contracts/stage3-21-preferences-view-tabs.test.ts)、[stage45-28-project-sections](../tests/contracts/stage45-28-project-sections.test.ts) |
+| フィールド定義・値、ポートフォリオ構成・個人の稼働可能時間、サイクル完了・トリアージ決定 | 0 | 6 | [stage5b-38-custom-fields](../tests/contracts/stage5b-38-custom-fields.test.ts)、[stage5b-39-portfolios-capacity](../tests/contracts/stage5b-39-portfolios-capacity.test.ts)、[stage5b-40-dev-flow](../tests/contracts/stage5b-40-dev-flow.test.ts) |
+
 ## 完全受入までに残る確認
 
-次は拒否時の不変条件を入口単位で検証する。対象データ、成功監査とイベント、同時操作、承認後に変更された項目の再照合を含める。210入口の外にあるワーカー・保守コマンドの扱いも別途確認する。[更新・承認の呼出契約](mutation-contracts.md)と[H4](phase33-h4-acceptance.md)を参照。
+残るHTTP 67入口について既存の不変条件の検査範囲を確認し、足りない比較を補う。同時操作は成功側の変更を区別して検証する。承認後に変更された項目の再照合と、210入口の外にあるワーカー・保守コマンドの扱いも別途確認する。[更新・承認の呼出契約](mutation-contracts.md)と[H4](phase33-h4-acceptance.md)を参照。

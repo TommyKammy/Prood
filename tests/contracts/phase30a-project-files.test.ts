@@ -1,3 +1,4 @@
+import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -286,9 +287,16 @@ describe("Phase 30 PR-A: Project Files tab, restore API, and inline PDF preview 
       json: { title: "Shared Task" },
     });
     const taskB = ((await taskBRes.json()) as { task: { id: TaskPublicId; version: number } }).task;
+    const verifyPlacement = await guardRejectedWrite(db, taskTargets);
     expect((await req(app, `/api/v1/tasks/${taskB.id}/placements`, {
       method: "POST", jar: adminJar, json: { action: "add", projectId: prjA.id, sectionId: null },
     })).status).toBe(400);
+    await verifyPlacement();
+    expect((await req(app, `/api/v1/tasks/${taskB.id}/placements`, {
+      method: "POST", jar: adminJar,
+      json: { action: "add", projectId: prjA.id, sectionId: null, expectedVersion: taskB.version + 1 },
+    })).status).toBe(409);
+    await verifyPlacement();
     const placeRes = await req(app, `/api/v1/tasks/${taskB.id}/placements`, {
       method: "POST",
       jar: adminJar,
@@ -363,9 +371,15 @@ describe("Phase 30 PR-A: Project Files tab, restore API, and inline PDF preview 
     expect(txtInlineAttempt.headers.get("content-security-policy")).toBe("sandbox; default-src 'none'; frame-ancestors 'none'");
 
     // 7. Soft-delete PDF -> hidden from active, visible in deleted -> viewer 403 on restore -> 409 conflict -> idempotent restore
+    const verifyDelete = await guardRejectedWrite(db, ["attachments", "tasks"]);
     expect((await req(app, `/api/v1/attachments/${pdfAtt.id}`, {
       method: "DELETE", jar: adminJar, json: {},
     })).status).toBe(400);
+    await verifyDelete();
+    expect((await req(app, `/api/v1/attachments/${pdfAtt.id}`, {
+      method: "DELETE", jar: adminJar, json: { expectedVersion: pdfAtt.version + 1 },
+    })).status).toBe(409);
+    await verifyDelete();
     const delRes = await req(app, `/api/v1/attachments/${pdfAtt.id}`, {
       method: "DELETE",
       jar: adminJar,
@@ -378,12 +392,15 @@ describe("Phase 30 PR-A: Project Files tab, restore API, and inline PDF preview 
     expect(deletedList.items.map((i) => i.attachment.id)).toEqual([pdfAtt.id]);
 
     expect((await req(app, `/api/v1/attachments/${pdfAtt.id}/restore`, { method: "POST", jar: viewerJar, json: { expectedVersion: delVersion } })).status).toBe(403);
+    const verifyRestore = await guardRejectedWrite(db, ["attachments", "tasks"]);
     expect((await req(app, `/api/v1/attachments/${pdfAtt.id}/restore`, { method: "POST", jar: adminJar, json: { expectedVersion: 99 } })).status).toBe(409);
 
+    await verifyRestore();
     const idemKey = "restore-pdf-key-1";
     expect((await req(app, `/api/v1/attachments/${pdfAtt.id}/restore`, {
       method: "POST", jar: adminJar, json: {},
     })).status).toBe(400);
+    await verifyRestore();
     const restoreRes = await req(app, `/api/v1/attachments/${pdfAtt.id}/restore`, {
       method: "POST",
       jar: adminJar,

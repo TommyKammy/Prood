@@ -1,3 +1,4 @@
+import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { expectMcpPreconditions } from "./mcp-preconditions.js";
 import { taskReorderPreconditions } from "@prood/domain";
 import { grantTestClient } from "../grant-mcp.js";
@@ -1624,8 +1625,12 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
     const mcpSec = (mcpCreate.payload.section as { id: SectionId; version: number }).id;
 
     let probeId = 100;
-    const asOwner = (name: string) => (args: Record<string, unknown>) =>
-      mcp.callTool("tok-owner", sessionId, name, { projectId: privPrj, ...args }, probeId++);
+    const asOwner = (name: string) => async (args: Record<string, unknown>) => {
+      const verify = await guardRejectedWrite(h.db, [...taskTargets, "project_sections"]);
+      const result = await mcp.callTool("tok-owner", sessionId, name, { projectId: privPrj, ...args }, probeId++);
+      await verify();
+      return result;
+    };
     await expectMcpPreconditions(asOwner("update_project_section"), { sectionId: mcpSec, name: "Rejected" }, 2);
     await expectMcpPreconditions(asOwner("delete_project_section"),
       { sectionId: baseSec.id, fallbackSectionId: mcpSec }, baseSec.version + 1);

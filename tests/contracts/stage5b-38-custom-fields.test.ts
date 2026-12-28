@@ -1,3 +1,4 @@
+import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -1229,14 +1230,17 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
       ["set_task_custom_fields", { taskRef: t1.id, values: { [mcpCreated.field.id]: 77 } },
         "expectedTaskVersion", taskVersion],
     ] as const) {
+      const verify = await guardRejectedWrite(h.db, [...taskTargets, "custom_field_definitions", "workspace_custom_fields", "project_statuses"]);
       const missing = await rawTool(probe++, tool, args);
       expect(missing.isError).toBe(true);
       expect(missing.content?.[0]?.text).toContain(key);
+      await verify();
       const conflict = await rawTool(probe++, tool, { ...args, [key]: version + 1 });
       expect(conflict.isError).toBe(true);
       expect(JSON.parse(conflict.content![0]!.text!).error).toMatchObject({
         status: 409, code: "VERSION_CONFLICT", currentVersion: version,
       });
+      await verify();
     }
     const mcpUpdated = (await callMcp(4, "update_custom_field", {
       projectId: projectB,

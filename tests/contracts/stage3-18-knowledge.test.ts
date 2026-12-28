@@ -1,3 +1,4 @@
+import { guardRejectedWrite, noteTargets } from "./rejected-write.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -426,11 +427,15 @@ describe(`Stage 3 PR 18 Knowledge contracts (${process.env.PROOD_TEST_DB})`, () 
     expect(dlRes.headers.get("x-content-type-options")).toBe("nosniff");
 
     // 4. Two concurrent editors: Editor A saves v1 -> v2; Member B saves with stale expectedVersion=1 -> 409!
-    const rejectedNote = async (method: string, suffix: string, body: Record<string, unknown>) =>
-      harness.app.request(`http://prood.test/api/v1/notes/${created.id}${suffix}`, {
+    const rejectedNote = async (method: string, suffix: string, body: Record<string, unknown>) => {
+      const verify = await guardRejectedWrite(harness.db, noteTargets);
+      const response = await harness.app.request(`http://prood.test/api/v1/notes/${created.id}${suffix}`, {
         method, body: JSON.stringify(body),
         headers: { origin: "http://prood.test", cookie: env.editorA.jar.toHeader(), "content-type": "application/json" },
       });
+      await verify();
+      return response;
+    };
     expect((await rejectedNote("PATCH", "", { title: "Rejected" })).status).toBe(400);
     const v2Doc = JSON.stringify({
       version: 1,
@@ -454,6 +459,7 @@ describe(`Stage 3 PR 18 Knowledge contracts (${process.env.PROOD_TEST_DB})`, () 
     const noteV2 = ((await upA.json()) as NoteResponse).note;
     expect(noteV2.version).toBe(2);
 
+    const verifyStale = await guardRejectedWrite(harness.db, noteTargets);
     const staleB = await harness.app.request(`http://prood.test/api/v1/notes/${created.id}`, {
       method: "PATCH",
       headers: {
@@ -464,6 +470,7 @@ describe(`Stage 3 PR 18 Knowledge contracts (${process.env.PROOD_TEST_DB})`, () 
       body: JSON.stringify({ title: "Stale Overwrite", expectedVersion: 1 }),
     });
     expect(staleB.status).toBe(409);
+    await verifyStale();
     const staleErr = (await staleB.json()) as { error: { code: string; currentVersion: number } };
     expect(staleErr.error.code).toBe("VERSION_CONFLICT");
     expect(staleErr.error.currentVersion).toBe(2);

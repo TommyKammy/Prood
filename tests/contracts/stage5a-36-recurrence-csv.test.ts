@@ -1,3 +1,4 @@
+import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -823,14 +824,17 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
       api<DeleteTaskRecurrenceResponse>(h, admin.jar, "DELETE", path, body);
     const original = await readRule();
     expect(JSON.stringify(mcpGet.result)).toContain(original.expectedRecurrenceId);
+    const verifyDelete = await guardRejectedWrite(h.db, taskTargets);
     const beforeDelete = await state();
     for (const body of [{}, { expectedVersion: 1 }, { ...original, expectedVersion: 0 },
       { ...original, expectedRecurrenceId: "invalid" }, { ...original, extra: true }]) {
       expect((await remove(body)).status).toBe(400);
+      await verifyDelete();
     }
     const stale = await remove({ ...original, expectedVersion: original.expectedVersion + 1 });
     expect(stale.status).toBe(409);
     expect(stale.data).toMatchObject({ error: { code: "VERSION_CONFLICT", currentVersion: original.expectedVersion } });
+    await verifyDelete();
     expect(await state()).toEqual(beforeDelete);
 
     const concurrent = await Promise.all([remove(original), remove(original)]);
@@ -844,6 +848,7 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
     expect(recreated.data.recurrence?.version).toBe(original.expectedVersion);
     const replacement = await readRule();
     expect(replacement.expectedRecurrenceId).not.toBe(original.expectedRecurrenceId);
+    const verifyRule = await guardRejectedWrite(h.db, taskTargets);
     const beforeReplay = await state();
     expect((await remove(original)).status).toBe(409);
 
@@ -865,25 +870,32 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
     const missing = await mcpRule({ expectedRecurrenceId: replacement.expectedRecurrenceId });
     expect(missing.isError).toBe(true);
     expect(missing.content[0]?.text).toContain("expectedVersion");
+    await verifyRule();
     for (const args of [original, { ...replacement, expectedVersion: replacement.expectedVersion + 1 }]) {
       const conflict = await mcpRule(args);
       expect(conflict.isError).toBe(true);
       expect(conflict.content[0]?.text).toContain("VERSION_CONFLICT");
+      await verifyRule();
     }
     // A delayed update from a previous incarnation must not overwrite the new rule either.
     const edit = (args: Record<string, unknown>) =>
       api<ApiErrorResponse>(h, admin.jar, "PUT", path, { frequency: "weekly", ...args });
     expect((await edit({ expectedVersion: replacement.expectedVersion })).status).toBe(400);
+    await verifyRule();
     expect((await edit({ expectedRecurrenceId: replacement.expectedRecurrenceId })).status).toBe(400);
+    await verifyRule();
     expect((await edit(original)).status).toBe(409);
+    await verifyRule();
     const missingEdit = await mcpRule({
       frequency: "weekly", expectedRecurrenceId: replacement.expectedRecurrenceId,
     }, "upsert_task_recurrence");
     expect(missingEdit.isError).toBe(true);
     expect(JSON.parse(missingEdit.content[0]!.text).error.status).toBe(400);
+    await verifyRule();
     const staleEdit = await mcpRule({ ...original, frequency: "weekly" }, "upsert_task_recurrence");
     expect(staleEdit.isError).toBe(true);
     expect(staleEdit.content[0]?.text).toContain("VERSION_CONFLICT");
+    await verifyRule();
     expect(await state()).toEqual(beforeReplay);
     const edited = await mcpRule({ ...replacement, frequency: "weekly" }, "upsert_task_recurrence");
     expect(edited.isError).toBeFalsy();

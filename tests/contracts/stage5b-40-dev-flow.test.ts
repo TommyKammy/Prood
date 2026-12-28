@@ -1,3 +1,4 @@
+import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { createHmac, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -503,20 +504,24 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
       return unwrapMcpTextJson<T>(response.body);
     };
     const conflict = async (name: string, args: Record<string, unknown>) => {
+      const verify = await guardRejectedWrite(h.db, [...taskTargets, "project_cycles", "project_sections"]);
       const response = await callMcp(h.app, mcpSess.subject, mcpSess.sessionId, "tools/call",
         { name, arguments: { projectId: prj.id, ...args } });
       const result = response.body.result as { isError: boolean; content: { text: string }[] };
       expect(result.isError).toBe(true);
       expect(JSON.parse(result.content[0]!.text)).toMatchObject({ error: { status: 409, code: "VERSION_CONFLICT" } });
+      await verify();
     };
     const pending = (await httpJson<TaskResponse>(h.app, admin.jar, "POST", `/api/v1/projects/${prj.id}/tasks`,
       { title: "Pending", triageState: "pending" })).data.task;
     const missingVersion = async (name: string, args: Record<string, unknown>) => {
+      const verify = await guardRejectedWrite(h.db, [...taskTargets, "project_cycles", "project_sections"]);
       const missing = await callMcp(h.app, mcpSess.subject, mcpSess.sessionId, "tools/call",
         { name, arguments: { projectId: prj.id, ...args } });
       expect(missing.body.result).toMatchObject({
         isError: true, content: [{ text: expect.stringContaining("expectedVersion") }],
       });
+      await verify();
     };
     await missingVersion("decide_triage_task", { taskId: pending.id, decision: "accept" });
     await conflict("decide_triage_task", { taskId: pending.id, expectedVersion: pending.version + 1, decision: "decline" });

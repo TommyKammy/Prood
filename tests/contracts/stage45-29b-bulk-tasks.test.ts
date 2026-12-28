@@ -1,3 +1,4 @@
+import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -834,15 +835,20 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
     expect(changed.status).toBe(200);
     const versions = { ...stale, [b.id]: changed.data.task.version };
     const send = (body: object) => api<ApiErrorResponse>(h, owner.jar, "POST", path + "/bulk", { taskIds, ...body });
+    const verifyBatch = await guardRejectedWrite(h.db, taskTargets);
     for (const expectedVersions of [undefined, { [a.id]: a.version }, { ...versions, [a.id]: 0 }, { ...versions, extra: 1 }]) {
       expect((await send({ action: "delete", expectedVersions })).status).toBe(400);
+      await verifyBatch();
     }
     const edits = [
       { action: "complete" }, { action: "reopen" }, { action: "delete" },
       { action: "setSection", sectionId: null }, { action: "setStatus", statusId: null },
       { action: "setAssignee", assigneeId: owner.userId },
     ];
-    for (const edit of edits) expect((await send(edit)).status).toBe(400);
+    for (const edit of edits) {
+      expect((await send(edit)).status).toBe(400);
+      await verifyBatch();
+    }
     for (const body of [
       { action: "shiftSchedule", scheduleShift: { days: 2, expectedVersions: stale } },
       ...edits.map(edit => ({ ...edit, expectedVersions: stale })),
@@ -850,6 +856,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       const result = await send(body);
       expect(result.status).toBe(409);
       expect(result.data.error.code).toBe("VERSION_CONFLICT");
+      await verifyBatch();
       for (const id of taskIds) {
         const current = await api<TaskResponse>(h, owner.jar, "GET", `/api/v1/tasks/${id}`);
         expect(current.status).toBe(200);
@@ -868,7 +875,9 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
     expect(deleted.status).toBe(200);
     expect(deleted.data.affectedCount).toBe(2);
     expect((await remove()).data).toMatchObject({ idempotentReplay: true, operationId: deleted.data.operationId });
+    const verifyReplay = await guardRejectedWrite(h.db, taskTargets);
     expect((await send({ ...request, expectedVersions: stale })).status).toBe(409);
+    await verifyReplay();
   });
 
   it("enforces AC-23 idempotency replay across demotion/removal, handles parallel races & section deletion, and blocks MCP (SEC-04)", async () => {
