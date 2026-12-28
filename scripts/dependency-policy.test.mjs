@@ -17,3 +17,22 @@ test("distinguish empty results from missing or malformed pages", () => {
   assert.equal(notices([[]]).size, 0);
   for (const bad of [null, [], [{}], [[{}]], [[alert("unknown")]]]) assert.throws(() => notices(bad));
 });
+
+import { verifyArchives, deploymentImages } from "./dependency-sources.mjs";
+
+test("vendor evidence requires both digests and a source revision", () => {
+  const item = { file: "a.tgz", upstreamMatch: true, lockMatch: true, commit: "a".repeat(40), repository: "example" };
+  verifyArchives([item]);
+  assert.throws(() => verifyArchives([]));
+  for (const key of ["upstreamMatch", "lockMatch", "commit", "repository"]) {
+    assert.throws(() => verifyArchives([{ ...item, [key]: undefined }]));
+  }
+});
+
+test("review changed build stages and additional deployment images", () => {
+  const dockerfile = "FROM node:22 AS base\nFROM base AS build\nFROM node:22 AS runtime";
+  const compose = '    image: postgres:${PG_VERSION:-16}-alpine';
+  assert.equal(deploymentImages(dockerfile, compose).length, 3);
+  assert.throws(() => deploymentImages(dockerfile + "\nFROM other", compose));
+  assert.throws(() => deploymentImages(dockerfile, compose + "\n    image: other"));
+});

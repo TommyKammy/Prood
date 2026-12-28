@@ -5,6 +5,8 @@ on:
     branches: [main]
   push:
     branches: [main]
+  schedule:
+    - cron: '23 3 * * *'
   workflow_dispatch:
 
 permissions:
@@ -30,10 +32,17 @@ jobs:
           node scripts/check-runtime.mjs "$RUNNER_TEMP/runtime"
           node scripts/dependency-inventory.mjs "$RUNNER_TEMP/runtime" > inventory.json
           node -e "console.log(require('./inventory.json').counts)"
+      - run: node scripts/dependency-sources.mjs inventory.json
+      - name: Record current deployment image digests
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: node scripts/dependency-sources.mjs inventory.json --resolve | tee images.txt
+        shell: bash
       - uses: actions/upload-artifact@v4
         with:
           name: dependency-inventory
-          path: inventory.json
+          path: |
+            inventory.json
+            images.txt
           if-no-files-found: error
 
   notices:

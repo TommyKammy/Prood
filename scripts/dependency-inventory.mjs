@@ -66,14 +66,17 @@ for (const line of lock.split("\n")) {
 }
 const upstream = new Map();
 for (const file of readdirSync(vendor).filter(f => f.endsWith("-UPSTREAM.json"))) {
-  const { packages, commit } = read(join(vendor, file));
-  for (const pkg of packages) upstream.set(pkg.tarball, { ...pkg, commit });
+  const { packages, commit, repository } = read(join(vendor, file));
+  for (const pkg of packages) {
+    if (upstream.has(pkg.tarball)) throw new Error("Duplicate upstream record: " + pkg.tarball);
+    upstream.set(pkg.tarball, { ...pkg, commit, repository });
+  }
 }
 const archives = [...new Set([...locked.keys(), ...upstream.keys()])].sort().map(file => {
   const bytes = readFileSync(join(vendor, file));
   const pkg = upstream.get(file);
   return {
-    file, id: pkg && key(pkg), commit: pkg?.commit,
+    file, id: pkg && key(pkg), commit: pkg?.commit, repository: pkg?.repository,
     upstreamMatch: !!pkg && createHash("sha256").update(bytes).digest("hex") === pkg.sha256,
     lockMatch: locked.has(file) && createHash("sha512").update(bytes).digest("base64") === locked.get(file),
   };
