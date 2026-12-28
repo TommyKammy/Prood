@@ -271,9 +271,19 @@ test("Timeline draws inclusive dates on an undated row and persists them in task
     await page.reload();
     await expect(block).toHaveAttribute("data-start-on", day(first));
     await expect(block).toHaveAttribute("data-due-on", day(last));
-    const bounds = (await block.boundingBox())!;
-    expect(bounds.x).toBeCloseTo(await center(first) - 18, 0);
-    expect(bounds.width).toBe(36 * (last - first + 1));
+    // Reload can replace the bar and restore scroll between two layout reads.
+    // Sample both coordinates together and retry only the read-only assertion.
+    await expect.poll(() => block.evaluateAll(([el], date) => {
+      const tick = document.querySelector(`[data-timeline-day="${date}"]`);
+      if (!el || !tick) return null;
+      const bounds = el.getBoundingClientRect();
+      const header = tick.getBoundingClientRect();
+      if (!bounds.height || !header.width) return null;
+      return { offset: bounds.x - (header.x + header.width / 2), width: bounds.width };
+    }, day(first))).toEqual({
+      offset: expect.closeTo(-18, 0),
+      width: 36 * (last - first + 1),
+    });
     await block.press("Enter");
     await expect(page.locator("[data-task-pane-start]")).toHaveValue(day(first));
     await expect(page.locator("[data-task-pane-due]")).toHaveValue(day(last));
