@@ -1072,6 +1072,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     for (const table of ["tasks", "outbox_events", "realtime_events"]) {
       expect(before[table], table).not.toEqual(original[table]);
     }
+    const verifyWorkspaceTask = await guardRejectedWrite(db, taskTargets);
     for (const [suffix, body] of [
       ["", { title: "Rejected" }],
       ["/move", { projectId: target.id }],
@@ -1083,7 +1084,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
         });
         expect(res.status, suffix).toBe(expectedVersion === undefined ? 400 : 409);
         if (expectedVersion) expect(res.data.error.code).toBe("VERSION_CONFLICT");
-        expect(await snapshot()).toEqual(before);
+        await verifyWorkspaceTask();
       }
     }
     const reorder = await server.webJson<TaskResponse>(path + "/reorder", admin.jar, {

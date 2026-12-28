@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 // @ts-ignore -- standalone ESM reporting script without a declaration file.
-import { evidence } from "../../scripts/mutation-evidence.mjs";
+import { evidence, verifiedRejections } from "../../scripts/mutation-evidence.mjs";
 
 const groups = [{ check: "照合", routes: ["PATCH /api/test", "MCP test", "MCP missing"] }];
 const call = (route: string, status: number, name = "scenario") =>
@@ -19,6 +19,28 @@ it("keeps unobserved routes and separates DB-specific outcomes and fixture calls
   expect(() => evidence(groups, { sqlite, postgres: [call("MCP test", 200)] })).toThrow(/postgres missing/);
 });
 
+it("counts only an isolated rejection followed by a matching successful comparison", () => {
+  const routes = new Set(groups[0]!.routes);
+  const marker = (kind: string, id = "a") =>
+    ["guard:" + kind, id, "tests/contracts/example.test.ts", "scenario"];
+  const start = marker("start");
+  const end = marker("verified");
+  const missing = call("PATCH /api/test", 400);
+  const stale = call("MCP test", 409);
+  const records = [
+    missing, end, start, missing, end, stale, call("POST /mcp", 200), end,
+    start, stale, marker("verified", "b"),
+    start, missing, stale, end,
+    start, call("PATCH /api/test", 200), stale, end,
+    start, call("MCP test", 409, "another test"), end,
+    start, stale,
+  ];
+  expect(verifiedRejections(routes, records)).toEqual([missing, stale]);
+  const report = evidence(groups, { sqlite: records, postgres: [missing, stale] });
+  expect(report).toContain("[比較409][example.test.ts]");
+  expect(report).toContain("409が 0件、400が 0件");
+});
+
 it("maps every reviewed entry once and links only existing contract tests", () => {
   const review = JSON.parse(readFileSync("scripts/mutation-review.json", "utf8")) as {
     check: string; routes: string[];
@@ -34,12 +56,14 @@ it("maps every reviewed entry once and links only existing contract tests", () =
       expect(results, label).toContain("[成功][");
       if (check !== "照合" && check !== "条件付") continue;
       expect(results, label).toContain("[409][");
+      expect(results, label).toContain("[比較409][");
       // Mandatory MCP arguments are checked by the SDK before tracing starts.
       // Conditional upserts reach the application, which can distinguish create from update.
       if (check === "照合" && route!.startsWith("`MCP ")) continue;
       // Adding an existing member conflicts. Only role changes and removals take a revision.
       if (route === "`POST /api/v1/projects/:projectId/members`") continue;
       expect(results, label).toContain("[400][");
+      expect(results, label).toContain("[比較400][");
     }
   }
   const files = new Set([...report.matchAll(/^\[(.+)\]: \.\.\/tests\/contracts\/(.+)$/gm)].map(m => {

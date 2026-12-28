@@ -54,5 +54,7 @@ export async function guardRejectedWrite(
   targets: readonly (keyof ProodDatabase)[],
 ) {
   const before = await mutationState(db, targets);
-  return async () => expect(await mutationState(db, targets)).toEqual(before);
+  return async () => {
+    expect(await mutationState(db, targets)).toEqual(before);
+  };
 }

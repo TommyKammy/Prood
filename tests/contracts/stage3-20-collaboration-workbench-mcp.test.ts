@@ -1,4 +1,4 @@
-import { approvalTargets, fieldTargets, guardRejectedWrite, mutationState, taskTargets } from "./rejected-write.js";
+import { approvalTargets, fieldTargets, guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { expectMcpPreconditions } from "./mcp-preconditions.js";
 import { taskReorderPreconditions } from "@prood/domain";
 import { tablesWithMarker } from "../tables-with-marker.js";
@@ -367,7 +367,6 @@ async function createNote(
 }
 
 const commentTargets = [...taskTargets, "task_comments", "task_comment_reactions"] as const;
-const commentState = (h: Harness) => mutationState(h.db, commentTargets);
 
 async function deleteTask(h: Harness, jar: CookieJar, taskId: string): Promise<void> {
   const current = await api<TaskResponse>(h, jar, "GET", `/api/v1/tasks/${taskId}`);
@@ -812,17 +811,17 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     expect(outsideDelete.status).toBe(403);
 
     const deletePath = `/api/v1/tasks/${publicTask.id}/comments/${memberCommentId}`;
-    const beforeDelete = await commentState(h);
+    const verifyBeforeDelete = await guardRejectedWrite(h.db, commentTargets);
     const missingDelete = await api<ApiErrorResponse>(h, member.jar, "DELETE", deletePath);
     expect(missingDelete.status).toBe(400);
     expect(missingDelete.data.error.code).toBe("VALIDATION_ERROR");
-    expect(await commentState(h)).toEqual(beforeDelete);
+    await verifyBeforeDelete();
     const staleDelete = await api<ApiErrorResponse>(h, member.jar, "DELETE", deletePath, {
       expectedVersion: memberComment.data.comment.version + 1,
     });
     expect(staleDelete.status).toBe(409);
     expect(staleDelete.data.error.code).toBe("VERSION_CONFLICT");
-    expect(await commentState(h)).toEqual(beforeDelete);
+    await verifyBeforeDelete();
 
     const del = await api<TaskCommentResponse>(h, member.jar, "DELETE", deletePath, {
       expectedVersion: memberComment.data.comment.version,
@@ -2195,15 +2194,15 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     ).toBe(2);
 
     const target = { taskRef: task1.id, commentId: mcpComment.id };
-    const beforeDelete = await commentState(h);
+    const verifyBeforeDelete = await guardRejectedWrite(h.db, commentTargets);
     const missingDelete = await callTool("delete_task_comment", target);
     expect(missingDelete.isError).toBe(true);
     expect(missingDelete.payload.message).toContain("expectedVersion");
-    expect(await commentState(h)).toEqual(beforeDelete);
+    await verifyBeforeDelete();
     const staleDelete = await callTool("delete_task_comment", { ...target, expectedVersion: 1 });
     expect(staleDelete.isError).toBe(true);
     expect(JSON.stringify(staleDelete.payload)).toContain("VERSION_CONFLICT");
-    expect(await commentState(h)).toEqual(beforeDelete);
+    await verifyBeforeDelete();
     const deletedComment = await callTool("delete_task_comment", { ...target, expectedVersion: 2 });
     expect(deletedComment.isError).toBe(false);
     expect(
