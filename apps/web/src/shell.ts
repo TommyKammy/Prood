@@ -1,3 +1,4 @@
+import { syncBusinessClock } from "./business-clock.js";
 import type { MeResponse } from "@prood/contracts";
 import type {
   LocaleCode,
@@ -262,6 +263,7 @@ export class ProodShellElement extends BaseElement {
     const wasAuthenticated = this.authState === "authenticated";
     try {
       const res = await fetch("/api/v1/me", { credentials: "same-origin" });
+      syncBusinessClock(res);
       if (seq !== this.sessionRequestSeq) return;
       if (res.ok) {
         this.sessionProfile = (await res.json()) as MeResponse;

@@ -1,3 +1,4 @@
+import { businessToday } from "./business-clock.js";
 import { isValidEntityId, quarterRange } from "@prood/domain";
 
 export const sections = ["compare", "ledger", "resources", "settings", "workflow"] as const;
@@ -20,9 +21,9 @@ export type PortfolioSurface<T extends PortfolioPage> = {
 };
 
 export function currentQuarter(offset=0) {
-  const d = new Date();
-  d.setMonth(d.getMonth()+3*offset,1);
-  return d.getFullYear()+"-Q"+(Math.floor(d.getMonth()/3)+1);
+  const d = new Date(businessToday() + "T00:00:00Z");
+  d.setUTCMonth(d.getUTCMonth()+3*offset,1);
+  return d.getUTCFullYear()+"-Q"+(Math.floor(d.getUTCMonth()/3)+1);
 }
 
 export function planRoute(quarter=currentQuarter(),section:PlanRoute["section"]="compare"):PlanRoute {

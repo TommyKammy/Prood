@@ -1,3 +1,5 @@
+import { businessNow } from "./business-clock.js";
+import { japanDate } from "@prood/domain";
 import type {
   GithubWebhookDeliveryDto,
   ProjectCycleDto,
@@ -90,16 +92,16 @@ const webhookDraftByKey = new Map<string, WebhookFormDraft>();
 const webhookDraftEditedByKey = new Set<string>();
 
 function defaultSnoozeDateIso(): string {
-  const dt = new Date(Date.now() + 7 * 86_400_000);
-  return dt.toISOString().slice(0, 10);
+  const dt = new Date(businessNow().getTime() + 7 * 86_400_000);
+  return japanDate(dt);
 }
 
 function defaultCycleDates(): { startsOn: string; endsOn: string } {
-  const start = new Date();
+  const start = businessNow();
   const end = new Date(start.getTime() + 14 * 86_400_000);
   return {
-    startsOn: start.toISOString().slice(0, 10),
-    endsOn: end.toISOString().slice(0, 10),
+    startsOn: japanDate(start),
+    endsOn: japanDate(end),
   };
 }
 

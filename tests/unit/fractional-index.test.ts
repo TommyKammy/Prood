@@ -91,8 +91,8 @@ describe("Base62 fractional indexing (sort_order)", () => {
 });
 
 describe("Workspace IANA timezone validation", () => {
-  it("defaults to UTC and validates canonical IANA names while rejecting offsets and blanks", () => {
-    expect(DEFAULT_WORKSPACE_TIMEZONE).toBe("UTC");
+  it("defaults to JST and validates canonical IANA names while rejecting offsets and blanks", () => {
+    expect(DEFAULT_WORKSPACE_TIMEZONE).toBe("Asia/Tokyo");
     expect(isValidIanaTimezone("UTC")).toBe(true);
     expect(isValidIanaTimezone("Asia/Tokyo")).toBe(true);
     expect(isValidIanaTimezone("America/New_York")).toBe(true);

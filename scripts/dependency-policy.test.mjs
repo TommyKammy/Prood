@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { verifyArchives, deploymentImages } from "./dependency-sources.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { notices, assess } from "./dependency-policy.mjs";
+import { notices, assess, japanDay } from "./dependency-policy.mjs";
 
 const id = "GHSA-test-1234-5678";
 const alert = severity => ({
@@ -96,4 +96,14 @@ test("CLI distinguishes unavailable, empty and unregistered notices in both mode
   assert.ok(!development.stdout.includes(id));
   assert.equal(run("release").status, 1);
   assert.notEqual(run("typo").status, 0);
+});
+
+test("JST midnight changes both discovery and expiry without shifting date-only inputs", () => {
+  const created_at = "2025-12-31T15:00:00Z";
+  const active = notices([[{ ...alert("critical"), created_at }]]);
+  assert.equal(active.get(id).found, entry.found);
+  for (const [time, expected] of [["14:59:59", []], ["15:00:00", ["expired"]], ["15:30:00", ["expired"]]]) {
+    assert.deepEqual(assess(active, [entry], japanDay(new Date("2026-01-08T" + time + "Z"))), expected);
+  }
+  assert.throws(() => notices([[{ ...alert("high"), created_at: "2026-02-30T00:00:00Z" }]]));
 });

@@ -115,13 +115,13 @@ describe("formatDateInTimezone", () => {
     ).toBe("2026-11-01");
   });
 
-  it("falls back to UTC for missing or invalid zones", () => {
+  it("falls back to JST for missing or invalid zones", () => {
     const now = new Date("2026-11-30T23:30:00.000Z");
-    expect(formatDateInTimezone(now)).toBe("2026-11-30");
-    expect(formatDateInTimezone(now, null)).toBe("2026-11-30");
-    expect(formatDateInTimezone(now, "")).toBe("2026-11-30");
-    expect(formatDateInTimezone(now, "Mars/Phobos")).toBe("2026-11-30");
-    expect(formatDateInTimezone(now, "+09:00")).toBe("2026-11-30");
+    expect(formatDateInTimezone(now)).toBe("2026-12-01");
+    expect(formatDateInTimezone(now, null)).toBe("2026-12-01");
+    expect(formatDateInTimezone(now, "")).toBe("2026-12-01");
+    expect(formatDateInTimezone(now, "Mars/Phobos")).toBe("2026-12-01");
+    expect(formatDateInTimezone(now, "+09:00")).toBe("2026-12-01");
   });
 
   it("keeps leap-day dates for zones east of UTC", () => {
@@ -322,7 +322,7 @@ describe("resolveTaskFilter", () => {
     });
   });
 
-  it("falls back to UTC for invalid workspace zones", () => {
+  it("falls back to JST for invalid workspace zones", () => {
     const result = resolveTaskFilter({}, {
       now,
       timezone: "Mars/Phobos",
@@ -330,8 +330,8 @@ describe("resolveTaskFilter", () => {
     });
     expect(result.ok).toBe(true);
     if (result.ok) {
-      expect(result.filter.asOfDate).toBe("2026-11-30");
-      expect(result.filter.timezone).toBe("UTC");
+      expect(result.filter.asOfDate).toBe("2026-12-01");
+      expect(result.filter.timezone).toBe("Asia/Tokyo");
     }
   });
 

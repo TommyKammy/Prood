@@ -3,6 +3,10 @@ import { pathToFileURL } from "node:url";
 
 // gh api --paginate --slurp returns one array per page. Keep only the highest
 // severity for a GHSA affecting multiple manifests. Never log private details.
+export function japanDay(instant) {
+  return new Date(instant.getTime() + 9 * 3600000).toISOString().slice(0, 10);
+}
+
 export function notices(pages) {
   if (!Array.isArray(pages) || !pages.length || !pages.every(Array.isArray)) {
     throw new Error("Missing pages");
@@ -10,7 +14,10 @@ export function notices(pages) {
   const result = new Map();
   for (const alert of pages.flat()) {
     const id = alert?.security_advisory?.ghsa_id;
-    const found = alert?.created_at?.slice(0, 10);
+    const timestamp = alert?.created_at;
+    if (typeof timestamp !== "string" || !/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(timestamp) ||
+        !Number.isFinite(day(timestamp.slice(0, 10)))) throw new Error("Invalid creation time");
+    const found = japanDay(new Date(timestamp));
     const severity = alert?.security_vulnerability?.severity;
     if (alert?.state !== "open" || !validId(id) || !Number.isFinite(day(found)) ||
         !["low", "medium", "high", "critical"].includes(severity)) throw new Error("Invalid notice");
@@ -84,7 +91,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (active) {
     console.log((active.size && !enforce ? "::warning::" : "") + "Critical/High notices: " + active.size);
     try {
-      const issues = assess(active, read(process.argv[3]), new Date().toISOString().slice(0, 10));
+      const issues = assess(active, read(process.argv[3]), japanDay(new Date()));
       for (const kind of new Set(issues)) report("Response policy: " + kind);
     } catch {
       report("Response ledger unavailable or invalid.");

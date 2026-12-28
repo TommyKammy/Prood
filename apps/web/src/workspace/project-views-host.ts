@@ -1,3 +1,4 @@
+import { DEFAULT_WORKSPACE_TIMEZONE } from "@prood/domain";
 import type {
   ProjectDto,
   ProjectViewLayoutDto,
@@ -822,7 +823,7 @@ export class ProjectViewsHost {
           loadError: d.data.taskLoadError,
           createError: d.lifecycle.taskCreateError,
           asOfDate: taskFilters.asOfDate,
-          workspaceTimezone: d.data.workspaceSettings?.timezone ?? "UTC",
+          workspaceTimezone: d.data.workspaceSettings?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE,
           selectedTaskId: activeTaskId,
           sections: d.data.sections,
           unsectioned: d.data.unsectioned,
@@ -885,7 +886,7 @@ export class ProjectViewsHost {
           sections: d.data.sections,
           unsectioned: d.data.unsectioned,
           sectionsLoadError: d.data.sectionsLoadError,
-          workspaceTimezone: d.data.workspaceSettings?.timezone ?? "UTC",
+          workspaceTimezone: d.data.workspaceSettings?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE,
           canWrite: canWriteProject(activeProject),
           i18n: d.host.i18n,
           filters: taskFilters,

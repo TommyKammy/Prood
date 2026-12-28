@@ -1,3 +1,5 @@
+import { DEFAULT_WORKSPACE_TIMEZONE } from "@prood/domain";
+import { japanDate } from "@prood/domain";
 import {
   CONTRACT_VERSION,
   type AnswerApprovalRequestBody,
@@ -417,9 +419,9 @@ function formatDateInTimeZone(date: Date, timeZone: string): string {
       return `${y}-${m}-${d}`;
     }
   } catch {
-    // Fallback to UTC below.
+    // Unknown zone: use the standard business day.
   }
-  return date.toISOString().slice(0, 10);
+  return japanDate(date);
 }
 
 function computeDelayDays(
@@ -1867,7 +1869,7 @@ function buildWorkflowApprovalUseCases(
         const wsSettings = await repos.workspaceSettings.findByWorkspaceId(
           input.workspaceId,
         );
-        const timeZone = wsSettings?.timezone ?? "UTC";
+        const timeZone = wsSettings?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE;
         const delayDays = computeDelayDays(
           task.dueOn,
           input.requestedDueOn,
@@ -5748,7 +5750,7 @@ function buildWorkflowApprovalUseCases(
 
             const wsSettings =
               await repos.workspaceSettings.findByWorkspaceId(workspaceId);
-            const timeZone = wsSettings?.timezone ?? "UTC";
+            const timeZone = wsSettings?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE;
             const delayDays = computeDelayDays(
               task.dueOn,
               input.requestedDueOn,
@@ -6920,7 +6922,7 @@ function buildWorkflowApprovalUseCases(
         const nowMs = nowDate.getTime();
         const wsSettings =
           await repos.workspaceSettings.findByWorkspaceId(workspaceId);
-        const timeZone = wsSettings?.timezone ?? "UTC";
+        const timeZone = wsSettings?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE;
 
         const entries: Array<{
           approval: TaskApprovalRecord;
@@ -7239,7 +7241,7 @@ function buildWorkflowApprovalUseCases(
 
         const wsSettings =
           await repos.workspaceSettings.findByWorkspaceId(workspaceId);
-        const timeZone = wsSettings?.timezone ?? "UTC";
+        const timeZone = wsSettings?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE;
         const requesterUser = await repos.users.findById(
           operation.requesterUserId,
         );

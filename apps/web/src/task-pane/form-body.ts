@@ -1,3 +1,4 @@
+import { businessToday } from "../business-clock.js";
 import type { TaskDto } from "@prood/contracts";
 import { el, fieldGroup } from "../dom.js";
 import { renderExtraGroups, type ExtraGroups } from "./extra-groups.js";
@@ -43,7 +44,7 @@ function renderDueField({ fields, properties, readOnly, fieldsLocked, isEffectiv
   });
   dueField.querySelector("label")?.append(overdue);
   const syncDue = () => {
-    const today = opts.today?.() ?? new Date().toISOString().slice(0, 10);
+    const today = opts.today?.() ?? businessToday();
     const isOverdue = Boolean(due.value && due.value < today && !isEffectivelyComplete());
     dueField.dataset.overdue = String(isOverdue);
     overdue.hidden = !isOverdue;

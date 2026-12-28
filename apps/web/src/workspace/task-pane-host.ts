@@ -1,3 +1,4 @@
+import { DEFAULT_WORKSPACE_TIMEZONE } from "@prood/domain";
 import type {
   ProjectDto,
   ProjectSectionDto,
@@ -143,7 +144,7 @@ export class TaskPaneHost {
       } : undefined,
       onOpenRelated: id => void this.openTaskPane(id, this.trail.at(-1)?.taskId === id ? "back" : "related"),
       today: () =>
-        resolveWorkspaceTodayIso(d.getWorkspaceSettings()?.timezone ?? "UTC"),
+        resolveWorkspaceTodayIso(d.getWorkspaceSettings()?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE),
       feedback: d.completionFeedback,
       initiallyExpanded,
       getAdjacentTask: d.getActiveView() === "list" || d.getActiveView() === "board"
