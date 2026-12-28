@@ -244,6 +244,8 @@ Package manager: `pnpm@10.34.9` with committed `pnpm-lock.yaml`, Node.js `>=22.0
 
 ## 4. Fit & Gap (`01_Standard.md` 全規範照合)
 
+L0の再評価は [Phase 33-H3 受入確認](phase33-h3-l0.md) を参照。
+
 | Standard ID | Current Evidence | Verdict | Acceptance ID / Issue / Stage |
 | --- | --- | --- | --- |
 | `ARC-01` | Module boundaries & ownership documented in [`architecture-decisions.md`](./architecture-decisions.md) & this profile; vendored kits accessed via public exports | **Already Satisfied** | `AC-01`, `S0` |
