@@ -1,3 +1,4 @@
+import { expectMcpPreconditions } from "./mcp-preconditions.js";
 import { taskReorderPreconditions } from "@prood/domain";
 import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
@@ -549,7 +550,10 @@ async function createMcpHarness(h: Harness) {
     try {
       payload = JSON.parse(text) as Record<string, unknown>;
     } catch {
-      throw new Error(`MCP tool ${name} returned non-JSON: ${text}`);
+      if (!rpc.result?.isError || !text.startsWith("MCP error -32602:")) {
+        throw new Error(`MCP tool ${name} returned non-JSON: ${text}`);
+      }
+      payload = { message: text };
     }
     return { isError: Boolean(rpc.result?.isError), payload };
   }
@@ -1619,6 +1623,12 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
     expect(mcpCreate.isError).toBe(false);
     const mcpSec = (mcpCreate.payload.section as { id: SectionId; version: number }).id;
 
+    let probeId = 100;
+    const asOwner = (name: string) => (args: Record<string, unknown>) =>
+      mcp.callTool("tok-owner", sessionId, name, { projectId: privPrj, ...args }, probeId++);
+    await expectMcpPreconditions(asOwner("update_project_section"), { sectionId: mcpSec, name: "Rejected" }, 2);
+    await expectMcpPreconditions(asOwner("delete_project_section"),
+      { sectionId: baseSec.id, fallbackSectionId: mcpSec }, baseSec.version + 1);
     const mcpUpdate = await mcp.callTool(
       "tok-owner",
       sessionId,
@@ -1639,6 +1649,9 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
       "project.section.updated",
     );
 
+    await expectMcpPreconditions(asOwner("reorder_project_section"), {
+      sectionId: mcpSec, beforeSectionId: null, afterSectionId: baseSec.id, expectedAfterVersion: baseSec.version,
+    }, 1);
     const mcpReorder = await mcp.callTool(
       "tok-owner",
       sessionId,

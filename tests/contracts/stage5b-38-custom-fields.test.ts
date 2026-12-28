@@ -598,6 +598,12 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
     const pointsField = created2.data.field;
 
     // Reorder [points, severity]
+    const orderPath = `/api/v1/projects/${projectId}/custom-fields/reorder`;
+    const reorder = (expectedOrder?: string[]) => reqJson(h.app, adminJar, orderPath, {
+      method: "PUT", body: { fieldIds: [pointsField.id, sevField.id], expectedOrder },
+    });
+    expect((await reorder()).status).toBe(400);
+    expect((await reorder([pointsField.id, sevField.id])).status).toBe(409);
     const reordered = await reqJson<CustomFieldDefinitionListResponse>(
       h.app,
       adminJar,
@@ -618,6 +624,8 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
       { method: "PATCH", body: { expectedVersion: 1, name: "Priority" } },
     );
     expect(stale.status).toBe(409);
+
+    expect(stale.data).toMatchObject({ error: { code: "VERSION_CONFLICT", currentVersion: 2 } });
 
     // Assign Low option on task, then remove Low option -> cleans task value
     const taskRes = await reqJson<TaskResponse>(
@@ -1177,7 +1185,7 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
     const sid = mcpInit.headers.get("mcp-session-id")!;
     expect(sid).toBeTruthy();
 
-    const callMcp = async (id: number, name: string, args: Record<string, unknown>) => {
+    const rawTool = async (id: number, name: string, args: Record<string, unknown>) => {
       const r = await h.app.request("/mcp", {
         method: "POST",
         headers: {
@@ -1195,7 +1203,11 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
       });
       const json = await parseMcpJsonOrSse(r);
       const res = json.result as { content?: Array<{ text?: string }>; isError?: boolean };
-      expect(res?.isError, JSON.stringify(json)).not.toBe(true);
+      return res;
+    };
+    const callMcp = async (id: number, name: string, args: Record<string, unknown>) => {
+      const res = await rawTool(id, name, args);
+      expect(res?.isError, JSON.stringify(res)).not.toBe(true);
       return JSON.parse(res.content![0]!.text!) as Record<string, unknown>;
     };
 
@@ -1209,6 +1221,23 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
     })) as { fields: Array<{ id: string }> };
     expect(mcpListed.fields.some((f) => f.id === mcpCreated.field.id)).toBe(true);
 
+    const taskVersion = (await reqJson<TaskResponse>(h.app, admin.jar, `/api/v1/tasks/${t1.id}`)).data.task.version;
+    let probe = 100;
+    for (const [tool, args, key, version] of [
+      ["update_custom_field", { projectId: projectB, fieldId: mcpCreated.field.id, name: "Rejected" },
+        "expectedVersion", mcpCreated.field.version],
+      ["set_task_custom_fields", { taskRef: t1.id, values: { [mcpCreated.field.id]: 77 } },
+        "expectedTaskVersion", taskVersion],
+    ] as const) {
+      const missing = await rawTool(probe++, tool, args);
+      expect(missing.isError).toBe(true);
+      expect(missing.content?.[0]?.text).toContain(key);
+      const conflict = await rawTool(probe++, tool, { ...args, [key]: version + 1 });
+      expect(conflict.isError).toBe(true);
+      expect(JSON.parse(conflict.content![0]!.text!).error).toMatchObject({
+        status: 409, code: "VERSION_CONFLICT", currentVersion: version,
+      });
+    }
     const mcpUpdated = (await callMcp(4, "update_custom_field", {
       projectId: projectB,
       fieldId: mcpCreated.field.id,
@@ -1219,7 +1248,7 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
 
     const mcpSet = (await callMcp(5, "set_task_custom_fields", {
       taskRef: t1.id,
-      expectedTaskVersion: (await reqJson<TaskResponse>(h.app, admin.jar, `/api/v1/tasks/${t1.id}`)).data.task.version,
+      expectedTaskVersion: taskVersion,
       values: { [mcpCreated.field.id]: 99 },
     })) as { customFields: Record<string, unknown> };
     expect(mcpSet.customFields[mcpCreated.field.id]).toBe(99);

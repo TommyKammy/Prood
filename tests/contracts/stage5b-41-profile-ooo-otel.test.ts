@@ -474,6 +474,8 @@ describe(`Stage 5B PR 41 Profile / OOO & OpenTelemetry (${driver})`, () => {
     }
 
     // 1. Profile edit + MeResponse reflection
+    expect((await httpJson(harness.app, alice.jar, "PATCH", `/api/v1/me/profile?workspaceId=${wsId}`,
+      { displayName: "Rejected", expectedUpdatedAt: "2000-01-01T00:00:00.000Z" })).status).toBe(409);
     const patchProfile = await httpJson<UserProfileResponse>(
       harness.app,
       alice.jar,
@@ -565,6 +567,8 @@ describe(`Stage 5B PR 41 Profile / OOO & OpenTelemetry (${driver})`, () => {
     // 3. Alice enables Out-of-Office with H2-P1 approval delegation to Bob
     const oooStart = new Date(harness.clock.now().getTime() - 60_000).toISOString();
     const oooEnd = new Date(harness.clock.now().getTime() + 3600_000).toISOString();
+    expect((await httpJson(harness.app, alice.jar, "PUT", "/api/v1/me/out-of-office",
+      { enabled: false })).status).toBe(400);
     const staleProfile = await httpJson(harness.app, alice.jar, "PUT", "/api/v1/me/out-of-office", {
       enabled: false, expectedUpdatedAt: "2000-01-01T00:00:00.000Z",
     });

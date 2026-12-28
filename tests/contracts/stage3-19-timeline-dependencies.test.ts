@@ -911,6 +911,17 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     expect((upd.payload.task as { startOn: string }).startOn).toBe("2026-12-02");
 
     // create_task_dependency + list_task_dependencies + delete_task_dependency
+    const dependency = { taskRef: t1Id, targetTaskId: t2Id, type: "blocks", idempotencyKey: "dep-version-check" };
+    const beforeCreate = await dependencyState(h);
+    const absent = await callTool(50, "create_task_dependency", dependency);
+    expect(absent.isError).toBe(true);
+    expect(absent.payload.message).toContain("expectedVersion");
+    const outdated = await callTool(51, "create_task_dependency", {
+      ...dependency, expectedVersion: (t1.payload.task as { version: number }).version,
+    });
+    expect(outdated.isError).toBe(true);
+    expect(outdated.payload.error).toMatchObject({ status: 409, code: "VERSION_CONFLICT" });
+    expect(await dependencyState(h)).toEqual(beforeCreate);
     const createdDep = await callTool(5, "create_task_dependency", {
       taskRef: t1Id,
       expectedVersion: (upd.payload.task as { version: number }).version, targetTaskId: t2Id,

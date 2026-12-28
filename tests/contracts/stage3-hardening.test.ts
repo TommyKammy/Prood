@@ -866,6 +866,16 @@ describe(`Stage 3 Independent Review Hardening (${targetDb})`, () => {
     );
     expect(fetched.note.title).toBe("MCP Note v1");
 
+    const rejectNoteVersion = async (name: string, fields: Record<string, unknown>, version: number) => {
+      const args = { noteId: created.note.id, ...fields };
+      const missing = await client.callTool({ name, arguments: args });
+      expect(missing.isError, name).toBe(true);
+      expect(readToolText(missing)).toContain("expectedVersion");
+      const stale = await client.callTool({ name, arguments: { ...args, expectedVersion: version } });
+      expect(stale.isError, name).toBe(true);
+      expect(JSON.parse(readToolText(stale)).error).toMatchObject({ status: 409, code: "VERSION_CONFLICT" });
+    };
+    await rejectNoteVersion("update_note", { title: "Rejected" }, fetched.note.version + 1);
     const updated = parseToolSuccess<NoteResponse>(
       await client.callTool({
         name: "update_note",
@@ -898,6 +908,7 @@ describe(`Stage 3 Independent Review Hardening (${targetDb})`, () => {
     const rev1 = revs.revisions.find((r) => r.version === 1);
     expect(rev1).toBeTruthy();
 
+    await rejectNoteVersion("restore_note_revision", { revisionId: rev1!.id }, fetched.note.version);
     const restored = parseToolSuccess<NoteResponse>(
       await client.callTool({
         name: "restore_note_revision",
@@ -923,6 +934,7 @@ describe(`Stage 3 Independent Review Hardening (${targetDb})`, () => {
       `/api/v1/attachments/${uploadRes.data.attachment.id}`,
     );
 
+    await rejectNoteVersion("delete_note", {}, updated.note.version);
     const deleted = parseToolSuccess<DeleteNoteResponse>(
       await client.callTool({
         name: "delete_note",

@@ -549,6 +549,15 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect(memberRollup.data.projects.map((p) => p.projectId)).toEqual([wsPrj1.id]);
 
     // Member updates portfolio projects -> adds Public B (replacing Public A), MUST preserve Admin's hidden privatePrj!
+    const portfolioPath = `/api/v1/workspaces/${wsId}/portfolios/${ptf.id}`;
+    for (const [expectedVersion, status] of [[undefined, 400], [ptf.version - 1, 409]] as const) {
+      expect((await reqJson(h.app, member.jar, portfolioPath + "/projects", {
+        method: "PUT", body: { expectedVersion, projectIds: [wsPrj2.id] },
+      })).status).toBe(status);
+    }
+    expect((await reqJson(h.app, admin.jar, portfolioPath, {
+      method: "PATCH", body: { name: "Missing version" },
+    })).status).toBe(400);
     const memberSetProjects = await reqJson<PortfolioResponse>(
       h.app,
       member.jar,
@@ -1287,6 +1296,9 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect(memberSelfEdit.data.capacity.isCustom).toBe(true);
 
     // Stale expectedVersion -> 409
+    expect((await reqJson(h.app, admin.jar, `/api/v1/workspaces/${wsId}/capacities/${member.userId}`, {
+      method: "PUT", body: { weeklyCapacityTasks: 5, weeklyCapacityHours: 25, defaultTaskHours: 4 },
+    })).status).toBe(400);
     const staleCap = await reqJson<{ error: { code: string } }>(
       h.app,
       admin.jar,
@@ -1359,6 +1371,19 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       unwrapMcpTextJson<PortfolioListResponse>(mcpListed.body).portfolios,
     ).toHaveLength(1);
 
+    const rejectedWrite = async (name: string, args: Record<string, unknown>) => {
+      const response = await callMcp(h.app, mcpSess.subject, mcpSess.sessionId, "tools/call",
+        { name, arguments: { workspaceId: wsId, ...args } });
+      const result = response.body.result as { isError: boolean; content: { text: string }[] };
+      expect(result.isError, name).toBe(true);
+      return result.content[0]!.text;
+    };
+    const projects = { portfolioId: mcpPtf.id, projectIds: [prj.id] };
+    expect(await rejectedWrite("set_portfolio_projects", projects)).toContain("expectedVersion");
+    const outdatedProjects = await rejectedWrite("set_portfolio_projects", {
+      ...projects, expectedVersion: mcpPtf.version - 1,
+    });
+    expect(JSON.parse(outdatedProjects).error).toMatchObject({ status: 409, code: "VERSION_CONFLICT" });
     const mcpSetProjects = await callMcp(
       h.app,
       mcpSess.subject,
@@ -1415,6 +1440,10 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
         .overloadedMemberCount,
     ).toBe(1);
 
+    const capArgs = { userId: member.userId, weeklyCapacityTasks: 5, weeklyCapacityHours: 25, defaultTaskHours: 4 };
+    expect(JSON.parse(await rejectedWrite("upsert_user_capacity", capArgs)).error.status).toBe(400);
+    const outdatedCap = await rejectedWrite("upsert_user_capacity", { ...capArgs, expectedVersion: 2 });
+    expect(JSON.parse(outdatedCap).error).toMatchObject({ status: 409, code: "VERSION_CONFLICT" });
     const mcpUpsertCap = await callMcp(
       h.app,
       mcpSess.subject,
@@ -1705,6 +1734,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect((await put(next.jar,recovery,withdraw)).status).toBe(404);
     expect((await reqJson(h.app,admin.jar,recovery)).data).toEqual({
       contractVersion:expect.anything(),pending:[{quarter:"2024-Q1",version:4}]});
+    expect((await put(admin.jar, recovery, { action: withdraw.action, quarter: withdraw.quarter })).status).toBe(400);
     expect((await put(admin.jar,recovery,{...withdraw,version:3})).status).toBe(409);
     expect((await put(admin.jar,recovery,withdraw)).status).toBe(200);
     expect((await put(admin.jar,recovery,withdraw)).status).toBe(409);

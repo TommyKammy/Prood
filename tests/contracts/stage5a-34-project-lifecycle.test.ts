@@ -498,6 +498,9 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     );
     expect(taskWhileArchived.status).toBe(404);
 
+    const restorePath = `/api/v1/projects/${prj.id}/restore`;
+    expect((await api(h, admin.jar, "POST", restorePath, {})).status).toBe(400);
+    expect((await api(h, admin.jar, "POST", restorePath, { expectedVersion: 2 })).status).toBe(409);
     // Restore from archive -> active again
     const restored = await api<ProjectResponse>(
       h,
@@ -557,6 +560,14 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(tasksAfterRestore.data.tasks.map((t) => t.id)).toContain(taskRes.data.task.id);
 
     // MCP update_project tool works for allowed metadata fields and rejects visibility
+    const edit = { projectId: prj.id, color: "violet" };
+    const omitted = await callMcpTool(h, admin.userId, "admin@example.com", "update_project", edit, 20);
+    expect(omitted.isError).toBe(true);
+    expect(JSON.stringify(omitted.payload)).toContain("expectedVersion");
+    const old = await callMcpTool(h, admin.userId, "admin@example.com", "update_project",
+      { ...edit, expectedVersion: restoredDeleted.data.project.version - 1 }, 21);
+    expect(old.isError).toBe(true);
+    expect(old.payload.error).toMatchObject({ status: 409, code: "VERSION_CONFLICT" });
     const mcpOk = await callMcpTool(
       h,
       admin.userId,
@@ -583,6 +594,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       "update_project",
       {
         projectId: prj.id,
+        expectedVersion: (mcpOk.payload.project as { version: number }).version,
         visibility: "workspace",
       },
       3,

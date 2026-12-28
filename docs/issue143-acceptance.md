@@ -151,6 +151,36 @@ HTTPクライアントはDELETE本文を送信し、MCPクライアントはツ�
 
 既存の権限拒否試験を維持し、HTTPでのリード変更・共有フィールド削除・返信編集と削除・サイクル編集・Webhook削除では前提の省略と不一致も検証する。MCPのサイクル完了とトリアージ決定は版不一致で409と VERSION_CONFLICT を確認する。類似タスク検索では非公開タスクと除外指定したタスクが結果に含まれず、tasks の全行と成功した outbox イベントIDが変化しないことを確認する。
 
+## 第6段階 ③　版不足・版不一致・正常更新
+
+対象65入口の試験を補完し、SQLite・PostgreSQL 18 ともに照合・条件付119入口すべてで成功と409を観測した。成功・400・409の3結果を観測した入口は54件から94件に増えた。残る25件はSDKが実行前に拒否する24件と新規追加専用の1件。
+
+正常更新は対象が存在し、操作権限を持つ利用者で確認する。版の不一致には、更新前に取得した版のほか、初期版しかない対象に対する形式上有効な別の版も使う。後者は並行編集を再現する試験とは区別する。
+
+| 対象 | 件数 | 版不足と競合の判定 |
+| --- | ---: | --- |
+| HTTP の更新・復元・削除等 | 38 | JSON またはクエリの前提不足は400、値の不一致は409。ステータスはフィールドIDと版、並べ替えは表示時の順序、設定は更新日時など、[台帳](mutation-inventory.md)の条件を使う。 |
+| [プロジェクトへのメンバー追加](../tests/contracts/stage2-12b-admin-members.test.ts) | 1 | POST は未所属が前提。版を受け取らない。初回201、再追加409と所属版の不変を検証。役割変更と除外は所属版を検査する。 |
+| MCP の必須引数 | 24 | SDK の入力エラーと不足したキーを確認する。実行前の拒否はアプリ内の400に計上しない。版・順序の不一致はアプリの409で確認する。 |
+| [繰り返し設定](../tests/contracts/stage5a-36-recurrence-csv.test.ts)・[個人キャパシティ](../tests/contracts/stage5b-39-portfolios-capacity.test.ts)の MCP 作成兼更新 | 2 | 新規と既存の判断には保存状態が必要。既存への更新で前提が不足するとアプリが400、値の不一致は409を返す。 |
+
+### MCP の入力エラーを確認する試験
+
+[入口別の実行記録](mutation-evidence.md)は結果ごとに代表ファイルを1件表示する。実行前の拒否は次の契約テストで確認する。
+
+| 対象 | テスト |
+| --- | --- |
+| タスク更新、完了、移動、承認決定、コメント更新・削除 | [タスク更新](../tests/contracts/stage2-v11-contracts.test.ts)、[共同作業](../tests/contracts/stage3-20-collaboration-workbench-mcp.test.ts) |
+| 依存関係作成・削除、繰り返し削除 | [依存関係](../tests/contracts/stage3-19-timeline-dependencies.test.ts)、[繰り返し](../tests/contracts/stage5a-36-recurrence-csv.test.ts) |
+| ノート更新・削除・履歴復元 | [ノート](../tests/contracts/stage3-hardening.test.ts) |
+| プロジェクト更新、セクションとビューの更新・削除・並べ替え | [プロジェクト](../tests/contracts/stage5a-34-project-lifecycle.test.ts)、[セクション](../tests/contracts/stage45-28-project-sections.test.ts)、[ビュー](../tests/contracts/stage3-21-preferences-view-tabs.test.ts) |
+| フィールド定義更新・タスクのフィールド値設定、ポートフォリオ構成変更 | [カスタムフィールド](../tests/contracts/stage5b-38-custom-fields.test.ts)、[ポートフォリオ](../tests/contracts/stage5b-39-portfolios-capacity.test.ts) |
+| サイクル完了、トリアージ決定 | [開発フロー](../tests/contracts/stage5b-40-dev-flow.test.ts) |
+
+### クライアントへの影響
+
+プロジェクトとワークスペースのカスタムフィールド定義の更新で版が一致しない場合、409のエラーコードを `CONFLICT` から `VERSION_CONFLICT` に変更した。現在の版は引き続き `currentVersion` で返す。名前重複は従来どおり `CONFLICT`。外部クライアントは版競合時に最新の内容を再表示して確認を求める。
+
 ## 完全受入までに残る確認
 
-次は版照合・条件付の入口について、成功・入力エラー・競合が意図した前提条件に対応するかを個別に確認する。対象データ、成功監査とイベント、同時操作、承認後に変更された項目の再照合を含める。210入口の外にあるワーカー・保守コマンドの扱いも別途確認する。[更新・承認の呼出契約](mutation-contracts.md)と[H4](phase33-h4-acceptance.md)を参照。
+次は拒否時の不変条件を入口単位で検証する。対象データ、成功監査とイベント、同時操作、承認後に変更された項目の再照合を含める。210入口の外にあるワーカー・保守コマンドの扱いも別途確認する。[更新・承認の呼出契約](mutation-contracts.md)と[H4](phase33-h4-acceptance.md)を参照。

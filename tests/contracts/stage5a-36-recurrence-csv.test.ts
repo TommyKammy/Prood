@@ -876,6 +876,11 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
     expect((await edit({ expectedVersion: replacement.expectedVersion })).status).toBe(400);
     expect((await edit({ expectedRecurrenceId: replacement.expectedRecurrenceId })).status).toBe(400);
     expect((await edit(original)).status).toBe(409);
+    const missingEdit = await mcpRule({
+      frequency: "weekly", expectedRecurrenceId: replacement.expectedRecurrenceId,
+    }, "upsert_task_recurrence");
+    expect(missingEdit.isError).toBe(true);
+    expect(JSON.parse(missingEdit.content[0]!.text).error.status).toBe(400);
     const staleEdit = await mcpRule({ ...original, frequency: "weekly" }, "upsert_task_recurrence");
     expect(staleEdit.isError).toBe(true);
     expect(staleEdit.content[0]?.text).toContain("VERSION_CONFLICT");

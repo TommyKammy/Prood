@@ -286,6 +286,9 @@ describe("Phase 30 PR-A: Project Files tab, restore API, and inline PDF preview 
       json: { title: "Shared Task" },
     });
     const taskB = ((await taskBRes.json()) as { task: { id: TaskPublicId; version: number } }).task;
+    expect((await req(app, `/api/v1/tasks/${taskB.id}/placements`, {
+      method: "POST", jar: adminJar, json: { action: "add", projectId: prjA.id, sectionId: null },
+    })).status).toBe(400);
     const placeRes = await req(app, `/api/v1/tasks/${taskB.id}/placements`, {
       method: "POST",
       jar: adminJar,
@@ -360,6 +363,9 @@ describe("Phase 30 PR-A: Project Files tab, restore API, and inline PDF preview 
     expect(txtInlineAttempt.headers.get("content-security-policy")).toBe("sandbox; default-src 'none'; frame-ancestors 'none'");
 
     // 7. Soft-delete PDF -> hidden from active, visible in deleted -> viewer 403 on restore -> 409 conflict -> idempotent restore
+    expect((await req(app, `/api/v1/attachments/${pdfAtt.id}`, {
+      method: "DELETE", jar: adminJar, json: {},
+    })).status).toBe(400);
     const delRes = await req(app, `/api/v1/attachments/${pdfAtt.id}`, {
       method: "DELETE",
       jar: adminJar,
@@ -375,6 +381,9 @@ describe("Phase 30 PR-A: Project Files tab, restore API, and inline PDF preview 
     expect((await req(app, `/api/v1/attachments/${pdfAtt.id}/restore`, { method: "POST", jar: adminJar, json: { expectedVersion: 99 } })).status).toBe(409);
 
     const idemKey = "restore-pdf-key-1";
+    expect((await req(app, `/api/v1/attachments/${pdfAtt.id}/restore`, {
+      method: "POST", jar: adminJar, json: {},
+    })).status).toBe(400);
     const restoreRes = await req(app, `/api/v1/attachments/${pdfAtt.id}/restore`, {
       method: "POST",
       jar: adminJar,

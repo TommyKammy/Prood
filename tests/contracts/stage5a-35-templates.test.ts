@@ -361,6 +361,8 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
       ).status,
     ).toBe(404);
 
+    expect((await api(h, member.jar, "PATCH", `/api/v1/task-templates/${tpl.id}`,
+      { name: "Missing version" })).status).toBe(400);
     // Optimistic version conflict & update
     const badPatch = await api<ApiErrorResponse>(
       h,
@@ -710,6 +712,10 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
     );
     expect(listRes.data.templates.some((x) => x.id === pt.id)).toBe(true);
 
+    const templatePath = `/api/v1/project-templates/${pt.id}`;
+    expect((await api(h, admin.jar, "DELETE", templatePath, {})).status).toBe(400);
+    expect((await api(h, admin.jar, "PATCH", templatePath, { name: "Missing" })).status).toBe(400);
+    expect((await api(h, admin.jar, "PATCH", templatePath, { name: "Stale", expectedVersion: 99 })).status).toBe(409);
     // Delete project template rejects stale version in JSON body and succeeds on matching version
     const staleDelPt = await api<ApiErrorResponse>(
       h,

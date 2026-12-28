@@ -28,9 +28,19 @@ it("maps every reviewed entry once and links only existing contract tests", () =
   expect(rows.sort()).toEqual(review.flatMap(g => g.routes.map(route => [route, g.check])).sort());
   // This checks the recorded snapshot. Regenerate it to confirm live HTTP/MCP behavior.
   for (const line of report.split("\n").filter(line => line.startsWith("| `"))) {
-    const [, route, , sqlite, postgres] = line.split("|");
-    expect(sqlite, "SQLite " + route).toContain("[成功][");
-    expect(postgres, "PostgreSQL " + route).toContain("[成功][");
+    const [, route, check, sqlite, postgres] = line.split("|").map(part => part.trim());
+    for (const [db, results] of [["SQLite", sqlite], ["PostgreSQL", postgres]] as const) {
+      const label = db + " " + route;
+      expect(results, label).toContain("[成功][");
+      if (check !== "照合" && check !== "条件付") continue;
+      expect(results, label).toContain("[409][");
+      // Mandatory MCP arguments are checked by the SDK before tracing starts.
+      // Conditional upserts reach the application, which can distinguish create from update.
+      if (check === "照合" && route!.startsWith("`MCP ")) continue;
+      // Adding an existing member conflicts. Only role changes and removals take a revision.
+      if (route === "`POST /api/v1/projects/:projectId/members`") continue;
+      expect(results, label).toContain("[400][");
+    }
   }
   const files = new Set([...report.matchAll(/^\[(.+)\]: \.\.\/tests\/contracts\/(.+)$/gm)].map(m => {
     expect(m[1]).toBe(m[2]);

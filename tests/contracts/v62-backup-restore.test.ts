@@ -690,6 +690,9 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
       expect(personalTabsRes.status).toBe(200);
 
       // v60: project_overviews
+      expect((await httpJson(app, admin.jar, "PUT", `/api/v1/projects/${projectA.id}/overview`, {
+        startDate: null, dueDate: null, goals: [], successCriteria: [], resources: [],
+      })).status).toBe(400);
       const overviewRes = await httpJson<ProjectOverviewResponse>(
         app,
         admin.jar,

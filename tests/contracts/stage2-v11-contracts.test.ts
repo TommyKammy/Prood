@@ -982,6 +982,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
       name: "update_task", arguments: { taskId: created.id, statusId: inProgressId },
     });
     expect(missingVersion.isError).toBe(true);
+    expect(JSON.stringify(missingVersion.content)).toContain("expectedVersion");
     const mcpLastWrite = parseToolSuccess<TaskResponse>(
       await mcp.callTool({
         name: "update_task",

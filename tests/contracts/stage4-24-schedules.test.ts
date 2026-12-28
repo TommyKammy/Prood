@@ -850,6 +850,12 @@ describe(`Stage 4 PR 24 scheduled jobs & schedule trigger engine (${targetDb})`,
     expect(createRes.status).toBe(201);
     const createdJob = ((await createRes.json()) as ScheduledJobResponse).job;
 
+    const missingPatch = await app.request(`/api/v1/projects/${fx.projectId}/schedules/${createdJob.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", origin: "http://localhost:3000", cookie: httpAdmin.cookie },
+      body: JSON.stringify({ enabled: false }),
+    });
+    expect(missingPatch.status).toBe(400);
     const stalePatch = await app.request(
       `/api/v1/projects/${fx.projectId}/schedules/${createdJob.id}`,
       {
