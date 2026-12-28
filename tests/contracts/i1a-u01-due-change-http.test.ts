@@ -123,6 +123,13 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
     expect(responses.map(r => r.status).sort()).toEqual([200, 201]);
     const state = await workflowState(app);
     expect(state.operations).toHaveLength(1);
+    const ids = await Promise.all(responses.map(async response =>
+      (await response.json() as { request: { operationId: string } }).request.operationId));
+    expect(ids).toEqual([state.operations[0]!.id, state.operations[0]!.id]);
+    expect(state.deliveries).toEqual([{
+      event_type: "operation.requested",
+      event_id: state.successfulEvents.find(e => e.event_type === "dueChange.requested")!.event_id,
+    }]);
     expect(state.successfulEvents.filter(e => e.event_type === "dueChange.requested")).toHaveLength(1);
     expect((await submit("first-operation")).status).toBe(200);
     expect(await workflowState(app)).toEqual(state);
@@ -199,6 +206,14 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
       body: { requestedDueOn: "2027-02-15" },
     });
     expect(foreignCreate.status).toBe(404);
+
+    const denied = await app.db.kysely.selectFrom("outbox_events")
+      .select(["action", "actor_user_id", "target_id", "reason_code"])
+      .where("actor_user_id", "=", app.scene.foreign.user)
+      .where("outcome", "=", "denied").orderBy("action").execute();
+    expect(denied).toEqual(["dueChange.read", "dueChange.request"].map(action => ({
+      action, actor_user_id: app.scene.foreign.user, target_id: app.taskRef, reason_code: "FORBIDDEN",
+    })));
 
     // Missing workspaceId on workspace-scoped endpoints -> 400
     const missingWs = await authedFetch(

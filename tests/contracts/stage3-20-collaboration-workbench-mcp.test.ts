@@ -901,12 +901,27 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     const project = await createProject(h, admin.jar, ws, "Approval Project");
     const task = await createTask(h, admin.jar, project, { title: "Needs Approval" });
 
+    const approvalAudit = async (action: string, actor: UserId) =>
+      h.db.kysely.selectFrom("outbox_events")
+        .select(["target_id", "reason_code", "payload_json", "action"])
+        .where("event_type", "=", "task.approval." + action + ".denied")
+        .where("actor_user_id", "=", actor).where("outcome", "=", "denied").execute();
+    const snapshot = async () => ({
+      task: await h.db.kysely.selectFrom("tasks").select(["version", "title"]).where("id", "=", task.id).execute(),
+      approvals: await h.db.kysely.selectFrom("task_approvals").select(["id", "version", "status"]).orderBy("id").execute(),
+      events: await h.db.kysely.selectFrom("outbox_events").select("event_id")
+        .where("outcome", "=", "succeeded").orderBy("event_id").execute(),
+    });
+    const auditBase = (actorUserId: UserId) => ({
+      schemaVersion: 1, actorUserId, workspaceId: ws, taskId: task.id, projectId: project,
+    });
+    const initial = await snapshot();
     const viewerRequest = await api<ApiErrorResponse>(
       h,
       viewer.jar,
       "POST",
       `/api/v1/tasks/${task.id}/approvals`,
-      { note: "viewer request" },
+      { note: "viewer request", approverUserId: member.userId },
     );
     expect(viewerRequest.status).toBe(403);
 
@@ -915,9 +930,28 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       stranger.jar,
       "POST",
       `/api/v1/tasks/${task.id}/approvals`,
-      { note: "stranger request" },
+      { note: "stranger request", approverUserId: member.userId },
     );
     expect(strangerRequest.status).toBe(404);
+
+    for (const user of [viewer, stranger]) {
+      const rows = await approvalAudit("request", user.userId);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ action: "task.approval.request", target_id: task.id, reason_code: "FORBIDDEN" });
+      expect(JSON.parse(rows[0]!.payload_json)).toEqual({
+        ...auditBase(user.userId), approverUserId: member.userId,
+      });
+    }
+    const invalidApprover = await api(h, admin.jar, "POST", `/api/v1/tasks/${task.id}/approvals`,
+      { approverUserId: stranger.userId, note: "private-note" });
+    expect(invalidApprover.status).toBe(400);
+    const ineligible = await approvalAudit("request", admin.userId);
+    expect(ineligible).toHaveLength(1);
+    expect(ineligible[0]!.reason_code).toBe("APPROVER_INELIGIBLE");
+    expect(JSON.parse(ineligible[0]!.payload_json)).toEqual({
+      ...auditBase(admin.userId), approverUserId: stranger.userId,
+    });
+    expect(await snapshot()).toEqual(initial);
 
     const requested = await api<TaskApprovalResponse>(
       h,
@@ -975,13 +1009,51 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     expect(taskPending.status).toBe(200);
     expect(taskPending.data.task.approvalStatus).toBe("pending");
 
-    // Concurrent approve/reject race: exactly one 200 winner, one 409 conflict.
     const approvalId = requested.data.approval.id;
+    const wrongTask = await createTask(h, admin.jar, project, { title: "Independent task" });
+    const pending = await snapshot();
+    const decidePath = `/api/v1/tasks/${task.id}/approvals/${approvalId}/decide`;
+    const valid = { decision: "approved", expectedVersion: requested.data.approval.version };
+    const mismatch = await api(h, admin.jar, "POST", decidePath, { ...valid, expectedVersion: valid.expectedVersion + 1 });
+    expect(mismatch.status).toBe(409);
+    expect(mismatch.data).toMatchObject({ error: { code: "VERSION_CONFLICT" } });
+    for (const inQuery of [true, false]) {
+      const response = await api(h, admin.jar, "POST", decidePath + (inQuery ? "?typo=private-value" : ""),
+        inQuery ? valid : { ...valid, typo: "private-value" });
+      expect(response.status).toBe(400);
+      expect(response.data).toMatchObject({ error: { details: { fields: ["typo"] } } });
+      expect(response.raw).not.toContain("private-value");
+    }
+    for (const action of ["decide", "cancel"]) {
+      const path = `/api/v1/tasks/${task.id}/approvals/${approvalId}/${action}`;
+      const body = action === "decide" ? valid : { expectedVersion: valid.expectedVersion };
+      expect((await api(h, stranger.jar, "POST", path, body)).status).toBe(404);
+      const rows = await approvalAudit(action, stranger.userId);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ target_id: task.id, reason_code: "FORBIDDEN", action: "task.approval." + action });
+      expect(JSON.parse(rows[0]!.payload_json)).toEqual({ ...auditBase(stranger.userId), approvalId });
+    }
+    for (const action of ["decide", "cancel"]) {
+      const body = action === "decide" ? valid : { expectedVersion: valid.expectedVersion };
+      const send = (id: string) => api(h, admin.jar, "POST",
+        `/api/v1/tasks/${wrongTask.id}/approvals/${id}/${action}`, body);
+      const mismatched = await send(approvalId);
+      const absent = await send(createSystemIdGenerator().next("apr"));
+      expect(mismatched.status).toBe(404);
+      expect(absent.status).toBe(404);
+      expect(mismatched.data).toEqual(absent.data);
+      const rows = await approvalAudit(action, admin.userId);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ target_id: wrongTask.id, reason_code: "APPROVAL_TASK_MISMATCH" });
+      expect(JSON.parse(rows[0]!.payload_json)).toEqual({ ...auditBase(admin.userId), taskId: wrongTask.id, approvalId });
+    }
     const missingVersion = await api<ApiErrorResponse>(
       h, admin.jar, "POST", `/api/v1/tasks/${task.id}/approvals/${approvalId}/decide`,
       { decision: "approved" },
     );
     expect(missingVersion.status).toBe(400);
+    expect(await snapshot()).toEqual(pending);
+    // Concurrent approve/reject race: exactly one 200 winner, one 409 conflict.
     const [decisionA, decisionB] = await Promise.all([
       api<TaskApprovalResponse | ApiErrorResponse>(
         h,
@@ -1044,6 +1116,11 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       { expectedVersion: pendingAgain.data.approval.version, decision: "approved" },
     );
     expect(viewerDecision.status).toBe(403);
+    const viewerDenials = await approvalAudit("decide", viewer.userId);
+    expect(viewerDenials).toHaveLength(1);
+    expect(JSON.parse(viewerDenials[0]!.payload_json)).toEqual({
+      ...auditBase(viewer.userId), approvalId: pendingAgain.data.approval.id,
+    });
 
     // Requester may cancel; terminal approvals reject further decisions.
     const cancelled = await api<TaskApprovalResponse>(

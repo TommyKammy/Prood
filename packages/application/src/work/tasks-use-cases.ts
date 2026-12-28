@@ -2138,7 +2138,6 @@ export function createTaskUseCases(
         let workLogs: TaskRecord["workLogs"];
         if (entry !== undefined) {
           if (!actor.userId || patch.expectedVersion === undefined ||
-              Object.keys(patch).some(key=>key !== "expectedVersion" && key !== "workLog") ||
               !isPlainObject(entry) || typeof entry.id !== "string" || !/^[a-zA-Z0-9_-]{12,64}$/.test(entry.id)) {
             return fail(400,"VALIDATION_ERROR","error.validation");
           }
@@ -2150,16 +2149,20 @@ export function createTaskUseCases(
               (correcting && (typeof entry.reason !== "string" || !entry.reason.trim() || entry.reason.length > 500))) {
             return fail(400,"VALIDATION_ERROR","error.validation");
           }
-          if (correcting && !prior) return fail(404, "NOT_FOUND", "error.notFound");
-          if (correcting && prior && prior.person !== actor.userId && !canManageProject(sourceRole)) {
+          // A work-log edit is always standalone. Keep the same 400 for every
+          // mixed request, but record a denied correction before returning it.
+          const mixed = Object.keys(patch).some(key => key !== "expectedVersion" && key !== "workLog");
+          const deniedCorrection = correcting && prior && prior.person !== actor.userId && !canManageProject(sourceRole);
+          if (deniedCorrection) {
             await appendOutbox(repos, {
               workspaceId: sourceProject.workspaceId, projectId: sourceProject.id,
               eventType: "task.update.denied", action: "task.update", outcome: "denied",
               actor, targetType: "task", targetId: existing.id, reasonCode: "FORBIDDEN",
               payload: { taskId: existing.id, projectId: sourceProject.id, changedFields: ["workLog"] },
             });
-            return fail(404, "NOT_FOUND", "error.notFound");
           }
+          if (mixed) return fail(400, "VALIDATION_ERROR", "error.validation");
+          if (correcting && (!prior || deniedCorrection)) return fail(404, "NOT_FOUND", "error.notFound");
           if (patch.expectedVersion !== existing.version || (correcting ? !prior?.hours : !!prior))
             return fail(409,"VERSION_CONFLICT","error.versionConflict",{currentVersion:existing.version});
 
