@@ -1,3 +1,4 @@
+import { taskReorderPreconditions } from "@prood/domain";
 import type { TaskDto } from "@prood/contracts";
 import { compareSortOrder, type TaskPublicId } from "@prood/domain";
 import { resolveTaskSpanDays } from "@prood/domain/schedule";
@@ -118,7 +119,7 @@ export function compactDrop(rows: readonly Row[], source: TaskDto, position: num
     group,
     placement: {
       sectionId: group.sectionId, beforeTaskId: last?.id ?? null, afterTaskId: null,
-      expectedUpdatedAt: source.updatedAt,
+      ...taskReorderPreconditions(source, last),
     },
   };
 }

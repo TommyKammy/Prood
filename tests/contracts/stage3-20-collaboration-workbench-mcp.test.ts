@@ -1,3 +1,4 @@
+import { taskReorderPreconditions } from "@prood/domain";
 import { tablesWithMarker } from "../tables-with-marker.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
@@ -2509,7 +2510,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     const other = await createTask(h, owner.jar, project, { title: "Other" });
     const bulk = (taskIds: string[], idempotencyKey: string) =>
       api<{ idempotentReplay: boolean }>(h, owner.jar, "POST", `/api/v1/projects/${project}/tasks/bulk`,
-        { action: "complete", taskIds, idempotencyKey });
+        { action: "complete", taskIds, expectedVersions: Object.fromEntries(taskIds.map(id => [id, 1])), idempotencyKey });
     const mixed = () => bulk([kept.id, removed.id], "mixed");
     const unrelated = () => bulk([other.id], "unrelated");
     expect((await mixed()).status).toBe(200);
@@ -2925,7 +2926,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       `/api/v1/tasks/${task1.id}/reorder`,
       {
         afterTaskId: task2.id,
-        expectedUpdatedAt: patchRes.data.task.updatedAt,
+        ...taskReorderPreconditions(patchRes.data.task, null, task2),
       },
     );
     expect(reorderRes.status).toBe(200);

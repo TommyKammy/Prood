@@ -1,3 +1,4 @@
+import { taskReorderPreconditions } from "@prood/domain";
 import type { ReorderTaskRequest, TaskDto } from "@prood/contracts";
 import type { SectionId, TaskPublicId } from "@prood/domain";
 
@@ -88,7 +89,7 @@ export function timelineDrop(rows: readonly Row[], source: TaskDto, position: nu
     beforeTaskId: others[insertAt - 1]?.id ?? null,
     afterTaskId: others[insertAt]?.id ?? null,
     ...(row.group.sectionId !== source.sectionId ? { sectionId: row.group.sectionId } : {}),
-    expectedUpdatedAt: source.updatedAt,
+    ...taskReorderPreconditions(source, others[insertAt - 1], others[insertAt]),
   };
   return { boundary, group: row.group, placement };
 }

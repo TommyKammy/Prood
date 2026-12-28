@@ -527,7 +527,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       member.jar,
       "POST",
       `/api/v1/projects/${prjId}/tasks/bulk`,
-      { action: "setSection", taskIds: [t1.id, t2.id], sectionId: secA },
+      { action: "setSection", taskIds: [t1.id, t2.id], expectedVersions: { [t1.id]: t1.version, [t2.id]: t2.version }, sectionId: secA },
     );
     expect(setSecRes.status).toBe(200);
     expect(setSecRes.data.affectedCount).toBe(2);
@@ -564,7 +564,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       member.jar,
       "POST",
       `/api/v1/projects/${prjId}/tasks/bulk`,
-      { action: "setStatus", taskIds: [t1.id, t2.id], statusId: doneStatus.id },
+      { action: "setStatus", taskIds: [t1.id, t2.id], expectedVersions: Object.fromEntries(setSecRes.data.tasks!.map(t => [t.id, t.version])), statusId: doneStatus.id },
     );
     expect(setStatusRes.status).toBe(200);
     expect(setStatusRes.data.tasks?.map((t) => t.statusId)).toEqual([
@@ -577,7 +577,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       member.jar,
       "POST",
       `/api/v1/projects/${prjId}/tasks/bulk`,
-      { action: "complete", taskIds: [t1.id, t2.id] },
+      { action: "complete", taskIds: [t1.id, t2.id], expectedVersions: Object.fromEntries(setStatusRes.data.tasks!.map(t => [t.id, t.version])) },
     );
     expect(completeRes.status).toBe(200);
     expect(completeRes.data.tasks?.every((t) => t.completedAt !== null)).toBe(true);
@@ -587,7 +587,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       member.jar,
       "POST",
       `/api/v1/projects/${prjId}/tasks/bulk`,
-      { action: "reopen", taskIds: [t1.id, t2.id] },
+      { action: "reopen", taskIds: [t1.id, t2.id], expectedVersions: Object.fromEntries(completeRes.data.tasks!.map(t => [t.id, t.version])) },
     );
     expect(reopenRes.status).toBe(200);
     expect(reopenRes.data.tasks?.every((t) => t.completedAt === null)).toBe(true);
@@ -603,7 +603,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       `/api/v1/projects/${prjId}/tasks/bulk`,
       {
         action: "setAssignee",
-        taskIds: [t1.id, t2.id],
+        taskIds: [t1.id, t2.id], expectedVersions: Object.fromEntries(reopenRes.data.tasks!.map(t => [t.id, t.version])),
         assigneeId: member.userId,
       },
     );
@@ -626,7 +626,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       owner.jar,
       "POST",
       `/api/v1/projects/${prjId}/tasks/bulk`,
-      { action: "setAssignee", taskIds: [t1.id], assigneeId: null },
+      { action: "setAssignee", taskIds: [t1.id], expectedVersions: { [t1.id]: assignRes.data.tasks!.find(t => t.id === t1.id)!.version }, assigneeId: null },
     );
     expect(unassignRes.status).toBe(200);
     expect(unassignRes.data.tasks?.[0]?.assigneeId).toBeNull();
@@ -646,7 +646,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       owner.jar,
       "POST",
       `/api/v1/projects/${privateProject.id}/tasks/bulk`,
-      { action: "complete", taskIds: [privTask.id] },
+      { action: "complete", taskIds: [privTask.id], expectedVersions: { [privTask.id]: privTask.version } },
     );
     expect(privBulk.status).toBe(200);
 
@@ -656,7 +656,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       owner.jar,
       "POST",
       `/api/v1/projects/${prjId}/tasks/bulk`,
-      { action: "delete", taskIds: [t1.id, t2.id] },
+      { action: "delete", taskIds: [t1.id, t2.id], expectedVersions: { [t1.id]: unassignRes.data.tasks![0]!.version, [t2.id]: assignRes.data.tasks!.find(task => task.id === t2.id)!.version } },
     );
     expect(delRes.status).toBe(200);
     expect(delRes.data.affectedCount).toBe(3);
@@ -742,11 +742,11 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       { action: "complete", taskIds: tooManyIds },
       { action: "complete", taskIds: [a1.id, a1.id] },
       { action: "complete", taskIds: ["bad_id"] },
-      { action: "complete", taskIds: [a1.id], unknownField: true },
-      { action: "complete", taskIds: [a1.id], sectionId: null },
-      { action: "setSection", taskIds: [a1.id] },
-      { action: "setStatus", taskIds: [a1.id], statusId: "sts_00000000000000000000000001" as StatusId },
-      { action: "setAssignee", taskIds: [a1.id], assigneeId: createSystemIdGenerator().next("usr") },
+      { action: "complete", taskIds: [a1.id], expectedVersions: { [a1.id]: a1.version }, unknownField: true },
+      { action: "complete", taskIds: [a1.id], expectedVersions: { [a1.id]: a1.version }, sectionId: null },
+      { action: "setSection", taskIds: [a1.id], expectedVersions: { [a1.id]: a1.version } },
+      { action: "setStatus", taskIds: [a1.id], expectedVersions: { [a1.id]: a1.version }, statusId: "sts_00000000000000000000000001" as StatusId },
+      { action: "setAssignee", taskIds: [a1.id], expectedVersions: { [a1.id]: a1.version }, assigneeId: createSystemIdGenerator().next("usr") },
     ]) {
       const res = await api<ApiErrorResponse>(
         h,
@@ -763,7 +763,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       member.jar,
       "POST",
       `/api/v1/projects/${prjA.id}/tasks/bulk`,
-      { action: "complete", taskIds: [a1.id], idempotencyKey: "k1" },
+      { action: "complete", taskIds: [a1.id], expectedVersions: { [a1.id]: a1.version }, idempotencyKey: "k1" },
       { "idempotency-key": "k2" },
     );
     expect(headerMismatch.status).toBe(400);
@@ -775,7 +775,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       member.jar,
       "POST",
       `/api/v1/projects/${prjA.id}/tasks/bulk`,
-      { action: "complete", taskIds: [a1.id, privTask.id] },
+      { action: "complete", taskIds: [a1.id, privTask.id], expectedVersions: { [a1.id]: a1.version, [privTask.id]: privTask.version } },
     );
     expect(mixedFail.status).toBe(404);
 
@@ -802,7 +802,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       outsider.jar,
       "POST",
       `/api/v1/projects/${prjA.id}/tasks/bulk`,
-      { action: "complete", taskIds: [a2.id] },
+      { action: "complete", taskIds: [a2.id], expectedVersions: { [a2.id]: a2.version } },
     );
     expect(viewerRes.status).toBe(403);
 
@@ -811,9 +811,64 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       member.jar,
       "POST",
       `/api/v1/projects/${prjPriv.id}/tasks/bulk`,
-      { action: "complete", taskIds: [privTask.id] },
+      { action: "complete", taskIds: [privTask.id], expectedVersions: { [privTask.id]: privTask.version } },
     );
     expect(privNonMember.status).toBe(404);
+  });
+
+  it("checks all seven bulk actions before any write, including replay versions", async () => {
+    const h = await createHarness();
+    const owner = await signUpUser(h.app, "versions@example.com", "Owner");
+    const ws = await createWorkspace(h, owner, "Bulk versions");
+    const project = await createProject(h, owner.jar, ws, "Versions", "private");
+    const path = `/api/v1/projects/${project.id}/tasks`;
+    const create = async (title: string) =>
+      (await api<TaskResponse>(h, owner.jar, "POST", path, { title, dueOn: "2026-12-10" })).data.task;
+    const a = await create("A");
+    const b = await create("B");
+    const taskIds = [a.id, b.id];
+    const stale = { [a.id]: a.version, [b.id]: b.version };
+    const changed = await api<TaskResponse>(h, owner.jar, "PATCH", `/api/v1/tasks/${b.id}`, {
+      expectedVersion: b.version, title: "Updated",
+    });
+    expect(changed.status).toBe(200);
+    const versions = { ...stale, [b.id]: changed.data.task.version };
+    const send = (body: object) => api<ApiErrorResponse>(h, owner.jar, "POST", path + "/bulk", { taskIds, ...body });
+    for (const expectedVersions of [undefined, { [a.id]: a.version }, { ...versions, [a.id]: 0 }, { ...versions, extra: 1 }]) {
+      expect((await send({ action: "delete", expectedVersions })).status).toBe(400);
+    }
+    const edits = [
+      { action: "complete" }, { action: "reopen" }, { action: "delete" },
+      { action: "setSection", sectionId: null }, { action: "setStatus", statusId: null },
+      { action: "setAssignee", assigneeId: owner.userId },
+    ];
+    for (const edit of edits) expect((await send(edit)).status).toBe(400);
+    for (const body of [
+      { action: "shiftSchedule", scheduleShift: { days: 2, expectedVersions: stale } },
+      ...edits.map(edit => ({ ...edit, expectedVersions: stale })),
+    ]) {
+      const result = await send(body);
+      expect(result.status).toBe(409);
+      expect(result.data.error.code).toBe("VERSION_CONFLICT");
+      for (const id of taskIds) {
+        const current = await api<TaskResponse>(h, owner.jar, "GET", `/api/v1/tasks/${id}`);
+        expect(current.status).toBe(200);
+        expect(current.data.task).toMatchObject({ version: versions[id], dueOn: "2026-12-10" });
+      }
+    }
+    const events = await h.db.kysely.selectFrom("outbox_events").select("event_type")
+      .where("project_id", "=", project.id).where("event_type", "in", ["task.bulk_updated", "task.bulk_deleted"]).execute();
+    expect(events).toEqual([]);
+    const request = { action: "delete", taskIds, expectedVersions: versions, idempotencyKey: "delete-versions" };
+    const remove = () => api<BulkTaskEditResponse>(h, owner.jar, "POST", path + "/bulk", request);
+    const [deleted, duplicate] = await Promise.all([remove(), remove()]);
+    expect(duplicate.status).toBe(200);
+    expect(duplicate.data.operationId).toBe(deleted.data.operationId);
+    expect([deleted.data.idempotentReplay, duplicate.data.idempotentReplay].sort()).toEqual([false, true]);
+    expect(deleted.status).toBe(200);
+    expect(deleted.data.affectedCount).toBe(2);
+    expect((await remove()).data).toMatchObject({ idempotentReplay: true, operationId: deleted.data.operationId });
+    expect((await send({ ...request, expectedVersions: stale })).status).toBe(409);
   });
 
   it("enforces AC-23 idempotency replay across demotion/removal, handles parallel races & section deletion, and blocks MCP (SEC-04)", async () => {
@@ -856,7 +911,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
         `/api/v1/projects/${prj.id}/tasks/bulk`,
         {
           action: "complete",
-          taskIds: [t1.id, t2.id],
+          taskIds: [t1.id, t2.id], expectedVersions: { [t1.id]: t1.version, [t2.id]: t2.version },
           idempotencyKey: "bulk-race-key",
         },
       ),
@@ -867,7 +922,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
         `/api/v1/projects/${prj.id}/tasks/bulk`,
         {
           action: "complete",
-          taskIds: [t1.id, t2.id],
+          taskIds: [t1.id, t2.id], expectedVersions: { [t1.id]: t1.version, [t2.id]: t2.version },
           idempotencyKey: "bulk-race-key",
         },
       ),
@@ -887,7 +942,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       `/api/v1/projects/${prj.id}/tasks/bulk`,
       {
         action: "reopen",
-        taskIds: [t1.id, t2.id],
+        taskIds: [t1.id, t2.id], expectedVersions: { [t1.id]: t1.version, [t2.id]: t2.version },
         idempotencyKey: "bulk-race-key",
       },
     );
@@ -903,7 +958,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       `/api/v1/projects/${prj.id}/tasks/bulk`,
       {
         action: "complete",
-        taskIds: [t1.id, t2.id],
+        taskIds: [t1.id, t2.id], expectedVersions: { [t1.id]: t1.version, [t2.id]: t2.version },
         idempotencyKey: "bulk-race-key",
       },
     );
@@ -924,7 +979,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       `/api/v1/projects/${prj.id}/tasks/bulk`,
       {
         action: "complete",
-        taskIds: [t1.id, t2.id],
+        taskIds: [t1.id, t2.id], expectedVersions: { [t1.id]: t1.version, [t2.id]: t2.version },
         idempotencyKey: "bulk-race-key",
       },
     );
@@ -934,7 +989,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
     await Promise.all([
       api(h, owner.jar, "POST", `/api/v1/projects/${prj.id}/tasks/bulk`, {
         action: "setSection",
-        taskIds: [t1.id, t2.id],
+        taskIds: [t1.id, t2.id], expectedVersions: Object.fromEntries(raceA.data.tasks!.map(t => [t.id, t.version])),
         sectionId: sec.id,
       }),
       api(
@@ -971,7 +1026,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       };
       const blocked = await h.work.bulkEditTasks(actor, prj.id, {
         action: "delete",
-        taskIds: [t1.id],
+        taskIds: [t1.id], expectedVersions: { [t1.id]: t1.version },
       });
       expect(blocked.ok).toBe(false);
       if (!blocked.ok) {
@@ -1103,7 +1158,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       owner.jar,
       "POST",
       `/api/v1/projects/${prj.id}/tasks/bulk`,
-      { action: "complete", taskIds: tasks.map((t) => t.id) },
+      { action: "complete", taskIds: tasks.map((t) => t.id), expectedVersions: Object.fromEntries(tasks.map(t => [t.id, t.version])) },
     );
     expect(bulkRes.status).toBe(200);
 
@@ -1225,7 +1280,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       owner.jar,
       "POST",
       `/api/v1/projects/${prj.id}/tasks/bulk`,
-      { action: "setStatus", taskIds: [t1.id, t2.id], statusId: doneStatus.id },
+      { action: "setStatus", taskIds: [t1.id, t2.id], expectedVersions: { [t1.id]: t1.version, [t2.id]: t2.version }, statusId: doneStatus.id },
     );
     expect(bulkDone.status).toBe(200);
 
@@ -1235,19 +1290,22 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       owner.jar,
       "POST",
       `/api/v1/projects/${prj.id}/tasks/bulk`,
-      { action: "reopen", taskIds: [t1.id, t2.id] },
+      { action: "reopen", taskIds: [t1.id, t2.id], expectedVersions: Object.fromEntries(bulkDone.data.tasks!.map(t => [t.id, t.version])) },
     );
     expect(bulkReopen.status).toBe(200);
     expect(bulkReopen.data.tasks?.map(t => t.statusId)).toEqual([doneStatus.id, doneStatus.id]);
-    expect((await api<BulkTaskEditResponse>(h, owner.jar, "POST", `/api/v1/projects/${prj.id}/tasks/bulk`,
-      { action: "setStatus", taskIds: [t1.id, t2.id], statusId: todoStatus.id })).status).toBe(200);
+    const reset = await api<BulkTaskEditResponse>(h, owner.jar, "POST", `/api/v1/projects/${prj.id}/tasks/bulk`, {
+      action: "setStatus", taskIds: [t1.id, t2.id], statusId: todoStatus.id,
+      expectedVersions: Object.fromEntries(bulkReopen.data.tasks!.map(t => [t.id, t.version])),
+    });
+    expect(reset.status).toBe(200);
     // 3. Bulk setAssignee -> member triggers bulk-assign-rule for BOTH t1 and t2.
     const bulkAssign = await api<BulkTaskEditResponse>(
       h,
       owner.jar,
       "POST",
       `/api/v1/projects/${prj.id}/tasks/bulk`,
-      { action: "setAssignee", taskIds: [t1.id, t2.id], assigneeId: member.userId },
+      { action: "setAssignee", taskIds: [t1.id, t2.id], expectedVersions: Object.fromEntries(reset.data.tasks!.map(t => [t.id, t.version])), assigneeId: member.userId },
     );
     expect(bulkAssign.status).toBe(200);
 
@@ -1349,7 +1407,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
     await Promise.all([
       api(h, owner.jar, "POST", `/api/v1/projects/${prjA.id}/tasks/bulk`, {
         action: "setSection",
-        taskIds: [child.id],
+        taskIds: [child.id], expectedVersions: { [child.id]: child.version },
         sectionId: secA,
       }),
       api(h, owner.jar, "POST", `/api/v1/tasks/${parent.id}/move`, {

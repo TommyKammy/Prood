@@ -840,7 +840,7 @@ describe(`Phase 28 PR-A: Followers, Inbox Kinds, Filtering & Due-Soon (${targetD
 
     const bulkSelfAssign = await h.work.bulkEditTasks(humanActor(bob), pubProj.data.project.id, {
       action: "setAssignee",
-      taskIds: [tNoDue.data.task.id],
+      taskIds: [tNoDue.data.task.id], expectedVersions: { [tNoDue.data.task.id]: tNoDue.data.task.version },
       assigneeId: bob,
     });
     expect(bulkSelfAssign.ok).toBe(true);
@@ -1505,7 +1505,7 @@ describe(`Phase 28 PR-A: Followers, Inbox Kinds, Filtering & Due-Soon (${targetD
       proj.data.project.id,
       {
         action: "reopen",
-        taskIds: [reopenTask.data.task.id],
+        taskIds: [reopenTask.data.task.id], expectedVersions: { [reopenTask.data.task.id]: reopenTask.data.task.version },
       },
     );
     expect(bulkReopen.ok).toBe(true);

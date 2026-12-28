@@ -107,7 +107,7 @@ export interface SectionSubmission {
 export interface ListMove {
   taskId: TaskPublicId;
   placement: ReorderTaskRequest;
-  savedUpdatedAt?: string;
+  savedTask?: TaskDto;
 }
 
 export interface ReparentDraft {

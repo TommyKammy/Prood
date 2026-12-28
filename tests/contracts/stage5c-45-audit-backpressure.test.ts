@@ -551,7 +551,7 @@ describe(`Stage 5C PR 45 Retraced Capacity-Stop [${targetDb}]`, () => {
         headers: adminHeaders,
         body: JSON.stringify({
           action: "delete",
-          taskIds: [secondaryTaskId],
+          taskIds: [secondaryTaskId], expectedVersions: { [secondaryTaskId]: 1 },
         }),
       },
     );

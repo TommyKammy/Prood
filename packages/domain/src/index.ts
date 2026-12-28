@@ -36,6 +36,7 @@ export * from "./schedule.js";
 export * from "./search.js";
 export * from "./task-filter.js";
 export * from "./task-kind.js";
+export * from "./task-reorder.js";
 export * from "./task-start.js";
 export * from "./telemetry.js";
 export * from "./templates.js";

@@ -1,3 +1,4 @@
+import { taskReorderPreconditions } from "@prood/domain";
 import { grantTestClient } from "../grant-mcp.js";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -1060,31 +1061,44 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     expect(compareSortOrder(t1.sortOrder, t2.sortOrder)).toBeLessThan(0);
     expect(compareSortOrder(t2.sortOrder, t3.sortOrder)).toBeLessThan(0);
 
-    // Move t3 between t1 and t2 -> NO expectedVersion needed, version stays 1
+    // Move t3 between t1 and t2 -> sort-only moves preserve the content version
     const reorderMid = await server.webJson<TaskResponse>(
       `/api/v1/tasks/${t3.id}/reorder`,
       admin.jar,
-      { method: "POST", json: { beforeTaskId: t1.id, afterTaskId: t2.id } },
+      { method: "POST", json: { ...taskReorderPreconditions(t3, t1, t2), beforeTaskId: t1.id, afterTaskId: t2.id } },
     );
     expect(reorderMid.status).toBe(200);
     expect(reorderMid.data.task.version).toBe(1);
 
+    // The source is unchanged, but a sort-only move invalidated its anchor.
+    const byAnchor = (body: object) => server.webJson<ApiErrorResponse>(
+      `/api/v1/tasks/${t1.id}/reorder`, admin.jar, { method: "POST", json: body },
+    );
+    expect((await byAnchor({ ...taskReorderPreconditions(t1), beforeTaskId: t3.id })).status).toBe(400);
+    for (const body of [
+      { ...taskReorderPreconditions(t1, t3), beforeTaskId: t3.id },
+      { ...taskReorderPreconditions(t1, null, t3), afterTaskId: t3.id },
+    ]) {
+      const rejected = await byAnchor(body);
+      expect(rejected.status).toBe(409);
+      expect(rejected.data.error.code).toBe("VERSION_CONFLICT");
+    }
     const listMid = (
       await server.webJson<TaskListResponse>(`/api/v1/projects/${proj.id}/tasks`, admin.jar)
     ).data.tasks;
     expect(listMid.map((t) => t.id)).toEqual([t1.id, t3.id, t2.id]);
     expect(listMid.every((t) => t.version === 1)).toBe(true);
 
-    // A legacy reorder must also invalidate a conditional drag from the old list.
+    // A successful reorder must also invalidate a conditional drag from the old list.
     const reorderPath = `/api/v1/tasks/${t3.id}/reorder`;
     for (const invalid of [null, 123, "not-an-instant"]) {
       const rejected = await server.webJson<ApiErrorResponse>(reorderPath, admin.jar, {
-        method: "POST", json: { afterTaskId: t1.id, expectedUpdatedAt: invalid },
+        method: "POST", json: { ...taskReorderPreconditions(t3, null, t1), afterTaskId: t1.id, expectedUpdatedAt: invalid },
       });
       expect(rejected.status).toBe(400);
     }
     const stale = await server.webJson<ApiErrorResponse>(reorderPath, admin.jar, {
-      method: "POST", json: { afterTaskId: t1.id, expectedUpdatedAt: t3.updatedAt },
+      method: "POST", json: { ...taskReorderPreconditions(t3, null, t1), afterTaskId: t1.id, expectedUpdatedAt: t3.updatedAt },
     });
     expect(stale.status).toBe(409);
     expect(stale.data.error.code).toBe("VERSION_CONFLICT");
@@ -1107,10 +1121,15 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
       .where("id", "in", [t1.id, t2.id])
       .execute();
 
+    const snapshot = async () => {
+      const rows = (await server.webJson<TaskListResponse>(`/api/v1/projects/${proj.id}/tasks`, admin.jar)).data.tasks;
+      return [t1, t2, t3].map(task => rows.find(row => row.id === task.id)!) as [typeof t1, typeof t2, typeof t3];
+    };
+    const [equal1, equal2, equal3] = await snapshot();
     const reorderEqual = await server.webJson<TaskResponse>(
       `/api/v1/tasks/${t3.id}/reorder`,
       admin.jar,
-      { method: "POST", json: { beforeTaskId: t1.id, afterTaskId: t2.id } },
+      { method: "POST", json: { ...taskReorderPreconditions(equal3, equal1, equal2), beforeTaskId: t1.id, afterTaskId: t2.id } },
     );
     expect(reorderEqual.status).toBe(200);
     expect(reorderEqual.data.task.version).toBe(1);
@@ -1133,19 +1152,21 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
       .where("id", "=", t2.id)
       .execute();
 
+    const [long1, long2, long3] = await snapshot();
     const rebalanceLong = await server.webJson<TaskResponse>(
       `/api/v1/tasks/${t3.id}/reorder`,
       admin.jar,
-      { method: "POST", json: { beforeTaskId: t1.id, afterTaskId: t2.id } },
+      { method: "POST", json: { ...taskReorderPreconditions(long3, long1, long2), beforeTaskId: t1.id, afterTaskId: t2.id } },
     );
     expect(rebalanceLong.status).toBe(200);
     expect(rebalanceLong.data.task.sortOrder.length).toBeLessThanOrEqual(4);
     expect(rebalanceLong.data.task.version).toBe(1);
 
     // Competing conditional writes after a rebalance have exactly one winner.
+    const [fresh1, fresh2] = await snapshot();
     const competing = await Promise.all([t1.id, t2.id].map((afterTaskId) =>
       server.webJson(reorderPath, admin.jar, {
-        method: "POST", json: { afterTaskId, expectedUpdatedAt: rebalanceLong.data.task.updatedAt },
+        method: "POST", json: { ...taskReorderPreconditions(rebalanceLong.data.task, null, afterTaskId === t1.id ? fresh1 : fresh2), afterTaskId, expectedUpdatedAt: rebalanceLong.data.task.updatedAt },
       }),
     ));
     expect(competing.map((res) => res.status).sort()).toEqual([200, 409]);
@@ -1166,7 +1187,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     const reorderSub = await server.webJson<TaskResponse>(
       `/api/v1/tasks/${sub2.id}/reorder`,
       admin.jar,
-      { method: "POST", json: { beforeTaskId: null, afterTaskId: sub1.id } },
+      { method: "POST", json: { ...taskReorderPreconditions(sub2, null, sub1), beforeTaskId: null, afterTaskId: sub1.id } },
     );
     expect(reorderSub.status).toBe(200);
 
@@ -1186,7 +1207,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     const reorderMixed = await server.webJson<TaskResponse>(
       `/api/v1/tasks/${subInheritedAfter.id}/reorder`,
       admin.jar,
-      { method: "POST", json: { beforeTaskId: null, afterTaskId: sub2.id } },
+      { method: "POST", json: { ...taskReorderPreconditions(subInheritedAfter, null, reorderSub.data.task), beforeTaskId: null, afterTaskId: sub2.id } },
     );
     expect(reorderMixed.status).toBe(200);
     const listMixed = (
@@ -1203,7 +1224,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     const crossScope = await server.webJson<ApiErrorResponse>(
       `/api/v1/tasks/${sub2.id}/reorder`,
       admin.jar,
-      { method: "POST", json: { beforeTaskId: t1.id, afterTaskId: null } },
+      { method: "POST", json: { ...taskReorderPreconditions(reorderSub.data.task, t1), beforeTaskId: t1.id, afterTaskId: null } },
     );
     expect(crossScope.status).toBe(400);
 
@@ -1213,18 +1234,18 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
       .set({ sort_order: "a0V" })
       .where("id", "in", [t1.id, t2.id])
       .execute();
+    const [race1, race2, race3] = await snapshot();
     const [conc1, conc2] = await Promise.all([
       server.webJson<TaskResponse>(`/api/v1/tasks/${t3.id}/reorder`, admin.jar, {
         method: "POST",
-        json: { beforeTaskId: t1.id, afterTaskId: t2.id },
+        json: { ...taskReorderPreconditions(race3, race1, race2), beforeTaskId: t1.id, afterTaskId: t2.id },
       }),
       server.webJson<TaskResponse>(`/api/v1/tasks/${t3.id}/reorder`, admin.jar, {
         method: "POST",
-        json: { beforeTaskId: null, afterTaskId: t1.id },
+        json: { ...taskReorderPreconditions(race3, null, race1), beforeTaskId: null, afterTaskId: t1.id },
       }),
     ]);
-    expect(conc1.status).toBe(200);
-    expect(conc2.status).toBe(200);
+    expect([conc1.status, conc2.status].sort()).toEqual([200, 409]);
 
     // Reject { beforeTaskId: null, afterTaskId: null } (400)
     const emptyReorder = await server.webJson<ApiErrorResponse>(
@@ -1235,18 +1256,18 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     expect(emptyReorder.status).toBe(400);
 
     // Mutual sibling reorders referencing each other concurrently must not deadlock
+    const [mut1, mut2] = await snapshot();
     const [mutual1, mutual2] = await Promise.all([
       server.webJson<TaskResponse>(`/api/v1/tasks/${t1.id}/reorder`, admin.jar, {
         method: "POST",
-        json: { beforeTaskId: t2.id, afterTaskId: null },
+        json: { ...taskReorderPreconditions(mut1, mut2), beforeTaskId: t2.id, afterTaskId: null },
       }),
       server.webJson<TaskResponse>(`/api/v1/tasks/${t2.id}/reorder`, admin.jar, {
         method: "POST",
-        json: { beforeTaskId: t1.id, afterTaskId: null },
+        json: { ...taskReorderPreconditions(mut2, mut1), beforeTaskId: t1.id, afterTaskId: null },
       }),
     ]);
-    expect(mutual1.status).toBe(200);
-    expect(mutual2.status).toBe(200);
+    expect([mutual1.status, mutual2.status].sort()).toEqual([200, 409]);
 
     // Cross-project unreadable subtask sharing parentTaskId must be rejected (400) when used as neighbor
     const memberUser = await server.signUpUser("sort-member@example.com", "Sort Member");
@@ -1285,7 +1306,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     const crossPrivateNeighbor = await server.webJson<ApiErrorResponse>(
       `/api/v1/tasks/${sub1.id}/reorder`,
       memberUser.jar,
-      { method: "POST", json: { beforeTaskId: privSub.id, afterTaskId: null } },
+      { method: "POST", json: { ...taskReorderPreconditions(sub1, privSub), beforeTaskId: privSub.id, afterTaskId: null } },
     );
     expect(crossPrivateNeighbor.status).toBe(400);
   });

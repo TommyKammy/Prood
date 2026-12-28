@@ -577,6 +577,7 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
         makeTask({
           id,
           title: `Task ${i}`,
+          version: i + 1,
           sortOrder: `a${String(i).padStart(3, "0")}`,
           dueOn: i === 1 ? resolveWorkspaceTodayIso("Asia/Tokyo") : null,
         }),
@@ -584,12 +585,14 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
     }
     const lastId = manyTasks[101]!.id;
     const bulkBatches: string[][] = [];
+    const sentVersions: Record<string, number>[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
         const body = init?.body ? JSON.parse(String(init.body)) : {};
         if (body.action === "delete") {
           bulkBatches.push(body.taskIds as string[]);
+          sentVersions.push(body.expectedVersions);
           return new Response(
             JSON.stringify({
               contractVersion: 1,
@@ -641,6 +644,9 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
     expect(bulkBatches[0]!.length).toBe(100);
     // 102nd task was returned in deletedDescendantIds of batch 1, so batch 2 only deletes task 101
     expect(bulkBatches[1]).toEqual([manyTasks[100]!.id]);
+    expect(sentVersions).toEqual(bulkBatches.map(ids =>
+      Object.fromEntries(manyTasks.filter(task => ids.includes(task.id)).map(task => [task.id, task.version])),
+    ));
     expect(win.document.body).not.toBeNull();
   });
 

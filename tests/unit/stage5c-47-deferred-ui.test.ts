@@ -834,6 +834,9 @@ describe("Stage 5C PR 47 Deferred UI Unit Tests", () => {
     expect(reorderFetch).toHaveBeenCalledTimes(1);
     const reorderBody = JSON.parse(String(reorderFetch.mock.calls[0]![1]!.body));
     expect(reorderBody).toEqual({
+      expectedVersion: alice1.version,
+      expectedUpdatedAt: alice1.updatedAt,
+      expectedBefore: { version: alice2.version, updatedAt: alice2.updatedAt, sortOrder: alice2.sortOrder },
       beforeTaskId: TSK_CHILD,
       afterTaskId: null,
     });

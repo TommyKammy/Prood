@@ -627,7 +627,7 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
       `/api/v1/projects/${project.id}/tasks/bulk`,
       {
         action: "complete",
-        taskIds: [bulkSrc.id],
+        taskIds: [bulkSrc.id], expectedVersions: { [bulkSrc.id]: bulkSrc.version },
       },
     );
     expect(bulkRes.status).toBe(200);
@@ -1599,14 +1599,14 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
       admin.jar,
       "POST",
       `/api/v1/projects/${privProject.id}/tasks/bulk`,
-      { action: "setStatus", statusId: doneStatus.id, taskIds: [bulkStatusTask.id] },
+      { action: "setStatus", statusId: doneStatus.id, taskIds: [bulkStatusTask.id], expectedVersions: { [bulkStatusTask.id]: bulkStatusTask.version } },
     );
     expect(bulkStatusRes.status).toBe(200);
     expect(bulkStatusRes.data.tasks?.[0]?.completedAt).toBeNull();
     const beforeComplete = await api<TaskListResponse>(h, admin.jar, "GET", `/api/v1/projects/${privProject.id}/tasks`);
     expect(beforeComplete.data.tasks.filter(t => t.title === "Bulk SetStatus Recurrence")).toHaveLength(1);
     expect((await api<BulkTaskEditResponse>(h, admin.jar, "POST", `/api/v1/projects/${privProject.id}/tasks/bulk`,
-      { action: "complete", taskIds: [bulkStatusTask.id] })).status).toBe(200);
+      { action: "complete", taskIds: [bulkStatusTask.id], expectedVersions: { [bulkStatusTask.id]: bulkStatusRes.data.tasks![0]!.version } })).status).toBe(200);
     const tasksAfterBulkStatus = await api<TaskListResponse>(
       h,
       admin.jar,
