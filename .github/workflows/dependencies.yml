@@ -8,6 +8,11 @@ on:
   schedule:
     - cron: '23 3 * * *'
   workflow_dispatch:
+    inputs:
+      enforce:
+        description: Test release enforcement on main
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -65,4 +70,7 @@ jobs:
             > "$RUNNER_TEMP/notices.tmp" 2>/dev/null; then
             mv "$RUNNER_TEMP/notices.tmp" "$RUNNER_TEMP/notices.json"
           fi
-      - run: node scripts/dependency-policy.mjs "$RUNNER_TEMP/notices.json"
+      - name: Evaluate response deadlines
+        env:
+          DEPENDENCY_POLICY: ${{ inputs.enforce && 'release' || vars.DEPENDENCY_POLICY || 'development' }}
+        run: node scripts/dependency-policy.mjs "$RUNNER_TEMP/notices.json" docs/vulnerabilities.json
