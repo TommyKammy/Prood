@@ -595,7 +595,11 @@ export function bindSectionDrag(
     marker.dataset.dropEdge = before ? "before" : "after";
     const slot = before ? index : index + 1;
     if (slot === ordered.indexOf(source)) return;
-    return { beforeSectionId: others[slot - 1]?.id ?? null, afterSectionId: others[slot]?.id ?? null };
+    return {
+      beforeSectionId: others[slot - 1]?.id ?? null, afterSectionId: others[slot]?.id ?? null,
+      ...(others[slot - 1] ? { expectedBeforeVersion: others[slot - 1]!.version } : {}),
+      ...(others[slot] ? { expectedAfterVersion: others[slot]!.version } : {}),
+    };
   }
   table.addEventListener("dragover", destination, true);
   table.addEventListener("drop", event => {

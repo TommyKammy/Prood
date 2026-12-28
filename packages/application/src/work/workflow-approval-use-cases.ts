@@ -7734,7 +7734,7 @@ function buildWorkflowApprovalUseCases(
         return evalRes.unanswerableReason === "stale_subject";
       });
       if (staleRejection) {
-        return fail(409, "CONFLICT", "error.approvalStaleSubject");
+        return fail(409, "VERSION_CONFLICT", "error.approvalStaleSubject");
       }
 
       const outcome = await this.answerApproval({

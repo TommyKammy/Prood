@@ -484,6 +484,9 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
       .where("field_id", "=", route.id).executeTakeFirst();
     expect(writer?.updated_by).toBe(member.userId);
     expect((await preview(route.id)).level).toBe("shared");
+    expect((await reqJson(h.app, admin.jar, base + "/planning", {
+      method: "PUT", body: { action: "form", enabled: false },
+    })).status).toBe(400);
     const stop = () => reqJson(h.app, admin.jar, base + "/planning", {
       method: "PUT", body: { action: "form", enabled: false, revision: 1 },
     });

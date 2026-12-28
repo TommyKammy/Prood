@@ -1099,7 +1099,7 @@ export function registerWorkRoutes(
       }
       const body = await parseJsonBody<
         ReorderProjectSectionRequest & Record<string, unknown>
-      >(c, ["beforeSectionId", "afterSectionId", "expectedVersion"]);
+      >(c, ["beforeSectionId", "afterSectionId", "expectedVersion", "expectedBeforeVersion", "expectedAfterVersion"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }

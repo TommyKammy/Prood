@@ -344,8 +344,8 @@
     ]
   },
   {
-    "check": "部分",
-    "condition": "移動元セクション版のみ。指定した前後行の変更を照合しない",
+    "check": "照合",
+    "condition": "移動元と指定した前後セクションの版をロック下で照合",
     "routes": [
       "MCP reorder_project_section",
       "POST /api/v1/projects/:projectId/sections/:sectionId/reorder"
@@ -520,8 +520,8 @@
     ]
   },
   {
-    "check": "部分",
-    "condition": "回答は申請IDと保留状態、適用は不変スナップショット。旧承認で確定しないことを操作別に検証",
+    "check": "照合",
+    "condition": "保留中の申請と回答権限を確認し、期限変更・一括変更の対象内容版と旧値を再照合",
     "routes": [
       "POST /api/v1/approval-requests/:requestId/answer"
     ]
@@ -569,8 +569,8 @@
     ]
   },
   {
-    "check": "部分",
-    "condition": "更新操作はルール revision と比較。未指定時も409となる経路を確認。check_grants は別扱い",
+    "check": "照合",
+    "condition": "ルールrevisionを照合。権限確認のみ指定不要",
     "routes": [
       "POST /api/v1/projects/:projectId/automation/:rule"
     ]
@@ -620,8 +620,8 @@
     ]
   },
   {
-    "check": "部分",
-    "condition": "既存の変換先IDは照合するが、メッセージ・返信の編集版は渡さない",
+    "check": "照合",
+    "condition": "変換元メッセージまたは返信の版を確認し変換先IDとともに更新条件に指定",
     "routes": [
       "POST /api/v1/projects/:projectId/messages/:messageId/convert-to-task"
     ]
@@ -811,8 +811,8 @@
     ]
   },
   {
-    "check": "部分",
-    "condition": "フォーム・報告 revision と関連フィールド版を照合。版欠落でも競合扱いとなる経路あり",
+    "check": "照合",
+    "condition": "フォーム・報告のrevisionと選択した項目の版を照合",
     "routes": [
       "PUT /api/v1/projects/:projectId/planning"
     ]
@@ -846,8 +846,8 @@
     ]
   },
   {
-    "check": "部分",
-    "condition": "expectedPriority で旧値を照合。同値に戻る更新も検出するか決定",
+    "check": "照合",
+    "condition": "本人の優先度の旧値を照合。同値への再設定は書き込みなし",
     "routes": [
       "PUT /api/v1/workspaces/:workspaceId/my-tasks/:taskId/priority"
     ]
@@ -860,8 +860,8 @@
     ]
   },
   {
-    "check": "部分",
-    "condition": "週次報告の revision と対象週。版欠落も競合になる経路を確認",
+    "check": "照合",
+    "condition": "対象週と本人の報告revisionを照合",
     "routes": [
       "PUT /api/v1/workspaces/:workspaceId/portfolios/:portfolioId/briefings"
     ]
@@ -874,8 +874,8 @@
     ]
   },
   {
-    "check": "部分",
-    "condition": "フロー version と申請時の計画 revision を照合。欠落時と競合時の応答を区別する必要あり",
+    "check": "照合",
+    "condition": "審査のversionと対象計画revisionを照合。例外の取下げは審査版を確認",
     "routes": [
       "PUT /api/v1/workspaces/:workspaceId/portfolios/:portfolioId/investments/:quarter/workflow"
     ]

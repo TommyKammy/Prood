@@ -4,7 +4,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 
 後半3列は [#143 の分類基準と調査結果](issue143-entry-review.md) に沿った静的レビュー。件数は入口単位で集計する。
 
-照合 104件、条件付 6件、任意 0件、未指定 0件、部分 9件、追記 45件、状態 39件、再評価 2件、出力 5件。
+照合 113件、条件付 6件、任意 0件、未指定 0件、部分 0件、追記 45件、状態 39件、再評価 2件、出力 5件。
 
 | 種別 | 入口 | 版の識別子 | 再送キー | 従来の確認観点 | 分類 | 判定 | 版の対象・操作条件 |
 |---|---|---|---|---|---|---|---|
@@ -64,7 +64,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | MCP | [`mark_inbox_read`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | — | — | 本人の選択・反応・既読状態 | 状態遷移 | 状態 | 本人の受信項目と既読・アーカイブ状態 |
 | MCP | [`move_task`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | タスク版。移動は移動先とカスタム項目の影響も確認 |
 | MCP | [`purge_trash_item`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | ごみ箱内の対象・削除状態・操作権限。再削除時の世代識別は別途検証 |
-| MCP | [`reorder_project_section`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | ○ | — | 版照合対象・並び・集合・一括操作 | 既存更新 | 部分 | 移動元セクション版のみ。指定した前後行の変更を照合しない |
+| MCP | [`reorder_project_section`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | ○ | — | 版照合対象・並び・集合・一括操作 | 既存更新 | 照合 | 移動元と指定した前後セクションの版をロック下で照合 |
 | MCP | [`reorder_project_views`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | — | — | 版照合対象・並び・集合・一括操作 | 既存更新 | 照合 | 変更前のタブID順をロック下で照合 |
 | MCP | [`request_task_approval`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | — | ○ | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | 承認依頼を新規作成。決定・取消は別入口 |
 | MCP | [`request_task_change_set`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | — | ○ | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | 変更セット申請を新規作成。対象を即時更新しない。確定時の照合は回答・実行側 |
@@ -110,7 +110,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | PATCH | [`/api/v1/workspaces/:workspaceId/settings`](../apps/server/src/routes/work.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | ワークスペースをロックし設定の更新日時を照合 |
 | PATCH | [`/api/v1/workspaces/:workspaceId/tasks/:taskRef`](../apps/server/src/routes/work.ts) | — | — | 版照合（対象レコード） | 既存更新 | 照合 | タスク版。移動は移動先とカスタム項目の影響も確認 |
 | POST | [`/api/v1/approval-delegations`](../apps/server/src/routes/collaboration.ts) | — | ○ | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | 新しい代理承認の委任を登録 |
-| POST | [`/api/v1/approval-requests/:requestId/answer`](../apps/server/src/routes/collaboration.ts) | — | ○ | 申請状態・適用対象の前提 | 既存更新 | 部分 | 回答は申請IDと保留状態、適用は不変スナップショット。旧承認で確定しないことを操作別に検証 |
+| POST | [`/api/v1/approval-requests/:requestId/answer`](../apps/server/src/routes/collaboration.ts) | — | ○ | 申請状態・適用対象の前提 | 既存更新 | 照合 | 保留中の申請と回答権限を確認し、期限変更・一括変更の対象内容版と旧値を再照合 |
 | POST | [`/api/v1/approval-requests/:requestId/reassign`](../apps/server/src/routes/collaboration.ts) | — | ○ | 申請状態・適用対象の前提 | 状態遷移 | 状態 | 再割当元が現担当者で、申請が処理可能なこと |
 | POST | [`/api/v1/attachments/:attachmentId/restore`](../apps/server/src/routes/attachments.ts) | ○ | ○ | 版照合（対象レコード） | 既存更新 | 照合 | 添付IDと対象版。復元は削除状態も確認 |
 | POST | [`/api/v1/attachments`](../apps/server/src/routes/attachments.ts) | — | ○ | 版照合対象・並び・集合・一括操作 | 新規・追記 | 追記 | 新しい添付の登録 |
@@ -120,7 +120,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | POST | [`/api/v1/invitations/accept`](../apps/server/src/routes/admin.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 招待が有効かつ未受諾 |
 | POST | [`/api/v1/notes/:noteId/revisions/:revisionId/restore`](../apps/server/src/routes/notes.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | 現在のノート版。履歴復元は復元元の版と区別 |
 | POST | [`/api/v1/projects/:projectId/archive`](../apps/server/src/routes/work.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | プロジェクト版。アーカイブ状態も確認 |
-| POST | [`/api/v1/projects/:projectId/automation/:rule`](../apps/server/src/routes/automation.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 部分 | 更新操作はルール revision と比較。未指定時も409となる経路を確認。check_grants は別扱い |
+| POST | [`/api/v1/projects/:projectId/automation/:rule`](../apps/server/src/routes/automation.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | ルールrevisionを照合。権限確認のみ指定不要 |
 | POST | [`/api/v1/projects/:projectId/clone`](../apps/server/src/routes/work.ts) | — | — | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | 元の内容を変更せずコピー先を新規作成 |
 | POST | [`/api/v1/projects/:projectId/csv-exports/:exportId/download`](../apps/server/src/routes/work.ts) | — | — | 生成・照会・出力 | 状態遷移 | 状態 | 出力ジョブの段階・期限と実行時の権限を再確認 |
 | POST | [`/api/v1/projects/:projectId/csv-exports/:exportId/generate`](../apps/server/src/routes/work.ts) | — | — | 生成・照会・出力 | 状態遷移 | 状態 | 出力ジョブの段階・期限と実行時の権限を再確認 |
@@ -131,7 +131,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | POST | [`/api/v1/projects/:projectId/cycles`](../apps/server/src/routes/dev-flow.ts) | — | — | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | サイクルの新規作成 |
 | POST | [`/api/v1/projects/:projectId/dev-settings/enable`](../apps/server/src/routes/work.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 開発機能の有効化条件とキーの重複を確認 |
 | POST | [`/api/v1/projects/:projectId/members`](../apps/server/src/routes/admin.ts) | — | — | 状態遷移・対象の存在条件 | 既存更新 | 照合 | 追加専用。既存所属は409、役割変更はPATCH |
-| POST | [`/api/v1/projects/:projectId/messages/:messageId/convert-to-task`](../apps/server/src/routes/messages.ts) | — | ○ | 作成・追記（再送は別途確認） | 既存更新 | 部分 | 既存の変換先IDは照合するが、メッセージ・返信の編集版は渡さない |
+| POST | [`/api/v1/projects/:projectId/messages/:messageId/convert-to-task`](../apps/server/src/routes/messages.ts) | ○ | ○ | 作成・追記（再送は別途確認） | 既存更新 | 照合 | 変換元メッセージまたは返信の版を確認し変換先IDとともに更新条件に指定 |
 | POST | [`/api/v1/projects/:projectId/messages/:messageId/pin`](../apps/server/src/routes/messages.ts) | ○ | — | 状態遷移・対象の存在条件 | 既存更新 | 照合 | メッセージまたは返信の版。固定変更も含む |
 | POST | [`/api/v1/projects/:projectId/messages/:messageId/reactions`](../apps/server/src/routes/messages.ts) | — | — | 本人の選択・反応・既読状態 | 状態遷移 | 状態 | 本人・対象・絵文字の組の有無を確認 |
 | POST | [`/api/v1/projects/:projectId/messages/:messageId/replies/:replyId/reactions`](../apps/server/src/routes/messages.ts) | — | — | 本人の選択・反応・既読状態 | 状態遷移 | 状態 | 本人・対象・絵文字の組の有無を確認 |
@@ -139,7 +139,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | POST | [`/api/v1/projects/:projectId/messages`](../apps/server/src/routes/messages.ts) | — | — | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | 新しいメッセージまたは返信 |
 | POST | [`/api/v1/projects/:projectId/restore`](../apps/server/src/routes/work.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | プロジェクト版。アーカイブ状態も確認 |
 | POST | [`/api/v1/projects/:projectId/schedules`](../apps/server/src/routes/schedules.ts) | — | — | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | 新しい定期ジョブ |
-| POST | [`/api/v1/projects/:projectId/sections/:sectionId/reorder`](../apps/server/src/routes/work.ts) | ○ | — | 版照合対象・並び・集合・一括操作 | 既存更新 | 部分 | 移動元セクション版のみ。指定した前後行の変更を照合しない |
+| POST | [`/api/v1/projects/:projectId/sections/:sectionId/reorder`](../apps/server/src/routes/work.ts) | ○ | — | 版照合対象・並び・集合・一括操作 | 既存更新 | 照合 | 移動元と指定した前後セクションの版をロック下で照合 |
 | POST | [`/api/v1/projects/:projectId/sections`](../apps/server/src/routes/work.ts) | — | ○ | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | セクションの新規追加 |
 | POST | [`/api/v1/projects/:projectId/similar-tasks`](../apps/server/src/routes/dev-flow.ts) | — | — | 生成・照会・出力 | 更新対象外 | 出力 | 検索・類似度判定・草案生成・要約。提案の適用は別操作 |
 | POST | [`/api/v1/projects/:projectId/statuses`](../apps/server/src/routes/admin.ts) | — | — | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | 新規選択肢の追加。既存選択肢の編集とは区別 |
@@ -202,7 +202,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | PUT | [`/api/v1/projects/:projectId/dashboard/layout`](../apps/server/src/routes/dashboard.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | 本人の配置版を照合し初回はnull |
 | PUT | [`/api/v1/projects/:projectId/github-webhook`](../apps/server/src/routes/dev-flow.ts) | ○ | — | 作成時と既存更新時で版条件を分ける | 既存更新 | 条件付 | 既存のWebhook設定には版が必須 |
 | PUT | [`/api/v1/projects/:projectId/overview`](../apps/server/src/routes/portfolios.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | 概要の expectedRevision |
-| PUT | [`/api/v1/projects/:projectId/planning`](../apps/server/src/routes/portfolios.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 部分 | フォーム・報告 revision と関連フィールド版を照合。版欠落でも競合扱いとなる経路あり |
+| PUT | [`/api/v1/projects/:projectId/planning`](../apps/server/src/routes/portfolios.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | フォーム・報告のrevisionと選択した項目の版を照合 |
 | PUT | [`/api/v1/projects/:projectId/views/settings`](../apps/server/src/routes/ui-preferences.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | 個人・共有のスコープとタブ集合を含む expectedRevision |
 | PUT | [`/api/v1/tasks/:taskId/custom-fields`](../apps/server/src/routes/work.ts) | ○ | — | 版照合対象・並び・集合・一括操作 | 既存更新 | 照合 | 親タスク版を必須としステータス連動時も再照合 |
 | PUT | [`/api/v1/tasks/:taskId/recurrence`](../apps/server/src/routes/work.ts) | ○ | — | 作成時と既存更新時で版条件を分ける | 既存更新 | 条件付 | 既存は設定IDと版を必須とし、新規は両方を省略 |
@@ -211,10 +211,10 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | PUT | [`/api/v1/workspaces/:workspaceId/capacities/:userId`](../apps/server/src/routes/portfolios.ts) | ○ | — | 作成時と既存更新時で版条件を分ける | 既存更新 | 条件付 | 既存は容量レコードの版。新規は未作成を条件にする |
 | PUT | [`/api/v1/workspaces/:workspaceId/me/favorites`](../apps/server/src/routes/work.ts) | — | — | 本人の選択・反応・既読状態 | 状態遷移 | 状態 | 本人と対象の組のお気に入り登録 |
 | PUT | [`/api/v1/workspaces/:workspaceId/me/personal-lists`](../apps/server/src/routes/ui-preferences.ts) | ○ | — | 版照合対象・並び・集合・一括操作 | 既存更新 | 照合 | リスト種別と対象利用者単位の revision |
-| PUT | [`/api/v1/workspaces/:workspaceId/my-tasks/:taskId/priority`](../apps/server/src/routes/collaboration.ts) | — | — | 本人の選択・反応・既読状態 | 既存更新 | 部分 | expectedPriority で旧値を照合。同値に戻る更新も検出するか決定 |
+| PUT | [`/api/v1/workspaces/:workspaceId/my-tasks/:taskId/priority`](../apps/server/src/routes/collaboration.ts) | — | — | 本人の選択・反応・既読状態 | 既存更新 | 照合 | 本人の優先度の旧値を照合。同値への再設定は書き込みなし |
 | PUT | [`/api/v1/workspaces/:workspaceId/portfolio-memberships`](../apps/server/src/routes/portfolios.ts) | ○ | — | 状態遷移・対象の存在条件 | 既存更新 | 照合 | 各変更のポートフォリオ版。失敗時は同じトランザクションを取り消す |
-| PUT | [`/api/v1/workspaces/:workspaceId/portfolios/:portfolioId/briefings`](../apps/server/src/routes/portfolios.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 部分 | 週次報告の revision と対象週。版欠落も競合になる経路を確認 |
+| PUT | [`/api/v1/workspaces/:workspaceId/portfolios/:portfolioId/briefings`](../apps/server/src/routes/portfolios.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | 対象週と本人の報告revisionを照合 |
 | PUT | [`/api/v1/workspaces/:workspaceId/portfolios/:portfolioId/investment-recovery`](../apps/server/src/routes/portfolios.ts) | ○ | — | 申請状態・適用対象の前提 | 既存更新 | 照合 | 取消対象四半期と審査フローの version |
-| PUT | [`/api/v1/workspaces/:workspaceId/portfolios/:portfolioId/investments/:quarter/workflow`](../apps/server/src/routes/portfolios.ts) | ○ | — | 申請状態・適用対象の前提 | 既存更新 | 部分 | フロー version と申請時の計画 revision を照合。欠落時と競合時の応答を区別する必要あり |
+| PUT | [`/api/v1/workspaces/:workspaceId/portfolios/:portfolioId/investments/:quarter/workflow`](../apps/server/src/routes/portfolios.ts) | ○ | — | 申請状態・適用対象の前提 | 既存更新 | 照合 | 審査のversionと対象計画revisionを照合。例外の取下げは審査版を確認 |
 | PUT | [`/api/v1/workspaces/:workspaceId/portfolios/:portfolioId/investments/:quarter`](../apps/server/src/routes/portfolios.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 条件付 | 四半期計画の revision を既存の最新版または初期値0と照合 |
 | PUT | [`/api/v1/workspaces/:workspaceId/portfolios/:portfolioId/projects`](../apps/server/src/routes/portfolios.ts) | ○ | — | 版照合対象・並び・集合・一括操作 | 既存更新 | 照合 | ポートフォリオ版と置換するプロジェクト集合 |

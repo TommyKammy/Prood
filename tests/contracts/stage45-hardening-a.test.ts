@@ -484,7 +484,7 @@ describe("Stage 4.5 Hardening-a Backend Security, Concurrency & Parity", () => {
       owner.jar,
       "POST",
       `/api/v1/projects/${prj.id}/sections/${s3.id}/reorder`,
-      { beforeSectionId: s1.id, expectedVersion: s3.version },
+      { beforeSectionId: s1.id, expectedBeforeVersion: s1.version, expectedVersion: s3.version },
     );
     expect(reorderedS3.status).toBe(200);
 
@@ -494,7 +494,7 @@ describe("Stage 4.5 Hardening-a Backend Security, Concurrency & Parity", () => {
       owner.jar,
       "POST",
       `/api/v1/projects/${prj.id}/sections/${s1.id}/reorder`,
-      { afterSectionId: s2.id, expectedVersion: s1.version },
+      { afterSectionId: s2.id, expectedAfterVersion: s2.version, expectedVersion: s1.version },
     );
     expect(reorderedS1.status).toBe(200);
 

@@ -365,6 +365,7 @@ export function createProjectMessageRepositories(ctx: KyselyRepoContext): {
               updated_at: input.updatedAt,
             })
             .where("id", "=", input.id)
+            .where("version", "=", input.expectedVersion)
             .where("deleted_at", "is", null);
           qb =
             input.expectedConvertedTaskId === null
@@ -616,6 +617,7 @@ export function createProjectMessageRepositories(ctx: KyselyRepoContext): {
               updated_at: input.updatedAt,
             })
             .where("id", "=", input.id)
+            .where("version", "=", input.expectedVersion)
             .where("deleted_at", "is", null);
           qb =
             input.expectedConvertedTaskId === null

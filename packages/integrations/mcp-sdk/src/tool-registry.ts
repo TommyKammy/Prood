@@ -1624,6 +1624,8 @@ export function createProodMcpToolRegistry(
         sectionId: z.string().min(1),
         beforeSectionId: z.string().min(1).nullable().optional(),
         afterSectionId: z.string().min(1).nullable().optional(),
+        expectedBeforeVersion: z.number().int().min(0).optional(),
+        expectedAfterVersion: z.number().int().min(0).optional(),
         expectedVersion: z.number().int().min(0).describe("Read the current record first and pass its version."),
       })
       .strict(),
@@ -1645,6 +1647,8 @@ export function createProodMcpToolRegistry(
         args.projectId as ProjectId,
         args.sectionId,
         {
+          ...(args.expectedBeforeVersion !== undefined ? { expectedBeforeVersion: args.expectedBeforeVersion } : {}),
+          ...(args.expectedAfterVersion !== undefined ? { expectedAfterVersion: args.expectedAfterVersion } : {}),
           ...(args.beforeSectionId !== undefined
             ? { beforeSectionId: args.beforeSectionId as SectionId | null }
             : {}),

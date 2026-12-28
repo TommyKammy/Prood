@@ -789,7 +789,7 @@ describe(`Stage 4 PR 23a — Draflow Phase 9–10 integration & v26 schema (${ta
       mockDraflow.getActiveRevision(`prood:${projectId}:notify_done`),
     ).toBeNull();
 
-    // 3. Publish with stale review digest -> 409 CONFLICT (distinct from 422!) & NO production switch
+    // 3. Publish with stale review digest -> 409 VERSION_CONFLICT (distinct from 422!) & NO production switch
     mockDraflow.setGrant("webhook-cred", "https://hooks.example.test", true);
     const publish409 = await work.manageAutomation(
       adminActor,
@@ -806,7 +806,7 @@ describe(`Stage 4 PR 23a — Draflow Phase 9–10 integration & v26 schema (${ta
     expect(publish409.ok).toBe(false);
     if (!publish409.ok) {
       expect(publish409.status).toBe(409);
-      expect(publish409.code).toBe("CONFLICT");
+      expect(publish409.code).toBe("VERSION_CONFLICT");
       expect(publish409.details?.driftKind).toBe("revision_conflict");
     }
     expect(
@@ -987,7 +987,14 @@ describe(`Stage 4 PR 23a — Draflow Phase 9–10 integration & v26 schema (${ta
     expect(err422Body.error.code).toBe("HTTP_GRANT_DRIFT");
     expect(err422Body.error.details?.driftKind).toBe("draflow_unconfigured");
 
-    // HTTP route returns 409 CONFLICT (distinct from 422) for stale revision
+    // HTTP route returns 409 VERSION_CONFLICT (distinct from 422) for stale revision
+    const missingRevision = await fetch(
+      `${httpBase}/api/v1/projects/${httpProjectId}/automation/ext_hook`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: userSession.jar.header(), origin: httpBase },
+        body: JSON.stringify({ op: "stop" }),
+      });
+    expect(missingRevision.status).toBe(400);
     const route409 = await fetch(
       `${httpBase}/api/v1/projects/${httpProjectId}/automation/ext_hook`,
       {
@@ -1011,7 +1018,7 @@ describe(`Stage 4 PR 23a — Draflow Phase 9–10 integration & v26 schema (${ta
     );
     expect(route409.status).toBe(409);
     const err409Body = (await route409.json()) as ApiErrorResponse;
-    expect(err409Body.error.code).toBe("CONFLICT");
+    expect(err409Body.error.code).toBe("VERSION_CONFLICT");
     expect(err409Body.error.currentVersion).toBe(0);
 
     // 7. Verify v26 automation_* tables survive full encrypted backup/restore

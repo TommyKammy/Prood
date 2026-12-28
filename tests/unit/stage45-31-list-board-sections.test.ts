@@ -293,6 +293,7 @@ describe("Stage 4.5 PR 31: task-view-model", () => {
     expect(computeSectionReorderNeighbors(sections, SEC_2, "up")).toEqual({
       beforeSectionId: null,
       afterSectionId: SEC_1,
+      expectedAfterVersion: 1,
     });
   });
 });

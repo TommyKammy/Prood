@@ -132,6 +132,10 @@ test("Personal priorities are scoped to the current assignee and do not overwrit
     expect((await change(admin, null, saved)).status).toBe(200);
     expect((await mine(admin)).priorities?.[task.id]).toBeUndefined();
     expect((await change(admin, "high")).status).toBe(200);
+    // Priority is a scalar preference. Returning to the displayed value permits the edit.
+    expect((await change(admin, "low", "high")).status).toBe(200);
+    expect((await change(admin, "high", "low")).status).toBe(200);
+    expect((await change(admin, "medium", "high")).status).toBe(200);
     expect((await patchTask(server, admin, task.id, { assigneeId: await user(member), expectedVersion: task.version })).status).toBe(200);
     expect((await mine(admin)).priorities).toBeUndefined();
     expect((await mine(member)).priorities).toBeUndefined();

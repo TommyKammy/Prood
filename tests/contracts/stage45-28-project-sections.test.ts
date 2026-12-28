@@ -988,12 +988,17 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
     expect(staleRename.data.error.code).toBe("VERSION_CONFLICT");
 
     // Reorder sec3 to the front, then force tight sortOrder keys to trigger rebalance!
+    for (const [anchors, status] of [[{}, 400], [{ expectedAfterVersion: 1 }, 409]] as const) {
+      const rejected = await api(h, member.jar, "POST", `/api/v1/projects/${projectId}/sections/${sec3}/reorder`,
+        { afterSectionId: sec1, expectedVersion: 1, ...anchors });
+      expect(rejected.status).toBe(status);
+    }
     const movedFront = await api<ProjectSectionResponse>(
       h,
       member.jar,
       "POST",
       `/api/v1/projects/${projectId}/sections/${sec3}/reorder`,
-      { beforeSectionId: null, afterSectionId: sec1, expectedVersion: 1 },
+      { beforeSectionId: null, afterSectionId: sec1, expectedAfterVersion: 2, expectedVersion: 1 },
     );
     expect(movedFront.status).toBe(200);
     expect(movedFront.data.section.version).toBe(2);
@@ -1025,7 +1030,7 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
       member.jar,
       "POST",
       `/api/v1/projects/${projectId}/sections/${sec2}/reorder`,
-      { beforeSectionId: sec3, afterSectionId: sec1, expectedVersion: 1 },
+      { beforeSectionId: sec3, afterSectionId: sec1, expectedBeforeVersion: 2, expectedAfterVersion: 2, expectedVersion: 1 },
     );
     expect(rebalancedReorder.status).toBe(200);
     expect(
@@ -1159,14 +1164,14 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
     const edit = { name: "Incoming", expectedVersion: 0 };
     expect((await api(h, viewer.jar, "PATCH", heading, edit)).status).toBe(403);
     expect((await api(h, admin.jar, "POST", heading + "/reorder", {
-      expectedVersion: 0, afterSectionId: real.id,
+      expectedVersion: 0, afterSectionId: real.id, expectedAfterVersion: real.version,
     })).status).toBe(200);
     const moved = (await list()).unsectioned!;
     expect(moved.sortOrder < real.sortOrder).toBe(true);
     expect((await api(h, admin.jar, "PATCH", heading, edit)).status).toBe(409);
     expect((await api(h, admin.jar, "PATCH", heading, { ...edit, expectedVersion: moved.version })).status).toBe(200);
     expect((await api(h, admin.jar, "POST", heading + "/reorder", {
-      expectedVersion: moved.version, beforeSectionId: real.id,
+      expectedVersion: moved.version, beforeSectionId: real.id, expectedBeforeVersion: real.version,
     })).status).toBe(409);
     expect((await api(h, admin.jar, "POST", `/api/v1/projects/${project}/tasks`, {
       title: "Invalid assignment", sectionId: initial.id,
@@ -1182,7 +1187,7 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
     const first = (await api<ProjectSectionResponse>(h, admin.jar, "POST", other, { name: "Plan" })).data.section;
     const group = (await api<ProjectSectionListResponse>(h, admin.jar, "GET", other)).data.unsectioned!;
     expect((await api(h, admin.jar, "POST", `${other}/${first.id}/reorder`, {
-      expectedVersion: first.version, beforeSectionId: group.id,
+      expectedVersion: first.version, beforeSectionId: group.id, expectedBeforeVersion: group.version,
     })).status).toBe(200);
     const ordered = (await api<ProjectSectionListResponse>(h, admin.jar, "GET", other)).data;
     expect(ordered.unsectioned!.sortOrder < ordered.sections[0]!.sortOrder).toBe(true);
@@ -1642,7 +1647,7 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
         projectId: privPrj,
         sectionId: mcpSec,
         beforeSectionId: null,
-        afterSectionId: baseSec.id,
+        afterSectionId: baseSec.id, expectedAfterVersion: baseSec.version,
         expectedVersion: 2,
       },
       4,
@@ -2039,7 +2044,9 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
       owner.jar,
       "POST",
       `/api/v1/projects/${prjId}/sections/${secMid}/reorder`,
-      { expectedVersion: asciiOrdered.data.sections.find(s => s.id === secMid)!.version, beforeSectionId: secAZ, afterSectionId: secAa },
+      { expectedVersion: asciiOrdered.data.sections.find(s => s.id === secMid)!.version,
+        expectedBeforeVersion: asciiOrdered.data.sections.find(s => s.id === secAZ)!.version,
+        expectedAfterVersion: asciiOrdered.data.sections.find(s => s.id === secAa)!.version, beforeSectionId: secAZ, afterSectionId: secAa },
     );
     expect(betweenAscii.status).toBe(200);
   });

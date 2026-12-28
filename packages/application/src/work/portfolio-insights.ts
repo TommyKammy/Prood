@@ -237,6 +237,7 @@ export function portfolioInsights({trackedUow,deps}:WorkRuntime,resolve:ResolveP
         if (change) {
           const b = change.body;
           if (!isPlainObject(b) || typeof b.week!=="string" || !isValidIsoDate(b.week)) return invalid();
+          if (typeof b.revision !== "number" || !Number.isSafeInteger(b.revision) || b.revision < 0) return invalid();
           const prior = stored.find(p=>p.week===b.week && p.author===user);
           const revision = prior?.revision ?? 0;
           if (b.revision!==revision || (b.action!=="withdraw" && b.week!==week)) return conflict();

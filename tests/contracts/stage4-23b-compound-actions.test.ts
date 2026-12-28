@@ -1137,7 +1137,7 @@ describe(`Stage 4 PR 23b compound automation & safety (${targetDb})`, () => {
     expect(stalePub.ok).toBe(false);
     if (!stalePub.ok) {
       expect(stalePub.status).toBe(409);
-      expect(stalePub.code).toBe("CONFLICT");
+      expect(stalePub.code).toBe("VERSION_CONFLICT");
     }
 
     // 5. Fresh preview + publish -> 200 OK

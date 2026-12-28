@@ -1082,6 +1082,8 @@ export interface UpdateProjectSectionRequest {
 }
 
 export interface ReorderProjectSectionRequest {
+  expectedBeforeVersion?: number;
+  expectedAfterVersion?: number;
   beforeSectionId?: SectionId | null;
   afterSectionId?: SectionId | null;
   expectedVersion?: number;

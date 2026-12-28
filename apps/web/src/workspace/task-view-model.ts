@@ -555,7 +555,7 @@ export function computeSectionReorderNeighbors(
   sections: readonly ProjectSectionDto[],
   sectionId: SectionId,
   direction: "up" | "down",
-): { beforeSectionId: SectionId | null; afterSectionId: SectionId | null } | null {
+): { beforeSectionId: SectionId | null; afterSectionId: SectionId | null; expectedBeforeVersion?: number; expectedAfterVersion?: number } | null {
   const ordered = [...sections].sort((a, b) =>
     a.sortOrder !== b.sortOrder
       ? a.sortOrder < b.sortOrder
@@ -570,11 +570,15 @@ export function computeSectionReorderNeighbors(
     return {
       beforeSectionId: index > 1 ? ordered[index - 2]!.id : null,
       afterSectionId: ordered[index - 1]!.id,
+      expectedAfterVersion: ordered[index - 1]!.version,
+      ...(index > 1 ? { expectedBeforeVersion: ordered[index - 2]!.version } : {}),
     };
   }
   if (index >= ordered.length - 1) return null;
   return {
     beforeSectionId: ordered[index + 1]!.id,
+    expectedBeforeVersion: ordered[index + 1]!.version,
+    ...(ordered[index + 2] ? { expectedAfterVersion: ordered[index + 2]!.version } : {}),
     afterSectionId: index + 2 < ordered.length ? ordered[index + 2]!.id : null,
   };
 }

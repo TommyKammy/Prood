@@ -254,6 +254,7 @@ export function createMessageDetail(
           on: {
             click: () => {
               convertTarget = {
+                expectedVersion: msg.version,
                 title: msg.title,
                 sectionId: "",
                 assigneeId: "",
@@ -451,6 +452,7 @@ export function createMessageDetail(
             on: {
               click: () => {
                 convertTarget = {
+                  expectedVersion: reply.version,
                   replyId: reply.id,
                   title: summarizePlainText(reply.body).slice(0, 120) || msg.title,
                   sectionId: "",
@@ -844,6 +846,7 @@ export function createMessageDetail(
     renderDetail();
     try {
       const res = await convertProjectMessageToTask(projectId, messageId, {
+        expectedVersion: target.expectedVersion,
         ...(target.replyId ? { replyId: target.replyId } : {}),
         ...(target.title.trim() ? { title: target.title.trim() } : {}),
         ...(target.sectionId ? { sectionId: target.sectionId } : {}),
@@ -853,7 +856,7 @@ export function createMessageDetail(
       if (destroyed || selectedId !== messageId) return;
       if (!res.ok) {
         feedback.error(t(
-          res.status === 409 ? "messages.alreadyConverted" : "messages.actionError",
+          res.code === "VERSION_CONFLICT" ? "messages.conflictError" : res.status === 409 ? "messages.alreadyConverted" : "messages.actionError",
         ));
         if (res.status === 409) {
           if (convertTarget === target) convertTarget = null;

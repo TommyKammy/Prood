@@ -195,7 +195,7 @@ export function registerMessageRoutes(
       if (!actorResult.ok) return actorResult.response;
       const body = await parseOptionalJsonBody<
         ConvertProjectMessageToTaskRequest & Record<string, unknown>
-      >(c, ["replyId", "title", "sectionId", "assigneeId", "dueOn", "idempotencyKey"]);
+      >(c, ["expectedVersion", "replyId", "title", "sectionId", "assigneeId", "dueOn", "idempotencyKey"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }

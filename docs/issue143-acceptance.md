@@ -95,6 +95,27 @@ HTTPクライアントはDELETE本文を送信し、MCPクライアントはツ�
 
 [更新入口一覧](mutation-inventory.md)で照合は80件。優先対象の残りは管理設定・所属10件、タスク・表示順8件、個人設定6件の計24件。部分照合の9件も個別に確認する。
 
+## 第5段階 ②〜⑤　移行と判定
+
+各操作は利用者が確認した内容と対になる版を渡す。競合時には新しい内容を表示し、確認するまで再送しない。初回の null と版の欠落は区別する。従来のクライアントはサーバーと併せて更新し、MCPはツール一覧を再取得する。
+
+| 操作 | 渡す値と判定 |
+|---|---|
+| ② 所属管理 | 一覧の membershipVersion を PATCH 本文・DELETE クエリの expectedMembershipVersion に指定。所属IDと更新日時を含む。プロジェクトへの POST は新規追加のみ |
+| 登録方針、ワークスペース、開発設定、AI設定、責任者 | 表示時の updatedAt を expectedUpdatedAt に指定。AI設定は新規のみ省略または null 可。責任者は leadRevision を expectedRevision に指定 |
+| ③ ステータス、タスク項目 | expectedFieldId と expectedFieldVersion、タスクの項目値は expectedTaskVersion。ステータス連動でもタスク版を引き継ぐ |
+| タブ・項目・サイドバー | expectedOrder に操作前のID配列を表示順に指定。サイドバーは対象範囲の表示可能なプロジェクトのみ。並びが同じ状態に戻れば操作可能 |
+| ④ 個人設定 | expectedUpdatedAt を本文で指定。表示・通知・ダッシュボードの初回は null。配置の初期化はDELETE本文に版を渡し、初期化後の版も保存する。プロフィールと不在設定は共通の本人版 |
+| ⑤ セクション移動 | expectedVersion に加え、指定した前後行に expectedBeforeVersion・expectedAfterVersion を渡す。未保存のセクションなし行は0 |
+| メッセージのタスク化 | expectedVersion に変換元の本文または返信の版を指定。確定済みの同じ要求は権限確認後に再生。新規変換では版と既存変換先を更新条件に含める |
+| 自動化、計画、週次報告、投資審査 | revision、計画の項目使用時は fieldVersion、審査はさらに version。権限確認のみの check_grants と、参照切れの管理者取下げは個別条件を維持 |
+
+個人優先度は本人の単一値で履歴に依存しない。所属をロックして expectedPriority と比較し、同じ値に戻った後の変更を許す。同値の再送は書き込まない。[優先度の試験](../tests/e2e/phase3-my-tasks.spec.ts)で同時更新と値の往復を扱う。
+
+承認回答は申請IDに対する状態遷移。保留状態・回答権限と操作の対象内容を照合し、再送キーだけでは許可しない。[期限変更](../tests/contracts/c1-p1b-approval-ui-api.test.ts)では内容版と変更前の期限、[一括変更](../tests/contracts/i1b-change-set-u02.test.ts)では各対象の内容版と変更対象の旧値を検査する。対象変更時は古い承認による適用を拒否する。
+
+[更新入口一覧](mutation-inventory.md)では優先29件と追加9件を再判定した。静的判定は全入口の動作保証を意味しない。
+
 ## 完全受入までに残る確認
 
-第5段階で版照合の不足を修正し、第6段階で両DBの試験を各入口に対応付ける。対象データ、成功監査とイベント、同時操作、承認後に変更された項目の再照合を含める。210入口の外にあるワーカー・保守コマンドの扱いも別途確認する。[更新・承認の呼出契約](mutation-contracts.md)と[H4](phase33-h4-acceptance.md)を参照。
+第6段階で両DBの試験を各入口に対応付ける。対象データ、成功監査とイベント、同時操作、承認後に変更された項目の再照合を含める。210入口の外にあるワーカー・保守コマンドの扱いも別途確認する。[更新・承認の呼出契約](mutation-contracts.md)と[H4](phase33-h4-acceptance.md)を参照。

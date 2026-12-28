@@ -4,6 +4,7 @@ import { el } from "../dom.js";
 import type { Translate } from "./context.js";
 
 export interface ConversionTarget {
+  expectedVersion: number;
   replyId?: ProjectMessageReplyId;
   title: string;
   sectionId: SectionId | "";
