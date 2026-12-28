@@ -968,6 +968,48 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     await verifyBeforeDelete();
     const deleted = await callTool(9, "delete_task_dependency", { ...target, expectedVersion });
     expect(deleted.isError).toBe(false);
+
+    // Distinct keys race for one edge, not for the same idempotency record.
+    const http = (method: "POST" | "DELETE", edgeId?: string) => h.app.request(
+      `http://prood.test/api/v1/tasks/${t1Id}/dependencies${edgeId ? "/" + edgeId : ""}`, {
+        method,
+        headers: {
+          origin: "http://prood.test", cookie: admin.jar.toHeader(),
+          "content-type": "application/json", "Idempotency-Key": "http-race-" + method,
+        },
+        body: JSON.stringify(edgeId ? { expectedVersion } : { expectedVersion, targetTaskId: t2Id, type: "blocks" }),
+      });
+    const events = (action: "created" | "deleted") => h.db.kysely.selectFrom("outbox_events")
+      .select("target_id").where("event_type", "=", `task.dependency.${action}`)
+      .where("outcome", "=", "succeeded").where("target_id", "!=", depId).execute();
+    const [webAdd, toolAdd] = await Promise.all([
+      http("POST"),
+      callTool(10, "create_task_dependency", { ...dependency, expectedVersion, idempotencyKey: "tool-race-add" }),
+    ]);
+    expect(webAdd.status).toBe(toolAdd.isError ? 201 : 409);
+    if (toolAdd.isError) expect(toolAdd.payload.error).toMatchObject({ status: 409 });
+    const webBody = await webAdd.json() as TaskDependencyResponse;
+    expect(toolAdd.isError ? toolAdd.payload : webBody).toMatchObject({ error: { code: "CONFLICT" } });
+    const edge = (toolAdd.isError ? webBody.dependency : toolAdd.payload.dependency) as { id: string };
+    expect(edge.id).not.toBe(depId);
+    expect(await events("created")).toEqual([{ target_id: edge.id }]);
+    const afterAdd = await callTool(11, "list_task_dependencies", { taskRef: t2Id });
+    expect(afterAdd.payload.blockers).toMatchObject([{ id: edge.id, blockerTaskId: t1Id }]);
+
+    const [webRemove, toolRemove] = await Promise.all([
+      http("DELETE", edge.id),
+      callTool(12, "delete_task_dependency", {
+        taskRef: t1Id, dependencyId: edge.id, expectedVersion, idempotencyKey: "tool-race-remove",
+      }),
+    ]);
+    expect(webRemove.status).toBe(toolRemove.isError ? 200 : 404);
+    if (toolRemove.isError) expect(toolRemove.payload.error).toMatchObject({ status: 404 });
+    const removeBody = await webRemove.json();
+    expect(toolRemove.isError ? toolRemove.payload : removeBody).toMatchObject({ error: { code: "NOT_FOUND" } });
+    expect(toolRemove.isError ? removeBody : toolRemove.payload).toMatchObject({ deletedDependencyId: edge.id });
+    expect(await events("deleted")).toEqual([{ target_id: edge.id }]);
+    const afterRemove = await callTool(13, "list_task_dependencies", { taskRef: t2Id });
+    expect(afterRemove.payload.blockers).toEqual([]);
   });
 
   it("migrates cleanly from v16 to v17 and preserves start_on and task_dependencies across encrypted backup and restore", async () => {
