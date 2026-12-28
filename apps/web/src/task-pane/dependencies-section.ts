@@ -19,7 +19,10 @@ export class TaskPaneDependenciesSection {
   private addingDep = false;
   private removingDepIds = new Set<TaskDependencyId>();
 
-  constructor(private readonly host: TaskPaneSectionHost) {}
+  constructor(
+    private readonly host: TaskPaneSectionHost,
+    private readonly flushTask: () => Promise<boolean> | null,
+  ) {}
 
   hasPendingMutation() { return this.addingDep || this.removingDepIds.size > 0; }
 
@@ -219,60 +222,47 @@ export class TaskPaneDependenciesSection {
     type: TaskDependencyType,
   ): Promise<void> {
     if (!this.host.canWrite() || this.host.isDeleted() || this.addingDep) return;
-    const expectedVersion = this.host.getState()?.task.version;
-    if (expectedVersion === undefined) return;
-    this.addingDep = true;
-    this.depError = "";
-    this.render();
-    const res = await createTaskDependency(this.host.opts.taskId, {
-      expectedVersion,
-      targetTaskId,
-      type,
-    });
-    this.addingDep = false;
-    this.host.onMutationSettled?.();
-    if (this.host.isDestroyed()) return;
-    if (!res.ok) {
-      const translated = this.host.t(res.messageKey as MessageKey);
-      this.depError =
-        translated === res.messageKey ? this.host.t("error.generic") : translated;
-      this.render();
-      return;
-    }
-    await this.load();
+    await this.mutateDependency(null, expectedVersion =>
+      createTaskDependency(this.host.opts.taskId, { expectedVersion, targetTaskId, type }),
+    );
   }
 
-  private async handleRemoveDependency(
-    dependencyId: TaskDependencyId,
+  private async handleRemoveDependency(dependencyId: TaskDependencyId): Promise<void> {
+    if (!this.host.canWrite() || this.host.isDeleted() || this.removingDepIds.has(dependencyId)) return;
+    await this.mutateDependency(dependencyId, expectedVersion =>
+      deleteTaskDependency(this.host.opts.taskId, dependencyId, expectedVersion),
+    );
+  }
+
+  private async mutateDependency(
+    removing: TaskDependencyId | null,
+    send: (expectedVersion: number) => Promise<{ ok: true } | { ok: false; messageKey: string }>,
   ): Promise<void> {
-    if (
-      !this.host.canWrite() ||
-      this.host.isDeleted() ||
-      this.removingDepIds.has(dependencyId)
-    ) {
-      return;
-    }
-    const expectedVersion = this.host.getState()?.task.version;
-    if (expectedVersion === undefined) return;
-    this.removingDepIds.add(dependencyId);
+    if (removing) this.removingDepIds.add(removing);
+    else this.addingDep = true;
     this.depError = "";
     this.render();
     try {
-      const res = await deleteTaskDependency(this.host.opts.taskId, dependencyId, expectedVersion);
-      this.removingDepIds.delete(dependencyId);
-      this.host.onMutationSettled?.();
+      // An in-flight autosave can advance the anchor version. Never retry a conflict
+      // with a version obtained by reloading someone else's edits.
+      const pending = this.flushTask();
+      if (pending && !await pending) return;
+      if (this.host.isDestroyed() || this.host.isDeleted() || !this.host.canWrite() || this.host.isMoving()) return;
+      const version = this.host.getState()?.baseVersion;
+      if (version === undefined) return;
+      const res = await send(version);
       if (this.host.isDestroyed()) return;
       if (!res.ok) {
-        this.depError = this.host.t(res.code === "VERSION_CONFLICT" ? "error.versionConflict" : "error.generic");
-        this.render();
+        const translated = this.host.t(res.messageKey as MessageKey);
+        this.depError = translated === res.messageKey ? this.host.t("error.generic") : translated;
         return;
       }
       await this.load();
     } finally {
-      if (
-        this.removingDepIds.delete(dependencyId) &&
-        !this.host.isDestroyed()
-      ) {
+      if (removing) this.removingDepIds.delete(removing);
+      else this.addingDep = false;
+      if (!this.host.isDestroyed()) {
+        this.host.onMutationSettled?.();
         this.render();
       }
     }
