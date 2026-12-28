@@ -21,6 +21,9 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -31,6 +34,7 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm check:boundaries
       - run: node scripts/check-direct-writes.mjs
+      - run: bash scripts/check-standard.sh
       - run: pnpm test:unit
       - run: pnpm measure:shell
 

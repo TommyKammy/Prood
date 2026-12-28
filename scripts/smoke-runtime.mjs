@@ -2,7 +2,7 @@
 // Only the client uses the checkout. Server, CLI and worker run in disposable
 // containers without bind mounts or access to the developer's databases.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:net";
@@ -70,6 +70,15 @@ async function smoke(driver) {
     const worker = postgres ? run(...flags, image, "node", "apps/worker/dist/index.js") : server;
     await waitFor(() => docker("logs", worker).includes("[prood-worker]"), "No worker startup log");
     const html = await (await fetch(baseURL)).text();
+    const markers = [env.PROOD_AUTH_SECRET, env.PROOD_AI_ENCRYPTION_KEY, env.PROOD_BACKUP_PASSPHRASE];
+    const checkOutput = text => {
+      if (markers.some(marker => text.includes(marker))) throw new Error("Runtime marker in public output");
+    };
+    assert.throws(() => checkOutput(markers[0]), /Runtime marker/);
+    checkOutput(html);
+    const error = await fetch(baseURL + "/api/v1/me");
+    assert.equal(error.status, 401);
+    checkOutput(await error.text());
     const shell = html.match(/src="(\/assets\/shell-[^"]+\.js)"/)?.[1];
     assert(shell && (await fetch(baseURL + shell)).ok);
     const email = "smoke@example.com", password = key();
@@ -156,6 +165,11 @@ async function smoke(driver) {
         if (mcp.status !== 401) throw new Error("old MCP response " + mcp.status);
       } finally { child.kill(); }
     `], { input: JSON.stringify({ token: accessToken, cookie: jar.toHeader() }), timeout: 45000 });
+    for (const id of new Set([server, worker])) {
+      const logs = spawnSync("docker", ["logs", id], { encoding: "utf8", timeout: 30000 });
+      assert.equal(logs.status, 0);
+      checkOutput(logs.stdout + logs.stderr);
+    }
     console.log(driver, "OK: shell, worker, admin, login, OAuth, MCP whoami, encrypted backup, guarded restore, old cookie and token rejected");
   } finally {
     if (containers.length) docker("rm", "-fv", ...containers);
