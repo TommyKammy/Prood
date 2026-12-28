@@ -17,6 +17,7 @@ import {
   createProject,
   createTask,
   createWorkspace,
+  defaultWorkspaceClock,
   inviteUser,
   startE2EServer,
   type E2EServer,
@@ -35,11 +36,12 @@ test.afterEach(async () => {
 });
 
 test("Timeline folds each subtree independently and filters children without orphan dependency lines", async ({ page }) => {
-  server = await startE2EServer();
+  const { now, today } = defaultWorkspaceClock();
+  await page.clock.setFixedTime(now());
+  server = await startE2EServer({ now });
   const jar = await bootstrapAdmin(server);
   const ws = await createWorkspace(server, jar, "Timeline tree", "timeline-tree");
   const project = await createProject(server, jar, ws.id, "Planning");
-  const today = formatDateInTimezone(new Date(), "UTC");
   const later = addDaysToIsoDate(today, 4);
   const root = await createTask(server, jar, project.id, { title: "Undated parent" });
   const child = await createTask(server, jar, project.id, {

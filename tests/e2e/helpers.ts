@@ -24,6 +24,7 @@ import type {
   TaskDto,
   TaskResponse,
 } from "@prood/contracts";
+import { DEFAULT_WORKSPACE_TIMEZONE, formatDateInTimezone } from "@prood/domain";
 import { createProodAccessKitEvaluator } from "@prood/integration-accesskit";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
 import { createProodMcpServer } from "@prood/integration-mcp-sdk";
@@ -763,6 +764,14 @@ export async function callMcpTool<T>(
 
 export function cookieHeader(cookies: Array<{ name: string; value: string }>): string {
   return cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join("; ");
+}
+
+// Keep the API clock and dated fixtures on the same workspace day across reloads.
+// Tests that explicitly configure UTC still use todayIso below.
+export function defaultWorkspaceClock() {
+  const instant = Date.now();
+  const now = () => new Date(instant);
+  return { now, today: formatDateInTimezone(now(), DEFAULT_WORKSPACE_TIMEZONE) };
 }
 
 export function todayIso(offsetDays = 0): string {
