@@ -14,6 +14,33 @@ function traceMutation(route, status) {
 }
 `;
 
+const racing = Boolean(process.env.PROOD_RACE_PLAN);
+const raceHelpers = `
+import { readFileSync as readRacePlan } from "node:fs";
+const raceTargets = JSON.parse(readRacePlan(process.env.PROOD_RACE_PLAN, "utf8"));
+const raceCounts = new Map();
+function raceFlags(body) {
+  if (typeof body === "string") body = JSON.parse(body);
+  const flags = {};
+  for (const key of ["idempotentReplay", "replayed", "deleted", "changed", "alreadyDeleted", "restored"]) {
+    if (typeof body?.[key] === "boolean") flags[key] = body[key];
+  }
+  return flags;
+}
+function preferSecond(a, b) {
+  return a.idempotentReplay || a.replayed || b.changed || b.deleted || b.restored;
+}
+function selectedRace(route) {
+  const { testPath, currentTestName } = traceExpect.getState();
+  if (!testPath || !currentTestName) return false;
+  const key = JSON.stringify([route, traceRelative(process.cwd(), testPath), currentTestName]);
+  if (!Object.hasOwn(raceTargets, key)) return false;
+  const n = (raceCounts.get(key) ?? 0) + 1;
+  raceCounts.set(key, n);
+  return raceTargets[key] === n;
+}
+`;
+
 export default defineConfig({
   plugins: [{
     name: "mutation-trace",
@@ -25,7 +52,7 @@ export default defineConfig({
         const offset = pos + start.length;
         const stop = end ? code.indexOf(end, offset) : offset;
         if (stop < 0) reviewHook();
-        return record + code.slice(0, offset) + before + code.slice(offset, stop) + after + code.slice(stop);
+        return record + (racing ? raceHelpers : "") + code.slice(0, offset) + before + code.slice(offset, stop) + after + code.slice(stop);
       }
       function reviewHook() { throw Error("Review mutation trace hook for " + id); }
       if (id.endsWith("/tests/contracts/rejected-write.ts")) {
@@ -37,6 +64,22 @@ export default defineConfig({
         `);
       }
       if (id.endsWith("/apps/server/dist/app.js")) {
+        if (racing) return inject("const app = new Hono();", `
+          const replicas = new WeakSet();
+          app.use("*", async (c, next) => {
+            const route = c.req.method + " " + c.req.matchedRoutes.at(-1)?.path;
+            if (replicas.has(c.req.raw) || !selectedRace(route)) return next();
+            const copy = c.req.raw.clone();
+            replicas.add(copy);
+            const [, second] = await Promise.all([next(), app.fetch(copy, c.env)]);
+            const first = c.res;
+            const flags = first.ok && second.ok
+              ? await Promise.all([first, second].map(async r => raceFlags(await r.clone().json())))
+              : [];
+            traceMutation(route, [first.status, second.status, ...flags]);
+            if (second.ok && (!first.ok || preferSecond(...flags))) c.res = second;
+          });
+        `);
         return inject("const app = new Hono();", `
           app.use("*", async (c, next) => {
             await next();
@@ -47,6 +90,18 @@ export default defineConfig({
         `);
       }
       if (id.endsWith("/packages/integrations/mcp-sdk/dist/tool-registry.js")) {
+        if (racing) return inject("execute: async (args, sessionAuth) => {", "const run = async (args) => {",
+          "\n            },\n        });", `
+          };
+          const route = "MCP " + meta.name;
+          if (!selectedRace(route)) return run(args);
+          const pair = await Promise.allSettled([run(structuredClone(args)), run(args)]);
+          const flags = pair.every(r => r.status === "fulfilled") ? pair.map(r => raceFlags(r.value)) : [];
+          traceMutation(route, [...pair.map(r => r.status === "fulfilled" ? 200 : r.reason.status ?? "error"), ...flags]);
+          if (flags.length && preferSecond(...flags)) return pair[1].value;
+          const winner = pair.find(r => r.status === "fulfilled");
+          if (!winner) throw pair[0].reason;
+          return winner.value;`);
         return inject("execute: async (args, sessionAuth) => {", "return (async () => {",
           "\n            },\n        });", `
           })().then(value => {
