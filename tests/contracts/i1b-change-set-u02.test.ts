@@ -964,7 +964,7 @@ describe(`I1b-04 Agent Change Set & U-02 Contracts (${targetDb})`, () => {
     });
   });
 
-  it("refuses apply with stale_subject and applies zero tasks when any target assignee or dueOn changed before apply", async () => {
+  it.each(["assignee", "due date", "due date reverted"] as const)("refuses the entire approved change set after a change to %s", async (change) => {
     const { client: db } = await createIsolatedDb();
     const clock = { now: () => new Date(Date.UTC(2027, 4, 1, 9, 0, 0, 0)) };
     const ids = createSystemIdGenerator();
@@ -1076,7 +1076,7 @@ describe(`I1b-04 Agent Change Set & U-02 Contracts (${targetDb})`, () => {
       .rejects.toMatchObject({ name: "AbortError" });
     expect(await port.query(created.requestId, signal())).toMatchObject({ status: "pending" });
 
-    await approvals.answerApproval({
+    const answer = await approvals.answerApproval({
       workspaceId: wsId,
       actorUserId: appId,
       requestId: created.requestId,
@@ -1084,12 +1084,36 @@ describe(`I1b-04 Agent Change Set & U-02 Contracts (${targetDb})`, () => {
       requestKey: `ans:${created.requestId}`,
     });
 
-    // Change assignee of Task Two directly -> bumps Task Two's subjectContentVersion
-    const editRes = await work.updateTask(reqActor, t2.data.task.id, {
-      assigneeId: reqId,
+    expect(answer).toMatchObject({ status: "accepted", result: "approved" });
+    const first = t1.data.task;
+    const second = t2.data.task;
+    if (change === "assignee") {
+      expect((await work.updateTask(reqActor, second.id, {
+        assigneeId: reqId, expectedVersion: second.version,
+      })).ok).toBe(true);
+    } else {
+      const edit = await work.updateTask(reqActor, first.id, {
+        dueOn: "2027-05-12", expectedVersion: first.version,
+      });
+      if (!edit.ok) throw new Error("Failed to edit approved target");
+      if (change === "due date reverted") {
+        expect((await work.updateTask(reqActor, first.id, {
+          dueOn: first.dueOn, expectedVersion: edit.data.task.version,
+        })).ok).toBe(true);
+      }
+    }
+    // Refusal may be recorded, but cannot modify either task or emit a task update.
+    const taskState = async () => ({
+      tasks: await db.kysely.selectFrom("tasks").selectAll().orderBy("id").execute(),
+      updates: await db.kysely.selectFrom("outbox_events").select("event_id")
+        .where("event_type", "=", "task.updated").orderBy("event_id").execute(),
     });
-    expect(editRes.ok).toBe(true);
-
+    const before = await taskState();
+    if (change === "due date reverted") {
+      expect(before.tasks.find(row => row.id === first.id)).toMatchObject({
+        due_on: first.dueOn, version: first.version + 2,
+      });
+    }
     const cmdPort = approvals.createHostCommandPort(wsId);
     const outcome = await cmdPort.execute(
       { type: "apply", commandId: "apply-stale", operationId: op.id, input: {} },
@@ -1097,13 +1121,13 @@ describe(`I1b-04 Agent Change Set & U-02 Contracts (${targetDb})`, () => {
     );
     expect(outcome).toEqual({ status: "refused", reason: "stale_subject" });
 
-    // Neither Task One nor Task Two received the change-set values
+    expect(await taskState()).toEqual(before);
     const [after1, after2] = await db.uow.run(async (repos) => [
-      await repos.tasks.findById(t1.data.task.id),
-      await repos.tasks.findById(t2.data.task.id),
+      await repos.tasks.findById(first.id),
+      await repos.tasks.findById(second.id),
     ]);
-    expect(after1?.dueOn).toBe("2027-05-10");
-    expect(after2?.assigneeId).toBe(reqId);
+    expect(after1?.dueOn).toBe(change === "due date" ? "2027-05-12" : "2027-05-10");
+    expect(after2?.assigneeId).toBe(change === "assignee" ? reqId : null);
   });
 
   it("refuses apply with not_found when purging a non-first target task cascades its change row", async () => {

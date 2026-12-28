@@ -1232,7 +1232,8 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     const winnerStatus = (
       winner.data as TaskApprovalResponse
     ).approval.status;
-    expect(["approved", "rejected"]).toContain(winnerStatus);
+    const winnerId = decisionA.status === 200 ? admin.userId : member.userId;
+    expect(winnerStatus).toBe(decisionA.status === 200 ? "approved" : "rejected");
 
     const approvalsAfter = await api<TaskApprovalListResponse>(
       h,
@@ -1243,7 +1244,11 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     expect(approvalsAfter.data.approvals).toHaveLength(1);
     expect(approvalsAfter.data.approvals[0]!.status).toBe(winnerStatus);
     expect(approvalsAfter.data.approvals[0]!.version).toBe(2);
-    expect(approvalsAfter.data.approvals[0]!.decidedBy).not.toBeNull();
+    expect(approvalsAfter.data.approvals[0]!.decidedBy).toBe(winnerId);
+    const decisions = await h.db.kysely.selectFrom("outbox_events").select("actor_user_id")
+      .where("target_id", "=", approvalId).where("event_type", "=", "task.approval.decided")
+      .where("outcome", "=", "succeeded").execute();
+    expect(decisions).toEqual([{ actor_user_id: winnerId }]);
 
     const taskAfter = await api<TaskResponse>(
       h,

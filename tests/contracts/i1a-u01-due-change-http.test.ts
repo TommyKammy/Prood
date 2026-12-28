@@ -567,12 +567,14 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
       (await op3Res.json()) as { request: { operationId: string } }
     ).request.operationId;
     const req3Id = await createApprovalForOp(app, op3Id);
-    await authedFetch(
+    const answer3 = await authedFetch(
       app,
       app.scene.approver,
       `/api/v1/approval-requests/${encodeURIComponent(req3Id)}/answer${wsQuery}`,
       { method: "POST", body: { answer: "approve", requestKey: "rk-3" } },
     );
+    expect(answer3.status).toBe(200);
+    expect((await getLatest(op3Id)).status).toBe("approved");
     const currentRec = await app.host.record(app.scene.tenantId);
     const edited = await app.host.edit({
       tenantId: app.scene.tenantId,
@@ -591,7 +593,10 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
       },
       signal(),
     );
-    expect(refused.status).toBe("refused");
+    expect(refused).toMatchObject({ status: "refused", reason: "stale_subject" });
+    expect(await app.host.record(app.scene.tenantId)).toMatchObject({
+      subject: "2027-02-18", recordVersion: currentRec.recordVersion + 1,
+    });
     expect((await getLatest(op3Id)).status).toBe("notApplied");
 
     // 4. expired (clock advances past dueAtMs + runExpiry + close)
