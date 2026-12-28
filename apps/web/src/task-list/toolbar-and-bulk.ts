@@ -651,6 +651,8 @@ export function buildBulkActionBar(params: {
         ? filterTopLevelDeleteTargets(selectedSnapshot)
         : selectedSnapshot;
     if (targetIds.length === 0) return;
+    const versions = new Map(tasks.map(task => [task.id, task.version]));
+    if (targetIds.some(id => !versions.has(id))) return;
     closeMore();
     if (actionName === "delete") {
       state.bulkConfirmDelete = false;
@@ -665,7 +667,10 @@ export function buildBulkActionBar(params: {
           return { ok: false };
         }
         const chunk = remaining.splice(0, MAX_BULK_TASK_IDS);
-        const res = await bulkEditProjectTasks(project.id, buildBody(chunk));
+        const res = await bulkEditProjectTasks(project.id, {
+          ...buildBody(chunk),
+          expectedVersions: Object.fromEntries(chunk.map(id => [id, versions.get(id)!])),
+        });
         if (!isListStateCurrent(state)) {
           return { ok: false };
         }

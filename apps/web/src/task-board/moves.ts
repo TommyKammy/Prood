@@ -1,3 +1,4 @@
+import { taskReorderPreconditions } from "@prood/domain";
 import { columnMove } from "../workspace/board-columns.js";
 import type { TaskDto } from "@prood/contracts";
 import { type SectionId, type StatusId, type TaskPublicId } from "@prood/domain";
@@ -34,6 +35,15 @@ export function createBoardMoves(ctx: BoardContext, actions: BoardActions, rende
       .sort(compareBoardTasks);
   }
 
+  function reorder(source: TaskDto, placement: Parameters<typeof reorderTask>[1]) {
+    return reorderTask(source.id, {
+      ...placement,
+      ...taskReorderPreconditions(source,
+        boardTasks.find(row => row.id === placement.beforeTaskId),
+        boardTasks.find(row => row.id === placement.afterTaskId)),
+    });
+  }
+
   function moveWithinColumn(
     task: TaskDto,
     direction: "up" | "down",
@@ -49,7 +59,7 @@ export function createBoardMoves(ctx: BoardContext, actions: BoardActions, rende
     const neighbors = computeBoardReorder(colTasks, task.id, direction);
     if (!neighbors) return;
     void runMutation(() =>
-      reorderTask(task.id, {
+      reorder(task, {
         beforeTaskId: neighbors.beforeTaskId,
         afterTaskId: neighbors.afterTaskId,
         ...(view.grouping.axis === "section"
@@ -77,7 +87,7 @@ export function createBoardMoves(ctx: BoardContext, actions: BoardActions, rende
       ) {
         return patched;
       }
-      const reordered = await reorderTask(task.id, dropIndex);
+      const reordered = await reorder(patched.data.task, dropIndex);
       if (!reordered.ok && isCurrentBoardProject()) {
         renderColumns();
         opts.onRefresh();
@@ -92,7 +102,7 @@ export function createBoardMoves(ctx: BoardContext, actions: BoardActions, rende
     dropIndex: BoardNeighbors | null,
   ): void {
     void runMutation(() =>
-      reorderTask(task.id, {
+      reorder(task, {
         beforeTaskId: dropIndex?.beforeTaskId ?? null,
         afterTaskId: dropIndex?.afterTaskId ?? null,
         sectionId,
@@ -241,7 +251,7 @@ export function createBoardMoves(ctx: BoardContext, actions: BoardActions, rende
         ) {
           return;
         }
-        void runMutation(() => reorderTask(dragged.id, neighbors));
+        void runMutation(() => reorder(dragged, neighbors));
       } else {
         moveToStatus(dragged, targetStatusId, neighbors);
       }

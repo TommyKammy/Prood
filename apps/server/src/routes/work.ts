@@ -272,13 +272,14 @@ export function registerWorkRoutes(
       }
       const body = await parseJsonBody<
         BulkTaskEditRequest & Record<string, unknown>
-      >(c, ["action", "taskIds", "scheduleShift", "sectionId", "statusId", "assigneeId", "idempotencyKey"]);
+      >(c, ["action", "taskIds", "expectedVersions", "scheduleShift", "sectionId", "statusId", "assigneeId", "idempotencyKey"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
       if (body.scheduleShift && typeof body.scheduleShift === "object") {
         checkInputFields(Object.keys(body.scheduleShift), ["days", "dueOn", "expectedVersions"]);
-        const versions = body.scheduleShift.expectedVersions;
+      }
+      for (const versions of [body.expectedVersions, body.scheduleShift?.expectedVersions]) {
         if (versions && typeof versions === "object" && Array.isArray(body.taskIds)) {
           const targets = new Set<string>(body.taskIds);
           const extra = Object.keys(versions).filter(id => !targets.has(id));
@@ -429,7 +430,7 @@ export function registerWorkRoutes(
     const taskRef = c.req.param("taskRef") ?? "";
     const body = await parseOptionalJsonBody<
       ReorderTaskRequest & Record<string, unknown>
-    >(c, ["expectedUpdatedAt", "beforeTaskId", "afterTaskId", "sectionId"]);
+    >(c, ["expectedVersion", "expectedUpdatedAt", "expectedBefore", "expectedAfter", "beforeTaskId", "afterTaskId", "sectionId"]);
     if (!body) {
       return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
     }

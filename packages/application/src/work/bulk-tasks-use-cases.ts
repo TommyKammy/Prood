@@ -66,7 +66,13 @@ function allowedKeysForAction(action: BulkTaskAction): Set<string> {
   else if (action === "setStatus") keys.add("statusId");
   else if (action === "setAssignee") keys.add("assigneeId");
   else if (action === "shiftSchedule") keys.add("scheduleShift");
+  if (action !== "shiftSchedule") keys.add("expectedVersions");
   return keys;
+}
+
+function validVersions(ids: TaskPublicId[], versions: Record<string, number> | undefined): boolean {
+  return isPlainObject(versions) && Object.keys(versions).length === ids.length &&
+    ids.every(id => Object.hasOwn(versions, id) && Number.isSafeInteger(versions[id]) && versions[id]! > 0);
 }
 
 function validateAndNormalizeBulkInput(
@@ -162,14 +168,16 @@ function validateAndNormalizeBulkInput(
     assigneeId = input.assigneeId;
   }
 
+  if (action !== "shiftSchedule" && !validVersions(taskIds, input.expectedVersions)) {
+    return { ok: false };
+  }
   if (action === "shiftSchedule") {
     const shift = input.scheduleShift;
     if (!isPlainObject(shift) || (shift.dueOn === undefined
           ? !Number.isSafeInteger(shift.days) || shift.days === 0
           : typeof shift.dueOn !== "string" || !isValidIsoDate(shift.dueOn) || "days" in shift) ||
         Object.keys(shift).some(k => k !== "days" && k !== "dueOn" && k !== "expectedVersions") ||
-        !isPlainObject(shift.expectedVersions) || Object.keys(shift.expectedVersions).length !== taskIds.length ||
-        !taskIds.every(id => Number.isSafeInteger(shift.expectedVersions[id]) && shift.expectedVersions[id]! > 0)) {
+        !validVersions(taskIds, shift.expectedVersions)) {
       return { ok: false };
     }
   }
@@ -482,6 +490,7 @@ export function createBulkTaskUseCases(
 
       const { action, taskIds, sectionId, statusId, assigneeId, scheduleShift, idempotencyKey } =
         validated;
+      const expectedVersions = input.expectedVersions;
       const auditAction =
         action === "delete" ? "task.bulk_delete" : "task.bulk_update";
       const fingerprint = canonicalizeIdempotencyPayload({
@@ -492,6 +501,7 @@ export function createBulkTaskUseCases(
         ...(action === "setStatus" ? { statusId } : {}),
         ...(action === "setAssignee" ? { assigneeId } : {}),
         ...(scheduleShift ? { scheduleShift } : {}),
+        ...(expectedVersions ? { expectedVersions } : {}),
       });
 
       const sortedTaskIds = [...taskIds].sort((a, b) =>
@@ -923,6 +933,14 @@ export function createBulkTaskUseCases(
                   action === "complete" || action === "setStatus",
               },
             );
+            // A concurrent identical request can commit while we wait for rows.
+            // Restart through the authorized replay path before interpreting a
+            // missing (deleted) row or advanced version as a new conflict.
+            if (idempotencyKey !== null && await repos.idempotency.findByKey(
+              actor.userId!, TASK_BULK_EDIT_OPERATION, idempotencyKey,
+            )) {
+              throw new IdempotencyRaceRollbackError();
+            }
             if (!lockCheck.ok) {
               if (lockCheck.retry) {
                 throw new StartLockOrderRetryError();
@@ -1041,6 +1059,11 @@ export function createBulkTaskUseCases(
                   });
                   return fail(403, "FORBIDDEN", "error.forbidden");
                 }
+              }
+
+              // Compare all explicit targets after authorization and before any deletion.
+              if (lockedTasks.some(task => task.version !== expectedVersions?.[task.id])) {
+                return fail(409, "VERSION_CONFLICT", "error.versionConflict");
               }
 
               const subtree = await lockDescendantSubtreeForBulkDeleteInTx(
@@ -1195,6 +1218,9 @@ export function createBulkTaskUseCases(
                 [];
               const autoFollowAssignedIds: TaskPublicId[] = [];
               const newlyCompletedTasks: TaskRecord[] = [];
+              if (!scheduleShift && lockedTasks.some(task => task.version !== expectedVersions?.[task.id])) {
+                return fail(409, "VERSION_CONFLICT", "error.versionConflict");
+              }
               const automationChanges: Array<{
                 taskId: TaskPublicId;
                 taskVersion: number;

@@ -1,3 +1,4 @@
+import { taskReorderPreconditions } from "@prood/domain";
 import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -1407,7 +1408,7 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
           owner.jar,
           "POST",
           `/api/v1/tasks/${t1.id}/reorder`,
-          { beforeTaskId: null, afterTaskId: null },
+          { ...taskReorderPreconditions(t1), beforeTaskId: null, afterTaskId: null },
         )
       ).status,
     ).toBe(400);
@@ -1416,12 +1417,13 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
     const beforeOutboxCount = (
       await h.db.kysely.selectFrom("outbox_events").selectAll().execute()
     ).length;
+    const startedRow = await api<TaskResponse>(h, owner.jar, "GET", `/api/v1/tasks/${t1.id}`);
     const crossNeighbor = await api<TaskResponse>(
       h,
       owner.jar,
       "POST",
       `/api/v1/tasks/${tUnsec.id}/reorder`,
-      { beforeTaskId: t1.id, afterTaskId: t2.id, sectionId: secA2 },
+      { ...taskReorderPreconditions(tUnsec, startedRow.data.task, t2), beforeTaskId: t1.id, afterTaskId: t2.id, sectionId: secA2 },
     );
     expect(crossNeighbor.status).toBe(200);
     expect(crossNeighbor.data.task.sectionId).toBe(secA2);
@@ -1447,7 +1449,7 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
       owner.jar,
       "POST",
       `/api/v1/tasks/${tUnsec.id}/reorder`,
-      { beforeTaskId: null, afterTaskId: null, sectionId: secAEmpty },
+      { ...taskReorderPreconditions(crossNeighbor.data.task), beforeTaskId: null, afterTaskId: null, sectionId: secAEmpty },
     );
     expect(dropEmpty.status).toBe(200);
     expect(dropEmpty.data.task.sectionId).toBe(secAEmpty);
@@ -1459,7 +1461,7 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
       owner.jar,
       "POST",
       `/api/v1/tasks/${tUnsec.id}/reorder`,
-      { beforeTaskId: null, afterTaskId: null, sectionId: null },
+      { ...taskReorderPreconditions(dropEmpty.data.task), beforeTaskId: null, afterTaskId: null, sectionId: null },
     );
     expect(dropUnsec.status).toBe(200);
     expect(dropUnsec.data.task.sectionId).toBeNull();
@@ -1474,12 +1476,14 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
         h.clock.now().toISOString(),
       );
     });
+    const anchor1 = await api<TaskResponse>(h, owner.jar, "GET", `/api/v1/tasks/${t1.id}`);
+    const anchor2 = await api<TaskResponse>(h, owner.jar, "GET", `/api/v1/tasks/${t2.id}`);
     const rebalancedMove = await api<TaskResponse>(
       h,
       owner.jar,
       "POST",
       `/api/v1/tasks/${tUnsec.id}/reorder`,
-      { beforeTaskId: t1.id, afterTaskId: t2.id, sectionId: secA1 },
+      { ...taskReorderPreconditions(dropUnsec.data.task, anchor1.data.task, anchor2.data.task), beforeTaskId: t1.id, afterTaskId: t2.id, sectionId: secA1 },
     );
     expect(rebalancedMove.status).toBe(200);
     expect(rebalancedMove.data.task.sectionId).toBe(secA1);

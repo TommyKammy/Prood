@@ -1,3 +1,4 @@
+import { taskReorderPreconditions } from "@prood/domain";
 import { grantTestClient } from "../grant-mcp.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -334,7 +335,7 @@ describe("Stage 4.5 Hardening-a Backend Security, Concurrency & Parity", () => {
       `/api/v1/projects/${prjA.id}/tasks/bulk`,
       {
         action: "complete",
-        taskIds: [t1.id, t2.id],
+        taskIds: [t1.id, t2.id], expectedVersions: { [t1.id]: t1.version, [t2.id]: t2.version },
         idempotencyKey: "h1-replay-key",
       },
     );
@@ -354,7 +355,7 @@ describe("Stage 4.5 Hardening-a Backend Security, Concurrency & Parity", () => {
       `/api/v1/projects/${prjA.id}/tasks/bulk`,
       {
         action: "complete",
-        taskIds: [t1.id, t2.id],
+        taskIds: [t1.id, t2.id], expectedVersions: { [t1.id]: t1.version, [t2.id]: t2.version },
         idempotencyKey: "h1-replay-key",
       },
     );
@@ -382,7 +383,7 @@ describe("Stage 4.5 Hardening-a Backend Security, Concurrency & Parity", () => {
       `/api/v1/projects/${prjA.id}/tasks/bulk`,
       {
         action: "complete",
-        taskIds: [t1.id, t2.id],
+        taskIds: [t1.id, t2.id], expectedVersions: { [t1.id]: t1.version, [t2.id]: t2.version },
         idempotencyKey: "h1-replay-key",
       },
     );
@@ -410,7 +411,7 @@ describe("Stage 4.5 Hardening-a Backend Security, Concurrency & Parity", () => {
       `/api/v1/projects/${prjA.id}/tasks/bulk`,
       {
         action: "delete",
-        taskIds: [t3.id],
+        taskIds: [t3.id], expectedVersions: { [t3.id]: t3.version },
         idempotencyKey: "h1-del-replay",
       },
     );
@@ -437,7 +438,7 @@ describe("Stage 4.5 Hardening-a Backend Security, Concurrency & Parity", () => {
       `/api/v1/projects/${prjA.id}/tasks/bulk`,
       {
         action: "delete",
-        taskIds: [t3.id],
+        taskIds: [t3.id], expectedVersions: { [t3.id]: t3.version },
         idempotencyKey: "h1-del-replay",
       },
     );
@@ -535,7 +536,7 @@ describe("Stage 4.5 Hardening-a Backend Security, Concurrency & Parity", () => {
       owner.jar,
       "POST",
       `/api/v1/tasks/${t4.id}/reorder`,
-      { beforeTaskId: null, afterTaskId: t2.id, sectionId: s2.id },
+      { ...taskReorderPreconditions(t4, null, t2), beforeTaskId: null, afterTaskId: t2.id, sectionId: s2.id },
     );
     expect(topDrop.status).toBe(200);
     expect(topDrop.data.task.sortOrder > t1.sortOrder).toBe(true);
@@ -547,7 +548,7 @@ describe("Stage 4.5 Hardening-a Backend Security, Concurrency & Parity", () => {
       owner.jar,
       "POST",
       `/api/v1/tasks/${t4.id}/reorder`,
-      { beforeTaskId: t1.id, afterTaskId: t3.id, sectionId: s3.id },
+      { ...taskReorderPreconditions(topDrop.data.task, t1, t3), beforeTaskId: t1.id, afterTaskId: t3.id, sectionId: s3.id },
     );
     expect(midDrop.status).toBe(200);
     expect(midDrop.data.task.sortOrder > t1.sortOrder).toBe(true);
@@ -559,7 +560,7 @@ describe("Stage 4.5 Hardening-a Backend Security, Concurrency & Parity", () => {
       owner.jar,
       "POST",
       `/api/v1/tasks/${t1.id}/reorder`,
-      { beforeTaskId: t3.id, afterTaskId: null, sectionId: s3.id },
+      { ...taskReorderPreconditions(t1, t3), beforeTaskId: t3.id, afterTaskId: null, sectionId: s3.id },
     );
     expect(bottomDrop.status).toBe(200);
     expect(bottomDrop.data.task.sortOrder > t3.sortOrder).toBe(true);
@@ -823,7 +824,7 @@ describe("Stage 4.5 Hardening-a Backend Security, Concurrency & Parity", () => {
       owner.jar,
       "POST",
       `/api/v1/tasks/${parent.id}/reorder`,
-      { beforeTaskId: topOther.id, afterTaskId: null, sectionId: secA1.id },
+      { ...taskReorderPreconditions(patchParent.data.task, topOther), beforeTaskId: topOther.id, afterTaskId: null, sectionId: secA1.id },
     );
     expect(reorderRes.status).toBe(200);
     const childAfterReorder = (
@@ -852,7 +853,7 @@ describe("Stage 4.5 Hardening-a Backend Security, Concurrency & Parity", () => {
       owner.jar,
       "POST",
       `/api/v1/projects/${prjA.id}/tasks/bulk`,
-      { action: "setSection", taskIds: [parent.id], sectionId: secA2.id },
+      { action: "setSection", taskIds: [parent.id], expectedVersions: { [parent.id]: reorderRes.data.task.version }, sectionId: secA2.id },
     );
     expect(bulkSecRes.status).toBe(200);
     const childAfterBulk = (
@@ -956,22 +957,24 @@ describe("Stage 4.5 Hardening-a Backend Security, Concurrency & Parity", () => {
 
       const [reorderRes, bulkRes] = await Promise.all([
         api<TaskResponse>(h, owner.jar, "POST", `/api/v1/tasks/${parentP.id}/reorder`, {
+          ...taskReorderPreconditions(parentP, anchorA),
           beforeTaskId: anchorA.id,
           afterTaskId: null,
           sectionId: secA2.id,
         }),
         api<BulkTaskEditResponse>(h, owner.jar, "POST", `/api/v1/projects/${prjA.id}/tasks/bulk`, {
           action: "complete",
-          taskIds: [childC.id, anchorA.id],
+          taskIds: [childC.id, anchorA.id], expectedVersions: { [childC.id]: childC.version, [anchorA.id]: anchorA.version },
         }),
       ]);
-      expect(reorderRes.status).toBe(200);
-      expect(bulkRes.status).toBe(200);
+      expect([reorderRes.status, bulkRes.status].sort()).toEqual([200, 409]);
       const latestC = (
         await api<TaskResponse>(h, owner.jar, "GET", `/api/v1/tasks/${childC.id}`)
       ).data.task;
-      expect(latestC.sectionId).toBe(secA2.id);
-      expect(latestC.completedAt).not.toBeNull();
+      expect(latestC.sectionId).toBe(reorderRes.status === 200 ? secA2.id : secA1.id);
+      expect(latestC.completedAt !== null).toBe(bulkRes.status === 200);
+      const latestA = (await api<TaskResponse>(h, owner.jar, "GET", `/api/v1/tasks/${anchorA.id}`)).data.task;
+      expect(latestA.completedAt !== null).toBe(bulkRes.status === 200);
     }
 
     // 3. Concurrent explicit child C move (+ inherited grandchild G) to prjB vs parent P section update
@@ -1164,7 +1167,7 @@ describe("Stage 4.5 Hardening-a Backend Security, Concurrency & Parity", () => {
       (
         await api(h, owner.jar, "POST", `/api/v1/projects/${prj.id}/tasks/bulk`, {
           action: "complete",
-          taskIds: [task.id],
+          taskIds: [task.id], expectedVersions: { [task.id]: task.version },
         })
       ).status,
     ).toBe(200);
@@ -1172,7 +1175,7 @@ describe("Stage 4.5 Hardening-a Backend Security, Concurrency & Parity", () => {
       (
         await api(h, owner.jar, "POST", `/api/v1/projects/${prj.id}/tasks/bulk`, {
           action: "reopen",
-          taskIds: [task.id],
+          taskIds: [task.id], expectedVersions: { [task.id]: task.version + 1 },
         })
       ).status,
     ).toBe(200);
@@ -1181,7 +1184,7 @@ describe("Stage 4.5 Hardening-a Backend Security, Concurrency & Parity", () => {
       owner.jar,
       "POST",
       `/api/v1/projects/${prj.id}/tasks/bulk`,
-      { action: "complete", taskIds: [task.id] },
+      { action: "complete", taskIds: [task.id], expectedVersions: { [task.id]: task.version + 1 } },
     );
     expect(bulk429.status).toBe(429);
     expect(bulk429.data.error.code).toBe("RATE_LIMITED");
@@ -1242,7 +1245,7 @@ describe("Stage 4.5 Hardening-a Backend Security, Concurrency & Parity", () => {
       owner.jar,
       "POST",
       `/api/v1/projects/${prj.id}/tasks/bulk`,
-      { action: "delete", taskIds: [s1.id, t2.id] },
+      { action: "delete", taskIds: [s1.id, t2.id], expectedVersions: { [s1.id]: s1.version, [t2.id]: t2.version } },
     );
     expect(bulkDel.status).toBe(200);
     await api(h, owner.jar, "DELETE", `/api/v1/tasks/${p1.id}?expectedVersion=${p1.version}`);
@@ -1303,7 +1306,7 @@ describe("Stage 4.5 Hardening-a Backend Security, Concurrency & Parity", () => {
       owner.jar,
       "POST",
       `/api/v1/projects/${prjA.id}/tasks/bulk`,
-      { action: "delete", taskIds: [parentP.id] },
+      { action: "delete", taskIds: [parentP.id], expectedVersions: { [parentP.id]: parentP.version } },
     );
     expect(bulkDel.status).toBe(200);
 

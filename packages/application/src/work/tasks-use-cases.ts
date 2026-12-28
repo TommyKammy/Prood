@@ -3666,7 +3666,16 @@ export function createTaskUseCases(
       if (!isPlainObject(input)) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
-      if (input.expectedUpdatedAt !== undefined && !isValidIsoTimestamp(input.expectedUpdatedAt)) {
+      const validAnchor = (id: unknown, anchor: ReorderTaskRequest["expectedBefore"]) =>
+        id == null ? anchor === undefined :
+          isPlainObject(anchor) && Object.keys(anchor).length === 3 &&
+          Number.isSafeInteger(anchor.version) && anchor.version > 0 &&
+          typeof anchor.sortOrder === "string" && anchor.sortOrder.length > 0 &&
+          typeof anchor.updatedAt === "string" && isValidIsoTimestamp(anchor.updatedAt);
+      if (!Number.isSafeInteger(input.expectedVersion) || (input.expectedVersion ?? 0) < 1 ||
+          typeof input.expectedUpdatedAt !== "string" || !isValidIsoTimestamp(input.expectedUpdatedAt) ||
+          !validAnchor(input.beforeTaskId, input.expectedBefore) ||
+          !validAnchor(input.afterTaskId, input.expectedAfter)) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       const beforeTaskId = input.beforeTaskId ?? null;
@@ -3970,7 +3979,7 @@ export function createTaskUseCases(
               return fail(403, "FORBIDDEN", "error.forbidden");
             }
 
-            if (input.expectedUpdatedAt !== undefined && input.expectedUpdatedAt !== existing.updatedAt) {
+            if (input.expectedVersion !== existing.version || input.expectedUpdatedAt !== existing.updatedAt) {
               return fail(409, "VERSION_CONFLICT", "error.versionConflict", {
                 currentVersion: existing.version,
               });
@@ -4048,6 +4057,13 @@ export function createTaskUseCases(
               (afterTaskId !== null && !(await isReadableNeighbor(afterTask)))
             ) {
               return fail(400, "VALIDATION_ERROR", "error.validation");
+            }
+
+            const changed = (row: TaskRecord | null, expected: ReorderTaskRequest["expectedBefore"]) =>
+              row && (row.version !== expected?.version || row.updatedAt !== expected.updatedAt ||
+                row.sortOrder !== expected.sortOrder);
+            if (changed(beforeTask, input.expectedBefore) || changed(afterTask, input.expectedAfter)) {
+              return fail(409, "VERSION_CONFLICT", "error.versionConflict");
             }
 
             if (input.sectionId !== undefined && input.sectionId !== null) {

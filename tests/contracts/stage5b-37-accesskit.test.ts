@@ -1,3 +1,4 @@
+import { taskReorderPreconditions } from "@prood/domain";
 import { grantTestClient } from "../grant-mcp.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -577,7 +578,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       (await httpJson<ApiErrorResponse>(h.app, outsider.jar, "GET", `/api/v1/projects/${wsPrjId}/tasks`)).status,
     ).toBe(404);
     expect(
-      (await httpJson<ApiErrorResponse>(h.app, member.jar, "POST", `/api/v1/projects/${wsPrjId}/tasks/bulk`, { action: "complete", taskIds: [t1Res.data.task.id] })).status,
+      (await httpJson<ApiErrorResponse>(h.app, member.jar, "POST", `/api/v1/projects/${wsPrjId}/tasks/bulk`, { action: "complete", taskIds: [t1Res.data.task.id], expectedVersions: { [t1Res.data.task.id]: t1Res.data.task.version } })).status,
     ).toBe(200);
 
     // Grant member access to private project as viewer, then check read allowed / write denied
@@ -883,7 +884,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       admin.jar,
       "POST",
       `/api/v1/tasks/${task1Id}/reorder`,
-      { afterTaskId: task2Id },
+      { ...taskReorderPreconditions(t1.data.task, null, t2.data.task), afterTaskId: task2Id },
     );
     expect(reorderDenied.status).toBe(403);
 
@@ -1834,7 +1835,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       `/api/v1/projects/${prjId}/tasks/bulk`,
       {
         action: "complete",
-        taskIds: [taskId],
+        taskIds: [taskId], expectedVersions: { [taskId]: tRes.data.task.version },
         idempotencyKey: idemKey,
       },
     );
@@ -1856,7 +1857,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       `/api/v1/projects/${prjId}/tasks/bulk`,
       {
         action: "complete",
-        taskIds: [taskId],
+        taskIds: [taskId], expectedVersions: { [taskId]: tRes.data.task.version },
         idempotencyKey: idemKey,
       },
     );
@@ -1874,7 +1875,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       `/api/v1/projects/${prjId}/tasks/bulk`,
       {
         action: "complete",
-        taskIds: [taskId],
+        taskIds: [taskId], expectedVersions: { [taskId]: tRes.data.task.version },
         idempotencyKey: idemKey,
       },
     );
@@ -2088,7 +2089,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       admin.jar,
       "POST",
       `/api/v1/projects/${prjBId}/tasks/bulk`,
-      { action: "complete", taskIds: [taskBId] },
+      { action: "complete", taskIds: [taskBId], expectedVersions: { [taskBId]: taskBRes.data.task.version } },
     );
     expect(bulkBRes.status).toBe(200);
 
@@ -3484,7 +3485,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       member.jar,
       "POST",
       `/api/v1/projects/${prjAId}/tasks/bulk`,
-      { action: "delete", taskIds: [aTask1Id] },
+      { action: "delete", taskIds: [aTask1Id], expectedVersions: { [aTask1Id]: aTask1.data.task.version } },
     );
     expect(bulkDeleteDenied.status).toBe(403);
     const bulkDeleteAudit = await h.db.kysely

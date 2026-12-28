@@ -61,7 +61,7 @@ describe("Phase 32-D1 completion automation", () => {
     await update({ completedAt: "2026-12-19T04:40:00.000Z" });
     expect(await h.drainDeliveries()).toBe(0);
     for (const action of ["reopen", "complete"] as const) {
-      expect((await work.bulkEditTasks(admin, project.id, { action, taskIds: [id] })).ok).toBe(true);
+      expect((await work.bulkEditTasks(admin, project.id, { action, taskIds: [id], expectedVersions: { [id]: (await read()).version } })).ok).toBe(true);
       expect(await h.drainDeliveries()).toBe(1);
       expect((await read()).statusId).toBe(action === "complete" ? done : open);
     }
@@ -123,7 +123,7 @@ describe("Phase 32-D1 completion automation", () => {
     for (const action of ["complete", "reopen"] as const) {
       const def = { when: action === "complete" ? "task.completed" : "task.reopened",
         action: { field: "statusId", value: h.done }, apply: true } as const;
-      expect((await work.bulkEditTasks(admin, project.id, { action, taskIds: [id] })).ok).toBe(true);
+      expect((await work.bulkEditTasks(admin, project.id, { action, taskIds: [id], expectedVersions: { [id]: (await h.read()).version } })).ok).toBe(true);
       expect(await work.simulateAutomation(admin, project.id, "preview", id, def))
         .toMatchObject({ ok: true, data: { status: "prepared" } });
       expect((await work.updateTask(admin, id, {
@@ -162,7 +162,7 @@ describe("Phase 32-D1 completion automation", () => {
     await h.publish("finish", { when: "task.completed", action: { field: "statusId", value: done } });
     await h.publish("resume", { when: "task.reopened", action: { field: "statusId", value: open } });
     for (const action of ["complete", "reopen"] as const) {
-      const bulk = () => work.bulkEditTasks(admin, project.id, { action, taskIds: [id] });
+      const bulk = async () => work.bulkEditTasks(admin, project.id, { action, taskIds: [id], expectedVersions: { [id]: (await read()).version } });
       expect((await bulk()).ok).toBe(true);
       const changed = await read();
       expect((await bulk()).ok).toBe(true);
@@ -184,12 +184,12 @@ describe("Phase 32-D1 completion automation", () => {
     const realtime = createRealtimeUseCases({ uow: db.uow, clock, idGenerator });
     for (const patch of [{ action: "complete" }, { action: "reopen" },
       { action: "setStatus", statusId: done }, { action: "setStatus", statusId: null }] as const) {
-      expect((await work.bulkEditTasks(admin, project.id, { ...patch, taskIds: [id] })).ok).toBe(true);
+      expect((await work.bulkEditTasks(admin, project.id, { ...patch, taskIds: [id], expectedVersions: { [id]: (await read()).version } })).ok).toBe(true);
       const unchanged = await read();
       const sub = await realtime.openSubscription(admin, workspaceId);
       if (!sub.ok) throw Error(sub.code);
       for (let i = 0; i < 2; i++) {
-        const res = await work.bulkEditTasks(admin, project.id, { ...patch, taskIds: [id, other] });
+        const res = await work.bulkEditTasks(admin, project.id, { ...patch, taskIds: [id, other], expectedVersions: { [id]: (await read()).version, [other]: (await db.uow.run(repos => repos.tasks.findById(other)))!.version } });
         if (!res.ok) throw Error(res.code);
         expect(res.data.tasks?.map(task => task.id)).toEqual([id, other]);
       }
@@ -211,7 +211,7 @@ describe("Phase 32-D1 completion automation", () => {
     expect((await work.updateTask(admin, id, { expectedVersion: (await read()).version, statusId: done })).ok).toBe(true);
     const changed = await read();
     const bulk = await work.bulkEditTasks(admin, project.id, {
-      action: "setStatus", taskIds: [id, other.data.task.id], statusId: done,
+      action: "setStatus", taskIds: [id, other.data.task.id], expectedVersions: { [id]: (await read()).version, [other.data.task.id]: other.data.task.version }, statusId: done,
     });
     if (!bulk.ok) throw Error(bulk.code);
     expect(bulk.data.tasks).toMatchObject([
@@ -222,7 +222,7 @@ describe("Phase 32-D1 completion automation", () => {
     expect(runs.map(run => run.result.status)).toEqual(["applied", "applied"]);
     expect(await h.drainDeliveries()).toBe(0);
     expect((await read()).completedAt).not.toBeNull();
-    expect((await work.bulkEditTasks(admin, project.id, { action: "complete", taskIds: [id] })).ok).toBe(true);
+    expect((await work.bulkEditTasks(admin, project.id, { action: "complete", taskIds: [id], expectedVersions: { [id]: (await read()).version } })).ok).toBe(true);
     const first = runs.find(run => run.delivery.proposal.task === id)!;
     expect((await first.undo()).ok).toBe(true);
     expect(await read()).toMatchObject({ completedAt: null, statusId: done });
@@ -324,7 +324,7 @@ describe("Phase 32-D1 completion automation", () => {
     await h.publish("finish", { when: "status.changed", to: done, reversible: true,
       action: { field: "completed", value: true } });
     await h.publish("sync", { when: "task.completed", action: { field: "statusId", value: done } });
-    const move = () => work.bulkEditTasks(admin, project.id, { action: "setStatus", statusId: done, taskIds: [id] });
+    const move = async () => work.bulkEditTasks(admin, project.id, { action: "setStatus", statusId: done, taskIds: [id], expectedVersions: { [id]: (await read()).version } });
     expect((await move()).ok).toBe(true);
     expect((await move()).ok).toBe(true);
     const finish = await h.execute("finish");
@@ -332,7 +332,7 @@ describe("Phase 32-D1 completion automation", () => {
     expect((await finish.apply()).status).toBe("applied");
     const completed = await read();
     expect(completed.completedAt).not.toBeNull();
-    expect((await work.bulkEditTasks(admin, project.id, { action: "complete", taskIds: [id] })).ok).toBe(true);
+    expect((await work.bulkEditTasks(admin, project.id, { action: "complete", taskIds: [id], expectedVersions: { [id]: (await read()).version } })).ok).toBe(true);
     expect((await h.execute("sync")).result.status).toBe("skipped");
     expect(await finish.undo()).toMatchObject({ ok: false, status: 409 });
     expect(await h.drainDeliveries()).toBe(0);

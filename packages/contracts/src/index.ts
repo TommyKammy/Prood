@@ -775,6 +775,8 @@ export interface DeleteTaskResponse {
 export interface BulkTaskEditRequest {
   action: BulkTaskAction;
   taskIds: TaskPublicId[];
+  /** Required for every explicit target except shiftSchedule, which nests the map. */
+  expectedVersions?: Record<string, number>;
   scheduleShift?: { expectedVersions: Record<string, number> } & (
     { days: number; dueOn?: never } | { dueOn: string; days?: never }
   );
@@ -807,6 +809,9 @@ export interface MoveTaskRequest {
 }
 
 export interface ReorderTaskRequest {
+  expectedVersion?: number;
+  expectedBefore?: import("@prood/domain").TaskOrderAnchor;
+  expectedAfter?: import("@prood/domain").TaskOrderAnchor;
   /** updatedAt of the source row when its placement was chosen. */
   expectedUpdatedAt?: string;
   beforeTaskId?: TaskPublicId | null;

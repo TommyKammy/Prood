@@ -51,7 +51,31 @@ HTTPクライアントはDELETE本文を送信し、MCPクライアントはツ�
 
 第2段階のローカル検証では単体試験1,008件が成功。契約試験9ファイルで SQLite 65件成功・PostgreSQL専用1件対象外、PostgreSQL 18 は66件成功。Chromium E2E は3ファイルで両DB各13件成功。ビルド、型、依存境界、直接書き込み、更新入口一覧とMCP公開資料の整合性も確認した。
 
+## 第3段階　一括編集とタスク並べ替え
+
+### HTTPクライアントの移行
+
+| POST 入口 | 画面で確認した値から送る前提 |
+| --- | --- |
+| /api/v1/projects/:projectId/tasks/bulk | complete・reopen・setSection・setStatus・setAssignee・delete は本文直下の expectedVersions に taskIds 全件のIDと版の対応を指定する。shiftSchedule は既存の scheduleShift.expectedVersions を使う |
+| /api/v1/tasks/:taskRef/reorder | 移動元の expectedVersion と expectedUpdatedAt が必須。beforeTaskId、afterTaskId を指定した側にはそれぞれ expectedBefore、expectedAfter として該当行の version、updatedAt、sortOrder を渡す。空セクションへの移動では前後の指定を省略できる |
+
+旧形式の前提不足や不正な版は400。照合対象の版が古ければ409 VERSION_CONFLICT。再取得した内容を利用者が確認してから新しい要求を送る。画面は更新後に再読み込みする。MCP にこの二つの操作は公開していない。
+
+### 一括操作の境界
+
+- [一括編集](../packages/application/src/work/bulk-tasks-use-cases.ts)では対象行をロックし、変更のない行も含め全件を照合する。一件でも版が違えば同一要求の全件を適用しない。親に伴って変更・削除される子孫は明示された対象に含まれない限り個別に版照合しない。
+- [一覧](../tests/unit/stage45-31-list-board-sections.test.ts)で100件を超えて分割する場合、原子性の単位は各リクエスト。前のバッチで削除済みの子孫を後続の対象と版一覧から外す。
+- [契約試験](../tests/contracts/stage45-29b-bulk-tasks.test.ts)で全7操作について一件だけ古い場合の全件維持と成功イベントなしを検査する。同じキー・同じ内容の同時再送は先行処理の結果を返す。版を変えた要求でのキー再利用は拒否する。
+
+### 並べ替えと同時操作
+
+[並べ替え](../packages/application/src/work/tasks-use-cases.ts)は移動元と指定された前後の行をロックする。並べ替えだけでは内容の版が進まないため、更新日時と前後の並び順も確認する。フィルター表示を許すため、前後に指定されていない行の挿入や移動まで検出する全体の版は設けていない。ボードで状態変更後に並べ替える場合は別要求なので、後者が競合しても確定済みの状態変更は残る。
+
+- [並べ替え契約試験](../tests/contracts/stage2-v11-contracts.test.ts)で前後の移動、一行への同時操作、相互参照と再配番を検査する。
+- [複合操作](../tests/contracts/stage45-hardening-a.test.ts)で親のセクション移動と子・隣接行の一括完了が同時の場合は片方だけ成功する。
+- [一覧の画面試験](../tests/e2e/stage45-30-31-shell-list-board.spec.ts)で連続ドラッグと別タブからの競合、再読込後の順序を検査する。
+
 ## 完全受入までに残る確認
 
-1. [タスク並べ替え](../packages/application/src/work/tasks-use-cases.ts)の expectedUpdatedAt は省略可能で、対象一件の時刻だけでは隣接行の変更を検出できない。並び全体の前提と同時操作の試験が必要。[一括編集](../packages/application/src/work/bulk-tasks-use-cases.ts)は日程変更の expectedVersions とその他の編集を分け、対象の一部が古い場合の全件不適用を確認する。
-2. [更新入口一覧](mutation-inventory.md)の残る入口と自動処理を、既存更新・追記・状態遷移・トランザクション内で再評価する処理に分け、作成兼更新の条件、承認後に再確認する項目、成功イベント、両DBでの試験を入口単位で対応付ける。既に確認した例は[更新・承認の呼出契約](mutation-contracts.md)と[H4](phase33-h4-acceptance.md)を参照。
+[更新入口一覧](mutation-inventory.md)の残る入口と自動処理を、既存更新・追記・状態遷移・トランザクション内で再評価する処理に分け、作成兼更新の条件、承認後に再確認する項目、成功イベント、両DBでの試験を入口単位で対応付ける。既に確認した例は[更新・承認の呼出契約](mutation-contracts.md)と[H4](phase33-h4-acceptance.md)を参照。

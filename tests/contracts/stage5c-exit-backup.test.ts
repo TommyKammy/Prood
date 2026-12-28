@@ -1113,7 +1113,7 @@ describe(`Stage 5C Exit Backup & Recovery Contract (${targetDb})`, () => {
       restoredAdminJar,
       "POST",
       `/api/v1/projects/${projectId}/tasks/bulk`,
-      { action: "delete", taskIds: [preservedTaskId] },
+      { action: "delete", taskIds: [preservedTaskId], expectedVersions: { [preservedTaskId]: taskRes.data.task.version } },
     );
     expect(blockedBulk.status).toBe(503);
     expect(blockedBulk.data.error.code).toBe("AUDIT_BACKPRESSURE");
@@ -1162,7 +1162,7 @@ describe(`Stage 5C Exit Backup & Recovery Contract (${targetDb})`, () => {
       restoredAdminJar,
       "POST",
       `/api/v1/projects/${projectId}/tasks/bulk`,
-      { action: "delete", taskIds: [preservedTaskId] },
+      { action: "delete", taskIds: [preservedTaskId], expectedVersions: { [preservedTaskId]: taskRes.data.task.version } },
     );
     expect(resumedBulk.status).toBe(200);
 

@@ -1,3 +1,4 @@
+import { taskReorderPreconditions } from "@prood/domain";
 import type { TaskDto } from "@prood/contracts";
 import type { TaskPublicId } from "@prood/domain";
 import { holdRender } from "../render-session.js";
@@ -115,12 +116,20 @@ export function createRowMoves(options: {
     rerenderContainer(`[data-task-row="${task.id}"]`);
     void runMutation(async () => {
       try {
-        if (predecessor && !predecessor.savedUpdatedAt) return { ok: true };
+        if (predecessor && !predecessor.savedTask) return { ok: true };
+        // Optimistic rows use synthetic sort keys. Only a saved row or the
+        // original server snapshot is a valid anchor for a subsequent move.
+        const anchor = (id: TaskPublicId | null | undefined) => id == null ? null :
+          renderedMoves.find(move => move.taskId === id)?.savedTask ?? opts.tasks.find(row => row.id === id);
         const res = await reorderTask(task.id, {
           ...placement,
-          expectedUpdatedAt: predecessor?.savedUpdatedAt ?? task.updatedAt,
+          ...taskReorderPreconditions(
+            predecessor?.savedTask ?? task,
+            anchor(placement.beforeTaskId),
+            anchor(placement.afterTaskId),
+          ),
         });
-        if (res.ok) move.savedUpdatedAt = res.data.task.updatedAt;
+        if (res.ok) move.savedTask = res.data.task;
         const conflict = !res.ok && res.code === "VERSION_CONFLICT";
         if (conflict) {
           state.pendingMoves.delete(move);

@@ -875,7 +875,7 @@ test.describe("Stage 5C Exit Cross-Cutting E2E (Enterprise OIDC + MCP SDK + Capa
         {
           method: "POST",
           jar: adminJar,
-          json: { action: "delete", taskIds: [memberTaskId] },
+          json: { action: "delete", taskIds: [memberTaskId], expectedVersions: { [memberTaskId]: memberTaskRes.data.task.version } },
         },
       );
       expect(blockedBulk.status).toBe(503);
@@ -907,7 +907,7 @@ test.describe("Stage 5C Exit Cross-Cutting E2E (Enterprise OIDC + MCP SDK + Capa
         {
           method: "POST",
           jar: adminJar,
-          json: { action: "delete", taskIds: [memberTaskId] },
+          json: { action: "delete", taskIds: [memberTaskId], expectedVersions: { [memberTaskId]: memberTaskRes.data.task.version } },
         },
       );
       expect(resumedBulk.status).toBe(200);

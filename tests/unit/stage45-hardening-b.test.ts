@@ -1065,6 +1065,8 @@ describe("Stage 4.5 Hardening-4.5b Frontend", () => {
       beforeTaskId: null,
       afterTaskId: TSK_1,
       expectedUpdatedAt: siblingInSec1.updatedAt,
+      expectedVersion: siblingInSec1.version,
+      expectedAfter: { version: parentInSec1.version, updatedAt: parentInSec1.updatedAt, sortOrder: parentInSec1.sortOrder },
     });
   });
 
