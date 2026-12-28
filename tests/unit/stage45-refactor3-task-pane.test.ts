@@ -1,5 +1,6 @@
 import {
   CONTRACT_VERSION,
+  type DueChangeRequestDto,
   type ProjectDto,
   type TaskApprovalDto,
   type TaskDto,
@@ -169,6 +170,81 @@ describe("Refactor-3: TaskPane sections split guards", () => {
     expect(conflicted.isDirty).toBe(true);
   });
 
+  it("submits a due change only once on consecutive clicks and reuses its key after response loss", async () => {
+    const win = installDom();
+    const task = makeTask();
+    const project = makeProject();
+    const sent: Array<{ requestedDueOn: string; idempotencyKey: string }> = [];
+    let release!: () => void;
+    const firstResponse = new Promise<void>(resolve => { release = resolve; });
+    const request: DueChangeRequestDto = {
+      operationId: "opr_00000000000000000000000001" as DueChangeRequestDto["operationId"],
+      taskRef: task.id, requestedDueOn: "2027-04-08", previousDueOn: task.dueOn,
+      status: "pending", requesterUserId: usrId, approvalRequestId: null,
+      calendar: { status: "pending" },
+      createdAt: task.createdAt, updatedAt: task.updatedAt,
+    };
+    const closed: DueChangeRequestDto = { ...request, status: "canceled" };
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input), win.location.href).pathname;
+      if (path === `/api/v1/tasks/${task.id}`) return jsonRes({ contractVersion: CONTRACT_VERSION, task });
+      if (path.endsWith("/due-change-requests")) {
+        if (init?.method === "POST") {
+          sent.push(JSON.parse(String(init.body)));
+          if (sent.length === 1) {
+            await firstResponse;
+            throw new Error("offline");
+          }
+          return jsonRes({ request });
+        }
+        return jsonRes({ items: sent.length >= 2 ? [closed] : [] });
+      }
+      return jsonRes({}, 404);
+    });
+    const pane = new TaskPaneController({
+      taskId: task.id, project, projects: [project], i18n: createI18n(), canWrite: true,
+      currentUserId: usrId, onClose: vi.fn(), onTaskSaved: vi.fn(), onTaskDeleted: vi.fn(),
+      onOpenTask: vi.fn(), onCopyCreated: vi.fn(), onSubtaskCreated: vi.fn(),
+    });
+    try {
+      (win.document as unknown as Document).body.appendChild(pane.element);
+      const button = (name: string) => pane.element.querySelector<HTMLButtonElement>(`[data-due-change-${name}]`)!;
+      await vi.waitFor(() => expect(button("open")).toBeTruthy());
+      const submitNew = () => {
+        button("open").click();
+        const date = pane.element.querySelector<HTMLInputElement>("[data-due-change-date]")!;
+        date.value = request.requestedDueOn;
+        date.dispatchEvent(new Event("input", { bubbles: true }));
+        button("submit").click();
+      };
+      submitNew();
+      await vi.waitFor(() => expect(sent).toHaveLength(1));
+      expect(button("submit").disabled).toBe(true);
+      // Re-render replaces the form. Exercise the current handler even if the button is disabled.
+      button("submit").click();
+      pane.element.querySelector("[data-due-change-form]")!.dispatchEvent(
+        new Event("submit", { bubbles: true, cancelable: true }),
+      );
+      release();
+      await vi.waitFor(() => expect(button("submit").disabled).toBe(false));
+      expect(sent).toHaveLength(1);
+      expect(sent[0]!.requestedDueOn).toBe(request.requestedDueOn);
+      expect(sent[0]!.idempotencyKey).toBeTruthy();
+      button("submit").click();
+      await vi.waitFor(() => expect(pane.element.querySelector('[data-due-change-status="canceled"]')).toBeTruthy());
+      expect(sent).toHaveLength(2);
+      expect(sent[1]!.idempotencyKey).toBe(sent[0]!.idempotencyKey);
+      submitNew();
+      await vi.waitFor(() => expect(button("open")).toBeTruthy());
+      expect(sent).toHaveLength(3);
+      expect(sent[2]!.idempotencyKey).toBeTruthy();
+      expect(sent[2]!.idempotencyKey).not.toBe(sent[0]!.idempotencyKey);
+    } finally {
+      release();
+      pane.destroy();
+    }
+  });
+
   it("tracks hasUnsavedChanges across subtask, approval, and comment sections and stops polling on destroy", async () => {
     const win = installDom();
     const project = makeProject();
@@ -226,7 +302,7 @@ describe("Refactor-3: TaskPane sections split guards", () => {
                 requestedDueOn: "2027-02-15",
                 previousDueOn: "2027-01-31",
                 status: "pending",
-                calendar: { status: "unreflected", reference: null },
+                calendar: { status: "pending" },
                 approvalRequestId: aprId,
                 requesterUserId: usrId,
                 createdAt: "2026-12-01T00:00:00.000Z",

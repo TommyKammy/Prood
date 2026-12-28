@@ -489,6 +489,8 @@ export function createCollaborationUseCases(
     return membership?.role === "admin";
   }
 
+  type ApprovalTargets = { approvalId?: string; approverUserId?: string | null };
+
   async function recordDenied(
     repos: TransactionRepositories,
     actor: AuditActorContext,
@@ -498,6 +500,8 @@ export function createCollaborationUseCases(
       taskId: TaskPublicId;
       eventType: string;
       action: string;
+      targets?: ApprovalTargets;
+      denialReason?: "APPROVER_INELIGIBLE" | "APPROVAL_TASK_MISMATCH";
       dualDeny?: { reasonCode?: string; policyRevision?: number };
     },
   ): Promise<void> {
@@ -510,10 +514,14 @@ export function createCollaborationUseCases(
       actor,
       targetType: "task",
       targetId: params.taskId,
-      reasonCode: params.dualDeny ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN",
+      reasonCode: params.dualDeny ? "ACCESSKIT_DUAL_DENY" : (params.denialReason ?? "FORBIDDEN"),
       payload: {
         taskId: params.taskId,
         projectId: params.projectId,
+        ...(params.targets?.approvalId && isValidEntityId("apr", params.targets.approvalId)
+          ? { approvalId: params.targets.approvalId } : {}),
+        ...(params.targets?.approverUserId && isValidEntityId("usr", params.targets.approverUserId)
+          ? { approverUserId: params.targets.approverUserId } : {}),
         ...(params.dualDeny
           ? {
               accessKitReasonCode: params.dualDeny.reasonCode,
@@ -531,6 +539,7 @@ export function createCollaborationUseCases(
     eventType: string,
     action: string,
     options?: { workspaceId?: WorkspaceId },
+    targets: ApprovalTargets = {},
   ): Promise<
     | { ok: true; ctx: ResolvedTaskContext }
     | { ok: false; result: WorkUseCaseResult<T> }
@@ -547,6 +556,7 @@ export function createCollaborationUseCases(
           workspaceId: resolved.deniedTarget.effectiveProject.workspaceId,
           projectId: resolved.deniedTarget.effectiveProject.id,
           taskId: resolved.deniedTarget.task.id,
+          targets,
           eventType,
           action,
         });
@@ -570,6 +580,7 @@ export function createCollaborationUseCases(
         workspaceId: resolved.ctx.effectiveProject.workspaceId,
         projectId: resolved.ctx.effectiveProject.id,
         taskId: resolved.ctx.task.id,
+        targets,
         eventType,
         action,
         ...(ctxReadAuthz.deniedByDualEnforcement
@@ -2222,6 +2233,7 @@ export function createCollaborationUseCases(
               "task.approval.request.denied",
               "task.approval.request",
               options,
+              { approverUserId },
             );
             if (!loaded.ok) {
               return loaded.result;
@@ -2244,6 +2256,7 @@ export function createCollaborationUseCases(
                 workspaceId: effectiveProject.workspaceId,
                 projectId: effectiveProject.id,
                 taskId: task.id,
+                targets: { approverUserId },
                 eventType: "task.approval.request.denied",
                 action: "task.approval.request",
                 ...(writeAuthz.deniedByDualEnforcement
@@ -2268,19 +2281,22 @@ export function createCollaborationUseCases(
                   effectiveProject.workspaceId,
                   approverUserId,
                 );
-              if (
-                !approverUser ||
-                approverUser.disabledAt !== null ||
-                !approverMembership
-              ) {
+              if (!approverUser) {
                 return fail(400, "VALIDATION_ERROR", "error.validation");
               }
-              const approverRole = await resolveActorProjectRole(
-                repos,
-                approverUserId,
-                effectiveProject,
-              );
+              const approverRole = approverMembership && approverUser.disabledAt === null
+                ? await resolveActorProjectRole(repos, approverUserId, effectiveProject)
+                : null;
               if (!canWriteProjectTasks(approverRole)) {
+                await recordDenied(repos, actor, {
+                  workspaceId: effectiveProject.workspaceId,
+                  projectId: effectiveProject.id,
+                  taskId: task.id,
+                  targets: { approverUserId },
+                  denialReason: "APPROVER_INELIGIBLE",
+                  eventType: "task.approval.request.denied",
+                  action: "task.approval.request",
+                });
                 return fail(400, "VALIDATION_ERROR", "error.validation");
               }
             }
@@ -2448,6 +2464,7 @@ export function createCollaborationUseCases(
           "task.approval.decide.denied",
           "task.approval.decide",
           options,
+          { approvalId },
         );
         if (!loaded.ok) {
           return loaded.result;
@@ -2470,6 +2487,7 @@ export function createCollaborationUseCases(
             workspaceId: effectiveProject.workspaceId,
             projectId: effectiveProject.id,
             taskId: task.id,
+            targets: { approvalId },
             eventType: "task.approval.decide.denied",
             action: "task.approval.decide",
             ...(writeAuthz.deniedByDualEnforcement
@@ -2492,6 +2510,17 @@ export function createCollaborationUseCases(
             approvalId as TaskApprovalId,
           )) ?? null;
         if (!locked || locked.taskId !== task.id) {
+          if (locked) {
+            await recordDenied(repos, actor, {
+              workspaceId: effectiveProject.workspaceId,
+              projectId: effectiveProject.id,
+              taskId: task.id,
+              targets: { approvalId },
+              denialReason: "APPROVAL_TASK_MISMATCH",
+              eventType: "task.approval.decide.denied",
+              action: "task.approval.decide",
+            });
+          }
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         if (locked.source === "workflow") {
@@ -2519,6 +2548,7 @@ export function createCollaborationUseCases(
             workspaceId: effectiveProject.workspaceId,
             projectId: effectiveProject.id,
             taskId: task.id,
+            targets: { approvalId },
             eventType: "task.approval.decide.denied",
             action: "task.approval.decide",
           });
@@ -2619,6 +2649,7 @@ export function createCollaborationUseCases(
           "task.approval.cancel.denied",
           "task.approval.cancel",
           options,
+          { approvalId },
         );
         if (!loaded.ok) {
           return loaded.result;
@@ -2641,6 +2672,7 @@ export function createCollaborationUseCases(
             workspaceId: effectiveProject.workspaceId,
             projectId: effectiveProject.id,
             taskId: task.id,
+            targets: { approvalId },
             eventType: "task.approval.cancel.denied",
             action: "task.approval.cancel",
             ...(writeAuthz.deniedByDualEnforcement
@@ -2662,6 +2694,17 @@ export function createCollaborationUseCases(
             approvalId as TaskApprovalId,
           )) ?? null;
         if (!locked || locked.taskId !== task.id) {
+          if (locked) {
+            await recordDenied(repos, actor, {
+              workspaceId: effectiveProject.workspaceId,
+              projectId: effectiveProject.id,
+              taskId: task.id,
+              targets: { approvalId },
+              denialReason: "APPROVAL_TASK_MISMATCH",
+              eventType: "task.approval.cancel.denied",
+              action: "task.approval.cancel",
+            });
+          }
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         if (locked.source === "workflow") {
@@ -2679,6 +2722,7 @@ export function createCollaborationUseCases(
             workspaceId: effectiveProject.workspaceId,
             projectId: effectiveProject.id,
             taskId: task.id,
+            targets: { approvalId },
             eventType: "task.approval.cancel.denied",
             action: "task.approval.cancel",
           });
