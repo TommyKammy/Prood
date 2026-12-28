@@ -511,6 +511,14 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
     };
     const pending = (await httpJson<TaskResponse>(h.app, admin.jar, "POST", `/api/v1/projects/${prj.id}/tasks`,
       { title: "Pending", triageState: "pending" })).data.task;
+    const missingVersion = async (name: string, args: Record<string, unknown>) => {
+      const missing = await callMcp(h.app, mcpSess.subject, mcpSess.sessionId, "tools/call",
+        { name, arguments: { projectId: prj.id, ...args } });
+      expect(missing.body.result).toMatchObject({
+        isError: true, content: [{ text: expect.stringContaining("expectedVersion") }],
+      });
+    };
+    await missingVersion("decide_triage_task", { taskId: pending.id, decision: "accept" });
     await conflict("decide_triage_task", { taskId: pending.id, expectedVersion: pending.version + 1, decision: "decline" });
     const accepted = await invoke<DecideTriageResponse>("decide_triage_task", {
       taskId: pending.id, expectedVersion: pending.version, decision: "accept",
@@ -528,6 +536,7 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
     expect(renamed.status).toBe(200);
     expect(renamed.data.cycle).toMatchObject({ name: "Sprint", version: cycle.version + 1 });
     expect((await rename(cycle.version)).status).toBe(409);
+    await missingVersion("complete_project_cycle", { cycleId: cycle.id });
     await conflict("complete_project_cycle", { cycleId: cycle.id, expectedVersion: cycle.version });
     const completed = await invoke<CompleteProjectCycleResponse>("complete_project_cycle", {
       cycleId: cycle.id, expectedVersion: renamed.data.cycle.version,
@@ -640,6 +649,12 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
     expect(listedC1.completionPercent).toBe(50);
 
     // Complete c1 carrying incomplete tOpen -> c2
+    const cycleUrl = `/api/v1/projects/${prjA.id}/cycles/${c1.id}`;
+    for (const [expectedVersion, status] of [[undefined, 400], [c1.version + 1, 409]] as const) {
+      expect((await httpJson(h.app, admin.jar, "POST", cycleUrl + "/complete", {
+        expectedVersion, carryOverCycleId: c2.id,
+      })).status).toBe(status);
+    }
     const comp = await httpJson<CompleteProjectCycleResponse>(
       h.app,
       admin.jar,
@@ -688,6 +703,8 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
     expect(moved.data.task.cycleId).toBeNull();
 
     // Delete cycle clears remaining tasks' cycleId
+    expect((await httpJson(h.app, admin.jar, "DELETE", cycleUrl)).status).toBe(400);
+    expect((await httpJson(h.app, admin.jar, "DELETE", cycleUrl + "?expectedVersion=" + c1.version)).status).toBe(409);
     const delC1 = await httpJson<DeleteProjectCycleResponse>(
       h.app,
       admin.jar,
@@ -802,6 +819,9 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
     ).data.task;
 
     // Triage accept with status transition + assignment -> fires Draflow & enqueues task_assigned email
+    expect((await httpJson(h.app, admin.jar, "POST",
+      `/api/v1/projects/${pubPrj.id}/triage/${tPending.id}/decide`,
+      { expectedVersion: tPending.version + 1, decision: "accept" })).status).toBe(409);
     const accepted = await httpJson<DecideTriageResponse>(
       h.app,
       admin.jar,
@@ -1019,6 +1039,10 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
     );
     expect(whRes.status).toBe(200);
     const webhook = whRes.data.webhook!;
+    for (const [expectedVersion, status] of [[undefined, 400], [webhook.version + 1, 409]] as const) {
+      expect((await httpJson(h.app, admin.jar, "PUT", `/api/v1/projects/${prj.id}/github-webhook`,
+        { expectedVersion, repositoryFullName: "Acme/Prood", enabled: false })).status).toBe(status);
+    }
     const secret = whRes.data.generatedSecret!;
     expect(secret).toMatch(/^whsec_/);
     expect(webhook.repositoryFullName).toBe("acme/prood");

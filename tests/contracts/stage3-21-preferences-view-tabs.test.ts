@@ -1,3 +1,4 @@
+import { expectMcpPreconditions } from "./mcp-preconditions.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -583,7 +584,10 @@ async function createMcpHarness(h: Harness) {
     try {
       payload = JSON.parse(text) as Record<string, unknown>;
     } catch {
-      throw new Error(`MCP tool ${name} returned non-JSON: ${text}`);
+      if (!rpc.result?.isError || !text.startsWith("MCP error -32602:")) {
+        throw new Error(`MCP tool ${name} returned non-JSON: ${text}`);
+      }
+      payload = { message: text };
     }
     return { isError: Boolean(rpc.result?.isError), payload };
   }
@@ -934,6 +938,7 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
     const currentFirst = listed.tabs.find(
       (tab) => tab.id === ordered[0],
     )!;
+    expect((await api(h, member.jar, "DELETE", `/api/v1/projects/${projectId}/views/${currentFirst.id}`)).status).toBe(400);
     const staleDelete = await api<ApiErrorResponse>(
       h,
       member.jar,
@@ -1458,6 +1463,14 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
     expect(second.isError).toBe(false);
     const secondTab = second.payload.tab as { id: string; version: number };
 
+    const asMember = (name: string) => (args: Record<string, unknown>) =>
+      mcp.callTool("member-token", memberSession, name, { projectId, ...args }, requestId++);
+    await expectMcpPreconditions(asMember("update_project_view"),
+      { tabId: createdTab.id, name: "Rejected" }, createdTab.version + 1);
+    await expectMcpPreconditions(asMember("delete_project_view"),
+      { tabId: secondTab.id }, secondTab.version + 1);
+    await expectMcpPreconditions(asMember("reorder_project_views"),
+      { tabIds: [secondTab.id, createdTab.id] }, [secondTab.id, createdTab.id], "expectedOrder");
     const updated = await mcp.callTool(
       "member-token",
       memberSession,

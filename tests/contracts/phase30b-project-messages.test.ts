@@ -279,6 +279,13 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
     expect(c2.status).toBe(201);
     const msg2 = ((await c2.json()) as ProjectMessageResponse).message;
 
+    const messages = `/api/v1/projects/${prjId}/messages`;
+    for (const [expectedVersion, status] of [[undefined, 400], [msg2.version + 1, 409]] as const) {
+      const rejected = await req(h.app, messages + "/" + msg2.id + "/pin", {
+        method: "POST", jar: admin.jar, json: { expectedVersion, pinned: true },
+      });
+      expect(rejected.status).toBe(status);
+    }
     const pinRes = await req(h.app, `/api/v1/projects/${prjId}/messages/${msg2.id}/pin`, {
       method: "POST",
       jar: admin.jar,
@@ -313,6 +320,12 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
     ).toBe(403);
 
     // Edit syncs inbox body_preview
+    for (const [expectedVersion, status] of [[undefined, 400], [msg1.version + 1, 409]] as const) {
+      const rejected = await req(h.app, messages + "/" + msg1.id, {
+        method: "PATCH", jar: admin.jar, json: { expectedVersion, body: "Rejected" },
+      });
+      expect(rejected.status).toBe(status);
+    }
     const editRes = await req(h.app, `/api/v1/projects/${prjId}/messages/${msg1.id}`, {
       method: "PATCH",
       jar: admin.jar,
@@ -410,6 +423,9 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
 
     // Delete msg1 -> hides inbox items and scrubs body_preview for both message & reply notifications
     const latestMsg1 = ((await (await req(h.app, `/api/v1/projects/${prjId}/messages/${msg1.id}`, { jar: admin.jar })).json()) as ProjectMessageDetailResponse).message;
+    for (const [query, status] of [["", 400], ["?expectedVersion=" + msg1.version, 409]] as const) {
+      expect((await req(h.app, messages + "/" + msg1.id + query, { method: "DELETE", jar: admin.jar })).status).toBe(status);
+    }
     const delRes = await req(h.app, `/api/v1/projects/${prjId}/messages/${msg1.id}?expectedVersion=${latestMsg1.version}`, {
       method: "DELETE",
       jar: admin.jar,

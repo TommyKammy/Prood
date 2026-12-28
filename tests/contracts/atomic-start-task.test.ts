@@ -814,6 +814,16 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
       },
     });
 
+    const outdated = "2000-01-01T00:00:00.000Z";
+    const devPath = `/api/v1/projects/${proj.id}/dev-settings`;
+    for (const [expectedUpdatedAt, status] of [[undefined, 400], [outdated, 409]] as const) {
+      expect((await server.webJson(devPath, admin.jar, {
+        method: "PATCH", json: { expectedUpdatedAt, prefix: "APP" },
+      })).status).toBe(status);
+    }
+    expect((await server.webJson(`/api/v1/workspaces/${wksId}/settings`, admin.jar, {
+      method: "PATCH", json: { expectedUpdatedAt: outdated, devProjectsEnabled: false },
+    })).status).toBe(409);
     // Rename PRD -> APP AND disable devProjectsEnabled in workspace settings (Stage 1 exit criterion!)
     await server.webJson(`/api/v1/projects/${proj.id}/dev-settings`, admin.jar, {
       method: "PATCH",
@@ -1073,6 +1083,15 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
 
     // Also verify HTTP status rename/delete endpoints directly on a remaining status
     const todoStatus = proj.statuses.find((s) => s.category === "todo")!;
+    const statusPath = `/api/v1/projects/${proj.id}/statuses/${todoStatus.id}`;
+    const displayed = await statusVersion(todoStatus.id);
+    for (const method of ["PATCH", "DELETE"]) {
+      const change = method === "PATCH" ? { name: "Rejected" } : {};
+      expect((await server.webJson(statusPath, admin.jar, { method, json: change })).status).toBe(400);
+      expect((await server.webJson(statusPath, admin.jar, {
+        method, json: { ...change, ...displayed, expectedFieldVersion: displayed.expectedFieldVersion + 1 },
+      })).status).toBe(409);
+    }
     const httpRename = await server.webJson<ProjectStatusResponse>(
       `/api/v1/projects/${proj.id}/statuses/${todoStatus.id}`,
       admin.jar,

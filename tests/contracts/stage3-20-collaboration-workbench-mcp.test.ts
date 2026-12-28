@@ -1,3 +1,4 @@
+import { expectMcpPreconditions } from "./mcp-preconditions.js";
 import { taskReorderPreconditions } from "@prood/domain";
 import { tablesWithMarker } from "../tables-with-marker.js";
 import { grantTestClient } from "../grant-mcp.js";
@@ -538,9 +539,15 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     expect(created.status).toBe(201);
     const field = created.data.field;
     const path = fields + "/" + field.id;
+    const rename = (expectedVersion?: number) => api<ApiErrorResponse>(h, admin.jar, "PATCH", path,
+      { name: "Rejected", expectedVersion });
+    expect((await rename()).status).toBe(400);
     const edited = await api<WorkspaceCustomFieldResponse>(h, admin.jar, "PATCH", path,
       { name: "Budget", expectedVersion: field.version });
     expect(edited.status).toBe(200);
+    const staleEdit = await rename(field.version);
+    expect(staleEdit.status).toBe(409);
+    expect(staleEdit.data.error).toMatchObject({ code: "VERSION_CONFLICT", currentVersion: edited.data.field.version });
     const remove = (query: string) => api<WorkspaceCustomFieldResponse>(h, admin.jar, "DELETE", path + query);
     expect((await remove("")).status).toBe(400);
     expect((await remove("?expectedVersion=" + field.version)).status).toBe(409);
@@ -2139,6 +2146,11 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       )[0]!.id,
     ).toBe(mcpComment.id);
 
+    const rejectVersion = (name: string, args: Record<string, unknown>, wrongVersion: number) =>
+      expectMcpPreconditions(input => callTool(name, input), args, wrongVersion);
+    await rejectVersion("update_task_comment", {
+      taskRef: task1.id, commentId: mcpComment.id, body: "Rejected edit",
+    }, 2);
     const updatedComment = await callTool("update_task_comment", {
       taskRef: task1.id,
       commentId: mcpComment.id,
@@ -2192,6 +2204,9 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       (listedApprovals.payload.approvals as Array<{ id: string }>)[0]!.id,
     ).toBe(approval.id);
 
+    await rejectVersion("decide_task_approval", {
+      taskRef: task1.id, approvalId: approval.id, decision: "approved",
+    }, approval.version + 1);
     const decided = await callTool("decide_task_approval", {
       taskRef: task1.id,
       approvalId: approval.id,
@@ -2204,12 +2219,14 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       (decided.payload.approval as { status: string }).status,
     ).toBe("approved");
 
+    await rejectVersion("complete_task", { taskRef: task2.id }, task2.version + 1);
     const completed = await callTool("complete_task", { taskRef: task2.id, expectedVersion: task2.version });
     expect(completed.isError).toBe(false);
     expect(
       (completed.payload.task as { completedAt: string | null }).completedAt,
     ).not.toBeNull();
 
+    await rejectVersion("move_task", { taskRef: task2.id, projectId: projectB }, task2.version);
     const moved = await callTool("move_task", {
       taskRef: task2.id,
       expectedVersion: (completed.payload.task as { version: number }).version,

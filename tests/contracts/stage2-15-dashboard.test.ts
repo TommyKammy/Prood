@@ -957,6 +957,8 @@ describe(`stage2 15 project dashboard (${targetDb})`, () => {
     );
     expect(saved.status).toBe(200);
     expect(saved.data.layout.isDefault).toBe(false);
+    expect((await server.request("DELETE", `/api/v1/projects/${scenario.main}/dashboard/layout`, scenario.admin,
+      { json: {} })).status).toBe(400);
     expect(saved.data.layout.updatedAt).toBe(FIXED_NOW_ISO);
     expect((await server.request("PUT", `/api/v1/projects/${scenario.main}/dashboard/layout`, scenario.admin,
       { json: { widgets: customWidgets } })).status).toBe(400);

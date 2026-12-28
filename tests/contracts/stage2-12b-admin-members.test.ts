@@ -983,6 +983,11 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
       expect(
         invitedMe.data.memberships.some((m) => m.workspaceId === workspaceId),
       ).toBe(true);
+      for (const [expectedUpdatedAt, status] of [[undefined, 400], ["2000-01-01T00:00:00.000Z", 409]] as const) {
+        expect((await server.webJson("/api/v1/admin/settings/signup-policy", adminJar, {
+          method: "PATCH", json: { expectedUpdatedAt, signupMode: "allowed_domains", allowedDomains: ["example.com"] },
+        })).status).toBe(status);
+      }
       // allowed_domains permits only matching domains.
       const policyUpdate = await server.webJson<InstanceSignupPolicyResponse>(
         "/api/v1/admin/settings/signup-policy",
@@ -1031,6 +1036,7 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
       );
       expect(promoted.status).toBe(200);
       expect(promoted.data.member.role).toBe("admin");
+      expect((await server.webJson(memberPath, adminJar, { method: "DELETE" })).status).toBe(400);
       const old = addedMember.data.member.membershipVersion!;
       expect((await server.webJson(memberPath, adminJar, {
         method: "PATCH", json: { role: "viewer", expectedMembershipVersion: old },
@@ -1590,6 +1596,26 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         { method: "POST", json: { userId: delegateId, role: "member" } },
       );
       expect(reAddProject.status).toBe(201);
+
+      const roster = `/api/v1/projects/${projectId}/members`;
+      const seat = roster + "/" + delegateId;
+      const originalVersion = await displayedMembership(server, roster, admin.jar, delegateId);
+      expect((await server.webJson(roster, admin.jar, {
+        method: "POST", json: { userId: delegateId, role: "viewer" },
+      })).status).toBe(409);
+      expect(await displayedMembership(server, roster, admin.jar, delegateId)).toBe(originalVersion);
+      const role = (expectedMembershipVersion?: string) => server.webJson(seat, admin.jar, {
+        method: "PATCH", json: { role: "member", expectedMembershipVersion },
+      });
+      expect((await role()).status).toBe(400);
+      expect((await server.webJson(seat, admin.jar, { method: "DELETE" })).status).toBe(400);
+      expect((await server.webJson(seat, admin.jar, {
+        method: "PATCH", json: { role: "viewer", expectedMembershipVersion: originalVersion },
+      })).status).toBe(200);
+      expect((await role(originalVersion)).status).toBe(409);
+      expect((await server.webJson(seat + "?expectedMembershipVersion=" + encodeURIComponent(originalVersion),
+        admin.jar, { method: "DELETE" })).status).toBe(409);
+      expect((await role(await displayedMembership(server, roster, admin.jar, delegateId))).status).toBe(200);
 
       const projectSse = await connectSseClient(
         `${server.baseURL}/api/v1/workspaces/${workspaceId}/events?projectId=${projectId}`,

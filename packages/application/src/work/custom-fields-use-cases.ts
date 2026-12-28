@@ -1149,7 +1149,7 @@ export function createCustomFieldUseCases(runtime: WorkRuntime,
         }
         if (updated.kind === "version_conflict") {
           throw new RollbackWorkResultError(
-            fail(409, "CONFLICT", "error.conflict", {
+            fail(409, "VERSION_CONFLICT", "error.versionConflict", {
               currentVersion: existing.version,
             }),
           );
@@ -2170,7 +2170,7 @@ export function createCustomFieldUseCases(runtime: WorkRuntime,
         if (updated.kind === "not_found") return fail(404, "NOT_FOUND", "error.notFound");
         if (updated.kind === "version_conflict") {
           throw new RollbackWorkResultError(
-            fail(409, "CONFLICT", "error.conflict", { currentVersion: existing.version }),
+            fail(409, "VERSION_CONFLICT", "error.versionConflict", { currentVersion: existing.version }),
           );
         }
         if (updated.kind === "duplicate_name") {

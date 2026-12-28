@@ -426,6 +426,12 @@ describe(`Stage 3 PR 18 Knowledge contracts (${process.env.PROOD_TEST_DB})`, () 
     expect(dlRes.headers.get("x-content-type-options")).toBe("nosniff");
 
     // 4. Two concurrent editors: Editor A saves v1 -> v2; Member B saves with stale expectedVersion=1 -> 409!
+    const rejectedNote = async (method: string, suffix: string, body: Record<string, unknown>) =>
+      harness.app.request(`http://prood.test/api/v1/notes/${created.id}${suffix}`, {
+        method, body: JSON.stringify(body),
+        headers: { origin: "http://prood.test", cookie: env.editorA.jar.toHeader(), "content-type": "application/json" },
+      });
+    expect((await rejectedNote("PATCH", "", { title: "Rejected" })).status).toBe(400);
     const v2Doc = JSON.stringify({
       version: 1,
       id: created.id,
@@ -472,6 +478,9 @@ describe(`Stage 3 PR 18 Knowledge contracts (${process.env.PROOD_TEST_DB})`, () 
     expect(revList.revisions.map((r) => r.version)).toEqual([2, 1]);
     const rev1 = revList.revisions.find((r) => r.version === 1)!;
 
+    const restorePath = "/revisions/" + rev1.id + "/restore";
+    expect((await rejectedNote("POST", restorePath, {})).status).toBe(400);
+    expect((await rejectedNote("POST", restorePath, { expectedVersion: 1 })).status).toBe(409);
     const restoreRes = await harness.app.request(
       `http://prood.test/api/v1/notes/${created.id}/revisions/${rev1.id}/restore`,
       {
@@ -489,6 +498,8 @@ describe(`Stage 3 PR 18 Knowledge contracts (${process.env.PROOD_TEST_DB})`, () 
     expect(restored.version).toBe(3);
     expect(restored.title).toBe("Architecture Spec");
 
+    expect((await rejectedNote("DELETE", "", {})).status).toBe(400);
+    expect((await rejectedNote("DELETE", "", { expectedVersion: 2 })).status).toBe(409);
     // 6. Concurrent same-key DELETE replays 200 and immediately causes note & note-owned attachment GET -> 404
     const delOpts = {
       method: "DELETE",
