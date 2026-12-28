@@ -132,6 +132,28 @@ describe("Stage 5B PR 37 Unit: AccessKit I3-02 Policy, Evaluator & Rollback", ()
     expect(status.stats.errors).toBe(0);
   });
 
+  it("requires an active actor, membership and a registered action for every dual policy", () => {
+    const evaluator = createProodAccessKitEvaluator({ mode: "dual" });
+    for (const resourceType of PROOD_ACCESSKIT_RESOURCE_TYPES) {
+      const input = {
+        entryPoint: "web", resourceType, resourceId: "resource_1", action: "read",
+        workspaceId: "wks_1", projectVisibility: "workspace", projectArchived: false,
+        projectDeleted: false, actorUserId: "usr_1", actorType: "human", actorActive: true,
+        workspaceRole: "admin", projectMembershipRole: null, effectiveRole: "admin",
+        accessEpoch: "v1:current", expectedAccessEpoch: "v1:current", legacyAllowed: true,
+      } as const;
+      expect(evaluator.evaluate(input).allowed, resourceType).toBe(true);
+      for (const change of [
+        { actorUserId: null }, { actorActive: false },
+        { workspaceRole: null, effectiveRole: null },
+        // Simulate an action outside the compile-time catalog at the adapter boundary.
+        { action: "unregistered" as never },
+      ]) {
+        expect(evaluator.evaluate({ ...input, ...change }).allowed, resourceType).toBe(false);
+      }
+    }
+  });
+
   it("enforces fail-closed AND semantics in dual mode (STALE_CONTEXT, MANDATORY_DENY, provider errors) and supports rollback to off", () => {
     const evaluator = createProodAccessKitEvaluator({
       mode: "dual",

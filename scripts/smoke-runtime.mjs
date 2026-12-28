@@ -74,13 +74,19 @@ async function smoke(driver) {
     const checkOutput = text => {
       if (markers.some(marker => text.includes(marker))) throw new Error("Runtime marker in public output");
     };
-    assert.throws(() => checkOutput(markers[0]), /Runtime marker/);
+    for (const marker of markers) {
+      assert.ok(marker);
+      assert.throws(() => checkOutput("prefix " + marker + " suffix"), /Runtime marker/);
+    }
     checkOutput(html);
     const error = await fetch(baseURL + "/api/v1/me");
     assert.equal(error.status, 401);
     checkOutput(await error.text());
     const shell = html.match(/src="(\/assets\/shell-[^"]+\.js)"/)?.[1];
-    assert(shell && (await fetch(baseURL + shell)).ok);
+    assert(shell);
+    const bundle = await fetch(baseURL + shell);
+    assert.equal(bundle.status, 200);
+    checkOutput(await bundle.text());
     assert.equal(error.headers.get("x-app-version"), shell);
     const email = "smoke@example.com", password = key();
     const { token } = cli("admin", "bootstrap-token");

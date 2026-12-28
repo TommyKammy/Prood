@@ -172,6 +172,18 @@ Proodは[運用体制・障害連絡票のひな形](operations-template.md)、[
 
 **直接書き込みの検査**　CI では `node scripts/check-direct-writes.mjs` が apps・packages・scripts のJS/TSを走査し、[許可一覧](../scripts/direct-writes.json)とファイル・関数・操作・対象テーブル・出現数を照合する。保守CLIも対象。既存の永続化層・マイグレーション、認証とストレージのアダプター、添付処理、保守・計測・ビルド用スクリプトを個別に登録する。登録は監査要件の充足を意味しない。
 
+入口（apps、features、MCP SDK）では、DB・ファイル保存先の実行時の読み込みも同じ一覧で照合する。型だけの参照は含めない。静的な名前付き参照は元の名前で、動的な読み込みはモジュール単位で記録する。現在の登録理由は次のとおり。
+
+| ファイル | 用途 |
+| --- | --- |
+| apps/server/src/index.ts | 起動時の接続と依存の組み立て、静的ファイルの配信、保守CLIと実行記録 |
+| apps/worker/src/index.ts | 接続と保存先の組み立て、復旧状態の確認 |
+| apps/worker/src/recovery.ts | 復旧用の派生ファイルの作成・一時ファイルの片付け |
+| apps/web/build.mjs | Web配布ファイルの生成 |
+
+HTTPルートやMCPツールに保存先を追加した場合は業務処理への移動を先に検討する。上記のファイル内でも新たな操作や読み込みは差分として扱う。
+
+
 検出対象はKyselyの書き込み、静的に判別できるSQL、Nodeのファイル更新、ストレージ操作。動的SQLや独自のラッパー、同一関数内で件数が変わらない置換は個別レビューが必要。変更時は `node scripts/check-direct-writes.mjs --list` の差分を確認し、業務処理を通せない理由、権限確認、失敗時の整合性と監査をレビューしてから該当する行だけを更新する。
 
 **33-D2-5 受入判定**　次の範囲を自動検証する。外部監査先の永続性・保管期間・担当者本人との照合は運用環境で確認する。
@@ -231,6 +243,8 @@ Package manager: `pnpm@10.34.9` with committed `pnpm-lock.yaml`, Node.js `>=22.0
 ---
 
 ## 4. Fit & Gap (`01_Standard.md` 全規範照合)
+
+L0の再評価は [Phase 33-H3 受入確認](phase33-h3-l0.md) を参照。
 
 | Standard ID | Current Evidence | Verdict | Acceptance ID / Issue / Stage |
 | --- | --- | --- | --- |

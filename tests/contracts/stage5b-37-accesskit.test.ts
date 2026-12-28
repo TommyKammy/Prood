@@ -433,6 +433,70 @@ async function callMcpTool(
 }
 
 describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely QueryPlan", () => {
+  it.each(["off", "shadow", "dual"] as const)(
+    "L0 keeps the signed-in member inside their workspace over HTTP, MCP and SSE (%s)",
+    async mode => {
+      const h = await createHarness({ mode });
+      const admin = await signUp(h, "owner@example.com", "Owner", true);
+      async function workspace(slug: string) {
+        const ws = await httpJson<CreateWorkspaceResponse>(h.app, admin.jar, "POST",
+          "/api/v1/workspaces", { name: slug, slug });
+        expect(ws.status).toBe(201);
+        const id = ws.data.workspace.id;
+        const project = await httpJson<ProjectResponse>(h.app, admin.jar, "POST",
+          `/api/v1/workspaces/${id}/projects`, { name: slug, visibility: "workspace", kind: "general" });
+        expect(project.status).toBe(201);
+        return { id, projectId: project.data.project.id, tasks: `/api/v1/projects/${project.data.project.id}/tasks` };
+      }
+      const home = await workspace("home-ws");
+      const other = await workspace("other-ws");
+      const member = await inviteAndAccept(h, admin.jar, home.id, "member@example.com", "member");
+      const own = await httpJson<TaskResponse>(h.app, member.jar, "POST", home.tasks, { title: "Home item" });
+      const foreign = await httpJson<TaskResponse>(h.app, admin.jar, "POST", other.tasks, { title: "Other item" });
+      expect(own.status).toBe(201);
+      expect(foreign.status).toBe(201);
+      expect((await httpJson(h.app, null, "GET", home.tasks)).status).toBe(401);
+      expect((await httpJson(h.app, member.jar, "GET", other.tasks)).status).toBe(404);
+      expect((await httpJson(h.app, member.jar, "POST", other.tasks, { title: "Not allowed" })).status).toBe(403);
+      for (const path of [
+        `/api/v1/workspaces/${other.id}/search?q=Other`,
+        `/api/v1/workspaces/${other.id}/inbox`,
+        `/api/v1/projects/${other.projectId}/dashboard`,
+      ]) {
+        const result = await httpJson(h.app, member.jar, "GET", path);
+        expect(result.status, path).toBe(path.endsWith("/inbox") ? 403 : 404);
+        expect(JSON.stringify(result.data)).not.toContain(foreign.data.task.title);
+      }
+      const claimed = await httpJson(h.app, member.jar, "POST", home.tasks,
+        { title: "Not allowed", actorUserId: admin.userId, role: "admin" });
+      expect(claimed.status).toBe(400);
+
+      const { auth_subject } = await h.db.kysely.selectFrom("auth_identities").select("auth_subject")
+        .where("user_id", "=", member.userId).executeTakeFirstOrThrow();
+      const list = (projectRef: string) => callMcpTool(h.app, auth_subject, "list_tasks", { projectRef });
+      const allowed = await list(home.projectId);
+      expect(allowed.payloadText).toContain(own.data.task.id);
+      const denied = await list(other.projectId);
+      expect(denied.isError).toBe(true);
+      expect(denied.payloadText).not.toContain(foreign.data.task.title);
+      const create = await callMcpTool(h.app, auth_subject, "create_task",
+        { projectRef: other.projectId, title: "Not allowed", idempotencyKey: "l0-scope-create" });
+      expect(create.isError).toBe(true);
+
+      const realtime = createRealtimeUseCases({
+        uow: h.db.uow, idGenerator: h.idGenerator, clock: h.clock, authzEvaluator: h.authzEvaluator,
+      });
+      const actor = { userId: member.userId, actorType: "user", channel: "web" } as const;
+      expect((await realtime.openSubscription(actor, home.id, { projectId: home.projectId })).ok).toBe(true);
+      expect((await realtime.openSubscription(actor, other.id, { projectId: other.projectId })).ok).toBe(false);
+      expect((await realtime.openSubscription(actor, home.id, { projectId: other.projectId })).ok).toBe(false);
+      for (const [scope, original] of [[home, own], [other, foreign]] as const) {
+        const after = await httpJson<TaskListResponse>(h.app, admin.jar, "GET", scope.tasks);
+        expect(after.data.tasks.map(task => task.id)).toEqual([original.data.task.id]);
+      }
+    },
+  );
+
   it("achieves 100% Shadow parity (0 mismatches, 0 errors) across HTTP, MCP, List, Search, Dashboard, and SSE", async () => {
     const h = await createHarness({ mode: "shadow" });
     const admin = await signUp(h, "admin@example.com", "Admin", true);

@@ -14,7 +14,7 @@ function check(path, source) {
   for (const [url] of code.matchAll(/\b(?:postgres(?:ql)?|mysql|mongodb|mssql):\/\/[^\s"'`]+/gi)) {
     if (smoke.get(path) === url) continue;
     if (path === "deploy/postgres/.env.example" && url === "postgres:" + "//prood:replace-with-strong-postgres-password@postgres:5432/prood") continue;
-    if (/^postgres(?:ql)?:\/\/prood:prood@(?:127\.0\.0\.1|localhost):5432\/prood_test$/.test(url)) continue;
+    if (path === ".github/workflows/ci.yml" && /^postgres(?:ql)?:\/\/prood:prood@(?:127\.0\.0\.1|localhost):5432\/prood_test$/.test(url)) continue;
     throw new Error("Unreviewed database URL in " + path);
   }
   if (/["']?remote["']?\s*[:=]\s*true\b|\bwrangler\b.*--remote\b/.test(code)) throw new Error("Remote binding in " + path);
@@ -27,13 +27,28 @@ function check(path, source) {
   if (/new\s+(?:Pool|Client)\s*\(\s*\{[^}]*\bhost\s*:\s*["'`]/.test(code)) throw new Error("Hardcoded pool host in " + path);
 }
 
-for (const sample of ["postgres" + "://localhost/other", "remote" + ": true", "OTHER_" + "DATABASE_URL",
-  'new Pool(' + '{host:"foreign"})', 'import db from ' + '"pg"']) {
-  assert.throws(() => check("apps/sample.ts", sample));
+const ciDatabase = "postgres:" + "//prood:prood@localhost:5432/prood_test";
+assert.doesNotThrow(() => check(".github/workflows/ci.yml", ciDatabase));
+for (const [sample, expected] of [
+  [ciDatabase, /Unreviewed database URL/],
+  ["postgres" + "://localhost/other", /Unreviewed database URL/],
+  ["remote" + ": true", /Remote binding/],
+  ["OTHER_" + "DATABASE_URL", /Additional database binding/],
+  ['new Pool(' + '{host:"foreign"})', /Hardcoded pool host/],
+  ['import db from ' + '"pg"', /Direct driver dependency/],
+]) {
+  assert.throws(() => check("apps/sample.ts", sample), expected);
+}
+
+function inScope(file) {
+  return !/^(tests|docs)\//.test(file) &&
+    (/\.(?:[cm]?[jt]sx?|ya?ml|jsonc?|toml|sh|env(?:\.[\w.-]+)?)$/.test(file) ||
+      /(^|\/)Dockerfile(?:\.|$)/.test(file));
+}
+for (const file of ["Dockerfile", "deploy/.env.local", "app/.env.test.example", "wrangler.jsonc"]) {
+  assert.ok(inScope(file), file);
 }
 const files = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" }).split("\0");
 for (const file of files) {
-  if (!/\.(?:[cm]?[jt]sx?|ya?ml|jsonc?|toml|sh|env(?:\.example)?)$/.test(file) ||
-      /^(tests|docs)\//.test(file)) continue;
-  check(file, readFileSync(file, "utf8"));
+  if (inScope(file)) check(file, readFileSync(file, "utf8"));
 }

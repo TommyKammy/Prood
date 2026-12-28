@@ -1,5 +1,7 @@
 # Phase 33-H1　Composable Core Standard 最新版との再照合
 
+L0の再評価は [Phase 33-H3 受入確認](phase33-h3-l0.md) を参照。
+
 2026-12-28　[Prood main 7736a41b](https://github.com/TommyKammy/Prood/tree/7736a41be9137c67804ce84d0f1e0498edd3d399) と [正式版 v1.0 fc11f79b](https://github.com/TommyKammy/ComposableCoreStandard/tree/fc11f79b82e7af34f271a6ae3fcbdf9f08a0e01f) の開発側の自己評価。対象は1社専用の配布製品、SQLite・PostgreSQL構成。実装・試験の根拠を整理した。独立した正式判定や配備承認は行っていない。
 
 **L0の完了はまだ宣言できない。** 最初にC-01b・09aの専用CIの不足とC-11aの異常系を扱う。C-11bは期限判定の時差を修正してからリリース判定を有効にする。導入先の担当者・連絡先・資格情報は公開リポジトリに記録しない。
