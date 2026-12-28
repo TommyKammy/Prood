@@ -1,3 +1,4 @@
+import { fieldTargets, guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -817,9 +818,11 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
     const outdated = "2000-01-01T00:00:00.000Z";
     const devPath = `/api/v1/projects/${proj.id}/dev-settings`;
     for (const [expectedUpdatedAt, status] of [[undefined, 400], [outdated, 409]] as const) {
+      const verifyDev = await guardRejectedWrite(db, [...taskTargets, "projects", "issue_key_namespaces", "issue_key_counters", "issue_key_prefixes"]);
       expect((await server.webJson(devPath, admin.jar, {
         method: "PATCH", json: { expectedUpdatedAt, prefix: "APP" },
       })).status).toBe(status);
+      await verifyDev();
     }
     expect((await server.webJson(`/api/v1/workspaces/${wksId}/settings`, admin.jar, {
       method: "PATCH", json: { expectedUpdatedAt: outdated, devProjectsEnabled: false },
@@ -1085,12 +1088,24 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
     const todoStatus = proj.statuses.find((s) => s.category === "todo")!;
     const statusPath = `/api/v1/projects/${proj.id}/statuses/${todoStatus.id}`;
     const displayed = await statusVersion(todoStatus.id);
+    const fieldId = displayed.expectedFieldId;
+    const otherId = fieldId.slice(0, -1) + (fieldId.endsWith("1") ? "2" : "1");
     for (const method of ["PATCH", "DELETE"]) {
       const change = method === "PATCH" ? { name: "Rejected" } : {};
-      expect((await server.webJson(statusPath, admin.jar, { method, json: change })).status).toBe(400);
-      expect((await server.webJson(statusPath, admin.jar, {
-        method, json: { ...change, ...displayed, expectedFieldVersion: displayed.expectedFieldVersion + 1 },
-      })).status).toBe(409);
+      const verifyStatus = await guardRejectedWrite(db, [...fieldTargets, "issue_key_namespaces", "projects"]);
+      for (const [precondition, status] of [
+        [{}, 400],
+        [{ expectedFieldId: fieldId }, 400],
+        [{ expectedFieldVersion: displayed.expectedFieldVersion }, 400],
+        [{ ...displayed, expectedFieldVersion: displayed.expectedFieldVersion + 1 }, 409],
+        [{ ...displayed, expectedFieldId: otherId }, 409],
+      ] as const) {
+        const rejected = await server.webJson(statusPath, admin.jar, {
+          method, json: { ...change, ...precondition },
+        });
+        expect(rejected.status).toBe(status);
+        await verifyStatus();
+      }
     }
     const httpRename = await server.webJson<ProjectStatusResponse>(
       `/api/v1/projects/${proj.id}/statuses/${todoStatus.id}`,

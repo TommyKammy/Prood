@@ -1,4 +1,4 @@
-import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
+import { fieldTargets, guardRejectedWrite } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -603,8 +603,11 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
     const reorder = (expectedOrder?: string[]) => reqJson(h.app, adminJar, orderPath, {
       method: "PUT", body: { fieldIds: [pointsField.id, sevField.id], expectedOrder },
     });
+    const verifyOrder = await guardRejectedWrite(h.db, fieldTargets);
     expect((await reorder()).status).toBe(400);
+    await verifyOrder();
     expect((await reorder([pointsField.id, sevField.id])).status).toBe(409);
+    await verifyOrder();
     const reordered = await reqJson<CustomFieldDefinitionListResponse>(
       h.app,
       adminJar,
@@ -618,6 +621,10 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
     ]);
 
     // Stale expectedVersion update -> 409
+    const verifyEditField = await guardRejectedWrite(h.db, fieldTargets);
+    expect((await reqJson(h.app, adminJar, `/api/v1/projects/${projectId}/custom-fields/${sevField.id}`,
+      { method: "PATCH", body: { name: "Priority" } })).status).toBe(400);
+    await verifyEditField();
     const stale = await reqJson(
       h.app,
       adminJar,
@@ -625,6 +632,7 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
       { method: "PATCH", body: { expectedVersion: 1, name: "Priority" } },
     );
     expect(stale.status).toBe(409);
+    await verifyEditField();
 
     expect(stale.data).toMatchObject({ error: { code: "VERSION_CONFLICT", currentVersion: 2 } });
 
@@ -685,14 +693,18 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
     const events = (type: string) => h.db.kysely.selectFrom("outbox_events").select("target_id")
       .where("event_type", "=", type).where("target_id", "=", sevField.id).execute();
     for (const [query, status] of [["", 400], ["?expectedVersion=-1", 400], ["?expectedVersion=1", 409]] as const) {
+      const verifyDeleteField = await guardRejectedWrite(h.db, fieldTargets);
       const rejected = await reqJson(h.app, adminJar, fieldPath + query, { method: "DELETE" });
       expect(rejected.status).toBe(status);
       if (status === 409) expect(rejected.data).toMatchObject({ error: { code: "VERSION_CONFLICT" } });
+      await verifyDeleteField();
     }
+    const verifyAmbiguous = await guardRejectedWrite(h.db, fieldTargets);
     const ambiguous = await reqJson(h.app, adminJar, fieldPath + "?expectedVersion=1", {
       method: "DELETE", body: { expectedVersion: updOpt.data.field.version },
     });
     expect(ambiguous.status).toBe(400);
+    await verifyAmbiguous();
     expect(await events("project.custom_field.deleted")).toHaveLength(0);
     const del = await reqJson<CustomFieldDefinitionResponse>(
       h.app,
@@ -704,9 +716,11 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
     expect(del.data.field.deletedAt).not.toBeNull();
 
     for (const [body, status] of [[{}, 400], [{ expectedVersion: 0 }, 400], [{ expectedVersion: updOpt.data.field.version }, 409]] as const) {
+      const verifyRestoreField = await guardRejectedWrite(h.db, fieldTargets);
       const rejected = await reqJson(h.app, adminJar, fieldPath + "/restore", { method: "POST", body });
       expect(rejected.status).toBe(status);
       if (status === 409) expect(rejected.data).toMatchObject({ error: { code: "VERSION_CONFLICT" } });
+      await verifyRestoreField();
     }
     expect(await events("project.custom_field.restored")).toHaveLength(0);
 
@@ -1079,8 +1093,11 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
     expect(retired.status).toBe(200);
     const fieldWrite = (input: object) => reqJson(h.app, admin.jar, `/api/v1/tasks/${t1.id}/custom-fields`,
       { method: "PUT", body: { ...input, values: { [fNum.id]: null } } });
+    const verifyValue = await guardRejectedWrite(h.db, fieldTargets);
     expect((await fieldWrite({})).status).toBe(400);
+    await verifyValue();
     expect((await fieldWrite({ expectedTaskVersion: t1.version + 1 })).status).toBe(409);
+    await verifyValue();
     const retain = await reqJson<TaskCustomFieldValuesResponse>(
       h.app, admin.jar, `/api/v1/tasks/${t1.id}/custom-fields`,
       { method: "PUT", body: { expectedTaskVersion: t1.version, values: { [fMulti.id]: [optBackend] } } },
@@ -1230,7 +1247,7 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
       ["set_task_custom_fields", { taskRef: t1.id, values: { [mcpCreated.field.id]: 77 } },
         "expectedTaskVersion", taskVersion],
     ] as const) {
-      const verify = await guardRejectedWrite(h.db, [...taskTargets, "custom_field_definitions", "workspace_custom_fields", "project_statuses"]);
+      const verify = await guardRejectedWrite(h.db, fieldTargets);
       const missing = await rawTool(probe++, tool, args);
       expect(missing.isError).toBe(true);
       expect(missing.content?.[0]?.text).toContain(key);

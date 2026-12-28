@@ -1,4 +1,4 @@
-import { approvalTargets, guardRejectedWrite, mutationState, taskTargets } from "./rejected-write.js";
+import { approvalTargets, fieldTargets, guardRejectedWrite, mutationState, taskTargets } from "./rejected-write.js";
 import { expectMcpPreconditions } from "./mcp-preconditions.js";
 import { taskReorderPreconditions } from "@prood/domain";
 import { tablesWithMarker } from "../tables-with-marker.js";
@@ -541,16 +541,22 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     const path = fields + "/" + field.id;
     const rename = (expectedVersion?: number) => api<ApiErrorResponse>(h, admin.jar, "PATCH", path,
       { name: "Rejected", expectedVersion });
+    const verifyMissingField = await guardRejectedWrite(h.db, fieldTargets);
     expect((await rename()).status).toBe(400);
+    await verifyMissingField();
     const edited = await api<WorkspaceCustomFieldResponse>(h, admin.jar, "PATCH", path,
       { name: "Budget", expectedVersion: field.version });
     expect(edited.status).toBe(200);
+    const verifyWorkspaceField = await guardRejectedWrite(h.db, fieldTargets);
     const staleEdit = await rename(field.version);
     expect(staleEdit.status).toBe(409);
+    await verifyWorkspaceField();
     expect(staleEdit.data.error).toMatchObject({ code: "VERSION_CONFLICT", currentVersion: edited.data.field.version });
     const remove = (query: string) => api<WorkspaceCustomFieldResponse>(h, admin.jar, "DELETE", path + query);
     expect((await remove("")).status).toBe(400);
+    await verifyWorkspaceField();
     expect((await remove("?expectedVersion=" + field.version)).status).toBe(409);
+    await verifyWorkspaceField();
     const removed = await remove("?expectedVersion=" + edited.data.field.version);
     expect(removed.status).toBe(200);
     expect(removed.data.field).toMatchObject({ id: field.id, name: "Budget", deletedAt: expect.any(String) });

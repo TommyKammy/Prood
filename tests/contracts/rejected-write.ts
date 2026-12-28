@@ -14,6 +14,10 @@ export const taskTargets = [
   "task_custom_field_multi_options", "task_recurrences", "task_recurrence_runs",
   "task_followers", "task_dependencies",
 ] as const;
+export const fieldTargets = [
+  ...taskTargets, "custom_field_definitions", "workspace_custom_fields", "project_statuses",
+  "project_view_tabs", "project_tab_settings",
+] as const;
 export const approvalTargets = [
   ...taskTargets, "task_approvals", "task_approval_answers", "task_approval_assignees",
   "task_approval_receipts", "approval_operations", "approval_operation_changes",
