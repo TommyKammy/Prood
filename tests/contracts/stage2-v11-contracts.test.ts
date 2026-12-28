@@ -1014,6 +1014,82 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     expect(start2.task.version).toBe(4);
   });
 
+  it("guards workspace task aliases against stale writes and concurrent starts", async () => {
+    const ctx = await createIsolatedDb();
+    const db = ctx.openClient();
+    await db.migrate();
+    await enableExampleDomainSignups(db);
+    const server = await startTestHttpServer(db);
+
+    const admin = await server.signUpUser("alias-admin@example.com", "Alias Admin");
+    const wksId = server.ids.next("wks");
+    const now = new Date().toISOString();
+    await db.uow.run(async (r) => {
+      await r.workspaces.create({ id: wksId, slug: "alias-ws", name: "Alias WS", createdAt: now });
+      await r.memberships.create({
+        id: server.ids.next("mbr"),
+        workspaceId: wksId,
+        userId: admin.userId,
+        role: "admin",
+        createdAt: now,
+      });
+    });
+
+    const project = async (name: string) => (await server.webJson<ProjectResponse>(
+      `/api/v1/workspaces/${wksId}/projects`, admin.jar,
+      { method: "POST", json: { name, visibility: "workspace" } },
+    )).data.project;
+    const source = await project("Source");
+    const target = await project("Target");
+    const create = async (title: string) => (await server.webJson<TaskResponse>(
+      `/api/v1/projects/${source.id}/tasks`, admin.jar, { method: "POST", json: { title } },
+    )).data.task;
+    const anchor = await create("Anchor");
+    const task = await create("Original");
+    const path = `/api/v1/workspaces/${wksId}/tasks/${task.id}`;
+    const snapshot = async () => ({
+      tasks: await db.kysely.selectFrom("tasks").selectAll().orderBy("id").execute(),
+      events: await db.kysely.selectFrom("outbox_events").select("event_id")
+        .where("outcome", "=", "succeeded").orderBy("event_id").execute(),
+    });
+    const patch = await server.webJson<TaskResponse>(path, admin.jar, {
+      method: "PATCH", json: { title: "Updated", expectedVersion: task.version },
+    });
+    expect(patch.status).toBe(200);
+    const current = patch.data.task;
+    expect(current.version).toBe(task.version + 1);
+    const before = await snapshot();
+    for (const [suffix, body] of [
+      ["", { title: "Rejected" }],
+      ["/move", { projectId: target.id }],
+      ["/reorder", { ...taskReorderPreconditions(task, null, anchor), afterTaskId: anchor.id }],
+    ] as const) {
+      for (const expectedVersion of [undefined, task.version]) {
+        const res = await server.webJson<ApiErrorResponse>(path + suffix, admin.jar, {
+          method: suffix ? "POST" : "PATCH", json: { ...body, expectedVersion },
+        });
+        expect(res.status, suffix).toBe(expectedVersion === undefined ? 400 : 409);
+        if (expectedVersion) expect(res.data.error.code).toBe("VERSION_CONFLICT");
+        expect(await snapshot()).toEqual(before);
+      }
+    }
+    const reorder = await server.webJson<TaskResponse>(path + "/reorder", admin.jar, {
+      method: "POST", json: { ...taskReorderPreconditions(current, null, anchor), afterTaskId: anchor.id },
+    });
+    expect(reorder.status).toBe(200);
+    expect(compareSortOrder(reorder.data.task.sortOrder, anchor.sortOrder)).toBeLessThan(0);
+    const moved = await server.webJson<TaskResponse>(path + "/move", admin.jar, {
+      method: "POST", json: { projectId: target.id, expectedVersion: current.version },
+    });
+    expect(moved.status).toBe(200);
+    expect(moved.data.task.projectId).toBe(target.id);
+    const start = () => server.webJson<StartTaskResponse>(path + "/start", admin.jar, { method: "POST", json: {} });
+    const starts = await Promise.all([start(), start()]);
+    expect(starts.map(r => r.status)).toEqual([200, 200]);
+    expect(starts.map(r => r.data.changed).sort()).toEqual([false, true]);
+    for (const result of starts) expect(result.data.task.version).toBe(moved.data.task.version + 1);
+  });
+
   it("maintains Base62 COLLATE C sort_order, reorders without bumping version, and rebalances >48-char / equal keys under FOR UPDATE without deadlock", async () => {
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();

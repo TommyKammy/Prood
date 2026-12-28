@@ -116,6 +116,31 @@ HTTPクライアントはDELETE本文を送信し、MCPクライアントはツ�
 
 [更新入口一覧](mutation-inventory.md)では優先29件と追加9件を再判定した。静的判定は全入口の動作保証を意味しない。
 
+## 第6段階 ①　両DBの実行記録と直接試験
+
+[入口別の実行記録](mutation-evidence.md)は [更新入口一覧](mutation-inventory.md) のキーを使い、SQLite と PostgreSQL の契約テストがどの入口を通ったかを記録する。第5段階直後の計測では、両DBで呼出を確認したのは193件、成功を確認したのは189件だった。下記5入口を追加後、両DBで呼出198件、成功194件となった。残る12件は未観測、4件は403のみ。
+
+### 今回追加した直接試験
+
+| 入口 | 検証した内容 |
+| --- | --- |
+| [ワークスペース指定のタスク更新・移動・並べ替え](../tests/contracts/stage2-v11-contracts.test.ts) | `guards workspace task aliases` で各入口の版省略400、古い版409と VERSION_CONFLICT、拒否直後の tasks 全行と成功した outbox イベントIDの不変、正しい版での成功を確認する。 |
+| [同じタスクの開始](../tests/contracts/stage2-v11-contracts.test.ts) | 同じ開始要求を2件並行で送り、両方が同一の更新後版を返し、changed が一方だけ true になることを確認する。 |
+| [個人優先度](../tests/contracts/stage3-20-collaboration-workbench-mcp.test.ts) | `compares personal priority` で旧値省略400、未設定から異なる値への同時変更の一方だけ成功、古い旧値409、拒否時の取得値と成功イベントIDの不変を確認する。 |
+
+### 再計測
+
+1. 使い捨ての PostgreSQL テストDBに接続する DATABASE_URL を設定し、リポジトリ直下で `pnpm build` を実行する。多数のスキーマを並行作成するため、ローカル計測では PostgreSQL 18 の max_locks_per_transaction を512に設定した。
+2. `node scripts/mutation-evidence.mjs` を実行する。専用の Vitest 設定でビルド済みの HTTP と MCP の登録処理に計測を追加する。本番ファイルは書き換えない。両DBで契約テストが通過した後に表を更新する。
+3. 表の差分と、標準出力に示された一時ディレクトリの JSONL を確認する。各行は入口、結果、ファイル、テスト名の順。テスト名がない呼出は除外する。テスト中の準備操作を含むため、成功の記録だけで期待値の検証済みとは判断しない。
+4. `pnpm exec vitest run --project unit mutation-inventory mutation-evidence` で台帳との一致とリンク先を確認する。通常の単体テストは計測を再実行しない。入口・契約試験の変更時は再計測する。
+
+### 判定の限界と優先順
+
+- MCP の入力スキーマがツール実行前に拒否した要求や、HTTP の共通ミドルウェアで止まった要求は個別入口に計上されない。例えば update_task の版省略試験は [既存の契約テスト](../tests/contracts/stage2-v11-contracts.test.ts) で確認できる。400・409の観測だけで版不足・版競合とは断定しない。
+- 次は未観測のうち版照合のあるプロジェクトリード変更、共有フィールド削除、MCP の complete_project_cycle と decide_triage_task、および403のみの GitHub Webhook 削除、サイクル変更、返信編集・削除を優先する。
+- 続いてフォロー、リアクション、MCP の create_project_cycle、類似タスク検索を扱う。出力専用の入口には書き込みがないことを確認する。
+
 ## 完全受入までに残る確認
 
 第6段階で両DBの試験を各入口に対応付ける。対象データ、成功監査とイベント、同時操作、承認後に変更された項目の再照合を含める。210入口の外にあるワーカー・保守コマンドの扱いも別途確認する。[更新・承認の呼出契約](mutation-contracts.md)と[H4](phase33-h4-acceptance.md)を参照。

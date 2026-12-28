@@ -1339,6 +1339,35 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     }
   });
 
+  it("compares personal priority atomically and rejects missing or stale values without success events", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h.app, "priority143@example.com", "Task owner");
+    await h.db.uow.run(repos => repos.users.setInstanceAdmin(admin.userId, true, h.clock.now().toISOString()));
+    const ws = await createWorkspace(h, admin.jar, "Priority WS");
+    const project = await createProject(h, admin.jar, ws, "Priority Project");
+    const task = await createTask(h, admin.jar, project, { title: "Assigned", assigneeId: admin.userId });
+    const path = `/api/v1/workspaces/${ws}/my-tasks`;
+    const change = (priority: string, expectedPriority?: string | null) =>
+      api<ApiErrorResponse>(h, admin.jar, "PUT", path + "/" + task.id + "/priority", { priority, expectedPriority });
+    const state = async () => ({
+      priority: (await api<MyTasksResponse>(h, admin.jar, "GET", path)).data.priorities?.[task.id],
+      events: await h.db.kysely.selectFrom("outbox_events").select("event_id")
+        .where("outcome", "=", "succeeded").orderBy("event_id").execute(),
+    });
+    const empty = await state();
+    expect(empty.priority).toBeUndefined();
+    expect((await change("high")).status).toBe(400);
+    expect(await state()).toEqual(empty);
+    const writes = await Promise.all([change("low", null), change("medium", null)]);
+    expect(writes.map(r => r.status).sort()).toEqual([200, 409]);
+    const saved = await state();
+    expect(saved.priority).toBe(writes[0]!.status === 200 ? "low" : "medium");
+    const stale = await change("high", null);
+    expect(stale.status).toBe(409);
+    expect(stale.data.error.code).toBe("VERSION_CONFLICT");
+    expect(await state()).toEqual(saved);
+  });
+
   it("computes Inbox/My tasks/Home in the workspace IANA timezone without private leakage", async () => {
     const h = await createHarness();
     const admin = await signUpUser(h.app, "admin20t@example.com", "Admin 20T");
