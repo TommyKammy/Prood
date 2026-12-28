@@ -1092,6 +1092,7 @@ export function createProodMcpToolRegistry(
     parameters: z.object({
       projectId: z.string().min(1),
       tabIds: z.array(z.string().min(1)).max(20),
+      expectedOrder: z.array(z.string().min(1)).max(20),
     }),
     scopes: [MCP_WRITE_SCOPE],
     annotations: {
@@ -1109,7 +1110,7 @@ export function createProodMcpToolRegistry(
       const result = await workUseCases.reorderProjectViewTabs(
         actor,
         args.projectId as ProjectId,
-        { tabIds: args.tabIds as ProjectViewTabId[] },
+        { tabIds: args.tabIds as ProjectViewTabId[], expectedOrder: args.expectedOrder },
       );
       return unwrapWorkResult(result);
     },
@@ -3057,7 +3058,7 @@ export function createProodMcpToolRegistry(
     parameters: z.object({
       taskRef: z.string().min(1),
       values: z.record(z.string(), z.unknown()),
-      expectedTaskVersion: z.number().int().positive().optional(),
+      expectedTaskVersion: z.number().int().positive(),
       workspaceId: z.string().optional(),
     }),
     scopes: [MCP_WRITE_SCOPE],

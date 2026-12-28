@@ -241,7 +241,7 @@ describe(`Phase 25 custom fields cross-view contracts (${targetDb})`, () => {
     await h.work.setTaskCustomFieldValues({
       actor: h.adminActor,
       taskId: taskA.data.task.id,
-      input: { values: { [adoptA.data.field.id]: 150 } },
+      input: { expectedTaskVersion: taskA.data.task.version, values: { [adoptA.data.field.id]: 150 } },
     });
 
     for (const [input, status] of [[{}, 400], [{ expectedVersion: 0 }, 400], [{ expectedVersion: lib.data.field.version + 1 }, 409]] as const) {
@@ -349,22 +349,22 @@ describe(`Phase 25 custom fields cross-view contracts (${targetDb})`, () => {
     await h.work.setTaskCustomFieldValues({
       actor: h.adminActor,
       taskId: t1.data.task.id,
-      input: { values: { [f1.data.field.id]: 100, [local1.data.field.id]: 5 } },
+      input: { expectedTaskVersion: t1.data.task.version, values: { [f1.data.field.id]: 100, [local1.data.field.id]: 5 } },
     });
     await h.work.setTaskCustomFieldValues({
       actor: h.adminActor,
       taskId: t2.data.task.id,
-      input: { values: { [f1.data.field.id]: 0 } },
+      input: { expectedTaskVersion: t2.data.task.version, values: { [f1.data.field.id]: 0 } },
     });
     await h.work.setTaskCustomFieldValues({
       actor: h.adminActor,
       taskId: sub.data.task.id,
-      input: { values: { [f1.data.field.id]: 50 } },
+      input: { expectedTaskVersion: sub.data.task.version, values: { [f1.data.field.id]: 50 } },
     });
     await h.work.setTaskCustomFieldValues({
       actor: h.adminActor,
       taskId: t3.data.task.id,
-      input: { values: { [f2.data.field.id]: 200, [local2.data.field.id]: 10 } },
+      input: { expectedTaskVersion: t3.data.task.version, values: { [f2.data.field.id]: 200, [local2.data.field.id]: 10 } },
     });
 
     // Multi-home t1 into P2 — portfolio rollup must NOT double-count t1!
@@ -567,7 +567,7 @@ describe(`Phase 25 custom fields cross-view contracts (${targetDb})`, () => {
     const setRes = await h.work.setTaskCustomFieldValues({
       actor: h.adminActor,
       taskId: task.data.task.id,
-      input: {
+      input: { expectedTaskVersion: task.data.task.version,
         values: {
           [adoptSingle.data.field.id]: singleBeta.id,
           [adoptMulti.data.field.id]: [multiCore.id, multiTemp.id],

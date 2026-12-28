@@ -726,13 +726,14 @@ export class ViewTabsController {
     const index = this.viewTabs.findIndex((item) => item.id === tab.id);
     const nextIndex = index + direction;
     if (index < 0 || nextIndex < 0 || nextIndex >= this.viewTabs.length) return;
-    const ids = this.viewTabs.map((item) => item.id);
+    const expectedOrder = this.viewTabs.map((item) => item.id);
+    const ids = [...expectedOrder];
     [ids[index], ids[nextIndex]] = [ids[nextIndex]!, ids[index]!];
     const token = d.guard.begin("viewTabMutation", "authority");
     this.viewTabSubmitting = true;
     this.viewTabsError = "";
     d.render();
-    const res = await reorderProjectViewTabs(projectId, { tabIds: ids });
+    const res = await reorderProjectViewTabs(projectId, { tabIds: ids, expectedOrder });
     if (
       !d.guard.isCurrent(token) ||
       d.getActiveWorkspaceId() !== workspaceId ||

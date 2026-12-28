@@ -4,7 +4,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 
 後半3列は [#143 の分類基準と調査結果](issue143-entry-review.md) に沿った静的レビュー。件数は入口単位で集計する。
 
-照合 90件、条件付 6件、任意 4件、未指定 10件、部分 9件、追記 45件、状態 39件、再評価 2件、出力 5件。
+照合 98件、条件付 6件、任意 0件、未指定 6件、部分 9件、追記 45件、状態 39件、再評価 2件、出力 5件。
 
 | 種別 | 入口 | 版の識別子 | 再送キー | 従来の確認観点 | 分類 | 判定 | 版の対象・操作条件 |
 |---|---|---|---|---|---|---|---|
@@ -23,7 +23,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | DELETE | [`/api/v1/projects/:projectId/messages/:messageId`](../apps/server/src/routes/messages.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | メッセージまたは返信の版。固定変更も含む |
 | DELETE | [`/api/v1/projects/:projectId/schedules/:jobId`](../apps/server/src/routes/schedules.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | ジョブ版を削除条件に含め、削除成立時だけ成功イベントを記録 |
 | DELETE | [`/api/v1/projects/:projectId/sections/:sectionId`](../apps/server/src/routes/work.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | 削除するセクション版。移動先は別途存在を確認 |
-| DELETE | [`/api/v1/projects/:projectId/statuses/:statusId`](../apps/server/src/routes/work.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 任意 | expectedFieldId と expectedFieldVersion が省略可能 |
+| DELETE | [`/api/v1/projects/:projectId/statuses/:statusId`](../apps/server/src/routes/work.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | ステータス項目IDと版をプロジェクトのロック下で照合 |
 | DELETE | [`/api/v1/projects/:projectId/views/:tabId`](../apps/server/src/routes/ui-preferences.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | 表示タブの版 |
 | DELETE | [`/api/v1/projects/:projectId`](../apps/server/src/routes/work.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | プロジェクト版。アーカイブ状態も確認 |
 | DELETE | [`/api/v1/task-templates/:templateId`](../apps/server/src/routes/work.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | 編集・削除するテンプレートの版 |
@@ -65,13 +65,13 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | MCP | [`move_task`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | タスク版。移動は移動先とカスタム項目の影響も確認 |
 | MCP | [`purge_trash_item`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | ごみ箱内の対象・削除状態・操作権限。再削除時の世代識別は別途検証 |
 | MCP | [`reorder_project_section`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | ○ | — | 版照合対象・並び・集合・一括操作 | 既存更新 | 部分 | 移動元セクション版のみ。指定した前後行の変更を照合しない |
-| MCP | [`reorder_project_views`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | — | — | 版照合対象・並び・集合・一括操作 | 既存更新 | 未指定 | 現在のタブID集合は確認するが同じ集合内の並べ替えを検知できない |
+| MCP | [`reorder_project_views`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | — | — | 版照合対象・並び・集合・一括操作 | 既存更新 | 照合 | 変更前のタブID順をロック下で照合 |
 | MCP | [`request_task_approval`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | — | ○ | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | 承認依頼を新規作成。決定・取消は別入口 |
 | MCP | [`request_task_change_set`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | — | ○ | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | 変更セット申請を新規作成。対象を即時更新しない。確定時の照合は回答・実行側 |
 | MCP | [`restore_note_revision`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | ○ | ○ | 版照合（対象レコード） | 既存更新 | 照合 | 現在のノート版。履歴復元は復元元の版と区別 |
 | MCP | [`restore_trash_item`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | ごみ箱内の対象・削除状態・操作権限。再削除時の世代識別は別途検証 |
 | MCP | [`set_portfolio_projects`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | ○ | — | 版照合対象・並び・集合・一括操作 | 既存更新 | 照合 | ポートフォリオ版と置換するプロジェクト集合 |
-| MCP | [`set_task_custom_fields`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | ○ | — | 版照合対象・並び・集合・一括操作 | 既存更新 | 任意 | expectedTaskVersion が省略可能。MCPとHTTPで同一の更新処理 |
+| MCP | [`set_task_custom_fields`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | ○ | — | 版照合対象・並び・集合・一括操作 | 既存更新 | 照合 | 親タスク版を必須としステータス連動時も再照合 |
 | MCP | [`start_task`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 開始可能な状態と引受条件を更新時に再確認 |
 | MCP | [`update_custom_field`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | 対象フィールド定義の版 |
 | MCP | [`update_note`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | ○ | ○ | 版照合（対象レコード） | 既存更新 | 照合 | 現在のノート版。履歴復元は復元元の版と区別 |
@@ -96,7 +96,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | PATCH | [`/api/v1/projects/:projectId/messages/:messageId`](../apps/server/src/routes/messages.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | メッセージまたは返信の版。固定変更も含む |
 | PATCH | [`/api/v1/projects/:projectId/schedules/:jobId`](../apps/server/src/routes/schedules.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | ジョブ版。削除とは契約が異なる |
 | PATCH | [`/api/v1/projects/:projectId/sections/:sectionId`](../apps/server/src/routes/work.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | セクション版。未分類グループは初期版0も許容 |
-| PATCH | [`/api/v1/projects/:projectId/statuses/:statusId`](../apps/server/src/routes/work.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 任意 | expectedFieldId と expectedFieldVersion が省略可能 |
+| PATCH | [`/api/v1/projects/:projectId/statuses/:statusId`](../apps/server/src/routes/work.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | ステータス項目IDと版をプロジェクトのロック下で照合 |
 | PATCH | [`/api/v1/projects/:projectId/views/:tabId`](../apps/server/src/routes/ui-preferences.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | 表示タブの版 |
 | PATCH | [`/api/v1/projects/:projectId`](../apps/server/src/routes/work.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | プロジェクト版。アーカイブ状態も確認 |
 | PATCH | [`/api/v1/task-templates/:templateId`](../apps/server/src/routes/work.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | 編集・削除するテンプレートの版 |
@@ -148,7 +148,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | POST | [`/api/v1/projects/:projectId/tasks/import-csv`](../apps/server/src/routes/work.ts) | — | — | 版照合対象・並び・集合・一括操作 | 新規・追記 | 追記 | CSVからタスクを新規作成 |
 | POST | [`/api/v1/projects/:projectId/tasks`](../apps/server/src/routes/work.ts) | — | ○ | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | タスクの新規作成 |
 | POST | [`/api/v1/projects/:projectId/triage/:taskId/decide`](../apps/server/src/routes/dev-flow.ts) | ○ | — | 状態遷移・対象の存在条件 | 既存更新 | 照合 | トリアージ対象のタスク版 |
-| POST | [`/api/v1/projects/:projectId/views/reorder`](../apps/server/src/routes/ui-preferences.ts) | — | — | 版照合対象・並び・集合・一括操作 | 既存更新 | 未指定 | 現在のタブID集合は確認するが同じ集合内の並べ替えを検知できない |
+| POST | [`/api/v1/projects/:projectId/views/reorder`](../apps/server/src/routes/ui-preferences.ts) | — | — | 版照合対象・並び・集合・一括操作 | 既存更新 | 照合 | 変更前のタブID順をロック下で照合 |
 | POST | [`/api/v1/projects/:projectId/views`](../apps/server/src/routes/ui-preferences.ts) | — | ○ | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | タブの新規作成。既定タブ切替の副作用は別途検証 |
 | POST | [`/api/v1/tasks/:taskRef/approvals/:approvalId/cancel`](../apps/server/src/routes/collaboration.ts) | ○ | — | 承認版・保留状態 | 既存更新 | 照合 | 保留中の通常承認IDと承認版 |
 | POST | [`/api/v1/tasks/:taskRef/approvals/:approvalId/decide`](../apps/server/src/routes/collaboration.ts) | ○ | — | 承認版・保留状態 | 既存更新 | 照合 | 保留中の通常承認の版。タスク版とは別 |
@@ -177,7 +177,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | POST | [`/api/v1/workspaces/:workspaceId/inbox/read-all`](../apps/server/src/routes/collaboration.ts) | — | — | 本人の選択・反応・既読状態 | 状態遷移 | 状態 | 本人の受信項目と既読・アーカイブ状態 |
 | POST | [`/api/v1/workspaces/:workspaceId/invitations`](../apps/server/src/routes/admin.ts) | — | — | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | 新しい招待の発行 |
 | POST | [`/api/v1/workspaces/:workspaceId/me/recents`](../apps/server/src/routes/work.ts) | — | — | 本人の選択・反応・既読状態 | 自動処理 | 再評価 | 本人の閲覧事実を最新の履歴に反映 |
-| POST | [`/api/v1/workspaces/:workspaceId/me/sidebar-project-order`](../apps/server/src/routes/work.ts) | — | — | 版照合対象・並び・集合・一括操作 | 既存更新 | 未指定 | 移動先と配置方向のみで旧順序を検出できない |
+| POST | [`/api/v1/workspaces/:workspaceId/me/sidebar-project-order`](../apps/server/src/routes/work.ts) | — | — | 版照合対象・並び・集合・一括操作 | 既存更新 | 照合 | 本人の対象一覧で表示可能なプロジェクトID順を照合 |
 | POST | [`/api/v1/workspaces/:workspaceId/members/:userId/disable`](../apps/server/src/routes/admin.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 対象者の有効・無効状態と管理者制約を確認 |
 | POST | [`/api/v1/workspaces/:workspaceId/members/:userId/enable`](../apps/server/src/routes/admin.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 対象者の有効・無効状態と管理者制約を確認 |
 | POST | [`/api/v1/workspaces/:workspaceId/members/:userId/password-reset-token`](../apps/server/src/routes/admin.ts) | — | — | 状態遷移・対象の存在条件 | 新規・追記 | 追記 | 新しいパスワード再設定トークンの発行 |
@@ -198,13 +198,13 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | POST | [`/api/v1/workspaces`](../apps/server/src/routes/admin.ts) | — | — | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | 新規プロジェクトまたはワークスペース作成 |
 | POST | [`/api/webhooks/github/:webhookId`](../apps/server/src/routes/dev-flow.ts) | — | — | 状態遷移・対象の存在条件 | 自動処理 | 再評価 | Webhook受信時に現在の連携設定と対象を参照して反映 |
 | PUT | [`/api/v1/me/out-of-office`](../apps/server/src/routes/profile.ts) | — | — | 本人の選択・反応・既読状態 | 既存更新 | 未指定 | 本人の保存済み設定やプロフィールを編集。既存値の版を受け取らない |
-| PUT | [`/api/v1/projects/:projectId/custom-fields/reorder`](../apps/server/src/routes/work.ts) | — | — | 版照合対象・並び・集合・一括操作 | 既存更新 | 未指定 | 有効なフィールド集合は照合。同一集合での順序競合を検出できない |
+| PUT | [`/api/v1/projects/:projectId/custom-fields/reorder`](../apps/server/src/routes/work.ts) | — | — | 版照合対象・並び・集合・一括操作 | 既存更新 | 照合 | 変更前の有効項目ID順を照合 |
 | PUT | [`/api/v1/projects/:projectId/dashboard/layout`](../apps/server/src/routes/dashboard.ts) | — | — | 版照合対象・個別契約 | 既存更新 | 未指定 | 個人配置の新規保存と既存更新を区別せず上書き |
 | PUT | [`/api/v1/projects/:projectId/github-webhook`](../apps/server/src/routes/dev-flow.ts) | ○ | — | 作成時と既存更新時で版条件を分ける | 既存更新 | 条件付 | 既存のWebhook設定には版が必須 |
 | PUT | [`/api/v1/projects/:projectId/overview`](../apps/server/src/routes/portfolios.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | 概要の expectedRevision |
 | PUT | [`/api/v1/projects/:projectId/planning`](../apps/server/src/routes/portfolios.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 部分 | フォーム・報告 revision と関連フィールド版を照合。版欠落でも競合扱いとなる経路あり |
 | PUT | [`/api/v1/projects/:projectId/views/settings`](../apps/server/src/routes/ui-preferences.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | 個人・共有のスコープとタブ集合を含む expectedRevision |
-| PUT | [`/api/v1/tasks/:taskId/custom-fields`](../apps/server/src/routes/work.ts) | ○ | — | 版照合対象・並び・集合・一括操作 | 既存更新 | 任意 | expectedTaskVersion が省略可能。MCPとHTTPで同一の更新処理 |
+| PUT | [`/api/v1/tasks/:taskId/custom-fields`](../apps/server/src/routes/work.ts) | ○ | — | 版照合対象・並び・集合・一括操作 | 既存更新 | 照合 | 親タスク版を必須としステータス連動時も再照合 |
 | PUT | [`/api/v1/tasks/:taskId/recurrence`](../apps/server/src/routes/work.ts) | ○ | — | 作成時と既存更新時で版条件を分ける | 既存更新 | 条件付 | 既存は設定IDと版を必須とし、新規は両方を省略 |
 | PUT | [`/api/v1/tasks/:taskRef/followers/me`](../apps/server/src/routes/collaboration.ts) | — | — | 版照合対象・並び・集合・一括操作 | 状態遷移 | 状態 | 対象ユーザーとタスクのフォロー関係の有無 |
 | PUT | [`/api/v1/tasks/:taskRef/timeline/bookmark`](../apps/server/src/routes/collaboration.ts) | ○ | — | 本人の選択・反応・既読状態 | 既存更新 | 照合 | ブックマーク expectedRevision とアクセス条件 accessVersion |

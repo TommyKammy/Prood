@@ -115,6 +115,7 @@ export interface UpdateProjectViewTabRequest {
 }
 
 export interface ReorderProjectViewTabsRequest {
+  expectedOrder?: string[];
   tabIds: ProjectViewTabId[];
 }
 

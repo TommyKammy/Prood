@@ -2050,7 +2050,9 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     expect(await deliverNext(deps, wksId, () => "run-done")).toBe(true);
     expect(await deliverNext(deps, wksId, () => "run-assign")).toBe(true);
 
+    const currentStatus = (await db.uow.run(r => r.statuses.listByProject(prjId))).find(s => s.id === stsDone)!;
     const deleted = await work.deleteProjectStatus(actor, prjId, stsDone, {
+      expectedFieldId: currentStatus.fieldId!, expectedFieldVersion: currentStatus.fieldVersion!,
       replacementStatusId: stsTodo,
     });
     expect(deleted.ok).toBe(true);

@@ -1367,7 +1367,7 @@ export function registerWorkRoutes(
       if (!isValidEntityId("wks", workspaceId)) {
         return c.json(errorBody("FORBIDDEN", "error.forbidden"), 403);
       }
-      const body = await parseJsonBody<MoveSidebarProjectRequest & Record<string, unknown>>(c, ["projectId", "targetId", "placement", "scope"]);
+      const body = await parseJsonBody<MoveSidebarProjectRequest & Record<string, unknown>>(c, ["projectId", "targetId", "placement", "scope", "expectedOrder"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -2147,7 +2147,7 @@ export function registerWorkRoutes(
     async (c) => {
       const ws = parseWorkspaceQueryParam(c);
       if (!ws.ok) return ws.response;
-      const body = await parseJsonBody<Record<string, unknown>>(c, ["fieldIds"]);
+      const body = await parseJsonBody<Record<string, unknown>>(c, ["fieldIds", "expectedOrder"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }

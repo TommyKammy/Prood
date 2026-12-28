@@ -53,7 +53,7 @@ test("builds, dry-runs, publishes custom-field automation and blocks field delet
   await api(server.baseURL, `/api/v1/tasks/${task.id}/custom-fields`, {
     method: "PUT",
     jar: adminJar,
-    json: { values: { [priceFieldId]: 1_200_000 } },
+    json: { expectedTaskVersion: task.version, values: { [priceFieldId]: 1_200_000 } },
   });
 
   const ctx = await browser.newContext({ baseURL: server.baseURL });

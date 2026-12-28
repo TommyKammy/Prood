@@ -116,8 +116,8 @@
     ]
   },
   {
-    "check": "任意",
-    "condition": "expectedFieldId と expectedFieldVersion が省略可能",
+    "check": "照合",
+    "condition": "ステータス項目IDと版をプロジェクトのロック下で照合",
     "routes": [
       "DELETE /api/v1/projects/:projectId/statuses/:statusId",
       "PATCH /api/v1/projects/:projectId/statuses/:statusId"
@@ -352,8 +352,8 @@
     ]
   },
   {
-    "check": "未指定",
-    "condition": "現在のタブID集合は確認するが同じ集合内の並べ替えを検知できない",
+    "check": "照合",
+    "condition": "変更前のタブID順をロック下で照合",
     "routes": [
       "MCP reorder_project_views",
       "POST /api/v1/projects/:projectId/views/reorder"
@@ -390,8 +390,8 @@
     ]
   },
   {
-    "check": "任意",
-    "condition": "expectedTaskVersion が省略可能。MCPとHTTPで同一の更新処理",
+    "check": "照合",
+    "condition": "親タスク版を必須としステータス連動時も再照合",
     "routes": [
       "MCP set_task_custom_fields",
       "PUT /api/v1/tasks/:taskId/custom-fields"
@@ -717,8 +717,8 @@
     ]
   },
   {
-    "check": "未指定",
-    "condition": "移動先と配置方向のみで旧順序を検出できない",
+    "check": "照合",
+    "condition": "本人の対象一覧で表示可能なプロジェクトID順を照合",
     "routes": [
       "POST /api/v1/workspaces/:workspaceId/me/sidebar-project-order"
     ]
@@ -783,8 +783,8 @@
     ]
   },
   {
-    "check": "未指定",
-    "condition": "有効なフィールド集合は照合。同一集合での順序競合を検出できない",
+    "check": "照合",
+    "condition": "変更前の有効項目ID順を照合",
     "routes": [
       "PUT /api/v1/projects/:projectId/custom-fields/reorder"
     ]

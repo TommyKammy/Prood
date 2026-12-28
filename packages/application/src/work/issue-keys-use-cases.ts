@@ -1247,10 +1247,12 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
         if (!existingStatus) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        if (
-          (input.expectedFieldId !== undefined && input.expectedFieldId !== existingStatus.fieldId) ||
-          (input.expectedFieldVersion !== undefined && input.expectedFieldVersion !== existingStatus.fieldVersion)
-        ) {
+        if (typeof input.expectedFieldId !== "string" || !isValidEntityId("cfd", input.expectedFieldId) ||
+            typeof input.expectedFieldVersion !== "number" || !Number.isSafeInteger(input.expectedFieldVersion) ||
+            input.expectedFieldVersion < 1) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (input.expectedFieldId !== existingStatus.fieldId || input.expectedFieldVersion !== existingStatus.fieldVersion) {
           return fail(409, "VERSION_CONFLICT", "error.conflict");
         }
         let orderedIds: StatusId[] | undefined;
@@ -1408,10 +1410,12 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
 
-        if (
-          (input.expectedFieldId !== undefined && input.expectedFieldId !== targetStatus.fieldId) ||
-          (input.expectedFieldVersion !== undefined && input.expectedFieldVersion !== targetStatus.fieldVersion)
-        ) {
+        if (typeof input.expectedFieldId !== "string" || !isValidEntityId("cfd", input.expectedFieldId) ||
+            typeof input.expectedFieldVersion !== "number" || !Number.isSafeInteger(input.expectedFieldVersion) ||
+            input.expectedFieldVersion < 1) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (input.expectedFieldId !== targetStatus.fieldId || input.expectedFieldVersion !== targetStatus.fieldVersion) {
           return fail(409, "VERSION_CONFLICT", "error.conflict");
         }
         const remaining = projectStatuses.filter((s) => s.id !== statusId);

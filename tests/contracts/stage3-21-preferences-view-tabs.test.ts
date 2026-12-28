@@ -881,9 +881,11 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       member.jar,
       "POST",
       `/api/v1/projects/${projectId}/views/reorder`,
-      { tabIds: ordered },
+      { expectedOrder: listed.tabs.map(t => t.id), tabIds: ordered },
     );
     expect(reorder.status).toBe(200);
+    expect((await api(h, member.jar, "POST", `/api/v1/projects/${projectId}/views/reorder`,
+      { expectedOrder: listed.tabs.map(t => t.id), tabIds: ordered })).status).toBe(409);
     expect(reorder.data.tabs.map((tab) => tab.id)).toEqual(ordered);
     expect(reorder.data.tabs.map((tab) => tab.position)).toEqual([0, 1]);
 
@@ -1217,7 +1219,7 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       admin.jar,
       "POST",
       `/api/v1/projects/${sseProject}/views/reorder`,
-      { tabIds: reorderIds },
+      { expectedOrder: sseTabs.tabs.map(t => t.id), tabIds: reorderIds },
     );
     expect(sseReordered.status).toBe(200);
     await memberSse.waitForFrame(
@@ -1277,6 +1279,7 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       "POST",
       `/api/v1/projects/${privateProject}/views/reorder`,
       {
+        expectedOrder: [privateRbacTab.tab.id, privateTab.tab.id, privateSecond.tab.id, privateCreated.tab.id],
         tabIds: [
           privateSecond.tab.id,
           privateTab.tab.id,
@@ -1471,7 +1474,7 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       "member-token",
       memberSession,
       "reorder_project_views",
-      { projectId, tabIds: [secondTab.id, createdTab.id] },
+      { projectId, expectedOrder: [createdTab.id, secondTab.id], tabIds: [secondTab.id, createdTab.id] },
       requestId++,
     );
     expect(reordered.isError).toBe(false);
@@ -1506,7 +1509,7 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       "admin-token",
       adminSession,
       "reorder_project_views",
-      { projectId, tabIds: [adminTab.id, secondTab.id, createdTab.id] },
+      { projectId, expectedOrder: [secondTab.id, createdTab.id, adminTab.id], tabIds: [adminTab.id, secondTab.id, createdTab.id] },
       requestId++,
     );
     expect(adminReordered.isError).toBe(false);
@@ -1550,7 +1553,7 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       "viewer-token",
       viewerSession,
       "reorder_project_views",
-      { projectId, tabIds: [secondTab.id, createdTab.id] },
+      { projectId, expectedOrder: [createdTab.id, secondTab.id], tabIds: [secondTab.id, createdTab.id] },
       requestId++,
     );
     expect(viewerReorder.isError).toBe(true);

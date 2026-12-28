@@ -1866,11 +1866,13 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
     ).data.project;
     for (const st of doneOnlyProject.statuses) {
       if (st.category !== "done") {
+        const current = (await h.db.uow.run(r => r.statuses.listByProject(doneOnlyProject.id))).find(s => s.id === st.id)!;
         const delSt = await api(
           h,
           admin.jar,
           "DELETE",
           `/api/v1/projects/${doneOnlyProject.id}/statuses/${st.id}`,
+          { expectedFieldId: current.fieldId!, expectedFieldVersion: current.fieldVersion! },
         );
         expect(delSt.status).toBe(200);
       }

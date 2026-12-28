@@ -644,6 +644,7 @@ describe(`Stage 5C PR 42b — Official MCP SDK Production Contracts & OTel Telem
           name: "set_task_custom_fields",
           arguments: {
             taskRef: createdTask.id,
+            expectedTaskVersion: parseToolText<{ task: {version: number} }>(started as never).task.version,
             values: { [cfId]: "mcp-sdk" },
           },
         });

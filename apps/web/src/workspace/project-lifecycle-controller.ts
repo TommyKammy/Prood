@@ -708,7 +708,8 @@ export class ProjectLifecycleController {
     const orders = this.sidebarOrders;
     if (!workspaceId) return;
     void orders.move(
-      move,
+      { ...move, expectedOrder: move.scope === "favorites"
+          ? this.favoriteProjectIds() : this.sidebarProjects().map(p => p.id) },
       async (request) => {
         if (this.sidebarOrders !== orders) return null;
         const response = await moveSidebarProject(workspaceId, request);

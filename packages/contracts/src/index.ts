@@ -567,6 +567,7 @@ export interface ProjectListResponse {
 }
 
 export interface MoveSidebarProjectRequest {
+  expectedOrder?: string[];
   projectId: ProjectId;
   targetId: ProjectId;
   placement: "before" | "after";

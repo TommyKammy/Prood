@@ -290,7 +290,7 @@ test("Phase 18 list creates, edits and retires options, persists seven columns a
   await (await open(text)).fill("手元の案");
   const taskPath = `/api/v1/tasks/${task.id}`;
   const remote = await api(server.baseURL, taskPath + "/custom-fields", {
-    jar: adminJar, method: "PUT", json: { values: { [text]: "Other tab" } },
+    jar: adminJar, method: "PUT", json: { expectedTaskVersion: (await api<{task: {version: number}}>(server.baseURL, taskPath, { jar: adminJar })).data.task.version, values: { [text]: "Other tab" } },
   });
   expect(remote.status).toBe(200);
   await local.press("Enter");
@@ -519,7 +519,7 @@ test("Phase 18.1 price column hides cleanly, resizes, sorts, clears with Undo an
   await quantity.press("Delete");
   await expect(page.locator("[data-cf-undo]")).toBeVisible();
   const external = await api(server.baseURL, `/api/v1/tasks/${original.id}/custom-fields`, {
-    method: "PUT", jar: adminJar, json: { values: { [amount]: 8 } },
+    method: "PUT", jar: adminJar, json: { expectedTaskVersion: (await api<{task: {version: number}}>(server.baseURL, `/api/v1/tasks/${original.id}`, { jar: adminJar })).data.task.version, values: { [amount]: 8 } },
   });
   expect(external.status).toBe(200);
   await page.click("[data-cf-undo]");
@@ -648,8 +648,8 @@ test("Phase 18.2 add Undo rechecks usage and detach Undo restores the original c
   await page.click("[data-cf-create-btn]");
   await expect(column).toHaveCount(2);
   const second = (await column.last().getAttribute("data-cf-header"))!;
-  const write = (text: string) => api(server.baseURL, `/api/v1/tasks/${task.id}/custom-fields`, {
-    method: "PUT", jar: adminJar, json: { values: { [second]: text } },
+  const write = async (text: string) => api(server.baseURL, `/api/v1/tasks/${task.id}/custom-fields`, {
+    method: "PUT", jar: adminJar, json: { expectedTaskVersion: (await api<{task: {version: number}}>(server.baseURL, `/api/v1/tasks/${task.id}`, { jar: adminJar })).data.task.version, values: { [second]: text } },
   });
   expect((await write("New value")).status).toBe(200);
   await page.locator(`[data-cf-field-undo="${second}"]`).click();
@@ -780,7 +780,7 @@ test("Phase 18.2.1 protects unfinished multi-selects, in-flight saves and confli
     await expect(page.locator("[data-cf-confirm-delete]")).toHaveCount(0);
     await page.keyboard.press("Escape");
     expect((await api(server.baseURL, path, { method: "PUT", jar: adminJar,
-      json: { values: { [field.id]: [field.options[1]!.id] } } })).status).toBe(200);
+      json: { expectedTaskVersion: (await api<{task: {version: number}}>(server.baseURL, path.slice(0, -"/custom-fields".length), { jar: adminJar })).data.task.version, values: { [field.id]: [field.options[1]!.id] } } })).status).toBe(200);
   } finally {
     release();
     await page.unrouteAll({ behavior: "wait" });

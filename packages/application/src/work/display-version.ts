@@ -8,3 +8,10 @@ export function nextTimestamp(now: string, previous?: string | null): string {
 export function membershipVersion(member: { id: string; updatedAt: string }): string {
   return member.id + "@" + member.updatedAt;
 }
+
+export function checkOrder(expected: unknown, actual: readonly string[]) {
+  if (!Array.isArray(expected) || expected.some(id => typeof id !== "string" || !id)
+      || new Set(expected).size !== expected.length) return "invalid";
+  return expected.length === actual.length && actual.every((id, i) => expected[i] === id)
+    ? "match" : "conflict";
+}

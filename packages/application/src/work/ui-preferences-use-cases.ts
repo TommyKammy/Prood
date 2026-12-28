@@ -1,3 +1,4 @@
+import { checkOrder } from "./display-version.js";
 import {
   CONTRACT_VERSION,
   type CreateProjectViewTabRequest,
@@ -1246,6 +1247,9 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
         }
         const project = locked.project;
         const existing = await repos.projectViewTabs.listByProject(projectId);
+        const comparison = checkOrder(input.expectedOrder, existing.map(t => t.id));
+        if (comparison === "invalid") return fail(400, "VALIDATION_ERROR", "error.validation");
+        if (comparison === "conflict") return fail(409, "VERSION_CONFLICT", "error.versionConflict");
         if (
           existing.length !== tabIds.length ||
           tabIds.some((id) => !existing.some((tab) => tab.id === id))

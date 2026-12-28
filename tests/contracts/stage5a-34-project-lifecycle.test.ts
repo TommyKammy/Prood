@@ -822,7 +822,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       (await api<ProjectListResponse>(h, jar, "GET", base + "/projects")).data;
     const move = (projectId: ProjectId, targetId: ProjectId, extra: Record<string, unknown> = {}) =>
       api<SidebarProjectOrderResponse>(h, viewer.jar, "POST", base + "/me/sidebar-project-order", {
-        projectId, targetId, placement: "before", ...extra,
+        projectId, targetId, placement: "before", expectedOrder: [a, b, c, d], ...extra,
       });
 
     const initial = await read();
@@ -837,9 +837,13 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       projectId: a, targetId: foreign, placement: "after",
     })).status).toBe(403);
 
-    // Disjoint moves commute and must survive two tabs writing simultaneously.
+    // Exactly one tab wins. Reapply the other intent after reading the new order.
     const results = await Promise.all([move(b, a), move(c, d, { placement: "after" })]);
-    expect(results.map(r => r.status)).toEqual([200, 200]);
+    expect(results.map(r => r.status).sort()).toEqual([200, 409]);
+    const expectedOrder = (await read()).sidebarProjectIds;
+    expect((await (results[0]!.status === 409
+      ? move(b, a, { expectedOrder })
+      : move(c, d, { placement: "after", expectedOrder }))).status).toBe(200);
     expect(await read()).toEqual({ ...initial, sidebarProjectIds: [b, a, d, c] });
     expect((await read(owner.jar)).sidebarProjectIds).toBeUndefined();
 
@@ -854,14 +858,14 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       })).status).toBe(200);
     }
     expect((await move(c, b, { scope: "favorites" })).status).toBe(404);
-    expect((await move(b, a, { scope: "favorites" })).data.projectIds).toEqual([b, a]);
+    expect((await move(b, a, { scope: "favorites", expectedOrder: [a, b] })).data.projectIds).toEqual([b, a]);
     const saved = await api<UserFavoriteListResponse>(h, viewer.jar, "GET", favorites);
     expect(saved.data.favorites.map(f => f.targetId)).toEqual([b, task.id, a]);
     // Pre-v45, simultaneous favorite inserts could all receive the same position.
     await h.db.uow.run(repos => repos.userFavorites.setPositions(
       ws, viewer.userId, new Map<ProjectId | TaskPublicId, number>([[a, 0], [task.id, 0], [b, 0]]),
     ));
-    expect((await move(b, a, { scope: "favorites" })).status).toBe(200);
+    expect((await move(b, a, { scope: "favorites", expectedOrder: [a, b] })).status).toBe(200);
     const repaired = await api<UserFavoriteListResponse>(h, viewer.jar, "GET", favorites);
     expect(repaired.data.favorites.map(f => [f.targetId, f.position])).toEqual([
       [b, 0], [task.id, 1], [a, 2],
@@ -875,8 +879,8 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect((await read()).sidebarProjectIds).toEqual([b, c, extra]);
     expect((await move(a, c)).status).toBe(404);
     expect((await move(b, d)).status).toBe(404);
-    expect((await move(b, a, { scope: "favorites" })).status).toBe(404);
-    expect((await move(extra, b)).data.projectIds).toEqual([extra, b, c]);
+    expect((await move(b, a, { scope: "favorites", expectedOrder: [a, b] })).status).toBe(404);
+    expect((await move(extra, b, { expectedOrder: [b, c, extra] })).data.projectIds).toEqual([extra, b, c]);
     await api(h, owner.jar, "POST", `/api/v1/projects/${d}/restore`, { expectedVersion: 2 });
     expect((await read()).sidebarProjectIds).toEqual([extra, d, b, c]);
 

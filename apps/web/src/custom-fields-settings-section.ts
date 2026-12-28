@@ -172,7 +172,7 @@ export function renderCustomFieldsSettingsSection(
                     noticeText = "";
                     paint();
                     const res = await reorderCustomFields(project.id, {
-                      fieldIds: reordered,
+                      fieldIds: reordered, expectedOrder: active.map(f => f.id),
                     });
                     busy = false;
                     if (!res.ok) {
@@ -204,7 +204,7 @@ export function renderCustomFieldsSettingsSection(
                     noticeText = "";
                     paint();
                     const res = await reorderCustomFields(project.id, {
-                      fieldIds: reordered,
+                      fieldIds: reordered, expectedOrder: active.map(f => f.id),
                     });
                     busy = false;
                     if (!res.ok) {

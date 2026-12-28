@@ -159,7 +159,7 @@ export function registerUiPreferencesRoutes(
       }
       const body = await parseJsonBody<
         ReorderProjectViewTabsRequest & Record<string, unknown>
-      >(c, ["tabIds"]);
+      >(c, ["tabIds", "expectedOrder"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }

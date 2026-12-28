@@ -1,3 +1,4 @@
+import { checkOrder } from "./display-version.js";
 import {
   CONTRACT_VERSION,
   type CustomFieldDefinitionDto,
@@ -1527,6 +1528,7 @@ export function createCustomFieldUseCases(runtime: WorkRuntime,
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       const rawFieldIds = params.input.fieldIds;
+      const expectedOrder = params.input.expectedOrder;
       for (const entry of rawFieldIds) {
         if (typeof entry !== "string" || !isValidEntityId("cfd", entry)) {
           return fail(400, "VALIDATION_ERROR", "error.validation");
@@ -1583,6 +1585,9 @@ export function createCustomFieldUseCases(runtime: WorkRuntime,
         const activeDefs = await repos.customFields.listDefinitionsByProject(
           project.id,
         );
+        const comparison = checkOrder(expectedOrder, activeDefs.map(d => d.id));
+        if (comparison === "invalid") return fail(400, "VALIDATION_ERROR", "error.validation");
+        if (comparison === "conflict") return fail(409, "VERSION_CONFLICT", "error.versionConflict");
         const activeIds = new Set(activeDefs.map((d) => d.id));
         const seen = new Set<CustomFieldId>();
         if (orderedIds.length !== activeDefs.length) {
@@ -1639,7 +1644,7 @@ export function createCustomFieldUseCases(runtime: WorkRuntime,
       if (
         rawExpectedVersion !== undefined &&
         (typeof rawExpectedVersion !== "number" ||
-          !Number.isInteger(rawExpectedVersion) ||
+          !Number.isSafeInteger(rawExpectedVersion) ||
           rawExpectedVersion < 1)
       ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
@@ -1706,11 +1711,9 @@ export function createCustomFieldUseCases(runtime: WorkRuntime,
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
 
-        if (
-          rawExpectedVersion !== undefined &&
-          task.version !== rawExpectedVersion
-        ) {
-          return fail(409, "CONFLICT", "error.conflict", {
+        if (rawExpectedVersion === undefined) return fail(400, "VALIDATION_ERROR", "error.validation");
+        if (task.version !== rawExpectedVersion) {
+          return fail(409, "VERSION_CONFLICT", "error.versionConflict", {
             currentVersion: task.version,
           });
         }
