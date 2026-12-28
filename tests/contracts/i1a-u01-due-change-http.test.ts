@@ -488,16 +488,16 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
       calendar: { status: "pending" },
     });
 
-    const applied = await commands.execute(
-      {
-        type: "apply",
-        commandId: `apply-${op1Id}`,
-        operationId: op1Id,
-        input: {},
-      },
-      signal(),
-    );
-    expect(applied.status).toBe("succeeded");
+    const beforeApply = await app.host.record(app.scene.tenantId);
+    const apply = () => commands.execute({
+      type: "apply", commandId: `apply-${op1Id}`, operationId: op1Id, input: {},
+    }, signal());
+    const applied = await Promise.all([apply(), apply()]);
+    for (const result of applied) expect(result.status).toBe("succeeded");
+    expect(applied.map(r => r.status === "succeeded" && r.replayed).sort()).toEqual([false, true]);
+    expect(await app.host.record(app.scene.tenantId)).toMatchObject({
+      subject: "2027-02-14", recordVersion: beforeApply.recordVersion + 1,
+    });
     expect(await getLatest(op1Id)).toMatchObject({
       status: "applied",
       calendar: { status: "pending" },

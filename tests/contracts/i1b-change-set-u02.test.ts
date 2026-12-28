@@ -797,15 +797,11 @@ describe(`I1b-04 Agent Change Set & U-02 Contracts (${targetDb})`, () => {
     expect(rolledBack.every((task) => task?.subjectContentVersion === 1)).toBe(true);
 
     // Execute host command `apply`
-    const applyOutcome = await adapter.commands.execute(
-      command,
-      signal(),
-    );
-    expect(applyOutcome).toMatchObject({
-      status: "succeeded",
-      replayed: false,
-      data: { appliedCount: 5 },
-    });
+    const simultaneous = await Promise.all([0, 1].map(() => adapter.commands.execute(command, signal())));
+    for (const outcome of simultaneous) {
+      expect(outcome).toMatchObject({ status: "succeeded", data: { appliedCount: 5 } });
+    }
+    expect(simultaneous.map(r => r.status === "succeeded" && r.replayed).sort()).toEqual([false, true]);
     expect(await adapter.commands.execute(command, signal())).toMatchObject({
       status: "succeeded", replayed: true,
     });

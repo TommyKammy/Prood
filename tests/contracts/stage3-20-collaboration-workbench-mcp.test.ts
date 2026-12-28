@@ -1311,6 +1311,31 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     );
     expect(decideCancelled.status).toBe(409);
 
+    const race = await api<TaskApprovalResponse>(h, member.jar, "POST",
+      `/api/v1/tasks/${task.id}/approvals`, { note: "Decision versus cancellation" });
+    expect(race.status).toBe(201);
+    const pendingRace = race.data.approval;
+    const base = `/api/v1/tasks/${task.id}/approvals/${pendingRace.id}`;
+    const precondition = { expectedVersion: pendingRace.version };
+    const [decision, cancellation] = await Promise.all([
+      api<TaskApprovalResponse>(h, admin.jar, "POST", base + "/decide", { ...precondition, decision: "approved" }),
+      api<TaskApprovalResponse>(h, member.jar, "POST", base + "/cancel", precondition),
+    ]);
+    expect([decision.status, cancellation.status].sort()).toEqual([200, 409]);
+    const decided = decision.status === 200;
+    const finalStatus = decided ? "approved" : "cancelled";
+    const stored = await api<TaskApprovalListResponse>(h, admin.jar, "GET", `/api/v1/tasks/${task.id}/approvals`);
+    expect(stored.data.approvals.find(a => a.id === pendingRace.id)).toMatchObject({
+      status: finalStatus, version: pendingRace.version + 1,
+    });
+    const terminal = await h.db.kysely.selectFrom("outbox_events").select(["event_type", "actor_user_id"])
+      .where("target_id", "=", pendingRace.id).where("outcome", "=", "succeeded")
+      .where("event_type", "in", ["task.approval.decided", "task.approval.cancelled"]).execute();
+    expect(terminal).toEqual([{
+      event_type: decided ? "task.approval.decided" : "task.approval.cancelled",
+      actor_user_id: decided ? admin.userId : member.userId,
+    }]);
+
     // A designated approver receives an approval_requested inbox notification.
     const designated = await api<TaskApprovalResponse>(
       h,
