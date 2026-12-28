@@ -22,7 +22,9 @@ scripts/audit-inventory.mjs で生成。eventType を持つオブジェクトを
 | `approval.decision.committed` | [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
 | `approval.delegate.denied` | [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
 | `approval.delegation.created` | [profile-use-cases.ts](../packages/application/src/work/profile-use-cases.ts) [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
+| `approval.delegation.list.denied` | [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
 | `approval.delegation.revoked` | [admin-use-cases.ts](../packages/application/src/work/admin-use-cases.ts) [profile-use-cases.ts](../packages/application/src/work/profile-use-cases.ts) [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
+| `approval.list.denied` | [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
 | `approval.operation.execute.denied` | [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
 | `approval.read.denied` | [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
 | `approval.reassign.denied` | [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
@@ -60,6 +62,8 @@ scripts/audit-inventory.mjs で生成。eventType を持つオブジェクトを
 | `automation.rule.stop` | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) |
 | `automation.skipped` | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) |
 | `automation.undo` | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) |
+| `changeSet.list.denied` | [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
+| `changeSet.read.denied` | [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
 | `changeSet.request.denied` | [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
 | `changeSet.requested` | [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
 | `comment.created` | [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts) |

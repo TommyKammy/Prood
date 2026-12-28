@@ -2,7 +2,7 @@
 
 2026-12-28。基準は [main af2b5fc6](https://github.com/TommyKammy/Prood/commit/af2b5fc62af46bed9dcd7db97bc93567245a86b9) と本変更。[main CI](https://github.com/TommyKammy/Prood/actions/runs/52217104012) は変更前の25件が成功した。[H3](phase33-h3-l0.md)の操作別確認を、各Issueの現行の受入基準に照らして判定した。
 
-**4件とも部分受入。** [更新入口一覧](mutation-inventory.md)のHTTP 168件（POST 88、PATCH 27、PUT 21、DELETE 32）とMCP 42件には分類がある。生成・照会や出力も含むため、210件すべてに同じ版指定や再送キーを課すことはできない。静的な登録照合だけでは各操作の実行結果は分からない。
+**H4時点では4件とも部分受入。** #142の追加確認は[拒否監査の受入記録](issue142-acceptance.md)を参照。 [更新入口一覧](mutation-inventory.md)のHTTP 168件（POST 88、PATCH 27、PUT 21、DELETE 32）とMCP 42件には分類がある。生成・照会や出力も含むため、210件すべてに同じ版指定や再送キーを課すことはできない。静的な登録照合だけでは各操作の実行結果は分からない。
 
 | Issue | 今回受け入れた範囲 | クローズ前の確認 |
 | --- | --- | --- |

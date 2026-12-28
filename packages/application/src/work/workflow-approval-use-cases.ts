@@ -698,7 +698,7 @@ function buildWorkflowApprovalUseCases(
     const prefixes = {
       requestId: "apr", operationId: "opr", taskId: "tsk", receiptRef: "arc",
       fromUserId: "usr", toUserId: "usr", onBehalfOfUserId: "usr",
-      snapshotId: "asn", delegationId: "adg",
+      snapshotId: "asn", delegationId: "adg", workspaceId: "wks",
     } as const;
     const payload: Record<string, string> = {};
     for (const key of Object.keys(prefixes) as Array<keyof typeof prefixes>) {
@@ -6906,7 +6906,7 @@ function buildWorkflowApprovalUseCases(
         return fail(401, "UNAUTHORIZED", "error.unauthorized");
       }
       const scope = options?.scope ?? "mine";
-      return runRead(async (repos) => {
+      const result = await runRead<WorkUseCaseResult<ListApprovalRequestsResponse>>(async (repos) => {
         const membership = await findActiveWorkspaceMembership(
           repos,
           workspaceId,
@@ -7166,6 +7166,12 @@ function buildWorkflowApprovalUseCases(
           },
         };
       });
+      // Read-only transactions cannot append to the audit outbox. Persist only access refusals.
+      if (!result.ok && (result.status === 403 || result.status === 404)) {
+        await deps.uow.run(repos =>
+          auditDenial(repos, workspaceId, actorUserId, "approval.list", "forbidden", { workspaceId }));
+      }
+      return result;
     },
 
     async getApprovalRequestDetail(
@@ -7457,12 +7463,13 @@ function buildWorkflowApprovalUseCases(
     async listChangeSetRequests(
       actor: AuditActorContext,
       workspaceId: WorkspaceId,
+      requestedOperationId?: string,
     ): Promise<WorkUseCaseResult<ListChangeSetRequestsResponse>> {
       const actorUserId = actor.userId;
       if (!actorUserId) {
         return fail(401, "UNAUTHORIZED", "error.unauthorized");
       }
-      return runRead(async (repos) => {
+      const result = await runRead<WorkUseCaseResult<ListChangeSetRequestsResponse>>(async (repos) => {
         const membership = await repos.memberships.findByWorkspaceAndUser(
           workspaceId,
           actorUserId,
@@ -7471,10 +7478,20 @@ function buildWorkflowApprovalUseCases(
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         const nowMs = deps.clock.now().getTime();
-        const ops = await repos.approvalOperations.listByWorkspaceAndType(
-          workspaceId,
-          WORKFLOW_OPERATION_TYPES.changeSet,
-        );
+        let ops: ApprovalOperationRecord[];
+        if (requestedOperationId === undefined) {
+          ops = await repos.approvalOperations.listByWorkspaceAndType(
+            workspaceId,
+            WORKFLOW_OPERATION_TYPES.changeSet,
+          );
+        } else {
+          const operation = await repos.approvalOperations.findByWorkspaceAndId(
+            workspaceId,
+            requestedOperationId,
+          );
+          // Missing or unrelated operations are not permission refusals.
+          ops = operation?.operationType === WORKFLOW_OPERATION_TYPES.changeSet ? [operation] : [];
+        }
         const items: ChangeSetRequestDto[] = [];
         for (const operation of ops) {
           const opAccess = await evaluateOperationTaskReadAccess(
@@ -7484,7 +7501,10 @@ function buildWorkflowApprovalUseCases(
             operation,
             operation.taskId,
           );
-          if (opAccess.deniedByDual || (!opAccess.active && membership.role !== "admin")) continue;
+          if (opAccess.deniedByDual || (!opAccess.active && membership.role !== "admin")) {
+            if (requestedOperationId !== undefined) return fail(404, "NOT_FOUND", "error.notFound");
+            continue;
+          }
 
           const approvals = await repos.workflowApprovals.listByOperation(
             operation.workspaceId,
@@ -7580,6 +7600,12 @@ function buildWorkflowApprovalUseCases(
           },
         };
       });
+      if (!result.ok && (result.status === 403 || result.status === 404)) {
+        await deps.uow.run(repos => requestedOperationId === undefined
+          ? auditDenial(repos, workspaceId, actorUserId, "changeSet.list", "forbidden", { workspaceId })
+          : auditDenial(repos, workspaceId, actorUserId, "changeSet.read", "forbidden", { operationId: requestedOperationId }));
+      }
+      return result;
     },
 
     async getChangeSetRequest(
@@ -7587,7 +7613,7 @@ function buildWorkflowApprovalUseCases(
       workspaceId: WorkspaceId,
       operationId: string,
     ): Promise<WorkUseCaseResult<ChangeSetRequestResponse>> {
-      const listed = await this.listChangeSetRequests(actor, workspaceId);
+      const listed = await this.listChangeSetRequests(actor, workspaceId, operationId);
       if (!listed.ok) {
         return listed;
       }
@@ -7890,7 +7916,7 @@ function buildWorkflowApprovalUseCases(
       if (!actorUserId) {
         return fail(401, "UNAUTHORIZED", "error.unauthorized");
       }
-      return runRead(async (repos) => {
+      const result = await runRead<WorkUseCaseResult<ListApprovalDelegationsResponse>>(async (repos) => {
         const membership = await findActiveWorkspaceMembership(
           repos,
           workspaceId,
@@ -7952,6 +7978,11 @@ function buildWorkflowApprovalUseCases(
           },
         };
       });
+      if (!result.ok && (result.status === 403 || result.status === 404)) {
+        await deps.uow.run(repos =>
+          auditDenial(repos, workspaceId, actorUserId, "approval.delegation.list", "forbidden", { workspaceId }));
+      }
+      return result;
     },
 
     async createUserApprovalDelegation(

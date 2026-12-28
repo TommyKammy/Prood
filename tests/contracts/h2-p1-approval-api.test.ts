@@ -165,6 +165,107 @@ describe(`H2-P1 user-facing REST API contracts (${targetDb})`, () => {
     expect(resubmitted.request.requestedDueOn).toBe("2027-02-25");
   });
 
+  it("records each denied approval action with only its validated targets and keeps HTTP errors stable", async () => {
+    const app = await openApp();
+    const { tenantId, member, requester, approver, secondApprover, foreign } = app.scene;
+    const { admin } = await app.host.reassignment!.prepare(app.scene);
+    const { requestId, operationId } = await openDueChangeWithApproval(app, "2027-02-22");
+    const db = app.db.kysely;
+    const query = `?workspaceId=${tenantId}`;
+    const root = "/api/v1/approval-requests";
+    const marker = "private-audit-marker";
+    const state = async () => ({
+      approvals: await db.selectFrom("task_approvals").selectAll().orderBy("id").execute(),
+      assignees: await db.selectFrom("task_approval_assignees").selectAll().orderBy("user_id").execute(),
+      answers: await db.selectFrom("task_approval_answers").selectAll().execute(),
+      delegations: await db.selectFrom("approval_delegations").selectAll().orderBy("id").execute(),
+      moves: await db.selectFrom("task_approval_reassignments").selectAll().execute(),
+      operations: await db.selectFrom("approval_operations").selectAll().orderBy("id").execute(),
+      deliveries: await db.selectFrom("workflow_deliveries").select("event_id").orderBy("event_id").execute(),
+    });
+    const before = await state();
+    const denials = () => db.selectFrom("outbox_events").selectAll().where("outcome", "=", "denied").execute();
+    const seen = new Set((await denials()).map(e => e.event_id));
+    async function check(actor: string, path: string, action: string, reason: string,
+      target: string | null, ids: Record<string, string>, status: number, body?: Record<string, string>, key?: string) {
+      const label = action + "/" + reason;
+      const response = await authedFetch(app, actor, path, body ? { method: "POST", body } : {});
+      expect(response.status, label).toBe(status);
+      const code = status === 403 ? "FORBIDDEN" : status === 404 ? "NOT_FOUND" : "VALIDATION_ERROR";
+      const messageKey = key ?? (status === 403 ? "error.forbidden" : "error.notFound");
+      expect(await response.json(), label).toEqual({ contractVersion: 1, error: { code, messageKey } });
+      const rows = (await denials()).filter(e => !seen.has(e.event_id));
+      expect(rows, label).toHaveLength(1);
+      const event = rows[0]!;
+      seen.add(event.event_id);
+      expect(event, label).toMatchObject({
+        workspace_id: tenantId, actor_user_id: actor, action, event_type: action + ".denied",
+        reason_code: reason, target_id: target,
+      });
+      expect(JSON.parse(event.payload_json), label).toEqual({
+        schemaVersion: 1, workspaceId: tenantId, actorUserId: actor, ...ids,
+      });
+      expect(JSON.stringify(event)).not.toContain(marker);
+    }
+
+    // Neither filtering nor a missing or unrelated operation is an authorization refusal.
+    expect((await authedFetch(app, member, root + query)).status).toBe(200);
+    for (const id of [operationId, "missing-operation"]) {
+      const absent = await authedFetch(app, member, "/api/v1/change-set-requests/" + id + query);
+      expect(absent.status).toBe(404);
+      expect(await absent.json()).toEqual({
+        contractVersion: 1, error: { code: "NOT_FOUND", messageKey: "error.notFound" },
+      });
+    }
+    expect(await denials()).toHaveLength(seen.size);
+    await check(member, root + query + "&scope=workspace", "approval.list", "FORBIDDEN", tenantId, {}, 403);
+    for (const [path, action] of [
+      [root, "approval.list"], ["/api/v1/approval-delegations", "approval.delegation.list"],
+      ["/api/v1/change-set-requests", "changeSet.list"],
+    ] as const) {
+      await check(foreign.user, path + query, action, "FORBIDDEN", tenantId, {}, 404);
+    }
+    await check(foreign.user, "/api/v1/change-set-requests/" + operationId + query,
+      "changeSet.read", "FORBIDDEN", operationId, { operationId }, 404);
+    await check(foreign.user, root + "/" + requestId + query,
+      "approval.read", "FORBIDDEN", requestId, { requestId }, 404);
+
+    await check(foreign.user, root + "/" + marker + query,
+      "approval.read", "FORBIDDEN", null, {}, 404);
+    const now = app.host.clock.now();
+    const period = {
+      startsAt: new Date(now - 60_000).toISOString(),
+      endsAt: new Date(now + 3_600_000).toISOString(),
+    };
+    const grant = "/api/v1/approval-delegations" + query;
+    await check(foreign.user, grant, "approval.delegate", "FORBIDDEN", member,
+      { toUserId: member }, 403, { ...period, toUserId: member });
+    await check(approver, grant, "approval.delegate", "INVALID_TARGET", foreign.user,
+      { toUserId: foreign.user }, 400, { ...period, toUserId: foreign.user }, "settings.delegations.error.invalidTarget");
+
+    for (const [actor, principal, reason] of [
+      [member, member, "INVALID_DELEGATION"], [approver, member, "CO_ASSIGNEE_DELEGATE"],
+      [member, secondApprover, "NOT_ASSIGNED"], [member, approver, "NO_ACTIVE_DELEGATION"],
+      [requester, approver, "SELF_APPROVAL"], [foreign.user, approver, "FORBIDDEN"],
+    ] as const) {
+      await check(actor, root + "/" + requestId + "/answer" + query, "approval.answer", reason,
+        requestId, { requestId, onBehalfOfUserId: principal }, 403,
+        { answer: "approve", onBehalfOfUserId: principal, requestKey: marker + reason });
+    }
+    for (const [actor, fromUserId, toUserId, reason, suffix] of [
+      [member, approver, member, "FORBIDDEN", ""],
+      [admin, secondApprover, member, "NOT_ASSIGNED", "notAssigned"],
+      [admin, approver, requester, "SELF_APPROVAL", "selfApproval"],
+      [admin, approver, foreign.user, "INVALID_TARGET", "invalidTarget"],
+    ] as const) {
+      await check(actor, root + "/" + requestId + "/reassign" + query, "approval.reassign", reason,
+        requestId, { requestId, fromUserId, toUserId }, suffix ? 400 : 403,
+        { fromUserId, toUserId, reason: marker, requestKey: marker + reason },
+        suffix ? "workbench.inbox.reassignError." + suffix : undefined);
+    }
+    expect(await state()).toEqual(before);
+  });
+
   it("enforces admin-only scope=workspace listing and reassignment HTTP contract with idempotency and refusal codes", async () => {
     const app = await openApp();
     const wsQuery = `?workspaceId=${encodeURIComponent(app.scene.tenantId)}`;
@@ -523,10 +624,23 @@ describe(`H2-P1 user-facing REST API contracts (${targetDb})`, () => {
 
     // Non-owner cannot revoke -> 403; owner revokes -> 200 (and idempotent replay)
     const revokePath = `/api/v1/approval-delegations/${encodeURIComponent(created.delegation.id)}${wsQuery}`;
-    expect(
-      (await authedFetch(app, app.scene.member, revokePath, { method: "DELETE" }))
-        .status,
-    ).toBe(403);
+    const nonOwner = await authedFetch(app, app.scene.member, revokePath, { method: "DELETE" });
+    expect(nonOwner.status).toBe(403);
+    expect(await nonOwner.json()).toEqual({
+      contractVersion: 1, error: { code: "FORBIDDEN", messageKey: "error.forbidden" },
+    });
+
+    const refused = await app.db.kysely.selectFrom("outbox_events").selectAll()
+      .where("event_type", "=", "approval.revoke.denied").execute();
+    expect(refused).toHaveLength(1);
+    expect(refused[0]).toMatchObject({
+      workspace_id: app.scene.tenantId, actor_user_id: app.scene.member,
+      action: "approval.revoke", target_id: created.delegation.id, reason_code: "FORBIDDEN", outcome: "denied",
+    });
+    expect(JSON.parse(refused[0]!.payload_json)).toEqual({
+      schemaVersion: 1, workspaceId: app.scene.tenantId, actorUserId: app.scene.member,
+      delegationId: created.delegation.id,
+    });
 
     const revokeRes = await authedFetch(app, app.scene.approver, revokePath, {
       method: "DELETE",
