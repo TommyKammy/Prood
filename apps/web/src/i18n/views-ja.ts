@@ -809,6 +809,7 @@ export const viewsJaMessages = {
   "error.validation": "送信されたリクエストデータが無効です。",
   "error.emailVerificationRequired": "このアカウントを連携する前にメール認証が必要です。",
   "error.notFound": "要求された項目が見つかりません。",
+  "error.versionConflict": "内容が変更されました。最新の内容を読み込み、操作をやり直してください。",
   "error.conflict": "この項目の更新中に競合が発生しました。",
   "error.approvalStaleSubject":
     "回答不可: 申請後に対象が変更されました。",
@@ -2323,6 +2324,7 @@ export const viewsJaMessages = {
   "list.csv.imported": "CSV から {count} 件のタスクをインポートしました。",
   "list.csv.importError": "CSV インポートに失敗しました（{message}）。",
   "list.csv.rowError": "{row}行目（{field}）: {message}",
+  "taskPane.recurrence.conflict": "繰り返し設定が別の画面で変更されました。下書きを破棄すると最新の設定を確認できます。",
   "taskPane.recurrence.title": "繰り返し",
   "taskPane.recurrence.none": "繰り返しなし",
   "taskPane.recurrence.frequency": "頻度",

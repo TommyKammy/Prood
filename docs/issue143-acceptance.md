@@ -2,7 +2,7 @@
 
 [Issue #143](https://github.com/TommyKammy/Prood/issues/143) は部分受入。基準は [main b898df4](https://github.com/TommyKammy/Prood/commit/b898df4d46956099457515807b03cbab5df3943f) と本変更。[更新入口一覧](mutation-inventory.md) の HTTP 168件・MCP 42件は登録箇所の分類であり、全件の動作確認を意味しない。
 
-## 今回の対象と移行
+## 第1段階の対象と移行
 
 以下は人やAIが表示内容をもとに操作するため、すべて版を必須とする。現行のタスク詳細は既に表示時の版を送信している。版を省略していた外部クライアントは更新が必要。
 
@@ -15,7 +15,7 @@
 
 有効な更新対象に対する版不足は HTTP 400、版不一致は HTTP 409（VERSION_CONFLICT）。競合時には内容を読み直し、変更を確認してから操作する。新版だけを取得して自動再送すると、利用者が見ていない内容に対して削除や取消を実行してしまう。
 
-## 検証の範囲
+## 第1段階の検証範囲
 
 [共通の契約試験](../tests/contracts/stage3-20-collaboration-workbench-mcp.test.ts)で、各入口の版不足・不一致による拒否前後の対象と成功イベントを比較し、正しい版での成功も確認する。タスク削除と承認取消は同じ版で同時に2要求を送り、成功と対象の成功イベントが各1件であることを確認する。[子孫の削除権限](../tests/contracts/stage5b-37-accesskit.test.ts)の拒否が版不足より先に返ることも確認する。
 
@@ -30,8 +30,28 @@
 
 単体試験1,008件、ビルド、型検査、依存境界、直接書き込み検査、更新入口一覧とMCP公開資料の整合性検査も成功。
 
+## 第2段階
+
+[main d1b5c66](https://github.com/TommyKammy/Prood/commit/d1b5c66effc6a78d0e5968cfc5dd064517e1307c) に対する [CI 25件](https://github.com/TommyKammy/Prood/actions/runs/52240093452)と[依存関係の検査2件](https://github.com/TommyKammy/Prood/actions/runs/52240093433)はすべて成功。削除4入口に加え、同じ設定の保存にも更新通知が届く前の競合があるため、更新2入口を併せて変更した。
+
+| 入口 | 削除の前提 |
+| --- | --- |
+| DELETE /api/v1/tasks/:taskRef/dependencies/:dependencyId | URLの依存関係IDと、JSON本文の expectedVersion（taskRef のタスク版） |
+| MCP delete_task_dependency | get_task と list_task_dependencies で確認したタスクの版と依存関係IDを expectedVersion、dependencyId に指定 |
+| DELETE /api/v1/tasks/:taskId/recurrence | GETで取得した recurrence.id と recurrence.version をJSON本文の expectedRecurrenceId、expectedVersion に指定 |
+| MCP delete_task_recurrence | get_task_recurrence で取得した同じ2項目をツール引数に指定 |
+
+繰り返し設定の **更新** も PUT /api/v1/tasks/:taskId/recurrence と MCP upsert_task_recurrence の両方で、削除時と同じ expectedRecurrenceId と expectedVersion が必要になる。旧クライアントは版だけでは更新できない。新規作成時は両方を省略する。作成し直した設定が旧設定と同じ版でも、旧IDでの更新・削除は409となり、新しい設定を維持する。
+
+HTTPクライアントはDELETE本文を送信し、MCPクライアントはツール一覧を再取得する。版不足は入力エラー、版不一致は VERSION_CONFLICT。競合後は最新の内容を確認するまで再実行しない。
+
+- [依存関係](../tests/contracts/stage3-19-timeline-dependencies.test.ts)は関係自体に編集用の版がなく、張り直しでIDが変わる。両端の権限を確認し、操作元タスクの版と関係IDを照合する。相手側のタスク版は照合しない。同じ再送キーと同じ版での成功済み要求は元の結果を返す。版を変更した再送や旧形式の保存済みキーとの不一致は409となる。
+- [繰り返し設定](../tests/contracts/stage5a-36-recurrence-csv.test.ts)はタスクと設定を同一トランザクションでロックし、同じ版の別設定も拒否する。設定が既にない場合は正しい形式の要求に deleted=false を返し、成功イベントは増やさない。
+- [タスク詳細](../tests/e2e/stage5a-36-recurrence-csv.spec.ts)で下書き編集中に設定の変更が届いた場合、保存・削除を止めて下書きを保持する。破棄すると最新の設定が表示される。[タイムライン](../tests/e2e/stage3-19-timeline-calendar.spec.ts)では選択した線だけを削除し、再読み込み後の依存関係も確認する。
+
+第2段階のローカル検証では単体試験1,008件が成功。契約試験9ファイルで SQLite 65件成功・PostgreSQL専用1件対象外、PostgreSQL 18 は66件成功。Chromium E2E は3ファイルで両DB各13件成功。ビルド、型、依存境界、直接書き込み、更新入口一覧とMCP公開資料の整合性も確認した。
+
 ## 完全受入までに残る確認
 
-1. 依存関係と繰り返し設定の削除は、MCP の delete_task_dependency と delete_task_recurrence に版引数がない。対応する HTTP と合わせて、対象の版と変更可能な属性、削除・再作成時の識別を確認する。
-2. [タスク並べ替え](../packages/application/src/work/tasks-use-cases.ts)の expectedUpdatedAt は省略可能で、対象一件の時刻だけでは隣接行の変更を検出できない。並び全体の前提と同時操作の試験が必要。[一括編集](../packages/application/src/work/bulk-tasks-use-cases.ts)は日程変更の expectedVersions とその他の編集を分け、対象の一部が古い場合の全件不適用を確認する。
-3. [更新入口一覧](mutation-inventory.md)の残る入口と自動処理を、既存更新・追記・状態遷移・トランザクション内で再評価する処理に分け、作成兼更新の条件、承認後に再確認する項目、成功イベント、両DBでの試験を入口単位で対応付ける。既に確認した例は[更新・承認の呼出契約](mutation-contracts.md)と[H4](phase33-h4-acceptance.md)を参照。
+1. [タスク並べ替え](../packages/application/src/work/tasks-use-cases.ts)の expectedUpdatedAt は省略可能で、対象一件の時刻だけでは隣接行の変更を検出できない。並び全体の前提と同時操作の試験が必要。[一括編集](../packages/application/src/work/bulk-tasks-use-cases.ts)は日程変更の expectedVersions とその他の編集を分け、対象の一部が古い場合の全件不適用を確認する。
+2. [更新入口一覧](mutation-inventory.md)の残る入口と自動処理を、既存更新・追記・状態遷移・トランザクション内で再評価する処理に分け、作成兼更新の条件、承認後に再確認する項目、成功イベント、両DBでの試験を入口単位で対応付ける。既に確認した例は[更新・承認の呼出契約](mutation-contracts.md)と[H4](phase33-h4-acceptance.md)を参照。

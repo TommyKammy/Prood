@@ -252,16 +252,18 @@ export class TaskPaneDependenciesSection {
     ) {
       return;
     }
+    const expectedVersion = this.host.getState()?.task.version;
+    if (expectedVersion === undefined) return;
     this.removingDepIds.add(dependencyId);
     this.depError = "";
     this.render();
     try {
-      const res = await deleteTaskDependency(this.host.opts.taskId, dependencyId);
+      const res = await deleteTaskDependency(this.host.opts.taskId, dependencyId, expectedVersion);
       this.removingDepIds.delete(dependencyId);
       this.host.onMutationSettled?.();
       if (this.host.isDestroyed()) return;
       if (!res.ok) {
-        this.depError = this.host.t("error.generic");
+        this.depError = this.host.t(res.code === "VERSION_CONFLICT" ? "error.versionConflict" : "error.generic");
         this.render();
         return;
       }

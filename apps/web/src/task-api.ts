@@ -557,10 +557,12 @@ export const createTaskDependency = (
 export const deleteTaskDependency = (
   taskId: TaskPublicId,
   dependencyId: TaskDependencyId,
+  expectedVersion: number,
 ) =>
   apiRequest<DeleteTaskDependencyResponse>(
     `${taskPath(taskId)}/dependencies/${encodeURIComponent(dependencyId)}`,
     "DELETE",
+    { expectedVersion },
   );
 
 export async function deleteAttachment(
@@ -793,10 +795,15 @@ export const upsertTaskRecurrence = (
     body,
   );
 
-export const deleteTaskRecurrence = (taskId: TaskPublicId) =>
+export const deleteTaskRecurrence = (
+  taskId: TaskPublicId,
+  expectedRecurrenceId: string,
+  expectedVersion: number,
+) =>
   apiRequest<DeleteTaskRecurrenceResponse>(
     `${taskPath(taskId)}/recurrence`,
     "DELETE",
+    { expectedRecurrenceId, expectedVersion },
   );
 
 export const startCsvExport = (projectId: ProjectId) =>

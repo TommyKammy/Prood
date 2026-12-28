@@ -23,10 +23,10 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | DELETE | [`/api/v1/projects/:projectId/views/:tabId`](../apps/server/src/routes/ui-preferences.ts) | ○ | — | 版照合（対象レコード） |
 | DELETE | [`/api/v1/projects/:projectId`](../apps/server/src/routes/work.ts) | ○ | — | 版照合（対象レコード） |
 | DELETE | [`/api/v1/task-templates/:templateId`](../apps/server/src/routes/work.ts) | ○ | — | 版照合（対象レコード） |
-| DELETE | [`/api/v1/tasks/:taskId/recurrence`](../apps/server/src/routes/work.ts) | — | — | 版照合（対象レコード） |
+| DELETE | [`/api/v1/tasks/:taskId/recurrence`](../apps/server/src/routes/work.ts) | ○ | — | 版照合（対象レコード） |
 | DELETE | [`/api/v1/tasks/:taskRef/comments/:commentId/reactions/:emoji`](../apps/server/src/routes/collaboration.ts) | — | — | 本人の選択・反応・既読状態 |
 | DELETE | [`/api/v1/tasks/:taskRef/comments/:commentId`](../apps/server/src/routes/collaboration.ts) | ○ | — | 版照合（対象レコード） |
-| DELETE | [`/api/v1/tasks/:taskRef/dependencies/:dependencyId`](../apps/server/src/routes/work.ts) | — | ○ | 版照合（対象レコード） |
+| DELETE | [`/api/v1/tasks/:taskRef/dependencies/:dependencyId`](../apps/server/src/routes/work.ts) | ○ | ○ | 版照合（対象レコード） |
 | DELETE | [`/api/v1/tasks/:taskRef/followers/:userId`](../apps/server/src/routes/collaboration.ts) | — | — | 本人の選択・反応・既読状態 |
 | DELETE | [`/api/v1/tasks/:taskRef/reactions/:emoji`](../apps/server/src/routes/collaboration.ts) | — | — | 本人の選択・反応・既読状態 |
 | DELETE | [`/api/v1/tasks/:taskRef`](../apps/server/src/routes/work.ts) | ○ | — | 版照合（対象レコード） |
@@ -55,8 +55,8 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | MCP | [`delete_project_section`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | ○ | — | 版照合（対象レコード） |
 | MCP | [`delete_project_view`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | ○ | — | 版照合（対象レコード） |
 | MCP | [`delete_task_comment`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | ○ | — | 版照合（対象レコード） |
-| MCP | [`delete_task_dependency`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | — | ○ | 版照合（対象レコード） |
-| MCP | [`delete_task_recurrence`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | — | — | 版照合（対象レコード） |
+| MCP | [`delete_task_dependency`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | ○ | ○ | 版照合（対象レコード） |
+| MCP | [`delete_task_recurrence`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | ○ | — | 版照合（対象レコード） |
 | MCP | [`mark_inbox_read`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | — | — | 本人の選択・反応・既読状態 |
 | MCP | [`move_task`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | ○ | — | 版照合（対象レコード） |
 | MCP | [`purge_trash_item`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | — | — | 状態遷移・対象の存在条件 |

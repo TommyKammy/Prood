@@ -13,6 +13,7 @@ import {
   computeNextOccurrenceDates,
   DEFAULT_WORKSPACE_TIMEZONE,
   getZonedDateTimeParts,
+  isValidEntityId,
   validateTaskRecurrenceRule,
   type AuditActorContext,
   type UserId,
@@ -394,11 +395,16 @@ export function createRecurrenceUseCases(
     if (!isPlainObject(rawInput)) {
       return fail(400, "VALIDATION_ERROR", "error.validation");
     }
+    const expectedId = rawInput.expectedRecurrenceId;
+    if (expectedId !== undefined &&
+        (typeof expectedId !== "string" || !isValidEntityId("rcr", expectedId))) {
+      return fail(400, "VALIDATION_ERROR", "error.validation");
+    }
     let expectedVersion: number | undefined;
     if (rawInput.expectedVersion !== undefined) {
       if (
         typeof rawInput.expectedVersion !== "number" ||
-        !Number.isInteger(rawInput.expectedVersion) ||
+        !Number.isSafeInteger(rawInput.expectedVersion) ||
         rawInput.expectedVersion < 1
       ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
@@ -540,7 +546,7 @@ export function createRecurrenceUseCases(
 
       let saved: TaskRecurrenceRecord;
       if (!existing) {
-        if (expectedVersion !== undefined) {
+        if (expectedVersion !== undefined || expectedId !== undefined) {
           return fail(409, "VERSION_CONFLICT", "error.versionConflict");
         }
         saved = await repos.taskRecurrences.create({
@@ -559,13 +565,15 @@ export function createRecurrenceUseCases(
           createdAt: nowIso,
         });
       } else {
-        if (expectedVersion === undefined) {
+        if (expectedVersion === undefined || expectedId === undefined) {
           return fail(400, "VALIDATION_ERROR", "error.validation");
         }
-        const versionToUse = expectedVersion;
+        if (expectedId !== existing.id) {
+          return fail(409, "VERSION_CONFLICT", "error.versionConflict", { currentVersion: existing.version });
+        }
         const updatedRes = await repos.taskRecurrences.updateWithVersion({
           id: existing.id,
-          expectedVersion: versionToUse,
+          expectedVersion,
           projectId: effectiveProject.id,
           frequency: validated.value.frequency,
           interval: validated.value.interval,
@@ -620,7 +628,7 @@ export function createRecurrenceUseCases(
   async function deleteTaskRecurrence(
     actor: AuditActorContext,
     taskRef: string,
-    options?: { workspaceId?: WorkspaceId },
+    options?: { workspaceId?: WorkspaceId; expectedRecurrenceId?: string; expectedVersion?: number },
   ): Promise<WorkUseCaseResult<DeleteTaskRecurrenceResponse>> {
     return trackedUow.run(async (repos) => {
       const resolved = await resolveTaskRefInTx<DeleteTaskRecurrenceResponse>(
@@ -745,7 +753,17 @@ export function createRecurrenceUseCases(
         return fail(409, "CONFLICT", "error.projectArchived");
       }
 
-      const deleted = await repos.taskRecurrences.deleteByTaskId(task.id);
+      const { expectedRecurrenceId, expectedVersion } = options ?? {};
+      if (typeof expectedRecurrenceId !== "string" || !isValidEntityId("rcr", expectedRecurrenceId) ||
+          expectedVersion === undefined || !Number.isSafeInteger(expectedVersion) || expectedVersion < 1) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const rule = await repos.taskRecurrences.findByTaskIdForUpdate(task.id);
+      // A replacement rule can have the same version as the previously displayed one.
+      if (rule && (rule.id !== expectedRecurrenceId || rule.version !== expectedVersion)) {
+        return fail(409, "VERSION_CONFLICT", "error.versionConflict", { currentVersion: rule.version });
+      }
+      const deleted = rule !== null && await repos.taskRecurrences.deleteByTaskId(task.id);
       if (deleted) {
         await appendOutbox(repos, {
           workspaceId: effectiveProject.workspaceId,

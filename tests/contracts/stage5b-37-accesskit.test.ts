@@ -4379,7 +4379,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       member.jar,
       "PUT",
       `/api/v1/tasks/${taskId}/recurrence`,
-      { frequency: "daily", interval: 2, expectedVersion: createRec.data.recurrence.version },
+      { frequency: "daily", interval: 2, expectedVersion: createRec.data.recurrence.version, expectedRecurrenceId: createRec.data.recurrence.id },
     );
     expect(putAllowed.status).toBe(200);
 

@@ -6,10 +6,11 @@ import {
   type BrowserContext,
   type Page,
 } from "@playwright/test";
-import type { ProjectDto } from "@prood/contracts";
+import type { ProjectDto, TaskRecurrenceResponse } from "@prood/contracts";
 import {
   ADMIN_EMAIL,
   ADMIN_PASSWORD,
+  api,
   bootstrapAdmin,
   createProject,
   createTask,
@@ -126,6 +127,34 @@ test("Recurrence editor spawns next task on complete, CSV export neutralizes for
   await page.locator("[data-task-pane]").waitFor();
 
   await page.locator("[data-pane-group=fields] > summary").click();
+  await page.locator("[data-recurrence-frequency]").selectOption("daily");
+  await page.locator("[data-recurrence-interval]").fill("3");
+  const savingRule = page.waitForResponse(r => r.request().method() === "PUT" && r.url().endsWith("/recurrence"));
+  await page.locator("[data-recurrence-save]").click();
+  const saved = await savingRule;
+  expect(saved.ok()).toBe(true);
+  const { recurrence } = await saved.json();
+  await expect(page.locator("[data-recurrence-delete]")).toBeEnabled();
+  await page.locator("[data-recurrence-interval]").fill("4");
+  const remote = await api<TaskRecurrenceResponse>(server.baseURL, new URL(saved.url()).pathname, {
+    jar: adminJar, method: "PUT", json: { frequency: "daily", interval: 5, expectedVersion: recurrence.version, expectedRecurrenceId: recurrence.id },
+  });
+  expect(remote.status).toBe(200);
+  if (!remote.data.recurrence) throw new Error("Missing updated rule");
+  await expect(page.locator("[data-recurrence-error]")).toContainText("another session");
+  await expect(page.locator("[data-recurrence-interval]")).toHaveValue("4");
+  await expect(page.locator("[data-recurrence-delete]")).toBeDisabled();
+  await expect(page.locator("[data-recurrence-save]")).toBeDisabled();
+  await page.locator("[data-recurrence-discard]").click();
+  await expect(page.locator("[data-recurrence-interval]")).toHaveValue("5");
+  const removingRule = page.waitForResponse(r => r.request().method() === "DELETE" && r.url() === saved.url());
+  await page.locator("[data-recurrence-delete]").click();
+  const removed = await removingRule;
+  expect(removed.request().postDataJSON()).toEqual({
+    expectedRecurrenceId: remote.data.recurrence.id, expectedVersion: remote.data.recurrence.version,
+  });
+  expect((await removed.json()).deleted).toBe(true);
+  await expect(page.locator("[data-recurrence-frequency]")).toHaveValue("none");
   await page.locator("[data-recurrence-frequency]").selectOption("daily");
   await page.locator("[data-recurrence-interval]").fill("3");
   await page.locator("[data-recurrence-save]").click();

@@ -56,6 +56,7 @@ const ALLOWED_RULE_KEYS = new Set([
   "maxOccurrences",
   "enabled",
   "expectedVersion",
+  "expectedRecurrenceId",
 ]);
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {

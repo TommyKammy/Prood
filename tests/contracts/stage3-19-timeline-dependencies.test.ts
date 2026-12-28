@@ -614,35 +614,36 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     const memberProjDepsBody = JSON.parse(memberProjDepsRaw) as ProjectDependenciesResponse;
     expect(memberProjDepsBody.dependencies).toHaveLength(2); // A->B and B->C only
 
-    // 9. Delete dependency with idempotency
-    const delRes = await h.app.request(
+    // Delete requires the selected edge and the anchor version. Failed requests do not reserve a key.
+    const remove = (expectedVersion?: number) => h.app.request(
       `http://prood.test/api/v1/tasks/${taskA.id}/dependencies/${depABBody.dependency.id}`,
       {
         method: "DELETE",
         headers: {
-          origin: "http://prood.test",
-          cookie: admin.jar.toHeader(),
-          "Idempotency-Key": "dep-del-1",
+          origin: "http://prood.test", cookie: admin.jar.toHeader(),
+          "content-type": "application/json", "Idempotency-Key": "dep-del-1",
         },
+        body: JSON.stringify({ expectedVersion }),
       },
     );
+    const beforeDelete = await dependencyState(h);
+    expect((await remove()).status).toBe(400);
+    const staleDelete = await remove(taskA.version);
+    expect(staleDelete.status).toBe(409);
+    expect(await staleDelete.json()).toMatchObject({
+      error: { code: "VERSION_CONFLICT", currentVersion: updatedA.version },
+    });
+    expect(await dependencyState(h)).toEqual(beforeDelete);
+    const delRes = await remove(updatedA.version);
     expect(delRes.status).toBe(200);
     const delBody = (await delRes.json()) as DeleteTaskDependencyResponse;
     expect(delBody.deletedDependencyId).toBe(depABBody.dependency.id);
-
-    const delReplay = await h.app.request(
-      `http://prood.test/api/v1/tasks/${taskA.id}/dependencies/${depABBody.dependency.id}`,
-      {
-        method: "DELETE",
-        headers: {
-          origin: "http://prood.test",
-          cookie: admin.jar.toHeader(),
-          "Idempotency-Key": "dep-del-1",
-        },
-      },
-    );
+    const afterDelete = await dependencyState(h);
+    const delReplay = await remove(updatedA.version);
     expect(delReplay.status).toBe(200);
     expect(((await delReplay.json()) as DeleteTaskDependencyResponse).idempotentReplay).toBe(true);
+    expect((await remove(taskA.version)).status).toBe(409);
+    expect(await dependencyState(h)).toEqual(afterDelete);
 
     // 10. Concurrent opposite dependency race: only one of (X -> Y) and (Y -> X) may succeed!
     const taskX = await mkTask(admin.jar, pubProjId, "Race X");
@@ -652,6 +653,20 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
       userId: admin.userId,
       channel: "web",
     };
+    // Recreating the same pair assigns a new edge ID. The old request cannot remove it.
+    const replacement = await h.workUseCases.createTaskDependency(actor, taskA.id, {
+      expectedVersion: updatedA.version, targetTaskId: taskB.id, type: "blocks",
+    });
+    if (!replacement.ok) throw new Error(replacement.code);
+    expect(replacement.data.dependency.id).not.toBe(depABBody.dependency.id);
+    const afterReplacement = await dependencyState(h);
+    const oldDelete = await h.workUseCases.deleteTaskDependency(actor, taskA.id, depABBody.dependency.id, {
+      expectedVersion: updatedA.version,
+    });
+    expect(oldDelete).toMatchObject({ ok: false, status: 404 });
+    expect((await remove(updatedA.version)).status).toBe(200);
+    expect(await dependencyState(h)).toEqual(afterReplacement);
+
     const [r1, r2] = await Promise.all([
       h.workUseCases.createTaskDependency(actor, taskX.id, {
         expectedVersion: taskX.version, targetTaskId: taskY.id,
@@ -674,9 +689,11 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     const winAnchorId = winner.data.dependency.blockerTaskId;
     const [del1, del2] = await Promise.all([
       h.workUseCases.deleteTaskDependency(actor, winAnchorId, winDepId, {
+        expectedVersion: winAnchorId === taskX.id ? taskX.version : taskY.version,
         idempotencyKey: "race-del-dep-1",
       }),
       h.workUseCases.deleteTaskDependency(actor, winAnchorId, winDepId, {
+        expectedVersion: winAnchorId === taskX.id ? taskX.version : taskY.version,
         idempotencyKey: "race-del-dep-1",
       }),
     ]);
@@ -852,7 +869,10 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
       try {
         payload = JSON.parse(text) as Record<string, unknown>;
       } catch {
-        throw new Error(`MCP tool ${name} returned non-JSON: ${text}`);
+        if (!rpc.result?.isError || !text.startsWith("MCP error -32602:")) {
+          throw new Error(`MCP tool ${name} returned non-JSON: ${text}`);
+        }
+        payload = { message: text };
       }
       return {
         isError: Boolean(rpc.result?.isError),
@@ -904,10 +924,17 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     expect(listed.isError).toBe(false);
     expect((listed.payload.blockers as Array<{ id: string }>)[0]!.id).toBe(depId);
 
-    const deleted = await callTool(7, "delete_task_dependency", {
-      taskRef: t1Id,
-      dependencyId: depId,
-    });
+    const target = { taskRef: t1Id, dependencyId: depId };
+    const expectedVersion = (upd.payload.task as { version: number }).version;
+    const beforeDelete = await dependencyState(h);
+    const missing = await callTool(7, "delete_task_dependency", target);
+    expect(missing.isError).toBe(true);
+    expect(missing.payload.message).toContain("expectedVersion");
+    const stale = await callTool(8, "delete_task_dependency", { ...target, expectedVersion: expectedVersion - 1 });
+    expect(stale.isError).toBe(true);
+    expect(JSON.stringify(stale.payload)).toContain("VERSION_CONFLICT");
+    expect(await dependencyState(h)).toEqual(beforeDelete);
+    const deleted = await callTool(9, "delete_task_dependency", { ...target, expectedVersion });
     expect(deleted.isError).toBe(false);
   });
 
@@ -1120,3 +1147,13 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     }
   });
 });
+
+async function dependencyState(h: Harness) {
+  return {
+    edges: await h.db.kysely.selectFrom("task_dependencies").selectAll().orderBy("id").execute(),
+    events: await h.db.kysely.selectFrom("outbox_events").select("event_id")
+      .where("outcome", "=", "succeeded").orderBy("event_id").execute(),
+    keys: await h.db.kysely.selectFrom("idempotency_records").selectAll()
+      .orderBy("operation").orderBy("idempotency_key").execute(),
+  };
+}

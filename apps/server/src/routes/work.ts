@@ -982,11 +982,14 @@ export function registerWorkRoutes(
         return actorResult.response;
       }
       const idempotencyKey = c.req.header("idempotency-key") ?? null;
+      const body = await parseOptionalJsonBody<{ expectedVersion?: number }>(c, ["expectedVersion"]);
+      if (!body) return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       const result = await workUseCases!.deleteTaskDependency(
         actorResult.actor,
         taskRef,
         dependencyId,
         {
+          expectedVersion: body.expectedVersion,
           ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
           ...(idempotencyKey !== null ? { idempotencyKey } : {}),
         },
@@ -1831,7 +1834,7 @@ export function registerWorkRoutes(
       UpsertTaskRecurrenceRequest & Record<string, unknown>
     >(c, [
         "frequency", "interval", "daysOfWeek", "dayOfMonth", "endMode",
-        "endDate", "maxOccurrences", "enabled", "expectedVersion",
+        "endDate", "maxOccurrences", "enabled", "expectedVersion", "expectedRecurrenceId",
       ]);
     if (!body) {
       return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
@@ -1855,10 +1858,19 @@ export function registerWorkRoutes(
       if (!ws.ok) return ws.response;
       const actorResult = await resolveActorOrRespond(c, c.get("session"));
       if (!actorResult.ok) return actorResult.response;
+      const body = await parseOptionalJsonBody<{
+        expectedVersion?: number;
+        expectedRecurrenceId?: string;
+      }>(c, ["expectedVersion", "expectedRecurrenceId"]);
+      if (!body) return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       const result = await workUseCases!.deleteTaskRecurrence(
         actorResult.actor,
         c.req.param("taskId"),
-        { workspaceId: ws.workspaceId },
+        {
+          workspaceId: ws.workspaceId,
+          expectedVersion: body.expectedVersion,
+          expectedRecurrenceId: body.expectedRecurrenceId,
+        },
       );
       return sendWorkResult(c, result);
     },
