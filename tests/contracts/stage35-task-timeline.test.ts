@@ -1,3 +1,4 @@
+import { guardRejectedWrite } from "./rejected-write.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -335,18 +336,28 @@ describe(`Stage 3.5 — Task Timeline v23 contracts (${targetDriver()})`, () => 
     expect(initial.status).toBe(200);
     expect(initial.data).toMatchObject({ target: null, revision: 0 });
     const change = { accessVersion: initial.data.accessVersion, expectedRevision: 0, operationId: "save", target };
+    const verifyEmptyBookmark = await guardRejectedWrite(harness.db, ["task_timeline_bookmarks", "task_comments"]);
+    expect((await request({ ...change, expectedRevision: undefined })).status).toBe(400);
+    await verifyEmptyBookmark();
     expect((await request({ ...change, userId: admin.userId })).status).toBe(400);
+    await verifyEmptyBookmark();
     expect((await request({ ...change, target: { ...target, parentEntryId: entryId } })).status).toBe(400);
+    await verifyEmptyBookmark();
     expect((await request({ ...change, accessVersion: "old" })).status).toBe(403);
+    await verifyEmptyBookmark();
     expect((await request({ ...change, accessVersion: (await request(undefined, viewer.jar)).data.accessVersion },
       viewer.jar)).status).toBe(403);
+    await verifyEmptyBookmark();
     expect((await request(change, member.jar, other)).status).toBe(409);
+    await verifyEmptyBookmark();
     const [first, independent] = await Promise.all([request(change),
       request({ ...change, target: { ...target, entryId: second } }, member.jar, other)]);
     expect(independent.data.target?.entryId).toBe(second);
     expect(first.data).toMatchObject({ revision: 1, target });
     expect((await request(change)).data).toEqual(first.data);
+    const verifySavedBookmark = await guardRejectedWrite(harness.db, ["task_timeline_bookmarks", "task_comments"]);
     expect((await request({ ...change, target: null })).status).toBe(409);
+    await verifySavedBookmark();
     expect((await request(undefined, admin.jar)).data.target).toBeNull();
     expect(JSON.stringify(first.data)).not.toContain("Other author");
     const competing = await Promise.all(["a", "b"].map(operationId =>
@@ -355,14 +366,18 @@ describe(`Stage 3.5 — Task Timeline v23 contracts (${targetDriver()})`, () => 
     const clear = { ...change, operationId: "clear", expectedRevision: 2, target: null };
     expect((await request(clear)).data).toMatchObject({ revision: 3, target: null });
     expect((await request(clear)).data.revision).toBe(3);
+    const verifyClearedBookmark = await guardRejectedWrite(harness.db, ["task_timeline_bookmarks", "task_comments"]);
     expect((await request(change)).status).toBe(409);
+    await verifyClearedBookmark();
     expect((await request({ ...change, expectedRevision: 3, operationId: "restore" })).status).toBe(200);
     const url = `/api/v1/tasks/${taskId}/comments/${entryId}?workspaceId=${workspaceId}`;
     expect((await reqJson(harness.app, url, { jar: admin.jar, method: "PATCH",
       body: { body: "Updated", expectedVersion: 1 } })).status).toBe(200);
     expect((await request()).data.target).toEqual(target);
     expect((await request({ ...change, expectedRevision: 3, operationId: "restore" })).data.revision).toBe(4);
+    const verifyStaleProjection = await guardRejectedWrite(harness.db, ["task_timeline_bookmarks", "task_comments"]);
     expect((await request({ ...change, expectedRevision: 4, operationId: "stale" })).status).toBe(409);
+    await verifyStaleProjection();
     await reqJson(harness.app, url, { jar: admin.jar, method: "DELETE", body: { expectedVersion: 2 } });
     const redacted = await request();
     expect(redacted.data.target).toBeNull();

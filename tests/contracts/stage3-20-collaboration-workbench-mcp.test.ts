@@ -1457,14 +1457,18 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     });
     const empty = await state();
     expect(empty.priority).toBeUndefined();
+    const verifyMissingPriority = await guardRejectedWrite(h.db, ["user_task_priorities", "tasks"]);
     expect((await change("high")).status).toBe(400);
+    await verifyMissingPriority();
     expect(await state()).toEqual(empty);
     const writes = await Promise.all([change("low", null), change("medium", null)]);
     expect(writes.map(r => r.status).sort()).toEqual([200, 409]);
     const saved = await state();
     expect(saved.priority).toBe(writes[0]!.status === 200 ? "low" : "medium");
+    const verifySavedPriority = await guardRejectedWrite(h.db, ["user_task_priorities", "tasks"]);
     const stale = await change("high", null);
     expect(stale.status).toBe(409);
+    await verifySavedPriority();
     expect(stale.data.error.code).toBe("VERSION_CONFLICT");
     expect(await state()).toEqual(saved);
   });

@@ -824,9 +824,15 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
       })).status).toBe(status);
       await verifyDev();
     }
+    const verifyWorkspace = await guardRejectedWrite(db, ["workspace_settings", "workspaces", "issue_key_namespaces"]);
+    expect((await server.webJson(`/api/v1/workspaces/${wksId}/settings`, admin.jar, {
+      method: "PATCH", json: { devProjectsEnabled: false },
+    })).status).toBe(400);
+    await verifyWorkspace();
     expect((await server.webJson(`/api/v1/workspaces/${wksId}/settings`, admin.jar, {
       method: "PATCH", json: { expectedUpdatedAt: outdated, devProjectsEnabled: false },
     })).status).toBe(409);
+    await verifyWorkspace();
     // Rename PRD -> APP AND disable devProjectsEnabled in workspace settings (Stage 1 exit criterion!)
     await server.webJson(`/api/v1/projects/${proj.id}/dev-settings`, admin.jar, {
       method: "PATCH",

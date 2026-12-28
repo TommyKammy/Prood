@@ -863,10 +863,17 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     const initial = await read();
     expect(initial.projects.map(p => p.id)).toEqual([a, b, c, d]);
     expect(initial.sidebarProjectIds).toBeUndefined();
+    const verifyInitialOrder = await guardRejectedWrite(h.db, ["user_sidebar_project_order", "user_favorites", "projects"]);
+    expect((await move(b, a, { expectedOrder: undefined })).status).toBe(400);
+    await verifyInitialOrder();
     expect((await move(a, a)).status).toBe(400);
+    await verifyInitialOrder();
     expect((await move(b, a, { userId: owner.userId })).status).toBe(400);
+    await verifyInitialOrder();
     expect((await move(b, a, { scope: "tasks" })).status).toBe(400);
+    await verifyInitialOrder();
     expect((await move(b, a, { placement: "sideways" })).status).toBe(400);
+    await verifyInitialOrder();
     expect((await move(b, foreign)).status).toBe(404);
     expect((await api(h, viewer.jar, "POST", `/api/v1/workspaces/${other}/me/sidebar-project-order`, {
       projectId: a, targetId: foreign, placement: "after",
@@ -880,6 +887,9 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       ? move(b, a, { expectedOrder })
       : move(c, d, { placement: "after", expectedOrder }))).status).toBe(200);
     expect(await read()).toEqual({ ...initial, sidebarProjectIds: [b, a, d, c] });
+    const verifySavedOrder = await guardRejectedWrite(h.db, ["user_sidebar_project_order", "user_favorites", "projects"]);
+    expect((await move(a, b)).status).toBe(409);
+    await verifySavedOrder();
     expect((await read(owner.jar)).sidebarProjectIds).toBeUndefined();
 
     const task = (await api<TaskResponse>(

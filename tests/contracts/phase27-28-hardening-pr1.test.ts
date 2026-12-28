@@ -1,3 +1,4 @@
+import { guardRejectedWrite } from "./rejected-write.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -337,7 +338,7 @@ describe("Hardening PR-1: Contract regressions", () => {
     }
   });
 
-  it("Phase 27: closes 2-step API key origin bypass, logs safe audit metadata, and enforces optional expectedUpdatedAt 409", async () => {
+  it("Phase 27: closes 2-step API key origin bypass, logs safe audit metadata, and requires expectedUpdatedAt for existing settings", async () => {
     const h = await setupHarness();
     const secret = "sk-hardening-secret-9988";
 
@@ -378,7 +379,11 @@ describe("Hardening PR-1: Contract regressions", () => {
     );
     expect(keyWithoutUrl.status).toBe(400);
 
-    // Stale expectedUpdatedAt -> 409 CONFLICT
+    // Existing settings require the last observed timestamp.
+    const verifyAiSettings = await guardRejectedWrite(h.db, ["workspace_ai_settings"]);
+    expect((await h.reqAs("admin", "PATCH", `/api/v1/workspaces/${h.workspaceId}/ai/settings`,
+      { enabled: false })).status).toBe(400);
+    await verifyAiSettings();
     const stalePatch = await h.reqAs(
       "admin",
       "PATCH",
@@ -386,6 +391,7 @@ describe("Hardening PR-1: Contract regressions", () => {
       { enabled: false, expectedUpdatedAt: "2020-01-01T00:00:00.000Z" },
     );
     expect(stalePatch.status).toBe(409);
+    await verifyAiSettings();
 
     // Matching expectedUpdatedAt clearing baseUrl MUST clear stored apiKey
     const clearUrlRes = await h.reqAs(
