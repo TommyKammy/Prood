@@ -896,6 +896,12 @@ describe("audit export", () => {
     });
   });
 
+  it("rejects an incomplete export when the reader repeats its cursor", async () => {
+    const { harness } = harnessWithExportEvents([makeAuditEvent()], true);
+    const result = await harness.useCases.exportAuditEvents(actorFor(USR_ADMIN), WKS_A, { format: "csv" });
+    expect(result).toMatchObject({ ok: false, status: 502, code: "AUDIT_UNAVAILABLE" });
+  });
+
   it("rejects partial exports and asks for narrower filters", async () => {
     const { harness } = harnessWithExportEvents([makeAuditEvent({ id: "rte_capped" })], true);
     for (const format of ["json", "csv"] as const) {

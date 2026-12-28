@@ -901,7 +901,7 @@ export async function importTasksCsv(
         method: "POST",
         credentials: "same-origin",
         headers: {
-          "Content-Type": "text/csv; charset=utf-8",
+          "Content-Type": "text/csv",
           "X-Prood-Upload": "1",
           Accept: "application/json",
         },

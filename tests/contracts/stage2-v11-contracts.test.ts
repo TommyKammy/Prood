@@ -1290,7 +1290,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     expect(crossPrivateNeighbor.status).toBe(400);
   });
 
-  it("validates workspace_settings.timezone (default UTC, accepts IANA, rejects invalid) and SSE v2 cursor / epoch rotation", async () => {
+  it("validates workspace_settings.timezone (default Asia/Tokyo, accepts IANA, rejects invalid) and SSE v2 cursor / epoch rotation", async () => {
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();
     await db.migrate();

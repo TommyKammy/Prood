@@ -714,12 +714,43 @@ export class AuditViewerController {
 
   private buildExportBar(): HTMLElement {
     const { t } = this.i18n;
+    const hint = el("span", { cls: "prood-count", attrs: { role: "status" }, text: t("audit.exportHint") });
+    const download = async (event: Event) => {
+      if (!this.fetcher) return;
+      event.preventDefault();
+      const link = event.currentTarget as HTMLAnchorElement;
+      if (link.hasAttribute("aria-busy")) return;
+      link.setAttribute("aria-busy", "true");
+      hint.textContent = t("audit.exportHint");
+      try {
+        const response = await this.fetcher(link.href, { credentials: "same-origin", redirect: "error" });
+        if (!response.ok) {
+          hint.textContent = t(response.status === 400 ? "audit.refineExport" :
+            response.status === 403 ? "error.auditForbidden" : "error.auditUnavailable");
+          return;
+        }
+        const file = await response.blob();
+        if (this.destroyed || !this.element.contains(link)) return;
+        const anchor = document.createElement("a");
+        anchor.download = link.download;
+        anchor.href = URL.createObjectURL(file);
+        try {
+          anchor.click();
+        } finally {
+          setTimeout(() => URL.revokeObjectURL(anchor.href), 1000);
+        }
+      } catch {
+        hint.textContent = t("error.auditUnavailable");
+      } finally {
+        link.removeAttribute("aria-busy");
+      }
+    };
     const jsonUrl = this.exportUrl("json");
     const csvUrl = this.exportUrl("csv");
     return el(
       "div",
       { cls: "prood-audit-export" },
-      el("span", { cls: "prood-count", text: t("audit.exportHint") }),
+      hint,
       el("a", {
         cls: "prood-btn-secondary",
         attrs: {
@@ -727,6 +758,7 @@ export class AuditViewerController {
           download: "prood-audit.json",
           "data-audit-export-json": true,
         },
+        on: { click: download },
         text: t("audit.exportJson"),
       }),
       el("a", {
@@ -736,6 +768,7 @@ export class AuditViewerController {
           download: "prood-audit.csv",
           "data-audit-export-csv": true,
         },
+        on: { click: download },
         text: t("audit.exportCsv"),
       }),
     );

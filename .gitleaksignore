@@ -63,3 +63,4 @@ e41d2213dfda86b597eb0344a97343d7814cf189:tests/contracts/stage2-13a-worker-reten
 e8101dae68e29d272933face8e2f585fe411f263:tests/contracts/v62-backup-restore.test.ts:assigned-secret:78
 f1b9fc8aac0c87898ec189601e99ef12f8af53d3:tests/contracts/mcp-sdk-parity.test.ts:assigned-secret:52
 fd179a0b5661b9a2303017f47ff9d4335997e7b8:tests/contracts/stage2-v11-contracts.test.ts:assigned-secret:59
+3043a3c16c7bb691081f236a4133191f5229f88e:scripts/check-standard.sh:assigned-secret:24

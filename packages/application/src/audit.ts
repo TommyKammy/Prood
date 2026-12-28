@@ -911,6 +911,7 @@ export function createAuditUseCases(deps: AuditUseCaseDeps) {
 
     const upstreamQuery = buildAuditUpstreamQuery(filters);
     const collected: AuditEventDto[] = [];
+    const seen = new Set<string>();
     let cursor = filters.cursor;
     let hasMore = false;
     let nextCursor: string | null = null;
@@ -920,7 +921,7 @@ export function createAuditUseCases(deps: AuditUseCaseDeps) {
       if (remaining <= 0) {
         break;
       }
-      const pageCursor = cursor;
+      if (cursor) seen.add(cursor);
 
       let result;
       try {
@@ -958,23 +959,12 @@ export function createAuditUseCases(deps: AuditUseCaseDeps) {
       }
 
       cursor = result.nextCursor ?? undefined;
-      hasMore = result.hasMore && cursor !== undefined && cursor !== null;
+      if (result.hasMore && (!cursor?.trim() || seen.has(cursor))) {
+        return fail(502, "AUDIT_UNAVAILABLE", "error.auditUnavailable");
+      }
+      hasMore = result.hasMore;
       nextCursor = hasMore ? cursor! : null;
-
-      if (collected.length >= filters.limit) {
-        break;
-      }
-      if (!hasMore) {
-        nextCursor = null;
-        break;
-      }
-      if (result.nextCursor === pageCursor) {
-        // Defensive: never repeat the exact same upstream page ten times.
-        hasMore = false;
-        nextCursor = null;
-        cursor = undefined;
-        break;
-      }
+      if (collected.length >= filters.limit || !hasMore) break;
     }
 
     return {

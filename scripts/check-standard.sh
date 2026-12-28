@@ -21,7 +21,7 @@ scan() {
     -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
     "$image" "$@" --redact=100 --no-banner --config scripts/secret-policy.toml --exit-code 42
 }
-for sample in "AKIA"ABCDEFGHIJKLMNOP "client_secret="abcdefghijklmnopqrstuvwxyz0123456789; do
+for sample in "AKIA"ABCDEFGHIJKLMNOP "client_"secret="abcdefghijklmnopqrstuvwxyz0123456789"; do
   code=0
   printf '%s\n' "$sample" | scan stdin || code=$?
   [[ $code == 42 ]] || exit 1

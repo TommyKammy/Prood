@@ -608,7 +608,7 @@ describe("Hardening PR-2: Unit regressions", () => {
     expect(
       fetchedUrls.some(
         (u) =>
-          u.includes("limit=200") &&
+          u.includes("limit=100") &&
           u.includes("cursor=2026-12-23T00%3A00%3A00.000Z%7Cibx_page1"),
       ),
     ).toBe(true);

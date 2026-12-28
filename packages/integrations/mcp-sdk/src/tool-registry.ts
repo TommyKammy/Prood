@@ -500,7 +500,7 @@ const TOOL_GOVERNANCE: Readonly<Record<string, ToolGovernanceEntry>> = {
     "resource": "triage_task",
     "riskLevel": "read",
     "maxOutputBytes": 524288,
-    "maxItems": 200
+    "maxItems": 100
   },
   "decide_triage_task": {
     "action": "decide",
@@ -3347,7 +3347,8 @@ export function createProodMcpToolRegistry(
       state: z
         .enum(["pending", "snoozed", "accepted", "declined", "merged", "all"])
         .optional(),
-      limit: z.number().int().min(1).max(200).optional(),
+      limit: z.number().int().min(1).max(100).optional(),
+      cursor: z.string().min(1).max(128).optional(),
     }),
     scopes: [MCP_READ_SCOPE],
     annotations: {
@@ -3360,6 +3361,7 @@ export function createProodMcpToolRegistry(
         args.projectId,
         {
           ...(args.state !== undefined ? { state: args.state } : {}),
+          ...(args.cursor !== undefined ? { cursor: args.cursor } : {}),
           ...(args.limit !== undefined ? { limit: args.limit } : {}),
         },
       );
