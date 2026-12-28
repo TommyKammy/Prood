@@ -1,3 +1,4 @@
+import { guardRejectedWrite } from "./rejected-write.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -850,12 +851,14 @@ describe(`Stage 4 PR 24 scheduled jobs & schedule trigger engine (${targetDb})`,
     expect(createRes.status).toBe(201);
     const createdJob = ((await createRes.json()) as ScheduledJobResponse).job;
 
+    const verifyCreatedJob = await guardRejectedWrite(db, ["scheduled_jobs", "scheduled_job_runs"]);
     const missingPatch = await app.request(`/api/v1/projects/${fx.projectId}/schedules/${createdJob.id}`, {
       method: "PATCH",
       headers: { "content-type": "application/json", origin: "http://localhost:3000", cookie: httpAdmin.cookie },
       body: JSON.stringify({ enabled: false }),
     });
     expect(missingPatch.status).toBe(400);
+    await verifyCreatedJob();
     const stalePatch = await app.request(
       `/api/v1/projects/${fx.projectId}/schedules/${createdJob.id}`,
       {
@@ -869,6 +872,7 @@ describe(`Stage 4 PR 24 scheduled jobs & schedule trigger engine (${targetDb})`,
       },
     );
     expect(stalePatch.status).toBe(409);
+    await verifyCreatedJob();
 
     const okPatch = await app.request(
       `/api/v1/projects/${fx.projectId}/schedules/${createdJob.id}`,
@@ -898,11 +902,16 @@ describe(`Stage 4 PR 24 scheduled jobs & schedule trigger engine (${targetDb})`,
     );
     const events = () => db.kysely.selectFrom("outbox_events").select("target_id")
       .where("event_type", "=", "schedule.job.deleted").where("target_id", "=", createdJob.id).execute();
+    const verifyUpdatedJob = await guardRejectedWrite(db, ["scheduled_jobs", "scheduled_job_runs"]);
     expect((await remove("")).status).toBe(400);
+    await verifyUpdatedJob();
     expect((await remove("?expectedVersion=1.5")).status).toBe(400);
+    await verifyUpdatedJob();
     expect((await remove("?expectedVersion=2&expectedVersion=1")).status).toBe(400);
+    await verifyUpdatedJob();
     const stale = await remove("?expectedVersion=1");
     expect(stale.status).toBe(409);
+    await verifyUpdatedJob();
     expect(await stale.json()).toMatchObject({ error: { code: "VERSION_CONFLICT" } });
     expect(await events()).toHaveLength(0);
     const version = ((await okPatch.json()) as ScheduledJobResponse).job.version;

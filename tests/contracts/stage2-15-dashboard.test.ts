@@ -1,3 +1,4 @@
+import { guardRejectedWrite } from "./rejected-write.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server as HttpServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -957,13 +958,17 @@ describe(`stage2 15 project dashboard (${targetDb})`, () => {
     );
     expect(saved.status).toBe(200);
     expect(saved.data.layout.isDefault).toBe(false);
+    const verifySavedLayout = await guardRejectedWrite(db, ["dashboard_layouts"]);
     expect((await server.request("DELETE", `/api/v1/projects/${scenario.main}/dashboard/layout`, scenario.admin,
       { json: {} })).status).toBe(400);
+    await verifySavedLayout();
     expect(saved.data.layout.updatedAt).toBe(FIXED_NOW_ISO);
     expect((await server.request("PUT", `/api/v1/projects/${scenario.main}/dashboard/layout`, scenario.admin,
       { json: { widgets: customWidgets } })).status).toBe(400);
+    await verifySavedLayout();
     expect((await server.request("DELETE", `/api/v1/projects/${scenario.main}/dashboard/layout`, scenario.admin,
       { json: { expectedUpdatedAt: null } })).status).toBe(409);
+    await verifySavedLayout();
     expect(saved.data.layout.widgets.find((w) => w.id === "summary_kpi")?.y).toBe(2);
 
     const restored = await server.request<DashboardLayoutResponse>(
@@ -1039,9 +1044,11 @@ describe(`stage2 15 project dashboard (${targetDb})`, () => {
     expect(reset.status).toBe(200);
     expect(reset.data.layout.isDefault).toBe(true);
     for (const expectedUpdatedAt of [null, saved.data.layout.updatedAt]) {
+      const verifyResetLayout = await guardRejectedWrite(db, ["dashboard_layouts"]);
       const stale = await server.request("PUT", `/api/v1/projects/${scenario.main}/dashboard/layout`, scenario.admin,
         { json: { expectedUpdatedAt, widgets: customWidgets } });
       expect(stale.status).toBe(409);
+      await verifyResetLayout();
     }
     expect((await server.request("PUT", `/api/v1/projects/${scenario.main}/dashboard/layout`, scenario.admin,
       { json: { expectedUpdatedAt: reset.data.layout.updatedAt, widgets: customWidgets } })).status).toBe(200);
