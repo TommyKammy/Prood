@@ -935,8 +935,33 @@ test("Timeline & Calendar: lazy load, critical path, SVG deps, drag & IME-safe k
     // SSE updates Tab 2 SVG dependency connectors to 3 as well
     await expect(page2.locator("[data-timeline-dep]")).toHaveCount(3, { timeout: 10_000 });
 
-    // Remove the newly added dependency from TaskPane -> back to 2 SVG edges
-    await page1.locator("[data-task-pane-dep-remove]").first().click();
+    // Hold autosave in flight while removing the dependency. DELETE must use
+    // the version acknowledged by PATCH, even when the user clicks mid-save.
+    const taskPath = `/api/v1/tasks/${taskD.id}`;
+    const matchTask = (url: URL) => url.pathname === taskPath;
+    let releaseSave!: () => void;
+    const holdSave = new Promise<void>(resolve => { releaseSave = resolve; });
+    await page1.route(matchTask, async route => {
+      if (route.request().method() === "PATCH") await holdSave;
+      await route.continue();
+    });
+    const saving = page1.waitForRequest(req => req.method() === "PATCH" && matchTask(new URL(req.url())));
+    const deleting = page1.waitForRequest(req =>
+      req.method() === "DELETE" && new URL(req.url()).pathname.startsWith(taskPath + "/dependencies/"),
+    );
+    try {
+      await page1.locator("[data-task-pane-title]").fill("Side Task D edited");
+      await saving;
+      const remove = page1.locator("[data-task-pane-dep-remove]").first();
+      await remove.click();
+      await expect(remove).toBeDisabled();
+    } finally {
+      releaseSave();
+    }
+    const patched = await (await saving).response();
+    await page1.unroute(matchTask);
+    expect(patched?.ok()).toBe(true);
+    expect((await deleting).postDataJSON().expectedVersion).toBe((await patched!.json()).task.version);
     await expect(page1.locator("[data-task-pane-dep-id]")).toHaveCount(0);
     await expect(page1.locator("[data-timeline-dep]")).toHaveCount(2);
     await expect(page2.locator("[data-timeline-dep]")).toHaveCount(2, { timeout: 10_000 });

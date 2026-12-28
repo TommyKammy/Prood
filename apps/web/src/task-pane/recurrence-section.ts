@@ -17,6 +17,8 @@ const WEEKDAY_NUMBERS: readonly number[] = [0, 1, 2, 3, 4, 5, 6];
 /** Manages completion-triggered single-task recurrence rules inside the Task Pane. */
 export class TaskPaneRecurrenceSection {
   private recurrence: TaskRecurrenceDto | null = null;
+  // undefined means no pending refresh. null means the rule was removed remotely.
+  private pendingRule: TaskRecurrenceDto | null | undefined;
   private loaded = false;
   private seq = 0;
   private saving = false;
@@ -38,6 +40,7 @@ export class TaskPaneRecurrenceSection {
   }
 
   private isDraftModified(): boolean {
+    if (this.pendingRule !== undefined) return true;
     const rule = this.recurrence;
     if (!rule) {
       return this.frequencyDraft !== "none";
@@ -107,6 +110,10 @@ export class TaskPaneRecurrenceSection {
   }
 
   resetDraft(): void {
+    if (this.pendingRule !== undefined) {
+      this.recurrence = this.pendingRule;
+      this.pendingRule = undefined;
+    }
     this.error = "";
     this.notice = "";
     this.syncDraftFromRule(this.recurrence);
@@ -148,15 +155,20 @@ export class TaskPaneRecurrenceSection {
       return;
     }
     const wasModified = this.isDraftModified();
-    this.recurrence = res.data.recurrence ?? null;
-    if (!wasModified) {
-      this.syncDraftFromRule(this.recurrence);
+    const latest = res.data.recurrence ?? null;
+    if (wasModified && (this.pendingRule !== undefined ||
+        latest?.id !== this.recurrence?.id || latest?.version !== this.recurrence?.version)) {
+      this.pendingRule = latest;
+      this.notice = "";
+    } else {
+      this.recurrence = latest;
+      if (!wasModified) this.syncDraftFromRule(latest);
     }
     this.render();
   }
 
   private async handleSave(): Promise<void> {
-    if (this.saving || !this.host.canWrite() || this.host.isDeleted()) return;
+    if (this.saving || this.pendingRule !== undefined || !this.host.canWrite() || this.host.isDeleted()) return;
     if (this.frequencyDraft === "none") {
       if (!this.recurrence) return;
       await this.handleDelete();
@@ -186,7 +198,10 @@ export class TaskPaneRecurrenceSection {
           }
         : {}),
       enabled: this.enabledDraft,
-      ...(this.recurrence ? { expectedVersion: this.recurrence.version } : {}),
+      ...(this.recurrence ? {
+        expectedVersion: this.recurrence.version,
+        expectedRecurrenceId: this.recurrence.id,
+      } : {}),
     };
 
     this.saving = true;
@@ -212,18 +227,21 @@ export class TaskPaneRecurrenceSection {
   }
 
   private async handleDelete(): Promise<void> {
-    if (this.saving || !this.host.canWrite() || this.host.isDeleted()) return;
+    if (this.saving || this.pendingRule !== undefined || !this.host.canWrite() || this.host.isDeleted()) return;
+    const rule = this.recurrence;
+    if (!rule) return;
     const seq = ++this.seq;
     this.saving = true;
     this.error = "";
     this.notice = "";
     this.render();
-    const res = await deleteTaskRecurrence(this.host.opts.taskId);
+    const res = await deleteTaskRecurrence(this.host.opts.taskId, rule.id, rule.version);
     this.saving = false;
     if (this.host.isDestroyed() || seq !== this.seq) return;
     this.host.onMutationSettled?.();
     if (!res.ok) {
       this.error = this.host.t(res.messageKey as MessageKey);
+      if (res.code === "VERSION_CONFLICT") void this.load();
       this.render();
       return;
     }
@@ -242,12 +260,12 @@ export class TaskPaneRecurrenceSection {
     const canWrite = this.host.canWrite() && !this.host.isDeleted();
     const nodes: Array<Node | null> = [];
 
-    if (this.error) {
+    if (this.error || this.pendingRule !== undefined) {
       nodes.push(
         el("p", {
           cls: "prood-error",
           attrs: { role: "alert", "data-recurrence-error": true },
-          text: this.error,
+          text: this.pendingRule !== undefined ? t("taskPane.recurrence.conflict") : this.error,
         }),
       );
     }
@@ -309,7 +327,7 @@ export class TaskPaneRecurrenceSection {
           ),
         ),
       );
-      if (canWrite && this.recurrence) {
+      if (canWrite && (this.recurrence || this.pendingRule !== undefined)) {
         nodes.push(
           el(
             "div",
@@ -317,8 +335,8 @@ export class TaskPaneRecurrenceSection {
             el("button", {
               type: "button",
               cls: "prood-btn-secondary prood-btn-compact",
-              disabled: this.saving,
-              attrs: { "data-recurrence-delete": true },
+              disabled: this.saving || this.pendingRule !== undefined,
+              attrs: { "data-recurrence-delete": true, hidden: !this.recurrence },
               text: t("taskPane.recurrence.remove"),
               on: { click: () => void this.handleDelete() },
             }),
@@ -580,7 +598,7 @@ export class TaskPaneRecurrenceSection {
           ? el("button", {
               type: "button",
               cls: "prood-btn-primary prood-btn-compact",
-              disabled: this.saving,
+              disabled: this.saving || this.pendingRule !== undefined,
               attrs: { "data-recurrence-save": true },
               text: this.saving
                 ? t("taskPane.recurrence.saving")
@@ -605,7 +623,7 @@ export class TaskPaneRecurrenceSection {
           ? el("button", {
               type: "button",
               cls: "prood-btn-secondary prood-btn-compact",
-              disabled: this.saving,
+              disabled: this.saving || this.pendingRule !== undefined,
               attrs: { "data-recurrence-delete": true },
               text: t("taskPane.recurrence.remove"),
               on: { click: () => void this.handleDelete() },

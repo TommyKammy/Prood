@@ -812,6 +812,7 @@ export const viewsEnMessages = {
   "error.emailVerificationRequired":
     "Email verification is required before linking this account.",
   "error.notFound": "The requested item was not found.",
+  "error.versionConflict": "This item has changed. Reload it and review the latest details before trying again.",
   "error.conflict": "A conflict occurred while updating this item.",
   "error.approvalStaleSubject":
     "Cannot answer: the target changed after this request was submitted.",
@@ -2330,6 +2331,7 @@ export const viewsEnMessages = {
   "list.csv.imported": "Imported {count} tasks from CSV.",
   "list.csv.importError": "CSV import failed ({message}).",
   "list.csv.rowError": "Row {row} ({field}): {message}",
+  "taskPane.recurrence.conflict": "The recurrence changed in another session. Discard your draft to review the latest settings.",
   "taskPane.recurrence.title": "Recurrence",
   "taskPane.recurrence.none": "Does not repeat",
   "taskPane.recurrence.frequency": "Frequency",

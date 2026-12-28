@@ -376,7 +376,9 @@ export class TaskPaneController {
     this.sectionHost = host;
     this.priority = new PersonalPriorityField(host);
     this.aiSummarySection = new TaskPaneAiSummarySection(host);
-    this.dependenciesSection = new TaskPaneDependenciesSection(host);
+    this.dependenciesSection = new TaskPaneDependenciesSection(host, () =>
+      this.saveRequest || this.draftDirty ? this.flushEdits() : null,
+    );
     this.devFlowSection = new TaskPaneDevFlowSection(host);
     this.attachmentsSection = new TaskPaneAttachmentsSection(host);
     this.followersSection = new TaskPaneFollowersSection(host);

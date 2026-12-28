@@ -1451,6 +1451,7 @@ export interface UpsertTaskRecurrenceRequest {
   maxOccurrences?: number | null;
   enabled?: boolean;
   expectedVersion?: number;
+  expectedRecurrenceId?: TaskRecurrenceId;
 }
 
 export interface TaskRecurrenceResponse {

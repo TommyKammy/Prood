@@ -498,6 +498,7 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
         endMode: "max_occurrences",
         maxOccurrences: 2,
         expectedVersion: 1,
+        expectedRecurrenceId: put1.data.recurrence!.id,
       },
     );
     expect(put2.status).toBe(200);
@@ -512,6 +513,7 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
         frequency: "daily",
         interval: 4,
         expectedVersion: 1,
+        expectedRecurrenceId: put1.data.recurrence!.id,
       },
     );
     expect(stalePut.status).toBe(409);
@@ -800,14 +802,88 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
     );
     expect(JSON.stringify(mcpGet.result)).toContain("weekly");
 
-    const delRec = await api<DeleteTaskRecurrenceResponse>(
-      h,
-      admin.jar,
-      "DELETE",
-      `/api/v1/tasks/${mcpTask.id}/recurrence`,
-    );
-    expect(delRec.status).toBe(200);
-    expect(delRec.data.deleted).toBe(true);
+    const path = `/api/v1/tasks/${mcpTask.id}/recurrence`;
+    const readRule = async () => {
+      const result = await api<TaskRecurrenceResponse>(h, admin.jar, "GET", path);
+      expect(result.status).toBe(200);
+      if (!result.data.recurrence) throw new Error("Missing recurrence");
+      const { id, version } = result.data.recurrence;
+      return { expectedRecurrenceId: id, expectedVersion: version };
+    };
+    const state = async () => ({
+      rules: await h.db.kysely.selectFrom("task_recurrences").selectAll().orderBy("id").execute(),
+      events: await h.db.kysely.selectFrom("outbox_events").select("event_id")
+        .where("outcome", "=", "succeeded").orderBy("event_id").execute(),
+    });
+    const remove = (body: Record<string, unknown>) =>
+      api<DeleteTaskRecurrenceResponse>(h, admin.jar, "DELETE", path, body);
+    const original = await readRule();
+    expect(JSON.stringify(mcpGet.result)).toContain(original.expectedRecurrenceId);
+    const beforeDelete = await state();
+    for (const body of [{}, { expectedVersion: 1 }, { ...original, expectedVersion: 0 },
+      { ...original, expectedRecurrenceId: "invalid" }, { ...original, extra: true }]) {
+      expect((await remove(body)).status).toBe(400);
+    }
+    const stale = await remove({ ...original, expectedVersion: original.expectedVersion + 1 });
+    expect(stale.status).toBe(409);
+    expect(stale.data).toMatchObject({ error: { code: "VERSION_CONFLICT", currentVersion: original.expectedVersion } });
+    expect(await state()).toEqual(beforeDelete);
+
+    const concurrent = await Promise.all([remove(original), remove(original)]);
+    expect(concurrent.map(r => r.status)).toEqual([200, 200]);
+    expect(concurrent.map(r => r.data.deleted).sort()).toEqual([false, true]);
+    const events = await h.db.kysely.selectFrom("outbox_events").select("event_id")
+      .where("event_type", "=", "task_recurrence.deleted").where("target_id", "=", mcpTask.id).execute();
+    expect(events).toHaveLength(1);
+
+    const recreated = await api<TaskRecurrenceResponse>(h, admin.jar, "PUT", path, { frequency: "daily" });
+    expect(recreated.data.recurrence?.version).toBe(original.expectedVersion);
+    const replacement = await readRule();
+    expect(replacement.expectedRecurrenceId).not.toBe(original.expectedRecurrenceId);
+    const beforeReplay = await state();
+    expect((await remove(original)).status).toBe(409);
+
+    let rpcId = 10;
+    const mcpRule = async (args: Record<string, unknown>, name = "delete_task_recurrence") => {
+      const rpc = await parseMcpJsonOrSse(await mcp.handleRequest(new Request("http://prood.test/mcp", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer admin-token", "content-type": "application/json",
+          accept: "application/json, text/event-stream", "mcp-session-id": sid,
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0", id: rpcId++, method: "tools/call",
+          params: { name, arguments: { taskRef: mcpTask.id, ...args } },
+        }),
+      })));
+      return rpc.result as { isError?: boolean; content: Array<{ text: string }> };
+    };
+    const missing = await mcpRule({ expectedRecurrenceId: replacement.expectedRecurrenceId });
+    expect(missing.isError).toBe(true);
+    expect(missing.content[0]?.text).toContain("expectedVersion");
+    for (const args of [original, { ...replacement, expectedVersion: replacement.expectedVersion + 1 }]) {
+      const conflict = await mcpRule(args);
+      expect(conflict.isError).toBe(true);
+      expect(conflict.content[0]?.text).toContain("VERSION_CONFLICT");
+    }
+    // A delayed update from a previous incarnation must not overwrite the new rule either.
+    const edit = (args: Record<string, unknown>) =>
+      api<ApiErrorResponse>(h, admin.jar, "PUT", path, { frequency: "weekly", ...args });
+    expect((await edit({ expectedVersion: replacement.expectedVersion })).status).toBe(400);
+    expect((await edit({ expectedRecurrenceId: replacement.expectedRecurrenceId })).status).toBe(400);
+    expect((await edit(original)).status).toBe(409);
+    const staleEdit = await mcpRule({ ...original, frequency: "weekly" }, "upsert_task_recurrence");
+    expect(staleEdit.isError).toBe(true);
+    expect(staleEdit.content[0]?.text).toContain("VERSION_CONFLICT");
+    expect(await state()).toEqual(beforeReplay);
+    const edited = await mcpRule({ ...replacement, frequency: "weekly" }, "upsert_task_recurrence");
+    expect(edited.isError).toBeFalsy();
+    const latest = await readRule();
+    expect(latest.expectedVersion).toBe(replacement.expectedVersion + 1);
+    expect(latest.expectedRecurrenceId).toBe(replacement.expectedRecurrenceId);
+    const success = await mcpRule(latest);
+    expect(success.isError).toBeFalsy();
+    expect(JSON.parse(success.content[0]!.text)).toMatchObject({ deleted: true, taskId: mcpTask.id });
   });
 
   it("enforces 3-stage re-authorized CSV export (SEC-08/AC-13) including revocation, cross-user isolation, single-use replay, and formula defense", async () => {
@@ -1471,13 +1547,14 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
         "task_recurrence.triggered",
       );
 
-      // Delete recurrence on nextFromStatus -> emits task_recurrence.deleted
-      await api(
-        h,
-        admin.jar,
-        "DELETE",
-        `/api/v1/tasks/${nextFromStatus.id}/recurrence`,
-      );
+      // Read the transferred rule before deleting it.
+      const nextRulePath = `/api/v1/tasks/${nextFromStatus.id}/recurrence`;
+      const nextRule = (await api<TaskRecurrenceResponse>(h, admin.jar, "GET", nextRulePath)).data.recurrence;
+      if (!nextRule) throw new Error("Expected transferred recurrence");
+      const removedRule = await api<DeleteTaskRecurrenceResponse>(h, admin.jar, "DELETE", nextRulePath, {
+        expectedRecurrenceId: nextRule.id, expectedVersion: nextRule.version,
+      });
+      expect(removedRule.data.deleted).toBe(true);
       await adminSse.waitForFrame(
         (f) =>
           f.event === "change" &&

@@ -665,7 +665,7 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
       actor: AuditActorContext,
       taskRef: string,
       dependencyIdRaw: string,
-      options?: { workspaceId?: WorkspaceId; idempotencyKey?: string | null },
+      options?: { workspaceId?: WorkspaceId; expectedVersion?: number; idempotencyKey?: string | null },
     ): Promise<WorkUseCaseResult<DeleteTaskDependencyResponse>> {
       if (!actor.userId) {
         return fail(401, "UNAUTHORIZED", "error.unauthorized");
@@ -768,12 +768,15 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
               anchorProject.workspaceId,
             );
 
+            const version = options?.expectedVersion;
+            const validVersion = version !== undefined && Number.isSafeInteger(version) && version > 0;
             const fingerprint =
-              idempotencyKey !== null
+              idempotencyKey !== null && validVersion
                 ? canonicalizeIdempotencyPayload({
                     workspaceId: anchorProject.workspaceId,
                     anchorTaskId: anchorTask.id,
                     dependencyId,
+                    expectedVersion: version,
                   })
                 : null;
 
@@ -784,6 +787,9 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
                 idempotencyKey,
               );
               if (existingKey) {
+                if (!validVersion) {
+                  return fail(400, "VALIDATION_ERROR", "error.validation");
+                }
                 if (existingKey.requestFingerprint !== fingerprint) {
                   return fail(409, "CONFLICT", "error.idempotencyConflict");
                 }
@@ -916,6 +922,15 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
             const liveDelAnchorProject = lockedDelAnchor.project;
             const liveDelOtherProject = lockedDelOther.project;
 
+            // The immutable edge ID distinguishes replacements. Check the task the caller read.
+            if (!validVersion) {
+              return fail(400, "VALIDATION_ERROR", "error.validation");
+            }
+            if (lockedDelAnchor.task.version !== version) {
+              return fail(409, "VERSION_CONFLICT", "error.versionConflict", {
+                currentVersion: lockedDelAnchor.task.version,
+              });
+            }
             const deleted = await repos.taskDependencies.delete(dependencyId);
             if (!deleted) {
               if (idempotencyKey !== null && actor.userId !== null) {

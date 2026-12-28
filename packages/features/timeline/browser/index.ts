@@ -99,7 +99,7 @@ export interface ScheduleViewOptions extends TimelineActions {
   onCreateDependency?: (id: TaskPublicId, body: CreateTaskDependencyRequest) => Promise<
     { ok: true; data: TaskDependencyResponse } | { ok: false; messageKey: string }
   >;
-  onDeleteDependency?: (id: TaskPublicId, dependencyId: TaskDependencyDto["id"]) => Promise<
+  onDeleteDependency?: (id: TaskPublicId, dependencyId: TaskDependencyDto["id"], expectedVersion: number) => Promise<
     { ok: true } | { ok: false; messageKey: string }
   >;
   onConflictReload?: () => void | Promise<void>;
@@ -504,7 +504,10 @@ export function createScheduleView(
     pendingLinks.add(key);
     setNotice("");
     try {
-      const result = await opts.onDeleteDependency(dep.blockerTaskId, dep.id);
+      const anchor = opts.tasks.find(task => task.id === dep.blockerTaskId)
+        ?? opts.tasks.find(task => task.id === dep.blockedTaskId);
+      if (!anchor) return;
+      const result = await opts.onDeleteDependency(anchor.id, dep.id, anchor.version);
       if (destroyed || projectGeneration !== generation) return;
       if (result.ok) {
         dependencies = dependencies.filter((edge) => edge.id !== dep.id);

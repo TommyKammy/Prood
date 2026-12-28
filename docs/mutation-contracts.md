@@ -12,6 +12,9 @@
 | 完了 | タスクPATCH・complete_task | タスク版必須 |
 | 移動 | タスク移動・move_task | 移動元のタスク版必須 |
 | プロジェクト編集 | プロジェクトPATCH・update_project | プロジェクト版必須 |
+| 依存関係の削除 | DELETE tasks/:taskRef/dependencies/:dependencyId・delete_task_dependency | 依存関係IDと taskRef に指定したタスクの expectedVersion を照合 |
+| 繰り返し設定の作成・更新 | PUT tasks/:taskId/recurrence・upsert_task_recurrence | 既存設定は expectedRecurrenceId と expectedVersion を照合。新規作成時は両方省略 |
+| 繰り返し設定の削除 | DELETE tasks/:taskId/recurrence・delete_task_recurrence | 設定の expectedRecurrenceId と expectedVersion を照合 |
 | タスク削除 | DELETE tasks/:taskRef | 表示した親または単体タスクの版をクエリに指定 |
 | コメント削除 | DELETE tasks/:taskRef/comments/:commentId・delete_task_comment | 表示したコメントの版をJSON本文またはツール引数に指定 |
 | 通常承認の取消 | POST tasks/:taskRef/approvals/:approvalId/cancel | 保留中の承認の版をJSON本文に指定 |
@@ -22,7 +25,9 @@
 
 ## 既存設定の更新と削除
 
-delete_project_view、reorder_project_section、delete_project_section、delete_note は対象の版、create_task_dependency は依存元タスクの版を渡す。HTTP の対応操作も同じ。upsert_task_recurrence と upsert_user_capacity は新規作成時のみ版の省略を許す。既存設定は取得した版を渡す。
+[依存関係・繰り返し設定の削除](issue143-acceptance.md#第2段階)は、HTTPのDELETE本文またはMCP引数に取得済みの版を渡す。繰り返し設定は削除・再作成で版が同じになるため、取得した設定IDも渡す。
+
+delete_project_view、reorder_project_section、delete_project_section、delete_note は対象の版、create_task_dependency は依存元タスクの版を渡す。HTTP の対応操作も同じ。upsert_task_recurrence と upsert_user_capacity は新規作成時のみ版の省略を許す。既存設定は取得した版を渡す。繰り返し設定の更新では取得した設定IDも必須。
 
 [更新入口一覧](mutation-inventory.md) はルートやツールの変更時に `node scripts/mutation-inventory.mjs` で再生成する。
 

@@ -39,6 +39,7 @@ import {
   type SectionId,
   type StatusId,
   type TaskPublicId,
+  type TaskRecurrenceId,
   type TaskTemplateId,
   type UserId,
   type WorkspaceId,
@@ -1418,7 +1419,7 @@ export function createProodMcpToolRegistry(
   defineTool({
     name: "upsert_task_recurrence",
     description:
-      "Create or update a single-task completion-triggered recurrence rule using expectedVersion for updates. Omit only for creation.",
+      "Create or update a single-task completion-triggered recurrence rule using get_task_recurrence first. Pass recurrence.id as expectedRecurrenceId and recurrence.version as expectedVersion for updates. Omit both for creation.",
     parameters: z
       .object({
         taskRef: z.string().min(1).max(64),
@@ -1438,6 +1439,8 @@ export function createProodMcpToolRegistry(
           .optional(),
         enabled: z.boolean().optional(),
         expectedVersion: z.number().int().min(1).optional(),
+        expectedRecurrenceId: z.string().refine((id): id is TaskRecurrenceId =>
+          isValidEntityId("rcr", id)).optional(),
       })
       .strict(),
     scopes: [MCP_WRITE_SCOPE],
@@ -1472,6 +1475,9 @@ export function createProodMcpToolRegistry(
             ? { maxOccurrences: args.maxOccurrences }
             : {}),
           ...(args.enabled !== undefined ? { enabled: args.enabled } : {}),
+          ...(args.expectedRecurrenceId !== undefined
+            ? { expectedRecurrenceId: args.expectedRecurrenceId }
+            : {}),
           ...(args.expectedVersion !== undefined
             ? { expectedVersion: args.expectedVersion }
             : {}),
@@ -1489,10 +1495,12 @@ export function createProodMcpToolRegistry(
   defineTool({
     name: "delete_task_recurrence",
     description:
-      "Remove the single-task recurrence rule configured on a task.",
+      "Remove the single-task recurrence rule configured on a task. Read get_task_recurrence first. Pass recurrence.id as expectedRecurrenceId and recurrence.version as expectedVersion. On conflict, reload and confirm again.",
     parameters: z
       .object({
         taskRef: z.string().min(1).max(64),
+        expectedVersion: z.number().int().positive(),
+        expectedRecurrenceId: z.string().min(1),
         workspaceId: z.string().optional(),
       })
       .strict(),
@@ -1514,6 +1522,8 @@ export function createProodMcpToolRegistry(
         actor,
         args.taskRef,
         {
+          expectedVersion: args.expectedVersion,
+          expectedRecurrenceId: args.expectedRecurrenceId,
           ...(args.workspaceId !== undefined
             ? { workspaceId: args.workspaceId as WorkspaceId }
             : {}),
@@ -2070,11 +2080,12 @@ export function createProodMcpToolRegistry(
 
   defineTool({
     name: "delete_task_dependency",
-    description: "Remove a dependency attached to a task.",
+    description: "Remove a dependency attached to a task. Read get_task and list_task_dependencies first. Pass the taskRef task version as expectedVersion and the selected edge ID as dependencyId. On conflict, reload and confirm again.",
     parameters: z.object({
       taskRef: z.string().min(1),
       dependencyId: z.string().min(1),
       idempotencyKey: z.string().min(1).max(128).optional(),
+      expectedVersion: z.number().int().positive(),
       workspaceId: z.string().optional(),
     }),
     scopes: [MCP_WRITE_SCOPE],
@@ -2090,6 +2101,7 @@ export function createProodMcpToolRegistry(
         args.taskRef,
         args.dependencyId,
         {
+          expectedVersion: args.expectedVersion,
           ...(args.workspaceId !== undefined
             ? { workspaceId: args.workspaceId as WorkspaceId }
             : {}),
