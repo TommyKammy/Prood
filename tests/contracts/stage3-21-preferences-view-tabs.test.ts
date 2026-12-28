@@ -641,6 +641,10 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       locale: "ja",
     });
     expect(patched.data.preferences.updatedAt).toBeTruthy();
+    expect((await api(h, admin.jar, "PATCH", "/api/v1/me/preferences", { theme: "light" })).status).toBe(400);
+    expect((await api(h, admin.jar, "PATCH", "/api/v1/me/preferences", {
+      theme: "light", expectedUpdatedAt: null,
+    })).status).toBe(409);
 
     const meHydrated = await api<MeResponse>(h, admin.jar, "GET", "/api/v1/me");
     expect(meHydrated.status).toBe(200);

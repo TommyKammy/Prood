@@ -1,4 +1,4 @@
-import { nextTimestamp } from "./display-version.js";
+import { isTimestamp, nextTimestamp } from "./display-version.js";
 import {
   CONTRACT_VERSION,
   type AiAutomationRuleDraftRequest,
@@ -1353,8 +1353,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         if (rawInput.expectedUpdatedAt === null) {
           expectedUpdatedAtInput = null;
         } else if (
-          typeof rawInput.expectedUpdatedAt === "string" &&
-          rawInput.expectedUpdatedAt.trim().length > 0
+          isTimestamp(rawInput.expectedUpdatedAt)
         ) {
           expectedUpdatedAtInput = rawInput.expectedUpdatedAt;
         } else {

@@ -1,4 +1,4 @@
-import { nextTimestamp } from "./display-version.js";
+import { isTimestamp, nextTimestamp } from "./display-version.js";
 import { isCustomFieldOptionColor, MAX_CUSTOM_FIELD_OPTION_LABEL_LENGTH } from "@prood/domain";
 import {
   CONTRACT_VERSION,
@@ -497,7 +497,7 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
         const now = deps.clock.now();
         const previousSettings = await repos.workspaceSettings.findByWorkspaceId(workspaceId);
         const version = previousSettings?.updatedAt ?? workspace.updatedAt;
-        if (typeof input.expectedUpdatedAt !== "string" || !input.expectedUpdatedAt) {
+        if (!isTimestamp(input.expectedUpdatedAt)) {
           return fail(400, "VALIDATION_ERROR", "error.validation");
         }
         if (input.expectedUpdatedAt !== version) {
@@ -1042,7 +1042,7 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
           return fail(409, "CONFLICT", "error.devProjectNotEnabled");
         }
 
-        if (typeof input.expectedUpdatedAt !== "string" || !input.expectedUpdatedAt) {
+        if (!isTimestamp(input.expectedUpdatedAt)) {
           return fail(400, "VALIDATION_ERROR", "error.validation");
         }
         if (input.expectedUpdatedAt !== currentNamespace.updatedAt) {

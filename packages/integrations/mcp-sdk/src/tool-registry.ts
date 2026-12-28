@@ -1088,7 +1088,7 @@ export function createProodMcpToolRegistry(
   defineTool({
     name: "reorder_project_views",
     description:
-      "Reorder all saved view tabs in a project by supplying the complete ordered tab ID list.",
+      "Read list_project_views first. Send the complete current tab ID sequence in expectedOrder and the desired sequence in tabIds.",
     parameters: z.object({
       projectId: z.string().min(1),
       tabIds: z.array(z.string().min(1)).max(20),
@@ -1617,7 +1617,7 @@ export function createProodMcpToolRegistry(
   defineTool({
     name: "reorder_project_section",
     description:
-      "Reorder a project section relative to neighboring sections in the same project.",
+      "Read list_project_sections first. Supply the moving section version as expectedVersion and each specified neighbor version as expectedBeforeVersion or expectedAfterVersion.",
     parameters: z
       .object({
         projectId: z.string().min(1),
@@ -3058,7 +3058,7 @@ export function createProodMcpToolRegistry(
   defineTool({
     name: "set_task_custom_fields",
     description:
-      "Set or clear typed custom field values on a task (`values` keyed by `cfd_*` field ID; pass `null` to clear a value).",
+      "Read get_task first and pass task.version in expectedTaskVersion. Key values by cfd_* field ID and use null to clear a value.",
     parameters: z.object({
       taskRef: z.string().min(1),
       values: z.record(z.string(), z.unknown()),
@@ -3079,9 +3079,7 @@ export function createProodMcpToolRegistry(
           : {}),
         input: {
           values: args.values,
-          ...(args.expectedTaskVersion !== undefined
-            ? { expectedTaskVersion: args.expectedTaskVersion }
-            : {}),
+          expectedTaskVersion: args.expectedTaskVersion,
         },
       });
       return unwrapWorkResult(result);

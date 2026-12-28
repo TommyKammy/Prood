@@ -256,7 +256,7 @@ export interface AddWorkspaceMemberRequest {
 }
 
 export interface UpdateWorkspaceMemberRoleRequest {
-  expectedMembershipVersion?: string;
+  expectedMembershipVersion: string;
   role: WorkspaceRole;
 }
 
@@ -368,7 +368,7 @@ export interface UpsertProjectMemberRequest {
 }
 
 export interface UpdateProjectMemberRoleRequest {
-  expectedMembershipVersion?: string;
+  expectedMembershipVersion: string;
   role: ProjectRole;
 }
 

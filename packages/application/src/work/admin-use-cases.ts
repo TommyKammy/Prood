@@ -1,4 +1,4 @@
-import { nextTimestamp, membershipVersion } from "./display-version.js";
+import { isTimestamp, isMembershipVersion, nextTimestamp, membershipVersion } from "./display-version.js";
 import { isCustomFieldOptionColor, MAX_CUSTOM_FIELDS_PER_PROJECT, MAX_CUSTOM_FIELD_OPTIONS, MAX_CUSTOM_FIELD_OPTION_LABEL_LENGTH } from "@prood/domain";
 import {
   CONTRACT_VERSION,
@@ -1175,7 +1175,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
 
         await repos.instanceSettings.lockForUpdate?.();
         const current = await repos.instanceSettings.get();
-        if (typeof input.expectedUpdatedAt !== "string" || !input.expectedUpdatedAt) {
+        if (!isTimestamp(input.expectedUpdatedAt)) {
           return fail(400, "VALIDATION_ERROR", "error.validation");
         }
         if (input.expectedUpdatedAt !== current.updatedAt) {
@@ -1687,7 +1687,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         if (!targetMembership) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        if (typeof input.expectedMembershipVersion !== "string" || !input.expectedMembershipVersion) {
+        if (!isMembershipVersion(input.expectedMembershipVersion)) {
           return fail(400, "VALIDATION_ERROR", "error.validation");
         }
         if (input.expectedMembershipVersion !== membershipVersion(targetMembership)) {
@@ -1834,7 +1834,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         if (!targetMembership) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        if (typeof expectedMembershipVersion !== "string" || !expectedMembershipVersion) {
+        if (!isMembershipVersion(expectedMembershipVersion)) {
           return fail(400, "VALIDATION_ERROR", "error.validation");
         }
         if (expectedMembershipVersion !== membershipVersion(targetMembership)) {
@@ -3157,21 +3157,9 @@ export function createAdminUseCases(runtime: WorkRuntime) {
               projectVisibility: project.visibility,
             }),
           },
-          revokeAudit: false,
         });
       });
-      if (result.ok && notifyWorkspaceId) {
-        deps.realtimeHub?.notify(notifyWorkspaceId);
-        if (result.data.revokeAudit && deps.auditLog?.revokeViewerSessions) {
-          await deps.auditLog
-            .revokeViewerSessions({
-              workspaceId: notifyWorkspaceId,
-              projectId,
-              actorUserId: targetUserId,
-            })
-            .catch(() => undefined);
-        }
-      }
+      if (result.ok && notifyWorkspaceId) deps.realtimeHub?.notify(notifyWorkspaceId);
       return result.ok ? ok(result.data.response) : result;
     },
 
@@ -3213,7 +3201,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         if (!existing) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        if (typeof input.expectedMembershipVersion !== "string" || !input.expectedMembershipVersion) {
+        if (!isMembershipVersion(input.expectedMembershipVersion)) {
           return fail(400, "VALIDATION_ERROR", "error.validation");
         }
         if (input.expectedMembershipVersion !== membershipVersion(existing)) {
@@ -3328,7 +3316,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         if (!existing) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        if (typeof expectedMembershipVersion !== "string" || !expectedMembershipVersion) {
+        if (!isMembershipVersion(expectedMembershipVersion)) {
           return fail(400, "VALIDATION_ERROR", "error.validation");
         }
         if (expectedMembershipVersion !== membershipVersion(existing)) {

@@ -166,7 +166,7 @@ export const updateWorkspaceMemberRole = (
 export const removeWorkspaceMember = (
   workspaceId: WorkspaceId,
   userId: UserId,
-  expectedMembershipVersion?: string,
+  expectedMembershipVersion: string | undefined,
 ) => request<RemoveWorkspaceMemberResponse>(wsMemberPath(workspaceId, userId) + "?expectedMembershipVersion=" + encodeURIComponent(expectedMembershipVersion ?? ""), "DELETE");
 
 export const disableWorkspaceMember = (
@@ -249,7 +249,7 @@ export const updateProjectMemberRole = (
 export const removeProjectMember = (
   projectId: ProjectId,
   userId: UserId,
-  expectedMembershipVersion?: string,
+  expectedMembershipVersion: string | undefined,
 ) =>
   request<RemoveProjectMemberResponse>(
     `${projectPath(projectId)}/members/${encodeURIComponent(userId)}?expectedMembershipVersion=${encodeURIComponent(expectedMembershipVersion ?? "")}`,

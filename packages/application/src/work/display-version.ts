@@ -15,3 +15,13 @@ export function checkOrder(expected: unknown, actual: readonly string[]) {
   return expected.length === actual.length && actual.every((id, i) => expected[i] === id)
     ? "match" : "conflict";
 }
+
+export function isTimestamp(value: unknown): value is string {
+  return typeof value === "string" && Number.isFinite(Date.parse(value));
+}
+
+export function isMembershipVersion(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const [id, timestamp, ...extra] = value.split("@");
+  return !!id && isTimestamp(timestamp) && extra.length === 0;
+}

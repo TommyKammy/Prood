@@ -78,7 +78,7 @@ test("manage workflow choices from task detail and list without changing the cur
     await open();
     // Keep the manager open while a second admin edits the same definition.
     const path = "/api/v1/projects/" + project.id + "/statuses/" + draft.id;
-    const other = await api(server.baseURL, path, { method: "PATCH", jar, json: { name: "Revised" } });
+    const other = await api(server.baseURL, path, { method: "PATCH", jar, json: { name: "Revised", expectedFieldId: current[2]!.fieldId, expectedFieldVersion: current[2]!.fieldVersion } });
     expect(other.status).toBe(200);
     await editor.locator(`[data-status-delete="${draft.id}"]`).click();
     await editor.locator("[data-status-replacement]").selectOption(pending.id);
@@ -128,12 +128,15 @@ test("status edits reject stale deletes, invalid colors and invalid moves", asyn
     expect((await api(server.baseURL, root, { jar, method: "POST",
       json: { expectedFieldId: null, name: "Stale", category: "todo" } })).status).toBe(409);
     expect(await stages()).toEqual(before);
-    expect((await patch({ color: "invalid" })).status).toBe(400);
-    expect((await patch({ moveToIndex: before.length })).status).toBe(400);
-    expect((await patch({ moveToIndex: 1, position: 2 })).status).toBe(400);
-    expect((await patch({ color: "purple", expectedFieldVersion })).status).toBe(200);
-    expect((await patch({ name: "Lost update", expectedFieldVersion })).status).toBe(409);
-    expect((await api(server.baseURL, path, { jar, method: "DELETE", json: { expectedFieldVersion } })).status).toBe(409);
+    const displayed = { expectedFieldId: before[0]!.fieldId, expectedFieldVersion };
+    expect((await patch({ color: "purple", expectedFieldVersion })).status).toBe(400);
+    expect((await patch({ color: "purple", expectedFieldId: displayed.expectedFieldId })).status).toBe(400);
+    expect((await patch({ ...displayed, color: "invalid" })).status).toBe(400);
+    expect((await patch({ ...displayed, moveToIndex: before.length })).status).toBe(400);
+    expect((await patch({ ...displayed, moveToIndex: 1, position: 2 })).status).toBe(400);
+    expect((await patch({ ...displayed, color: "purple" })).status).toBe(200);
+    expect((await patch({ ...displayed, name: "Lost update" })).status).toBe(409);
+    expect((await api(server.baseURL, path, { jar, method: "DELETE", json: displayed })).status).toBe(409);
     expect((await stages())[0]).toMatchObject({ id: before[0]!.id, color: "purple", name: before[0]!.name });
   } finally { await server.close(); }
 });
@@ -285,7 +288,10 @@ test("a delayed successful edit does not overwrite a newer status already delive
     await page.locator("[data-status-name]").fill("First edit");
     await page.locator("[data-status-submit]").click();
     await expect.poll(() => committed).toBe(true);
-    const next = await api(server.baseURL, path, { jar, method: "PATCH", json: { name: "Latest edit" } });
+    const latest = (await server.db.uow.run(r => r.statuses.listByProject(project.id))).find(s => s.id === status.id)!;
+    const next = await api(server.baseURL, path, { jar, method: "PATCH", json: {
+      name: "Latest edit", expectedFieldId: latest.fieldId, expectedFieldVersion: latest.fieldVersion,
+    } });
     expect(next.status).toBe(200);
     await expect(cell).toHaveText("Latest edit");
     release();

@@ -1020,17 +1020,28 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         { method: "POST", json: { userId: allowedUserId, role: "member" } },
       );
       expect(addedMember.status).toBe(201);
+      const memberPath = `/api/v1/workspaces/${workspaceId}/members/${allowedUserId}`;
+      for (const json of [{ role: "admin" }, { role: "admin", expectedMembershipVersion: "invalid" }]) {
+        expect((await server.webJson(memberPath, adminJar, { method: "PATCH", json })).status).toBe(400);
+      }
       const promoted = await server.webJson<WorkspaceMemberResponse>(
         `/api/v1/workspaces/${workspaceId}/members/${allowedUserId}`,
         adminJar,
-        { method: "PATCH", json: { expectedMembershipVersion: await displayedMembership(server, `/api/v1/workspaces/${workspaceId}/members`, adminJar, allowedUserId), role: "admin" } },
+        { method: "PATCH", json: { expectedMembershipVersion: addedMember.data.member.membershipVersion, role: "admin" } },
       );
       expect(promoted.status).toBe(200);
       expect(promoted.data.member.role).toBe("admin");
+      const old = addedMember.data.member.membershipVersion!;
+      expect((await server.webJson(memberPath, adminJar, {
+        method: "PATCH", json: { role: "viewer", expectedMembershipVersion: old },
+      })).status).toBe(409);
+      expect((await server.webJson(memberPath + "?expectedMembershipVersion=" + encodeURIComponent(old),
+        adminJar, { method: "DELETE" })).status).toBe(409);
+
       const demoted = await server.webJson<WorkspaceMemberResponse>(
         `/api/v1/workspaces/${workspaceId}/members/${allowedUserId}`,
         adminJar,
-        { method: "PATCH", json: { expectedMembershipVersion: await displayedMembership(server, `/api/v1/workspaces/${workspaceId}/members`, adminJar, allowedUserId), role: "member" } },
+        { method: "PATCH", json: { expectedMembershipVersion: promoted.data.member.membershipVersion, role: "member" } },
       );
       expect(demoted.status).toBe(200);
       expect(demoted.data.member.role).toBe("member");

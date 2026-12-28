@@ -1,4 +1,4 @@
-import { nextTimestamp } from "./display-version.js";
+import { isTimestamp, nextTimestamp } from "./display-version.js";
 import { checkOrder } from "./display-version.js";
 import {
   CONTRACT_VERSION,
@@ -682,10 +682,11 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
         }
         const existing = await repos.userUiPreferences.findByUserId(userId);
         const current = toUserUiPreferencesDto(existing);
-        if (input.expectedUpdatedAt !== null && (typeof input.expectedUpdatedAt !== "string" || !input.expectedUpdatedAt)) {
+        const expected = existing ? input.expectedUpdatedAt : input.expectedUpdatedAt ?? null;
+        if (expected !== null && !isTimestamp(expected)) {
           return fail(400, "VALIDATION_ERROR", "error.validation");
         }
-        if (input.expectedUpdatedAt !== current.updatedAt) {
+        if (expected !== current.updatedAt) {
           return fail(409, "VERSION_CONFLICT", "error.versionConflict");
         }
         const theme: UiTheme = themeInput ?? current.theme;

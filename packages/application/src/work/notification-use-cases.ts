@@ -1,4 +1,4 @@
-import { nextTimestamp } from "./display-version.js";
+import { isTimestamp, nextTimestamp } from "./display-version.js";
 import {
   CONTRACT_VERSION,
   type EmailNotificationDeliveryDto,
@@ -668,10 +668,11 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
               userId,
             )
           : await repos.notifications.findPreferences(workspaceId, userId);
-        if (input.expectedUpdatedAt !== null && (typeof input.expectedUpdatedAt !== "string" || !input.expectedUpdatedAt)) {
+        const expected = existing ? input.expectedUpdatedAt : input.expectedUpdatedAt ?? null;
+        if (expected !== null && !isTimestamp(expected)) {
           return fail(400, "VALIDATION_ERROR", "error.validation");
         }
-        if (input.expectedUpdatedAt !== (existing?.updatedAt ?? null)) {
+        if (expected !== (existing?.updatedAt ?? null)) {
           return fail(409, "VERSION_CONFLICT", "error.versionConflict");
         }
         const nowIso = deps.clock.now().toISOString();

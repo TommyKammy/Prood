@@ -1,4 +1,4 @@
-import { nextTimestamp } from "./display-version.js";
+import { isTimestamp, nextTimestamp } from "./display-version.js";
 import {
   CONTRACT_VERSION,
   type UpdateUserOutOfOfficeRequest,
@@ -408,7 +408,7 @@ export function createProfileUseCases(runtime: WorkRuntime) {
             return fail(403, "FORBIDDEN", "error.forbidden");
           }
         }
-        if (typeof input.expectedUpdatedAt !== "string" || !input.expectedUpdatedAt) {
+        if (!isTimestamp(input.expectedUpdatedAt)) {
           return fail(400, "VALIDATION_ERROR", "error.validation");
         }
         if (input.expectedUpdatedAt !== user.updatedAt) {
@@ -578,7 +578,7 @@ export function createProfileUseCases(runtime: WorkRuntime) {
             }
           }
 
-          if (typeof input.expectedUpdatedAt !== "string" || !input.expectedUpdatedAt) {
+          if (!isTimestamp(input.expectedUpdatedAt)) {
             return fail(400, "VALIDATION_ERROR", "error.validation");
           }
           if (input.expectedUpdatedAt !== user.updatedAt) {
