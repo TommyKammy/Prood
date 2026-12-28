@@ -1,3 +1,4 @@
+import { guardRejectedWrite } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -361,8 +362,10 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
       ).status,
     ).toBe(404);
 
+    const verifyEdit = await guardRejectedWrite(h.db, ["task_templates"]);
     expect((await api(h, member.jar, "PATCH", `/api/v1/task-templates/${tpl.id}`,
       { name: "Missing version" })).status).toBe(400);
+    await verifyEdit();
     // Optimistic version conflict & update
     const badPatch = await api<ApiErrorResponse>(
       h,
@@ -372,6 +375,7 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
       { name: "Stale", expectedVersion: 99 },
     );
     expect(badPatch.status).toBe(409);
+    await verifyEdit();
 
     const updatedTpl = await api<TaskTemplateResponse>(
       h,
@@ -513,6 +517,9 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
     expect(listRes.data.templates.some((x) => x.id === tpl.id)).toBe(true);
 
     // Delete template rejects stale expectedVersion via JSON body and deletes cleanly on matching version
+    const verifyDelete = await guardRejectedWrite(h.db, ["task_templates"]);
+    expect((await api(h, admin.jar, "DELETE", `/api/v1/task-templates/${tpl.id}`, {})).status).toBe(400);
+    await verifyDelete();
     const staleDelRes = await api<ApiErrorResponse>(
       h,
       admin.jar,
@@ -521,6 +528,7 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
       { expectedVersion: 99 },
     );
     expect(staleDelRes.status).toBe(409);
+    await verifyDelete();
 
     const delRes = await api<DeleteTaskTemplateResponse>(
       h,
@@ -713,9 +721,13 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
     expect(listRes.data.templates.some((x) => x.id === pt.id)).toBe(true);
 
     const templatePath = `/api/v1/project-templates/${pt.id}`;
+    const verifyProject = await guardRejectedWrite(h.db, ["project_templates", "project_template_versions"]);
     expect((await api(h, admin.jar, "DELETE", templatePath, {})).status).toBe(400);
+    await verifyProject();
     expect((await api(h, admin.jar, "PATCH", templatePath, { name: "Missing" })).status).toBe(400);
+    await verifyProject();
     expect((await api(h, admin.jar, "PATCH", templatePath, { name: "Stale", expectedVersion: 99 })).status).toBe(409);
+    await verifyProject();
     // Delete project template rejects stale version in JSON body and succeeds on matching version
     const staleDelPt = await api<ApiErrorResponse>(
       h,
@@ -725,6 +737,7 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
       { expectedVersion: 99 },
     );
     expect(staleDelPt.status).toBe(409);
+    await verifyProject();
 
     const delPt = await api<DeleteProjectTemplateResponse>(
       h,

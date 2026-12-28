@@ -1,3 +1,4 @@
+import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -60,6 +61,11 @@ class CookieJar {
       .join("; ");
   }
 }
+
+const messageTargets = [
+  ...taskTargets, "project_messages", "project_message_replies", "project_message_reactions",
+  "project_message_reply_reactions", "attachments",
+] as const;
 
 interface Harness {
   db: KyselyBackedDatabaseClient;
@@ -281,10 +287,12 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
 
     const messages = `/api/v1/projects/${prjId}/messages`;
     for (const [expectedVersion, status] of [[undefined, 400], [msg2.version + 1, 409]] as const) {
+      const verifyPin = await guardRejectedWrite(h.db, messageTargets);
       const rejected = await req(h.app, messages + "/" + msg2.id + "/pin", {
         method: "POST", jar: admin.jar, json: { expectedVersion, pinned: true },
       });
       expect(rejected.status).toBe(status);
+      await verifyPin();
     }
     const pinRes = await req(h.app, `/api/v1/projects/${prjId}/messages/${msg2.id}/pin`, {
       method: "POST",
@@ -321,10 +329,12 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
 
     // Edit syncs inbox body_preview
     for (const [expectedVersion, status] of [[undefined, 400], [msg1.version + 1, 409]] as const) {
+      const verifyEdit = await guardRejectedWrite(h.db, messageTargets);
       const rejected = await req(h.app, messages + "/" + msg1.id, {
         method: "PATCH", jar: admin.jar, json: { expectedVersion, body: "Rejected" },
       });
       expect(rejected.status).toBe(status);
+      await verifyEdit();
     }
     const editRes = await req(h.app, `/api/v1/projects/${prjId}/messages/${msg1.id}`, {
       method: "PATCH",
@@ -385,9 +395,11 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
     // Convert msg1 to task; duplicate fails with 409; after task delete, re-convert succeeds
     for (const [json, status] of [[{}, 400], [{ expectedVersion: detail.message.version + 1 }, 409],
       [{ replyId: reply1.id, expectedVersion: reply1.version + 1 }, 409]] as const) {
+      const verifyConversion = await guardRejectedWrite(h.db, messageTargets);
       const stale = await req(h.app, `/api/v1/projects/${prjId}/messages/${msg1.id}/convert-to-task`,
         { method: "POST", jar: admin.jar, json });
       expect(stale.status).toBe(status);
+      await verifyConversion();
     }
     const conv1 = await req(h.app, `/api/v1/projects/${prjId}/messages/${msg1.id}/convert-to-task`, {
       method: "POST",
@@ -424,7 +436,9 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
     // Delete msg1 -> hides inbox items and scrubs body_preview for both message & reply notifications
     const latestMsg1 = ((await (await req(h.app, `/api/v1/projects/${prjId}/messages/${msg1.id}`, { jar: admin.jar })).json()) as ProjectMessageDetailResponse).message;
     for (const [query, status] of [["", 400], ["?expectedVersion=" + msg1.version, 409]] as const) {
+      const verifyDelete = await guardRejectedWrite(h.db, messageTargets);
       expect((await req(h.app, messages + "/" + msg1.id + query, { method: "DELETE", jar: admin.jar })).status).toBe(status);
+      await verifyDelete();
     }
     const delRes = await req(h.app, `/api/v1/projects/${prjId}/messages/${msg1.id}?expectedVersion=${latestMsg1.version}`, {
       method: "DELETE",
@@ -633,15 +647,21 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
     const editReply = (expectedVersion?: number) => req(h.app, replyPath, {
       method: "PATCH", jar: bob.jar, json: { body: "Edited by Bob", expectedVersion },
     });
+    const verifyMissingReply = await guardRejectedWrite(h.db, messageTargets);
     expect((await editReply()).status).toBe(400);
+    await verifyMissingReply();
     const editedReply = await editReply(bobReply.version);
     expect(editedReply.status).toBe(200);
     const updated = ((await editedReply.json()) as ProjectMessageReplyResponse).reply;
     expect(updated).toMatchObject({ body: "Edited by Bob", version: bobReply.version + 1 });
+    const verifyReply = await guardRejectedWrite(h.db, messageTargets);
     expect((await editReply(bobReply.version)).status).toBe(409);
+    await verifyReply();
     const removeReply = (query: string) => req(h.app, replyPath + query, { method: "DELETE", jar: bob.jar });
     expect((await removeReply("")).status).toBe(400);
+    await verifyReply();
     expect((await removeReply("?expectedVersion=" + bobReply.version)).status).toBe(409);
+    await verifyReply();
     expect((await removeReply("?expectedVersion=" + updated.version)).status).toBe(200);
 
     // T6: viewer gets 403 on reply, reaction, and convert

@@ -982,6 +982,9 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
     expect(renamed.data.section.name).toBe("Triage");
     expect(renamed.data.section.version).toBe(2);
 
+    const verifyRename = await guardRejectedWrite(h.db, [...taskTargets, "project_sections"]);
+    expect((await api(h, member.jar, "PATCH", `/api/v1/projects/${projectId}/sections/${sec1}`, { name: "Missing" })).status).toBe(400);
+    await verifyRename();
     const staleRename = await api<ApiErrorResponse>(
       h,
       member.jar,
@@ -991,12 +994,15 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
     );
     expect(staleRename.status).toBe(409);
     expect(staleRename.data.error.code).toBe("VERSION_CONFLICT");
+    await verifyRename();
 
     // Reorder sec3 to the front, then force tight sortOrder keys to trigger rebalance!
     for (const [anchors, status] of [[{}, 400], [{ expectedAfterVersion: 1 }, 409]] as const) {
+      const verifyReorder = await guardRejectedWrite(h.db, [...taskTargets, "project_sections"]);
       const rejected = await api(h, member.jar, "POST", `/api/v1/projects/${projectId}/sections/${sec3}/reorder`,
         { afterSectionId: sec1, expectedVersion: 1, ...anchors });
       expect(rejected.status).toBe(status);
+      await verifyReorder();
     }
     const movedFront = await api<ProjectSectionResponse>(
       h,
@@ -1100,6 +1106,9 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
         )
       ).status,
     ).toBe(400);
+    const verifyDelete = await guardRejectedWrite(h.db, [...taskTargets, "project_sections"]);
+    expect((await api(h, member.jar, "DELETE", `/api/v1/projects/${projectId}/sections/${sec1}`, {})).status).toBe(400);
+    await verifyDelete();
     expect(
       (
         await api(
@@ -1110,6 +1119,7 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
         )
       ).status,
     ).toBe(409);
+    await verifyDelete();
 
     // Delete sec1 with explicit fallbackSectionId = sec3.
     const delWithFallback = await api<DeleteProjectSectionResponse>(

@@ -204,6 +204,25 @@ HTTPクライアントはDELETE本文を送信し、MCPクライアントはツ�
 | ビューとセクションの編集・削除・並べ替え | 0 | 6 | [stage3-21-preferences-view-tabs](../tests/contracts/stage3-21-preferences-view-tabs.test.ts)、[stage45-28-project-sections](../tests/contracts/stage45-28-project-sections.test.ts) |
 | フィールド定義・値、ポートフォリオ構成・個人の稼働可能時間、サイクル完了・トリアージ決定 | 0 | 6 | [stage5b-38-custom-fields](../tests/contracts/stage5b-38-custom-fields.test.ts)、[stage5b-39-portfolios-capacity](../tests/contracts/stage5b-39-portfolios-capacity.test.ts)、[stage5b-40-dev-flow](../tests/contracts/stage5b-40-dev-flow.test.ts) |
 
+## 第6-4-2段階 HTTPの追加検証
+
+版・更新日時・並び順・レイアウトのリビジョンの指定漏れと不一致について、400・409を確認した直後に同じDB比較を行う。次の18入口を追加し、累計はHTTP 44/93、MCP 26/26、合計70/119入口。
+
+| 操作 | HTTP | 比較する対象と試験 |
+| --- | ---: | --- |
+| メッセージ編集・削除・ピン留め・タスク変換、返信編集・削除 | 6 | [投稿、返信、リアクション、添付、変換先タスクと関連表](../tests/contracts/phase30b-project-messages.test.ts) |
+| タスク・プロジェクトのテンプレート編集・削除 | 4 | [テンプレート本体、プロジェクトテンプレートの版履歴](../tests/contracts/stage5a-35-templates.test.ts) |
+| セクション編集・並べ替え・削除 | 3 | [セクション、所属タスクと関連表](../tests/contracts/stage45-28-project-sections.test.ts) |
+| 個人設定、ビュー編集・並べ替え・削除・レイアウト保存 | 5 | [利用者のUI設定、ビューとタブ設定](../tests/contracts/stage3-21-preferences-view-tabs.test.ts) |
+
 ## 完全受入までに残る確認
 
-残るHTTP 67入口について既存の不変条件の検査範囲を確認し、足りない比較を補う。同時操作は成功側の変更を区別して検証する。承認後に変更された項目の再照合と、210入口の外にあるワーカー・保守コマンドの扱いも別途確認する。[更新・承認の呼出契約](mutation-contracts.md)と[H4](phase33-h4-acceptance.md)を参照。
+残るHTTP 49入口は次のとおり。既存の検査範囲を確認し、足りない比較を補う。
+
+- 承認回答、メンバー・リード管理、登録ポリシー（8）
+- カスタムフィールド、ステータス、開発設定、サイクル、トリアージ、GitHub連携（16）
+- ポートフォリオ、投資計画、稼働可能時間、プロジェクト計画、個人リスト（11）
+- ダッシュボード、スケジュール、自動化、プロジェクト概要（6）
+- ワークスペース設定、AI、通知、プロフィール、不在設定、サイドバー順序、個人の優先順位、タイムラインのブックマーク（8）
+
+同時操作は成功側の変更を区別して検証する。承認後に変更された項目の再照合と、210入口の外にあるワーカー・保守コマンドの扱いも別途確認する。[更新・承認の呼出契約](mutation-contracts.md)と[H4](phase33-h4-acceptance.md)を参照。
