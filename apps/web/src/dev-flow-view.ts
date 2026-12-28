@@ -120,6 +120,7 @@ export function renderDevFlowView(
   let error = "";
 
   let triageTasks: TaskDto[] = [];
+  let triageCursor: string | null = null;
   let triageCounts: TriageCountsDto = { pending: 0, snoozed: 0, totalQueue: 0 };
   let snoozeDates = new Map<TaskPublicId, string>();
   let similarByTaskId = new Map<TaskPublicId, SimilarTaskItemDto[]>();
@@ -225,6 +226,7 @@ export function renderDevFlowView(
     const expectedKey = ctxKey();
     const targetProjectId = project.id;
     const targetTriageFilter = triageFilter;
+    triageCursor = null;
     const silent = options?.silent === true && !loading;
     if (!silent) {
       loading = true;
@@ -245,6 +247,7 @@ export function renderDevFlowView(
     const fetchErrors: string[] = [];
     if (triageRes.ok) {
       triageTasks = triageRes.data.tasks;
+      triageCursor = triageRes.data.nextCursor ?? null;
       triageCounts = triageRes.data.counts;
     } else {
       fetchErrors.push(translateError(triageRes));
@@ -912,6 +915,23 @@ export function renderDevFlowView(
     }
 
     container.appendChild(listEl);
+    if (triageCursor) {
+      const cursor = triageCursor;
+      const more = el("button", { type: "button", cls: "prood-btn", text: t("search.next") });
+      more.onclick = async () => {
+        const seq = loadSeq;
+        more.disabled = true;
+        const page = await listProjectTriageTasks(project.id, triageFilter, 50, cursor);
+        if (destroyed || seq !== loadSeq || cursor !== triageCursor) return;
+        if (page.ok) {
+          triageTasks.push(...page.data.tasks);
+          triageCursor = page.data.nextCursor ?? null;
+          error = "";
+        } else error = translateError(page);
+        render();
+      };
+      container.appendChild(more);
+    }
     return container;
   }
 

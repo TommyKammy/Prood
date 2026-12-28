@@ -62,7 +62,17 @@ export interface CsvImportRowError {
   message: string;
 }
 
-const FORMULA_TRIGGER_CHAR = /^[=+\-@\t\r]/;
+/** Excel CSV with no BOM can be Shift_JIS. A UTF-8 BOM commits to UTF-8. */
+export function decodeCsvBytes(bytes: Uint8Array): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch (error) {
+    if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) throw error;
+    return new TextDecoder("shift_jis", { fatal: true }).decode(bytes);
+  }
+}
+
+const FORMULA_TRIGGER_CHAR = /^[=+\-@＝＋－＠\t\r\n]/;
 const LEADING_WS_CONTROL = /^[\s\u0000-\u001F]+/;
 
 /**

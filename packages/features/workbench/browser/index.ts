@@ -431,12 +431,12 @@ class WorkbenchController implements WorkbenchViewController {
     const seenCursors = new Set<string>();
     let nextCursor: string | null = first.data.nextCursor;
     let hasMore = Boolean(first.data.hasMore);
-    const MAX_FOLLOWUP_PAGES = 50;
+    const MAX_FOLLOWUP_PAGES = 100;
     for (let page = 0; page < MAX_FOLLOWUP_PAGES && hasMore && nextCursor; page += 1) {
       if (seenCursors.has(nextCursor)) break;
       seenCursors.add(nextCursor);
       const pageQs = new URLSearchParams(initialQs);
-      pageQs.set("limit", "200");
+      pageQs.set("limit", "100");
       pageQs.set("cursor", nextCursor);
       const next = await request<InboxListResponse>(`${base}/inbox?${pageQs.toString()}`);
       if (!next.ok) return next;

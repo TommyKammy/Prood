@@ -896,20 +896,12 @@ describe("audit export", () => {
     });
   });
 
-  it("marks capped exports as truncated", async () => {
-    const { harness } = harnessWithExportEvents(
-      [makeAuditEvent({ id: "rte_capped" })],
-      true,
-    );
-    const artifact = expectOk(
-      await harness.useCases.exportAuditEvents(
-        actorFor(USR_ADMIN),
-        WKS_A,
-        { format: "json", limit: 1 },
-      ),
-    );
-    expect(artifact.truncated).toBe(true);
-    expect(artifact.totalCount).toBe(1);
+  it("rejects partial exports and asks for narrower filters", async () => {
+    const { harness } = harnessWithExportEvents([makeAuditEvent({ id: "rte_capped" })], true);
+    for (const format of ["json", "csv"] as const) {
+      const result = await harness.useCases.exportAuditEvents(actorFor(USR_ADMIN), WKS_A, { format, limit: 1 });
+      expect(result).toMatchObject({ ok: false, status: 400, messageKey: "audit.refineExport" });
+    }
   });
 
   it("exports RFC 4180 CSV and neutralizes spreadsheet formulas", async () => {
@@ -933,7 +925,7 @@ describe("audit export", () => {
 
     expect(artifact.contentType).toBe("text/csv; charset=utf-8");
     expect(artifact.filename).toMatch(/^prood-audit-.*\.csv$/);
-    expect(artifact.content.startsWith("id,eventId,action,crud,")).toBe(true);
+    expect(artifact.content.startsWith("\uFEFFid,eventId,action,crud,")).toBe(true);
     expect(artifact.content).toContain("\r\n");
     expect(artifact.content).toContain("'=cmd");
     expect(artifact.content).toContain("'=HYPERLINK");

@@ -92,6 +92,7 @@ export interface TriageListResponse {
   contractVersion: typeof CONTRACT_VERSION;
   projectId: ProjectId;
   tasks: TaskDto[];
+  nextCursor?: string | null;
   counts: TriageCountsDto;
 }
 

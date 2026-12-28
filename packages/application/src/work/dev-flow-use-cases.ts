@@ -1071,7 +1071,7 @@ export function createDevFlowUseCases(
     async listProjectTriageTasks(
       actor: AuditActorContext,
       projectIdRaw: string,
-      input?: { state?: string; limit?: number },
+      input?: { state?: string; limit?: number; cursor?: string },
     ): Promise<WorkUseCaseResult<TriageListResponse>> {
       if (!actor.userId) {
         return fail(401, "UNAUTHORIZED", "error.unauthorized");
@@ -1087,7 +1087,16 @@ export function createDevFlowUseCases(
         typeof input?.limit === "number" && Number.isFinite(input.limit)
           ? Math.trunc(input.limit)
           : 50;
-      const limit = Math.min(Math.max(limitRaw, 1), 200);
+      const limit = Math.min(Math.max(limitRaw, 1), 100);
+      let before: { createdAt: string; id: string } | undefined;
+      if (input?.cursor !== undefined) {
+        const [createdAt, id, extra] = input.cursor.split("|");
+        if (!createdAt || !id || extra !== undefined || !isValidEntityId("tsk", id) ||
+            !Number.isFinite(Date.parse(createdAt)) || new Date(createdAt).toISOString() !== createdAt) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        before = { createdAt, id };
+      }
 
       return trackedUow.run(async (repos) => {
         const resolved =
@@ -1127,20 +1136,23 @@ export function createDevFlowUseCases(
             projectId: project.id,
             state: stateRaw,
             todayIso,
-            limit,
+            limit: limit + 1,
+            ...(before ? { before } : {}),
           }),
           repos.devFlow.countTriageQueue(project.id, todayIso),
         ]);
         const dtos = await hydrateTaskDtosInTx(
           repos,
-          tasks.map((task) => ({ task, project })),
+          tasks.slice(0, limit).map((task) => ({ task, project })),
         );
+        const last = tasks[limit - 1];
         return {
           ok: true,
           data: {
             contractVersion: CONTRACT_VERSION,
             projectId: project.id,
             tasks: dtos,
+            nextCursor: tasks.length > limit && last ? last.createdAt + "|" + last.id : null,
             counts,
           },
         };

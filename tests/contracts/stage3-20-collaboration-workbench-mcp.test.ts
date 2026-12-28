@@ -3081,9 +3081,23 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       `/api/v1/workspaces/${workspaceId}/inbox`,
     );
     expect(inboxRes.status).toBe(200);
-    expect(inboxRes.data.items.length).toBe(511);
+    expect(inboxRes.data.items.length).toBe(100);
     expect(inboxRes.data.unreadCount).toBe(1);
-    expect(inboxRes.data.items.some((i) => i.id === olderUnreadId)).toBe(true);
+    const seen = new Set(inboxRes.data.items.map(item => item.id));
+    let page = inboxRes.data;
+    for (let i = 0; i < 5; i++) {
+      expect(page.hasMore).toBe(true);
+      expect(page.nextCursor).toBeTruthy();
+      const next = await api<InboxListResponse>(h, alice.jar, "GET",
+        `/api/v1/workspaces/${workspaceId}/inbox?limit=200&cursor=${encodeURIComponent(page.nextCursor!)}`);
+      expect(next.status).toBe(200);
+      page = next.data;
+      expect(page.items.length).toBe(i < 4 ? 100 : 11);
+      for (const item of page.items) seen.add(item.id);
+    }
+    expect(page.hasMore).toBe(false);
+    expect(seen.size).toBe(511);
+    expect(seen.has(olderUnreadId)).toBe(true);
 
     const homeRes = await api<HomeSummaryResponse>(
       h,

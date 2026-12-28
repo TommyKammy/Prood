@@ -823,6 +823,15 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
       "GET",
       `/api/v1/projects/${pubPrj.id}/triage?state=pending`,
     );
+    const queueUrl = `/api/v1/projects/${pubPrj.id}/triage?state=pending&limit=1`;
+    const firstPage = await httpJson<TriageListResponse>(h.app, member.jar, "GET", queueUrl);
+    expect(firstPage.data.nextCursor).toBeTruthy();
+    const secondPage = await httpJson<TriageListResponse>(
+      h.app, member.jar, "GET", queueUrl + "&cursor=" + encodeURIComponent(firstPage.data.nextCursor!),
+    );
+    expect([...firstPage.data.tasks, ...secondPage.data.tasks].map(t => t.id))
+      .toEqual(triageQueue.data.tasks.slice(0, 2).map(t => t.id));
+    expect((await httpJson(h.app, member.jar, "GET", queueUrl + "&cursor=bad")).status).toBe(400);
     expect(triageQueue.data.tasks.map((t) => t.id)).toContain(tSnoozeDue.id);
     expect(triageQueue.data.tasks.map((t) => t.id)).toContain(
       inheritedTriageChild.id,
