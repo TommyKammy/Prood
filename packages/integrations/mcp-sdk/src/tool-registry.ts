@@ -352,7 +352,8 @@ const TOOL_GOVERNANCE: Readonly<Record<string, ToolGovernanceEntry>> = {
     "action": "list",
     "resource": "inbox",
     "riskLevel": "read",
-    "maxOutputBytes": 262144
+    "maxOutputBytes": 262144,
+    "maxItems": 100
   },
   "mark_inbox_read": {
     "action": "update",
@@ -2648,8 +2649,12 @@ export function createProodMcpToolRegistry(
   defineTool({
     name: "list_inbox",
     description:
-      "List the caller's inbox notifications, excluding revoked or deleted targets.",
-    parameters: z.object({ workspaceId: z.string().min(1) }),
+      "List the caller's inbox notifications, excluding revoked or deleted targets. Pass nextCursor as cursor for the next page (default and maximum 100 items).",
+    parameters: z.object({
+      workspaceId: z.string().min(1),
+      cursor: z.string().min(1).max(128).optional(),
+      limit: z.number().int().min(1).max(100).optional(),
+    }),
     scopes: [MCP_READ_SCOPE],
     annotations: {
       readOnlyHint: true,
@@ -2659,6 +2664,10 @@ export function createProodMcpToolRegistry(
       const result = await workUseCases.listInbox(
         actor,
         args.workspaceId as WorkspaceId,
+        {
+          ...(args.cursor !== undefined ? { cursor: args.cursor } : {}),
+          ...(args.limit !== undefined ? { limit: args.limit } : {}),
+        },
       );
       return unwrapWorkResult(result);
     },
