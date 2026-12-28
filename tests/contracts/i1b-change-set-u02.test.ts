@@ -664,6 +664,15 @@ describe(`I1b-04 Agent Change Set & U-02 Contracts (${targetDb})`, () => {
       ).status,
     ).toBe(403);
 
+    const snapshotDenial = await db.kysely.selectFrom("outbox_events").selectAll()
+      .where("event_type", "=", "approval.snapshot.read.denied").executeTakeFirstOrThrow();
+    expect(snapshotDenial).toMatchObject({
+      actor_user_id: outsider.userId, target_id: snapshotRef, reason_code: "FORBIDDEN", outcome: "denied",
+    });
+    expect(JSON.parse(snapshotDenial.payload_json)).toEqual({
+      schemaVersion: 1, workspaceId: wsId, actorUserId: outsider.userId, snapshotId: snapshotRef,
+    });
+
     // Approver sees change set in pending approval-requests + detail + snapshot
     const inboxListRes = await harness.webFetch(
       approver.jar,
@@ -924,6 +933,35 @@ describe(`I1b-04 Agent Change Set & U-02 Contracts (${targetDb})`, () => {
         snapJson.snapshot.contentDigest,
       );
     }
+
+    // The same operation is silently filtered in a list but audited on explicit access.
+    const listPath = "/api/v1/change-set-requests";
+    const detailPath = listPath + "/" + encodeURIComponent(opId) + wsQuery;
+    expect((await harness.webFetch(outsider.jar, detailPath)).status).toBe(200);
+    const privatized = await harness.workUseCases.updateProject(reqActor, projectId, {
+      expectedVersion: projRes.data.project.version, visibility: "private",
+    });
+    expect(privatized.ok).toBe(true);
+    const deniedReads = () => db.kysely.selectFrom("outbox_events").selectAll()
+      .where("actor_user_id", "=", outsider.userId)
+      .where("action", "in", ["changeSet.list", "changeSet.read"]).where("outcome", "=", "denied").execute();
+    const filtered = await harness.webFetch(outsider.jar, listPath + wsQuery);
+    expect(filtered.status).toBe(200);
+    expect(await filtered.json()).toMatchObject({ items: [] });
+    expect(await deniedReads()).toHaveLength(0);
+    const hidden = await harness.webFetch(outsider.jar, detailPath);
+    expect(hidden.status).toBe(404);
+    expect(await hidden.json()).toEqual({
+      contractVersion: 1, error: { code: "NOT_FOUND", messageKey: "error.notFound" },
+    });
+    const denied = await deniedReads();
+    expect(denied).toHaveLength(1);
+    expect(denied[0]).toMatchObject({
+      action: "changeSet.read", target_id: opId, reason_code: "FORBIDDEN", workspace_id: wsId,
+    });
+    expect(JSON.parse(denied[0]!.payload_json)).toEqual({
+      schemaVersion: 1, workspaceId: wsId, actorUserId: outsider.userId, operationId: opId,
+    });
   });
 
   it("refuses apply with stale_subject and applies zero tasks when any target assignee or dueOn changed before apply", async () => {
