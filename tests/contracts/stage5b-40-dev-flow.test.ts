@@ -489,6 +489,52 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
     }
   });
 
+  it("creates and completes a cycle and decides triage through MCP with displayed versions", async () => {
+    const h = await createHarness();
+    const admin = await signUp(h, "mcp143@example.com", "Admin", true);
+    const ws = (await httpJson<CreateWorkspaceResponse>(h.app, admin.jar, "POST", "/api/v1/workspaces",
+      { name: "MCP WS", slug: "mcp-143" })).data.workspace;
+    const prj = (await httpJson<ProjectResponse>(h.app, admin.jar, "POST",
+      `/api/v1/workspaces/${ws.id}/projects`, { name: "MCP Project" })).data.project;
+    const mcpSess = await initMcpSession(h, admin.userId);
+    const invoke = async <T>(name: string, args: Record<string, unknown>) => {
+      const response = await callMcp(h.app, mcpSess.subject, mcpSess.sessionId, "tools/call",
+        { name, arguments: { projectId: prj.id, ...args } });
+      return unwrapMcpTextJson<T>(response.body);
+    };
+    const conflict = async (name: string, args: Record<string, unknown>) => {
+      const response = await callMcp(h.app, mcpSess.subject, mcpSess.sessionId, "tools/call",
+        { name, arguments: { projectId: prj.id, ...args } });
+      const result = response.body.result as { isError: boolean; content: { text: string }[] };
+      expect(result.isError).toBe(true);
+      expect(JSON.parse(result.content[0]!.text)).toMatchObject({ error: { status: 409, code: "VERSION_CONFLICT" } });
+    };
+    const pending = (await httpJson<TaskResponse>(h.app, admin.jar, "POST", `/api/v1/projects/${prj.id}/tasks`,
+      { title: "Pending", triageState: "pending" })).data.task;
+    await conflict("decide_triage_task", { taskId: pending.id, expectedVersion: pending.version + 1, decision: "decline" });
+    const accepted = await invoke<DecideTriageResponse>("decide_triage_task", {
+      taskId: pending.id, expectedVersion: pending.version, decision: "accept",
+    });
+    expect(accepted.task).toMatchObject({ id: pending.id, triageState: "accepted" });
+    const { cycle } = await invoke<ProjectCycleResponse>("create_project_cycle", {
+      name: "December", startsOn: "2026-12-01", endsOn: "2026-12-14", status: "active",
+    });
+    expect(cycle.status).toBe("active");
+    const cyclePath = `/api/v1/projects/${prj.id}/cycles/${cycle.id}`;
+    const rename = (expectedVersion?: number) => httpJson<ProjectCycleResponse>(h.app, admin.jar, "PATCH",
+      cyclePath, { name: "Sprint", expectedVersion });
+    expect((await rename()).status).toBe(400);
+    const renamed = await rename(cycle.version);
+    expect(renamed.status).toBe(200);
+    expect(renamed.data.cycle).toMatchObject({ name: "Sprint", version: cycle.version + 1 });
+    expect((await rename(cycle.version)).status).toBe(409);
+    await conflict("complete_project_cycle", { cycleId: cycle.id, expectedVersion: cycle.version });
+    const completed = await invoke<CompleteProjectCycleResponse>("complete_project_cycle", {
+      cycleId: cycle.id, expectedVersion: renamed.data.cycle.version,
+    });
+    expect(completed.cycle).toMatchObject({ id: cycle.id, status: "completed" });
+  });
+
   it("manages cycles, single active constraint, carry-over on completion, delete cleanup, and cross-project moveTask cleanup", async () => {
     const h = await createHarness();
     const admin = await signUp(h, "cyc-admin@example.com", "Admin", true);
@@ -868,6 +914,20 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
     const returnedIds = simMember.data.items.map((i) => i.task.id);
     expect(returnedIds).toContain(existingCanon.id);
     expect(returnedIds).not.toContain(secretTask.id);
+    const taskState = async () => ({
+      tasks: await h.db.kysely.selectFrom("tasks").selectAll().orderBy("id").execute(),
+      successes: await h.db.kysely.selectFrom("outbox_events").select("event_id")
+        .where("outcome", "=", "succeeded").orderBy("event_id").execute(),
+    });
+    const beforePreview = await taskState();
+    const preview = await httpJson<SimilarTasksResponse>(h.app, member.jar, "POST",
+      `/api/v1/projects/${pubPrj.id}/similar-tasks`, { title: tPending.title, excludeTaskId: tPending.id });
+    expect(preview.status).toBe(200);
+    const matches = preview.data.items.map(item => item.task.id);
+    expect(matches).toContain(existingCanon.id);
+    expect(matches).not.toContain(secretTask.id);
+    expect(matches).not.toContain(tPending.id);
+    expect(await taskState()).toEqual(beforePreview);
   });
 
   it("enforces GitHub Webhook HMAC-SHA256, 413 limit, replay/tamper 409, Draflow PR auto-transitions, triage creation, and FastMCP scopes", async () => {
@@ -1315,6 +1375,14 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
       arguments: { projectId: prj.id, state: "pending", cursor: first.createdAt + "|" + first.id },
     });
     expect(unwrapMcpTextJson<TriageListResponse>(after.body).tasks).toEqual([]);
+
+    const hookPath = `/api/v1/projects/${prj.id}/github-webhook`;
+    const current = (await httpJson<ProjectGithubWebhookResponse>(h.app, admin.jar, "GET", hookPath)).data.webhook!;
+    const remove = (query: string) => httpJson(h.app, admin.jar, "DELETE", hookPath + query);
+    expect((await remove("")).status).toBe(400);
+    expect((await remove("?expectedVersion=" + webhook.version)).status).toBe(409);
+    expect((await remove("?expectedVersion=" + current.version)).status).toBe(200);
+    expect((await httpJson<ProjectGithubWebhookResponse>(h.app, admin.jar, "GET", hookPath)).data.webhook).toBeNull();
   });
 
   it("enforces task:list authorization before returning triage tasks under AccessKit dual enforcement", async () => {

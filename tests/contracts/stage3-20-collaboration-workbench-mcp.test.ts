@@ -24,6 +24,11 @@ import type {
   MarkAllInboxReadResponse,
   MarkInboxReadResponse,
   MyTasksResponse,
+  ProjectMemberListResponse,
+  UpdateProjectLeadResponse,
+  WorkspaceCustomFieldResponse,
+  TaskFollowerMutationResponse,
+  TaskReactionMutationResponse,
   NoteResponse,
   ProjectResponse,
   TaskApprovalListResponse,
@@ -508,6 +513,72 @@ function expectNoForbiddenBudgetFields(raw: string): void {
 }
 
 describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_TEST_DB ?? "unset"})`, () => {
+  it("requires the displayed lead revision and library field version for project administration", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h.app, "lead143@example.com", "Admin");
+    await h.db.uow.run(repos => repos.users.setInstanceAdmin(admin.userId, true, h.clock.now().toISOString()));
+    const ws = await createWorkspace(h, admin.jar, "Lead WS");
+    const project = await createProject(h, admin.jar, ws, "Lead project");
+    const base = "/api/v1/projects/" + project;
+    const members = async () => (await api<ProjectMemberListResponse>(h, admin.jar, "GET", base + "/members")).data;
+    const original = await members();
+    const leadId = original.leadId === admin.userId ? null : admin.userId;
+    const setLead = (expectedRevision?: number, next = leadId) => api<UpdateProjectLeadResponse>(
+      h, admin.jar, "PATCH", base + "/lead", { leadId: next, expectedRevision });
+    expect((await setLead()).status).toBe(400);
+    const changed = await setLead(original.leadRevision);
+    expect(changed.status).toBe(200);
+    expect(changed.data).toMatchObject({ leadId, leadRevision: original.leadRevision! + 1 });
+    expect((await setLead(original.leadRevision, original.leadId ?? null)).status).toBe(409);
+    expect(await members()).toMatchObject({ leadId, leadRevision: changed.data.leadRevision });
+
+    const fields = `/api/v1/workspaces/${ws}/custom-fields`;
+    const created = await api<WorkspaceCustomFieldResponse>(h, admin.jar, "POST", fields,
+      { name: "Cost", fieldType: "number" });
+    expect(created.status).toBe(201);
+    const field = created.data.field;
+    const path = fields + "/" + field.id;
+    const edited = await api<WorkspaceCustomFieldResponse>(h, admin.jar, "PATCH", path,
+      { name: "Budget", expectedVersion: field.version });
+    expect(edited.status).toBe(200);
+    const remove = (query: string) => api<WorkspaceCustomFieldResponse>(h, admin.jar, "DELETE", path + query);
+    expect((await remove("")).status).toBe(400);
+    expect((await remove("?expectedVersion=" + field.version)).status).toBe(409);
+    const removed = await remove("?expectedVersion=" + edited.data.field.version);
+    expect(removed.status).toBe(200);
+    expect(removed.data.field).toMatchObject({ id: field.id, name: "Budget", deletedAt: expect.any(String) });
+  });
+
+  it("keeps task follower and reaction removals scoped to the target user", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h.app, "follow143@example.com", "Admin");
+    const member = await signUpUser(h.app, "member143@example.com", "Member");
+    await h.db.uow.run(repos => repos.users.setInstanceAdmin(admin.userId, true, h.clock.now().toISOString()));
+    const ws = await createWorkspace(h, admin.jar, "Followers WS");
+    await addWorkspaceMember(h, ws, member.userId, "member");
+    const project = await createProject(h, admin.jar, ws, "Followers project");
+    const task = await createTask(h, admin.jar, project, { title: "Follow" });
+    const base = "/api/v1/tasks/" + task.id;
+    const followers = base + "/followers";
+    const self = (following: boolean) => api<TaskFollowerMutationResponse>(
+      h, member.jar, "PUT", followers + "/me", { following });
+    expect((await self(true)).data.isFollowing).toBe(true);
+    expect((await self(false)).data.isFollowing).toBe(false);
+    const added = await api<TaskFollowerMutationResponse>(h, admin.jar, "POST", followers, { userId: member.userId });
+    expect(added.data.followers.filter(f => f.userId === member.userId)).toHaveLength(1);
+    const removed = await api<TaskFollowerMutationResponse>(h, admin.jar, "DELETE", followers + "/" + member.userId);
+    expect(removed.status).toBe(200);
+    expect(removed.data.followers.map(f => f.userId).sort()).toEqual(
+      added.data.followers.filter(f => f.userId !== member.userId).map(f => f.userId).sort());
+    for (const jar of [admin.jar, member.jar]) {
+      const reaction = await api<TaskReactionMutationResponse>(h, jar, "POST", base + "/reactions", { emoji: "rocket" });
+      expect(reaction.data.reacted).toBe(true);
+    }
+    const undo = await api<TaskReactionMutationResponse>(h, member.jar, "DELETE", base + "/reactions/rocket");
+    expect(undo.status).toBe(200);
+    expect(undo.data).toMatchObject({ reacted: false, reactions: [{ emoji: "rocket", count: 1, reactedByMe: false }] });
+  });
+
   it("handles comment CRUD/idempotency/versioning/RBAC and mention inbox scoping", async () => {
     const h = await createHarness();
     const admin = await signUpUser(h.app, "admin20@example.com", "Admin 20");

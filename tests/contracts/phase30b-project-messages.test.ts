@@ -359,6 +359,15 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
     const detail = (await (await req(h.app, `/api/v1/projects/${prjId}/messages/${msg1.id}`, { jar: admin.jar })).json()) as ProjectMessageDetailResponse;
     expect(detail.replies).toHaveLength(1);
     expect(detail.replies[0]?.reactions[0]?.emoji).toBe("check");
+    const messagePath = `/api/v1/projects/${prjId}/messages/${msg1.id}`;
+    for (const [suffix, jar] of [
+      ["/reactions/rocket", member.jar],
+      ["/replies/" + reply1.id + "/reactions/check", admin.jar],
+    ] as const) {
+      const removed = await req(h.app, messagePath + suffix, { method: "DELETE", jar });
+      expect(removed.status).toBe(200);
+      expect(((await removed.json()) as ProjectMessageReactionMutationResponse).reactions).toEqual([]);
+    }
 
     // Convert msg1 to task; duplicate fails with 409; after task delete, re-convert succeeds
     for (const [json, status] of [[{}, 400], [{ expectedVersion: detail.message.version + 1 }, 409],
@@ -603,6 +612,21 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
         jar: alice.jar,
       })).status,
     ).toBe(403);
+
+    const replyPath = `/api/v1/projects/${prjId}/messages/${newerMsg.id}/replies/${bobReply.id}`;
+    const editReply = (expectedVersion?: number) => req(h.app, replyPath, {
+      method: "PATCH", jar: bob.jar, json: { body: "Edited by Bob", expectedVersion },
+    });
+    expect((await editReply()).status).toBe(400);
+    const editedReply = await editReply(bobReply.version);
+    expect(editedReply.status).toBe(200);
+    const updated = ((await editedReply.json()) as ProjectMessageReplyResponse).reply;
+    expect(updated).toMatchObject({ body: "Edited by Bob", version: bobReply.version + 1 });
+    expect((await editReply(bobReply.version)).status).toBe(409);
+    const removeReply = (query: string) => req(h.app, replyPath + query, { method: "DELETE", jar: bob.jar });
+    expect((await removeReply("")).status).toBe(400);
+    expect((await removeReply("?expectedVersion=" + bobReply.version)).status).toBe(409);
+    expect((await removeReply("?expectedVersion=" + updated.version)).status).toBe(200);
 
     // T6: viewer gets 403 on reply, reaction, and convert
     expect(

@@ -26,6 +26,12 @@ it("maps every reviewed entry once and links only existing contract tests", () =
   const report = readFileSync("docs/mutation-evidence.md", "utf8");
   const rows = [...report.matchAll(/^\| `([^`]+)` \| ([^ ]+) \|/gm)].map(m => [m[1], m[2]]);
   expect(rows.sort()).toEqual(review.flatMap(g => g.routes.map(route => [route, g.check])).sort());
+  // This checks the recorded snapshot. Regenerate it to confirm live HTTP/MCP behavior.
+  for (const line of report.split("\n").filter(line => line.startsWith("| `"))) {
+    const [, route, , sqlite, postgres] = line.split("|");
+    expect(sqlite, "SQLite " + route).toContain("[成功][");
+    expect(postgres, "PostgreSQL " + route).toContain("[成功][");
+  }
   const files = new Set([...report.matchAll(/^\[(.+)\]: \.\.\/tests\/contracts\/(.+)$/gm)].map(m => {
     expect(m[1]).toBe(m[2]);
     expect(existsSync("tests/contracts/" + m[2])).toBe(true);
