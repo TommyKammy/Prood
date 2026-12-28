@@ -14,12 +14,15 @@ function entryAccess(node) {
   const call = ts.isCallExpression(node) &&
     (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
       (ts.isIdentifier(node.expression) && node.expression.text === "require"));
-  const spec = declaration ? node.moduleSpecifier : call ? node.arguments[0] : undefined;
+  const assignment = ts.isImportEqualsDeclaration(node) &&
+    !node.isTypeOnly && ts.isExternalModuleReference(node.moduleReference);
+  const spec = assignment ? node.moduleReference.expression :
+    declaration ? node.moduleSpecifier : call ? node.arguments[0] : undefined;
   if (!spec || !ts.isStringLiteralLike(spec)) return [];
   const id = spec.text;
   if (!/^(?:(?:node:)?(?:fs|sqlite)|pg|mysql2|postgres|better-sqlite3|kysely|@aws-sdk\/client-s3|@prood\/(?:persistence-[\w-]+|integration-storage))(?:\/|$)/.test(id) &&
       !/(^|\/)(persistence|integrations\/storage)\//.test(id)) return [];
-  if (call) return [id + ":*"];
+  if (call || assignment) return [id + ":*"];
   const clause = node.importClause ?? node.exportClause;
   if (node.isTypeOnly || clause?.isTypeOnly) return [];
   const bindings = clause?.namedBindings ?? clause;

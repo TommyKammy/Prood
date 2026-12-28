@@ -41,6 +41,8 @@ it.each(["apps/server/src/routes/tasks.ts", "apps/worker/src/worker.ts",
       'export { store } from "../../integrations/storage/src/index.js";',
       'const storage = await import("@prood/integration-storage");',
       'const db = require("kysely");',
+      'import adapter = require("@prood/persistence-postgres");',
+      'import type dbTypes = require("@prood/persistence-common");',
       'deps.db.updateTable("tasks");',
     ].join("\n"));
     expect(sites.map((site: { operation: string }) => site.operation)).toEqual([
@@ -48,6 +50,7 @@ it.each(["apps/server/src/routes/tasks.ts", "apps/worker/src/worker.ts",
       "import:../../integrations/storage/src/index.js:store",
       "import:@prood/integration-storage:*",
       "import:kysely:*",
+      "import:@prood/persistence-postgres:*",
       "updateTable:tasks",
     ]);
   },
