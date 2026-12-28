@@ -131,9 +131,9 @@ HTTPクライアントはDELETE本文を送信し、MCPクライアントはツ�
 ### 再計測
 
 1. 使い捨ての PostgreSQL テストDBに接続する DATABASE_URL を設定し、リポジトリ直下で `pnpm build` を実行する。多数のスキーマを並行作成するため、ローカル計測では PostgreSQL 18 の max_locks_per_transaction を512に設定した。
-2. `node scripts/mutation-evidence.mjs` を実行する。専用の Vitest 設定でビルド済みの HTTP と MCP の登録処理に計測を追加する。本番ファイルは書き換えない。両DBで契約テストが通過した後に表を更新する。
-3. 表の差分と、標準出力に示された一時ディレクトリの JSONL を確認する。各行は入口、結果、ファイル、テスト名の順。テスト名がない呼出は除外する。テスト中の準備操作を含むため、成功の記録だけで期待値の検証済みとは判断しない。
-4. `pnpm exec vitest run --project unit mutation-inventory mutation-evidence` で台帳との一致、両DBの成功記録とリンク先を確認する。通常の単体テストは計測を再実行しない。入口・契約試験の変更時は再計測する。
+2. `node scripts/mutation-evidence.mjs` を実行する。専用の Vitest 設定でビルド済みの HTTP と MCP の登録処理と、契約試験の共通比較処理に計測を追加する。本番ファイルは書き換えない。両DBで契約テストが通過した後に表を更新する。
+3. 表の差分と、標準出力に示された一時ディレクトリの JSONL を確認する。呼出行は入口、結果、ファイル、テスト名の順。比較行は guard:start（基準取得済み）または guard:verified（比較成功）、比較ID、ファイル、テスト名の順。テスト名がない呼出は除外する。テスト中の準備操作を含むため、成功の記録だけで期待値の検証済みとは判断しない。
+4. `pnpm exec vitest run --project unit mutation-inventory mutation-evidence` で台帳との一致、両DBの成功・拒否・DB比較の記録とリンク先を確認する。通常の単体テストは計測を再実行しない。入口・契約試験の変更時は再計測する。
 
 ### 判定の限界
 
@@ -181,6 +181,117 @@ HTTPクライアントはDELETE本文を送信し、MCPクライアントはツ�
 
 プロジェクトとワークスペースのカスタムフィールド定義の更新で版が一致しない場合、409のエラーコードを `CONFLICT` から `VERSION_CONFLICT` に変更した。現在の版は引き続き `currentVersion` で返す。名前重複は従来どおり `CONFLICT`。外部クライアントは版競合時に最新の内容を再表示して確認を求める。
 
+## 第6-4段階（初回） 拒否前後のDB比較
+
+照合・条件付119入口のうち52入口（HTTP 26/93、MCP 26/26）に[共通の比較処理](../tests/contracts/rejected-write.ts)を適用した。件数は入口単位で、試験数や拒否パターン数とは異なる。第6-3段階の応答確認に加え、版指定の不足や版不一致を拒否した前後で次の差分がないことを調べる。
+
+- 各試験が指定した対象表と関連表。件数と全行の内容を比較し、同じIDの上書きも検出する。失敗ログに本文を出さないよう行を並べ替えてハッシュ化する。
+- 成功監査とそれに紐づく業務データ。拒否自体の監査は許容する。
+- リアルタイムイベント、活動履歴、タイムライン、受信箱、メール通知、自動化配信、冪等性記録。
+
+正常なタスク編集でタスク・成功監査・リアルタイムイベントの差分を検出できることも試験する。比較は他の書き込みがない独立した試験DBを前提とし、外部配信先や添付ファイル本体は対象外。
+
+| 操作 | HTTP | MCP | 契約試験 |
+| --- | ---: | ---: | --- |
+| タスク編集・移動・並べ替え（ワークスペース指定を含む）と MCP 編集 | 6 | 1 | [stage2-v11-contracts](../tests/contracts/stage2-v11-contracts.test.ts) |
+| タスク削除、コメント編集・削除、承認決定・取消、MCP 完了・移動・コメント編集・削除・承認決定 | 5 | 5 | [stage3-20-collaboration-workbench-mcp](../tests/contracts/stage3-20-collaboration-workbench-mcp.test.ts) |
+| 依存関係の追加・解除 | 2 | 2 | [stage3-19-timeline-dependencies](../tests/contracts/stage3-19-timeline-dependencies.test.ts) |
+| ノート編集・削除・版復元 | 3 | 3 | [stage3-18-knowledge](../tests/contracts/stage3-18-knowledge.test.ts)、[stage3-hardening](../tests/contracts/stage3-hardening.test.ts) |
+| プロジェクト編集・アーカイブ・復元・削除と MCP 編集 | 4 | 1 | [stage5a-34-project-lifecycle](../tests/contracts/stage5a-34-project-lifecycle.test.ts) |
+| タスク所属変更、添付削除・復元 | 3 | 0 | [phase30a-project-files](../tests/contracts/phase30a-project-files.test.ts) |
+| 一括更新（操作種別によらず1入口） | 1 | 0 | [stage45-29b-bulk-tasks](../tests/contracts/stage45-29b-bulk-tasks.test.ts) |
+| 繰り返し設定の更新・削除 | 2 | 2 | [stage5a-36-recurrence-csv](../tests/contracts/stage5a-36-recurrence-csv.test.ts) |
+| ビューとセクションの編集・削除・並べ替え | 0 | 6 | [stage3-21-preferences-view-tabs](../tests/contracts/stage3-21-preferences-view-tabs.test.ts)、[stage45-28-project-sections](../tests/contracts/stage45-28-project-sections.test.ts) |
+| フィールド定義・値、ポートフォリオ構成・個人の稼働可能時間、サイクル完了・トリアージ決定 | 0 | 6 | [stage5b-38-custom-fields](../tests/contracts/stage5b-38-custom-fields.test.ts)、[stage5b-39-portfolios-capacity](../tests/contracts/stage5b-39-portfolios-capacity.test.ts)、[stage5b-40-dev-flow](../tests/contracts/stage5b-40-dev-flow.test.ts) |
+
+## 第6-4-2段階 HTTPの追加検証
+
+版・更新日時・並び順・レイアウトのリビジョンの指定漏れと不一致について、400・409を確認した直後に同じDB比較を行う。次の18入口を追加し、累計はHTTP 44/93、MCP 26/26、合計70/119入口。
+
+| 操作 | HTTP | 比較する対象と試験 |
+| --- | ---: | --- |
+| メッセージ編集・削除・ピン留め・タスク変換、返信編集・削除 | 6 | [投稿、返信、リアクション、添付、変換先タスクと関連表](../tests/contracts/phase30b-project-messages.test.ts) |
+| タスク・プロジェクトのテンプレート編集・削除 | 4 | [テンプレート本体、プロジェクトテンプレートの版履歴](../tests/contracts/stage5a-35-templates.test.ts) |
+| セクション編集・並べ替え・削除 | 3 | [セクション、所属タスクと関連表](../tests/contracts/stage45-28-project-sections.test.ts) |
+| 個人設定、ビュー編集・並べ替え・削除・レイアウト保存 | 5 | [利用者のUI設定、ビューとタブ設定](../tests/contracts/stage3-21-preferences-view-tabs.test.ts) |
+
+## 第6-4-3段階 承認回答・メンバー管理・登録ポリシー
+
+HTTP 8入口を追加し、累計はHTTP 52/93、MCP 26/26、合計78/119入口。正常な変更を挟む場合は比較の基準を取り直し、拒否されたリクエストごとに対象表と共通の副作用を比較する。
+
+| 操作 | HTTP | 拒否条件と比較対象 |
+| --- | ---: | --- |
+| 承認回答 | 1 | [申請後の期限変更、本人・代理回答後の再回答](../tests/contracts/c1-p1b-approval-ui-api.test.ts)で409、[ヘッダーと本文の冪等性キー不一致](../tests/contracts/i1a-u01-due-change-http.test.ts)で400。タスク、申請・回答、委任・再割当、ワークフロー配信とコマンド結果を比較する。 |
+| ワークスペース・プロジェクトのメンバー変更 | 5 | [両階層の役割変更・除外](../tests/contracts/stage2-12b-admin-members.test.ts)で所属版の欠落と旧版を検査する。プロジェクトへの追加は新規専用なので、既存メンバーの重複追加を409で拒否し、所属・招待・計画が変化しないことを確認する。 |
+| プロジェクトリード変更 | 1 | [リビジョンの欠落・不一致](../tests/contracts/stage3-20-collaboration-workbench-mcp.test.ts)でリードの保存先であるプロジェクト計画とプロジェクト、所属を比較する。 |
+| 登録ポリシー変更 | 1 | [更新日時の欠落・不一致](../tests/contracts/stage2-12b-admin-members.test.ts)でインスタンス設定を比較する。 |
+
+## 第6-4-4段階 カスタムフィールド・ステータス・開発設定
+
+HTTP 16入口を追加し、累計はHTTP 68/93、MCP 26/26、合計94/119入口。版、並び順、更新日時などの前提が欠けた場合（400）と一致しない場合（409）に、各リクエストの前後で共通の副作用と次のデータを比較する。
+
+| 操作 | HTTP | 比較対象と試験 |
+| --- | ---: | --- |
+| ワークスペースのフィールド編集・削除 | 2 | [共有フィールド、プロジェクト側の定義、タスクの値、ビュー](../tests/contracts/stage3-20-collaboration-workbench-mcp.test.ts) |
+| プロジェクトのフィールド編集・削除・復元・並べ替え、タスクの値設定 | 5 | [定義、並び順、選択肢、タスクの値、ビュー](../tests/contracts/stage5b-38-custom-fields.test.ts)。削除時はクエリと本文に異なる版を指定した場合も確認する。 |
+| ステータス編集・削除、開発設定変更 | 3 | [ステータスとフィールド、タスク、課題キーの名前空間](../tests/contracts/atomic-start-task.test.ts)。ステータスはフィールドIDと版について、一方だけの欠落と一方だけの不一致もそれぞれ確認する。 |
+| サイクル編集・完了・削除、トリアージ決定 | 4 | [サイクル、セクション、タスクと所属、課題キーのカウンター](../tests/contracts/stage5b-40-dev-flow.test.ts) |
+| 既存GitHub Webhookの変更・削除 | 2 | [設定、配信履歴、タスクとのリンク](../tests/contracts/stage5b-40-dev-flow.test.ts) |
+
+## 第6-4-5段階 ポートフォリオ・投資計画
+
+[ポートフォリオ・稼働可能時間の契約試験](../tests/contracts/stage5b-39-portfolios-capacity.test.ts)でHTTP 11入口を追加し、累計はHTTP 79/93、MCP 26/26、合計105/119入口。前提の指定漏れ（400）と版の不一致（409）で、対象表と共通の副作用を比較する。
+
+| 操作 | HTTP | 拒否時の確認 |
+| --- | ---: | --- |
+| ポートフォリオ編集・削除、所属プロジェクトの置換、複数ポートフォリオの所属一括変更 | 4 | 非公開プロジェクトを含む所属と本体を維持する。一括変更の2件目で版が欠落・不一致の場合も1件目を変更しない。 |
+| 稼働可能時間と個人リストの保存 | 2 | 既存の容量設定や個人リストを上書きしない。古い版で空リストを送っても消去しない。 |
+| 投資計画保存、審査手続き、復旧時の取り下げ | 3 | 計画と審査履歴を維持する。計画版と審査版の欠落を個別に検証し、担当交代後の旧版による再申請と取り下げの再実行も確認する。 |
+| 週報公開とプロジェクト計画の更新 | 2 | 週報の再公開や、古い版での報告公開・プロフィール更新によって、公開済みの内容や下書きが変わらないことを確認する。 |
+
+## 第6-4-6段階 ダッシュボード・スケジュール・自動化・プロジェクト概要
+
+HTTP 6入口を追加し、累計はHTTP 85/93、MCP 26/26、合計111/119入口。版指定の欠落（400）と版の不一致（409）で、対象表と共通の副作用を比較する。
+
+| 操作 | HTTP | 拒否時の確認 |
+| --- | ---: | --- |
+| [ダッシュボードの配置保存・初期化](../tests/contracts/stage2-15-dashboard.test.ts) | 2 | 保存済みの配置を保持し、初期化後も初回用の null や初期化前の更新日時で上書きできない。 |
+| [スケジュール変更・削除](../tests/contracts/stage4-24-schedules.test.ts) | 2 | ジョブと実行履歴を保持する。削除時は小数や重複した版指定も検査する。同時削除は別途、成功と削除イベントが各1件であることを確認する。 |
+| [自動化ルール操作](../tests/contracts/stage4-23a-draflow-integration.test.ts) | 1 | 停止・公開の版欠落と公開時の版不一致で、ルール、公開版、検査記録、受領記録を保持する。 |
+| [プロジェクト概要更新](../tests/contracts/v62-backup-restore.test.ts) | 1 | 初回保存前の版欠落で概要を作成しない。バックアップ復元後も版欠落・旧版で概要とプロジェクトを変更しない。 |
+
+## 第6-4-7段階 ワークスペース設定・個人設定
+
+HTTP 8入口を追加し、照合・条件付のHTTP 93入口とMCP 26入口、計119入口に拒否前後の比較を実装した。以下では前提の指定漏れ（400）と不一致（409）を個別に検証する。競合に勝った更新がある場合は、その後の状態を基準に古い前提での単独リクエストを検査する。
+
+| 操作 | 拒否時の確認 |
+| --- | --- |
+| [ワークスペース設定](../tests/contracts/atomic-start-task.test.ts) | 開発機能の設定、ワークスペースと課題キーの名前空間を維持する。 |
+| [AI設定](../tests/contracts/phase27-28-hardening-pr1.test.ts) | 既存設定の更新日時が欠落・不一致の場合、保存済みの設定を変更しない。 |
+| [通知設定](../tests/contracts/stage4-25-email-notifications.test.ts) | 更新日時の省略と初回用の null を区別し、配信時刻を維持する。 |
+| [プロフィール・不在設定（2入口）](../tests/contracts/stage5b-41-profile-ooo-otel.test.ts) | 利用者情報を維持し、古い版で不在設定の解除を試みても有効な代理承認と手動の委任を変更しない。 |
+| [サイドバーのプロジェクト順](../tests/contracts/stage5a-34-project-lifecycle.test.ts) | 表示順の欠落や旧順序で並べ替えず、お気に入りも維持する。 |
+| [個人のタスク優先順位](../tests/contracts/stage3-20-collaboration-workbench-mcp.test.ts) | 期待値の欠落や設定済みの値に対する null で優先順位やタスクを変更しない。 |
+| [タイムラインのブックマーク](../tests/contracts/stage35-task-timeline.test.ts) | 版の欠落・競合、アクセス条件の不一致、古いコメント表示版でブックマークやコメントを変更しない。 |
+
+## 第6-4-8段階 横断レビューと受入判定
+
+**第6-4段階のDB比較は受入。** [入口別の実行記録](mutation-evidence.md)を[台帳](mutation-inventory.md)と照合し、両DBで全210入口の成功、照合・条件付119入口の409とその前後のDB比較を確認した。
+
+| 対象 | 409と比較成功 | 400と比較成功 |
+| --- | ---: | ---: |
+| HTTP | 93 | 92 |
+| MCP | 26 | 2 |
+| 合計 | 119 | 94 |
+
+プロジェクトへのメンバー追加は版指定のない新規追加専用で、既存所属への再追加を409で拒否する。MCPの24入口は必須引数の欠落をSDKが実行前に拒否するため、第6段階③の個別試験で確認し、アプリケーションの400には数えない。
+
+同じ試験ファイル・テスト名・比較IDで、基準取得または直前の比較成功から次の比較成功までに台帳上の呼出が1件だけある場合に限り、その結果を集計する。MCPの通信自体やログインは台帳に含めない。単体テストで比較なし、識別子不一致、別試験、複数呼出の誤集計を防ぎ、保存済みの表に必要な比較記録が欠けていれば失敗させる。
+
+タスクのワークスペース指定、依存関係、コメント削除で個別に行っていた行比較を共通処理に統一した。依存関係の削除再送は、成功の直後と後続の競合の直後にそれぞれ比較する。
+
+契約試験は両DBとも84ファイル。SQLiteは578件成功・5件スキップ、PostgreSQL 18は582件成功。比較対象は各試験が指定した表と共通の副作用で、全拒否パターンや外部配信先の検証は含まない。
+
 ## 完全受入までに残る確認
 
-次は拒否時の不変条件を入口単位で検証する。対象データ、成功監査とイベント、同時操作、承認後に変更された項目の再照合を含める。210入口の外にあるワーカー・保守コマンドの扱いも別途確認する。[更新・承認の呼出契約](mutation-contracts.md)と[H4](phase33-h4-acceptance.md)を参照。
+同時操作は成功側の変更を区別して検証する。承認後に変更された項目の再照合と、210入口の外にあるワーカー・保守コマンドの扱いも別途確認する。[更新・承認の呼出契約](mutation-contracts.md)と[H4](phase33-h4-acceptance.md)を参照。

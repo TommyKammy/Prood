@@ -1,3 +1,4 @@
+import { guardRejectedWrite } from "./rejected-write.js";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server as HttpServer } from "node:http";
@@ -988,35 +989,31 @@ describe(`Stage 4 PR 23a — Draflow Phase 9–10 integration & v26 schema (${ta
     expect(err422Body.error.details?.driftKind).toBe("draflow_unconfigured");
 
     // HTTP route returns 409 VERSION_CONFLICT (distinct from 422) for stale revision
-    const missingRevision = await fetch(
+    const verifyAutomation = await guardRejectedWrite(httpDb, [
+      "automation_rules", "published_rule_revisions", "automation_checks", "automation_receipts",
+    ]);
+    const postRule = (body: object) => fetch(
       `${httpBase}/api/v1/projects/${httpProjectId}/automation/ext_hook`, {
         method: "POST",
         headers: { "content-type": "application/json", cookie: userSession.jar.header(), origin: httpBase },
-        body: JSON.stringify({ op: "stop" }),
+        body: JSON.stringify(body),
       });
-    expect(missingRevision.status).toBe(400);
-    const route409 = await fetch(
-      `${httpBase}/api/v1/projects/${httpProjectId}/automation/ext_hook`,
-      {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          cookie: userSession.jar.header(),
-          origin: httpBase,
-        },
-        body: JSON.stringify({
-          op: "publish",
-          revision: 99,
-          delegate: userSession.userId,
-          definition: {
-            when: "manual",
-            apply: true,
-            action: { field: "assigneeId", value: null },
-          },
-        }),
+    const publishRule = {
+      op: "publish",
+      delegate: userSession.userId,
+      definition: {
+        when: "manual",
+        apply: true,
+        action: { field: "assigneeId", value: null },
       },
-    );
+    };
+    for (const body of [{ op: "stop" }, publishRule]) {
+      expect((await postRule(body)).status).toBe(400);
+      await verifyAutomation();
+    }
+    const route409 = await postRule({ ...publishRule, revision: 99 });
     expect(route409.status).toBe(409);
+    await verifyAutomation();
     const err409Body = (await route409.json()) as ApiErrorResponse;
     expect(err409Body.error.code).toBe("VERSION_CONFLICT");
     expect(err409Body.error.currentVersion).toBe(0);

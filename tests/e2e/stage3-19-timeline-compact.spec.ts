@@ -13,6 +13,7 @@ import {
   createTask,
   patchTask,
   createWorkspace,
+  defaultWorkspaceClock,
   inviteUser,
   startE2EServer,
   type E2EServer,
@@ -799,7 +800,9 @@ test("Compact Timeline uses packed coordinates for linking, multi-drag, section 
 });
 
 test("Compact Timeline keeps the tray and section targets stable while folding and scheduling children", async ({ page }) => {
-  server = await startE2EServer();
+  const { now, today } = defaultWorkspaceClock();
+  await page.clock.setFixedTime(now());
+  server = await startE2EServer({ now });
   const jar = await bootstrapAdmin(server);
   const ws = await createWorkspace(server, jar, "Compact families", "compact-families");
   const project = await createProject(server, jar, ws.id, "Design");
@@ -807,7 +810,6 @@ test("Compact Timeline keeps the tray and section targets stable while folding a
     method: "POST", jar, json: { name: "Research" },
   });
   const sectionId = section.data.section.id;
-  const today = formatDateInTimezone(new Date(), "UTC");
   const day = (n: number) => addDaysToIsoDate(today, n);
   const parent = await createTask(server, jar, project.id, { title: "Workshop", sectionId, startOn: today, dueOn: day(4) });
   const child = await createTask(server, jar, project.id, { title: "Summary", parentTaskId: parent.id });

@@ -1,4 +1,5 @@
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
+import { addDaysToIsoDate } from "@prood/domain";
 import type { ProjectDto, TaskDto } from "@prood/contracts";
 import {
   ADMIN_EMAIL,
@@ -20,7 +21,7 @@ import {
   patchTask,
   signInWithJar,
   startE2EServer,
-  todayIso,
+  defaultWorkspaceClock,
   type CookieJar,
   type E2EServer,
 } from "./helpers.js";
@@ -28,6 +29,7 @@ import {
 test.describe.configure({ mode: "serial" });
 
 let server: E2EServer;
+let filterClock: ReturnType<typeof defaultWorkspaceClock> | undefined;
 let adminJar: CookieJar;
 let memberJar: CookieJar;
 let workspaceId: string;
@@ -113,7 +115,7 @@ async function columnCardIds(page: Page, statusId: string): Promise<string[]> {
 }
 
 test.beforeAll(async ({ browser }) => {
-  server = await startE2EServer();
+  server = await startE2EServer({ now: () => filterClock?.now() ?? new Date() });
   adminJar = await bootstrapAdmin(server);
   const workspace = await createWorkspace(server, adminJar, "E2E Workspace", "e2e");
   workspaceId = workspace.id;
@@ -147,6 +149,10 @@ test.beforeAll(async ({ browser }) => {
   adminContext = (await login(browser, ADMIN_EMAIL, ADMIN_PASSWORD)).context;
   adminPage = adminContext.pages()[0]!;
   await selectProject(adminPage, alpha.id);
+});
+
+test.afterEach(() => {
+  filterClock = undefined;
 });
 
 test.afterAll(async () => {
@@ -289,7 +295,8 @@ test("1. TaskPane edits, subtasks, copy, Board reorder/move, reload persistence"
 test("2. List filters survive URL reload and match the 15a contract", async () => {
   const page = adminPage;
   await selectProject(page, alpha.id);
-  const today = todayIso(0);
+  filterClock = defaultWorkspaceClock();
+  const { today } = filterClock;
   await createTask(server, adminJar, alpha.id, {
     title: "Filter Today",
     assigneeId: memberId,
@@ -297,14 +304,14 @@ test("2. List filters survive URL reload and match the 15a contract", async () =
   });
   const fLater = await createTask(server, adminJar, alpha.id, {
     title: "Filter Later",
-    dueOn: todayIso(10),
+    dueOn: addDaysToIsoDate(today, 10),
   });
   const fCompleted = await createTask(server, adminJar, alpha.id, {
     title: "Filter Completed",
-    dueOn: todayIso(20),
+    dueOn: addDaysToIsoDate(today, 20),
   });
   await patchTask(server, adminJar, fCompleted.id, {
-    completedAt: new Date().toISOString(),
+    completedAt: filterClock.now().toISOString(),
     expectedVersion: fCompleted.version,
   });
   const fParent = await createTask(server, adminJar, alpha.id, {

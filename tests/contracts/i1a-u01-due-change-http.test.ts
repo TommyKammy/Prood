@@ -1,3 +1,4 @@
+import { approvalTargets, guardRejectedWrite } from "./rejected-write.js";
 import { afterEach, describe, expect, it } from "vitest";
 import type { DbDriverKind } from "@prood/contracts";
 import { openProodU01App, type ProodU01App } from "./prood-u01-app.js";
@@ -403,12 +404,14 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
     );
     const answerPath = `/api/v1/approval-requests/${encodeURIComponent(requestId)}/answer${wsQuery}`;
 
+    const verifyAnswerMismatch = await guardRejectedWrite(app.db, approvalTargets);
     const answerMismatch = await authedFetch(app, app.scene.approver, answerPath, {
       method: "POST",
       headers: { "idempotency-key": "rk-a" },
       body: { answer: "approve", requestKey: "rk-b" },
     });
     expect(answerMismatch.status).toBe(400);
+    await verifyAnswerMismatch();
 
     // Header-only Idempotency-Key accepted as requestKey
     const answered = await authedFetch(app, app.scene.approver, answerPath, {

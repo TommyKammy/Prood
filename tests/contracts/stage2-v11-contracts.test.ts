@@ -1,3 +1,4 @@
+import { guardRejectedWrite, mutationState, taskTargets } from "./rejected-write.js";
 import { taskReorderPreconditions } from "@prood/domain";
 import { grantTestClient } from "../grant-mcp.js";
 import { createHash, randomBytes } from "node:crypto";
@@ -903,12 +904,14 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     await sse.stream.waitForFrame((f) => f.event === "ready", "ready");
 
     // 1. Web PATCH & move without expectedVersion -> 400 VALIDATION_ERROR
+    const verifyOriginal = await guardRejectedWrite(db, taskTargets);
     const missingVerPatch = await server.webJson<ApiErrorResponse>(
       `/api/v1/tasks/${created.id}`,
       member.jar,
       { method: "PATCH", json: { title: "Missing Version" } },
     );
     expect(missingVerPatch.status).toBe(400);
+    await verifyOriginal();
 
     const missingVerMove = await server.webJson<ApiErrorResponse>(
       `/api/v1/tasks/${created.id}/move`,
@@ -916,6 +919,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
       { method: "POST", json: { projectId: projA.id } },
     );
     expect(missingVerMove.status).toBe(400);
+    await verifyOriginal();
 
     // 2. Web PATCH with matching expectedVersion=1 -> 200, version=2, SSE emits version=2
     const patchOk = await server.webJson<TaskResponse>(`/api/v1/tasks/${created.id}`, member.jar, {
@@ -935,6 +939,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     expect((updateFrame.data as RealtimeChangeEventDto).version).toBe(2);
 
     // 3. Stale Web PATCH / move with expectedVersion=1 -> 409 VERSION_CONFLICT + currentVersion=2
+    const verifyEdited = await guardRejectedWrite(db, taskTargets);
     const stalePatch = await server.webJson<ApiErrorResponse>(
       `/api/v1/tasks/${created.id}`,
       member.jar,
@@ -943,6 +948,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     expect(stalePatch.status).toBe(409);
     expect(stalePatch.data.error.code).toBe("VERSION_CONFLICT");
     expect(stalePatch.data.error.currentVersion).toBe(2);
+    await verifyEdited();
 
     const staleMove = await server.webJson<ApiErrorResponse>(
       `/api/v1/tasks/${created.id}/move`,
@@ -952,6 +958,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     expect(staleMove.status).toBe(409);
     expect(staleMove.data.error.code).toBe("VERSION_CONFLICT");
     expect(staleMove.data.error.currentVersion).toBe(2);
+    await verifyEdited();
 
     // 4. Viewer and outsider NEVER receive currentVersion even with wrong expectedVersion
     const viewerConflictProbe = await server.webJson<ApiErrorResponse>(
@@ -978,11 +985,13 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     const mcp = await server.connectMcpClient(memberToken);
 
     const inProgressId = projA.statuses.find((s) => s.category === "in_progress")!.id;
+    const verifyMissing = await guardRejectedWrite(db, taskTargets);
     const missingVersion = await mcp.callTool({
       name: "update_task", arguments: { taskId: created.id, statusId: inProgressId },
     });
     expect(missingVersion.isError).toBe(true);
     expect(JSON.stringify(missingVersion.content)).toContain("expectedVersion");
+    await verifyMissing();
     const mcpLastWrite = parseToolSuccess<TaskResponse>(
       await mcp.callTool({
         name: "update_task",
@@ -991,6 +1000,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     );
     expect(mcpLastWrite.task.version).toBe(3);
 
+    const verifyMcpEdit = await guardRejectedWrite(db, taskTargets);
     const mcpStale = parseToolError(
       await mcp.callTool({
         name: "update_task",
@@ -1000,6 +1010,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     expect(mcpStale.error.status).toBe(409);
     expect(mcpStale.error.code).toBe("VERSION_CONFLICT");
     expect(mcpStale.error.currentVersion).toBe(3);
+    await verifyMcpEdit();
 
     // 6. start_task increments version when changed=true, keeps version unchanged on changed=false replay
     const start1 = parseToolSuccess<StartTaskResponse>(
@@ -1048,11 +1059,8 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     const anchor = await create("Anchor");
     const task = await create("Original");
     const path = `/api/v1/workspaces/${wksId}/tasks/${task.id}`;
-    const snapshot = async () => ({
-      tasks: await db.kysely.selectFrom("tasks").selectAll().orderBy("id").execute(),
-      events: await db.kysely.selectFrom("outbox_events").select("event_id")
-        .where("outcome", "=", "succeeded").orderBy("event_id").execute(),
-    });
+    const snapshot = () => mutationState(db, taskTargets);
+    const original = await snapshot();
     const patch = await server.webJson<TaskResponse>(path, admin.jar, {
       method: "PATCH", json: { title: "Updated", expectedVersion: task.version },
     });
@@ -1060,6 +1068,11 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     const current = patch.data.task;
     expect(current.version).toBe(task.version + 1);
     const before = await snapshot();
+    // Positive control: the same probes must detect a real update and its published effects.
+    for (const table of ["tasks", "outbox_events", "realtime_events"]) {
+      expect(before[table], table).not.toEqual(original[table]);
+    }
+    const verifyWorkspaceTask = await guardRejectedWrite(db, taskTargets);
     for (const [suffix, body] of [
       ["", { title: "Rejected" }],
       ["/move", { projectId: target.id }],
@@ -1071,7 +1084,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
         });
         expect(res.status, suffix).toBe(expectedVersion === undefined ? 400 : 409);
         if (expectedVersion) expect(res.data.error.code).toBe("VERSION_CONFLICT");
-        expect(await snapshot()).toEqual(before);
+        await verifyWorkspaceTask();
       }
     }
     const reorder = await server.webJson<TaskResponse>(path + "/reorder", admin.jar, {
@@ -1151,10 +1164,12 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     expect(reorderMid.data.task.version).toBe(1);
 
     // The source is unchanged, but a sort-only move invalidated its anchor.
+    const verifyOrdering = await guardRejectedWrite(db, taskTargets);
     const byAnchor = (body: object) => server.webJson<ApiErrorResponse>(
       `/api/v1/tasks/${t1.id}/reorder`, admin.jar, { method: "POST", json: body },
     );
     expect((await byAnchor({ ...taskReorderPreconditions(t1), beforeTaskId: t3.id })).status).toBe(400);
+    await verifyOrdering();
     for (const body of [
       { ...taskReorderPreconditions(t1, t3), beforeTaskId: t3.id },
       { ...taskReorderPreconditions(t1, null, t3), afterTaskId: t3.id },
@@ -1162,6 +1177,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
       const rejected = await byAnchor(body);
       expect(rejected.status).toBe(409);
       expect(rejected.data.error.code).toBe("VERSION_CONFLICT");
+      await verifyOrdering();
     }
     const listMid = (
       await server.webJson<TaskListResponse>(`/api/v1/projects/${proj.id}/tasks`, admin.jar)
@@ -1176,6 +1192,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
         method: "POST", json: { ...taskReorderPreconditions(t3, null, t1), afterTaskId: t1.id, expectedUpdatedAt: invalid },
       });
       expect(rejected.status).toBe(400);
+      await verifyOrdering();
     }
     const stale = await server.webJson<ApiErrorResponse>(reorderPath, admin.jar, {
       method: "POST", json: { ...taskReorderPreconditions(t3, null, t1), afterTaskId: t1.id, expectedUpdatedAt: t3.updatedAt },
@@ -1183,6 +1200,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     expect(stale.status).toBe(409);
     expect(stale.data.error.code).toBe("VERSION_CONFLICT");
 
+    await verifyOrdering();
     // Check PostgreSQL COLLATE "C" / SQLite BINARY behavior across case ('Zz' < 'a0')
     await db.kysely
       .updateTable("tasks")

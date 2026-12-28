@@ -1,3 +1,4 @@
+import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { createHmac, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -396,6 +397,9 @@ function signGithubPayload(secret: string, bodyText: string): string {
   return `sha256=${digest}`;
 }
 
+const cycleTargets = [...taskTargets, "project_cycles", "project_sections", "issue_key_counters"] as const;
+const webhookTargets = ["project_github_webhooks", "github_webhook_deliveries", "task_github_links"] as const;
+
 describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
   it("upgrades v41 -> v42 idempotently and supports SQLite backup/restore round-trip", async () => {
     const driver = targetDriver();
@@ -503,20 +507,24 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
       return unwrapMcpTextJson<T>(response.body);
     };
     const conflict = async (name: string, args: Record<string, unknown>) => {
+      const verify = await guardRejectedWrite(h.db, cycleTargets);
       const response = await callMcp(h.app, mcpSess.subject, mcpSess.sessionId, "tools/call",
         { name, arguments: { projectId: prj.id, ...args } });
       const result = response.body.result as { isError: boolean; content: { text: string }[] };
       expect(result.isError).toBe(true);
       expect(JSON.parse(result.content[0]!.text)).toMatchObject({ error: { status: 409, code: "VERSION_CONFLICT" } });
+      await verify();
     };
     const pending = (await httpJson<TaskResponse>(h.app, admin.jar, "POST", `/api/v1/projects/${prj.id}/tasks`,
       { title: "Pending", triageState: "pending" })).data.task;
     const missingVersion = async (name: string, args: Record<string, unknown>) => {
+      const verify = await guardRejectedWrite(h.db, cycleTargets);
       const missing = await callMcp(h.app, mcpSess.subject, mcpSess.sessionId, "tools/call",
         { name, arguments: { projectId: prj.id, ...args } });
       expect(missing.body.result).toMatchObject({
         isError: true, content: [{ text: expect.stringContaining("expectedVersion") }],
       });
+      await verify();
     };
     await missingVersion("decide_triage_task", { taskId: pending.id, decision: "accept" });
     await conflict("decide_triage_task", { taskId: pending.id, expectedVersion: pending.version + 1, decision: "decline" });
@@ -531,11 +539,15 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
     const cyclePath = `/api/v1/projects/${prj.id}/cycles/${cycle.id}`;
     const rename = (expectedVersion?: number) => httpJson<ProjectCycleResponse>(h.app, admin.jar, "PATCH",
       cyclePath, { name: "Sprint", expectedVersion });
+    const verifyMissingVersion = await guardRejectedWrite(h.db, cycleTargets);
     expect((await rename()).status).toBe(400);
+    await verifyMissingVersion();
     const renamed = await rename(cycle.version);
     expect(renamed.status).toBe(200);
     expect(renamed.data.cycle).toMatchObject({ name: "Sprint", version: cycle.version + 1 });
+    const verifyRename = await guardRejectedWrite(h.db, cycleTargets);
     expect((await rename(cycle.version)).status).toBe(409);
+    await verifyRename();
     await missingVersion("complete_project_cycle", { cycleId: cycle.id });
     await conflict("complete_project_cycle", { cycleId: cycle.id, expectedVersion: cycle.version });
     const completed = await invoke<CompleteProjectCycleResponse>("complete_project_cycle", {
@@ -651,9 +663,11 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
     // Complete c1 carrying incomplete tOpen -> c2
     const cycleUrl = `/api/v1/projects/${prjA.id}/cycles/${c1.id}`;
     for (const [expectedVersion, status] of [[undefined, 400], [c1.version + 1, 409]] as const) {
+      const verifyComplete = await guardRejectedWrite(h.db, cycleTargets);
       expect((await httpJson(h.app, admin.jar, "POST", cycleUrl + "/complete", {
         expectedVersion, carryOverCycleId: c2.id,
       })).status).toBe(status);
+      await verifyComplete();
     }
     const comp = await httpJson<CompleteProjectCycleResponse>(
       h.app,
@@ -703,8 +717,11 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
     expect(moved.data.task.cycleId).toBeNull();
 
     // Delete cycle clears remaining tasks' cycleId
+    const verifyDeleteCycle = await guardRejectedWrite(h.db, cycleTargets);
     expect((await httpJson(h.app, admin.jar, "DELETE", cycleUrl)).status).toBe(400);
+    await verifyDeleteCycle();
     expect((await httpJson(h.app, admin.jar, "DELETE", cycleUrl + "?expectedVersion=" + c1.version)).status).toBe(409);
+    await verifyDeleteCycle();
     const delC1 = await httpJson<DeleteProjectCycleResponse>(
       h.app,
       admin.jar,
@@ -819,9 +836,15 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
     ).data.task;
 
     // Triage accept with status transition + assignment -> fires Draflow & enqueues task_assigned email
+    const verifyTriage = await guardRejectedWrite(h.db, cycleTargets);
+    expect((await httpJson(h.app, admin.jar, "POST",
+      `/api/v1/projects/${pubPrj.id}/triage/${tPending.id}/decide`,
+      { decision: "accept" })).status).toBe(400);
+    await verifyTriage();
     expect((await httpJson(h.app, admin.jar, "POST",
       `/api/v1/projects/${pubPrj.id}/triage/${tPending.id}/decide`,
       { expectedVersion: tPending.version + 1, decision: "accept" })).status).toBe(409);
+    await verifyTriage();
     const accepted = await httpJson<DecideTriageResponse>(
       h.app,
       admin.jar,
@@ -1040,8 +1063,10 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
     expect(whRes.status).toBe(200);
     const webhook = whRes.data.webhook!;
     for (const [expectedVersion, status] of [[undefined, 400], [webhook.version + 1, 409]] as const) {
+      const verifyWebhook = await guardRejectedWrite(h.db, webhookTargets);
       expect((await httpJson(h.app, admin.jar, "PUT", `/api/v1/projects/${prj.id}/github-webhook`,
         { expectedVersion, repositoryFullName: "Acme/Prood", enabled: false })).status).toBe(status);
+      await verifyWebhook();
     }
     const secret = whRes.data.generatedSecret!;
     expect(secret).toMatch(/^whsec_/);
@@ -1403,8 +1428,11 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
     const hookPath = `/api/v1/projects/${prj.id}/github-webhook`;
     const current = (await httpJson<ProjectGithubWebhookResponse>(h.app, admin.jar, "GET", hookPath)).data.webhook!;
     const remove = (query: string) => httpJson(h.app, admin.jar, "DELETE", hookPath + query);
+    const verifyRemoveWebhook = await guardRejectedWrite(h.db, webhookTargets);
     expect((await remove("")).status).toBe(400);
+    await verifyRemoveWebhook();
     expect((await remove("?expectedVersion=" + webhook.version)).status).toBe(409);
+    await verifyRemoveWebhook();
     expect((await remove("?expectedVersion=" + current.version)).status).toBe(200);
     expect((await httpJson<ProjectGithubWebhookResponse>(h.app, admin.jar, "GET", hookPath)).data.webhook).toBeNull();
   });

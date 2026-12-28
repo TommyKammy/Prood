@@ -1,3 +1,4 @@
+import { guardRejectedWrite } from "./rejected-write.js";
 import { expectMcpPreconditions } from "./mcp-preconditions.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
@@ -645,10 +646,13 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       locale: "ja",
     });
     expect(patched.data.preferences.updatedAt).toBeTruthy();
+    const verifyPreferences = await guardRejectedWrite(h.db, ["user_ui_preferences"]);
     expect((await api(h, admin.jar, "PATCH", "/api/v1/me/preferences", { theme: "light" })).status).toBe(400);
+    await verifyPreferences();
     expect((await api(h, admin.jar, "PATCH", "/api/v1/me/preferences", {
       theme: "light", expectedUpdatedAt: null,
     })).status).toBe(409);
+    await verifyPreferences();
 
     const meHydrated = await api<MeResponse>(h, admin.jar, "GET", "/api/v1/me");
     expect(meHydrated.status).toBe(200);
@@ -831,6 +835,9 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
     });
     expect(filtered.data.tab.version).toBe(second.tab.version + 1);
 
+    const verifyEdit = await guardRejectedWrite(h.db, ["project_view_tabs", "project_tab_settings"]);
+    expect((await api(h, member.jar, "PATCH", `/api/v1/projects/${projectId}/views/${created.tab.id}`, { name: "Missing" })).status).toBe(400);
+    await verifyEdit();
     const stale = await api<ApiErrorResponse>(
       h,
       member.jar,
@@ -840,6 +847,7 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
     );
     expect(stale.status).toBe(409);
     expect(stale.data.error.code).toBe("VERSION_CONFLICT");
+    await verifyEdit();
     expect(stale.data.error.currentVersion).toBe(created.tab.version + 1);
 
     // Making the second tab default clears the first tab and bumps its version.
@@ -893,8 +901,12 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       { expectedOrder: listed.tabs.map(t => t.id), tabIds: ordered },
     );
     expect(reorder.status).toBe(200);
+    const verifyOrder = await guardRejectedWrite(h.db, ["project_view_tabs", "project_tab_settings"]);
+    expect((await api(h, member.jar, "POST", `/api/v1/projects/${projectId}/views/reorder`, { tabIds: ordered })).status).toBe(400);
+    await verifyOrder();
     expect((await api(h, member.jar, "POST", `/api/v1/projects/${projectId}/views/reorder`,
       { expectedOrder: listed.tabs.map(t => t.id), tabIds: ordered })).status).toBe(409);
+    await verifyOrder();
     expect(reorder.data.tabs.map((tab) => tab.id)).toEqual(ordered);
     expect(reorder.data.tabs.map((tab) => tab.position)).toEqual([0, 1]);
 
@@ -938,7 +950,9 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
     const currentFirst = listed.tabs.find(
       (tab) => tab.id === ordered[0],
     )!;
+    const verifyDelete = await guardRejectedWrite(h.db, ["project_view_tabs", "project_tab_settings"]);
     expect((await api(h, member.jar, "DELETE", `/api/v1/projects/${projectId}/views/${currentFirst.id}`)).status).toBe(400);
+    await verifyDelete();
     const staleDelete = await api<ApiErrorResponse>(
       h,
       member.jar,
@@ -947,6 +961,7 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
     );
     expect(staleDelete.status).toBe(409);
     expect(staleDelete.data.error.code).toBe("VERSION_CONFLICT");
+    await verifyDelete();
     expect(staleDelete.data.error.currentVersion).toBe(currentFirst.version);
 
     const deleted = await api<DeleteProjectViewTabResponse>(
@@ -1014,7 +1029,11 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
     }
     expect((await save(viewer.jar, start, layout, "shared")).status).toBe(403);
     expect((await save(viewer.jar, start, layout)).status).toBe(200);
+    const verifySettings = await guardRejectedWrite(h.db, ["project_view_tabs", "project_tab_settings"]);
+    expect((await api(h, viewer.jar, "PUT", path + "/settings", { scope: "personal", layout: null })).status).toBe(400);
+    await verifySettings();
     expect((await save(viewer.jar, start, null)).status).toBe(409);
+    await verifySettings();
     const own = await read(viewer.jar);
     expect(own.personal).toEqual(layout);
     expect((await read(admin.jar)).personal).toBeNull();
@@ -1463,8 +1482,12 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
     expect(second.isError).toBe(false);
     const secondTab = second.payload.tab as { id: string; version: number };
 
-    const asMember = (name: string) => (args: Record<string, unknown>) =>
-      mcp.callTool("member-token", memberSession, name, { projectId, ...args }, requestId++);
+    const asMember = (name: string) => async (args: Record<string, unknown>) => {
+      const verify = await guardRejectedWrite(h.db, ["project_view_tabs", "project_tab_settings"]);
+      const result = await mcp.callTool("member-token", memberSession, name, { projectId, ...args }, requestId++);
+      await verify();
+      return result;
+    };
     await expectMcpPreconditions(asMember("update_project_view"),
       { tabId: createdTab.id, name: "Rejected" }, createdTab.version + 1);
     await expectMcpPreconditions(asMember("delete_project_view"),

@@ -28,6 +28,14 @@ export default defineConfig({
         return record + code.slice(0, offset) + before + code.slice(offset, stop) + after + code.slice(stop);
       }
       function reviewHook() { throw Error("Review mutation trace hook for " + id); }
+      if (id.endsWith("/tests/contracts/rejected-write.ts")) {
+        return inject("const before = await mutationState(db, targets);", `
+          const guardId = crypto.randomUUID();
+          traceMutation("guard:start", guardId);
+        `, "  };", `
+          traceMutation("guard:verified", guardId);
+        `);
+      }
       if (id.endsWith("/apps/server/dist/app.js")) {
         return inject("const app = new Hono();", `
           app.use("*", async (c, next) => {

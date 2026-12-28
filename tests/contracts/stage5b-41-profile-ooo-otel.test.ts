@@ -1,3 +1,4 @@
+import { guardRejectedWrite } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -474,8 +475,14 @@ describe(`Stage 5B PR 41 Profile / OOO & OpenTelemetry (${driver})`, () => {
     }
 
     // 1. Profile edit + MeResponse reflection
+    const profileTargets = ["users", "auth_user", "user_workspace_ooo_delegations", "approval_delegations"] as const;
+    const verifyProfile = await guardRejectedWrite(harness.db, profileTargets);
+    expect((await httpJson(harness.app, alice.jar, "PATCH", `/api/v1/me/profile?workspaceId=${wsId}`,
+      { displayName: "Rejected" })).status).toBe(400);
+    await verifyProfile();
     expect((await httpJson(harness.app, alice.jar, "PATCH", `/api/v1/me/profile?workspaceId=${wsId}`,
       { displayName: "Rejected", expectedUpdatedAt: "2000-01-01T00:00:00.000Z" })).status).toBe(409);
+    await verifyProfile();
     const patchProfile = await httpJson<UserProfileResponse>(
       harness.app,
       alice.jar,
@@ -567,12 +574,15 @@ describe(`Stage 5B PR 41 Profile / OOO & OpenTelemetry (${driver})`, () => {
     // 3. Alice enables Out-of-Office with H2-P1 approval delegation to Bob
     const oooStart = new Date(harness.clock.now().getTime() - 60_000).toISOString();
     const oooEnd = new Date(harness.clock.now().getTime() + 3600_000).toISOString();
+    const verifyAbsence = await guardRejectedWrite(harness.db, profileTargets);
     expect((await httpJson(harness.app, alice.jar, "PUT", "/api/v1/me/out-of-office",
       { enabled: false })).status).toBe(400);
+    await verifyAbsence();
     const staleProfile = await httpJson(harness.app, alice.jar, "PUT", "/api/v1/me/out-of-office", {
       enabled: false, expectedUpdatedAt: "2000-01-01T00:00:00.000Z",
     });
     expect(staleProfile.status).toBe(409);
+    await verifyAbsence();
     const oooRes = await httpJson<UpdateUserOutOfOfficeResponse>(
       harness.app,
       alice.jar,
@@ -601,6 +611,13 @@ describe(`Stage 5B PR 41 Profile / OOO & OpenTelemetry (${driver})`, () => {
       delegatedToUserId: bob.userId,
       delegationId: oooDelegationId,
     });
+
+    // A stale disable must preserve both the active delegate and the manual delegation.
+    const verifyActiveAbsence = await guardRejectedWrite(harness.db, profileTargets);
+    expect((await httpJson(harness.app, alice.jar, "PUT", "/api/v1/me/out-of-office", {
+      enabled: false, expectedUpdatedAt: "2000-01-01T00:00:00.000Z",
+    })).status).toBe(409);
+    await verifyActiveAbsence();
 
     // Bob should NOT see Alice's wsId delegation inside otherWsId
     const otherMembers = await httpJson<WorkspaceMemberListResponse>(

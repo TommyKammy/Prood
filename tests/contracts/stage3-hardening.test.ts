@@ -1,3 +1,4 @@
+import { guardRejectedWrite, noteTargets } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -867,13 +868,16 @@ describe(`Stage 3 Independent Review Hardening (${targetDb})`, () => {
     expect(fetched.note.title).toBe("MCP Note v1");
 
     const rejectNoteVersion = async (name: string, fields: Record<string, unknown>, version: number) => {
+      const verifyNote = await guardRejectedWrite(db, noteTargets);
       const args = { noteId: created.note.id, ...fields };
       const missing = await client.callTool({ name, arguments: args });
       expect(missing.isError, name).toBe(true);
       expect(readToolText(missing)).toContain("expectedVersion");
+      await verifyNote();
       const stale = await client.callTool({ name, arguments: { ...args, expectedVersion: version } });
       expect(stale.isError, name).toBe(true);
       expect(JSON.parse(readToolText(stale)).error).toMatchObject({ status: 409, code: "VERSION_CONFLICT" });
+      await verifyNote();
     };
     await rejectNoteVersion("update_note", { title: "Rejected" }, fetched.note.version + 1);
     const updated = parseToolSuccess<NoteResponse>(

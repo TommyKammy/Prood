@@ -1,3 +1,4 @@
+import { approvalTargets, guardRejectedWrite } from "./rejected-write.js";
 import { afterEach, describe, expect, it } from "vitest";
 import type {
   ApprovalRequestDetailResponse,
@@ -270,6 +271,7 @@ describe(`C1-P1b Approval UI API contracts (${targetDb})`, () => {
       canAnswer: false,
       unanswerableReason: "stale_subject",
     });
+    const verifyStaleAnswer = await guardRejectedWrite(app.db, approvalTargets);
     const staleAnswerRes = await authedFetch(
       app,
       app.scene.approver,
@@ -277,6 +279,7 @@ describe(`C1-P1b Approval UI API contracts (${targetDb})`, () => {
       { method: "POST", body: { answer: "approve", requestKey: "k-stale" } },
     );
     expect(staleAnswerRes.status).toBe(409);
+    await verifyStaleAnswer();
     expect(await staleAnswerRes.json()).toMatchObject({ error: { code: "VERSION_CONFLICT" } });
 
     // 3. expired: clock reaches dueAtMs (even before background sweep runs)
@@ -333,6 +336,7 @@ describe(`C1-P1b Approval UI API contracts (${targetDb})`, () => {
       canAnswer: false,
       unanswerableReason: "already_answered",
     });
+    const verifyRepeatAnswer = await guardRejectedWrite(app.db, approvalTargets);
     const repeatAns = await authedFetch(
       app,
       app.scene.approver,
@@ -340,6 +344,7 @@ describe(`C1-P1b Approval UI API contracts (${targetDb})`, () => {
       { method: "POST", body: { answer: "approve", requestKey: "k-all-2" } },
     );
     expect(repeatAns.status).toBe(409);
+    await verifyRepeatAnswer();
 
     // 4b. already_answered via delegation under ALL-policy: delegate answers for secondApprover -> both see already_answered
     const nowMs = app.host.clock.now();
@@ -389,6 +394,7 @@ describe(`C1-P1b Approval UI API contracts (${targetDb})`, () => {
         unanswerableReason: "already_answered",
       });
     }
+    const verifyDelegatedAnswer = await guardRejectedWrite(app.db, approvalTargets);
     const repeatSlotAns = await authedFetch(
       app,
       app.scene.secondApprover,
@@ -396,6 +402,7 @@ describe(`C1-P1b Approval UI API contracts (${targetDb})`, () => {
       { method: "POST", body: { answer: "approve", requestKey: "k-dlg-2" } },
     );
     expect(repeatSlotAns.status).toBe(409);
+    await verifyDelegatedAnswer();
   });
 
   it("distinguishes Draflow approvals.cancel (workflow_canceled) from requester withdrawal (withdrawn) and removes canceled requests from Inbox", async () => {

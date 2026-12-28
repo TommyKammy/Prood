@@ -1,3 +1,4 @@
+import { guardRejectedWrite } from "./rejected-write.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -924,13 +925,17 @@ describe(`Stage 4 PR 25: Email notifications (${targetDb})`, () => {
       },
     );
     expect(patchRes.status).toBe(200);
-    const stalePreferences = await app.request(`/api/v1/workspaces/${workspaceId}/notifications/preferences`, {
-      method: "PATCH",
-      headers: { cookie: member.cookie, "content-type": "application/json",
-        origin: "http://127.0.0.1:3000", "x-prood-client": "web" },
-      body: JSON.stringify({ expectedUpdatedAt: null, digestHour: 10 }),
-    });
-    expect(stalePreferences.status).toBe(409);
+    const verifyPreferences = await guardRejectedWrite(db, ["user_notification_preferences"]);
+    for (const [expectedUpdatedAt, status] of [[undefined, 400], [null, 409]] as const) {
+      const rejected = await app.request(`/api/v1/workspaces/${workspaceId}/notifications/preferences`, {
+        method: "PATCH",
+        headers: { cookie: member.cookie, "content-type": "application/json",
+          origin: "http://127.0.0.1:3000", "x-prood-client": "web" },
+        body: JSON.stringify({ expectedUpdatedAt, digestHour: 10 }),
+      });
+      expect(rejected.status).toBe(status);
+      await verifyPreferences();
+    }
     const patchBody = (await patchRes.json()) as NotificationPreferencesResponse;
     expect(patchBody.preferences.deliveryMode).toBe("digest");
     expect(patchBody.preferences.digestHour).toBe(18);

@@ -1,3 +1,4 @@
+import { guardRejectedWrite } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import {
   createHash,
@@ -768,6 +769,11 @@ function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
 
+const membershipTargets = [
+  "workspace_memberships", "project_memberships", "workspace_invitations",
+  "workspaces", "projects", "project_planning",
+] as const;
+
 describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () => {
   it(
     "runs the full bootstrap → workspace → invitations → roles → project members → statuses → password reset flow without direct DB edits",
@@ -984,9 +990,11 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         invitedMe.data.memberships.some((m) => m.workspaceId === workspaceId),
       ).toBe(true);
       for (const [expectedUpdatedAt, status] of [[undefined, 400], ["2000-01-01T00:00:00.000Z", 409]] as const) {
+        const verifyPolicy = await guardRejectedWrite(db, ["instance_settings"]);
         expect((await server.webJson("/api/v1/admin/settings/signup-policy", adminJar, {
           method: "PATCH", json: { expectedUpdatedAt, signupMode: "allowed_domains", allowedDomains: ["example.com"] },
         })).status).toBe(status);
+        await verifyPolicy();
       }
       // allowed_domains permits only matching domains.
       const policyUpdate = await server.webJson<InstanceSignupPolicyResponse>(
@@ -1027,7 +1035,9 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
       expect(addedMember.status).toBe(201);
       const memberPath = `/api/v1/workspaces/${workspaceId}/members/${allowedUserId}`;
       for (const json of [{ role: "admin" }, { role: "admin", expectedMembershipVersion: "invalid" }]) {
+        const verifyRole = await guardRejectedWrite(db, membershipTargets);
         expect((await server.webJson(memberPath, adminJar, { method: "PATCH", json })).status).toBe(400);
+        await verifyRole();
       }
       const promoted = await server.webJson<WorkspaceMemberResponse>(
         `/api/v1/workspaces/${workspaceId}/members/${allowedUserId}`,
@@ -1036,13 +1046,17 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
       );
       expect(promoted.status).toBe(200);
       expect(promoted.data.member.role).toBe("admin");
+      const verifyPromoted = await guardRejectedWrite(db, membershipTargets);
       expect((await server.webJson(memberPath, adminJar, { method: "DELETE" })).status).toBe(400);
+      await verifyPromoted();
       const old = addedMember.data.member.membershipVersion!;
       expect((await server.webJson(memberPath, adminJar, {
         method: "PATCH", json: { role: "viewer", expectedMembershipVersion: old },
       })).status).toBe(409);
+      await verifyPromoted();
       expect((await server.webJson(memberPath + "?expectedMembershipVersion=" + encodeURIComponent(old),
         adminJar, { method: "DELETE" })).status).toBe(409);
+      await verifyPromoted();
 
       const demoted = await server.webJson<WorkspaceMemberResponse>(
         `/api/v1/workspaces/${workspaceId}/members/${allowedUserId}`,
@@ -1600,21 +1614,28 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
       const roster = `/api/v1/projects/${projectId}/members`;
       const seat = roster + "/" + delegateId;
       const originalVersion = await displayedMembership(server, roster, admin.jar, delegateId);
+      const verifyMember = await guardRejectedWrite(db, membershipTargets);
       expect((await server.webJson(roster, admin.jar, {
         method: "POST", json: { userId: delegateId, role: "viewer" },
       })).status).toBe(409);
+      await verifyMember();
       expect(await displayedMembership(server, roster, admin.jar, delegateId)).toBe(originalVersion);
       const role = (expectedMembershipVersion?: string) => server.webJson(seat, admin.jar, {
         method: "PATCH", json: { role: "member", expectedMembershipVersion },
       });
       expect((await role()).status).toBe(400);
+      await verifyMember();
       expect((await server.webJson(seat, admin.jar, { method: "DELETE" })).status).toBe(400);
+      await verifyMember();
       expect((await server.webJson(seat, admin.jar, {
         method: "PATCH", json: { role: "viewer", expectedMembershipVersion: originalVersion },
       })).status).toBe(200);
+      const verifyChangedRole = await guardRejectedWrite(db, membershipTargets);
       expect((await role(originalVersion)).status).toBe(409);
+      await verifyChangedRole();
       expect((await server.webJson(seat + "?expectedMembershipVersion=" + encodeURIComponent(originalVersion),
         admin.jar, { method: "DELETE" })).status).toBe(409);
+      await verifyChangedRole();
       expect((await role(await displayedMembership(server, roster, admin.jar, delegateId))).status).toBe(200);
 
       const projectSse = await connectSseClient(

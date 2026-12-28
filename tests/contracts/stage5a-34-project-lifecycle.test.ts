@@ -1,3 +1,4 @@
+import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -377,11 +378,17 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(prj.projectStatus).toBeNull();
     expect(prj.version).toBe(1);
 
+    const projectGuard = () => guardRejectedWrite(h.db, [
+      ...taskTargets, "projects", "project_memberships", "project_statuses", "project_sections",
+      "project_view_tabs", "scheduled_jobs", "portfolio_projects", "user_favorites",
+    ]);
+    const verifyMissing = await projectGuard();
     // Non-admin member cannot PATCH or archive workspace project (403)
     const missing = await api<ApiErrorResponse>(
       h, admin.jar, "PATCH", `/api/v1/projects/${prj.id}`, { name: "Missing version" },
     );
     expect(missing.status).toBe(400);
+    await verifyMissing();
     const memberPatch = await api<ApiErrorResponse>(
       h,
       member.jar,
@@ -431,6 +438,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(patched.data.project.projectStatus).toBe("on_track");
     expect(patched.data.project.visibility).toBe("private");
 
+    const verifyStale = await projectGuard();
     // Stale expectedVersion returns 409 VERSION_CONFLICT
     const stalePatch = await api<ApiErrorResponse>(
       h,
@@ -441,6 +449,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     );
     expect(stalePatch.status).toBe(409);
     expect(stalePatch.data.error.code).toBe("VERSION_CONFLICT");
+    await verifyStale();
 
     // Private non-member gets 404 (no existence leak!) on PATCH / archive / delete
     const memberPrivatePatch = await api<ApiErrorResponse>(
@@ -498,9 +507,12 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     );
     expect(taskWhileArchived.status).toBe(404);
 
+    const verifyRestore = await projectGuard();
     const restorePath = `/api/v1/projects/${prj.id}/restore`;
     expect((await api(h, admin.jar, "POST", restorePath, {})).status).toBe(400);
+    await verifyRestore();
     expect((await api(h, admin.jar, "POST", restorePath, { expectedVersion: 2 })).status).toBe(409);
+    await verifyRestore();
     // Restore from archive -> active again
     const restored = await api<ProjectResponse>(
       h,
@@ -514,6 +526,12 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(restored.data.project.version).toBe(4);
 
     // Logical delete -> hidden from default & includeArchived, visible only to admins with includeDeleted=true
+    const verifyDelete = await projectGuard();
+    for (const [query, status] of [["", 400], ["?expectedVersion=3", 409]] as const) {
+      const rejected = await api(h, admin.jar, "DELETE", `/api/v1/projects/${prj.id}${query}`);
+      expect(rejected.status).toBe(status);
+      await verifyDelete();
+    }
     const deleted = await api<DeleteProjectResponse>(
       h,
       admin.jar,
@@ -561,13 +579,16 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
 
     // MCP update_project tool works for allowed metadata fields and rejects visibility
     const edit = { projectId: prj.id, color: "violet" };
+    const verifyMetadata = await projectGuard();
     const omitted = await callMcpTool(h, admin.userId, "admin@example.com", "update_project", edit, 20);
     expect(omitted.isError).toBe(true);
     expect(JSON.stringify(omitted.payload)).toContain("expectedVersion");
+    await verifyMetadata();
     const old = await callMcpTool(h, admin.userId, "admin@example.com", "update_project",
       { ...edit, expectedVersion: restoredDeleted.data.project.version - 1 }, 21);
     expect(old.isError).toBe(true);
     expect(old.payload.error).toMatchObject({ status: 409, code: "VERSION_CONFLICT" });
+    await verifyMetadata();
     const mcpOk = await callMcpTool(
       h,
       admin.userId,
@@ -619,8 +640,10 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     const jobId = schedCreate.data.job.id;
 
     const version = (mcpOk.payload.project as { version: number }).version;
+    const verifyArchive = await projectGuard();
     for (const [body, status] of [[{}, 400], [{ expectedVersion: version - 1 }, 409]] as const) {
       expect((await api(h, admin.jar, "POST", `/api/v1/projects/${prj.id}/archive`, body)).status).toBe(status);
+      await verifyArchive();
     }
     const latestBeforeArchive = (
       await api<ProjectResponse>(h, admin.jar, "POST", `/api/v1/projects/${prj.id}/archive`, { expectedVersion: version })
@@ -840,10 +863,17 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     const initial = await read();
     expect(initial.projects.map(p => p.id)).toEqual([a, b, c, d]);
     expect(initial.sidebarProjectIds).toBeUndefined();
+    const verifyInitialOrder = await guardRejectedWrite(h.db, ["user_sidebar_project_order", "user_favorites", "projects"]);
+    expect((await move(b, a, { expectedOrder: undefined })).status).toBe(400);
+    await verifyInitialOrder();
     expect((await move(a, a)).status).toBe(400);
+    await verifyInitialOrder();
     expect((await move(b, a, { userId: owner.userId })).status).toBe(400);
+    await verifyInitialOrder();
     expect((await move(b, a, { scope: "tasks" })).status).toBe(400);
+    await verifyInitialOrder();
     expect((await move(b, a, { placement: "sideways" })).status).toBe(400);
+    await verifyInitialOrder();
     expect((await move(b, foreign)).status).toBe(404);
     expect((await api(h, viewer.jar, "POST", `/api/v1/workspaces/${other}/me/sidebar-project-order`, {
       projectId: a, targetId: foreign, placement: "after",
@@ -857,6 +887,9 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       ? move(b, a, { expectedOrder })
       : move(c, d, { placement: "after", expectedOrder }))).status).toBe(200);
     expect(await read()).toEqual({ ...initial, sidebarProjectIds: [b, a, d, c] });
+    const verifySavedOrder = await guardRejectedWrite(h.db, ["user_sidebar_project_order", "user_favorites", "projects"]);
+    expect((await move(a, b)).status).toBe(409);
+    await verifySavedOrder();
     expect((await read(owner.jar)).sidebarProjectIds).toBeUndefined();
 
     const task = (await api<TaskResponse>(

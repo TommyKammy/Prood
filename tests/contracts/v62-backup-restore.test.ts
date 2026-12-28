@@ -1,3 +1,4 @@
+import { guardRejectedWrite } from "./rejected-write.js";
 import { assertRecoveryReady } from "@prood/persistence-common";
 import { exportRecovery } from "@prood/worker";
 import { randomBytes } from "node:crypto";
@@ -690,9 +691,11 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
       expect(personalTabsRes.status).toBe(200);
 
       // v60: project_overviews
+      const verifyInitialOverview = await guardRejectedWrite(primaryDb, ["project_overviews", "projects"]);
       expect((await httpJson(app, admin.jar, "PUT", `/api/v1/projects/${projectA.id}/overview`, {
         startDate: null, dueDate: null, goals: [], successCriteria: [], resources: [],
       })).status).toBe(400);
+      await verifyInitialOverview();
       const overviewRes = await httpJson<ProjectOverviewResponse>(
         app,
         admin.jar,
@@ -1472,21 +1475,18 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
       expect(ovAfter.data.overview.revision).toBe(1);
       expect(ovAfter.data.overview.goals[0]?.title).toBe("Zero-loss v62 restore");
 
-      const ovStale = await httpJson(
-        restoredApp,
-        rAdmin.jar,
-        "PUT",
-        `/api/v1/projects/${projectA.id}/overview`,
-        {
-          expectedRevision: 0,
-          startDate: null,
-          dueDate: null,
-          goals: [],
-          successCriteria: [],
-          resources: [],
-        },
-      );
-      expect(ovStale.status).toBe(409);
+      const verifyOverview = await guardRejectedWrite(restoredDb, ["project_overviews", "projects"]);
+      for (const [expectedRevision, status] of [[undefined, 400], [0, 409]] as const) {
+        const rejected = await httpJson(
+          restoredApp,
+          rAdmin.jar,
+          "PUT",
+          `/api/v1/projects/${projectA.id}/overview`,
+          { expectedRevision, startDate: null, dueDate: null, goals: [], successCriteria: [], resources: [] },
+        );
+        expect(rejected.status).toBe(status);
+        await verifyOverview();
+      }
 
       const ovNext = await httpJson<ProjectOverviewResponse>(
         restoredApp,
