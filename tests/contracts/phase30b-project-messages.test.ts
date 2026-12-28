@@ -361,10 +361,16 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
     expect(detail.replies[0]?.reactions[0]?.emoji).toBe("check");
 
     // Convert msg1 to task; duplicate fails with 409; after task delete, re-convert succeeds
+    for (const [json, status] of [[{}, 400], [{ expectedVersion: detail.message.version + 1 }, 409],
+      [{ replyId: reply1.id, expectedVersion: reply1.version + 1 }, 409]] as const) {
+      const stale = await req(h.app, `/api/v1/projects/${prjId}/messages/${msg1.id}/convert-to-task`,
+        { method: "POST", jar: admin.jar, json });
+      expect(stale.status).toBe(status);
+    }
     const conv1 = await req(h.app, `/api/v1/projects/${prjId}/messages/${msg1.id}/convert-to-task`, {
       method: "POST",
       jar: admin.jar,
-      json: { title: "Follow-up task" },
+      json: { expectedVersion: detail.message.version, title: "Follow-up task" },
     });
     expect(conv1.status).toBe(201);
     const conv1Data = (await conv1.json()) as ConvertProjectMessageToTaskResponse;
@@ -389,7 +395,7 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
     const conv2 = await req(h.app, `/api/v1/projects/${prjId}/messages/${msg1.id}/convert-to-task`, {
       method: "POST",
       jar: admin.jar,
-      json: { title: "Re-converted task" },
+      json: { expectedVersion: conv1Data.message!.version, title: "Re-converted task" },
     });
     expect(conv2.status).toBe(201);
 
@@ -703,7 +709,7 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
     const conv1Res = await req(h.app, `/api/v1/projects/${prjId}/messages/${convSrc1.id}/convert-to-task`, {
       method: "POST",
       jar: admin.jar,
-      json: { title: "Moved task", idempotencyKey: idemKey, replyId: null },
+      json: { expectedVersion: convSrc1.version, title: "Moved task", idempotencyKey: idemKey, replyId: null },
     });
     expect(conv1Res.status).toBe(201);
     const conv1Data = (await conv1Res.json()) as ConvertProjectMessageToTaskResponse;
@@ -711,7 +717,7 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
     const convReplayRes = await req(h.app, `/api/v1/projects/${prjId}/messages/${convSrc1.id}/convert-to-task`, {
       method: "POST",
       jar: admin.jar,
-      json: { title: "Moved task", idempotencyKey: idemKey, replyId: null },
+      json: { expectedVersion: convSrc1.version, title: "Moved task", idempotencyKey: idemKey, replyId: null },
     });
     expect(convReplayRes.status).toBe(201);
     const convReplayData = (await convReplayRes.json()) as ConvertProjectMessageToTaskResponse;
@@ -738,7 +744,7 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
     const conv2Data = (await (await req(h.app, `/api/v1/projects/${prjId}/messages/${convSrc2.id}/convert-to-task`, {
       method: "POST",
       jar: admin.jar,
-      json: { title: "Ephemeral task" },
+      json: { expectedVersion: convSrc2.version, title: "Ephemeral task" },
     })).json()) as ConvertProjectMessageToTaskResponse;
     expect(
       (await req(h.app, `/api/v1/tasks/${conv2Data.task.id}?expectedVersion=${conv2Data.task.version}`, {
@@ -818,7 +824,9 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
       (await req(h.app, `/api/v1/workspaces/${wsId}/settings`, {
         method: "PATCH",
         jar: admin.jar,
-        json: { devProjectsEnabled: true },
+        json: {
+          expectedUpdatedAt: (await (await req(h.app, `/api/v1/workspaces/${wsId}/settings`, { jar: admin.jar })).json() as {settings: {updatedAt: string}}).settings.updatedAt,
+          devProjectsEnabled: true },
       })).status,
     ).toBe(200);
     expect(
@@ -876,7 +884,7 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
     const aliceConv = (await (await req(h.app, `/api/v1/projects/${replayPrjId}/messages/${replayMsg.id}/convert-to-task`, {
       method: "POST",
       jar: alice.jar,
-      json: { idempotencyKey: aliceIdemKey },
+      json: { expectedVersion: replayMsg.version, idempotencyKey: aliceIdemKey },
     })).json()) as ConvertProjectMessageToTaskResponse;
 
     // Edit source message title -> retrying identical request with omitted title still replays 201
@@ -899,7 +907,7 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
     const replayLiveRes = await req(h.app, `/api/v1/projects/${replayPrjId}/messages/${replayMsg.id}/convert-to-task`, {
       method: "POST",
       jar: alice.jar,
-      json: { idempotencyKey: aliceIdemKey },
+      json: { expectedVersion: replayMsg.version, idempotencyKey: aliceIdemKey },
     });
     expect(replayLiveRes.status).toBe(201);
     expect(((await replayLiveRes.json()) as ConvertProjectMessageToTaskResponse).task.title).toBe(
@@ -918,7 +926,7 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
       (await req(h.app, `/api/v1/projects/${replayPrjId}/messages/${replayMsg.id}/convert-to-task`, {
         method: "POST",
         jar: alice.jar,
-        json: { idempotencyKey: aliceIdemKey },
+        json: { expectedVersion: replayMsg.version, idempotencyKey: aliceIdemKey },
       })).status,
     ).toBe(404);
 

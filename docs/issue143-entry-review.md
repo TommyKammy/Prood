@@ -1,5 +1,7 @@
 # #143 第4段階　更新入口の分類と版照合の棚卸し
 
+> 以下の件数と挙動は第4段階終了時点の記録。以降の対応は[受入記録](issue143-acceptance.md)、現在の判定は[更新入口一覧](mutation-inventory.md)を参照。
+
 [調査対象の main](https://github.com/TommyKammy/Prood/tree/28ffdffe545205dda321b3e06abda6e89c375fb5) で、[更新入口一覧](mutation-inventory.md)の210件を分類した。[#143](https://github.com/TommyKammy/Prood/issues/143) の第5段階では **版を省略できる29入口** を優先する。さらに **9入口** は照合範囲、エラー応答、承認内容との対応を個別に確認する。
 
 ## 調査範囲と判定方法

@@ -391,10 +391,14 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     const workspaceId = wsRes.data.workspace.id as WorkspaceId;
 
     // Enable dev projects at workspace level.
+    const displayedWorkspace = await primarySrv.workUseCases.getWorkspaceSettings(adminActor,
+      workspaceId);
+    if (!displayedWorkspace.ok) throw new Error(displayedWorkspace.code);
     const wsSettingsRes = await primarySrv.workUseCases.updateWorkspaceSettings(
       adminActor,
       workspaceId,
-      { devProjectsEnabled: true },
+      {
+      expectedUpdatedAt: displayedWorkspace.data.settings.updatedAt, devProjectsEnabled: true },
     );
     expect(wsSettingsRes.ok).toBe(true);
 

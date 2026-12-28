@@ -886,17 +886,24 @@ describe(`Stage 4 PR 24 scheduled jobs & schedule trigger engine (${targetDb})`,
     const runsBody = (await runsRes.json()) as ScheduledJobRunListResponse;
     expect(runsBody.runs).toEqual([]);
 
-    const delRes = await app.request(
-      `/api/v1/projects/${fx.projectId}/schedules/${createdJob.id}`,
-      {
-        method: "DELETE",
-        headers: {
-          origin: "http://localhost:3000",
-          cookie: httpAdmin.cookie,
-        },
-      },
+    const remove = (query: string) => app.request(
+      `/api/v1/projects/${fx.projectId}/schedules/${createdJob.id}${query}`,
+      { method: "DELETE", headers: { origin: "http://localhost:3000", cookie: httpAdmin.cookie } },
     );
-    expect(delRes.status).toBe(200);
+    const events = () => db.kysely.selectFrom("outbox_events").select("target_id")
+      .where("event_type", "=", "schedule.job.deleted").where("target_id", "=", createdJob.id).execute();
+    expect((await remove("")).status).toBe(400);
+    expect((await remove("?expectedVersion=1.5")).status).toBe(400);
+    expect((await remove("?expectedVersion=2&expectedVersion=1")).status).toBe(400);
+    const stale = await remove("?expectedVersion=1");
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ error: { code: "VERSION_CONFLICT" } });
+    expect(await events()).toHaveLength(0);
+    const version = ((await okPatch.json()) as ScheduledJobResponse).job.version;
+    const results = await Promise.all([1, 2].map(() => remove(`?expectedVersion=${version}`)));
+    expect(results.filter(r => r.status === 200)).toHaveLength(1);
+    expect([404, 409]).toContain(results.find(r => r.status !== 200)?.status);
+    expect(await events()).toHaveLength(1);
   });
 
   it("fences execution with row locking & version checks so concurrent job updates never lose next_run_at", async () => {
@@ -1042,7 +1049,10 @@ describe(`Stage 4 PR 24 scheduled jobs & schedule trigger engine (${targetDb})`,
     expect(created.data.job.nextRunAt).toBe("2026-12-05T09:00:00.000Z");
 
     // Switch workspace timezone from UTC -> Asia/Tokyo at 2026-12-04T23:00:00Z (08:00 JST)
+    const displayedWorkspace = await work.getWorkspaceSettings(adminActor, fx.workspaceId);
+    if (!displayedWorkspace.ok) throw new Error(displayedWorkspace.code);
     const tzRes = await work.updateWorkspaceSettings(adminActor, fx.workspaceId, {
+      expectedUpdatedAt: displayedWorkspace.data.settings.updatedAt,
       timezone: "Asia/Tokyo",
     });
     expect(tzRes.ok).toBe(true);

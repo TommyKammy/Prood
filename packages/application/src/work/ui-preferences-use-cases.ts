@@ -1,3 +1,5 @@
+import { isTimestamp, nextTimestamp } from "./display-version.js";
+import { checkOrder } from "./display-version.js";
 import {
   CONTRACT_VERSION,
   type CreateProjectViewTabRequest,
@@ -84,6 +86,7 @@ const DEFAULT_USER_UI_PREFERENCES: UserUiPreferencesDto = {
 };
 
 const UPDATE_PREFERENCE_KEYS = new Set([
+  "expectedUpdatedAt",
   "theme",
   "sidebarWidth",
   "sidebarCollapsed",
@@ -679,13 +682,20 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
         }
         const existing = await repos.userUiPreferences.findByUserId(userId);
         const current = toUserUiPreferencesDto(existing);
+        const expected = existing ? input.expectedUpdatedAt : input.expectedUpdatedAt ?? null;
+        if (expected !== null && !isTimestamp(expected)) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (expected !== current.updatedAt) {
+          return fail(409, "VERSION_CONFLICT", "error.versionConflict");
+        }
         const theme: UiTheme = themeInput ?? current.theme;
         const sidebarWidth = sidebarWidthInput ?? current.sidebarWidth;
         const sidebarCollapsed =
           sidebarCollapsedInput ?? current.sidebarCollapsed;
         const locale: SupportedUiLocale | null =
           localeInput !== undefined ? localeInput : current.locale;
-        const updatedAt = deps.clock.now().toISOString();
+        const updatedAt = nextTimestamp(deps.clock.now().toISOString(), current.updatedAt);
         const record = await repos.userUiPreferences.upsert({
           userId,
           theme,
@@ -1246,6 +1256,9 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
         }
         const project = locked.project;
         const existing = await repos.projectViewTabs.listByProject(projectId);
+        const comparison = checkOrder(input.expectedOrder, existing.map(t => t.id));
+        if (comparison === "invalid") return fail(400, "VALIDATION_ERROR", "error.validation");
+        if (comparison === "conflict") return fail(409, "VERSION_CONFLICT", "error.versionConflict");
         if (
           existing.length !== tabIds.length ||
           tabIds.some((id) => !existing.some((tab) => tab.id === id))

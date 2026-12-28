@@ -279,6 +279,8 @@ export function investmentOperations(runtime: WorkRuntime, resolve: ResolveProje
           const reason = String(body.reason ?? "").trim();
           const version = flow?.version ?? 0;
           const at = now.toISOString();
+          if (typeof body.version !== "number" || !Number.isSafeInteger(body.version) || body.version < 0) return invalid();
+          if (typeof body.revision !== "number" || !Number.isSafeInteger(body.revision) || body.revision < 0) return invalid();
           if (body.version !== version || body.revision !== (action === "submit" ? latest.revision : flow?.revision)) return conflict();
           const canParticipate = async (uid: UserId) => {
             const m = await repos.memberships.findByWorkspaceAndUser(workspaceId,uid);

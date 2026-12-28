@@ -1972,6 +1972,10 @@ export function createAutomationUseCases(
         const projectRules = await repos.automation.rules(projectId);
         const prior = projectRules.find((r) => r.rule === rule);
         const expected = prior?.revision ?? 0;
+        if ((!checkGrants || command.revision !== undefined) &&
+            (typeof command.revision !== "number" || !Number.isSafeInteger(command.revision) || command.revision < 0)) {
+          return fail<never>(400, "VALIDATION_ERROR", "error.validation");
+        }
         if (
           (!checkGrants || command.revision !== undefined) &&
           command.revision !== expected
@@ -1995,7 +1999,7 @@ export function createAutomationUseCases(
               },
             });
           }
-          return fail<never>(409, "CONFLICT", "error.conflict", {
+          return fail<never>(409, "VERSION_CONFLICT", "error.versionConflict", {
             currentVersion: expected,
             details: {
               driftKind: "revision_conflict",
@@ -2476,7 +2480,7 @@ export function createAutomationUseCases(
                   reviewDigest: command.review,
                   driftKind: "revision_conflict",
                 });
-                return fail(409, "CONFLICT", "error.conflict", {
+                return fail(409, "VERSION_CONFLICT", "error.versionConflict", {
                   currentVersion: expected,
                   details: {
                     workflowId: workflow.id,
@@ -2578,7 +2582,7 @@ export function createAutomationUseCases(
               driftKind: "revision_conflict",
             },
           });
-          return fail<never>(409, "CONFLICT", "error.conflict", {
+          return fail<never>(409, "VERSION_CONFLICT", "error.versionConflict", {
             details: { driftKind: "revision_conflict" },
           });
         }

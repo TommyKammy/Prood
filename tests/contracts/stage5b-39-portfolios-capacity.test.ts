@@ -620,6 +620,15 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect(patched.status).toBe(200);
     expect(patched.data.portfolio.version).toBe(5);
 
+    for (const [query, status] of [["", 400], ["?expectedVersion=0", 400], ["?expectedVersion=4", 409]] as const) {
+      const rejected = await reqJson(h.app, admin.jar,
+        `/api/v1/workspaces/${wsId}/portfolios/${ptf.id}${query}`, { method: "DELETE" });
+      expect(rejected.status).toBe(status);
+      if (status === 409) expect(rejected.data).toMatchObject({ error: { code: "VERSION_CONFLICT" } });
+    }
+    expect(await h.db.kysely.selectFrom("outbox_events").select("target_id")
+      .where("event_type", "=", "portfolio.deleted").where("target_id", "=", ptf.id).execute()).toHaveLength(0);
+
     // Soft-delete frees up name for re-creation
     const deleted = await reqJson<{ deleted: boolean }>(
       h.app,
@@ -1668,6 +1677,8 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       {action:"submit",revision,version,reviewer:reviewer.userId,approver:approver.userId});
     const remove = () => reqJson(h.app,admin.jar,"/api/v1/projects/"+project.id+"?expectedVersion="+project.version,{method:"DELETE"});
     expect((await put(admin.jar,url,{plan,revision:0})).status).toBe(200);
+    expect((await put(admin.jar,workflow,{action:"submit", revision:1})).status).toBe(400);
+    expect((await put(admin.jar,workflow,{action:"submit", version:0})).status).toBe(400);
     expect((await submit(admin.jar,0,1)).status).toBe(200);
     expect((await remove()).status).toBe(409);
     expect((await put(reviewer.jar,workflow,{action:"return",revision:1,version:1,reason:"Private feedback"})).status).toBe(200);
@@ -1842,6 +1853,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       notes:{changes:"Launch",concerns:"",decisions:"Check budget"},owner:admin.userId,due:"2027-01-01"};
     const send = (fields={})=>reqJson<import("@prood/contracts").BriefingResponse>(h.app,admin.jar,url,
       {method:"PUT",body:{...body,mode:"content",...fields}});
+    expect((await send({action:"publish", revision:undefined})).status).toBe(400);
     const publish = async (fields={})=>{
       const preview = await send({action:"preview",...fields});
       if (preview.status!==200) return preview;
@@ -1883,7 +1895,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect((await read(reviewer.jar)).reports).toEqual([]);
     expect((await read(admin.jar)).own).toEqual([{week,revision:5,state:"withdrawn"}]);
     expect((await publish({revision:5,projects:[a.id]})).status).toBe(200);
-    expect((await reqJson(h.app,admin.jar,root+"/portfolios/"+pf.id,{method:"DELETE"})).status).toBe(409);
+    expect((await reqJson(h.app,admin.jar,root+"/portfolios/"+pf.id+"?expectedVersion="+(pf.version+3),{method:"DELETE"})).status).toBe(409);
   });
 
   it("freezes approvals, rechecks readers and serializes adoption and private project conversion", async () => {
@@ -1922,7 +1934,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       reqJson<PortfolioResponse>(h.app,jar,pfUrl,{method:"PATCH",body:{expectedVersion,archived,name}});
     expect((await archive(1,true)).status).toBe(409);
     expect((await archive(1,true,reviewer.jar)).status).toBe(403);
-    expect((await reqJson(h.app,admin.jar,pfUrl,{method:"DELETE"})).status).toBe(409);
+    expect((await reqJson(h.app,admin.jar,pfUrl+"?expectedVersion="+pf.version,{method:"DELETE"})).status).toBe(409);
     expect((await run(admin.jar,1,"review")).status).toBe(404);
     expect((await run(reviewer.jar,1,"return",{reason:"Clarify"})).data.flow?.stage).toBe("returned");
     expect((await queue(admin.jar)).data.items[0]?.type).toBe("returned");

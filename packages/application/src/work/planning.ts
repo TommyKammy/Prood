@@ -147,6 +147,7 @@ export function createPlanningUseCases(runtime: WorkRuntime, create: CreateTaskI
         if (change) {
           const body = change.body;
           if (!isPlainObject(body)) return invalid();
+          if (typeof body.revision !== "number" || !Number.isSafeInteger(body.revision) || body.revision < 0) return invalid();
           if (body.action === "form") {
             if (body.revision !== formRevision) return conflict();
             routing = {};
@@ -165,6 +166,7 @@ export function createPlanningUseCases(runtime: WorkRuntime, create: CreateTaskI
               const mapping = await requestOptions(repos, project, routing);
               if (!mapping) return invalid();
               if (mapping.version !== undefined) {
+                if (typeof body.fieldVersion !== "number" || !Number.isSafeInteger(body.fieldVersion) || body.fieldVersion < 1) return invalid();
                 if (body.fieldVersion !== mapping.version) return conflict();
                 routing.fieldVersion = mapping.version;
               }

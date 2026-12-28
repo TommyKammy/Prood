@@ -281,13 +281,28 @@ describe("Phase 21 project lead and members contracts", () => {
     });
     expect(added.ok).toBe(true);
 
+    const displayed = async () => {
+      const result = await h.work.listProjectMembers(h.adminActor, h.project.id);
+      if (!result.ok) throw new Error(result.code);
+      return result.data;
+    };
+    const currentMember = async () => (await displayed()).members.find(m => m.userId === h.memberId)!.membershipVersion!;
+    const original = await currentMember();
+    expect(await h.work.upsertProjectMember(h.adminActor, h.project.id, {
+      userId: h.memberId, role: "viewer",
+    })).toMatchObject({ ok: false, status: 409 });
+    expect(await h.work.updateProjectLead(h.adminActor, h.project.id, {
+      leadId: h.memberId,
+    })).toMatchObject({ ok: false, status: 400 });
     const leadSet = await h.work.updateProjectLead(h.adminActor, h.project.id, {
+      expectedRevision: (await displayed()).leadRevision!,
       leadId: h.memberId,
     });
     expect(leadSet.ok).toBe(true);
 
     // Demoting lead to viewer clears leadId
     const demoted = await h.work.updateProjectMemberRole(h.adminActor, h.project.id, h.memberId, {
+      expectedMembershipVersion: original,
       role: "viewer",
     });
     expect(demoted.ok).toBe(true);
@@ -300,8 +315,8 @@ describe("Phase 21 project lead and members contracts", () => {
     expect(sub.ok).toBe(true);
 
     // Re-promote & set lead, then privatize while removing explicit membership
-    await h.work.updateProjectMemberRole(h.adminActor, h.project.id, h.memberId, { role: "member" });
-    await h.work.updateProjectLead(h.adminActor, h.project.id, { leadId: h.memberId });
+    await h.work.updateProjectMemberRole(h.adminActor, h.project.id, h.memberId, { role: "member", expectedMembershipVersion: await currentMember() });
+    await h.work.updateProjectLead(h.adminActor, h.project.id, { expectedRevision: (await displayed()).leadRevision!, leadId: h.memberId });
 
     const privatized = await h.work.updateProject(h.adminActor, h.project.id, {
       expectedVersion: h.project.version,
@@ -310,7 +325,7 @@ describe("Phase 21 project lead and members contracts", () => {
     expect(privatized.ok).toBe(true);
 
     // Removing explicit member from private project revokes access & clears leadId
-    const removed = await h.work.removeProjectMember(h.adminActor, h.project.id, h.memberId);
+    const removed = await h.work.removeProjectMember(h.adminActor, h.project.id, h.memberId, await currentMember());
     expect(removed.ok).toBe(true);
 
     const memberReadAfter = await h.work.listProjectMembers(h.memberActor, h.project.id);
@@ -329,21 +344,23 @@ describe("Phase 21 project lead and members contracts", () => {
       expectedVersion: privatized.data.project.version,
       visibility: "workspace",
     });
-    await h.work.updateProjectLead(h.adminActor, h.project.id, { leadId: h.memberId });
+    await h.work.updateProjectLead(h.adminActor, h.project.id, { expectedRevision: (await displayed()).leadRevision!, leadId: h.memberId });
     const upsertedViewer = await h.work.upsertProjectMember(h.adminActor, h.project.id, {
       userId: h.memberId,
       role: "viewer",
     });
     expect(upsertedViewer.ok).toBe(true);
+    expect(await h.work.removeProjectMember(h.adminActor, h.project.id, h.memberId, original))
+      .toMatchObject({ ok: false, status: 409, code: "VERSION_CONFLICT" });
     const planAfterUpsert = await h.work.projectPlanning(h.adminActor, h.project.id);
     expect(planAfterUpsert.ok).toBe(true);
     if (planAfterUpsert.ok) {
       expect(planAfterUpsert.data.editor?.profile?.leadId).toBeNull();
     }
-    await h.work.removeProjectMember(h.adminActor, h.project.id, h.memberId);
+    await h.work.removeProjectMember(h.adminActor, h.project.id, h.memberId, await currentMember());
 
     // Re-set inherited WS member as lead (no explicit membership), then privatize -> clears leadId
-    await h.work.updateProjectLead(h.adminActor, h.project.id, { leadId: h.memberId });
+    await h.work.updateProjectLead(h.adminActor, h.project.id, { expectedRevision: (await displayed()).leadRevision!, leadId: h.memberId });
     if (!reopened.ok) throw new Error("Expected reopened project");
     await h.work.updateProject(h.adminActor, h.project.id, {
       expectedVersion: reopened.data.project.version,

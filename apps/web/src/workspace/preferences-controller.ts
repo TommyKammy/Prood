@@ -44,6 +44,9 @@ export class PreferencesController {
   sidebarWidth = DEFAULT_SIDEBAR_WIDTH;
   sidebarCollapsed = false;
   localeExplicitlySet = false;
+  private version: string | null = null;
+  private session = 0;
+  private writes = Promise.resolve();
   private pendingLocalPreferences: UpdateUserUiPreferencesRequest | null = null;
   private readonly deps: PreferencesControllerDeps;
 
@@ -54,6 +57,8 @@ export class PreferencesController {
   async applySessionPreferences(
     prefs: UserUiPreferencesDto | undefined,
   ): Promise<void> {
+    this.version = prefs?.updatedAt ?? null;
+    this.session++;
     // `updatedAt === null` means the server returned defaults because no row
     // exists. Only a row with a timestamp (or clearly non-default values, which
     // build/contract tests may construct without a timestamp) is authoritative;
@@ -112,6 +117,8 @@ export class PreferencesController {
   }
 
   reset(options: { clearPreferences: boolean }): void {
+    this.session++;
+    this.version = null;
     if (options.clearPreferences) {
       resetStoredUiPreferences();
       setTheme(DEFAULT_THEME, false);
@@ -144,10 +151,19 @@ export class PreferencesController {
       this.pendingLocalPreferences =
         Object.keys(remaining).length > 0 ? remaining : null;
     }
-    const res = await patchUserPreferences(payload);
-    if (res.ok && pending) {
-      this.pendingLocalPreferences = null;
-    }
+    const session = this.session;
+    this.writes = this.writes.then(async () => {
+      if (session !== this.session) return;
+      const res = await patchUserPreferences({ ...payload, expectedUpdatedAt: this.version });
+      if (session !== this.session) return;
+      if (res.ok) {
+        this.version = res.data.preferences.updatedAt;
+        if (pending) this.pendingLocalPreferences = null;
+      } else if (res.status === 409) {
+        await this.refreshUiPreferences();
+      }
+    });
+    await this.writes;
   }
 
   async refreshUiPreferences(): Promise<void> {

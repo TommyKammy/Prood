@@ -226,7 +226,9 @@ test("2. Live UI-01 demotion to viewer discards dirty Stage 5A recurrence draft 
     {
       method: "PATCH",
       jar: adminJar,
-      json: { role: "viewer" },
+      json: { expectedMembershipVersion: (await api<{members: {userId: string; membershipVersion: string}[]}>(
+        server.baseURL, `/api/v1/workspaces/${workspaceId}/members`, { jar: adminJar },
+      )).data.members.find(m => m.userId === memberUserId)!.membershipVersion, role: "viewer" },
     },
   );
   expect(demoteRes.status).toBe(200);

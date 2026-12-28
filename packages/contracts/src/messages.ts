@@ -144,6 +144,7 @@ export interface ProjectMessageReactionMutationResponse {
 }
 
 export interface ConvertProjectMessageToTaskRequest {
+  expectedVersion?: number;
   replyId?: ProjectMessageReplyId;
   title?: string;
   sectionId?: SectionId | null;

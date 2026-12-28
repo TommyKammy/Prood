@@ -570,9 +570,14 @@ async function seedScenario(
     task: { id: TaskPublicId };
   };
 
+  const readSettingsVersion = async () => {
+    const res = await app.request(`/api/v1/workspaces/${workspaceId}/settings`, { headers: bearer(adminToken) });
+    expect(res.status).toBe(200);
+    return (await res.json() as { settings: { updatedAt: string } }).settings.updatedAt;
+  };
   const settingsRes = await app.request(
     `/api/v1/workspaces/${workspaceId}/settings`,
-    jsonRequest(adminToken, { devProjectsEnabled: false }, "PATCH"),
+    jsonRequest(adminToken, { expectedUpdatedAt: await readSettingsVersion(), devProjectsEnabled: false }, "PATCH"),
   );
   expect(settingsRes.status).toBe(200);
 
@@ -584,7 +589,7 @@ async function seedScenario(
 
   const viewerDenied = await app.request(
     `/api/v1/workspaces/${workspaceId}/settings`,
-    jsonRequest(viewerToken, { devProjectsEnabled: true }, "PATCH"),
+    jsonRequest(viewerToken, { expectedUpdatedAt: await readSettingsVersion(), devProjectsEnabled: true }, "PATCH"),
   );
   expect(viewerDenied.status).toBe(403);
 

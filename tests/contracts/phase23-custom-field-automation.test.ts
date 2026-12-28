@@ -49,10 +49,15 @@ describe("Phase 23 custom-field automation contracts", () => {
     expect(pub.ok).toBe(true);
 
     // 999,999 -> skipped (condition not met)
+    const displayedVersion = async () => {
+      const read = await h.work.getTask(h.admin, taskId);
+      if (!read.ok) throw new Error(read.code);
+      return read.data.task.version;
+    };
     await h.work.setTaskCustomFieldValues({
       actor: h.admin,
       taskId,
-      input: { values: { [priceId]: 999_999 } },
+      input: { expectedTaskVersion: await displayedVersion(), values: { [priceId]: 999_999 } },
     });
     expect(await h.drainDeliveries()).toBe(0);
 
@@ -60,7 +65,7 @@ describe("Phase 23 custom-field automation contracts", () => {
     await h.work.setTaskCustomFieldValues({
       actor: h.admin,
       taskId,
-      input: { values: { [priceId]: 1_000_000 } },
+      input: { expectedTaskVersion: await displayedVersion(), values: { [priceId]: 1_000_000 } },
     });
     expect(await h.drainDeliveries()).toBe(1);
 
@@ -93,7 +98,7 @@ describe("Phase 23 custom-field automation contracts", () => {
     await h.work.setTaskCustomFieldValues({
       actor: h.admin,
       taskId,
-      input: { values: { [priceId]: 1_000_000 } },
+      input: { expectedTaskVersion: await displayedVersion(), values: { [priceId]: 1_000_000 } },
     });
     expect(await h.drainDeliveries()).toBe(0);
 
@@ -101,7 +106,7 @@ describe("Phase 23 custom-field automation contracts", () => {
     await h.work.setTaskCustomFieldValues({
       actor: h.admin,
       taskId,
-      input: { values: { [priceId]: 2_000_000 } },
+      input: { expectedTaskVersion: await displayedVersion(), values: { [priceId]: 2_000_000 } },
     });
     expect(await h.drainDeliveries()).toBe(1);
     await h.work.updateTask(h.admin, taskId, {
@@ -284,7 +289,7 @@ describe("Phase 23 custom-field automation contracts", () => {
     await h.work.setTaskCustomFieldValues({
       actor: h.admin,
       taskId: taskRes.data.task.id,
-      input: { values: { [stageId]: draftOpt } },
+      input: { expectedTaskVersion: taskRes.data.task.version, values: { [stageId]: draftOpt } },
     });
     // rule-a runs -> triggers rule-b -> rule-b runs -> rule-a is blocked with reason: "cycle"
     await h.drainDeliveries();
@@ -433,7 +438,7 @@ describe("Phase 23 custom-field automation contracts", () => {
     await h.work.setTaskCustomFieldValues({
       actor: h.admin,
       taskId: filledTask.data.task.id,
-      input: { values: { [tagsId]: [alphaOpt] } },
+      input: { expectedTaskVersion: filledTask.data.task.version, values: { [tagsId]: [alphaOpt] } },
     });
     const runFilled = await h.work.manualAutomation(
       h.admin,
@@ -603,7 +608,7 @@ describe("Phase 23 custom-field automation contracts", () => {
     await h.work.setTaskCustomFieldValues({
       actor: h.admin,
       taskId: simTask.data.task.id,
-      input: { values: { [scoreId]: 0 } },
+      input: { expectedTaskVersion: simTask.data.task.version, values: { [scoreId]: 0 } },
     });
     const simRes = await h.work.simulateAutomation(
       h.admin,

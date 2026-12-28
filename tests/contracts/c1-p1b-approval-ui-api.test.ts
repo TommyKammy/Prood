@@ -277,6 +277,7 @@ describe(`C1-P1b Approval UI API contracts (${targetDb})`, () => {
       { method: "POST", body: { answer: "approve", requestKey: "k-stale" } },
     );
     expect(staleAnswerRes.status).toBe(409);
+    expect(await staleAnswerRes.json()).toMatchObject({ error: { code: "VERSION_CONFLICT" } });
 
     // 3. expired: clock reaches dueAtMs (even before background sweep runs)
     const { requestId: r2 } = await openDueChange(app, "2027-02-28");

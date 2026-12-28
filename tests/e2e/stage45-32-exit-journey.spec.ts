@@ -111,7 +111,11 @@ test.beforeAll(async ({ browser }) => {
   await api(server.baseURL, `/api/v1/workspaces/${workspaceId}/settings`, {
     method: "PATCH",
     jar: adminJar,
-    json: { devProjectsEnabled: true, timezone: "UTC" },
+    json: {
+        expectedUpdatedAt: (await api<{ settings: { updatedAt: string } }>(
+          server.baseURL, `/api/v1/workspaces/${workspaceId}/settings`, { jar: adminJar },
+        )).data.settings.updatedAt,
+        devProjectsEnabled: true, timezone: "UTC" },
   });
   devProject = await createProject(
     server,
@@ -394,7 +398,9 @@ test("Stage 4.5 Exit: Section List -> Board move -> Bulk edit -> Task Detail ove
     {
       method: "PATCH",
       jar: adminJar,
-      json: { role: "viewer" },
+      json: { expectedMembershipVersion: (await api<{members: {userId: string; membershipVersion: string}[]}>(
+        server.baseURL, `/api/v1/workspaces/${workspaceId}/members`, { jar: adminJar },
+      )).data.members.find(m => m.userId === memberUserId)!.membershipVersion, role: "viewer" },
     },
   );
   expect(demoteRes.status).toBe(200);

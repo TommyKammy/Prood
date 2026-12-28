@@ -1,3 +1,4 @@
+import { isTimestamp, nextTimestamp } from "./display-version.js";
 import {
   CONTRACT_VERSION,
   type AiAutomationRuleDraftRequest,
@@ -1352,8 +1353,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         if (rawInput.expectedUpdatedAt === null) {
           expectedUpdatedAtInput = null;
         } else if (
-          typeof rawInput.expectedUpdatedAt === "string" &&
-          rawInput.expectedUpdatedAt.trim().length > 0
+          isTimestamp(rawInput.expectedUpdatedAt)
         ) {
           expectedUpdatedAtInput = rawInput.expectedUpdatedAt;
         } else {
@@ -1436,6 +1436,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
 
       // Phase 3: atomic upsert + outbox audit.
       const result = await deps.uow.run(async (repos) => {
+        await repos.workspaces.findByIdForUpdate?.(workspaceId);
         const membership = await repos.memberships.findByWorkspaceAndUser(
           workspaceId,
           actorUserId,
@@ -1448,11 +1449,11 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         }
 
         const existing = await repos.ai.findSettingsForUpdate(workspaceId);
-        if (
-          expectedUpdatedAtInput !== undefined &&
-          (existing?.updatedAt ?? null) !== expectedUpdatedAtInput
-        ) {
-          return fail(409, "CONFLICT", "error.conflict");
+        if (expectedUpdatedAtInput === undefined && existing) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if ((existing?.updatedAt ?? null) !== (expectedUpdatedAtInput ?? null)) {
+          return fail(409, "VERSION_CONFLICT", "error.versionConflict");
         }
 
         const nextEnabled = enabledInput ?? existing?.enabled ?? false;
@@ -1557,7 +1558,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         }
 
         const now = deps.clock.now();
-        const nowIso = now.toISOString();
+        const nowIso = nextTimestamp(now.toISOString(), existing?.updatedAt);
         const saved = await repos.ai.upsertSettings({
           workspaceId,
           enabled: nextEnabled,

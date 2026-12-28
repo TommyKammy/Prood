@@ -130,7 +130,7 @@ test.beforeAll(async ({ browser }) => {
   await api(server.baseURL, `/api/v1/tasks/${t1.id}/custom-fields`, {
     method: "PUT",
     jar: adminJar,
-    json: {
+    json: { expectedTaskVersion: t1.version,
       values: {
         [cfA1.data.field.id]: 120,
         [cfA2.data.field.id]: optHigh,
@@ -141,7 +141,7 @@ test.beforeAll(async ({ browser }) => {
   await api(server.baseURL, `/api/v1/tasks/${t2.id}/custom-fields`, {
     method: "PUT",
     jar: adminJar,
-    json: {
+    json: { expectedTaskVersion: t2.version,
       values: {
         [cfA1.data.field.id]: 0,
         [cfA2.data.field.id]: optLow,
@@ -151,7 +151,7 @@ test.beforeAll(async ({ browser }) => {
   await api(server.baseURL, `/api/v1/tasks/${t3.id}/custom-fields`, {
     method: "PUT",
     jar: adminJar,
-    json: {
+    json: { expectedTaskVersion: t3.version,
       values: { [cfB1.data.field.id]: 80 },
     },
   });

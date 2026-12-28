@@ -491,7 +491,7 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
 
     await server.webJson(`/api/v1/workspaces/${wksId}/settings`, admin.jar, {
       method: "PATCH",
-      json: { devProjectsEnabled: true },
+      json: { expectedUpdatedAt: (await server.webJson<{settings: {updatedAt: string}}>(`/api/v1/workspaces/${wksId}/settings`, admin.jar)).data.settings.updatedAt, devProjectsEnabled: true },
     });
     const proj = (
       await server.webJson<{ project: ProjectDto }>(
@@ -759,7 +759,7 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
 
     await server.webJson(`/api/v1/workspaces/${wksId}/settings`, admin.jar, {
       method: "PATCH",
-      json: { devProjectsEnabled: true },
+      json: { expectedUpdatedAt: (await server.webJson<{settings: {updatedAt: string}}>(`/api/v1/workspaces/${wksId}/settings`, admin.jar)).data.settings.updatedAt, devProjectsEnabled: true },
     });
     const proj = (
       await server.webJson<{ project: ProjectDto }>(
@@ -817,11 +817,11 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
     // Rename PRD -> APP AND disable devProjectsEnabled in workspace settings (Stage 1 exit criterion!)
     await server.webJson(`/api/v1/projects/${proj.id}/dev-settings`, admin.jar, {
       method: "PATCH",
-      json: { prefix: "APP" },
+      json: { expectedUpdatedAt: (await server.webJson<{dev: {updatedAt: string}}>(`/api/v1/projects/${proj.id}/dev-settings`, admin.jar)).data.dev.updatedAt, prefix: "APP" },
     });
     await server.webJson(`/api/v1/workspaces/${wksId}/settings`, admin.jar, {
       method: "PATCH",
-      json: { devProjectsEnabled: false },
+      json: { expectedUpdatedAt: (await server.webJson<{settings: {updatedAt: string}}>(`/api/v1/workspaces/${wksId}/settings`, admin.jar)).data.settings.updatedAt, devProjectsEnabled: false },
     });
 
     const memberToken = await server.issueOAuthAccessToken(
@@ -934,7 +934,7 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
 
     await server.webJson(`/api/v1/workspaces/${wksId}/settings`, admin.jar, {
       method: "PATCH",
-      json: { devProjectsEnabled: true },
+      json: { expectedUpdatedAt: (await server.webJson<{settings: {updatedAt: string}}>(`/api/v1/workspaces/${wksId}/settings`, admin.jar)).data.settings.updatedAt, devProjectsEnabled: true },
     });
     const proj = (
       await server.webJson<{ project: ProjectDto }>(
@@ -978,6 +978,10 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
       });
     };
 
+    const statusVersion = async (id: typeof customStart.id) => {
+      const row = (await db.uow.run(r => r.statuses.listByProject(proj.id))).find(s => s.id === id)!;
+      return { expectedFieldId: row.fieldId!, expectedFieldVersion: row.fieldVersion! };
+    };
     // 1. Concurrent status rename vs start_task
     const renameTask = (
       await server.webJson<TaskResponse>(
@@ -997,7 +1001,7 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
           { userId: admin.userId, actorType: "user", channel: "web" },
           proj.id,
           customStart.id,
-          { name: "Actively Coding" },
+          { ...await statusVersion(customStart.id), name: "Actively Coding" },
         );
       })(),
       (async () => {
@@ -1034,6 +1038,7 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
           { userId: admin.userId, actorType: "user", channel: "web" },
           proj.id,
           customStart.id,
+          await statusVersion(customStart.id),
         );
       })(),
       (async () => {
@@ -1071,7 +1076,7 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
     const httpRename = await server.webJson<ProjectStatusResponse>(
       `/api/v1/projects/${proj.id}/statuses/${todoStatus.id}`,
       admin.jar,
-      { method: "PATCH", json: { name: "Backlog" } },
+      { method: "PATCH", json: { ...await statusVersion(todoStatus.id), name: "Backlog" } },
     );
     expect(httpRename.status).toBe(200);
     expect(httpRename.data.status.name).toBe("Backlog");
@@ -1079,7 +1084,7 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
     const httpDelete = await server.webJson<DeleteProjectStatusResponse>(
       `/api/v1/projects/${proj.id}/statuses/${todoStatus.id}`,
       admin.jar,
-      { method: "DELETE" },
+      { method: "DELETE", json: await statusVersion(todoStatus.id) },
     );
     expect(httpDelete.status).toBe(200);
     expect(httpDelete.data.deletedStatusId).toBe(todoStatus.id);
@@ -1193,6 +1198,7 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
         { userId: admin.userId, actorType: "user", channel: "web" },
         gatedProj.id,
         todoStatus.id,
+        { expectedFieldId: todoStatus.fieldId!, expectedFieldVersion: todoStatus.fieldVersion! },
       );
       await afterDelete;
 
@@ -1308,6 +1314,7 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
             adminActor,
             barrierProj.id,
             defaultTodo.id,
+        { expectedFieldId: defaultTodo.fieldId!, expectedFieldVersion: defaultTodo.fieldVersion! },
           );
         })(),
         (async () => {
@@ -1409,7 +1416,7 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
 
     await server.webJson(`/api/v1/workspaces/${wksId}/settings`, admin.jar, {
       method: "PATCH",
-      json: { devProjectsEnabled: true },
+      json: { expectedUpdatedAt: (await server.webJson<{settings: {updatedAt: string}}>(`/api/v1/workspaces/${wksId}/settings`, admin.jar)).data.settings.updatedAt, devProjectsEnabled: true },
     });
 
     const genProj = (

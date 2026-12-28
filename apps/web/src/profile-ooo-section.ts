@@ -90,6 +90,8 @@ class ProfileOooSection {
   private error = "";
   private notice = "";
   private members: WorkspaceMemberDto[] = [];
+  private profileVersion = "";
+  private oooVersion = "";
   private profile: UserProfileDto | null = null;
 
   private displayNameDraft = "";
@@ -172,6 +174,7 @@ class ProfileOooSection {
   }
 
   private syncProfileDraftsFromProfile(profile: UserProfileDto): void {
+    this.profileVersion = profile.updatedAt;
     this.profile = profile;
     this.profileDirty = false;
     this.displayNameDraft = profile.displayName;
@@ -183,6 +186,7 @@ class ProfileOooSection {
   }
 
   private syncOooDraftsFromProfile(profile: UserProfileDto): void {
+    this.oooVersion = profile.updatedAt;
     this.profile = profile;
     this.oooDirty = false;
     this.oooEnabledDraft = profile.outOfOffice.enabled;
@@ -259,6 +263,7 @@ class ProfileOooSection {
     this.render();
 
     const payload: UpdateUserProfileRequest = {
+      expectedUpdatedAt: this.profileVersion,
       displayName: this.displayNameDraft,
       title: this.titleDraft.trim() || null,
       department: this.departmentDraft.trim() || null,
@@ -286,6 +291,7 @@ class ProfileOooSection {
       this.render();
       return;
     }
+    if (this.oooVersion === payload.expectedUpdatedAt) this.oooVersion = res.data.profile.updatedAt;
     this.syncProfileDraftsFromProfile(res.data.profile);
     this.notice = this.t("settings.profile.saved");
     this.options.onRefreshSession?.();
@@ -322,6 +328,7 @@ class ProfileOooSection {
     this.render();
 
     const payload: UpdateUserOutOfOfficeRequest = {
+      expectedUpdatedAt: this.oooVersion,
       enabled: this.oooEnabledDraft,
       startsAt,
       endsAt,
@@ -354,6 +361,7 @@ class ProfileOooSection {
       this.render();
       return;
     }
+    if (this.profileVersion === payload.expectedUpdatedAt) this.profileVersion = res.data.profile.updatedAt;
     this.syncOooDraftsFromProfile(res.data.profile);
     this.notice = this.t("settings.ooo.saved");
     this.options.onRefreshSession?.();

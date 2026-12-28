@@ -688,7 +688,7 @@ export function registerWorkRoutes(
       }
       const body = await parseJsonBody<
         UpdateWorkspaceSettingsRequest & Record<string, unknown>
-      >(c, ["devProjectsEnabled", "defaultLocale", "timezone"]);
+      >(c, ["expectedUpdatedAt", "devProjectsEnabled", "defaultLocale", "timezone"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -762,7 +762,7 @@ export function registerWorkRoutes(
       }
       const body = await parseJsonBody<
         UpdateDevProjectSettingsRequest & Record<string, unknown>
-      >(c, ["prefix", "startStatusId"]);
+      >(c, ["prefix", "startStatusId", "expectedUpdatedAt"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -1099,7 +1099,7 @@ export function registerWorkRoutes(
       }
       const body = await parseJsonBody<
         ReorderProjectSectionRequest & Record<string, unknown>
-      >(c, ["beforeSectionId", "afterSectionId", "expectedVersion"]);
+      >(c, ["beforeSectionId", "afterSectionId", "expectedVersion", "expectedBeforeVersion", "expectedAfterVersion"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -1367,7 +1367,7 @@ export function registerWorkRoutes(
       if (!isValidEntityId("wks", workspaceId)) {
         return c.json(errorBody("FORBIDDEN", "error.forbidden"), 403);
       }
-      const body = await parseJsonBody<MoveSidebarProjectRequest & Record<string, unknown>>(c, ["projectId", "targetId", "placement", "scope"]);
+      const body = await parseJsonBody<MoveSidebarProjectRequest & Record<string, unknown>>(c, ["projectId", "targetId", "placement", "scope", "expectedOrder"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -2147,7 +2147,7 @@ export function registerWorkRoutes(
     async (c) => {
       const ws = parseWorkspaceQueryParam(c);
       if (!ws.ok) return ws.response;
-      const body = await parseJsonBody<Record<string, unknown>>(c, ["fieldIds"]);
+      const body = await parseJsonBody<Record<string, unknown>>(c, ["fieldIds", "expectedOrder"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -2200,8 +2200,9 @@ export function registerWorkRoutes(
       let expectedVersion: number | undefined;
       if (body?.expectedVersion !== undefined) {
         if (
+          rawQueryVersion !== undefined ||
           typeof body.expectedVersion !== "number" ||
-          !Number.isInteger(body.expectedVersion) ||
+          !Number.isSafeInteger(body.expectedVersion) ||
           body.expectedVersion < 1
         ) {
           return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);

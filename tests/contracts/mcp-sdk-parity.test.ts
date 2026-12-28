@@ -467,7 +467,12 @@ describe(`Stage 5C PR 42b — Official MCP SDK Production Contracts & OTel Telem
               origin: srv.baseURL,
               cookie: admin.jar.toHeader(),
             },
-            body: JSON.stringify({ devProjectsEnabled: true }),
+            body: JSON.stringify({
+              expectedUpdatedAt: (await (await fetch(`${srv.baseURL}/api/v1/workspaces/${wsId}/settings`, {
+                headers: { cookie: admin.jar.toHeader() },
+              })).json() as {settings: {updatedAt: string}}).settings.updatedAt,
+              devProjectsEnabled: true,
+            }),
           },
         );
         expect(wsSettings.status).toBe(200);
@@ -639,6 +644,7 @@ describe(`Stage 5C PR 42b — Official MCP SDK Production Contracts & OTel Telem
           name: "set_task_custom_fields",
           arguments: {
             taskRef: createdTask.id,
+            expectedTaskVersion: parseToolText<{ task: {version: number} }>(started as never).task.version,
             values: { [cfId]: "mcp-sdk" },
           },
         });

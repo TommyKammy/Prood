@@ -724,7 +724,10 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     // Rename DEL -> NEWDEL so we also test old-key resolution after soft delete
     await server.webJson(`/api/v1/projects/${proj.id}/dev-settings`, admin.jar, {
       method: "PATCH",
-      json: { prefix: "NEWDEL" },
+      json: {
+        expectedUpdatedAt: (await server.webJson<{dev: {updatedAt: string}}>(`/api/v1/projects/${proj.id}/dev-settings`, admin.jar)).data.dev.updatedAt,
+        prefix: "NEWDEL",
+      },
     });
 
     const delRes = await server.webJson<DeleteTaskResponse>(
@@ -1356,7 +1359,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     const updated = await server.webJson<WorkspaceSettingsResponse>(
       `/api/v1/workspaces/${wksId}/settings`,
       admin.jar,
-      { method: "PATCH", json: { timezone: "UTC" } },
+      { method: "PATCH", json: { expectedUpdatedAt: initial.data.settings.updatedAt, timezone: "UTC" } },
     );
     expect(updated.status).toBe(200);
     expect(updated.data.settings.timezone).toBe("UTC");

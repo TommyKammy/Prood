@@ -241,8 +241,17 @@ describe(`Phase 25 custom fields cross-view contracts (${targetDb})`, () => {
     await h.work.setTaskCustomFieldValues({
       actor: h.adminActor,
       taskId: taskA.data.task.id,
-      input: { values: { [adoptA.data.field.id]: 150 } },
+      input: { expectedTaskVersion: taskA.data.task.version, values: { [adoptA.data.field.id]: 150 } },
     });
+
+    for (const [input, status] of [[{}, 400], [{ expectedVersion: 0 }, 400], [{ expectedVersion: lib.data.field.version + 1 }, 409]] as const) {
+      const rejected = await h.work.deleteWorkspaceCustomField({
+        actor: h.adminActor, workspaceId: h.workspaceId, libraryFieldId: libId, unlinkProjects: true, ...input,
+      });
+      expect(rejected).toMatchObject({ ok: false, status });
+    }
+    expect(await h.db.kysely.selectFrom("outbox_events").select("target_id")
+      .where("event_type", "=", "workspace.custom_field.deleted").where("target_id", "=", libId).execute()).toHaveLength(0);
 
     const delBlocked = await h.work.deleteWorkspaceCustomField({
       actor: h.adminActor,
@@ -340,22 +349,22 @@ describe(`Phase 25 custom fields cross-view contracts (${targetDb})`, () => {
     await h.work.setTaskCustomFieldValues({
       actor: h.adminActor,
       taskId: t1.data.task.id,
-      input: { values: { [f1.data.field.id]: 100, [local1.data.field.id]: 5 } },
+      input: { expectedTaskVersion: t1.data.task.version, values: { [f1.data.field.id]: 100, [local1.data.field.id]: 5 } },
     });
     await h.work.setTaskCustomFieldValues({
       actor: h.adminActor,
       taskId: t2.data.task.id,
-      input: { values: { [f1.data.field.id]: 0 } },
+      input: { expectedTaskVersion: t2.data.task.version, values: { [f1.data.field.id]: 0 } },
     });
     await h.work.setTaskCustomFieldValues({
       actor: h.adminActor,
       taskId: sub.data.task.id,
-      input: { values: { [f1.data.field.id]: 50 } },
+      input: { expectedTaskVersion: sub.data.task.version, values: { [f1.data.field.id]: 50 } },
     });
     await h.work.setTaskCustomFieldValues({
       actor: h.adminActor,
       taskId: t3.data.task.id,
-      input: { values: { [f2.data.field.id]: 200, [local2.data.field.id]: 10 } },
+      input: { expectedTaskVersion: t3.data.task.version, values: { [f2.data.field.id]: 200, [local2.data.field.id]: 10 } },
     });
 
     // Multi-home t1 into P2 — portfolio rollup must NOT double-count t1!
@@ -558,7 +567,7 @@ describe(`Phase 25 custom fields cross-view contracts (${targetDb})`, () => {
     const setRes = await h.work.setTaskCustomFieldValues({
       actor: h.adminActor,
       taskId: task.data.task.id,
-      input: {
+      input: { expectedTaskVersion: task.data.task.version,
         values: {
           [adoptSingle.data.field.id]: singleBeta.id,
           [adoptMulti.data.field.id]: [multiCore.id, multiTemp.id],
@@ -623,11 +632,13 @@ describe(`Phase 25 custom fields cross-view contracts (${targetDb})`, () => {
     const restSingle = await h.work.restoreCustomField({
       actor: h.adminActor,
       projectId: proj.data.project.id,
+      expectedVersion: delSingle.data.field.version,
       fieldId: adoptSingle.data.field.id,
     });
     const restMulti = await h.work.restoreCustomField({
       actor: h.adminActor,
       projectId: proj.data.project.id,
+      expectedVersion: delMulti.data.field.version,
       fieldId: adoptMulti.data.field.id,
     });
     expect(restSingle.ok && restMulti.ok).toBe(true);

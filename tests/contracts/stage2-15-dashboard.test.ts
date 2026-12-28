@@ -953,11 +953,15 @@ describe(`stage2 15 project dashboard (${targetDb})`, () => {
       "PUT",
       `/api/v1/projects/${scenario.main}/dashboard/layout`,
       scenario.admin,
-      { json: { widgets: customWidgets } },
+      { json: { expectedUpdatedAt: null, widgets: customWidgets } },
     );
     expect(saved.status).toBe(200);
     expect(saved.data.layout.isDefault).toBe(false);
     expect(saved.data.layout.updatedAt).toBe(FIXED_NOW_ISO);
+    expect((await server.request("PUT", `/api/v1/projects/${scenario.main}/dashboard/layout`, scenario.admin,
+      { json: { widgets: customWidgets } })).status).toBe(400);
+    expect((await server.request("DELETE", `/api/v1/projects/${scenario.main}/dashboard/layout`, scenario.admin,
+      { json: { expectedUpdatedAt: null } })).status).toBe(409);
     expect(saved.data.layout.widgets.find((w) => w.id === "summary_kpi")?.y).toBe(2);
 
     const restored = await server.request<DashboardLayoutResponse>(
@@ -980,7 +984,7 @@ describe(`stage2 15 project dashboard (${targetDb})`, () => {
       "PUT",
       `/api/v1/projects/${scenario.main}/dashboard/layout`,
       scenario.viewer,
-      { json: { widgets: defaultLayout.data.layout.widgets } },
+      { json: { expectedUpdatedAt: null, widgets: defaultLayout.data.layout.widgets } },
     );
     expect(viewerLayout.status).toBe(200);
     expect(viewerLayout.data.layout.isDefault).toBe(false);
@@ -1028,9 +1032,17 @@ describe(`stage2 15 project dashboard (${targetDb})`, () => {
       "DELETE",
       `/api/v1/projects/${scenario.main}/dashboard/layout`,
       scenario.admin,
+      { json: { expectedUpdatedAt: saved.data.layout.updatedAt } },
     );
     expect(reset.status).toBe(200);
     expect(reset.data.layout.isDefault).toBe(true);
+    for (const expectedUpdatedAt of [null, saved.data.layout.updatedAt]) {
+      const stale = await server.request("PUT", `/api/v1/projects/${scenario.main}/dashboard/layout`, scenario.admin,
+        { json: { expectedUpdatedAt, widgets: customWidgets } });
+      expect(stale.status).toBe(409);
+    }
+    expect((await server.request("PUT", `/api/v1/projects/${scenario.main}/dashboard/layout`, scenario.admin,
+      { json: { expectedUpdatedAt: reset.data.layout.updatedAt, widgets: customWidgets } })).status).toBe(200);
     expect(reset.data.layout.widgets.find((w) => w.id === "summary_kpi")?.y).toBe(0);
 
     const missingContentType = await fetch(

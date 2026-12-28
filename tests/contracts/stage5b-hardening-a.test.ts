@@ -668,6 +668,9 @@ describe(`Stage 5B Hardening-5Ba Contracts (${driver})`, () => {
       "PUT",
       "/api/v1/me/out-of-office",
       {
+        expectedUpdatedAt: (await httpJson<{profile: {updatedAt: string}}>(
+          h.app, alice.jar, "GET", "/api/v1/me/profile",
+        )).data.profile.updatedAt,
         enabled: true,
         startsAt: oooStart,
         endsAt: oooEnd,
@@ -735,7 +738,11 @@ describe(`Stage 5B Hardening-5Ba Contracts (${driver})`, () => {
       h.app,
       admin.jar,
       "DELETE",
-      `/api/v1/workspaces/${wsId}/members/${alice.userId}`,
+      `/api/v1/workspaces/${wsId}/members/${alice.userId}?expectedMembershipVersion=${encodeURIComponent(
+        (await httpJson<{members: {userId: string; membershipVersion: string}[]}>(
+          h.app, admin.jar, "GET", `/api/v1/workspaces/${wsId}/members`,
+        )).data.members.find(m => m.userId === alice.userId)!.membershipVersion,
+      )}`,
     );
     expect(rmAlice.status).toBe(200);
 
@@ -765,6 +772,9 @@ describe(`Stage 5B Hardening-5Ba Contracts (${driver})`, () => {
       "PUT",
       "/api/v1/me/out-of-office",
       {
+        expectedUpdatedAt: (await httpJson<{profile: {updatedAt: string}}>(
+          h.app, charlie.jar, "GET", "/api/v1/me/profile",
+        )).data.profile.updatedAt,
         enabled: true,
         startsAt: oooStart,
         endsAt: oooEnd,

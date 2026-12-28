@@ -132,6 +132,7 @@ export interface UpdateCustomFieldRequest {
 }
 
 export interface ReorderCustomFieldsRequest {
+  expectedOrder?: string[];
   fieldIds: CustomFieldId[];
 }
 

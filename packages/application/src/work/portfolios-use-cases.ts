@@ -1055,13 +1055,6 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
       if (!isValidEntityId("ptf", params.portfolioId)) {
         return fail(404, "NOT_FOUND", "error.notFound");
       }
-      if (
-        params.expectedVersion !== undefined &&
-        (!Number.isInteger(params.expectedVersion) ||
-          params.expectedVersion < 1)
-      ) {
-        return fail(400, "VALIDATION_ERROR", "error.validation");
-      }
       const blocked =
         await checkAuditBackpressure<DeletePortfolioResponse>("portfolio.delete");
       if (blocked) return blocked;
@@ -1136,6 +1129,13 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
           }
         }
 
+        const targetVersion = params.expectedVersion;
+        if (targetVersion === undefined || !Number.isSafeInteger(targetVersion) || targetVersion < 1) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (existing.version !== targetVersion) {
+          return fail(409, "VERSION_CONFLICT", "error.versionConflict", { currentVersion: existing.version });
+        }
         // Submission and deletion acquire the same portfolio lock.
         if (existing.archivedAt || (await repos.portfolios.briefings(existing.id)).length || (await repos.portfolios.investmentFlows(wsCtx.workspaceId,{portfolio:existing.id})).length) {
           return fail(409,"CONFLICT","wf.retained");
@@ -1143,7 +1143,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
         const nowIso = deps.clock.now().toISOString();
         const deleted = await repos.portfolios.softDeletePortfolio(
           existing.id,
-          params.expectedVersion,
+          targetVersion,
           nowIso,
         );
         if (deleted.kind === "not_found") {

@@ -1,3 +1,4 @@
+import { checkOrder } from "./display-version.js";
 import { japanDate } from "@prood/domain";
 import { pendingSources } from "./investments.js";
 import {
@@ -72,7 +73,7 @@ import {
   type WorkUseCaseResult,
 } from "./shared.js";
 
-const SIDEBAR_MOVE_KEYS = new Set(["projectId", "targetId", "placement", "scope"]);
+const SIDEBAR_MOVE_KEYS = new Set(["projectId", "targetId", "placement", "scope", "expectedOrder"]);
 
 const CREATE_PROJECT_KEYS = new Set([
   "name",
@@ -560,8 +561,7 @@ export function createProjectUseCases(runtime: WorkRuntime) {
       }
 
       return trackedUow.run(async (repos) => {
-        // Lock the member before reading either order. A concurrent tab moves
-        // relative to the latest order, never overwriting it with a stale array.
+        // Serialize reads and moves for both personal lists.
         const member = await repos.memberships.findByWorkspaceAndUser(workspaceId, userId, true);
         if (!member) return fail(403, "FORBIDDEN", "error.forbidden");
         const projects = await listVisibleProjects(repos, actor, workspaceId);
@@ -577,6 +577,9 @@ export function createProjectUseCases(runtime: WorkRuntime) {
         if (index < 0 || !projectIds.includes(input.targetId)) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
+        const comparison = checkOrder(input.expectedOrder, projectIds);
+        if (comparison === "invalid") return fail(400, "VALIDATION_ERROR", "error.validation");
+        if (comparison === "conflict") return fail(409, "VERSION_CONFLICT", "error.versionConflict");
         projectIds.splice(index, 1);
         const offset = input.placement === "before" ? 0 : 1;
         projectIds.splice(projectIds.indexOf(input.targetId) + offset, 0, input.projectId);

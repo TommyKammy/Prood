@@ -552,7 +552,11 @@ describe(`Phase 28 PR-A: Followers, Inbox Kinds, Filtering & Due-Soon (${targetD
     const prefRes = await h.work.updateNotificationPreferences(
       humanActor(bob),
       wsId,
-      { inAppKinds: { due_changed: false } },
+      {
+      expectedUpdatedAt: await h.work.getNotificationPreferences(humanActor(bob), wsId).then(read => {
+        if (!read.ok) throw new Error(read.code);
+        return read.data.preferences.updatedAt;
+      }), inAppKinds: { due_changed: false } },
     );
     expect(prefRes.ok).toBe(true);
     if (!prefRes.ok) return;
@@ -581,7 +585,11 @@ describe(`Phase 28 PR-A: Followers, Inbox Kinds, Filtering & Due-Soon (${targetD
     const badPref = await h.work.updateNotificationPreferences(
       humanActor(bob),
       wsId,
-      { inAppKinds: { not_a_kind: false } as never },
+      {
+      expectedUpdatedAt: await h.work.getNotificationPreferences(humanActor(bob), wsId).then(read => {
+        if (!read.ok) throw new Error(read.code);
+        return read.data.preferences.updatedAt;
+      }), inAppKinds: { not_a_kind: false } as never },
     );
     expect(badPref.ok).toBe(false);
     if (!badPref.ok) expect(badPref.status).toBe(400);
@@ -650,6 +658,10 @@ describe(`Phase 28 PR-A: Followers, Inbox Kinds, Filtering & Due-Soon (${targetD
 
     // Mute due_soon for Bob
     await h.work.updateNotificationPreferences(humanActor(bob), wsId, {
+      expectedUpdatedAt: await h.work.getNotificationPreferences(humanActor(bob), wsId).then(read => {
+        if (!read.ok) throw new Error(read.code);
+        return read.data.preferences.updatedAt;
+      }),
       inAppKinds: { due_soon: false },
     });
 
@@ -992,6 +1004,10 @@ describe(`Phase 28 PR-A: Followers, Inbox Kinds, Filtering & Due-Soon (${targetD
 
     // 9. Workflow approval inAppKinds suppression emits NO inbox row AND NO phantom inbox.created event
     await h.work.updateNotificationPreferences(humanActor(alice), wsId, {
+      expectedUpdatedAt: await h.work.getNotificationPreferences(humanActor(alice), wsId).then(read => {
+        if (!read.ok) throw new Error(read.code);
+        return read.data.preferences.updatedAt;
+      }),
       inAppKinds: { approval_requested: false, approval_decided: false },
     });
     const reqApproverTask = await h.work.createTask(humanActor(admin), pubProj.data.project.id, {
@@ -1182,6 +1198,10 @@ describe(`Phase 28 PR-A: Followers, Inbox Kinds, Filtering & Due-Soon (${targetD
 
     // 3. Automation notify_user & request_approval honor inAppKinds and auto-follow approver
     await h.work.updateNotificationPreferences(humanActor(assignee), wsId, {
+      expectedUpdatedAt: await h.work.getNotificationPreferences(humanActor(assignee), wsId).then(read => {
+        if (!read.ok) throw new Error(read.code);
+        return read.data.preferences.updatedAt;
+      }),
       inAppKinds: { mention: false, approval_requested: false },
     });
     const doneStatus = proj.data.project.statuses.find((s) => s.category === "done")!;

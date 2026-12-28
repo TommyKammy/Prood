@@ -336,7 +336,10 @@ describe(`Stage 3 Independent Review Hardening (${targetDb})`, () => {
       channel: "web",
     };
 
+    const displayedWorkspace = await work.getWorkspaceSettings(actor, wsId);
+    if (!displayedWorkspace.ok) throw new Error(displayedWorkspace.code);
     const wsUpdate = await work.updateWorkspaceSettings(actor, wsId, {
+      expectedUpdatedAt: displayedWorkspace.data.settings.updatedAt,
       devProjectsEnabled: true,
     });
     expect(wsUpdate.ok).toBe(true);

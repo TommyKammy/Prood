@@ -1322,7 +1322,11 @@ describe(`Stage 4 Hardening Part 1 (PR 27H-1) (${targetDb})`, () => {
     const selfClearRes = await work.updateNotificationPreferences(
       ctx.memberActor,
       ctx.workspaceId,
-      { deliveryStopped: false },
+      {
+      expectedUpdatedAt: await work.getNotificationPreferences(ctx.memberActor, ctx.workspaceId).then(read => {
+        if (!read.ok) throw new Error(read.code);
+        return read.data.preferences.updatedAt;
+      }), deliveryStopped: false },
     );
     expect(selfClearRes.ok).toBe(false);
     if (!selfClearRes.ok) {

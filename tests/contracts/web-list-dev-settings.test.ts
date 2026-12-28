@@ -693,7 +693,9 @@ describe(`PR 09: Web List, Dev Settings & ⌘K Search (${targetDb})`, () => {
         await harness.apiRequest(`/api/v1/workspaces/${wksId}/settings`, {
           method: "PATCH",
           jar: member.jar,
-          json: { devProjectsEnabled: false },
+          json: {
+          expectedUpdatedAt: (await (await harness.apiRequest(`/api/v1/workspaces/${wksId}/settings`, { jar: admin.jar })).json() as {settings: {updatedAt: string}}).settings.updatedAt,
+          devProjectsEnabled: false },
         })
       ).status,
     ).toBe(403);
@@ -728,7 +730,9 @@ describe(`PR 09: Web List, Dev Settings & ⌘K Search (${targetDb})`, () => {
     const disableRes = await harness.apiRequest(`/api/v1/workspaces/${wksId}/settings`, {
       method: "PATCH",
       jar: admin.jar,
-      json: { devProjectsEnabled: false },
+      json: {
+          expectedUpdatedAt: (await (await harness.apiRequest(`/api/v1/workspaces/${wksId}/settings`, { jar: admin.jar })).json() as {settings: {updatedAt: string}}).settings.updatedAt,
+          devProjectsEnabled: false },
     });
     expect(disableRes.status).toBe(200);
 

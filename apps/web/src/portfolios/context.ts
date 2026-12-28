@@ -44,7 +44,7 @@ export interface PortfoliosViewApi {
   deletePortfolio: (
     workspaceId: WorkspaceId,
     portfolioId: PortfolioId,
-    expectedVersion?: number,
+    expectedVersion: number,
   ) => Promise<ApiCallResult<DeletePortfolioResponse>>;
   setPortfolioProjects: (
     workspaceId: WorkspaceId,

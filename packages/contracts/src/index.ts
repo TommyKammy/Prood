@@ -173,6 +173,7 @@ export interface InstanceSignupPolicyResponse {
 }
 
 export interface UpdateInstanceSignupPolicyRequest {
+  expectedUpdatedAt?: string;
   signupMode: SignupMode;
   allowedDomains?: string[];
 }
@@ -227,6 +228,7 @@ export interface CreateWorkspaceResponse {
 }
 
 export interface WorkspaceMemberDto {
+  membershipVersion?: string;
   userId: UserId;
   email: string;
   displayName: string;
@@ -254,6 +256,7 @@ export interface AddWorkspaceMemberRequest {
 }
 
 export interface UpdateWorkspaceMemberRoleRequest {
+  expectedMembershipVersion: string;
   role: WorkspaceRole;
 }
 
@@ -326,6 +329,7 @@ export interface AcceptInvitationResponse {
 }
 
 export interface ProjectMemberDto {
+  membershipVersion?: string;
   userId: UserId;
   email: string;
   displayName: string;
@@ -364,6 +368,7 @@ export interface UpsertProjectMemberRequest {
 }
 
 export interface UpdateProjectMemberRoleRequest {
+  expectedMembershipVersion: string;
   role: ProjectRole;
 }
 
@@ -516,6 +521,7 @@ export interface WorkspaceSettingsResponse {
 }
 
 export interface UpdateWorkspaceSettingsRequest {
+  expectedUpdatedAt?: string;
   devProjectsEnabled?: boolean;
   defaultLocale?: LocaleCode;
   timezone?: string;
@@ -542,6 +548,7 @@ export interface EnableDevProjectResponse {
 }
 
 export interface UpdateDevProjectSettingsRequest {
+  expectedUpdatedAt?: string;
   prefix?: string;
   startStatusId?: StatusId | null;
 }
@@ -560,6 +567,7 @@ export interface ProjectListResponse {
 }
 
 export interface MoveSidebarProjectRequest {
+  expectedOrder?: string[];
   projectId: ProjectId;
   targetId: ProjectId;
   placement: "before" | "after";
@@ -1074,6 +1082,8 @@ export interface UpdateProjectSectionRequest {
 }
 
 export interface ReorderProjectSectionRequest {
+  expectedBeforeVersion?: number;
+  expectedAfterVersion?: number;
   beforeSectionId?: SectionId | null;
   afterSectionId?: SectionId | null;
   expectedVersion?: number;

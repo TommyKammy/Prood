@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import type { MeResponse, MyTasksResponse } from "@prood/contracts";
+import type { MeResponse, MyTasksResponse, ProjectMemberResponse } from "@prood/contracts";
 import {
   ADMIN_EMAIL, ADMIN_PASSWORD, MEMBER_EMAIL, USER_PASSWORD, inviteUser,
   api, bootstrapAdmin, createProject, createTask, createWorkspace, getTask, startE2EServer,
@@ -122,8 +122,10 @@ test("a revoked project membership blocks a pending reassignment and refreshes w
     const memberId = (await api<MeResponse>(server.baseURL, "/api/v1/me", { jar: memberJar })).data.user.id;
     const project = await createProject(server, jar, ws.id, "Private intake", "private");
     const members = "/api/v1/projects/" + project.id + "/members";
-    expect((await api(server.baseURL, members, { method: "POST", jar,
-      json: { userId: memberId, role: "member" } })).status).toBe(201);
+    const added = await api<ProjectMemberResponse>(server.baseURL, members, { method: "POST", jar,
+      json: { userId: memberId, role: "member" } });
+    expect(added.status).toBe(201);
+    if (!added.data.member.membershipVersion) throw new Error("Missing project membership version");
     const task = await createTask(server, jar, project.id, { title: "Confidential", assigneeId: memberId, dueOn: today });
     const session = await page.request.post(server.baseURL + "/api/auth/sign-in/email", {
       headers: { origin: server.baseURL }, data: { email: MEMBER_EMAIL, password: USER_PASSWORD },
@@ -133,7 +135,8 @@ test("a revoked project membership blocks a pending reassignment and refreshes w
     await page.click("[data-workload-member=" + memberId + "]");
     await page.click("[data-reassign=" + task.id + "]");
     await page.selectOption("[data-plan-input=assignee]", me);
-    const revoked = await api(server.baseURL, members + "/" + memberId, { method: "DELETE", jar });
+    const revoked = await api(server.baseURL, members + "/" + memberId +
+      "?expectedMembershipVersion=" + encodeURIComponent(added.data.member.membershipVersion), { method: "DELETE", jar });
     expect(revoked.status).toBe(200);
     const reload = page.waitForResponse(r => r.url().includes("/workload?") && r.url().includes("detailUserId"));
     await page.click("[data-plan-action=apply]");

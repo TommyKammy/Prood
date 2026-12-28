@@ -28,6 +28,7 @@ export interface UserUiPreferencesResponse {
 }
 
 export interface UpdateUserUiPreferencesRequest {
+  expectedUpdatedAt?: string | null;
   theme?: UiTheme;
   sidebarWidth?: number;
   sidebarCollapsed?: boolean;
@@ -115,6 +116,7 @@ export interface UpdateProjectViewTabRequest {
 }
 
 export interface ReorderProjectViewTabsRequest {
+  expectedOrder?: string[];
   tabIds: ProjectViewTabId[];
 }
 

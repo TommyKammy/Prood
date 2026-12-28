@@ -318,7 +318,8 @@ describe(`Stage 5B Hardening-5Bc Real-Data Backup & Restore (${targetDriver()})`
       admin.jar,
       "PATCH",
       `/api/v1/workspaces/${wsId}/settings`,
-      { devProjectsEnabled: true },
+      {
+      expectedUpdatedAt: (await httpJson<{settings: {updatedAt: string}}>(primaryApp, admin.jar, "GET", `/api/v1/workspaces/${wsId}/settings`)).data.settings.updatedAt, devProjectsEnabled: true },
     );
 
     const devPrj = (
@@ -594,6 +595,9 @@ describe(`Stage 5B Hardening-5Bc Real-Data Backup & Restore (${targetDriver()})`
       "PATCH",
       `/api/v1/me/profile?workspaceId=${wsId}`,
       {
+        expectedUpdatedAt: (await httpJson<{profile: {updatedAt: string}}>(
+          primaryApp, admin.jar, "GET", "/api/v1/me/profile",
+        )).data.profile.updatedAt,
         displayName: "Admin Restored",
         title: "Principal Architect",
         department: "Core Systems",
@@ -610,6 +614,9 @@ describe(`Stage 5B Hardening-5Bc Real-Data Backup & Restore (${targetDriver()})`
       "PUT",
       "/api/v1/me/out-of-office",
       {
+        expectedUpdatedAt: (await httpJson<{profile: {updatedAt: string}}>(
+          primaryApp, admin.jar, "GET", "/api/v1/me/profile",
+        )).data.profile.updatedAt,
         enabled: true,
         startsAt: "2026-12-08T09:00:00.000Z",
         endsAt: "2026-12-20T18:00:00.000Z",

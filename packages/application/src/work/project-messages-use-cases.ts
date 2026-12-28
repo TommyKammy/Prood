@@ -2092,6 +2092,13 @@ export function createProjectMessagesUseCases(
               }
             }
 
+            const expectedVersion = input.expectedVersion;
+            if (typeof expectedVersion !== "number" || !Number.isSafeInteger(expectedVersion) || expectedVersion < 1) {
+              return fail(400, "VALIDATION_ERROR", "error.validation");
+            }
+            if ((reply ?? message).version !== expectedVersion) {
+              return fail(409, "VERSION_CONFLICT", "error.versionConflict");
+            }
             const fallbackTitle = reply
               ? makeSnippet(reply.body) || message.title
               : message.title;
@@ -2127,13 +2134,13 @@ export function createProjectMessagesUseCases(
               const updatedReply = await repos.projectMessages.setReplyConvertedTaskId({
                 id: reply.id,
                 convertedTaskId: taskRes.data.task.id,
-                expectedConvertedTaskId: existingTaskId,
+                expectedConvertedTaskId: existingTaskId, expectedVersion,
                 updatedAt: nowIso,
               });
               // M2: Roll back task creation if a concurrent convert/delete won the race.
               if (!updatedReply) {
                 throw new RollbackWorkResultError(
-                  fail<ConvertProjectMessageToTaskResponse>(409, "CONFLICT", "error.conflict"),
+                  fail<ConvertProjectMessageToTaskResponse>(409, "VERSION_CONFLICT", "error.versionConflict"),
                 );
               }
               await appendOutbox(repos, {
@@ -2170,12 +2177,12 @@ export function createProjectMessagesUseCases(
               const updatedMsg = await repos.projectMessages.setConvertedTaskId({
                 id: message.id,
                 convertedTaskId: taskRes.data.task.id,
-                expectedConvertedTaskId: existingTaskId,
+                expectedConvertedTaskId: existingTaskId, expectedVersion,
                 updatedAt: nowIso,
               });
               if (!updatedMsg) {
                 throw new RollbackWorkResultError(
-                  fail<ConvertProjectMessageToTaskResponse>(409, "CONFLICT", "error.conflict"),
+                  fail<ConvertProjectMessageToTaskResponse>(409, "VERSION_CONFLICT", "error.versionConflict"),
                 );
               }
               await appendOutbox(repos, {

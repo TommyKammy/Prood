@@ -94,6 +94,7 @@ class AdminSettingsSection {
   private wsSlugDraft = "";
   private inviteEmailDraft = "";
   private inviteRoleDraft: WorkspaceRole = "member";
+  private signupDraftVersion: string | null = null;
   private signupModeDraft: "invite_only" | "allowed_domains" | null = null;
   private signupDomainsDraft: string | null = null;
   private projectMemberUserDraft = "";
@@ -467,7 +468,7 @@ class AdminSettingsSection {
           select.value = member.role;
           select.addEventListener("change", () => {
             void this.changeWorkspaceRole(
-              member.userId,
+              member.userId, member.membershipVersion,
               select.value as WorkspaceRole,
             );
           });
@@ -549,10 +550,11 @@ class AdminSettingsSection {
 
   private async changeWorkspaceRole(
     userId: UserId,
+    expectedMembershipVersion: string | undefined,
     role: WorkspaceRole,
   ): Promise<void> {
     const result = await this.run(() =>
-      updateWorkspaceMemberRole(this.options.workspaceId, userId, { role }),
+      updateWorkspaceMemberRole(this.options.workspaceId, userId, { role, expectedMembershipVersion: expectedMembershipVersion ?? "" }),
     );
     if (!result) return;
     this.notice = this.t("admin.members.roleChanged");
@@ -583,7 +585,7 @@ class AdminSettingsSection {
 
   private async removeMember(member: WorkspaceMemberDto): Promise<void> {
     const result = await this.run(() =>
-      removeWorkspaceMember(this.options.workspaceId, member.userId),
+      removeWorkspaceMember(this.options.workspaceId, member.userId, member.membershipVersion),
     );
     if (!result) return;
     if (this.resetTokenEmail === member.email) {
@@ -797,6 +799,7 @@ class AdminSettingsSection {
       return panel;
     }
 
+    const displayedVersion = this.policy.updatedAt;
     const modeSelect = el(
       "select",
       {
@@ -806,6 +809,7 @@ class AdminSettingsSection {
         attrs: { name: "signupMode", "data-signup-mode": true },
         on: {
           change: () => {
+            this.signupDraftVersion ??= displayedVersion;
             this.signupModeDraft = modeSelect.value as
               | "invite_only"
               | "allowed_domains";
@@ -831,6 +835,7 @@ class AdminSettingsSection {
       },
       on: {
         input: () => {
+          this.signupDraftVersion ??= displayedVersion;
           this.signupDomainsDraft = domainsInput.value;
         },
       },
@@ -883,12 +888,14 @@ class AdminSettingsSection {
   ): Promise<void> {
     const result = await this.run(() =>
       updateSignupPolicy({
+        expectedUpdatedAt: this.signupDraftVersion ?? this.policy!.updatedAt,
         signupMode,
         ...(allowedDomains.length > 0 ? { allowedDomains } : {}),
       }),
     );
     if (!result) return;
     this.policy = result.data.policy;
+    this.signupDraftVersion = null;
     this.signupModeDraft = null;
     this.signupDomainsDraft = null;
     this.notice = this.t("admin.signup.saved");
@@ -1112,7 +1119,7 @@ class AdminSettingsSection {
     const result = await this.run(() =>
       member.projectRole === null
         ? addProjectMember(projectId, { userId: member.userId, role })
-        : updateProjectMemberRole(projectId, member.userId, { role }),
+        : updateProjectMemberRole(projectId, member.userId, { role, expectedMembershipVersion: member.membershipVersion ?? "" }),
     );
     if (!result) return;
     this.notice = this.t("admin.members.roleChanged");
@@ -1125,7 +1132,7 @@ class AdminSettingsSection {
     member: ProjectMemberDto,
   ): Promise<void> {
     const result = await this.run(() =>
-      removeProjectMember(projectId, member.userId),
+      removeProjectMember(projectId, member.userId, member.membershipVersion),
     );
     if (!result) return;
     this.notice = this.t("admin.projectMembers.removed");

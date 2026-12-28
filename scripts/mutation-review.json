@@ -37,8 +37,8 @@
     ]
   },
   {
-    "check": "任意",
-    "condition": "未使用時は表示版なしで削除可能。利用中の影響確認とは別",
+    "check": "照合",
+    "condition": "項目版を必須とし、利用影響の確認と併用",
     "routes": [
       "DELETE /api/v1/projects/:projectId/custom-fields/:fieldId"
     ]
@@ -54,8 +54,8 @@
     ]
   },
   {
-    "check": "未指定",
-    "condition": "本人の保存済み配置を削除。別タブの保存を検出できない",
+    "check": "照合",
+    "condition": "本人の配置版を照合し初期化後も版を保持",
     "routes": [
       "DELETE /api/v1/projects/:projectId/dashboard/layout"
     ]
@@ -68,8 +68,8 @@
     ]
   },
   {
-    "check": "未指定",
-    "condition": "削除対象メンバーの権限変更や再加入を識別する前提がない",
+    "check": "照合",
+    "condition": "所属IDと更新日時をロック下で照合して除外",
     "routes": [
       "DELETE /api/v1/projects/:projectId/members/:userId",
       "DELETE /api/v1/workspaces/:workspaceId/members/:userId"
@@ -101,8 +101,8 @@
     ]
   },
   {
-    "check": "未指定",
-    "condition": "ジョブIDだけで削除し、他者の設定変更を検出できない",
+    "check": "照合",
+    "condition": "ジョブ版を削除条件に含め、削除成立時だけ成功イベントを記録",
     "routes": [
       "DELETE /api/v1/projects/:projectId/schedules/:jobId"
     ]
@@ -116,8 +116,8 @@
     ]
   },
   {
-    "check": "任意",
-    "condition": "expectedFieldId と expectedFieldVersion が省略可能",
+    "check": "照合",
+    "condition": "ステータス項目IDと版をプロジェクトのロック下で照合",
     "routes": [
       "DELETE /api/v1/projects/:projectId/statuses/:statusId",
       "PATCH /api/v1/projects/:projectId/statuses/:statusId"
@@ -194,8 +194,8 @@
     ]
   },
   {
-    "check": "任意",
-    "condition": "ライブラリ定義の表示版を省略すると現行版を採用",
+    "check": "照合",
+    "condition": "共有項目版を必須とし、リンク解除前と論理削除時に照合",
     "routes": [
       "DELETE /api/v1/workspaces/:workspaceId/custom-fields/:libraryFieldId"
     ]
@@ -215,8 +215,8 @@
     ]
   },
   {
-    "check": "任意",
-    "condition": "expectedVersion がない場合、削除条件から版を除外",
+    "check": "照合",
+    "condition": "表示版を必須とし、保持条件と版付き論理削除を併用",
     "routes": [
       "DELETE /api/v1/workspaces/:workspaceId/portfolios/:portfolioId"
     ]
@@ -344,16 +344,16 @@
     ]
   },
   {
-    "check": "部分",
-    "condition": "移動元セクション版のみ。指定した前後行の変更を照合しない",
+    "check": "照合",
+    "condition": "移動元と指定した前後セクションの版をロック下で照合",
     "routes": [
       "MCP reorder_project_section",
       "POST /api/v1/projects/:projectId/sections/:sectionId/reorder"
     ]
   },
   {
-    "check": "未指定",
-    "condition": "現在のタブID集合は確認するが同じ集合内の並べ替えを検知できない",
+    "check": "照合",
+    "condition": "変更前のタブID順をロック下で照合",
     "routes": [
       "MCP reorder_project_views",
       "POST /api/v1/projects/:projectId/views/reorder"
@@ -390,8 +390,8 @@
     ]
   },
   {
-    "check": "任意",
-    "condition": "expectedTaskVersion が省略可能。MCPとHTTPで同一の更新処理",
+    "check": "照合",
+    "condition": "親タスク版を必須としステータス連動時も再照合",
     "routes": [
       "MCP set_task_custom_fields",
       "PUT /api/v1/tasks/:taskId/custom-fields"
@@ -446,15 +446,15 @@
     ]
   },
   {
-    "check": "未指定",
-    "condition": "登録方式と許可ドメインの変更前の版がない",
+    "check": "照合",
+    "condition": "インスタンス設定をロックし表示時の更新日時を照合",
     "routes": [
       "PATCH /api/v1/admin/settings/signup-policy"
     ]
   },
   {
-    "check": "未指定",
-    "condition": "本人の保存済み設定やプロフィールを編集。既存値の版を受け取らない",
+    "check": "照合",
+    "condition": "表示設定・通知設定は初回null、既存値は更新日時。プロフィールと不在設定は本人の更新日時を照合",
     "routes": [
       "PATCH /api/v1/me/preferences",
       "PATCH /api/v1/me/profile",
@@ -463,22 +463,22 @@
     ]
   },
   {
-    "check": "未指定",
-    "condition": "開発設定の表示時点と更新時点の比較がない",
+    "check": "照合",
+    "condition": "名前空間の更新日時を照合",
     "routes": [
       "PATCH /api/v1/projects/:projectId/dev-settings"
     ]
   },
   {
-    "check": "任意",
-    "condition": "expectedRevision を送った場合だけ報告リビジョンと比較",
+    "check": "照合",
+    "condition": "管理者に返す報告revisionを照合",
     "routes": [
       "PATCH /api/v1/projects/:projectId/lead"
     ]
   },
   {
-    "check": "未指定",
-    "condition": "変更先ロールのみ受領。変更前の所属版や旧ロールがない",
+    "check": "照合",
+    "condition": "所属IDと更新日時をロック下で照合して役割変更",
     "routes": [
       "PATCH /api/v1/projects/:projectId/members/:userId",
       "PATCH /api/v1/workspaces/:workspaceId/members/:userId"
@@ -492,8 +492,8 @@
     ]
   },
   {
-    "check": "任意",
-    "condition": "既存設定でも expectedUpdatedAt を省略できる",
+    "check": "照合",
+    "condition": "初回のみ空を許可し、既存設定は更新日時を照合",
     "routes": [
       "PATCH /api/v1/workspaces/:workspaceId/ai/settings"
     ]
@@ -506,8 +506,8 @@
     ]
   },
   {
-    "check": "未指定",
-    "condition": "ワークスペース設定の表示版がない。関連ジョブの内部版とは別",
+    "check": "照合",
+    "condition": "ワークスペースをロックし設定の更新日時を照合",
     "routes": [
       "PATCH /api/v1/workspaces/:workspaceId/settings"
     ]
@@ -520,8 +520,8 @@
     ]
   },
   {
-    "check": "部分",
-    "condition": "回答は申請IDと保留状態、適用は不変スナップショット。旧承認で確定しないことを操作別に検証",
+    "check": "照合",
+    "condition": "保留中の申請と回答権限を確認し、期限変更・一括変更の対象内容版と旧値を再照合",
     "routes": [
       "POST /api/v1/approval-requests/:requestId/answer"
     ]
@@ -569,8 +569,8 @@
     ]
   },
   {
-    "check": "部分",
-    "condition": "更新操作はルール revision と比較。未指定時も409となる経路を確認。check_grants は別扱い",
+    "check": "照合",
+    "condition": "ルールrevisionを照合。権限確認のみ指定不要",
     "routes": [
       "POST /api/v1/projects/:projectId/automation/:rule"
     ]
@@ -599,8 +599,8 @@
     ]
   },
   {
-    "check": "任意",
-    "condition": "削除済みフィールドの現行版で補完できる",
+    "check": "照合",
+    "condition": "削除済み項目の版を必須とし、復元時に照合",
     "routes": [
       "POST /api/v1/projects/:projectId/custom-fields/:fieldId/restore"
     ]
@@ -613,15 +613,15 @@
     ]
   },
   {
-    "check": "未指定",
-    "condition": "新規所属は追加。既存所属にも同じ操作でロールを上書き可能",
+    "check": "照合",
+    "condition": "追加専用。既存所属は409、役割変更はPATCH",
     "routes": [
       "POST /api/v1/projects/:projectId/members"
     ]
   },
   {
-    "check": "部分",
-    "condition": "既存の変換先IDは照合するが、メッセージ・返信の編集版は渡さない",
+    "check": "照合",
+    "condition": "変換元メッセージまたは返信の版を確認し変換先IDとともに更新条件に指定",
     "routes": [
       "POST /api/v1/projects/:projectId/messages/:messageId/convert-to-task"
     ]
@@ -717,8 +717,8 @@
     ]
   },
   {
-    "check": "未指定",
-    "condition": "移動先と配置方向のみで旧順序を検出できない",
+    "check": "照合",
+    "condition": "本人の対象一覧で表示可能なプロジェクトID順を照合",
     "routes": [
       "POST /api/v1/workspaces/:workspaceId/me/sidebar-project-order"
     ]
@@ -783,15 +783,15 @@
     ]
   },
   {
-    "check": "未指定",
-    "condition": "有効なフィールド集合は照合。同一集合での順序競合を検出できない",
+    "check": "照合",
+    "condition": "変更前の有効項目ID順を照合",
     "routes": [
       "PUT /api/v1/projects/:projectId/custom-fields/reorder"
     ]
   },
   {
-    "check": "未指定",
-    "condition": "個人配置の新規保存と既存更新を区別せず上書き",
+    "check": "照合",
+    "condition": "本人の配置版を照合し初回はnull",
     "routes": [
       "PUT /api/v1/projects/:projectId/dashboard/layout"
     ]
@@ -811,8 +811,8 @@
     ]
   },
   {
-    "check": "部分",
-    "condition": "フォーム・報告 revision と関連フィールド版を照合。版欠落でも競合扱いとなる経路あり",
+    "check": "照合",
+    "condition": "フォーム・報告のrevisionと選択した項目の版を照合",
     "routes": [
       "PUT /api/v1/projects/:projectId/planning"
     ]
@@ -846,8 +846,8 @@
     ]
   },
   {
-    "check": "部分",
-    "condition": "expectedPriority で旧値を照合。同値に戻る更新も検出するか決定",
+    "check": "照合",
+    "condition": "本人の優先度の旧値を照合。同値への再設定は書き込みなし",
     "routes": [
       "PUT /api/v1/workspaces/:workspaceId/my-tasks/:taskId/priority"
     ]
@@ -860,8 +860,8 @@
     ]
   },
   {
-    "check": "部分",
-    "condition": "週次報告の revision と対象週。版欠落も競合になる経路を確認",
+    "check": "照合",
+    "condition": "対象週と本人の報告revisionを照合",
     "routes": [
       "PUT /api/v1/workspaces/:workspaceId/portfolios/:portfolioId/briefings"
     ]
@@ -874,8 +874,8 @@
     ]
   },
   {
-    "check": "部分",
-    "condition": "フロー version と申請時の計画 revision を照合。欠落時と競合時の応答を区別する必要あり",
+    "check": "照合",
+    "condition": "審査のversionと対象計画revisionを照合。例外の取下げは審査版を確認",
     "routes": [
       "PUT /api/v1/workspaces/:workspaceId/portfolios/:portfolioId/investments/:quarter/workflow"
     ]

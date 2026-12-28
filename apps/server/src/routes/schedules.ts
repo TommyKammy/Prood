@@ -121,6 +121,7 @@ export function registerScheduleRoutes(
         actor.actor,
         projectId,
         jobId,
+        Number(c.req.query("expectedVersion")),
       );
       return sendWorkResult(c, result, 200);
     },

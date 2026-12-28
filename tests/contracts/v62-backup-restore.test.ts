@@ -604,7 +604,7 @@ describe(`Schema v62 backup, restore, and v46->v62 upgrade verification (${targe
         member.jar,
         "PUT",
         `/api/v1/tasks/${t1.id}/custom-fields`,
-        { values: { [adoptedField.id]: 13 } },
+        { expectedTaskVersion: workLogRes.data.task.version, values: { [adoptedField.id]: 13 } },
       );
       expect(cfValRes.status).toBe(200);
 

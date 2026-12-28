@@ -199,7 +199,7 @@ export function registerAdminRoutes(
       }
       const body = await parseJsonBody<
         UpdateInstanceSignupPolicyRequest & Record<string, unknown>
-      >(c, ["signupMode", "allowedDomains"]);
+      >(c, ["expectedUpdatedAt", "signupMode", "allowedDomains"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -331,7 +331,7 @@ export function registerAdminRoutes(
       }
       const body = await parseJsonBody<
         UpdateWorkspaceMemberRoleRequest & Record<string, unknown>
-      >(c, ["role"]);
+      >(c, ["role", "expectedMembershipVersion"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -373,6 +373,7 @@ export function registerAdminRoutes(
         actorResult.actor,
         workspaceId,
         userId as UserId,
+        c.req.query("expectedMembershipVersion"),
       );
       return sendWorkResult(c, result);
     },
@@ -640,7 +641,7 @@ export function registerAdminRoutes(
       }
       const body = await parseJsonBody<
         UpdateProjectMemberRoleRequest & Record<string, unknown>
-      >(c, ["role"]);
+      >(c, ["role", "expectedMembershipVersion"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -682,6 +683,7 @@ export function registerAdminRoutes(
         actorResult.actor,
         projectId,
         userId as UserId,
+        c.req.query("expectedMembershipVersion"),
       );
       return sendWorkResult(c, result);
     },

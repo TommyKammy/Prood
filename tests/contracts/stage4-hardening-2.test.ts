@@ -519,6 +519,10 @@ describe(`Stage 4 Hardening Part 2 Contracts [${targetDb}]`, () => {
 
     // 5. Digest -> Off -> Immediate transition + Workspace TZ change rescheduling
     await work.updateNotificationPreferences(f.memberActor, f.workspaceId, {
+      expectedUpdatedAt: await work.getNotificationPreferences(f.memberActor, f.workspaceId).then(read => {
+        if (!read.ok) throw new Error(read.code);
+        return read.data.preferences.updatedAt;
+      }),
       deliveryMode: "digest",
       digestHour: 18,
     });
@@ -534,7 +538,10 @@ describe(`Stage 4 Hardening Part 2 Contracts [${targetDb}]`, () => {
     const initialNextAttempt = copiedEmail.next_attempt_at;
 
     // Change workspace timezone UTC -> Asia/Tokyo -> digest_pending next_attempt_at MUST update!
+    const displayedWorkspace = await work.getWorkspaceSettings(f.adminActor, f.workspaceId);
+    if (!displayedWorkspace.ok) throw new Error(displayedWorkspace.code);
     const tzRes = await work.updateWorkspaceSettings(f.adminActor, f.workspaceId, {
+      expectedUpdatedAt: displayedWorkspace.data.settings.updatedAt,
       timezone: "Asia/Tokyo",
     });
     expect(tzRes.ok).toBe(true);
@@ -548,9 +555,17 @@ describe(`Stage 4 Hardening Part 2 Contracts [${targetDb}]`, () => {
 
     // Transition digest -> off -> immediate MUST reschedule digest_pending to pending!
     await work.updateNotificationPreferences(f.memberActor, f.workspaceId, {
+      expectedUpdatedAt: await work.getNotificationPreferences(f.memberActor, f.workspaceId).then(read => {
+        if (!read.ok) throw new Error(read.code);
+        return read.data.preferences.updatedAt;
+      }),
       deliveryMode: "off",
     });
     await work.updateNotificationPreferences(f.memberActor, f.workspaceId, {
+      expectedUpdatedAt: await work.getNotificationPreferences(f.memberActor, f.workspaceId).then(read => {
+        if (!read.ok) throw new Error(read.code);
+        return read.data.preferences.updatedAt;
+      }),
       deliveryMode: "immediate",
     });
     const afterImmediate = await f.db.kysely
@@ -862,7 +877,7 @@ describe(`Stage 4 Hardening Part 2 Contracts [${targetDb}]`, () => {
       "tok-admin",
       "PATCH",
       `/api/v1/workspaces/${f.workspaceId}/ai/settings`,
-      { apiKey: "   " },
+      { expectedUpdatedAt: (await f.db.uow.run(r => r.ai.findSettings(f.workspaceId)))!.updatedAt, apiKey: "   " },
     );
     expect(emptyPatch.status).toBe(200);
     const afterEmpty = await f.db.kysely

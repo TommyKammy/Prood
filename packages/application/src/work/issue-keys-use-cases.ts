@@ -1,3 +1,4 @@
+import { isTimestamp, nextTimestamp } from "./display-version.js";
 import { isCustomFieldOptionColor, MAX_CUSTOM_FIELD_OPTION_LABEL_LENGTH } from "@prood/domain";
 import {
   CONTRACT_VERSION,
@@ -470,7 +471,7 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
       if (blocked) return blocked;
 
       return trackedUow.run(async (repos) => {
-        const workspace = await repos.workspaces.findById(workspaceId);
+        const workspace = await (repos.workspaces.findByIdForUpdate?.(workspaceId) ?? repos.workspaces.findById(workspaceId));
         if (!workspace) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
@@ -494,10 +495,15 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
         }
 
         const now = deps.clock.now();
-        const nowIso = now.toISOString();
-        const previousSettings = hasTimezone
-          ? await repos.workspaceSettings.findByWorkspaceId(workspaceId)
-          : null;
+        const previousSettings = await repos.workspaceSettings.findByWorkspaceId(workspaceId);
+        const version = previousSettings?.updatedAt ?? workspace.updatedAt;
+        if (!isTimestamp(input.expectedUpdatedAt)) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (input.expectedUpdatedAt !== version) {
+          return fail(409, "VERSION_CONFLICT", "error.versionConflict");
+        }
+        const nowIso = nextTimestamp(now.toISOString(), version);
         const previousTimezone =
           previousSettings?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE;
 
@@ -1036,6 +1042,12 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
           return fail(409, "CONFLICT", "error.devProjectNotEnabled");
         }
 
+        if (!isTimestamp(input.expectedUpdatedAt)) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (input.expectedUpdatedAt !== currentNamespace.updatedAt) {
+          return fail(409, "VERSION_CONFLICT", "error.versionConflict");
+        }
         const projectStatuses = await repos.statuses.listByProject(project.id);
         if (hasStart && input.startStatusId !== null) {
           const matched = projectStatuses.find((s) => s.id === input.startStatusId);
@@ -1044,7 +1056,7 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
           }
         }
 
-        const nowIso = deps.clock.now().toISOString();
+        const nowIso = nextTimestamp(deps.clock.now().toISOString(), currentNamespace.updatedAt);
         let prefixChanged = false;
         if (nextPrefix !== undefined && nextPrefix !== currentNamespace.currentPrefix) {
           const owner = await repos.issueKeys.findPrefixOwner(
@@ -1235,10 +1247,12 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
         if (!existingStatus) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        if (
-          (input.expectedFieldId !== undefined && input.expectedFieldId !== existingStatus.fieldId) ||
-          (input.expectedFieldVersion !== undefined && input.expectedFieldVersion !== existingStatus.fieldVersion)
-        ) {
+        if (typeof input.expectedFieldId !== "string" || !isValidEntityId("cfd", input.expectedFieldId) ||
+            typeof input.expectedFieldVersion !== "number" || !Number.isSafeInteger(input.expectedFieldVersion) ||
+            input.expectedFieldVersion < 1) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (input.expectedFieldId !== existingStatus.fieldId || input.expectedFieldVersion !== existingStatus.fieldVersion) {
           return fail(409, "VERSION_CONFLICT", "error.conflict");
         }
         let orderedIds: StatusId[] | undefined;
@@ -1396,10 +1410,12 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
 
-        if (
-          (input.expectedFieldId !== undefined && input.expectedFieldId !== targetStatus.fieldId) ||
-          (input.expectedFieldVersion !== undefined && input.expectedFieldVersion !== targetStatus.fieldVersion)
-        ) {
+        if (typeof input.expectedFieldId !== "string" || !isValidEntityId("cfd", input.expectedFieldId) ||
+            typeof input.expectedFieldVersion !== "number" || !Number.isSafeInteger(input.expectedFieldVersion) ||
+            input.expectedFieldVersion < 1) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (input.expectedFieldId !== targetStatus.fieldId || input.expectedFieldVersion !== targetStatus.fieldVersion) {
           return fail(409, "VERSION_CONFLICT", "error.conflict");
         }
         const remaining = projectStatuses.filter((s) => s.id !== statusId);

@@ -134,7 +134,7 @@ test("deleting a status updates saved filters exactly once and rejects stale vie
     expect(created.status).toBe(201);
     const { tab } = created.data;
     const removed = await api(server.baseURL, root + "/statuses/" + from!.id, {
-      method: "DELETE", jar, json: { replacementStatusId: to!.id },
+      method: "DELETE", jar, json: { expectedFieldId: from!.fieldId, expectedFieldVersion: from!.fieldVersion, replacementStatusId: to!.id },
     });
     expect(removed.status).toBe(200);
     const stored = await server.db.uow.run(repos => repos.projectViewTabs.findById(tab.id));

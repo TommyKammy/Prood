@@ -1137,7 +1137,7 @@ describe(`Stage 4 PR 23b compound automation & safety (${targetDb})`, () => {
     expect(stalePub.ok).toBe(false);
     if (!stalePub.ok) {
       expect(stalePub.status).toBe(409);
-      expect(stalePub.code).toBe("CONFLICT");
+      expect(stalePub.code).toBe("VERSION_CONFLICT");
     }
 
     // 5. Fresh preview + publish -> 200 OK
@@ -1245,7 +1245,10 @@ describe(`Stage 4 PR 23b compound automation & safety (${targetDb})`, () => {
     if (!viewerPub.ok) expect(viewerPub.status).toBe(400);
 
     // 2. Enable development project issue keys (AUTO-*) and verify create_subtask allocates an issue key
+    const displayedWorkspace = await work.getWorkspaceSettings(adminActor, fx.workspaceId);
+    if (!displayedWorkspace.ok) throw new Error(displayedWorkspace.code);
     const wsSettings = await work.updateWorkspaceSettings(adminActor, fx.workspaceId, {
+      expectedUpdatedAt: displayedWorkspace.data.settings.updatedAt,
       devProjectsEnabled: true,
     });
     expect(wsSettings.ok).toBe(true);

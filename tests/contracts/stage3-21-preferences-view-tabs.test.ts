@@ -626,6 +626,7 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       "PATCH",
       "/api/v1/me/preferences",
       {
+        expectedUpdatedAt: null,
         theme: "dark",
         sidebarWidth: 336,
         sidebarCollapsed: true,
@@ -640,6 +641,10 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       locale: "ja",
     });
     expect(patched.data.preferences.updatedAt).toBeTruthy();
+    expect((await api(h, admin.jar, "PATCH", "/api/v1/me/preferences", { theme: "light" })).status).toBe(400);
+    expect((await api(h, admin.jar, "PATCH", "/api/v1/me/preferences", {
+      theme: "light", expectedUpdatedAt: null,
+    })).status).toBe(409);
 
     const meHydrated = await api<MeResponse>(h, admin.jar, "GET", "/api/v1/me");
     expect(meHydrated.status).toBe(200);
@@ -682,7 +687,7 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       admin.jar,
       "PATCH",
       "/api/v1/me/preferences",
-      { locale: null },
+      { expectedUpdatedAt: patched.data.preferences.updatedAt, locale: null },
     );
     expect(resetLocale.status).toBe(200);
     expect(resetLocale.data.preferences.locale).toBeNull();
@@ -881,9 +886,11 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       member.jar,
       "POST",
       `/api/v1/projects/${projectId}/views/reorder`,
-      { tabIds: ordered },
+      { expectedOrder: listed.tabs.map(t => t.id), tabIds: ordered },
     );
     expect(reorder.status).toBe(200);
+    expect((await api(h, member.jar, "POST", `/api/v1/projects/${projectId}/views/reorder`,
+      { expectedOrder: listed.tabs.map(t => t.id), tabIds: ordered })).status).toBe(409);
     expect(reorder.data.tabs.map((tab) => tab.id)).toEqual(ordered);
     expect(reorder.data.tabs.map((tab) => tab.position)).toEqual([0, 1]);
 
@@ -1217,7 +1224,7 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       admin.jar,
       "POST",
       `/api/v1/projects/${sseProject}/views/reorder`,
-      { tabIds: reorderIds },
+      { expectedOrder: sseTabs.tabs.map(t => t.id), tabIds: reorderIds },
     );
     expect(sseReordered.status).toBe(200);
     await memberSse.waitForFrame(
@@ -1277,6 +1284,7 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       "POST",
       `/api/v1/projects/${privateProject}/views/reorder`,
       {
+        expectedOrder: [privateRbacTab.tab.id, privateTab.tab.id, privateSecond.tab.id, privateCreated.tab.id],
         tabIds: [
           privateSecond.tab.id,
           privateTab.tab.id,
@@ -1471,7 +1479,7 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       "member-token",
       memberSession,
       "reorder_project_views",
-      { projectId, tabIds: [secondTab.id, createdTab.id] },
+      { projectId, expectedOrder: [createdTab.id, secondTab.id], tabIds: [secondTab.id, createdTab.id] },
       requestId++,
     );
     expect(reordered.isError).toBe(false);
@@ -1506,7 +1514,7 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       "admin-token",
       adminSession,
       "reorder_project_views",
-      { projectId, tabIds: [adminTab.id, secondTab.id, createdTab.id] },
+      { projectId, expectedOrder: [secondTab.id, createdTab.id, adminTab.id], tabIds: [adminTab.id, secondTab.id, createdTab.id] },
       requestId++,
     );
     expect(adminReordered.isError).toBe(false);
@@ -1550,7 +1558,7 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       "viewer-token",
       viewerSession,
       "reorder_project_views",
-      { projectId, tabIds: [secondTab.id, createdTab.id] },
+      { projectId, expectedOrder: [createdTab.id, secondTab.id], tabIds: [secondTab.id, createdTab.id] },
       requestId++,
     );
     expect(viewerReorder.isError).toBe(true);
@@ -1777,24 +1785,21 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       "Concurrent Prefs User",
     );
 
+    const concurrentEdits = async (edits: object[], expectedUpdatedAt: string | null) => {
+      const path = "/api/v1/me/preferences";
+      const apply = (edit: object, version: string | null) =>
+        api<UserUiPreferencesResponse>(h, user.jar, "PATCH", path, { ...edit, expectedUpdatedAt: version });
+      const results = await Promise.all(edits.map(edit => apply(edit, expectedUpdatedAt)));
+      expect(results.map(r => r.status).sort()).toEqual([200, 409, 409, 409]);
+      for (const [i, result] of results.entries()) {
+        if (result.status === 200) continue;
+        const fresh = await api<UserUiPreferencesResponse>(h, user.jar, "GET", path);
+        expect((await apply(edits[i]!, fresh.data.preferences.updatedAt)).status).toBe(200);
+      }
+    };
     // Concurrent first-time creation (no existing user_ui_preferences row yet).
-    const firstWave = await Promise.all([
-      api<UserUiPreferencesResponse>(h, user.jar, "PATCH", "/api/v1/me/preferences", {
-        theme: "dark",
-      }),
-      api<UserUiPreferencesResponse>(h, user.jar, "PATCH", "/api/v1/me/preferences", {
-        sidebarWidth: 320,
-      }),
-      api<UserUiPreferencesResponse>(h, user.jar, "PATCH", "/api/v1/me/preferences", {
-        sidebarCollapsed: true,
-      }),
-      api<UserUiPreferencesResponse>(h, user.jar, "PATCH", "/api/v1/me/preferences", {
-        locale: "ja",
-      }),
-    ]);
-    for (const res of firstWave) {
-      expect(res.status).toBe(200);
-    }
+    const firstWave = [{ theme: "dark" }, { sidebarWidth: 320 }, { sidebarCollapsed: true }, { locale: "ja" }];
+    await concurrentEdits(firstWave, null);
 
     const afterFirstWave = await api<UserUiPreferencesResponse>(
       h,
@@ -1811,23 +1816,8 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
     });
 
     // Concurrent updates against the existing row preserve disjoint fields too.
-    const secondWave = await Promise.all([
-      api<UserUiPreferencesResponse>(h, user.jar, "PATCH", "/api/v1/me/preferences", {
-        theme: "light",
-      }),
-      api<UserUiPreferencesResponse>(h, user.jar, "PATCH", "/api/v1/me/preferences", {
-        sidebarWidth: 280,
-      }),
-      api<UserUiPreferencesResponse>(h, user.jar, "PATCH", "/api/v1/me/preferences", {
-        sidebarCollapsed: false,
-      }),
-      api<UserUiPreferencesResponse>(h, user.jar, "PATCH", "/api/v1/me/preferences", {
-        locale: null,
-      }),
-    ]);
-    for (const res of secondWave) {
-      expect(res.status).toBe(200);
-    }
+    const secondWave = [{ theme: "light" }, { sidebarWidth: 280 }, { sidebarCollapsed: false }, { locale: null }];
+    await concurrentEdits(secondWave, afterFirstWave.data.preferences.updatedAt);
 
     const afterSecondWave = await api<UserUiPreferencesResponse>(
       h,

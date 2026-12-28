@@ -654,12 +654,16 @@ describe(`Stage 5C PR 45 Retraced Capacity-Stop [${targetDb}]`, () => {
 
     // 5b. OOO approval delegation & schedules creation must return 503 + Retry-After,
     // while disabling OOO (Category B revocation) stays allowed
+    const profileVersion = (await (await fetch(`${baseURL}/api/v1/me/profile`, {
+      headers: adminHeaders,
+    })).json() as { profile: { updatedAt: string } }).profile.updatedAt;
     const blockedDelegateRes = await fetch(
       `${baseURL}/api/v1/me/out-of-office`,
       {
         method: "PUT",
         headers: adminHeaders,
         body: JSON.stringify({
+          expectedUpdatedAt: profileVersion,
           enabled: true,
           workspaceId,
           delegateApprovalsToUserId: memberUserId,
@@ -676,6 +680,7 @@ describe(`Stage 5C PR 45 Retraced Capacity-Stop [${targetDb}]`, () => {
         method: "PUT",
         headers: adminHeaders,
         body: JSON.stringify({
+          expectedUpdatedAt: profileVersion,
           enabled: false,
           delegateApprovalsToUserId: null,
         }),

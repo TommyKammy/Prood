@@ -395,14 +395,14 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
     expect(restricted.usage?.visibleTasks).toBe(0);
     expect(restricted.removal?.level).toBe("shared");
     expect(JSON.stringify(restricted)).not.toContain(task.id);
-    expect((await reqJson(h.app, admin.jar, fields + "/" + price.id, { method: "DELETE" })).status).toBe(409);
+    expect((await reqJson(h.app, admin.jar, fields + "/" + price.id + "?expectedVersion=" + price.version, { method: "DELETE" })).status).toBe(409);
     hideTasks = false;
     // Existing values from before migration 56 have no known editor.
     await h.db.kysely.updateTable("task_custom_field_values").set({ updated_by: null })
       .where("field_id", "=", price.id).execute();
     expect((await preview(price.id)).level).toBe("shared");
     expect((await reqJson(h.app, member.jar, taskPath + "/custom-fields", {
-      method: "PUT", body: { values: { [price.id]: 1200 } },
+      method: "PUT", body: { expectedTaskVersion: task.version, values: { [price.id]: 1200 } },
     })).status).toBe(200);
     expect((await detach(price.id, personal.guard)).status).toBe(409);
     const shared = await preview(price.id);
@@ -484,6 +484,9 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
       .where("field_id", "=", route.id).executeTakeFirst();
     expect(writer?.updated_by).toBe(member.userId);
     expect((await preview(route.id)).level).toBe("shared");
+    expect((await reqJson(h.app, admin.jar, base + "/planning", {
+      method: "PUT", body: { action: "form", enabled: false },
+    })).status).toBe(400);
     const stop = () => reqJson(h.app, admin.jar, base + "/planning", {
       method: "PUT", body: { action: "form", enabled: false, revision: 1 },
     });
@@ -599,7 +602,7 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
       h.app,
       adminJar,
       `/api/v1/projects/${projectId}/custom-fields/reorder`,
-      { method: "PUT", body: { fieldIds: [pointsField.id, sevField.id] } },
+      { method: "PUT", body: { expectedOrder: [sevField.id, pointsField.id], fieldIds: [pointsField.id, sevField.id] } },
     );
     expect(reordered.status).toBe(200);
     expect(reordered.data.fields.map((f) => f.id)).toEqual([
@@ -669,6 +672,19 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
     expect(taskAfterOptRemove.data.task.customFields).toBeUndefined();
 
     // Soft-delete severity -> reuse "Severity" name -> restore old fails with 409
+    const fieldPath = `/api/v1/projects/${projectId}/custom-fields/${sevField.id}`;
+    const events = (type: string) => h.db.kysely.selectFrom("outbox_events").select("target_id")
+      .where("event_type", "=", type).where("target_id", "=", sevField.id).execute();
+    for (const [query, status] of [["", 400], ["?expectedVersion=-1", 400], ["?expectedVersion=1", 409]] as const) {
+      const rejected = await reqJson(h.app, adminJar, fieldPath + query, { method: "DELETE" });
+      expect(rejected.status).toBe(status);
+      if (status === 409) expect(rejected.data).toMatchObject({ error: { code: "VERSION_CONFLICT" } });
+    }
+    const ambiguous = await reqJson(h.app, adminJar, fieldPath + "?expectedVersion=1", {
+      method: "DELETE", body: { expectedVersion: updOpt.data.field.version },
+    });
+    expect(ambiguous.status).toBe(400);
+    expect(await events("project.custom_field.deleted")).toHaveLength(0);
     const del = await reqJson<CustomFieldDefinitionResponse>(
       h.app,
       adminJar,
@@ -677,6 +693,13 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
     );
     expect(del.status).toBe(200);
     expect(del.data.field.deletedAt).not.toBeNull();
+
+    for (const [body, status] of [[{}, 400], [{ expectedVersion: 0 }, 400], [{ expectedVersion: updOpt.data.field.version }, 409]] as const) {
+      const rejected = await reqJson(h.app, adminJar, fieldPath + "/restore", { method: "POST", body });
+      expect(rejected.status).toBe(status);
+      if (status === 409) expect(rejected.data).toMatchObject({ error: { code: "VERSION_CONFLICT" } });
+    }
+    expect(await events("project.custom_field.restored")).toHaveLength(0);
 
     const reusedName = await reqJson<CustomFieldDefinitionResponse>(
       h.app,
@@ -1045,15 +1068,19 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
           ({ id, label, archived: id === optBackend })) },
       });
     expect(retired.status).toBe(200);
+    const fieldWrite = (input: object) => reqJson(h.app, admin.jar, `/api/v1/tasks/${t1.id}/custom-fields`,
+      { method: "PUT", body: { ...input, values: { [fNum.id]: null } } });
+    expect((await fieldWrite({})).status).toBe(400);
+    expect((await fieldWrite({ expectedTaskVersion: t1.version + 1 })).status).toBe(409);
     const retain = await reqJson<TaskCustomFieldValuesResponse>(
       h.app, admin.jar, `/api/v1/tasks/${t1.id}/custom-fields`,
-      { method: "PUT", body: { values: { [fMulti.id]: [optBackend] } } },
+      { method: "PUT", body: { expectedTaskVersion: t1.version, values: { [fMulti.id]: [optBackend] } } },
     );
     expect(retain.status).toBe(200);
     expect(retain.data.customFields[fMulti.id]).toEqual([optBackend]);
     const addRetired = await reqJson(
       h.app, admin.jar, `/api/v1/tasks/${t2.id}/custom-fields`,
-      { method: "PUT", body: { values: { [fMulti.id]: [optBackend] } } },
+      { method: "PUT", body: { expectedTaskVersion: t2.version, values: { [fMulti.id]: [optBackend] } } },
     );
     expect(addRetired.status).toBe(400);
 
@@ -1062,7 +1089,7 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
       h.app,
       admin.jar,
       `/api/v1/tasks/${t1.id}/custom-fields`,
-      { method: "PUT", body: { values: { [fText.id]: null } } },
+      { method: "PUT", body: { expectedTaskVersion: retain.data.taskVersion, values: { [fText.id]: null } } },
     );
     expect(clearRequired.status).toBe(400);
 
@@ -1070,7 +1097,7 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
       h.app,
       admin.jar,
       `/api/v1/tasks/${t1.id}/custom-fields`,
-      { method: "PUT", body: { values: { [fNum.id]: null, [fBool.id]: false } } },
+      { method: "PUT", body: { expectedTaskVersion: retain.data.taskVersion, values: { [fNum.id]: null, [fBool.id]: false } } },
     );
     expect(setValues.status).toBe(200);
     expect(setValues.data.customFields[fBool.id]).toBe(false);
@@ -1090,7 +1117,7 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
     expect(impact.values).toBeGreaterThanOrEqual(2);
     expect(impact.confirmation).toMatch(/^[a-f0-9]{64}$/);
     const childEdit = await reqJson(h.app, admin.jar, `/api/v1/tasks/${sub1.id}/custom-fields`, {
-      method: "PUT", body: { values: { [fText.id]: "changed after preview" } },
+      method: "PUT", body: { expectedTaskVersion: sub1.version, values: { [fText.id]: "changed after preview" } },
     });
     expect(childEdit.status).toBe(200);
     const recheck = await checkMove(impact.confirmation);
@@ -1192,6 +1219,7 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
 
     const mcpSet = (await callMcp(5, "set_task_custom_fields", {
       taskRef: t1.id,
+      expectedTaskVersion: (await reqJson<TaskResponse>(h.app, admin.jar, `/api/v1/tasks/${t1.id}`)).data.task.version,
       values: { [mcpCreated.field.id]: 99 },
     })) as { customFields: Record<string, unknown> };
     expect(mcpSet.customFields[mcpCreated.field.id]).toBe(99);
@@ -1560,7 +1588,7 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
             `/api/v1/tasks/${task.id}/custom-fields`,
             {
               method: "PUT",
-              body: { values: { [createdField.id]: optRemove.id } },
+              body: { expectedTaskVersion: task.version, values: { [createdField.id]: optRemove.id } },
             },
           ),
         ),

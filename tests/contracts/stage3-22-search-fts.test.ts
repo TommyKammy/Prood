@@ -258,6 +258,7 @@ async function createHarness(): Promise<Harness> {
   ).workspace;
   unwrap(
     await work.updateWorkspaceSettings(actor, workspace.id, {
+      expectedUpdatedAt: unwrap(await work.getWorkspaceSettings(actor, workspace.id)).settings.updatedAt,
       devProjectsEnabled: true,
     }),
   );
@@ -472,6 +473,7 @@ async function seedSearchDataset(h: Harness) {
   expect(devKey).toMatch(/^APP-\d+$/);
   unwrap(
     await h.work.updateDevProjectSettings(h.actor, h.devProjectId as never, {
+      expectedUpdatedAt: unwrap(await h.work.getProjectDevSettings(h.actor, h.devProjectId as never)).dev!.updatedAt,
       prefix: "NEW",
     }),
   );

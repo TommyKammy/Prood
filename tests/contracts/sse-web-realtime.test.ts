@@ -1567,7 +1567,9 @@ describe(`PR 12: SSE Realtime Web Sync & Commit-Order Visibility (${targetDb})`,
         await server.apiRequest(`/api/v1/workspaces/${wksId}/settings`, {
           method: "PATCH",
           jar: admin.jar,
-          json: { devProjectsEnabled: false },
+          json: {
+          expectedUpdatedAt: (await (await server.apiRequest(`/api/v1/workspaces/${wksId}/settings`, { jar: admin.jar })).json() as {settings: {updatedAt: string}}).settings.updatedAt,
+          devProjectsEnabled: false },
         })
       ).status,
     ).toBe(200);

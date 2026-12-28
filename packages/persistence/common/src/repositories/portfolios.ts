@@ -377,12 +377,12 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
 
     async softDeletePortfolio(
       portfolioId: PortfolioId,
-      expectedVersion: number | undefined,
+      expectedVersion: number,
       deletedAt: string,
     ): Promise<UpdatePortfolioResult> {
       const updated = await runQuery(
         () => {
-          let query = executor
+          const query = executor
             .updateTable("portfolios")
             .set({
               deleted_at: deletedAt,
@@ -390,10 +390,8 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
               updated_at: deletedAt,
             })
             .where("id", "=", portfolioId)
-            .where("deleted_at", "is", null);
-          if (expectedVersion !== undefined) {
-            query = query.where("version", "=", expectedVersion);
-          }
+            .where("deleted_at", "is", null)
+            .where("version", "=", expectedVersion);
           return query.returningAll().executeTakeFirst();
         },
         mapError,

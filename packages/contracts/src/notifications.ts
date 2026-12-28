@@ -27,10 +27,11 @@ export interface NotificationPreferencesDto {
   readonly bounceReason: string | null;
   readonly bounceCount: number;
   readonly deliveryStopped: boolean;
-  readonly updatedAt: string;
+  readonly updatedAt: string | null;
 }
 
 export interface UpdateNotificationPreferencesRequest {
+  expectedUpdatedAt?: string | null;
   readonly deliveryMode?: EmailDeliveryMode;
   readonly digestHour?: number;
   readonly contentPolicy?: EmailContentPolicy;

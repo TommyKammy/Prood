@@ -275,13 +275,10 @@ export const updateWorkspaceCustomField = (
 export const deleteWorkspaceCustomField = (
   workspaceId: WorkspaceId,
   libraryFieldId: WorkspaceCustomFieldId,
-  opts?: { expectedVersion?: number; unlinkProjects?: boolean },
+  opts: { expectedVersion: number; unlinkProjects?: boolean },
 ) => {
-  const params = new URLSearchParams();
-  if (opts?.expectedVersion !== undefined) {
-    params.set("expectedVersion", String(opts.expectedVersion));
-  }
-  if (opts?.unlinkProjects) {
+  const params = new URLSearchParams({ expectedVersion: String(opts.expectedVersion) });
+  if (opts.unlinkProjects) {
     params.set("unlinkProjects", "true");
   }
   const qs = params.toString();
@@ -968,14 +965,10 @@ export const updatePortfolio = (
 export const deletePortfolio = (
   workspaceId: WorkspaceId,
   portfolioId: PortfolioId,
-  expectedVersion?: number,
+  expectedVersion: number,
 ) =>
   apiRequest<DeletePortfolioResponse>(
-    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/portfolios/${encodeURIComponent(portfolioId)}${
-      expectedVersion !== undefined
-        ? `?expectedVersion=${encodeURIComponent(String(expectedVersion))}`
-        : ""
-    }`,
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/portfolios/${encodeURIComponent(portfolioId)}?expectedVersion=${expectedVersion}`,
     "DELETE",
   );
 

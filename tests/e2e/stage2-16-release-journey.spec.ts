@@ -137,7 +137,11 @@ test.beforeAll(async ({ browser }) => {
     {
       method: "PATCH",
       jar: adminJar,
-      json: { devProjectsEnabled: true, timezone: "UTC" },
+      json: {
+        expectedUpdatedAt: (await api<{ settings: { updatedAt: string } }>(
+          server.baseURL, `/api/v1/workspaces/${workspaceId}/settings`, { jar: adminJar },
+        )).data.settings.updatedAt,
+        devProjectsEnabled: true, timezone: "UTC" },
     },
   );
   expect(tzRes.status).toBe(200);

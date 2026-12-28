@@ -62,8 +62,8 @@ const DUE_BUCKET_LABELS: Record<TaskDueBucket, string> = {
 };
 
 function fail<T>(
-  status: 400 | 404,
-  code: "VALIDATION_ERROR" | "NOT_FOUND",
+  status: 400 | 404 | 409,
+  code: "VALIDATION_ERROR" | "NOT_FOUND" | "VERSION_CONFLICT",
   messageKey: string,
 ): WorkUseCaseResult<T> {
   return { ok: false, status, code, messageKey };
@@ -102,11 +102,14 @@ function toLayoutDto(
     return createDefaultDashboardLayout(projectId, userId);
   }
   try {
+    if (record.layoutJson === "null") {
+      return { ...createDefaultDashboardLayout(projectId, userId), updatedAt: record.updatedAt };
+    }
     const parsed = validateDashboardLayoutWidgets(
       JSON.parse(record.layoutJson) as unknown,
     );
     if (!parsed.ok) {
-      return createDefaultDashboardLayout(projectId, userId);
+      return { ...createDefaultDashboardLayout(projectId, userId), updatedAt: record.updatedAt };
     }
     return {
       version: 1,
@@ -117,12 +120,61 @@ function toLayoutDto(
       isDefault: false,
     };
   } catch {
-    return createDefaultDashboardLayout(projectId, userId);
+    return { ...createDefaultDashboardLayout(projectId, userId), updatedAt: record.updatedAt };
   }
 }
 
 export function createDashboardUseCases(deps: DashboardUseCaseDeps) {
   const { uow, clock, authzEvaluator } = deps;
+
+  async function saveLayout(
+    actor: AuditActorContext,
+    projectId: ProjectId,
+    change: { type: "save"; body: unknown } | { type: "reset"; expectedUpdatedAt?: unknown },
+  ): Promise<WorkUseCaseResult<DashboardLayoutResponse>> {
+    return uow.run(async (repos) => {
+      const project = await findReadableProject(repos, actor, projectId, authzEvaluator);
+      if (!project || !actor.userId) return fail(404, "NOT_FOUND", "error.notFound");
+
+      // A reset keeps only a revision so a stale first save cannot recreate the layout.
+      let layoutJson = "null";
+      let expected: unknown;
+      if (change.type === "save") {
+        const validated = validateUpdateDashboardLayoutRequest(change.body);
+        if (!validated.ok) return fail(400, "VALIDATION_ERROR", "error.validation");
+        layoutJson = JSON.stringify(validated.widgets);
+        expected = (change.body as { expectedUpdatedAt?: unknown }).expectedUpdatedAt;
+      } else {
+        expected = change.expectedUpdatedAt;
+      }
+      // Also serialize initial saves where there is no layout row to lock yet.
+      await repos.users.findByIdForUpdate?.(actor.userId);
+      const current = await repos.dashboard.findLayout(project.id, actor.userId);
+      if (change.type === "save" && !current && expected === undefined) expected = null;
+      if (expected !== null && (typeof expected !== "string" || !Number.isFinite(Date.parse(expected)))) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if ((current?.updatedAt ?? null) !== expected) {
+        return fail(409, "VERSION_CONFLICT", "error.versionConflict");
+      }
+      const nowIso = new Date(Math.max(clock.now().getTime(), current ? Date.parse(current.updatedAt) + 1 : 0)).toISOString();
+      const record = await repos.dashboard.upsertLayout({
+        workspaceId: project.workspaceId,
+        projectId: project.id,
+        userId: actor.userId,
+        layoutJson,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      return {
+        ok: true,
+        data: {
+          contractVersion: CONTRACT_VERSION,
+          layout: toLayoutDto(project.id, actor.userId, record),
+        },
+      };
+    });
+  }
 
   return {
     async getSummary(
@@ -393,57 +445,12 @@ export function createDashboardUseCases(deps: DashboardUseCaseDeps) {
       });
     },
 
-    async updateLayout(
-      actor: AuditActorContext,
-      projectId: ProjectId,
-      body: unknown,
-    ): Promise<WorkUseCaseResult<DashboardLayoutResponse>> {
-      return uow.run(async (repos) => {
-        const project = await findReadableProject(repos, actor, projectId, authzEvaluator);
-        if (!project || !actor.userId) {
-          return fail(404, "NOT_FOUND", "error.notFound");
-        }
-        const validated = validateUpdateDashboardLayoutRequest(body);
-        if (!validated.ok) {
-          return fail(400, "VALIDATION_ERROR", "error.validation");
-        }
-        const nowIso = clock.now().toISOString();
-        const record = await repos.dashboard.upsertLayout({
-          workspaceId: project.workspaceId,
-          projectId: project.id,
-          userId: actor.userId,
-          layoutJson: JSON.stringify(validated.widgets),
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        });
-        return {
-          ok: true,
-          data: {
-            contractVersion: CONTRACT_VERSION,
-            layout: toLayoutDto(project.id, actor.userId, record),
-          },
-        };
-      });
+    updateLayout(actor: AuditActorContext, projectId: ProjectId, body: unknown) {
+      return saveLayout(actor, projectId, { type: "save", body });
     },
 
-    async resetLayout(
-      actor: AuditActorContext,
-      projectId: ProjectId,
-    ): Promise<WorkUseCaseResult<DashboardLayoutResponse>> {
-      return uow.run(async (repos) => {
-        const project = await findReadableProject(repos, actor, projectId, authzEvaluator);
-        if (!project || !actor.userId) {
-          return fail(404, "NOT_FOUND", "error.notFound");
-        }
-        await repos.dashboard.deleteLayout(project.id, actor.userId);
-        return {
-          ok: true,
-          data: {
-            contractVersion: CONTRACT_VERSION,
-            layout: createDefaultDashboardLayout(project.id, actor.userId),
-          },
-        };
-      });
+    resetLayout(actor: AuditActorContext, projectId: ProjectId, expectedUpdatedAt?: unknown) {
+      return saveLayout(actor, projectId, { type: "reset", expectedUpdatedAt });
     },
   };
 }

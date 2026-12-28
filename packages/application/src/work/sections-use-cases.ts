@@ -702,7 +702,7 @@ export function createSectionUseCases(runtime: WorkRuntime) {
         !isPlainObject(input) ||
         hasUnexpectedKeys(
           input,
-          new Set(["beforeSectionId", "afterSectionId", "expectedVersion"]),
+          new Set(["beforeSectionId", "afterSectionId", "expectedVersion", "expectedBeforeVersion", "expectedAfterVersion"]),
         )
       ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
@@ -791,6 +791,18 @@ export function createSectionUseCases(runtime: WorkRuntime) {
           return fail(400, "VALIDATION_ERROR", "error.validation");
         }
 
+        for (const [anchor, version] of [
+          [beforeSection, input.expectedBeforeVersion],
+          [afterSection, input.expectedAfterVersion],
+        ] as const) {
+          if (!anchor && version === undefined) continue;
+          if (!anchor || typeof version !== "number" || !Number.isSafeInteger(version) || version < 0) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+          if (anchor.version !== version) {
+            return fail(409, "VERSION_CONFLICT", "error.versionConflict");
+          }
+        }
         const others = allSections.filter((s) => s.id !== existing.id);
         const placement = resolveSectionPlacement(
           others,

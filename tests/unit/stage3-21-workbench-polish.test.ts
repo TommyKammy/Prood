@@ -1367,6 +1367,7 @@ describe("ShellWorkspaceRuntime view-tab & workspace locale regressions", () => 
     await new Promise((r) => setTimeout(r, 15));
     expect(patchPayloads).toHaveLength(1);
     expect(patchPayloads[0]).toEqual({
+      expectedUpdatedAt: null,
       theme: "dark",
       sidebarCollapsed: true,
     });
@@ -1375,7 +1376,7 @@ describe("ShellWorkspaceRuntime view-tab & workspace locale regressions", () => 
     (runtime as unknown as { commitSidebarWidth: (w: number) => void }).commitSidebarWidth(300);
     await new Promise((r) => setTimeout(r, 15));
     expect(patchPayloads).toHaveLength(2);
-    expect(patchPayloads[1]).toEqual({ sidebarWidth: 300 });
+    expect(patchPayloads[1]).toEqual({ sidebarWidth: 300, expectedUpdatedAt: "2026-01-01T00:00:00.000Z" });
   });
 
   it("clears the previous project's custom view tabs immediately on project switch before the new project loads", async () => {

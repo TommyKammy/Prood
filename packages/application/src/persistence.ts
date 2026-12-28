@@ -2589,6 +2589,7 @@ export interface ProjectMessageRepository {
     id: ProjectMessageId;
     convertedTaskId: TaskPublicId;
     expectedConvertedTaskId: TaskPublicId | null;
+    expectedVersion: number;
     updatedAt: string;
   }): Promise<ProjectMessageRecord | null>;
 
@@ -2628,6 +2629,7 @@ export interface ProjectMessageRepository {
     id: ProjectMessageReplyId;
     convertedTaskId: TaskPublicId;
     expectedConvertedTaskId: TaskPublicId | null;
+    expectedVersion: number;
     updatedAt: string;
   }): Promise<ProjectMessageReplyRecord | null>;
 
@@ -3185,7 +3187,7 @@ export interface ScheduledJobRepository {
   updateWithVersion(
     input: UpdateScheduledJobRecordInput,
   ): Promise<UpdateScheduledJobRecordResult>;
-  deleteById(id: ScheduledJobId): Promise<boolean>;
+  deleteById(id: ScheduledJobId, expectedVersion: number): Promise<boolean>;
   claimNextDueJob(input: {
     workerId: string;
     leaseToken: string;
@@ -4238,7 +4240,7 @@ export interface PortfolioRepository {
   ): Promise<UpdatePortfolioResult>;
   softDeletePortfolio(
     portfolioId: PortfolioId,
-    expectedVersion: number | undefined,
+    expectedVersion: number,
     deletedAt: string,
   ): Promise<UpdatePortfolioResult>;
   listPortfolioProjectLinks(

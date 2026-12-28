@@ -167,7 +167,11 @@ test("comment navigation retries a network failure and clears revoked content un
     await expect(input).toHaveValue("Unsent draft");
 
     const membership = "/api/v1/workspaces/" + ws.id + "/members/" + memberId;
-    expect((await api(server.baseURL, membership, { method: "PATCH", jar, json: { role: "viewer" } })).status).toBe(200);
+    expect((await api(server.baseURL, membership, { method: "PATCH", jar, json: {
+      role: "viewer", expectedMembershipVersion: (await api<{ members: { userId: string; membershipVersion: string }[] }>(
+        server.baseURL, `/api/v1/workspaces/${ws.id}/members`, { jar },
+      )).data.members.find(m => m.userId === memberId)!.membershipVersion,
+    } })).status).toBe(200);
     await expect(page.locator("[data-task-pane-viewer]")).toBeVisible();
     await expect(timeline.locator("textarea:enabled")).toHaveCount(0);
     await expect(comments.first()).toBeVisible();
@@ -588,7 +592,11 @@ test("personal bookmark on another author's comment survives reload, respects a 
     await expect(timeline.locator("textarea")).toHaveValue("Keep this draft");
     await expect(page.locator("[data-discussion=comments]")).toHaveAttribute("aria-pressed", "true");
     const membership = "/api/v1/workspaces/" + ws.id + "/members/" + user;
-    expect((await api(server.baseURL, membership, { method: "PATCH", jar, json: { role: "viewer" } })).status).toBe(200);
+    expect((await api(server.baseURL, membership, { method: "PATCH", jar, json: {
+      role: "viewer", expectedMembershipVersion: (await api<{ members: { userId: string; membershipVersion: string }[] }>(
+        server.baseURL, `/api/v1/workspaces/${ws.id}/members`, { jar },
+      )).data.members.find(m => m.userId === user)!.membershipVersion,
+    } })).status).toBe(200);
     await expect(page.locator("[data-task-pane-viewer]")).toBeVisible();
     await page.reload();
     await expect(resume).toBeVisible();

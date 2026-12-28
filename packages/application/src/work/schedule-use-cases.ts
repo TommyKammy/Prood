@@ -852,6 +852,7 @@ export function createScheduleUseCases(
       actor: AuditActorContext,
       projectId: ProjectId,
       jobId: ScheduledJobId,
+      expectedVersion: number,
     ): Promise<WorkUseCaseResult<{ deleted: true }>> {
       const blocked = await checkAuditBackpressure<{ deleted: true }>(
         "schedule.job.delete",
@@ -887,7 +888,12 @@ export function createScheduleUseCases(
         if (!existing || existing.projectId !== projectId) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        await repos.schedules.deleteById(jobId);
+        if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 1) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (existing.version !== expectedVersion || !(await repos.schedules.deleteById(jobId, expectedVersion))) {
+          return fail(409, "VERSION_CONFLICT", "error.versionConflict");
+        }
         await appendOutbox(repos, {
           workspaceId: project.workspaceId,
           projectId: project.id,

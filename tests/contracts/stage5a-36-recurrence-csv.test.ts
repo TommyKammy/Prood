@@ -572,7 +572,11 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
       h,
       admin.jar,
       "DELETE",
-      `/api/v1/workspaces/${wsId}/members/${member.userId}`,
+      `/api/v1/workspaces/${wsId}/members/${member.userId}?expectedMembershipVersion=${encodeURIComponent(
+        (await api<{members: {userId: string; membershipVersion: string}[]}>(
+          h, admin.jar, "GET", `/api/v1/workspaces/${wsId}/members`,
+        )).data.members.find(m => m.userId === member.userId)!.membershipVersion,
+      )}`,
     );
     expect(disableMember.status).toBe(200);
 
@@ -1013,7 +1017,11 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
       h,
       admin.jar,
       "DELETE",
-      `/api/v1/workspaces/${wsId}/members/${reader.userId}`,
+      `/api/v1/workspaces/${wsId}/members/${reader.userId}?expectedMembershipVersion=${encodeURIComponent(
+        (await api<{members: {userId: string; membershipVersion: string}[]}>(
+          h, admin.jar, "GET", `/api/v1/workspaces/${wsId}/members`,
+        )).data.members.find(m => m.userId === reader.userId)!.membershipVersion,
+      )}`,
     );
 
     const revokedStage2 = await api<ApiErrorResponse>(
@@ -1858,11 +1866,13 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
     ).data.project;
     for (const st of doneOnlyProject.statuses) {
       if (st.category !== "done") {
+        const current = (await h.db.uow.run(r => r.statuses.listByProject(doneOnlyProject.id))).find(s => s.id === st.id)!;
         const delSt = await api(
           h,
           admin.jar,
           "DELETE",
           `/api/v1/projects/${doneOnlyProject.id}/statuses/${st.id}`,
+          { expectedFieldId: current.fieldId!, expectedFieldVersion: current.fieldVersion! },
         );
         expect(delSt.status).toBe(200);
       }
