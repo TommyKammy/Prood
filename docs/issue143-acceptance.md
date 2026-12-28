@@ -367,6 +367,17 @@ HTTP 8入口を追加し、照合・条件付のHTTP 93入口とMCP 26入口、�
 | `POST /api/v1/workspaces/:workspaceId/notifications/bounces` | [stage4-25-email](../tests/contracts/stage4-25-email-notifications.test.ts) | 2件を加算 |
 | `PUT /api/v1/workspaces/:workspaceId/me/favorites` | [stage5a-34](../tests/contracts/stage5a-34-project-lifecycle.test.ts) | 追加結果が同じ、削除で変更1件 |
 
+## 第6-6-1段階 依存関係の追加・削除の競合
+
+[依存関係の契約試験](../tests/contracts/stage3-19-timeline-dependencies.test.ts)でHTTPとMCPの4入口を検証する。同じタスク版で別々の冪等キーを使う。依存関係の変更ではタスク版が進まないため、関係の有無とID、成功イベントの対象と件数で判定する。
+
+| HTTP | MCP | 同時実行時の期待結果 |
+| --- | --- | --- |
+| `POST /api/v1/tasks/:taskRef/dependencies` | `create_task_dependency` | 同じ2件の間に1件だけ作成され、他方は409 CONFLICT。取得した関係のIDと作成イベントの対象IDが一致する。 |
+| `DELETE /api/v1/tasks/:taskRef/dependencies/:dependencyId` | `delete_task_dependency` | 選択した関係が消え、他方は404 NOT_FOUND。削除成功イベントが当該IDに1件だけ残る。 |
+
+同じキーでの再送は既存のHTTP試験で別途確認する。同時送信の到着順は固定しない。
+
 ## 完全受入までに残る確認
 
-版照合・条件付119入口のうち代表例以外の競合と、追記52入口の再送・独立操作を既存試験と照合する。210入口の外にあるワーカー・保守コマンドも別途確認する。[更新・承認の呼出契約](mutation-contracts.md)と[H4](phase33-h4-acceptance.md)を参照。
+版照合・条件付119入口のうち第6-5段階の代表例と上記4入口以外の競合と、追記52入口の再送・独立操作を既存試験と照合する。210入口の外にあるワーカー・保守コマンドも別途確認する。[更新・承認の呼出契約](mutation-contracts.md)と[H4](phase33-h4-acceptance.md)を参照。
