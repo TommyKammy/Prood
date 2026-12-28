@@ -215,8 +215,14 @@ export function createSessionMiddleware(
           /\/(csv-exports|custom-fields|import-csv)(\/|$)/.test(route) ||
           route === "/api/v1/me/profile") fields.push("workspaceId");
       if (c.req.method === "DELETE") {
-        if (/\/(tasks|notes|views|messages|replies|portfolios|sections|projects|custom-fields|cycles|attachments)\/:[^/]+$|\/github-webhook$/.test(route)) {
+        if (/\/(tasks|notes|views|messages|replies|portfolios|sections|projects|custom-fields|cycles|attachments|schedules)\/:[^/]+$|\/github-webhook$/.test(route)) {
           fields.push("expectedVersion");
+        }
+        if (/\/(schedules|portfolios|custom-fields)\/:[^/]+$/.test(route)) {
+          const versions = c.req.queries("expectedVersion") ?? [];
+          if (versions.length > 1 || versions.some(value => !/^[1-9]\d*$/.test(value))) {
+            return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+          }
         }
         if (route.endsWith("/custom-fields/:libraryFieldId")) fields.push("unlinkProjects");
         if (route.endsWith("/custom-fields/:fieldId")) fields.push("removalGuard", "undoCreation", "clearViewFilters");

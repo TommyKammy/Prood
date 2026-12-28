@@ -4,7 +4,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 
 後半3列は [#143 の分類基準と調査結果](issue143-entry-review.md) に沿った静的レビュー。件数は入口単位で集計する。
 
-照合 75件、条件付 6件、任意 10件、未指定 19件、部分 9件、追記 45件、状態 39件、再評価 2件、出力 5件。
+照合 80件、条件付 6件、任意 6件、未指定 18件、部分 9件、追記 45件、状態 39件、再評価 2件、出力 5件。
 
 | 種別 | 入口 | 版の識別子 | 再送キー | 従来の確認観点 | 分類 | 判定 | 版の対象・操作条件 |
 |---|---|---|---|---|---|---|---|
@@ -12,7 +12,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | DELETE | [`/api/v1/attachments/:attachmentId`](../apps/server/src/routes/attachments.ts) | ○ | ○ | 版照合（対象レコード） | 既存更新 | 照合 | 添付IDと対象版。復元は削除状態も確認 |
 | DELETE | [`/api/v1/notes/:noteId`](../apps/server/src/routes/notes.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | 現在のノート版。履歴復元は復元元の版と区別 |
 | DELETE | [`/api/v1/project-templates/:templateId`](../apps/server/src/routes/work.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | 編集・削除するテンプレートの版 |
-| DELETE | [`/api/v1/projects/:projectId/custom-fields/:fieldId`](../apps/server/src/routes/work.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 任意 | 未使用時は表示版なしで削除可能。利用中の影響確認とは別 |
+| DELETE | [`/api/v1/projects/:projectId/custom-fields/:fieldId`](../apps/server/src/routes/work.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | 項目版を必須とし、利用影響の確認と併用 |
 | DELETE | [`/api/v1/projects/:projectId/cycles/:cycleId`](../apps/server/src/routes/dev-flow.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | サイクル版と操作可能な状態 |
 | DELETE | [`/api/v1/projects/:projectId/dashboard/layout`](../apps/server/src/routes/dashboard.ts) | — | — | 版照合対象・個別契約 | 既存更新 | 未指定 | 本人の保存済み配置を削除。別タブの保存を検出できない |
 | DELETE | [`/api/v1/projects/:projectId/github-webhook`](../apps/server/src/routes/dev-flow.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | Webhookの現行版 |
@@ -21,7 +21,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | DELETE | [`/api/v1/projects/:projectId/messages/:messageId/replies/:replyId/reactions/:emoji`](../apps/server/src/routes/messages.ts) | — | — | 本人の選択・反応・既読状態 | 状態遷移 | 状態 | 本人・対象・絵文字の組の有無を確認 |
 | DELETE | [`/api/v1/projects/:projectId/messages/:messageId/replies/:replyId`](../apps/server/src/routes/messages.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | メッセージまたは返信の版。固定変更も含む |
 | DELETE | [`/api/v1/projects/:projectId/messages/:messageId`](../apps/server/src/routes/messages.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | メッセージまたは返信の版。固定変更も含む |
-| DELETE | [`/api/v1/projects/:projectId/schedules/:jobId`](../apps/server/src/routes/schedules.ts) | — | — | 版照合対象・個別契約 | 既存更新 | 未指定 | ジョブIDだけで削除し、他者の設定変更を検出できない |
+| DELETE | [`/api/v1/projects/:projectId/schedules/:jobId`](../apps/server/src/routes/schedules.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | ジョブ版を削除条件に含め、削除成立時だけ成功イベントを記録 |
 | DELETE | [`/api/v1/projects/:projectId/sections/:sectionId`](../apps/server/src/routes/work.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | 削除するセクション版。移動先は別途存在を確認 |
 | DELETE | [`/api/v1/projects/:projectId/statuses/:statusId`](../apps/server/src/routes/work.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 任意 | expectedFieldId と expectedFieldVersion が省略可能 |
 | DELETE | [`/api/v1/projects/:projectId/views/:tabId`](../apps/server/src/routes/ui-preferences.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | 表示タブの版 |
@@ -34,11 +34,11 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | DELETE | [`/api/v1/tasks/:taskRef/followers/:userId`](../apps/server/src/routes/collaboration.ts) | — | — | 本人の選択・反応・既読状態 | 状態遷移 | 状態 | 対象ユーザーとタスクのフォロー関係の有無 |
 | DELETE | [`/api/v1/tasks/:taskRef/reactions/:emoji`](../apps/server/src/routes/collaboration.ts) | — | — | 本人の選択・反応・既読状態 | 状態遷移 | 状態 | 本人・対象・絵文字の組の有無を確認 |
 | DELETE | [`/api/v1/tasks/:taskRef`](../apps/server/src/routes/work.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | タスク版。移動は移動先とカスタム項目の影響も確認 |
-| DELETE | [`/api/v1/workspaces/:workspaceId/custom-fields/:libraryFieldId`](../apps/server/src/routes/work.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 任意 | ライブラリ定義の表示版を省略すると現行版を採用 |
+| DELETE | [`/api/v1/workspaces/:workspaceId/custom-fields/:libraryFieldId`](../apps/server/src/routes/work.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | 共有項目版を必須とし、リンク解除前と論理削除時に照合 |
 | DELETE | [`/api/v1/workspaces/:workspaceId/invitations/:invitationId`](../apps/server/src/routes/admin.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 招待IDと受諾・失効・取消の状態 |
 | DELETE | [`/api/v1/workspaces/:workspaceId/me/favorites/:targetType/:targetId`](../apps/server/src/routes/work.ts) | — | — | 本人の選択・反応・既読状態 | 状態遷移 | 状態 | 本人のお気に入り対象が存在すること |
 | DELETE | [`/api/v1/workspaces/:workspaceId/members/:userId`](../apps/server/src/routes/admin.ts) | — | — | 状態遷移・対象の存在条件 | 既存更新 | 未指定 | 削除対象メンバーの権限変更や再加入を識別する前提がない |
-| DELETE | [`/api/v1/workspaces/:workspaceId/portfolios/:portfolioId`](../apps/server/src/routes/portfolios.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 任意 | expectedVersion がない場合、削除条件から版を除外 |
+| DELETE | [`/api/v1/workspaces/:workspaceId/portfolios/:portfolioId`](../apps/server/src/routes/portfolios.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | 表示版を必須とし、保持条件と版付き論理削除を併用 |
 | DELETE | [`/api/v1/workspaces/:workspaceId/trash/:itemType/:itemId`](../apps/server/src/routes/collaboration.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | ごみ箱内の対象・削除状態・操作権限。再削除時の世代識別は別途検証 |
 | MCP | [`apply_project_template`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | — | — | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | テンプレートから新しいプロジェクトまたはタスクを生成 |
 | MCP | [`apply_task_template`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | — | ○ | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | テンプレートから新しいプロジェクトまたはタスクを生成 |
@@ -125,7 +125,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | POST | [`/api/v1/projects/:projectId/csv-exports/:exportId/download`](../apps/server/src/routes/work.ts) | — | — | 生成・照会・出力 | 状態遷移 | 状態 | 出力ジョブの段階・期限と実行時の権限を再確認 |
 | POST | [`/api/v1/projects/:projectId/csv-exports/:exportId/generate`](../apps/server/src/routes/work.ts) | — | — | 生成・照会・出力 | 状態遷移 | 状態 | 出力ジョブの段階・期限と実行時の権限を再確認 |
 | POST | [`/api/v1/projects/:projectId/csv-exports`](../apps/server/src/routes/work.ts) | — | — | 生成・照会・出力 | 新規・追記 | 追記 | 新しいCSV出力要求 |
-| POST | [`/api/v1/projects/:projectId/custom-fields/:fieldId/restore`](../apps/server/src/routes/work.ts) | ○ | — | 状態遷移・対象の存在条件 | 既存更新 | 任意 | 削除済みフィールドの現行版で補完できる |
+| POST | [`/api/v1/projects/:projectId/custom-fields/:fieldId/restore`](../apps/server/src/routes/work.ts) | ○ | — | 状態遷移・対象の存在条件 | 既存更新 | 照合 | 削除済み項目の版を必須とし、復元時に照合 |
 | POST | [`/api/v1/projects/:projectId/custom-fields`](../apps/server/src/routes/work.ts) | — | — | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | フィールド定義の新規追加 |
 | POST | [`/api/v1/projects/:projectId/cycles/:cycleId/complete`](../apps/server/src/routes/dev-flow.ts) | ○ | — | 状態遷移・対象の存在条件 | 既存更新 | 照合 | サイクル版と操作可能な状態 |
 | POST | [`/api/v1/projects/:projectId/cycles`](../apps/server/src/routes/dev-flow.ts) | — | — | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | サイクルの新規作成 |

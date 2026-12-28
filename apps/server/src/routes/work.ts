@@ -2200,8 +2200,9 @@ export function registerWorkRoutes(
       let expectedVersion: number | undefined;
       if (body?.expectedVersion !== undefined) {
         if (
+          rawQueryVersion !== undefined ||
           typeof body.expectedVersion !== "number" ||
-          !Number.isInteger(body.expectedVersion) ||
+          !Number.isSafeInteger(body.expectedVersion) ||
           body.expectedVersion < 1
         ) {
           return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);

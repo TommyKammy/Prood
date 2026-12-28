@@ -1046,6 +1046,7 @@ describe(`Phase 26 project templates & reuse contracts (${targetDb})`, () => {
     await h.work.deleteCustomField({
       actor: h.adminActor,
       projectId: proj.id,
+      expectedVersion: cf1.data.field.version,
       fieldId: cf1.data.field.id,
     });
     const tpl2 = await h.work.updateProjectTemplate(h.adminActor, tpl1.data.template.id, {

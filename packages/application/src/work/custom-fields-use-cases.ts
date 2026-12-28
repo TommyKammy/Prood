@@ -1203,13 +1203,6 @@ export function createCustomFieldUseCases(runtime: WorkRuntime,
       if (!isValidEntityId("cfd", params.fieldId)) {
         return fail(404, "NOT_FOUND", "error.notFound");
       }
-      if (
-        params.expectedVersion !== undefined &&
-        (!Number.isInteger(params.expectedVersion) ||
-          params.expectedVersion < 1)
-      ) {
-        return fail(400, "VALIDATION_ERROR", "error.validation");
-      }
 
       return runWorkTx(trackedUow, async (repos) => {
         const resolved = await resolveReadableProjectRefInTx<CustomFieldDefinitionResponse>(
@@ -1262,9 +1255,12 @@ export function createCustomFieldUseCases(runtime: WorkRuntime,
         if (!existing || existing.projectId !== project.id) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        const targetVersion = params.expectedVersion ?? existing.version;
+        const targetVersion = params.expectedVersion;
+        if (targetVersion === undefined || !Number.isSafeInteger(targetVersion) || targetVersion < 1) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
         if (existing.version !== targetVersion) {
-          return fail(409, "CONFLICT", "error.conflict", { currentVersion: existing.version });
+          return fail(409, "VERSION_CONFLICT", "error.versionConflict", { currentVersion: existing.version });
         }
         const now = deps.clock.now();
         const { removal, affected } = await removalImpact(repos, locked, existing, params.actor, now);
@@ -1292,7 +1288,7 @@ export function createCustomFieldUseCases(runtime: WorkRuntime,
         }
         if (deleted.kind !== "updated") {
           throw new RollbackWorkResultError(
-            fail(409, "CONFLICT", "error.conflict", {
+            fail(409, "VERSION_CONFLICT", "error.versionConflict", {
               currentVersion: existing.version,
             }),
           );
@@ -1350,13 +1346,6 @@ export function createCustomFieldUseCases(runtime: WorkRuntime,
     }): Promise<WorkUseCaseResult<CustomFieldDefinitionResponse>> {
       if (!isValidEntityId("cfd", params.fieldId)) {
         return fail(404, "NOT_FOUND", "error.notFound");
-      }
-      if (
-        params.expectedVersion !== undefined &&
-        (!Number.isInteger(params.expectedVersion) ||
-          params.expectedVersion < 1)
-      ) {
-        return fail(400, "VALIDATION_ERROR", "error.validation");
       }
 
       return runWorkTx(trackedUow, async (repos) => {
@@ -1418,6 +1407,13 @@ export function createCustomFieldUseCases(runtime: WorkRuntime,
           return fail(404, "NOT_FOUND", "error.notFound");
         }
 
+        const targetVersion = params.expectedVersion;
+        if (targetVersion === undefined || !Number.isSafeInteger(targetVersion) || targetVersion < 1) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (existing.version !== targetVersion) {
+          return fail(409, "VERSION_CONFLICT", "error.versionConflict", { currentVersion: existing.version });
+        }
         const activeCount =
           await repos.customFields.countActiveDefinitionsByProject(project.id);
         if (activeCount >= MAX_CUSTOM_FIELDS_PER_PROJECT) {
@@ -1426,7 +1422,6 @@ export function createCustomFieldUseCases(runtime: WorkRuntime,
 
         const maxPos = await repos.customFields.maxPositionByProject(project.id);
         const nowIso = deps.clock.now().toISOString();
-        const targetVersion = params.expectedVersion ?? existing.version;
         let librarySync:
           | {
               readonly name: string;
@@ -1477,7 +1472,7 @@ export function createCustomFieldUseCases(runtime: WorkRuntime,
         }
         if (restored.kind === "version_conflict") {
           throw new RollbackWorkResultError(
-            fail(409, "CONFLICT", "error.conflict", {
+            fail(409, "VERSION_CONFLICT", "error.versionConflict", {
               currentVersion: existing.version,
             }),
           );
@@ -2276,6 +2271,13 @@ export function createCustomFieldUseCases(runtime: WorkRuntime,
         if (!existing || existing.workspaceId !== workspaceId) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
+        const targetVersion = params.expectedVersion;
+        if (targetVersion === undefined || !Number.isSafeInteger(targetVersion) || targetVersion < 1) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (existing.version !== targetVersion) {
+          return fail(409, "VERSION_CONFLICT", "error.versionConflict", { currentVersion: existing.version });
+        }
         const links = await repos.customFields.listProjectLinksByLibraryFieldId(
           existing.id,
           { forUpdate: true },
@@ -2294,13 +2296,15 @@ export function createCustomFieldUseCases(runtime: WorkRuntime,
         }
         const deleted = await repos.customFields.softDeleteWorkspaceLibrary(
           existing.id,
-          params.expectedVersion ?? existing.version,
+          targetVersion,
           nowIso,
         );
-        if (deleted.kind === "not_found") return fail(404, "NOT_FOUND", "error.notFound");
+        if (deleted.kind === "not_found") {
+          throw new RollbackWorkResultError(fail(404, "NOT_FOUND", "error.notFound"));
+        }
         if (deleted.kind === "version_conflict") {
           throw new RollbackWorkResultError(
-            fail(409, "CONFLICT", "error.conflict", { currentVersion: existing.version }),
+            fail(409, "VERSION_CONFLICT", "error.versionConflict", { currentVersion: existing.version }),
           );
         }
         if (deleted.kind !== "updated") {

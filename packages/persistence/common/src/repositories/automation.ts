@@ -1331,12 +1331,13 @@ export function createAutomationRepositories(ctx: KyselyRepoContext) {
       };
     },
 
-    async deleteById(id: ScheduledJobId): Promise<boolean> {
+    async deleteById(id: ScheduledJobId, expectedVersion: number): Promise<boolean> {
       const deleted = await runQuery(
         () =>
           executor
             .deleteFrom("scheduled_jobs")
             .where("id", "=", id)
+            .where("version", "=", expectedVersion)
             .returning("id")
             .executeTakeFirst(),
         mapError,

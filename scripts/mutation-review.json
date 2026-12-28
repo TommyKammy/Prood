@@ -37,8 +37,8 @@
     ]
   },
   {
-    "check": "任意",
-    "condition": "未使用時は表示版なしで削除可能。利用中の影響確認とは別",
+    "check": "照合",
+    "condition": "項目版を必須とし、利用影響の確認と併用",
     "routes": [
       "DELETE /api/v1/projects/:projectId/custom-fields/:fieldId"
     ]
@@ -101,8 +101,8 @@
     ]
   },
   {
-    "check": "未指定",
-    "condition": "ジョブIDだけで削除し、他者の設定変更を検出できない",
+    "check": "照合",
+    "condition": "ジョブ版を削除条件に含め、削除成立時だけ成功イベントを記録",
     "routes": [
       "DELETE /api/v1/projects/:projectId/schedules/:jobId"
     ]
@@ -194,8 +194,8 @@
     ]
   },
   {
-    "check": "任意",
-    "condition": "ライブラリ定義の表示版を省略すると現行版を採用",
+    "check": "照合",
+    "condition": "共有項目版を必須とし、リンク解除前と論理削除時に照合",
     "routes": [
       "DELETE /api/v1/workspaces/:workspaceId/custom-fields/:libraryFieldId"
     ]
@@ -215,8 +215,8 @@
     ]
   },
   {
-    "check": "任意",
-    "condition": "expectedVersion がない場合、削除条件から版を除外",
+    "check": "照合",
+    "condition": "表示版を必須とし、保持条件と版付き論理削除を併用",
     "routes": [
       "DELETE /api/v1/workspaces/:workspaceId/portfolios/:portfolioId"
     ]
@@ -599,8 +599,8 @@
     ]
   },
   {
-    "check": "任意",
-    "condition": "削除済みフィールドの現行版で補完できる",
+    "check": "照合",
+    "condition": "削除済み項目の版を必須とし、復元時に照合",
     "routes": [
       "POST /api/v1/projects/:projectId/custom-fields/:fieldId/restore"
     ]

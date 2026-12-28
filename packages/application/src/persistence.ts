@@ -3185,7 +3185,7 @@ export interface ScheduledJobRepository {
   updateWithVersion(
     input: UpdateScheduledJobRecordInput,
   ): Promise<UpdateScheduledJobRecordResult>;
-  deleteById(id: ScheduledJobId): Promise<boolean>;
+  deleteById(id: ScheduledJobId, expectedVersion: number): Promise<boolean>;
   claimNextDueJob(input: {
     workerId: string;
     leaseToken: string;
@@ -4238,7 +4238,7 @@ export interface PortfolioRepository {
   ): Promise<UpdatePortfolioResult>;
   softDeletePortfolio(
     portfolioId: PortfolioId,
-    expectedVersion: number | undefined,
+    expectedVersion: number,
     deletedAt: string,
   ): Promise<UpdatePortfolioResult>;
   listPortfolioProjectLinks(

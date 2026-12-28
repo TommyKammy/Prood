@@ -395,7 +395,7 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
     expect(restricted.usage?.visibleTasks).toBe(0);
     expect(restricted.removal?.level).toBe("shared");
     expect(JSON.stringify(restricted)).not.toContain(task.id);
-    expect((await reqJson(h.app, admin.jar, fields + "/" + price.id, { method: "DELETE" })).status).toBe(409);
+    expect((await reqJson(h.app, admin.jar, fields + "/" + price.id + "?expectedVersion=" + price.version, { method: "DELETE" })).status).toBe(409);
     hideTasks = false;
     // Existing values from before migration 56 have no known editor.
     await h.db.kysely.updateTable("task_custom_field_values").set({ updated_by: null })
@@ -669,6 +669,19 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
     expect(taskAfterOptRemove.data.task.customFields).toBeUndefined();
 
     // Soft-delete severity -> reuse "Severity" name -> restore old fails with 409
+    const fieldPath = `/api/v1/projects/${projectId}/custom-fields/${sevField.id}`;
+    const events = (type: string) => h.db.kysely.selectFrom("outbox_events").select("target_id")
+      .where("event_type", "=", type).where("target_id", "=", sevField.id).execute();
+    for (const [query, status] of [["", 400], ["?expectedVersion=-1", 400], ["?expectedVersion=1", 409]] as const) {
+      const rejected = await reqJson(h.app, adminJar, fieldPath + query, { method: "DELETE" });
+      expect(rejected.status).toBe(status);
+      if (status === 409) expect(rejected.data).toMatchObject({ error: { code: "VERSION_CONFLICT" } });
+    }
+    const ambiguous = await reqJson(h.app, adminJar, fieldPath + "?expectedVersion=1", {
+      method: "DELETE", body: { expectedVersion: updOpt.data.field.version },
+    });
+    expect(ambiguous.status).toBe(400);
+    expect(await events("project.custom_field.deleted")).toHaveLength(0);
     const del = await reqJson<CustomFieldDefinitionResponse>(
       h.app,
       adminJar,
@@ -677,6 +690,13 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
     );
     expect(del.status).toBe(200);
     expect(del.data.field.deletedAt).not.toBeNull();
+
+    for (const [body, status] of [[{}, 400], [{ expectedVersion: 0 }, 400], [{ expectedVersion: updOpt.data.field.version }, 409]] as const) {
+      const rejected = await reqJson(h.app, adminJar, fieldPath + "/restore", { method: "POST", body });
+      expect(rejected.status).toBe(status);
+      if (status === 409) expect(rejected.data).toMatchObject({ error: { code: "VERSION_CONFLICT" } });
+    }
+    expect(await events("project.custom_field.restored")).toHaveLength(0);
 
     const reusedName = await reqJson<CustomFieldDefinitionResponse>(
       h.app,

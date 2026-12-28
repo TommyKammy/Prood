@@ -244,6 +244,15 @@ describe(`Phase 25 custom fields cross-view contracts (${targetDb})`, () => {
       input: { values: { [adoptA.data.field.id]: 150 } },
     });
 
+    for (const [input, status] of [[{}, 400], [{ expectedVersion: 0 }, 400], [{ expectedVersion: lib.data.field.version + 1 }, 409]] as const) {
+      const rejected = await h.work.deleteWorkspaceCustomField({
+        actor: h.adminActor, workspaceId: h.workspaceId, libraryFieldId: libId, unlinkProjects: true, ...input,
+      });
+      expect(rejected).toMatchObject({ ok: false, status });
+    }
+    expect(await h.db.kysely.selectFrom("outbox_events").select("target_id")
+      .where("event_type", "=", "workspace.custom_field.deleted").where("target_id", "=", libId).execute()).toHaveLength(0);
+
     const delBlocked = await h.work.deleteWorkspaceCustomField({
       actor: h.adminActor,
       workspaceId: h.workspaceId,
@@ -623,11 +632,13 @@ describe(`Phase 25 custom fields cross-view contracts (${targetDb})`, () => {
     const restSingle = await h.work.restoreCustomField({
       actor: h.adminActor,
       projectId: proj.data.project.id,
+      expectedVersion: delSingle.data.field.version,
       fieldId: adoptSingle.data.field.id,
     });
     const restMulti = await h.work.restoreCustomField({
       actor: h.adminActor,
       projectId: proj.data.project.id,
+      expectedVersion: delMulti.data.field.version,
       fieldId: adoptMulti.data.field.id,
     });
     expect(restSingle.ok && restMulti.ok).toBe(true);
