@@ -712,6 +712,7 @@ export function createTaskFollowersUseCases(runtime: WorkRuntime) {
     actor: AuditActorContext,
     taskRef: string,
     workspaceFilter?: WorkspaceId,
+    lockForWrite = false,
   ) {
     if (!actor.userId) {
       return {
@@ -724,6 +725,7 @@ export function createTaskFollowersUseCases(runtime: WorkRuntime) {
     }
     const resolved = await resolveTaskRefInTx<never>(repos, actor, taskRef, {
       ...(workspaceFilter ? { workspaceId: workspaceFilter } : {}),
+      lockForWrite,
     });
     if (!resolved.found) {
       return {
@@ -806,6 +808,7 @@ export function createTaskFollowersUseCases(runtime: WorkRuntime) {
           actor,
           taskRef,
           options?.workspaceId,
+          true,
         );
         if (!resolved.ok) return resolved.result;
         const { task, effectiveProject: project } = resolved.ctx;
@@ -879,6 +882,7 @@ export function createTaskFollowersUseCases(runtime: WorkRuntime) {
           actor,
           taskRef,
           options?.workspaceId,
+          true,
         );
         if (!resolved.ok) return resolved.result;
         const { task, effectiveProject: project, role } = resolved.ctx;
@@ -969,6 +973,7 @@ export function createTaskFollowersUseCases(runtime: WorkRuntime) {
           actor,
           taskRef,
           options?.workspaceId,
+          true,
         );
         if (!resolved.ok) return resolved.result;
         const { task, effectiveProject: project, role } = resolved.ctx;

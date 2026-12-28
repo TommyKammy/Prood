@@ -996,25 +996,14 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     ).toBe(404);
 
     // Member favorites & records recent on open workspace project -> isolated from admin
-    const favPut = await api<UserFavoriteResponse>(
-      h,
-      member.jar,
-      "PUT",
-      `/api/v1/workspaces/${wsId}/me/favorites`,
-      { targetType: "project", targetId: pubProj.id },
-    );
-    expect(favPut.status).toBe(200);
-    expect(favPut.data.favorite.title).toBe("Public Proj");
-
-    // Re-putting same favorite is idempotent
-    const favPutAgain = await api<UserFavoriteResponse>(
-      h,
-      member.jar,
-      "PUT",
-      `/api/v1/workspaces/${wsId}/me/favorites`,
-      { targetType: "project", targetId: pubProj.id },
-    );
-    expect(favPutAgain.status).toBe(200);
+    const addFavorite = () => api<UserFavoriteResponse>(h, member.jar, "PUT",
+      `/api/v1/workspaces/${wsId}/me/favorites`, { targetType: "project", targetId: pubProj.id });
+    const favorites = await Promise.all([addFavorite(), addFavorite()]);
+    for (const result of favorites) {
+      expect(result.status).toBe(200);
+      expect(result.data.favorite.title).toBe("Public Proj");
+    }
+    expect(favorites[0].data.favorite).toEqual(favorites[1].data.favorite);
 
     const recPost = await api<UserRecentResponse>(
       h,
@@ -1103,14 +1092,11 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       expectedVersion: 3,
       visibility: "workspace",
     });
-    const delFav = await api<DeleteUserFavoriteResponse>(
-      h,
-      member.jar,
-      "DELETE",
-      `/api/v1/workspaces/${wsId}/me/favorites/project/${pubProj.id}`,
-    );
-    expect(delFav.status).toBe(200);
-    expect(delFav.data.removed).toBe(true);
+    const removeFavorite = () => api<DeleteUserFavoriteResponse>(h, member.jar, "DELETE",
+      `/api/v1/workspaces/${wsId}/me/favorites/project/${pubProj.id}`);
+    const removals = await Promise.all([removeFavorite(), removeFavorite()]);
+    expect(removals.map(r => r.status)).toEqual([200, 200]);
+    expect(removals.map(r => r.data.removed).sort()).toEqual([false, true]);
 
     // Prune recents at MAX_USER_RECENT_ITEMS_PER_WORKSPACE (50) using tasks
     const taskIds: TaskPublicId[] = [];

@@ -1,3 +1,4 @@
+import { raceOneEvent } from "./state-race.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -678,24 +679,13 @@ describe(`Phase 28 PR-B (${targetDb})`, () => {
     ).toBe(403);
 
     // Comment reaction DELETE happy path
-    const rmCmtRes = await h.req(
-      h.adminJar,
-      "DELETE",
-      `/api/v1/tasks/${taskId}/comments/${commentId}/reactions/rocket?workspaceId=${h.wsId}`,
-    );
-    expect(rmCmtRes.status).toBe(200);
-
-    // Re-add comment reaction, then verify hard-delete cascade on task_comments and tasks
-    expect(
-      (
-        await h.req(
-          h.adminJar,
-          "POST",
-          `/api/v1/tasks/${taskId}/comments/${commentId}/reactions?workspaceId=${h.wsId}`,
-          { emoji: "heart" },
-        )
-      ).status,
-    ).toBe(200);
+    const reactionPath = `/api/v1/tasks/${taskId}/comments/${commentId}/reactions`;
+    const removed = await raceOneEvent(h.db, "task.comment.reaction.updated", () =>
+      h.req(h.adminJar, "DELETE", reactionPath + "/rocket?workspaceId=" + h.wsId));
+    expect(removed.map(r => r.status)).toEqual([200, 200]);
+    const added = await raceOneEvent(h.db, "task.comment.reaction.updated", () =>
+      h.req(h.adminJar, "POST", reactionPath + "?workspaceId=" + h.wsId, { emoji: "heart" }));
+    expect(added.map(r => r.status)).toEqual([200, 200]);
 
     // Excluded from timeline_task_events
     const timelineEvents = await h.db.kysely
