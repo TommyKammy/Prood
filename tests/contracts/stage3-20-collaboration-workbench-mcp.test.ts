@@ -522,11 +522,15 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     const leadId = original.leadId === admin.userId ? null : admin.userId;
     const setLead = (expectedRevision?: number, next = leadId) => api<UpdateProjectLeadResponse>(
       h, admin.jar, "PATCH", base + "/lead", { leadId: next, expectedRevision });
+    const verifyMissingLead = await guardRejectedWrite(h.db, ["project_planning", "projects", "project_memberships"]);
     expect((await setLead()).status).toBe(400);
+    await verifyMissingLead();
     const changed = await setLead(original.leadRevision);
     expect(changed.status).toBe(200);
     expect(changed.data).toMatchObject({ leadId, leadRevision: original.leadRevision! + 1 });
+    const verifyStaleLead = await guardRejectedWrite(h.db, ["project_planning", "projects", "project_memberships"]);
     expect((await setLead(original.leadRevision, original.leadId ?? null)).status).toBe(409);
+    await verifyStaleLead();
     expect(await members()).toMatchObject({ leadId, leadRevision: changed.data.leadRevision });
 
     const fields = `/api/v1/workspaces/${ws}/custom-fields`;

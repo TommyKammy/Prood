@@ -17,6 +17,7 @@ export const taskTargets = [
 export const approvalTargets = [
   ...taskTargets, "task_approvals", "task_approval_answers", "task_approval_assignees",
   "task_approval_receipts", "approval_operations", "approval_operation_changes",
+  "task_approval_reassignments", "approval_delegations", "workflow_deliveries", "workflow_command_results",
   "approval_operation_reflections", "approval_snapshots", "approval_command_results",
 ] as const;
 
