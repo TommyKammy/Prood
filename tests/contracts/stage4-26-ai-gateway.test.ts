@@ -645,7 +645,7 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
     const pending = h.reqAs("admin", "POST", `/api/v1/workspaces/${h.workspaceId}/ai/task-summary`, { taskId, saveAsNewNote });
     try {
       await Promise.race([captured, pending.then(res => { throw new Error("Unexpected response " + res.status); })]);
-      expect((await h.reqAs("admin", "DELETE", `/api/v1/tasks/${taskId}`)).status).toBe(200);
+      expect((await h.reqAs("admin", "DELETE", `/api/v1/tasks/${taskId}?expectedVersion=1`)).status).toBe(200);
       expect((await h.reqAs("admin", "DELETE",
         `/api/v1/workspaces/${h.workspaceId}/trash/task/${taskId}`)).status).toBe(200);
     } finally {

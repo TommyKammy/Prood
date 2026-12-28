@@ -1798,7 +1798,7 @@ describe(`PR 12: SSE Realtime Web Sync & Commit-Order Visibility (${targetDb})`,
     ).toBe(200);
     expect(
       (
-        await server.apiRequest(`/api/v1/tasks/${movedThenDeleted.id}`, {
+        await server.apiRequest(`/api/v1/tasks/${movedThenDeleted.id}?expectedVersion=${movedThenDeleted.version + 1}`, {
           method: "DELETE",
           jar: admin.jar,
         })
@@ -1910,7 +1910,7 @@ describe(`PR 12: SSE Realtime Web Sync & Commit-Order Visibility (${targetDb})`,
     // Delete parent -> BOTH delParent & delChild disappear from Web List
     expect(
       (
-        await server.apiRequest(`/api/v1/tasks/${delParent.id}`, {
+        await server.apiRequest(`/api/v1/tasks/${delParent.id}?expectedVersion=${delParent.version}`, {
           method: "DELETE",
           jar: admin.jar,
         })

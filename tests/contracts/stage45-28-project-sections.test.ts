@@ -1838,10 +1838,10 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
     ).data.task.id;
 
     expect(
-      (await api(h, owner.jar, "DELETE", `/api/v1/tasks/${tFallback}`)).status,
+      (await api(h, owner.jar, "DELETE", `/api/v1/tasks/${tFallback}?expectedVersion=1`)).status,
     ).toBe(200);
     expect(
-      (await api(h, owner.jar, "DELETE", `/api/v1/tasks/${tNull}`)).status,
+      (await api(h, owner.jar, "DELETE", `/api/v1/tasks/${tNull}?expectedVersion=1`)).status,
     ).toBe(200);
 
     expect(
@@ -1928,7 +1928,7 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
     expect(childInA.sectionId).toBe(secLast);
 
     expect(
-      (await api(h, owner.jar, "DELETE", `/api/v1/tasks/${childInA.id}`)).status,
+      (await api(h, owner.jar, "DELETE", `/api/v1/tasks/${childInA.id}?expectedVersion=${childInA.version}`)).status,
     ).toBe(200);
     expect(
       (

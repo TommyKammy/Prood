@@ -101,7 +101,7 @@ test("restoring a trashed subtask after its parent moves cannot expose a source 
     });
     expect(child.projectId).toBeNull();
     const path = "/api/v1/tasks/" + child.id;
-    expect((await api(server.baseURL, path, { method: "DELETE", jar })).status).toBe(200);
+    expect((await api(server.baseURL, path + "?expectedVersion=" + child.version, { method: "DELETE", jar })).status).toBe(200);
     const moved = await api(server.baseURL, "/api/v1/tasks/" + parent.id + "/move", {
       method: "POST", jar, json: { projectId: target.id, expectedVersion: parent.version },
     });

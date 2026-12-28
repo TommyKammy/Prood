@@ -502,7 +502,8 @@ describe(`Stage 4 Hardening Part 2 Contracts [${targetDb}]`, () => {
     expect(afterSelfCount).toBe(beforeSelfCount);
 
     // 3. Delete commentId1 BEFORE SMTP delivery -> pre-send staleness check MUST suppress it!
-    const delCmt = await work.deleteTaskComment(f.adminActor, taskId, commentId1);
+    if (!cmt1.ok) throw new Error(cmt1.code);
+    const delCmt = await work.deleteTaskComment(f.adminActor, taskId, commentId1, { expectedVersion: cmt1.data.comment.version });
     expect(delCmt.ok).toBe(true);
 
     // 4. Request approval & cancel it BEFORE delivery -> approval_requested email MUST be suppressed!
@@ -511,8 +512,9 @@ describe(`Stage 4 Hardening Part 2 Contracts [${targetDb}]`, () => {
       note: "Please review",
     });
     expect(aprReq.ok).toBe(true);
-    const approvalId = aprReq.ok ? aprReq.data.approval.id : "";
-    const cancelApr = await work.cancelTaskApproval(f.adminActor, taskId, approvalId);
+    if (!aprReq.ok) throw new Error(aprReq.code);
+    const approvalId = aprReq.data.approval.id;
+    const cancelApr = await work.cancelTaskApproval(f.adminActor, taskId, approvalId, { expectedVersion: aprReq.data.approval.version });
     expect(cancelApr.ok).toBe(true);
 
     // 5. Digest -> Off -> Immediate transition + Workspace TZ change rescheduling

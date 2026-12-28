@@ -1210,7 +1210,7 @@ describe(`I1b-04 Agent Change Set & U-02 Contracts (${targetDb})`, () => {
     });
 
     // Soft-delete and permanently purge the non-first target task before apply
-    const delRes = await work.deleteTask(reqActor, t2.data.task.id);
+    const delRes = await work.deleteTask(reqActor, t2.data.task.id, { expectedVersion: t2.data.task.version });
     expect(delRes.ok).toBe(true);
     const purgeRes = await work.purgeTrashItem(
       reqActor,

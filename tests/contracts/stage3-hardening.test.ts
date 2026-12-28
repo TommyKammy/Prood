@@ -380,12 +380,12 @@ describe(`Stage 3 Independent Review Hardening (${targetDb})`, () => {
     const movedRes = await work.moveTask(actor, movedTask.data.task.id, {
       projectId: genProj.data.project.id,
     });
-    expect(movedRes.ok).toBe(true);
+    if (!movedRes.ok) throw new Error(movedRes.code);
     expect(
-      (await work.deleteTask(actor, movedTask.data.task.id)).ok,
+      (await work.deleteTask(actor, movedTask.data.task.id, { expectedVersion: movedRes.data.task.version })).ok,
     ).toBe(true);
     expect(
-      (await work.deleteTask(actor, devDeletedTask.data.task.id)).ok,
+      (await work.deleteTask(actor, devDeletedTask.data.task.id, { expectedVersion: devDeletedTask.data.task.version })).ok,
     ).toBe(true);
 
     // Create one inbox item so getInboxItemDetail can also be tested.

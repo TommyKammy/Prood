@@ -66,7 +66,9 @@ test("weekly highlights stay in the draft, link to the original task and exclude
     expect((await api(server.baseURL, "/api/v1/tasks/" + hidden.id + "/placements", { method: "POST", jar,
       json: { action: "add", projectId: project.id, sectionId: null, expectedVersion: hidden.version } })).status).toBe(200);
     const task = await createTask(server, jar, project.id, { title: "Published", dueOn: addDaysToIsoDate(today, -10) });
-    await patchTask(server, jar, task.id, { completedAt: new Date().toISOString(), expectedVersion: task.version });
+    const completed = await patchTask(server, jar, task.id, { completedAt: new Date().toISOString(), expectedVersion: task.version });
+    expect(completed.status).toBe(200);
+    if (!completed.task) throw new Error("Expected the completed task");
     await createTask(server, jar, project.id, { title: "Late", dueOn: addDaysToIsoDate(today, -1) });
     await createTask(server, jar, project.id, { title: "Soon", dueOn: addDaysToIsoDate(today, 2) });
     const reader = await inviteUser(server, jar, ws.id, MEMBER_EMAIL, "viewer");
@@ -105,7 +107,7 @@ test("weekly highlights stay in the draft, link to the original task and exclude
     const report = (await read()).published[0]!;
     expect(report.highlights?.map(h => h.section)).toEqual(["progress", "concerns", "next"]);
     expect(JSON.stringify(report)).not.toContain(hidden.id);
-    expect((await api(server.baseURL, "/api/v1/tasks/" + task.id, { jar, method: "DELETE" })).status).toBe(200);
+    expect((await api(server.baseURL, `/api/v1/tasks/${task.id}?expectedVersion=${completed.task.version}`, { jar, method: "DELETE" })).status).toBe(200);
     expect((await read()).published[0]!.highlights).toHaveLength(2);
   } finally { await server.close(); }
 });

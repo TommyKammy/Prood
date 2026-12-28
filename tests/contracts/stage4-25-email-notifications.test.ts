@@ -1187,7 +1187,7 @@ describe(`Stage 4 PR 25: Email notifications (${targetDb})`, () => {
     expect(tPurge.ok).toBe(true);
     if (!tPurge.ok) return;
 
-    const softDel = await work.deleteTask(admin, tPurge.data.task.id);
+    const softDel = await work.deleteTask(admin, tPurge.data.task.id, { expectedVersion: tPurge.data.task.version });
     expect(softDel.ok).toBe(true);
     const purged = await work.purgeTrashItem(
       admin,

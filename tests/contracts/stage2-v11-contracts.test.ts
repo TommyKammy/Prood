@@ -727,7 +727,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     });
 
     const delRes = await server.webJson<DeleteTaskResponse>(
-      `/api/v1/tasks/${parent.id}`,
+      `/api/v1/tasks/${parent.id}?expectedVersion=${parent.version}`,
       admin.jar,
       { method: "DELETE" },
     );
@@ -1652,7 +1652,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     }
 
     const delRes = await server.webJson<DeleteTaskResponse>(
-      `/api/v1/tasks/${chainIds[0]}`,
+      `/api/v1/tasks/${chainIds[0]}?expectedVersion=1`,
       admin.jar,
       { method: "DELETE" },
     );
@@ -1755,7 +1755,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
 
       await tx1Updated;
       const deletePromise = server.webJson<DeleteTaskResponse>(
-        `/api/v1/tasks/${root.id}`,
+        `/api/v1/tasks/${root.id}?expectedVersion=${root.version}`,
         admin.jar,
         { method: "DELETE" },
       );
@@ -1767,7 +1767,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
       expect(delRes.status).toBe(200);
     } else {
       const [delRes, moveRes] = await Promise.all([
-        server.webJson<DeleteTaskResponse>(`/api/v1/tasks/${root.id}`, admin.jar, {
+        server.webJson<DeleteTaskResponse>(`/api/v1/tasks/${root.id}?expectedVersion=${root.version}`, admin.jar, {
           method: "DELETE",
         }),
         server.webJson<TaskResponse>(`/api/v1/tasks/${explicitChild.id}/move`, admin.jar, {

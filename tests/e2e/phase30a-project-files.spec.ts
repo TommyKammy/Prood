@@ -131,7 +131,7 @@ test("Phase 30 PR-A: Project Files tab, Image/PDF preview under strict CSP, Esca
     await expect(filesView.locator("[data-file-id]")).toHaveCount(1);
 
     // Trash parent task -> files disappear -> restore task -> files reappear
-    const delTaskRes = await api(server.baseURL, `/api/v1/tasks/${task.id}`, {
+    const delTaskRes = await api(server.baseURL, `/api/v1/tasks/${task.id}?expectedVersion=1`, {
       method: "DELETE",
       jar: adminJar,
     });

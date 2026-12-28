@@ -597,7 +597,7 @@ describe("Stage 4.5 Hardening-a Backend Security, Concurrency & Parity", () => {
         h,
         owner.jar,
         "DELETE",
-        `/api/v1/tasks/${task.id}`,
+        `/api/v1/tasks/${task.id}?expectedVersion=${task.version}`,
       );
       expect(delTaskRes.status).toBe(200);
       const deletedVersion = task.version + 1;
@@ -658,7 +658,7 @@ describe("Stage 4.5 Hardening-a Backend Security, Concurrency & Parity", () => {
       h,
       owner.jar,
       "DELETE",
-      `/api/v1/tasks/${seqTask.id}`,
+      `/api/v1/tasks/${seqTask.id}?expectedVersion=${seqTask.version}`,
     );
     expect(seqDelTaskRes.status).toBe(200);
     const seqDelSecRes = await h.work.deleteProjectSection(actor, prj.id, seqSec.id, { expectedVersion: seqSec.version });
@@ -1245,7 +1245,7 @@ describe("Stage 4.5 Hardening-a Backend Security, Concurrency & Parity", () => {
       { action: "delete", taskIds: [s1.id, t2.id] },
     );
     expect(bulkDel.status).toBe(200);
-    await api(h, owner.jar, "DELETE", `/api/v1/tasks/${p1.id}`);
+    await api(h, owner.jar, "DELETE", `/api/v1/tasks/${p1.id}?expectedVersion=${p1.version}`);
 
     // Restoring T2 must succeed cleanly and restore ONLY T2 (never blocked by deleted p1, never restoring s1)
     const restoreT2 = await api<RestoreTrashResponse>(

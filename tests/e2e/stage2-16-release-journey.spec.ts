@@ -254,7 +254,7 @@ test("Stage 2 Initial Release Journey: Web create -> concurrent MCP start_task -
   });
   expect(ghostTask.issueKey).toBe("REL-2");
   deletedTaskId = ghostTask.id;
-  const delRes = await api(server.baseURL, `/api/v1/tasks/${deletedTaskId}`, {
+  const delRes = await api(server.baseURL, `/api/v1/tasks/${deletedTaskId}?expectedVersion=1`, {
     method: "DELETE",
     jar: adminJar,
   });

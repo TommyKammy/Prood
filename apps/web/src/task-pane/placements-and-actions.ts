@@ -70,7 +70,7 @@ export interface TaskPanePlacementsHost {
 export class TaskPanePlacementsController {
   private memberships: TaskMembershipDto[] = [];
   private membershipSeq = 0;
-  private deleteArmed = false;
+  private deleteVersion: number | null = null;
   private taskMutationPending = false;
   private logDialog?: HTMLDialogElement;
   private fieldLossDialog?: HTMLDialogElement;
@@ -78,7 +78,7 @@ export class TaskPanePlacementsController {
   constructor(private readonly host: TaskPanePlacementsHost) {}
 
   getDeleteArmed(): boolean {
-    return this.deleteArmed;
+    return this.deleteVersion !== null;
   }
 
   hasPendingMutation(): boolean {
@@ -86,7 +86,7 @@ export class TaskPanePlacementsController {
   }
 
   resetDeleteArmed(): void {
-    this.deleteArmed = false;
+    this.deleteVersion = null;
   }
 
   setMemberships(items: TaskMembershipDto[]): void {
@@ -861,15 +861,16 @@ export class TaskPanePlacementsController {
 
   async handleDelete(button: HTMLButtonElement): Promise<void> {
     if (!this.canStartTaskMutation()) return;
-    if (!this.deleteArmed) {
-      this.deleteArmed = true;
+    const version = this.host.getState()?.baseVersion;
+    if (version === undefined || this.host.getConflictVersion() !== null) return;
+    if (this.deleteVersion !== version) {
+      this.deleteVersion = version;
       button.textContent = this.host.t("taskPane.deleteConfirm");
       button.setAttribute("data-task-pane-delete-confirm", "");
       return;
     }
-    const version = this.host.getState()?.baseVersion;
-    if (version === undefined) return;
     this.taskMutationPending = true;
+    this.host.setError("");
     let res: Awaited<ReturnType<typeof deleteTask>> | null;
     try {
       button.disabled = true;
@@ -890,6 +891,14 @@ export class TaskPanePlacementsController {
         this.host.element.querySelector<HTMLButtonElement>(
           "[data-task-pane-delete]",
         ) ?? button;
+      this.resetDeleteArmed();
+      activeDeleteButton.removeAttribute("data-task-pane-delete-confirm");
+      activeDeleteButton.textContent = this.host.t("taskPane.delete");
+      if (res?.code === "VERSION_CONFLICT") {
+        activeDeleteButton.disabled = true;
+        this.host.handleFailure(res);
+        return;
+      }
       activeDeleteButton.disabled =
         !this.host.canWrite() || this.host.isDeleted() || this.host.isMoving();
       this.host.setError(this.host.t("taskPane.deleteError"));

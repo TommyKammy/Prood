@@ -254,7 +254,7 @@ test("Stage 3 exit journey: IME-safe search, Nobita conflict/history, attachment
     dueOn: addDaysToIsoDate(expectedToday, 1),
   });
 
-  await api(server.baseURL, `/api/v1/tasks/${deletedTask.id}`, {
+  await api(server.baseURL, `/api/v1/tasks/${deletedTask.id}?expectedVersion=1`, {
     method: "DELETE",
     jar: adminJar,
   });

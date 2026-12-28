@@ -520,7 +520,7 @@ describe("Stage 5A Hardening-5Aa Contracts", () => {
       { projectId: privC.id, expectedVersion: sseTask.version },
     );
     expect(movedToC.status).toBe(200);
-    await api(h, admin.jar, "DELETE", `/api/v1/tasks/${sseTask.id}`);
+    await api(h, admin.jar, "DELETE", `/api/v1/tasks/${sseTask.id}?expectedVersion=${sseTask.version}`);
 
     if (subRes.ok) {
       const poll = await realtime.pollSubscription(
