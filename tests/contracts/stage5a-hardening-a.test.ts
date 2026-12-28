@@ -342,7 +342,11 @@ describe("Stage 5A Hardening-5Aa Contracts", () => {
       h,
       adminA.jar,
       "DELETE",
-      `/api/v1/projects/${privProj.id}/members/${ownerB.userId}`,
+      `/api/v1/projects/${privProj.id}/members/${ownerB.userId}?expectedMembershipVersion=${encodeURIComponent(
+        (await api<{members: {userId: string; membershipVersion: string}[]}>(
+          h, adminA.jar, "GET", `/api/v1/projects/${privProj.id}/members`,
+        )).data.members.find(m => m.userId === ownerB.userId)!.membershipVersion,
+      )}`,
     );
 
     const revokedGen = await api<ApiErrorResponse>(

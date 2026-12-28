@@ -224,6 +224,7 @@ export function createSessionMiddleware(
             return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
           }
         }
+        if (route.endsWith("/members/:userId")) fields.push("expectedMembershipVersion");
         if (route.endsWith("/custom-fields/:libraryFieldId")) fields.push("unlinkProjects");
         if (route.endsWith("/custom-fields/:fieldId")) fields.push("removalGuard", "undoCreation", "clearViewFilters");
       }

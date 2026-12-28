@@ -267,6 +267,7 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
     ).data.workspace.id;
 
     await api(h, admin.jar, "PATCH", `/api/v1/workspaces/${wsId}/settings`, {
+      expectedUpdatedAt: (await api<{settings: {updatedAt: string}}>(h, admin.jar, "GET", `/api/v1/workspaces/${wsId}/settings`)).data.settings.updatedAt,
       devProjectsEnabled: true,
       timezone: "UTC",
     });
@@ -580,6 +581,7 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
       })
     ).data.workspace.id;
     await api(h, admin.jar, "PATCH", `/api/v1/workspaces/${wsId}/settings`, {
+      expectedUpdatedAt: (await api<{settings: {updatedAt: string}}>(h, admin.jar, "GET", `/api/v1/workspaces/${wsId}/settings`)).data.settings.updatedAt,
       devProjectsEnabled: true,
       timezone: "UTC",
     });

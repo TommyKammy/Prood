@@ -1049,7 +1049,10 @@ describe(`Stage 4 PR 24 scheduled jobs & schedule trigger engine (${targetDb})`,
     expect(created.data.job.nextRunAt).toBe("2026-12-05T09:00:00.000Z");
 
     // Switch workspace timezone from UTC -> Asia/Tokyo at 2026-12-04T23:00:00Z (08:00 JST)
+    const displayedWorkspace = await work.getWorkspaceSettings(adminActor, fx.workspaceId);
+    if (!displayedWorkspace.ok) throw new Error(displayedWorkspace.code);
     const tzRes = await work.updateWorkspaceSettings(adminActor, fx.workspaceId, {
+      expectedUpdatedAt: displayedWorkspace.data.settings.updatedAt,
       timezone: "Asia/Tokyo",
     });
     expect(tzRes.ok).toBe(true);

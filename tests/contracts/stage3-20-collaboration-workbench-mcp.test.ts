@@ -3000,7 +3000,10 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       admin.jar,
       "PATCH",
       `/api/v1/workspaces/${workspaceId}/settings`,
-      { devProjectsEnabled: true },
+      {
+        expectedUpdatedAt: (await api<{settings: {updatedAt: string}}>(h, admin.jar, "GET", `/api/v1/workspaces/${workspaceId}/settings`)).data.settings.updatedAt,
+        devProjectsEnabled: true,
+      },
     );
     expect(wsSettings.status).toBe(200);
 

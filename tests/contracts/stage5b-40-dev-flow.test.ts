@@ -884,6 +884,7 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
     await addWorkspaceMember(h, ws.id, member.userId, "member");
 
     await httpJson(h.app, admin.jar, "PATCH", `/api/v1/workspaces/${ws.id}/settings`, {
+      expectedUpdatedAt: (await httpJson<{settings: {updatedAt: string}}>(h.app, admin.jar, "GET", `/api/v1/workspaces/${ws.id}/settings`)).data.settings.updatedAt,
       devProjectsEnabled: true,
     });
 
@@ -1363,6 +1364,7 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
     ).data.workspace;
     await addWorkspaceMember(h, ws.id, outsider.userId, "member");
     await httpJson(h.app, admin.jar, "PATCH", `/api/v1/workspaces/${ws.id}/settings`, {
+      expectedUpdatedAt: (await httpJson<{settings: {updatedAt: string}}>(h.app, admin.jar, "GET", `/api/v1/workspaces/${ws.id}/settings`)).data.settings.updatedAt,
       devProjectsEnabled: true,
     });
 

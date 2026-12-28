@@ -467,7 +467,7 @@ class AdminSettingsSection {
           select.value = member.role;
           select.addEventListener("change", () => {
             void this.changeWorkspaceRole(
-              member.userId,
+              member.userId, member.membershipVersion,
               select.value as WorkspaceRole,
             );
           });
@@ -549,10 +549,11 @@ class AdminSettingsSection {
 
   private async changeWorkspaceRole(
     userId: UserId,
+    expectedMembershipVersion: string | undefined,
     role: WorkspaceRole,
   ): Promise<void> {
     const result = await this.run(() =>
-      updateWorkspaceMemberRole(this.options.workspaceId, userId, { role }),
+      updateWorkspaceMemberRole(this.options.workspaceId, userId, { role, expectedMembershipVersion: expectedMembershipVersion ?? "" }),
     );
     if (!result) return;
     this.notice = this.t("admin.members.roleChanged");
@@ -583,7 +584,7 @@ class AdminSettingsSection {
 
   private async removeMember(member: WorkspaceMemberDto): Promise<void> {
     const result = await this.run(() =>
-      removeWorkspaceMember(this.options.workspaceId, member.userId),
+      removeWorkspaceMember(this.options.workspaceId, member.userId, member.membershipVersion),
     );
     if (!result) return;
     if (this.resetTokenEmail === member.email) {
@@ -883,6 +884,7 @@ class AdminSettingsSection {
   ): Promise<void> {
     const result = await this.run(() =>
       updateSignupPolicy({
+        expectedUpdatedAt: this.policy!.updatedAt,
         signupMode,
         ...(allowedDomains.length > 0 ? { allowedDomains } : {}),
       }),

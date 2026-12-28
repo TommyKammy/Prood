@@ -688,7 +688,7 @@ export function registerWorkRoutes(
       }
       const body = await parseJsonBody<
         UpdateWorkspaceSettingsRequest & Record<string, unknown>
-      >(c, ["devProjectsEnabled", "defaultLocale", "timezone"]);
+      >(c, ["expectedUpdatedAt", "devProjectsEnabled", "defaultLocale", "timezone"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -762,7 +762,7 @@ export function registerWorkRoutes(
       }
       const body = await parseJsonBody<
         UpdateDevProjectSettingsRequest & Record<string, unknown>
-      >(c, ["prefix", "startStatusId"]);
+      >(c, ["prefix", "startStatusId", "expectedUpdatedAt"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }

@@ -1,3 +1,4 @@
+import { nextTimestamp } from "./display-version.js";
 import { isCustomFieldOptionColor, MAX_CUSTOM_FIELD_OPTION_LABEL_LENGTH } from "@prood/domain";
 import {
   CONTRACT_VERSION,
@@ -470,7 +471,7 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
       if (blocked) return blocked;
 
       return trackedUow.run(async (repos) => {
-        const workspace = await repos.workspaces.findById(workspaceId);
+        const workspace = await (repos.workspaces.findByIdForUpdate?.(workspaceId) ?? repos.workspaces.findById(workspaceId));
         if (!workspace) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
@@ -494,10 +495,15 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
         }
 
         const now = deps.clock.now();
-        const nowIso = now.toISOString();
-        const previousSettings = hasTimezone
-          ? await repos.workspaceSettings.findByWorkspaceId(workspaceId)
-          : null;
+        const previousSettings = await repos.workspaceSettings.findByWorkspaceId(workspaceId);
+        const version = previousSettings?.updatedAt ?? workspace.updatedAt;
+        if (typeof input.expectedUpdatedAt !== "string" || !input.expectedUpdatedAt) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (input.expectedUpdatedAt !== version) {
+          return fail(409, "VERSION_CONFLICT", "error.versionConflict");
+        }
+        const nowIso = nextTimestamp(now.toISOString(), version);
         const previousTimezone =
           previousSettings?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE;
 
@@ -1036,6 +1042,12 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
           return fail(409, "CONFLICT", "error.devProjectNotEnabled");
         }
 
+        if (typeof input.expectedUpdatedAt !== "string" || !input.expectedUpdatedAt) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (input.expectedUpdatedAt !== currentNamespace.updatedAt) {
+          return fail(409, "VERSION_CONFLICT", "error.versionConflict");
+        }
         const projectStatuses = await repos.statuses.listByProject(project.id);
         if (hasStart && input.startStatusId !== null) {
           const matched = projectStatuses.find((s) => s.id === input.startStatusId);
@@ -1044,7 +1056,7 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
           }
         }
 
-        const nowIso = deps.clock.now().toISOString();
+        const nowIso = nextTimestamp(deps.clock.now().toISOString(), currentNamespace.updatedAt);
         let prefixChanged = false;
         if (nextPrefix !== undefined && nextPrefix !== currentNamespace.currentPrefix) {
           const owner = await repos.issueKeys.findPrefixOwner(

@@ -546,7 +546,7 @@ describe(`Stage 2 independent review hardening (${targetDb})`, () => {
       "PATCH",
       `/api/v1/projects/${projectId}/members/${target.userId}`,
       admin.jar,
-      { role: "member" },
+      { expectedMembershipVersion: await displayedMembership(server, `/api/v1/projects/${projectId}/members`, admin.jar, target.userId), role: "member" },
     );
     expect(demoteProj.status).toBe(200);
     expect(server.revokeCalls).toContainEqual({
@@ -562,7 +562,7 @@ describe(`Stage 2 independent review hardening (${targetDb})`, () => {
           "PATCH",
           `/api/v1/projects/${projectId}/members/${target.userId}`,
           admin.jar,
-          { role: "admin" },
+          { expectedMembershipVersion: await displayedMembership(server, `/api/v1/projects/${projectId}/members`, admin.jar, target.userId), role: "admin" },
         )
       ).status,
     ).toBe(200);
@@ -600,7 +600,7 @@ describe(`Stage 2 independent review hardening (${targetDb})`, () => {
     server.revokeCalls.length = 0;
     const removeWs = await server.apiJson(
       "DELETE",
-      `/api/v1/workspaces/${workspaceId}/members/${target.userId}`,
+      `/api/v1/workspaces/${workspaceId}/members/${target.userId}?expectedMembershipVersion=${encodeURIComponent(await displayedMembership(server, `/api/v1/workspaces/${workspaceId}/members`, admin.jar, target.userId))}`,
       admin.jar,
     );
     expect(removeWs.status).toBe(200);
@@ -615,3 +615,12 @@ describe(`Stage 2 independent review hardening (${targetDb})`, () => {
     });
   });
 });
+
+
+async function displayedMembership(server: Awaited<ReturnType<typeof startHardeningServer>>, path: string, jar: CookieJar, id: string) {
+  type Members = { members: { userId: string; membershipVersion?: string }[] };
+  const response = await server.apiJson<Members>("GET", path, jar);
+  const version = response.data.members.find(m => m.userId === id)?.membershipVersion;
+  if (!version) throw new Error("missing displayed membership");
+  return version;
+}

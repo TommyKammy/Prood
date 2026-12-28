@@ -818,7 +818,9 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
       (await req(h.app, `/api/v1/workspaces/${wsId}/settings`, {
         method: "PATCH",
         jar: admin.jar,
-        json: { devProjectsEnabled: true },
+        json: {
+          expectedUpdatedAt: (await (await req(h.app, `/api/v1/workspaces/${wsId}/settings`, { jar: admin.jar })).json() as {settings: {updatedAt: string}}).settings.updatedAt,
+          devProjectsEnabled: true },
       })).status,
     ).toBe(200);
     expect(

@@ -308,7 +308,10 @@ describe(`Issue resolution, move visibility & search (${targetDb})`, () => {
     await harness.request(`/api/v1/projects/${openProj.id}/dev-settings`, {
       method: "PATCH",
       cookieHeader: admin.jar.toHeader(),
-      json: { prefix: "CORE" },
+      json: {
+        expectedUpdatedAt: (await (await harness.request(`/api/v1/projects/${openProj.id}/dev-settings`, {
+          cookieHeader: admin.jar.toHeader(),
+        })).json() as { dev: { updatedAt: string } }).dev.updatedAt, prefix: "CORE" },
     });
 
     // Private dev project OLDPRIV -> renamed to PRIV, granted only to admin & privMember
@@ -354,7 +357,10 @@ describe(`Issue resolution, move visibility & search (${targetDb})`, () => {
     await harness.request(`/api/v1/projects/${privProj.id}/dev-settings`, {
       method: "PATCH",
       cookieHeader: admin.jar.toHeader(),
-      json: { prefix: "PRIV" },
+      json: {
+        expectedUpdatedAt: (await (await harness.request(`/api/v1/projects/${privProj.id}/dev-settings`, {
+          cookieHeader: admin.jar.toHeader(),
+        })).json() as { dev: { updatedAt: string } }).dev.updatedAt, prefix: "PRIV" },
     });
 
     // 1. Unified resolution: ID, current key, old key, lowercase key all return identical task & project
@@ -566,7 +572,10 @@ describe(`Issue resolution, move visibility & search (${targetDb})`, () => {
     await harness.request(`/api/v1/projects/${devA.id}/dev-settings`, {
       method: "PATCH",
       cookieHeader: admin.jar.toHeader(),
-      json: { prefix: "BETA" },
+      json: {
+        expectedUpdatedAt: (await (await harness.request(`/api/v1/projects/${devA.id}/dev-settings`, {
+          cookieHeader: admin.jar.toHeader(),
+        })).json() as { dev: { updatedAt: string } }).dev.updatedAt, prefix: "BETA" },
     });
     const devB = await createDevProject(wksA, "Dev Gamma", "GAM");
     const generalProj = ((await (

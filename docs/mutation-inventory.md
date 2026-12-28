@@ -4,7 +4,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 
 後半3列は [#143 の分類基準と調査結果](issue143-entry-review.md) に沿った静的レビュー。件数は入口単位で集計する。
 
-照合 80件、条件付 6件、任意 6件、未指定 18件、部分 9件、追記 45件、状態 39件、再評価 2件、出力 5件。
+照合 90件、条件付 6件、任意 4件、未指定 10件、部分 9件、追記 45件、状態 39件、再評価 2件、出力 5件。
 
 | 種別 | 入口 | 版の識別子 | 再送キー | 従来の確認観点 | 分類 | 判定 | 版の対象・操作条件 |
 |---|---|---|---|---|---|---|---|
@@ -16,7 +16,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | DELETE | [`/api/v1/projects/:projectId/cycles/:cycleId`](../apps/server/src/routes/dev-flow.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | サイクル版と操作可能な状態 |
 | DELETE | [`/api/v1/projects/:projectId/dashboard/layout`](../apps/server/src/routes/dashboard.ts) | — | — | 版照合対象・個別契約 | 既存更新 | 未指定 | 本人の保存済み配置を削除。別タブの保存を検出できない |
 | DELETE | [`/api/v1/projects/:projectId/github-webhook`](../apps/server/src/routes/dev-flow.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | Webhookの現行版 |
-| DELETE | [`/api/v1/projects/:projectId/members/:userId`](../apps/server/src/routes/admin.ts) | — | — | 状態遷移・対象の存在条件 | 既存更新 | 未指定 | 削除対象メンバーの権限変更や再加入を識別する前提がない |
+| DELETE | [`/api/v1/projects/:projectId/members/:userId`](../apps/server/src/routes/admin.ts) | — | — | 状態遷移・対象の存在条件 | 既存更新 | 照合 | 所属IDと更新日時をロック下で照合して除外 |
 | DELETE | [`/api/v1/projects/:projectId/messages/:messageId/reactions/:emoji`](../apps/server/src/routes/messages.ts) | — | — | 本人の選択・反応・既読状態 | 状態遷移 | 状態 | 本人・対象・絵文字の組の有無を確認 |
 | DELETE | [`/api/v1/projects/:projectId/messages/:messageId/replies/:replyId/reactions/:emoji`](../apps/server/src/routes/messages.ts) | — | — | 本人の選択・反応・既読状態 | 状態遷移 | 状態 | 本人・対象・絵文字の組の有無を確認 |
 | DELETE | [`/api/v1/projects/:projectId/messages/:messageId/replies/:replyId`](../apps/server/src/routes/messages.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | メッセージまたは返信の版。固定変更も含む |
@@ -37,7 +37,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | DELETE | [`/api/v1/workspaces/:workspaceId/custom-fields/:libraryFieldId`](../apps/server/src/routes/work.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | 共有項目版を必須とし、リンク解除前と論理削除時に照合 |
 | DELETE | [`/api/v1/workspaces/:workspaceId/invitations/:invitationId`](../apps/server/src/routes/admin.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 招待IDと受諾・失効・取消の状態 |
 | DELETE | [`/api/v1/workspaces/:workspaceId/me/favorites/:targetType/:targetId`](../apps/server/src/routes/work.ts) | — | — | 本人の選択・反応・既読状態 | 状態遷移 | 状態 | 本人のお気に入り対象が存在すること |
-| DELETE | [`/api/v1/workspaces/:workspaceId/members/:userId`](../apps/server/src/routes/admin.ts) | — | — | 状態遷移・対象の存在条件 | 既存更新 | 未指定 | 削除対象メンバーの権限変更や再加入を識別する前提がない |
+| DELETE | [`/api/v1/workspaces/:workspaceId/members/:userId`](../apps/server/src/routes/admin.ts) | — | — | 状態遷移・対象の存在条件 | 既存更新 | 照合 | 所属IDと更新日時をロック下で照合して除外 |
 | DELETE | [`/api/v1/workspaces/:workspaceId/portfolios/:portfolioId`](../apps/server/src/routes/portfolios.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | 表示版を必須とし、保持条件と版付き論理削除を併用 |
 | DELETE | [`/api/v1/workspaces/:workspaceId/trash/:itemType/:itemId`](../apps/server/src/routes/collaboration.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | ごみ箱内の対象・削除状態・操作権限。再削除時の世代識別は別途検証 |
 | MCP | [`apply_project_template`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | — | — | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | テンプレートから新しいプロジェクトまたはタスクを生成 |
@@ -82,16 +82,16 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | MCP | [`update_task`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | タスク版。移動は移動先とカスタム項目の影響も確認 |
 | MCP | [`upsert_task_recurrence`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | ○ | — | 作成時と既存更新時で版条件を分ける | 既存更新 | 条件付 | 既存は設定IDと版を必須とし、新規は両方を省略 |
 | MCP | [`upsert_user_capacity`](../packages/integrations/mcp-sdk/src/tool-registry.ts) | ○ | — | 作成時と既存更新時で版条件を分ける | 既存更新 | 条件付 | 既存は容量レコードの版。新規は未作成を条件にする |
-| PATCH | [`/api/v1/admin/settings/signup-policy`](../apps/server/src/routes/admin.ts) | — | — | 版照合対象・個別契約 | 既存更新 | 未指定 | 登録方式と許可ドメインの変更前の版がない |
+| PATCH | [`/api/v1/admin/settings/signup-policy`](../apps/server/src/routes/admin.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | インスタンス設定をロックし表示時の更新日時を照合 |
 | PATCH | [`/api/v1/me/preferences`](../apps/server/src/routes/ui-preferences.ts) | — | — | 本人の選択・反応・既読状態 | 既存更新 | 未指定 | 本人の保存済み設定やプロフィールを編集。既存値の版を受け取らない |
 | PATCH | [`/api/v1/me/profile`](../apps/server/src/routes/profile.ts) | — | — | 版照合対象・個別契約 | 既存更新 | 未指定 | 本人の保存済み設定やプロフィールを編集。既存値の版を受け取らない |
 | PATCH | [`/api/v1/notes/:noteId`](../apps/server/src/routes/notes.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | 現在のノート版。履歴復元は復元元の版と区別 |
 | PATCH | [`/api/v1/project-templates/:templateId`](../apps/server/src/routes/work.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | 編集・削除するテンプレートの版 |
 | PATCH | [`/api/v1/projects/:projectId/custom-fields/:fieldId`](../apps/server/src/routes/work.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | 対象フィールド定義の版 |
 | PATCH | [`/api/v1/projects/:projectId/cycles/:cycleId`](../apps/server/src/routes/dev-flow.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | サイクル版と操作可能な状態 |
-| PATCH | [`/api/v1/projects/:projectId/dev-settings`](../apps/server/src/routes/work.ts) | — | — | 版照合対象・個別契約 | 既存更新 | 未指定 | 開発設定の表示時点と更新時点の比較がない |
-| PATCH | [`/api/v1/projects/:projectId/lead`](../apps/server/src/routes/admin.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 任意 | expectedRevision を送った場合だけ報告リビジョンと比較 |
-| PATCH | [`/api/v1/projects/:projectId/members/:userId`](../apps/server/src/routes/admin.ts) | — | — | 版照合対象・個別契約 | 既存更新 | 未指定 | 変更先ロールのみ受領。変更前の所属版や旧ロールがない |
+| PATCH | [`/api/v1/projects/:projectId/dev-settings`](../apps/server/src/routes/work.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | 名前空間の更新日時を照合 |
+| PATCH | [`/api/v1/projects/:projectId/lead`](../apps/server/src/routes/admin.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | 管理者に返す報告revisionを照合 |
+| PATCH | [`/api/v1/projects/:projectId/members/:userId`](../apps/server/src/routes/admin.ts) | — | — | 版照合対象・個別契約 | 既存更新 | 照合 | 所属IDと更新日時をロック下で照合して役割変更 |
 | PATCH | [`/api/v1/projects/:projectId/messages/:messageId/replies/:replyId`](../apps/server/src/routes/messages.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | メッセージまたは返信の版。固定変更も含む |
 | PATCH | [`/api/v1/projects/:projectId/messages/:messageId`](../apps/server/src/routes/messages.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | メッセージまたは返信の版。固定変更も含む |
 | PATCH | [`/api/v1/projects/:projectId/schedules/:jobId`](../apps/server/src/routes/schedules.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | ジョブ版。削除とは契約が異なる |
@@ -102,12 +102,12 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | PATCH | [`/api/v1/task-templates/:templateId`](../apps/server/src/routes/work.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | 編集・削除するテンプレートの版 |
 | PATCH | [`/api/v1/tasks/:taskRef/comments/:commentId`](../apps/server/src/routes/collaboration.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | コメントIDとコメント版 |
 | PATCH | [`/api/v1/tasks/:taskRef`](../apps/server/src/routes/work.ts) | — | — | 版照合（対象レコード） | 既存更新 | 照合 | タスク版。移動は移動先とカスタム項目の影響も確認 |
-| PATCH | [`/api/v1/workspaces/:workspaceId/ai/settings`](../apps/server/src/routes/ai.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 任意 | 既存設定でも expectedUpdatedAt を省略できる |
+| PATCH | [`/api/v1/workspaces/:workspaceId/ai/settings`](../apps/server/src/routes/ai.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | 初回のみ空を許可し、既存設定は更新日時を照合 |
 | PATCH | [`/api/v1/workspaces/:workspaceId/custom-fields/:libraryFieldId`](../apps/server/src/routes/work.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | 対象フィールド定義の版 |
-| PATCH | [`/api/v1/workspaces/:workspaceId/members/:userId`](../apps/server/src/routes/admin.ts) | — | — | 版照合対象・個別契約 | 既存更新 | 未指定 | 変更先ロールのみ受領。変更前の所属版や旧ロールがない |
+| PATCH | [`/api/v1/workspaces/:workspaceId/members/:userId`](../apps/server/src/routes/admin.ts) | — | — | 版照合対象・個別契約 | 既存更新 | 照合 | 所属IDと更新日時をロック下で照合して役割変更 |
 | PATCH | [`/api/v1/workspaces/:workspaceId/notifications/preferences`](../apps/server/src/routes/notifications.ts) | — | — | 本人の選択・反応・既読状態 | 既存更新 | 未指定 | 本人の保存済み設定やプロフィールを編集。既存値の版を受け取らない |
 | PATCH | [`/api/v1/workspaces/:workspaceId/portfolios/:portfolioId`](../apps/server/src/routes/portfolios.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | ポートフォリオ版 |
-| PATCH | [`/api/v1/workspaces/:workspaceId/settings`](../apps/server/src/routes/work.ts) | — | — | 版照合対象・個別契約 | 既存更新 | 未指定 | ワークスペース設定の表示版がない。関連ジョブの内部版とは別 |
+| PATCH | [`/api/v1/workspaces/:workspaceId/settings`](../apps/server/src/routes/work.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | ワークスペースをロックし設定の更新日時を照合 |
 | PATCH | [`/api/v1/workspaces/:workspaceId/tasks/:taskRef`](../apps/server/src/routes/work.ts) | — | — | 版照合（対象レコード） | 既存更新 | 照合 | タスク版。移動は移動先とカスタム項目の影響も確認 |
 | POST | [`/api/v1/approval-delegations`](../apps/server/src/routes/collaboration.ts) | — | ○ | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | 新しい代理承認の委任を登録 |
 | POST | [`/api/v1/approval-requests/:requestId/answer`](../apps/server/src/routes/collaboration.ts) | — | ○ | 申請状態・適用対象の前提 | 既存更新 | 部分 | 回答は申請IDと保留状態、適用は不変スナップショット。旧承認で確定しないことを操作別に検証 |
@@ -130,7 +130,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | POST | [`/api/v1/projects/:projectId/cycles/:cycleId/complete`](../apps/server/src/routes/dev-flow.ts) | ○ | — | 状態遷移・対象の存在条件 | 既存更新 | 照合 | サイクル版と操作可能な状態 |
 | POST | [`/api/v1/projects/:projectId/cycles`](../apps/server/src/routes/dev-flow.ts) | — | — | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | サイクルの新規作成 |
 | POST | [`/api/v1/projects/:projectId/dev-settings/enable`](../apps/server/src/routes/work.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 開発機能の有効化条件とキーの重複を確認 |
-| POST | [`/api/v1/projects/:projectId/members`](../apps/server/src/routes/admin.ts) | — | — | 状態遷移・対象の存在条件 | 既存更新 | 未指定 | 新規所属は追加。既存所属にも同じ操作でロールを上書き可能 |
+| POST | [`/api/v1/projects/:projectId/members`](../apps/server/src/routes/admin.ts) | — | — | 状態遷移・対象の存在条件 | 既存更新 | 照合 | 追加専用。既存所属は409、役割変更はPATCH |
 | POST | [`/api/v1/projects/:projectId/messages/:messageId/convert-to-task`](../apps/server/src/routes/messages.ts) | — | ○ | 作成・追記（再送は別途確認） | 既存更新 | 部分 | 既存の変換先IDは照合するが、メッセージ・返信の編集版は渡さない |
 | POST | [`/api/v1/projects/:projectId/messages/:messageId/pin`](../apps/server/src/routes/messages.ts) | ○ | — | 状態遷移・対象の存在条件 | 既存更新 | 照合 | メッセージまたは返信の版。固定変更も含む |
 | POST | [`/api/v1/projects/:projectId/messages/:messageId/reactions`](../apps/server/src/routes/messages.ts) | — | — | 本人の選択・反応・既読状態 | 状態遷移 | 状態 | 本人・対象・絵文字の組の有無を確認 |

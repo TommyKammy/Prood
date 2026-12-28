@@ -1,3 +1,4 @@
+import { api } from "./helpers.js";
 import { createHmac } from "node:crypto";
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import type { ProjectDto } from "@prood/contracts";
@@ -87,7 +88,11 @@ test.beforeAll(async ({ browser }) => {
         cookie: adminJar.toHeader(),
         "content-type": "application/json",
       },
-      body: JSON.stringify({ devProjectsEnabled: true }),
+      body: JSON.stringify({
+        expectedUpdatedAt: (await api<{ settings: { updatedAt: string } }>(
+          server.baseURL, `/api/v1/workspaces/${workspaceId}/settings`, { jar: adminJar },
+        )).data.settings.updatedAt,
+        devProjectsEnabled: true }),
     },
   );
   expect(wsSettingsRes.status).toBe(200);

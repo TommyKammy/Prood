@@ -1374,6 +1374,7 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
     expect(
       (
         await api(h, owner.jar, "PATCH", `/api/v1/workspaces/${wsId}/settings`, {
+      expectedUpdatedAt: (await api<{settings: {updatedAt: string}}>(h, owner.jar, "GET", `/api/v1/workspaces/${wsId}/settings`)).data.settings.updatedAt,
           devProjectsEnabled: true,
         })
       ).status,

@@ -491,7 +491,7 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
 
     await server.webJson(`/api/v1/workspaces/${wksId}/settings`, admin.jar, {
       method: "PATCH",
-      json: { devProjectsEnabled: true },
+      json: { expectedUpdatedAt: (await server.webJson<{settings: {updatedAt: string}}>(`/api/v1/workspaces/${wksId}/settings`, admin.jar)).data.settings.updatedAt, devProjectsEnabled: true },
     });
     const proj = (
       await server.webJson<{ project: ProjectDto }>(
@@ -759,7 +759,7 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
 
     await server.webJson(`/api/v1/workspaces/${wksId}/settings`, admin.jar, {
       method: "PATCH",
-      json: { devProjectsEnabled: true },
+      json: { expectedUpdatedAt: (await server.webJson<{settings: {updatedAt: string}}>(`/api/v1/workspaces/${wksId}/settings`, admin.jar)).data.settings.updatedAt, devProjectsEnabled: true },
     });
     const proj = (
       await server.webJson<{ project: ProjectDto }>(
@@ -817,11 +817,11 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
     // Rename PRD -> APP AND disable devProjectsEnabled in workspace settings (Stage 1 exit criterion!)
     await server.webJson(`/api/v1/projects/${proj.id}/dev-settings`, admin.jar, {
       method: "PATCH",
-      json: { prefix: "APP" },
+      json: { expectedUpdatedAt: (await server.webJson<{dev: {updatedAt: string}}>(`/api/v1/projects/${proj.id}/dev-settings`, admin.jar)).data.dev.updatedAt, prefix: "APP" },
     });
     await server.webJson(`/api/v1/workspaces/${wksId}/settings`, admin.jar, {
       method: "PATCH",
-      json: { devProjectsEnabled: false },
+      json: { expectedUpdatedAt: (await server.webJson<{settings: {updatedAt: string}}>(`/api/v1/workspaces/${wksId}/settings`, admin.jar)).data.settings.updatedAt, devProjectsEnabled: false },
     });
 
     const memberToken = await server.issueOAuthAccessToken(
@@ -934,7 +934,7 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
 
     await server.webJson(`/api/v1/workspaces/${wksId}/settings`, admin.jar, {
       method: "PATCH",
-      json: { devProjectsEnabled: true },
+      json: { expectedUpdatedAt: (await server.webJson<{settings: {updatedAt: string}}>(`/api/v1/workspaces/${wksId}/settings`, admin.jar)).data.settings.updatedAt, devProjectsEnabled: true },
     });
     const proj = (
       await server.webJson<{ project: ProjectDto }>(
@@ -1409,7 +1409,7 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
 
     await server.webJson(`/api/v1/workspaces/${wksId}/settings`, admin.jar, {
       method: "PATCH",
-      json: { devProjectsEnabled: true },
+      json: { expectedUpdatedAt: (await server.webJson<{settings: {updatedAt: string}}>(`/api/v1/workspaces/${wksId}/settings`, admin.jar)).data.settings.updatedAt, devProjectsEnabled: true },
     });
 
     const genProj = (

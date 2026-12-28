@@ -641,11 +641,11 @@ describe(`MCP read tools & idempotent task creation (${targetDb})`, () => {
 
     await server.webJson(`/api/v1/workspaces/${wks1}/settings`, admin1.jar, {
       method: "PATCH",
-      json: { devProjectsEnabled: true },
+      json: { expectedUpdatedAt: (await server.webJson<{settings: {updatedAt: string}}>(`/api/v1/workspaces/${wks1}/settings`, admin1.jar)).data.settings.updatedAt, devProjectsEnabled: true },
     });
     await server.webJson(`/api/v1/workspaces/${wks2}/settings`, admin2.jar, {
       method: "PATCH",
-      json: { devProjectsEnabled: true },
+      json: { expectedUpdatedAt: (await server.webJson<{settings: {updatedAt: string}}>(`/api/v1/workspaces/${wks2}/settings`, admin2.jar)).data.settings.updatedAt, devProjectsEnabled: true },
     });
 
     const pubProjRes = await server.webJson<{ project: ProjectDto }>(
@@ -731,7 +731,7 @@ describe(`MCP read tools & idempotent task creation (${targetDb})`, () => {
     // Rename PRD -> APP in ws1, keeping PRD as historical prefix!
     await server.webJson(`/api/v1/projects/${pubProj.id}/dev-settings`, admin1.jar, {
       method: "PATCH",
-      json: { prefix: "APP" },
+      json: { expectedUpdatedAt: (await server.webJson<{dev: {updatedAt: string}}>(`/api/v1/projects/${pubProj.id}/dev-settings`, admin1.jar)).data.dev.updatedAt, prefix: "APP" },
     });
 
     const readOnlyToken = await server.issueOAuthAccessToken(
@@ -902,7 +902,7 @@ describe(`MCP read tools & idempotent task creation (${targetDb})`, () => {
 
     await server.webJson(`/api/v1/workspaces/${wksId}/settings`, admin.jar, {
       method: "PATCH",
-      json: { devProjectsEnabled: true },
+      json: { expectedUpdatedAt: (await server.webJson<{settings: {updatedAt: string}}>(`/api/v1/workspaces/${wksId}/settings`, admin.jar)).data.settings.updatedAt, devProjectsEnabled: true },
     });
     const projRes = await server.webJson<{ project: ProjectDto }>(
       `/api/v1/workspaces/${wksId}/projects`,
@@ -1087,7 +1087,7 @@ describe(`MCP read tools & idempotent task creation (${targetDb})`, () => {
 
     await server.webJson(`/api/v1/workspaces/${wksId}/settings`, admin.jar, {
       method: "PATCH",
-      json: { devProjectsEnabled: true },
+      json: { expectedUpdatedAt: (await server.webJson<{settings: {updatedAt: string}}>(`/api/v1/workspaces/${wksId}/settings`, admin.jar)).data.settings.updatedAt, devProjectsEnabled: true },
     });
     const pubProj = (
       await server.webJson<{ project: ProjectDto }>(
@@ -1163,7 +1163,7 @@ describe(`MCP read tools & idempotent task creation (${targetDb})`, () => {
     expect(humanEdit.status).toBe(200);
     await server.webJson(`/api/v1/projects/${pubProj.id}/dev-settings`, admin.jar, {
       method: "PATCH",
-      json: { prefix: "NEW" },
+      json: { expectedUpdatedAt: (await server.webJson<{dev: {updatedAt: string}}>(`/api/v1/projects/${pubProj.id}/dev-settings`, admin.jar)).data.dev.updatedAt, prefix: "NEW" },
     });
 
     // Member retries via real MCP server using ORIGINAL projectRef "RPL", ORIGINAL title & key!

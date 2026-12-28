@@ -345,7 +345,10 @@ describe(`Dev settings & issue key issuance (${targetDb})`, () => {
     const memberPatchWs = await harness.request(`/api/v1/workspaces/${wks1}/settings`, {
       method: "PATCH",
       cookieHeader: member1.jar.toHeader(),
-      json: { devProjectsEnabled: true },
+      json: {
+        expectedUpdatedAt: (await (await harness.request(`/api/v1/workspaces/${wks1}/settings`, {
+          cookieHeader: member1.jar.toHeader(),
+        })).json() as { settings: { updatedAt: string } }).settings.updatedAt, devProjectsEnabled: true },
     });
     expect(memberPatchWs.status).toBe(403);
 
@@ -416,7 +419,10 @@ describe(`Dev settings & issue key issuance (${targetDb})`, () => {
     const enableWsRes = await harness.request(`/api/v1/workspaces/${wks1}/settings`, {
       method: "PATCH",
       cookieHeader: admin1.jar.toHeader(),
-      json: { devProjectsEnabled: true },
+      json: {
+        expectedUpdatedAt: (await (await harness.request(`/api/v1/workspaces/${wks1}/settings`, {
+          cookieHeader: admin1.jar.toHeader(),
+        })).json() as { settings: { updatedAt: string } }).settings.updatedAt, devProjectsEnabled: true },
     });
     expect(enableWsRes.status).toBe(200);
 
@@ -535,7 +541,7 @@ describe(`Dev settings & issue key issuance (${targetDb})`, () => {
       {
         method: "PATCH",
         cookieHeader: admin1.jar.toHeader(),
-        json: { prefix: "core", startStatusId: doneStatus.id },
+        json: { expectedUpdatedAt: enabledBody.dev.updatedAt, prefix: "core", startStatusId: doneStatus.id },
       },
     );
     expect(renameRes.status).toBe(200);
@@ -577,7 +583,7 @@ describe(`Dev settings & issue key issuance (${targetDb})`, () => {
       {
         method: "PATCH",
         cookieHeader: admin1.jar.toHeader(),
-        json: { prefix: "PRD" },
+        json: { expectedUpdatedAt: renamed.dev!.updatedAt, prefix: "PRD" },
       },
     );
     expect(revertPrefixRes.status).toBe(200);
@@ -589,7 +595,10 @@ describe(`Dev settings & issue key issuance (${targetDb})`, () => {
     await harness.request(`/api/v1/workspaces/${wks2}/settings`, {
       method: "PATCH",
       cookieHeader: admin2.jar.toHeader(),
-      json: { devProjectsEnabled: true },
+      json: {
+        expectedUpdatedAt: (await (await harness.request(`/api/v1/workspaces/${wks2}/settings`, {
+          cookieHeader: admin2.jar.toHeader(),
+        })).json() as { settings: { updatedAt: string } }).settings.updatedAt, devProjectsEnabled: true },
     });
     const ws2Proj = ((await (
       await harness.request(`/api/v1/workspaces/${wks2}/projects`, {
@@ -620,7 +629,10 @@ describe(`Dev settings & issue key issuance (${targetDb})`, () => {
     await harness.request(`/api/v1/workspaces/${wks1}/settings`, {
       method: "PATCH",
       cookieHeader: admin1.jar.toHeader(),
-      json: { devProjectsEnabled: false },
+      json: {
+        expectedUpdatedAt: (await (await harness.request(`/api/v1/workspaces/${wks1}/settings`, {
+          cookieHeader: admin1.jar.toHeader(),
+        })).json() as { settings: { updatedAt: string } }).settings.updatedAt, devProjectsEnabled: false },
     });
     const blockedEnableAfterRevoke = await harness.request(
       `/api/v1/projects/${mobileProj.id}/dev-settings/enable`,
@@ -1171,18 +1183,26 @@ describe(`Dev settings & issue key issuance (${targetDb})`, () => {
       (async () => {
         await barrier1();
         return workerA.updateWorkspaceSettings(actor, wksExisting, {
+          expectedUpdatedAt: now,
           devProjectsEnabled: false,
         });
       })(),
       (async () => {
         await barrier1();
         return workerB.updateWorkspaceSettings(actor, wksExisting, {
+          expectedUpdatedAt: now,
           defaultLocale: "ja",
         });
       })(),
     ]);
-    expect(resDisable.ok).toBe(true);
-    expect(resLocale.ok).toBe(true);
+    expect([resDisable, resLocale].filter(result => result.ok)).toHaveLength(1);
+    expect([resDisable, resLocale].find(result => !result.ok)).toMatchObject({ status: 409, code: "VERSION_CONFLICT" });
+    const freshExisting = await workerA.getWorkspaceSettings(actor, wksExisting);
+    if (!freshExisting.ok) throw new Error(freshExisting.code);
+    expect((await workerA.updateWorkspaceSettings(actor, wksExisting, {
+      expectedUpdatedAt: freshExisting.data.settings.updatedAt,
+      ...(resDisable.ok ? { defaultLocale: "ja" } : { devProjectsEnabled: false }),
+    })).ok).toBe(true);
 
     const existingAfter = await setupDb.uow.run((repos) =>
       repos.workspaceSettings.findByWorkspaceId(wksExisting),
@@ -1198,18 +1218,26 @@ describe(`Dev settings & issue key issuance (${targetDb})`, () => {
       (async () => {
         await barrier2();
         return workerC.updateWorkspaceSettings(actor, wksEmpty, {
+          expectedUpdatedAt: now,
           devProjectsEnabled: true,
         });
       })(),
       (async () => {
         await barrier2();
         return workerD.updateWorkspaceSettings(actor, wksEmpty, {
+          expectedUpdatedAt: now,
           defaultLocale: "ja",
         });
       })(),
     ]);
-    expect(resEnable.ok).toBe(true);
-    expect(resEmptyLocale.ok).toBe(true);
+    expect([resEnable, resEmptyLocale].filter(result => result.ok)).toHaveLength(1);
+    expect([resEnable, resEmptyLocale].find(result => !result.ok)).toMatchObject({ status: 409, code: "VERSION_CONFLICT" });
+    const freshEmpty = await workerA.getWorkspaceSettings(actor, wksEmpty);
+    if (!freshEmpty.ok) throw new Error(freshEmpty.code);
+    expect((await workerA.updateWorkspaceSettings(actor, wksEmpty, {
+      expectedUpdatedAt: freshEmpty.data.settings.updatedAt,
+      ...(resEnable.ok ? { defaultLocale: "ja" } : { devProjectsEnabled: true }),
+    })).ok).toBe(true);
 
     const emptyAfter = await setupDb.uow.run((repos) =>
       repos.workspaceSettings.findByWorkspaceId(wksEmpty),

@@ -989,7 +989,10 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         adminJar,
         {
           method: "PATCH",
-          json: { signupMode: "allowed_domains", allowedDomains: ["example.com"] },
+          json: {
+            expectedUpdatedAt: (await server.webJson<InstanceSignupPolicyResponse>("/api/v1/admin/settings/signup-policy", adminJar)).data.policy.updatedAt,
+            signupMode: "allowed_domains", allowedDomains: ["example.com"],
+          },
         },
       );
       expect(policyUpdate.status).toBe(200);
@@ -1020,14 +1023,14 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
       const promoted = await server.webJson<WorkspaceMemberResponse>(
         `/api/v1/workspaces/${workspaceId}/members/${allowedUserId}`,
         adminJar,
-        { method: "PATCH", json: { role: "admin" } },
+        { method: "PATCH", json: { expectedMembershipVersion: await displayedMembership(server, `/api/v1/workspaces/${workspaceId}/members`, adminJar, allowedUserId), role: "admin" } },
       );
       expect(promoted.status).toBe(200);
       expect(promoted.data.member.role).toBe("admin");
       const demoted = await server.webJson<WorkspaceMemberResponse>(
         `/api/v1/workspaces/${workspaceId}/members/${allowedUserId}`,
         adminJar,
-        { method: "PATCH", json: { role: "member" } },
+        { method: "PATCH", json: { expectedMembershipVersion: await displayedMembership(server, `/api/v1/workspaces/${workspaceId}/members`, adminJar, allowedUserId), role: "member" } },
       );
       expect(demoted.status).toBe(200);
       expect(demoted.data.member.role).toBe("member");
@@ -1035,12 +1038,12 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
       const lastAdminDemote = await server.webJson<ApiErrorResponse>(
         `/api/v1/workspaces/${workspaceId}/members/${bootstrapBody.user.id}`,
         adminJar,
-        { method: "PATCH", json: { role: "member" } },
+        { method: "PATCH", json: { expectedMembershipVersion: await displayedMembership(server, `/api/v1/workspaces/${workspaceId}/members`, adminJar, bootstrapBody.user.id), role: "member" } },
       );
       expect(lastAdminDemote.status).toBe(409);
       expect(lastAdminDemote.data.error.code).toBe("CONFLICT");
       const lastAdminRemove = await server.webJson<ApiErrorResponse>(
-        `/api/v1/workspaces/${workspaceId}/members/${bootstrapBody.user.id}`,
+        `/api/v1/workspaces/${workspaceId}/members/${bootstrapBody.user.id}?expectedMembershipVersion=${encodeURIComponent(await displayedMembership(server, `/api/v1/workspaces/${workspaceId}/members`, adminJar, bootstrapBody.user.id))}`,
         adminJar,
         { method: "DELETE" },
       );
@@ -1530,7 +1533,7 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
       );
       await workspaceSse.stream.waitForFrame((f) => f.event === "ready", "workspace ready");
       const removeMember = await server.webJson(
-        `/api/v1/workspaces/${workspaceId}/members/${delegateId}`,
+        `/api/v1/workspaces/${workspaceId}/members/${delegateId}?expectedMembershipVersion=${encodeURIComponent(await displayedMembership(server, `/api/v1/workspaces/${workspaceId}/members`, admin.jar, delegateId))}`,
         admin.jar,
         { method: "DELETE" },
       );
@@ -1583,7 +1586,7 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
       );
       await projectSse.stream.waitForFrame((f) => f.event === "ready", "project ready");
       const removeProjectMember = await server.webJson(
-        `/api/v1/projects/${projectId}/members/${delegateId}`,
+        `/api/v1/projects/${projectId}/members/${delegateId}?expectedMembershipVersion=${encodeURIComponent(await displayedMembership(server, `/api/v1/projects/${projectId}/members`, admin.jar, delegateId))}`,
         admin.jar,
         { method: "DELETE" },
       );
@@ -1615,7 +1618,7 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
       const viewerDemotion = await server.webJson<WorkspaceMemberResponse>(
         `/api/v1/workspaces/${workspaceId}/members/${delegateId}`,
         admin.jar,
-        { method: "PATCH", json: { role: "viewer" } },
+        { method: "PATCH", json: { expectedMembershipVersion: await displayedMembership(server, `/api/v1/workspaces/${workspaceId}/members`, admin.jar, delegateId), role: "viewer" } },
       );
       expect(viewerDemotion.status).toBe(200);
       expect(viewerDemotion.data.member.role).toBe("viewer");
@@ -1971,7 +1974,7 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
 
       // Remove the bootstrap admin from B so the target is B's sole admin.
       const removeBootstrapFromB = await server.webJson(
-        `/api/v1/workspaces/${workspaceBId}/members/${admin.userId}`,
+        `/api/v1/workspaces/${workspaceBId}/members/${admin.userId}?expectedMembershipVersion=${encodeURIComponent(await displayedMembership(server, `/api/v1/workspaces/${workspaceBId}/members`, admin.jar, admin.userId))}`,
         admin.jar,
         { method: "DELETE" },
       );
@@ -2390,7 +2393,7 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
       expect(admin2SignIn.status).toBe(200);
 
       const removeBootstrap = await server.webJson(
-        `/api/v1/workspaces/${workspaceId}/members/${bootstrap.userId}`,
+        `/api/v1/workspaces/${workspaceId}/members/${bootstrap.userId}?expectedMembershipVersion=${encodeURIComponent(await displayedMembership(server, `/api/v1/workspaces/${workspaceId}/members`, bootstrap.jar, bootstrap.userId))}`,
         bootstrap.jar,
         {
           method: "DELETE",
@@ -2405,7 +2408,7 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
           admin1SignIn.jar,
           {
             method: "PATCH",
-            json: { role: "member" },
+            json: { expectedMembershipVersion: await displayedMembership(server, `/api/v1/workspaces/${workspaceId}/members`, admin1SignIn.jar, admin1UserId), role: "member" },
           },
         ),
         server.webJson<WorkspaceMemberResponse | ApiErrorResponse>(
@@ -2413,7 +2416,7 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
           admin2SignIn.jar,
           {
             method: "PATCH",
-            json: { role: "member" },
+            json: { expectedMembershipVersion: await displayedMembership(server, `/api/v1/workspaces/${workspaceId}/members`, admin2SignIn.jar, admin2UserId), role: "member" },
           },
         ),
       ]);
@@ -2437,7 +2440,7 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         remainingAdminJar,
         {
           method: "PATCH",
-          json: { role: "admin" },
+          json: { expectedMembershipVersion: await displayedMembership(server, `/api/v1/workspaces/${workspaceId}/members`, remainingAdminJar, demotedUserId), role: "admin" },
         },
       );
       expect(repromote.status).toBe(200);
@@ -2445,7 +2448,7 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
       // 2) Concurrent removal of admin1 and disable of admin2 must leave exactly 1 active admin.
       const removeVsDisableResults = await Promise.all([
         server.webJson<Record<string, unknown> | ApiErrorResponse>(
-          `/api/v1/workspaces/${workspaceId}/members/${admin1UserId}`,
+          `/api/v1/workspaces/${workspaceId}/members/${admin1UserId}?expectedMembershipVersion=${encodeURIComponent(await displayedMembership(server, `/api/v1/workspaces/${workspaceId}/members`, admin1SignIn.jar, admin1UserId))}`,
           admin1SignIn.jar,
           {
             method: "DELETE",
@@ -2497,7 +2500,7 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
       const demoteDisabled = await server.webJson<WorkspaceMemberResponse>(
         `/api/v1/workspaces/${workspaceId}/members/${admin2UserId}`,
         admin1SignIn.jar,
-        { method: "PATCH", json: { role: "member" } },
+        { method: "PATCH", json: { expectedMembershipVersion: await displayedMembership(server, `/api/v1/workspaces/${workspaceId}/members`, admin1SignIn.jar, admin2UserId), role: "member" } },
       );
       expect(demoteDisabled.status).toBe(200);
 
@@ -2505,12 +2508,12 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
       const repromoteDisabled = await server.webJson<WorkspaceMemberResponse>(
         `/api/v1/workspaces/${workspaceId}/members/${admin2UserId}`,
         admin1SignIn.jar,
-        { method: "PATCH", json: { role: "admin" } },
+        { method: "PATCH", json: { expectedMembershipVersion: await displayedMembership(server, `/api/v1/workspaces/${workspaceId}/members`, admin1SignIn.jar, admin2UserId), role: "admin" } },
       );
       expect(repromoteDisabled.status).toBe(200);
 
       const removeDisabled = await server.webJson(
-        `/api/v1/workspaces/${workspaceId}/members/${admin2UserId}`,
+        `/api/v1/workspaces/${workspaceId}/members/${admin2UserId}?expectedMembershipVersion=${encodeURIComponent(await displayedMembership(server, `/api/v1/workspaces/${workspaceId}/members`, admin1SignIn.jar, admin2UserId))}`,
         admin1SignIn.jar,
         { method: "DELETE" },
       );
@@ -2520,7 +2523,7 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
       const demoteLastActive = await server.webJson<ApiErrorResponse>(
         `/api/v1/workspaces/${workspaceId}/members/${admin1UserId}`,
         admin1SignIn.jar,
-        { method: "PATCH", json: { role: "member" } },
+        { method: "PATCH", json: { expectedMembershipVersion: await displayedMembership(server, `/api/v1/workspaces/${workspaceId}/members`, admin1SignIn.jar, admin1UserId), role: "member" } },
       );
       expect(demoteLastActive.status).toBe(409);
       expect(demoteLastActive.data.error.messageKey).toBe(
@@ -2663,7 +2666,10 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         adminJar,
         {
           method: "PATCH",
-          json: { signupMode: "allowed_domains", allowedDomains: ["example.com"] },
+          json: {
+            expectedUpdatedAt: (await server.webJson<InstanceSignupPolicyResponse>("/api/v1/admin/settings/signup-policy", adminJar)).data.policy.updatedAt,
+            signupMode: "allowed_domains", allowedDomains: ["example.com"],
+          },
         },
       );
       expect(policyRes.status).toBe(200);
@@ -2845,7 +2851,7 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
       await sse.stream.waitForFrame((f) => f.event === "ready", "ready");
 
       const removeProjMem = await server.webJson(
-        `/api/v1/projects/${privateProjId}/members/${memberUserId}`,
+        `/api/v1/projects/${privateProjId}/members/${memberUserId}?expectedMembershipVersion=${encodeURIComponent(await displayedMembership(server, `/api/v1/projects/${privateProjId}/members`, adminJar, memberUserId))}`,
         adminJar,
         { method: "DELETE" },
       );
@@ -3034,3 +3040,12 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
     60_000,
   );
 });
+
+
+async function displayedMembership(server: Awaited<ReturnType<typeof startTestHttpServer>>, path: string, jar: CookieJar, id: string) {
+  type Members = { members: { userId: string; membershipVersion?: string }[] };
+  const response = await server.webJson<Members>(path, jar);
+  const version = response.data.members.find(m => m.userId === id)?.membershipVersion;
+  if (!version) throw new Error("missing displayed membership");
+  return version;
+}

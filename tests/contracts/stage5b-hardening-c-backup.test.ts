@@ -318,7 +318,8 @@ describe(`Stage 5B Hardening-5Bc Real-Data Backup & Restore (${targetDriver()})`
       admin.jar,
       "PATCH",
       `/api/v1/workspaces/${wsId}/settings`,
-      { devProjectsEnabled: true },
+      {
+      expectedUpdatedAt: (await httpJson<{settings: {updatedAt: string}}>(primaryApp, admin.jar, "GET", `/api/v1/workspaces/${wsId}/settings`)).data.settings.updatedAt, devProjectsEnabled: true },
     );
 
     const devPrj = (

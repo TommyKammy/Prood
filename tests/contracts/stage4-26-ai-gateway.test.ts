@@ -592,7 +592,7 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
       "admin",
       "PATCH",
       `/api/v1/workspaces/${h.workspaceId}/ai/settings`,
-      { clearApiKey: true },
+      { expectedUpdatedAt: (await h.db.uow.run(r => r.ai.findSettings(h.workspaceId)))?.updatedAt ?? null, clearApiKey: true },
     );
     expect(cleared.status).toBe(200);
     const clearedJson = (await cleared.json()) as WorkspaceAiSettingsResponse;
@@ -610,7 +610,7 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
       "admin",
       "PATCH",
       `/api/v1/workspaces/${h.workspaceId}/ai/settings`,
-      {
+      { expectedUpdatedAt: (await h.db.uow.run(r => r.ai.findSettings(h.workspaceId)))?.updatedAt ?? null,
         enabled: true,
         providerKind: "litellm",
         baseUrl: mockLlm.baseUrl,
@@ -1272,7 +1272,7 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
       "admin",
       "PATCH",
       `/api/v1/workspaces/${h.workspaceId}/ai/settings`,
-      {
+      { expectedUpdatedAt: (await h.db.uow.run(r => r.ai.findSettings(h.workspaceId)))?.updatedAt ?? null,
         models: {
           task_summary: "local-model",
           search_assist: "local-model",
@@ -1818,7 +1818,7 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
       "admin",
       "PATCH",
       `/api/v1/workspaces/${h.workspaceId}/ai/settings`,
-      {
+      { expectedUpdatedAt: (await h.db.uow.run(r => r.ai.findSettings(h.workspaceId)))?.updatedAt ?? null,
         models: {
           task_summary: "gpt-4o-mini",
           search_assist: "gpt-4o-mini",
@@ -1883,16 +1883,24 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
     expect(longPrompt).not.toContain("OLDEST_COMMENT_MARKER_000");
 
     // 6) Concurrent overlapping settings PATCHes serialize cleanly without lost updates!
+    const expectedUpdatedAt = (await h.db.uow.run(r => r.ai.findSettings(h.workspaceId)))!.updatedAt;
     const [patchDisable, patchModel] = await Promise.all([
       h.reqAs("admin", "PATCH", `/api/v1/workspaces/${h.workspaceId}/ai/settings`, {
+        expectedUpdatedAt,
         enabled: false,
       }),
       h.reqAs("admin", "PATCH", `/api/v1/workspaces/${h.workspaceId}/ai/settings`, {
+        expectedUpdatedAt,
         models: { note_draft: "llama3.3" },
       }),
     ]);
-    expect(patchDisable.status).toBe(200);
-    expect(patchModel.status).toBe(200);
+    expect([patchDisable.status, patchModel.status].sort()).toEqual([200, 409]);
+    const refreshed = (await h.db.uow.run(r => r.ai.findSettings(h.workspaceId)))!;
+    const retry = await h.reqAs("admin", "PATCH", `/api/v1/workspaces/${h.workspaceId}/ai/settings`, {
+      expectedUpdatedAt: refreshed.updatedAt,
+      ...(patchDisable.status === 409 ? { enabled: false } : { models: { note_draft: "llama3.3" } }),
+    });
+    expect(retry.status).toBe(200);
     const finalSettingsRes = await h.reqAs(
       "admin",
       "GET",

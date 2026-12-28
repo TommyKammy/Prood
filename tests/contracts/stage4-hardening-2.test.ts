@@ -534,7 +534,10 @@ describe(`Stage 4 Hardening Part 2 Contracts [${targetDb}]`, () => {
     const initialNextAttempt = copiedEmail.next_attempt_at;
 
     // Change workspace timezone UTC -> Asia/Tokyo -> digest_pending next_attempt_at MUST update!
+    const displayedWorkspace = await work.getWorkspaceSettings(f.adminActor, f.workspaceId);
+    if (!displayedWorkspace.ok) throw new Error(displayedWorkspace.code);
     const tzRes = await work.updateWorkspaceSettings(f.adminActor, f.workspaceId, {
+      expectedUpdatedAt: displayedWorkspace.data.settings.updatedAt,
       timezone: "Asia/Tokyo",
     });
     expect(tzRes.ok).toBe(true);
@@ -862,7 +865,7 @@ describe(`Stage 4 Hardening Part 2 Contracts [${targetDb}]`, () => {
       "tok-admin",
       "PATCH",
       `/api/v1/workspaces/${f.workspaceId}/ai/settings`,
-      { apiKey: "   " },
+      { expectedUpdatedAt: (await f.db.uow.run(r => r.ai.findSettings(f.workspaceId)))!.updatedAt, apiKey: "   " },
     );
     expect(emptyPatch.status).toBe(200);
     const afterEmpty = await f.db.kysely

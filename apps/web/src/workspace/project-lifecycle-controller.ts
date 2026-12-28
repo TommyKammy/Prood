@@ -523,6 +523,7 @@ export class ProjectLifecycleController {
     d.render();
 
     const res = await updateWorkspaceSettings(workspaceId, {
+      expectedUpdatedAt: d.getWorkspaceSettings()!.updatedAt,
       devProjectsEnabled,
     });
     if (
@@ -568,7 +569,10 @@ export class ProjectLifecycleController {
     const res =
       mode === "enable"
         ? await enableDevProject(projectId, { prefix, startStatusId })
-        : await updateDevProjectSettings(projectId, { prefix, startStatusId });
+        : await updateDevProjectSettings(projectId, {
+            prefix, startStatusId,
+            expectedUpdatedAt: d.getProjects().find(p => p.id === projectId)?.devSettings?.updatedAt ?? "",
+          });
     if (
       !d.guard.isCurrent(token) ||
       d.getActiveWorkspaceId() !== workspaceId ||

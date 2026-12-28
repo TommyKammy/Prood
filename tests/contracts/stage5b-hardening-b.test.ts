@@ -435,6 +435,7 @@ describe(`Stage 5B Hardening-5Bb Contracts (${driver})`, () => {
     );
     const wsId = wsRes.data.workspace.id;
     await httpJson(h.app, admin.jar, "PATCH", `/api/v1/workspaces/${wsId}/settings`, {
+      expectedUpdatedAt: (await httpJson<{settings: {updatedAt: string}}>(h.app, admin.jar, "GET", `/api/v1/workspaces/${wsId}/settings`)).data.settings.updatedAt,
       devProjectsEnabled: true,
     });
 

@@ -1,3 +1,4 @@
+import { nextTimestamp, membershipVersion } from "./display-version.js";
 import { isCustomFieldOptionColor, MAX_CUSTOM_FIELDS_PER_PROJECT, MAX_CUSTOM_FIELD_OPTIONS, MAX_CUSTOM_FIELD_OPTION_LABEL_LENGTH } from "@prood/domain";
 import {
   CONTRACT_VERSION,
@@ -301,6 +302,7 @@ function toWorkspaceMemberDto(
   } | null,
 ): WorkspaceMemberDto {
   return {
+    membershipVersion: membershipVersion(membership),
     userId: user.id,
     email: user.email,
     displayName: user.displayName,
@@ -336,6 +338,7 @@ function toWorkspaceInvitationDto(
 }
 
 function toProjectMemberDto(input: {
+  membershipVersion?: string;
   user: UserRecord;
   workspaceRole: WorkspaceRole | null;
   projectRole: ProjectRole | null;
@@ -348,6 +351,7 @@ function toProjectMemberDto(input: {
     projectMembershipRole: input.projectRole,
   });
   return {
+    ...(input.membershipVersion ? { membershipVersion: input.membershipVersion } : {}),
     userId: input.user.id,
     email: input.user.email,
     displayName: input.user.displayName,
@@ -1169,7 +1173,14 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
 
+        await repos.instanceSettings.lockForUpdate?.();
         const current = await repos.instanceSettings.get();
+        if (typeof input.expectedUpdatedAt !== "string" || !input.expectedUpdatedAt) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (input.expectedUpdatedAt !== current.updatedAt) {
+          return fail(409, "VERSION_CONFLICT", "error.versionConflict");
+        }
         const allowedDomains =
           requestedDomains ?? current.allowedDomains;
         if (signupMode === "allowed_domains" && allowedDomains.length === 0) {
@@ -1178,7 +1189,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         const updated = await repos.instanceSettings.update({
           signupMode: signupMode as SignupMode,
           allowedDomains,
-          updatedAt: nowIso,
+          updatedAt: nextTimestamp(nowIso, current.updatedAt),
         });
         await appendOutbox(repos, {
           workspaceId: null,
@@ -1676,6 +1687,12 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         if (!targetMembership) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
+        if (typeof input.expectedMembershipVersion !== "string" || !input.expectedMembershipVersion) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (input.expectedMembershipVersion !== membershipVersion(targetMembership)) {
+          return fail(409, "VERSION_CONFLICT", "error.versionConflict");
+        }
         const targetUser = await repos.users.findById(targetUserId);
         if (!targetUser) {
           return fail(404, "NOT_FOUND", "error.notFound");
@@ -1708,7 +1725,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           workspaceId,
           targetUserId,
           role,
-          nowIso,
+          nextTimestamp(nowIso, targetMembership.updatedAt),
         );
         if (!updated) {
           return fail(404, "NOT_FOUND", "error.notFound");
@@ -1782,6 +1799,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
       actor: AuditActorContext,
       workspaceId: WorkspaceId,
       targetUserId: UserId,
+      expectedMembershipVersion?: string,
     ): Promise<WorkUseCaseResult<RemoveWorkspaceMemberResponse>> {
       const blocked = await checkAuditBackpressure<RemoveWorkspaceMemberResponse>(
         "workspace.member.remove",
@@ -1815,6 +1833,12 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           );
         if (!targetMembership) {
           return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (typeof expectedMembershipVersion !== "string" || !expectedMembershipVersion) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (expectedMembershipVersion !== membershipVersion(targetMembership)) {
+          return fail(409, "VERSION_CONFLICT", "error.versionConflict");
         }
         const targetUser = await repos.users.findById(targetUserId);
         if (
@@ -2828,6 +2852,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           workspaceRoles.set(membership.userId, membership.role);
         }
         const projectRoles = new Map<UserId, ProjectRole>();
+        const versions = new Map(projectMemberships.map(m => [m.userId, membershipVersion(m)]));
         for (const membership of projectMemberships) {
           projectRoles.set(membership.userId, membership.role);
         }
@@ -2855,6 +2880,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           }
           const projectRole = projectRoles.get(userId) ?? null;
           const dto = toProjectMemberDto({
+            ...(versions.has(userId) ? { membershipVersion: versions.get(userId)! } : {}),
             user,
             workspaceRole,
             projectRole,
@@ -2977,7 +3003,8 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         }
         const [reports] = await repos.portfolios.planning([project.id], "reports");
         const reportRevision = reports?.revision ?? 0;
-        if (expectedRevision !== undefined && expectedRevision !== reportRevision) {
+        if (expectedRevision === undefined) return fail(400, "VALIDATION_ERROR", "error.validation");
+        if (expectedRevision !== reportRevision) {
           return fail(409, "VERSION_CONFLICT", "error.conflict", {
             currentVersion: reportRevision,
           });
@@ -3079,8 +3106,9 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           project.id,
           targetUserId,
         );
+        if (existing) return fail(409, "VERSION_CONFLICT", "error.versionConflict");
         const membership = await repos.projects.upsertMembership({
-          id: existing?.id ?? deps.idGenerator.next("mbr"),
+          id: deps.idGenerator.next("mbr"),
           projectId: project.id,
           userId: targetUserId,
           role,
@@ -3101,7 +3129,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
             projectId: project.id,
             userId: targetUserId,
             role: membership.role,
-            previousRole: existing?.role ?? null,
+            previousRole: null,
           },
         });
         await appendRealtimeChange(repos, {
@@ -3122,16 +3150,14 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           response: {
             contractVersion: CONTRACT_VERSION,
             member: toProjectMemberDto({
+              membershipVersion: membershipVersion(membership),
               user: targetUser,
               workspaceRole: targetMembership.role,
               projectRole: membership.role,
               projectVisibility: project.visibility,
             }),
           },
-          revokeAudit:
-            existing?.role === "admin" &&
-            membership.role !== "admin" &&
-            targetMembership.role !== "admin",
+          revokeAudit: false,
         });
       });
       if (result.ok && notifyWorkspaceId) {
@@ -3187,6 +3213,12 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         if (!existing) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
+        if (typeof input.expectedMembershipVersion !== "string" || !input.expectedMembershipVersion) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (input.expectedMembershipVersion !== membershipVersion(existing)) {
+          return fail(409, "VERSION_CONFLICT", "error.versionConflict");
+        }
         const targetMembership = await repos.memberships.findByWorkspaceAndUser(
           project.workspaceId,
           targetUserId,
@@ -3200,7 +3232,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           projectId: project.id,
           userId: targetUserId,
           role,
-          createdAt: nowIso,
+          createdAt: nextTimestamp(nowIso, existing.updatedAt),
         });
         await clearInvalidProjectLeadInTx(repos, project, targetUserId);
         await appendOutbox(repos, {
@@ -3238,6 +3270,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           response: {
             contractVersion: CONTRACT_VERSION,
             member: toProjectMemberDto({
+              membershipVersion: membershipVersion(membership),
               user: targetUser,
               workspaceRole: targetMembership.role,
               projectRole: membership.role,
@@ -3269,6 +3302,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
       actor: AuditActorContext,
       projectId: ProjectId,
       targetUserId: UserId,
+      expectedMembershipVersion?: string,
     ): Promise<WorkUseCaseResult<RemoveProjectMemberResponse>> {
       const blocked = await checkAuditBackpressure<RemoveProjectMemberResponse>(
         "project.member.remove",
@@ -3293,6 +3327,12 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         );
         if (!existing) {
           return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (typeof expectedMembershipVersion !== "string" || !expectedMembershipVersion) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (expectedMembershipVersion !== membershipVersion(existing)) {
+          return fail(409, "VERSION_CONFLICT", "error.versionConflict");
         }
         await repos.projects.deleteMembership(project.id, targetUserId);
         await clearInvalidProjectLeadInTx(repos, project, targetUserId);

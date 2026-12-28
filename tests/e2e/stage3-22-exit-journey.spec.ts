@@ -185,7 +185,11 @@ test("Stage 3 exit journey: IME-safe search, Nobita conflict/history, attachment
   await api(server.baseURL, `/api/v1/workspaces/${workspaceId}/settings`, {
     method: "PATCH",
     jar: adminJar,
-    json: { devProjectsEnabled: true, timezone: tz },
+    json: {
+        expectedUpdatedAt: (await api<{ settings: { updatedAt: string } }>(
+          server.baseURL, `/api/v1/workspaces/${workspaceId}/settings`, { jar: adminJar },
+        )).data.settings.updatedAt,
+        devProjectsEnabled: true, timezone: tz },
   });
 
   const publicProject = await createProject(

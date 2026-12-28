@@ -638,7 +638,7 @@ export function openProjectShareDialog(
                   const nextRole = select.value as ProjectRole;
                   if (nextRole === member.projectRole) return;
                   void runMutation(
-                    () => updateProjectMemberRole(project.id, member.userId, { role: nextRole }),
+                    () => updateProjectMemberRole(project.id, member.userId, { role: nextRole, expectedMembershipVersion: member.membershipVersion ?? "" }),
                     t("projectShare.roleUpdated"),
                   );
                 },
@@ -681,7 +681,7 @@ export function openProjectShareDialog(
                         )
                       : t("projectShare.removedLostAccess", { name: member.displayName });
                   void runMutation(
-                    () => removeProjectMember(project.id, member.userId),
+                    () => removeProjectMember(project.id, member.userId, member.membershipVersion),
                     doneMsg,
                   );
                 },
@@ -797,7 +797,7 @@ export function openProjectShareDialog(
                       },
                     );
                     void runMutation(
-                      () => removeProjectMember(project.id, member.userId),
+                      () => removeProjectMember(project.id, member.userId, member.membershipVersion),
                       doneMsg,
                     );
                   },
