@@ -699,6 +699,10 @@
   "scripts/bench-task-write.mjs": [
     "1 <module> fs:rmSync"
   ],
+  "scripts/dependency-policy.test.mjs": [
+    "1 <module> fs:rmSync",
+    "3 <module> fs:writeFileSync"
+  ],
   "scripts/mcp-outputs.mjs": [
     "1 <module> fs:writeFileSync"
   ],
