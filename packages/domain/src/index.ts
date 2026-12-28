@@ -36,6 +36,7 @@ export * from "./schedule.js";
 export * from "./search.js";
 export * from "./task-filter.js";
 export * from "./task-kind.js";
+export * from "./task-reorder.js";
 export * from "./task-start.js";
 export * from "./telemetry.js";
 export * from "./templates.js";
@@ -62,25 +63,4 @@ export function isValidTaskPublicIdFormat(value: string): value is TaskPublicId 
  */
 export function isValidIssueKeyFormat(value: string): boolean {
   return ISSUE_KEY_REGEX.test(value);
-}
-
-/** Capture what the user saw, including sort-only moves that preserve the content version. */
-export function taskReorderPreconditions(
-  source: { version: number; updatedAt: string },
-  before?: TaskOrderAnchor | null,
-  after?: TaskOrderAnchor | null,
-) {
-  const snapshot = ({ version, updatedAt, sortOrder }: TaskOrderAnchor) => ({ version, updatedAt, sortOrder });
-  return {
-    expectedVersion: source.version,
-    expectedUpdatedAt: source.updatedAt,
-    ...(before ? { expectedBefore: snapshot(before) } : {}),
-    ...(after ? { expectedAfter: snapshot(after) } : {}),
-  };
-}
-
-export interface TaskOrderAnchor {
-  version: number;
-  updatedAt: string;
-  sortOrder: string;
 }
