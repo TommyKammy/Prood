@@ -12,6 +12,7 @@ import {
 import {
   canReadProject,
   canWriteProjectTasks,
+  decodeCsvBytes,
   CSV_IMPORT_MAX_BYTES,
   isBuiltInCsvHeader,
   isValidEntityId,
@@ -509,7 +510,7 @@ export function createCsvUseCases(
         };
       });
 
-      const csvPayload = serializeTasksCsv(exportRows, extraColumns);
+      const csvPayload = "\uFEFF" + serializeTasksCsv(exportRows, extraColumns);
       const byteCount = new TextEncoder().encode(csvPayload).byteLength;
       const readyJob = await repos.csvExportJobs.markReady({
         id: job.id,
@@ -735,12 +736,12 @@ export function createCsvUseCases(
 
     let decodedText: string;
     try {
-      decodedText = new TextDecoder("utf-8", { fatal: true }).decode(rawBytes);
+      decodedText = decodeCsvBytes(rawBytes);
     } catch {
       return fail(400, "VALIDATION_ERROR", "error.validation", {
         details: {
           errors: [
-            { row: 1, field: "file", message: "CSV payload must be valid UTF-8" },
+            { row: 1, field: "file", message: "CSV payload must be valid UTF-8 or Shift_JIS" },
           ],
         },
       });

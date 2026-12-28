@@ -1290,7 +1290,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     expect(crossPrivateNeighbor.status).toBe(400);
   });
 
-  it("validates workspace_settings.timezone (default UTC, accepts IANA, rejects invalid) and SSE v2 cursor / epoch rotation", async () => {
+  it("validates workspace_settings.timezone (default Asia/Tokyo, accepts IANA, rejects invalid) and SSE v2 cursor / epoch rotation", async () => {
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();
     await db.migrate();
@@ -1316,7 +1316,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
       admin.jar,
     );
     expect(initial.status).toBe(200);
-    expect(initial.data.settings.timezone).toBe("UTC");
+    expect(initial.data.settings.timezone).toBe("Asia/Tokyo");
 
     const invalidTz = await server.webJson<ApiErrorResponse>(
       `/api/v1/workspaces/${wksId}/settings`,
@@ -1335,10 +1335,10 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     const updated = await server.webJson<WorkspaceSettingsResponse>(
       `/api/v1/workspaces/${wksId}/settings`,
       admin.jar,
-      { method: "PATCH", json: { timezone: "Asia/Tokyo" } },
+      { method: "PATCH", json: { timezone: "UTC" } },
     );
     expect(updated.status).toBe(200);
-    expect(updated.data.settings.timezone).toBe("Asia/Tokyo");
+    expect(updated.data.settings.timezone).toBe("UTC");
 
     // SSE cursor v2 format + v1 fallback to resync + rotated epoch resync
     const sseReady = await connectSseClient(

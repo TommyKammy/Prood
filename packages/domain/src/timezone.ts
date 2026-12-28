@@ -1,4 +1,4 @@
-export const DEFAULT_WORKSPACE_TIMEZONE = "UTC" as const;
+export const DEFAULT_WORKSPACE_TIMEZONE = "Asia/Tokyo" as const;
 
 const RAW_OFFSET_PATTERN = /^[+-]\d{2}:?\d{2}$/;
 

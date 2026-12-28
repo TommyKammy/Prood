@@ -1743,36 +1743,11 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     ).toBe(true);
   });
 
-  it("exposes symmetric MCP tools for comments, approvals, inbox, trash, members, activity and task mutations", async () => {
-    const h = await createHarness();
-    const admin = await signUpUser(h.app, "mcp20@example.com", "MCP Admin 20");
-    await h.db.uow.run(async (repos) => {
-      await repos.users.setInstanceAdmin(admin.userId, true, h.clock.now().toISOString());
-    });
-    const ws = await createWorkspace(h, admin.jar, "MCP WS 20");
-    const projectA = await createProject(h, admin.jar, ws, "MCP Project A");
-    const projectB = await createProject(h, admin.jar, ws, "MCP Project B");
-    const task1 = await createTask(h, admin.jar, projectA, { title: "MCP Task 1" });
-    const task2 = await createTask(h, admin.jar, projectA, { title: "MCP Task 2" });
-    const note1 = await createNote(h, admin.jar, ws, {
-      title: "MCP Note 1",
-      projectId: projectA,
-    });
-    const note2 = await createNote(h, admin.jar, ws, {
-      title: "MCP Note 2",
-      projectId: projectA,
-    });
-    const trashTask1 = await createTask(h, admin.jar, projectA, {
-      title: "MCP Trash Task 1",
-    });
-    const trashTask2 = await createTask(h, admin.jar, projectA, {
-      title: "MCP Trash Task 2",
-    });
-
+  async function createCollaborationCaller(h: Harness, userId: UserId, email: string, name: string) {
     const identityRow = await h.db.kysely
       .selectFrom("auth_identities")
       .select("auth_subject")
-      .where("user_id", "=", admin.userId)
+      .where("user_id", "=", userId)
       .executeTakeFirstOrThrow();
 
     await grantTestClient(h.db.uow, "mcp-collab-test-client");
@@ -1792,9 +1767,9 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
             audience: "http://prood.test/mcp",
             issuer: "http://prood.test",
             expiresAt: Math.floor(h.clock.now().getTime() / 1000) + 3600,
-            email: "mcp20@example.com",
+            email,
             emailVerified: true,
-            name: "MCP Admin 20",
+            name,
           },
         }),
         getProtectedResourceMetadata: () => ({}),
@@ -1860,6 +1835,36 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       }
       return { isError: Boolean(rpc.result?.isError), payload };
     };
+    return callTool;
+  }
+
+  it("exposes symmetric MCP tools for comments, approvals, inbox, trash, members, activity and task mutations", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h.app, "mcp20@example.com", "MCP Admin 20");
+    await h.db.uow.run(async (repos) => {
+      await repos.users.setInstanceAdmin(admin.userId, true, h.clock.now().toISOString());
+    });
+    const ws = await createWorkspace(h, admin.jar, "MCP WS 20");
+    const projectA = await createProject(h, admin.jar, ws, "MCP Project A");
+    const projectB = await createProject(h, admin.jar, ws, "MCP Project B");
+    const task1 = await createTask(h, admin.jar, projectA, { title: "MCP Task 1" });
+    const task2 = await createTask(h, admin.jar, projectA, { title: "MCP Task 2" });
+    const note1 = await createNote(h, admin.jar, ws, {
+      title: "MCP Note 1",
+      projectId: projectA,
+    });
+    const note2 = await createNote(h, admin.jar, ws, {
+      title: "MCP Note 2",
+      projectId: projectA,
+    });
+    const trashTask1 = await createTask(h, admin.jar, projectA, {
+      title: "MCP Trash Task 1",
+    });
+    const trashTask2 = await createTask(h, admin.jar, projectA, {
+      title: "MCP Trash Task 2",
+    });
+
+    const callTool = await createCollaborationCaller(h, admin.userId, "mcp20@example.com", "MCP Admin 20");
 
     const emptyComments = await callTool("list_task_comments", { taskRef: task1.id });
     expect(emptyComments.isError).toBe(false);
@@ -3081,9 +3086,37 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       `/api/v1/workspaces/${workspaceId}/inbox`,
     );
     expect(inboxRes.status).toBe(200);
-    expect(inboxRes.data.items.length).toBe(511);
+    expect(inboxRes.data.items.length).toBe(100);
     expect(inboxRes.data.unreadCount).toBe(1);
-    expect(inboxRes.data.items.some((i) => i.id === olderUnreadId)).toBe(true);
+    const seen = new Set(inboxRes.data.items.map(item => item.id));
+    let firstAfterCursor: InboxListResponse["items"][number] | undefined;
+    let page = inboxRes.data;
+    for (let i = 0; i < 5; i++) {
+      expect(page.hasMore).toBe(true);
+      expect(page.nextCursor).toBeTruthy();
+      const next = await api<InboxListResponse>(h, alice.jar, "GET",
+        `/api/v1/workspaces/${workspaceId}/inbox?limit=200&cursor=${encodeURIComponent(page.nextCursor!)}`);
+      expect(next.status).toBe(200);
+      page = next.data;
+      if (i === 0) firstAfterCursor = page.items[0];
+      expect(page.items.length).toBe(i < 4 ? 100 : 11);
+      for (const item of page.items) seen.add(item.id);
+    }
+    expect(page.hasMore).toBe(false);
+    expect(seen.size).toBe(511);
+    expect(seen.has(olderUnreadId)).toBe(true);
+
+    const callTool = await createCollaborationCaller(h, alice.userId, "ibx-501-alice@example.com", "Inbox Scale Alice");
+    const first = await callTool("list_inbox", { workspaceId });
+    expect(first.isError).toBe(false);
+    expect(first.payload.items).toEqual(inboxRes.data.items);
+    expect(first.payload.nextCursor).toBe(inboxRes.data.nextCursor);
+    const second = await callTool("list_inbox", { workspaceId, cursor: first.payload.nextCursor, limit: 1 });
+    expect(second.isError).toBe(false);
+    expect(second.payload.items).toHaveLength(1);
+    expect(second.payload.items).toEqual([firstAfterCursor]);
+    expect(second.payload.hasMore).toBe(true);
+    expect(second.payload.unreadCount).toBe(1);
 
     const homeRes = await api<HomeSummaryResponse>(
       h,

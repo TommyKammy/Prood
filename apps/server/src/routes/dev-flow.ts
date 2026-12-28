@@ -198,6 +198,7 @@ export function registerDevFlowRoutes(
         projectId,
         {
           ...(state !== undefined ? { state } : {}),
+          ...(c.req.query("cursor") !== undefined ? { cursor: c.req.query("cursor")! } : {}),
           ...(limitParsed.value !== undefined
             ? { limit: limitParsed.value }
             : {}),

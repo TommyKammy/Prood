@@ -1,3 +1,4 @@
+import { showDeploymentNotice } from "../deployment-notice.js";
 import { el } from "../dom.js";
 import type { I18nInstance } from "../i18n/messages.js";
 import type { WorkspaceGenerationGuard } from "./generation-guard.js";
@@ -62,6 +63,9 @@ export class LazyModuleLoader {
         return;
       }
       this.onReady();
+    }, (error: unknown) => {
+      if (this.guard.getSessionGeneration() === startSession) showDeploymentNotice();
+      throw error;
     });
   }
 }

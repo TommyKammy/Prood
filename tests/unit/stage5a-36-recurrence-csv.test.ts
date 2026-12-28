@@ -6,6 +6,7 @@ import {
   CSV_IMPORT_MAX_COLUMNS,
   CSV_IMPORT_MAX_ERRORS,
   CSV_IMPORT_MAX_ROWS,
+  decodeCsvBytes,
   formatCsvCell,
   parseTasksCsv,
   sanitizeCsvFormulaCell,
@@ -226,6 +227,9 @@ describe("Stage 5A PR 36 Domain: CSV Export Formula Defense & Strict Import Pars
     expect(sanitizeCsvFormulaCell("\t=CMD()")).toBe("'\t=CMD()");
     expect(sanitizeCsvFormulaCell("   =CMD()")).toBe("'   =CMD()");
     expect(sanitizeCsvFormulaCell("\u0001+1+1")).toBe("'\u0001+1+1");
+    for (const prefix of ["＝", "＋", "－", "＠", "\n"]) {
+      expect(sanitizeCsvFormulaCell(prefix + "1")).toBe("'" + prefix + "1");
+    }
     expect(sanitizeCsvFormulaCell("Normal title")).toBe("Normal title");
 
     expect(formatCsvCell('=HYPERLINK("http://evil","click")')).toBe(
@@ -406,4 +410,11 @@ describe("Stage 5A PR 36 Domain: CSV Export Formula Defense & Strict Import Pars
     );
     expect(overflowDate).toBeNull();
   });
+});
+
+it("reads Japanese Excel CSV and rejects malformed bytes with an explicit BOM", () => {
+  expect(decodeCsvBytes(Uint8Array.of(0x93, 0xfa, 0x96, 0x7b))).toBe("日本");
+  expect(decodeCsvBytes(new TextEncoder().encode("\uFEFF日本"))).toBe("日本");
+  expect(() => decodeCsvBytes(Uint8Array.of(0xef, 0xbb, 0xbf, 0x93, 0xfa))).toThrow();
+  expect(() => decodeCsvBytes(Uint8Array.of(0x82))).toThrow();
 });

@@ -8,6 +8,7 @@ import type {
   AuditViewerScopeResponse,
 } from "@prood/contracts";
 import {
+  sanitizeCsvFormulaCell,
   isValidEntityId,
   OUTBOX_SCHEMA_VERSION,
   resolveEffectiveProjectRole,
@@ -27,7 +28,7 @@ import type {
 import { evaluateProjectAuthzInTx } from "./work-helpers.js";
 
 export const DEFAULT_AUDIT_SEARCH_LIMIT = 50;
-export const MAX_AUDIT_SEARCH_LIMIT = 200;
+export const MAX_AUDIT_SEARCH_LIMIT = 100;
 export const DEFAULT_AUDIT_EXPORT_LIMIT = 500;
 export const MAX_AUDIT_EXPORT_LIMIT = 1_000;
 export const MAX_AUDIT_SCAN_PAGES = 10;
@@ -389,7 +390,7 @@ function csvCell(value: unknown): string {
         ? value
         : String(value);
   // Neutralize spreadsheet formula injection before RFC 4180 quoting.
-  const guarded = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+  const guarded = sanitizeCsvFormulaCell(text);
   return /[",\r\n\t]/.test(guarded)
     ? `"${guarded.replace(/"/g, '""')}"`
     : guarded;
@@ -910,6 +911,7 @@ export function createAuditUseCases(deps: AuditUseCaseDeps) {
 
     const upstreamQuery = buildAuditUpstreamQuery(filters);
     const collected: AuditEventDto[] = [];
+    const seen = new Set<string>();
     let cursor = filters.cursor;
     let hasMore = false;
     let nextCursor: string | null = null;
@@ -919,7 +921,7 @@ export function createAuditUseCases(deps: AuditUseCaseDeps) {
       if (remaining <= 0) {
         break;
       }
-      const pageCursor = cursor;
+      if (cursor) seen.add(cursor);
 
       let result;
       try {
@@ -957,23 +959,12 @@ export function createAuditUseCases(deps: AuditUseCaseDeps) {
       }
 
       cursor = result.nextCursor ?? undefined;
-      hasMore = result.hasMore && cursor !== undefined && cursor !== null;
+      if (result.hasMore && (!cursor?.trim() || seen.has(cursor))) {
+        return fail(502, "AUDIT_UNAVAILABLE", "error.auditUnavailable");
+      }
+      hasMore = result.hasMore;
       nextCursor = hasMore ? cursor! : null;
-
-      if (collected.length >= filters.limit) {
-        break;
-      }
-      if (!hasMore) {
-        nextCursor = null;
-        break;
-      }
-      if (result.nextCursor === pageCursor) {
-        // Defensive: never repeat the exact same upstream page ten times.
-        hasMore = false;
-        nextCursor = null;
-        cursor = undefined;
-        break;
-      }
+      if (collected.length >= filters.limit || !hasMore) break;
     }
 
     return {
@@ -1065,7 +1056,10 @@ export function createAuditUseCases(deps: AuditUseCaseDeps) {
 
       const exportedAt = deps.clock.now().toISOString();
       const totalCount = searched.data.totalCount;
-      const truncated = searched.data.hasMore;
+      if (searched.data.hasMore) {
+        return fail(400, "VALIDATION_ERROR", "audit.refineExport");
+      }
+      const truncated = false;
       const projectId = filters.data.projectId ?? null;
       const payload: AuditExportJsonPayload = {
         exportedAt,
@@ -1080,7 +1074,7 @@ export function createAuditUseCases(deps: AuditUseCaseDeps) {
       const content =
         input.format === "json"
           ? JSON.stringify(payload, null, 2)
-          : serializeAuditEventsCsv(searched.data.events);
+          : "\uFEFF" + serializeAuditEventsCsv(searched.data.events);
 
       await deps.uow.run((repos) =>
         appendExported(repos, actor, {

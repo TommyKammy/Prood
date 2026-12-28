@@ -901,7 +901,7 @@ export async function importTasksCsv(
         method: "POST",
         credentials: "same-origin",
         headers: {
-          "Content-Type": "text/csv; charset=utf-8",
+          "Content-Type": "text/csv",
           "X-Prood-Upload": "1",
           Accept: "application/json",
         },
@@ -1076,9 +1076,10 @@ export const listProjectTriageTasks = (
     | "merged"
     | "all" = "pending",
   limit = 50,
+  cursor?: string,
 ) =>
   apiRequest<TriageListResponse>(
-    `/api/v1/projects/${encodeURIComponent(projectId)}/triage?state=${encodeURIComponent(state)}&limit=${limit}`,
+    `/api/v1/projects/${encodeURIComponent(projectId)}/triage?state=${encodeURIComponent(state)}&limit=${limit}${cursor ? "&cursor=" + encodeURIComponent(cursor) : ""}`,
   );
 
 export const decideTriageTask = (

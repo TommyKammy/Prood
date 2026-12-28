@@ -550,3 +550,11 @@ Before cutting traffic to a Stage 5C release (`Conditional Go` per [`docs/projec
    - Verify `PROOD_AUDIT_BACKPRESSURE_MODE=enforce` is active when `PROOD_RETRACED_URL` is configured, monitor `GET /api/v1/admin/audit-backpressure` and worker `/metrics` (`outbox.backpressureActive`, `outbox.oldestUndeliveredAgeSeconds`), and rehearse backup/restore using `tests/contracts/stage5c-exit-backup.test.ts` (confirming `prood restore finalize` clears stale leases, restores PR 47 task/view-tab state, preserves Enterprise OIDC identities & `tokens_valid_after`, and drains outbox backlog cleanly).
 4. **Strict CSP & Web Shell Budget Gate**:
    - Re-verify `pnpm measure:shell` remains `<= 12,288 B` gzip (`6,286 B` measured) and run `tests/e2e/stage5c-exit.spec.ts` against target DB to confirm 0 CSP violations, 0 console/page errors, and TimelineKit `@mention` / `startOn` / view-layout / OIDC SSO parity.
+
+## 利用開始後の更新と切戻し（33-H2-4）
+
+- 適用済みの移行定義は変更しない。先に復旧点を記録し、検証環境で同じ規模の移行時間と前後の件数、外部キー、旧版と新版の読み書きを確認する。旧版で新構造を扱えなければ配備を止める。
+- 構造の追加を先に適用する。既存項目の意味を変える場合は新しい列・API名を用意し、旧列を読みながら両方に書く。別の配備で差分を移して読み先を変更し、さらに別の配備で旧列への書き込みを止める。削除は旧版が使わなくなった後に分ける。列挙値は読み取り対応を先行する。
+- SQLiteでは参照される親表を作り直さない。PostgreSQLでは移行トランザクションに限りロック待ちを5秒に制限する。長い処理の実行時間とは別。競合が続いて失敗したらブロック元と適用済み版を確認して再実行する。大規模表の並行索引作成は通常のトランザクション内移行に入れない。
+- 配備の前に旧画面でコメントを入力し、配備後にAPIを再取得する。画面用エントリが変わると案内が表示される。遅延読込の失敗時も入力を退避でき、自動再読込されないことを確認する。手動再読込の前に未送信の内容を控える。
+- 切戻しは新しい構造のままアプリとWorkerを直前の版へ戻す。初回リリース前に検証環境で2回配備し、戻した版・所要時間・データ整合性・操作結果を記録する。DB復元は別の復旧手順に従う。

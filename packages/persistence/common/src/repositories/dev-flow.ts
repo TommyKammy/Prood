@@ -601,6 +601,7 @@ export function createDevFlowRepositories(ctx: KyselyRepoContext): {
       projectId: ProjectId;
       state: "pending" | "snoozed" | "accepted" | "declined" | "merged" | "all";
       todayIso: string;
+      before?: { createdAt: string; id: string };
       limit: number;
     }): Promise<TaskRecord[]> {
       const rows = await runQuery(
@@ -636,6 +637,13 @@ export function createDevFlowRepositories(ctx: KyselyRepoContext): {
             q = q.where("tasks.triage_state", "!=", "none");
           } else {
             q = q.where("tasks.triage_state", "=", input.state);
+          }
+          const before = input.before;
+          if (before) {
+            q = q.where(eb => eb.or([
+              eb("tasks.created_at", "<", before.createdAt),
+              eb.and([eb("tasks.created_at", "=", before.createdAt), eb("tasks.id", "<", before.id)]),
+            ]));
           }
 
           return q

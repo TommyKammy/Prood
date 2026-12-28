@@ -1972,6 +1972,17 @@ export async function startNodeServer(): Promise<void> {
     });
 
     const rootApp = new Hono();
+    // The content-hashed entry also fingerprints its lazy imports. Read once at startup.
+    const manifest = resolve(dirname(fileURLToPath(import.meta.url)), "../../web/dist/asset-manifest.json");
+    if (existsSync(manifest)) {
+      const { shellJs } = JSON.parse(readFileSync(manifest, "utf8"));
+      if (typeof shellJs === "string" && /^\/assets\/shell-[\w-]+\.js$/.test(shellJs)) {
+        rootApp.use("/api/*", async (c, next) => {
+          c.header("X-App-Version", shellJs);
+          await next();
+        });
+      }
+    }
     rootApp.route("/", apiApp);
     mountWebShellAssets(rootApp);
 

@@ -1,3 +1,4 @@
+import { businessToday } from "../business-clock.js";
 import type {
   ProjectDto,
   TaskDto,
@@ -715,7 +716,7 @@ export class TaskPanePlacementsController {
       this.host.renderBanners();
       return;
     }
-    const today = this.host.opts.today?.() ?? new Date().toISOString().slice(0, 10);
+    const today = this.host.opts.today?.() ?? businessToday();
     if (details) {
       const version = state.baseVersion;
       this.logDialog = showWorkLog(

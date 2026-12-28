@@ -1,3 +1,5 @@
+import { businessNow } from "../business-clock.js";
+import { japanDate } from "@prood/domain";
 import { isTaskCompleted, getDueBucketDateBounds, isValidIsoDate } from "@prood/domain";
 import type {
   CustomFieldDefinitionDto,
@@ -182,7 +184,7 @@ function classifyDueBucket(
 }
 
 export function resolveWorkspaceTodayIso(timezone?: string | null): string {
-  const now = new Date();
+  const now = businessNow();
   if (timezone && timezone.trim() !== "") {
     try {
       const formatted = new Intl.DateTimeFormat("en-CA", {
@@ -195,10 +197,10 @@ export function resolveWorkspaceTodayIso(timezone?: string | null): string {
         return formatted;
       }
     } catch {
-      // Fall back to UTC YYYY-MM-DD if an unknown timezone string is supplied.
+      // Fall back to JST YYYY-MM-DD if an unknown timezone string is supplied.
     }
   }
-  return now.toISOString().slice(0, 10);
+  return japanDate(now);
 }
 
 interface GroupFields {

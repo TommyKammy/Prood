@@ -1,3 +1,4 @@
+import { DEFAULT_WORKSPACE_TIMEZONE } from "@prood/domain";
 import { extractAndValidateMarkdownImageRefsInTx } from "../attachments.js";
 import {
   extractRuleCustomFieldRefs,
@@ -3266,7 +3267,7 @@ export function createAutomationUseCases(
           data: {
             project: project.name,
             workspaceId: project.workspaceId,
-            workspaceTimezone: wsSettings?.timezone ?? "UTC",
+            workspaceTimezone: wsSettings?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE,
             manage: canManage,
             draflowConnected: Boolean(deps.draflowPublication),
             ...(operatorConsoleUrl ? { operatorConsole: operatorConsoleUrl } : {}),

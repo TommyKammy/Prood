@@ -20,6 +20,7 @@ GET /projects/:projectId/automation
 GET /shell.css
 GET /shell.js
 ROUTE / apiApp
+USE /api/*
 ```
 
 ## app.ts

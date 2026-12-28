@@ -3686,10 +3686,8 @@ export function createCollaborationUseCases(
       }
       const limit =
         options?.limit !== undefined
-          ? Math.max(1, Math.min(Math.floor(options.limit), 200))
-          : options?.cursor !== undefined
-            ? 100
-            : 1000;
+          ? Math.max(1, Math.min(Math.floor(options.limit), 100))
+          : 100;
       const kinds =
         category === "directed"
           ? DIRECTED_INBOX_KINDS

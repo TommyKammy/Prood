@@ -1,3 +1,4 @@
+import { businessToday } from "../business-clock.js";
 import { MAX_CUSTOM_FIELD_OPTIONS } from "@prood/domain";
 import type { TaskDto } from "@prood/contracts";
 import { el } from "../dom.js";
@@ -152,7 +153,7 @@ export function calendar(host: TaskPaneSectionHost, anchor: HTMLElement, input: 
   start?: HTMLInputElement) {
   const { t, opts } = host;
   const { dialog, show, dismiss } = picker(anchor, t(start ? "taskPane.chooseDates" : "taskPane.dueOn"), host);
-  const dates = calendarShortcuts(opts.today?.() ?? new Date().toISOString().slice(0, 10));
+  const dates = calendarShortcuts(opts.today?.() ?? businessToday());
   // Keep the first click local to the picker. Escape and backdrop dismiss
   // without sending a partial range. Subtasks remain single-date pickers.
   let from = start?.value ?? "";

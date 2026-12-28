@@ -1,3 +1,4 @@
+import { japanDate } from "@prood/domain";
 import { pendingSources } from "./investments.js";
 import {
   type InvestmentFlow, CONTRACT_VERSION,
@@ -1862,7 +1863,7 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           sourceSectionsList,
           activeSourceTasks,
           taskKeyBySourceId,
-          requestedBaseDate ?? nowIso.slice(0, 10),
+          requestedBaseDate ?? japanDate(new Date(nowIso)),
           {
             includeCustomFields,
             includeViewTabs,

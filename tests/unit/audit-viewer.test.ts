@@ -184,6 +184,7 @@ describe("@prood/web audit viewer", () => {
 
     const fetcher: typeof fetch = async (input) => {
       const url = new URL(String(input), "http://127.0.0.1:3000");
+      if (url.pathname.endsWith("/audit/export")) return new Response(null, { status: 400 });
       if (url.pathname === `/api/v1/workspaces/${WKS_A}/audit/scope`) {
         return jsonResponse(makeScope());
       }
@@ -245,6 +246,14 @@ describe("@prood/web audit viewer", () => {
       ["workspace", PRJ_PUBLIC, PRJ_PRIVATE],
     );
 
+    const link = viewer.element.querySelector<HTMLAnchorElement>("[data-audit-export-csv]")!;
+    const click = new Event("click", { cancelable: true });
+    link.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+    await waitForCondition(
+      () => /Narrow the date|期間や条件/.test(viewer.element.textContent ?? ""),
+      "export limit guidance",
+    );
     const initialJson = new URL(
       exportHref(viewer.element, "json"),
       "http://127.0.0.1:3000",

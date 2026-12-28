@@ -4449,6 +4449,7 @@ export interface DevFlowRepository {
     projectId: ProjectId;
     state: "pending" | "snoozed" | "accepted" | "declined" | "merged" | "all";
     todayIso: string;
+    before?: { createdAt: string; id: string };
     limit: number;
   }): Promise<TaskRecord[]>;
   countTriageQueue(
