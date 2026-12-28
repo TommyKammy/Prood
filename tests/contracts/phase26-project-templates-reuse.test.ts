@@ -567,8 +567,14 @@ describe(`Phase 26 project templates & reuse contracts (${targetDb})`, () => {
     expect(appliedChild.customFields?.[ptsField.id]).toBe(5);
 
     // Replace only root task with a new task -> stable task keys report +1 added / -1 removed
-    await h.work.deleteTask(h.adminActor, root.data.task.id);
-    await h.work.createTask(h.adminActor, proj.id, { title: "Replacement Root" });
+    const currentRoot = await h.work.getTask(h.adminActor, root.data.task.id);
+    if (!currentRoot.ok) throw new Error(currentRoot.code);
+    const removed = await h.work.deleteTask(h.adminActor, root.data.task.id, {
+      expectedVersion: currentRoot.data.task.version,
+    });
+    expect(removed.ok).toBe(true);
+    const replacement = await h.work.createTask(h.adminActor, proj.id, { title: "Replacement Root" });
+    expect(replacement.ok).toBe(true);
     const v2Tpl = await h.work.updateProjectTemplate(h.adminActor, tplRes.data.template.id, {
       sourceProjectId: proj.id,
       includeTasks: true,
