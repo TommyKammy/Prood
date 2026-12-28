@@ -3861,7 +3861,13 @@ export function createAdminUseCases(runtime: WorkRuntime) {
             }
           }
         }
-        const updated = await repos.users.setDisabled(
+        // Take the user lock after the last-admin locks. A retry may still
+        // need post-commit session revocation, but must not repeat the transition.
+        const current = await (repos.users.findByIdForUpdate
+          ? repos.users.findByIdForUpdate(targetUserId)
+          : repos.users.findById(targetUserId));
+        const changed = current != null && (current.disabledAt !== null) !== disabled;
+        const updated = !changed ? current : await repos.users.setDisabled(
           targetUserId,
           disabled ? nowIso : null,
           nowIso,
@@ -3876,7 +3882,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
             ),
           };
         }
-        if (disabled) {
+        if (changed && disabled) {
           await advanceUserTokensValidAfter(
             repos,
             targetUserId,
@@ -3955,31 +3961,33 @@ export function createAdminUseCases(runtime: WorkRuntime) {
             }
           }
         }
-        await appendOutbox(repos, {
-          workspaceId,
-          projectId: null,
-          eventType: disabled ? "user.disabled" : "user.enabled",
-          action: disabled ? "user.disable" : "user.enable",
-          outcome: "succeeded",
-          actor,
-          targetType: "user",
-          targetId: targetUserId,
-          reasonCode: null,
-          payload: {
-            userId: targetUserId,
-            disabledAt: updated.disabledAt,
-          },
-        });
-        for (const affectedWorkspaceId of workspaceIds) {
-          await appendRealtimeChange(repos, {
-            workspaceId: affectedWorkspaceId,
+        if (changed) {
+          await appendOutbox(repos, {
+            workspaceId,
             projectId: null,
-            eventType: "workspace.member.updated",
+            eventType: disabled ? "user.disabled" : "user.enabled",
+            action: disabled ? "user.disable" : "user.enable",
+            outcome: "succeeded",
+            actor,
             targetType: "user",
             targetId: targetUserId,
-            actor,
-            payload: { userId: targetUserId, disabled },
+            reasonCode: null,
+            payload: {
+              userId: targetUserId,
+              disabledAt: updated.disabledAt,
+            },
           });
+          for (const affectedWorkspaceId of workspaceIds) {
+            await appendRealtimeChange(repos, {
+              workspaceId: affectedWorkspaceId,
+              projectId: null,
+              eventType: "workspace.member.updated",
+              targetType: "user",
+              targetId: targetUserId,
+              actor,
+              payload: { userId: targetUserId, disabled },
+            });
+          }
         }
         return {
           ok: true as const,

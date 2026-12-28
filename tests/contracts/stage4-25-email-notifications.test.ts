@@ -997,7 +997,7 @@ describe(`Stage 4 PR 25: Email notifications (${targetDb})`, () => {
     expect(memberBounce.status).toBe(403);
 
     // Admin records hard bounce -> 200 and deliveryStopped becomes true
-    const adminBounce = await app.request(
+    const bounce = () => app.request(
       `/api/v1/workspaces/${workspaceId}/notifications/bounces`,
       {
         method: "POST",
@@ -1014,11 +1014,15 @@ describe(`Stage 4 PR 25: Email notifications (${targetDb})`, () => {
         }),
       },
     );
-    expect(adminBounce.status).toBe(200);
-    const bounceBody =
-      (await adminBounce.json()) as NotificationPreferencesResponse;
-    expect(bounceBody.preferences.deliveryStopped).toBe(true);
-    expect(bounceBody.preferences.bounceCount).toBe(1);
+    const bounces = await Promise.all([bounce(), bounce()]);
+    const counts = await Promise.all(bounces.map(async response => {
+      expect(response.status).toBe(200);
+      const body = await response.json() as NotificationPreferencesResponse;
+      expect(body.preferences.deliveryStopped).toBe(true);
+      return body.preferences.bounceCount;
+    }));
+    expect(counts.sort()).toEqual([1, 2]);
+
 
     // Admin resets bounce -> 200 and deliveryStopped becomes false
     const adminReset = await app.request(

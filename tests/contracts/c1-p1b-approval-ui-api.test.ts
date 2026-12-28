@@ -444,14 +444,17 @@ describe(`C1-P1b Approval UI API contracts (${targetDb})`, () => {
     });
 
     const op2 = await openDueChange(app, "2027-03-20");
-    const withdrawRes = await authedFetch(
+    const withdraw = () => authedFetch(
       app,
       app.scene.requester,
       `/api/v1/due-change-requests/${encodeURIComponent(op2.operationId)}/withdraw${wsQuery}`,
       { method: "POST", body: { idempotencyKey: "req-withdraw-op2" } },
     );
+    const [withdrawRes, replay] = await Promise.all([withdraw(), withdraw()]);
+    expect(replay.status).toBe(200);
     expect(withdrawRes.status).toBe(200);
     const withdrawnBody = (await withdrawRes.json()) as DueChangeRequestResponse;
+    expect(await replay.json()).toEqual(withdrawnBody);
     expect(withdrawnBody.request).toMatchObject({
       operationId: op2.operationId,
       status: "canceled",

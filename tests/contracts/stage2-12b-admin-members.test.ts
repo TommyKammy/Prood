@@ -1,3 +1,4 @@
+import { raceOneEvent } from "./state-race.js";
 import { guardRejectedWrite } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import {
@@ -895,7 +896,7 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         },
       );
       expect(memberInvitation.status).toBe(201);
-      const memberAccept = await server.request("/api/v1/invitations/accept", {
+      const acceptInvitation = () => server.request("/api/v1/invitations/accept", {
         method: "POST",
         json: {
           token: memberInvitation.data.token,
@@ -903,6 +904,11 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
           password: MEMBER_PASSWORD,
         },
       });
+      const acceptInvitationResults = await Promise.all([acceptInvitation(), acceptInvitation()]);
+      expect(acceptInvitationResults.filter(r => r.status === 201)).toHaveLength(1);
+      // Precheck after consumption rejects the token. Concurrent claims conflict at commit.
+      expect([403, 409]).toContain(acceptInvitationResults.find(r => r.status !== 201)?.status);
+      const memberAccept = acceptInvitationResults.find(r => r.status === 201)!;
       expect(memberAccept.status).toBe(201);
       const memberAcceptBody = (await memberAccept.json()) as {
         user: AuthUserSummary;
@@ -927,11 +933,14 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         { method: "POST", json: { email: "revoked@example.com" } },
       );
       expect(revokedInvitation.status).toBe(201);
-      const revokeRes = await server.webJson<{ revoked: boolean }>(
+      const revokeInvitation = () => server.webJson<{ revoked: boolean }>(
         `/api/v1/workspaces/${workspaceId}/invitations/${revokedInvitation.data.invitation.id}`,
         adminJar,
         { method: "DELETE" },
       );
+      const revokeInvitationResults = await Promise.all([revokeInvitation(), revokeInvitation()]);
+      expect(revokeInvitationResults.map(r => r.status).sort()).toEqual([200, 409]);
+      const revokeRes = revokeInvitationResults.find(r => r.status === 200)!;
       expect(revokeRes.status).toBe(200);
       const revokedAccept = await server.request("/api/v1/invitations/accept", {
         method: "POST",
@@ -1127,11 +1136,14 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         memberUserId,
       );
 
-      const disableMember = await server.webJson<UpdateUserDisabledResponse>(
+      const disable = () => server.webJson<UpdateUserDisabledResponse>(
         `/api/v1/workspaces/${workspaceId}/members/${memberUserId}/disable`,
         adminJar,
         { method: "POST", json: {} },
       );
+      const [disableMember, disableAgain] = await raceOneEvent(db, "user.disabled", disable);
+      expect(disableAgain.status).toBe(200);
+      expect(disableAgain.data).toEqual(disableMember.data);
       expect(disableMember.status).toBe(200);
       expect(disableMember.data.disabledAt).toBeTruthy();
       const candidatesWithoutDisabled = await server.webJson<ProjectMemberListResponse>(
@@ -1141,11 +1153,14 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
       expect(candidatesWithoutDisabled.data.members.map((m) => m.userId)).not.toContain(
         memberUserId,
       );
-      const enableMember = await server.webJson<UpdateUserDisabledResponse>(
+      const enable = () => server.webJson<UpdateUserDisabledResponse>(
         `/api/v1/workspaces/${workspaceId}/members/${memberUserId}/enable`,
         adminJar,
         { method: "POST", json: {} },
       );
+      const [enableMember, enableAgain] = await raceOneEvent(db, "user.enabled", enable);
+      expect(enableAgain.status).toBe(200);
+      expect(enableAgain.data).toEqual(enableMember.data);
       expect(enableMember.status).toBe(200);
       expect(enableMember.data.disabledAt).toBeNull();
 
@@ -1188,10 +1203,13 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         .where("providerId", "=", "credential")
         .executeTakeFirstOrThrow();
       const newPassword = "brand-new-member-password-456";
-      const complete = await server.request("/api/v1/auth/password-reset/complete", {
+      const finishReset = () => server.request("/api/v1/auth/password-reset/complete", {
         method: "POST",
         json: { token: resetToken, newPassword },
       });
+      const finishResetResults = await Promise.all([finishReset(), finishReset()]);
+      expect(finishResetResults.map(r => r.status).sort()).toEqual([200, 403]);
+      const complete = finishResetResults.find(r => r.status === 200)!;
       expect(complete.status).toBe(200);
 
       const passwordHashAfter = await db.kysely
