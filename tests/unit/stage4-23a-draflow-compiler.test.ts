@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   buildProodDraflowWorkflowId,
   compileRuleToDraflowWorkflow,
@@ -372,47 +372,52 @@ describe("Stage 4 PR 23a — @prood/integration-draflow operator client & env va
       },
     });
 
-    let bodyTimer: ReturnType<typeof setTimeout> | undefined;
     const server = createServer((_req, res) => {
       res.writeHead(200, { "content-type": "application/json" });
-      res.flushHeaders();
-      res.write('{"workflowId":"');
-      bodyTimer = setTimeout(() => {
-        res.end('prood:slow"}');
-      }, 600);
+      res.write('{"workflowId":"'); // Keep the body open until the client aborts.
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const addr = server.address();
-    if (!addr || typeof addr === "string") {
-      throw new Error("Failed to bind stalled-body test server");
-    }
-
-    const client = createDraflowOperatorClient({
-      baseUrl: `http://127.0.0.1:${addr.port}`,
-      serviceToken: VALID_TOKEN,
-      timeoutMs: 75,
-    });
-
-    const startedAt = Date.now();
-    let caught: unknown;
     try {
-      await client.previewPublication({
-        workspaceId: WORKSPACE_ID,
-        workflow,
-      });
-    } catch (error) {
-      caught = error;
-    } finally {
-      if (bodyTimer) clearTimeout(bodyTimer);
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
+      const addr = server.address();
+      if (!addr || typeof addr === "string") throw new Error("Failed to bind test server");
 
-    const elapsedMs = Date.now() - startedAt;
-    expect(isDraflowPublicationError(caught)).toBe(true);
-    if (isDraflowPublicationError(caught)) {
-      expect(caught.kind).toBe("unavailable");
+      let received!: () => void;
+      const firstChunk = new Promise<void>(resolve => { received = resolve; });
+      let signal: AbortSignal | undefined;
+      const client = createDraflowOperatorClient({
+        baseUrl: `http://127.0.0.1:${addr.port}`,
+        serviceToken: VALID_TOKEN,
+        timeoutMs: 75,
+        fetch: async (url, init) => {
+          signal = init.signal ?? undefined;
+          const response = await fetch(url, init);
+          const body = response.body!.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+            transform(chunk, controller) {
+              controller.enqueue(chunk);
+              received();
+            },
+          }));
+          return new Response(body, { status: response.status, headers: response.headers });
+        },
+      });
+
+      // Socket scheduling and teardown must not count against the request timer.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const outcome = client.previewPublication({ workspaceId: WORKSPACE_ID, workflow })
+        .then(() => null, (error: unknown) => error);
+      await Promise.race([firstChunk, outcome.then(() => { throw new Error("Request ended before body streaming"); })]);
+      await vi.advanceTimersByTimeAsync(74);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signal?.aborted).toBe(true);
+      const caught = await outcome;
+      expect(isDraflowPublicationError(caught)).toBe(true);
+      if (isDraflowPublicationError(caught)) expect(caught.kind).toBe("unavailable");
+    } finally {
+      vi.useRealTimers();
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
     }
-    expect(elapsedMs).toBeLessThan(450);
   });
 });
 
