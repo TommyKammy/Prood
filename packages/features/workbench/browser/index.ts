@@ -171,6 +171,7 @@ class WorkbenchController implements WorkbenchViewController {
   private inboxPrefsLoading = false;
   private inboxPrefsSaving = false;
   private inboxPrefsSeq = 0;
+  private inboxPreferencesVersion: string | null = null;
   private inboxInAppKinds: InAppNotificationKindsConfig | null = null;
   private inboxPrefsError = "";
   private inboxPrefsDismissAttached = false;
@@ -1638,7 +1639,8 @@ class WorkbenchController implements WorkbenchViewController {
       }
       this.inboxPrefsLoading = false;
       if (res.ok) {
-        this.inboxInAppKinds = { ...res.data.preferences.inAppKinds };
+        this.inboxPreferencesVersion = res.data.preferences.updatedAt;
+      this.inboxInAppKinds = { ...res.data.preferences.inAppKinds };
         if (this.inboxPrefsOpen) {
           this.pendingFocus = {
             kind: "selector",
@@ -1675,7 +1677,7 @@ class WorkbenchController implements WorkbenchViewController {
     const res = await request<NotificationPreferencesResponse>(
       `${base}/notifications/preferences`,
       "PATCH",
-      { inAppKinds: payload },
+      { inAppKinds: payload, expectedUpdatedAt: this.inboxPreferencesVersion },
     );
     if (
       this.destroyed ||
@@ -1686,6 +1688,7 @@ class WorkbenchController implements WorkbenchViewController {
     }
     this.inboxPrefsSaving = false;
     if (res.ok) {
+      this.inboxPreferencesVersion = res.data.preferences.updatedAt;
       this.inboxInAppKinds = { ...res.data.preferences.inAppKinds };
       this.notice = this.opts.t("workbench.inbox.prefsSaved");
     } else {

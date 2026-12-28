@@ -73,7 +73,7 @@ export function registerNotificationRoutes(
       }
       const body = await parseJsonBody<
         UpdateNotificationPreferencesRequest & Record<string, unknown>
-      >(c, ["deliveryMode", "digestHour", "contentPolicy", "enabledKinds", "inAppKinds", "deliveryStopped"]);
+      >(c, ["expectedUpdatedAt", "deliveryMode", "digestHour", "contentPolicy", "enabledKinds", "inAppKinds", "deliveryStopped"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }

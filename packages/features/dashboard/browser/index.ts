@@ -198,6 +198,7 @@ export function createDashboardView(
   let layoutWidgets: DashboardWidgetLayoutDto[] =
     createDefaultDashboardWidgets();
   let includeSubtasks = true;
+  let layoutVersion: string | null = null;
   let initialized = false;
   let pendingRefresh = false;
   let loading = true;
@@ -905,6 +906,7 @@ export function createDashboardView(
       return;
     }
     summary = summaryResult.data.summary;
+    layoutVersion = layoutResult.data.layout.updatedAt;
     layoutWidgets = layoutResult.data.layout.widgets.map((widget) => ({
       ...widget,
     }));
@@ -956,7 +958,7 @@ export function createDashboardView(
       {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ widgets: payloadWidgets }),
+        body: JSON.stringify({ widgets: payloadWidgets, expectedUpdatedAt: layoutVersion }),
       },
     );
     saving = false;
@@ -966,6 +968,7 @@ export function createDashboardView(
       updateStatus();
       return;
     }
+    layoutVersion = result.data.layout.updatedAt;
     if (editVersion !== submittedVersion) {
       dirty = true;
       savedOnce = false;
@@ -986,7 +989,8 @@ export function createDashboardView(
     updateStatus();
     const result = await requestJson<DashboardLayoutResponse>(
       `/api/v1/projects/${projectId}/dashboard/layout`,
-      { method: "DELETE" },
+      { method: "DELETE", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ expectedUpdatedAt: layoutVersion }) },
     );
     resetting = false;
     if (destroyed) return;
@@ -995,6 +999,7 @@ export function createDashboardView(
       updateStatus();
       return;
     }
+    layoutVersion = result.data.layout.updatedAt;
     if (editVersion !== submittedVersion) {
       dirty = true;
       savedOnce = false;

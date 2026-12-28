@@ -1,3 +1,4 @@
+import { nextTimestamp } from "./display-version.js";
 import {
   CONTRACT_VERSION,
   type EmailNotificationDeliveryDto,
@@ -106,7 +107,7 @@ const AUTH_SUPPRESSION_REASONS = new Set<EmailSuppressionReason>([
 function defaultPreferences(
   workspaceId: WorkspaceId,
   userId: UserId,
-  updatedAt: string,
+  updatedAt: string | null,
 ): NotificationPreferencesDto {
   return {
     workspaceId,
@@ -570,14 +571,13 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
           workspaceId,
           userId,
         );
-        const nowIso = deps.clock.now().toISOString();
         return {
           ok: true,
           data: {
             contractVersion: CONTRACT_VERSION,
             preferences: existing
               ? toPreferencesDto(existing)
-              : defaultPreferences(workspaceId, userId, nowIso),
+              : defaultPreferences(workspaceId, userId, null),
           },
         };
       });
@@ -595,6 +595,7 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       const allowedKeys = new Set([
+        "expectedUpdatedAt",
         "deliveryMode",
         "digestHour",
         "contentPolicy",
@@ -656,18 +657,24 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
       return trackedUow.run(async (repos) => {
         const membership = await repos.memberships.findByWorkspaceAndUser(
           workspaceId,
-          userId,
+          userId, true,
         );
         if (!membership) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        const nowIso = deps.clock.now().toISOString();
         const existing = repos.notifications.findPreferencesForUpdate
           ? await repos.notifications.findPreferencesForUpdate(
               workspaceId,
               userId,
             )
           : await repos.notifications.findPreferences(workspaceId, userId);
+        if (input.expectedUpdatedAt !== null && (typeof input.expectedUpdatedAt !== "string" || !input.expectedUpdatedAt)) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (input.expectedUpdatedAt !== (existing?.updatedAt ?? null)) {
+          return fail(409, "VERSION_CONFLICT", "error.versionConflict");
+        }
+        const nowIso = deps.clock.now().toISOString();
         const base = existing
           ? toPreferencesDto(existing)
           : defaultPreferences(workspaceId, userId, nowIso);
@@ -713,7 +720,7 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
             ? { bouncedAt: null, bounceReason: null, bounceCount: 0 }
             : {}),
           deliveryStopped: nextDeliveryStopped,
-          updatedAt: nowIso,
+          updatedAt: nextTimestamp(nowIso, existing?.updatedAt),
         });
 
         // Reconcile unleased/expired-lease queued notifications regardless of

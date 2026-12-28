@@ -53,7 +53,7 @@ export function registerUiPreferencesRoutes(
     async (c) => {
       const body = await parseJsonBody<
         UpdateUserUiPreferencesRequest & Record<string, unknown>
-      >(c, ["theme", "sidebarWidth", "sidebarCollapsed", "locale"]);
+      >(c, ["expectedUpdatedAt", "theme", "sidebarWidth", "sidebarCollapsed", "locale"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }

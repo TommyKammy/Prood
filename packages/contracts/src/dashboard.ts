@@ -40,7 +40,7 @@ const WIDGET_ALLOWED_KEYS = new Set([
   "h",
   "title",
 ]);
-const UPDATE_REQUEST_ALLOWED_KEYS = new Set(["widgets"]);
+const UPDATE_REQUEST_ALLOWED_KEYS = new Set(["widgets", "expectedUpdatedAt"]);
 
 /**
  * Structured drill-down filter mirroring the `15a` task-list filter contract.
@@ -79,6 +79,7 @@ export interface DashboardLayoutDto {
 }
 
 export interface UpdateDashboardLayoutRequest {
+  expectedUpdatedAt?: string | null;
   widgets: DashboardWidgetLayoutDto[];
 }
 

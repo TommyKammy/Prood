@@ -5,6 +5,7 @@ import { isValidEntityId, type ProjectId } from "@prood/domain";
 import {
   errorBody,
   parseJsonBody,
+  parseOptionalJsonBody,
   sendWorkResult,
   type AppEnv,
   type createActorResolver,
@@ -79,7 +80,7 @@ export function registerDashboardRoutes(
       }
       const body = await parseJsonBody<
         UpdateDashboardLayoutRequest & Record<string, unknown>
-      >(c, ["widgets"]);
+      >(c, ["expectedUpdatedAt", "widgets"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -108,9 +109,12 @@ export function registerDashboardRoutes(
       if (!actorResult.ok) {
         return actorResult.response;
       }
+      const body = await parseOptionalJsonBody<{expectedUpdatedAt?: unknown}>(c, ["expectedUpdatedAt"]);
+      if (body === null) return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       const result = await dashboardUseCases!.resetLayout(
         actorResult.actor,
         projectId as ProjectId,
+        body?.expectedUpdatedAt,
       );
       return sendWorkResult(c, result);
     },

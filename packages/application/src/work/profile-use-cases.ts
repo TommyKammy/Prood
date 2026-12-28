@@ -1,3 +1,4 @@
+import { nextTimestamp } from "./display-version.js";
 import {
   CONTRACT_VERSION,
   type UpdateUserOutOfOfficeRequest,
@@ -407,11 +408,17 @@ export function createProfileUseCases(runtime: WorkRuntime) {
             return fail(403, "FORBIDDEN", "error.forbidden");
           }
         }
+        if (typeof input.expectedUpdatedAt !== "string" || !input.expectedUpdatedAt) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (input.expectedUpdatedAt !== user.updatedAt) {
+          return fail(409, "VERSION_CONFLICT", "error.versionConflict");
+        }
         if (!repos.users.updateProfile) {
           return fail(503, "SERVICE_UNAVAILABLE", "error.serviceUnavailable");
         }
         const now = deps.clock.now();
-        const nowIso = now.toISOString();
+        const nowIso = nextTimestamp(now.toISOString(), user.updatedAt);
         const updated = await repos.users.updateProfile({
           id: user.id,
           ...(displayName !== undefined ? { displayName } : {}),
@@ -571,13 +578,19 @@ export function createProfileUseCases(runtime: WorkRuntime) {
             }
           }
 
+          if (typeof input.expectedUpdatedAt !== "string" || !input.expectedUpdatedAt) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+          if (input.expectedUpdatedAt !== user.updatedAt) {
+            return fail(409, "VERSION_CONFLICT", "error.versionConflict");
+          }
           if (!repos.users.updateOutOfOffice) {
             return fail(503, "SERVICE_UNAVAILABLE", "error.serviceUnavailable");
           }
 
           const now = deps.clock.now();
           const nowMs = now.getTime();
-          const nowIso = now.toISOString();
+          const nowIso = nextTimestamp(now.toISOString(), user.updatedAt);
 
           const nextStartsAt = input.enabled
             ? windowRes.startsAt

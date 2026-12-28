@@ -7,7 +7,12 @@ test("Japanese list avoids English view copy and retries schedule CSS once acros
   try {
     const { jar, url, a } = await setupBoard(server, page);
     expect((await api(server.baseURL, "/api/v1/me/preferences", {
-      jar, method: "PATCH", json: { locale: "ja" },
+      jar, method: "PATCH", json: {
+        expectedUpdatedAt: (await api<{preferences: {updatedAt: string | null}}>(
+          server.baseURL, "/api/v1/me/preferences", { jar: jar },
+        )).data.preferences.updatedAt,
+        locale: "ja",
+      },
     })).status).toBe(200);
     const english: string[] = [];
     const requestsByPath: string[] = [];

@@ -20,7 +20,12 @@ for (const locale of ["ja", "en"] as const) {
       });
       const prefs = { locale, sidebarCollapsed: locale === "ja", sidebarWidth: 304 };
       const path = "/api/v1/me/preferences";
-      expect((await api(server.baseURL, path, { jar, method: "PATCH", json: prefs })).status).toBe(200);
+      expect((await api(server.baseURL, path, { jar, method: "PATCH", json: {
+        expectedUpdatedAt: (await api<{preferences: {updatedAt: string | null}}>(
+          server.baseURL, "/api/v1/me/preferences", { jar: jar },
+        )).data.preferences.updatedAt,
+        ...prefs,
+      } })).status).toBe(200);
       await page.goto(server.baseURL);
       await page.fill('input[name="email"]', ADMIN_EMAIL);
       await page.fill('input[name="password"]', ADMIN_PASSWORD);

@@ -668,6 +668,9 @@ describe(`Stage 5B Hardening-5Ba Contracts (${driver})`, () => {
       "PUT",
       "/api/v1/me/out-of-office",
       {
+        expectedUpdatedAt: (await httpJson<{profile: {updatedAt: string}}>(
+          h.app, alice.jar, "GET", "/api/v1/me/profile",
+        )).data.profile.updatedAt,
         enabled: true,
         startsAt: oooStart,
         endsAt: oooEnd,
@@ -769,6 +772,9 @@ describe(`Stage 5B Hardening-5Ba Contracts (${driver})`, () => {
       "PUT",
       "/api/v1/me/out-of-office",
       {
+        expectedUpdatedAt: (await httpJson<{profile: {updatedAt: string}}>(
+          h.app, charlie.jar, "GET", "/api/v1/me/profile",
+        )).data.profile.updatedAt,
         enabled: true,
         startsAt: oooStart,
         endsAt: oooEnd,

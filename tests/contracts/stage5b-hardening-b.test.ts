@@ -746,6 +746,9 @@ describe(`Stage 5B Hardening-5Bb Contracts (${driver})`, () => {
       "PUT",
       "/api/v1/me/out-of-office",
       {
+        expectedUpdatedAt: (await httpJson<{profile: {updatedAt: string}}>(
+          h.app, admin.jar, "GET", "/api/v1/me/profile",
+        )).data.profile.updatedAt,
         enabled: true,
         message: "Out v1",
         workspaceId: wsId,
@@ -763,6 +766,9 @@ describe(`Stage 5B Hardening-5Bb Contracts (${driver})`, () => {
       "PUT",
       "/api/v1/me/out-of-office",
       {
+        expectedUpdatedAt: (await httpJson<{profile: {updatedAt: string}}>(
+          h.app, admin.jar, "GET", "/api/v1/me/profile",
+        )).data.profile.updatedAt,
         enabled: true,
         message: "Out v2",
         workspaceId: wsId,
@@ -778,6 +784,9 @@ describe(`Stage 5B Hardening-5Bb Contracts (${driver})`, () => {
       "PUT",
       "/api/v1/me/out-of-office",
       {
+        expectedUpdatedAt: (await httpJson<{profile: {updatedAt: string}}>(
+          h.app, admin.jar, "GET", "/api/v1/me/profile",
+        )).data.profile.updatedAt,
         enabled: false,
         workspaceId: wsId,
         revokeExistingOooDelegation: false,
@@ -805,6 +814,9 @@ describe(`Stage 5B Hardening-5Bb Contracts (${driver})`, () => {
       "PUT",
       "/api/v1/me/out-of-office",
       {
+        expectedUpdatedAt: (await httpJson<{profile: {updatedAt: string}}>(
+          h.app, admin.jar, "GET", "/api/v1/me/profile",
+        )).data.profile.updatedAt,
         enabled: true,
         startsAt: new Date(h.clock.now().getTime() - 120_000).toISOString(),
         endsAt: new Date(h.clock.now().getTime() + 60_000).toISOString(),
@@ -832,6 +844,9 @@ describe(`Stage 5B Hardening-5Bb Contracts (${driver})`, () => {
       "PUT",
       "/api/v1/me/out-of-office",
       {
+        expectedUpdatedAt: (await httpJson<{profile: {updatedAt: string}}>(
+          h.app, admin.jar, "GET", "/api/v1/me/profile",
+        )).data.profile.updatedAt,
         enabled: true,
         startsAt: new Date(h.clock.now().getTime() + 86_400_000).toISOString(),
         endsAt: new Date(h.clock.now().getTime() + 2 * 86_400_000).toISOString(),
@@ -848,6 +863,9 @@ describe(`Stage 5B Hardening-5Bb Contracts (${driver})`, () => {
       "PUT",
       "/api/v1/me/out-of-office",
       {
+        expectedUpdatedAt: (await httpJson<{profile: {updatedAt: string}}>(
+          h.app, admin.jar, "GET", "/api/v1/me/profile",
+        )).data.profile.updatedAt,
         enabled: true,
         startsAt: null,
         endsAt: null,

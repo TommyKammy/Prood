@@ -480,6 +480,9 @@ describe(`Stage 5B PR 41 Profile / OOO & OpenTelemetry (${driver})`, () => {
       "PATCH",
       `/api/v1/me/profile?workspaceId=${wsId}`,
       {
+        expectedUpdatedAt: (await httpJson<{profile: {updatedAt: string}}>(
+          harness.app, alice.jar, "GET", "/api/v1/me/profile",
+        )).data.profile.updatedAt,
         displayName: "Alice Yamada",
         title: "Staff Platform Engineer",
         department: "Core Systems",
@@ -504,7 +507,10 @@ describe(`Stage 5B PR 41 Profile / OOO & OpenTelemetry (${driver})`, () => {
       alice.jar,
       "PATCH",
       "/api/v1/me/profile",
-      { timezone: "+09:00" },
+      {
+        expectedUpdatedAt: (await httpJson<{profile: {updatedAt: string}}>(
+          harness.app, alice.jar, "GET", "/api/v1/me/profile",
+        )).data.profile.updatedAt, timezone: "+09:00" },
     );
     expect(invalidTz.status).toBe(400);
 
@@ -565,6 +571,9 @@ describe(`Stage 5B PR 41 Profile / OOO & OpenTelemetry (${driver})`, () => {
       "PUT",
       "/api/v1/me/out-of-office",
       {
+        expectedUpdatedAt: (await httpJson<{profile: {updatedAt: string}}>(
+          harness.app, alice.jar, "GET", "/api/v1/me/profile",
+        )).data.profile.updatedAt,
         enabled: true,
         startsAt: oooStart,
         endsAt: oooEnd,
@@ -721,6 +730,9 @@ describe(`Stage 5B PR 41 Profile / OOO & OpenTelemetry (${driver})`, () => {
       "PUT",
       "/api/v1/me/out-of-office",
       {
+        expectedUpdatedAt: (await httpJson<{profile: {updatedAt: string}}>(
+          harness.app, alice.jar, "GET", "/api/v1/me/profile",
+        )).data.profile.updatedAt,
         enabled: true,
         startsAt: oooStart,
         endsAt: oooEnd,
@@ -740,6 +752,9 @@ describe(`Stage 5B PR 41 Profile / OOO & OpenTelemetry (${driver})`, () => {
       "PUT",
       "/api/v1/me/out-of-office",
       {
+        expectedUpdatedAt: (await httpJson<{profile: {updatedAt: string}}>(
+          harness.app, alice.jar, "GET", "/api/v1/me/profile",
+        )).data.profile.updatedAt,
         enabled: true,
         startsAt: oooStart2,
         endsAt: oooEnd2,
@@ -774,7 +789,10 @@ describe(`Stage 5B PR 41 Profile / OOO & OpenTelemetry (${driver})`, () => {
       alice.jar,
       "PUT",
       "/api/v1/me/out-of-office",
-      { enabled: false },
+      {
+        expectedUpdatedAt: (await httpJson<{profile: {updatedAt: string}}>(
+          harness.app, alice.jar, "GET", "/api/v1/me/profile",
+        )).data.profile.updatedAt, enabled: false },
     );
     expect(oooOff.status).toBe(200);
     expect(oooOff.data.profile.outOfOffice.status).toBe("off");
@@ -913,7 +931,10 @@ describe(`Stage 5B PR 41 Profile / OOO & OpenTelemetry (${driver})`, () => {
       alice.jar,
       "PATCH",
       "/api/v1/me/profile",
-      { title: "SRE" },
+      {
+        expectedUpdatedAt: (await httpJson<{profile: {updatedAt: string}}>(
+          harness.app, alice.jar, "GET", "/api/v1/me/profile",
+        )).data.profile.updatedAt, title: "SRE" },
     );
 
     await telemetry.flush!();
@@ -958,6 +979,9 @@ describe(`Stage 5B PR 41 Profile / OOO & OpenTelemetry (${driver})`, () => {
         "PUT",
         "/api/v1/me/out-of-office",
         {
+        expectedUpdatedAt: (await httpJson<{profile: {updatedAt: string}}>(
+          harness.app, alice.jar, "GET", "/api/v1/me/profile",
+        )).data.profile.updatedAt,
           enabled: true,
           message: "Backup preserved OOO",
           workspaceId: wsRes.data.workspace.id,

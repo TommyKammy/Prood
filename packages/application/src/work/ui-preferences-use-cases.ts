@@ -1,3 +1,4 @@
+import { nextTimestamp } from "./display-version.js";
 import { checkOrder } from "./display-version.js";
 import {
   CONTRACT_VERSION,
@@ -85,6 +86,7 @@ const DEFAULT_USER_UI_PREFERENCES: UserUiPreferencesDto = {
 };
 
 const UPDATE_PREFERENCE_KEYS = new Set([
+  "expectedUpdatedAt",
   "theme",
   "sidebarWidth",
   "sidebarCollapsed",
@@ -680,13 +682,19 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
         }
         const existing = await repos.userUiPreferences.findByUserId(userId);
         const current = toUserUiPreferencesDto(existing);
+        if (input.expectedUpdatedAt !== null && (typeof input.expectedUpdatedAt !== "string" || !input.expectedUpdatedAt)) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (input.expectedUpdatedAt !== current.updatedAt) {
+          return fail(409, "VERSION_CONFLICT", "error.versionConflict");
+        }
         const theme: UiTheme = themeInput ?? current.theme;
         const sidebarWidth = sidebarWidthInput ?? current.sidebarWidth;
         const sidebarCollapsed =
           sidebarCollapsedInput ?? current.sidebarCollapsed;
         const locale: SupportedUiLocale | null =
           localeInput !== undefined ? localeInput : current.locale;
-        const updatedAt = deps.clock.now().toISOString();
+        const updatedAt = nextTimestamp(deps.clock.now().toISOString(), current.updatedAt);
         const record = await repos.userUiPreferences.upsert({
           userId,
           theme,

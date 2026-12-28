@@ -54,8 +54,8 @@
     ]
   },
   {
-    "check": "未指定",
-    "condition": "本人の保存済み配置を削除。別タブの保存を検出できない",
+    "check": "照合",
+    "condition": "本人の配置版を照合し初期化後も版を保持",
     "routes": [
       "DELETE /api/v1/projects/:projectId/dashboard/layout"
     ]
@@ -453,8 +453,8 @@
     ]
   },
   {
-    "check": "未指定",
-    "condition": "本人の保存済み設定やプロフィールを編集。既存値の版を受け取らない",
+    "check": "照合",
+    "condition": "表示設定・通知設定は初回null、既存値は更新日時。プロフィールと不在設定は本人の更新日時を照合",
     "routes": [
       "PATCH /api/v1/me/preferences",
       "PATCH /api/v1/me/profile",
@@ -790,8 +790,8 @@
     ]
   },
   {
-    "check": "未指定",
-    "condition": "個人配置の新規保存と既存更新を区別せず上書き",
+    "check": "照合",
+    "condition": "本人の配置版を照合し初回はnull",
     "routes": [
       "PUT /api/v1/projects/:projectId/dashboard/layout"
     ]

@@ -415,7 +415,12 @@ test("Phase 18.1 price column hides cleanly, resizes, sorts, clears with Undo an
   await trackPage(page);
   const target = await createProject(server, adminJar, workspaceId, "Price columns", "workspace");
   const locale = await api(server.baseURL, "/api/v1/me/preferences", {
-    jar: adminJar, method: "PATCH", json: { locale: "ja" },
+    jar: adminJar, method: "PATCH", json: {
+        expectedUpdatedAt: (await api<{preferences: {updatedAt: string | null}}>(
+          server.baseURL, "/api/v1/me/preferences", { jar: adminJar },
+        )).data.preferences.updatedAt,
+        locale: "ja",
+      },
   });
   expect(locale.status).toBe(200);
   const add = async (name: string) => {
@@ -560,7 +565,12 @@ test("Phase 18.2 detaches from the hidden row and restores values from the same 
   const page = await adminContext.newPage();
   await trackPage(page);
   expect((await api(server.baseURL, "/api/v1/me/preferences", {
-    jar: adminJar, method: "PATCH", json: { locale: "ja" },
+    jar: adminJar, method: "PATCH", json: {
+        expectedUpdatedAt: (await api<{preferences: {updatedAt: string | null}}>(
+          server.baseURL, "/api/v1/me/preferences", { jar: adminJar },
+        )).data.preferences.updatedAt,
+        locale: "ja",
+      },
   })).status).toBe(200);
   const target = await createProject(server, adminJar, workspaceId, "Field management", "workspace");
   const fields = `/api/v1/projects/${target.id}/custom-fields`;

@@ -519,6 +519,10 @@ describe(`Stage 4 Hardening Part 2 Contracts [${targetDb}]`, () => {
 
     // 5. Digest -> Off -> Immediate transition + Workspace TZ change rescheduling
     await work.updateNotificationPreferences(f.memberActor, f.workspaceId, {
+      expectedUpdatedAt: await work.getNotificationPreferences(f.memberActor, f.workspaceId).then(read => {
+        if (!read.ok) throw new Error(read.code);
+        return read.data.preferences.updatedAt;
+      }),
       deliveryMode: "digest",
       digestHour: 18,
     });
@@ -551,9 +555,17 @@ describe(`Stage 4 Hardening Part 2 Contracts [${targetDb}]`, () => {
 
     // Transition digest -> off -> immediate MUST reschedule digest_pending to pending!
     await work.updateNotificationPreferences(f.memberActor, f.workspaceId, {
+      expectedUpdatedAt: await work.getNotificationPreferences(f.memberActor, f.workspaceId).then(read => {
+        if (!read.ok) throw new Error(read.code);
+        return read.data.preferences.updatedAt;
+      }),
       deliveryMode: "off",
     });
     await work.updateNotificationPreferences(f.memberActor, f.workspaceId, {
+      expectedUpdatedAt: await work.getNotificationPreferences(f.memberActor, f.workspaceId).then(read => {
+        if (!read.ok) throw new Error(read.code);
+        return read.data.preferences.updatedAt;
+      }),
       deliveryMode: "immediate",
     });
     const afterImmediate = await f.db.kysely

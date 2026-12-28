@@ -626,6 +626,7 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       "PATCH",
       "/api/v1/me/preferences",
       {
+        expectedUpdatedAt: null,
         theme: "dark",
         sidebarWidth: 336,
         sidebarCollapsed: true,
@@ -682,7 +683,7 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       admin.jar,
       "PATCH",
       "/api/v1/me/preferences",
-      { locale: null },
+      { expectedUpdatedAt: patched.data.preferences.updatedAt, locale: null },
     );
     expect(resetLocale.status).toBe(200);
     expect(resetLocale.data.preferences.locale).toBeNull();
@@ -1780,24 +1781,21 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       "Concurrent Prefs User",
     );
 
+    const concurrentEdits = async (edits: object[], expectedUpdatedAt: string | null) => {
+      const path = "/api/v1/me/preferences";
+      const apply = (edit: object, version: string | null) =>
+        api<UserUiPreferencesResponse>(h, user.jar, "PATCH", path, { ...edit, expectedUpdatedAt: version });
+      const results = await Promise.all(edits.map(edit => apply(edit, expectedUpdatedAt)));
+      expect(results.map(r => r.status).sort()).toEqual([200, 409, 409, 409]);
+      for (const [i, result] of results.entries()) {
+        if (result.status === 200) continue;
+        const fresh = await api<UserUiPreferencesResponse>(h, user.jar, "GET", path);
+        expect((await apply(edits[i]!, fresh.data.preferences.updatedAt)).status).toBe(200);
+      }
+    };
     // Concurrent first-time creation (no existing user_ui_preferences row yet).
-    const firstWave = await Promise.all([
-      api<UserUiPreferencesResponse>(h, user.jar, "PATCH", "/api/v1/me/preferences", {
-        theme: "dark",
-      }),
-      api<UserUiPreferencesResponse>(h, user.jar, "PATCH", "/api/v1/me/preferences", {
-        sidebarWidth: 320,
-      }),
-      api<UserUiPreferencesResponse>(h, user.jar, "PATCH", "/api/v1/me/preferences", {
-        sidebarCollapsed: true,
-      }),
-      api<UserUiPreferencesResponse>(h, user.jar, "PATCH", "/api/v1/me/preferences", {
-        locale: "ja",
-      }),
-    ]);
-    for (const res of firstWave) {
-      expect(res.status).toBe(200);
-    }
+    const firstWave = [{ theme: "dark" }, { sidebarWidth: 320 }, { sidebarCollapsed: true }, { locale: "ja" }];
+    await concurrentEdits(firstWave, null);
 
     const afterFirstWave = await api<UserUiPreferencesResponse>(
       h,
@@ -1814,23 +1812,8 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
     });
 
     // Concurrent updates against the existing row preserve disjoint fields too.
-    const secondWave = await Promise.all([
-      api<UserUiPreferencesResponse>(h, user.jar, "PATCH", "/api/v1/me/preferences", {
-        theme: "light",
-      }),
-      api<UserUiPreferencesResponse>(h, user.jar, "PATCH", "/api/v1/me/preferences", {
-        sidebarWidth: 280,
-      }),
-      api<UserUiPreferencesResponse>(h, user.jar, "PATCH", "/api/v1/me/preferences", {
-        sidebarCollapsed: false,
-      }),
-      api<UserUiPreferencesResponse>(h, user.jar, "PATCH", "/api/v1/me/preferences", {
-        locale: null,
-      }),
-    ]);
-    for (const res of secondWave) {
-      expect(res.status).toBe(200);
-    }
+    const secondWave = [{ theme: "light" }, { sidebarWidth: 280 }, { sidebarCollapsed: false }, { locale: null }];
+    await concurrentEdits(secondWave, afterFirstWave.data.preferences.updatedAt);
 
     const afterSecondWave = await api<UserUiPreferencesResponse>(
       h,

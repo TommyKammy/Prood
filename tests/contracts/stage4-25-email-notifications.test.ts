@@ -437,9 +437,17 @@ describe(`Stage 4 PR 25: Email notifications (${targetDb})`, () => {
 
     // Enable standard policy for member and approver to prove ZERO leak even under standard
     await work.updateNotificationPreferences(makeActor(fx.memberId), fx.workspaceId, {
+      expectedUpdatedAt: await work.getNotificationPreferences(makeActor(fx.memberId), fx.workspaceId).then(read => {
+        if (!read.ok) throw new Error(read.code);
+        return read.data.preferences.updatedAt;
+      }),
       contentPolicy: "standard",
     });
     await work.updateNotificationPreferences(makeActor(fx.approverId), fx.workspaceId, {
+      expectedUpdatedAt: await work.getNotificationPreferences(makeActor(fx.approverId), fx.workspaceId).then(read => {
+        if (!read.ok) throw new Error(read.code);
+        return read.data.preferences.updatedAt;
+      }),
       contentPolicy: "standard",
     });
 
@@ -596,6 +604,10 @@ describe(`Stage 4 PR 25: Email notifications (${targetDb})`, () => {
 
     // Configure member for daily digest at 09:00 JST, standard policy, mention disabled
     const prefRes = await work.updateNotificationPreferences(member, fx.workspaceId, {
+      expectedUpdatedAt: await work.getNotificationPreferences(member, fx.workspaceId).then(read => {
+        if (!read.ok) throw new Error(read.code);
+        return read.data.preferences.updatedAt;
+      }),
       deliveryMode: "digest",
       digestHour: 9,
       contentPolicy: "standard",
@@ -903,6 +915,7 @@ describe(`Stage 4 PR 25: Email notifications (${targetDb})`, () => {
           "x-prood-client": "web",
         },
         body: JSON.stringify({
+          expectedUpdatedAt: null,
           deliveryMode: "digest",
           digestHour: 18,
           contentPolicy: "standard",
@@ -1225,6 +1238,10 @@ describe(`Stage 4 PR 25: Email notifications (${targetDb})`, () => {
 
     // 3. Digest retry exhaustion is partitioned per row (attempt=1 row stays retryable when attempt=max row fails)
     await work.updateNotificationPreferences(member, fx.workspaceId, {
+      expectedUpdatedAt: await work.getNotificationPreferences(member, fx.workspaceId).then(read => {
+        if (!read.ok) throw new Error(read.code);
+        return read.data.preferences.updatedAt;
+      }),
       deliveryMode: "digest",
       digestHour: 9,
       contentPolicy: "standard",
@@ -1300,7 +1317,11 @@ describe(`Stage 4 PR 25: Email notifications (${targetDb})`, () => {
     const prefRes = await work.updateNotificationPreferences(
       member,
       fx.workspaceId,
-      { deliveryMode: "digest", digestHour: 9, contentPolicy: "standard" },
+      {
+      expectedUpdatedAt: await work.getNotificationPreferences(member, fx.workspaceId).then(read => {
+        if (!read.ok) throw new Error(read.code);
+        return read.data.preferences.updatedAt;
+      }), deliveryMode: "digest", digestHour: 9, contentPolicy: "standard" },
     );
     expect(prefRes.ok).toBe(true);
 

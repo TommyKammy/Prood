@@ -37,6 +37,7 @@ export interface UserProfileResponse {
 }
 
 export interface UpdateUserProfileRequest {
+  expectedUpdatedAt?: string;
   displayName?: string;
   title?: string | null;
   department?: string | null;
@@ -46,6 +47,7 @@ export interface UpdateUserProfileRequest {
 }
 
 export interface UpdateUserOutOfOfficeRequest {
+  expectedUpdatedAt?: string;
   enabled: boolean;
   startsAt?: string | null;
   endsAt?: string | null;

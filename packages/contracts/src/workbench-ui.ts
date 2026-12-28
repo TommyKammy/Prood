@@ -28,6 +28,7 @@ export interface UserUiPreferencesResponse {
 }
 
 export interface UpdateUserUiPreferencesRequest {
+  expectedUpdatedAt?: string | null;
   theme?: UiTheme;
   sidebarWidth?: number;
   sidebarCollapsed?: boolean;
