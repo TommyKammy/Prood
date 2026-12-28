@@ -353,3 +353,27 @@ body {
     border: 1px solid ButtonText;
   }
 }
+
+#prood-deployment-notice {
+  position: fixed;
+  z-index: 2147483646;
+  inset: 12px 12px auto auto;
+  max-width: min(28rem, calc(100vw - 24px));
+  box-sizing: border-box;
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: Canvas;
+  color: CanvasText;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  font-size: 14px;
+}
+#prood-deployment-notice button {
+  color: inherit;
+  background: transparent;
+  border: 0;
+  font-size: 20px;
+  cursor: pointer;
+}

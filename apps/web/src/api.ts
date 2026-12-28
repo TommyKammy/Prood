@@ -1,3 +1,4 @@
+import { checkDeployment } from "./deployment-notice.js";
 import { syncBusinessClock } from "./business-clock.js";
 import { needsSubmissionKey, submissionKey } from "./submission-key.js";
 import type {
@@ -122,6 +123,7 @@ async function send<T>(url: string, method: string, body?: unknown, idempotencyK
         : {}),
     });
     syncBusinessClock(res);
+    checkDeployment(res);
     const parsed = (await res.json().catch(() => null)) as (T & ApiErrorResponse) | null;
     if (res.ok && parsed) return { ok: true, data: parsed as T };
     const err = parsed?.error;

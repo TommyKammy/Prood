@@ -1,3 +1,4 @@
+import { checkDeployment, showDeploymentNotice } from "./deployment-notice.js";
 import { syncBusinessClock } from "./business-clock.js";
 import type { MeResponse } from "@prood/contracts";
 import type {
@@ -117,6 +118,10 @@ export class ProodShellElement extends BaseElement {
     if (this.runtime) return Promise.resolve(this.runtime);
     if (!this.runtimePromise) {
       this.runtimePromise = import("./shell-workspace.js")
+        .catch((error: unknown) => {
+          showDeploymentNotice();
+          throw error;
+        })
         .then((mod) => {
           const runtime = new mod.ShellWorkspaceRuntime(this);
           this.runtime = runtime;
@@ -264,6 +269,7 @@ export class ProodShellElement extends BaseElement {
     try {
       const res = await fetch("/api/v1/me", { credentials: "same-origin" });
       syncBusinessClock(res);
+      checkDeployment(res);
       if (seq !== this.sessionRequestSeq) return;
       if (res.ok) {
         this.sessionProfile = (await res.json()) as MeResponse;

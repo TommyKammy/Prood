@@ -750,7 +750,7 @@ describe(`Migration runner extensions (${targetDb})`, () => {
     expect(logRows).toHaveLength(1);
   });
 
-  it("exempts PostgreSQL migrations from write-pool session timeouts while preserving timeouts for normal queries", async () => {
+  it("bounds migration lock waits at five seconds and restores normal query timeouts", async () => {
     if (targetDb !== "postgres") {
       return;
     }
@@ -760,6 +760,7 @@ describe(`Migration runner extensions (${targetDb})`, () => {
       version: maxBaseVersion + 1,
       name: "9200_slow_migration_timeout_exemption",
       statements: [
+        "SELECT 1 / (current_setting('lock_timeout')::interval = interval '5 seconds')::int",
         "SELECT pg_sleep(0.15)",
         "CREATE TABLE mig_timeout_exempt_check (id TEXT PRIMARY KEY)",
       ],

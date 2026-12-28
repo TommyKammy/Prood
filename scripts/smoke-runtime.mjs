@@ -81,6 +81,7 @@ async function smoke(driver) {
     checkOutput(await error.text());
     const shell = html.match(/src="(\/assets\/shell-[^"]+\.js)"/)?.[1];
     assert(shell && (await fetch(baseURL + shell)).ok);
+    assert.equal(error.headers.get("x-app-version"), shell);
     const email = "smoke@example.com", password = key();
     const { token } = cli("admin", "bootstrap-token");
     const admin = await api(baseURL, "/api/v1/bootstrap/admin", {

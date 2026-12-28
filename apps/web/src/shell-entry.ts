@@ -7,4 +7,12 @@
  */
 import { registerProodShell } from "./shell.js";
 
+import { showDeploymentNotice } from "./deployment-notice.js";
+
+// Standalone lazy features can load outside the workspace loader.
+window.addEventListener("unhandledrejection", event => {
+  if (/dynamically imported module|importing a module script|module script failed/i.test(event.reason?.message ?? "")) {
+    showDeploymentNotice();
+  }
+});
 registerProodShell();
