@@ -1,4 +1,5 @@
 // Opt-in instrumentation. Never loaded by the production build or regular CI.
+import { nativePairs } from "./mutation-race.mjs";
 import { defineConfig } from "vitest/config";
 
 const record = `
@@ -18,6 +19,7 @@ const racing = Boolean(process.env.PROOD_RACE_PLAN);
 const raceHelpers = `
 import { readFileSync as readRacePlan } from "node:fs";
 const raceTargets = JSON.parse(readRacePlan(process.env.PROOD_RACE_PLAN, "utf8"));
+const raceNative = new Set(${JSON.stringify([...nativePairs.keys()])});
 const raceCounts = new Map();
 function raceFlags(body) {
   if (typeof body === "string") body = JSON.parse(body);
@@ -68,7 +70,12 @@ export default defineConfig({
           const replicas = new WeakSet();
           app.use("*", async (c, next) => {
             const route = c.req.method + " " + c.req.matchedRoutes.at(-1)?.path;
-            if (replicas.has(c.req.raw) || !selectedRace(route)) return next();
+            if (replicas.has(c.req.raw)) return next();
+            if (!selectedRace(route)) {
+              await next();
+              if (raceNative.has(route)) traceMutation(route, c.res.status);
+              return;
+            }
             const copy = c.req.raw.clone();
             replicas.add(copy);
             const [, second] = await Promise.all([next(), app.fetch(copy, c.env)]);
