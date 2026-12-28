@@ -374,7 +374,7 @@ describe(`H2-P1 user-facing REST API contracts (${targetDb})`, () => {
     ).toBe(400);
 
     // Valid reassignment + idempotent replay + conflict on same key
-    const moveRes = await authedFetch(app, admin, reassignPath, {
+    const move = () => authedFetch(app, admin, reassignPath, {
       method: "POST",
       headers: { "Idempotency-Key": "http-reassign-1" },
       body: {
@@ -383,29 +383,20 @@ describe(`H2-P1 user-facing REST API contracts (${targetDb})`, () => {
         reason: "Approver out of office",
       },
     });
-    expect(moveRes.status).toBe(200);
-    expect((await moveRes.json()) as ReassignApprovalRequestResponse).toEqual({
+    const moveResults = await Promise.all([move(), move()]);
+    const moveBodies = await Promise.all(moveResults.map(async res => {
+      expect(res.status).toBe(200);
+      return await res.json() as ReassignApprovalRequestResponse;
+    }));
+    expect(moveBodies.map(b => b.replayed).sort()).toEqual([false, true]);
+    for (const body of moveBodies) expect(body).toEqual({
       contractVersion: 1,
       status: "moved",
-      replayed: false,
       requestId,
       fromUserId: app.scene.approver,
       toUserId: app.scene.member,
+      replayed: body.replayed,
     });
-
-    const replayRes = await authedFetch(app, admin, reassignPath, {
-      method: "POST",
-      headers: { "Idempotency-Key": "http-reassign-1" },
-      body: {
-        fromUserId: app.scene.approver,
-        toUserId: app.scene.member,
-        reason: "Approver out of office",
-      },
-    });
-    expect(replayRes.status).toBe(200);
-    expect(((await replayRes.json()) as ReassignApprovalRequestResponse).replayed).toBe(
-      true,
-    );
 
     const conflictRes = await authedFetch(app, admin, reassignPath, {
       method: "POST",
@@ -642,24 +633,21 @@ describe(`H2-P1 user-facing REST API contracts (${targetDb})`, () => {
       delegationId: created.delegation.id,
     });
 
-    const revokeRes = await authedFetch(app, app.scene.approver, revokePath, {
+    const revoke = () => authedFetch(app, app.scene.approver, revokePath, {
       method: "DELETE",
     });
-    expect(revokeRes.status).toBe(200);
-    expect((await revokeRes.json()) as RevokeApprovalDelegationResponse).toEqual({
+    const revokeResults = await Promise.all([revoke(), revoke()]);
+    const revokeBodies = await Promise.all(revokeResults.map(async res => {
+      expect(res.status).toBe(200);
+      return await res.json() as RevokeApprovalDelegationResponse;
+    }));
+    expect(revokeBodies.map(b => b.replayed).sort()).toEqual([false, true]);
+    for (const body of revokeBodies) expect(body).toEqual({
       contractVersion: 1,
       delegationId: created.delegation.id,
       status: "revoked",
-      replayed: false,
+      replayed: body.replayed,
     });
-
-    const revokeReplay = await authedFetch(app, app.scene.approver, revokePath, {
-      method: "DELETE",
-    });
-    expect(revokeReplay.status).toBe(200);
-    expect(
-      ((await revokeReplay.json()) as RevokeApprovalDelegationResponse).replayed,
-    ).toBe(true);
 
     // After revocation, a new approval for approver is no longer visible to member
     const { requestId: nextReqId } = await openDueChangeWithApproval(

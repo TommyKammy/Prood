@@ -1,3 +1,4 @@
+import { raceOneEvent } from "./state-race.js";
 import { approvalTargets, fieldTargets, guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { expectMcpPreconditions } from "./mcp-preconditions.js";
 import { taskReorderPreconditions } from "@prood/domain";
@@ -574,20 +575,27 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     const followers = base + "/followers";
     const self = (following: boolean) => api<TaskFollowerMutationResponse>(
       h, member.jar, "PUT", followers + "/me", { following });
-    expect((await self(true)).data.isFollowing).toBe(true);
-    expect((await self(false)).data.isFollowing).toBe(false);
-    const added = await api<TaskFollowerMutationResponse>(h, admin.jar, "POST", followers, { userId: member.userId });
+    for (const following of [true, false]) {
+      const pair = await raceOneEvent(h.db, "task.followers.updated", () => self(following));
+      for (const result of pair) expect(result).toMatchObject({ status: 200, data: { isFollowing: following } });
+    }
+    const [added, repeated] = await raceOneEvent(h.db, "task.followers.updated", () =>
+      api<TaskFollowerMutationResponse>(h, admin.jar, "POST", followers, { userId: member.userId }));
+    expect([added.status, repeated.status]).toEqual([200, 200]);
     expect(added.data.followers.filter(f => f.userId === member.userId)).toHaveLength(1);
-    const removed = await api<TaskFollowerMutationResponse>(h, admin.jar, "DELETE", followers + "/" + member.userId);
-    expect(removed.status).toBe(200);
+    const [removed, duplicate] = await raceOneEvent(h.db, "task.followers.updated", () =>
+      api<TaskFollowerMutationResponse>(h, admin.jar, "DELETE", followers + "/" + member.userId));
+    expect([removed.status, duplicate.status]).toEqual([200, 200]);
     expect(removed.data.followers.map(f => f.userId).sort()).toEqual(
       added.data.followers.filter(f => f.userId !== member.userId).map(f => f.userId).sort());
     for (const jar of [admin.jar, member.jar]) {
-      const reaction = await api<TaskReactionMutationResponse>(h, jar, "POST", base + "/reactions", { emoji: "rocket" });
-      expect(reaction.data.reacted).toBe(true);
+      const reactions = await raceOneEvent(h.db, "task.reaction.updated", () =>
+        api<TaskReactionMutationResponse>(h, jar, "POST", base + "/reactions", { emoji: "rocket" }));
+      for (const result of reactions) expect(result).toMatchObject({ status: 200, data: { reacted: true } });
     }
-    const undo = await api<TaskReactionMutationResponse>(h, member.jar, "DELETE", base + "/reactions/rocket");
-    expect(undo.status).toBe(200);
+    const [undo, again] = await raceOneEvent(h.db, "task.reaction.updated", () =>
+      api<TaskReactionMutationResponse>(h, member.jar, "DELETE", base + "/reactions/rocket"));
+    expect([undo.status, again.status]).toEqual([200, 200]);
     expect(undo.data).toMatchObject({ reacted: false, reactions: [{ emoji: "rocket", count: 1, reactedByMe: false }] });
   });
 
@@ -1232,7 +1240,8 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     const winnerStatus = (
       winner.data as TaskApprovalResponse
     ).approval.status;
-    expect(["approved", "rejected"]).toContain(winnerStatus);
+    const winnerId = decisionA.status === 200 ? admin.userId : member.userId;
+    expect(winnerStatus).toBe(decisionA.status === 200 ? "approved" : "rejected");
 
     const approvalsAfter = await api<TaskApprovalListResponse>(
       h,
@@ -1243,7 +1252,11 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     expect(approvalsAfter.data.approvals).toHaveLength(1);
     expect(approvalsAfter.data.approvals[0]!.status).toBe(winnerStatus);
     expect(approvalsAfter.data.approvals[0]!.version).toBe(2);
-    expect(approvalsAfter.data.approvals[0]!.decidedBy).not.toBeNull();
+    expect(approvalsAfter.data.approvals[0]!.decidedBy).toBe(winnerId);
+    const decisions = await h.db.kysely.selectFrom("outbox_events").select("actor_user_id")
+      .where("target_id", "=", approvalId).where("event_type", "=", "task.approval.decided")
+      .where("outcome", "=", "succeeded").execute();
+    expect(decisions).toEqual([{ actor_user_id: winnerId }]);
 
     const taskAfter = await api<TaskResponse>(
       h,
@@ -1305,6 +1318,31 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       { expectedVersion: pendingAgain.data.approval.version, decision: "approved" },
     );
     expect(decideCancelled.status).toBe(409);
+
+    const race = await api<TaskApprovalResponse>(h, member.jar, "POST",
+      `/api/v1/tasks/${task.id}/approvals`, { note: "Decision versus cancellation" });
+    expect(race.status).toBe(201);
+    const pendingRace = race.data.approval;
+    const base = `/api/v1/tasks/${task.id}/approvals/${pendingRace.id}`;
+    const precondition = { expectedVersion: pendingRace.version };
+    const [decision, cancellation] = await Promise.all([
+      api<TaskApprovalResponse>(h, admin.jar, "POST", base + "/decide", { ...precondition, decision: "approved" }),
+      api<TaskApprovalResponse>(h, member.jar, "POST", base + "/cancel", precondition),
+    ]);
+    expect([decision.status, cancellation.status].sort()).toEqual([200, 409]);
+    const decided = decision.status === 200;
+    const finalStatus = decided ? "approved" : "cancelled";
+    const stored = await api<TaskApprovalListResponse>(h, admin.jar, "GET", `/api/v1/tasks/${task.id}/approvals`);
+    expect(stored.data.approvals.find(a => a.id === pendingRace.id)).toMatchObject({
+      status: finalStatus, version: pendingRace.version + 1,
+    });
+    const terminal = await h.db.kysely.selectFrom("outbox_events").select(["event_type", "actor_user_id"])
+      .where("target_id", "=", pendingRace.id).where("outcome", "=", "succeeded")
+      .where("event_type", "in", ["task.approval.decided", "task.approval.cancelled"]).execute();
+    expect(terminal).toEqual([{
+      event_type: decided ? "task.approval.decided" : "task.approval.cancelled",
+      actor_user_id: decided ? admin.userId : member.userId,
+    }]);
 
     // A designated approver receives an approval_requested inbox notification.
     const designated = await api<TaskApprovalResponse>(
@@ -2291,11 +2329,15 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       "task",
     ]);
 
-    const restoreTask = await callTool("restore_trash_item", {
+    const restoreTaskCall = () => callTool("restore_trash_item", {
       workspaceId: ws,
       itemType: "task",
       itemId: trashTask1.id,
     });
+    const restoreTaskPair = await Promise.all([restoreTaskCall(), restoreTaskCall()]);
+    expect(restoreTaskPair.map(r => r.isError).sort()).toEqual([false, true]);
+    expect(restoreTaskPair.find(r => r.isError)?.payload).toMatchObject({ error: { code: "CONFLICT", status: 409 } });
+    const restoreTask = restoreTaskPair.find(r => !r.isError)!;
     expect(restoreTask.isError).toBe(false);
     expect(restoreTask.payload).toMatchObject({
       itemType: "task",
@@ -2315,11 +2357,21 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       restored: true,
     });
 
-    const purgeTask = await callTool("purge_trash_item", {
+    const purgeTaskCall = () => callTool("purge_trash_item", {
       workspaceId: ws,
       itemType: "task",
       itemId: trashTask2.id,
     });
+    const purgeTaskPair = await Promise.all([purgeTaskCall(), purgeTaskCall()]);
+    expect(purgeTaskPair.map(r => r.isError).sort()).toEqual([false, true]);
+    // Already gone at lookup (404), or lost the conditional delete (409).
+    expect(purgeTaskPair.find(r => r.isError)?.payload).toMatchObject({
+      error: expect.toBeOneOf([
+        expect.objectContaining({ code: "NOT_FOUND", status: 404 }),
+        expect.objectContaining({ code: "CONFLICT", status: 409 }),
+      ]),
+    });
+    const purgeTask = purgeTaskPair.find(r => !r.isError)!;
     expect(purgeTask.isError).toBe(false);
     expect(purgeTask.payload).toMatchObject({
       itemType: "task",
@@ -2374,14 +2426,13 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     expect(inboxItems.length).toBeGreaterThan(0);
     const unreadInbox = inboxItems.find((item) => item.readAt === null);
     expect(unreadInbox).toBeTruthy();
-    const markedRead = await callTool("mark_inbox_read", {
-      workspaceId: ws,
-      inboxItemId: unreadInbox!.id,
-    });
-    expect(markedRead.isError).toBe(false);
-    expect(
-      (markedRead.payload.item as { readAt: string | null }).readAt,
-    ).not.toBeNull();
+    const reads = await raceOneEvent(h.db, "inbox.updated", () => callTool("mark_inbox_read", {
+      workspaceId: ws, inboxItemId: unreadInbox!.id,
+    }));
+    for (const markedRead of reads) {
+      expect(markedRead.isError).toBe(false);
+      expect((markedRead.payload.item as { readAt: string | null }).readAt).toBeTruthy();
+    }
 
     const activity = await callTool("list_task_activity", { taskRef: task1.id });
     expect(activity.isError).toBe(false);
@@ -2873,13 +2924,14 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     const sse = await connectSse(h, admin.jar, workspaceId);
     await sse.waitForFrame(ev => ev.event === "ready", "purge subscription");
     // Permanently purge parent task and note from Trash.
-    const purgeTask = await api(
+    const purgeTaskCall = () => api(
       h,
       admin.jar,
       "DELETE",
       `/api/v1/workspaces/${workspaceId}/trash/task/${parentTaskId}`,
     );
-    expect(purgeTask.status).toBe(200);
+    const purgeTaskPair = await Promise.all([purgeTaskCall(), purgeTaskCall()]);
+    expect(purgeTaskPair.map(r => r.status).sort()).toEqual([200, expect.toBeOneOf([404, 409])]);
     const purgeNote = await api(
       h,
       admin.jar,
@@ -3192,13 +3244,14 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     expect(enableDev.status).toBe(200);
 
     // Restore parent task (and same-batch child subtask) from Trash.
-    const restoreRes = await api(
+    const restoreResCall = () => api(
       h,
       admin.jar,
       "POST",
       `/api/v1/workspaces/${workspaceId}/trash/task/${parentId}/restore`,
     );
-    expect(restoreRes.status).toBe(200);
+    const restoreResPair = await Promise.all([restoreResCall(), restoreResCall()]);
+    expect(restoreResPair.map(r => r.status).sort()).toEqual([200, 409]);
 
     // Both restored tasks must now have sequential RST-* issue keys and branch names.
     const getParent = await api<TaskResponse>(h, admin.jar, "GET", `/api/v1/tasks/${parentId}`);
@@ -3268,14 +3321,17 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     expect(await h.db.kysely.selectFrom("outbox_events").select("event_id")
       .where("action", "=", "inbox.archive").where("target_id", "=", first).execute()).toHaveLength(1);
 
-    const all = await api<MarkAllInboxReadResponse>(h, viewer.jar, "POST", base + "/read-all");
-    expect(all.data).toMatchObject({ updatedCount: 1, unreadCount: 0 });
+    const all = await raceOneEvent(h.db, "inbox.updated", () =>
+      api<MarkAllInboxReadResponse>(h, viewer.jar, "POST", base + "/read-all"));
+    expect(all.map(r => r.data.updatedCount).sort()).toEqual([0, 1]);
+    for (const result of all) expect(result).toMatchObject({ status: 200, data: { unreadCount: 0 } });
     expect((await detail()).data.item.readAt).toBeNull();
     expect((await list("?archived=true")).unreadCount).toBe(0);
     expect(await homeCount()).toBe(0);
-    expect((await update("unarchive")).data.unreadCount).toBe(1);
-    expect((await update("read")).data.unreadCount).toBe(0);
-    expect((await update("unread")).data.unreadCount).toBe(1);
+    for (const [action, unreadCount] of [["unarchive", 1], ["read", 0], ["unread", 1]] as const) {
+      const results = await raceOneEvent(h.db, "inbox.updated", () => update(action));
+      for (const result of results) expect(result).toMatchObject({ status: 200, data: { unreadCount } });
+    }
     expect((await update("unread")).data.item.readAt).toBeNull();
     await Promise.all([update("archive"), update("read")]);
     const archivedRead = (await detail()).data.item;

@@ -1,3 +1,4 @@
+import { raceOneEvent } from "./state-race.js";
 import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -358,25 +359,17 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
     expect(adminInbox.items.some((i) => i.kind === "project_message" && i.messageId === msg1.id && i.replyId === reply1.id)).toBe(true);
 
     // Idempotent reaction add/remove on message & reply
-    const rx1 = (await (await req(h.app, `/api/v1/projects/${prjId}/messages/${msg1.id}/reactions`, {
-      method: "POST",
-      jar: member.jar,
-      json: { emoji: "rocket" },
-    })).json()) as ProjectMessageReactionMutationResponse;
-    expect(rx1.reactions[0]).toMatchObject({ emoji: "rocket", count: 1, reactedByMe: true });
-    const rxDup = (await (await req(h.app, `/api/v1/projects/${prjId}/messages/${msg1.id}/reactions`, {
-      method: "POST",
-      jar: member.jar,
-      json: { emoji: "rocket" },
-    })).json()) as ProjectMessageReactionMutationResponse;
-    expect(rxDup.reactions[0]?.count).toBe(1);
-
-    const rRx = (await (await req(h.app, `/api/v1/projects/${prjId}/messages/${msg1.id}/replies/${reply1.id}/reactions`, {
-      method: "POST",
-      jar: admin.jar,
-      json: { emoji: "check" },
-    })).json()) as ProjectMessageReactionMutationResponse;
-    expect(rRx.reactions[0]).toMatchObject({ emoji: "check", count: 1, reactedByMe: true });
+    const react = async (suffix: string, jar: typeof member.jar, emoji: string) => {
+      const pair = await raceOneEvent(h.db, "project.message.reaction.added", () =>
+        req(h.app, messages + "/" + msg1.id + suffix + "/reactions", { method: "POST", jar, json: { emoji } }));
+      for (const response of pair) {
+        expect(response.status).toBe(200);
+        const result = await response.json() as ProjectMessageReactionMutationResponse;
+        expect(result.reactions[0]).toMatchObject({ emoji, count: 1, reactedByMe: true });
+      }
+    };
+    await react("", member.jar, "rocket");
+    await react("/replies/" + reply1.id, admin.jar, "check");
 
     // Detail includes replies + reactions
     const detail = (await (await req(h.app, `/api/v1/projects/${prjId}/messages/${msg1.id}`, { jar: admin.jar })).json()) as ProjectMessageDetailResponse;
@@ -387,9 +380,12 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
       ["/reactions/rocket", member.jar],
       ["/replies/" + reply1.id + "/reactions/check", admin.jar],
     ] as const) {
-      const removed = await req(h.app, messagePath + suffix, { method: "DELETE", jar });
-      expect(removed.status).toBe(200);
-      expect(((await removed.json()) as ProjectMessageReactionMutationResponse).reactions).toEqual([]);
+      const pair = await raceOneEvent(h.db, "project.message.reaction.removed", () =>
+        req(h.app, messagePath + suffix, { method: "DELETE", jar }));
+      for (const removed of pair) {
+        expect(removed.status).toBe(200);
+        expect(((await removed.json()) as ProjectMessageReactionMutationResponse).reactions).toEqual([]);
+      }
     }
 
     // Convert msg1 to task; duplicate fails with 409; after task delete, re-convert succeeds

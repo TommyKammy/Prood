@@ -41,10 +41,22 @@ it("counts only an isolated rejection followed by a matching successful comparis
   expect(report).toContain("409が 0件、400が 0件");
 });
 
+const review = JSON.parse(readFileSync("scripts/mutation-review.json", "utf8")) as {
+  check: string; routes: string[];
+}[];
+
+it("maps every state-dependent route to a contract suite exactly once", () => {
+  const doc = readFileSync("docs/issue143-acceptance.md", "utf8");
+  const section = doc.split("## 第6-5-6段階")[1]?.split("\n## ")[0] ?? "";
+  const routes = [...section.matchAll(/^\| `([^`]+)` \| \[[^\]]+\]\(\.\.\/(tests\/contracts\/[\w.-]+\.test\.ts)\)/gm)]
+    .map(([, route, file]) => {
+      expect(existsSync(file!), file).toBe(true);
+      return route;
+    });
+  expect(routes.sort()).toEqual(review.filter(g => g.check === "状態").flatMap(g => g.routes).sort());
+});
+
 it("maps every reviewed entry once and links only existing contract tests", () => {
-  const review = JSON.parse(readFileSync("scripts/mutation-review.json", "utf8")) as {
-    check: string; routes: string[];
-  }[];
   const report = readFileSync("docs/mutation-evidence.md", "utf8");
   const rows = [...report.matchAll(/^\| `([^`]+)` \| ([^ ]+) \|/gm)].map(m => [m[1], m[2]]);
   expect(rows.sort()).toEqual(review.flatMap(g => g.routes.map(route => [route, g.check])).sort());

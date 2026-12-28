@@ -694,10 +694,12 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
         json: { name: "Del Dev Proj", visibility: "workspace" },
       })
     ).data.project;
-    await server.webJson(`/api/v1/projects/${proj.id}/dev-settings/enable`, admin.jar, {
+    const enableDev = () => server.webJson(`/api/v1/projects/${proj.id}/dev-settings/enable`, admin.jar, {
       method: "POST",
       json: { prefix: "DEL" },
     });
+    const enabled = await Promise.all([enableDev(), enableDev()]);
+    expect(enabled.map(r => r.status).sort()).toEqual([200, 409]);
 
     const parent = (
       await server.webJson<TaskResponse>(`/api/v1/projects/${proj.id}/tasks`, admin.jar, {
@@ -1024,6 +1026,35 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     );
     expect(start2.changed).toBe(false);
     expect(start2.task.version).toBe(4);
+
+    // Both channels saw the same version. A fresh task isolates the winner's events.
+    const race = (await server.webJson<TaskResponse>(`/api/v1/projects/${projA.id}/tasks`, admin.jar, {
+      method: "POST", json: { title: "Shared version" },
+    })).data.task;
+    const path = `/api/v1/tasks/${race.id}`;
+    const [http, tool] = await Promise.all([
+      server.webJson<TaskResponse | ApiErrorResponse>(path, admin.jar, {
+        method: "PATCH", json: { dueOn: "2027-04-01", expectedVersion: race.version },
+      }),
+      mcp.callTool({ name: "update_task", arguments: {
+        taskId: race.id, dueOn: "2027-04-02", expectedVersion: race.version,
+      } }),
+    ]);
+    const httpWon = http.status === 200;
+    const winner = httpWon ? http.data as TaskResponse : parseToolSuccess<TaskResponse>(tool);
+    const conflict = httpWon ? parseToolError(tool).error : { ...(http.data as ApiErrorResponse).error, status: http.status };
+    expect(conflict).toMatchObject({ status: 409, code: "VERSION_CONFLICT", currentVersion: race.version + 1 });
+    const expected = { id: race.id, dueOn: httpWon ? "2027-04-01" : "2027-04-02", version: race.version + 1 };
+    expect(winner.task).toMatchObject(expected);
+    expect((await server.webJson<TaskResponse>(path, admin.jar, {})).data.task).toMatchObject(expected);
+    const audit = await db.kysely.selectFrom("outbox_events").select(["event_id", "actor_user_id"])
+      .where("target_id", "=", race.id).where("event_type", "=", "task.updated")
+      .where("outcome", "=", "succeeded").execute();
+    expect(audit).toHaveLength(1);
+    expect(audit[0]!.actor_user_id).toBe(httpWon ? admin.userId : member.userId);
+    const published = await db.kysely.selectFrom("realtime_events").select("event_id")
+      .where("target_id", "=", race.id).where("event_type", "=", "task.updated").execute();
+    expect(published).toEqual([{ event_id: audit[0]!.event_id }]);
   });
 
   it("guards workspace task aliases against stale writes and concurrent starts", async () => {
@@ -1102,6 +1133,13 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     expect(starts.map(r => r.status)).toEqual([200, 200]);
     expect(starts.map(r => r.data.changed).sort()).toEqual([false, true]);
     for (const result of starts) expect(result.data.task.version).toBe(moved.data.task.version + 1);
+
+    const startAnchor = () => server.webJson<StartTaskResponse>(
+      `/api/v1/tasks/${anchor.id}/start`, admin.jar, { method: "POST", json: {} });
+    const pair = await Promise.all([startAnchor(), startAnchor()]);
+    expect(pair.map(r => r.status)).toEqual([200, 200]);
+    expect(pair.map(r => r.data.changed).sort()).toEqual([false, true]);
+    for (const result of pair) expect(result.data.task.version).toBe(anchor.version + 1);
   });
 
   it("maintains Base62 COLLATE C sort_order, reorders without bumping version, and rebalances >48-char / equal keys under FOR UPDATE without deadlock", async () => {

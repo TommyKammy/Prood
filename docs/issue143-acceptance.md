@@ -292,6 +292,81 @@ HTTP 8入口を追加し、照合・条件付のHTTP 93入口とMCP 26入口、�
 
 契約試験は両DBとも84ファイル。SQLiteは578件成功・5件スキップ、PostgreSQL 18は582件成功。比較対象は各試験が指定した表と共通の副作用で、全拒否パターンや外部配信先の検証は含まない。
 
+## 第6-5-1段階 タスク同時更新と承認後の再照合
+
+第6-4段階の単独拒否と異なり、競合試験では先に確定した変更を保存状態とイベントから識別する。以下は優先した試験であり、119入口全体の同時操作の受入判定は保留する。
+
+| 場面 | 判定 |
+| --- | --- |
+| [HTTP PATCH と MCP update_task](../tests/contracts/stage2-v11-contracts.test.ts) | 同じタスク版から別々の期限を送る。成功は1件で、他方は409と現在版を受け取る。再取得した期限と版、成功監査の実行者、リアルタイムイベントのIDが成功側と一致する。 |
+| [承認と却下](../tests/contracts/stage3-20-collaboration-workbench-mcp.test.ts) | 同じ承認版から別々の利用者が決定する。保存された決定内容・決定者・タスクの承認状態と、1件の成功監査が成功側と一致する。 |
+| [承認後の期限変更](../tests/contracts/i1a-u01-due-change-http.test.ts) | 承認済みであることを確認後に期限を変更する。確定操作は stale_subject で拒否され、手動編集の期限と版を維持し、申請は notApplied となる。 |
+| [承認後の一括変更](../tests/contracts/i1b-change-set-u02.test.ts) | 2件目の担当者変更、1件目の期限変更、期限を元に戻した場合の3通りを検査する。旧承認での確定は全件拒否し、対象行も task.updated 記録も変化しない。 |
+
+同時リクエストは Promise.all で開始し、どちらが先に確定しても同じ条件を課す。トランザクション内部で特定の順序を強制する試験は含まない。承認後の確定拒否では、拒否結果の記録自体は許容する。
+
+## 第6-5-2段階 承認決定と取消の競合・確定の二重実行
+
+承認と取消を同じ版で並行実行し、承認行の版が1つだけ進み、確定した操作と実行者に対応する成功監査が1件だけ残ることを確認する。期限変更と5件の一括変更では、同一コマンドを同時に送信すると1件だけが初回成功、もう1件が保存結果の再送となる。SQLite・PostgreSQL 18で対象3ファイル各39件が通過した。
+
+## 第6-5-3段階 フォロー更新を直列化し個人状態の競合を検証
+
+フォロー3、リアクション8、受信箱6、お気に入り2の計19入口。同一操作を並行送信し、イベント増分または変更結果を確認する。PostgreSQLでフォローの同時更新が成功イベントを二重発行したため、書き込み時だけタスクをロックしてから現状態を読む。修正後は両DBで対象4ファイル各34件が通過した。
+
+## 第6-5-4段階 承認・アカウントの同時操作を検証し有効化と無効化の重複を防止
+
+承認者変更・代理解除・取下げ、初期管理者、招待の承諾・取消、パスワード再設定完了、無効化・有効化、配信失敗の10入口。初期管理者は既存競合試験を利用。両DBで無効化の成功監査が重複したため管理者制約のロック後に対象者をロックし、同じ状態なら更新・成功イベントを省く。セッション失効は再試行可能とする。配信失敗は独立した2回の報告として両方を加算する。両DBで各31件通過。
+
+## 第6-5-5段階 ごみ箱・CSV・タスク開始・開発設定の競合を検証
+
+ごみ箱4、CSV2、タスク開始3、開発設定有効化1の計10入口。復元済みは409、完全削除済みは取得時に対象がなければ404、取得後の削除競合なら409を許容する。CSV生成・取得および開発設定有効化は一方だけ成功する。同じ人のタスク開始は1回だけ版が進み、別の人との競合は既存のMCP試験を利用する。両DBで対象4ファイル各44件が通過した。
+
+## 第6-5-6段階 状態で判定する入口の検証先
+
+[更新台帳](mutation-evidence.md)の「状態」39入口について、同時操作を検査する契約試験を記す。台帳にある成功応答の出典と、競合を試すファイルは異なる場合がある。単体テストで入口の増減・重複とリンク先の存在を確認する。競合時の挙動は SQLite と PostgreSQL の契約試験で確認する。
+
+| 入口 | 契約試験 | 判定 |
+| --- | --- | --- |
+| `DELETE /api/v1/approval-delegations/:delegationId` | [h2-p1](../tests/contracts/h2-p1-approval-api.test.ts) | 初回と再送各1件 |
+| `DELETE /api/v1/projects/:projectId/messages/:messageId/reactions/:emoji` | [phase30b-project](../tests/contracts/phase30b-project-messages.test.ts) | 成功イベント1件 |
+| `DELETE /api/v1/projects/:projectId/messages/:messageId/replies/:replyId/reactions/:emoji` | [phase30b-project](../tests/contracts/phase30b-project-messages.test.ts) | 成功イベント1件 |
+| `DELETE /api/v1/tasks/:taskRef/comments/:commentId/reactions/:emoji` | [phase28b-rich](../tests/contracts/phase28b-rich-text-reactions.test.ts) | 成功イベント1件 |
+| `DELETE /api/v1/tasks/:taskRef/reactions/:emoji` | [stage3-20](../tests/contracts/stage3-20-collaboration-workbench-mcp.test.ts) | 成功イベント1件 |
+| `POST /api/v1/projects/:projectId/messages/:messageId/reactions` | [phase30b-project](../tests/contracts/phase30b-project-messages.test.ts) | 成功イベント1件 |
+| `POST /api/v1/projects/:projectId/messages/:messageId/replies/:replyId/reactions` | [phase30b-project](../tests/contracts/phase30b-project-messages.test.ts) | 成功イベント1件 |
+| `POST /api/v1/tasks/:taskRef/comments/:commentId/reactions` | [phase28b-rich](../tests/contracts/phase28b-rich-text-reactions.test.ts) | 成功イベント1件 |
+| `POST /api/v1/tasks/:taskRef/reactions` | [stage3-20](../tests/contracts/stage3-20-collaboration-workbench-mcp.test.ts) | 成功イベント1件 |
+| `DELETE /api/v1/tasks/:taskRef/followers/:userId` | [stage3-20](../tests/contracts/stage3-20-collaboration-workbench-mcp.test.ts) | 成功イベント1件 |
+| `POST /api/v1/tasks/:taskRef/followers` | [stage3-20](../tests/contracts/stage3-20-collaboration-workbench-mcp.test.ts) | 成功イベント1件 |
+| `PUT /api/v1/tasks/:taskRef/followers/me` | [stage3-20](../tests/contracts/stage3-20-collaboration-workbench-mcp.test.ts) | 成功イベント1件 |
+| `DELETE /api/v1/workspaces/:workspaceId/invitations/:invitationId` | [stage2-12b](../tests/contracts/stage2-12b-admin-members.test.ts) | 承諾または取消が1件成功 |
+| `DELETE /api/v1/workspaces/:workspaceId/me/favorites/:targetType/:targetId` | [stage5a-34](../tests/contracts/stage5a-34-project-lifecycle.test.ts) | 追加結果が同じ、削除で変更1件 |
+| `DELETE /api/v1/workspaces/:workspaceId/trash/:itemType/:itemId` | [stage3-20](../tests/contracts/stage3-20-collaboration-workbench-mcp.test.ts) | 復元または完全削除が1件成功 |
+| `MCP purge_trash_item` | [stage3-20](../tests/contracts/stage3-20-collaboration-workbench-mcp.test.ts) | 復元または完全削除が1件成功 |
+| `MCP restore_trash_item` | [stage3-20](../tests/contracts/stage3-20-collaboration-workbench-mcp.test.ts) | 復元または完全削除が1件成功 |
+| `POST /api/v1/workspaces/:workspaceId/trash/:itemType/:itemId/restore` | [stage3-20](../tests/contracts/stage3-20-collaboration-workbench-mcp.test.ts) | 復元または完全削除が1件成功 |
+| `MCP mark_inbox_read` | [stage3-20](../tests/contracts/stage3-20-collaboration-workbench-mcp.test.ts) | 更新イベント1件 |
+| `POST /api/v1/workspaces/:workspaceId/inbox/:inboxItemId/archive` | [stage3-20](../tests/contracts/stage3-20-collaboration-workbench-mcp.test.ts) | 更新イベント1件 |
+| `POST /api/v1/workspaces/:workspaceId/inbox/:inboxItemId/read` | [stage3-20](../tests/contracts/stage3-20-collaboration-workbench-mcp.test.ts) | 更新イベント1件 |
+| `POST /api/v1/workspaces/:workspaceId/inbox/:inboxItemId/unarchive` | [stage3-20](../tests/contracts/stage3-20-collaboration-workbench-mcp.test.ts) | 更新イベント1件 |
+| `POST /api/v1/workspaces/:workspaceId/inbox/:inboxItemId/unread` | [stage3-20](../tests/contracts/stage3-20-collaboration-workbench-mcp.test.ts) | 更新イベント1件 |
+| `POST /api/v1/workspaces/:workspaceId/inbox/read-all` | [stage3-20](../tests/contracts/stage3-20-collaboration-workbench-mcp.test.ts) | 更新イベント1件 |
+| `MCP start_task` | [atomic-start-task](../tests/contracts/atomic-start-task.test.ts) | 開始者は1人 |
+| `POST /api/v1/tasks/:taskRef/start` | [stage2-v11](../tests/contracts/stage2-v11-contracts.test.ts) | 版の増分1 |
+| `POST /api/v1/workspaces/:workspaceId/tasks/:taskRef/start` | [stage2-v11](../tests/contracts/stage2-v11-contracts.test.ts) | 版の増分1 |
+| `POST /api/v1/approval-requests/:requestId/reassign` | [h2-p1](../tests/contracts/h2-p1-approval-api.test.ts) | 初回と再送各1件 |
+| `POST /api/v1/auth/password-reset/complete` | [stage2-12b](../tests/contracts/stage2-12b-admin-members.test.ts) | 消費成功1件 |
+| `POST /api/v1/bootstrap/admin` | [stage2-12b](../tests/contracts/stage2-12b-admin-members.test.ts) | 初期管理者1人 |
+| `POST /api/v1/due-change-requests/:operationId/withdraw` | [c1-p1b](../tests/contracts/c1-p1b-approval-ui-api.test.ts) | 両応答が同じ取下げ結果 |
+| `POST /api/v1/invitations/accept` | [stage2-12b](../tests/contracts/stage2-12b-admin-members.test.ts) | 承諾または取消が1件成功 |
+| `POST /api/v1/projects/:projectId/csv-exports/:exportId/download` | [stage5a-36](../tests/contracts/stage5a-36-recurrence-csv.test.ts) | 成功と競合各1件 |
+| `POST /api/v1/projects/:projectId/csv-exports/:exportId/generate` | [stage5a-36](../tests/contracts/stage5a-36-recurrence-csv.test.ts) | 成功と競合各1件 |
+| `POST /api/v1/projects/:projectId/dev-settings/enable` | [stage2-v11](../tests/contracts/stage2-v11-contracts.test.ts) | 成功と競合各1件 |
+| `POST /api/v1/workspaces/:workspaceId/members/:userId/disable` | [stage2-12b](../tests/contracts/stage2-12b-admin-members.test.ts) | 成功監査1件 |
+| `POST /api/v1/workspaces/:workspaceId/members/:userId/enable` | [stage2-12b](../tests/contracts/stage2-12b-admin-members.test.ts) | 成功監査1件 |
+| `POST /api/v1/workspaces/:workspaceId/notifications/bounces` | [stage4-25-email](../tests/contracts/stage4-25-email-notifications.test.ts) | 2件を加算 |
+| `PUT /api/v1/workspaces/:workspaceId/me/favorites` | [stage5a-34](../tests/contracts/stage5a-34-project-lifecycle.test.ts) | 追加結果が同じ、削除で変更1件 |
+
 ## 完全受入までに残る確認
 
-同時操作は成功側の変更を区別して検証する。承認後に変更された項目の再照合と、210入口の外にあるワーカー・保守コマンドの扱いも別途確認する。[更新・承認の呼出契約](mutation-contracts.md)と[H4](phase33-h4-acceptance.md)を参照。
+版照合・条件付119入口のうち代表例以外の競合と、追記52入口の再送・独立操作を既存試験と照合する。210入口の外にあるワーカー・保守コマンドも別途確認する。[更新・承認の呼出契約](mutation-contracts.md)と[H4](phase33-h4-acceptance.md)を参照。

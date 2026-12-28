@@ -964,19 +964,22 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
     expect(crossGen.status).toBe(403);
 
     // Stage 2 Generate
-    const s2 = await api<GenerateCsvExportResponse>(
+    const generate = () => api<GenerateCsvExportResponse>(
       h,
       reader.jar,
       "POST",
       s1.data.generatePath,
       { downloadToken: s1.data.downloadToken },
     );
+    const generatePair = await Promise.all([generate(), generate()]);
+    expect(generatePair.map(r => r.status).sort()).toEqual([200, 409]);
+    const s2 = generatePair.find(r => r.status === 200)!;
     expect(s2.status).toBe(200);
     expect(s2.data.exportJob.status).toBe("ready");
     expect(s2.data.exportJob.rowCount).toBe(1);
 
     // Stage 3 Deliver with hardened headers & formula neutralization
-    const s3Res = await h.app.request(`http://prood.test${s1.data.downloadPath}`, {
+    const deliver = () => h.app.request(`http://prood.test${s1.data.downloadPath}`, {
       method: "POST",
       headers: {
         origin: "http://prood.test",
@@ -985,6 +988,9 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
       },
       body: JSON.stringify({ downloadToken: s1.data.downloadToken }),
     });
+    const deliverPair = await Promise.all([deliver(), deliver()]);
+    expect(deliverPair.map(r => r.status).sort()).toEqual([200, 409]);
+    const s3Res = deliverPair.find(r => r.status === 200)!;
     expect(s3Res.status).toBe(200);
     expect(s3Res.headers.get("content-type")).toContain("text/csv");
     expect(s3Res.headers.get("content-disposition")).toContain("attachment");
