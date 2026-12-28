@@ -1,6 +1,7 @@
 # Project Profile — Prood (Composable Architecture Standard v0.1)
 
 - **Project / Owner**: `Prood` (`TommyKammy/Prood`) / Product Owner
+- **Dependency decisions (C-11d)**: The Product Owner (PO) decides dependency updates and responses to vulnerability advisories. See [dependency checks](dependency-policy.md).
 - **Standard Reference**: `Composable Architecture Standard v0.1` (2026-12-05 JST)
 - **Baseline Commit / Date**: `main @ a4de8b2+` (Stage 5C Core + `Hardening-5Ca/5Cb`: `PR 42 / 42b` MCP SDK, `PR 43` Enterprise OIDC/JWKS, `PR 45` Retraced Capacity-Stop, `PR 47` Deferred UI, `PR 50` Stage 5C Exit Gate) / Schema `v44` / `2026-12-10`
 - **Product Scope / User Groups / Data Classifications**: General & Development project and task management, Nobita Knowledge, Draflow Automation, Task/Due-Change Approvals (incl. H2-P1 send-back/reassignment/delegation), Retraced Audit Viewer, and optional AI assist for human users (Web) and AI agents (MCP). Data spans workspace-scoped and private-project-scoped business records, encrypted AI provider API keys (`workspaceId`-bound AAD v2), attachment objects, and immutable audit outbox events.

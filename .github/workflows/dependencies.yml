@@ -1,0 +1,59 @@
+name: Dependencies
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: node --test scripts/dependency-policy.test.mjs
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Inventory deployed packages
+        run: |
+          node scripts/package-runtime.mjs "$RUNNER_TEMP/runtime"
+          node scripts/check-runtime.mjs "$RUNNER_TEMP/runtime"
+          node scripts/dependency-inventory.mjs "$RUNNER_TEMP/runtime" > inventory.json
+          node -e "console.log(require('./inventory.json').counts)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dependency-inventory
+          path: inventory.json
+          if-no-files-found: error
+
+  notices:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Read existing repository notices
+        env:
+          GH_TOKEN: ${{ secrets.DEPENDABOT_ALERTS_READ }}
+        run: |
+          if [[ -n "$GH_TOKEN" ]] && gh api --paginate --slurp \
+            "repos/$GITHUB_REPOSITORY/dependabot/alerts?state=open&per_page=100" \
+            > "$RUNNER_TEMP/notices.tmp" 2>/dev/null; then
+            mv "$RUNNER_TEMP/notices.tmp" "$RUNNER_TEMP/notices.json"
+          fi
+      - run: node scripts/dependency-policy.mjs "$RUNNER_TEMP/notices.json"
