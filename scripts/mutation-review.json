@@ -1,0 +1,890 @@
+[
+  {
+    "check": "状態",
+    "condition": "委任IDと本人の取消権限、未取消を確認",
+    "routes": [
+      "DELETE /api/v1/approval-delegations/:delegationId"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "添付IDと対象版。復元は削除状態も確認",
+    "routes": [
+      "DELETE /api/v1/attachments/:attachmentId",
+      "POST /api/v1/attachments/:attachmentId/restore"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "現在のノート版。履歴復元は復元元の版と区別",
+    "routes": [
+      "DELETE /api/v1/notes/:noteId",
+      "MCP delete_note",
+      "MCP update_note",
+      "PATCH /api/v1/notes/:noteId",
+      "MCP restore_note_revision",
+      "POST /api/v1/notes/:noteId/revisions/:revisionId/restore"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "編集・削除するテンプレートの版",
+    "routes": [
+      "DELETE /api/v1/project-templates/:templateId",
+      "DELETE /api/v1/task-templates/:templateId",
+      "PATCH /api/v1/project-templates/:templateId",
+      "PATCH /api/v1/task-templates/:templateId"
+    ]
+  },
+  {
+    "check": "任意",
+    "condition": "未使用時は表示版なしで削除可能。利用中の影響確認とは別",
+    "routes": [
+      "DELETE /api/v1/projects/:projectId/custom-fields/:fieldId"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "サイクル版と操作可能な状態",
+    "routes": [
+      "DELETE /api/v1/projects/:projectId/cycles/:cycleId",
+      "MCP complete_project_cycle",
+      "PATCH /api/v1/projects/:projectId/cycles/:cycleId",
+      "POST /api/v1/projects/:projectId/cycles/:cycleId/complete"
+    ]
+  },
+  {
+    "check": "未指定",
+    "condition": "本人の保存済み配置を削除。別タブの保存を検出できない",
+    "routes": [
+      "DELETE /api/v1/projects/:projectId/dashboard/layout"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "Webhookの現行版",
+    "routes": [
+      "DELETE /api/v1/projects/:projectId/github-webhook"
+    ]
+  },
+  {
+    "check": "未指定",
+    "condition": "削除対象メンバーの権限変更や再加入を識別する前提がない",
+    "routes": [
+      "DELETE /api/v1/projects/:projectId/members/:userId",
+      "DELETE /api/v1/workspaces/:workspaceId/members/:userId"
+    ]
+  },
+  {
+    "check": "状態",
+    "condition": "本人・対象・絵文字の組の有無を確認",
+    "routes": [
+      "DELETE /api/v1/projects/:projectId/messages/:messageId/reactions/:emoji",
+      "DELETE /api/v1/projects/:projectId/messages/:messageId/replies/:replyId/reactions/:emoji",
+      "DELETE /api/v1/tasks/:taskRef/comments/:commentId/reactions/:emoji",
+      "DELETE /api/v1/tasks/:taskRef/reactions/:emoji",
+      "POST /api/v1/projects/:projectId/messages/:messageId/reactions",
+      "POST /api/v1/projects/:projectId/messages/:messageId/replies/:replyId/reactions",
+      "POST /api/v1/tasks/:taskRef/comments/:commentId/reactions",
+      "POST /api/v1/tasks/:taskRef/reactions"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "メッセージまたは返信の版。固定変更も含む",
+    "routes": [
+      "DELETE /api/v1/projects/:projectId/messages/:messageId/replies/:replyId",
+      "DELETE /api/v1/projects/:projectId/messages/:messageId",
+      "PATCH /api/v1/projects/:projectId/messages/:messageId/replies/:replyId",
+      "PATCH /api/v1/projects/:projectId/messages/:messageId",
+      "POST /api/v1/projects/:projectId/messages/:messageId/pin"
+    ]
+  },
+  {
+    "check": "未指定",
+    "condition": "ジョブIDだけで削除し、他者の設定変更を検出できない",
+    "routes": [
+      "DELETE /api/v1/projects/:projectId/schedules/:jobId"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "削除するセクション版。移動先は別途存在を確認",
+    "routes": [
+      "DELETE /api/v1/projects/:projectId/sections/:sectionId",
+      "MCP delete_project_section"
+    ]
+  },
+  {
+    "check": "任意",
+    "condition": "expectedFieldId と expectedFieldVersion が省略可能",
+    "routes": [
+      "DELETE /api/v1/projects/:projectId/statuses/:statusId",
+      "PATCH /api/v1/projects/:projectId/statuses/:statusId"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "表示タブの版",
+    "routes": [
+      "DELETE /api/v1/projects/:projectId/views/:tabId",
+      "MCP delete_project_view",
+      "MCP update_project_view",
+      "PATCH /api/v1/projects/:projectId/views/:tabId"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "プロジェクト版。アーカイブ状態も確認",
+    "routes": [
+      "DELETE /api/v1/projects/:projectId",
+      "MCP update_project",
+      "PATCH /api/v1/projects/:projectId",
+      "POST /api/v1/projects/:projectId/archive",
+      "POST /api/v1/projects/:projectId/restore"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "繰り返し設定IDと設定版",
+    "routes": [
+      "DELETE /api/v1/tasks/:taskId/recurrence",
+      "MCP delete_task_recurrence"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "コメントIDとコメント版",
+    "routes": [
+      "DELETE /api/v1/tasks/:taskRef/comments/:commentId",
+      "MCP delete_task_comment",
+      "MCP update_task_comment",
+      "PATCH /api/v1/tasks/:taskRef/comments/:commentId"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "依存関係IDと操作元タスク版",
+    "routes": [
+      "DELETE /api/v1/tasks/:taskRef/dependencies/:dependencyId",
+      "MCP delete_task_dependency"
+    ]
+  },
+  {
+    "check": "状態",
+    "condition": "対象ユーザーとタスクのフォロー関係の有無",
+    "routes": [
+      "DELETE /api/v1/tasks/:taskRef/followers/:userId",
+      "POST /api/v1/tasks/:taskRef/followers",
+      "PUT /api/v1/tasks/:taskRef/followers/me"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "タスク版。移動は移動先とカスタム項目の影響も確認",
+    "routes": [
+      "DELETE /api/v1/tasks/:taskRef",
+      "MCP complete_task",
+      "MCP move_task",
+      "MCP update_task",
+      "PATCH /api/v1/tasks/:taskRef",
+      "PATCH /api/v1/workspaces/:workspaceId/tasks/:taskRef",
+      "POST /api/v1/tasks/:taskRef/move",
+      "POST /api/v1/workspaces/:workspaceId/tasks/:taskRef/move"
+    ]
+  },
+  {
+    "check": "任意",
+    "condition": "ライブラリ定義の表示版を省略すると現行版を採用",
+    "routes": [
+      "DELETE /api/v1/workspaces/:workspaceId/custom-fields/:libraryFieldId"
+    ]
+  },
+  {
+    "check": "状態",
+    "condition": "招待IDと受諾・失効・取消の状態",
+    "routes": [
+      "DELETE /api/v1/workspaces/:workspaceId/invitations/:invitationId"
+    ]
+  },
+  {
+    "check": "状態",
+    "condition": "本人のお気に入り対象が存在すること",
+    "routes": [
+      "DELETE /api/v1/workspaces/:workspaceId/me/favorites/:targetType/:targetId"
+    ]
+  },
+  {
+    "check": "任意",
+    "condition": "expectedVersion がない場合、削除条件から版を除外",
+    "routes": [
+      "DELETE /api/v1/workspaces/:workspaceId/portfolios/:portfolioId"
+    ]
+  },
+  {
+    "check": "状態",
+    "condition": "ごみ箱内の対象・削除状態・操作権限。再削除時の世代識別は別途検証",
+    "routes": [
+      "DELETE /api/v1/workspaces/:workspaceId/trash/:itemType/:itemId",
+      "MCP purge_trash_item",
+      "MCP restore_trash_item",
+      "POST /api/v1/workspaces/:workspaceId/trash/:itemType/:itemId/restore"
+    ]
+  },
+  {
+    "check": "追記",
+    "condition": "テンプレートから新しいプロジェクトまたはタスクを生成",
+    "routes": [
+      "MCP apply_project_template",
+      "MCP apply_task_template",
+      "POST /api/v1/projects/:projectId/task-templates/:templateId/apply",
+      "POST /api/v1/workspaces/:workspaceId/project-templates/:templateId/apply"
+    ]
+  },
+  {
+    "check": "追記",
+    "condition": "フィールド定義の新規追加",
+    "routes": [
+      "MCP create_custom_field",
+      "POST /api/v1/projects/:projectId/custom-fields",
+      "POST /api/v1/workspaces/:workspaceId/custom-fields"
+    ]
+  },
+  {
+    "check": "追記",
+    "condition": "ノートの新規作成",
+    "routes": [
+      "MCP create_note",
+      "POST /api/v1/workspaces/:workspaceId/notes"
+    ]
+  },
+  {
+    "check": "追記",
+    "condition": "ポートフォリオの新規作成",
+    "routes": [
+      "MCP create_portfolio",
+      "POST /api/v1/workspaces/:workspaceId/portfolios"
+    ]
+  },
+  {
+    "check": "追記",
+    "condition": "サイクルの新規作成",
+    "routes": [
+      "MCP create_project_cycle",
+      "POST /api/v1/projects/:projectId/cycles"
+    ]
+  },
+  {
+    "check": "追記",
+    "condition": "セクションの新規追加",
+    "routes": [
+      "MCP create_project_section",
+      "POST /api/v1/projects/:projectId/sections"
+    ]
+  },
+  {
+    "check": "追記",
+    "condition": "タブの新規作成。既定タブ切替の副作用は別途検証",
+    "routes": [
+      "MCP create_project_view",
+      "POST /api/v1/projects/:projectId/views"
+    ]
+  },
+  {
+    "check": "追記",
+    "condition": "既存コメントを上書きしない投稿",
+    "routes": [
+      "MCP create_task_comment",
+      "POST /api/v1/tasks/:taskRef/comments",
+      "POST /api/v1/tasks/:taskRef/timeline/comments"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "依存元タスク版と両端のタスク",
+    "routes": [
+      "MCP create_task_dependency",
+      "POST /api/v1/tasks/:taskRef/dependencies"
+    ]
+  },
+  {
+    "check": "追記",
+    "condition": "タスクの新規作成",
+    "routes": [
+      "MCP create_task",
+      "POST /api/v1/projects/:projectId/tasks"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "保留中の通常承認の版。タスク版とは別",
+    "routes": [
+      "MCP decide_task_approval",
+      "POST /api/v1/tasks/:taskRef/approvals/:approvalId/decide"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "トリアージ対象のタスク版",
+    "routes": [
+      "MCP decide_triage_task",
+      "POST /api/v1/projects/:projectId/triage/:taskId/decide"
+    ]
+  },
+  {
+    "check": "状態",
+    "condition": "本人の受信項目と既読・アーカイブ状態",
+    "routes": [
+      "MCP mark_inbox_read",
+      "POST /api/v1/workspaces/:workspaceId/inbox/:inboxItemId/archive",
+      "POST /api/v1/workspaces/:workspaceId/inbox/:inboxItemId/read",
+      "POST /api/v1/workspaces/:workspaceId/inbox/:inboxItemId/unarchive",
+      "POST /api/v1/workspaces/:workspaceId/inbox/:inboxItemId/unread",
+      "POST /api/v1/workspaces/:workspaceId/inbox/read-all"
+    ]
+  },
+  {
+    "check": "部分",
+    "condition": "移動元セクション版のみ。指定した前後行の変更を照合しない",
+    "routes": [
+      "MCP reorder_project_section",
+      "POST /api/v1/projects/:projectId/sections/:sectionId/reorder"
+    ]
+  },
+  {
+    "check": "未指定",
+    "condition": "現在のタブID集合は確認するが同じ集合内の並べ替えを検知できない",
+    "routes": [
+      "MCP reorder_project_views",
+      "POST /api/v1/projects/:projectId/views/reorder"
+    ]
+  },
+  {
+    "check": "追記",
+    "condition": "承認依頼を新規作成。決定・取消は別入口",
+    "routes": [
+      "MCP request_task_approval",
+      "POST /api/v1/tasks/:taskRef/approvals"
+    ]
+  },
+  {
+    "check": "追記",
+    "condition": "変更セット申請を新規作成。対象を即時更新しない。確定時の照合は回答・実行側",
+    "routes": [
+      "MCP request_task_change_set"
+    ]
+  },
+  {
+    "check": "追記",
+    "condition": "フォームのトークンと設定版を確認して依頼を新規登録",
+    "routes": [
+      "POST /api/v1/workspaces/:workspaceId/requests"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "ポートフォリオ版と置換するプロジェクト集合",
+    "routes": [
+      "MCP set_portfolio_projects",
+      "PUT /api/v1/workspaces/:workspaceId/portfolios/:portfolioId/projects"
+    ]
+  },
+  {
+    "check": "任意",
+    "condition": "expectedTaskVersion が省略可能。MCPとHTTPで同一の更新処理",
+    "routes": [
+      "MCP set_task_custom_fields",
+      "PUT /api/v1/tasks/:taskId/custom-fields"
+    ]
+  },
+  {
+    "check": "状態",
+    "condition": "開始可能な状態と引受条件を更新時に再確認",
+    "routes": [
+      "MCP start_task",
+      "POST /api/v1/tasks/:taskRef/start",
+      "POST /api/v1/workspaces/:workspaceId/tasks/:taskRef/start"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "対象フィールド定義の版",
+    "routes": [
+      "MCP update_custom_field",
+      "PATCH /api/v1/projects/:projectId/custom-fields/:fieldId",
+      "PATCH /api/v1/workspaces/:workspaceId/custom-fields/:libraryFieldId"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "セクション版。MCPの入力は正の整数のみで初期版0は不可",
+    "routes": [
+      "MCP update_project_section"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "セクション版。未分類グループは初期版0も許容",
+    "routes": [
+      "PATCH /api/v1/projects/:projectId/sections/:sectionId"
+    ]
+  },
+  {
+    "check": "条件付",
+    "condition": "既存は設定IDと版を必須とし、新規は両方を省略",
+    "routes": [
+      "MCP upsert_task_recurrence",
+      "PUT /api/v1/tasks/:taskId/recurrence"
+    ]
+  },
+  {
+    "check": "条件付",
+    "condition": "既存は容量レコードの版。新規は未作成を条件にする",
+    "routes": [
+      "MCP upsert_user_capacity",
+      "PUT /api/v1/workspaces/:workspaceId/capacities/:userId"
+    ]
+  },
+  {
+    "check": "未指定",
+    "condition": "登録方式と許可ドメインの変更前の版がない",
+    "routes": [
+      "PATCH /api/v1/admin/settings/signup-policy"
+    ]
+  },
+  {
+    "check": "未指定",
+    "condition": "本人の保存済み設定やプロフィールを編集。既存値の版を受け取らない",
+    "routes": [
+      "PATCH /api/v1/me/preferences",
+      "PATCH /api/v1/me/profile",
+      "PATCH /api/v1/workspaces/:workspaceId/notifications/preferences",
+      "PUT /api/v1/me/out-of-office"
+    ]
+  },
+  {
+    "check": "未指定",
+    "condition": "開発設定の表示時点と更新時点の比較がない",
+    "routes": [
+      "PATCH /api/v1/projects/:projectId/dev-settings"
+    ]
+  },
+  {
+    "check": "任意",
+    "condition": "expectedRevision を送った場合だけ報告リビジョンと比較",
+    "routes": [
+      "PATCH /api/v1/projects/:projectId/lead"
+    ]
+  },
+  {
+    "check": "未指定",
+    "condition": "変更先ロールのみ受領。変更前の所属版や旧ロールがない",
+    "routes": [
+      "PATCH /api/v1/projects/:projectId/members/:userId",
+      "PATCH /api/v1/workspaces/:workspaceId/members/:userId"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "ジョブ版。削除とは契約が異なる",
+    "routes": [
+      "PATCH /api/v1/projects/:projectId/schedules/:jobId"
+    ]
+  },
+  {
+    "check": "任意",
+    "condition": "既存設定でも expectedUpdatedAt を省略できる",
+    "routes": [
+      "PATCH /api/v1/workspaces/:workspaceId/ai/settings"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "ポートフォリオ版",
+    "routes": [
+      "PATCH /api/v1/workspaces/:workspaceId/portfolios/:portfolioId"
+    ]
+  },
+  {
+    "check": "未指定",
+    "condition": "ワークスペース設定の表示版がない。関連ジョブの内部版とは別",
+    "routes": [
+      "PATCH /api/v1/workspaces/:workspaceId/settings"
+    ]
+  },
+  {
+    "check": "追記",
+    "condition": "新しい代理承認の委任を登録",
+    "routes": [
+      "POST /api/v1/approval-delegations"
+    ]
+  },
+  {
+    "check": "部分",
+    "condition": "回答は申請IDと保留状態、適用は不変スナップショット。旧承認で確定しないことを操作別に検証",
+    "routes": [
+      "POST /api/v1/approval-requests/:requestId/answer"
+    ]
+  },
+  {
+    "check": "状態",
+    "condition": "再割当元が現担当者で、申請が処理可能なこと",
+    "routes": [
+      "POST /api/v1/approval-requests/:requestId/reassign"
+    ]
+  },
+  {
+    "check": "追記",
+    "condition": "新しい添付の登録",
+    "routes": [
+      "POST /api/v1/attachments"
+    ]
+  },
+  {
+    "check": "状態",
+    "condition": "未使用かつ有効な再設定トークンの消費",
+    "routes": [
+      "POST /api/v1/auth/password-reset/complete"
+    ]
+  },
+  {
+    "check": "状態",
+    "condition": "初期管理者未作成かつ有効な初期化要求",
+    "routes": [
+      "POST /api/v1/bootstrap/admin"
+    ]
+  },
+  {
+    "check": "状態",
+    "condition": "申請者自身かつ取り下げ可能な申請",
+    "routes": [
+      "POST /api/v1/due-change-requests/:operationId/withdraw"
+    ]
+  },
+  {
+    "check": "状態",
+    "condition": "招待が有効かつ未受諾",
+    "routes": [
+      "POST /api/v1/invitations/accept"
+    ]
+  },
+  {
+    "check": "部分",
+    "condition": "更新操作はルール revision と比較。未指定時も409となる経路を確認。check_grants は別扱い",
+    "routes": [
+      "POST /api/v1/projects/:projectId/automation/:rule"
+    ]
+  },
+  {
+    "check": "追記",
+    "condition": "元の内容を変更せずコピー先を新規作成",
+    "routes": [
+      "POST /api/v1/projects/:projectId/clone",
+      "POST /api/v1/tasks/:taskRef/copy"
+    ]
+  },
+  {
+    "check": "状態",
+    "condition": "出力ジョブの段階・期限と実行時の権限を再確認",
+    "routes": [
+      "POST /api/v1/projects/:projectId/csv-exports/:exportId/download",
+      "POST /api/v1/projects/:projectId/csv-exports/:exportId/generate"
+    ]
+  },
+  {
+    "check": "追記",
+    "condition": "新しいCSV出力要求",
+    "routes": [
+      "POST /api/v1/projects/:projectId/csv-exports"
+    ]
+  },
+  {
+    "check": "任意",
+    "condition": "削除済みフィールドの現行版で補完できる",
+    "routes": [
+      "POST /api/v1/projects/:projectId/custom-fields/:fieldId/restore"
+    ]
+  },
+  {
+    "check": "状態",
+    "condition": "開発機能の有効化条件とキーの重複を確認",
+    "routes": [
+      "POST /api/v1/projects/:projectId/dev-settings/enable"
+    ]
+  },
+  {
+    "check": "未指定",
+    "condition": "新規所属は追加。既存所属にも同じ操作でロールを上書き可能",
+    "routes": [
+      "POST /api/v1/projects/:projectId/members"
+    ]
+  },
+  {
+    "check": "部分",
+    "condition": "既存の変換先IDは照合するが、メッセージ・返信の編集版は渡さない",
+    "routes": [
+      "POST /api/v1/projects/:projectId/messages/:messageId/convert-to-task"
+    ]
+  },
+  {
+    "check": "追記",
+    "condition": "新しいメッセージまたは返信",
+    "routes": [
+      "POST /api/v1/projects/:projectId/messages/:messageId/replies",
+      "POST /api/v1/projects/:projectId/messages"
+    ]
+  },
+  {
+    "check": "追記",
+    "condition": "新しい定期ジョブ",
+    "routes": [
+      "POST /api/v1/projects/:projectId/schedules"
+    ]
+  },
+  {
+    "check": "出力",
+    "condition": "検索・類似度判定・草案生成・要約。提案の適用は別操作",
+    "routes": [
+      "POST /api/v1/projects/:projectId/similar-tasks",
+      "POST /api/v1/workspaces/:workspaceId/ai/automation-rule-draft",
+      "POST /api/v1/workspaces/:workspaceId/ai/note-draft",
+      "POST /api/v1/workspaces/:workspaceId/ai/search-assist",
+      "POST /api/v1/workspaces/:workspaceId/ai/task-summary"
+    ]
+  },
+  {
+    "check": "追記",
+    "condition": "新規選択肢の追加。既存選択肢の編集とは区別",
+    "routes": [
+      "POST /api/v1/projects/:projectId/statuses"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "明示対象の全版。日程変更は scheduleShift.expectedVersions、その他は expectedVersions",
+    "routes": [
+      "POST /api/v1/projects/:projectId/tasks/bulk"
+    ]
+  },
+  {
+    "check": "追記",
+    "condition": "CSVからタスクを新規作成",
+    "routes": [
+      "POST /api/v1/projects/:projectId/tasks/import-csv"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "保留中の通常承認IDと承認版",
+    "routes": [
+      "POST /api/v1/tasks/:taskRef/approvals/:approvalId/cancel"
+    ]
+  },
+  {
+    "check": "追記",
+    "condition": "期限変更申請を作成。承認後の適用は別操作",
+    "routes": [
+      "POST /api/v1/tasks/:taskRef/due-change-requests"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "タスク版。既存配置には作成時刻と移動前の所属も確認",
+    "routes": [
+      "POST /api/v1/tasks/:taskRef/placements"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "移動元の版・更新日時と指定した前後行の版・更新日時・並び順",
+    "routes": [
+      "POST /api/v1/tasks/:taskRef/reorder",
+      "POST /api/v1/workspaces/:workspaceId/tasks/:taskRef/reorder"
+    ]
+  },
+  {
+    "check": "追記",
+    "condition": "新しい招待の発行",
+    "routes": [
+      "POST /api/v1/workspaces/:workspaceId/invitations"
+    ]
+  },
+  {
+    "check": "再評価",
+    "condition": "本人の閲覧事実を最新の履歴に反映",
+    "routes": [
+      "POST /api/v1/workspaces/:workspaceId/me/recents"
+    ]
+  },
+  {
+    "check": "未指定",
+    "condition": "移動先と配置方向のみで旧順序を検出できない",
+    "routes": [
+      "POST /api/v1/workspaces/:workspaceId/me/sidebar-project-order"
+    ]
+  },
+  {
+    "check": "状態",
+    "condition": "対象者の有効・無効状態と管理者制約を確認",
+    "routes": [
+      "POST /api/v1/workspaces/:workspaceId/members/:userId/disable",
+      "POST /api/v1/workspaces/:workspaceId/members/:userId/enable"
+    ]
+  },
+  {
+    "check": "追記",
+    "condition": "新しいパスワード再設定トークンの発行",
+    "routes": [
+      "POST /api/v1/workspaces/:workspaceId/members/:userId/password-reset-token"
+    ]
+  },
+  {
+    "check": "追記",
+    "condition": "未所属の利用者を追加。既存所属には拒否",
+    "routes": [
+      "POST /api/v1/workspaces/:workspaceId/members"
+    ]
+  },
+  {
+    "check": "状態",
+    "condition": "配信失敗の登録または解除。対象者の現状と操作条件を確認",
+    "routes": [
+      "POST /api/v1/workspaces/:workspaceId/notifications/bounces"
+    ]
+  },
+  {
+    "check": "追記",
+    "condition": "新しいテンプレートの保存",
+    "routes": [
+      "POST /api/v1/workspaces/:workspaceId/project-templates",
+      "POST /api/v1/workspaces/:workspaceId/task-templates"
+    ]
+  },
+  {
+    "check": "追記",
+    "condition": "新規プロジェクトまたはワークスペース作成",
+    "routes": [
+      "POST /api/v1/workspaces/:workspaceId/projects",
+      "POST /api/v1/workspaces"
+    ]
+  },
+  {
+    "check": "追記",
+    "condition": "ルールの新しい版を発行。同じルールID・版の重複を拒否",
+    "routes": [
+      "POST /api/v1/workspaces/:workspaceId/rules/publish"
+    ]
+  },
+  {
+    "check": "再評価",
+    "condition": "Webhook受信時に現在の連携設定と対象を参照して反映",
+    "routes": [
+      "POST /api/webhooks/github/:webhookId"
+    ]
+  },
+  {
+    "check": "未指定",
+    "condition": "有効なフィールド集合は照合。同一集合での順序競合を検出できない",
+    "routes": [
+      "PUT /api/v1/projects/:projectId/custom-fields/reorder"
+    ]
+  },
+  {
+    "check": "未指定",
+    "condition": "個人配置の新規保存と既存更新を区別せず上書き",
+    "routes": [
+      "PUT /api/v1/projects/:projectId/dashboard/layout"
+    ]
+  },
+  {
+    "check": "条件付",
+    "condition": "既存のWebhook設定には版が必須",
+    "routes": [
+      "PUT /api/v1/projects/:projectId/github-webhook"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "概要の expectedRevision",
+    "routes": [
+      "PUT /api/v1/projects/:projectId/overview"
+    ]
+  },
+  {
+    "check": "部分",
+    "condition": "フォーム・報告 revision と関連フィールド版を照合。版欠落でも競合扱いとなる経路あり",
+    "routes": [
+      "PUT /api/v1/projects/:projectId/planning"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "個人・共有のスコープとタブ集合を含む expectedRevision",
+    "routes": [
+      "PUT /api/v1/projects/:projectId/views/settings"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "ブックマーク expectedRevision とアクセス条件 accessVersion",
+    "routes": [
+      "PUT /api/v1/tasks/:taskRef/timeline/bookmark"
+    ]
+  },
+  {
+    "check": "状態",
+    "condition": "本人と対象の組のお気に入り登録",
+    "routes": [
+      "PUT /api/v1/workspaces/:workspaceId/me/favorites"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "リスト種別と対象利用者単位の revision",
+    "routes": [
+      "PUT /api/v1/workspaces/:workspaceId/me/personal-lists"
+    ]
+  },
+  {
+    "check": "部分",
+    "condition": "expectedPriority で旧値を照合。同値に戻る更新も検出するか決定",
+    "routes": [
+      "PUT /api/v1/workspaces/:workspaceId/my-tasks/:taskId/priority"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "各変更のポートフォリオ版。失敗時は同じトランザクションを取り消す",
+    "routes": [
+      "PUT /api/v1/workspaces/:workspaceId/portfolio-memberships"
+    ]
+  },
+  {
+    "check": "部分",
+    "condition": "週次報告の revision と対象週。版欠落も競合になる経路を確認",
+    "routes": [
+      "PUT /api/v1/workspaces/:workspaceId/portfolios/:portfolioId/briefings"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "取消対象四半期と審査フローの version",
+    "routes": [
+      "PUT /api/v1/workspaces/:workspaceId/portfolios/:portfolioId/investment-recovery"
+    ]
+  },
+  {
+    "check": "部分",
+    "condition": "フロー version と申請時の計画 revision を照合。欠落時と競合時の応答を区別する必要あり",
+    "routes": [
+      "PUT /api/v1/workspaces/:workspaceId/portfolios/:portfolioId/investments/:quarter/workflow"
+    ]
+  },
+  {
+    "check": "条件付",
+    "condition": "四半期計画の revision を既存の最新版または初期値0と照合",
+    "routes": [
+      "PUT /api/v1/workspaces/:workspaceId/portfolios/:portfolioId/investments/:quarter"
+    ]
+  }
+]

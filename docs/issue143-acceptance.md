@@ -1,6 +1,6 @@
 # #143 更新前の版と状態の照合（C-06d）
 
-[Issue #143](https://github.com/TommyKammy/Prood/issues/143) は部分受入。基準は [main b898df4](https://github.com/TommyKammy/Prood/commit/b898df4d46956099457515807b03cbab5df3943f) と本変更。[更新入口一覧](mutation-inventory.md) の HTTP 168件・MCP 42件は登録箇所の分類であり、全件の動作確認を意味しない。
+[Issue #143](https://github.com/TommyKammy/Prood/issues/143) は部分受入。第4段階の基準は [main 28ffdffe](https://github.com/TommyKammy/Prood/commit/28ffdffe545205dda321b3e06abda6e89c375fb5)。[更新入口一覧](mutation-inventory.md) の HTTP 168件・MCP 42件は登録箇所の分類であり、全件の動作確認を意味しない。
 
 ## 第1段階の対象と移行
 
@@ -76,6 +76,10 @@ HTTPクライアントはDELETE本文を送信し、MCPクライアントはツ�
 - [複合操作](../tests/contracts/stage45-hardening-a.test.ts)で親のセクション移動と子・隣接行の一括完了が同時の場合は片方だけ成功する。
 - [一覧の画面試験](../tests/e2e/stage45-30-31-shell-list-board.spec.ts)で連続ドラッグと別タブからの競合、再読込後の順序を検査する。
 
+## 第4段階　更新入口の分類
+
+[210入口の判定と修正順](issue143-entry-review.md)を記録した。版指定が任意の10件と、表示時の版を受け取らない19件を優先し、部分的な照合やエラー応答の9件は操作別に確認する。HTTPとMCPは別々に数えている。
+
 ## 完全受入までに残る確認
 
-[更新入口一覧](mutation-inventory.md)の残る入口と自動処理を、既存更新・追記・状態遷移・トランザクション内で再評価する処理に分け、作成兼更新の条件、承認後に再確認する項目、成功イベント、両DBでの試験を入口単位で対応付ける。既に確認した例は[更新・承認の呼出契約](mutation-contracts.md)と[H4](phase33-h4-acceptance.md)を参照。
+第5段階で版照合の不足を修正し、第6段階で両DBの試験を各入口に対応付ける。対象データ、成功監査とイベント、同時操作、承認後に変更された項目の再照合を含める。210入口の外にあるワーカー・保守コマンドの扱いも別途確認する。[更新・承認の呼出契約](mutation-contracts.md)と[H4](phase33-h4-acceptance.md)を参照。
