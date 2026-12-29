@@ -25,9 +25,13 @@ const fields = new Set(["recordType", "recordId", "purpose", "recordLabel", "url
 const code = /^[a-z][a-z0-9_]{0,63}$/;
 const identifier = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
 
-interface SourceUrlPolicy {
+export interface SourceUrlPolicy {
   readonly nodeEnv: string | undefined;
   readonly allowHttpLocalhost: boolean;
+}
+
+export function allowsLocalSourceHttp(policy?: SourceUrlPolicy): boolean {
+  return policy?.nodeEnv === "development" && policy.allowHttpLocalhost === true;
 }
 
 // Configuration comes from the server, never from the source payload.
@@ -39,7 +43,7 @@ export function normalizeTaskSourceUrl(value: unknown, registeredOrigin: string,
     const url = new URL(value);
     if (url.username || url.password || url.origin !== registeredOrigin) return null;
     if (url.protocol !== "https:" && !(url.protocol === "http:" && url.hostname === "localhost"
-      && local?.nodeEnv === "development" && local.allowHttpLocalhost)) return null;
+      && allowsLocalSourceHttp(local))) return null;
     return url.href.length <= 2048 ? url.href : null;
   } catch {
     return null;

@@ -31,6 +31,7 @@ export type BusinessAppHandler = (repos: TransactionRepositories,
 export async function runBusinessAppWrite(
   repos: TransactionRepositories, ids: IdGenerator, now: Date, token: string,
   request: BusinessAppRequest, execute: BusinessAppHandler,
+  policy?: import("@prood/domain").SourceUrlPolicy,
 ) {
   const { operation, projectId, workspaceId, input, reportedRequesterId } = request;
   const decision = await checkBusinessAppAccess(repos, token, now, { operation, projectId, workspaceId }, ids);
@@ -79,7 +80,7 @@ export async function runBusinessAppWrite(
   if (operation === "task.create") {
     // The app lock acquired by checkBusinessAppAccess spans lookup, creation and receipt.
     const [registration] = await repos.businessApps.list(workspaceId, appId);
-    source = registration ? parseTaskSource(input.source, registration) : null;
+    source = registration ? parseTaskSource(input.source, registration, policy) : null;
     if (!source) {
       await audit(400);
       return { status: 400 as const };

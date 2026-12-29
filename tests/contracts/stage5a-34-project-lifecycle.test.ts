@@ -478,6 +478,38 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     return { ...fixture, app, submit, create, links, now: h.clock.now().toISOString() };
   }
 
+  it("permits HTTP localhost source links only in explicitly enabled development", async () => {
+    const { h, actor, workspaceId, projectId, ids, work, register, handler } = await businessAppFixture();
+    const app = await register("Local");
+    const configured = (nodeEnv: string, allowHttpLocalhost: boolean) => createWorkUseCases({
+      uow: h.db.uow, idGenerator: ids, clock: h.clock, sourceUrlPolicy: { nodeEnv, allowHttpLocalhost },
+    });
+    const dev = configured("development", true);
+    const prod = configured("production", true);
+    const list = (service: typeof work) => service.manageBusinessApps(actor, workspaceId, { kind: "list" });
+    expect(await list(dev)).toMatchObject({ ok: true, data: { allowHttpLocalhost: true } });
+    expect(await list(prod)).not.toHaveProperty("data.allowHttpLocalhost");
+    const origin = "http://localhost:3100";
+    const change = (service: typeof work, next: string, expectedVersion: number) =>
+      service.manageBusinessApps(actor, workspaceId, { kind: "update", id: app.id, input: { origin: next, expectedVersion } });
+    for (const service of [work, prod, configured("development", false)]) {
+      expect(await change(service, origin, 2)).toMatchObject({ ok: false, status: 400 });
+    }
+    expect(await change(dev, origin, 2)).toMatchObject({ ok: true });
+    const url = origin + "/course/local";
+    const write = (service: typeof work, key: string) => service.executeBusinessAppWrite(app.token, {
+      workspaceId, projectId, operation: "task.create", idempotencyKey: key, input: { source: { ...source, url } },
+    }, handler);
+    const saved = await write(dev, "local");
+    if (saved.status !== 200) throw new Error("Local task missing");
+    const read = (service: typeof work) => service.getTask(actor, saved.data.id, { includeSourceLinks: true });
+    expect(await read(dev)).toMatchObject({ ok: true, data: { sourceLinks: [{ url }] } });
+    expect(await read(prod)).toMatchObject({ ok: true, data: { sourceLinks: [] } });
+    expect(await write(prod, "production")).toEqual({ status: 400 });
+    expect(await change(dev, "https://crm.example", 3)).toMatchObject({ ok: true });
+    expect(await read(prod)).toMatchObject({ ok: true, data: { sourceLinks: [{ url: "https://crm.example/course/local" }] } });
+  });
+
   it("limits business app source details to task readers and keeps private references out of other surfaces", async () => {
     const { h, admin, create, projectId, workspaceId } = await sourceLifecycleFixture("private");
     const task = await create("private");
@@ -536,12 +568,26 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(await read(extra.data.id)).toMatchObject([{ url: next + suffix }]);
     expect(await submit("old-origin")).toEqual({ status: 400 });
     expect((await add(next + "/new", "new")).status).toBe(200);
+    // Span a complete keyset page before the invalid replacement on the next page.
+    await h.db.uow.run(async repos => {
+      for (let i = 0; i < 128; i++) {
+        await repos.businessApps.attachSource(first.id, {
+          ...source, appId: app.id, recordType: "archive", recordId: String(i), url: next + "/" + i, sourceState: "open",
+        });
+      }
+    });
     const long = next + "/" + "a".repeat(2047 - next.length);
     expect((await add(long, "long")).status).toBe(200);
     expect((await edit("https://longer.example", 3)).status).toBe(400);
-    expect(await read(first.id)).toMatchObject([{ url: next + "/course/C-012" }]);
+    const unchanged = await read(first.id);
+    expect(unchanged).toHaveLength(129);
+    expect(unchanged?.every(link => link.url.startsWith(next + "/"))).toBe(true);
     const listing = await api(h, admin.jar, "GET", `/api/v1/workspaces/${workspaceId}/business-apps`);
     expect(listing.data).toMatchObject({ apps: [{ version: 3, origin: next }] });
+    expect((await edit("https://x.test", 3)).status).toBe(200);
+    const migrated = await read(first.id);
+    expect(migrated).toHaveLength(129);
+    expect(migrated?.every(link => link.url.startsWith("https://x.test/"))).toBe(true);
   });
 
   it("transfers business app sources through merges and rolls back conflicting reopens", async () => {
@@ -1825,7 +1871,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(recents50.data.recents.map((r) => r.targetId)).not.toContain(taskIds[0]);
   });
 
-  it("upgrades v44 and v45 data and restores sidebar order, inbox and task priorities from encrypted backup", async () => {
+  it("upgrades through v78 without changing tasks or GitHub links and restores links and preferences", async () => {
     const keyMaterial = parseBackupKeyMaterial(randomBytes(32).toString("hex"));
     const idGen = createSystemIdGenerator();
 
@@ -1936,7 +1982,19 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         query: { kind: "InsertQueryNode" } as never,
         queryId: { queryId: "v45-seed-inbox" },
       });
-      expect(await db.migrate()).toEqual({ appliedVersions: [46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78], currentVersion: 78 });
+      expect(await db.migrate({ targetVersion: 77 })).toEqual({ appliedVersions: [46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77], currentVersion: 77 });
+      await db.kysely.insertInto("task_github_links").values({
+        id: "legacy-issue", workspace_id: seeded.wksId, project_id: seeded.prjId, task_id: taskId,
+        kind: "issue", repository_full_name: "example/training", number: 12, title: "Existing issue",
+        state: "open", url: "https://github.com/example/training/issues/12", branch_name: null,
+        last_event_at: now, created_at: now, updated_at: now,
+      }).execute();
+      const legacy = await db.kysely.selectFrom("tasks").selectAll().where("id", "=", taskId).executeTakeFirstOrThrow();
+      const github = await db.kysely.selectFrom("task_github_links").selectAll().executeTakeFirstOrThrow();
+      expect(await db.migrate()).toEqual({ appliedVersions: [78], currentVersion: 78 });
+      expect(await db.kysely.selectFrom("tasks").selectAll().where("id", "=", taskId).executeTakeFirstOrThrow()).toEqual(legacy);
+      expect(await db.kysely.selectFrom("task_github_links").selectAll().execute()).toEqual([github]);
+      expect(await db.kysely.selectFrom("task_source_links").selectAll().execute()).toEqual([]);
       expect(await db.migrate()).toEqual({ appliedVersions: [], currentVersion: 78 });
       await db.uow.run(async repos => {
         expect(await repos.inboxItems.findById(itemId)).toMatchObject({ readAt: null, archivedAt: null });
@@ -1959,12 +2017,15 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
           taskId, projectId: destination, sourceProjectId: seeded.prjId, sectionId: null, createdAt: now,
         });
       });
-      return { ...seeded, itemId, priority, archivedAt: now, destination };
+      return { ...seeded, itemId, priority, archivedAt: now, destination, github, legacy };
     }
 
     async function verifyRestoredPreferences(
       db: KyselyBackedDatabaseClient, seeded: Awaited<ReturnType<typeof upgradeAndOrder>>,
     ) {
+      expect(await db.kysely.selectFrom("task_github_links").selectAll().execute()).toEqual([seeded.github]);
+      expect(await db.kysely.selectFrom("tasks").selectAll().where("id", "=", seeded.legacy.id)
+        .executeTakeFirstOrThrow()).toEqual(seeded.legacy);
       await db.uow.run(async repos => {
         expect(await repos.projects.listSidebarOrder(seeded.wksId, seeded.usrId)).toEqual([seeded.prjId]);
         expect(await repos.inboxItems.findById(seeded.itemId)).toMatchObject({

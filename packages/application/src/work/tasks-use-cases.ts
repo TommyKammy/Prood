@@ -1635,7 +1635,7 @@ export function createTaskUseCases(
           data: {
             contractVersion: CONTRACT_VERSION,
             ...(options?.includeSourceLinks && actor.userId && {
-              sourceLinks: await repos.businessApps.listTaskSources(task.workspaceId, task.id),
+              sourceLinks: await repos.businessApps.listTaskSources(task.workspaceId, task.id, deps.sourceUrlPolicy),
             }),
             ...(options?.includePersonalPriority && actor.userId && actor.userId === task.assigneeId &&
               canWriteProjectTasks(role) && !effectiveProject.archivedAt && {

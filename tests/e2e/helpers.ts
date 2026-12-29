@@ -110,6 +110,7 @@ export class CookieJar {
 }
 
 export interface StartE2EServerOptions {
+  sourceUrlPolicy?: import("@prood/domain").SourceUrlPolicy;
   timelineHistory?: { newer: boolean; summary: boolean; navigation?: boolean; bookmark?: boolean };
   webDistDir?: string;
   now?: () => Date;
@@ -371,6 +372,7 @@ export async function startE2EServer(
       }),
   });
   const app = createApp({
+    ...(options.sourceUrlPolicy && { sourceUrlPolicy: options.sourceUrlPolicy }),
     ...(options.timelineHistory && { timelineHistory: options.timelineHistory }),
     clock,
     dbHealth: db,

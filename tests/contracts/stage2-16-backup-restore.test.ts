@@ -599,6 +599,19 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     if (!moved.ok) throw new Error(moved.code);
     let concurrentTaskId: string | undefined;
     const live = primaryDb.kysely;
+    const link = {
+      appId, recordType: "course", recordId: "C-012", purpose: "review", recordLabel: "講座 C-012",
+      url: "https://crm.example/course/C-012?tab=review#details", sourceState: "open",
+    } as const;
+    const doomedId = doomed.data.task.id;
+    await primaryDb.uow.run(async repos => {
+      await repos.businessApps.attachSource(rootId, link);
+      await repos.businessApps.attachSource(rootId, { ...link, purpose: "update", recordLabel: null, sourceState: "resolved" });
+      await repos.businessApps.attachSource(doomedId, { ...link, recordId: marker, url: "https://crm.example/" + marker });
+    });
+    const snapshotLinks = await live.selectFrom("task_source_links").selectAll().where("app_id", "=", appId)
+      .orderBy("task_id").orderBy("purpose").execute();
+    expect(snapshotLinks).toHaveLength(3);
     const time = new Date().toISOString();
     const timestamps = { created_at: time, updated_at: time };
     const removed = "usr_01j00000000000000000000001";
@@ -911,6 +924,9 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
       clockSpy.mockRestore();
     }
     const restored = restoredDb.kysely;
+    const readLinks = () => restored.selectFrom("task_source_links").selectAll().where("app_id", "=", appId)
+      .orderBy("task_id").orderBy("purpose").execute();
+    expect(await readLinks()).toEqual(snapshotLinks);
     // Fail after updating users. The whole transaction, including the permit, must roll back.
     const interrupted = await captureRecovery(primaryDb);
     const relocated = interrupted.tasks.find(t => t.id === rootId)!;
@@ -932,6 +948,7 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     expect(await restored.selectFrom("auth_session").select("id").executeTakeFirst()).toBeDefined();
     expect(await restored.selectFrom("business_app_credentials").select("app_id").execute()).toHaveLength(1);
     expect(await restored.selectFrom("business_app_tokens").select("audience").execute()).toHaveLength(1);
+    expect(await readLinks()).toEqual(snapshotLinks);
     // Run mandatory `prood restore finalize` CLI on the restored DB.
     const finalizeOutput: string[] = [];
     const exitCode = await runJournaledRestoreCli(["restore", "finalize"], {
@@ -941,6 +958,8 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     });
     expect(exitCode).toBe(0);
     await assertRecoveryReady(restoredDb);
+    expect(await readLinks()).toEqual(snapshotLinks.filter(row => row.task_id === rootId));
+    expect(await restoredDb.uow.run(repos => repos.businessApps.findOpenSource(link))).toBe(rootId);
     expect(await restored.selectFrom("business_app_credentials").select("app_id").execute()).toHaveLength(0);
     expect(await restored.selectFrom("business_app_tokens").select("audience").execute()).toHaveLength(0);
     expect(await restored.selectFrom("business_app_token_limits").select("attempts").execute()).toHaveLength(0);
@@ -1004,6 +1023,13 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
       expect(JSON.stringify(replay)).not.toContain(marker);
     }
     expect(await tablesWithMarker(target, marker)).toEqual([]);
+    expect(await restoredSrv.workUseCases.getTask(reader, rootId, { includeSourceLinks: true }))
+      .toMatchObject({ ok: false, status: 404 });
+    expect(await restoredSrv.workUseCases.getTask(adminActor, rootId, { includeSourceLinks: true }))
+      .toMatchObject({ ok: true, data: { sourceLinks: [
+        { ...link, appName: "Restore test" },
+        { ...link, purpose: "update", recordLabel: null, sourceState: "resolved" },
+      ] } });
     for (const id of [rootId, inherited.data.task.id]) {
       expect(await restoredSrv.workUseCases.getTask(reader, id)).toMatchObject({ ok: false, status: 404 });
       const visible = await restoredSrv.workUseCases.getTask(adminActor, id);

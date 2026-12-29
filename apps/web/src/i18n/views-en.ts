@@ -105,6 +105,8 @@ export const viewsEnMessages = {
   "apps.source": "Update source state",
   "apps.changeOrigin": "Change origin",
   "apps.originHelp": "All source links for this app, including those in trash, will use the new origin. Paths and queries will be preserved. Verify the destination before proceeding. Current origin:",
+  "apps.localOrigin": "Origin (HTTPS or http://localhost, no path)",
+  "apps.invalidLocalOrigin": "Enter a different HTTPS or local development origin.",
   "apps.newOrigin": "New origin (HTTPS, no path)",
   "apps.updateLinks": "Update all links",
   "apps.invalidOrigin": "Enter a different HTTPS origin.",

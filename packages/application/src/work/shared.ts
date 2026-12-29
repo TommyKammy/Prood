@@ -84,6 +84,7 @@ export type WorkUseCaseResult<T> =
     };
 
 export interface WorkUseCaseDeps {
+  sourceUrlPolicy?: import("@prood/domain").SourceUrlPolicy;
   uow: UnitOfWork;
   idGenerator: IdGenerator;
   clock: Clock;

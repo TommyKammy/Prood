@@ -15,8 +15,9 @@ export function renderBusinessApps(workspaceId: WorkspaceId, userId: UserId | un
   const list = el("div", { cls: "prood-business-apps" });
   const notice = el("div", { attrs: { role: "status" } });
   const available = projects.filter(p => p.workspaceId === workspaceId && !p.deletedAt && !p.archivedAt);
+  let allowLocal = false;
   const edit = (app?: ManagedApp) =>
-    openAppEditor(root, workspaceId, userId, i18n, available, () => void load(), app);
+    openAppEditor(root, workspaceId, userId, i18n, available, () => void load(), app, allowLocal);
   const add = button(t("apps.add"), () => edit());
   const root = el("div", {}, settingsRow(t("apps.title"), t("apps.help"), add, refresh), notice, list);
 
@@ -32,6 +33,7 @@ export function renderBusinessApps(workspaceId: WorkspaceId, userId: UserId | un
       list.textContent = t("apps.error");
       return;
     }
+    allowLocal = result.data.allowHttpLocalhost === true;
     if (!result.data.apps.length) list.textContent = t("apps.empty");
     for (const app of result.data.apps) list.append(card(app));
   }
@@ -61,7 +63,7 @@ export function renderBusinessApps(workspaceId: WorkspaceId, userId: UserId | un
       ask(toggle, t(active ? "apps.stopHelp" : "apps.resumeHelp"), t("apps.confirm"), () =>
         void load({ app, status: active ? "suspended" : "active" })));
     actions.append(button(t("apps.edit"), () => edit(app)),
-      button(t("apps.changeOrigin"), () => openOriginEditor(root, workspaceId, i18n, app, () => void load())), toggle);
+      button(t("apps.changeOrigin"), () => openOriginEditor(root, workspaceId, i18n, app, () => void load(), allowLocal)), toggle);
     if (!active) {
       const remove = button(t("apps.remove"), () =>
         ask(remove, t("apps.removeHelp"), t("apps.removeConfirm"), () => void load({ app, status: "deleted" })));

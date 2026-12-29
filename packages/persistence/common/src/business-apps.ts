@@ -162,7 +162,7 @@ export function businessApps(ctx: KyselyRepoContext): TransactionRepositories["b
       return { appId: app ? appId : null,
         workspaceId: (app?.workspace_id ?? null) as BusinessAppRecord["workspaceId"] | null, attempts: row.attempts };
     },
-    async listTaskSources(workspaceId, taskId) {
+    async listTaskSources(workspaceId, taskId, policy) {
       ctx.assertActive?.();
       const rows = await db.selectFrom("task_source_links as s")
         .innerJoin("business_apps as a", "a.id", "s.app_id")
@@ -172,7 +172,7 @@ export function businessApps(ctx: KyselyRepoContext): TransactionRepositories["b
         .selectAll("s").select(["a.display_name", "a.origin"])
         .orderBy("s.app_id").orderBy("s.record_type").orderBy("s.record_id").orderBy("s.purpose").execute();
       return rows.flatMap(row => {
-        const url = normalizeTaskSourceUrl(row.url, row.origin);
+        const url = normalizeTaskSourceUrl(row.url, row.origin, policy);
         return url ? [{
           appId: row.app_id as BusinessAppRecord["id"], appName: row.display_name, url,
           recordType: row.record_type, recordId: row.record_id, recordLabel: row.record_label,
@@ -180,18 +180,28 @@ export function businessApps(ctx: KyselyRepoContext): TransactionRepositories["b
         }] : [];
       });
     },
-    async migrateSourceOrigin(appId, previous, next) {
+    async migrateSourceOrigin(appId, previous, next, policy) {
       ctx.assertActive?.();
       // The versioned registration update holds the app lock until commit.
-      const urls = await db.selectFrom("task_source_links").where("app_id", "=", appId)
-        .select("url").distinct().execute();
-      for (const { url } of urls) {
-        const original = normalizeTaskSourceUrl(url, previous);
-        if (!original) return false;
-        // Keep the suffix literal, including double slashes, query and fragment.
-        const replacement = normalizeTaskSourceUrl(next + original.slice(previous.length), next);
-        if (!replacement) return false;
-        if (original !== url || replacement !== next + url.slice(previous.length)) return false;
+      // Walk the compound primary key without loading every URL into memory.
+      const batchSize = 128;
+      let cursor: ProodDatabase["task_source_links"] | undefined;
+      while (true) {
+        let query = db.selectFrom("task_source_links").selectAll().where("app_id", "=", appId)
+          .orderBy("record_type").orderBy("record_id").orderBy("purpose").orderBy("task_id").limit(batchSize);
+        if (cursor) {
+          query = query.where(sql<boolean>`(record_type, record_id, purpose, task_id) >
+            (${cursor.record_type}, ${cursor.record_id}, ${cursor.purpose}, ${cursor.task_id})`);
+        }
+        const rows = await query.execute();
+        for (const { url } of rows) {
+          if (normalizeTaskSourceUrl(url, previous, policy) !== url) return false;
+          // Keep the suffix literal, including double slashes, query and fragment.
+          const replacement = next + url.slice(previous.length);
+          if (normalizeTaskSourceUrl(replacement, next, policy) !== replacement) return false;
+        }
+        if (rows.length < batchSize) break;
+        cursor = rows[rows.length - 1];
       }
       // Origins are canonical ASCII. Both engines use one-based substr offsets.
       await db.updateTable("task_source_links")

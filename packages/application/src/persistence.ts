@@ -4534,9 +4534,10 @@ export interface TransactionRepositories {
     countAppRequest(appId: BusinessAppRecord["id"] | null, minute: string, kind: "token" | "operation"): Promise<{
       appId: BusinessAppRecord["id"] | null; workspaceId: WorkspaceId | null; attempts: number;
     }>;
-    listTaskSources(workspaceId: WorkspaceId, taskId: TaskPublicId):
+    listTaskSources(workspaceId: WorkspaceId, taskId: TaskPublicId, policy?: import("@prood/domain").SourceUrlPolicy):
       Promise<(import("@prood/domain").TaskSource & { appName: string })[]>;
-    migrateSourceOrigin(appId: BusinessAppRecord["id"], previous: string, next: string): Promise<boolean>;
+    migrateSourceOrigin(appId: BusinessAppRecord["id"], previous: string, next: string,
+      policy?: import("@prood/domain").SourceUrlPolicy): Promise<boolean>;
     findOpenSource(key: import("@prood/domain").TaskSourceKey): Promise<TaskPublicId | null>;
     attachSource(taskId: TaskPublicId, source: import("@prood/domain").TaskSource): Promise<void>;
     findReceipt(appId: BusinessAppRecord["id"], operation: string, keyDigest: string, now: string):

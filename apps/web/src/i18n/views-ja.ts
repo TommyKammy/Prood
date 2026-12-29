@@ -104,6 +104,8 @@ export const viewsJaMessages = {
   "apps.source": "連携元の状態更新",
   "apps.changeOrigin": "オリジンを変更",
   "apps.originHelp": "このアプリのすべての元記録リンクを一括で変更します。ごみ箱のタスクも対象です。パスやクエリは新しい接続先に引き継がれます。移転先が正しいことを確認してください。現在のオリジンは以下です。",
+  "apps.localOrigin": "オリジン（HTTPS または http://localhost、パスなし）",
+  "apps.invalidLocalOrigin": "現在と異なるHTTPSまたは開発用localhostのオリジンを入力してください。",
   "apps.newOrigin": "新しいオリジン（HTTPS・パスなし）",
   "apps.updateLinks": "リンクを一括更新",
   "apps.invalidOrigin": "現在と異なるHTTPSオリジンを入力してください。",
