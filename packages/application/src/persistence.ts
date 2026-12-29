@@ -4538,6 +4538,9 @@ export interface TransactionRepositories {
       Promise<(import("@prood/domain").TaskSource & { appName: string })[]>;
     migrateSourceOrigin(appId: BusinessAppRecord["id"], previous: string, next: string,
       policy?: import("@prood/domain").SourceUrlPolicy): Promise<boolean>;
+    integrationRows(app: BusinessAppRecord, filter: { id: string } | { recordType: string; recordId: string; after: string }):
+      Promise<Array<Pick<TaskRecord, "id" | "title" | "version" | "completedAt" | "dueOn" | "triageState" | "deletedAt">
+        & { projectId: ProjectId }>>;
     findOpenSource(key: import("@prood/domain").TaskSourceKey): Promise<TaskPublicId | null>;
     attachSource(taskId: TaskPublicId, source: import("@prood/domain").TaskSource): Promise<void>;
     findReceipt(appId: BusinessAppRecord["id"], operation: string, keyDigest: string, now: string):

@@ -29,9 +29,9 @@ export async function syncTaskSources(ctx: KyselyRepoContext, task: {
     }
     // Keep the destination copy when both tasks refer to the same record and purpose.
     await db.insertInto("task_source_links")
-        .columns(["task_id", "app_id", "record_type", "record_id", "purpose", "record_label", "url", "source_state"])
+        .columns(["task_id", "app_id", "record_type", "record_id", "purpose", "record_label", "url", "source_state", "original_task_id", "source_version"])
         .expression(db.selectFrom("task_source_links").select(eb => [
-          eb.val(transfer).as("task_id"), "app_id", "record_type", "record_id", "purpose", "record_label", "url", "source_state",
+          eb.val(transfer).as("task_id"), "app_id", "record_type", "record_id", "purpose", "record_label", "url", "source_state", "original_task_id", "source_version",
         ]).where("task_id", "=", task.id))
         .onConflict(oc => oc.columns(["app_id", "record_type", "record_id", "purpose", "task_id"]).doNothing())
         .execute();

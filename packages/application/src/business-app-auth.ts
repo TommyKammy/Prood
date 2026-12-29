@@ -47,6 +47,34 @@ export function businessAppAuditActorId(event: OutboxEventRecord) {
   return typeof id === "string" && isValidEntityId("app", id) ? id : null;
 }
 
+async function resolveCaller(repos: TransactionRepositories, token: string, now: Date) {
+  const app = /^pat_[0-9a-f]{64}$/.test(token)
+    ? await repos.businessApps.resolveToken(await digest(token), audience, now.toISOString()) : null;
+  const counter = app && await repos.businessApps.countAppRequest(app.id, now.toISOString().slice(0, 16), "operation");
+  return { app, limited: !!counter && counter.attempts > 60 };
+}
+
+// Task and record lookups apply project grants in the query, before pagination.
+export async function integrationCaller(repos: TransactionRepositories, token: string, now: Date,
+  ids: IdGenerator, operation: "task.read" | "task.source-state") {
+  const { app, limited } = await resolveCaller(repos, token, now);
+  const allowed = app && !limited && app.operations.includes(operation);
+  await repos.outbox.append({
+    id: ids.next("out"), eventId: ids.next("evt"), schemaVersion: OUTBOX_SCHEMA_VERSION,
+    workspaceId: app?.workspaceId ?? null, projectId: null,
+    eventType: allowed ? "business_app.access.allowed" : "business_app.access.denied",
+    action: operation, outcome: allowed ? "succeeded" : "denied",
+    actorUserId: null, actorType: app ? "system" : "anonymous", channel: "api",
+    targetType: "business_app", targetId: app?.id ?? null,
+    reasonCode: allowed ? null : limited ? "RATE_LIMITED" : app ? "FORBIDDEN" : "INVALID_TOKEN",
+    payload: app ? { actorAppId: app.id } : {}, occurredAt: now.toISOString(),
+  });
+  if (!app) return { status: 401 as const };
+  if (limited) return { status: 429 as const, headers: { "Retry-After": String(60 - now.getUTCSeconds()) } };
+  if (!allowed) return { status: 403 as const };
+  return { status: 200 as const, app };
+}
+
 // Call inside the business transaction. Commit denials without invoking the operation.
 // This audit records the authorization decision, not completion of the task operation.
 export async function checkBusinessAppAccess(
@@ -54,10 +82,7 @@ export async function checkBusinessAppAccess(
   target: { workspaceId?: WorkspaceId; projectId: ProjectId; operation: BusinessAppOperation },
   ids: IdGenerator,
 ) {
-  const app = /^pat_[0-9a-f]{64}$/.test(token)
-    ? await repos.businessApps.resolveToken(await digest(token), audience, now.toISOString()) : null;
-  const counter = app && await repos.businessApps.countAppRequest(app.id, now.toISOString().slice(0, 16), "operation");
-  const limited = counter && counter.attempts > 60;
+  const { app, limited } = await resolveCaller(repos, token, now);
   const granted = !limited && app && permitsBusinessApp(app, { workspaceId: app.workspaceId, ...target, appId: app.id });
   const project = granted ? await repos.projects.findById(target.projectId) : null;
   const allowed = !!app && !!project && project.workspaceId === app.workspaceId && !project.deletedAt;

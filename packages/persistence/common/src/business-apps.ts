@@ -74,6 +74,17 @@ export const taskSourceMigration: MigrationDefinition = {
   ],
 };
 
+export const integrationTaskMigration: MigrationDefinition = {
+  version: 79,
+  name: "0079_integration_task_identity",
+  statements: [
+    "ALTER TABLE task_source_links ADD COLUMN original_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL",
+    "ALTER TABLE task_source_links ADD COLUMN source_version INTEGER NOT NULL DEFAULT 0",
+    "UPDATE task_source_links SET original_task_id = task_id",
+    "CREATE INDEX task_source_original ON task_source_links(original_task_id, app_id)",
+  ],
+};
+
 function toRecord(row: ProodDatabase["business_apps"]): BusinessAppRecord {
   return {
     id: row.id as BusinessAppRecord["id"], workspaceId: row.workspace_id as BusinessAppRecord["workspaceId"],
@@ -209,6 +220,24 @@ export function businessApps(ctx: KyselyRepoContext): TransactionRepositories["b
         .where("app_id", "=", appId).execute();
       return true;
     },
+    async integrationRows(app, filter) {
+      ctx.assertActive?.();
+      if (!app.projectIds.length) return [];
+      let query = db.selectFrom("task_source_links as s").innerJoin("tasks as t", "t.id", "s.task_id")
+        .innerJoin("projects as p", "p.id", "t.project_id")
+        .where("s.app_id", "=", app.id).where("t.workspace_id", "=", app.workspaceId)
+        .where("p.workspace_id", "=", app.workspaceId).where("p.deleted_at", "is", null)
+        .where("p.id", "in", app.projectIds)
+        .select(["t.id", "t.title", "p.id as projectId", "t.version", "t.due_on as dueOn",
+          "t.completed_at as completedAt", "t.triage_state as triageState", "t.deleted_at as deletedAt"]).distinct();
+      query = "id" in filter
+        ? query.where(eb => eb.or([eb("t.id", "=", filter.id), eb("s.original_task_id", "=", filter.id)]))
+        : query.where("s.record_type", "=", filter.recordType).where("s.record_id", "=", filter.recordId)
+            .where("t.id", ">", filter.after);
+      const rows = await query.orderBy("t.id").limit(101).execute();
+      return rows.map(row => ({ ...row, id: row.id as import("@prood/domain").TaskPublicId,
+        projectId: row.projectId as import("@prood/domain").ProjectId }));
+    },
     async findOpenSource(key) {
       ctx.assertActive?.();
       // resolveToken already holds the app row lock (SQLite uses BEGIN IMMEDIATE).
@@ -225,7 +254,7 @@ export function businessApps(ctx: KyselyRepoContext): TransactionRepositories["b
     async attachSource(taskId, source) {
       ctx.assertActive?.();
       await db.insertInto("task_source_links").values({
-        task_id: taskId, app_id: source.appId, record_type: source.recordType,
+        task_id: taskId, original_task_id: taskId, source_version: 0, app_id: source.appId, record_type: source.recordType,
         record_id: source.recordId, purpose: source.purpose, record_label: source.recordLabel,
         url: source.url, source_state: source.sourceState,
       }).execute();

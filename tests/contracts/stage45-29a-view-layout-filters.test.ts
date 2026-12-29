@@ -769,13 +769,13 @@ describe(`Stage 4.5 PR 29a view layout, icon & createdBy filter contracts (${pro
       await seedBeforeUpgrade(srcDb);
       const upgraded = await srcDb.migrate();
       expect(upgraded).toEqual({
-        appliedVersions: [34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78],
-        currentVersion: 78,
+        appliedVersions: [34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79],
+        currentVersion: 79,
       });
       const rerun = await srcDb.migrate();
       expect(rerun).toEqual({
         appliedVersions: [],
-        currentVersion: 78,
+        currentVersion: 79,
       });
       await verifyPreV34IdempotencyReplay(srcDb);
       await createExtendedTab(srcDb);
@@ -786,7 +786,7 @@ describe(`Stage 4.5 PR 29a view layout, icon & createdBy filter contracts (${pro
         encryptionKey: keyMaterial,
         nextEpoch: idGen.next("epc"),
       });
-      expect(backup.schemaVersion).toBe(78);
+      expect(backup.schemaVersion).toBe(79);
       await srcDb.close();
 
       await restoreSqliteDatabase({
@@ -817,13 +817,13 @@ describe(`Stage 4.5 PR 29a view layout, icon & createdBy filter contracts (${pro
       await seedBeforeUpgrade(srcDb);
       const upgraded = await srcDb.migrate();
       expect(upgraded).toEqual({
-        appliedVersions: [34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78],
-        currentVersion: 78,
+        appliedVersions: [34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79],
+        currentVersion: 79,
       });
       const rerun = await srcDb.migrate();
       expect(rerun).toEqual({
         appliedVersions: [],
-        currentVersion: 78,
+        currentVersion: 79,
       });
       await verifyPreV34IdempotencyReplay(srcDb);
       await createExtendedTab(srcDb);
@@ -837,7 +837,7 @@ describe(`Stage 4.5 PR 29a view layout, icon & createdBy filter contracts (${pro
         outputPath: bakPath,
         encryptionKey: keyMaterial,
       });
-      expect(exported.schemaVersion).toBe(78);
+      expect(exported.schemaVersion).toBe(79);
       await srcDb.close();
 
       const dstDb = createPostgresDatabase({

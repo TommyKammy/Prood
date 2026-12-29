@@ -1,10 +1,28 @@
 import { parseIntegrationTaskCreate } from "@prood/domain";
+import { integrationCaller } from "../business-app-auth.js";
 import { runBusinessAppWrite } from "../business-app-operations.js";
 import type { WorkRuntime } from "./shared.js";
 import type { IssueKeyHelpers } from "./issue-keys-use-cases.js";
 
 export function integrationTasks({ deps, trackedUow }: WorkRuntime, helpers: IssueKeyHelpers) {
   return {
+    async readIntegrationTasks(token: string, filter: { id: string } | { recordType: string; recordId: string; after: string }) {
+      await deps.auditBackpressure?.enforceOrThrow("business_app.operation");
+      return trackedUow.run(async repos => {
+        const caller = await integrationCaller(repos, token, deps.clock.now(), deps.idGenerator, "task.read");
+        if (caller.status !== 200) return caller;
+        const rows = await repos.businessApps.integrationRows(caller.app, filter);
+        if ("id" in filter && rows.length !== 1) return { status: 404 as const };
+        const items = rows.slice(0, 100).map(row => ({
+          id: row.id, projectId: row.projectId, version: row.version, title: row.title,
+          dueOn: row.dueOn, completedAt: row.completedAt,
+          state: row.deletedAt ? "removed" : row.triageState === "declined" ? "declined"
+            : row.completedAt ? "done" : ["pending", "snoozed"].includes(row.triageState) ? "triage" : "open",
+        }));
+        return { status: 200 as const, items, workspaceId: caller.app.workspaceId,
+          next: rows.length > 100 ? items.at(-1)!.id : null };
+      });
+    },
     async createIntegrationTask(token: string, body: unknown, key: string | undefined) {
       const parsed = parseIntegrationTaskCreate(body, key);
       if (!parsed.ok) return { status: 400, field: parsed.field, code: parsed.code } as const;
