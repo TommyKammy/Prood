@@ -206,6 +206,15 @@ POST /api/webhooks/github/:webhookId
 PUT /api/v1/projects/:projectId/github-webhook requireSessionWithCore
 ```
 
+## routes/integration-tasks.ts
+
+```text
+GET /api/integrations/v1/tasks read
+GET /api/integrations/v1/tasks/:id read
+POST /api/integrations/v1/tasks
+POST /api/integrations/v1/tasks/:id/source-state
+```
+
 ## routes/messages.ts
 
 ```text

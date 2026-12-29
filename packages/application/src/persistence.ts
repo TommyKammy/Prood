@@ -4538,6 +4538,8 @@ export interface TransactionRepositories {
       Promise<(import("@prood/domain").TaskSource & { appName: string })[]>;
     migrateSourceOrigin(appId: BusinessAppRecord["id"], previous: string, next: string,
       policy?: import("@prood/domain").SourceUrlPolicy): Promise<boolean>;
+    updateSourceState(key: import("@prood/domain").TaskSourceKey, taskId: TaskPublicId,
+      version: number, state: "resolved" | "deleted"): Promise<"missing" | "changed" | "unchanged">;
     integrationRows(app: BusinessAppRecord, filter: { id: string } | { recordType: string; recordId: string; after: string }):
       Promise<Array<Pick<TaskRecord, "id" | "title" | "version" | "completedAt" | "dueOn" | "triageState" | "deletedAt">
         & { projectId: ProjectId }>>;

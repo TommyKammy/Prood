@@ -255,6 +255,8 @@ scripts/audit-inventory.mjs で生成。eventType を持つオブジェクトを
 | `task.removed` | [realtime.ts](../packages/application/src/realtime.ts) |
 | `task.restored` | [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts) |
 | `task.search.denied` | [tasks-use-cases.ts](../packages/application/src/work/tasks-use-cases.ts) |
+| `task.source.deleted` | [integration-tasks.ts](../packages/application/src/work/integration-tasks.ts) |
+| `task.source.resolved` | [integration-tasks.ts](../packages/application/src/work/integration-tasks.ts) |
 | `task.stalled.detected` | [schedule-use-cases.ts](../packages/application/src/work/schedule-use-cases.ts) |
 | `task.start.denied` | [task-start-use-case.ts](../packages/application/src/work/task-start-use-case.ts) |
 | `task.started` | [task-start-use-case.ts](../packages/application/src/work/task-start-use-case.ts) |

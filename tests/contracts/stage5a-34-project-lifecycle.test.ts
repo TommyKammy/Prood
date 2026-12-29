@@ -713,6 +713,30 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     });
   }
 
+  it("orders integration source notifications without completing tasks or repeating activity", async () => {
+    const { h, register, projectId } = await businessAppFixture();
+    const own = await register("CRM", ["task.create", "task.source-state"]);
+    const other = await register("Other", ["task.source-state"]);
+    const { id } = await (await integration(h, own.token, { projectId, title: "Review", source })).json();
+    const notify = (token: string, sourceVersion: number, sourceState = "resolved", purpose = source.purpose) =>
+      integration(h, token, { recordId: source.recordId, recordType: source.recordType, purpose, sourceVersion,
+        sourceState }, "notice", "/" + id + "/source-state");
+    expect((await notify(other.token, 9)).status).toBe(404);
+    expect((await notify(own.token, 9, "resolved", "other")).status).toBe(404);
+    expect((await notify(own.token, 0)).status).toBe(400);
+    for (const response of [await notify(own.token, 2), await notify(own.token, 2),
+      await notify(own.token, 4, "deleted"), await notify(own.token, 3)]) {
+      expect(await response.json()).toEqual({ accepted: true });
+    }
+    expect(await h.db.kysely.selectFrom("task_source_links").select(["source_state", "source_version"])
+      .where("task_id", "=", id).executeTakeFirst()).toEqual({ source_state: "deleted", source_version: 4 });
+    expect(await h.db.kysely.selectFrom("task_activity_events").select("event_type")
+      .where("task_id", "=", id).where("event_type", "like", "task.source.%").orderBy("event_type").execute())
+      .toEqual([{ event_type: "task.source.deleted" }, { event_type: "task.source.resolved" }]);
+    expect(await h.db.kysely.selectFrom("tasks").select(["completed_at", "version"]).where("id", "=", id)
+      .executeTakeFirst()).toEqual({ completed_at: null, version: 1 });
+  });
+
   it("limits integration detail and record list to the originating app", async () => {
     const { h, register, projectId } = await businessAppFixture("private");
     const own = await register("CRM", ["task.create", "task.read"]);

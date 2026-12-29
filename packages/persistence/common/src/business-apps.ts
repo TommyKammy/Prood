@@ -220,6 +220,21 @@ export function businessApps(ctx: KyselyRepoContext): TransactionRepositories["b
         .where("app_id", "=", appId).execute();
       return true;
     },
+    async updateSourceState(key, taskId, version, state) {
+      ctx.assertActive?.();
+      // The integration caller holds the registration lock until commit.
+      const current = await db.selectFrom("task_source_links").select(["source_state", "source_version"])
+        .where("task_id", "=", taskId).where("app_id", "=", key.appId)
+        .where("record_type", "=", key.recordType).where("record_id", "=", key.recordId)
+        .where("purpose", "=", key.purpose).executeTakeFirst();
+      if (!current) return "missing";
+      if (current.source_version >= version) return "unchanged";
+      const row = await db.updateTable("task_source_links").set({ source_state: state, source_version: version })
+        .where("task_id", "=", taskId).where("app_id", "=", key.appId)
+        .where("record_type", "=", key.recordType).where("record_id", "=", key.recordId)
+        .where("purpose", "=", key.purpose).where("source_version", "<", version).executeTakeFirst();
+      return row.numUpdatedRows && current.source_state !== state ? "changed" : "unchanged";
+    },
     async integrationRows(app, filter) {
       ctx.assertActive?.();
       if (!app.projectIds.length) return [];

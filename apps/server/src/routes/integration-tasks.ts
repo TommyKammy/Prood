@@ -3,7 +3,6 @@ import type { Context, Hono } from "hono";
 import type { createWorkUseCases } from "@prood/application";
 import { hasJsonContentType, readBoundedRawBytes } from "../middleware.js";
 
-const path = "/api/integrations/v1/tasks";
 const errors = { 400: "INVALID_FIELD", 401: "INVALID_TOKEN", 403: "FORBIDDEN", 404: "NOT_FOUND",
   409: "IDEMPOTENCY_CONFLICT", 429: "RATE_LIMITED", 503: "TEMPORARILY_UNAVAILABLE" } as const;
 
@@ -52,9 +51,34 @@ export function integrationRoutes(app: Hono, work: ReturnType<typeof createWorkU
       return c.json(id ? items[0]! : { items, next: result.next });
     } catch { return failure(c, 503); }
   };
-  app.get(path, read);
-  app.get(path + "/:id", read);
-  app.post(path, async c => {
+  app.get("/api/integrations/v1/tasks", read);
+  app.get("/api/integrations/v1/tasks/:id", read);
+  app.post("/api/integrations/v1/tasks/:id/source-state", async c => {
+    c.header("Cache-Control", "no-store");
+    try {
+      const token = /^Bearer (pat_[a-f0-9]{64})$/i.exec(c.req.header("authorization") ?? "")?.[1];
+      if (!token) return failure(c, 401);
+      const id = c.req.param("id");
+      if (!isValidEntityId("tsk", id)) return failure(c, 404);
+      const body = await readBody(c);
+      if (!body || typeof body !== "object" || Array.isArray(body)) return failure(c, 400, "body");
+      const extra = Object.keys(body).find(key =>
+        !["recordType", "recordId", "purpose", "sourceVersion", "sourceState"].includes(key));
+      if (extra !== undefined) return failure(c, 400, extra, "UNKNOWN_FIELD");
+      const { recordType, recordId, purpose, sourceVersion, sourceState } = body as Record<string, unknown>;
+      if (typeof recordType !== "string" || !/^[a-z][a-z0-9_]{0,63}$/.test(recordType)) return failure(c, 400, "recordType");
+      if (typeof recordId !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(recordId)) return failure(c, 400, "recordId");
+      if (typeof purpose !== "string" || !/^[a-z][a-z0-9_]{0,63}$/.test(purpose)) return failure(c, 400, "purpose");
+      if (typeof sourceVersion !== "number" || !Number.isInteger(sourceVersion) || sourceVersion < 1
+        || sourceVersion > 2147483647) return failure(c, 400, "sourceVersion");
+      if (sourceState !== "resolved" && sourceState !== "deleted") return failure(c, 400, "sourceState");
+      const result = await work.notifyIntegrationSource(token, id, { recordType, recordId, purpose }, sourceVersion, sourceState);
+      if (result.status === 429) c.header("Retry-After", result.headers["Retry-After"]);
+      if (result.status !== 200) return failure(c, result.status);
+      return c.json({ accepted: true });
+    } catch { return failure(c, 503); }
+  });
+  app.post("/api/integrations/v1/tasks", async c => {
     c.header("Cache-Control", "no-store");
     try {
       const token = /^Bearer (pat_[a-f0-9]{64})$/i.exec(c.req.header("authorization") ?? "")?.[1];
