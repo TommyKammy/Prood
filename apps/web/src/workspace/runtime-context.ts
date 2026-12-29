@@ -70,7 +70,7 @@ export class LazyModuleLoader {
   }
 }
 
-type StyledFeature = "knowledge" | "schedule" | "portfolio";
+type StyledFeature = "knowledge" | "schedule" | "portfolio" | "board" | "messages";
 declare const __PROOD_FEATURE_CSS__: Record<StyledFeature, string>;
 const styles = new WeakMap<Document, Map<StyledFeature, Promise<void>>>();
 
@@ -86,7 +86,7 @@ export function ensureFeatureStylesheet(feature: StyledFeature): Promise<void> {
   const existing = pending.get(feature);
   if (existing) return existing;
 
-  const order: StyledFeature[] = ["knowledge", "schedule", "portfolio"];
+  const order: StyledFeature[] = ["knowledge", "schedule", "portfolio", "board", "messages"];
   const load = (retry: boolean): Promise<void> => new Promise(resolve => {
     const link = doc.createElement("link");
     link.rel = "stylesheet";

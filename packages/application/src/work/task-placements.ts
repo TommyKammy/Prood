@@ -81,6 +81,12 @@ export function taskPlacementOperations(runtime: WorkRuntime) {
       });
     }
     if (search) return result;
+    if (result.length) {
+      const tags = await repos.businessApps.sourceTags(target.workspaceId, result.map(item => item.taskId));
+      for (const item of result) {
+        if (tags.has(item.taskId)) Object.assign(item, {sourceTags: tags.get(item.taskId)});
+      }
+    }
     const names = await resolveAssigneeDisplayNames(repos, result);
     for (const item of result) {
       if (item.assigneeId) item.assigneeDisplayName = names.get(item.assigneeId) ?? null;

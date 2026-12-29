@@ -44,11 +44,11 @@ export class SearchResults {
 
   private moveTo(index: number): void {
     // Preserve each row's native details state and copy controls.
-    const old = this.element.children[this.activeIndex];
+    const old = this.element.querySelectorAll(":scope > [data-search-result-id]")[this.activeIndex];
     old?.classList.remove("is-active");
     old?.querySelector("[data-search-select]")?.removeAttribute("aria-current");
     this.activeIndex = index;
-    const row = this.element.children[index];
+    const row = this.element.querySelectorAll(":scope > [data-search-result-id]")[index];
     row?.classList.add("is-active");
     row?.querySelector("[data-search-select]")?.setAttribute("aria-current", "true");
     row?.scrollIntoView?.({ block: "nearest" });
@@ -69,7 +69,11 @@ export class SearchResults {
 
     this.element.replaceChildren();
     const group = (item: WorkspaceSearchItemDto) => sourceGroup(item, axis, t("origin.human"));
-    if (axis) this.items = [...items].sort((a, b) => group(a).key.localeCompare(group(b).key));
+    if (axis) {
+      const selected = items[activeIndex];
+      this.items = [...items].sort((a, b) => group(a).key.localeCompare(group(b).key));
+      if (activeIndex > 0 && selected) this.activeIndex = activeIndex = this.items.indexOf(selected);
+    }
     let last = "";
     this.items.forEach((entry, index) => {
       if (axis && last !== group(entry).key) {
@@ -153,6 +157,6 @@ export class SearchResults {
         ),
       );
     });
-    this.element.children[activeIndex]?.scrollIntoView?.({ block: "nearest" });
+    this.element.querySelectorAll(":scope > [data-search-result-id]")[activeIndex]?.scrollIntoView?.({ block: "nearest" });
   }
 }

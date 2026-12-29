@@ -273,12 +273,12 @@ describe("WCAG 2.1 workbench token and stylesheet audit", () => {
       expect(manifest.hashedAssets).toContain(path);
       const css = readFileSync(resolve(dist, "." + path), "utf8");
       const selector = { schedule: ".prood-schedule{", knowledge: ".prood-knowledge{",
-        portfolio: ".pf-page.inv-dialog" }[name]!;
+        board: ".prood-board{", messages: ".prood-messages-view{", portfolio: ".pf-page.inv-dialog" }[name]!;
       expect(css).toContain(selector);
       expect(shared).not.toContain(selector);
       return css;
     });
-    expect(features).toHaveLength(3);
+    expect(features).toHaveLength(5);
     const bundled = [shared, ...features].join("\n");
     expect(bundled).not.toContain("@import");
     expect(bundled).toContain(".prood-task-pane");

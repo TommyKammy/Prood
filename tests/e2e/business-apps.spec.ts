@@ -169,6 +169,12 @@ test("source records are readable before triage and in task detail without inter
     await expect(page).toHaveURL(new RegExp("source=" + crm));
     await page.reload();
     await expect(page.locator("[data-task-row]")).toHaveAttribute("data-task-row", task.id);
+    const views = server.baseURL + "/api/v1/projects/" + project.id + "/views";
+    const saved = await page.request.post(views, {data: {
+      name: "CRM", viewKind: "list", filters: {source: crm}, layout: {groupBy: "sourcePurpose"},
+    }});
+    expect(saved.ok()).toBeTruthy();
+    expect(await (await page.request.get(views)).text()).toContain('"source":"' + crm + '"');
     await page.goto(list + "&source=human");
     await expect(page.locator("[data-task-row]")).toHaveAttribute("data-task-row", plain.id);
     await page.goto(list.replace("view=list", "view=board") + "&source=purpose:review");
@@ -182,6 +188,8 @@ test("source records are readable before triage and in task detail without inter
     await page.selectOption("[data-search-source]", crm, {timeout: 5000});
     await page.selectOption("[data-search-group]", "sourceType");
     await expect(page.locator("[data-search-results]")).toContainText("course");
+    await page.locator("[data-search-input]").press("ArrowDown");
+    await expect(page.locator("[data-search-select=" + task.id + "]")).toHaveAttribute("aria-current", "true");
     await page.click("[data-search-close]");
     const csv = server.baseURL + "/api/v1/projects/" + project.id + "/csv-exports";
     const started = await page.request.post(csv, {data: {format: "csv"}});
