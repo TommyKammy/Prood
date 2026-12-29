@@ -335,6 +335,37 @@ describe("mapOutboxEventToRetraced", () => {
     expect(mapped.is_anonymous).toBe(true);
   });
 
+  it("identifies verified apps and keeps failed authentication anonymous", () => {
+    const appId = createSystemIdGenerator().next("app");
+    const base = { actorType: "system", actorUserId: null, channel: "api" } as const;
+    const issued = mapOutboxEventToRetraced(makeEvent({
+      ...base, eventType: "business_app.token.issued", targetType: "business_app", targetId: appId, payload: {},
+    }));
+    expect(issued.actor?.id).toBe(appId);
+    expect(issued.fields.prood_actor_type).toBe("app");
+    const replay = mapOutboxEventToRetraced(makeEvent({
+      ...base, eventType: "business_app.operation.succeeded",
+      payload: { actorAppId: appId, replayed: true, reportedRequesterId: USR_A },
+    }));
+    expect(replay.actor?.id).toBe(appId);
+    expect(replay.fields.prood_replayed).toBe("true");
+    expect(JSON.stringify(replay)).not.toContain(USR_A);
+    const denied = mapOutboxEventToRetraced(makeEvent({
+      ...base, eventType: "business_app.access.denied", outcome: "denied", projectId: null,
+      targetType: "project", targetId: PRJ_A, payload: { actorAppId: appId },
+    }));
+    expect(denied.actor).toMatchObject({ id: appId, fields: { actor_type: "app" } });
+    expect(denied.group.id).toBe(formatWorkspaceAuditGroupId(WKS_A));
+    expect(denied.is_failure).toBe(true);
+    const rejected = mapOutboxEventToRetraced(makeEvent({
+      ...base, actorType: "anonymous", eventType: "business_app.token.denied", outcome: "denied",
+      targetType: "business_app", targetId: appId, payload: { actorAppId: appId },
+    }));
+    expect(rejected.actor).toBeUndefined();
+    expect(rejected.is_anonymous).toBe(true);
+    expect(mapOutboxEventToRetraced(makeEvent({ payload: { actorAppId: appId } })).actor?.id).toBe(USR_A);
+  });
+
   it("uses a deterministic system actor for non-anonymous events without an actor id", () => {
     const mapped = mapOutboxEventToRetraced(
       makeEvent({

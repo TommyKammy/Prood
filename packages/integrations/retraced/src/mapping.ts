@@ -1,4 +1,4 @@
-import type { OutboxEventRecord } from "@prood/application";
+import { businessAppAuditActorId, type OutboxEventRecord } from "@prood/application";
 
 export const SYSTEM_ENTRY_AUDIT_GROUP_ID = "sys:entry";
 
@@ -472,7 +472,14 @@ export function mapOutboxEventToRetraced(
       ? payload.actorUserId.trim()
       : nonEmptyString(event.actorUserId);
 
-  if (snapshotActorUserId) {
+  const appId = businessAppAuditActorId(event);
+  if (appId) {
+    mapped.fields.prood_actor_type = "app";
+    if (event.eventType === "business_app.operation.succeeded" && typeof payload.replayed === "boolean") {
+      mapped.fields.prood_replayed = String(payload.replayed);
+    }
+    mapped.actor = { id: appId, name: appId, fields: { actor_type: "app", channel: event.channel } };
+  } else if (snapshotActorUserId) {
     mapped.actor = {
       id: snapshotActorUserId,
       name: snapshotActorUserId,

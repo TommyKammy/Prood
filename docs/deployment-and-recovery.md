@@ -2,6 +2,8 @@
 
 **導入前の確認**　1環境は1社専用です。会社ごとにProodとDBを分け、ワークスペースは社内の区切りにだけ使います。社外ユーザーのログインを計画する前に[会社の境界と分離方針](project-profile.md#company-boundary)を確認してください。
 
+**v77への移行**　業務アプリ用の再送記録を追加する。利用者の既存の冪等キーは移行しない。復元確定時の停止・権限初期化・資格情報の失効はv76と同様。業務APIの呼び出し回数も初期化する。
+
 **v76への移行**　業務アプリの資格情報・短期トークンの照合用テーブルを追加する。既存登録への自動発行は行わない。復元確定時に全アプリの秘密値・トークンの照合値と発行回数を消去する。未削除の登録は停止し、許可を空にして版を進める。復元後は元の環境での削除・停止を照合し、利用継続するアプリだけ許可の再設定・資格情報の再発行・再開を行う。
 
 **v75への移行**　SQLite・PostgreSQL 共通で `business_apps` とワークスペース別の索引を追加する。既存利用者やMCPクライアントは変換しない。新規移行時は空の一覧を確認する。復元時はバックアップ時点の登録・停止状態に戻るため、復元後に許可を照合する。
@@ -10,7 +12,7 @@
 
 **Before upgrading** — Only exact `NODE_ENV=development` and `NODE_ENV=test` enable local defaults. Missing, empty or unknown values use production checks. Set a persistent `PROOD_AUTH_SECRET` (at least 32 characters) for the server and authentication CLI before starting. Preserve the encryption key separately. If an environment previously used a development fallback, plan for new sessions, AI credential re-entry and GitHub webhook secret regeneration on both sides. See the [local setup](../README.md).
 
-This runbook defines the production deployment topologies, secret/key custody rules, encrypted online backup and full-table restore procedures, mandatory `prood restore finalize` execution, post-disaster event-ID reconciliation, and monitoring/recovery procedures (schema `v76`).
+This runbook defines the production deployment topologies, secret/key custody rules, encrypted online backup and full-table restore procedures, mandatory `prood restore finalize` execution, post-disaster event-ID reconciliation, and monitoring/recovery procedures (schema `v77`).
 
 ---
 

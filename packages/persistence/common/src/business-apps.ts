@@ -40,6 +40,22 @@ export const businessAppAuthMigration: MigrationDefinition = {
   ],
 };
 
+export const businessAppOperationMigration: MigrationDefinition = {
+  version: 77,
+  name: "0077_business_app_requests",
+  statements: [
+    `CREATE TABLE business_app_requests (
+      app_id TEXT NOT NULL REFERENCES business_apps(id) ON DELETE CASCADE,
+      operation TEXT NOT NULL, key_digest TEXT NOT NULL, fingerprint TEXT NOT NULL, requester_digest TEXT,
+      task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+      result TEXT NOT NULL, task_version INTEGER NOT NULL, state TEXT NOT NULL, expires_at TEXT NOT NULL,
+      PRIMARY KEY (app_id, operation, key_digest)
+    )`,
+    "CREATE INDEX business_app_requests_expiry ON business_app_requests(app_id, expires_at)",
+    "CREATE INDEX business_app_requests_task ON business_app_requests(task_id)",
+  ],
+};
+
 function toRecord(row: ProodDatabase["business_apps"]): BusinessAppRecord {
   return {
     id: row.id as BusinessAppRecord["id"], workspaceId: row.workspace_id as BusinessAppRecord["workspaceId"],
@@ -78,6 +94,8 @@ export function businessApps(ctx: KyselyRepoContext): TransactionRepositories["b
         .where("status", "!=", "deleted").where("version", "=", record.version - 1).executeTakeFirst();
       if (result.numUpdatedRows !== 1n) return false;
       if (record.status === "deleted") {
+        await db.deleteFrom("business_app_token_limits").where("bucket", "in", [record.id, "operation:" + record.id]).execute();
+        await db.deleteFrom("business_app_requests").where("app_id", "=", record.id).execute();
         await db.deleteFrom("business_app_credentials").where("app_id", "=", record.id).execute();
       } else if (record.status === "suspended") {
         await db.deleteFrom("business_app_tokens").where("credential_digest", "in",
@@ -85,19 +103,46 @@ export function businessApps(ctx: KyselyRepoContext): TransactionRepositories["b
       }
       return true;
     },
-    async countTokenRequest(appId, minute) {
+    async countAppRequest(appId, minute, kind) {
       ctx.assertActive?.();
-      const app = appId ? await db.selectFrom("business_apps").select("workspace_id")
-        .where("id", "=", appId).where("status", "!=", "deleted").executeTakeFirst() : null;
+      let query = db.selectFrom("business_apps").select("workspace_id").where("status", "!=", "deleted");
+      if (ctx.driver === "postgres") query = query.forUpdate();
+      const app = appId ? await query.where("id", "=", appId).executeTakeFirst() : null;
       // Never persist unrecognized client input as a bucket or audit target.
-      const bucket = app && appId ? appId : "unknown";
+      const key = app && appId ? appId : "unknown";
+      // Keep the v76 credential counter independent from business requests.
+      const bucket = kind === "operation" ? "operation:" + key : key;
       const row = await db.insertInto("business_app_token_limits").values({ bucket, minute, attempts: 1 })
         .onConflict(oc => oc.column("bucket").doUpdateSet(eb => ({
-          attempts: eb.case().when("business_app_token_limits.minute", "=", minute)
-            .then(eb("business_app_token_limits.attempts", "+", 1)).else(1).end(), minute,
+          // A delayed transaction or a slower server clock must never reopen a past window.
+          minute: eb.case().when("business_app_token_limits.minute", ">", minute)
+            .then(eb.ref("business_app_token_limits.minute")).else(minute).end(),
+          attempts: eb.case().when("business_app_token_limits.minute", ">=", minute)
+            .then(eb("business_app_token_limits.attempts", "+", 1)).else(1).end(),
         }))).returning("attempts").executeTakeFirstOrThrow();
       return { appId: app ? appId : null,
         workspaceId: (app?.workspace_id ?? null) as BusinessAppRecord["workspaceId"] | null, attempts: row.attempts };
+    },
+    async findReceipt(appId, operation, keyDigest, now) {
+      ctx.assertActive?.();
+      await db.deleteFrom("business_app_requests").where("app_id", "=", appId)
+        .where("expires_at", "<=", now).execute();
+      const row = await db.selectFrom("business_app_requests").selectAll()
+        .where("app_id", "=", appId).where("operation", "=", operation)
+        .where("key_digest", "=", keyDigest).executeTakeFirst();
+      return row ? {
+        appId, operation, keyDigest, fingerprint: row.fingerprint, requesterDigest: row.requester_digest,
+        taskId: row.task_id as import("@prood/domain").TaskPublicId | null,
+        result: row.result, state: row.state, version: row.task_version, expiresAt: row.expires_at,
+      } : null;
+    },
+    async recordReceipt(receipt) {
+      ctx.assertActive?.();
+      await db.insertInto("business_app_requests").values({
+        app_id: receipt.appId, operation: receipt.operation, key_digest: receipt.keyDigest,
+        fingerprint: receipt.fingerprint, requester_digest: receipt.requesterDigest, task_id: receipt.taskId, result: receipt.result,
+        state: receipt.state, task_version: receipt.version, expires_at: receipt.expiresAt,
+      }).execute();
     },
     async rotate(appId, digest, previousUntil) {
       ctx.assertActive?.();
@@ -132,13 +177,16 @@ export function businessApps(ctx: KyselyRepoContext): TransactionRepositories["b
     },
     async resolveToken(digest, audience, now) {
       ctx.assertActive?.();
-      const row = await db.selectFrom("business_app_tokens as t")
+      let query = db.selectFrom("business_app_tokens as t")
         .innerJoin("business_app_credentials as c", "c.digest", "t.credential_digest")
         .innerJoin("business_apps as a", "a.id", "c.app_id")
         .selectAll("a").where("t.digest", "=", digest)
         .where("t.audience", "=", audience).where("t.expires_at", ">", now)
         .where(eb => eb.or([eb("c.valid_until", "is", null), eb("c.valid_until", ">", now)]))
-        .where("a.status", "=", "active").executeTakeFirst();
+        .where("a.status", "=", "active");
+      // Serialize concurrent requests and grant changes before consulting a receipt.
+      if (ctx.driver === "postgres") query = query.forUpdate("a");
+      const row = await query.executeTakeFirst();
       return row ? toRecord(row) : null;
     },
   };

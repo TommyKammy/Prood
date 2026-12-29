@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   authorizeBusinessApp,
+  type BusinessAppHandler,
   exchangeBusinessAppSecret,
   createRealtimeHub,
   createRealtimeUseCases,
@@ -344,6 +345,112 @@ async function callMcpTool(
 }
 
 describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () => {
+  it("isolates business app receipts, rate windows and reported requesters", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h, "admin@example.com", "Admin", true);
+    const actor = { actorType: "user", channel: "web", userId: admin.userId } as const;
+    const ws = await api<CreateWorkspaceResponse>(h, admin.jar, "POST", "/api/v1/workspaces",
+      { name: "Apps", slug: "apps" });
+    const workspaceId = ws.data.workspace.id;
+    const project = await api<ProjectResponse>(h, admin.jar, "POST", `/api/v1/workspaces/${workspaceId}/projects`,
+      { name: "Source", color: "blue", icon: "rocket" });
+    const projectId = project.data.project.id;
+    const ids = createSystemIdGenerator();
+    const work = createWorkUseCases({ uow: h.db.uow, idGenerator: ids, clock: h.clock });
+    async function register(displayName: string) {
+      const created = await work.manageBusinessApps(actor, workspaceId, { kind: "create", input: {
+        displayName, origin: "https://crm.example", ownerId: admin.userId, projectIds: [projectId],
+        operations: ["task.create"],
+      } });
+      if (!created.ok) throw new Error(created.code);
+      const id = created.data.apps[0]!.id;
+      const secret = await work.manageBusinessApps(actor, workspaceId, { kind: "rotate", id, input: { expectedVersion: 1 } });
+      if (!secret.ok || !secret.data.clientSecret) throw new Error("Missing secret");
+      const issue = async () => {
+        const res = await work.issueBusinessAppToken({ clientId: id, secret: secret.data.clientSecret! });
+        if (!("accessToken" in res)) throw new Error(res.error);
+        return res.accessToken;
+      };
+      return { id, issue, token: await issue() };
+    }
+    const a = await register("CRM");
+    const b = await register("ERP");
+    const request = { workspaceId, projectId, operation: "task.create" as const, idempotencyKey: "same-key",
+      input: { title: "Task", source: { id: 1, purpose: "review" } }, reportedRequesterId: admin.userId };
+    const handler: BusinessAppHandler = async (repos, principal) => {
+      expect(Object.keys(principal).sort()).toEqual(["appId", "workspaceId"]);
+      const task = await repos.tasks.create({
+        id: ids.next("tsk"), workspaceId, projectId, parentTaskId: null, statusId: null,
+        title: "Task", description: "", assigneeId: null, createdBy: null, dueOn: null,
+        position: 0, createdAt: h.clock.now().toISOString(),
+      });
+      return { id: task.id, version: task.version, state: "triage", result: "created" };
+    };
+    const call = (token: string, patch = {}) => work.executeBusinessAppWrite(token, { ...request, ...patch }, handler);
+    const success = async (token: string, patch = {}) => {
+      const outcome = await call(token, patch);
+      if (outcome.status !== 200) throw new Error("Unexpected business app status " + outcome.status);
+      return outcome;
+    };
+    const pair = await Promise.all([success(a.token), success(a.token)]);
+    expect(pair.map(r => r.replayed).sort()).toEqual([false, true]);
+    expect(pair[0]?.data).toEqual(pair[1]?.data);
+    const second = await success(b.token);
+    expect(second.status).toBe(200);
+    expect(second.data?.id).not.toBe(pair[0]?.data?.id);
+    expect((await success(a.token, { input: { source: { purpose: "review", id: 1 }, title: "Task" } })).replayed).toBe(true);
+    expect((await call(a.token, { input: { title: "Different" } })).status).toBe(409);
+    expect((await call(a.token, { reportedRequesterId: "another" })).status).toBe(409);
+    expect((await call(a.token, { reportedRequesterId: { userId: admin.userId } })).status).toBe(400);
+    expect((await call(a.token, { idempotencyKey: "" })).status).toBe(400);
+    expect((await call(a.token, { operation: "task.source-state" })).status).toBe(403);
+    expect((await call(a.token, { projectId: ids.next("prj") })).status).toBe(404);
+    expect((await call("invalid")).status).toBe(401);
+    await expect(work.executeBusinessAppWrite(a.token, { ...request, idempotencyKey: "rollback" },
+      async (repos, principal) => { await handler(repos, principal); throw new Error("rollback"); })).rejects.toThrow("rollback");
+    expect(await h.db.kysely.selectFrom("tasks").select("id").where("project_id", "=", projectId).execute()).toHaveLength(2);
+    const rows = await h.db.kysely.selectFrom("business_app_requests").selectAll().execute();
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.requester_digest).not.toBe(rows[1]!.requester_digest);
+    expect(JSON.stringify(rows)).not.toContain(admin.userId);
+    expect(JSON.stringify(rows)).not.toContain("same-key");
+    const events = await h.db.kysely.selectFrom("outbox_events").selectAll()
+      .where("event_type", "=", "business_app.operation.succeeded").execute();
+    expect(events).toHaveLength(4);
+    expect(events.every(e => e.actor_user_id === null && !e.payload_json.includes(admin.userId))).toBe(true);
+    expect(events.filter(e => JSON.parse(e.payload_json).replayed)).toHaveLength(2);
+    expect(await h.db.kysely.selectFrom("task_activity_events").select("event_id")
+      .where("event_type", "=", "business_app.operation.succeeded").execute()).toHaveLength(0);
+    expect(await h.db.kysely.selectFrom("timeline_task_events").select("event_id")
+      .where("event_type", "=", "business_app.operation.succeeded").execute()).toHaveLength(0);
+    h.clock.advanceMs(60_000);
+    for (let i = 0; i < 60; i++) expect((await call(a.token)).status).toBe(200);
+    expect(await call(a.token)).toMatchObject({ status: 429, headers: { "Retry-After": "60" } });
+    // An earlier request may finish waiting for the app lock after a new window has started.
+    h.clock.advanceMs(-1);
+    expect((await call(a.token)).status).toBe(429);
+    h.clock.advanceMs(1);
+    expect((await call(a.token)).status).toBe(429);
+    expect((await call(b.token)).status).toBe(200);
+    expect(await a.issue()).toBeTruthy();
+    h.clock.advanceMs(60_000);
+    expect((await success(a.token)).replayed).toBe(true);
+    const revoke = await work.manageBusinessApps(actor, workspaceId, {
+      kind: "update", id: a.id, input: { expectedVersion: 2, operations: [] },
+    });
+    expect(revoke.ok).toBe(true);
+    expect((await call(a.token)).status).toBe(403);
+    h.clock.advanceMs(30 * 86400_000);
+    const fresh = await b.issue();
+    expect((await success(fresh)).replayed).toBe(false);
+    await expect(work.executeBusinessAppWrite(fresh, { ...request, idempotencyKey: "invalid-result" },
+      async (repos, principal) => {
+        const result = await handler(repos, principal);
+        return { ...result, version: result.version + 1 };
+      })).rejects.toThrow("Business app result version");
+    expect(await h.db.kysely.selectFrom("tasks").select("id").where("project_id", "=", projectId).execute()).toHaveLength(3);
+  }, 30_000);
+
   it("delivers business app secrets once and audits and limits client credentials", async () => {
     const h = await createHarness();
     const admin = await signUpUser(h, "admin@example.com", "Admin", true);
@@ -449,8 +556,10 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     };
     const exchange = (secret: string) => h.db.uow.run(repos =>
       exchangeBusinessAppSecret(repos, id, secret, h.clock.now()));
-    const authorize = (token: string) => h.db.uow.run(repos =>
-      authorizeBusinessApp(repos, token, h.clock.now(), { workspaceId, projectId, operation: "task.create" }));
+    const ids = createSystemIdGenerator();
+    const authorize = (token: string, operation: "task.create" | "task.read" = "task.create", project = projectId) =>
+      h.db.uow.run(repos => authorizeBusinessApp(repos, token, h.clock.now(),
+        { workspaceId, projectId: project, operation }, ids));
     const change = async (expectedVersion: number, fields: object) =>
       expect((await api(h, admin.jar, "PATCH", path + "/" + id, { expectedVersion, ...fields })).status).toBe(200);
 
@@ -465,6 +574,24 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(mcp).toMatchObject({ ok: false, status: 401 });
     expect(await authorize(old.accessToken)).toEqual({ appId: id, workspaceId });
     expect(await exchange(old.accessToken)).toBeNull();
+    expect(await authorize(old.accessToken, "task.read")).toBeNull();
+    expect(await authorize(old.accessToken, "task.create", ids.next("prj"))).toBeNull();
+    const decisions = await h.db.kysely.selectFrom("outbox_events").selectAll()
+      .where("event_type", "in", ["business_app.access.allowed", "business_app.access.denied"]).execute();
+    expect(decisions).toHaveLength(4);
+    const verified = decisions.filter(e => e.actor_type === "system");
+    expect(verified).toHaveLength(3);
+    for (const e of verified) {
+      expect(e.actor_user_id).toBeNull();
+      expect(JSON.parse(e.payload_json)).toMatchObject({ actorAppId: id });
+    }
+    expect(verified.find(e => e.outcome === "succeeded")).toMatchObject({
+      action: "task.create", project_id: projectId, target_id: projectId,
+    });
+    expect(verified.filter(e => e.outcome === "denied" && e.reason_code === "FORBIDDEN")).toHaveLength(2);
+    expect(decisions.find(e => e.actor_type === "anonymous")).toMatchObject({
+      actor_user_id: null, workspace_id: null, target_id: null, reason_code: "INVALID_TOKEN",
+    });
     const snapshot = JSON.stringify([
       await h.db.kysely.selectFrom("business_app_credentials").selectAll().execute(),
       await h.db.kysely.selectFrom("business_app_tokens").selectAll().execute(),
@@ -1467,8 +1594,8 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         query: { kind: "InsertQueryNode" } as never,
         queryId: { queryId: "v45-seed-inbox" },
       });
-      expect(await db.migrate()).toEqual({ appliedVersions: [46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76], currentVersion: 76 });
-      expect(await db.migrate()).toEqual({ appliedVersions: [], currentVersion: 76 });
+      expect(await db.migrate()).toEqual({ appliedVersions: [46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77], currentVersion: 77 });
+      expect(await db.migrate()).toEqual({ appliedVersions: [], currentVersion: 77 });
       await db.uow.run(async repos => {
         expect(await repos.inboxItems.findById(itemId)).toMatchObject({ readAt: null, archivedAt: null });
         await repos.inboxItems.updateState({
@@ -1524,7 +1651,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         encryptionKey: keyMaterial,
         nextEpoch: idGen.next("epc"),
       });
-      expect(bak.schemaVersion).toBe(76);
+      expect(bak.schemaVersion).toBe(77);
       await srcDb.close();
 
       await restoreSqliteDatabase({
@@ -1575,7 +1702,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         outputPath: bakPath,
         encryptionKey: keyMaterial,
       });
-      expect(exported.schemaVersion).toBe(76);
+      expect(exported.schemaVersion).toBe(77);
       await srcDb.close();
 
       const dstDb = createPostgresDatabase({ connectionString: databaseUrl, schema: dstSchema });
