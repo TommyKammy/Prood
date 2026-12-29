@@ -9,6 +9,8 @@ import { renderProjectSettings } from "./settings/project.js";
 import { renderLanguageSettings } from "./settings/language.js";
 import { renderWorkspaceSettings } from "./settings/workspace.js";
 
+import { renderBusinessApps } from "./settings/business-apps.js";
+
 export type { SettingsPanelOptions } from "./settings/options.js";
 
 export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
@@ -60,6 +62,8 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
     languageSection,
     delegationsSection,
     createAiSection,
+    createBusinessApps: opts.workspaceId && opts.workspaceRole === "admin"
+      ? () => renderBusinessApps(opts.workspaceId!, opts.userId, opts.i18n, opts.projects) : null,
     adminSection,
   });
 }

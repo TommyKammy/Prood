@@ -439,7 +439,17 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       kind: "update", id: a.id, input: { expectedVersion: 2, operations: [] },
     });
     expect(revoke.ok).toBe(true);
+    const usage = async () => {
+      const result = await api<{ apps: { id: string; lastUsedAt: string; failures24h: number }[] }>(
+        h, admin.jar, "GET", `/api/v1/workspaces/${workspaceId}/business-apps`);
+      return new Map(result.data.apps.map(app => [app.id, app]));
+    };
+    const before = await usage();
+    expect(before.get(a.id)?.lastUsedAt).toBe(h.clock.now().toISOString());
     expect((await call(a.token)).status).toBe(403);
+    const after = await usage();
+    expect(after.get(a.id)?.failures24h).toBe(before.get(a.id)!.failures24h + 1);
+    expect(after.get(b.id)).toEqual(before.get(b.id));
     h.clock.advanceMs(30 * 86400_000);
     const fresh = await b.issue();
     expect((await success(fresh)).replayed).toBe(false);
@@ -504,6 +514,10 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       const data = await ok.json() as { access_token: string; expires_in: number };
       expect(data.expires_in).toBe(300);
       expect(data.access_token.startsWith("pat_")).toBe(true);
+      const usage = await api(h, admin.jar, "GET", path);
+      expect(usage.data).toMatchObject({ apps: [{
+        lastUsedAt: h.clock.now().toISOString(), failures24h: 1,
+      }] });
       for (let i = 0; i < 28; i++) expect((await token("wrong")).status).toBe(401);
       const limited = await token(secret);
       expect(limited.status).toBe(429);
@@ -525,6 +539,11 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       expect(events.some(e => e.target_id === id && e.reason_code === "RATE_LIMITED")).toBe(true);
       expect(events.some(e => e.target_id === id && e.reason_code === "INVALID_CLIENT")).toBe(true);
       const logs = JSON.stringify([output, events, (await api(h, admin.jar, "GET", path)).data]);
+      const lastUsedAt = h.clock.now().toISOString();
+      h.clock.advanceMs(86_400_001);
+      expect((await api(h, admin.jar, "GET", path)).data).toMatchObject({
+        apps: expect.arrayContaining([expect.objectContaining({ id, lastUsedAt, failures24h: 0 })]),
+      });
       expect(logs.includes(secret) || logs.includes(data.access_token)).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });

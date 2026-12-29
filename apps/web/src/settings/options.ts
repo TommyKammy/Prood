@@ -26,6 +26,7 @@ export interface SettingsPanelOptions {
   onCategoryChange?: (category: string) => void;
   onDiscardProjectGeneral?: () => void;
   userId?: UserId;
+  projects?: readonly ProjectDto[];
   workspaceRole: WorkspaceRole | null;
   workspaceId?: WorkspaceId;
   isInstanceAdmin?: boolean;

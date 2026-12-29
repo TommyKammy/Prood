@@ -119,6 +119,7 @@ export class WorkspaceUtilityHost {
       return loadingEl(d.host.i18n.t);
     }
     return this.renderSettingsFn({
+      projects: d.data.projects,
       manageStatuses: activeProject ? d.statusManagerFor?.(activeProject) : undefined,
       category: d.lifecycle.settingsCategory,
       onCategoryChange: (category) => {

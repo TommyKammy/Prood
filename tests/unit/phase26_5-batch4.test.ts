@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectDto, ProjectDevSettingsResponse } from "@prood/contracts";
 import type { ProjectId, StatusId, UserId, WorkspaceId } from "@prood/domain";
 import { defaultProjectStatusSeeds } from "../../packages/application/src/work/projects-use-cases.js";
+import { jaMessages } from "../../apps/web/src/i18n/ja.js";
 import { createI18n } from "../../apps/web/src/i18n/messages.js";
 import { projectIconPicker } from "../../apps/web/src/project-icon-picker.js";
 import { renderSettingsLayout } from "../../apps/web/src/settings/layout.js";
@@ -116,6 +117,40 @@ describe("Phase 26.5 Batch 4: SVG project icon picker & 3-scope settings (UX-190
     expect(rocket.getAttribute("aria-pressed")).toBe("false");
   });
 
+  it("requires confirmation before suspending an app and keeps rotation in the CLI", async () => {
+    installDom();
+    const { renderBusinessApps } = await import("../../apps/web/src/settings/business-apps.js");
+    const app = { id: "app_test", displayName: "ERP", status: "active", version: 4,
+      ownerId: USR, origin: "https://erp.example", operations: ["task.read"], projectIds: [PRJ],
+      lastUsedAt: null, failures24h: 3 };
+    const requests: unknown[] = [];
+    const mock = vi.spyOn(globalThis, "fetch").mockImplementation(async (_, init) => {
+      if (init?.method === "PATCH") {
+        requests.push(JSON.parse(String(init.body)));
+        app.status = "suspended";
+      }
+      return Response.json({ apps: [app] });
+    });
+    cleanups.push(() => mock.mockRestore());
+    const root = renderBusinessApps(WS, USR, createI18n({ locale: "ja", catalogs: { ja: jaMessages } }));
+    document.body.append(root);
+    const click = (text: string) => Array.from(root.querySelectorAll("button"))
+      .find(button => button.textContent === text)!.click();
+    await vi.waitFor(() => expect(root.textContent).toContain("task.read"));
+    click("秘密値の発行・交換");
+    expect(root.textContent).toContain("24時間");
+    expect(root.querySelector("code")).toBeNull();
+    click("CLI手順を表示");
+    expect(root.querySelector("code")?.textContent).toContain(WS + " app_test 4");
+    click("停止");
+    expect(root.textContent).toContain("失効");
+    expect(requests).toHaveLength(0);
+    click("変更を確定");
+    await vi.waitFor(() => expect(root.textContent).toContain("停止中"));
+    expect(requests).toEqual([{ expectedVersion: 4, status: "suspended" }]);
+    expect(root.textContent).not.toContain("秘密値の発行");
+  });
+
   it("keeps drafts mounted and synchronizes the picker and navigation across lazy pages", () => {
     const win = installDom();
     const input = document.createElement("input");
@@ -131,7 +166,7 @@ describe("Phase 26.5 Batch 4: SVG project icon picker & 3-scope settings (UX-190
       general: input, actions, lifecycle: null, projSection: section(),
       createCustomFields, wsSection: section(), templatesSection: section(),
       profileOooSection: section(), languageSection: null, delegationsSection: null,
-      createAiSection, adminSection: null,
+      createAiSection, createBusinessApps: null, adminSection: null,
     });
     document.body.append(panel);
     const picker = panel.querySelector<HTMLSelectElement>(".prood-settings-picker")!;
@@ -200,6 +235,7 @@ describe("Phase 26.5 Batch 4: SVG project icon picker & 3-scope settings (UX-190
       onSelectLocale: vi.fn(),
     });
 
+    expect(panel.querySelector('[data-settings-category="business-apps"]')).not.toBeNull();
     expect(panel.querySelector('[data-settings-scope="project"]')).not.toBeNull();
     expect(panel.querySelector('[data-settings-scope="personal"]')).not.toBeNull();
     expect(panel.querySelector('[data-settings-scope="workspace"]')).not.toBeNull();

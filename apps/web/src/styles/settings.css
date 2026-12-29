@@ -337,3 +337,17 @@
   color: var(--prood-cta-fg);
   font-weight: 600;
 }
+
+.prood-business-apps { display: grid; gap: 20px; padding-block: 16px; overflow-wrap: anywhere; }
+.prood-business-apps article { min-width: 0; }
+.prood-business-apps dl { display: grid; grid-template-columns: minmax(0, 32%) 1fr; gap: 6px 16px; }
+.prood-business-apps dd { margin: 0; }
+.prood-business-apps dt { opacity: .75; }
+.prood-business-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.prood-app-editor { width: min(480px, 86vw); max-height: 80dvh; border: 0; border-radius: 12px; padding: 20px; color: var(--prood-fg); background: var(--prood-surface); }
+.prood-app-editor::backdrop { background: var(--prood-overlay); }
+.prood-app-editor form, .prood-app-editor form > label { display: grid; gap: 10px; min-width: 0; }
+.prood-app-editor fieldset { min-width: 0; max-height: 24dvh; overflow: auto; border: 0; padding: 0; }
+.prood-app-editor fieldset label { display: flex; gap: 8px; align-items: center; padding: 5px 0; overflow-wrap: anywhere; }
+.prood-app-editor :is(select, input) { min-width: 0; max-width: 100%; }
+.prood-app-editor .prood-business-actions { justify-content: end; }

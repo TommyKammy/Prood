@@ -4529,7 +4529,7 @@ export type BusinessAppRecord = import("@prood/domain").BusinessApp & { readonly
 
 export interface TransactionRepositories {
   businessApps: {
-    list(workspaceId: WorkspaceId, id?: BusinessAppRecord["id"]): Promise<BusinessAppRecord[]>;
+    list(workspaceId: WorkspaceId, id?: BusinessAppRecord["id"], failureSince?: string): Promise<BusinessAppRecord[]>;
     save(record: BusinessAppRecord): Promise<boolean>;
     countAppRequest(appId: BusinessAppRecord["id"] | null, minute: string, kind: "token" | "operation"): Promise<{
       appId: BusinessAppRecord["id"] | null; workspaceId: WorkspaceId | null; attempts: number;

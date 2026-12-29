@@ -1,0 +1,70 @@
+import type { ProjectDto } from "@prood/contracts";
+import { BUSINESS_APP_OPERATIONS, type UserId, type WorkspaceId } from "@prood/domain";
+import { listWorkspaceMembers, registerBusinessApp, updateBusinessAppGrants, type ManagedApp } from "../admin-api.js";
+import { el } from "../dom.js";
+import type { I18nInstance } from "../i18n/messages.js";
+
+export function openAppEditor(root: HTMLElement, workspaceId: WorkspaceId, userId: UserId | undefined,
+  { t }: I18nInstance, projects: readonly ProjectDto[], reload: () => void, app?: ManagedApp) {
+  const title = app ? t("apps.edit") + " · " + app.displayName : t("apps.add");
+  const form = el("form", {}, el("h2", { cls: "prood-view-subtitle", text: title }));
+  const dialog = el("dialog", { cls: "prood-app-editor", attrs: { "aria-label": title } }, form);
+  const name = el("input", { cls: "prood-input", required: true, attrs: { pattern: ".*\\S.*" } });
+  const origin = el("input", { cls: "prood-input", type: "url", required: true, placeholder: "https://example.com" });
+  const owner = el("select", { cls: "prood-select", required: true });
+  if (!app) form.append(el("label", {}, t("apps.name"), name), el("label", {}, t("apps.origin"), origin),
+    el("label", {}, t("apps.member"), owner));
+  form.append(el("p", { text: t("apps.guide") }));
+
+  function choices<T extends string>(legend: string, options: Map<T, string>, selected: readonly T[]) {
+    const group = el("fieldset", {}, el("legend", { text: legend }));
+    // Keep existing grants visible even if the current project list no longer includes them.
+    for (const id of selected) if (!options.has(id)) options.set(id, id);
+    const boxes = Array.from(options, ([id, label]) => {
+      const box = el("input", { type: "checkbox", checked: selected.includes(id), val: id });
+      group.append(el("label", {}, box, label));
+      return { id, box };
+    });
+    if (!boxes.length) group.append(t("apps.none"));
+    form.append(group);
+    return () => boxes.filter(item => item.box.checked).map(item => item.id);
+  }
+  const projectIds = choices(t("apps.projects"), new Map(projects.filter(p => p.myRole === "admin")
+    .map(p => [p.id, p.name + " · " + p.id])), app?.projectIds ?? []);
+  const labels = { "task.create": t("apps.createTask"), "task.read": t("apps.readTask"), "task.source-state": t("apps.source") };
+  const operations = choices(t("apps.operations"), new Map(BUSINESS_APP_OPERATIONS.map(op => [op, labels[op] + " · " + op])),
+    app?.operations ?? []);
+  const notice = el("div", { attrs: { role: "alert" } });
+  const cancel = el("button", { cls: "prood-btn-secondary", text: t("action.cancel"), on: { click: () => dialog.close() } });
+  const submit = el("button", { cls: "prood-btn-primary", type: "submit", text: t(app ? "apps.apply" : "apps.add"), disabled: !app });
+  form.append(notice, el("div", { cls: "prood-business-actions" }, cancel, submit));
+  dialog.addEventListener("close", () => dialog.remove());
+  dialog.addEventListener("cancel", event => { if (form.inert) event.preventDefault(); });
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (form.inert || submit.disabled) return;
+    const grants = { projectIds: projectIds(), operations: operations() };
+    form.inert = true;
+    const result = app ? await updateBusinessAppGrants(workspaceId, app, grants)
+      : await registerBusinessApp(workspaceId, { ...grants, displayName: name.value.trim(),
+        origin: origin.value.trim(), ownerId: owner.value as UserId });
+    form.inert = false;
+    if (result.ok) {
+      dialog.close();
+      reload();
+      return;
+    }
+    submit.disabled = result.status !== 400;
+    notice.textContent = t(result.status === 409 ? "apps.conflict" : result.status === 400 ? "apps.invalid" : "apps.saveError");
+  });
+  root.append(dialog);
+  dialog.showModal();
+  if (!app) void listWorkspaceMembers(workspaceId).then(result => {
+    if (result.ok) for (const member of result.data.members) {
+      if (!member.disabledAt) owner.append(new Option(member.displayName + " · " + member.email,
+        member.userId, false, member.userId === userId));
+    }
+    if (owner.options.length) submit.disabled = false;
+    else notice.textContent = t("apps.membersError");
+  });
+}
