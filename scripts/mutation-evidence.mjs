@@ -1,3 +1,4 @@
+import { casesFor, verify } from "./check-append-evidence.mjs";
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -102,5 +103,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       .flatMap(file => readFileSync(join(dir, file), "utf8").trim().split("\n").map(line => JSON.parse(line)));
   }
   const groups = JSON.parse(readFileSync("scripts/mutation-review.json", "utf8"));
+  const cases = casesFor(groups, readFileSync("docs/mutation-append.md", "utf8"));
+  for (const db of databases) verify(cases, traces[db], db);
   writeFileSync("docs/mutation-evidence.md", evidence(groups, traces));
 }
