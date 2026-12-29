@@ -8,7 +8,11 @@ const errors = { 400: "INVALID_FIELD", 401: "INVALID_TOKEN", 403: "FORBIDDEN", 4
 
 function failure(c: Context, status: keyof typeof errors, field?: string, code: string = errors[status]) {
   if (status === 401) c.header("WWW-Authenticate", "Bearer");
-  return c.json({ code, ...(field !== undefined ? { field } : {}), traceId: crypto.randomUUID() }, status);
+  return c.json({ code, ...(field !== undefined ? { field } : {}), traceId: c.res.headers.get("x-correlation-id") }, status);
+}
+
+function bearer(c: Context) {
+  return /^Bearer (pat_[a-f0-9]{64})$/i.exec(c.req.header("authorization") ?? "")?.[1];
 }
 
 async function readBody(c: Context) {
@@ -28,7 +32,7 @@ export function integrationRoutes(app: Hono, work: ReturnType<typeof createWorkU
   const read = async (c: Context) => {
     c.header("Cache-Control", "no-store");
     try {
-      const token = /^Bearer (pat_[a-f0-9]{64})$/i.exec(c.req.header("authorization") ?? "")?.[1];
+      const token = bearer(c);
       if (!token) return failure(c, 401);
       const id = c.req.param("id");
       const query = new URL(c.req.url).searchParams;
@@ -42,7 +46,7 @@ export function integrationRoutes(app: Hono, work: ReturnType<typeof createWorkU
       if (id && !isValidEntityId("tsk", id)) return failure(c, 404);
       if (!id && !/^[a-z][a-z0-9_]{0,63}$/.test(recordType)) return failure(c, 400, "recordType");
       if (!id && !/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(recordId)) return failure(c, 400, "recordId");
-      if (after && !isValidEntityId("tsk", after)) return failure(c, 400, "after");
+      if (query.has("after") && !isValidEntityId("tsk", after)) return failure(c, 400, "after");
       const result = await work.readIntegrationTasks(token, id ? { id } : { recordType, recordId, after });
       if (result.status === 429) c.header("Retry-After", result.headers["Retry-After"]);
       if (result.status !== 200) return failure(c, result.status);
@@ -56,10 +60,11 @@ export function integrationRoutes(app: Hono, work: ReturnType<typeof createWorkU
   app.post("/api/integrations/v1/tasks/:id/source-state", async c => {
     c.header("Cache-Control", "no-store");
     try {
-      const token = /^Bearer (pat_[a-f0-9]{64})$/i.exec(c.req.header("authorization") ?? "")?.[1];
+      const token = bearer(c);
       if (!token) return failure(c, 401);
       const id = c.req.param("id");
       if (!isValidEntityId("tsk", id)) return failure(c, 404);
+      for (const name of new URL(c.req.url).searchParams.keys()) return failure(c, 400, name, "UNKNOWN_FIELD");
       const body = await readBody(c);
       if (!body || typeof body !== "object" || Array.isArray(body)) return failure(c, 400, "body");
       const extra = Object.keys(body).find(key =>
@@ -82,8 +87,9 @@ export function integrationRoutes(app: Hono, work: ReturnType<typeof createWorkU
   app.post("/api/integrations/v1/tasks", async c => {
     c.header("Cache-Control", "no-store");
     try {
-      const token = /^Bearer (pat_[a-f0-9]{64})$/i.exec(c.req.header("authorization") ?? "")?.[1];
+      const token = bearer(c);
       if (!token) return failure(c, 401);
+      for (const name of new URL(c.req.url).searchParams.keys()) return failure(c, 400, name, "UNKNOWN_FIELD");
       const result = await work.createIntegrationTask(token, await readBody(c), c.req.header("idempotency-key"));
       if (result.status === 429) c.header("Retry-After", result.headers["Retry-After"]);
       if (result.status === 400) return "field" in result

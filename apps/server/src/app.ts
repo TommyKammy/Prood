@@ -172,6 +172,7 @@ export function createApp(deps: AppDeps): Hono {
       sanitizeCorrelationId(c.req.header("x-request-id"))) ??
       deps.idGenerator?.next("evt") ??
       `cor_${startMs.toString(36)}`;
+    if (tokenEndpoint) c.header("x-correlation-id", correlationId);
     const operationId = tokenEndpoint ? null :
       sanitizeCorrelationId(c.req.header("idempotency-key")) ??
       sanitizeCorrelationId(c.req.header("x-operation-id"));

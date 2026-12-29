@@ -27,13 +27,17 @@ export async function syncTaskSources(ctx: KyselyRepoContext, task: {
     if (!target || target.workspace_id !== task.workspace_id || target.deleted_at || target.triage_state === "merged") {
       throw new TaskSourceConflict();
     }
-    // Keep the destination copy when both tasks refer to the same record and purpose.
+    // Preserve the destination identity/URL, but never roll back a newer notice.
     await db.insertInto("task_source_links")
         .columns(["task_id", "app_id", "record_type", "record_id", "purpose", "record_label", "url", "source_state", "original_task_id", "source_version"])
         .expression(db.selectFrom("task_source_links").select(eb => [
           eb.val(transfer).as("task_id"), "app_id", "record_type", "record_id", "purpose", "record_label", "url", "source_state", "original_task_id", "source_version",
         ]).where("task_id", "=", task.id))
-        .onConflict(oc => oc.columns(["app_id", "record_type", "record_id", "purpose", "task_id"]).doNothing())
+        .onConflict(oc => oc.columns(["app_id", "record_type", "record_id", "purpose", "task_id"])
+          .doUpdateSet(eb => ({
+            source_state: eb.ref("excluded.source_state"),
+            source_version: eb.ref("excluded.source_version"),
+          })).whereRef("excluded.source_version", ">", "task_source_links.source_version"))
         .execute();
     await db.deleteFrom("task_source_links").where("task_id", "=", task.id).execute();
     if (!holdsTaskSourceKey({ completedAt: target.completed_at, triageState: target.triage_state })) return;

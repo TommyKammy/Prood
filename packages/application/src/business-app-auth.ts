@@ -43,6 +43,8 @@ export function businessAppAuditActorId(event: OutboxEventRecord) {
     && event.targetType === "business_app" ? event.targetId
     : event.eventType === "business_app.access.allowed" || event.eventType === "business_app.access.denied"
       || event.eventType === "business_app.operation.succeeded" || event.eventType === "business_app.operation.denied"
+      || event.eventType === "task.created" || event.eventType === "task.source.resolved"
+      || event.eventType === "task.source.deleted"
       ? event.payload.actorAppId : null;
   return typeof id === "string" && isValidEntityId("app", id) ? id : null;
 }

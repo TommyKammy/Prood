@@ -622,7 +622,13 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       expect(merged.status).toBe(200);
       expect(merged.data.task.triageMergedIntoTaskId).toBe(into.id);
     };
+    const [oldLink] = await h.db.kysely.selectFrom("task_source_links").select("app_id").where("task_id", "=", old.id).execute();
+    await h.db.uow.run(repos => repos.businessApps.updateSourceState({
+      ...source, appId: oldLink!.app_id as import("@prood/domain").BusinessAppId,
+    }, old.id, 9, "deleted"));
     await merge(old, first, completed!.version);
+    expect(await h.db.kysely.selectFrom("task_source_links").select(["source_version", "source_state"])
+      .where("task_id", "=", first.id).executeTakeFirst()).toEqual({ source_version: 9, source_state: "deleted" });
     await merge(first, second, first.version);
     expect(await links()).toEqual([{ task_id: second.id, purpose: "review" }, { task_id: second.id, purpose: "update" }]);
     expect(await submit("again")).toMatchObject({ status: 200, data: { result: "existing", id: second.id } });
@@ -714,6 +720,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     });
     const path = "/api/integrations/v1/tasks" + suffix.split("?")[0]!.replace(/^\/tsk_[^/]+/, "/{id}");
     await checkIntegrationResponse(path, body === undefined ? "get" : "post", response);
+    if (!response.ok) expect((await response.clone().json()).traceId).toBe(response.headers.get("x-correlation-id"));
     return response;
   }
 
@@ -794,6 +801,31 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       .toEqual([{ id: detail.id }]);
   });
 
+  it("follows integration task merges and preserves the notification version at the destination", async () => {
+    const { h, admin, register, projectId } = await businessAppFixture();
+    const { token } = await register("CRM", ["task.create", "task.read", "task.source-state"]);
+    const create = async (purpose: string) => (await integration(h, token, {
+      projectId, title: purpose, source: { ...source, purpose },
+    }, purpose)).json();
+    const first = await create(source.purpose);
+    const second = await create("second");
+    const notice = (sourceVersion: number, sourceState: string) => integration(h, token, {
+      recordType: source.recordType, recordId: source.recordId, purpose: source.purpose, sourceVersion, sourceState,
+    }, "notice", "/" + first.id + "/source-state");
+    expect((await notice(7, "deleted")).status).toBe(200);
+    const merge = await api<TaskResponse>(h, admin.jar, "POST",
+      `/api/v1/projects/${projectId}/triage/${first.id}/decide`, {
+        decision: "merge", duplicateOfTaskId: second.id, markCompleted: true, expectedVersion: first.version,
+      });
+    expect(merge.status).toBe(200);
+    expect(await (await integration(h, token, undefined, "read", "/" + first.id)).json())
+      .toMatchObject({ id: second.id, title: "second" });
+    expect((await notice(6, "resolved")).status).toBe(200);
+    expect(await h.db.kysely.selectFrom("task_source_links").select(["source_state", "source_version"])
+      .where("task_id", "=", second.id).where("purpose", "=", source.purpose).executeTakeFirst())
+      .toEqual({ source_state: "deleted", source_version: 7 });
+  });
+
   it("orders integration source notifications without completing tasks or repeating activity", async () => {
     const { h, register, projectId } = await businessAppFixture();
     const own = await register("CRM", ["task.create", "task.source-state"]);
@@ -820,11 +852,16 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect((await notify(own.token, 6, "deleted")).status).toBe(200);
     expect(await h.db.kysely.selectFrom("task_source_links").select(["source_state", "source_version"])
       .where("task_id", "=", id).executeTakeFirst()).toEqual({ source_state: "deleted", source_version: 6 });
-    const activity = await h.db.kysely.selectFrom("task_activity_events").select("event_type")
+    const activity = await h.db.kysely.selectFrom("task_activity_events").select(["event_type", "action"])
       .where("task_id", "=", id).where("event_type", "like", "task.source.%").orderBy("event_type").execute();
     expect(activity).toHaveLength(race[0]!.status === 200 ? 4 : 2);
-    expect(activity).toContainEqual({ event_type: "task.source.resolved" });
-    expect(activity).toContainEqual({ event_type: "task.source.deleted" });
+    expect(activity).toContainEqual({ event_type: "task.source.resolved", action: "task.source.resolved" });
+    expect(activity).toContainEqual({ event_type: "task.source.deleted", action: "task.source.deleted" });
+    const audit = await h.db.kysely.selectFrom("outbox_events").select("payload_json")
+      .where("target_id", "=", id).where("event_type", "in", ["task.created", "task.source.deleted", "task.source.resolved"])
+      .execute();
+    expect(audit).toHaveLength(activity.length + 1);
+    for (const row of audit) expect(JSON.parse(row.payload_json).actorAppId).toBe(own.id);
     expect(await h.db.kysely.selectFrom("tasks").select(["completed_at", "version"]).where("id", "=", id)
       .executeTakeFirst()).toEqual({ completed_at: null, version: 1 });
   });

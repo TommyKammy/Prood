@@ -50,7 +50,8 @@ export function auditProjection(input: unknown, eventType = ""): Record<string, 
     if (eventType === "business_app.operation.succeeded" && key === "replayed" && typeof value === "boolean")
       result.replayed = value;
     else if ((eventType === "business_app.access.allowed" || eventType === "business_app.access.denied"
-      || eventType === "business_app.operation.succeeded" || eventType === "business_app.operation.denied")
+      || eventType === "business_app.operation.succeeded" || eventType === "business_app.operation.denied"
+      || eventType === "task.created" || eventType === "task.source.resolved" || eventType === "task.source.deleted")
       && key === "actorAppId" && typeof value === "string" && isValidEntityId("app", value)) result.actorAppId = value;
     else if (eventType === "mcp.control.changed" && key === "enabled" && typeof value === "boolean") result.enabled = value;
     else if (eventType.startsWith("mcp.") && key === "clientId" && typeof value === "string" &&

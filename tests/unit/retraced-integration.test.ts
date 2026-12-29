@@ -341,6 +341,10 @@ describe("mapOutboxEventToRetraced", () => {
     const issued = mapOutboxEventToRetraced(makeEvent({
       ...base, eventType: "business_app.token.issued", targetType: "business_app", targetId: appId, payload: {},
     }));
+    for (const eventType of ["task.created", "task.source.resolved", "task.source.deleted"]) {
+      const event = makeEvent({ ...base, eventType, payload: { actorAppId: appId } });
+      expect(mapOutboxEventToRetraced(event).actor?.id).toBe(appId);
+    }
     expect(issued.actor?.id).toBe(appId);
     expect(issued.fields.prood_actor_type).toBe("app");
     const replay = mapOutboxEventToRetraced(makeEvent({

@@ -29,7 +29,8 @@ export function integrationTasks({ deps, trackedUow, appendOutbox }: WorkRuntime
             workspaceId: caller.app.workspaceId, projectId: target.projectId,
             actor: { actorType: "system", channel: "api", userId: null },
             eventType: state === "deleted" ? "task.source.deleted" : "task.source.resolved",
-            action: "task.source-state", outcome: "succeeded", targetType: "task", targetId: task.id,
+            action: state === "deleted" ? "task.source.deleted" : "task.source.resolved",
+            outcome: "succeeded", targetType: "task", targetId: task.id,
             reasonCode: null, payload: { taskId: task.id, actorAppId: appId, changes: { sourceState: state } },
           });
         }
