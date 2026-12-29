@@ -1,3 +1,4 @@
+import { isValidEntityId } from "@prood/domain";
 import type { MigrationDefinition } from "./migrations.js";
 
 export const workerMigration: MigrationDefinition = {
@@ -118,7 +119,8 @@ export function workerResultMigration(pg: boolean): MigrationDefinition {
   const hide = `UPDATE worker_results SET hidden = 1 WHERE assignment_id IN
     (SELECT id FROM worker_assignments WHERE task_id = NEW.id)`;
   return {
-    version: 84, name: "0084_worker_results",
+    version: 84,
+    name: "0084_worker_results",
     statements: [
       "ALTER TABLE worker_assignments ADD COLUMN revision_reason TEXT",
       `CREATE TABLE worker_results (
@@ -129,10 +131,12 @@ export function workerResultMigration(pg: boolean): MigrationDefinition {
         returned_by TEXT, returned_at TEXT, return_reason TEXT
       )`,
       "CREATE INDEX worker_assignment_history ON worker_assignments(task_id, project_id)",
-      ...(pg ? [
-        `CREATE FUNCTION hide_moved_worker_results_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ${hide}; RETURN NEW; END; $$`,
-        `${trigger} EXECUTE FUNCTION hide_moved_worker_results_fn()`,
-      ] : [`${trigger} BEGIN ${hide}; END`]),
+      ...(pg
+        ? [
+            `CREATE FUNCTION hide_moved_worker_results_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ${hide}; RETURN NEW; END; $$`,
+            `${trigger} EXECUTE FUNCTION hide_moved_worker_results_fn()`,
+          ]
+        : [`${trigger} BEGIN ${hide}; END`]),
     ],
   };
 }
@@ -181,3 +185,38 @@ export function workerInboxMigration(pg: boolean): MigrationDefinition {
     ],
   };
 }
+
+export const workerAuditMigration: MigrationDefinition = {
+  version: 86,
+  name: "0086_worker_audit_workspace",
+  statements: [
+    "ALTER TABLE worker_audit ADD COLUMN workspace_id TEXT",
+    "CREATE INDEX worker_audit_workspace_time ON worker_audit(workspace_id,occurred_at,id)",
+    "CREATE INDEX worker_audit_expiry ON worker_audit(last_at,id)",
+  ],
+  async up({ db }) {
+    // Read the original JSON with the writer's parser. Free text may contain
+    // escaped NUL or surrogate code units that PostgreSQL cannot cast to text.
+    let after = "";
+    for (;;) {
+      const rows = await db
+        .selectFrom("worker_audit")
+        .select(["id", "details_json"])
+        .where("id", ">", after)
+        .orderBy("id")
+        .limit(500)
+        .execute();
+      if (!rows.length) return;
+      const groups = new Map<string, string[]>();
+      for (const row of rows) {
+        const workspace = JSON.parse(row.details_json)?.workspaceId;
+        if (typeof workspace !== "string" || !isValidEntityId("wks", workspace)) continue;
+        if (!groups.has(workspace)) groups.set(workspace, []);
+        groups.get(workspace)!.push(row.id);
+      }
+      for (const [workspace, ids] of groups)
+        await db.updateTable("worker_audit").set({ workspace_id: workspace }).where("id", "in", ids).execute();
+      after = rows.at(-1)!.id;
+    }
+  },
+};

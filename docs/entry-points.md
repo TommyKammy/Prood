@@ -420,6 +420,7 @@ PUT /api/v1/workspaces/:workspaceId/me/favorites requireSessionWithCore
 GET /api/v1/workspaces/:workspaceId/projects/:id/worker-inbox session
 GET /api/v1/workspaces/:workspaceId/tasks/:id/worker session
 GET /api/v1/workspaces/:workspaceId/workers session
+GET /api/v1/workspaces/:workspaceId/workers/audit session
 GET /api/worker/v1/operations/:key
 GET /api/worker/v1/projects/:projectId/access
 GET /api/worker/v1/tasks

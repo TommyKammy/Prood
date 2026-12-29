@@ -519,7 +519,8 @@
     "1 retentionRepository.collectTransient sql:DELETE FROM:inbox_items",
     "1 retentionRepository.collectTransient sql:DELETE FROM:retention_audit_archive",
     "1 retentionRepository.collectTransient sql:DELETE FROM:timeline_cursors",
-    "1 retentionRepository.collectTransient sql:DELETE FROM:user_recent_items"
+    "1 retentionRepository.collectTransient sql:DELETE FROM:user_recent_items",
+    "1 retentionRepository.collectTransient sql:DELETE FROM:worker_audit"
   ],
   "packages/persistence/common/src/repositories/status-values.ts": [
     "1 setStatusValues deleteFrom:task_custom_field_values",
@@ -644,6 +645,7 @@
     "1 indexTimelineEvents insertInto:timeline_task_events"
   ],
   "packages/persistence/common/src/worker-migration.ts": [
+    "1 <module> sql:ALTER TABLE:worker_audit",
     "1 <module> sql:CREATE TABLE:ai_workers",
     "1 <module> sql:CREATE TABLE:worker_assignments",
     "1 <module> sql:CREATE TABLE:worker_audit",
@@ -652,6 +654,7 @@
     "1 <module> sql:CREATE TABLE:worker_grants",
     "1 <module> sql:CREATE TABLE:worker_limits",
     "1 <module> sql:CREATE TABLE:worker_tokens",
+    "1 up updateTable:worker_audit",
     "1 workerInboxMigration sql:ALTER TABLE:worker_assignments",
     "1 workerInboxMigration.hide sql:UPDATE:worker_assignments",
     "1 workerJobMigration sql:ALTER TABLE:worker_assignments",

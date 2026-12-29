@@ -7,6 +7,7 @@ import {
   canReadProject,
   canonicalizeIdempotencyPayload,
   canWriteProjectTasks,
+  isValidEntityId,
   isValidIsoTimestamp,
   type UserId,
   type TaskPublicId,
@@ -285,7 +286,7 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
     } = context;
     const time = now().toISOString();
     // Only authenticated identities may partition the denial counter.
-    const subject = userId ? ["user", userId] : workerId ? ["ai_worker", workerId] : null;
+    const subject = userId ? ["user", workspaceId, userId] : workerId ? ["ai_worker", workerId] : null;
     const id = error
       ? await digest(JSON.stringify([time.slice(0, 16), ...(subject ? [...subject, operation, error.code] : [])]))
       : crypto.randomUUID();
@@ -293,6 +294,7 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
       .insertInto("worker_audit")
       .values({
         id,
+        workspace_id: workspaceId && isValidEntityId("wks", workspaceId) ? workspaceId : null,
         occurred_at: time,
         last_at: time,
         attempts: 1,
@@ -999,7 +1001,7 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
           .returning("id")
           .executeTakeFirst();
         requireCondition(updated, 409, "VERSION_CONFLICT");
-        if (op === "release") context.reason = label(input.reason!, 500);
+        if (op === "release") context.reason = "released";
         const receipt = {
           duty_id: dutyId,
           key_digest: keyDigest,
@@ -1469,6 +1471,72 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
       });
     },
 
+    async audit(input: Actor & { cursor?: string; limit?: number }) {
+      const context: Audit = { workspaceId: input.workspaceId, userId: input.userId };
+      return audited(
+        "audit",
+        context,
+        async (tx) => {
+          await admin(tx, input);
+          const limit = input.limit ?? 50;
+          requireCondition(Number.isSafeInteger(limit) && limit >= 1 && limit <= 100, 400, "INVALID_LIMIT");
+          // Bound the query to the recorded workspace, even when the worker is no longer registered.
+          const scoped = tx.selectFrom("worker_audit").where("workspace_id", "=", input.workspaceId);
+          let page = scoped.selectAll();
+          if (input.cursor !== undefined) {
+            requireCondition(/^[a-f0-9-]{36,64}$/.test(input.cursor), 400, "INVALID_CURSOR");
+            const before = await scoped
+              .select(["id", "occurred_at"])
+              .where("id", "=", input.cursor)
+              .executeTakeFirst();
+            requireCondition(before, 400, "INVALID_CURSOR");
+            page = page.where((eb) =>
+              eb.or([
+                eb("occurred_at", "<", before.occurred_at),
+                eb.and([eb("occurred_at", "=", before.occurred_at), eb("id", "<", before.id)]),
+              ]),
+            );
+          }
+          const rows = await page
+            .orderBy("occurred_at", "desc")
+            .orderBy("id", "desc")
+            .limit(limit + 1)
+            .execute();
+          const items = rows.slice(0, limit).map((row) => {
+            const details = JSON.parse(row.details_json);
+            return {
+              id: row.id,
+              firstAt: row.occurred_at,
+              lastAt: row.last_at,
+              count: row.attempts,
+              operation: row.operation,
+              actor: details.actor,
+              userId: details.userId,
+              workerId: row.worker_id,
+              dutyId: row.duty_id,
+              ownerId: row.owner_id,
+              runId: row.run_id,
+              traceparent: row.traceparent,
+              projectId: details.projectId,
+              taskId: details.taskId,
+              resources: details.resources,
+              fields: details.fields,
+              outcome: details.outcome,
+              code: details.code,
+              reason:
+                row.operation === "release"
+                  ? details.outcome === "succeeded"
+                    ? "released"
+                    : undefined
+                  : details.reason,
+            };
+          });
+          context.fields = Object.keys(items[0] ?? {});
+          return { items, nextCursor: rows.length > limit ? items.at(-1)!.id : null };
+        },
+        true,
+      );
+    },
     async list(input: Actor) {
       return audited(
         "admin_list",

@@ -10,7 +10,7 @@ type Update = Actor & { workerId: string; expectedVersion: number };
 // Keep DB types and host-only emergency controls outside the HTTP adapter.
 type JobAuth = Trace & { token: string; runId: string };
 export interface WorkerService {
-  inbox(input:Actor & {projectId:string}):Promise<object>;
+  inbox(input: Actor & { projectId: string }): Promise<object>;
   results(input: Actor & { taskId: string }): Promise<object>;
   manageJob(
     input: Actor & {
@@ -37,6 +37,7 @@ export interface WorkerService {
       result?: Record<string, unknown>;
     },
   ): Promise<object>;
+  audit(input: Actor & { cursor?: string; limit?: number }): Promise<object>;
   list(input: Actor): Promise<object>;
   register(
     input: Actor & {
@@ -297,6 +298,29 @@ export function registerWorkerAdmin(
       if (action === "takeBack" && typeof assignmentId === "string")
         return c.json(await service.manageJob({ ...base, action, assignmentId }));
       return invalid();
+    } catch (error) {
+      return failure(c, error, retryAfterSeconds);
+    }
+  });
+  app.get("/api/v1/workspaces/:workspaceId/workers/audit", session, async (c) => {
+    c.header("Cache-Control", "no-store");
+    const actor = await resolve(c, c.get("session"));
+    if (!actor.ok) return actor.response;
+    const query = c.req.queries();
+    if (
+      Object.entries(query).some(([k, v]) => !["limit", "cursor"].includes(k) || v.length !== 1) ||
+      (query.limit && !/^[1-9][0-9]{0,2}$/.test(query.limit[0]!))
+    )
+      return c.json({ code: "INVALID_INPUT", retryable: false }, 400);
+    try {
+      return c.json(
+        await service.audit({
+          workspaceId: c.req.param("workspaceId"),
+          userId: actor.actor.userId!,
+          cursor: c.req.query("cursor"),
+          limit: query.limit ? Number(query.limit[0]) : undefined,
+        }),
+      );
     } catch (error) {
       return failure(c, error, retryAfterSeconds);
     }

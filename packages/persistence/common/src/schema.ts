@@ -1132,6 +1132,7 @@ export interface ProodDatabase {
     version: number;
   };
   worker_audit: {
+    workspace_id: string | null;
     last_at: string;
     attempts: number;
     id: string;
