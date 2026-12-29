@@ -102,6 +102,30 @@ async function request<T>(
 
 const wsPath = (workspaceId: WorkspaceId) =>
   `/api/v1/workspaces/${encodeURIComponent(workspaceId)}`;
+export type ManagedApp = import("@prood/domain").BusinessApp & {
+  version: number;
+  lastUsedAt: string | null;
+  failures24h: number;
+};
+
+type AppGrants = Pick<ManagedApp, "projectIds" | "operations">;
+
+export const registerBusinessApp = (workspaceId: WorkspaceId,
+  body: AppGrants & Pick<ManagedApp, "displayName" | "origin" | "ownerId">) =>
+  request<unknown>(`${wsPath(workspaceId)}/business-apps`, "POST", body);
+
+export const updateBusinessAppGrants = (workspaceId: WorkspaceId, app: ManagedApp, grants: AppGrants) =>
+  request<unknown>(`${wsPath(workspaceId)}/business-apps/${encodeURIComponent(app.id)}`, "PATCH",
+    { ...grants, expectedVersion: app.version });
+
+export const listBusinessApps = (workspaceId: WorkspaceId) =>
+  request<{ apps: ManagedApp[] }>(`${wsPath(workspaceId)}/business-apps`);
+
+export const changeBusinessAppStatus = (workspaceId: WorkspaceId, app: ManagedApp, status: ManagedApp["status"]) =>
+  request<unknown>(`${wsPath(workspaceId)}/business-apps/${encodeURIComponent(app.id)}`, "PATCH", {
+    expectedVersion: app.version, status,
+  });
+
 const wsMemberPath = (workspaceId: WorkspaceId, userId: UserId) =>
   `${wsPath(workspaceId)}/members/${encodeURIComponent(userId)}`;
 const projectPath = (projectId: ProjectId) =>

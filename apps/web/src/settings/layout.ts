@@ -16,6 +16,7 @@ interface SettingsSections {
   profileOooSection: HTMLElement;
   languageSection: HTMLElement | null;
   delegationsSection: HTMLElement | null;
+  createBusinessApps: (() => HTMLElement) | null;
   createAiSection: (() => HTMLElement) | null;
   adminSection: HTMLElement | null;
 }
@@ -25,7 +26,7 @@ export function renderSettingsLayout(opts: LayoutOptions, sections: SettingsSect
   const {
     general, actions, lifecycle, projSection, createCustomFields, wsSection,
     templatesSection, profileOooSection, languageSection, delegationsSection,
-    createAiSection, adminSection,
+    createAiSection, createBusinessApps, adminSection,
   } = sections;
   const nav = el("nav", {
     cls: "prood-settings-nav",
@@ -138,6 +139,7 @@ export function renderSettingsLayout(opts: LayoutOptions, sections: SettingsSect
   });
   scope("workspace", t("settings.scope.workspace"), (page) => {
     if (createAiSection) page("ai", t("settings.aiNav"), "automation", createAiSection);
+    if (createBusinessApps) page("business-apps", t("apps.title"), "automation", createBusinessApps);
     if (adminSection) page("admin", t("settings.management"), "invite", adminSection);
   });
   select(opts.category && pages.has(opts.category) ? opts.category : "general");

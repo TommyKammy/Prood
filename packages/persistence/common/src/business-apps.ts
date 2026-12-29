@@ -1,3 +1,4 @@
+import { sql } from "kysely";
 import type { BusinessAppRecord, TransactionRepositories } from "@prood/application";
 import type { ProodDatabase } from "./schema.js";
 import type { MigrationDefinition } from "./migrations.js";
@@ -68,13 +69,34 @@ function toRecord(row: ProodDatabase["business_apps"]): BusinessAppRecord {
 export function businessApps(ctx: KyselyRepoContext): TransactionRepositories["businessApps"] {
   const db = ctx.executor;
   return {
-    async list(workspaceId, id) {
+    async list(workspaceId, id, failureSince) {
       ctx.assertActive?.();
       let query = db.selectFrom("business_apps").selectAll()
         .where("workspace_id", "=", workspaceId).where("status", "!=", "deleted");
       if (id) query = query.where("id", "=", id);
       const rows = await query.orderBy("id").execute();
-      return rows.map(toRecord);
+      if (!failureSince || !rows.length) return rows.map(toRecord);
+      // Only count terminal outcomes. Access checks preceding operations are not calls.
+      const actor = ctx.driver === "postgres"
+        ? sql<string>`payload_json::jsonb ->> 'actorAppId'`
+        : sql<string>`json_extract(payload_json, '$.actorAppId')`;
+      const usage = await db.selectFrom("outbox_events")
+        .where("workspace_id", "=", workspaceId)
+        .where("event_type", "in", [
+          "business_app.token.issued", "business_app.token.denied", "business_app.access.denied",
+          "business_app.operation.succeeded", "business_app.operation.denied",
+        ])
+        .select([
+          sql<string>`case when target_type = 'business_app' and event_type like 'business_app.token.%'
+            then target_id else ${actor} end`.as("app_id"),
+          sql<string | null>`max(case when outcome = 'succeeded' then occurred_at end)`.as("last_used"),
+          sql<number>`count(case when outcome = 'denied' and occurred_at >= ${failureSince} then 1 end)`.as("failures"),
+        ]).groupBy(sql`1`).execute();
+      const byId = new Map(usage.map(item => [item.app_id, item]));
+      return rows.map(row => {
+        const stats = byId.get(row.id);
+        return { ...toRecord(row), lastUsedAt: stats?.last_used ?? null, failures24h: Number(stats?.failures ?? 0) };
+      });
     },
     async save(record) {
       ctx.assertActive?.();

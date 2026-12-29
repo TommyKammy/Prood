@@ -619,7 +619,8 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         if (command.kind === "list") {
-          return ok({ apps: await repos.businessApps.list(workspaceId) });
+          const since = new Date(deps.clock.now().getTime() - 86_400_000).toISOString();
+          return ok({ apps: await repos.businessApps.list(workspaceId, undefined, since) });
         }
         const invalid = () => fail(400, "VALIDATION_ERROR", "error.validation");
         let record: BusinessAppRecord;
