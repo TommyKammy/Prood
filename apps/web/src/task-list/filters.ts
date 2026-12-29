@@ -130,7 +130,7 @@ export function renderFilterBar(
     TaskListViewOptions,
     | "project" | "i18n" | "filters" | "sections" | "unsectioned" | "customFields" | "onFiltersChange"
     | "onResetFilters"
-  > & {tasks: readonly unknown[]},
+  > & {tasks?: readonly unknown[]},
   mode: "instant" | "submit" = "instant",
   draft: Map<string, string[]> = new Map(),
 ): HTMLElement {
@@ -278,7 +278,7 @@ export function renderFilterBar(
     attrs: { "data-task-filter": "assignee" },
   });
   const source = el("select", { cls: "prood-select", id: "prood-filter-source", attrs: { "data-task-filter": "source" } },
-    ...sourceOptions(opts.tasks, draft.get("source")?.[0] ?? current.source ?? "", t));
+    ...sourceOptions(opts.tasks ?? [], draft.get("source")?.[0] ?? current.source ?? "", t));
   source.value = current.source ?? "";
   const createdBySelect = el("select", {
     id: "prood-filter-created-by",

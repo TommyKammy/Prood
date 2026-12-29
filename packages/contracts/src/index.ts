@@ -1518,6 +1518,7 @@ export interface StartCsvExportResponse {
 }
 
 export interface GenerateCsvExportRequest {
+  sourceColumns?: ("appName" | "recordLabel" | "url")[];
   downloadToken: string;
 }
 

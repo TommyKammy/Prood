@@ -1914,7 +1914,7 @@ export function registerWorkRoutes(
       if (!ws.ok) return ws.response;
       const body = await parseJsonBody<
         GenerateCsvExportRequest & Record<string, unknown>
-      >(c, ["downloadToken"]);
+      >(c, ["downloadToken", "sourceColumns"]);
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }

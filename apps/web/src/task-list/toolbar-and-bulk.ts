@@ -61,6 +61,9 @@ export function buildListToolbar(params: {
   const { state, project, canWrite, layout, t, emitLayout, rerenderContainer, onRefresh } = params;
   const rerenderNow = () => (state.rerenderLatest ?? rerenderContainer)();
 
+  const sourceColumns = (["appName", "recordLabel", "url"] as const).map(key => ({
+    key, input: el("input", { type: "checkbox", attrs: { "data-csv-source": key } }),
+  }));
   async function runCsvExport(): Promise<void> {
     if (!project || state.csvBusy) return;
     state.csvBusy = true;
@@ -78,7 +81,7 @@ export function buildListToolbar(params: {
     }
 
     const { exportJob, downloadToken } = startRes.data;
-    const genRes = await generateCsvExport(project.id, exportJob.id, downloadToken);
+    const genRes = await generateCsvExport(project.id, exportJob.id, downloadToken, sourceColumns.filter(c => c.input.checked).map(c => c.key));
     if (!isListStateCurrent(state)) return;
     if (!genRes.ok) {
       state.csvBusy = false;
@@ -198,7 +201,7 @@ export function buildListToolbar(params: {
         },
       },
     },
-    ...(["section", "status", "assignee", "due", "none"] as ProjectViewGroupBy[]).map(
+    ...(["section", "status", "assignee", "due", "sourceApp", "sourceType", "sourcePurpose", "none"] as ProjectViewGroupBy[]).map(
       (axis) =>
         el("option", {
           val: axis,
@@ -358,6 +361,9 @@ export function buildListToolbar(params: {
     on: { click: () => { close(true); columns.open(); } },
   }));
   const options = toggleColumnsMenu;
+  options.append(el("details", {}, el("summary", {text: "CSV · " + t("origin.filter")}),
+    ...sourceColumns.map(({key, input}) => el("label", {cls: "prood-popover-item"}, input,
+      t(key === "appName" ? "origin.app" : key === "recordLabel" ? "origin.label" : "origin.url")))));
   options.append(
     el("button", {
       cls: "prood-popover-item",

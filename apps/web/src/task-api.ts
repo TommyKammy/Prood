@@ -815,11 +815,12 @@ export const generateCsvExport = (
   projectId: ProjectId,
   exportId: string,
   downloadToken: string,
+  sourceColumns: string[] = [],
 ) =>
   apiRequest<GenerateCsvExportResponse>(
     `/api/v1/projects/${encodeURIComponent(projectId)}/csv-exports/${encodeURIComponent(exportId)}/generate`,
     "POST",
-    { downloadToken },
+    { downloadToken, ...(sourceColumns.length && {sourceColumns}) },
   );
 
 export async function downloadCsvExport(

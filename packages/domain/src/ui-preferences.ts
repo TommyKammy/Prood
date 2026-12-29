@@ -133,6 +133,7 @@ export const PROJECT_VIEW_GROUP_BY_VALUES = [
   "assignee",
   "due",
   "completion",
+  "sourceApp", "sourceType", "sourcePurpose",
   "custom_field",
   "none",
 ] as const;

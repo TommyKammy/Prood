@@ -1,3 +1,4 @@
+import { sourceGroup } from "./source-filters.js";
 import type { WorkspaceSearchItemDto } from "@prood/contracts";
 import { createCopyControl } from "./clipboard.js";
 import { el } from "./dom.js";
@@ -59,7 +60,7 @@ export class SearchResults {
     this.element.replaceChildren();
   }
 
-  render(items: readonly WorkspaceSearchItemDto[], activeIndex: number): void {
+  render(items: readonly WorkspaceSearchItemDto[], activeIndex: number, axis = ""): void {
     this.items = items;
     this.activeIndex = activeIndex;
     const { projects, i18n } = this.callbacks.getContext();
@@ -67,7 +68,14 @@ export class SearchResults {
     const projectNameById = new Map(projects.map((p) => [p.id, p.name]));
 
     this.element.replaceChildren();
-    items.forEach((entry, index) => {
+    const group = (item: WorkspaceSearchItemDto) => sourceGroup(item, axis, t("origin.human"));
+    if (axis) this.items = [...items].sort((a, b) => group(a).key.localeCompare(group(b).key));
+    let last = "";
+    this.items.forEach((entry, index) => {
+      if (axis && last !== group(entry).key) {
+        last = group(entry).key;
+        this.element.append(el("li", {text: group(entry).label, attrs: {role: "presentation"}}));
+      }
       const projectName = entry.projectId
         ? projectNameById.get(entry.projectId)
         : undefined;

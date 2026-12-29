@@ -18,3 +18,13 @@ export function sourceOptions(items: readonly unknown[], value: string, t: (key:
   if (!options.has(value)) options.set(value, value);
   return Array.from(options, ([val, text]) => el("option", {val, text}));
 }
+
+export function sourceGroup(item: unknown, axis: string, fallback: string) {
+  const values = new Map<string, string>();
+  for (const tag of sourceTags(item)) {
+    const key = axis === "sourceApp" ? tag.appId : axis === "sourceType" ? tag.recordType : tag.purpose;
+    values.set(key, axis === "sourceApp" ? tag.appName : key);
+  }
+  const keys = [...values.keys()].sort();
+  return {key: axis + ":" + keys.join(","), label: keys.map(k => values.get(k)).join(" / ") || fallback};
+}
