@@ -374,7 +374,13 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
           throw new WorkerError(503, "AUDIT_BACKPRESSURE");
         }
       }
-      return await db.transaction().execute(async (tx) => {
+      // Authorize and read results from one snapshot without taking project/task
+      // write locks in the opposite order to dependency edits. Keep the audit atomic.
+      const transaction = db.transaction();
+      const scoped = operation === "results" && options.driver === "postgres"
+        ? transaction.setIsolationLevel("repeatable read")
+        : transaction;
+      return await scoped.execute(async (tx) => {
         const result = await fn(tx);
         await record(tx, operation, context, result instanceof WorkerError ? result : undefined);
         return result;
@@ -531,13 +537,15 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
       .executeTakeFirst();
     requireCondition(task?.project_id && !task.deleted_at && (!write || !task.completed_at), 404, "NOT_FOUND");
     const repos = repositories(tx);
-    const project = await repos.projects.findByIdForUpdate(task.project_id as ProjectId);
+    const project = write
+      ? await repos.projects.findByIdForUpdate(task.project_id as ProjectId)
+      : await repos.projects.findById(task.project_id as ProjectId);
     requireCondition(
       project && !project.archivedAt && project.workspaceId === input.workspaceId,
       404,
       "NOT_FOUND",
     );
-    const current = await tx
+    const current = !write ? task : await tx
       .selectFrom("tasks")
       .selectAll()
       .$if(options.driver === "postgres", (q) => q.forUpdate())

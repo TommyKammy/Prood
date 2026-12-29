@@ -76,3 +76,22 @@ it.each(["permission", "credential"])("37-E rejects a stale choice after loss of
   expect((await a.assign()).status).toBe(403);
   expect(await (await f.results(a.id)).json()).toMatchObject({ current: null, duties: [] });
 });
+
+it.runIf(process.env.PROOD_TEST_DB === "postgres")("reads worker results while dependency edits hold task locks", async () => {
+  const f = await setup();
+  const a = await f.job();
+  await f.sql.transaction().execute(async (tx) => {
+    await tx.selectFrom("tasks").select("id").where("id", "=", a.id).forUpdate().executeTakeFirstOrThrow();
+    await tx.selectFrom("projects").select("id").where("id", "=", f.project.id).forUpdate().executeTakeFirstOrThrow();
+    // A lock-dependent read could never complete before this transaction releases its locks.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Worker read blocked by dependency locks")), 5000);
+    });
+    try {
+      expect((await Promise.race([f.results(a.id), deadline])).status).toBe(200);
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+});
