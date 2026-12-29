@@ -1081,6 +1081,65 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     expect(nextId).not.toBe((a.data.portfolio as { id: string }).id);
   });
 
+
+  it("keeps separate messages, replies, invitations and CSV jobs even with identical input", async () => {
+    const { h, admin, projId, wsId, post } = await appendFixture();
+    const project = `projects/${projId}`;
+    const separate = async (path: string, input: object, field: string) => {
+      const pair = await Promise.all([post(path, input), post(path, input)]);
+      const ids = pair.map(result => {
+        expect(result.status, path + JSON.stringify(result.data.error)).toBe(201);
+        const id = (result.data[field] as { id: string }).id;
+        expect(id).toBeTruthy();
+        return id;
+      });
+      expect(new Set(ids).size).toBe(2);
+      return ids[0];
+    };
+    const id = await separate(project + "/messages", { title: "Update", body: "News" }, "message");
+    await separate(project + "/messages/" + id + "/replies", { body: "Reply" }, "reply");
+    await separate(`workspaces/${wsId}/invitations`, { email: "new@example.com" }, "invitation");
+    await separate(project + "/csv-exports", { format: "csv" }, "exportJob");
+    const schedule = () => post(project + "/schedules", {
+      name: "Digest", kind: "cron_rule", cronExpr: "15 10 * * *", config: { eventLabel: "digest" },
+    });
+    const jobs = await Promise.all([schedule(), schedule()]);
+    expect(jobs.map(job => job.status).sort()).toEqual([201, 409]);
+
+    const upload = async () => {
+      const res = await h.app.request("http://prood.test/api/v1/" + project + "/tasks/import-csv", {
+        method: "POST", headers: { origin: "http://prood.test", cookie: admin.jar.toHeader(),
+          "content-type": "text/csv; charset=utf-8", "x-prood-upload": "1" },
+        body: "title\nSame row",
+      });
+      expect(res.status).toBe(201);
+      const body = await res.json() as { importedCount: number; tasks: Array<{ id: string }> };
+      expect(body.importedCount).toBe(1);
+      return body.tasks[0]!.id;
+    };
+    const ids = await Promise.all([upload(), upload()]);
+    expect(new Set(ids).size).toBe(2);
+    const rows = await h.db.kysely.selectFrom("tasks").select("id")
+      .where("project_id", "=", projId).where("title", "=", "Same row").execute();
+    expect(rows.map(row => row.id).sort()).toEqual(ids.sort());
+  });
+
+  it("adds a workspace member only once under concurrent requests", async () => {
+    const { h, wsId, post } = await appendFixture();
+    const member = await signUpUser(h.app, "join@example.com", "Join");
+    const add = () => post(`workspaces/${wsId}/members`, { userId: member.userId, role: "member" });
+    const results = await Promise.all([add(), add()]);
+    expect(results.map(r => r.status).sort()).toEqual([201, 409]);
+    expect(results.find(r => r.status === 409)?.data.error).toMatchObject({ messageKey: "error.alreadyWorkspaceMember" });
+    const members = await h.db.kysely.selectFrom("workspace_memberships").select("role")
+      .where("workspace_id", "=", wsId).where("user_id", "=", member.userId).execute();
+    expect(members).toEqual([{ role: "member" }]);
+    const events = await h.db.kysely.selectFrom("outbox_events").select("event_id")
+      .where("action", "=", "workspace.member.add").where("target_id", "=", member.userId)
+      .where("outcome", "=", "succeeded").execute();
+    expect(events).toHaveLength(1);
+  });
+
   it("exposes symmetric MCP tools for startOn and task dependencies", async () => {
     const { h, projId, callTool, admin } = await setupMcpProject();
     const t1 = await callTool(2, "create_task", {
