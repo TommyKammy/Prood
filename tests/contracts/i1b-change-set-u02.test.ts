@@ -534,12 +534,15 @@ describe(`I1b-04 Agent Change Set & U-02 Contracts (${targetDb})`, () => {
       });
       expect(rejected.isError).toBe(true);
     }
-    const mcpCreated = await writeMcp.callTool({
-      name: "request_task_change_set",
-      arguments: callArgs,
-    });
-    expect(mcpCreated.isError).not.toBe(true);
-    const createdPayload = parseMcpJson<ChangeSetRequestResponse>(mcpCreated as { content: Array<{ type: string; text?: string }> });
+    const submitChange = async () => {
+      const result = await writeMcp.callTool({ name: "request_task_change_set", arguments: callArgs });
+      expect(result.isError).not.toBe(true);
+      return parseMcpJson<ChangeSetRequestResponse>(result as { content: Array<{ type: string; text?: string }> });
+    };
+    const pair = await Promise.all([submitChange(), submitChange()]);
+    expect(pair.map(r => r.idempotentReplay).sort()).toEqual([false, true]);
+    expect(pair[0].request.operationId).toBe(pair[1].request.operationId);
+    const createdPayload = pair.find(r => !r.idempotentReplay)!;
     expect(createdPayload.idempotentReplay).toBe(false);
     expect(createdPayload.request.status).toBe("pending");
     expect(createdPayload.request.agent).toBe(writeOAuth.clientId);

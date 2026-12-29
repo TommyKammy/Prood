@@ -997,6 +997,16 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
         .task.title,
     ).toBe("MCP Created Task");
 
+    const appliedTask = JSON.parse(appliedTaskRpc.result.content[0]!.text) as ApplyTaskTemplateResponse;
+    const sameTask = await api<ApplyTaskTemplateResponse>(h, admin.jar, "POST",
+      `/api/v1/projects/${proj.id}/task-templates/${ttm.id}/apply`, { idempotencyKey: "test-retry-0" });
+    expect(sameTask.data).toMatchObject({ idempotentReplay: true, task: { id: appliedTask.task.id } });
+    const anotherTask = await api<ApplyTaskTemplateResponse>(h, admin.jar, "POST",
+      `/api/v1/projects/${proj.id}/task-templates/${ttm.id}/apply`, { idempotencyKey: "test-retry-1" });
+    expect(anotherTask.status).toBe(201);
+    expect(anotherTask.data.idempotentReplay).toBe(false);
+    expect(anotherTask.data.task.id).not.toBe(appliedTask.task.id);
+
     const applyProjRes = await mcp.handleRequest(
       new Request("http://prood.test/mcp", {
         method: "POST",

@@ -364,16 +364,21 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
     expect(mismatch.status).toBe(400);
 
     // First create -> 201
-    const first = await authedFetch(app, app.scene.requester, taskPath, {
+    const submitOnce = () => authedFetch(app, app.scene.requester, taskPath, {
       method: "POST",
       headers: { "idempotency-key": "k-create-1" },
       body: { requestedDueOn: "2027-02-12" },
     });
+    const pair = await Promise.all([submitOnce(), submitOnce()]);
+    expect(pair.map(response => response.status).sort()).toEqual([200, 201]);
+    const first = pair.find(response => response.status === 201)!;
+    const simultaneous = await pair.find(response => response.status === 200)!.json() as { request: { operationId: string } };
     expect(first.status).toBe(201);
     const firstJson = (await first.json()) as {
       request: { operationId: string };
     };
 
+    expect(simultaneous.request.operationId).toBe(firstJson.request.operationId);
     const submitted = await workflowState(app);
     // Replay same key & payload -> 200 with same operationId
     const replay = await authedFetch(app, app.scene.requester, taskPath, {
