@@ -1729,6 +1729,10 @@ export function createTaskUseCases(
 
         const data = await buildProjectTaskListInTx(repos, project, options?.includeStatus);
         if (options?.includePlacements) {
+          const tags = await repos.businessApps.sourceTags(project.workspaceId, data.tasks.map(task => task.id));
+          for (const task of data.tasks) {
+            if (tags.has(task.id)) Object.assign(task, {sourceTags: tags.get(task.id)});
+          }
           const links = await placements.listPlacements(repos, actor, project);
           if (links.length) data.placements = links;
         }
