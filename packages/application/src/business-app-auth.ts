@@ -51,14 +51,14 @@ export function businessAppAuditActorId(event: OutboxEventRecord) {
 // This audit records the authorization decision, not completion of the task operation.
 export async function checkBusinessAppAccess(
   repos: TransactionRepositories, token: string, now: Date,
-  target: { workspaceId: WorkspaceId; projectId: ProjectId; operation: BusinessAppOperation },
+  target: { workspaceId?: WorkspaceId; projectId: ProjectId; operation: BusinessAppOperation },
   ids: IdGenerator,
 ) {
   const app = /^pat_[0-9a-f]{64}$/.test(token)
     ? await repos.businessApps.resolveToken(await digest(token), audience, now.toISOString()) : null;
   const counter = app && await repos.businessApps.countAppRequest(app.id, now.toISOString().slice(0, 16), "operation");
   const limited = counter && counter.attempts > 60;
-  const granted = !limited && app && permitsBusinessApp(app, { ...target, appId: app.id });
+  const granted = !limited && app && permitsBusinessApp(app, { workspaceId: app.workspaceId, ...target, appId: app.id });
   const project = granted ? await repos.projects.findById(target.projectId) : null;
   const allowed = !!app && !!project && project.workspaceId === app.workspaceId && !project.deletedAt;
   await repos.outbox.append({

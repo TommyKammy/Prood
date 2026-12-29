@@ -164,6 +164,7 @@ async function createHarness(): Promise<Harness> {
   });
   const app = createApp({
     businessAppHttps: true,
+    integrationBaseUrl: "https://prood.test",
     clock,
     dbHealth: { driver, ping: () => db.ping() },
     uow: db.uow,
@@ -702,6 +703,32 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(await h.db.kysely.selectFrom("tasks").select("id").where("project_id", "=", projectId).execute()).toEqual([]);
     expect(await h.db.kysely.selectFrom("task_source_links").select("task_id").execute()).toEqual([]);
     expect(await h.db.kysely.selectFrom("business_app_requests").select("app_id").execute()).toEqual([]);
+  });
+
+  const endpoint = "https://prood.test/api/integrations/v1/tasks";
+  async function integration(h: Harness, token: string, body?: unknown, key = "key", suffix = "") {
+    return h.app.request(endpoint + suffix, {
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", "Idempotency-Key": key },
+      ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
+    });
+  }
+
+  it("creates a pending integration task once across HTTP retries and concurrent submits", async () => {
+    const { h, register, projectId } = await businessAppFixture();
+    const { token } = await register("CRM");
+    const body = { projectId, source, title: "Review", dueOn: "2028-02-29" };
+    const first = await integration(h, token, body);
+    expect(first.status).toBe(200);
+    const data = await first.json();
+    expect(data).toMatchObject({ state: "triage", result: "created", version: 1 });
+    expect(await (await integration(h, token, body)).json()).toEqual(data);
+    expect((await integration(h, token, { ...body, title: "Changed" })).status).toBe(409);
+    const responses = await Promise.all(Array.from({ length: 10 }, (_, i) =>
+      integration(h, token, body, "other-" + i).then(r => r.json())));
+    for (const response of responses) expect(response).toMatchObject({ id: data.id, result: "existing" });
+    expect(await h.db.kysely.selectFrom("tasks").select(["triage_state", "due_on", "created_by"])
+      .where("project_id", "=", projectId).execute())
+      .toEqual([{ triage_state: "pending", due_on: body.dueOn, created_by: null }]);
   });
 
   it("serializes ten business app creates by source across distinct receipt keys", async () => {
