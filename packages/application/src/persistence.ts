@@ -4527,8 +4527,19 @@ export interface BusinessAppReceipt {
 
 export type BusinessAppRecord = import("@prood/domain").BusinessApp & { readonly version: number };
 
+export interface TaskDelivery {
+  id: import("@prood/domain").EventId;
+  appId: string; taskId: TaskPublicId; origin: string;
+  version: number; occurredAt: string; lease: string; attempts: number;
+}
+
 export interface TransactionRepositories {
   businessApps: {
+    retryNotices(appId: string, version: number, now: string): Promise<boolean>;
+    readyApps(now: string, exclude: string[]): Promise<string[]>;
+    claimDelivery(appId: string, now: string, until: string, lease: string): Promise<TaskDelivery | null>;
+    canDeliver(id: string, lease: string, now: string): Promise<boolean>;
+    settleDelivery(id: string, lease: string, status: "sent" | "failed" | "pending" | "cancelled", available: string): Promise<void>;
     list(workspaceId: WorkspaceId, id?: BusinessAppRecord["id"], failureSince?: string): Promise<BusinessAppRecord[]>;
     save(record: BusinessAppRecord): Promise<boolean>;
     countAppRequest(appId: BusinessAppRecord["id"] | null, minute: string, kind: "token" | "operation"): Promise<{
@@ -4542,7 +4553,7 @@ export interface TransactionRepositories {
       policy?: import("@prood/domain").SourceUrlPolicy): Promise<boolean>;
     updateSourceState(key: import("@prood/domain").TaskSourceKey, taskId: TaskPublicId,
       version: number, state: "resolved" | "deleted"): Promise<"missing" | "changed" | "unchanged" | "conflict">;
-    integrationRows(app: BusinessAppRecord, filter: { id: string } | { recordType: string; recordId: string; after: string }):
+    integrationRows(app: BusinessAppRecord, filter: { id: string } | { recordType: string; recordId: string; after: string } | { changedSince: string; after: string }):
       Promise<Array<Pick<TaskRecord, "id" | "title" | "version" | "completedAt" | "dueOn" | "triageState" | "deletedAt">
         & { projectId: ProjectId }>>;
     findOpenSource(key: import("@prood/domain").TaskSourceKey): Promise<TaskPublicId | null>;

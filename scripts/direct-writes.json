@@ -69,6 +69,9 @@
     "2 exportRecovery fs:rm",
     "1 exportRecovery fs:writeFile"
   ],
+  "apps/worker/src/task-notification-transport.ts": [
+    "1 <module> import:node:fs/promises:readFile"
+  ],
   "packages/application/src/attachments.ts": [
     "2 createAttachmentGcUseCase.runOnce object:delete",
     "1 createAttachmentUseCases.cleanupUncommittedUploading object:delete",
@@ -112,12 +115,14 @@
     "1 <module> sql:INSERT INTO:task_source_aliases",
     "1 <module> sql:UPDATE:task_source_links",
     "1 businessApps.attachSource insertInto:task_source_links",
+    "1 businessApps.claimDelivery updateTable:task_deliveries",
     "1 businessApps.countAppRequest insertInto:business_app_token_limits",
     "1 businessApps.exchange deleteFrom:business_app_tokens",
     "1 businessApps.exchange insertInto:business_app_tokens",
     "1 businessApps.findReceipt deleteFrom:business_app_requests",
     "1 businessApps.migrateSourceOrigin updateTable:task_source_links",
     "1 businessApps.recordReceipt insertInto:business_app_requests",
+    "1 businessApps.retryNotices updateTable:task_deliveries",
     "1 businessApps.rotate deleteFrom:business_app_credentials",
     "1 businessApps.rotate insertInto:business_app_credentials",
     "1 businessApps.rotate updateTable:business_app_credentials",
@@ -127,6 +132,8 @@
     "1 businessApps.save deleteFrom:business_app_tokens",
     "1 businessApps.save insertInto:business_apps",
     "1 businessApps.save updateTable:business_apps",
+    "2 businessApps.save updateTable:task_deliveries",
+    "1 businessApps.settleDelivery updateTable:task_deliveries",
     "1 businessApps.updateSourceState updateTable:task_source_links"
   ],
   "packages/persistence/common/src/business-events.ts": [
@@ -581,6 +588,10 @@
     "1 up sql:ALTER TABLE:timeline_activity_v74",
     "1 up sql:DROP TABLE:timeline_task_events",
     "1 up sql:INSERT INTO:timeline_activity_v74"
+  ],
+  "packages/persistence/common/src/task-delivery-migration.ts": [
+    "1 taskDeliveryMigration sql:CREATE TABLE:task_deliveries",
+    "1 taskDeliveryMigration sql:INSERT INTO:task_deliveries"
   ],
   "packages/persistence/common/src/task-source-lifecycle.ts": [
     "1 syncTaskSources deleteFrom:task_source_links",

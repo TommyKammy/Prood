@@ -1,7 +1,7 @@
 import type { ProjectDto } from "@prood/contracts";
 import { openAppEditor, openOriginEditor } from "./business-app-editor.js";
 import type { UserId, WorkspaceId } from "@prood/domain";
-import { changeBusinessAppStatus, listBusinessApps, type ManagedApp } from "../admin-api.js";
+import { retryDeliveries, changeBusinessAppStatus, listBusinessApps, type ManagedApp } from "../admin-api.js";
 import { el } from "../dom.js";
 import type { I18nInstance } from "../i18n/messages.js";
 import { settingsRow } from "./row.js";
@@ -58,6 +58,17 @@ export function renderBusinessApps(workspaceId: WorkspaceId, userId: UserId | un
       });
       prompt.replaceChildren(el("p", { text: message }), cancel, button(label, proceed));
       cancel.focus();
+    }
+    if (active && app.failedDeliveries) {
+      field(t("apps.deliveryFailures"), String(app.failedDeliveries));
+      const retry = button(t("apps.retry"), () => ask(retry, t("apps.retryHelp"), t("apps.retry"), async () => {
+        prompt.replaceChildren();
+        retry.disabled = true;
+        const result = await retryDeliveries(workspaceId, app);
+        await load();
+        if (!result.ok) notice.textContent = t("apps.failed");
+      }));
+      actions.append(retry);
     }
     const toggle = button(t(active ? "apps.stop" : "apps.resume"), () =>
       ask(toggle, t(active ? "apps.stopHelp" : "apps.resumeHelp"), t("apps.confirm"), () =>

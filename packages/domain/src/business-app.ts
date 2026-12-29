@@ -1,7 +1,7 @@
 import { normalizeTaskSourceUrl, type SourceUrlPolicy } from "./task-source.js";
 import { isValidEntityId, type BusinessAppId, type ProjectId, type UserId, type WorkspaceId } from "./id.js";
 
-export const BUSINESS_APP_OPERATIONS = ["task.create", "task.read", "task.source-state"] as const;
+export const BUSINESS_APP_OPERATIONS = ["task.create", "task.read", "task.source-state", "task.notify"] as const;
 export type BusinessAppOperation = (typeof BUSINESS_APP_OPERATIONS)[number];
 
 export interface BusinessApp {
@@ -60,6 +60,7 @@ export function parseBusinessAppRegistration(input: unknown, policy?: SourceUrlP
     || typeof ownerId !== "string" || !isValidEntityId("usr", ownerId)
     || !Array.isArray(projectIds) || !projectIds.every(isProject)
     || !Array.isArray(operations) || !operations.every(isOperation)
+    || (operations.includes("task.notify") && (!operations.includes("task.read") || !normalized.startsWith("https://")))
     || new Set(projectIds).size !== projectIds.length || new Set(operations).size !== operations.length) return null;
   return {
     displayName: displayName.trim(),

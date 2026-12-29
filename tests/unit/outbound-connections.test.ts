@@ -35,8 +35,11 @@ function countCalls(text: string, file?: string): number {
       } else if (ts.isPropertyAccessExpression(callee) &&
           /^(http|https|mod)$/.test(callee.expression.getText()) &&
           /^(request|get)$/.test(callee.name.text)) {
-        if (file && (file !== "packages/integrations/llm/src/index.ts" ||
-            callee.getText() !== "mod.request" || node.arguments[0]?.getText() !== "requestOptions")) {
+        const llm = file === "packages/integrations/llm/src/index.ts" &&
+          callee.getText() === "mod.request" && node.arguments[0]?.getText() === "requestOptions";
+        const notice = file === "apps/worker/src/task-notification-transport.ts" &&
+          callee.getText() === "https.request" && node.arguments[0]?.getText().includes('path: "/.well-known/prood/task-events"');
+        if (file && !llm && !notice) {
           throw new Error(`${file}: unreviewed Node HTTP transport`);
         }
         count++;

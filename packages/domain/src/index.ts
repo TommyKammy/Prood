@@ -66,3 +66,5 @@ export function isValidIssueKeyFormat(value: string): boolean {
   return ISSUE_KEY_REGEX.test(value);
 }
 export * from "./task-source.js";
+
+export * from "./integration-task-event.js";

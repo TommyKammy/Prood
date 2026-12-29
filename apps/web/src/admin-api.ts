@@ -106,6 +106,7 @@ export type ManagedApp = import("@prood/domain").BusinessApp & {
   version: number;
   lastUsedAt: string | null;
   failures24h: number;
+  failedDeliveries?: number;
 };
 
 type AppGrants = Pick<ManagedApp, "projectIds" | "operations">;
@@ -124,6 +125,10 @@ export const listBusinessApps = (workspaceId: WorkspaceId) =>
 export const changeBusinessAppOrigin = (workspaceId: WorkspaceId, app: ManagedApp, origin: string) =>
   request<unknown>(`${wsPath(workspaceId)}/business-apps/${encodeURIComponent(app.id)}`, "PATCH",
     { origin, expectedVersion: app.version });
+
+export const retryDeliveries = (workspaceId: WorkspaceId, app: ManagedApp) =>
+  request<unknown>(`${wsPath(workspaceId)}/business-apps/${encodeURIComponent(app.id)}`, "PATCH",
+    { expectedVersion: app.version, retryDeliveries: true });
 
 export const changeBusinessAppStatus = (workspaceId: WorkspaceId, app: ManagedApp, status: ManagedApp["status"]) =>
   request<unknown>(`${wsPath(workspaceId)}/business-apps/${encodeURIComponent(app.id)}`, "PATCH", {

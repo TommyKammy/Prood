@@ -1,4 +1,4 @@
-import { parseIntegrationTaskCreate } from "@prood/domain";
+import { integrationTaskState, parseIntegrationTaskCreate } from "@prood/domain";
 import { integrationCaller } from "../business-app-auth.js";
 import { runBusinessAppWrite } from "../business-app-operations.js";
 import type { WorkRuntime } from "./shared.js";
@@ -37,7 +37,7 @@ export function integrationTasks({ deps, trackedUow, appendOutbox }: WorkRuntime
         return { status: 200 as const };
       });
     },
-    async readIntegrationTasks(token: string, filter: { id: string } | { recordType: string; recordId: string; after: string }) {
+    async readIntegrationTasks(token: string, filter: { id: string } | { recordType: string; recordId: string; after: string } | { changedSince: string; after: string }) {
       await deps.auditBackpressure?.enforceOrThrow("business_app.operation");
       return trackedUow.run(async repos => {
         const caller = await integrationCaller(repos, token, deps.clock.now(), deps.idGenerator, "task.read");
@@ -48,8 +48,7 @@ export function integrationTasks({ deps, trackedUow, appendOutbox }: WorkRuntime
         const items = rows.slice(0, 100).map(row => ({
           id: row.id, projectId: row.projectId, version: row.version, title: row.title,
           dueOn: row.dueOn, completedAt: row.completedAt,
-          state: row.deletedAt ? "removed" : row.triageState === "declined" ? "declined"
-            : row.completedAt ? "done" : ["pending", "snoozed"].includes(row.triageState) ? "triage" : "open",
+          state: integrationTaskState(row),
         }));
         return { status: 200 as const, items, workspaceId: caller.app.workspaceId,
           next: rows.length > 100 ? items.at(-1)!.id : null };

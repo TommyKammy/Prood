@@ -133,7 +133,7 @@
           {
             "name": "recordType",
             "in": "query",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "pattern": "^[a-z][a-z0-9_]{0,63}$"
@@ -142,7 +142,7 @@
           {
             "name": "recordId",
             "in": "query",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$"
@@ -156,6 +156,15 @@
               "type": "string",
               "pattern": "^tsk_[0-7][0-9abcdefghjkmnpqrstvwxyz]{25}$"
             }
+          },
+          {
+            "name": "changedSince",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "in": "query"
           }
         ],
         "responses": {
@@ -164,7 +173,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/List"
+                  "$ref": "#/components/schemas/ListResult"
                 }
               }
             }
@@ -238,7 +247,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Supply recordType and recordId together, or changedSince (UTC with milliseconds) for IDs and versions only."
       }
     },
     "/api/integrations/v1/tasks/{id}": {
@@ -733,6 +743,59 @@
             "minLength": 1
           }
         }
+      },
+      "Changes": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "next"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "version"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^tsk_[0-7][0-9abcdefghjkmnpqrstvwxyz]{25}$"
+                },
+                "version": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "maxItems": 100
+          },
+          "next": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^tsk_[0-7][0-9abcdefghjkmnpqrstvwxyz]{25}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ListResult": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/List"
+          },
+          {
+            "$ref": "#/components/schemas/Changes"
+          }
+        ]
       }
     }
   }

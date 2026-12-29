@@ -626,6 +626,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           });
         }
         const invalid = () => fail(400, "VALIDATION_ERROR", "error.validation");
+        const retry = command.kind === "update" && command.input.retryDeliveries === true;
         let previousOrigin: string | undefined;
         let record: BusinessAppRecord;
         if (command.kind === "rotate") {
@@ -642,18 +643,21 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         } else {
           const { expectedVersion, status, projectIds, operations, origin } = command.input;
           if (typeof expectedVersion !== "number" || !Number.isSafeInteger(expectedVersion) || expectedVersion < 1
-            || Object.keys(command.input).some(k => !["expectedVersion", "status", "projectIds", "operations", "origin"].includes(k))
+            || (retry && Object.keys(command.input).length !== 2)
+            || Object.keys(command.input).some(k => !["expectedVersion", "status", "projectIds", "operations", "origin"].includes(k)
+              && !(retry && k === "retryDeliveries"))
             || (origin !== undefined && Object.keys(command.input).length !== 2)
-            || (origin === undefined && status === undefined && projectIds === undefined && operations === undefined)
+            || (!retry && origin === undefined && status === undefined && projectIds === undefined && operations === undefined)
             || (status !== undefined && status !== "active" && status !== "suspended" && status !== "deleted")
             || (status !== undefined && (projectIds !== undefined || operations !== undefined))) return invalid();
           if (!isValidEntityId("app", command.id)) return fail(404, "NOT_FOUND", "error.notFound");
           const [current] = await repos.businessApps.list(workspaceId, command.id);
           if (!current) return fail(404, "NOT_FOUND", "error.notFound");
           if (current.version !== expectedVersion) return fail(409, "VERSION_CONFLICT", "error.versionConflict");
+          if (retry && (current.status !== "active" || !current.operations.includes("task.notify"))) return invalid();
           if (origin !== undefined) {
             const normalized = parseBusinessAppOrigin(origin, deps.sourceUrlPolicy);
-            if (!normalized || normalized === current.origin) return invalid();
+            if (!normalized || normalized === current.origin || (current.operations.includes("task.notify") && !normalized.startsWith("https://"))) return invalid();
             previousOrigin = current.origin;
             record = { ...current, origin: normalized, version: expectedVersion + 1 };
           } else if (status !== undefined) {
@@ -678,6 +682,9 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           }
         }
         if (!await repos.businessApps.save(record)) return fail(409, "VERSION_CONFLICT", "error.versionConflict");
+        if (retry && !await repos.businessApps.retryNotices(record.id, record.version, deps.clock.now().toISOString())) {
+          throw new RollbackWorkResultError(fail(409, "VERSION_CONFLICT", "error.versionConflict"));
+        }
         let clientSecret: string | undefined;
         if (previousOrigin && !await repos.businessApps.migrateSourceOrigin(record.id, previousOrigin, record.origin, deps.sourceUrlPolicy)) {
           throw new RollbackWorkResultError(fail(400, "VALIDATION_ERROR", "error.validation"));
@@ -690,7 +697,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         await appendOutbox(repos, {
           workspaceId, projectId: null, actor, targetType: "business_app", reasonCode: null, targetId: record.id,
           eventType: "business_app.changed", action: "business_app.manage", outcome: "succeeded",
-          payload: { version: record.version, status: record.status, change: previousOrigin ? "origin" : command.kind },
+          payload: { version: record.version, status: record.status, change: retry ? "retryDeliveries" : previousOrigin ? "origin" : command.kind },
         });
         return ok({ apps: [record], ...(clientSecret ? { clientSecret } : {}) });
       });

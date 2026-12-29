@@ -117,7 +117,7 @@ export function registerAdminRoutes(
       if (!workUseCases) return unavailable(c);
       const id = c.req.param("workspaceId");
       if (!isValidEntityId("wks", id)) return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
-      const input = await parseJsonBody<Record<string, unknown>>(c, ["expectedVersion", "status", "projectIds", "operations", "origin"]);
+      const input = await parseJsonBody<Record<string, unknown>>(c, ["expectedVersion", "status", "projectIds", "operations", "origin", "retryDeliveries"]);
       if (!input) return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       const actor = await resolveActorOrRespond(c, c.get("session"));
       if (!actor.ok) return actor.response;
