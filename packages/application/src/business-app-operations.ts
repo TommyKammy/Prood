@@ -1,5 +1,5 @@
 import {
-  OUTBOX_SCHEMA_VERSION, canonicalizeIdempotencyPayload, normalizeIdempotencyKey,
+  OUTBOX_SCHEMA_VERSION, canonicalizeIdempotencyPayload, normalizeIdempotencyKey, parseTaskSource, type TaskSource,
   type BusinessAppId, type ProjectId, type TaskPublicId, type WorkspaceId,
 } from "@prood/domain";
 import { checkBusinessAppAccess, digest } from "./business-app-auth.js";
@@ -74,11 +74,35 @@ export async function runBusinessAppWrite(
       id: task.id, version: previous.version, state: previous.state, result: previous.result,
     } };
   }
-  const { id, version, state, result } = await execute(repos, principal);
+  let source: TaskSource | null = null;
+  let existing: BusinessAppResult | undefined;
+  if (operation === "task.create") {
+    // The app lock acquired by checkBusinessAppAccess spans lookup, creation and receipt.
+    const [registration] = await repos.businessApps.list(workspaceId, appId);
+    source = registration ? parseTaskSource(input.source, registration) : null;
+    if (!source) {
+      await audit(400);
+      return { status: 400 as const };
+    }
+    const owner = await repos.businessApps.findOpenSource(source);
+    if (owner) {
+      const current = await repos.tasks.findById(owner, true);
+      if (!current || current.deletedAt || current.projectId !== projectId || current.workspaceId !== workspaceId) {
+        await audit(404);
+        return { status: 404 as const };
+      }
+      existing = {
+        id: current.id, version: current.version, result: "existing",
+        state: current.triageState === "pending" || current.triageState === "snoozed" ? "triage" : "open",
+      };
+    }
+  }
+  const { id, version, state, result } = existing ?? await execute(repos, principal);
   const task = await repos.tasks.findById(id, true);
   if (!task || task.deletedAt || task.projectId !== projectId || task.workspaceId !== principal.workspaceId)
     throw new Error("Business app result is outside the authorized project");
   if (task.version !== version) throw new Error("Business app result version does not match the persisted task");
+  if (source && !existing) await repos.businessApps.attachSource(task.id, source);
   await repos.businessApps.recordReceipt({
     appId, operation, keyDigest, fingerprint, requesterDigest, taskId: id, version, state, result,
     expiresAt: new Date(now.getTime() + retentionMs).toISOString(),

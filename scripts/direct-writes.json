@@ -106,6 +106,8 @@
     "1 <module> sql:CREATE TABLE:business_app_token_limits",
     "1 <module> sql:CREATE TABLE:business_app_tokens",
     "1 <module> sql:CREATE TABLE:business_apps",
+    "1 <module> sql:CREATE TABLE:task_source_links",
+    "1 businessApps.attachSource insertInto:task_source_links",
     "1 businessApps.countAppRequest insertInto:business_app_token_limits",
     "1 businessApps.exchange deleteFrom:business_app_tokens",
     "1 businessApps.exchange insertInto:business_app_tokens",

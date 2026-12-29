@@ -57,6 +57,22 @@ export const businessAppOperationMigration: MigrationDefinition = {
   ],
 };
 
+export const taskSourceMigration: MigrationDefinition = {
+  version: 78,
+  name: "0078_task_source_links",
+  statements: [
+    `CREATE TABLE task_source_links (
+      task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+      app_id TEXT NOT NULL REFERENCES business_apps(id) ON DELETE CASCADE,
+      record_type TEXT NOT NULL, record_id TEXT NOT NULL, purpose TEXT NOT NULL,
+      record_label TEXT, url TEXT NOT NULL,
+      source_state TEXT NOT NULL CHECK(source_state IN ('open','resolved','deleted')),
+      PRIMARY KEY (app_id, record_type, record_id, purpose, task_id)
+    )`,
+    "CREATE INDEX task_source_links_task ON task_source_links(task_id)",
+  ],
+};
+
 function toRecord(row: ProodDatabase["business_apps"]): BusinessAppRecord {
   return {
     id: row.id as BusinessAppRecord["id"], workspaceId: row.workspace_id as BusinessAppRecord["workspaceId"],
@@ -144,6 +160,27 @@ export function businessApps(ctx: KyselyRepoContext): TransactionRepositories["b
         }))).returning("attempts").executeTakeFirstOrThrow();
       return { appId: app ? appId : null,
         workspaceId: (app?.workspace_id ?? null) as BusinessAppRecord["workspaceId"] | null, attempts: row.attempts };
+    },
+    async findOpenSource(key) {
+      ctx.assertActive?.();
+      // resolveToken already holds the app row lock (SQLite uses BEGIN IMMEDIATE).
+      // Keep trash in this lookup so a restore cannot produce two open tasks.
+      let query = db.selectFrom("task_source_links as s").innerJoin("tasks as t", "t.id", "s.task_id")
+        .select("t.id").where("s.app_id", "=", key.appId)
+        .where("s.record_type", "=", key.recordType).where("s.record_id", "=", key.recordId)
+        .where("s.purpose", "=", key.purpose).where("t.completed_at", "is", null)
+        .where("t.triage_state", "not in", ["declined", "merged"]).orderBy("t.id").limit(1);
+      if (ctx.driver === "postgres") query = query.forUpdate("t");
+      const row = await query.executeTakeFirst();
+      return row ? row.id as import("@prood/domain").TaskPublicId : null;
+    },
+    async attachSource(taskId, source) {
+      ctx.assertActive?.();
+      await db.insertInto("task_source_links").values({
+        task_id: taskId, app_id: source.appId, record_type: source.recordType,
+        record_id: source.recordId, purpose: source.purpose, record_label: source.recordLabel,
+        url: source.url, source_state: source.sourceState,
+      }).execute();
     },
     async findReceipt(appId, operation, keyDigest, now) {
       ctx.assertActive?.();
