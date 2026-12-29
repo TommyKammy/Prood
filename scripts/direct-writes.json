@@ -69,6 +69,9 @@
     "2 exportRecovery fs:rm",
     "1 exportRecovery fs:writeFile"
   ],
+  "apps/worker/src/task-notification-transport.ts": [
+    "1 <module> import:node:fs/promises:readFile"
+  ],
   "packages/application/src/attachments.ts": [
     "2 createAttachmentGcUseCase.runOnce object:delete",
     "1 createAttachmentUseCases.cleanupUncommittedUploading object:delete",
@@ -112,6 +115,7 @@
     "1 <module> sql:INSERT INTO:task_source_aliases",
     "1 <module> sql:UPDATE:task_source_links",
     "1 businessApps.attachSource insertInto:task_source_links",
+    "1 businessApps.claimDelivery updateTable:task_deliveries",
     "1 businessApps.countAppRequest insertInto:business_app_token_limits",
     "1 businessApps.exchange deleteFrom:business_app_tokens",
     "1 businessApps.exchange insertInto:business_app_tokens",
@@ -127,6 +131,8 @@
     "1 businessApps.save deleteFrom:business_app_tokens",
     "1 businessApps.save insertInto:business_apps",
     "1 businessApps.save updateTable:business_apps",
+    "2 businessApps.save updateTable:task_deliveries",
+    "1 businessApps.settleDelivery updateTable:task_deliveries",
     "1 businessApps.updateSourceState updateTable:task_source_links"
   ],
   "packages/persistence/common/src/business-events.ts": [

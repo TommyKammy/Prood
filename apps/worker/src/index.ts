@@ -1,3 +1,4 @@
+import { startTaskNotifications } from "./task-notifications.js";
 import { assertRecoveryReady } from "@prood/persistence-common";
 import { exportRecovery } from "./recovery.js";
 export * from "./recovery.js";
@@ -256,6 +257,8 @@ export async function startWorkerProcess(
       }${metricsServer ? ` metrics=${metricsServer.url}` : ""}`,
     );
 
+    const stopNotices = env.PROOD_TASK_NOTIFICATION_KEYS_FILE
+      ? startTaskNotifications(db.uow, env.PROOD_TASK_NOTIFICATION_KEYS_FILE) : undefined;
     let shutdownPromise: Promise<void> | null = null;
     const shutdown = (): Promise<void> => {
       if (shutdownPromise) {
@@ -266,6 +269,7 @@ export async function startWorkerProcess(
           if (metricsServer) {
             await metricsServer.close().catch(() => undefined);
           }
+          await stopNotices?.();
           await worker.stop();
         } finally {
           if (envSmtp?.transport.close) {

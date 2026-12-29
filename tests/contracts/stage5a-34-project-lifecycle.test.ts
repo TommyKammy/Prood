@@ -1,3 +1,4 @@
+import { deliverOne } from "../../apps/worker/src/task-notifications.js";
 import { checkIntegrationResponse } from "../integration-task-schema.js";
 import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
@@ -918,6 +919,23 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(await events()).toEqual([]);
     await db.updateTable("tasks").set({ version: 3, completed_at: stamp }).where("id", "=", created.id).execute();
     expect(await events()).toMatchObject([{ task_id: created.id, task_version: 3, status: "pending" }]);
+    let now = Date.parse(stamp);
+    const lease = await h.db.uow.run(r => r.businessApps.claimDelivery(own.id, stamp,
+      new Date(now + 30_000).toISOString(), "crashed"));
+    expect(lease?.id).toBe((await events())[0]?.id);
+    now += 31_000;
+    const attempts: string[] = [];
+    const run = () => deliverOne(h.db.uow, own.id, "", async event => {
+      attempts.push(event.id);
+      return attempts.length > 1;
+    }, () => now);
+    await run();
+    await run();
+    expect(attempts).toEqual([lease!.id]);
+    now += 5_000;
+    await run();
+    expect(attempts).toEqual([lease!.id, lease!.id]);
+    expect(await events()).toMatchObject([{status: "sent", attempts: 2}]);
   });
 
   it("measures record polling for three 25-row list views in the same minute", async () => {

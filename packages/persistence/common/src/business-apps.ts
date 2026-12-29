@@ -116,7 +116,50 @@ function toRecord(row: ProodDatabase["business_apps"]): BusinessAppRecord {
 
 export function businessApps(ctx: KyselyRepoContext): TransactionRepositories["businessApps"] {
   const db = ctx.executor;
+  const due = (now: string) => db.selectFrom("task_deliveries")
+    .where("status", "in", ["pending", "leased"]).where("available_at", "<=", now);
   return {
+    async readyApps(now, exclude) {
+      let q = due(now);
+      if (exclude.length) q = q.where("app_id", "not in", exclude);
+      return (await q.select("app_id").groupBy("app_id").orderBy(sql`min(available_at)`).limit(32).execute())
+        .map(r => r.app_id);
+    },
+    async claimDelivery(appId, now, until, lease) {
+      let query = due(now).where("app_id", "=", appId).selectAll().orderBy("available_at").orderBy("id").limit(1);
+      if (ctx.driver === "postgres") query = query.forUpdate().skipLocked();
+      const event = await query.executeTakeFirst();
+      if (!event) return null;
+      const app = await db.selectFrom("business_apps").select("origin").where("id", "=", appId).executeTakeFirst();
+      if (!app) return null;
+      const claimed = await db.updateTable("task_deliveries").set({status: "leased", lease, available_at: until})
+        .where("id", "=", event.id).where("available_at", "<=", now)
+        .where("status", "in", ["pending", "leased"]).executeTakeFirst();
+      if (!claimed.numUpdatedRows) return null;
+      return {id: event.id as import("@prood/domain").EventId, appId, origin: app.origin,
+        taskId: event.task_id as import("@prood/domain").TaskPublicId, version: event.task_version,
+        occurredAt: event.occurred_at, attempts: event.attempts, lease};
+    },
+    async canDeliver(id, lease, now) {
+      const row = await db.selectFrom("task_deliveries as d")
+        .innerJoin("business_apps as a", "a.id", "d.app_id")
+        .innerJoin("tasks as t", "t.id", "d.task_id")
+        .innerJoin("projects as p", "p.id", "t.project_id")
+        .innerJoin("task_source_links as s", join => join.onRef("s.task_id", "=", "t.id").onRef("s.app_id", "=", "a.id"))
+        .where("d.id", "=", id).where("d.lease", "=", lease).where("d.status", "=", "leased")
+        .where("d.available_at", ">", now).whereRef("a.version", "=", "d.app_version")
+        .where("a.status", "=", "active").where("p.deleted_at", "is", null)
+        .whereRef("p.workspace_id", "=", "a.workspace_id").whereRef("t.workspace_id", "=", "a.workspace_id")
+        .select(["a.operations_json", "a.project_ids_json", "p.id"]).executeTakeFirst();
+      if (!row) return false;
+      const ops: string[] = JSON.parse(row.operations_json);
+      return ops.includes("task.read") && ops.includes("task.notify") && JSON.parse(row.project_ids_json).includes(row.id);
+    },
+    async settleDelivery(id, lease, status, available) {
+      await db.updateTable("task_deliveries").set({status, lease: null, available_at: available,
+        attempts: sql<number>`attempts + 1`}).where("id", "=", id).where("status", "=", "leased")
+        .where("lease", "=", lease).execute();
+    },
     async list(workspaceId, id, failureSince) {
       ctx.assertActive?.();
       let query = db.selectFrom("business_apps").selectAll()
@@ -159,10 +202,22 @@ export function businessApps(ctx: KyselyRepoContext): TransactionRepositories["b
         }).execute();
         return true;
       }
+      const previous = await db.selectFrom("business_apps").select("origin").where("id", "=", record.id).executeTakeFirst();
       const result = await db.updateTable("business_apps").set(values)
         .where("workspace_id", "=", record.workspaceId).where("id", "=", record.id)
         .where("status", "!=", "deleted").where("version", "=", record.version - 1).executeTakeFirst();
       if (result.numUpdatedRows !== 1n) return false;
+      // Retain pending notices across credential rotation, never across revocation.
+      if (previous?.origin === record.origin && record.status === "active" && record.operations.includes("task.notify")
+          && record.operations.includes("task.read") && record.projectIds.length) {
+        await db.updateTable("task_deliveries").set({app_version: record.version})
+          .where("app_id", "=", record.id).where("app_version", "=", record.version - 1)
+          .where("status", "in", ["pending", "leased", "failed"])
+          .where("task_id", "in", db.selectFrom("tasks").select("id").where("project_id", "in", record.projectIds)).execute();
+      }
+      await db.updateTable("task_deliveries").set({status: "cancelled", lease: null})
+        .where("app_id", "=", record.id).where("app_version", "<", record.version)
+        .where("status", "in", ["pending", "leased", "failed"]).execute();
       if (record.status === "deleted") {
         await db.deleteFrom("business_app_token_limits").where("bucket", "in", [record.id, "operation:" + record.id]).execute();
         await db.deleteFrom("business_app_requests").where("app_id", "=", record.id).execute();
