@@ -901,6 +901,35 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       .executeTakeFirst()).toEqual({ completed_at: null, version: 1 });
   });
 
+  it("measures record polling for three 25-row list views in the same minute", async () => {
+    const { h, register, projectId } = await businessAppFixture();
+    const { token } = await register("CRM", ["task.create", "task.read"]);
+    const records = Array.from({ length: 25 }, (_, i) => "R-" + i);
+    for (const recordId of records) {
+      const result = await integration(h, token, {
+        projectId, title: "Review", source: { ...source, recordId, url: "https://crm.example/course/" + recordId },
+      }, recordId);
+      expect(result.status).toBe(200);
+    }
+    // Isolate reads from setup. Each list view uses the same app registration.
+    h.clock.advanceMs(60_000);
+    const read = (id: string) => integration(h, token, undefined, "key", "?recordType=course&recordId=" + id);
+    for (const expected of [25, 25, 10]) {
+      for (const [index, id] of records.entries()) {
+        const response = await read(id);
+        if (index < expected) {
+          expect(response.status).toBe(200);
+          expect((await response.json()).items).toHaveLength(1);
+        } else {
+          expect(response.status).toBe(429);
+          expect(Number(response.headers.get("Retry-After"))).toBeGreaterThan(0);
+        }
+      }
+    }
+    h.clock.advanceMs(60_000);
+    expect((await read(records[10]!)).status).toBe(200);
+  });
+
   it("limits integration detail and record list to the originating app", async () => {
     const { h, register, projectId } = await businessAppFixture("private");
     const own = await register("CRM", ["task.create", "task.read"]);

@@ -33,3 +33,21 @@ node examples/integration-tasks/client.mjs
 ```
 
 実際に登録する場合は [入力例](../examples/integration-tasks/request.json) を許可済みプロジェクトと登録オリジンに合わせる。環境変数 PROOD_BASE_URL、PROOD_APP_ID、PROOD_APP_SECRET、PROOD_KEY を設定し、上のコマンドに --live を付ける。サンプルでは再起動後も同じ PROOD_KEY を渡す。設定値をコミットしない。
+
+## 状態変更通知の検討（#191、第1段階）
+
+現時点で利用できるのは照会と業務アプリからの元記録の状態更新。Proodからの外部配送はまだ行わない。
+
+### 照会の実測条件
+
+同じアプリが25件の異なる記録を持つ一覧を同一のUTC分内に3回開き、毎回1記録ずつ照会する想定。作成処理は前の分に分離し、固定時計とテストDBでHTTPルートを通した。最初の2画面は各25件、3画面目は10件成功し、残る15件は429。次の分に再照会すると成功した。操作枠はアプリごとに毎分60回で、書き込みも消費する。これは上限の再現であり、実利用頻度やネットワーク遅延の計測は含まない。
+
+再現コマンドは `PROOD_TEST_DB=sqlite pnpm exec vitest run --project db-contracts tests/contracts/stage5a-34-project-lifecycle.test.ts -t "measures record polling"`。
+
+### 通知の契約案
+
+- v1照会と同じ分類（removed → declined → done → triage → open の優先順）を更新前後で比較する。pending と snoozed の移動や件名だけの変更は対象外。
+- CloudEvents 1.0 の source は `/prood`、type は `prood.task.state_changed.v1`、subject は `task/{id}`。data は version のみ。本文、担当者、元記録の属性は含めない。
+- 配送側は同一トランザクションでイベントIDと発生時刻を確定し、再送時も維持する。受信側は署名と送信時刻を検証し、source と id の組で重複を排除する。タスクごとに反映済みの版以下は無視し、新しい版なら照会で最新状態を取得する。反映と重複排除の記録は同時に確定する。
+- 通知後に全件を再照会すると回数削減にならない。画面はキャッシュを参照し、変化したタスクのみ再取得する。高頻度の更新や欠落には差分照会が必要。
+- 次段階で、登録元と現在の閲覧許可の照合、統合前後のID対応、削除・復元時の扱い、専用配送キューと再送台帳を設計する。既存の監査・自動化の配送を待たせない。
