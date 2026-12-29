@@ -1005,14 +1005,19 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     }
     expect(favorites[0].data.favorite).toEqual(favorites[1].data.favorite);
 
-    const recPost = await api<UserRecentResponse>(
+    const visit = () => api<UserRecentResponse>(
       h,
       member.jar,
       "POST",
       `/api/v1/workspaces/${wsId}/me/recents`,
       { targetType: "project", targetId: pubProj.id },
     );
-    expect(recPost.status).toBe(200);
+    const visits = await Promise.all([visit(), visit()]);
+    expect(visits.map(r => r.status)).toEqual([200, 200]);
+    const history = await api<UserRecentListResponse>(
+      h, member.jar, "GET", `/api/v1/workspaces/${wsId}/me/recents`,
+    );
+    expect(history.data.recents.filter(r => r.targetId === pubProj.id)).toHaveLength(1);
 
     // Admin does not see member's favorites/recents
     const adminFavs = await api<UserFavoriteListResponse>(

@@ -823,6 +823,12 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
     expect(ruleDraftData.proposal.status).toBe("pending");
     expect(ruleDraftData.proposal.content.committed).toBe(false);
     expect(ruleDraftData.proposal.content.workflowPreview).toBeDefined();
+    const generated = [summaryData, draftData, searchData, ruleDraftData];
+    expect(new Set(generated.map(r => r.proposal.id)).size).toBe(4);
+    expect(new Set(generated.map(r => r.execution.id)).size).toBe(4);
+    expect(summaryData.createdNote?.id).not.toBe(draftData.createdNote?.id);
+    expect(ruleDraftData.createdNote).toBeUndefined();
+    expect(ruleDraftData.proposal.savedNoteId).toBeNull();
 
     // Invalid LLM rule JSON is rejected with 422 and logged as failed
     mockLlm.customResponse = null;
