@@ -271,7 +271,7 @@ describe(`Stage 5B Hardening-5Bc Real-Data Backup & Restore (${targetDriver()})`
       });
     }
     const migrated = await primaryDb.migrate();
-    expect(migrated.currentVersion).toBe(75);
+    expect(migrated.currentVersion).toBe(76);
     await primaryDb.uow.run(async (repos) => {
       await repos.instanceSettings.update({
         signupMode: "allowed_domains",
@@ -647,7 +647,7 @@ describe(`Stage 5B Hardening-5Bc Real-Data Backup & Restore (${targetDriver()})`
         encryptionKey: backupKey,
       });
       expect(backupOut.encrypted).toBe(true);
-      expect(backupOut.schemaVersion).toBe(75);
+      expect(backupOut.schemaVersion).toBe(76);
 
       await expect(
         restoreSqliteDatabase({
@@ -674,7 +674,7 @@ describe(`Stage 5B Hardening-5Bc Real-Data Backup & Restore (${targetDriver()})`
         encryptionKey: backupKey,
       });
       expect(exported.encrypted).toBe(true);
-      expect(exported.schemaVersion).toBe(75);
+      expect(exported.schemaVersion).toBe(76);
 
       const badSchema = `s5bc_bad_${Date.now().toString(36)}`;
       await expect(
@@ -694,7 +694,7 @@ describe(`Stage 5B Hardening-5Bc Real-Data Backup & Restore (${targetDriver()})`
         decryptionKey: backupKey,
       });
       expect(imported.encrypted).toBe(true);
-      expect(imported.schemaVersion).toBe(75);
+      expect(imported.schemaVersion).toBe(76);
       restoredDb = createPostgresDatabase({
         connectionString: pgUrl!,
         schema: restoredSchema,
@@ -706,7 +706,7 @@ describe(`Stage 5B Hardening-5Bc Real-Data Backup & Restore (${targetDriver()})`
     }
 
     const postRestoreMigrate = await restoredDb.migrate();
-    expect(postRestoreMigrate.currentVersion).toBe(75);
+    expect(postRestoreMigrate.currentVersion).toBe(76);
     expect(postRestoreMigrate.appliedVersions).toEqual([]);
 
     const realtimeUc = createRealtimeUseCases({

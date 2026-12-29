@@ -1,3 +1,4 @@
+import { parseTokenRequest } from "./business-app-token.js";
 import { Hono } from "hono";
 import { routePath } from "hono/route";
 import {
@@ -99,6 +100,7 @@ export interface RealtimeAppOptions {
 }
 
 export interface AppDeps {
+  businessAppHttps?: boolean;
   timelineHistory?: { newer: boolean; summary: boolean; navigation?: boolean; bookmark?: boolean };
   operatorConsole?: string;
   clock: Clock;
@@ -161,12 +163,13 @@ export function createApp(deps: AppDeps): Hono {
 
   app.use("*", async (c, next) => {
     const startMs = Date.now();
-    const correlationId =
+    const tokenEndpoint = c.req.path === "/api/integrations/oauth/token";
+    const correlationId = (tokenEndpoint ? null :
       sanitizeCorrelationId(c.req.header("x-correlation-id")) ??
-      sanitizeCorrelationId(c.req.header("x-request-id")) ??
+      sanitizeCorrelationId(c.req.header("x-request-id"))) ??
       deps.idGenerator?.next("evt") ??
       `cor_${startMs.toString(36)}`;
-    const operationId =
+    const operationId = tokenEndpoint ? null :
       sanitizeCorrelationId(c.req.header("idempotency-key")) ??
       sanitizeCorrelationId(c.req.header("x-operation-id"));
     let span: TelemetrySpanHandle | undefined;
@@ -179,7 +182,7 @@ export function createApp(deps: AppDeps): Hono {
       span = telemetry?.startSpan({
         name: `http ${c.req.method.toUpperCase()}`,
         kind: "server",
-        parentTraceparent: c.req.header("traceparent") ?? null,
+        parentTraceparent: tokenEndpoint ? null : c.req.header("traceparent") ?? null,
         correlationId,
         operationId,
         attributes: {
@@ -367,6 +370,32 @@ export function createApp(deps: AppDeps): Hono {
             : {}),
         })
       : null;
+    if (workUseCases && deps.businessAppHttps) {
+      app.post("/api/integrations/oauth/token", async c => {
+        c.header("Cache-Control", "no-store");
+        c.header("Pragma", "no-cache");
+        try {
+          const input = await parseTokenRequest(c.req.raw);
+          const result = await workUseCases.issueBusinessAppToken(input);
+          if ("accessToken" in result) {
+            return c.json({ access_token: result.accessToken, token_type: result.tokenType,
+              expires_in: result.expiresIn }, 200);
+          }
+          if (result.error === "rate_limited") {
+            c.header("Retry-After", String(result.retryAfter));
+            return c.json({ error: "rate_limited" }, 429);
+          }
+          if (result.error === "invalid_client") {
+            c.header("WWW-Authenticate", 'Basic realm="prood-integrations"');
+            return c.json({ error: result.error }, 401);
+          }
+          return c.json({ error: result.error }, 400);
+        } catch (error) {
+          if (isAuditBackpressureError(error)) applyAuditBackpressureHeaders(c, error.details);
+          return c.json({ error: "temporarily_unavailable" }, 503);
+        }
+      });
+    }
     const realtimeUseCases = hasCoreDeps
       ? createRealtimeUseCases({
           uow: deps.uow!,

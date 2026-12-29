@@ -38,6 +38,7 @@ GET /api/v1/health
 GET /api/v1/me requireSession
 GET /api/v1/workspaces/:workspaceId/membership requireSession
 GET /healthz
+POST /api/integrations/oauth/token
 ROUTE / api
 USE *
 USE /api/auth/enterprise/break-glass mutatingApiGuard

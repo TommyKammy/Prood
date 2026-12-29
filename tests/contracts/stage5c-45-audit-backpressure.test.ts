@@ -395,6 +395,7 @@ describe(`Stage 5C PR 45 Retraced Capacity-Stop [${targetDb}]`, () => {
     });
 
     const app = createApp({
+      businessAppHttps: true,
       clock,
       dbHealth: db,
       auth,
@@ -492,6 +493,17 @@ describe(`Stage 5C PR 45 Retraced Capacity-Stop [${targetDb}]`, () => {
     const outboxBeforeBlocked = await countOutboxRows();
 
     // 4. Category A high-risk HTTP mutations MUST return 503 AUDIT_BACKPRESSURE with Retry-After and touch 0 rows
+    const blockedToken = await app.request("/api/integrations/oauth/token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: "grant_type=client_credentials",
+    });
+    expect(blockedToken.status).toBe(503);
+    expect(blockedToken.headers.get("retry-after")).toBe("42");
+    expect(await blockedToken.json()).toEqual({ error: "temporarily_unavailable" });
+    expect(await countOutboxRows()).toBe(outboxBeforeBlocked);
+    expect(await db.kysely.selectFrom("business_app_token_limits").select("bucket").execute()).toEqual([]);
+
     const blockedWsRes = await fetch(`${baseURL}/api/v1/workspaces`, {
       method: "POST",
       headers: adminHeaders,

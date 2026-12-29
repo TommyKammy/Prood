@@ -75,7 +75,7 @@ Proodは[運用体制・障害連絡票のひな形](operations-template.md)、[
 
 #### DB全表の分類
 
-スキーマ v75。[保持期間・削除方法の棚卸しとPO決定事項](retention-inventory.md)に現行値と段階導入の条件を記載。監査原本に IP アドレスを保存しない。[監査と業務イベントの分離](audit-separation.md) に移行と保持条件を記載。「正本」はProodが管理する業務データ（組込認証のローカル記録を含む）です。「再生成」は入力が残る場合に再構築可能な索引です。「その他」には失うと再送制御や監査に影響する記録も含みます。この分類はバックアップからの除外や削除の許可を意味しません。活動投影は元イベントの保持期間を超えて再生成できると仮定しません。
+スキーマ v76。[保持期間・削除方法の棚卸しとPO決定事項](retention-inventory.md)に現行値と段階導入の条件を記載。監査原本に IP アドレスを保存しない。[監査と業務イベントの分離](audit-separation.md) に移行と保持条件を記載。「正本」はProodが管理する業務データ（組込認証のローカル記録を含む）です。「再生成」は入力が残る場合に再構築可能な索引です。「その他」には失うと再送制御や監査に影響する記録も含みます。この分類はバックアップからの除外や削除の許可を意味しません。活動投影は元イベントの保持期間を超えて再生成できると仮定しません。
 
 | DB | 分類 | 内容 | 表名 |
 | --- | --- | --- | --- |
@@ -109,6 +109,9 @@ Proodは[運用体制・障害連絡票のひな形](operations-template.md)、[
 | 共通 | その他 | 復元元の識別・世代と起動許可 | `recovery_origin`、`recovery_permit` |
 | 共通 | その他 | 監査の5年保存と保持処理の最終成功・試算 | `retention_audit_archive`、`retention_progress` |
 | 共通 | その他 | 監査原本を含む配送待ち・リアルタイム配信と保持位置 | `outbox_events`、`realtime_events`、`realtime_retention_state` |
+| 共通 | 正本 | 業務アプリ資格情報の照合値と失効期限 | `business_app_credentials` |
+| 共通 | その他 | 業務アプリのトークン発行回数 | `business_app_token_limits` |
+| 共通 | その他 | 業務アプリ短期トークンの照合値・対象・期限 | `business_app_tokens` |
 | 共通 | 正本 | [業務アプリの登録・許可・停止状態](business-apps.md) | `business_apps` |
 | 共通 | 正本 | タスク活動履歴（監査原本の削除後も保持） | `task_activity_events` |
 | 共通 | その他 | 活動投影・閲覧位置・投稿再送記録 | `timeline_task_events`、`timeline_cursors`、`timeline_comment_submissions`、`user_recent_items` |
@@ -161,6 +164,7 @@ Proodは[運用体制・障害連絡票のひな形](operations-template.md)、[
 | `admin completion-preflight` | 移行前の旧スキーマを直接読み、完了状態の差分を報告 | 読取専用。作業記録で管理 |
 | `admin completion-backfill` | 旧スキーマにレビュー済み計画を適用する移行専用処理 backfillTaskCompletion | v66 に限定。管理者を照合しタスクごとの成功を同時確定。失敗時は別途記録 |
 | `admin status-field-preflight` | 移行前の定義と値を直接検査し、変換可否を報告 | 読取専用。作業記録で管理 |
+| `admin business-app-secret` | [業務アプリの資格情報を発行・交換](business-apps.md)。非公開ファイルに一度だけ書き込む | 管理者と登録版を照合。DBへの保存と成功監査を同時確定。ファイル書込は確定後 |
 | `admin mcp-control` | [MCPの緊急停止・再開・許可・取消](mcp-control.md) | 有効なインスタンス管理者。設定と監査を同時確定 |
 | `admin status-field-role` | 書き込み停止中に changeStatusRole で定義と値を一括移行。[移行手順](phase32-b2-status-field-migration.md)を参照 | 実行者ID必須。成功監査と更新を同時確定し、拒否・失敗は別途記録 |
 | `backup sqlite` | 業務単位で分割せず整合したDB全体を退避する backupSqliteDatabase | DB外の監査先に実行者、対象のハッシュ、開始・結果を記録 |

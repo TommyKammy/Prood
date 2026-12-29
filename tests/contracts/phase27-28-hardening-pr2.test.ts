@@ -438,7 +438,7 @@ describe("Hardening PR-2: Contract regressions", () => {
     });
 
     const upgraded = await db.migrate();
-    expect(upgraded).toEqual({ appliedVersions: [65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75], currentVersion: 75 });
+    expect(upgraded).toEqual({ appliedVersions: [65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76], currentVersion: 76 });
 
     if (targetDb === "sqlite") {
       const idxRows = await db.kysely.executeQuery<{ name: string }>({

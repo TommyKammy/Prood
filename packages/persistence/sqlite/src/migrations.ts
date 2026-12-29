@@ -2,6 +2,7 @@ import { sql } from "kysely";
 import {
   independentCompletionMigration,
   statusFieldMigration,
+  businessAppAuthMigration,
   businessAppMigration,
   taskActivityMigration,
   businessEventMigration,
@@ -2356,4 +2357,5 @@ export const SQLITE_MIGRATIONS: readonly MigrationDefinition[] = [
   },
   taskActivityMigration,
   businessAppMigration,
+  businessAppAuthMigration,
 ];

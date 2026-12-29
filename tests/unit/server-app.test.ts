@@ -107,7 +107,11 @@ describe("@prood/server Web-Standard app", () => {
     const mockUow: UnitOfWork = {
       run: async (fn) =>
         fn({
-          businessApps: { list: async () => [], save: async () => false },
+          businessApps: {
+            list: async () => [], save: async () => false, rotate: async () => {},
+            countTokenRequest: async () => ({ appId: null, workspaceId: null, attempts: 1 }),
+            exchange: async () => null, resolveToken: async () => null,
+          },
           automation: {
             lockOperation: async () => {},
             routed: async () => [],

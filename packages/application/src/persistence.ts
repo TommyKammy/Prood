@@ -4518,6 +4518,13 @@ export interface TransactionRepositories {
   businessApps: {
     list(workspaceId: WorkspaceId, id?: BusinessAppRecord["id"]): Promise<BusinessAppRecord[]>;
     save(record: BusinessAppRecord): Promise<boolean>;
+    countTokenRequest(appId: BusinessAppRecord["id"] | null, minute: string): Promise<{
+      appId: BusinessAppRecord["id"] | null; workspaceId: WorkspaceId | null; attempts: number;
+    }>;
+    rotate(appId: BusinessAppRecord["id"], digest: string, previousUntil: string): Promise<void>;
+    exchange(appId: BusinessAppRecord["id"], credential: string, token: string, audience: string,
+      now: string, expiresAt: string): Promise<string | null>;
+    resolveToken(digest: string, audience: string, now: string): Promise<BusinessAppRecord | null>;
   };
   readonly retention?: import("./retention-policy.js").RetentionRepository;
   /** Restore the attempt boundary when a retrying use case joins a larger transaction. */

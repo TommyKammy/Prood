@@ -1069,6 +1069,9 @@ export interface AiExecutionLogTable {
 }
 
 export interface ProodDatabase {
+  business_app_token_limits: { bucket: string; minute: string; attempts: number };
+  business_app_credentials: { digest: string; app_id: string; valid_until: string | null };
+  business_app_tokens: { digest: string; credential_digest: string; audience: string; expires_at: string };
   business_apps: {
     id: string;
     workspace_id: string;

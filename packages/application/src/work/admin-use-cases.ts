@@ -1,3 +1,4 @@
+import { exchangeBusinessAppSecret, newBusinessAppSecret } from "../business-app-auth.js";
 import { isTimestamp, isMembershipVersion, nextTimestamp, membershipVersion } from "./display-version.js";
 import { isCustomFieldOptionColor, MAX_CUSTOM_FIELDS_PER_PROJECT, MAX_CUSTOM_FIELD_OPTIONS, MAX_CUSTOM_FIELD_OPTION_LABEL_LENGTH } from "@prood/domain";
 import {
@@ -565,12 +566,38 @@ export function createAdminUseCases(runtime: WorkRuntime) {
   }
 
   return {
+    async issueBusinessAppToken(input:
+      | { clientId: string; secret: string }
+      | { error: "invalid_request" | "invalid_client" | "unsupported_grant_type" }) {
+      await deps.auditBackpressure?.enforceOrThrow("business_app.token");
+      return trackedUow.run(async repos => {
+        const now = deps.clock.now();
+        const clientId = "clientId" in input && isValidEntityId("app", input.clientId) ? input.clientId : null;
+        const bucket = await repos.businessApps.countTokenRequest(clientId, now.toISOString().slice(0, 16));
+        const limited = bucket.attempts > 30;
+        const token = !limited && bucket.appId && "secret" in input
+          ? await exchangeBusinessAppSecret(repos, bucket.appId, input.secret, now) : null;
+        const error = "error" in input ? input.error : "invalid_client";
+        await appendOutbox(repos, {
+          workspaceId: bucket.workspaceId, projectId: null,
+          actor: { userId: null, actorType: token ? "system" : "anonymous", channel: "api" },
+          eventType: token ? "business_app.token.issued" : "business_app.token.denied",
+          action: "business_app.token", outcome: token ? "succeeded" : "denied",
+          targetType: "business_app", targetId: bucket.appId,
+          reasonCode: token ? null : limited ? "RATE_LIMITED" : error.toUpperCase(), payload: {},
+        });
+        if (limited) return { error: "rate_limited" as const, retryAfter: 60 - now.getUTCSeconds() };
+        return token ?? { error };
+      });
+    },
+
     async manageBusinessApps(
       actor: AuditActorContext,
       workspaceId: WorkspaceId,
       command: { kind: "list" } | { kind: "create"; input: Record<string, unknown> }
+        | { kind: "rotate"; id: string; input: { expectedVersion: number } }
         | { kind: "update"; id: string; input: Record<string, unknown> },
-    ): Promise<WorkUseCaseResult<{ apps: BusinessAppRecord[] }>> {
+    ): Promise<WorkUseCaseResult<{ apps: BusinessAppRecord[]; clientSecret?: string }>> {
       if (!isValidEntityId("wks", workspaceId)) return fail(404, "NOT_FOUND", "error.notFound");
       if (command.kind !== "list") {
         const blocked = await checkAuditBackpressure<{ apps: BusinessAppRecord[] }>("business_app.manage");
@@ -590,7 +617,14 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         }
         const invalid = () => fail(400, "VALIDATION_ERROR", "error.validation");
         let record: BusinessAppRecord;
-        if (command.kind === "create") {
+        if (command.kind === "rotate") {
+          if (actor.actorType !== "user" || !isValidEntityId("app", command.id) ||
+            !Number.isSafeInteger(command.input.expectedVersion) || command.input.expectedVersion < 1) return invalid();
+          const [current] = await repos.businessApps.list(workspaceId, command.id);
+          if (!current) return fail(404, "NOT_FOUND", "error.notFound");
+          if (current.version !== command.input.expectedVersion) return fail(409, "VERSION_CONFLICT", "error.versionConflict");
+          record = { ...current, version: current.version + 1 };
+        } else if (command.kind === "create") {
           const candidate = parseBusinessAppRegistration(command.input);
           if (!candidate) return invalid();
           record = { ...candidate, workspaceId, id: deps.idGenerator.next("app"), status: "active", version: 1 };
@@ -618,7 +652,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           }
         }
         if (record.status === "deleted") record = { ...record, operations: [], projectIds: [] };
-        if (command.kind === "create" || command.input.status === undefined || record.status === "active") {
+        if (command.kind !== "update" || command.input.status === undefined || record.status === "active") {
           if (!isActiveUser(await repos.users.findById(record.ownerId)) ||
             !await repos.memberships.findByWorkspaceAndUser(workspaceId, record.ownerId)) return invalid();
           for (const id of [...record.projectIds].sort()) {
@@ -627,12 +661,18 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           }
         }
         if (!await repos.businessApps.save(record)) return fail(409, "VERSION_CONFLICT", "error.versionConflict");
+        let clientSecret: string | undefined;
+        if (command.kind === "rotate") {
+          const issued = await newBusinessAppSecret(deps.clock.now());
+          await repos.businessApps.rotate(record.id, issued.hash, issued.previousUntil);
+          clientSecret = issued.secret;
+        }
         await appendOutbox(repos, {
           workspaceId, projectId: null, actor, targetType: "business_app", reasonCode: null, targetId: record.id,
           eventType: "business_app.changed", action: "business_app.manage", outcome: "succeeded",
           payload: { version: record.version, status: record.status, change: command.kind },
         });
-        return ok({ apps: [record] });
+        return ok({ apps: [record], ...(clientSecret ? { clientSecret } : {}) });
       });
     },
 
