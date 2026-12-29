@@ -1,3 +1,4 @@
+import { runBusinessAppWrite, type BusinessAppRequest, type BusinessAppHandler } from "../business-app-operations.js";
 import { exchangeBusinessAppSecret, newBusinessAppSecret } from "../business-app-auth.js";
 import { isTimestamp, isMembershipVersion, nextTimestamp, membershipVersion } from "./display-version.js";
 import { isCustomFieldOptionColor, MAX_CUSTOM_FIELDS_PER_PROJECT, MAX_CUSTOM_FIELD_OPTIONS, MAX_CUSTOM_FIELD_OPTION_LABEL_LENGTH } from "@prood/domain";
@@ -566,6 +567,11 @@ export function createAdminUseCases(runtime: WorkRuntime) {
   }
 
   return {
+    async executeBusinessAppWrite(token: string, request: BusinessAppRequest, execute: BusinessAppHandler) {
+      await deps.auditBackpressure?.enforceOrThrow("business_app.operation");
+      return trackedUow.run(repos => runBusinessAppWrite(repos, deps.idGenerator, deps.clock.now(), token, request, execute));
+    },
+
     async issueBusinessAppToken(input:
       | { clientId: string; secret: string }
       | { error: "invalid_request" | "invalid_client" | "unsupported_grant_type" }) {
@@ -573,7 +579,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
       return trackedUow.run(async repos => {
         const now = deps.clock.now();
         const clientId = "clientId" in input && isValidEntityId("app", input.clientId) ? input.clientId : null;
-        const bucket = await repos.businessApps.countTokenRequest(clientId, now.toISOString().slice(0, 16));
+        const bucket = await repos.businessApps.countAppRequest(clientId, now.toISOString().slice(0, 16), "token");
         const limited = bucket.attempts > 30;
         const token = !limited && bucket.appId && "secret" in input
           ? await exchangeBusinessAppSecret(repos, bucket.appId, input.secret, now) : null;

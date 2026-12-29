@@ -62,8 +62,12 @@ scripts/audit-inventory.mjs で生成。eventType を持つオブジェクトを
 | `automation.rule.stop` | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) |
 | `automation.skipped` | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) |
 | `automation.undo` | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) |
+| `business_app.access.allowed` | [business-app-auth.ts](../packages/application/src/business-app-auth.ts) |
+| `business_app.access.denied` | [business-app-auth.ts](../packages/application/src/business-app-auth.ts) |
 | `business_app.changed` | [admin-use-cases.ts](../packages/application/src/work/admin-use-cases.ts) |
 | `business_app.manage.denied` | [admin-use-cases.ts](../packages/application/src/work/admin-use-cases.ts) |
+| `business_app.operation.denied` | [business-app-operations.ts](../packages/application/src/business-app-operations.ts) |
+| `business_app.operation.succeeded` | [business-app-operations.ts](../packages/application/src/business-app-operations.ts) |
 | `business_app.token.denied` | [admin-use-cases.ts](../packages/application/src/work/admin-use-cases.ts) |
 | `business_app.token.issued` | [admin-use-cases.ts](../packages/application/src/work/admin-use-cases.ts) |
 | `changeSet.list.denied` | [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |

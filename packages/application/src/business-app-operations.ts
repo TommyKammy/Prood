@@ -1,0 +1,88 @@
+import {
+  OUTBOX_SCHEMA_VERSION, canonicalizeIdempotencyPayload, normalizeIdempotencyKey,
+  type BusinessAppId, type ProjectId, type TaskPublicId, type WorkspaceId,
+} from "@prood/domain";
+import { checkBusinessAppAccess, digest } from "./business-app-auth.js";
+import type { TransactionRepositories } from "./persistence.js";
+import type { IdGenerator } from "./id.js";
+
+const retentionMs = 30 * 24 * 60 * 60_000;
+export interface BusinessAppRequest {
+  workspaceId: WorkspaceId;
+  projectId: ProjectId;
+  operation: "task.create" | "task.source-state";
+  idempotencyKey: string;
+  // Untrusted external reference. Never passed to the authorization layer or handler.
+  reportedRequesterId?: string;
+  // The caller supplies the complete, validated operation payload, including any target ID.
+  input: Record<string, unknown>;
+}
+
+export interface BusinessAppResult {
+  id: TaskPublicId;
+  version: number;
+  state: string;
+  result: string;
+}
+export type BusinessAppHandler = (repos: TransactionRepositories,
+  principal: { appId: BusinessAppId; workspaceId: WorkspaceId }) => Promise<BusinessAppResult>;
+
+// The handler runs on the same transaction as the receipt. Throwing rolls both back.
+export async function runBusinessAppWrite(
+  repos: TransactionRepositories, ids: IdGenerator, now: Date, token: string,
+  request: BusinessAppRequest, execute: BusinessAppHandler,
+) {
+  const { operation, projectId, workspaceId, input, reportedRequesterId } = request;
+  const decision = await checkBusinessAppAccess(repos, token, now, { operation, projectId, workspaceId }, ids);
+  if (decision.status !== 200) return decision;
+  const { principal } = decision;
+  const key = typeof request.idempotencyKey === "string" && normalizeIdempotencyKey(request.idempotencyKey);
+  const { appId } = principal;
+  async function audit(status: number, taskId?: TaskPublicId, replayed = false) {
+    await repos.outbox.append({
+      id: ids.next("out"), eventId: ids.next("evt"), schemaVersion: OUTBOX_SCHEMA_VERSION,
+      workspaceId, projectId, actorUserId: null, actorType: "system", channel: "api",
+      eventType: status === 200 ? "business_app.operation.succeeded" : "business_app.operation.denied",
+      action: operation, outcome: status === 200 ? "succeeded" : "denied",
+      targetType: taskId ? "task" : "project", targetId: taskId ?? projectId,
+      reasonCode: status === 200 ? null : status === 409 ? "IDEMPOTENCY_CONFLICT"
+        : status === 404 ? "NOT_FOUND" : "VALIDATION_ERROR",
+      payload: { actorAppId: appId, replayed }, occurredAt: now.toISOString(),
+    });
+  }
+  if (!key || (reportedRequesterId !== undefined && (typeof reportedRequesterId !== "string" ||
+    !/^[a-zA-Z0-9_.:-]{1,128}$/.test(reportedRequesterId)))) {
+    await audit(400);
+    return { status: 400 as const };
+  }
+  const requesterDigest = reportedRequesterId === undefined ? null : await digest(appId + ":" + reportedRequesterId);
+  const keyDigest = await digest(key);
+  const fingerprint = await digest(canonicalizeIdempotencyPayload({ projectId, input, requesterDigest }));
+  const previous = await repos.businessApps.findReceipt(appId, operation, keyDigest, now.toISOString());
+  if (previous) {
+    if (previous.fingerprint !== fingerprint) {
+      await audit(409);
+      return { status: 409 as const };
+    }
+    const task = previous.taskId && await repos.tasks.findById(previous.taskId);
+    if (!task || task.deletedAt || task.projectId !== projectId || task.workspaceId !== principal.workspaceId) {
+      await audit(404);
+      return { status: 404 as const };
+    }
+    await audit(200, task.id, true);
+    return { status: 200 as const, replayed: true, data: {
+      id: task.id, version: previous.version, state: previous.state, result: previous.result,
+    } };
+  }
+  const { id, version, state, result } = await execute(repos, principal);
+  const task = await repos.tasks.findById(id, true);
+  if (!task || task.deletedAt || task.projectId !== projectId || task.workspaceId !== principal.workspaceId)
+    throw new Error("Business app result is outside the authorized project");
+  if (task.version !== version) throw new Error("Business app result version does not match the persisted task");
+  await repos.businessApps.recordReceipt({
+    appId, operation, keyDigest, fingerprint, requesterDigest, taskId: id, version, state, result,
+    expiresAt: new Date(now.getTime() + retentionMs).toISOString(),
+  });
+  await audit(200, id);
+  return { status: 200 as const, replayed: false, data: { id, version, state, result } };
+}

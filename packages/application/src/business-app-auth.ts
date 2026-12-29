@@ -1,5 +1,6 @@
-import { isValidEntityId, permitsBusinessApp, type BusinessAppOperation, type ProjectId, type WorkspaceId } from "@prood/domain";
-import type { TransactionRepositories } from "./persistence.js";
+import { OUTBOX_SCHEMA_VERSION, isValidEntityId, permitsBusinessApp, type BusinessAppOperation, type ProjectId, type WorkspaceId } from "@prood/domain";
+import type { IdGenerator } from "./id.js";
+import type { OutboxEventRecord, TransactionRepositories } from "./persistence.js";
 
 const audience = "urn:prood:integrations:v1";
 const tokenLifetimeMs = 5 * 60_000;
@@ -13,7 +14,7 @@ function randomValue(prefix: "pas_" | "pat_"): string {
   return prefix + hex(crypto.getRandomValues(new Uint8Array(32)));
 }
 
-async function digest(value: string): Promise<string> {
+export async function digest(value: string): Promise<string> {
   return hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))));
 }
 
@@ -34,13 +35,50 @@ export async function exchangeBusinessAppSecret(
   return { accessToken, tokenType: "Bearer" as const, expiresIn: Math.floor((Date.parse(end) - now.getTime()) / 1000) };
 }
 
-// Call inside the same transaction as the protected operation. No user or MCP fallback.
-export async function authorizeBusinessApp(
+// Only verified service events carry an app identity. A failed client authentication
+// names the attempted target, never an authenticated actor.
+export function businessAppAuditActorId(event: OutboxEventRecord) {
+  if (event.actorType !== "system" || event.actorUserId !== null || event.channel !== "api") return null;
+  const id = event.eventType === "business_app.token.issued" && event.outcome === "succeeded"
+    && event.targetType === "business_app" ? event.targetId
+    : event.eventType === "business_app.access.allowed" || event.eventType === "business_app.access.denied"
+      || event.eventType === "business_app.operation.succeeded" || event.eventType === "business_app.operation.denied"
+      ? event.payload.actorAppId : null;
+  return typeof id === "string" && isValidEntityId("app", id) ? id : null;
+}
+
+// Call inside the business transaction. Commit denials without invoking the operation.
+// This audit records the authorization decision, not completion of the task operation.
+export async function checkBusinessAppAccess(
   repos: TransactionRepositories, token: string, now: Date,
   target: { workspaceId: WorkspaceId; projectId: ProjectId; operation: BusinessAppOperation },
+  ids: IdGenerator,
 ) {
-  if (!/^pat_[0-9a-f]{64}$/.test(token)) return null;
-  const app = await repos.businessApps.resolveToken(await digest(token), audience, now.toISOString());
-  if (!app || !permitsBusinessApp(app, { ...target, appId: app.id })) return null;
-  return { appId: app.id, workspaceId: app.workspaceId };
+  const app = /^pat_[0-9a-f]{64}$/.test(token)
+    ? await repos.businessApps.resolveToken(await digest(token), audience, now.toISOString()) : null;
+  const counter = app && await repos.businessApps.countAppRequest(app.id, now.toISOString().slice(0, 16), "operation");
+  const limited = counter && counter.attempts > 60;
+  const granted = !limited && app && permitsBusinessApp(app, { ...target, appId: app.id });
+  const project = granted ? await repos.projects.findById(target.projectId) : null;
+  const allowed = !!app && !!project && project.workspaceId === app.workspaceId && !project.deletedAt;
+  await repos.outbox.append({
+    id: ids.next("out"), eventId: ids.next("evt"), schemaVersion: OUTBOX_SCHEMA_VERSION,
+    workspaceId: app?.workspaceId ?? null, projectId: allowed ? target.projectId : null,
+    eventType: allowed ? "business_app.access.allowed" : "business_app.access.denied",
+    action: target.operation, outcome: allowed ? "succeeded" : "denied",
+    actorUserId: null, actorType: app ? "system" : "anonymous", channel: "api",
+    targetType: "project", targetId: app && isValidEntityId("prj", target.projectId) ? target.projectId : null,
+    reasonCode: allowed ? null : limited ? "RATE_LIMITED" : app ? "FORBIDDEN" : "INVALID_TOKEN",
+    payload: app ? { actorAppId: app.id } : {}, occurredAt: now.toISOString(),
+  });
+  if (!app) return { status: 401 as const };
+  if (limited) return { status: 429 as const, headers: { "Retry-After": String(60 - now.getUTCSeconds()) } };
+  if (!app.operations.includes(target.operation)) return { status: 403 as const };
+  if (!allowed) return { status: 404 as const };
+  return { status: 200 as const, principal: { appId: app.id, workspaceId: app.workspaceId } };
+}
+
+export async function authorizeBusinessApp(...args: Parameters<typeof checkBusinessAppAccess>) {
+  const decision = await checkBusinessAppAccess(...args);
+  return decision.status === 200 ? decision.principal : null;
 }
