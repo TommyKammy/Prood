@@ -1,3 +1,4 @@
+import { portfolioSources } from "./portfolio-sources.js";
 import { createNavIcon } from "./nav-icons.js";
 import { PortfolioReview } from "./portfolio-review.js";
 import type { PortfolioDto } from "@prood/contracts";
@@ -438,6 +439,7 @@ export class PortfoliosViewController {
         attrs: { "data-testid": "portfolio-detail" },
       },
       selected.description && el("p",{cls:"prood-muted",text:selected.description}),
+      portfolioSources(selected.projectIds.filter(id => this.host.context.projects.some(p => p.id === id)), t, id => this.host.onOpenTask?.(id)),
       !readOnly && this.nav.summary.render(selected,this.host.context.userId,this.host.i18n,target=>this.nav.pageLink(target),this.element),
       header,
       editProjectsPanel,
