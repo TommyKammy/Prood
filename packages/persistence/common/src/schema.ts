@@ -1069,6 +1069,17 @@ export interface AiExecutionLogTable {
 }
 
 export interface ProodDatabase {
+  business_apps: {
+    id: string;
+    workspace_id: string;
+    display_name: string;
+    origin: string;
+    owner_id: string;
+    status: "active" | "suspended" | "deleted";
+    operations_json: string;
+    project_ids_json: string;
+    version: number;
+  };
   recovery_origin: { singleton: number; origin: string; generation: number };
   recovery_permit: { singleton: number };
   automation_receipts: {

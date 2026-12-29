@@ -102,11 +102,11 @@ describe(`Phase 32-A1/A2 completion preflight and cutover (${driver})`, () => {
           ? createPostgresDatabase({ connectionString: env.DATABASE_URL!, schema: env.PROOD_PG_SCHEMA! })
           : db;
         try {
-          expect((await runner.migrate()).appliedVersions).toEqual([67, 68, 69, 70, 71, 72, 73, 74]);
+          expect((await runner.migrate()).appliedVersions).toEqual([67, 68, 69, 70, 71, 72, 73, 74, 75]);
         } finally {
           if (runner !== db) await runner.close();
         }
-        expect((await db.getAppliedMigrationVersions()).at(-1)).toBe(74);
+        expect((await db.getAppliedMigrationVersions()).at(-1)).toBe(75);
         const open = await task({ status_id: done });
         const post = await inspect(env, "--details");
         expect(await apply([{ ...post.report.review[0], completedAt: now }])).toBe(1);

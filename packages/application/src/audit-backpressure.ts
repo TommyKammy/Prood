@@ -22,6 +22,7 @@ export const MAX_AUDIT_BACKPRESSURE_CACHE_TTL_MS = 60_000;
 export const MAX_AUDIT_BACKPRESSURE_RETRY_AFTER_SECONDS = 3_600;
 
 export const HIGH_RISK_AUDIT_OPERATIONS = [
+  "business_app.manage",
   "admin.signup_policy.update",
   "workspace.create",
   "workspace.settings.update",

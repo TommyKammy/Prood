@@ -83,3 +83,9 @@
 | `POST /api/v1/workspaces/:workspaceId/ai/task-summary` | 出力 | [executes all 4 AI capabilities](../tests/contracts/stage4-26-ai-gateway.test.ts) | 1 | — | 保存指定時は別の新規ノートを作成し、参照元を維持。 |
 | `POST /api/v1/workspaces/:workspaceId/me/recents` | 再評価 | [enforces user isolation](../tests/contracts/stage5a-34-project-lifecycle.test.ts) | 2 | — | 同じ対象の閲覧は履歴1件。非公開化後は表示しない。 |
 | `POST /api/webhooks/github/:webhookId` | 再評価 | [enforces GitHub Webhook](../tests/contracts/stage5b-40-dev-flow.test.ts) | 2 | 409 | 同一配信の再送を識別し、同じ配信IDで内容が異なる場合は拒否。 |
+
+## 業務アプリ
+
+| 入口 | 分類 | 契約試験名の一部 | 成功 | 競合 | 判定 |
+| --- | --- | --- | --- | --- | --- |
+| `POST /api/v1/workspaces/:workspaceId/business-apps` | 追記 | [persists business app grants](../tests/contracts/stage5a-34-project-lifecycle.test.ts) | 2 | — | 同一内容も別IDで登録する。 |

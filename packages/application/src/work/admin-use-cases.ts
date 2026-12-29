@@ -49,6 +49,7 @@ import {
   DEFAULT_LOCALE,
   DEFAULT_WORKSPACE_TIMEZONE,
   extractEmailDomain,
+  parseBusinessAppRegistration,
   isValidEntityId,
   isValidIanaTimezone,
   isValidProjectRole,
@@ -81,6 +82,7 @@ import type {
 } from "../auth.js";
 import type {
   ProjectRecord,
+  BusinessAppRecord,
   TransactionRepositories,
   UserRecord,
   WorkspaceInvitationRecord,
@@ -563,6 +565,77 @@ export function createAdminUseCases(runtime: WorkRuntime) {
   }
 
   return {
+    async manageBusinessApps(
+      actor: AuditActorContext,
+      workspaceId: WorkspaceId,
+      command: { kind: "list" } | { kind: "create"; input: Record<string, unknown> }
+        | { kind: "update"; id: string; input: Record<string, unknown> },
+    ): Promise<WorkUseCaseResult<{ apps: BusinessAppRecord[] }>> {
+      if (!isValidEntityId("wks", workspaceId)) return fail(404, "NOT_FOUND", "error.notFound");
+      if (command.kind !== "list") {
+        const blocked = await checkAuditBackpressure<{ apps: BusinessAppRecord[] }>("business_app.manage");
+        if (blocked) return blocked;
+      }
+      return trackedUow.run(async repos => {
+        const workspace = command.kind !== "list" && repos.workspaces.findByIdForUpdate
+          ? await repos.workspaces.findByIdForUpdate(workspaceId)
+          : await repos.workspaces.findById(workspaceId);
+        const user = actor.userId ? await repos.users.findById(actor.userId) : null;
+        if (!workspace || !isActiveUser(user) ||
+          (await repos.memberships.findByWorkspaceAndUser(workspaceId, user.id))?.role !== "admin") {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (command.kind === "list") {
+          return ok({ apps: await repos.businessApps.list(workspaceId) });
+        }
+        const invalid = () => fail(400, "VALIDATION_ERROR", "error.validation");
+        let record: BusinessAppRecord;
+        if (command.kind === "create") {
+          const candidate = parseBusinessAppRegistration(command.input);
+          if (!candidate) return invalid();
+          record = { ...candidate, workspaceId, id: deps.idGenerator.next("app"), status: "active", version: 1 };
+        } else {
+          const { expectedVersion, status, projectIds, operations } = command.input;
+          if (typeof expectedVersion !== "number" || !Number.isSafeInteger(expectedVersion) || expectedVersion < 1
+            || Object.keys(command.input).some(k => !["expectedVersion", "status", "projectIds", "operations"].includes(k))
+            || (status === undefined && projectIds === undefined && operations === undefined)
+            || (status !== undefined && status !== "active" && status !== "suspended" && status !== "deleted")
+            || (status !== undefined && (projectIds !== undefined || operations !== undefined))) return invalid();
+          if (!isValidEntityId("app", command.id)) return fail(404, "NOT_FOUND", "error.notFound");
+          const [current] = await repos.businessApps.list(workspaceId, command.id);
+          if (!current) return fail(404, "NOT_FOUND", "error.notFound");
+          if (current.version !== expectedVersion) return fail(409, "VERSION_CONFLICT", "error.versionConflict");
+          if (status !== undefined) {
+            record = { ...current, status, version: expectedVersion + 1 };
+          } else {
+            const candidate = parseBusinessAppRegistration({
+              displayName: current.displayName, ownerId: current.ownerId, origin: current.origin,
+              projectIds: projectIds === undefined ? current.projectIds : projectIds,
+              operations: operations === undefined ? current.operations : operations,
+            });
+            if (!candidate) return invalid();
+            record = { ...current, ...candidate, version: expectedVersion + 1 };
+          }
+        }
+        if (record.status === "deleted") record = { ...record, operations: [], projectIds: [] };
+        if (command.kind === "create" || command.input.status === undefined || record.status === "active") {
+          if (!isActiveUser(await repos.users.findById(record.ownerId)) ||
+            !await repos.memberships.findByWorkspaceAndUser(workspaceId, record.ownerId)) return invalid();
+          for (const id of [...record.projectIds].sort()) {
+            const resolved = await resolveManagedProject(repos, actor, id, "business_app.manage.denied", true);
+            if (!resolved.ok || resolved.project.workspaceId !== workspaceId) return invalid();
+          }
+        }
+        if (!await repos.businessApps.save(record)) return fail(409, "VERSION_CONFLICT", "error.versionConflict");
+        await appendOutbox(repos, {
+          workspaceId, projectId: null, actor, targetType: "business_app", reasonCode: null, targetId: record.id,
+          eventType: "business_app.changed", action: "business_app.manage", outcome: "succeeded",
+          payload: { version: record.version, status: record.status, change: command.kind },
+        });
+        return ok({ apps: [record] });
+      });
+    },
+
     async getBootstrapStatus(): Promise<BootstrapStatusResponse> {
       const activeAdmins = await deps.uow.run((repos) =>
         repos.users.countActiveInstanceAdmins(),

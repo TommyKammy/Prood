@@ -339,6 +339,68 @@ async function callMcpTool(
 }
 
 describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () => {
+  it("persists business app grants, serializes edits and preserves deleted identities", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h, "admin@example.com", "Admin", true);
+    const other = await signUpUser(h, "other@example.com", "Other");
+    const workspace = await api<CreateWorkspaceResponse>(h, admin.jar, "POST", "/api/v1/workspaces",
+      { name: "Apps", slug: "apps" });
+    const base = `/api/v1/workspaces/${workspace.data.workspace.id}`;
+    const project = await api<ProjectResponse>(h, admin.jar, "POST", base + "/projects",
+      { name: "Source", color: "blue", icon: "rocket" });
+    const path = base + "/business-apps";
+    const input = { displayName: "CRM", origin: "https://crm.example", ownerId: admin.userId,
+      projectIds: [project.data.project.id], operations: ["task.create"] };
+    type Response = { apps: { id: string; version: number }[] };
+    expect((await api(h, other.jar, "GET", path)).status).toBe(404);
+    expect((await api(h, other.jar, "POST", path, input)).status).toBe(404);
+    expect((await api(h, admin.jar, "POST", path, { ...input, ownerId: other.userId })).status).toBe(400);
+    expect((await api(h, admin.jar, "POST", path, { ...input, secret: "unexpected" })).status).toBe(400);
+    const secondWorkspace = await api<CreateWorkspaceResponse>(h, admin.jar, "POST", "/api/v1/workspaces",
+      { name: "Second", slug: "second" });
+    const secondPath = `/api/v1/workspaces/${secondWorkspace.data.workspace.id}/business-apps`;
+    expect((await api(h, admin.jar, "POST", secondPath, input)).status).toBe(400);
+    const created = await api<Response>(h, admin.jar, "POST", path, input);
+    expect(created.status).toBe(201);
+    const id = created.data.apps[0]!.id;
+    expect(id).toMatch(/^app_/);
+    expect((await api(h, admin.jar, "GET", path)).data).toMatchObject({
+      apps: [{ ...input, id, version: 1, status: "active" }],
+    });
+    const second = await api<Response>(h, admin.jar, "POST", path, input);
+    expect(second.status).toBe(201);
+    expect(second.data.apps[0]!.id).not.toBe(id);
+    expect((await api(h, admin.jar, "PATCH", secondPath + "/" + id,
+      { expectedVersion: 1, status: "deleted" })).status).toBe(404);
+    expect((await api(h, other.jar, "PATCH", path + "/" + id,
+      { expectedVersion: 1, status: "deleted" })).status).toBe(404);
+    const patch = (body: unknown) => api<Response>(h, admin.jar, "PATCH", path + "/" + id, body);
+    const missing = await guardRejectedWrite(h.db, ["business_apps"]);
+    expect((await patch({ status: "deleted" })).status).toBe(400);
+    await missing();
+    expect((await patch({ expectedVersion: 1, operations: [] })).status).toBe(200);
+    const stale = await guardRejectedWrite(h.db, ["business_apps"]);
+    expect((await patch({ expectedVersion: 1, status: "deleted" })).status).toBe(409);
+    await stale();
+    const race = await Promise.all([1, 2].map(() => patch({ expectedVersion: 2, status: "suspended" })));
+    expect(race.map(r => r.status).sort()).toEqual([200, 409]);
+    expect((await patch({ expectedVersion: 3, status: "active" })).data.apps[0]).toMatchObject({
+      version: 4, operations: [], status: "active",
+    });
+    expect((await patch({ expectedVersion: 4, status: "deleted" })).status).toBe(200);
+    expect((await patch({ expectedVersion: 5, status: "active" })).status).toBe(404);
+    expect((await api<Response>(h, admin.jar, "GET", path)).data.apps).toHaveLength(1);
+    const events = await h.db.kysely.selectFrom("outbox_events").select(["actor_user_id", "payload_json"])
+      .where("event_type", "=", "business_app.changed").where("target_id", "=", id).execute();
+    expect(events).toHaveLength(5);
+    for (const event of events) {
+      expect(event.actor_user_id).toBe(admin.userId);
+      expect(event.payload_json).not.toContain(input.origin);
+    }
+    expect(await h.db.kysely.selectFrom("business_apps").selectAll().where("id", "=", id).executeTakeFirst())
+      .toMatchObject({ display_name: "CRM", status: "deleted", version: 5, project_ids_json: "[]" });
+  });
+
   it("PATCH, archive/restore, logical delete, and optimistic concurrency enforce permissions & existence hiding", async () => {
     const h = await createHarness();
     const admin = await signUpUser(h, "admin@example.com", "Admin", true);
@@ -1244,8 +1306,8 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         query: { kind: "InsertQueryNode" } as never,
         queryId: { queryId: "v45-seed-inbox" },
       });
-      expect(await db.migrate()).toEqual({ appliedVersions: [46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74], currentVersion: 74 });
-      expect(await db.migrate()).toEqual({ appliedVersions: [], currentVersion: 74 });
+      expect(await db.migrate()).toEqual({ appliedVersions: [46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75], currentVersion: 75 });
+      expect(await db.migrate()).toEqual({ appliedVersions: [], currentVersion: 75 });
       await db.uow.run(async repos => {
         expect(await repos.inboxItems.findById(itemId)).toMatchObject({ readAt: null, archivedAt: null });
         await repos.inboxItems.updateState({
@@ -1301,7 +1363,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         encryptionKey: keyMaterial,
         nextEpoch: idGen.next("epc"),
       });
-      expect(bak.schemaVersion).toBe(74);
+      expect(bak.schemaVersion).toBe(75);
       await srcDb.close();
 
       await restoreSqliteDatabase({
@@ -1352,7 +1414,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         outputPath: bakPath,
         encryptionKey: keyMaterial,
       });
-      expect(exported.schemaVersion).toBe(74);
+      expect(exported.schemaVersion).toBe(75);
       await srcDb.close();
 
       const dstDb = createPostgresDatabase({ connectionString: databaseUrl, schema: dstSchema });

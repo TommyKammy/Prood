@@ -1,3 +1,4 @@
+import { businessApps } from "./business-apps.js";
 import { retentionRepository } from "./repositories/retention.js";
 import { sql } from "kysely";
 import type { TransactionRepositories } from "@prood/application";
@@ -98,6 +99,7 @@ export function createKyselyRepositories(
 
   let inAttempt = false;
   return {
+    businessApps: businessApps(ctx),
     retention: retentionRepository(ctx),
     async withSavepoint(attempt) {
       assertActive?.();

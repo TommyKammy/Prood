@@ -96,6 +96,11 @@
     "1 createS3AttachmentStorage.delete object:DELETE",
     "1 createS3AttachmentStorage.put object:PUT"
   ],
+  "packages/persistence/common/src/business-apps.ts": [
+    "1 <module> sql:CREATE TABLE:business_apps",
+    "1 businessApps.save insertInto:business_apps",
+    "1 businessApps.save updateTable:business_apps"
+  ],
   "packages/persistence/common/src/business-events.ts": [
     "1 <module> sql:CREATE TABLE:business_event_data",
     "1 up deleteFrom:business_event_data",

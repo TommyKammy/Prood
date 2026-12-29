@@ -4512,7 +4512,13 @@ export interface DevFlowRepository {
   ): Promise<void>;
 }
 
+export type BusinessAppRecord = import("@prood/domain").BusinessApp & { readonly version: number };
+
 export interface TransactionRepositories {
+  businessApps: {
+    list(workspaceId: WorkspaceId, id?: BusinessAppRecord["id"]): Promise<BusinessAppRecord[]>;
+    save(record: BusinessAppRecord): Promise<boolean>;
+  };
   readonly retention?: import("./retention-policy.js").RetentionRepository;
   /** Restore the attempt boundary when a retrying use case joins a larger transaction. */
   withSavepoint?<T>(attempt: () => Promise<T>): Promise<T>;

@@ -1,5 +1,6 @@
 {
   "版照合（対象レコード）": [
+    "PATCH /api/v1/workspaces/:workspaceId/business-apps/:appId",
     "DELETE /api/v1/notes/:noteId",
     "DELETE /api/v1/project-templates/:templateId",
     "DELETE /api/v1/projects/:projectId/sections/:sectionId",
@@ -65,6 +66,7 @@
     "PUT /api/v1/workspaces/:workspaceId/portfolios/:portfolioId/investments/:quarter/workflow"
   ],
   "作成・追記（再送は別途確認）": [
+    "POST /api/v1/workspaces/:workspaceId/business-apps",
     "MCP apply_project_template",
     "MCP apply_task_template",
     "MCP create_custom_field",

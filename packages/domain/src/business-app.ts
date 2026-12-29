@@ -41,7 +41,15 @@ export function registerBusinessApp(input: unknown, context: {
   canManageProject: (projectId: ProjectId) => boolean;
   isMember: (ownerId: UserId) => boolean;
 }): BusinessApp | null {
-  if (context.isAdmin !== true || !input || typeof input !== "object" || Array.isArray(input)
+  const fields = parseBusinessAppRegistration(input);
+  if (!fields || context.isAdmin !== true || context.isMember(fields.ownerId) !== true
+    || !fields.projectIds.every(id => context.canManageProject(id) === true)) return null;
+  return { ...fields, id: context.id, workspaceId: context.workspaceId, status: "active" };
+}
+
+export function parseBusinessAppRegistration(input: unknown):
+  Omit<BusinessApp, "id" | "workspaceId" | "status"> | null {
+  if (!input || typeof input !== "object" || Array.isArray(input)
     || Object.keys(input).some(key => !fields.has(key))) return null;
   const { displayName, origin, ownerId, projectIds = [], operations = [] } =
     Object.fromEntries(Object.entries(input)) as Record<string, unknown>;
@@ -50,11 +58,10 @@ export function registerBusinessApp(input: unknown, context: {
     || typeof ownerId !== "string" || !isValidEntityId("usr", ownerId)
     || !Array.isArray(projectIds) || !projectIds.every(isProject)
     || !Array.isArray(operations) || !operations.every(isOperation)
-    || new Set(projectIds).size !== projectIds.length || new Set(operations).size !== operations.length
-    || context.isMember(ownerId) !== true || !projectIds.every(id => context.canManageProject(id) === true)) return null;
+    || new Set(projectIds).size !== projectIds.length || new Set(operations).size !== operations.length) return null;
   return {
-    id: context.id, workspaceId: context.workspaceId, displayName: displayName.trim(),
-    origin: normalized, ownerId, projectIds: [...projectIds], operations: [...operations], status: "active",
+    displayName: displayName.trim(),
+    origin: normalized, ownerId, projectIds: [...projectIds], operations: [...operations],
   };
 }
 
