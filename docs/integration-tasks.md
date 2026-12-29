@@ -18,7 +18,7 @@
 2. サーバーから POST /api/integrations/oauth/token に client_secret_basic と grant_type=client_credentials を送り、以後は Authorization: Bearer でアクセストークンを渡す。秘密値はブラウザーやソースに置かない。
 3. [OpenAPI 3.1](integration-tasks.openapi.json) に従って登録する。一般・開発プロジェクトとも未担当の pending として登録される。result は created または existing。同じ記録・目的に対して別キーで登録しても、同一プロジェクトの未完了タスクを返す。別プロジェクトにある場合は404。完了・却下後の新規登録には新しいキーを使う。
 4. GET /api/integrations/v1/tasks/{id} で状態を更新する。統合後は統合先のIDと状態を返す。状態は triage（保留を含む）、open、done、declined、removed（ごみ箱）。完全削除後は404。GET /api/integrations/v1/tasks?recordType=course&recordId=C-012 は最大100件。next が null になるまで after に next を渡す。アプリと現在の許可範囲で絞り込む。
-5. POST /api/integrations/v1/tasks/{id}/source-state には recordType、recordId、purpose、sourceState（resolved または deleted）、sourceVersion（1〜2147483647の整数）を送る。版は参照ごとに増やす。同版・旧版は無変更で同じ成功応答を返す。状態変更は活動履歴に残る。完了判断はProod側で行う。
+5. POST /api/integrations/v1/tasks/{id}/source-state には recordType、recordId、purpose、sourceState（resolved または deleted）、sourceVersion（1〜2147483647の整数）を送る。版は参照ごとに増やす。同版で異なる状態を指定すると409。同版の同一内容・旧版は無変更で同じ成功応答を返す。状態変更は活動履歴に残る。完了判断はProod側で行う。
 
 ## 再送と互換性
 

@@ -431,6 +431,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Conflicting state at same version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "requestBody": {
@@ -711,7 +721,8 @@
               "NOT_FOUND",
               "IDEMPOTENCY_CONFLICT",
               "RATE_LIMITED",
-              "TEMPORARILY_UNAVAILABLE"
+              "TEMPORARILY_UNAVAILABLE",
+              "VERSION_CONFLICT"
             ]
           },
           "field": {

@@ -228,6 +228,7 @@ export function businessApps(ctx: KyselyRepoContext): TransactionRepositories["b
         .where("record_type", "=", key.recordType).where("record_id", "=", key.recordId)
         .where("purpose", "=", key.purpose).executeTakeFirst();
       if (!current) return "missing";
+      if (current.source_version === version && current.source_state !== state) return "conflict";
       if (current.source_version >= version) return "unchanged";
       const row = await db.updateTable("task_source_links").set({ source_state: state, source_version: version })
         .where("task_id", "=", taskId).where("app_id", "=", key.appId)

@@ -1,15 +1,17 @@
 # #143 更新入口と契約テストの実行記録
 
-両DBで呼出あり 212 / 212件。両DBで成功あり 212件。
+両DBで呼出あり 214 / 214件。両DBで成功あり 214件。
 
-照合・条件付のうち両DBで成功・400・409をすべて観測した入口は 95 / 120件。
+照合・条件付のうち両DBで成功・400・409をすべて観測した入口は 96 / 121件。
 
-照合・条件付のうち両DBで拒否前後のDB比較が通過した入口は、409が 120件、400が 95件。
+照合・条件付のうち両DBで拒否前後のDB比較が通過した入口は、409が 121件、400が 96件。
 
 各リンクはその結果を観測した代表ファイル。HTTPは2xx、MCPはツールの正常返却を成功とする。— は未観測。テストデータ作成時の呼出も含む。比較400・比較409は、同一試験で台帳上の呼出を1件だけ挟み、指定した表の不変性を確認した記録。拒否理由や比較対象はリンク先の試験を参照。[判定範囲と再計測手順](issue143-acceptance.md)を参照。
 
 | 入口 | 分類 | SQLite | PostgreSQL |
 | --- | --- | --- | --- |
+| `POST /api/integrations/v1/tasks` | 追記 | [400][stage5a-34-project-lifecycle.test.ts] [401][stage5a-34-project-lifecycle.test.ts] [403][stage5a-34-project-lifecycle.test.ts] [404][stage5a-34-project-lifecycle.test.ts] [409][stage5a-34-project-lifecycle.test.ts] [503][stage5a-34-project-lifecycle.test.ts] [成功][stage5a-34-project-lifecycle.test.ts] | [400][stage5a-34-project-lifecycle.test.ts] [401][stage5a-34-project-lifecycle.test.ts] [403][stage5a-34-project-lifecycle.test.ts] [404][stage5a-34-project-lifecycle.test.ts] [409][stage5a-34-project-lifecycle.test.ts] [503][stage5a-34-project-lifecycle.test.ts] [成功][stage5a-34-project-lifecycle.test.ts] |
+| `POST /api/integrations/v1/tasks/:id/source-state` | 照合 | [400][stage5a-34-project-lifecycle.test.ts] [404][stage5a-34-project-lifecycle.test.ts] [409][stage5a-34-project-lifecycle.test.ts] [成功][stage5a-34-project-lifecycle.test.ts] [比較400][stage5a-34-project-lifecycle.test.ts] [比較409][stage5a-34-project-lifecycle.test.ts] | [400][stage5a-34-project-lifecycle.test.ts] [404][stage5a-34-project-lifecycle.test.ts] [409][stage5a-34-project-lifecycle.test.ts] [成功][stage5a-34-project-lifecycle.test.ts] [比較400][stage5a-34-project-lifecycle.test.ts] [比較409][stage5a-34-project-lifecycle.test.ts] |
 | `DELETE /api/v1/approval-delegations/:delegationId` | 状態 | [403][h2-p1-approval-api.test.ts] [成功][h2-p1-approval-api.test.ts] | [403][h2-p1-approval-api.test.ts] [成功][h2-p1-approval-api.test.ts] |
 | `DELETE /api/v1/attachments/:attachmentId` | 照合 | [400][phase30a-project-files.test.ts] [404][stage3-17-attachments.test.ts] [409][phase30a-project-files.test.ts] [成功][phase30a-project-files.test.ts] [比較400][phase30a-project-files.test.ts] [比較409][phase30a-project-files.test.ts] | [400][phase30a-project-files.test.ts] [404][stage3-17-attachments.test.ts] [409][phase30a-project-files.test.ts] [成功][phase30a-project-files.test.ts] [比較400][phase30a-project-files.test.ts] [比較409][phase30a-project-files.test.ts] |
 | `DELETE /api/v1/notes/:noteId` | 照合 | [400][stage3-18-knowledge.test.ts] [403][stage5b-37-accesskit.test.ts] [409][stage3-18-knowledge.test.ts] [成功][stage3-18-knowledge.test.ts] [比較400][stage3-18-knowledge.test.ts] [比較409][stage3-18-knowledge.test.ts] | [400][stage3-18-knowledge.test.ts] [403][stage5b-37-accesskit.test.ts] [409][stage3-18-knowledge.test.ts] [成功][stage3-18-knowledge.test.ts] [比較400][stage3-18-knowledge.test.ts] [比較409][stage3-18-knowledge.test.ts] |

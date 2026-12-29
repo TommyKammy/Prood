@@ -374,7 +374,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         if (!("accessToken" in res)) throw new Error(res.error);
         return res.accessToken;
       };
-      return { id, issue, token: await issue() };
+      return { id, issue, secret: secret.data.clientSecret, token: await issue() };
     }
     const handler: BusinessAppHandler = async (repos, principal) => {
       expect(Object.keys(principal).sort()).toEqual(["appId", "workspaceId"]);
@@ -717,6 +717,83 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     return response;
   }
 
+  it("rolls back the entire integration request on a late outbox failure and accepts a retry", async () => {
+    const { h, register, projectId, ids } = await businessAppFixture();
+    const { token } = await register("CRM");
+    let failed = false;
+    const app = createApp({
+      businessAppHttps: true, integrationBaseUrl: "https://prood.test",
+      clock: h.clock, auth: h.auth, idGenerator: ids, trustedOrigins: ["http://prood.test"],
+      dbHealth: { driver: h.driver, ping: () => h.db.ping() },
+      uow: { run: fn => h.db.uow.run(repos => fn({ ...repos, outbox: { ...repos.outbox,
+        async append(event) {
+          const saved = await repos.outbox.append(event);
+          if (event.eventType === "business_app.operation.succeeded") {
+            failed = true;
+            throw new Error("Simulated late failure");
+          }
+          return saved;
+        },
+      } })) },
+    });
+    const snapshot = async () => Promise.all((["tasks", "task_source_links", "business_app_requests",
+      "outbox_events", "business_event_data", "task_activity_events", "timeline_task_events"] as const)
+      .map(table => h.db.kysely.selectFrom(table).select(eb => eb.fn.countAll().as("n")).executeTakeFirst()));
+    const before = await snapshot();
+    const body = { projectId, title: "Review", source };
+    expect((await integration({ ...h, app }, token, body)).status).toBe(503);
+    expect(failed).toBe(true);
+    expect(await snapshot()).toEqual(before);
+    expect((await integration(h, token, body)).status).toBe(200);
+  });
+
+  it("keeps integration failures private and applies current grants and limits", async () => {
+    const { h, admin, register, actor, work, projectId, workspaceId } = await businessAppFixture();
+    const app = await register("CRM", ["task.read", "task.create"]);
+    const body = { projectId, title: "Review", source };
+    const denied = await register("Denied", ["task.read"]);
+    expect((await integration(h, denied.token, body)).status).toBe(403);
+    expect((await integration(h, "invalid", body)).status).toBe(401);
+    expect((await integration(h, app.token, body, "")).status).toBe(400);
+    const invalid = await integration(h, app.token, { ...body, description: "private" });
+    expect(invalid.status).toBe(400);
+    expect(await invalid.json()).toEqual({ code: "UNKNOWN_FIELD", field: "description", traceId: expect.any(String) });
+    const { id } = await (await integration(h, app.token, body)).json();
+    const read = (task: string) => integration(h, app.token, undefined, "key", "/" + task);
+    const human = await api<TaskResponse>(h, admin.jar, "POST", "/api/v1/projects/" + projectId + "/tasks",
+      { title: "Personal" });
+    expect((await read(human.data.task.id)).status).toBe(404);
+    expect((await read(id)).status).toBe(200);
+    expect((await work.manageBusinessApps(actor, workspaceId, { kind: "update", id: app.id,
+      input: { expectedVersion: 2, projectIds: [] } })).ok).toBe(true);
+    expect((await read(id)).status).toBe(404);
+    expect((await integration(h, app.token, body)).status).toBe(404);
+    h.clock.advanceMs(60_000);
+    for (let i = 0; i < 60; i++) expect((await read(id)).status).toBe(404);
+    expect((await read(id)).status).toBe(429);
+  });
+
+  it("retries the integration example after losing the first HTTP response", async () => {
+    const { h, register, projectId } = await businessAppFixture();
+    const app = await register("CRM", ["task.read", "task.create"]);
+    const file = "../../examples/integration-tasks/client.mjs";
+    const { submit } = await import(file);
+    let lost = false;
+    const { created, detail } = await submit("https://prood.test", app.id, app.secret,
+      { projectId, title: "Review", source }, "resend", async (url: URL, options: RequestInit) => {
+        const response = await h.app.request(url.href, options);
+        if (!lost && url.pathname.endsWith("/tasks") && response.ok) {
+          lost = true;
+          throw new TypeError("connection lost");
+        }
+        return response;
+      }, async () => {});
+    expect(lost).toBe(true);
+    expect(created).toMatchObject({ id: detail.id, result: "created" });
+    expect(await h.db.kysely.selectFrom("tasks").select("id").where("project_id", "=", projectId).execute())
+      .toEqual([{ id: detail.id }]);
+  });
+
   it("orders integration source notifications without completing tasks or repeating activity", async () => {
     const { h, register, projectId } = await businessAppFixture();
     const own = await register("CRM", ["task.create", "task.source-state"]);
@@ -727,16 +804,27 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         sourceState }, "notice", "/" + id + "/source-state");
     expect((await notify(other.token, 9)).status).toBe(404);
     expect((await notify(own.token, 9, "resolved", "other")).status).toBe(404);
+    const guard = () => guardRejectedWrite(h.db, [...taskTargets, "task_source_links"]);
+    const missing = await guard();
     expect((await notify(own.token, 0)).status).toBe(400);
+    await missing();
     for (const response of [await notify(own.token, 2), await notify(own.token, 2),
       await notify(own.token, 4, "deleted"), await notify(own.token, 3)]) {
       expect(await response.json()).toEqual({ accepted: true });
     }
+    const conflicting = await guard();
+    expect((await notify(own.token, 4, "resolved")).status).toBe(409);
+    await conflicting();
+    const race = await Promise.all([notify(own.token, 5), notify(own.token, 5, "deleted")]);
+    expect(race.map(r => r.status).sort()).toEqual([200, 409]);
+    expect((await notify(own.token, 6, "deleted")).status).toBe(200);
     expect(await h.db.kysely.selectFrom("task_source_links").select(["source_state", "source_version"])
-      .where("task_id", "=", id).executeTakeFirst()).toEqual({ source_state: "deleted", source_version: 4 });
-    expect(await h.db.kysely.selectFrom("task_activity_events").select("event_type")
-      .where("task_id", "=", id).where("event_type", "like", "task.source.%").orderBy("event_type").execute())
-      .toEqual([{ event_type: "task.source.deleted" }, { event_type: "task.source.resolved" }]);
+      .where("task_id", "=", id).executeTakeFirst()).toEqual({ source_state: "deleted", source_version: 6 });
+    const activity = await h.db.kysely.selectFrom("task_activity_events").select("event_type")
+      .where("task_id", "=", id).where("event_type", "like", "task.source.%").orderBy("event_type").execute();
+    expect(activity).toHaveLength(race[0]!.status === 200 ? 4 : 2);
+    expect(activity).toContainEqual({ event_type: "task.source.resolved" });
+    expect(activity).toContainEqual({ event_type: "task.source.deleted" });
     expect(await h.db.kysely.selectFrom("tasks").select(["completed_at", "version"]).where("id", "=", id)
       .executeTakeFirst()).toEqual({ completed_at: null, version: 1 });
   });

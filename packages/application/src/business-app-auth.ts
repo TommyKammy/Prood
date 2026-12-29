@@ -58,21 +58,22 @@ async function resolveCaller(repos: TransactionRepositories, token: string, now:
 export async function integrationCaller(repos: TransactionRepositories, token: string, now: Date,
   ids: IdGenerator, operation: "task.read" | "task.source-state") {
   const { app, limited } = await resolveCaller(repos, token, now);
-  const allowed = app && !limited && app.operations.includes(operation);
-  await repos.outbox.append({
+  const permitted = app && !limited && app.operations.includes(operation);
+  const audit = async (allowed: boolean, reason?: string) => repos.outbox.append({
     id: ids.next("out"), eventId: ids.next("evt"), schemaVersion: OUTBOX_SCHEMA_VERSION,
     workspaceId: app?.workspaceId ?? null, projectId: null,
     eventType: allowed ? "business_app.access.allowed" : "business_app.access.denied",
     action: operation, outcome: allowed ? "succeeded" : "denied",
     actorUserId: null, actorType: app ? "system" : "anonymous", channel: "api",
     targetType: "business_app", targetId: app?.id ?? null,
-    reasonCode: allowed ? null : limited ? "RATE_LIMITED" : app ? "FORBIDDEN" : "INVALID_TOKEN",
+    reasonCode: allowed ? null : reason ?? (limited ? "RATE_LIMITED" : app ? "FORBIDDEN" : "INVALID_TOKEN"),
     payload: app ? { actorAppId: app.id } : {}, occurredAt: now.toISOString(),
   });
+  if (!permitted) await audit(false);
   if (!app) return { status: 401 as const };
   if (limited) return { status: 429 as const, headers: { "Retry-After": String(60 - now.getUTCSeconds()) } };
-  if (!allowed) return { status: 403 as const };
-  return { status: 200 as const, app };
+  if (!permitted) return { status: 403 as const };
+  return { status: 200 as const, app, audit };
 }
 
 // Call inside the business transaction. Commit denials without invoking the operation.

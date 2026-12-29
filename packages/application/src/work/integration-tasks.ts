@@ -15,10 +15,14 @@ export function integrationTasks({ deps, trackedUow, appendOutbox }: WorkRuntime
         const rows = await repos.businessApps.integrationRows(caller.app, { id });
         const target = rows.length === 1 ? rows[0] : null;
         const task = target && await repos.tasks.findById(target.id, true);
-        if (!target || !task || task.projectId !== target.projectId || task.deletedAt)
+        if (!target || !task || task.projectId !== target.projectId || task.deletedAt) {
+          await caller.audit(false);
           return { status: 404 as const };
+        }
         const appId = caller.app.id;
         const result = await repos.businessApps.updateSourceState({ appId, ...key }, task.id, version, state);
+        await caller.audit(result !== "missing" && result !== "conflict", result === "conflict" ? "VERSION_CONFLICT" : undefined);
+        if (result === "conflict") return { status: 409 as const };
         if (result === "missing") return { status: 404 as const };
         if (result === "changed") {
           await appendOutbox(repos, {
@@ -38,6 +42,7 @@ export function integrationTasks({ deps, trackedUow, appendOutbox }: WorkRuntime
         const caller = await integrationCaller(repos, token, deps.clock.now(), deps.idGenerator, "task.read");
         if (caller.status !== 200) return caller;
         const rows = await repos.businessApps.integrationRows(caller.app, filter);
+        await caller.audit(!("id" in filter) || rows.length === 1);
         if ("id" in filter && rows.length !== 1) return { status: 404 as const };
         const items = rows.slice(0, 100).map(row => ({
           id: row.id, projectId: row.projectId, version: row.version, title: row.title,

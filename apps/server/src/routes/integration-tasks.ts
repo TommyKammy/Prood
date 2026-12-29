@@ -74,6 +74,7 @@ export function integrationRoutes(app: Hono, work: ReturnType<typeof createWorkU
       if (sourceState !== "resolved" && sourceState !== "deleted") return failure(c, 400, "sourceState");
       const result = await work.notifyIntegrationSource(token, id, { recordType, recordId, purpose }, sourceVersion, sourceState);
       if (result.status === 429) c.header("Retry-After", result.headers["Retry-After"]);
+      if (result.status === 409) return failure(c, 409, "sourceVersion", "VERSION_CONFLICT");
       if (result.status !== 200) return failure(c, result.status);
       return c.json({ accepted: true });
     } catch { return failure(c, 503); }
