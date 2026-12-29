@@ -44,7 +44,7 @@
 ```
 
 オリジンは原則HTTPSに限定する。[開発環境でのlocalhostの例外](task-source-links.md)はサーバーで明示的に有効化する。`projectIds` と `operations` は省略時に空になる。
-許可は指定した全プロジェクトに共通で、操作は `task.create`、`task.read`、`task.source-state` を選べる。
+許可は指定した全プロジェクトに共通で、操作は `task.create`、`task.read`、`task.source-state`、`task.notify` を選べる。通知は `task.read` と HTTPS が必須。詳細は[状態変更通知](integration-tasks.md)を参照。
 登録・許可更新・オリジン変更・再開時には、実行者が選択された全プロジェクトを同じワークスペース内で管理できることを確認する。
 
 ## 更新

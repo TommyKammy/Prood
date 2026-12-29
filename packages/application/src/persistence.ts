@@ -4535,6 +4535,7 @@ export interface TaskDelivery {
 
 export interface TransactionRepositories {
   businessApps: {
+    retryNotices(appId: string, version: number, now: string): Promise<boolean>;
     readyApps(now: string, exclude: string[]): Promise<string[]>;
     claimDelivery(appId: string, now: string, until: string, lease: string): Promise<TaskDelivery | null>;
     canDeliver(id: string, lease: string, now: string): Promise<boolean>;
@@ -4552,7 +4553,7 @@ export interface TransactionRepositories {
       policy?: import("@prood/domain").SourceUrlPolicy): Promise<boolean>;
     updateSourceState(key: import("@prood/domain").TaskSourceKey, taskId: TaskPublicId,
       version: number, state: "resolved" | "deleted"): Promise<"missing" | "changed" | "unchanged" | "conflict">;
-    integrationRows(app: BusinessAppRecord, filter: { id: string } | { recordType: string; recordId: string; after: string }):
+    integrationRows(app: BusinessAppRecord, filter: { id: string } | { recordType: string; recordId: string; after: string } | { changedSince: string; after: string }):
       Promise<Array<Pick<TaskRecord, "id" | "title" | "version" | "completedAt" | "dueOn" | "triageState" | "deletedAt">
         & { projectId: ProjectId }>>;
     findOpenSource(key: import("@prood/domain").TaskSourceKey): Promise<TaskPublicId | null>;

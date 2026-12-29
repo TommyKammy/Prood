@@ -119,6 +119,13 @@ export function businessApps(ctx: KyselyRepoContext): TransactionRepositories["b
   const due = (now: string) => db.selectFrom("task_deliveries")
     .where("status", "in", ["pending", "leased"]).where("available_at", "<=", now);
   return {
+    async retryNotices(appId, version, now) {
+      const result = await db.updateTable("task_deliveries")
+        .set({ status: "pending", available_at: now, attempts: 0, lease: null })
+        .where("app_id", "=", appId).where("app_version", "=", version).where("status", "=", "failed")
+        .executeTakeFirst();
+      return result.numUpdatedRows > 0n;
+    },
     async readyApps(now, exclude) {
       let q = due(now);
       if (exclude.length) q = q.where("app_id", "not in", exclude);
@@ -183,10 +190,16 @@ export function businessApps(ctx: KyselyRepoContext): TransactionRepositories["b
           sql<string | null>`max(case when outcome = 'succeeded' then occurred_at end)`.as("last_used"),
           sql<number>`count(case when outcome = 'denied' and occurred_at >= ${failureSince} then 1 end)`.as("failures"),
         ]).groupBy(sql`1`).execute();
+      const failed = await db.selectFrom("task_deliveries as d")
+        .innerJoin("business_apps as a", "a.id", "d.app_id")
+        .where("a.workspace_id", "=", workspaceId).whereRef("a.version", "=", "d.app_version")
+        .where("d.status", "=", "failed").groupBy("d.app_id")
+        .select(["d.app_id", sql<number>`count(*)`.as("n")]).execute();
+      const counts = new Map(failed.map(row => [row.app_id, Number(row.n)]));
       const byId = new Map(usage.map(item => [item.app_id, item]));
       return rows.map(row => {
         const stats = byId.get(row.id);
-        return { ...toRecord(row), lastUsedAt: stats?.last_used ?? null, failures24h: Number(stats?.failures ?? 0) };
+        return { ...toRecord(row), ...(counts.has(row.id) && { failedDeliveries: counts.get(row.id) }), lastUsedAt: stats?.last_used ?? null, failures24h: Number(stats?.failures ?? 0) };
       });
     },
     async save(record) {
@@ -347,6 +360,8 @@ export function businessApps(ctx: KyselyRepoContext): TransactionRepositories["b
             eb.selectFrom("task_source_aliases as a").select("a.task_id")
               .whereRef("a.app_id", "=", "s.app_id").whereRef("a.task_id", "=", "s.task_id")
               .where("a.original_task_id", "=", filter.id))]))
+        : "changedSince" in filter
+          ? query.where("t.updated_at", ">", filter.changedSince).where("t.id", ">", filter.after)
         : query.where("s.record_type", "=", filter.recordType).where("s.record_id", "=", filter.recordId)
             .where("t.id", ">", filter.after);
       const rows = await query.orderBy("t.id").limit(101).execute();

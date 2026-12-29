@@ -122,6 +122,7 @@
     "1 businessApps.findReceipt deleteFrom:business_app_requests",
     "1 businessApps.migrateSourceOrigin updateTable:task_source_links",
     "1 businessApps.recordReceipt insertInto:business_app_requests",
+    "1 businessApps.retryNotices updateTable:task_deliveries",
     "1 businessApps.rotate deleteFrom:business_app_credentials",
     "1 businessApps.rotate insertInto:business_app_credentials",
     "1 businessApps.rotate updateTable:business_app_credentials",

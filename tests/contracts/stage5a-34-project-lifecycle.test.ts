@@ -903,7 +903,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
   });
 
   it("queues only committed category changes for opted-in apps", async () => {
-    const { h, register, projectId } = await businessAppFixture();
+    const { h, register, projectId, work, actor, workspaceId } = await businessAppFixture();
     const own = await register("CRM", ["task.create", "task.read", "task.notify"]);
     const created = await (await integration(h, own.token, { projectId, title: "Review", source })).json();
     const db = h.db.kysely;
@@ -936,6 +936,29 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     await run();
     expect(attempts).toEqual([lease!.id, lease!.id]);
     expect(await events()).toMatchObject([{status: "sent", attempts: 2}]);
+    const changes = "?changedSince=2000-01-01T00:00:00.000Z";
+    const get = (token: string, suffix: string) => integration(h, token, undefined, "key", suffix);
+    expect(await (await get(own.token, changes)).json()).toEqual({items: [{id: created.id, version: 3}], next: null});
+    const other = await register("Other", ["task.read"]);
+    expect(await (await get(other.token, changes)).json()).toEqual({items: [], next: null});
+    expect((await get(own.token, changes + "&recordId=C-012")).status).toBe(400);
+    await db.updateTable("tasks").set({version: 4, completed_at: null}).where("id", "=", created.id).execute();
+    for (let i = 0; i < 8; i++) {
+      await deliverOne(h.db.uow, own.id, "", async () => false, () => now);
+      now += 3600_000;
+    }
+    const failed = (await events()).find(e => e.status === "failed")!;
+    expect(failed.attempts).toBe(8);
+    const list = await work.manageBusinessApps(actor, workspaceId, {kind: "list"});
+    expect(list.ok && list.data.apps.find(a => a.id === own.id)).toMatchObject({failedDeliveries: 1});
+    const update = (input: Record<string, unknown>) =>
+      work.manageBusinessApps(actor, workspaceId, {kind: "update", id: own.id, input});
+    expect((await update({expectedVersion: 2, retryDeliveries: true})).ok).toBe(true);
+    expect(await events()).toContainEqual(expect.objectContaining({id: failed.id, status: "pending", attempts: 0}));
+    expect((await update({expectedVersion: 3, status: "suspended"})).ok).toBe(true);
+    await run();
+    expect(attempts).toHaveLength(2);
+    expect(await events()).toContainEqual(expect.objectContaining({id: failed.id, status: "cancelled"}));
   });
 
   it("measures record polling for three 25-row list views in the same minute", async () => {

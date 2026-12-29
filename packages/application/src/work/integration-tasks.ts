@@ -37,7 +37,7 @@ export function integrationTasks({ deps, trackedUow, appendOutbox }: WorkRuntime
         return { status: 200 as const };
       });
     },
-    async readIntegrationTasks(token: string, filter: { id: string } | { recordType: string; recordId: string; after: string }) {
+    async readIntegrationTasks(token: string, filter: { id: string } | { recordType: string; recordId: string; after: string } | { changedSince: string; after: string }) {
       await deps.auditBackpressure?.enforceOrThrow("business_app.operation");
       return trackedUow.run(async repos => {
         const caller = await integrationCaller(repos, token, deps.clock.now(), deps.idGenerator, "task.read");

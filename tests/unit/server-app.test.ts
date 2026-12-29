@@ -108,7 +108,7 @@ describe("@prood/server Web-Standard app", () => {
       run: async (fn) =>
         fn({
           businessApps: {
-            readyApps: async () => [], claimDelivery: async () => null, canDeliver: async () => false, settleDelivery: async () => {},
+            retryNotices: async () => false, readyApps: async () => [], claimDelivery: async () => null, canDeliver: async () => false, settleDelivery: async () => {},
             list: async () => [], save: async () => false, rotate: async () => {},
             updateSourceState: async () => "missing", integrationRows: async () => [], sourceTags: async () => new Map(), listTaskSources: async () => ({}), migrateSourceOrigin: async () => false,
             findOpenSource: async () => null, attachSource: async () => {},
