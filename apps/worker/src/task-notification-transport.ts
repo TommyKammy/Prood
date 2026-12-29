@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { readFile } from "node:fs/promises";
-import { request } from "node:https";
+import * as https from "node:https";
 import { BlockList, isIP } from "node:net";
 import { checkServerIdentity } from "node:tls";
 import { taskChangeEnvelope, type EventId, type TaskPublicId } from "@prood/domain";
@@ -53,7 +53,7 @@ export async function sendNotice(event: Notice, keyFile: string, authorized: () 
   const timestamp = Math.floor(Date.now() / 1000);
   const {body, signature} = signedNotice(event, Buffer.from(key.secret, "hex"), timestamp);
   return new Promise<boolean>((resolve) => {
-    const req = request({
+    const req = https.request({
       hostname: ip, port: Number(url.port || 443), path: "/.well-known/prood/task-events",
       method: "POST", agent: false, signal, maxHeaderSize: 8192, rejectUnauthorized: true,
       servername: isIP(host) ? "" : host,

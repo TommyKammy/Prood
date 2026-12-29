@@ -958,9 +958,12 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     await db.updateTable("tasks").set({ version: 3, completed_at: stamp }).where("id", "=", created.id).execute();
     expect(await events()).toMatchObject([{ task_id: created.id, task_version: 3, status: "pending" }]);
     let now = Date.parse(stamp);
-    const lease = await h.db.uow.run(r => r.businessApps.claimDelivery(own.id, stamp,
-      new Date(now + 30_000).toISOString(), "crashed"));
-    expect(lease?.id).toBe((await events())[0]?.id);
+    const [lease] = await events();
+    let ticks = 0;
+    // Pause between claiming the job and checking authorization, past lease expiry.
+    await deliverOne(h.db.uow, own.id, "", async () => { throw new Error("expired"); },
+      () => ++ticks <= 2 ? now : now + 31_000);
+    expect(await events()).toMatchObject([{id: lease!.id, status: "leased", attempts: 0}]);
     now += 31_000;
     const attempts: string[] = [];
     const run = () => deliverOne(h.db.uow, own.id, "", async event => {

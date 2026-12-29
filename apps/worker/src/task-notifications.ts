@@ -5,12 +5,17 @@ import { sendNotice } from "./task-notification-transport.js";
 export async function deliverOne(uow: UnitOfWork, app: string, file: string, send = sendNotice,
   clock = () => Date.now()) {
   const iso = (delay = 0) => new Date(clock() + delay).toISOString();
-  const job = await uow.run(r => r.businessApps.claimDelivery(app, iso(), iso(30_000), randomUUID()));
+  const until = iso(30_000);
+  const job = await uow.run(r => r.businessApps.claimDelivery(app, iso(), until, randomUUID()));
   if (!job) return;
   const authorized = () => uow.run(r => r.businessApps.canDeliver(job.id, job.lease, iso()));
   const settle = (status: "pending" | "sent" | "failed" | "cancelled", delay = 0) =>
     uow.run(r => r.businessApps.settleDelivery(job.id, job.lease, status, iso(delay)));
-  if (!await authorized()) return settle("cancelled");
+  if (!await authorized()) {
+    // A paused worker cannot cancel an expired lease. Leave it available for reclaim.
+    if (iso() < until) await settle("cancelled");
+    return;
+  }
   const sent = await send(job, file, authorized).catch(() => false);
   if (sent) return settle("sent");
   if (job.attempts >= 7) return settle("failed");

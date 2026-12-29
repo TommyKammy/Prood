@@ -251,3 +251,38 @@ test("source records are readable before triage and in task detail without inter
     } finally { await viewer.close(); }
   } finally { await server.close(); }
 });
+
+test("workspace admin can requeue stopped task notifications without changing event IDs", async ({page}) => {
+  const server = await startE2EServer();
+  try {
+    const jar = await bootstrapAdmin(server);
+    const ws = await createWorkspace(server, jar, "Notifications", "notify-" + Date.now());
+    const project = await createProject(server, jar, ws.id, "CRM", "workspace");
+    const task = await createTask(server, jar, project.id, {title: "Follow up"});
+    const db = server.db.kysely;
+    const owner = await db.selectFrom("users").select("id").where("email", "=", ADMIN_EMAIL).executeTakeFirstOrThrow();
+    const app = "app_" + "3".repeat(26);
+    await db.insertInto("business_apps").values({id: app, workspace_id: ws.id, display_name: "CRM",
+      owner_id: owner.id, origin: "https://crm.example", status: "active", version: 1,
+      project_ids_json: JSON.stringify([project.id]), operations_json: JSON.stringify(["task.read", "task.notify"])}).execute();
+    await db.insertInto("task_source_links").values({task_id: task.id, app_id: app, record_type: "deal", record_id: "D-1",
+      purpose: "review", record_label: null, url: "https://crm.example/D-1", source_state: "open", source_version: 0}).execute();
+    await db.updateTable("tasks").set({version: task.version + 1, completed_at: new Date().toISOString()})
+      .where("id", "=", task.id).execute();
+    const event = await db.updateTable("task_deliveries").set({status: "failed", attempts: 8})
+      .where("app_id", "=", app).returning("id").executeTakeFirstOrThrow();
+    await page.goto(server.baseURL);
+    await page.fill('input[name="email"]', ADMIN_EMAIL);
+    await page.fill('input[name="password"]', ADMIN_PASSWORD);
+    await page.click('[data-login-form] button[type="submit"]');
+    await page.click('[data-nav-view="settings"]');
+    await page.click('[data-settings-category="business-apps"]');
+    const retry = page.getByRole("button", {name: /Retry deliveries|再送する/});
+    await retry.click();
+    await expect(retry).toHaveCount(2);
+    await retry.last().click();
+    await expect.poll(async () => db.selectFrom("task_deliveries").select(["status", "attempts"])
+      .where("id", "=", event.id).executeTakeFirst()).toEqual({status: "pending", attempts: 0});
+    await expect(retry).toHaveCount(0);
+  } finally { await server.close(); }
+});

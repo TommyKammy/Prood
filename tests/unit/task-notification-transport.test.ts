@@ -1,5 +1,6 @@
+import { randomBytes } from "node:crypto";
 import { expect, it } from "vitest";
-import { publicDestination } from "../../apps/worker/src/task-notification-transport.js";
+import { publicDestination, signedNotice, type Notice } from "../../apps/worker/src/task-notification-transport.js";
 
 it("allows public unicast only, rejecting special ranges and translated private addresses", () => {
   for (const ip of ["127.0.0.1", "10.1.2.3", "169.254.169.254", "192.168.0.1", "::1",
@@ -10,8 +11,6 @@ it("allows public unicast only, rejecting special ranges and translated private 
   expect(publicDestination("2606:4700:4700::1111")).toBe(true);
 });
 
-import { randomBytes } from "node:crypto";
-import { signedNotice, type Notice } from "../../apps/worker/src/task-notification-transport.js";
 
 it("verifies signatures, rotation, freshness, duplicates and out-of-order notifications", async () => {
   const file = "../../examples/integration-tasks/receiver.mjs";

@@ -9,11 +9,11 @@
 |---|---|---|
 | GET | 基点 | 論理削除済みを除き、停止中を含めて一覧取得 |
 | POST | 基点 | 新しいアプリを登録。201と版1を返す。同じ入力でも別IDを発行 |
-| PATCH | 基点 + `/:appId` | 版を照合して許可・状態・オリジンのいずれかを更新。成功ごとに版が1増える |
+| PATCH | 基点 + `/:appId` | 版を照合して許可・状態・オリジンのいずれかを更新。配送停止件数（failedDeliveries）がある場合、expectedVersion と retryDeliveries: true のみを指定すると再送を予約。成功ごとに版が1増える |
 
 ## #187 の受入確認
 
-[入口](entry-points.md)、[正本とCLI](project-profile.md)、[送信先](outbound-connections.md)、[再送記録の保持](retention-inventory.md)、[監査](audit-inventory.md)を合わせて確認する。登録したオリジンへの送信は行わない。
+[入口](entry-points.md)、[正本とCLI](project-profile.md)、[送信先](outbound-connections.md)、[再送記録の保持](retention-inventory.md)、[監査](audit-inventory.md)を合わせて確認する。登録だけでは外部送信しない。v81以降、明示的に状態変更通知を有効にできる。
 
 | 確認対象 | 期待する結果 | 回帰試験 |
 |---|---|---|

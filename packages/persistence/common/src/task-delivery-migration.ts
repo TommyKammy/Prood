@@ -33,7 +33,7 @@ export function taskDeliveryMigration(pg: boolean): MigrationDefinition {
       UNIQUE(app_id, task_id, task_version))`,
     "CREATE INDEX delivery_ready ON task_deliveries(status, available_at, app_id)",
     "CREATE INDEX delivery_task ON task_deliveries(task_id)",
-    "CREATE INDEX delivery_changes ON task_deliveries(app_id, occurred_at, id)",
+    "CREATE INDEX delivery_admin ON task_deliveries(app_id, app_version, status)",
     ...(pg ? [
       `CREATE FUNCTION prood_queue_task_change() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN ${insert} RETURN NEW; END; $$`,
