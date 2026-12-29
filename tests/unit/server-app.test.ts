@@ -109,6 +109,8 @@ describe("@prood/server Web-Standard app", () => {
         fn({
           businessApps: {
             list: async () => [], save: async () => false, rotate: async () => {},
+            listTaskSources: async () => [], migrateSourceOrigin: async () => false,
+            findOpenSource: async () => null, attachSource: async () => {},
             findReceipt: async () => null, recordReceipt: async () => {},
             countAppRequest: async () => ({ appId: null, workspaceId: null, attempts: 1 }),
             exchange: async () => null, resolveToken: async () => null,

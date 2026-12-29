@@ -65,3 +65,4 @@ export function isValidTaskPublicIdFormat(value: string): value is TaskPublicId 
 export function isValidIssueKeyFormat(value: string): boolean {
   return ISSUE_KEY_REGEX.test(value);
 }
+export * from "./task-source.js";

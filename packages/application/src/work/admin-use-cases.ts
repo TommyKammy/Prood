@@ -51,7 +51,7 @@ import {
   DEFAULT_LOCALE,
   DEFAULT_WORKSPACE_TIMEZONE,
   extractEmailDomain,
-  parseBusinessAppRegistration,
+  allowsLocalSourceHttp, parseBusinessAppOrigin, parseBusinessAppRegistration,
   isValidEntityId,
   isValidIanaTimezone,
   isValidProjectRole,
@@ -569,7 +569,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
   return {
     async executeBusinessAppWrite(token: string, request: BusinessAppRequest, execute: BusinessAppHandler) {
       await deps.auditBackpressure?.enforceOrThrow("business_app.operation");
-      return trackedUow.run(repos => runBusinessAppWrite(repos, deps.idGenerator, deps.clock.now(), token, request, execute));
+      return trackedUow.run(repos => runBusinessAppWrite(repos, deps.idGenerator, deps.clock.now(), token, request, execute, deps.sourceUrlPolicy));
     },
 
     async issueBusinessAppToken(input:
@@ -603,13 +603,13 @@ export function createAdminUseCases(runtime: WorkRuntime) {
       command: { kind: "list" } | { kind: "create"; input: Record<string, unknown> }
         | { kind: "rotate"; id: string; input: { expectedVersion: number } }
         | { kind: "update"; id: string; input: Record<string, unknown> },
-    ): Promise<WorkUseCaseResult<{ apps: BusinessAppRecord[]; clientSecret?: string }>> {
+    ): Promise<WorkUseCaseResult<{ apps: BusinessAppRecord[]; clientSecret?: string; allowHttpLocalhost?: boolean }>> {
       if (!isValidEntityId("wks", workspaceId)) return fail(404, "NOT_FOUND", "error.notFound");
       if (command.kind !== "list") {
         const blocked = await checkAuditBackpressure<{ apps: BusinessAppRecord[] }>("business_app.manage");
         if (blocked) return blocked;
       }
-      return trackedUow.run(async repos => {
+      return runWorkTx<{ apps: BusinessAppRecord[]; clientSecret?: string; allowHttpLocalhost?: boolean }>(trackedUow, async repos => {
         const workspace = command.kind !== "list" && repos.workspaces.findByIdForUpdate
           ? await repos.workspaces.findByIdForUpdate(workspaceId)
           : await repos.workspaces.findById(workspaceId);
@@ -620,9 +620,13 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         }
         if (command.kind === "list") {
           const since = new Date(deps.clock.now().getTime() - 86_400_000).toISOString();
-          return ok({ apps: await repos.businessApps.list(workspaceId, undefined, since) });
+          return ok({
+            apps: await repos.businessApps.list(workspaceId, undefined, since),
+            ...(allowsLocalSourceHttp(deps.sourceUrlPolicy) && { allowHttpLocalhost: true }),
+          });
         }
         const invalid = () => fail(400, "VALIDATION_ERROR", "error.validation");
+        let previousOrigin: string | undefined;
         let record: BusinessAppRecord;
         if (command.kind === "rotate") {
           if (actor.actorType !== "user" || !isValidEntityId("app", command.id) ||
@@ -632,28 +636,34 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           if (current.version !== command.input.expectedVersion) return fail(409, "VERSION_CONFLICT", "error.versionConflict");
           record = { ...current, version: current.version + 1 };
         } else if (command.kind === "create") {
-          const candidate = parseBusinessAppRegistration(command.input);
+          const candidate = parseBusinessAppRegistration(command.input, deps.sourceUrlPolicy);
           if (!candidate) return invalid();
           record = { ...candidate, workspaceId, id: deps.idGenerator.next("app"), status: "active", version: 1 };
         } else {
-          const { expectedVersion, status, projectIds, operations } = command.input;
+          const { expectedVersion, status, projectIds, operations, origin } = command.input;
           if (typeof expectedVersion !== "number" || !Number.isSafeInteger(expectedVersion) || expectedVersion < 1
-            || Object.keys(command.input).some(k => !["expectedVersion", "status", "projectIds", "operations"].includes(k))
-            || (status === undefined && projectIds === undefined && operations === undefined)
+            || Object.keys(command.input).some(k => !["expectedVersion", "status", "projectIds", "operations", "origin"].includes(k))
+            || (origin !== undefined && Object.keys(command.input).length !== 2)
+            || (origin === undefined && status === undefined && projectIds === undefined && operations === undefined)
             || (status !== undefined && status !== "active" && status !== "suspended" && status !== "deleted")
             || (status !== undefined && (projectIds !== undefined || operations !== undefined))) return invalid();
           if (!isValidEntityId("app", command.id)) return fail(404, "NOT_FOUND", "error.notFound");
           const [current] = await repos.businessApps.list(workspaceId, command.id);
           if (!current) return fail(404, "NOT_FOUND", "error.notFound");
           if (current.version !== expectedVersion) return fail(409, "VERSION_CONFLICT", "error.versionConflict");
-          if (status !== undefined) {
+          if (origin !== undefined) {
+            const normalized = parseBusinessAppOrigin(origin, deps.sourceUrlPolicy);
+            if (!normalized || normalized === current.origin) return invalid();
+            previousOrigin = current.origin;
+            record = { ...current, origin: normalized, version: expectedVersion + 1 };
+          } else if (status !== undefined) {
             record = { ...current, status, version: expectedVersion + 1 };
           } else {
             const candidate = parseBusinessAppRegistration({
               displayName: current.displayName, ownerId: current.ownerId, origin: current.origin,
               projectIds: projectIds === undefined ? current.projectIds : projectIds,
               operations: operations === undefined ? current.operations : operations,
-            });
+            }, deps.sourceUrlPolicy);
             if (!candidate) return invalid();
             record = { ...current, ...candidate, version: expectedVersion + 1 };
           }
@@ -669,6 +679,9 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         }
         if (!await repos.businessApps.save(record)) return fail(409, "VERSION_CONFLICT", "error.versionConflict");
         let clientSecret: string | undefined;
+        if (previousOrigin && !await repos.businessApps.migrateSourceOrigin(record.id, previousOrigin, record.origin, deps.sourceUrlPolicy)) {
+          throw new RollbackWorkResultError(fail(400, "VALIDATION_ERROR", "error.validation"));
+        }
         if (command.kind === "rotate") {
           const issued = await newBusinessAppSecret(deps.clock.now());
           await repos.businessApps.rotate(record.id, issued.hash, issued.previousUntil);
@@ -677,7 +690,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         await appendOutbox(repos, {
           workspaceId, projectId: null, actor, targetType: "business_app", reasonCode: null, targetId: record.id,
           eventType: "business_app.changed", action: "business_app.manage", outcome: "succeeded",
-          payload: { version: record.version, status: record.status, change: command.kind },
+          payload: { version: record.version, status: record.status, change: previousOrigin ? "origin" : command.kind },
         });
         return ok({ apps: [record], ...(clientSecret ? { clientSecret } : {}) });
       });

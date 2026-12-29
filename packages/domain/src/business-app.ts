@@ -1,3 +1,4 @@
+import { normalizeTaskSourceUrl, type SourceUrlPolicy } from "./task-source.js";
 import { isValidEntityId, type BusinessAppId, type ProjectId, type UserId, type WorkspaceId } from "./id.js";
 
 export const BUSINESS_APP_OPERATIONS = ["task.create", "task.read", "task.source-state"] as const;
@@ -16,10 +17,11 @@ export interface BusinessApp {
 
 const fields = new Set(["displayName", "origin", "ownerId", "projectIds", "operations"]);
 
-function parseOrigin(value: unknown): string | null {
-  if (typeof value !== "string" || !/^https:\/\/[^/?#@\\\s]+\/?$/i.test(value)) return null;
+export function parseBusinessAppOrigin(value: unknown, policy?: SourceUrlPolicy): string | null {
+  if (typeof value !== "string" || !/^https?:\/\/[^/?#@\\\s]+\/?$/i.test(value)) return null;
   try {
-    return new URL(value).origin;
+    const origin = new URL(value).origin;
+    return normalizeTaskSourceUrl(value, origin, policy) ? origin : null;
   } catch {
     return null;
   }
@@ -47,13 +49,13 @@ export function registerBusinessApp(input: unknown, context: {
   return { ...fields, id: context.id, workspaceId: context.workspaceId, status: "active" };
 }
 
-export function parseBusinessAppRegistration(input: unknown):
+export function parseBusinessAppRegistration(input: unknown, policy?: SourceUrlPolicy):
   Omit<BusinessApp, "id" | "workspaceId" | "status"> | null {
   if (!input || typeof input !== "object" || Array.isArray(input)
     || Object.keys(input).some(key => !fields.has(key))) return null;
   const { displayName, origin, ownerId, projectIds = [], operations = [] } =
     Object.fromEntries(Object.entries(input)) as Record<string, unknown>;
-  const normalized = parseOrigin(origin);
+  const normalized = parseBusinessAppOrigin(origin, policy);
   if (!normalized || typeof displayName !== "string" || !displayName.trim()
     || typeof ownerId !== "string" || !isValidEntityId("usr", ownerId)
     || !Array.isArray(projectIds) || !projectIds.every(isProject)

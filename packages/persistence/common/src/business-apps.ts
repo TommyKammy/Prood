@@ -1,3 +1,4 @@
+import { normalizeTaskSourceUrl } from "@prood/domain";
 import { sql } from "kysely";
 import type { BusinessAppRecord, TransactionRepositories } from "@prood/application";
 import type { ProodDatabase } from "./schema.js";
@@ -54,6 +55,22 @@ export const businessAppOperationMigration: MigrationDefinition = {
     )`,
     "CREATE INDEX business_app_requests_expiry ON business_app_requests(app_id, expires_at)",
     "CREATE INDEX business_app_requests_task ON business_app_requests(task_id)",
+  ],
+};
+
+export const taskSourceMigration: MigrationDefinition = {
+  version: 78,
+  name: "0078_task_source_links",
+  statements: [
+    `CREATE TABLE task_source_links (
+      task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+      app_id TEXT NOT NULL REFERENCES business_apps(id) ON DELETE CASCADE,
+      record_type TEXT NOT NULL, record_id TEXT NOT NULL, purpose TEXT NOT NULL,
+      record_label TEXT, url TEXT NOT NULL,
+      source_state TEXT NOT NULL CHECK(source_state IN ('open','resolved','deleted')),
+      PRIMARY KEY (app_id, record_type, record_id, purpose, task_id)
+    )`,
+    "CREATE INDEX task_source_links_task ON task_source_links(task_id)",
   ],
 };
 
@@ -144,6 +161,74 @@ export function businessApps(ctx: KyselyRepoContext): TransactionRepositories["b
         }))).returning("attempts").executeTakeFirstOrThrow();
       return { appId: app ? appId : null,
         workspaceId: (app?.workspace_id ?? null) as BusinessAppRecord["workspaceId"] | null, attempts: row.attempts };
+    },
+    async listTaskSources(workspaceId, taskId, policy) {
+      ctx.assertActive?.();
+      const rows = await db.selectFrom("task_source_links as s")
+        .innerJoin("business_apps as a", "a.id", "s.app_id")
+        .innerJoin("tasks as t", "t.id", "s.task_id")
+        .where("t.workspace_id", "=", workspaceId).where("t.deleted_at", "is", null)
+        .where("a.workspace_id", "=", workspaceId).where("s.task_id", "=", taskId)
+        .selectAll("s").select(["a.display_name", "a.origin"])
+        .orderBy("s.app_id").orderBy("s.record_type").orderBy("s.record_id").orderBy("s.purpose").execute();
+      return rows.flatMap(row => {
+        const url = normalizeTaskSourceUrl(row.url, row.origin, policy);
+        return url ? [{
+          appId: row.app_id as BusinessAppRecord["id"], appName: row.display_name, url,
+          recordType: row.record_type, recordId: row.record_id, recordLabel: row.record_label,
+          purpose: row.purpose, sourceState: row.source_state,
+        }] : [];
+      });
+    },
+    async migrateSourceOrigin(appId, previous, next, policy) {
+      ctx.assertActive?.();
+      // The versioned registration update holds the app lock until commit.
+      // Walk the compound primary key without loading every URL into memory.
+      const batchSize = 128;
+      let cursor: ProodDatabase["task_source_links"] | undefined;
+      while (true) {
+        let query = db.selectFrom("task_source_links").selectAll().where("app_id", "=", appId)
+          .orderBy("record_type").orderBy("record_id").orderBy("purpose").orderBy("task_id").limit(batchSize);
+        if (cursor) {
+          query = query.where(sql<boolean>`(record_type, record_id, purpose, task_id) >
+            (${cursor.record_type}, ${cursor.record_id}, ${cursor.purpose}, ${cursor.task_id})`);
+        }
+        const rows = await query.execute();
+        for (const { url } of rows) {
+          if (normalizeTaskSourceUrl(url, previous, policy) !== url) return false;
+          // Keep the suffix literal, including double slashes, query and fragment.
+          const replacement = next + url.slice(previous.length);
+          if (normalizeTaskSourceUrl(replacement, next, policy) !== replacement) return false;
+        }
+        if (rows.length < batchSize) break;
+        cursor = rows[rows.length - 1];
+      }
+      // Origins are canonical ASCII. Both engines use one-based substr offsets.
+      await db.updateTable("task_source_links")
+        .set({ url: sql<string>`${next} || substr(url, ${previous.length + 1})` })
+        .where("app_id", "=", appId).execute();
+      return true;
+    },
+    async findOpenSource(key) {
+      ctx.assertActive?.();
+      // resolveToken already holds the app row lock (SQLite uses BEGIN IMMEDIATE).
+      // Keep trash in this lookup so a restore cannot produce two open tasks.
+      let query = db.selectFrom("task_source_links as s").innerJoin("tasks as t", "t.id", "s.task_id")
+        .select("t.id").where("s.app_id", "=", key.appId)
+        .where("s.record_type", "=", key.recordType).where("s.record_id", "=", key.recordId)
+        .where("s.purpose", "=", key.purpose).where("t.completed_at", "is", null)
+        .where("t.triage_state", "not in", ["declined", "merged"]).orderBy("t.id").limit(1);
+      if (ctx.driver === "postgres") query = query.forUpdate("t");
+      const row = await query.executeTakeFirst();
+      return row ? row.id as import("@prood/domain").TaskPublicId : null;
+    },
+    async attachSource(taskId, source) {
+      ctx.assertActive?.();
+      await db.insertInto("task_source_links").values({
+        task_id: taskId, app_id: source.appId, record_type: source.recordType,
+        record_id: source.recordId, purpose: source.purpose, record_label: source.recordLabel,
+        url: source.url, source_state: source.sourceState,
+      }).execute();
     },
     async findReceipt(appId, operation, keyDigest, now) {
       ctx.assertActive?.();

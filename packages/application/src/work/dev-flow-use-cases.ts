@@ -1723,6 +1723,9 @@ export function createDevFlowUseCases(
             };
           });
         } catch (err) {
+          if (err instanceof RollbackWorkResultError) {
+            return err.result as WorkUseCaseResult<DecideTriageResponse>;
+          }
           if (err instanceof StartLockOrderRetryError) {
             continue;
           }

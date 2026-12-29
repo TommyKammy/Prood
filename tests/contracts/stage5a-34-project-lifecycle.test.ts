@@ -28,6 +28,7 @@ import type {
   ScheduledJobResponse,
   SidebarProjectOrderResponse,
   TaskListResponse,
+  TaskDetailResponse,
   TaskResponse,
   UserFavoriteListResponse,
   UserFavoriteResponse,
@@ -345,7 +346,7 @@ async function callMcpTool(
 }
 
 describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () => {
-  async function businessAppFixture() {
+  async function businessAppFixture(visibility: "workspace" | "private" = "workspace") {
     const h = await createHarness();
     const admin = await signUpUser(h, "admin@example.com", "Admin", true);
     const actor = { actorType: "user", channel: "web", userId: admin.userId } as const;
@@ -353,7 +354,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       { name: "Apps", slug: "apps" });
     const workspaceId = ws.data.workspace.id;
     const project = await api<ProjectResponse>(h, admin.jar, "POST", `/api/v1/workspaces/${workspaceId}/projects`,
-      { name: "Source", color: "blue", icon: "rocket" });
+      { name: "Source", color: "blue", icon: "rocket", visibility });
     const projectId = project.data.project.id;
     const ids = createSystemIdGenerator();
     const work = createWorkUseCases({ uow: h.db.uow, idGenerator: ids, clock: h.clock });
@@ -373,7 +374,16 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       };
       return { id, issue, token: await issue() };
     }
-    return { h, admin, actor, workspaceId, projectId, ids, work, register };
+    const handler: BusinessAppHandler = async (repos, principal) => {
+      expect(Object.keys(principal).sort()).toEqual(["appId", "workspaceId"]);
+      const task = await repos.tasks.create({
+        id: ids.next("tsk"), workspaceId, projectId, parentTaskId: null, statusId: null,
+        title: "Task", description: "", assigneeId: null, createdBy: null, dueOn: null,
+        position: 0, createdAt: h.clock.now().toISOString(),
+      });
+      return { id: task.id, version: task.version, state: "triage", result: "created" };
+    };
+    return { h, admin, actor, workspaceId, projectId, ids, work, register, handler };
   }
 
   it("rejects business app writes without task or receipt changes and audits each refusal", async () => {
@@ -448,21 +458,299 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     await refuse(401, {}, last);
   });
 
+  const source = { recordType: "course", recordId: "C-012", purpose: "review",
+    recordLabel: "講座 C-012", url: "https://crm.example/course/C-012" };
+
+  async function sourceLifecycleFixture(visibility: "workspace" | "private" = "workspace") {
+    const fixture = await businessAppFixture(visibility);
+    const { h, workspaceId, projectId, register, work, handler } = fixture;
+    const app = await register("CRM");
+    const submit = (key: string, purpose = source.purpose) => work.executeBusinessAppWrite(app.token, {
+      workspaceId, projectId, operation: "task.create", idempotencyKey: key, input: { source: { ...source, purpose } },
+    }, handler);
+    const create = async (key: string, purpose = source.purpose) => {
+      const result = await submit(key, purpose);
+      if (result.status !== 200 || result.data.result !== "created") throw new Error("Expected a new linked task");
+      return result.data;
+    };
+    const links = () => h.db.kysely.selectFrom("task_source_links").select(["task_id", "purpose"])
+      .where("app_id", "=", app.id).orderBy("purpose").orderBy("task_id").execute();
+    return { ...fixture, app, submit, create, links, now: h.clock.now().toISOString() };
+  }
+
+  it("permits HTTP localhost source links only in explicitly enabled development", async () => {
+    const { h, actor, workspaceId, projectId, ids, work, register, handler } = await businessAppFixture();
+    const app = await register("Local");
+    const configured = (nodeEnv: string, allowHttpLocalhost: boolean) => createWorkUseCases({
+      uow: h.db.uow, idGenerator: ids, clock: h.clock, sourceUrlPolicy: { nodeEnv, allowHttpLocalhost },
+    });
+    const dev = configured("development", true);
+    const prod = configured("production", true);
+    const list = (service: typeof work) => service.manageBusinessApps(actor, workspaceId, { kind: "list" });
+    expect(await list(dev)).toMatchObject({ ok: true, data: { allowHttpLocalhost: true } });
+    expect(await list(prod)).not.toHaveProperty("data.allowHttpLocalhost");
+    const origin = "http://localhost:3100";
+    const change = (service: typeof work, next: string, expectedVersion: number) =>
+      service.manageBusinessApps(actor, workspaceId, { kind: "update", id: app.id, input: { origin: next, expectedVersion } });
+    for (const service of [work, prod, configured("development", false)]) {
+      expect(await change(service, origin, 2)).toMatchObject({ ok: false, status: 400 });
+    }
+    expect(await change(dev, origin, 2)).toMatchObject({ ok: true });
+    const url = origin + "/course/local";
+    const write = (service: typeof work, key: string) => service.executeBusinessAppWrite(app.token, {
+      workspaceId, projectId, operation: "task.create", idempotencyKey: key, input: { source: { ...source, url } },
+    }, handler);
+    const saved = await write(dev, "local");
+    if (saved.status !== 200) throw new Error("Local task missing");
+    const read = (service: typeof work) => service.getTask(actor, saved.data.id, { includeSourceLinks: true });
+    expect(await read(dev)).toMatchObject({ ok: true, data: { sourceLinks: [{ url }] } });
+    expect(await read(prod)).toMatchObject({ ok: true, data: { sourceLinks: [] } });
+    expect(await write(prod, "production")).toEqual({ status: 400 });
+    expect(await change(dev, "https://crm.example", 3)).toMatchObject({ ok: true });
+    expect(await read(prod)).toMatchObject({ ok: true, data: { sourceLinks: [{ url: "https://crm.example/course/local" }] } });
+  });
+
+  it("limits business app source details to task readers and keeps private references out of other surfaces", async () => {
+    const { h, admin, create, projectId, workspaceId } = await sourceLifecycleFixture("private");
+    const task = await create("private");
+    const member = await signUpUser(h, "viewer@example.com", "Viewer");
+    const base = "/api/v1/workspaces/" + workspaceId;
+    const joined = await api(h, admin.jar, "POST", base + "/members", { userId: member.userId, role: "member" });
+    expect(joined.status).toBeLessThan(300);
+    const path = "/api/v1/tasks/" + task.id;
+    const detail = await api<TaskDetailResponse>(h, admin.jar, "GET", path);
+    expect(detail.data.sourceLinks).toMatchObject([{ ...source, appName: "CRM", sourceState: "open" }]);
+    expect(detail.data.task).not.toHaveProperty("sourceLinks");
+    const denied = await api(h, member.jar, "GET", path);
+    expect(denied.status).toBe(404);
+    const search = await api<{ items: unknown[] }>(h, member.jar, "GET", base + "/search?q=Task");
+    expect(search.status).toBe(200);
+    expect(search.data.items).toEqual([]);
+    const dashboard = await api(h, member.jar, "GET", "/api/v1/projects/" + projectId + "/dashboard");
+    expect(dashboard.status).toBe(404);
+    const csv = await api(h, member.jar, "POST", "/api/v1/projects/" + projectId + "/csv-exports", {});
+    expect(csv.status).toBe(404);
+    const authorized = await callMcpTool(h, admin.userId, "admin@example.com", "get_task", { taskRef: task.id }, 41);
+    expect(authorized.isError).toBe(false);
+    expect(authorized.payload).not.toHaveProperty("sourceLinks");
+    const mcp = await callMcpTool(h, member.userId, "viewer@example.com", "get_task", { taskRef: task.id }, 42);
+    expect(mcp.isError).toBe(true);
+    for (const response of [denied.data, search.data, dashboard.data, csv.data, authorized.payload, mcp.payload]) {
+      for (const value of [source.recordLabel, source.url, source.recordId]) {
+        expect(JSON.stringify(response)).not.toContain(value);
+      }
+    }
+  });
+
+  it("changes the business app origin atomically and keeps URL suffixes intact", async () => {
+    const { h, admin, app, create, workspaceId, projectId, work, handler, submit } = await sourceLifecycleFixture();
+    const first = await create("initial");
+    const suffix = "//item/42?x=1%2F2#section";
+    const add = (url: string, key: string) => work.executeBusinessAppWrite(app.token, {
+      workspaceId, projectId, operation: "task.create", idempotencyKey: key,
+      input: { source: { ...source, purpose: key, url } },
+    }, handler);
+    const extra = await add("https://crm.example" + suffix, "extra");
+    if (extra.status !== 200) throw new Error("Missing second source");
+    const path = `/api/v1/workspaces/${workspaceId}/business-apps/${app.id}`;
+    const edit = (origin: string, expectedVersion = 2, patch = {}) =>
+      api(h, admin.jar, "PATCH", path, { origin, expectedVersion, ...patch });
+    const next = "https://new.example";
+    for (const invalid of ["http://new.example", next + "/path", "https://user@new.example", "https://crm.example"]) {
+      expect((await edit(invalid)).status).toBe(400);
+    }
+    expect((await edit(next, 2, { operations: [] })).status).toBe(400);
+    expect((await edit(next, 1)).status).toBe(409);
+    const read = async (id: string) => (await api<TaskDetailResponse>(h, admin.jar, "GET", "/api/v1/tasks/" + id)).data.sourceLinks;
+    expect(await read(first.id)).toMatchObject([{ url: source.url }]);
+    expect((await edit("https://NEW.example:443/")).status).toBe(200);
+    expect(await read(first.id)).toMatchObject([{ url: next + "/course/C-012" }]);
+    expect(await read(extra.data.id)).toMatchObject([{ url: next + suffix }]);
+    expect(await submit("old-origin")).toEqual({ status: 400 });
+    expect((await add(next + "/new", "new")).status).toBe(200);
+    // Span a complete keyset page before the invalid replacement on the next page.
+    await h.db.uow.run(async repos => {
+      for (let i = 0; i < 128; i++) {
+        await repos.businessApps.attachSource(first.id, {
+          ...source, appId: app.id, recordType: "archive", recordId: String(i), url: next + "/" + i, sourceState: "open",
+        });
+      }
+    });
+    const long = next + "/" + "a".repeat(2047 - next.length);
+    expect((await add(long, "long")).status).toBe(200);
+    expect((await edit("https://longer.example", 3)).status).toBe(400);
+    const unchanged = await read(first.id);
+    expect(unchanged).toHaveLength(129);
+    expect(unchanged?.every(link => link.url.startsWith(next + "/"))).toBe(true);
+    const listing = await api(h, admin.jar, "GET", `/api/v1/workspaces/${workspaceId}/business-apps`);
+    expect(listing.data).toMatchObject({ apps: [{ version: 3, origin: next }] });
+    expect((await edit("https://x.test", 3)).status).toBe(200);
+    const migrated = await read(first.id);
+    expect(migrated).toHaveLength(129);
+    expect(migrated?.every(link => link.url.startsWith("https://x.test/"))).toBe(true);
+  });
+
+  it("transfers business app sources through merges and rolls back conflicting reopens", async () => {
+    const { h, admin, projectId, create, submit, links, now } = await sourceLifecycleFixture();
+    const old = await create("old");
+    const completed = await h.db.uow.run(r => r.tasks.update(old.id, { completedAt: now, updatedAt: now }));
+    const first = await create("first");
+    const reopened = await api<ApiErrorResponse>(h, admin.jar, "PATCH", "/api/v1/tasks/" + old.id,
+      { completedAt: null, expectedVersion: completed!.version });
+    expect(reopened.status).toBe(409);
+    expect(reopened.data.error.code).toBe("CONFLICT");
+    expect(await h.db.uow.run(r => r.tasks.findById(old.id))).toMatchObject({
+      version: completed!.version, completedAt: now,
+    });
+    const second = await create("second", "update");
+    // A closed source cannot be transferred to another open task while its successor owns the key.
+    const before = await links();
+    const rejected = await api<ApiErrorResponse>(h, admin.jar, "POST",
+      `/api/v1/projects/${projectId}/triage/${old.id}/decide`, {
+        decision: "merge", duplicateOfTaskId: second.id, markCompleted: true, expectedVersion: completed!.version,
+      });
+    expect(rejected.status).toBe(409);
+    expect(rejected.data.error.code).toBe("CONFLICT");
+    expect(await links()).toEqual(before);
+    const merge = async (from: typeof first, into: typeof first, version: number) => {
+      const merged = await api<TaskResponse>(h, admin.jar, "POST",
+        `/api/v1/projects/${projectId}/triage/${from.id}/decide`, {
+          decision: "merge", duplicateOfTaskId: into.id, markCompleted: true, expectedVersion: version,
+        });
+      expect(merged.status).toBe(200);
+      expect(merged.data.task.triageMergedIntoTaskId).toBe(into.id);
+    };
+    await merge(old, first, completed!.version);
+    await merge(first, second, first.version);
+    expect(await links()).toEqual([{ task_id: second.id, purpose: "review" }, { task_id: second.id, purpose: "update" }]);
+    expect(await submit("again")).toMatchObject({ status: 200, data: { result: "existing", id: second.id } });
+  });
+
+  it("preserves business app links across trash and moves, hides inaccessible targets and cascades purge", async () => {
+    const { h, admin, workspaceId, projectId, create, submit, links, now } = await sourceLifecycleFixture();
+    const task = await create("original");
+    const saved = [{ task_id: task.id, purpose: "review" }];
+    const trash = () => h.db.uow.run(r => r.tasks.softDeleteSubtree([task.id], now, "batch"));
+    await trash();
+    expect(await links()).toEqual(saved);
+    expect(await submit("trashed")).toEqual({ status: 404 });
+    await h.db.uow.run(r => r.tasks.restoreByIds([task.id], now));
+    expect(await submit("restored")).toMatchObject({ data: { result: "existing", id: task.id } });
+    const other = await api<ProjectResponse>(h, admin.jar, "POST", "/api/v1/workspaces/" + workspaceId + "/projects",
+      { name: "Other", color: "blue", icon: "rocket" });
+    const move = async (to: typeof projectId) => {
+      const current = await h.db.uow.run(r => r.tasks.findById(task.id));
+      const moved = await api<TaskResponse>(h, admin.jar, "PATCH", "/api/v1/tasks/" + task.id,
+        { projectId: to, expectedVersion: current!.version });
+      expect(moved.status).toBe(200);
+      expect(moved.data.task.projectId).toBe(to);
+    };
+    await move(other.data.project.id);
+    expect(await links()).toEqual(saved);
+    expect(await submit("moved")).toEqual({ status: 404 });
+    expect(await submit("original")).toEqual({ status: 404 });
+    await move(projectId);
+    await trash();
+    await h.db.uow.run(r => r.tasks.purgeByIds([task.id], [task.id], projectId));
+    expect(await links()).toEqual([]);
+    expect((await create("after-purge")).id).not.toBe(task.id);
+  });
+
+  it("does not copy business app links into cloned projects or recurring tasks", async () => {
+    const { h, admin, projectId, create, links, now } = await sourceLifecycleFixture();
+    const task = await create("original");
+    const clone = await api<ProjectResponse>(h, admin.jar, "POST", "/api/v1/projects/" + projectId + "/clone",
+      { includeSections: true, includeTasks: true, includeViewTabs: true });
+    expect(clone.status).toBe(201);
+    expect(await h.db.kysely.selectFrom("tasks").select("id")
+      .where("project_id", "=", clone.data.project.id).execute()).toHaveLength(1);
+    const path = "/api/v1/tasks/" + task.id;
+    const dated = await api<TaskResponse>(h, admin.jar, "PATCH", path, { expectedVersion: task.version, dueOn: "2026-12-03" });
+    expect(dated.status).toBe(200);
+    expect((await api(h, admin.jar, "PUT", path + "/recurrence", {
+      frequency: "daily", interval: 2, endMode: "max_occurrences", maxOccurrences: 2, enabled: true,
+    })).status).toBe(200);
+    const done = await api<TaskResponse>(h, admin.jar, "PATCH", path,
+      { completedAt: now, expectedVersion: dated.data.task.version });
+    expect(done.status).toBe(200);
+    expect(done.data.nextRecurringTask?.id).toBeTruthy();
+    expect(await links()).toEqual([{ task_id: task.id, purpose: "review" }]);
+  });
+
+  it("rolls back a business app task and source together if recording the receipt fails", async () => {
+    const { h, workspaceId, projectId, register, handler, ids } = await businessAppFixture();
+    const app = await register("CRM");
+    let attached = false;
+    const work = createWorkUseCases({
+      clock: h.clock, idGenerator: ids,
+      uow: { run: fn => h.db.uow.run(repos => fn({
+        ...repos,
+        businessApps: {
+          ...repos.businessApps,
+          async recordReceipt(receipt) {
+            await repos.businessApps.recordReceipt(receipt);
+            attached = await repos.businessApps.findOpenSource({ ...source, appId: app.id }) === receipt.taskId;
+            throw new Error("Simulated receipt failure");
+          },
+        },
+      })) },
+    });
+    await expect(work.executeBusinessAppWrite(app.token, {
+      workspaceId, projectId, operation: "task.create", idempotencyKey: "atomic", input: { source },
+    }, handler)).rejects.toThrow("Simulated receipt failure");
+    expect(attached).toBe(true);
+    expect(await h.db.kysely.selectFrom("tasks").select("id").where("project_id", "=", projectId).execute()).toEqual([]);
+    expect(await h.db.kysely.selectFrom("task_source_links").select("task_id").execute()).toEqual([]);
+    expect(await h.db.kysely.selectFrom("business_app_requests").select("app_id").execute()).toEqual([]);
+  });
+
+  it("serializes ten business app creates by source across distinct receipt keys", async () => {
+    const { h, workspaceId, projectId, register, work, handler } = await businessAppFixture();
+    const app = await register("CRM");
+    const create = (key: string, value: unknown = source) => work.executeBusinessAppWrite(app.token, {
+      workspaceId, projectId, operation: "task.create", idempotencyKey: key, input: { source: value },
+    }, handler);
+    const links = () => h.db.kysely.selectFrom("task_source_links").selectAll().execute();
+    const tasks = () => h.db.kysely.selectFrom("tasks").select("id").where("project_id", "=", projectId).execute();
+    for (const url of ["https://other.example/course", "javascript:void(0)", "https://user@crm.example/"]) {
+      expect(await create("bad", { ...source, url })).toEqual({ status: 400 });
+    }
+    expect(await tasks()).toHaveLength(0);
+    expect(await links()).toHaveLength(0);
+    const batch = await Promise.all(Array.from({ length: 10 }, (_, i) => create("create-" + i)));
+    const results = batch.map(response => {
+      if (response.status !== 200) throw new Error("Unexpected create status " + response.status);
+      return response.data;
+    });
+    expect(results.filter(row => row.result === "created")).toHaveLength(1);
+    expect(results.filter(row => row.result === "existing")).toHaveLength(9);
+    const id = results[0]!.id;
+    expect(results.every(row => row.id === id)).toBe(true);
+    expect(await tasks()).toEqual([{ id }]);
+    expect(await links()).toEqual([{ task_id: id, app_id: app.id, record_type: source.recordType,
+      record_id: source.recordId, record_label: source.recordLabel, purpose: source.purpose,
+      url: source.url, source_state: "open" }]);
+    const now = h.clock.now().toISOString();
+    await h.db.uow.run(repos => repos.tasks.update(id, { completedAt: now, updatedAt: now }));
+    expect(await create("create-0")).toMatchObject({ replayed: true, data: results[0] });
+    const next = await create("next");
+    expect(next).toMatchObject({ status: 200, data: { result: "created" } });
+    if (next.status !== 200) throw new Error("Missing next task");
+    expect(next.data.id).not.toBe(id);
+    await h.db.uow.run(repos => repos.tasks.update(next.data.id, { triageState: "declined", updatedAt: now }));
+    expect(await create("after-decline")).toMatchObject({ status: 200, data: { result: "created" } });
+    expect(await create("different-purpose", { ...source, purpose: "update" }))
+      .toMatchObject({ status: 200, data: { result: "created" } });
+    expect(await tasks()).toHaveLength(4);
+    expect(await links()).toHaveLength(4);
+  }, 30_000);
+
   it("isolates business app receipts, rate windows and reported requesters", async () => {
-    const { h, admin, actor, workspaceId, projectId, ids, work, register } = await businessAppFixture();
+    const { h, admin, actor, workspaceId, projectId, ids, work, register, handler } = await businessAppFixture();
     const a = await register("CRM");
     const b = await register("ERP");
     const request = { workspaceId, projectId, operation: "task.create" as const, idempotencyKey: "same-key",
-      input: { title: "Task", source: { id: 1, purpose: "review" } }, reportedRequesterId: admin.userId };
-    const handler: BusinessAppHandler = async (repos, principal) => {
-      expect(Object.keys(principal).sort()).toEqual(["appId", "workspaceId"]);
-      const task = await repos.tasks.create({
-        id: ids.next("tsk"), workspaceId, projectId, parentTaskId: null, statusId: null,
-        title: "Task", description: "", assigneeId: null, createdBy: null, dueOn: null,
-        position: 0, createdAt: h.clock.now().toISOString(),
-      });
-      return { id: task.id, version: task.version, state: "triage", result: "created" };
-    };
+      input: { title: "Task", source }, reportedRequesterId: admin.userId };
     const call = (token: string, patch = {}) => work.executeBusinessAppWrite(token, { ...request, ...patch }, handler);
     const success = async (token: string, patch = {}) => {
       const outcome = await call(token, patch);
@@ -475,7 +763,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     const second = await success(b.token);
     expect(second.status).toBe(200);
     expect(second.data?.id).not.toBe(pair[0]?.data?.id);
-    expect((await success(a.token, { input: { source: { purpose: "review", id: 1 }, title: "Task" } })).replayed).toBe(true);
+    expect((await success(a.token, { input: { source, title: "Task" } })).replayed).toBe(true);
     expect((await call(a.token, { input: { title: "Different" } })).status).toBe(409);
     expect((await call(a.token, { reportedRequesterId: "another" })).status).toBe(409);
     expect((await call(a.token, { reportedRequesterId: { userId: admin.userId } })).status).toBe(400);
@@ -483,7 +771,8 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect((await call(a.token, { operation: "task.source-state" })).status).toBe(403);
     expect((await call(a.token, { projectId: ids.next("prj") })).status).toBe(404);
     expect((await call("invalid")).status).toBe(401);
-    await expect(work.executeBusinessAppWrite(a.token, { ...request, idempotencyKey: "rollback" },
+    await expect(work.executeBusinessAppWrite(a.token, { ...request, idempotencyKey: "rollback",
+      input: { ...request.input, source: { ...source, purpose: "rollback" } } },
       async (repos, principal) => { await handler(repos, principal); throw new Error("rollback"); })).rejects.toThrow("rollback");
     expect(await h.db.kysely.selectFrom("tasks").select("id").where("project_id", "=", projectId).execute()).toHaveLength(2);
     const rows = await h.db.kysely.selectFrom("business_app_requests").selectAll().execute();
@@ -529,13 +818,16 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(after.get(b.id)).toEqual(before.get(b.id));
     h.clock.advanceMs(30 * 86400_000);
     const fresh = await b.issue();
-    expect((await success(fresh)).replayed).toBe(false);
-    await expect(work.executeBusinessAppWrite(fresh, { ...request, idempotencyKey: "invalid-result" },
+    const afterExpiry = await success(fresh);
+    expect(afterExpiry.replayed).toBe(false);
+    expect(afterExpiry.data).toMatchObject({ result: "existing", id: second.data?.id });
+    await expect(work.executeBusinessAppWrite(fresh, { ...request, idempotencyKey: "invalid-result",
+      input: { ...request.input, source: { ...source, purpose: "invalid" } } },
       async (repos, principal) => {
         const result = await handler(repos, principal);
         return { ...result, version: result.version + 1 };
       })).rejects.toThrow("Business app result version");
-    expect(await h.db.kysely.selectFrom("tasks").select("id").where("project_id", "=", projectId).execute()).toHaveLength(3);
+    expect(await h.db.kysely.selectFrom("tasks").select("id").where("project_id", "=", projectId).execute()).toHaveLength(2);
   }, 30_000);
 
   it("delivers business app secrets once and audits and limits client credentials", async () => {
@@ -1579,7 +1871,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(recents50.data.recents.map((r) => r.targetId)).not.toContain(taskIds[0]);
   });
 
-  it("upgrades v44 and v45 data and restores sidebar order, inbox and task priorities from encrypted backup", async () => {
+  it("upgrades through v78 without changing tasks or GitHub links and restores links and preferences", async () => {
     const keyMaterial = parseBackupKeyMaterial(randomBytes(32).toString("hex"));
     const idGen = createSystemIdGenerator();
 
@@ -1690,8 +1982,20 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         query: { kind: "InsertQueryNode" } as never,
         queryId: { queryId: "v45-seed-inbox" },
       });
-      expect(await db.migrate()).toEqual({ appliedVersions: [46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77], currentVersion: 77 });
-      expect(await db.migrate()).toEqual({ appliedVersions: [], currentVersion: 77 });
+      expect(await db.migrate({ targetVersion: 77 })).toEqual({ appliedVersions: [46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77], currentVersion: 77 });
+      await db.kysely.insertInto("task_github_links").values({
+        id: "legacy-issue", workspace_id: seeded.wksId, project_id: seeded.prjId, task_id: taskId,
+        kind: "issue", repository_full_name: "example/training", number: 12, title: "Existing issue",
+        state: "open", url: "https://github.com/example/training/issues/12", branch_name: null,
+        last_event_at: now, created_at: now, updated_at: now,
+      }).execute();
+      const legacy = await db.kysely.selectFrom("tasks").selectAll().where("id", "=", taskId).executeTakeFirstOrThrow();
+      const github = await db.kysely.selectFrom("task_github_links").selectAll().executeTakeFirstOrThrow();
+      expect(await db.migrate()).toEqual({ appliedVersions: [78], currentVersion: 78 });
+      expect(await db.kysely.selectFrom("tasks").selectAll().where("id", "=", taskId).executeTakeFirstOrThrow()).toEqual(legacy);
+      expect(await db.kysely.selectFrom("task_github_links").selectAll().execute()).toEqual([github]);
+      expect(await db.kysely.selectFrom("task_source_links").selectAll().execute()).toEqual([]);
+      expect(await db.migrate()).toEqual({ appliedVersions: [], currentVersion: 78 });
       await db.uow.run(async repos => {
         expect(await repos.inboxItems.findById(itemId)).toMatchObject({ readAt: null, archivedAt: null });
         await repos.inboxItems.updateState({
@@ -1713,12 +2017,15 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
           taskId, projectId: destination, sourceProjectId: seeded.prjId, sectionId: null, createdAt: now,
         });
       });
-      return { ...seeded, itemId, priority, archivedAt: now, destination };
+      return { ...seeded, itemId, priority, archivedAt: now, destination, github, legacy };
     }
 
     async function verifyRestoredPreferences(
       db: KyselyBackedDatabaseClient, seeded: Awaited<ReturnType<typeof upgradeAndOrder>>,
     ) {
+      expect(await db.kysely.selectFrom("task_github_links").selectAll().execute()).toEqual([seeded.github]);
+      expect(await db.kysely.selectFrom("tasks").selectAll().where("id", "=", seeded.legacy.id)
+        .executeTakeFirstOrThrow()).toEqual(seeded.legacy);
       await db.uow.run(async repos => {
         expect(await repos.projects.listSidebarOrder(seeded.wksId, seeded.usrId)).toEqual([seeded.prjId]);
         expect(await repos.inboxItems.findById(seeded.itemId)).toMatchObject({
@@ -1747,7 +2054,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         encryptionKey: keyMaterial,
         nextEpoch: idGen.next("epc"),
       });
-      expect(bak.schemaVersion).toBe(77);
+      expect(bak.schemaVersion).toBe(78);
       await srcDb.close();
 
       await restoreSqliteDatabase({
@@ -1798,7 +2105,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         outputPath: bakPath,
         encryptionKey: keyMaterial,
       });
-      expect(exported.schemaVersion).toBe(77);
+      expect(exported.schemaVersion).toBe(78);
       await srcDb.close();
 
       const dstDb = createPostgresDatabase({ connectionString: databaseUrl, schema: dstSchema });

@@ -101,6 +101,7 @@ export interface RealtimeAppOptions {
 
 export interface AppDeps {
   businessAppHttps?: boolean;
+  sourceUrlPolicy?: import("@prood/domain").SourceUrlPolicy;
   timelineHistory?: { newer: boolean; summary: boolean; navigation?: boolean; bookmark?: boolean };
   operatorConsole?: string;
   clock: Clock;
@@ -351,6 +352,7 @@ export function createApp(deps: AppDeps): Hono {
       : null;
     const workUseCases = hasCoreDeps
       ? createWorkUseCases({
+          ...(deps.sourceUrlPolicy && { sourceUrlPolicy: deps.sourceUrlPolicy }),
           uow: deps.uow!,
           idGenerator: deps.idGenerator!,
           clock: deps.clock,

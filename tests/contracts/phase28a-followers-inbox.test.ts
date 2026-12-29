@@ -251,8 +251,8 @@ describe(`Phase 28 PR-A: Followers, Inbox Kinds, Filtering & Due-Soon (${targetD
       .execute();
 
     const upgraded = await h.db.migrate();
-    expect(upgraded.appliedVersions).toEqual([63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77]);
-    expect(upgraded.currentVersion).toBe(77);
+    expect(upgraded.appliedVersions).toEqual([63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78]);
+    expect(upgraded.currentVersion).toBe(78);
 
     const sameFollowers = await h.db.kysely
       .selectFrom("task_followers")
@@ -274,7 +274,7 @@ describe(`Phase 28 PR-A: Followers, Inbox Kinds, Filtering & Due-Soon (${targetD
     ).toEqual([`${alice}:creator`, `${bob}:assignee`].sort());
 
     const rerun = await h.db.migrate();
-    expect(rerun).toEqual({ appliedVersions: [], currentVersion: 77 });
+    expect(rerun).toEqual({ appliedVersions: [], currentVersion: 78 });
   });
 
   it("enforces auto-follow, explicit unfollow protection, Viewer permissions, private-project guards, and AccessKit dual parity", async () => {

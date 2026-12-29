@@ -2,7 +2,9 @@ import { expect, test } from "@playwright/test";
 import { ADMIN_EMAIL, ADMIN_PASSWORD, bootstrapAdmin, createProject, createWorkspace, startE2EServer } from "./helpers.js";
 
 test("workspace admin registers an app, edits grants and suspends and resumes it", async ({ page }) => {
-  const server = await startE2EServer();
+  const server = await startE2EServer({
+    sourceUrlPolicy: { nodeEnv: "development", allowHttpLocalhost: true },
+  });
   try {
     const jar = await bootstrapAdmin(server);
     const ws = await createWorkspace(server, jar, "Apps", "apps-" + Date.now());
@@ -71,8 +73,22 @@ test("workspace admin registers an app, edits grants and suspends and resumes it
     await page.reload();
     await page.click('[data-nav-view="settings"]');
     await page.click('[data-settings-category="business-apps"]');
-    await card.getByRole("button", { name: /Delete registration|登録を削除/ }).click();
+    await card.getByRole("button", { name: /Change origin|オリジンを変更/ }).click();
+    await expect(dialog).toContainText("https://erp.example");
+    await dialog.locator('input[type="url"]').fill("https://erp.example/path");
+    await dialog.locator("[type=submit]").click();
+    await expect(dialog.getByRole("alert")).not.toBeEmpty();
     expect((await current()).version).toBe(6);
+    await dialog.locator('input[type="url"]').fill("https://next.example");
+    await dialog.locator("[type=submit]").click();
+    await expect(card).toContainText("https://next.example");
+    expect(await current()).toMatchObject({ origin: "https://next.example", status: "suspended", version: 7 });
+    await card.getByRole("button", { name: /Change origin|オリジンを変更/ }).click();
+    await dialog.getByLabel(/http:\/\/localhost/).fill("http://localhost:3100");
+    await dialog.locator("[type=submit]").click();
+    await expect(card).toContainText("http://localhost:3100");
+    await card.getByRole("button", { name: /Delete registration|登録を削除/ }).click();
+    expect((await current()).version).toBe(8);
     await card.getByRole("button", { name: /Confirm deletion|削除を確定/ }).click();
     await expect(page.locator(".prood-business-apps")).toContainText(/No business apps|登録済みの業務アプリはありません/);
     expect(await current()).toBeUndefined();
