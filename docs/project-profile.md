@@ -113,6 +113,7 @@ Proodは[運用体制・障害連絡票のひな形](operations-template.md)、[
 | 共通 | その他 | 業務アプリの再送照合と操作結果 | `business_app_requests` |
 | 共通 | その他 | 業務アプリのトークン発行・業務操作の回数 | `business_app_token_limits` |
 | 共通 | その他 | 業務アプリ短期トークンの照合値・対象・期限 | `business_app_tokens` |
+| 共通 | 派生 | [業務アプリへの状態変更配送](integration-tasks.md) | `task_deliveries` |
 | 共通 | 正本 | [統合前のタスクIDと業務アプリ別の統合先](task-source-links.md) | `task_source_aliases` |
 | 共通 | 正本 | [タスクと業務アプリ元記録の参照](task-source-links.md) | `task_source_links` |
 | 共通 | 正本 | [業務アプリの登録・許可・停止状態](business-apps.md) | `business_apps` |

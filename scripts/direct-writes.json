@@ -582,6 +582,10 @@
     "1 up sql:DROP TABLE:timeline_task_events",
     "1 up sql:INSERT INTO:timeline_activity_v74"
   ],
+  "packages/persistence/common/src/task-delivery-migration.ts": [
+    "1 taskDeliveryMigration sql:CREATE TABLE:task_deliveries",
+    "1 taskDeliveryMigration sql:INSERT INTO:task_deliveries"
+  ],
   "packages/persistence/common/src/task-source-lifecycle.ts": [
     "1 syncTaskSources deleteFrom:task_source_links",
     "1 syncTaskSources insertInto:task_source_aliases",

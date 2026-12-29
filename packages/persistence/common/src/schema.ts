@@ -1069,6 +1069,11 @@ export interface AiExecutionLogTable {
 }
 
 export interface ProodDatabase {
+  task_deliveries: {
+    id: string; app_id: string; app_version: number; task_id: string; task_version: number;
+    occurred_at: string; status: "pending" | "leased" | "failed" | "sent" | "cancelled";
+    attempts: number; available_at: string; lease: string | null;
+  };
   task_source_aliases: {
     app_id: string;
     original_task_id: string;

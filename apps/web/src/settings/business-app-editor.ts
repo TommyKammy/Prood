@@ -70,7 +70,7 @@ export function openAppEditor(root: HTMLElement, workspaceId: WorkspaceId, userI
   }
   const projectIds = choices(t("apps.projects"), new Map(projects.filter(p => p.myRole === "admin")
     .map(p => [p.id, p.name + " · " + p.id])), app?.projectIds ?? []);
-  const labels = { "task.create": t("apps.createTask"), "task.read": t("apps.readTask"), "task.source-state": t("apps.source") };
+  const labels = { "task.create": t("apps.createTask"), "task.read": t("apps.readTask"), "task.source-state": t("apps.source"), "task.notify": t("apps.notify") };
   const operations = choices(t("apps.operations"), new Map(BUSINESS_APP_OPERATIONS.map(op => [op, labels[op] + " · " + op])),
     app?.operations ?? []);
   const notice = el("div", { attrs: { role: "alert" } });

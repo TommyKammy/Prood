@@ -34,3 +34,5 @@ export interface DbSmokeAdapter extends DatabaseHealthPort {
     probeValue: string,
   ): Promise<SmokeProbeResult>;
 }
+
+export { taskDeliveryMigration } from "./task-delivery-migration.js";

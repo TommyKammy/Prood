@@ -901,6 +901,25 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       .executeTakeFirst()).toEqual({ completed_at: null, version: 1 });
   });
 
+  it("queues only committed category changes for opted-in apps", async () => {
+    const { h, register, projectId } = await businessAppFixture();
+    const own = await register("CRM", ["task.create", "task.read", "task.notify"]);
+    const created = await (await integration(h, own.token, { projectId, title: "Review", source })).json();
+    const db = h.db.kysely;
+    const events = () => db.selectFrom("task_deliveries").selectAll().where("app_id", "=", own.id).execute();
+    const stamp = h.clock.now().toISOString();
+    await db.updateTable("tasks").set({ version: 2, triage_state: "snoozed" }).where("id", "=", created.id).execute();
+    expect(await events()).toEqual([]);
+    await expect(db.transaction().execute(async tx => {
+      await tx.updateTable("tasks").set({ version: 3, completed_at: stamp }).where("id", "=", created.id).execute();
+      expect(await tx.selectFrom("task_deliveries").select("id").execute()).toHaveLength(1);
+      throw new Error("rollback delivery");
+    })).rejects.toThrow("rollback delivery");
+    expect(await events()).toEqual([]);
+    await db.updateTable("tasks").set({ version: 3, completed_at: stamp }).where("id", "=", created.id).execute();
+    expect(await events()).toMatchObject([{ task_id: created.id, task_version: 3, status: "pending" }]);
+  });
+
   it("measures record polling for three 25-row list views in the same minute", async () => {
     const { h, register, projectId } = await businessAppFixture();
     const { token } = await register("CRM", ["task.create", "task.read"]);
@@ -957,7 +976,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       record_id: source.recordId, purpose: source.purpose, record_label: null, url: source.url,
       source_state: "resolved" as const, source_version: 7 };
     await h.db.kysely.insertInto("task_source_links").values(legacy).execute();
-    expect(await h.db.migrate()).toEqual({ appliedVersions: [80], currentVersion: 80 });
+    expect(await h.db.migrate()).toEqual({ appliedVersions: [80, 81], currentVersion: 81 });
     const read = (token: string) => integration(h, token, undefined, "read", "/" + old.id);
     expect(await (await read(own.token)).json()).toMatchObject({ id: target.id });
     expect((await read(other.token)).status).toBe(404);
@@ -2185,7 +2204,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(recents50.data.recents.map((r) => r.targetId)).not.toContain(taskIds[0]);
   });
 
-  it("upgrades through v80 without changing tasks or GitHub links and restores links and preferences", async () => {
+  it("upgrades through v81 without changing tasks or GitHub links and restores links and preferences", async () => {
     const keyMaterial = parseBackupKeyMaterial(randomBytes(32).toString("hex"));
     const idGen = createSystemIdGenerator();
 
@@ -2305,11 +2324,11 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       }).execute();
       const legacy = await db.kysely.selectFrom("tasks").selectAll().where("id", "=", taskId).executeTakeFirstOrThrow();
       const github = await db.kysely.selectFrom("task_github_links").selectAll().executeTakeFirstOrThrow();
-      expect(await db.migrate()).toEqual({ appliedVersions: [78, 79, 80], currentVersion: 80 });
+      expect(await db.migrate()).toEqual({ appliedVersions: [78, 79, 80, 81], currentVersion: 81 });
       expect(await db.kysely.selectFrom("tasks").selectAll().where("id", "=", taskId).executeTakeFirstOrThrow()).toEqual(legacy);
       expect(await db.kysely.selectFrom("task_github_links").selectAll().execute()).toEqual([github]);
       expect(await db.kysely.selectFrom("task_source_links").selectAll().execute()).toEqual([]);
-      expect(await db.migrate()).toEqual({ appliedVersions: [], currentVersion: 80 });
+      expect(await db.migrate()).toEqual({ appliedVersions: [], currentVersion: 81 });
       await db.uow.run(async repos => {
         expect(await repos.inboxItems.findById(itemId)).toMatchObject({ readAt: null, archivedAt: null });
         await repos.inboxItems.updateState({
@@ -2368,7 +2387,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         encryptionKey: keyMaterial,
         nextEpoch: idGen.next("epc"),
       });
-      expect(bak.schemaVersion).toBe(80);
+      expect(bak.schemaVersion).toBe(81);
       await srcDb.close();
 
       await restoreSqliteDatabase({
@@ -2419,7 +2438,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         outputPath: bakPath,
         encryptionKey: keyMaterial,
       });
-      expect(exported.schemaVersion).toBe(80);
+      expect(exported.schemaVersion).toBe(81);
       await srcDb.close();
 
       const dstDb = createPostgresDatabase({ connectionString: databaseUrl, schema: dstSchema });

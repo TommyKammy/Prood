@@ -101,6 +101,7 @@ export const viewsJaMessages = {
   "apps.saveError": "保存結果を確認できません。再試行の前に一覧を更新してください。",
   "apps.createTask": "タスクの作成",
   "apps.readTask": "タスクの参照",
+  "apps.notify": "状態変更を登録オリジンの /.well-known/prood/task-events に通知（task.read 必須）",
   "apps.source": "連携元の状態更新",
   "apps.changeOrigin": "オリジンを変更",
   "apps.originHelp": "このアプリのすべての元記録リンクを一括で変更します。ごみ箱のタスクも対象です。パスやクエリは新しい接続先に引き継がれます。移転先が正しいことを確認してください。現在のオリジンは以下です。",

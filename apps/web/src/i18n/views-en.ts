@@ -102,6 +102,7 @@ export const viewsEnMessages = {
   "apps.saveError": "Save could not be confirmed. Refresh before retrying.",
   "apps.createTask": "Create tasks",
   "apps.readTask": "Read tasks",
+  "apps.notify": "Notify registered origin at /.well-known/prood/task-events (requires task.read)",
   "apps.source": "Update source state",
   "apps.changeOrigin": "Change origin",
   "apps.originHelp": "All source links for this app, including those in trash, will use the new origin. Paths and queries will be preserved. Verify the destination before proceeding. Current origin:",
