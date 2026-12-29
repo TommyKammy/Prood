@@ -1,3 +1,4 @@
+import { createKnowledgeUseCases } from "@prood/feature-knowledge/server";
 import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
@@ -769,7 +770,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     }
   });
 
-  it("exposes symmetric MCP tools for startOn and task dependencies", async () => {
+  async function setupMcpProject() {
     const h = await createHarness();
     const admin = await signUpUser(h.app, "mcp19@example.com", "MCP 19");
     await h.db.uow.run(async (repos) => {
@@ -808,6 +809,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
 
     await grantTestClient(h.db.uow, "mcp-test-client");
     const mcp = createProodMcpServer({
+      knowledgeUseCases: createKnowledgeUseCases({ uow: h.db.uow, clock: h.clock, idGenerator: createSystemIdGenerator() }),
       resource: "http://prood.test/mcp",
       trustedOrigins: ["http://prood.test"],
       uow: h.db.uow,
@@ -899,6 +901,247 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
       };
     };
 
+    return { h, admin, projId, wsId, callTool };
+  }
+
+  it("deduplicates task and comment creation across HTTP and MCP without merging distinct keys", async () => {
+    const { h, admin, projId, callTool } = await setupMcpProject();
+    let requestId = 20;
+    async function race(
+      path: string, tool: string, ref: Record<string, string>, field: "title" | "body",
+      entity: "task" | "comment", event: string,
+    ) {
+      const content = { [field]: "Same content" };
+      const web = (key: string, input = content) => h.app.request("http://prood.test/api/v1/" + path, {
+        method: "POST",
+        headers: {
+          origin: "http://prood.test", cookie: admin.jar.toHeader(),
+          "content-type": "application/json", "Idempotency-Key": key,
+        },
+        body: JSON.stringify(input),
+      });
+      const mcp = (key: string, input = content) =>
+        callTool(requestId++, tool, { ...ref, ...input, idempotencyKey: key });
+      const key = entity + "-shared";
+      const [res, result] = await Promise.all([web(key), mcp(key)]);
+      expect(result.isError).toBe(false);
+      const data = await res.json() as Record<string, unknown>;
+      expect([data.idempotentReplay, result.payload.idempotentReplay].sort()).toEqual([false, true]);
+      expect(res.status).toBe(data.idempotentReplay ? 200 : 201);
+      const id = (data[entity] as { id: string }).id;
+      expect(result.payload[entity]).toMatchObject({ id });
+
+      const changed = { [field]: "Different content" };
+      expect((await web(key, changed)).status).toBe(409);
+      const conflict = await mcp(key, changed);
+      expect(conflict.isError).toBe(true);
+      expect(conflict.payload.error).toMatchObject({ status: 409 });
+
+      const [otherWeb, otherTool] = await Promise.all([web(entity + "-web"), mcp(entity + "-tool")]);
+      expect(otherWeb.status).toBe(201);
+      expect(otherTool.isError).toBe(false);
+      const ids = [id, ((await otherWeb.json()) as Record<string, { id: string }>)[entity]!.id,
+        (otherTool.payload[entity] as { id: string }).id].sort();
+      expect(new Set(ids).size).toBe(3);
+      const db = h.db.kysely;
+      const saved = entity === "task"
+        ? await db.selectFrom("tasks").select(["id", "title as content", "version"]).where("project_id", "=", projId).execute()
+        : await db.selectFrom("task_comments").select(["id", "body as content", "version"]).where("task_id", "=", ref.taskRef!).execute();
+      expect(saved.map(row => row.id).sort()).toEqual(ids);
+      for (const row of saved) expect(row).toMatchObject({ content: "Same content", version: 1 });
+      const events = await db.selectFrom("outbox_events").select("target_id")
+        .where("event_type", "=", event).where("outcome", "=", "succeeded").execute();
+      expect(events.map(row => row.target_id).sort()).toEqual(ids);
+      return id;
+    }
+    const taskRef = await race(`projects/${projId}/tasks`, "create_task", { projectRef: projId },
+      "title", "task", "task.created");
+    await race(`tasks/${taskRef}/comments`, "create_task_comment", { taskRef },
+      "body", "comment", "task.comment.created");
+  });
+
+
+  async function appendFixture() {
+    const { h, admin, projId, wsId, callTool } = await setupMcpProject();
+    let sequence = 100;
+    const post = async (path: string, body: object, key?: string) => {
+      const res = await h.app.request("http://prood.test/api/v1/" + path, {
+        method: "POST",
+        headers: { origin: "http://prood.test", cookie: admin.jar.toHeader(),
+          "content-type": "application/json", ...(key ? { "Idempotency-Key": key } : {}) },
+        body: JSON.stringify(body),
+      });
+      return { status: res.status, data: await res.json() as Record<string, unknown> };
+    };
+    const invoke = (name: string, args: object) => callTool(sequence++, name, { ...args });
+    return { h, admin, projId, wsId, post, invoke };
+  }
+
+  it("shares creation keys across HTTP and MCP for sections, views, notes and approvals", async () => {
+    const { h, admin, projId, wsId, post, invoke } = await appendFixture();
+    const project = { projectId: projId };
+    const task = await post(`projects/${projId}/tasks`, { title: "Review" });
+    const taskRef = (task.data.task as { id: string }).id;
+    async function check(path: string, tool: string, ref: object, input: object,
+      field: string, event: string, change: object) {
+      const idempotencyKey = "shared-" + tool;
+      const [web, mcp] = await Promise.all([
+        post(path, input, idempotencyKey), invoke(tool, { ...ref, ...input, idempotencyKey }),
+      ]);
+      expect(mcp.isError, tool + JSON.stringify(mcp.payload.error ?? mcp.payload.message)).toBe(false);
+      expect([web.data.idempotentReplay, mcp.payload.idempotentReplay].sort(), tool).toEqual([false, true]);
+      expect(web.status).toBe(web.data.idempotentReplay ? 200 : 201);
+      const id = (web.data[field] as { id: string }).id;
+      expect(mcp.payload[field]).toMatchObject({ id });
+      expect((await post(path, { ...input, ...change }, idempotencyKey)).status).toBe(409);
+      const conflict = await invoke(tool, { ...ref, ...input, ...change, idempotencyKey });
+      expect(conflict.payload.error).toMatchObject({ status: 409 });
+      const events = await h.db.kysely.selectFrom("outbox_events").select("target_id")
+        .where("event_type", "=", event).where("outcome", "=", "succeeded").execute();
+      expect(events.map(row => row.target_id), tool).toEqual([id]);
+    }
+    await check(`projects/${projId}/sections`, "create_project_section", project, { name: "Inbox" },
+      "section", "project.section.created", { name: "Other" });
+    await check(`projects/${projId}/views`, "create_project_view", project, { name: "Triage", viewKind: "board", isDefault: true },
+      "tab", "project.view_tab.created", { name: "Other" });
+    await check(`workspaces/${wsId}/notes`, "create_note", { workspaceId: wsId }, { title: "Plan", ...project },
+      "note", "note.created", { title: "Other" });
+    await check(`tasks/${taskRef}/approvals`, "request_task_approval", { taskRef },
+      { approverUserId: admin.userId, note: "Review" }, "approval", "task.approval.requested", { note: "Other" });
+  });
+
+
+  it("keeps unkeyed creates, copies and project template applications independent", async () => {
+    const { projId, wsId, post, invoke } = await appendFixture();
+    const ws = `workspaces/${wsId}`;
+    const project = `projects/${projId}`;
+    const create = async (path: string, body: object, field: string) => {
+      const result = await post(path, body);
+      expect(result.status, path + JSON.stringify(result.data.error)).toBe(201);
+      const id = (result.data[field] as { id: string }).id;
+      expect(id).toBeTruthy();
+      return id;
+    };
+    const independent = async (path: string, body: object, field: string) => {
+      const ids = await Promise.all([create(path, body, field), create(path, body, field)]);
+      expect(ids[0], path).not.toBe(ids[1]);
+      return ids[0];
+    };
+    const workspace = { name: "Separate" };
+    await create("workspaces", workspace, "workspace");
+    expect(await post("workspaces", workspace)).toMatchObject({ status: 409, data: { error: { messageKey: "error.workspaceSlugTaken" } } });
+    await independent(ws + "/projects", { name: "Separate" }, "project");
+    const source = await create(project + "/tasks", { title: "Source" }, "task");
+    await independent(`tasks/${source}/copy`, { title: "Another" }, "task");
+    await independent(project + "/clone", { includeTasks: true }, "project");
+    await independent(ws + "/task-templates", { name: "Reusable", payload: { title: "Child" } }, "template");
+    const templateId = await independent(ws + "/project-templates",
+      { name: "Reusable", sourceProjectId: projId, includeTasks: false }, "template");
+    const name = "From template";
+    const first = await create(ws + "/project-templates/" + templateId + "/apply", { name }, "project");
+    const second = await invoke("apply_project_template", { workspaceId: wsId, templateId, name });
+    expect(second.isError).toBe(false);
+    const applied = (second.payload.project as { id: string }).id;
+    expect(applied).toBeTruthy();
+    expect(applied).not.toBe(first);
+  });
+
+  it("distinguishes duplicate names from separate portfolio, field, status and cycle operations", async () => {
+    const { projId, wsId, post, invoke } = await appendFixture();
+    const project = `projects/${projId}`;
+    const ws = `workspaces/${wsId}`;
+    const field = { name: "Cost", fieldType: "number" };
+    const status = { name: "QA", category: "in_progress" };
+    for (const [path, input] of [[project + "/statuses", status], [ws + "/custom-fields", field]] as const) {
+      const results = await Promise.all([post(path, input), post(path, input)]);
+      expect(results.map(r => r.status).sort(), path).toEqual([201, 409]);
+    }
+    const fields = project + "/custom-fields";
+    const input = { ...field, name: "Local" };
+    expect((await post(fields, input)).status).toBe(201);
+    const duplicate = await invoke("create_custom_field", { ...input, projectId: projId });
+    expect(duplicate.payload.error).toMatchObject({ status: 409 });
+    const other = await invoke("create_custom_field", { ...input, name: "Other", projectId: projId });
+    expect(other.isError).toBe(false);
+    const cycle = { name: "Sprint", startsOn: "2026-12-01", endsOn: "2026-12-14", status: "active" };
+    expect((await post(project + "/cycles", cycle)).status).toBe(201);
+    const second = await invoke("create_project_cycle", { projectId: projId, ...cycle });
+    expect(second.payload.error).toMatchObject({ status: 409 });
+    const upcoming = await invoke("create_project_cycle", { projectId: projId, ...cycle, status: "upcoming" });
+    expect(upcoming.isError).toBe(false);
+    const portfolio = { name: "Annual", color: "green", projectIds: [projId] };
+    const a = await post(ws + "/portfolios", portfolio);
+    expect(a.status).toBe(201);
+    const b = await invoke("create_portfolio", { workspaceId: wsId, ...portfolio });
+    expect(b.payload.error).toMatchObject({ status: 409 });
+    const next = await invoke("create_portfolio", { workspaceId: wsId, ...portfolio, name: "Next" });
+    expect(next.isError).toBe(false);
+    const nextId = (next.payload.portfolio as { id: string }).id;
+    expect(nextId).toBeTruthy();
+    expect(nextId).not.toBe((a.data.portfolio as { id: string }).id);
+  });
+
+
+  it("keeps separate messages, replies, invitations and CSV jobs even with identical input", async () => {
+    const { h, admin, projId, wsId, post } = await appendFixture();
+    const project = `projects/${projId}`;
+    const separate = async (path: string, input: object, field: string) => {
+      const pair = await Promise.all([post(path, input), post(path, input)]);
+      const ids = pair.map(result => {
+        expect(result.status, path + JSON.stringify(result.data.error)).toBe(201);
+        const id = (result.data[field] as { id: string }).id;
+        expect(id).toBeTruthy();
+        return id;
+      });
+      expect(new Set(ids).size).toBe(2);
+      return ids[0];
+    };
+    const id = await separate(project + "/messages", { title: "Update", body: "News" }, "message");
+    await separate(project + "/messages/" + id + "/replies", { body: "Reply" }, "reply");
+    await separate(`workspaces/${wsId}/invitations`, { email: "new@example.com" }, "invitation");
+    await separate(project + "/csv-exports", { format: "csv" }, "exportJob");
+    const schedule = () => post(project + "/schedules", {
+      name: "Digest", kind: "cron_rule", cronExpr: "15 10 * * *", config: { eventLabel: "digest" },
+    });
+    const jobs = await Promise.all([schedule(), schedule()]);
+    expect(jobs.map(job => job.status).sort()).toEqual([201, 409]);
+
+    const upload = async () => {
+      const res = await h.app.request("http://prood.test/api/v1/" + project + "/tasks/import-csv", {
+        method: "POST", headers: { origin: "http://prood.test", cookie: admin.jar.toHeader(),
+          "content-type": "text/csv; charset=utf-8", "x-prood-upload": "1" },
+        body: "title\nSame row",
+      });
+      expect(res.status).toBe(201);
+      const body = await res.json() as { importedCount: number; tasks: Array<{ id: string }> };
+      expect(body.importedCount).toBe(1);
+      return body.tasks[0]!.id;
+    };
+    const ids = await Promise.all([upload(), upload()]);
+    expect(new Set(ids).size).toBe(2);
+    const rows = await h.db.kysely.selectFrom("tasks").select("id")
+      .where("project_id", "=", projId).where("title", "=", "Same row").execute();
+    expect(rows.map(row => row.id).sort()).toEqual(ids.sort());
+  });
+
+  it("adds a workspace member only once under concurrent requests", async () => {
+    const { h, wsId, post } = await appendFixture();
+    const member = await signUpUser(h.app, "join@example.com", "Join");
+    const add = () => post(`workspaces/${wsId}/members`, { userId: member.userId, role: "member" });
+    const results = await Promise.all([add(), add()]);
+    expect(results.map(r => r.status).sort()).toEqual([201, 409]);
+    expect(results.find(r => r.status === 409)?.data.error).toMatchObject({ messageKey: "error.alreadyWorkspaceMember" });
+    const members = await h.db.kysely.selectFrom("workspace_memberships").select("role")
+      .where("workspace_id", "=", wsId).where("user_id", "=", member.userId).execute();
+    expect(members).toEqual([{ role: "member" }]);
+    const events = await h.db.kysely.selectFrom("outbox_events").select("event_id")
+      .where("action", "=", "workspace.member.add").where("target_id", "=", member.userId)
+      .where("outcome", "=", "succeeded").execute();
+    expect(events).toHaveLength(1);
+  });
+
+  it("exposes symmetric MCP tools for startOn and task dependencies", async () => {
+    const { h, projId, callTool, admin } = await setupMcpProject();
     const t1 = await callTool(2, "create_task", {
       projectRef: projId,
       title: "MCP Task 1",

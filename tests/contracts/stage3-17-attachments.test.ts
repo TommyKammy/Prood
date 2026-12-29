@@ -472,7 +472,7 @@ describe(`Stage 3 PR 17 attachments contracts (${process.env.PROOD_TEST_DB})`, (
     expect(outsiderUpload.status).toBe(404);
 
     // 4. Member uploads valid PNG with Idempotency-Key.
-    const upRes = await uploadViaHttp(harness.app, ctx.member.jar, {
+    const submitOnce = () => uploadViaHttp(harness.app, ctx.member.jar, {
       workspaceId: ctx.workspaceId,
       ownerType: "task",
       ownerId: ctx.taskId,
@@ -481,8 +481,17 @@ describe(`Stage 3 PR 17 attachments contracts (${process.env.PROOD_TEST_DB})`, (
       bytes: VALID_PNG,
       idempotencyKey: "upload-key-1",
     });
-    expect(upRes.status).toBe(201);
-    const upBody = (await upRes.json()) as UploadAttachmentResponse;
+    const pair = await Promise.all([submitOnce(), submitOnce()]);
+    expect(pair.filter(r => r.status === 201)).toHaveLength(1);
+    const upBody = await pair.find(r => r.status === 201)!.json() as UploadAttachmentResponse;
+    const duplicate = pair.find(r => r.status !== 201)!;
+    if (duplicate.status === 409) {
+      // Storage I/O happens between reservation and publication.
+      expect(await duplicate.json()).toMatchObject({ error: { messageKey: "error.attachmentUploadInProgress" } });
+    } else {
+      expect(duplicate.status).toBe(200);
+      expect(await duplicate.json()).toMatchObject({ idempotentReplay: true, attachment: { id: upBody.attachment.id } });
+    }
     expect(upBody.attachment.mimeType).toBe("image/png");
     expect(upBody.attachment.isInlineImage).toBe(true);
     expect(upBody.attachment.version).toBe(1);

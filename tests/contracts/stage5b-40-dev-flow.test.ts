@@ -963,10 +963,13 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
         .where("outcome", "=", "succeeded").orderBy("event_id").execute(),
     });
     const beforePreview = await taskState();
-    const preview = await httpJson<SimilarTasksResponse>(h.app, member.jar, "POST",
+    const findSimilar = () => httpJson<SimilarTasksResponse>(h.app, member.jar, "POST",
       `/api/v1/projects/${pubPrj.id}/similar-tasks`, { title: tPending.title, excludeTaskId: tPending.id });
+    const [preview, repeated] = await Promise.all([findSimilar(), findSimilar()]);
     expect(preview.status).toBe(200);
     const matches = preview.data.items.map(item => item.task.id);
+    expect(repeated.status).toBe(200);
+    expect(repeated.data.items.map(item => item.task.id)).toEqual(matches);
     expect(matches).toContain(existingCanon.id);
     expect(matches).not.toContain(secretTask.id);
     expect(matches).not.toContain(tPending.id);

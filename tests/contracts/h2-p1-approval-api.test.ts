@@ -521,13 +521,18 @@ describe(`H2-P1 user-facing REST API contracts (${targetDb})`, () => {
     expect(emptyList.received).toHaveLength(0);
 
     // Create delegation (201) + idempotent replay (200) + conflict (409)
-    const createRes = await authedFetch(app, app.scene.approver, delPath, {
+    const submitOnce = () => authedFetch(app, app.scene.approver, delPath, {
       method: "POST",
       headers: { "Idempotency-Key": "http-del-1" },
       body: { toUserId: app.scene.member, startsAt, endsAt },
     });
+    const pair = await Promise.all([submitOnce(), submitOnce()]);
+    expect(pair.map(response => response.status).sort()).toEqual([200, 201]);
+    const createRes = pair.find(response => response.status === 201)!;
+    const simultaneous = await pair.find(response => response.status === 200)!.json() as CreateApprovalDelegationResponse;
     expect(createRes.status).toBe(201);
     const created = (await createRes.json()) as CreateApprovalDelegationResponse;
+    expect(simultaneous.delegation.id).toBe(created.delegation.id);
     expect(created.replayed).toBe(false);
     expect(created.delegation.status).toBe("active");
     expect(created.delegation.fromUserId).toBe(app.scene.approver);

@@ -1567,6 +1567,9 @@ export function createAdminUseCases(runtime: WorkRuntime) {
       const nowIso = deps.clock.now().toISOString();
 
       const result = await runWorkTx(trackedUow, async (repos) => {
+        // A missing membership cannot be row-locked. Serialize with other
+        // membership changes before checking both the actor and the target.
+        await repos.workspaces.findByIdForUpdate?.(workspaceId);
         const actorUser = actor.userId
           ? await repos.users.findById(actor.userId)
           : null;
