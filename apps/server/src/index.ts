@@ -5,7 +5,7 @@ import { getRequestListener, serve } from "@hono/node-server";
 import { Hono, type Context } from "hono";
 import { createHash, randomUUID } from "node:crypto";
 import {
-  closeSync, fsyncSync, openSync, realpathSync, writeFileSync,
+  closeSync, fsyncSync, openSync, unlinkSync, realpathSync, writeFileSync,
   existsSync,
   readFileSync,
   readdirSync,
@@ -298,6 +298,54 @@ export async function runAdminCli(
   const writeLine = deps.writeLine ?? ((line: string) => console.log(line));
   const afterAdmin = argv[0] === "admin" ? argv.slice(1) : argv;
   const commandArgs = afterAdmin[0] === "--" ? afterAdmin.slice(1) : afterAdmin;
+
+  if (commandArgs[0] === "business-app-secret") {
+    const [, workspaceId, id, version, flag, actor, output, path] = commandArgs;
+    if (commandArgs.length !== 8 || !workspaceId || !isValidEntityId("wks", workspaceId) ||
+      !id || !isValidEntityId("app", id) || !version || !/^[1-9][0-9]*$/.test(version) ||
+      !Number.isSafeInteger(Number(version)) || flag !== "--actor-id" || !actor || !isValidEntityId("usr", actor) ||
+      output !== "--out" || !path || !isAbsolute(path)) {
+      writeLine("Usage: admin business-app-secret <workspace> <app> <version> --actor-id <user> --out <absolute-file>");
+      return 1;
+    }
+    let db: KyselyBackedDatabaseClient | undefined;
+    let fd: number | undefined;
+    let delivered = false;
+    try {
+      db = deps.db ?? selectDatabaseClient(env);
+      await assertRecoveryReady(db);
+      const dir = statSync(dirname(path));
+      if (!dir.isDirectory() || !process.getuid || dir.uid !== process.getuid() || (dir.mode & 0o077) !== 0)
+        throw new Error("Private directory required");
+      fd = openSync(path, "wx", 0o600);
+      const clock = deps.clock ?? { now: () => new Date() };
+      const policy = resolveAuditBackpressurePolicyFromEnv(env, {
+        retracedConfigured: Boolean(createRetracedClientFromEnv(env)),
+      });
+      const work = createWorkUseCases({
+        uow: db.uow, idGenerator: createSystemIdGenerator(), clock,
+        authzEvaluator: createProodAccessKitEvaluatorFromEnv(env),
+        auditBackpressure: createAuditBackpressureGuard({ uow: db.uow, clock, policy }),
+      });
+      const result = await work.manageBusinessApps({ actorType: "user", userId: actor, channel: "system" },
+        workspaceId, { kind: "rotate", id, input: { expectedVersion: Number(version) } });
+      if (!result.ok || !result.data.clientSecret) throw new Error("Not issued");
+      writeFileSync(fd, result.data.clientSecret, "utf8");
+      fsyncSync(fd);
+      delivered = true;
+      writeLine(JSON.stringify({ appId: id, version: Number(version) + 1 }));
+      return 0;
+    } catch {
+      writeLine("Credential delivery failed. Check registration version, permissions and private output directory.");
+      return 1;
+    } finally {
+      if (fd !== undefined) {
+        closeSync(fd);
+        if (!delivered) { try { unlinkSync(path); } catch { /* no paths in diagnostics */ } }
+      }
+      if (!deps.db) await db?.close();
+    }
+  }
 
   if (commandArgs[0] === "mcp-control") {
     const operation = commandArgs[1];
@@ -1929,6 +1977,7 @@ export async function startNodeServer(): Promise<void> {
     );
 
     const apiApp = createApp({
+      businessAppHttps: new URL(config.baseURL).protocol === "https:",
       timelineHistory: {
         newer: process.env.PROOD_TIMELINE_NEWER === "1",
         summary: process.env.PROOD_TIMELINE_SUMMARY === "1",

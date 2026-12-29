@@ -1,11 +1,13 @@
 import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  authorizeBusinessApp,
+  exchangeBusinessAppSecret,
   createRealtimeHub,
   createRealtimeUseCases,
   createSystemIdGenerator,
@@ -50,7 +52,7 @@ import {
   createSqliteDatabase,
   restoreSqliteDatabase,
 } from "@prood/persistence-sqlite";
-import { createApp } from "@prood/server";
+import { createApp, runAdminCli } from "@prood/server";
 
 const AUTH_SECRET = "prood-stage5a-34-lifecycle-secret32";
 
@@ -86,6 +88,7 @@ class CookieJar {
 }
 
 interface Harness {
+  auth: ReturnType<typeof createBetterAuthAdapter>;
   driver: DbDriverKind;
   db: KyselyBackedDatabaseClient;
   app: ReturnType<typeof createApp>;
@@ -158,6 +161,7 @@ async function createHarness(): Promise<Harness> {
     trustedOrigins: ["http://prood.test"],
   });
   const app = createApp({
+    businessAppHttps: true,
     clock,
     dbHealth: { driver, ping: () => db.ping() },
     uow: db.uow,
@@ -168,6 +172,7 @@ async function createHarness(): Promise<Harness> {
   });
 
   const harness: Harness = {
+    auth,
     driver,
     db,
     app,
@@ -339,6 +344,224 @@ async function callMcpTool(
 }
 
 describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () => {
+  it("delivers business app secrets once and audits and limits client credentials", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h, "admin@example.com", "Admin", true);
+    const other = await signUpUser(h, "other@example.com", "Other");
+    const ws = await api<CreateWorkspaceResponse>(h, admin.jar, "POST", "/api/v1/workspaces",
+      { name: "Apps", slug: "apps" });
+    const workspaceId = ws.data.workspace.id;
+    const path = `/api/v1/workspaces/${workspaceId}/business-apps`;
+    const created = await api<{ apps: { id: string }[] }>(h, admin.jar, "POST", path, {
+      displayName: "CRM", origin: "https://crm.example", ownerId: admin.userId,
+    });
+    const id = created.data.apps[0]!.id;
+    const dir = mkdtempSync(join(tmpdir(), "prood-secrets-"));
+    const file = join(dir, "secret");
+    const output: string[] = [];
+    const issue = (actor: string, version: number) => runAdminCli([
+      "admin", "business-app-secret", workspaceId, id, String(version), "--actor-id", actor, "--out", file,
+    ], { db: h.db, clock: h.clock, writeLine: line => output.push(line) });
+    try {
+      const stopped = await runAdminCli([
+        "admin", "business-app-secret", workspaceId, id, "1", "--actor-id", admin.userId, "--out", file,
+      ], {
+        db: h.db, clock: h.clock, writeLine: line => output.push(line),
+        env: { PROOD_AUDIT_BACKPRESSURE_MODE: "enforce", PROOD_AUDIT_BACKPRESSURE_MAX_PENDING: "1" },
+      });
+      expect(stopped).toBe(1);
+      expect(existsSync(file)).toBe(false);
+      expect(await h.db.kysely.selectFrom("business_app_credentials").select("app_id").execute()).toHaveLength(0);
+      expect(await issue(other.userId, 1)).toBe(1);
+      expect(existsSync(file)).toBe(false);
+      expect(await issue(admin.userId, 1)).toBe(0);
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+      expect(await issue(admin.userId, 2)).toBe(1);
+      const secret = readFileSync(file, "utf8");
+      const token = (value: string, body = "grant_type=client_credentials", extra = {}, clientId = id) =>
+        h.app.request("https://prood.test/api/integrations/oauth/token", {
+          method: "POST", body, headers: {
+            "content-type": "application/x-www-form-urlencoded",
+            authorization: "Basic " + btoa(clientId + ":" + value), "x-correlation-id": secret, ...extra,
+          },
+        });
+      expect((await token(secret, "grant_type=client_credentials&scope=admin")).status).toBe(400);
+      expect((await token(secret, undefined, { origin: "https://crm.example" })).status).toBe(400);
+      const invalid = await token("pas_" + "0".repeat(64));
+      expect(invalid.status).toBe(401);
+      expect(await invalid.json()).toEqual({ error: "invalid_client" });
+      const ok = await token(secret);
+      expect(ok.status).toBe(200);
+      expect(ok.headers.get("cache-control")).toBe("no-store");
+      expect(ok.headers.get("x-correlation-id") === secret).toBe(false);
+      const data = await ok.json() as { access_token: string; expires_in: number };
+      expect(data.expires_in).toBe(300);
+      expect(data.access_token.startsWith("pat_")).toBe(true);
+      for (let i = 0; i < 28; i++) expect((await token("wrong")).status).toBe(401);
+      const limited = await token(secret);
+      expect(limited.status).toBe(429);
+      expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
+      const second = await api<{ apps: { id: string }[] }>(h, admin.jar, "POST", path, {
+        displayName: "ERP", origin: "https://erp.example", ownerId: admin.userId,
+      });
+      const secondId = second.data.apps[0]!.id;
+      const secondFile = join(dir, "second");
+      expect(await runAdminCli(["admin", "business-app-secret", workspaceId, secondId, "1",
+        "--actor-id", admin.userId, "--out", secondFile], { db: h.db, clock: h.clock,
+        writeLine: line => output.push(line) })).toBe(0);
+      expect((await token(secret, undefined, {}, secondId)).status).toBe(401);
+      expect((await token(readFileSync(secondFile, "utf8"), undefined, {}, secondId)).status).toBe(200);
+      h.clock.advanceMs(60_000);
+      expect((await token(secret)).status).toBe(200);
+      const events = await h.db.kysely.selectFrom("outbox_events").selectAll()
+        .where("event_type", "=", "business_app.token.denied").execute();
+      expect(events.some(e => e.target_id === id && e.reason_code === "RATE_LIMITED")).toBe(true);
+      expect(events.some(e => e.target_id === id && e.reason_code === "INVALID_CLIENT")).toBe(true);
+      const logs = JSON.stringify([output, events, (await api(h, admin.jar, "GET", path)).data]);
+      expect(logs.includes(secret) || logs.includes(data.access_token)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rotates business app credentials and limits tokens to current grants", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h, "admin@example.com", "Admin", true);
+    const other = await signUpUser(h, "other@example.com", "Other");
+    const workspace = await api<CreateWorkspaceResponse>(h, admin.jar, "POST", "/api/v1/workspaces",
+      { name: "Apps", slug: "apps" });
+    const workspaceId = workspace.data.workspace.id;
+    const base = `/api/v1/workspaces/${workspaceId}`;
+    const project = await api<ProjectResponse>(h, admin.jar, "POST", base + "/projects",
+      { name: "Source", color: "blue", icon: "rocket" });
+    const projectId = project.data.project.id;
+    const path = base + "/business-apps";
+    const created = await api<{ apps: { id: string }[] }>(h, admin.jar, "POST", path, {
+      displayName: "CRM", origin: "https://crm.example", ownerId: admin.userId,
+      projectIds: [projectId], operations: ["task.create"],
+    });
+    const id = created.data.apps[0]!.id;
+    const work = createWorkUseCases({ uow: h.db.uow, idGenerator: createSystemIdGenerator(), clock: h.clock });
+    const rotate = async (expectedVersion: number, userId = admin.userId) => {
+      const result = await work.manageBusinessApps({ actorType: "user", channel: "web", userId }, workspaceId,
+        { kind: "rotate", id, input: { expectedVersion } });
+      return result.ok ? result.data.clientSecret : undefined;
+    };
+    const exchange = (secret: string) => h.db.uow.run(repos =>
+      exchangeBusinessAppSecret(repos, id, secret, h.clock.now()));
+    const authorize = (token: string) => h.db.uow.run(repos =>
+      authorizeBusinessApp(repos, token, h.clock.now(), { workspaceId, projectId, operation: "task.create" }));
+    const change = async (expectedVersion: number, fields: object) =>
+      expect((await api(h, admin.jar, "PATCH", path + "/" + id, { expectedVersion, ...fields })).status).toBe(200);
+
+    expect(await rotate(1, other.userId)).toBeUndefined();
+    const first = (await rotate(1))!;
+    expect(await rotate(1)).toBeUndefined();
+    expect(await authorize(first)).toBeNull();
+    const second = (await rotate(2))!;
+    const old = (await exchange(first))!;
+    expect(old.expiresIn).toBe(300);
+    const mcp = await h.auth.verifyBearerToken(new Headers({ authorization: "Bearer " + old.accessToken }));
+    expect(mcp).toMatchObject({ ok: false, status: 401 });
+    expect(await authorize(old.accessToken)).toEqual({ appId: id, workspaceId });
+    expect(await exchange(old.accessToken)).toBeNull();
+    const snapshot = JSON.stringify([
+      await h.db.kysely.selectFrom("business_app_credentials").selectAll().execute(),
+      await h.db.kysely.selectFrom("business_app_tokens").selectAll().execute(),
+      await h.db.kysely.selectFrom("outbox_events").selectAll().execute(),
+      (await api(h, admin.jar, "GET", path)).data,
+    ]);
+    for (const raw of [first, second, old.accessToken]) expect(snapshot.includes(raw)).toBe(false);
+
+    h.clock.advanceMs(300_000);
+    expect(await authorize(old.accessToken)).toBeNull();
+    h.clock.advanceMs(86_400_000 - 301_000);
+    expect((await exchange(first))?.expiresIn).toBe(1);
+    h.clock.advanceMs(1);
+    // No successful exchange with a zero-second lifetime or orphan token.
+    const beforeExpiry = await h.db.kysely.selectFrom("business_app_tokens").select("digest").execute();
+    expect(await exchange(first)).toBeNull();
+    expect(await h.db.kysely.selectFrom("business_app_tokens").select("digest").execute()).toHaveLength(beforeExpiry.length);
+    h.clock.advanceMs(999);
+    expect(await exchange(first)).toBeNull();
+    const live = (await exchange(second))!.accessToken;
+    expect(await authorize(live)).toEqual({ appId: id, workspaceId });
+    await change(3, { operations: [] });
+    expect(await authorize(live)).toBeNull();
+    await change(4, { operations: ["task.create"] });
+    await change(5, { status: "suspended" });
+    expect(await exchange(second)).toBeNull();
+    await change(6, { status: "active" });
+    expect(await authorize(live)).toBeNull();
+    expect(await exchange(second)).not.toBeNull();
+    await change(7, { status: "deleted" });
+    expect(await exchange(second)).toBeNull();
+    expect(await h.db.kysely.selectFrom("business_app_tokens").select("digest").execute()).toHaveLength(0);
+    expect(await h.db.kysely.selectFrom("business_app_credentials").select("digest").execute()).toHaveLength(0);
+  });
+
+  it("persists business app grants, serializes edits and preserves deleted identities", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h, "admin@example.com", "Admin", true);
+    const other = await signUpUser(h, "other@example.com", "Other");
+    const workspace = await api<CreateWorkspaceResponse>(h, admin.jar, "POST", "/api/v1/workspaces",
+      { name: "Apps", slug: "apps" });
+    const base = `/api/v1/workspaces/${workspace.data.workspace.id}`;
+    const project = await api<ProjectResponse>(h, admin.jar, "POST", base + "/projects",
+      { name: "Source", color: "blue", icon: "rocket" });
+    const path = base + "/business-apps";
+    const input = { displayName: "CRM", origin: "https://crm.example", ownerId: admin.userId,
+      projectIds: [project.data.project.id], operations: ["task.create"] };
+    type Response = { apps: { id: string; version: number }[] };
+    expect((await api(h, other.jar, "GET", path)).status).toBe(404);
+    expect((await api(h, other.jar, "POST", path, input)).status).toBe(404);
+    expect((await api(h, admin.jar, "POST", path, { ...input, ownerId: other.userId })).status).toBe(400);
+    expect((await api(h, admin.jar, "POST", path, { ...input, secret: "unexpected" })).status).toBe(400);
+    const secondWorkspace = await api<CreateWorkspaceResponse>(h, admin.jar, "POST", "/api/v1/workspaces",
+      { name: "Second", slug: "second" });
+    const secondPath = `/api/v1/workspaces/${secondWorkspace.data.workspace.id}/business-apps`;
+    expect((await api(h, admin.jar, "POST", secondPath, input)).status).toBe(400);
+    const created = await api<Response>(h, admin.jar, "POST", path, input);
+    expect(created.status).toBe(201);
+    const id = created.data.apps[0]!.id;
+    expect(id).toMatch(/^app_/);
+    expect((await api(h, admin.jar, "GET", path)).data).toMatchObject({
+      apps: [{ ...input, id, version: 1, status: "active" }],
+    });
+    const second = await api<Response>(h, admin.jar, "POST", path, input);
+    expect(second.status).toBe(201);
+    expect(second.data.apps[0]!.id).not.toBe(id);
+    expect((await api(h, admin.jar, "PATCH", secondPath + "/" + id,
+      { expectedVersion: 1, status: "deleted" })).status).toBe(404);
+    expect((await api(h, other.jar, "PATCH", path + "/" + id,
+      { expectedVersion: 1, status: "deleted" })).status).toBe(404);
+    const patch = (body: unknown) => api<Response>(h, admin.jar, "PATCH", path + "/" + id, body);
+    const missing = await guardRejectedWrite(h.db, ["business_apps"]);
+    expect((await patch({ status: "deleted" })).status).toBe(400);
+    await missing();
+    expect((await patch({ expectedVersion: 1, operations: [] })).status).toBe(200);
+    const stale = await guardRejectedWrite(h.db, ["business_apps"]);
+    expect((await patch({ expectedVersion: 1, status: "deleted" })).status).toBe(409);
+    await stale();
+    const race = await Promise.all([1, 2].map(() => patch({ expectedVersion: 2, status: "suspended" })));
+    expect(race.map(r => r.status).sort()).toEqual([200, 409]);
+    expect((await patch({ expectedVersion: 3, status: "active" })).data.apps[0]).toMatchObject({
+      version: 4, operations: [], status: "active",
+    });
+    expect((await patch({ expectedVersion: 4, status: "deleted" })).status).toBe(200);
+    expect((await patch({ expectedVersion: 5, status: "active" })).status).toBe(404);
+    expect((await api<Response>(h, admin.jar, "GET", path)).data.apps).toHaveLength(1);
+    const events = await h.db.kysely.selectFrom("outbox_events").select(["actor_user_id", "payload_json"])
+      .where("event_type", "=", "business_app.changed").where("target_id", "=", id).execute();
+    expect(events).toHaveLength(5);
+    for (const event of events) {
+      expect(event.actor_user_id).toBe(admin.userId);
+      expect(event.payload_json).not.toContain(input.origin);
+    }
+    expect(await h.db.kysely.selectFrom("business_apps").selectAll().where("id", "=", id).executeTakeFirst())
+      .toMatchObject({ display_name: "CRM", status: "deleted", version: 5, project_ids_json: "[]" });
+  });
+
   it("PATCH, archive/restore, logical delete, and optimistic concurrency enforce permissions & existence hiding", async () => {
     const h = await createHarness();
     const admin = await signUpUser(h, "admin@example.com", "Admin", true);
@@ -1244,8 +1467,8 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         query: { kind: "InsertQueryNode" } as never,
         queryId: { queryId: "v45-seed-inbox" },
       });
-      expect(await db.migrate()).toEqual({ appliedVersions: [46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74], currentVersion: 74 });
-      expect(await db.migrate()).toEqual({ appliedVersions: [], currentVersion: 74 });
+      expect(await db.migrate()).toEqual({ appliedVersions: [46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76], currentVersion: 76 });
+      expect(await db.migrate()).toEqual({ appliedVersions: [], currentVersion: 76 });
       await db.uow.run(async repos => {
         expect(await repos.inboxItems.findById(itemId)).toMatchObject({ readAt: null, archivedAt: null });
         await repos.inboxItems.updateState({
@@ -1301,7 +1524,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         encryptionKey: keyMaterial,
         nextEpoch: idGen.next("epc"),
       });
-      expect(bak.schemaVersion).toBe(74);
+      expect(bak.schemaVersion).toBe(76);
       await srcDb.close();
 
       await restoreSqliteDatabase({
@@ -1352,7 +1575,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         outputPath: bakPath,
         encryptionKey: keyMaterial,
       });
-      expect(exported.schemaVersion).toBe(74);
+      expect(exported.schemaVersion).toBe(76);
       await srcDb.close();
 
       const dstDb = createPostgresDatabase({ connectionString: databaseUrl, schema: dstSchema });

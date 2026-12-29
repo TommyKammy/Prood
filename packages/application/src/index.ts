@@ -5,6 +5,7 @@ import {
   type HealthResponse,
 } from "@prood/contracts";
 
+export { authorizeBusinessApp, exchangeBusinessAppSecret } from "./business-app-auth.js";
 export * from "./environment.js";
 export * from "./ai-ports.js";
 export * from "./work/ai-use-cases.js";

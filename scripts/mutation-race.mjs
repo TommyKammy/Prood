@@ -15,6 +15,7 @@ export const nativePairs = new Map([
   ["POST /api/v1/tasks/:taskRef/approvals/:approvalId/decide", ["stage3-20-collaboration-workbench-mcp", "enforces normal-task approval lifecycle"]],
   ["POST /api/v1/tasks/:taskRef/approvals/:approvalId/cancel", ["stage3-20-collaboration-workbench-mcp", "enforces normal-task approval lifecycle"]],
   ["POST /api/v1/approval-requests/:requestId/answer", ["c1-p1b-approval-ui-api", "distinguishes all four pre-action"]],
+  ["PATCH /api/v1/workspaces/:workspaceId/business-apps/:appId", ["stage5a-34-project-lifecycle", "persists business app grants"]],
   ["DELETE /api/v1/notes/:noteId", ["stage3-18-knowledge", "handles note CRUD"]],
   ["POST /api/v1/projects/:projectId/tasks/bulk", ["stage45-29b-bulk-tasks", "checks all seven bulk actions"]],
   ["PUT /api/v1/workspaces/:workspaceId/my-tasks/:taskId/priority", ["stage3-20-collaboration-workbench-mcp", "compares personal priority"]],

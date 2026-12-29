@@ -370,6 +370,13 @@ export async function applyRecovery(client: Client, state: RecoveryState, now: s
       throw new Error("Recovery export must follow this backup");
     await restrictAccess(db, client.driver, state, now);
     await reapplyDeletion(db, client.driver, state, now);
+    // A backup can predate a rotation, suspension or grant revocation. Never restore authority.
+    await db.deleteFrom("business_app_tokens").execute();
+    await db.deleteFrom("business_app_credentials").execute();
+    await db.deleteFrom("business_app_token_limits").execute();
+    await db.updateTable("business_apps").set({
+      status: "suspended", operations_json: "[]", project_ids_json: "[]", version: sql<number>`version + 1`,
+    }).where("status", "!=", "deleted").execute();
     await db.deleteFrom("oauthAccessToken").execute();
     await db.deleteFrom("oauthRefreshToken").execute();
     await db.deleteFrom("auth_verification").execute();

@@ -3,6 +3,7 @@ export const CROCKFORD_BASE32 = "0123456789abcdefghjkmnpqrstvwxyz";
 export const PUBLIC_ENTITY_PREFIXES = [
   "tsk",
   "prj",
+  "app",
   "wks",
   "usr",
   "sts",
@@ -62,6 +63,7 @@ export type EntityId<P extends PublicEntityPrefix> = `${P}_${string}`;
 
 export type TaskPublicId = EntityId<"tsk">;
 export type ProjectId = EntityId<"prj">;
+export type BusinessAppId = EntityId<"app">;
 export type WorkspaceId = EntityId<"wks">;
 export type UserId = EntityId<"usr">;
 export type StatusId = EntityId<"sts">;

@@ -203,6 +203,7 @@ function redactSecrets(value: string): string {
   // before generic key/value replacement; otherwise `SECRET_PATTERN` would
   // consume only `Authorization: Bearer` and leave `<secret>` unredacted.
   return value
+    .replace(/(?:pas|pat)_[0-9a-f]{64}/gi, "[redacted]")
     .replace(AUTH_SCHEME_PATTERN, "$1 [redacted]")
     .replace(SECRET_PATTERN, "$1=[redacted]");
 }

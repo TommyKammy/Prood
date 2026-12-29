@@ -1,5 +1,19 @@
 [
   {
+    "check": "追記",
+    "condition": "新しいアプリIDで個別登録",
+    "routes": [
+      "POST /api/v1/workspaces/:workspaceId/business-apps"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "登録版 expectedVersion と未削除状態",
+    "routes": [
+      "PATCH /api/v1/workspaces/:workspaceId/business-apps/:appId"
+    ]
+  },
+  {
     "check": "状態",
     "condition": "委任IDと本人の取消権限、未取消を確認",
     "routes": [

@@ -62,6 +62,10 @@ scripts/audit-inventory.mjs で生成。eventType を持つオブジェクトを
 | `automation.rule.stop` | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) |
 | `automation.skipped` | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) |
 | `automation.undo` | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) |
+| `business_app.changed` | [admin-use-cases.ts](../packages/application/src/work/admin-use-cases.ts) |
+| `business_app.manage.denied` | [admin-use-cases.ts](../packages/application/src/work/admin-use-cases.ts) |
+| `business_app.token.denied` | [admin-use-cases.ts](../packages/application/src/work/admin-use-cases.ts) |
+| `business_app.token.issued` | [admin-use-cases.ts](../packages/application/src/work/admin-use-cases.ts) |
 | `changeSet.list.denied` | [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
 | `changeSet.read.denied` | [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |
 | `changeSet.request.denied` | [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts) |

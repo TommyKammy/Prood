@@ -1069,6 +1069,20 @@ export interface AiExecutionLogTable {
 }
 
 export interface ProodDatabase {
+  business_app_token_limits: { bucket: string; minute: string; attempts: number };
+  business_app_credentials: { digest: string; app_id: string; valid_until: string | null };
+  business_app_tokens: { digest: string; credential_digest: string; audience: string; expires_at: string };
+  business_apps: {
+    id: string;
+    workspace_id: string;
+    display_name: string;
+    origin: string;
+    owner_id: string;
+    status: "active" | "suspended" | "deleted";
+    operations_json: string;
+    project_ids_json: string;
+    version: number;
+  };
   recovery_origin: { singleton: number; origin: string; generation: number };
   recovery_permit: { singleton: number };
   automation_receipts: {

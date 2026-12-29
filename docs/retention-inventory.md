@@ -44,6 +44,10 @@
 | `recovery_origin`、`recovery_permit` | v73追加。復元元・世代と起動許可 | DB廃止まで。外部記録は直近2世代 |
 | `retention_audit_archive`、`retention_progress` | v72追加。監査投影と最終成功・集計 | 発生から5年、進捗は単一行を更新 |
 | `outbox_events`、`realtime_events`、`realtime_retention_state` | 配送済み30日、即時履歴7日 | 監査の保存確認を必須化。配信位置はDB廃止まで維持 |
+| `business_app_credentials` | v76。現行と直前の照合値のみ。直前は交換後24時間で無効 | 次の交換またはアプリ削除で消去 |
+| `business_app_token_limits` | v76。アプリ単位と不明クライアント共通の分間集計 | 次の時間枠で上書き、復元時に消去 |
+| `business_app_tokens` | v76。発行後最長5分で無効 | 同じ資格情報の次回発行時に期限切れを消去。停止・削除と資格情報削除でも消去 |
+| `business_apps` | v75で追加。論理削除で許可と対象プロジェクトを消去。履歴の識別用にID・表示名・登録情報を保持 | ワークスペース削除時に消去 |
 | `task_activity_events` | v74で追加。監査の配送日から独立して保持し、完全削除時に消去 | タスクの保持期間に従う。経年消去の有効化は #205 で管理 |
 | `timeline_task_events`、`timeline_cursors`、`timeline_comment_submissions`、`user_recent_items` | カーソル30分、次の発行時に回収。最近の項目は件数制御 | 活動は親起算。閲覧履歴30日、投稿再送は下記。失効カーソルは日次回収 |
 | `idempotency_records`、`approval_command_results`、`workflow_command_results` | 添付等で個別削除、全体期限なし | 再送の本文と識別子を分離。下記の再実行防止条件を適用 |

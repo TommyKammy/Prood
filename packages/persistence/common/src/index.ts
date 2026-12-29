@@ -9,6 +9,7 @@ export { statusFieldMigration, readStatusFieldPreflight } from "./status-fields.
 export * from "./errors.js";
 export * from "./migrations.js";
 export { businessEventMigration } from "./business-events.js";
+export { businessAppMigration, businessAppAuthMigration } from "./business-apps.js";
 export { taskActivityMigration } from "./task-activity.js";
 export { timelineIndexMigration } from "./timeline-index.js";
 export * from "./repositories.js";

@@ -73,6 +73,61 @@ export function registerAdminRoutes(
     return c.json(errorBody("INTERNAL_ERROR", "error.generic"), 500);
   }
 
+  app.get(
+    "/api/v1/workspaces/:workspaceId/business-apps",
+    requireSessionWithCore,
+    async (c) => {
+      noStore(c);
+      if (!workUseCases) return unavailable(c);
+      const id = c.req.param("workspaceId");
+      if (!isValidEntityId("wks", id)) return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      const actor = await resolveActorOrRespond(c, c.get("session"));
+      if (!actor.ok) return actor.response;
+      const result = await workUseCases.manageBusinessApps(actor.actor, id, {
+        kind: "list",
+      });
+      return sendWorkResult(c, result, 200);
+    },
+  );
+
+  app.post(
+    "/api/v1/workspaces/:workspaceId/business-apps",
+    requireSessionWithCore,
+    async (c) => {
+      noStore(c);
+      if (!workUseCases) return unavailable(c);
+      const id = c.req.param("workspaceId");
+      if (!isValidEntityId("wks", id)) return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      const input = await parseJsonBody<Record<string, unknown>>(c, ["displayName", "origin", "ownerId", "projectIds", "operations"]);
+      if (!input) return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      const actor = await resolveActorOrRespond(c, c.get("session"));
+      if (!actor.ok) return actor.response;
+      const result = await workUseCases.manageBusinessApps(actor.actor, id, {
+        kind: "create", input,
+      });
+      return sendWorkResult(c, result, 201);
+    },
+  );
+
+  app.patch(
+    "/api/v1/workspaces/:workspaceId/business-apps/:appId",
+    requireSessionWithCore,
+    async (c) => {
+      noStore(c);
+      if (!workUseCases) return unavailable(c);
+      const id = c.req.param("workspaceId");
+      if (!isValidEntityId("wks", id)) return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      const input = await parseJsonBody<Record<string, unknown>>(c, ["expectedVersion", "status", "projectIds", "operations"]);
+      if (!input) return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      const actor = await resolveActorOrRespond(c, c.get("session"));
+      if (!actor.ok) return actor.response;
+      const result = await workUseCases.manageBusinessApps(actor.actor, id, {
+        kind: "update", input, id: c.req.param("appId"),
+      });
+      return sendWorkResult(c, result, 200);
+    },
+  );
+
   app.get("/api/v1/bootstrap/status", async (c) => {
     noStore(c);
     if (!workUseCases) {

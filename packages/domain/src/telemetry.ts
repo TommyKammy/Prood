@@ -141,7 +141,7 @@ export function sanitizeCorrelationId(raw: string | null | undefined): string | 
     return null;
   }
   const trimmed = raw.trim();
-  if (!CORRELATION_ID_PATTERN.test(trimmed)) {
+  if (/(?:pas|pat)_[0-9a-f]{64}/i.test(trimmed) || !CORRELATION_ID_PATTERN.test(trimmed)) {
     return null;
   }
   return trimmed;
@@ -207,6 +207,7 @@ export function isSensitiveTelemetryAttributeKey(key: string): boolean {
 
 export function redactTelemetryString(value: string): string {
   let redacted = value
+    .replace(/(?:pas|pat)_[0-9a-f]{64}/gi, "[REDACTED_TOKEN]")
     .replace(BEARER_VALUE_PATTERN, "Bearer [REDACTED]")
     .replace(BASIC_VALUE_PATTERN, "Basic [REDACTED]")
     .replace(GITHUB_TOKEN_PATTERN, "[REDACTED_TOKEN]")

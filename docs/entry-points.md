@@ -38,6 +38,7 @@ GET /api/v1/health
 GET /api/v1/me requireSession
 GET /api/v1/workspaces/:workspaceId/membership requireSession
 GET /healthz
+POST /api/integrations/oauth/token
 ROUTE / api
 USE *
 USE /api/auth/enterprise/break-glass mutatingApiGuard
@@ -59,11 +60,13 @@ GET /api/v1/admin/audit-backpressure requireSessionWithCore
 GET /api/v1/admin/settings/signup-policy requireSessionWithCore
 GET /api/v1/bootstrap/status
 GET /api/v1/projects/:projectId/members requireSessionWithCore
+GET /api/v1/workspaces/:workspaceId/business-apps requireSessionWithCore
 GET /api/v1/workspaces/:workspaceId/invitations requireSessionWithCore
 GET /api/v1/workspaces/:workspaceId/members requireSessionWithCore
 PATCH /api/v1/admin/settings/signup-policy requireSessionWithCore
 PATCH /api/v1/projects/:projectId/lead requireSessionWithCore
 PATCH /api/v1/projects/:projectId/members/:userId requireSessionWithCore
+PATCH /api/v1/workspaces/:workspaceId/business-apps/:appId requireSessionWithCore
 PATCH /api/v1/workspaces/:workspaceId/members/:userId requireSessionWithCore
 POST /api/v1/auth/password-reset/complete
 POST /api/v1/bootstrap/admin
@@ -71,6 +74,7 @@ POST /api/v1/invitations/accept
 POST /api/v1/projects/:projectId/members requireSessionWithCore
 POST /api/v1/projects/:projectId/statuses requireSessionWithCore
 POST /api/v1/workspaces requireSessionWithCore
+POST /api/v1/workspaces/:workspaceId/business-apps requireSessionWithCore
 POST /api/v1/workspaces/:workspaceId/invitations requireSessionWithCore
 POST /api/v1/workspaces/:workspaceId/members requireSessionWithCore
 POST /api/v1/workspaces/:workspaceId/members/:userId/disable requireSessionWithCore

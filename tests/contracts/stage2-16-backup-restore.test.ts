@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  exchangeBusinessAppSecret,
   createRealtimeHub,
   createRealtimeUseCases,
   createSystemIdGenerator,
@@ -389,6 +390,20 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     expect(wsRes.ok).toBe(true);
     if (!wsRes.ok) throw new Error(wsRes.code);
     const workspaceId = wsRes.data.workspace.id as WorkspaceId;
+
+    const app = await primarySrv.workUseCases.manageBusinessApps(adminActor, workspaceId, {
+      kind: "create", input: { displayName: "Restore test", origin: "https://crm.example",
+        ownerId: adminId, operations: ["task.read"] },
+    });
+    if (!app.ok) throw new Error(app.code);
+    const appId = app.data.apps[0]!.id;
+    const issued = await primarySrv.workUseCases.manageBusinessApps(adminActor, workspaceId, {
+      kind: "rotate", id: appId, input: { expectedVersion: 1 },
+    });
+    if (!issued.ok || !issued.data.clientSecret) throw new Error("Credential missing");
+    const oldSecret = issued.data.clientSecret;
+    const token = await primarySrv.workUseCases.issueBusinessAppToken({ clientId: appId, secret: oldSecret });
+    expect("accessToken" in token).toBe(true);
 
     // Enable dev projects at workspace level.
     const displayedWorkspace = await primarySrv.workUseCases.getWorkspaceSettings(adminActor,
@@ -915,6 +930,8 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     await expect(assertRecoveryReady(restoredDb)).rejects.toThrow(/pending/);
     expect(await restored.selectFrom("oauthAccessToken").select("id").execute()).toEqual([{ id: "old" }]);
     expect(await restored.selectFrom("auth_session").select("id").executeTakeFirst()).toBeDefined();
+    expect(await restored.selectFrom("business_app_credentials").select("app_id").execute()).toHaveLength(1);
+    expect(await restored.selectFrom("business_app_tokens").select("audience").execute()).toHaveLength(1);
     // Run mandatory `prood restore finalize` CLI on the restored DB.
     const finalizeOutput: string[] = [];
     const exitCode = await runJournaledRestoreCli(["restore", "finalize"], {
@@ -924,6 +941,12 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     });
     expect(exitCode).toBe(0);
     await assertRecoveryReady(restoredDb);
+    expect(await restored.selectFrom("business_app_credentials").select("app_id").execute()).toHaveLength(0);
+    expect(await restored.selectFrom("business_app_tokens").select("audience").execute()).toHaveLength(0);
+    expect(await restored.selectFrom("business_app_token_limits").select("attempts").execute()).toHaveLength(0);
+    expect(await restored.selectFrom("business_apps").selectAll().where("id", "=", appId).executeTakeFirst())
+      .toMatchObject({ status: "suspended", operations_json: "[]", project_ids_json: "[]", version: 3 });
+    expect(await restoredDb.uow.run(repos => exchangeBusinessAppSecret(repos, appId, oldSecret, new Date()))).toBeNull();
     expect(await tablesWithMarker(target, marker)).toEqual([]);
     expect((await restored.selectFrom("tasks").select("parent_task_id")
       .where("id", "=", moved.data.task.id).executeTakeFirstOrThrow()).parent_task_id).toBe(destination.data.task.id);

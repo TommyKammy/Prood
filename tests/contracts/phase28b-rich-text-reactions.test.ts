@@ -75,7 +75,7 @@ async function setupHarness() {
   const authzEvaluator = createProodAccessKitEvaluator({ mode: "dual" });
 
   const mig = await db.migrate();
-  expect(mig.currentVersion).toBe(74);
+  expect(mig.currentVersion).toBe(76);
   await enableExampleDomainSignups(db);
 
   const work = createWorkUseCases({

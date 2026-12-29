@@ -4,7 +4,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 
 後半3列は [#143 の分類基準と調査結果](issue143-entry-review.md) に沿った静的レビュー。件数は入口単位で集計する。
 
-照合 113件、条件付 6件、任意 0件、未指定 0件、部分 0件、追記 45件、状態 39件、再評価 2件、出力 5件。
+照合 114件、条件付 6件、任意 0件、未指定 0件、部分 0件、追記 46件、状態 39件、再評価 2件、出力 5件。
 
 | 種別 | 入口 | 版の識別子 | 再送キー | 従来の確認観点 | 分類 | 判定 | 版の対象・操作条件 |
 |---|---|---|---|---|---|---|---|
@@ -103,6 +103,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | PATCH | [`/api/v1/tasks/:taskRef/comments/:commentId`](../apps/server/src/routes/collaboration.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | コメントIDとコメント版 |
 | PATCH | [`/api/v1/tasks/:taskRef`](../apps/server/src/routes/work.ts) | — | — | 版照合（対象レコード） | 既存更新 | 照合 | タスク版。移動は移動先とカスタム項目の影響も確認 |
 | PATCH | [`/api/v1/workspaces/:workspaceId/ai/settings`](../apps/server/src/routes/ai.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | 初回のみ空を許可し、既存設定は更新日時を照合 |
+| PATCH | [`/api/v1/workspaces/:workspaceId/business-apps/:appId`](../apps/server/src/routes/admin.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | 登録版 expectedVersion と未削除状態 |
 | PATCH | [`/api/v1/workspaces/:workspaceId/custom-fields/:libraryFieldId`](../apps/server/src/routes/work.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | 対象フィールド定義の版 |
 | PATCH | [`/api/v1/workspaces/:workspaceId/members/:userId`](../apps/server/src/routes/admin.ts) | — | — | 版照合対象・個別契約 | 既存更新 | 照合 | 所属IDと更新日時をロック下で照合して役割変更 |
 | PATCH | [`/api/v1/workspaces/:workspaceId/notifications/preferences`](../apps/server/src/routes/notifications.ts) | ○ | — | 本人の選択・反応・既読状態 | 既存更新 | 照合 | 表示設定・通知設定は初回null、既存値は更新日時。プロフィールと不在設定は本人の更新日時を照合 |
@@ -169,6 +170,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | POST | [`/api/v1/workspaces/:workspaceId/ai/note-draft`](../apps/server/src/routes/ai.ts) | — | — | 生成・照会・出力 | 更新対象外 | 出力 | 検索・類似度判定・草案生成・要約。提案の適用は別操作 |
 | POST | [`/api/v1/workspaces/:workspaceId/ai/search-assist`](../apps/server/src/routes/ai.ts) | — | — | 生成・照会・出力 | 更新対象外 | 出力 | 検索・類似度判定・草案生成・要約。提案の適用は別操作 |
 | POST | [`/api/v1/workspaces/:workspaceId/ai/task-summary`](../apps/server/src/routes/ai.ts) | — | — | 生成・照会・出力 | 更新対象外 | 出力 | 検索・類似度判定・草案生成・要約。提案の適用は別操作 |
+| POST | [`/api/v1/workspaces/:workspaceId/business-apps`](../apps/server/src/routes/admin.ts) | — | — | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | 新しいアプリIDで個別登録 |
 | POST | [`/api/v1/workspaces/:workspaceId/custom-fields`](../apps/server/src/routes/work.ts) | — | — | 版照合対象・並び・集合・一括操作 | 新規・追記 | 追記 | フィールド定義の新規追加 |
 | POST | [`/api/v1/workspaces/:workspaceId/inbox/:inboxItemId/archive`](../apps/server/src/routes/collaboration.ts) | — | — | 本人の選択・反応・既読状態 | 状態遷移 | 状態 | 本人の受信項目と既読・アーカイブ状態 |
 | POST | [`/api/v1/workspaces/:workspaceId/inbox/:inboxItemId/read`](../apps/server/src/routes/collaboration.ts) | — | — | 本人の選択・反応・既読状態 | 状態遷移 | 状態 | 本人の受信項目と既読・アーカイブ状態 |

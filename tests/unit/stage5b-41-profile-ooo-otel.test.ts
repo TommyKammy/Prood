@@ -6,6 +6,7 @@ import {
   isValidAvatarColor,
   normalizeHttpRouteTemplate,
   parseTraceparent,
+  redactTelemetryString,
   sanitizeCorrelationId,
   sanitizeMetricAttributes,
   sanitizeTelemetryAttributes,
@@ -177,6 +178,11 @@ describe("Stage 5B PR 41 — Domain profile/OOO & OpenTelemetry telemetry", () =
     expect(sanitizeCorrelationId("cor_abc-123:xyz")).toBe("cor_abc-123:xyz");
     expect(sanitizeCorrelationId("bad\r\ninjection")).toBeNull();
     expect(sanitizeCorrelationId("")).toBeNull();
+    for (const prefix of ["pas_", "pat_"]) {
+      const credential = prefix + "a".repeat(64);
+      expect(sanitizeCorrelationId(credential)).toBeNull();
+      expect(redactTelemetryString("value " + credential)).toBe("value [REDACTED_TOKEN]");
+    }
 
     expect(
       normalizeHttpRouteTemplate(
