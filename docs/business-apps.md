@@ -11,6 +11,20 @@
 | POST | 基点 | 新しいアプリを登録。201と版1を返す。同じ入力でも別IDを発行 |
 | PATCH | 基点 + `/:appId` | 版を照合して許可または状態を更新。成功ごとに版が1増える |
 
+## #187 の受入確認
+
+[入口](entry-points.md)、[正本とCLI](project-profile.md)、[送信先](outbound-connections.md)、[再送記録の保持](retention-inventory.md)、[監査](audit-inventory.md)を合わせて確認する。登録したオリジンへの送信は行わない。
+
+| 確認対象 | 期待する結果 | 回帰試験 |
+|---|---|---|
+| 権限と状態の即時反映 | 許可外の実在・不存在はともに404。操作取消は403。停止・期限切れ・削除は401。再開しても停止前のトークンは無効。各拒否でタスクと再送記録を作らず、拒否監査を1件残す | [業務アプリ契約](../tests/contracts/stage5a-34-project-lifecycle.test.ts) の `rejects business app writes` |
+| 再送と回数制限 | 同一アプリの同時再送は1件だけ作成。別アプリの同じキーは独立。上限超過は429と再試行までの秒数を返す | 同契約の `isolates business app receipts`、`delivers business app secrets` |
+| 秘密値と認証の分離 | 秘密値を管理API・監査・DB・CLIの通常出力に含めない。業務用とMCP用のトークンを相互に受理しない | 同契約の発行・交換試験と [MCP OAuth](../tests/contracts/mcp-oauth.test.ts) |
+| 既存認証と復元 | 通常ログイン、企業IdP、MCPが動作し、復元確定時に業務アプリの資格情報とトークンが消える | [ログイン](../tests/contracts/auth-identity.test.ts)、[企業IdP](../tests/contracts/stage5c-43-enterprise-oidc.test.ts)、[復元](../tests/contracts/stage2-16-backup-restore.test.ts) |
+| 管理画面 | 権限の初期値は空。古い版からの編集を拒否し、停止・再開と削除を確認できる | [ブラウザE2E](../tests/e2e/business-apps.spec.ts) |
+
+拒否時のステータスと副作用は業務操作の共通処理で検査する。外部タスクAPIのHTTP応答本文・ヘッダーと実際のタスク操作の組み合わせは #189 で検査する。主体は既存の `system` とアプリIDで表すため、主体種別のDB制約変更はない。
+
 ## 管理画面
 
 「設定」→「業務アプリ連携」で登録する。所有者は有効なメンバーから選ぶ。プロジェクトと操作は初期状態で未選択。許可の変更は次の呼び出しから反映される。削除する場合は先に停止し、影響を確認してから「登録を削除」を選ぶ。秘密値はサーバー上のCLIでのみ発行・交換する。

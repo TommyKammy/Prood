@@ -345,7 +345,7 @@ async function callMcpTool(
 }
 
 describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () => {
-  it("isolates business app receipts, rate windows and reported requesters", async () => {
+  async function businessAppFixture() {
     const h = await createHarness();
     const admin = await signUpUser(h, "admin@example.com", "Admin", true);
     const actor = { actorType: "user", channel: "web", userId: admin.userId } as const;
@@ -373,6 +373,83 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       };
       return { id, issue, token: await issue() };
     }
+    return { h, admin, actor, workspaceId, projectId, ids, work, register };
+  }
+
+  it("rejects business app writes without task or receipt changes and audits each refusal", async () => {
+    const { h, admin, actor, workspaceId, projectId, ids, work, register } = await businessAppFixture();
+    const other = await api<ProjectResponse>(h, admin.jar, "POST", `/api/v1/workspaces/${workspaceId}/projects`,
+      { name: "Not granted", color: "blue", icon: "rocket" });
+    expect(other.status).toBe(201);
+    const app = await register("CRM");
+    const request = { workspaceId, projectId, operation: "task.create" as const,
+      idempotencyKey: "not-applied", input: { title: "Not applied" } };
+    async function expectGranted(token: string) {
+      const principal = await h.db.uow.run(repos => authorizeBusinessApp(repos, token, h.clock.now(),
+        { workspaceId, projectId, operation: request.operation }, ids));
+      expect(principal).toEqual({ appId: app.id, workspaceId });
+    }
+    const decisions = () => h.db.kysely.selectFrom("outbox_events").selectAll()
+      .where("event_type", "in", ["business_app.access.allowed", "business_app.access.denied",
+        "business_app.operation.succeeded", "business_app.operation.denied"]).execute();
+    async function refuse(status: 401 | 403 | 404, patch: {
+      projectId?: typeof projectId; operation?: "task.source-state";
+    } = {}, token = app.token) {
+      const seen = new Set((await decisions()).map(row => row.id));
+      const result = await work.executeBusinessAppWrite(token, { ...request, ...patch }, async () => {
+        throw new Error("Refused write reached the business handler");
+      });
+      expect(result).toEqual({ status });
+      const fresh = (await decisions()).filter(row => !seen.has(row.id));
+      expect(fresh).toHaveLength(1);
+      const event = fresh[0]!;
+      expect(event).toMatchObject({
+        event_type: "business_app.access.denied", channel: "api", target_type: "project",
+        target_id: status === 401 ? null : (patch.projectId ?? projectId),
+        action: patch.operation ?? request.operation, outcome: "denied", actor_user_id: null,
+        actor_type: status === 401 ? "anonymous" : "system",
+        workspace_id: status === 401 ? null : workspaceId, project_id: null,
+        reason_code: status === 401 ? "INVALID_TOKEN" : "FORBIDDEN",
+      });
+      expect(JSON.parse(event.payload_json)).toEqual(status === 401 ? {} : { actorAppId: app.id });
+      expect(await h.db.kysely.selectFrom("business_app_requests").select("app_id")
+        .where("app_id", "=", app.id).execute()).toHaveLength(0);
+      expect(await h.db.kysely.selectFrom("tasks").select("id")
+        .where("workspace_id", "=", workspaceId).execute()).toHaveLength(0);
+    }
+    await expectGranted(app.token);
+    await refuse(404, { projectId: other.data.project.id });
+    await refuse(404, { projectId: ids.next("prj") });
+    await refuse(403, { operation: "task.source-state" });
+    const change = async (expectedVersion: number, fields: object) => {
+      const result = await work.manageBusinessApps(actor, workspaceId, {
+        kind: "update", id: app.id, input: { expectedVersion, ...fields },
+      });
+      expect(result.ok).toBe(true);
+    };
+    await change(2, { projectIds: [] });
+    await refuse(404);
+    await change(3, { projectIds: [projectId], operations: [] });
+    await refuse(403);
+    await change(4, { operations: ["task.create"] });
+    await expectGranted(app.token);
+    await change(5, { status: "suspended" });
+    await refuse(401);
+    await change(6, { status: "active" });
+    await refuse(401);
+    const renewed = await app.issue();
+    h.clock.advanceMs(299_999);
+    await expectGranted(renewed);
+    h.clock.advanceMs(1);
+    await refuse(401, {}, renewed);
+    const last = await app.issue();
+    await expectGranted(last);
+    await change(7, { status: "deleted" });
+    await refuse(401, {}, last);
+  });
+
+  it("isolates business app receipts, rate windows and reported requesters", async () => {
+    const { h, admin, actor, workspaceId, projectId, ids, work, register } = await businessAppFixture();
     const a = await register("CRM");
     const b = await register("ERP");
     const request = { workspaceId, projectId, operation: "task.create" as const, idempotencyKey: "same-key",
