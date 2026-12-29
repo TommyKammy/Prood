@@ -214,8 +214,19 @@ test("source records are readable before triage and in task detail without inter
     expect((await api(server.baseURL, base + "/portfolios", {jar, method: "POST",
       json: {name: "Sources", projectIds: [project.id, secret.id]}})).status).toBe(201);
     await page.reload();
-    await page.click('[data-nav-view="portfolios"]');
-    await page.click("[data-source-summary] summary");
+    // Opening the app summary while the ordinary rollup is in flight must survive its redraw.
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/portfolios/*/rollup*", async route => {
+      await gate;
+      await route.continue();
+    });
+    try {
+      await page.click('[data-nav-view="portfolios"]');
+      await page.click("[data-source-summary] summary");
+    } finally { release(); }
+    await expect(page.getByTestId("portfolio-rollup-table")).toBeVisible();
+    await expect(page.locator("[data-source-summary]")).toHaveJSProperty("open", true);
     const counts = page.locator("[data-source-count=pending]");
     await expect(counts).toHaveText(["1", "1"]);
     await expect(page.locator("[data-source-count=active]")).toHaveText(["1", "0"]);

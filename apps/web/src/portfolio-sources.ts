@@ -32,7 +32,7 @@ export function byApp(tasks: TaskDto[], today: string, now: number) {
 export function portfolioSources(ids: PortfolioDto["projectIds"], t: (key: MessageKey) => string,
   open: (id: TaskDto["id"]) => void) {
   const panel = el("div", {attrs: {"aria-live": "polite"}});
-  const details = el("details", {cls: "pf-quarter-summary", attrs: {"data-source-summary": true}},
+  const details = el("details", {cls: "pf-source-summary", attrs: {"data-source-summary": true}},
     el("summary", {text: t("origin.summary")}), panel);
   let revision = 0;
   details.ontoggle = async () => {

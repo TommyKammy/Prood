@@ -1811,7 +1811,8 @@ test("Compact list filters reveal individual conditions, cancel drafts and reset
     await expect(panel.locator("[data-quick-filter]")).toHaveCount(7);
     await expect(apply).toBeHidden();
     await add.click();
-    await expect(panel.locator("[data-filter-choice]")).toHaveCount(8);
+    await expect(panel.locator("[data-filter-choice]")).toHaveCount(9);
+    await expect(panel.locator('[data-filter-choice="source"]')).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(add).toBeFocused();
     await choose("includeSubtasks");
