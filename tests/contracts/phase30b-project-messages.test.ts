@@ -90,7 +90,7 @@ async function createHarness(): Promise<Harness> {
     db = createPostgresDatabase({ connectionString: pgUrl, schema: schemaName });
   }
   const mig = await db.migrate();
-  expect(mig.currentVersion).toBe(84);
+  expect(mig.currentVersion).toBe(85);
   await db.uow.run(async (repos) => {
     await repos.instanceSettings.update({
       signupMode: "allowed_domains",

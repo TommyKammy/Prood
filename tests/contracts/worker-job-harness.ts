@@ -132,6 +132,7 @@ export async function setup(options: WorkerOptions = {}) {
       app.request(origin + "/api/v1/workspaces/" + workspaceId + "/tasks/" + id + "/worker", {
         headers: { cookie: "session=valid" },
       }),
+    inbox:()=>app.request(origin+"/api/v1/workspaces/"+workspaceId+"/projects/"+project.id+"/worker-inbox",{headers:{cookie:"session=valid"}}),
     adminRequest: admin,
     call,
     task,

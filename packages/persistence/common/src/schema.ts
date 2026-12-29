@@ -1117,6 +1117,7 @@ export interface ProodDatabase {
     input_hash: string; expires_at: string;
   };
   worker_assignments: {
+    inbox_hidden: import("kysely").Generated<number>;
     revision_reason: string | null;
     release_note: string | null; requested_by: string | null; review_at: string | null; answer: string | null;
     base_version: number | null; input_hash: string | null;

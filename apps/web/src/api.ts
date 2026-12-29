@@ -420,3 +420,50 @@ export const applyProjectTemplate = (
 
 /** Low-level JSON request helper reused by lazily loaded task chunks. */
 export { req as apiRequest };
+
+export interface WorkerInboxItem {
+  taskId: string;
+  review: boolean;
+  attention: string | null;
+}
+export interface WorkerDetail {
+  canEdit: boolean;
+  needsPerson: boolean;
+  taskVersion: number;
+  duties: { id: string; name: string; worker: string }[];
+  current: null | {
+    assignmentId: string;
+    claimId: string | null;
+    state: "pending" | "working" | "waiting" | "review" | "returned";
+    worker: string;
+    duty: string;
+    reason: string | null;
+    attention: string | null;
+    expiresAt: string | null;
+    reviewAt: string | null;
+    answer: string | null;
+    revisionReason: string | null;
+    releaseNote: string | null;
+  };
+  items: {
+    assignmentId: string;
+    summary: string;
+    changed: boolean;
+    baseVersion: number;
+    submittedAt: string;
+    returnReason: string | null;
+    links: string[];
+    artifacts: {
+      url: string;
+      version: string;
+      sha256: string;
+      acceptance: null | { version: string; versionMatches: boolean; acceptedAt: string };
+    }[];
+  }[];
+}
+export const workerInbox = (ws: string, project: string) =>
+  req<{ items: WorkerInboxItem[] }>("/api/v1/workspaces/" + ws + "/projects/" + project + "/worker-inbox");
+const workerPath = (ws: string, id: string) => "/api/v1/workspaces/" + ws + "/tasks/" + id + "/worker";
+export const taskWorker = (ws: string, id: string) => req<WorkerDetail>(workerPath(ws, id));
+export const changeTaskWorker = (ws: string, id: string, body: object) =>
+  req<{ assignmentId: string; state: string }>(workerPath(ws, id), "POST", body);

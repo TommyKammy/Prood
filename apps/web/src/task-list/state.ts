@@ -143,6 +143,7 @@ export interface ListViewLocalState {
   addSectionOpen: boolean;
   toolbarPanel: "filter" | "sort" | "group" | "options" | "add" | null;
   searchOpen: boolean;
+  workerFilter: string;
   searchText: string;
   createOpen: boolean;
   createSection: SectionId | null;
@@ -301,6 +302,7 @@ export function getListState(
       addSectionOpen: false,
       toolbarPanel: null,
       searchOpen: false,
+      workerFilter:"",
       searchText: "",
       createOpen: false,
       createSection: null,

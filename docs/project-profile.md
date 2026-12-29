@@ -142,6 +142,7 @@ Proodは[運用体制・障害連絡票のひな形](operations-template.md)、[
 | --- | --- | --- |
 | `/api/worker/*` | HTTPS、職務専用の資格情報またはトークン。ブラウザーセッションとの混在不可 | 資格交換、権限照会、依頼一覧、引き受け・更新・待ち・再開・返却・結果提出、再送結果の照会。ローカルの worker_audit に成功・拒否を記録 |
 | `/api/v1/workspaces/:workspaceId/workers` と配下 | 人のセッション。停止は管理者または責任者、延長は有効な責任者本人、ほかは管理者 | [AI担当者の管理](adr-0018-ai-assignee.md)。登録・職務許可・期限・停止・再開 |
+| `/api/v1/workspaces/:workspaceId/projects/:id/worker-inbox` | 人のセッションとプロジェクト・課題ごとの閲覧権限 | AIの結果の確認待ち・人への引き継ぎ。課題ID、確認待ちかどうか、対応理由のみ |
 | `/api/v1/workspaces/:workspaceId/tasks/:id/worker` | 人のセッションと課題の閲覧権限。更新は編集権限も必要 | 結果履歴の照会・依頼・待ちへの回答・差し戻し・取り上げ。取り上げは監査配送滞留中も許可 |
 | Web静的配信・画面遷移 | 公開 | HTML、アセット、同意・自動化画面の配信と転送のみ。業務データを返さず、必要なアクセス記録は配信元で取得 |
 | `/healthz`、`/api/v1/health`、`/api/v1/auth/profile`、`/.well-known/*` | 公開 | 稼働確認、ログイン方式・OAuth探索情報。サーバーが応答しHTTP計測で確認 |

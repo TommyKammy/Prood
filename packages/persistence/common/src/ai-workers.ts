@@ -561,6 +561,113 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
 
     return { task: current, project, current, userId, role, repos };
   }
+  async function availableDuties(tx: Tx, workspaceId: string, projectId: string, dutyId?: string) {
+    const time = now().toISOString();
+    const rows = await tx
+      .selectFrom("worker_duties as d")
+      .innerJoin("ai_workers as w", "w.id", "d.worker_id")
+      .innerJoin("worker_grants as g", "g.duty_id", "d.id")
+      .select(["d.id", "d.name", "w.display_name", "g.operation"])
+      .where("w.workspace_id", "=", workspaceId)
+      .where("g.project_id", "=", projectId)
+      .$if(!!dutyId, (q) => q.where("d.id", "=", dutyId!))
+      .where("w.status", "=", "active")
+      .where("w.expires_at", ">", time)
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom("worker_credentials as c")
+            .select("c.duty_id")
+            .whereRef("c.duty_id", "=", "d.id")
+            .where((e) => e.or([e("c.valid_until", "is", null), e("c.valid_until", ">", time)])),
+        ),
+      )
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom("workspace_memberships as m")
+            .innerJoin("users as u", "u.id", "m.user_id")
+            .select("m.user_id")
+            .whereRef("m.workspace_id", "=", "w.workspace_id")
+            .where("u.disabled_at", "is", null)
+            .where((e) =>
+              e.or([e("m.user_id", "=", e.ref("w.owner_id")), e("m.user_id", "=", e.ref("w.backup_owner_id"))]),
+            ),
+        ),
+      )
+      .orderBy("w.display_name")
+      .orderBy("d.name")
+      .execute();
+    const ops = new Map<string, Set<string>>();
+    for (const row of rows) {
+      if (!ops.has(row.id)) ops.set(row.id, new Set());
+      ops.get(row.id)!.add(row.operation);
+    }
+    return rows
+      .filter((row) => row.operation === "claim" && ops.get(row.id)!.has("list") && ops.get(row.id)!.has("result"))
+      .map((row) => ({ id: row.id, name: row.name, worker: row.display_name }));
+  }
+  async function assignments(tx: Tx, projectId: string, duties: { id: string }[], taskId?: string) {
+    const time = now().toISOString();
+    const rows = await tx
+      .selectFrom("worker_assignments as a")
+      .innerJoin("tasks as t", "t.id", "a.task_id")
+      .innerJoin("worker_duties as d", "d.id", "a.duty_id")
+      .innerJoin("ai_workers as w", "w.id", "d.worker_id")
+      .selectAll("a")
+      .select(["t.version as taskVersion", "d.name", "w.display_name"])
+      .select((eb) =>
+        eb
+          .exists(
+            eb
+              .selectFrom("workspace_memberships as m")
+              .innerJoin("users as u", "u.id", "m.user_id")
+              .select("m.user_id")
+              .whereRef("m.workspace_id", "=", "t.workspace_id")
+              .whereRef("m.user_id", "=", "t.assignee_id")
+              .where("u.disabled_at", "is", null),
+          )
+          .as("hasAssignee"),
+      )
+      .where("a.project_id", "=", projectId)
+      .whereRef("t.project_id", "=", "a.project_id")
+      .where("t.completed_at", "is", null)
+      .where("t.deleted_at", "is", null)
+      .where("a.state", "!=", "closed")
+      .where("a.inbox_hidden", "=", 0)
+      .$if(!!taskId, (q) => q.where("a.task_id", "=", taskId!))
+      .execute();
+    const active = new Set(rows.filter((a) => a.state !== "returned").map((a) => a.task_id));
+    const ready = new Set(duties.map((d) => d.id));
+    return rows
+      .filter((a) => a.state !== "returned" || !active.has(a.task_id))
+      .map((a) => {
+        const attention =
+          a.state === "returned"
+            ? (a.reason ?? "returned")
+            : a.state === "waiting" && a.review_at && a.review_at <= time
+              ? "review_due"
+              : a.state === "review" && (!ready.has(a.duty_id) || !a.hasAssignee)
+                ? "worker_unavailable"
+                : null;
+        return {
+          taskId: a.task_id,
+          taskVersion: a.taskVersion,
+          assignmentId: a.id,
+          claimId: a.claim_id,
+          state: a.state,
+          worker: a.display_name,
+          duty: a.name,
+          reason: a.reason,
+          attention,
+          expiresAt: a.expires_at,
+          reviewAt: a.review_at,
+          answer: a.answer,
+          revisionReason: a.revision_reason,
+          releaseNote: a.release_note,
+        };
+      });
+  }
   async function taskInput(
     tx: Tx,
     task: Pick<ProodDatabase["tasks"], "id" | "workspace_id" | "title" | "description" | "due_on">,
@@ -701,6 +808,7 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
           .executeTakeFirst();
         if (
           !assignment ||
+          assignment.inbox_hidden ||
           assignment.state === "closed" ||
           (assignment.state === "returned" && assignment.reason !== "released")
         )
@@ -1017,15 +1125,86 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
       }
     },
 
+    async inbox(input: Actor & { projectId: string }) {
+      const context: Audit = { ...input };
+      return audited(
+        "inbox",
+        context,
+        async (tx) => {
+          const repos = repositories(tx),
+            userId = input.userId as UserId;
+          const project = await repos.projects.findByIdForUpdate(input.projectId as ProjectId);
+          requireCondition(
+            project && !project.archivedAt && project.workspaceId === input.workspaceId,
+            404,
+            "NOT_FOUND",
+          );
+          const role = await resolveActorProjectRole(repos, userId, project);
+          const actor = { actorType: "user", channel: "web", userId } as const;
+          const base = {
+            repos,
+            evaluator: options.evaluator,
+            project,
+            actor,
+            action: "read",
+            legacyAllowed: canReadProject(role),
+          } as const;
+          const access = await evaluateProjectAuthzInTx({
+            ...base,
+            resourceType: "project",
+            resourceId: project.id,
+            resourceVersion: project.version,
+          });
+          requireCondition(access.allowed, 404, "NOT_FOUND");
+          const rows = await assignments(tx, project.id, await availableDuties(tx, input.workspaceId, project.id));
+          const items = [];
+          for (const row of rows) {
+            if (!row.attention && row.state !== "review") continue;
+            const read = await evaluateProjectAuthzInTx({
+              ...base,
+              resourceType: "task",
+              resourceId: row.taskId,
+              resourceVersion: row.taskVersion,
+            });
+            if (read.allowed)
+              items.push({ taskId: row.taskId, review: row.state === "review", attention: row.attention });
+          }
+          context.fields = ["taskId", "review", "attention"];
+          return { items };
+        },
+        true,
+      );
+    },
     async results(input: Actor & { taskId: string }) {
       const context: Audit = { ...input };
       return audited(
         "results",
         context,
         async (tx) => {
-          const { task, project } = await humanTask(tx, input, false);
+          const { task, project, role, repos, userId } = await humanTask(tx, input, false);
+          const write = await evaluateProjectAuthzInTx({
+            repos,
+            evaluator: options.evaluator,
+            project,
+            actor: { actorType: "user", channel: "web", userId },
+            resourceType: "task",
+            resourceId: task.id,
+            resourceVersion: task.version,
+            action: "write",
+            legacyAllowed: canWriteProjectTasks(role),
+          });
+          const duties = await availableDuties(tx, input.workspaceId, project.id);
+          const [current] = await assignments(tx, project.id, duties, task.id);
+          const canEdit = write.allowed && !task.completed_at;
+          const available =
+            canEdit &&
+            (!current || current.state === "returned") &&
+            task.assignee_id &&
+            (await member(tx, input.workspaceId, task.assignee_id)) &&
+            ["accepted", "none"].includes(task.triage_state)
+              ? duties
+              : [];
           context.projectId = project.id;
-          const { inputHash } = await taskInput(tx, task);
           const rows = await tx
             .selectFrom("worker_results as r")
             .innerJoin("worker_assignments as a", "a.id", "r.assignment_id")
@@ -1038,6 +1217,7 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
             .orderBy("r.submitted_at", "desc")
             .orderBy("r.assignment_id")
             .execute();
+          const inputHash = rows.length ? (await taskInput(tx, task)).inputHash : null;
           const items = rows.map((row) => {
             const origins: string[] = JSON.parse(row.origins_json);
             const links = (JSON.parse(row.links_json) as string[]).filter((url) => permittedLink(url, origins));
@@ -1068,8 +1248,19 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
               returnReason: row.return_reason,
             };
           });
-          context.fields = Object.keys(items[0] ?? {});
-          return { items };
+          context.fields = ["current", "duties", "canEdit", ...Object.keys(items[0] ?? {})];
+          return {
+            items,
+            current: current ?? null,
+            duties: available,
+            canEdit,
+            taskVersion: task.version,
+            needsPerson:
+              canEdit &&
+              duties.length > 0 &&
+              !task.assignee_id &&
+              ["accepted", "none"].includes(task.triage_state),
+          };
         },
         true,
       );
@@ -1129,14 +1320,7 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
               409,
               "INELIGIBLE_TASK",
             );
-            requireCondition(w.status === "active" && w.expires_at > now().toISOString() && context.ownerId);
-            const permits = await tx
-              .selectFrom("worker_grants")
-              .select("operation")
-              .where("duty_id", "=", dutyId)
-              .where("project_id", "=", project.id)
-              .execute();
-            requireCondition(["list", "claim"].every((op) => permits.some((row) => row.operation === op)));
+            requireCondition((await availableDuties(tx, input.workspaceId, project.id, dutyId)).length > 0);
             const id = crypto.randomUUID();
             await tx
               .insertInto("worker_assignments")
@@ -1157,27 +1341,12 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
             requireCondition(previous.state === "review", 409, "INVALID_STATE");
             const reason = label(input.reason ?? "", 2000);
             requireCondition(!reason.includes("\0"), 400, "INVALID_REASON");
-            const grants = await tx
-              .selectFrom("worker_grants")
-              .select("operation")
-              .where("duty_id", "=", dutyId)
-              .where("project_id", "=", project.id)
-              .execute();
-            const time = now().toISOString();
             const retry =
-              w.status === "active" &&
-              w.expires_at > time &&
-              context.ownerId &&
               current.assignee_id &&
               (await member(tx, input.workspaceId, current.assignee_id)) &&
               ["none", "accepted"].includes(current.triage_state) &&
-              ["list", "claim", "result"].every((op) => grants.some((g) => g.operation === op)) &&
-              (await tx
-                .selectFrom("worker_credentials")
-                .select("duty_id")
-                .where("duty_id", "=", dutyId)
-                .where((eb) => eb.or([eb("valid_until", "is", null), eb("valid_until", ">", time)]))
-                .executeTakeFirst());
+              (await availableDuties(tx, input.workspaceId, project.id, dutyId)).length > 0;
+            const time = now().toISOString();
             const updated = await tx
               .updateTable("worker_results")
               .set({ returned_by: userId, returned_at: time, return_reason: reason })

@@ -417,6 +417,7 @@ PUT /api/v1/workspaces/:workspaceId/me/favorites requireSessionWithCore
 ## routes/workers.ts
 
 ```text
+GET /api/v1/workspaces/:workspaceId/projects/:id/worker-inbox session
 GET /api/v1/workspaces/:workspaceId/tasks/:id/worker session
 GET /api/v1/workspaces/:workspaceId/workers session
 GET /api/worker/v1/operations/:key

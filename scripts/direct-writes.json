@@ -652,6 +652,8 @@
     "1 <module> sql:CREATE TABLE:worker_grants",
     "1 <module> sql:CREATE TABLE:worker_limits",
     "1 <module> sql:CREATE TABLE:worker_tokens",
+    "1 workerInboxMigration sql:ALTER TABLE:worker_assignments",
+    "1 workerInboxMigration.hide sql:UPDATE:worker_assignments",
     "1 workerJobMigration sql:ALTER TABLE:worker_assignments",
     "1 workerJobMigration sql:CREATE TABLE:worker_operations",
     "2 workerJobMigration sql:UPDATE:worker_assignments",

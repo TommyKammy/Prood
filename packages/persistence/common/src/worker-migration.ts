@@ -136,3 +136,48 @@ export function workerResultMigration(pg: boolean): MigrationDefinition {
     ],
   };
 }
+
+export function workerInboxMigration(pg: boolean): MigrationDefinition {
+  function hide(name: string, event: string, condition: string, scope: string) {
+    const trigger =
+      "CREATE TRIGGER " + name + " " + event + " FOR EACH ROW" + (condition ? " WHEN (" + condition + ")" : "");
+    const body =
+      "UPDATE worker_assignments SET inbox_hidden=1 WHERE state='returned' AND inbox_hidden=0 AND " + scope + ";";
+    return pg
+      ? [
+          "CREATE FUNCTION " +
+            name +
+            "_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " +
+            body +
+            " RETURN NEW; END; $$",
+          trigger + " EXECUTE FUNCTION " + name + "_fn()",
+        ]
+      : [trigger + " BEGIN " + body + " END"];
+  }
+  return {
+    version: 85,
+    name: "0085_worker_inbox",
+    statements: [
+      "ALTER TABLE worker_assignments ADD COLUMN inbox_hidden INTEGER NOT NULL DEFAULT 0 CHECK(inbox_hidden IN (0,1))",
+      "CREATE INDEX worker_inbox ON worker_assignments(project_id,state,task_id)",
+      ...hide(
+        "worker_reassigned",
+        "AFTER INSERT ON worker_assignments",
+        "NEW.state = 'pending'",
+        "task_id=NEW.task_id",
+      ),
+      ...hide(
+        "worker_return_end",
+        "AFTER UPDATE OF project_id,completed_at,deleted_at,triage_state ON tasks",
+        "NEW.project_id IS NULL OR NEW.project_id <> OLD.project_id OR NEW.completed_at IS NOT NULL OR NEW.deleted_at IS NOT NULL OR NEW.triage_state NOT IN ('none','accepted')",
+        "task_id=NEW.id",
+      ),
+      ...hide(
+        "worker_return_archive",
+        "AFTER UPDATE OF archived_at,deleted_at ON projects",
+        "NEW.archived_at IS NOT NULL OR NEW.deleted_at IS NOT NULL",
+        "project_id=NEW.id",
+      ),
+    ],
+  };
+}

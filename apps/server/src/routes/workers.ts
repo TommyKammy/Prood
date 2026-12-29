@@ -10,6 +10,7 @@ type Update = Actor & { workerId: string; expectedVersion: number };
 // Keep DB types and host-only emergency controls outside the HTTP adapter.
 type JobAuth = Trace & { token: string; runId: string };
 export interface WorkerService {
+  inbox(input:Actor & {projectId:string}):Promise<object>;
   results(input: Actor & { taskId: string }): Promise<object>;
   manageJob(
     input: Actor & {
@@ -227,6 +228,22 @@ export function registerWorkerAdmin(
   resolve: ReturnType<typeof createActorResolver>,
   retryAfterSeconds = 30,
 ) {
+  app.get("/api/v1/workspaces/:workspaceId/projects/:id/worker-inbox", session, async (c) => {
+    c.header("Cache-Control", "no-store");
+    const actor = await resolve(c, c.get("session"));
+    if (!actor.ok) return actor.response;
+    try {
+      return c.json(
+        await service.inbox({
+          workspaceId: c.req.param("workspaceId"),
+          userId: actor.actor.userId!,
+          projectId: c.req.param("id"),
+        }),
+      );
+    } catch (error) {
+      return failure(c, error, retryAfterSeconds);
+    }
+  });
   app.get("/api/v1/workspaces/:workspaceId/tasks/:id/worker", session, async (c) => {
     c.header("Cache-Control", "no-store");
     const actor = await resolve(c, c.get("session"));
