@@ -8,6 +8,7 @@ import {
   type MoveTaskRequest,
   type ReorderTaskRequest,
   type TaskListResponse,
+  type TaskDetailResponse,
   type TaskResponse,
   type TaskSearchItemDto,
   type TaskSearchMatchKind,
@@ -1536,9 +1537,9 @@ export function createTaskUseCases(
     async getTask(
       actor: AuditActorContext,
       taskRef: string,
-      options?: { workspaceId?: WorkspaceId; includeMemberships?: boolean; includePersonalPriority?: boolean; includeWorkLogs?: boolean; includeStatus?: boolean },
+      options?: { workspaceId?: WorkspaceId; includeSourceLinks?: boolean; includeMemberships?: boolean; includePersonalPriority?: boolean; includeWorkLogs?: boolean; includeStatus?: boolean },
     ): Promise<WorkUseCaseResult<TaskResponse>> {
-      return trackedUow.run(async (repos) => {
+      return trackedUow.run<WorkUseCaseResult<TaskDetailResponse>>(async (repos) => {
         const resolvedRef = await resolveTaskRefInTx<TaskResponse>(
           repos,
           actor,
@@ -1633,6 +1634,9 @@ export function createTaskUseCases(
           ok: true,
           data: {
             contractVersion: CONTRACT_VERSION,
+            ...(options?.includeSourceLinks && actor.userId && {
+              sourceLinks: await repos.businessApps.listTaskSources(task.workspaceId, task.id),
+            }),
             ...(options?.includePersonalPriority && actor.userId && actor.userId === task.assigneeId &&
               canWriteProjectTasks(role) && !effectiveProject.archivedAt && {
               personalPriority: (await repos.tasks.listPersonalPriorities(

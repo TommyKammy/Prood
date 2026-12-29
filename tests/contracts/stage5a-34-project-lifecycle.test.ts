@@ -28,6 +28,7 @@ import type {
   ScheduledJobResponse,
   SidebarProjectOrderResponse,
   TaskListResponse,
+  TaskDetailResponse,
   TaskResponse,
   UserFavoriteListResponse,
   UserFavoriteResponse,
@@ -345,7 +346,7 @@ async function callMcpTool(
 }
 
 describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () => {
-  async function businessAppFixture() {
+  async function businessAppFixture(visibility: "workspace" | "private" = "workspace") {
     const h = await createHarness();
     const admin = await signUpUser(h, "admin@example.com", "Admin", true);
     const actor = { actorType: "user", channel: "web", userId: admin.userId } as const;
@@ -353,7 +354,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       { name: "Apps", slug: "apps" });
     const workspaceId = ws.data.workspace.id;
     const project = await api<ProjectResponse>(h, admin.jar, "POST", `/api/v1/workspaces/${workspaceId}/projects`,
-      { name: "Source", color: "blue", icon: "rocket" });
+      { name: "Source", color: "blue", icon: "rocket", visibility });
     const projectId = project.data.project.id;
     const ids = createSystemIdGenerator();
     const work = createWorkUseCases({ uow: h.db.uow, idGenerator: ids, clock: h.clock });
@@ -460,8 +461,8 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
   const source = { recordType: "course", recordId: "C-012", purpose: "review",
     recordLabel: "講座 C-012", url: "https://crm.example/course/C-012" };
 
-  async function sourceLifecycleFixture() {
-    const fixture = await businessAppFixture();
+  async function sourceLifecycleFixture(visibility: "workspace" | "private" = "workspace") {
+    const fixture = await businessAppFixture(visibility);
     const { h, workspaceId, projectId, register, work, handler } = fixture;
     const app = await register("CRM");
     const submit = (key: string, purpose = source.purpose) => work.executeBusinessAppWrite(app.token, {
@@ -474,8 +475,74 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     };
     const links = () => h.db.kysely.selectFrom("task_source_links").select(["task_id", "purpose"])
       .where("app_id", "=", app.id).orderBy("purpose").orderBy("task_id").execute();
-    return { ...fixture, submit, create, links, now: h.clock.now().toISOString() };
+    return { ...fixture, app, submit, create, links, now: h.clock.now().toISOString() };
   }
+
+  it("limits business app source details to task readers and keeps private references out of other surfaces", async () => {
+    const { h, admin, create, projectId, workspaceId } = await sourceLifecycleFixture("private");
+    const task = await create("private");
+    const member = await signUpUser(h, "viewer@example.com", "Viewer");
+    const base = "/api/v1/workspaces/" + workspaceId;
+    const joined = await api(h, admin.jar, "POST", base + "/members", { userId: member.userId, role: "member" });
+    expect(joined.status).toBeLessThan(300);
+    const path = "/api/v1/tasks/" + task.id;
+    const detail = await api<TaskDetailResponse>(h, admin.jar, "GET", path);
+    expect(detail.data.sourceLinks).toMatchObject([{ ...source, appName: "CRM", sourceState: "open" }]);
+    expect(detail.data.task).not.toHaveProperty("sourceLinks");
+    const denied = await api(h, member.jar, "GET", path);
+    expect(denied.status).toBe(404);
+    const search = await api<{ items: unknown[] }>(h, member.jar, "GET", base + "/search?q=Task");
+    expect(search.status).toBe(200);
+    expect(search.data.items).toEqual([]);
+    const dashboard = await api(h, member.jar, "GET", "/api/v1/projects/" + projectId + "/dashboard");
+    expect(dashboard.status).toBe(404);
+    const csv = await api(h, member.jar, "POST", "/api/v1/projects/" + projectId + "/csv-exports", {});
+    expect(csv.status).toBe(404);
+    const authorized = await callMcpTool(h, admin.userId, "admin@example.com", "get_task", { taskRef: task.id }, 41);
+    expect(authorized.isError).toBe(false);
+    expect(authorized.payload).not.toHaveProperty("sourceLinks");
+    const mcp = await callMcpTool(h, member.userId, "viewer@example.com", "get_task", { taskRef: task.id }, 42);
+    expect(mcp.isError).toBe(true);
+    for (const response of [denied.data, search.data, dashboard.data, csv.data, authorized.payload, mcp.payload]) {
+      for (const value of [source.recordLabel, source.url, source.recordId]) {
+        expect(JSON.stringify(response)).not.toContain(value);
+      }
+    }
+  });
+
+  it("changes the business app origin atomically and keeps URL suffixes intact", async () => {
+    const { h, admin, app, create, workspaceId, projectId, work, handler, submit } = await sourceLifecycleFixture();
+    const first = await create("initial");
+    const suffix = "//item/42?x=1%2F2#section";
+    const add = (url: string, key: string) => work.executeBusinessAppWrite(app.token, {
+      workspaceId, projectId, operation: "task.create", idempotencyKey: key,
+      input: { source: { ...source, purpose: key, url } },
+    }, handler);
+    const extra = await add("https://crm.example" + suffix, "extra");
+    if (extra.status !== 200) throw new Error("Missing second source");
+    const path = `/api/v1/workspaces/${workspaceId}/business-apps/${app.id}`;
+    const edit = (origin: string, expectedVersion = 2, patch = {}) =>
+      api(h, admin.jar, "PATCH", path, { origin, expectedVersion, ...patch });
+    const next = "https://new.example";
+    for (const invalid of ["http://new.example", next + "/path", "https://user@new.example", "https://crm.example"]) {
+      expect((await edit(invalid)).status).toBe(400);
+    }
+    expect((await edit(next, 2, { operations: [] })).status).toBe(400);
+    expect((await edit(next, 1)).status).toBe(409);
+    const read = async (id: string) => (await api<TaskDetailResponse>(h, admin.jar, "GET", "/api/v1/tasks/" + id)).data.sourceLinks;
+    expect(await read(first.id)).toMatchObject([{ url: source.url }]);
+    expect((await edit("https://NEW.example:443/")).status).toBe(200);
+    expect(await read(first.id)).toMatchObject([{ url: next + "/course/C-012" }]);
+    expect(await read(extra.data.id)).toMatchObject([{ url: next + suffix }]);
+    expect(await submit("old-origin")).toEqual({ status: 400 });
+    expect((await add(next + "/new", "new")).status).toBe(200);
+    const long = next + "/" + "a".repeat(2047 - next.length);
+    expect((await add(long, "long")).status).toBe(200);
+    expect((await edit("https://longer.example", 3)).status).toBe(400);
+    expect(await read(first.id)).toMatchObject([{ url: next + "/course/C-012" }]);
+    const listing = await api(h, admin.jar, "GET", `/api/v1/workspaces/${workspaceId}/business-apps`);
+    expect(listing.data).toMatchObject({ apps: [{ version: 3, origin: next }] });
+  });
 
   it("transfers business app sources through merges and rolls back conflicting reopens", async () => {
     const { h, admin, projectId, create, submit, links, now } = await sourceLifecycleFixture();

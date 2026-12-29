@@ -1,8 +1,46 @@
 import type { ProjectDto } from "@prood/contracts";
-import { BUSINESS_APP_OPERATIONS, type UserId, type WorkspaceId } from "@prood/domain";
-import { listWorkspaceMembers, registerBusinessApp, updateBusinessAppGrants, type ManagedApp } from "../admin-api.js";
+import { BUSINESS_APP_OPERATIONS, parseBusinessAppOrigin, type UserId, type WorkspaceId } from "@prood/domain";
+import { changeBusinessAppOrigin, listWorkspaceMembers, registerBusinessApp, updateBusinessAppGrants, type ManagedApp } from "../admin-api.js";
 import { el } from "../dom.js";
 import type { I18nInstance } from "../i18n/messages.js";
+
+export function openOriginEditor(root: HTMLElement, workspaceId: WorkspaceId, { t }: I18nInstance,
+  app: ManagedApp, reload: () => void) {
+  const title = t("apps.changeOrigin") + " · " + app.displayName;
+  const origin = el("input", { cls: "prood-input", type: "url", required: true, placeholder: "https://example.com" });
+  const notice = el("div", { attrs: { role: "alert" } });
+  const submit = el("button", { cls: "prood-btn-primary", type: "submit", text: t("apps.updateLinks") });
+  const cancel = el("button", { cls: "prood-btn-secondary", text: t("action.cancel") });
+  const form = el("form", {}, el("h2", { cls: "prood-view-subtitle", text: title }),
+    el("p", { text: t("apps.originHelp") }), el("code", { text: app.origin }),
+    el("label", {}, t("apps.newOrigin"), origin), notice,
+    el("div", { cls: "prood-business-actions" }, cancel, submit));
+  const dialog = el("dialog", { cls: "prood-app-editor", attrs: { "aria-label": title } }, form);
+  cancel.addEventListener("click", () => dialog.close());
+  dialog.addEventListener("close", () => dialog.remove());
+  dialog.addEventListener("cancel", event => { if (form.inert) event.preventDefault(); });
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (form.inert || submit.disabled) return;
+    const next = parseBusinessAppOrigin(origin.value.trim());
+    if (!next || next === app.origin) {
+      notice.textContent = t("apps.invalidOrigin");
+      return;
+    }
+    form.inert = true;
+    const result = await changeBusinessAppOrigin(workspaceId, app, next);
+    form.inert = false;
+    if (result.ok) {
+      dialog.close();
+      reload();
+      return;
+    }
+    submit.disabled = result.status !== 400;
+    notice.textContent = t(result.status === 409 ? "apps.conflict" : result.status === 400 ? "apps.originError" : "apps.saveError");
+  });
+  root.append(dialog);
+  dialog.showModal();
+}
 
 export function openAppEditor(root: HTMLElement, workspaceId: WorkspaceId, userId: UserId | undefined,
   { t }: I18nInstance, projects: readonly ProjectDto[], reload: () => void, app?: ManagedApp) {

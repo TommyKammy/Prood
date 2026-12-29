@@ -1,5 +1,5 @@
 import type { ProjectDto } from "@prood/contracts";
-import { openAppEditor } from "./business-app-editor.js";
+import { openAppEditor, openOriginEditor } from "./business-app-editor.js";
 import type { UserId, WorkspaceId } from "@prood/domain";
 import { changeBusinessAppStatus, listBusinessApps, type ManagedApp } from "../admin-api.js";
 import { el } from "../dom.js";
@@ -60,7 +60,8 @@ export function renderBusinessApps(workspaceId: WorkspaceId, userId: UserId | un
     const toggle = button(t(active ? "apps.stop" : "apps.resume"), () =>
       ask(toggle, t(active ? "apps.stopHelp" : "apps.resumeHelp"), t("apps.confirm"), () =>
         void load({ app, status: active ? "suspended" : "active" })));
-    actions.append(button(t("apps.edit"), () => edit(app)), toggle);
+    actions.append(button(t("apps.edit"), () => edit(app)),
+      button(t("apps.changeOrigin"), () => openOriginEditor(root, workspaceId, i18n, app, () => void load())), toggle);
     if (!active) {
       const remove = button(t("apps.remove"), () =>
         ask(remove, t("apps.removeHelp"), t("apps.removeConfirm"), () => void load({ app, status: "deleted" })));

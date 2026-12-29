@@ -16,7 +16,7 @@ export interface BusinessApp {
 
 const fields = new Set(["displayName", "origin", "ownerId", "projectIds", "operations"]);
 
-function parseOrigin(value: unknown): string | null {
+export function parseBusinessAppOrigin(value: unknown): string | null {
   if (typeof value !== "string" || !/^https:\/\/[^/?#@\\\s]+\/?$/i.test(value)) return null;
   try {
     return new URL(value).origin;
@@ -53,7 +53,7 @@ export function parseBusinessAppRegistration(input: unknown):
     || Object.keys(input).some(key => !fields.has(key))) return null;
   const { displayName, origin, ownerId, projectIds = [], operations = [] } =
     Object.fromEntries(Object.entries(input)) as Record<string, unknown>;
-  const normalized = parseOrigin(origin);
+  const normalized = parseBusinessAppOrigin(origin);
   if (!normalized || typeof displayName !== "string" || !displayName.trim()
     || typeof ownerId !== "string" || !isValidEntityId("usr", ownerId)
     || !Array.isArray(projectIds) || !projectIds.every(isProject)

@@ -121,6 +121,10 @@ export const updateBusinessAppGrants = (workspaceId: WorkspaceId, app: ManagedAp
 export const listBusinessApps = (workspaceId: WorkspaceId) =>
   request<{ apps: ManagedApp[] }>(`${wsPath(workspaceId)}/business-apps`);
 
+export const changeBusinessAppOrigin = (workspaceId: WorkspaceId, app: ManagedApp, origin: string) =>
+  request<unknown>(`${wsPath(workspaceId)}/business-apps/${encodeURIComponent(app.id)}`, "PATCH",
+    { origin, expectedVersion: app.version });
+
 export const changeBusinessAppStatus = (workspaceId: WorkspaceId, app: ManagedApp, status: ManagedApp["status"]) =>
   request<unknown>(`${wsPath(workspaceId)}/business-apps/${encodeURIComponent(app.id)}`, "PATCH", {
     expectedVersion: app.version, status,

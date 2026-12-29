@@ -334,6 +334,7 @@ export function registerWorkRoutes(
     // A task detail response can contain the requesting assignee’s personal priority.
     c.header("Cache-Control", "private, no-store");
     const result = await workUseCases!.getTask(actorResult.actor, taskRef, {
+      includeSourceLinks: true,
       includeMemberships: true,
       includePersonalPriority: true,
       includeWorkLogs: c.req.query("workLogs") === "true",

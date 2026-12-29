@@ -873,6 +873,11 @@ export interface TaskWorkEntry {
     after: { date:string; hours:number } | null }[];
 }
 
+export interface TaskDetailResponse extends TaskResponse {
+  /** Authorized detail only. Exclude from shared task snapshots and search projections. */
+  sourceLinks?: (import("@prood/domain").TaskSource & { appName: string })[];
+}
+
 export interface TaskResponse {
   /** Actor-only preference. Never included in shared task snapshots or events. */
   personalPriority?: import("./collaboration.js").PersonalTaskPriority | null;

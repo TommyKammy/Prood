@@ -51,7 +51,7 @@ import {
   DEFAULT_LOCALE,
   DEFAULT_WORKSPACE_TIMEZONE,
   extractEmailDomain,
-  parseBusinessAppRegistration,
+  parseBusinessAppOrigin, parseBusinessAppRegistration,
   isValidEntityId,
   isValidIanaTimezone,
   isValidProjectRole,
@@ -609,7 +609,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         const blocked = await checkAuditBackpressure<{ apps: BusinessAppRecord[] }>("business_app.manage");
         if (blocked) return blocked;
       }
-      return trackedUow.run(async repos => {
+      return runWorkTx<{ apps: BusinessAppRecord[]; clientSecret?: string }>(trackedUow, async repos => {
         const workspace = command.kind !== "list" && repos.workspaces.findByIdForUpdate
           ? await repos.workspaces.findByIdForUpdate(workspaceId)
           : await repos.workspaces.findById(workspaceId);
@@ -623,6 +623,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           return ok({ apps: await repos.businessApps.list(workspaceId, undefined, since) });
         }
         const invalid = () => fail(400, "VALIDATION_ERROR", "error.validation");
+        let previousOrigin: string | undefined;
         let record: BusinessAppRecord;
         if (command.kind === "rotate") {
           if (actor.actorType !== "user" || !isValidEntityId("app", command.id) ||
@@ -636,17 +637,23 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           if (!candidate) return invalid();
           record = { ...candidate, workspaceId, id: deps.idGenerator.next("app"), status: "active", version: 1 };
         } else {
-          const { expectedVersion, status, projectIds, operations } = command.input;
+          const { expectedVersion, status, projectIds, operations, origin } = command.input;
           if (typeof expectedVersion !== "number" || !Number.isSafeInteger(expectedVersion) || expectedVersion < 1
-            || Object.keys(command.input).some(k => !["expectedVersion", "status", "projectIds", "operations"].includes(k))
-            || (status === undefined && projectIds === undefined && operations === undefined)
+            || Object.keys(command.input).some(k => !["expectedVersion", "status", "projectIds", "operations", "origin"].includes(k))
+            || (origin !== undefined && Object.keys(command.input).length !== 2)
+            || (origin === undefined && status === undefined && projectIds === undefined && operations === undefined)
             || (status !== undefined && status !== "active" && status !== "suspended" && status !== "deleted")
             || (status !== undefined && (projectIds !== undefined || operations !== undefined))) return invalid();
           if (!isValidEntityId("app", command.id)) return fail(404, "NOT_FOUND", "error.notFound");
           const [current] = await repos.businessApps.list(workspaceId, command.id);
           if (!current) return fail(404, "NOT_FOUND", "error.notFound");
           if (current.version !== expectedVersion) return fail(409, "VERSION_CONFLICT", "error.versionConflict");
-          if (status !== undefined) {
+          if (origin !== undefined) {
+            const normalized = parseBusinessAppOrigin(origin);
+            if (!normalized || normalized === current.origin) return invalid();
+            previousOrigin = current.origin;
+            record = { ...current, origin: normalized, version: expectedVersion + 1 };
+          } else if (status !== undefined) {
             record = { ...current, status, version: expectedVersion + 1 };
           } else {
             const candidate = parseBusinessAppRegistration({
@@ -669,6 +676,9 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         }
         if (!await repos.businessApps.save(record)) return fail(409, "VERSION_CONFLICT", "error.versionConflict");
         let clientSecret: string | undefined;
+        if (previousOrigin && !await repos.businessApps.migrateSourceOrigin(record.id, previousOrigin, record.origin)) {
+          throw new RollbackWorkResultError(fail(400, "VALIDATION_ERROR", "error.validation"));
+        }
         if (command.kind === "rotate") {
           const issued = await newBusinessAppSecret(deps.clock.now());
           await repos.businessApps.rotate(record.id, issued.hash, issued.previousUntil);
@@ -677,7 +687,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         await appendOutbox(repos, {
           workspaceId, projectId: null, actor, targetType: "business_app", reasonCode: null, targetId: record.id,
           eventType: "business_app.changed", action: "business_app.manage", outcome: "succeeded",
-          payload: { version: record.version, status: record.status, change: command.kind },
+          payload: { version: record.version, status: record.status, change: previousOrigin ? "origin" : command.kind },
         });
         return ok({ apps: [record], ...(clientSecret ? { clientSecret } : {}) });
       });

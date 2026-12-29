@@ -1,3 +1,4 @@
+import { normalizeTaskSourceUrl } from "@prood/domain";
 import { sql } from "kysely";
 import type { BusinessAppRecord, TransactionRepositories } from "@prood/application";
 import type { ProodDatabase } from "./schema.js";
@@ -160,6 +161,43 @@ export function businessApps(ctx: KyselyRepoContext): TransactionRepositories["b
         }))).returning("attempts").executeTakeFirstOrThrow();
       return { appId: app ? appId : null,
         workspaceId: (app?.workspace_id ?? null) as BusinessAppRecord["workspaceId"] | null, attempts: row.attempts };
+    },
+    async listTaskSources(workspaceId, taskId) {
+      ctx.assertActive?.();
+      const rows = await db.selectFrom("task_source_links as s")
+        .innerJoin("business_apps as a", "a.id", "s.app_id")
+        .innerJoin("tasks as t", "t.id", "s.task_id")
+        .where("t.workspace_id", "=", workspaceId).where("t.deleted_at", "is", null)
+        .where("a.workspace_id", "=", workspaceId).where("s.task_id", "=", taskId)
+        .selectAll("s").select(["a.display_name", "a.origin"])
+        .orderBy("s.app_id").orderBy("s.record_type").orderBy("s.record_id").orderBy("s.purpose").execute();
+      return rows.flatMap(row => {
+        const url = normalizeTaskSourceUrl(row.url, row.origin);
+        return url ? [{
+          appId: row.app_id as BusinessAppRecord["id"], appName: row.display_name, url,
+          recordType: row.record_type, recordId: row.record_id, recordLabel: row.record_label,
+          purpose: row.purpose, sourceState: row.source_state,
+        }] : [];
+      });
+    },
+    async migrateSourceOrigin(appId, previous, next) {
+      ctx.assertActive?.();
+      // The versioned registration update holds the app lock until commit.
+      const urls = await db.selectFrom("task_source_links").where("app_id", "=", appId)
+        .select("url").distinct().execute();
+      for (const { url } of urls) {
+        const original = normalizeTaskSourceUrl(url, previous);
+        if (!original) return false;
+        // Keep the suffix literal, including double slashes, query and fragment.
+        const replacement = normalizeTaskSourceUrl(next + original.slice(previous.length), next);
+        if (!replacement) return false;
+        if (original !== url || replacement !== next + url.slice(previous.length)) return false;
+      }
+      // Origins are canonical ASCII. Both engines use one-based substr offsets.
+      await db.updateTable("task_source_links")
+        .set({ url: sql<string>`${next} || substr(url, ${previous.length + 1})` })
+        .where("app_id", "=", appId).execute();
+      return true;
     },
     async findOpenSource(key) {
       ctx.assertActive?.();
