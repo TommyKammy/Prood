@@ -1,3 +1,4 @@
+import { createKnowledgeUseCases } from "@prood/feature-knowledge/server";
 import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
@@ -808,6 +809,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
 
     await grantTestClient(h.db.uow, "mcp-test-client");
     const mcp = createProodMcpServer({
+      knowledgeUseCases: createKnowledgeUseCases({ uow: h.db.uow, clock: h.clock, idGenerator: createSystemIdGenerator() }),
       resource: "http://prood.test/mcp",
       trustedOrigins: ["http://prood.test"],
       uow: h.db.uow,
@@ -899,7 +901,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
       };
     };
 
-    return { h, admin, projId, callTool };
+    return { h, admin, projId, wsId, callTool };
   }
 
   it("deduplicates task and comment creation across HTTP and MCP without merging distinct keys", async () => {
@@ -956,6 +958,56 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
       "title", "task", "task.created");
     await race(`tasks/${taskRef}/comments`, "create_task_comment", { taskRef },
       "body", "comment", "task.comment.created");
+  });
+
+
+  async function appendFixture() {
+    const { h, admin, projId, wsId, callTool } = await setupMcpProject();
+    let sequence = 100;
+    const post = async (path: string, body: object, key?: string) => {
+      const res = await h.app.request("http://prood.test/api/v1/" + path, {
+        method: "POST",
+        headers: { origin: "http://prood.test", cookie: admin.jar.toHeader(),
+          "content-type": "application/json", ...(key ? { "Idempotency-Key": key } : {}) },
+        body: JSON.stringify(body),
+      });
+      return { status: res.status, data: await res.json() as Record<string, unknown> };
+    };
+    const invoke = (name: string, args: object) => callTool(sequence++, name, { ...args });
+    return { h, admin, projId, wsId, post, invoke };
+  }
+
+  it("shares creation keys across HTTP and MCP for sections, views, notes and approvals", async () => {
+    const { h, admin, projId, wsId, post, invoke } = await appendFixture();
+    const project = { projectId: projId };
+    const task = await post(`projects/${projId}/tasks`, { title: "Review" });
+    const taskRef = (task.data.task as { id: string }).id;
+    async function check(path: string, tool: string, ref: object, input: object,
+      field: string, event: string, change: object) {
+      const idempotencyKey = "shared-" + tool;
+      const [web, mcp] = await Promise.all([
+        post(path, input, idempotencyKey), invoke(tool, { ...ref, ...input, idempotencyKey }),
+      ]);
+      expect(mcp.isError, tool + JSON.stringify(mcp.payload.error ?? mcp.payload.message)).toBe(false);
+      expect([web.data.idempotentReplay, mcp.payload.idempotentReplay].sort(), tool).toEqual([false, true]);
+      expect(web.status).toBe(web.data.idempotentReplay ? 200 : 201);
+      const id = (web.data[field] as { id: string }).id;
+      expect(mcp.payload[field]).toMatchObject({ id });
+      expect((await post(path, { ...input, ...change }, idempotencyKey)).status).toBe(409);
+      const conflict = await invoke(tool, { ...ref, ...input, ...change, idempotencyKey });
+      expect(conflict.payload.error).toMatchObject({ status: 409 });
+      const events = await h.db.kysely.selectFrom("outbox_events").select("target_id")
+        .where("event_type", "=", event).where("outcome", "=", "succeeded").execute();
+      expect(events.map(row => row.target_id), tool).toEqual([id]);
+    }
+    await check(`projects/${projId}/sections`, "create_project_section", project, { name: "Inbox" },
+      "section", "project.section.created", { name: "Other" });
+    await check(`projects/${projId}/views`, "create_project_view", project, { name: "Triage", viewKind: "board", isDefault: true },
+      "tab", "project.view_tab.created", { name: "Other" });
+    await check(`workspaces/${wsId}/notes`, "create_note", { workspaceId: wsId }, { title: "Plan", ...project },
+      "note", "note.created", { title: "Other" });
+    await check(`tasks/${taskRef}/approvals`, "request_task_approval", { taskRef },
+      { approverUserId: admin.userId, note: "Review" }, "approval", "task.approval.requested", { note: "Other" });
   });
 
   it("exposes symmetric MCP tools for startOn and task dependencies", async () => {
