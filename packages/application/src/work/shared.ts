@@ -1,3 +1,4 @@
+import { TaskSourceConflict } from "@prood/domain";
 import {
   routeTaskEvent,
   type AutomationHttpExecutorPort,
@@ -294,6 +295,9 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
           return out;
         } catch (error) {
           pendingRealtimeWorkspaces.delete(repos);
+          if (error instanceof TaskSourceConflict) {
+            throw new RollbackWorkResultError(fail(409, "CONFLICT", "error.conflict"));
+          }
           throw error;
         }
       });

@@ -2,6 +2,7 @@ import { prepareContentPurge } from "./purge-content.js";
 import { migrateStatusFilters } from "../status-fields.js";
 import { statusExpression, statusFieldsEnabled, setStatusValues } from "./status-values.js";
 import { type KyselyRepoContext, IN_CLAUSE_BATCH_SIZE, buildSqliteFtsMatch, computeTextMatchRank, escapeSqlLikePattern, escapeSqlPrefixPattern, hasProjectLifecycleColumns, runQuery } from "./shared.js";
+import { syncTaskSources } from "../task-source-lifecycle.js";
 import { sql } from "kysely";
 import type {
   CreateIssueKeyNamespaceInput,
@@ -1044,6 +1045,9 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
         mapError,
         assertActive,
       );
+      if (row && (input.completedAt === null || input.triageState !== undefined)) {
+        await syncTaskSources(ctx, row, input.triageMergedIntoTaskId);
+      }
       // Moving the primary task must never re-publish a placement if it moves back.
       if (row && input.projectId !== undefined) {
         let remove = executor.deleteFrom("task_project_placements").where("task_id", "=", id);

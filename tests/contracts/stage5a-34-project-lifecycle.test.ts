@@ -460,6 +460,110 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
   const source = { recordType: "course", recordId: "C-012", purpose: "review",
     recordLabel: "講座 C-012", url: "https://crm.example/course/C-012" };
 
+  async function sourceLifecycleFixture() {
+    const fixture = await businessAppFixture();
+    const { h, workspaceId, projectId, register, work, handler } = fixture;
+    const app = await register("CRM");
+    const submit = (key: string, purpose = source.purpose) => work.executeBusinessAppWrite(app.token, {
+      workspaceId, projectId, operation: "task.create", idempotencyKey: key, input: { source: { ...source, purpose } },
+    }, handler);
+    const create = async (key: string, purpose = source.purpose) => {
+      const result = await submit(key, purpose);
+      if (result.status !== 200 || result.data.result !== "created") throw new Error("Expected a new linked task");
+      return result.data;
+    };
+    const links = () => h.db.kysely.selectFrom("task_source_links").select(["task_id", "purpose"])
+      .where("app_id", "=", app.id).orderBy("purpose").orderBy("task_id").execute();
+    return { ...fixture, submit, create, links, now: h.clock.now().toISOString() };
+  }
+
+  it("transfers business app sources through merges and rolls back conflicting reopens", async () => {
+    const { h, admin, projectId, create, submit, links, now } = await sourceLifecycleFixture();
+    const old = await create("old");
+    const completed = await h.db.uow.run(r => r.tasks.update(old.id, { completedAt: now, updatedAt: now }));
+    const first = await create("first");
+    const reopened = await api<ApiErrorResponse>(h, admin.jar, "PATCH", "/api/v1/tasks/" + old.id,
+      { completedAt: null, expectedVersion: completed!.version });
+    expect(reopened.status).toBe(409);
+    expect(reopened.data.error.code).toBe("CONFLICT");
+    expect(await h.db.uow.run(r => r.tasks.findById(old.id))).toMatchObject({
+      version: completed!.version, completedAt: now,
+    });
+    const second = await create("second", "update");
+    // A closed source cannot be transferred to another open task while its successor owns the key.
+    const before = await links();
+    const rejected = await api<ApiErrorResponse>(h, admin.jar, "POST",
+      `/api/v1/projects/${projectId}/triage/${old.id}/decide`, {
+        decision: "merge", duplicateOfTaskId: second.id, markCompleted: true, expectedVersion: completed!.version,
+      });
+    expect(rejected.status).toBe(409);
+    expect(rejected.data.error.code).toBe("CONFLICT");
+    expect(await links()).toEqual(before);
+    const merge = async (from: typeof first, into: typeof first, version: number) => {
+      const merged = await api<TaskResponse>(h, admin.jar, "POST",
+        `/api/v1/projects/${projectId}/triage/${from.id}/decide`, {
+          decision: "merge", duplicateOfTaskId: into.id, markCompleted: true, expectedVersion: version,
+        });
+      expect(merged.status).toBe(200);
+      expect(merged.data.task.triageMergedIntoTaskId).toBe(into.id);
+    };
+    await merge(old, first, completed!.version);
+    await merge(first, second, first.version);
+    expect(await links()).toEqual([{ task_id: second.id, purpose: "review" }, { task_id: second.id, purpose: "update" }]);
+    expect(await submit("again")).toMatchObject({ status: 200, data: { result: "existing", id: second.id } });
+  });
+
+  it("preserves business app links across trash and moves, hides inaccessible targets and cascades purge", async () => {
+    const { h, admin, workspaceId, projectId, create, submit, links, now } = await sourceLifecycleFixture();
+    const task = await create("original");
+    const saved = [{ task_id: task.id, purpose: "review" }];
+    const trash = () => h.db.uow.run(r => r.tasks.softDeleteSubtree([task.id], now, "batch"));
+    await trash();
+    expect(await links()).toEqual(saved);
+    expect(await submit("trashed")).toEqual({ status: 404 });
+    await h.db.uow.run(r => r.tasks.restoreByIds([task.id], now));
+    expect(await submit("restored")).toMatchObject({ data: { result: "existing", id: task.id } });
+    const other = await api<ProjectResponse>(h, admin.jar, "POST", "/api/v1/workspaces/" + workspaceId + "/projects",
+      { name: "Other", color: "blue", icon: "rocket" });
+    const move = async (to: typeof projectId) => {
+      const current = await h.db.uow.run(r => r.tasks.findById(task.id));
+      const moved = await api<TaskResponse>(h, admin.jar, "PATCH", "/api/v1/tasks/" + task.id,
+        { projectId: to, expectedVersion: current!.version });
+      expect(moved.status).toBe(200);
+      expect(moved.data.task.projectId).toBe(to);
+    };
+    await move(other.data.project.id);
+    expect(await links()).toEqual(saved);
+    expect(await submit("moved")).toEqual({ status: 404 });
+    expect(await submit("original")).toEqual({ status: 404 });
+    await move(projectId);
+    await trash();
+    await h.db.uow.run(r => r.tasks.purgeByIds([task.id], [task.id], projectId));
+    expect(await links()).toEqual([]);
+    expect((await create("after-purge")).id).not.toBe(task.id);
+  });
+
+  it("does not copy business app links into cloned projects or recurring tasks", async () => {
+    const { h, admin, projectId, create, links, now } = await sourceLifecycleFixture();
+    const task = await create("original");
+    const clone = await api<ProjectResponse>(h, admin.jar, "POST", "/api/v1/projects/" + projectId + "/clone",
+      { includeSections: true, includeTasks: true, includeViewTabs: true });
+    expect(clone.status).toBe(201);
+    expect(await h.db.kysely.selectFrom("tasks").select("id")
+      .where("project_id", "=", clone.data.project.id).execute()).toHaveLength(1);
+    const path = "/api/v1/tasks/" + task.id;
+    const dated = await api<TaskResponse>(h, admin.jar, "PATCH", path, { expectedVersion: task.version, dueOn: "2026-12-03" });
+    expect(dated.status).toBe(200);
+    expect((await api(h, admin.jar, "PUT", path + "/recurrence", {
+      frequency: "daily", interval: 2, endMode: "max_occurrences", maxOccurrences: 2, enabled: true,
+    })).status).toBe(200);
+    const done = await api<TaskResponse>(h, admin.jar, "PATCH", path,
+      { completedAt: now, expectedVersion: dated.data.task.version });
+    expect(done.status).toBe(200);
+    expect(done.data.nextRecurringTask?.id).toBeTruthy();
+    expect(await links()).toEqual([{ task_id: task.id, purpose: "review" }]);
+  });
+
   it("rolls back a business app task and source together if recording the receipt fails", async () => {
     const { h, workspaceId, projectId, register, handler, ids } = await businessAppFixture();
     const app = await register("CRM");

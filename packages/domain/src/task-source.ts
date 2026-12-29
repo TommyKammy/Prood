@@ -2,6 +2,12 @@ import type { BusinessApp } from "./business-app.js";
 import type { TaskTriageState } from "./dev-flow.js";
 import { isTaskCompleted } from "./task-filter.js";
 
+export class TaskSourceConflict extends Error {
+  constructor() {
+    super("Task source ownership conflict");
+  }
+}
+
 export interface TaskSourceKey {
   readonly appId: BusinessApp["id"];
   readonly recordType: string;
