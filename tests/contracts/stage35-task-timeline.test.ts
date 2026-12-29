@@ -316,6 +316,35 @@ async function setupTimeline() {
 }
 
 describe(`Stage 3.5 — Task Timeline v23 contracts (${targetDriver()})`, () => {
+  it("commits one timeline comment per submission ID under simultaneous delivery", async () => {
+    const { harness, member, workspaceId, taskId } = await setupTimeline();
+    const submit = (submissionId: string, text = "Same content") => reqJson<TaskTimelineSubmissionResponse>(
+      harness.app, `/api/v1/tasks/${taskId}/timeline/comments?workspaceId=${workspaceId}`,
+      { method: "POST", jar: member.jar, body: {
+        submissionId, audience: "participants", body: { format: "plain", text },
+      } },
+    );
+    const pair = await Promise.all([submit("timeline_same"), submit("timeline_same")]);
+    expect(pair.map(r => r.status).sort()).toEqual([200, 201]);
+    expect(pair[0].data.submission).toEqual(pair[1].data.submission);
+    expect((await submit("timeline_same", "Changed")).status).toBe(409);
+    const other = await submit("timeline_other");
+    expect(other.status).toBe(201);
+    const ids = [pair[0], other].map(({ data: { submission } }) => {
+      if (submission.status !== "committed") throw Error("Missing receipt");
+      return submission.receipt.entryId;
+    }).sort();
+    expect(new Set(ids).size).toBe(2);
+    const db = harness.db.kysely;
+    const rows = await db.selectFrom("task_comments").select(["id", "body", "version"])
+      .where("task_id", "=", taskId).execute();
+    for (const row of rows) expect(row).toMatchObject({ body: "Same content", version: 1 });
+    expect(rows.map(row => row.id).sort()).toEqual(ids);
+    const events = await db.selectFrom("outbox_events").select("target_id")
+      .where("event_type", "=", "task.comment.created").where("outcome", "=", "succeeded").execute();
+    expect(events.map(row => row.target_id).sort()).toEqual(ids);
+  });
+
   it("isolates bookmarks, serializes competing writes and rechecks the original on read", async () => {
     const { harness, admin, member, viewer, workspaceId, taskId, projectId } = await setupTimeline();
     const other = (await reqJson<TaskResponse>(harness.app, `/api/v1/projects/${projectId}/tasks`,

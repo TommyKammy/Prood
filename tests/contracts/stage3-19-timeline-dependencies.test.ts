@@ -769,7 +769,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     }
   });
 
-  it("exposes symmetric MCP tools for startOn and task dependencies", async () => {
+  async function setupMcpProject() {
     const h = await createHarness();
     const admin = await signUpUser(h.app, "mcp19@example.com", "MCP 19");
     await h.db.uow.run(async (repos) => {
@@ -899,6 +899,67 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
       };
     };
 
+    return { h, admin, projId, callTool };
+  }
+
+  it("deduplicates task and comment creation across HTTP and MCP without merging distinct keys", async () => {
+    const { h, admin, projId, callTool } = await setupMcpProject();
+    let requestId = 20;
+    async function race(
+      path: string, tool: string, ref: Record<string, string>, field: "title" | "body",
+      entity: "task" | "comment", event: string,
+    ) {
+      const content = { [field]: "Same content" };
+      const web = (key: string, input = content) => h.app.request("http://prood.test/api/v1/" + path, {
+        method: "POST",
+        headers: {
+          origin: "http://prood.test", cookie: admin.jar.toHeader(),
+          "content-type": "application/json", "Idempotency-Key": key,
+        },
+        body: JSON.stringify(input),
+      });
+      const mcp = (key: string, input = content) =>
+        callTool(requestId++, tool, { ...ref, ...input, idempotencyKey: key });
+      const key = entity + "-shared";
+      const [res, result] = await Promise.all([web(key), mcp(key)]);
+      expect(result.isError).toBe(false);
+      const data = await res.json() as Record<string, unknown>;
+      expect([data.idempotentReplay, result.payload.idempotentReplay].sort()).toEqual([false, true]);
+      expect(res.status).toBe(data.idempotentReplay ? 200 : 201);
+      const id = (data[entity] as { id: string }).id;
+      expect(result.payload[entity]).toMatchObject({ id });
+
+      const changed = { [field]: "Different content" };
+      expect((await web(key, changed)).status).toBe(409);
+      const conflict = await mcp(key, changed);
+      expect(conflict.isError).toBe(true);
+      expect(conflict.payload.error).toMatchObject({ status: 409 });
+
+      const [otherWeb, otherTool] = await Promise.all([web(entity + "-web"), mcp(entity + "-tool")]);
+      expect(otherWeb.status).toBe(201);
+      expect(otherTool.isError).toBe(false);
+      const ids = [id, ((await otherWeb.json()) as Record<string, { id: string }>)[entity]!.id,
+        (otherTool.payload[entity] as { id: string }).id].sort();
+      expect(new Set(ids).size).toBe(3);
+      const db = h.db.kysely;
+      const saved = entity === "task"
+        ? await db.selectFrom("tasks").select(["id", "title as content", "version"]).where("project_id", "=", projId).execute()
+        : await db.selectFrom("task_comments").select(["id", "body as content", "version"]).where("task_id", "=", ref.taskRef!).execute();
+      expect(saved.map(row => row.id).sort()).toEqual(ids);
+      for (const row of saved) expect(row).toMatchObject({ content: "Same content", version: 1 });
+      const events = await db.selectFrom("outbox_events").select("target_id")
+        .where("event_type", "=", event).where("outcome", "=", "succeeded").execute();
+      expect(events.map(row => row.target_id).sort()).toEqual(ids);
+      return id;
+    }
+    const taskRef = await race(`projects/${projId}/tasks`, "create_task", { projectRef: projId },
+      "title", "task", "task.created");
+    await race(`tasks/${taskRef}/comments`, "create_task_comment", { taskRef },
+      "body", "comment", "task.comment.created");
+  });
+
+  it("exposes symmetric MCP tools for startOn and task dependencies", async () => {
+    const { h, projId, callTool, admin } = await setupMcpProject();
     const t1 = await callTool(2, "create_task", {
       projectRef: projId,
       title: "MCP Task 1",

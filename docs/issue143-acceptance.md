@@ -408,6 +408,18 @@ HTTP 8入口を追加し、照合・条件付のHTTP 93入口とMCP 26入口、�
 
 第6-6段階の実行では両DBで119入口の判定が一致した。自動送信110入口の内訳は409が79件、404が24件、再送4件、変更有無の確認3件。ほか9入口は個別試験で確認した。PostgreSQL 18の一時DBではロック用共有メモリ不足が発生したため、再実行時は max_locks_per_transaction を256に設定し、同時実行ファイル数を2に抑えた。
 
+## 第6-7-1段階 タスク作成・コメント投稿の再送と独立操作
+
+追記52入口のうち以下の5入口を検証する。同じ利用者が同じ内容を再送した場合と、新しいキーで同じ内容を登録した場合を区別する。
+
+| 入口 | 同時送信の判定 |
+| --- | --- |
+| [POST /api/v1/projects/:projectId/tasks と MCP create_task](../tests/contracts/stage3-19-timeline-dependencies.test.ts) | HTTPとMCPでキーを共有すると、同じタスクIDが返り、初回と再送が各1件になる。 |
+| [POST /api/v1/tasks/:taskRef/comments と MCP create_task_comment](../tests/contracts/stage3-19-timeline-dependencies.test.ts) | 同じキーの投稿は同じコメントIDを返し、初回と再送が各1件になる。 |
+| [POST /api/v1/tasks/:taskRef/timeline/comments](../tests/contracts/stage35-task-timeline.test.ts) | 同じ submissionId の投稿は201と200になり、同じ受付結果を返す。 |
+
+同じキーで内容を変えると409となり、元の内容と版を維持する。新しいキーなら同じ内容でも別IDで保存される。HTTPとMCPでは共有キー1件と別キー2件、タイムラインでは異なる submissionId 2件について、応答ID、保存行ID、成功イベントの対象IDが重複なく一致することを検査する。通常のコメント投稿とタイムライン投稿の間でキーを共有することは前提としない。
+
 ## 完全受入までに残る確認
 
-追記52入口について同一キーの再送と独立した操作を区別し、既存試験と照合する。210入口の外にあるワーカー・保守コマンドの扱いも別途確認する。[更新・承認の呼出契約](mutation-contracts.md)と[H4](phase33-h4-acceptance.md)を参照。
+追記52入口のうち上記以外の47入口について同一キーの再送と独立した操作を区別し、既存試験と照合する。210入口の外にあるワーカー・保守コマンドの扱いも別途確認する。[更新・承認の呼出契約](mutation-contracts.md)と[H4](phase33-h4-acceptance.md)を参照。
