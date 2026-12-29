@@ -1010,6 +1010,77 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
       { approverUserId: admin.userId, note: "Review" }, "approval", "task.approval.requested", { note: "Other" });
   });
 
+
+  it("keeps unkeyed creates, copies and project template applications independent", async () => {
+    const { projId, wsId, post, invoke } = await appendFixture();
+    const ws = `workspaces/${wsId}`;
+    const project = `projects/${projId}`;
+    const create = async (path: string, body: object, field: string) => {
+      const result = await post(path, body);
+      expect(result.status, path + JSON.stringify(result.data.error)).toBe(201);
+      const id = (result.data[field] as { id: string }).id;
+      expect(id).toBeTruthy();
+      return id;
+    };
+    const independent = async (path: string, body: object, field: string) => {
+      const ids = await Promise.all([create(path, body, field), create(path, body, field)]);
+      expect(ids[0], path).not.toBe(ids[1]);
+      return ids[0];
+    };
+    const workspace = { name: "Separate" };
+    await create("workspaces", workspace, "workspace");
+    expect(await post("workspaces", workspace)).toMatchObject({ status: 409, data: { error: { messageKey: "error.workspaceSlugTaken" } } });
+    await independent(ws + "/projects", { name: "Separate" }, "project");
+    const source = await create(project + "/tasks", { title: "Source" }, "task");
+    await independent(`tasks/${source}/copy`, { title: "Another" }, "task");
+    await independent(project + "/clone", { includeTasks: true }, "project");
+    await independent(ws + "/task-templates", { name: "Reusable", payload: { title: "Child" } }, "template");
+    const templateId = await independent(ws + "/project-templates",
+      { name: "Reusable", sourceProjectId: projId, includeTasks: false }, "template");
+    const name = "From template";
+    const first = await create(ws + "/project-templates/" + templateId + "/apply", { name }, "project");
+    const second = await invoke("apply_project_template", { workspaceId: wsId, templateId, name });
+    expect(second.isError).toBe(false);
+    const applied = (second.payload.project as { id: string }).id;
+    expect(applied).toBeTruthy();
+    expect(applied).not.toBe(first);
+  });
+
+  it("distinguishes duplicate names from separate portfolio, field, status and cycle operations", async () => {
+    const { projId, wsId, post, invoke } = await appendFixture();
+    const project = `projects/${projId}`;
+    const ws = `workspaces/${wsId}`;
+    const field = { name: "Cost", fieldType: "number" };
+    const status = { name: "QA", category: "in_progress" };
+    for (const [path, input] of [[project + "/statuses", status], [ws + "/custom-fields", field]] as const) {
+      const results = await Promise.all([post(path, input), post(path, input)]);
+      expect(results.map(r => r.status).sort(), path).toEqual([201, 409]);
+    }
+    const fields = project + "/custom-fields";
+    const input = { ...field, name: "Local" };
+    expect((await post(fields, input)).status).toBe(201);
+    const duplicate = await invoke("create_custom_field", { ...input, projectId: projId });
+    expect(duplicate.payload.error).toMatchObject({ status: 409 });
+    const other = await invoke("create_custom_field", { ...input, name: "Other", projectId: projId });
+    expect(other.isError).toBe(false);
+    const cycle = { name: "Sprint", startsOn: "2026-12-01", endsOn: "2026-12-14", status: "active" };
+    expect((await post(project + "/cycles", cycle)).status).toBe(201);
+    const second = await invoke("create_project_cycle", { projectId: projId, ...cycle });
+    expect(second.payload.error).toMatchObject({ status: 409 });
+    const upcoming = await invoke("create_project_cycle", { projectId: projId, ...cycle, status: "upcoming" });
+    expect(upcoming.isError).toBe(false);
+    const portfolio = { name: "Annual", color: "green", projectIds: [projId] };
+    const a = await post(ws + "/portfolios", portfolio);
+    expect(a.status).toBe(201);
+    const b = await invoke("create_portfolio", { workspaceId: wsId, ...portfolio });
+    expect(b.payload.error).toMatchObject({ status: 409 });
+    const next = await invoke("create_portfolio", { workspaceId: wsId, ...portfolio, name: "Next" });
+    expect(next.isError).toBe(false);
+    const nextId = (next.payload.portfolio as { id: string }).id;
+    expect(nextId).toBeTruthy();
+    expect(nextId).not.toBe((a.data.portfolio as { id: string }).id);
+  });
+
   it("exposes symmetric MCP tools for startOn and task dependencies", async () => {
     const { h, projId, callTool, admin } = await setupMcpProject();
     const t1 = await callTool(2, "create_task", {
