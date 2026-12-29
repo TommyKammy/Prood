@@ -414,6 +414,20 @@ PUT /api/v1/tasks/:taskId/recurrence requireSessionWithCore
 PUT /api/v1/workspaces/:workspaceId/me/favorites requireSessionWithCore
 ```
 
+## routes/workers.ts
+
+```text
+GET /api/v1/workspaces/:workspaceId/workers session
+GET /api/worker/v1/projects/:projectId/access
+POST /api/v1/workspaces/:workspaceId/workers/extend session
+POST /api/v1/workspaces/:workspaceId/workers/grant session
+POST /api/v1/workspaces/:workspaceId/workers/register session
+POST /api/v1/workspaces/:workspaceId/workers/restart session
+POST /api/v1/workspaces/:workspaceId/workers/stop session
+POST /api/worker/oauth/token
+USE *
+```
+
 ## MCP
 
 ```text

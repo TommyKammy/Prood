@@ -599,6 +599,38 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     if (!moved.ok) throw new Error(moved.code);
     let concurrentTaskId: string | undefined;
     const live = primaryDb.kysely;
+    // A restored copy must not recover permission to call the worker API.
+    const expires = "2099-01-01T00:00:00.000Z";
+    await live.insertInto("ai_workers").values({
+      id: "worker", workspace_id: workspaceId, display_name: "Restore test", owner_id: adminId,
+      backup_owner_id: null, status: "active", expires_at: expires, generation: 1, version: 1,
+    }).execute();
+    await live.insertInto("worker_duties").values({
+      id: "duty", worker_id: "worker", name: "Review", origins_json: '["https://crm.example"]',
+    }).execute();
+    await live.insertInto("worker_grants").values({
+      duty_id: "duty", project_id: secret.id, operation: "claim",
+    }).execute();
+    await live.insertInto("worker_credentials").values({
+      digest: "old-secret", duty_id: "duty", valid_until: null,
+    }).execute();
+    await live.insertInto("worker_tokens").values({
+      digest: "old-token", credential_digest: "old-secret", audience: "worker", expires_at: expires,
+    }).execute();
+    await live.insertInto("worker_limits").values({ bucket: "worker", period: "old", attempts: 1 }).execute();
+    for (const [state, taskId, projectId] of [
+      ["pending", rootId, shared.data.project.id],
+      ["working", survivor.data.task.id, secret.id],
+      ["waiting", moved.data.task.id, secret.id],
+      ["review", destination.data.task.id, secret.id],
+      ["closed", destination.data.task.id, secret.id],
+    ] as const) {
+      await live.insertInto("worker_assignments").values({
+        id: state, task_id: taskId, project_id: projectId, duty_id: "duty", state, version: 1,
+        claim_id: state === "working" || state === "waiting" ? state : null,
+        expires_at: state === "working" ? expires : null, reason: null,
+      }).execute();
+    }
     const link = {
       appId, recordType: "course", recordId: "C-012", purpose: "review", recordLabel: "講座 C-012",
       url: "https://crm.example/course/C-012?tab=review#details", sourceState: "open",
@@ -949,6 +981,8 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     expect(await restored.selectFrom("business_app_credentials").select("app_id").execute()).toHaveLength(1);
     expect(await restored.selectFrom("business_app_tokens").select("audience").execute()).toHaveLength(1);
     expect(await readLinks()).toEqual(snapshotLinks);
+    expect(await restored.selectFrom("worker_tokens").select("digest").execute()).toEqual([{ digest: "old-token" }]);
+    expect(await restored.selectFrom("worker_assignments").select("state").execute()).toHaveLength(5);
     // Run mandatory `prood restore finalize` CLI on the restored DB.
     const finalizeOutput: string[] = [];
     const exitCode = await runJournaledRestoreCli(["restore", "finalize"], {
@@ -966,6 +1000,20 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     expect(await restored.selectFrom("business_apps").selectAll().where("id", "=", appId).executeTakeFirst())
       .toMatchObject({ status: "suspended", operations_json: "[]", project_ids_json: "[]", version: 3 });
     expect(await restoredDb.uow.run(repos => exchangeBusinessAppSecret(repos, appId, oldSecret, new Date()))).toBeNull();
+    expect(await restored.selectFrom("ai_workers").selectAll().executeTakeFirstOrThrow())
+      .toMatchObject({ status: "suspended", generation: 2, version: 2 });
+    expect(await restored.selectFrom("worker_duties").select("origins_json").execute()).toEqual([{ origins_json: "[]" }]);
+    for (const table of ["worker_tokens", "worker_credentials", "worker_limits", "worker_grants"] as const) {
+      expect(await restored.selectFrom(table).selectAll().execute()).toEqual([]);
+    }
+    const recoveredWork = await restored.selectFrom("worker_assignments")
+      .select(["id", "state", "claim_id", "expires_at", "version", "reason"]).orderBy("id").execute();
+    expect(recoveredWork).toEqual([
+      { id: "closed", state: "closed", claim_id: null, expires_at: null, version: 1, reason: null },
+      ...["pending", "review", "waiting", "working"].map(id => ({
+        id, state: "returned", claim_id: null, expires_at: null, version: 2, reason: "restore",
+      })),
+    ]);
     expect(await tablesWithMarker(target, marker)).toEqual([]);
     expect((await restored.selectFrom("tasks").select("parent_task_id")
       .where("id", "=", moved.data.task.id).executeTakeFirstOrThrow()).parent_task_id).toBe(destination.data.task.id);

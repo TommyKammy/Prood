@@ -5,7 +5,7 @@ export type TokenRequest =
   | { error: "invalid_request" | "invalid_client" | "unsupported_grant_type" };
 
 // This endpoint accepts client_secret_basic only. Never read credentials from URL or form.
-export async function parseTokenRequest(request: Request): Promise<TokenRequest> {
+export async function parseTokenRequest(request: Request, target: "business" | "worker" = "business"): Promise<TokenRequest> {
   const invalid = { error: "invalid_request" } as const;
   const headers = request.headers;
   if (request.url.includes("?") || headers.has("origin") || headers.has("sec-fetch-site") ||
@@ -35,7 +35,7 @@ export async function parseTokenRequest(request: Request): Promise<TokenRequest>
       const pair = atob(match[1]!);
       const index = pair.indexOf(":");
       const clientId = pair.slice(0, index);
-      if (index > 0 && isValidEntityId("app", clientId)) return { clientId, secret: pair.slice(index + 1) };
+      if (index > 0 && (target === "worker" ? clientId === "worker" : isValidEntityId("app", clientId))) return { clientId, secret: pair.slice(index + 1) };
     } catch { /* static error below */ }
   }
   return { error: "invalid_client" };

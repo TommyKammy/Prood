@@ -1,10 +1,10 @@
 # #143 更新入口と契約テストの実行記録
 
-両DBで呼出あり 214 / 214件。両DBで成功あり 214件。
+両DBで呼出あり 220 / 220件。両DBで成功あり 220件。
 
-照合・条件付のうち両DBで成功・400・409をすべて観測した入口は 96 / 121件。
+照合・条件付のうち両DBで成功・400・409をすべて観測した入口は 99 / 124件。
 
-照合・条件付のうち両DBで拒否前後のDB比較が通過した入口は、409が 121件、400が 96件。
+照合・条件付のうち両DBで拒否前後のDB比較が通過した入口は、409が 124件、400が 99件。
 
 各リンクはその結果を観測した代表ファイル。HTTPは2xx、MCPはツールの正常返却を成功とする。— は未観測。テストデータ作成時の呼出も含む。比較400・比較409は、同一試験で台帳上の呼出を1件だけ挟み、指定した表の不変性を確認した記録。拒否理由や比較対象はリンク先の試験を参照。[判定範囲と再計測手順](issue143-acceptance.md)を参照。
 
@@ -224,6 +224,12 @@
 | `PUT /api/v1/workspaces/:workspaceId/portfolios/:portfolioId/investments/:quarter` | 条件付 | [400][stage5b-39-portfolios-capacity.test.ts] [404][stage5b-39-portfolios-capacity.test.ts] [409][stage5b-39-portfolios-capacity.test.ts] [成功][stage5b-39-portfolios-capacity.test.ts] [比較400][stage5b-39-portfolios-capacity.test.ts] [比較409][stage5b-39-portfolios-capacity.test.ts] | [400][stage5b-39-portfolios-capacity.test.ts] [404][stage5b-39-portfolios-capacity.test.ts] [409][stage5b-39-portfolios-capacity.test.ts] [成功][stage5b-39-portfolios-capacity.test.ts] [比較400][stage5b-39-portfolios-capacity.test.ts] [比較409][stage5b-39-portfolios-capacity.test.ts] |
 | `PUT /api/v1/workspaces/:workspaceId/portfolios/:portfolioId/investments/:quarter/workflow` | 照合 | [400][stage5b-39-portfolios-capacity.test.ts] [404][stage5b-39-portfolios-capacity.test.ts] [409][stage5b-39-portfolios-capacity.test.ts] [成功][stage5b-39-portfolios-capacity.test.ts] [比較400][stage5b-39-portfolios-capacity.test.ts] [比較409][stage5b-39-portfolios-capacity.test.ts] | [400][stage5b-39-portfolios-capacity.test.ts] [404][stage5b-39-portfolios-capacity.test.ts] [409][stage5b-39-portfolios-capacity.test.ts] [成功][stage5b-39-portfolios-capacity.test.ts] [比較400][stage5b-39-portfolios-capacity.test.ts] [比較409][stage5b-39-portfolios-capacity.test.ts] |
 | `PUT /api/v1/workspaces/:workspaceId/portfolios/:portfolioId/projects` | 照合 | [400][stage5b-39-portfolios-capacity.test.ts] [409][stage5b-39-portfolios-capacity.test.ts] [成功][stage5b-39-portfolios-capacity.test.ts] [比較400][stage5b-39-portfolios-capacity.test.ts] [比較409][stage5b-39-portfolios-capacity.test.ts] | [400][stage5b-39-portfolios-capacity.test.ts] [409][stage5b-39-portfolios-capacity.test.ts] [成功][stage5b-39-portfolios-capacity.test.ts] [比較400][stage5b-39-portfolios-capacity.test.ts] [比較409][stage5b-39-portfolios-capacity.test.ts] |
+| `POST /api/v1/workspaces/:workspaceId/workers/extend` | 照合 | [400][stage5a-34-project-lifecycle.test.ts] [409][stage5a-34-project-lifecycle.test.ts] [成功][stage5a-34-project-lifecycle.test.ts] [比較400][stage5a-34-project-lifecycle.test.ts] [比較409][stage5a-34-project-lifecycle.test.ts] | [400][stage5a-34-project-lifecycle.test.ts] [409][stage5a-34-project-lifecycle.test.ts] [成功][stage5a-34-project-lifecycle.test.ts] [比較400][stage5a-34-project-lifecycle.test.ts] [比較409][stage5a-34-project-lifecycle.test.ts] |
+| `POST /api/v1/workspaces/:workspaceId/workers/grant` | 照合 | [400][phase37-b-ai-workers.test.ts] [409][stage5a-34-project-lifecycle.test.ts] [成功][phase37-b-ai-workers.test.ts] [比較400][stage5a-34-project-lifecycle.test.ts] [比較409][stage5a-34-project-lifecycle.test.ts] | [400][phase37-b-ai-workers.test.ts] [409][stage5a-34-project-lifecycle.test.ts] [成功][phase37-b-ai-workers.test.ts] [比較400][stage5a-34-project-lifecycle.test.ts] [比較409][stage5a-34-project-lifecycle.test.ts] |
+| `POST /api/v1/workspaces/:workspaceId/workers/register` | 追記 | [403][stage5a-34-project-lifecycle.test.ts] [成功][stage5a-34-project-lifecycle.test.ts] | [403][stage5a-34-project-lifecycle.test.ts] [成功][stage5a-34-project-lifecycle.test.ts] |
+| `POST /api/v1/workspaces/:workspaceId/workers/restart` | 照合 | [400][stage5a-34-project-lifecycle.test.ts] [409][stage5a-34-project-lifecycle.test.ts] [成功][stage5a-34-project-lifecycle.test.ts] [比較400][stage5a-34-project-lifecycle.test.ts] [比較409][stage5a-34-project-lifecycle.test.ts] | [400][stage5a-34-project-lifecycle.test.ts] [409][stage5a-34-project-lifecycle.test.ts] [成功][stage5a-34-project-lifecycle.test.ts] [比較400][stage5a-34-project-lifecycle.test.ts] [比較409][stage5a-34-project-lifecycle.test.ts] |
+| `POST /api/v1/workspaces/:workspaceId/workers/stop` | 状態 | [400][stage5a-34-project-lifecycle.test.ts] [成功][stage5a-34-project-lifecycle.test.ts] | [400][stage5a-34-project-lifecycle.test.ts] [成功][stage5a-34-project-lifecycle.test.ts] |
+| `POST /api/worker/oauth/token` | 出力 | [401][phase37-b-ai-workers.test.ts] [成功][phase37-b-ai-workers.test.ts] | [401][phase37-b-ai-workers.test.ts] [成功][phase37-b-ai-workers.test.ts] |
 
 [atomic-start-task.test.ts]: ../tests/contracts/atomic-start-task.test.ts
 [c1-p1b-approval-ui-api.test.ts]: ../tests/contracts/c1-p1b-approval-ui-api.test.ts
@@ -276,3 +282,4 @@
 [stage5c-45-audit-backpressure.test.ts]: ../tests/contracts/stage5c-45-audit-backpressure.test.ts
 [v62-backup-restore.test.ts]: ../tests/contracts/v62-backup-restore.test.ts
 [work-items-outbox.test.ts]: ../tests/contracts/work-items-outbox.test.ts
+[phase37-b-ai-workers.test.ts]: ../tests/contracts/phase37-b-ai-workers.test.ts

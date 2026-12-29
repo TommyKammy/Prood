@@ -1,4 +1,5 @@
-import { assertRecoveryReady } from "@prood/persistence-common";
+import { workerSettings } from "./worker-settings.js";
+import { assertRecoveryReady, createWorkerService } from "@prood/persistence-common";
 import { exportRecovery, reconcileRestore } from "@prood/worker";
 import { selectContentEncoding } from "./content-encoding.js";
 import { getRequestListener, serve } from "@hono/node-server";
@@ -298,6 +299,72 @@ export async function runAdminCli(
   const writeLine = deps.writeLine ?? ((line: string) => console.log(line));
   const afterAdmin = argv[0] === "admin" ? argv.slice(1) : argv;
   const commandArgs = afterAdmin[0] === "--" ? afterAdmin.slice(1) : afterAdmin;
+
+  if (commandArgs[0] === "worker-stop") {
+    const [, workspaceId, reason, ...workerIds] = commandArgs;
+    if (!workspaceId || !isValidEntityId("wks", workspaceId) || !reason?.trim() || !workerIds.length) {
+      writeLine("Usage: admin worker-stop <workspace> <reason> <worker...>");
+      return 1;
+    }
+    let db: KyselyBackedDatabaseClient | undefined;
+    try {
+      db = deps.db ?? selectDatabaseClient(env);
+      await assertRecoveryReady(db);
+      const service = createWorkerService(db.kysely);
+      await service.stop({ workspaceId, userId: "host-cli", workerIds, reason, cli: true });
+      writeLine("Workers stopped");
+      return 0;
+    } catch {
+      writeLine("Unable to stop workers");
+      return 1;
+    } finally {
+      if (!deps.db) await db?.close();
+    }
+  }
+
+  if (commandArgs[0] === "worker-secret") {
+    const [, workspaceId, dutyId, flag, actor, output, path] = commandArgs;
+    if (commandArgs.length !== 7 || !workspaceId || !isValidEntityId("wks", workspaceId) ||
+      !dutyId || flag !== "--actor-id" || !actor || !isValidEntityId("usr", actor) ||
+      output !== "--out" || !path || !isAbsolute(path)) {
+      writeLine("Usage: admin worker-secret <workspace> <duty> --actor-id <user> --out <absolute-file>");
+      return 1;
+    }
+    let db: KyselyBackedDatabaseClient | undefined;
+    let fd: number | undefined;
+    let delivered = false;
+    try {
+      db = deps.db ?? selectDatabaseClient(env);
+      await assertRecoveryReady(db);
+      const dir = statSync(dirname(path));
+      if (!dir.isDirectory() || !process.getuid || dir.uid !== process.getuid() || (dir.mode & 0o077) !== 0)
+        throw new Error("Private directory required");
+      fd = openSync(path, "wx", 0o600);
+      const clock = deps.clock ?? { now: () => new Date() };
+      const policy = resolveAuditBackpressurePolicyFromEnv(env, {
+        retracedConfigured: Boolean(createRetracedClientFromEnv(env)),
+      });
+      const guard = createAuditBackpressureGuard({ uow: db.uow, clock, policy });
+      const service = createWorkerService(db.kysely, {
+        ...workerSettings(env), now: () => clock.now(), checkCapacity: () => guard.enforceOrThrow("worker.operation"),
+      });
+      const result = await service.issue({ workspaceId, userId: actor, dutyId });
+      writeFileSync(fd, result.credential, "utf8");
+      fsyncSync(fd);
+      delivered = true;
+      writeLine("Worker credential issued");
+      return 0;
+    } catch {
+      writeLine("Worker credential delivery failed");
+      return 1;
+    } finally {
+      if (fd !== undefined) {
+        closeSync(fd);
+        if (!delivered) { try { unlinkSync(path); } catch { /* no paths in diagnostics */ } }
+      }
+      if (!deps.db) await db?.close();
+    }
+  }
 
   if (commandArgs[0] === "business-app-secret") {
     const [, workspaceId, id, version, flag, actor, output, path] = commandArgs;
@@ -1977,6 +2044,10 @@ export async function startNodeServer(): Promise<void> {
     );
 
     const apiApp = createApp({
+      workerService: createWorkerService(db.kysely, {
+        ...workerSettings(process.env),
+        checkCapacity: () => auditBackpressure.enforceOrThrow("worker.operation"),
+      }),
       sourceUrlPolicy: {
         nodeEnv: process.env.NODE_ENV,
         allowHttpLocalhost: process.env.PROOD_BUSINESS_APP_HTTP_LOCALHOST === "true",

@@ -41,6 +41,7 @@ import type { ProjectId, SectionId, TaskPublicId, UserId } from "@prood/domain";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
 import { createProodMcpServer } from "@prood/integration-mcp-sdk";
 import {
+  createWorkerService,
   parseBackupKeyMaterial,
   type KyselyBackedDatabaseClient,
 } from "@prood/persistence-common";
@@ -165,6 +166,7 @@ async function createHarness(targetVersion?: number): Promise<Harness> {
     trustedOrigins: ["http://prood.test"],
   });
   const app = createApp({
+    workerService: createWorkerService(db.kysely, { now: () => clock.now() }),
     businessAppHttps: true,
     integrationBaseUrl: "https://prood.test",
     clock,
@@ -1058,7 +1060,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       record_id: source.recordId, purpose: source.purpose, record_label: null, url: source.url,
       source_state: "resolved" as const, source_version: 7 };
     await h.db.kysely.insertInto("task_source_links").values(legacy).execute();
-    expect(await h.db.migrate()).toEqual({ appliedVersions: [80, 81], currentVersion: 81 });
+    expect(await h.db.migrate()).toEqual({ appliedVersions: [80, 81, 82], currentVersion: 82 });
     const read = (token: string) => integration(h, token, undefined, "read", "/" + old.id);
     expect(await (await read(own.token)).json()).toMatchObject({ id: target.id });
     expect((await read(other.token)).status).toBe(404);
@@ -1244,6 +1246,85 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       })).rejects.toThrow("Business app result version");
     expect(await h.db.kysely.selectFrom("tasks").select("id").where("project_id", "=", projectId).execute()).toHaveLength(2);
   }, 30_000);
+
+  it("37-B serializes worker management updates with the same version", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h, "admin@example.com", "Admin", true);
+    const ws = await api<CreateWorkspaceResponse>(h, admin.jar, "POST", "/api/v1/workspaces",
+      { name: "Workers", slug: "workers" });
+    const base = "/api/v1/workspaces/" + ws.data.workspace.id;
+    const project = await api<ProjectResponse>(h, admin.jar, "POST", base + "/projects",
+      { name: "Research", color: "blue", icon: "rocket" });
+    const path = base + "/workers/";
+    const register = () => api<{ id: string; duties: { id: string }[] }>(h, admin.jar, "POST", path + "register", {
+      displayName: "Research", ownerId: admin.userId, expiresAt: new Date(h.clock.now().getTime() + 86400000).toISOString(),
+      duties: [{ name: "Draft", origins: [] }],
+    });
+    const [a,b] = await Promise.all([register(), register()]);
+    expect([a.status,b.status]).toEqual([201,201]);
+    expect(a.data.id).not.toBe(b.data.id);
+    const workerId = a.data.id;
+    const post = (action: string, body: object) => api(h, admin.jar, "POST", path + action, body);
+    const pair = async (action: string, input: object, expectedVersion: number) => {
+      const send = () => post(action, { ...input, expectedVersion });
+      const responses = await Promise.all([send(), send()]);
+      expect(responses.map(r => r.status).sort()).toEqual([200,409]);
+      for (const code of [400,409]) {
+        const unchanged = await guardRejectedWrite(h.db, ["ai_workers","worker_duties","worker_grants",
+          "worker_assignments","worker_credentials","worker_tokens"]);
+        expect((await (code === 400 ? post(action, input) : send())).status).toBe(code);
+        await unchanged();
+      }
+    };
+    await pair("grant", { dutyId: a.data.duties[0]!.id, projectId: project.data.project.id, operations: ["list"] }, 1);
+    await pair("extend", { workerId, ownerId: admin.userId,
+      expiresAt: new Date(h.clock.now().getTime() + 172800000).toISOString() }, 2);
+    const stop = () => post("stop", { workerIds: [workerId], reason: "test" });
+    expect((await Promise.all([stop(),stop()])).map(r => r.status)).toEqual([200,200]);
+    await pair("restart", { workerId }, 4);
+  }, 30000);
+
+  it("37-B protects worker administration with a real session and delivers credentials only via CLI", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h, "admin@example.com", "Admin", true);
+    const other = await signUpUser(h, "other@example.com", "Other");
+    const ws = await api<CreateWorkspaceResponse>(h, admin.jar, "POST", "/api/v1/workspaces",
+      { name: "Workers", slug: "workers" });
+    const workspaceId = ws.data.workspace.id;
+    const path = `/api/v1/workspaces/${workspaceId}/workers`;
+    const body = { displayName: "Assistant", ownerId: admin.userId,
+      expiresAt: new Date(h.clock.now().getTime() + 86400000).toISOString(),
+      duties: [{ name: "Research", origins: [] }] };
+    expect((await api(h, other.jar, "POST", path + "/register", body)).status).toBe(403);
+    const res = await api<{ id: string; duties: { id: string }[] }>(h, admin.jar, "POST", path + "/register", body);
+    expect(res.status).toBe(201);
+    const workerId = res.data.id;
+    const duty = res.data.duties[0]!.id;
+    const dir = mkdtempSync(join(tmpdir(), "prood-worker-"));
+    const file = join(dir, "credential");
+    const output: string[] = [];
+    try {
+      const issue = (actor: string) => runAdminCli(["admin", "worker-secret", workspaceId, duty,
+        "--actor-id", actor, "--out", file], { db: h.db, clock: h.clock, writeLine: line => output.push(line) });
+      expect(await issue(other.userId)).toBe(1);
+      expect(existsSync(file)).toBe(false);
+      expect(await issue(admin.userId)).toBe(0);
+      const credential = readFileSync(file, "utf8");
+      expect(credential).toMatch(/^pwc_[a-f0-9]{64}$/);
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+      expect(await issue(admin.userId)).toBe(1);
+      expect(readFileSync(file, "utf8")).toBe(credential);
+      const list = await api(h, admin.jar, "GET", path);
+      expect(list.status).toBe(200);
+      expect(JSON.stringify([res, list, output])).not.toContain(credential);
+      const stop = { workerIds: [workerId], reason: "pause" };
+      expect((await api(h, other.jar, "POST", path + "/stop", { ...stop, cli: true })).status).toBe(400);
+      expect((await api(h, admin.jar, "POST", path + "/stop", stop)).status).toBe(200);
+      expect((await api(h, admin.jar, "POST", path + "/restart", { workerId, expectedVersion: 1 })).status).toBe(409);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   it("delivers business app secrets once and audits and limits client credentials", async () => {
     const h = await createHarness();
@@ -2286,7 +2367,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(recents50.data.recents.map((r) => r.targetId)).not.toContain(taskIds[0]);
   });
 
-  it("upgrades through v81 without changing tasks or GitHub links and restores links and preferences", async () => {
+  it("upgrades through v82 without changing tasks or GitHub links and restores links and preferences", async () => {
     const keyMaterial = parseBackupKeyMaterial(randomBytes(32).toString("hex"));
     const idGen = createSystemIdGenerator();
 
@@ -2406,11 +2487,11 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       }).execute();
       const legacy = await db.kysely.selectFrom("tasks").selectAll().where("id", "=", taskId).executeTakeFirstOrThrow();
       const github = await db.kysely.selectFrom("task_github_links").selectAll().executeTakeFirstOrThrow();
-      expect(await db.migrate()).toEqual({ appliedVersions: [78, 79, 80, 81], currentVersion: 81 });
+      expect(await db.migrate()).toEqual({ appliedVersions: [78, 79, 80, 81, 82], currentVersion: 82 });
       expect(await db.kysely.selectFrom("tasks").selectAll().where("id", "=", taskId).executeTakeFirstOrThrow()).toEqual(legacy);
       expect(await db.kysely.selectFrom("task_github_links").selectAll().execute()).toEqual([github]);
       expect(await db.kysely.selectFrom("task_source_links").selectAll().execute()).toEqual([]);
-      expect(await db.migrate()).toEqual({ appliedVersions: [], currentVersion: 81 });
+      expect(await db.migrate()).toEqual({ appliedVersions: [], currentVersion: 82 });
       await db.uow.run(async repos => {
         expect(await repos.inboxItems.findById(itemId)).toMatchObject({ readAt: null, archivedAt: null });
         await repos.inboxItems.updateState({
@@ -2469,7 +2550,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         encryptionKey: keyMaterial,
         nextEpoch: idGen.next("epc"),
       });
-      expect(bak.schemaVersion).toBe(81);
+      expect(bak.schemaVersion).toBe(82);
       await srcDb.close();
 
       await restoreSqliteDatabase({
@@ -2520,7 +2601,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         outputPath: bakPath,
         encryptionKey: keyMaterial,
       });
-      expect(exported.schemaVersion).toBe(81);
+      expect(exported.schemaVersion).toBe(82);
       await srcDb.close();
 
       const dstDb = createPostgresDatabase({ connectionString: databaseUrl, schema: dstSchema });

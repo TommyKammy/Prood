@@ -125,3 +125,6 @@
 | `PUT /api/v1/workspaces/:workspaceId/portfolios/:portfolioId/investments/:quarter` | [409](../tests/contracts/stage5b-39-portfolios-capacity.test.ts) | [409](../tests/contracts/stage5b-39-portfolios-capacity.test.ts) |
 | `PUT /api/v1/workspaces/:workspaceId/portfolios/:portfolioId/investments/:quarter/workflow` | [409](../tests/contracts/stage5b-39-portfolios-capacity.test.ts) | [409](../tests/contracts/stage5b-39-portfolios-capacity.test.ts) |
 | `PUT /api/v1/workspaces/:workspaceId/portfolios/:portfolioId/projects` | [409](../tests/contracts/stage5b-39-portfolios-capacity.test.ts) | [409](../tests/contracts/stage5b-39-portfolios-capacity.test.ts) |
+| `POST /api/v1/workspaces/:workspaceId/workers/extend` | [個別試験](../tests/contracts/stage5a-34-project-lifecycle.test.ts) | [個別試験](../tests/contracts/stage5a-34-project-lifecycle.test.ts) |
+| `POST /api/v1/workspaces/:workspaceId/workers/grant` | [個別試験](../tests/contracts/stage5a-34-project-lifecycle.test.ts) | [個別試験](../tests/contracts/stage5a-34-project-lifecycle.test.ts) |
+| `POST /api/v1/workspaces/:workspaceId/workers/restart` | [個別試験](../tests/contracts/stage5a-34-project-lifecycle.test.ts) | [個別試験](../tests/contracts/stage5a-34-project-lifecycle.test.ts) |

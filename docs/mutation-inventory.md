@@ -4,7 +4,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 
 後半3列は [#143 の分類基準と調査結果](issue143-entry-review.md) に沿った静的レビュー。件数は入口単位で集計する。
 
-照合 115件、条件付 6件、任意 0件、未指定 0件、部分 0件、追記 47件、状態 39件、再評価 2件、出力 5件。
+照合 118件、条件付 6件、任意 0件、未指定 0件、部分 0件、追記 48件、状態 40件、再評価 2件、出力 6件。
 
 | 種別 | 入口 | 版の識別子 | 再送キー | 従来の確認観点 | 分類 | 判定 | 版の対象・操作条件 |
 |---|---|---|---|---|---|---|---|
@@ -199,8 +199,14 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | POST | [`/api/v1/workspaces/:workspaceId/tasks/:taskRef/reorder`](../apps/server/src/routes/work.ts) | — | — | 版照合対象・並び・集合・一括操作 | 既存更新 | 照合 | 移動元の版・更新日時と指定した前後行の版・更新日時・並び順 |
 | POST | [`/api/v1/workspaces/:workspaceId/tasks/:taskRef/start`](../apps/server/src/routes/work.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 開始可能な状態と引受条件を更新時に再確認 |
 | POST | [`/api/v1/workspaces/:workspaceId/trash/:itemType/:itemId/restore`](../apps/server/src/routes/collaboration.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | ごみ箱内の対象・削除状態・操作権限。再削除時の世代識別は別途検証 |
+| POST | [`/api/v1/workspaces/:workspaceId/workers/extend`](../apps/server/src/routes/workers.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | AI登録の版を照合して変更 |
+| POST | [`/api/v1/workspaces/:workspaceId/workers/grant`](../apps/server/src/routes/workers.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | AI登録の版を照合して変更 |
+| POST | [`/api/v1/workspaces/:workspaceId/workers/register`](../apps/server/src/routes/workers.ts) | ○ | — | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | AI担当者の新規登録 |
+| POST | [`/api/v1/workspaces/:workspaceId/workers/restart`](../apps/server/src/routes/workers.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | AI登録の版を照合して変更 |
+| POST | [`/api/v1/workspaces/:workspaceId/workers/stop`](../apps/server/src/routes/workers.ts) | ○ | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 停止は版を問わず対象と権限を照合 |
 | POST | [`/api/v1/workspaces`](../apps/server/src/routes/admin.ts) | — | — | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | 新規プロジェクトまたはワークスペース作成 |
 | POST | [`/api/webhooks/github/:webhookId`](../apps/server/src/routes/dev-flow.ts) | — | — | 状態遷移・対象の存在条件 | 自動処理 | 再評価 | Webhook受信時に現在の連携設定と対象を参照して反映 |
+| POST | [`/api/worker/oauth/token`](../apps/server/src/routes/workers.ts) | — | — | 生成・照会・出力 | 更新対象外 | 出力 | 職務資格と有効状態を確認して発行 |
 | PUT | [`/api/v1/me/out-of-office`](../apps/server/src/routes/profile.ts) | ○ | — | 本人の選択・反応・既読状態 | 既存更新 | 照合 | 表示設定・通知設定は初回null、既存値は更新日時。プロフィールと不在設定は本人の更新日時を照合 |
 | PUT | [`/api/v1/projects/:projectId/custom-fields/reorder`](../apps/server/src/routes/work.ts) | — | — | 版照合対象・並び・集合・一括操作 | 既存更新 | 照合 | 変更前の有効項目ID順を照合 |
 | PUT | [`/api/v1/projects/:projectId/dashboard/layout`](../apps/server/src/routes/dashboard.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | 本人の配置版を照合し初回はnull |

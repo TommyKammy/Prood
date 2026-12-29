@@ -1,5 +1,35 @@
 [
   {
+    "check": "照合",
+    "condition": "AI登録の版を照合して変更",
+    "routes": [
+      "POST /api/v1/workspaces/:workspaceId/workers/grant",
+      "POST /api/v1/workspaces/:workspaceId/workers/extend",
+      "POST /api/v1/workspaces/:workspaceId/workers/restart"
+    ]
+  },
+  {
+    "check": "状態",
+    "condition": "停止は版を問わず対象と権限を照合",
+    "routes": [
+      "POST /api/v1/workspaces/:workspaceId/workers/stop"
+    ]
+  },
+  {
+    "check": "追記",
+    "condition": "AI担当者の新規登録",
+    "routes": [
+      "POST /api/v1/workspaces/:workspaceId/workers/register"
+    ]
+  },
+  {
+    "check": "出力",
+    "condition": "職務資格と有効状態を確認して発行",
+    "routes": [
+      "POST /api/worker/oauth/token"
+    ]
+  },
+  {
     "check": "追記",
     "condition": "アプリ別の冪等キーと未完了参照の重複検査",
     "routes": ["POST /api/integrations/v1/tasks"]

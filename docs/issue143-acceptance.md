@@ -323,10 +323,11 @@ HTTP 8入口を追加し、照合・条件付のHTTP 93入口とMCP 26入口、�
 
 ## 第6-5-6段階 状態で判定する入口の検証先
 
-[更新台帳](mutation-evidence.md)の「状態」39入口について、同時操作を検査する契約試験を記す。台帳にある成功応答の出典と、競合を試すファイルは異なる場合がある。単体テストで入口の増減・重複とリンク先の存在を確認する。競合時の挙動は SQLite と PostgreSQL の契約試験で確認する。
+[更新台帳](mutation-evidence.md)の「状態」40入口について、同時操作を検査する契約試験を記す。台帳にある成功応答の出典と、競合を試すファイルは異なる場合がある。単体テストで入口の増減・重複とリンク先の存在を確認する。競合時の挙動は SQLite と PostgreSQL の契約試験で確認する。
 
 | 入口 | 契約試験 | 判定 |
 | --- | --- | --- |
+| `POST /api/v1/workspaces/:workspaceId/workers/stop` | [37-B](../tests/contracts/stage5a-34-project-lifecycle.test.ts) | 重複停止後も失効世代を一度だけ進める |
 | `DELETE /api/v1/approval-delegations/:delegationId` | [h2-p1](../tests/contracts/h2-p1-approval-api.test.ts) | 初回と再送各1件 |
 | `DELETE /api/v1/projects/:projectId/messages/:messageId/reactions/:emoji` | [phase30b-project](../tests/contracts/phase30b-project-messages.test.ts) | 成功イベント1件 |
 | `DELETE /api/v1/projects/:projectId/messages/:messageId/replies/:replyId/reactions/:emoji` | [phase30b-project](../tests/contracts/phase30b-project-messages.test.ts) | 成功イベント1件 |

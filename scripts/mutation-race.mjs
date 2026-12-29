@@ -10,6 +10,10 @@ import { verifiedRejections } from "./mutation-evidence.mjs";
 // These suites send their own concurrent pair. Injecting another copy can
 // obscure which request won the race or turn a two-way race into three writes.
 export const nativePairs = new Map([
+  ["POST /api/v1/workspaces/:workspaceId/workers/grant", ["stage5a-34-project-lifecycle", "37-B serializes worker management"]],
+  ["POST /api/v1/workspaces/:workspaceId/workers/extend", ["stage5a-34-project-lifecycle", "37-B serializes worker management"]],
+  ["POST /api/v1/workspaces/:workspaceId/workers/restart", ["stage5a-34-project-lifecycle", "37-B serializes worker management"]],
+
   ["POST /api/integrations/v1/tasks/:id/source-state", ["stage5a-34-project-lifecycle", "orders integration source notifications"]],
   ["DELETE /api/v1/projects/:projectId/schedules/:jobId", ["stage4-24-schedules", "detects stalled tasks"]],
   ["PUT /api/v1/workspaces/:workspaceId/capacities/:userId", ["stage5b-39-portfolios-capacity", "enforces user capacity RBAC"]],

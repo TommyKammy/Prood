@@ -20,7 +20,7 @@ import {
 import { isValidEntityId } from "@prood/domain";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
 import { createProodMcpServer } from "@prood/integration-mcp-sdk";
-import { sleep, type KyselyBackedDatabaseClient } from "@prood/persistence-common";
+import { createWorkerService, sleep, type KyselyBackedDatabaseClient } from "@prood/persistence-common";
 import { enableExampleDomainSignups, insertLegacyUser } from "./v12-helpers.js";
 import {
   createPostgresDatabase,
@@ -194,6 +194,8 @@ async function startTestHttpServer(
   });
 
   const app = createApp({
+    workerService: createWorkerService(db.kysely),
+    businessAppHttps: true,
     clock,
     dbHealth: db,
     auth,
@@ -389,8 +391,8 @@ describe(`MCP OAuth 2.1 interoperability with Better Auth & FastMCP (${targetDb}
 
     const v4 = await db.migrate();
     expect(v4).toEqual({
-      appliedVersions: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81],
-      currentVersion: 81,
+      appliedVersions: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82],
+      currentVersion: 82,
     });
 
     const loaded = await db.uow.run(async (repos) => ({
@@ -478,6 +480,31 @@ describe(`MCP OAuth 2.1 interoperability with Better Auth & FastMCP (${targetDb}
       workspaceId: wksId, projectId: ids.next("prj"), operation: "task.read",
     }, ids));
     expect(appIdentity).toBeNull();
+
+    // Both real credentials must remain confined to their own HTTP surfaces,
+    // even when a valid human session would otherwise authorize the request.
+    const service = createWorkerService(db.kysely);
+    const actor = { workspaceId: wksId, userId: me.user.id };
+    const worker = await service.register({
+      ...actor, displayName: "Test worker", ownerId: actor.userId, backupId: null,
+      expiresAt: new Date(Date.now() + 86400000).toISOString(), duties: [{ name: "Draft", origins: [] }],
+    });
+    const issued = await service.issue({ ...actor, dutyId: worker.duties[0]!.id });
+    const workerToken = await service.exchange(issued);
+    for (const mixed of [false, true]) {
+      const headers = new Headers();
+      if (mixed) headers.set("cookie", jar.toHeader());
+      headers.set("authorization", "Bearer " + accessToken);
+      const probe = await fetch(server.baseURL + "/api/worker/v1/projects/" + ids.next("prj") + "/access", { headers });
+      expect(probe.status).toBe(401);
+      expect(await probe.json()).toMatchObject({ code: "INVALID_WORKER_AUTH" });
+      headers.set("authorization", "Bearer " + workerToken.accessToken);
+      for (const path of [server.mcpResource, server.baseURL + "/api/v1/me"]) {
+        const blocked = await fetch(path, { headers });
+        expect(blocked.status).toBe(401);
+        expect(await blocked.json()).toMatchObject({ code: "INVALID_WORKER_AUTH" });
+      }
+    }
 
     // Connect real @modelcontextprotocol/sdk Client over StreamableHTTPClientTransport
     const client = new Client({ name: "prood-test-client", version: "1.0.0" });
