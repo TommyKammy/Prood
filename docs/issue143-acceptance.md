@@ -323,11 +323,12 @@ HTTP 8入口を追加し、照合・条件付のHTTP 93入口とMCP 26入口、�
 
 ## 第6-5-6段階 状態で判定する入口の検証先
 
-[更新台帳](mutation-evidence.md)の「状態」46入口について、同時操作を検査する契約試験を記す。台帳にある成功応答の出典と、競合を試すファイルは異なる場合がある。単体テストで入口の増減・重複とリンク先の存在を確認する。競合時の挙動は SQLite と PostgreSQL の契約試験で確認する。
+[更新台帳](mutation-evidence.md)の「状態」47入口について、同時操作を検査する契約試験を記す。台帳にある成功応答の出典と、競合を試すファイルは異なる場合がある。単体テストで入口の増減・重複とリンク先の存在を確認する。競合時の挙動は SQLite と PostgreSQL の契約試験で確認する。
 
 | 入口 | 契約試験 | 判定 |
 | --- | --- | --- |
-| `POST /api/v1/workspaces/:workspaceId/tasks/:id/worker` | [37-C](../tests/contracts/phase37-c-worker-jobs.test.ts) | 編集権限と課題版・依頼IDで依頼、回答、取り上げを判定 |
+| `POST /api/v1/workspaces/:workspaceId/tasks/:id/worker` | [37-C](../tests/contracts/phase37-c-worker-jobs.test.ts)・[37-D](../tests/contracts/phase37-d-worker-results.test.ts) | 編集権限と課題版・依頼IDで依頼、回答、取り上げ、確認待ちの差し戻しを判定 |
+| `POST /api/worker/v1/tasks/:id/result` | [37-D](../tests/contracts/phase37-d-worker-results.test.ts) | 作業中の依頼・引き受け番号・期限・基準版を照合し結果を一意に保存 |
 | `POST /api/worker/v1/tasks/:id/claim` | [37-C](../tests/contracts/phase37-c-worker-jobs.test.ts) | 依頼IDと未引受状態、日次予算を確認 |
 | `POST /api/worker/v1/tasks/:id/renew` | [37-C](../tests/contracts/phase37-c-worker-jobs.test.ts) | 有効な引き受け番号・期限を確認 |
 | `POST /api/worker/v1/tasks/:id/wait` | [37-C](../tests/contracts/phase37-c-worker-jobs.test.ts) | 作業中の番号、理由と見直し日を確認 |

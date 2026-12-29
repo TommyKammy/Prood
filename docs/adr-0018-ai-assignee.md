@@ -155,3 +155,12 @@ AI単位で全職務を通算し、初期案は一覧50件、UTC日次の新規�
 - ワークスペースの全員停止は管理者の stop に `{"all":true,"reason":"理由"}`、またはホストで `admin worker-stop <workspace> <reason> --all` を指定する。ID列挙と併用しない。個別IDを列挙した場合の原子性は維持する。
 - サーバー内蔵・独立Workerの定期保持処理（既定60秒）で登録失効、責任者不在、引き受け失効、課題担当者の無効化・ワークスペース脱退を回収し、古い再送記録を消去する。Worker停止中もAPIは期限切れを受け付けない。依頼の回収に失敗した場合も既存の保持処理を実行した上でエラーを報告する。通常停止と違い、復元確定時は権限・削除状態の再適用より先に確認待ちも含む全未終了分を人へ戻す。
 - [両DBでの受入試験](../tests/contracts/phase37-c-worker-jobs.test.ts)。結果の提出と差し戻しは37-D、表示と人の要対応一覧は37-E。worker_audit の管理者向け照会と5年保存は37-Fまでの決定事項。
+
+## 37-Dの実装契約（スキーマ v84）
+
+- `POST /api/worker/v1/tasks/:id/result` は `assignmentId`、`claimId`、空白だけでない `summary` を必須とする。`baseVersion` は省略時に直近の claim / resume の基準版を使い、指定版が基準版と違えば409。課題の現行版との相違は拒否理由にしない。提出時の `changed` と照会時の `changed` はそれぞれの時点で入力指紋を比較する。
+- 任意の `links`（URL配列）と `artifacts` は各10件まで、本文全体は65,536バイトまで。成果物は `url`、`version`（空白で始終しない128文字以内の文字列）、`sha256`（16進64桁）を持つ。任意の `acceptance` は `version` と `acceptedAt`（ISO日時）。照会時に `source: "worker_reported"` と版の完全一致を表す `versionMatches` を添える。ハッシュは実行側の申告で、Proodは外部ファイルを取得しない。
+- 結果と受領記録を同じトランザクションで保存し確認待ちへ移す。認証後の結果検証エラーや基準版の不一致も毎分の要求数に含める。停止・取り上げが先なら提出を拒否する。提出後の引き受け再送では説明や回答を再開示しない。
+- 人の `GET /api/v1/workspaces/:workspaceId/tasks/:id/worker` は課題の閲覧権限で結果履歴を返す。完了後も閲覧可能。プロジェクト移動で既存結果を非表示にし、往復後も解除しない。リンクは現在の許可オリジンを再確認する。
+- 同じ経路の POST で `action: "sendBack"`、`assignmentId`、`reason` を指定する。編集可能な人だけが実行でき、確認待ちの結果に理由・操作者・日時を残す。登録、責任者、課題担当者、職務の資格と list / claim / result の許可が有効なら新しい依頼を作成し、claim / resume で `revisionReason` を返す。再依頼できなければ人に戻す。監査配送の滞留中は提出・差し戻しを止め、閲覧・取り上げは維持する。
+- [SQLite・PostgreSQLの契約試験](../tests/contracts/phase37-d-worker-results.test.ts)。結果表示と一覧の操作は37-Eで扱う。

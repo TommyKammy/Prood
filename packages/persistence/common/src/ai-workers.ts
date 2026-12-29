@@ -4,6 +4,8 @@ import {
   type EvaluateProjectAuthzInput,
 } from "@prood/application";
 import {
+  canReadProject,
+  canonicalizeIdempotencyPayload,
   canWriteProjectTasks,
   isValidIsoTimestamp,
   type UserId,
@@ -44,6 +46,7 @@ export interface WorkerOptions {
   driver?: "sqlite" | "postgres";
   leaseSeconds?: number;
   reviewDays?: number;
+  summaryLimit?: number;
   replayDays?: number;
   registrationDays?: number;
   tokenSeconds?: number;
@@ -74,6 +77,67 @@ function hex(bytes: Uint8Array) {
 
 async function digest(secret: string) {
   return hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secret))));
+}
+
+type Artifact = {
+  url: string;
+  version: string;
+  sha256: string;
+  acceptance?: { version: string; acceptedAt: string };
+};
+function permittedLink(value: unknown, origins: string[]): value is string {
+  if (
+    typeof value !== "string" ||
+    value.length > 2048 ||
+    !/^https:\/\/[^/?#@]+(?:[/?#]|$)/i.test(value) ||
+    /[\s\\\x00-\x1f]/.test(value)
+  )
+    return false;
+  const url = URL.parse(value);
+  return !!url && !url.username && !url.password && origins.includes(url.origin);
+}
+function validateSubmission(body: Record<string, unknown>, origins: string[], limit: number) {
+  const { summary, links = [], artifacts = [] } = body;
+  const valid = (value: unknown) => requireCondition(value, 400, "INVALID_RESULT");
+  const version = (v: unknown) =>
+    typeof v === "string" && v.length <= 128 && v.trim() === v && v.length > 0 && !/[\x00-\x1f]/.test(v);
+  requireCondition(
+    typeof summary === "string" &&
+      summary.trim() &&
+      !summary.includes("\0") &&
+      Array.from(summary).length <= limit,
+    400,
+    "INVALID_RESULT",
+  );
+  requireCondition(
+    Array.isArray(links) &&
+      links.length <= 10 &&
+      links.every((l) => permittedLink(l, origins)) &&
+      Array.isArray(artifacts) &&
+      artifacts.length <= 10,
+    400,
+    "INVALID_RESULT",
+  );
+  for (const a of artifacts as Artifact[]) {
+    valid(
+      a &&
+        Object.keys(a).every((k) => ["url", "version", "sha256", "acceptance"].includes(k)) &&
+        permittedLink(a.url, origins) &&
+        version(a.version) &&
+        typeof a.sha256 === "string" &&
+        /^[a-f0-9]{64}$/i.test(a.sha256),
+    );
+    const v = a.acceptance;
+    if (v !== undefined)
+      valid(
+        v &&
+          Object.keys(v).every((k) => ["version", "acceptedAt"].includes(k)) &&
+          version(v.version) &&
+          typeof v.acceptedAt === "string" &&
+          isValidIsoTimestamp(v.acceptedAt),
+      );
+  }
+  return { summary, links, artifacts };
 }
 
 function validRun(value: unknown): value is string {
@@ -183,6 +247,7 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
   const { leaseSeconds = 900, reviewDays = 30, replayDays = 30 } = options;
   const {
     now = () => new Date(),
+    summaryLimit = 2000,
     minuteLimit = 60,
     dailyLimit = 100,
     registrationDays = 90,
@@ -194,6 +259,7 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
     reviewDays,
     replayDays,
     registrationDays,
+    summaryLimit,
     minuteLimit,
     dailyLimit,
     pageLimit,
@@ -454,6 +520,61 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
     );
   }
 
+  async function humanTask(tx: Tx, input: Actor & { taskId: string }, write: boolean) {
+    const task = await tx
+      .selectFrom("tasks")
+      .selectAll()
+      .where("workspace_id", "=", input.workspaceId)
+      .where("id", "=", input.taskId)
+      .executeTakeFirst();
+    requireCondition(task?.project_id && !task.deleted_at && (!write || !task.completed_at), 404, "NOT_FOUND");
+    const repos = repositories(tx);
+    const project = await repos.projects.findByIdForUpdate(task.project_id as ProjectId);
+    requireCondition(
+      project && !project.archivedAt && project.workspaceId === input.workspaceId,
+      404,
+      "NOT_FOUND",
+    );
+    const current = await tx
+      .selectFrom("tasks")
+      .selectAll()
+      .$if(options.driver === "postgres", (q) => q.forUpdate())
+      .where("id", "=", task.id)
+      .where("version", "=", task.version)
+      .where("project_id", "=", project.id)
+      .executeTakeFirst();
+    requireCondition(current && !current.deleted_at && (!write || !current.completed_at), 409, "VERSION_CONFLICT");
+    const userId = input.userId as UserId;
+    const role = await resolveActorProjectRole(repos, userId, project);
+    const read = await evaluateProjectAuthzInTx({
+      repos,
+      evaluator: options.evaluator,
+      project,
+      actor: { actorType: "user", channel: "web", userId },
+      resourceType: "task",
+      resourceId: task.id,
+      resourceVersion: task.version,
+      action: "read",
+      legacyAllowed: canReadProject(role),
+    });
+    requireCondition(read.allowed, 404, "NOT_FOUND");
+
+    return { task: current, project, current, userId, role, repos };
+  }
+  async function taskInput(
+    tx: Tx,
+    task: Pick<ProodDatabase["tasks"], "id" | "workspace_id" | "title" | "description" | "due_on">,
+  ) {
+    const reference = await repositories(tx).businessApps.listTaskSources(task.workspace_id as WorkspaceId, [
+      task.id as TaskPublicId,
+    ]);
+    const sources = (reference[task.id] ?? []).filter((s) => s.appStatus === "active").map((s) => s.url);
+    const payload = { title: task.title, description: task.description, dueOn: task.due_on, sources };
+    const inputHash = await digest(JSON.stringify(payload));
+
+    return { payload, inputHash };
+  }
+
   return {
     async listJobs(
       input: Trace & { token: string; runId: string; limit?: number; state?: string; cursor?: string },
@@ -537,24 +658,30 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
         claimId?: string;
         reason?: string;
         reviewAt?: string;
+        result?: Record<string, unknown>;
       },
     ) {
       return authenticated<object>(input, async (tx, w, dutyId, context, validUntil) => {
         const op = input.operation;
         const lookup = op === "operations";
         requireCondition(
-          ["claim", "renew", "wait", "resume", "release", "operations"].includes(op),
+          ["claim", "renew", "wait", "resume", "result", "release", "operations"].includes(op),
           400,
           "INVALID_OPERATION",
         );
-        requireCondition(
-          typeof input.key === "string" && /^[a-zA-Z0-9_.:-]{1,128}$/.test(input.key),
-          400,
-          "INVALID_KEY",
-        );
+        if (typeof input.key !== "string" || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(input.key))
+          return new WorkerError(400, "INVALID_KEY");
         const keyDigest = await digest(input.key);
         const fingerprint = await digest(
-          JSON.stringify([op, input.taskId, input.assignmentId, input.claimId, input.reason, input.reviewAt]),
+          JSON.stringify([
+            op,
+            input.taskId,
+            input.assignmentId,
+            input.claimId,
+            input.reason,
+            input.reviewAt,
+            ...(op === "result" ? [canonicalizeIdempotencyPayload(input.result)] : []),
+          ]),
         );
         const old = await tx
           .selectFrom("worker_operations")
@@ -615,23 +742,22 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
         if (old && old.expires_at <= iso) return new WorkerError(410, "KEY_EXPIRED");
         if (old && !lookup && old.fingerprint !== fingerprint) return new WorkerError(409, "KEY_CONFLICT");
         if (!lookup && task.id !== input.taskId) return missing;
-        const reference = await repositories(tx).businessApps.listTaskSources(w.workspace_id as WorkspaceId, [
-          task.id as TaskPublicId,
-        ]);
-        const sources = (reference[task.id] ?? []).filter((s) => s.appStatus === "active").map((s) => s.url);
-        const payload = { title: task.title, description: task.description, dueOn: task.due_on, sources };
-        const inputHash = await digest(JSON.stringify(payload));
+        const { payload, inputHash } = await taskInput(tx, task);
         const response = (row: ProodDatabase["worker_operations"], claimIdForAnswer = current.claim_id) => {
-          const expose = ["claim", "resume"].includes(row.operation) && current.state !== "returned";
+          const expose =
+            ["claim", "resume"].includes(row.operation) &&
+            ["working", "waiting", "pending"].includes(current.state);
           const result = {
             assignmentId: row.assignment_id,
             claimId: row.claim_id,
             state: row.state,
             version: row.task_version,
             expiresAt: row.lease_until,
+            ...(row.operation === "result" ? { changed: inputHash !== row.input_hash } : {}),
             ...(expose
               ? {
                   ...payload,
+                  revisionReason: current.revision_reason,
                   answer:
                     row.operation === "resume" &&
                     row.claim_id === claimIdForAnswer &&
@@ -661,6 +787,51 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
               )
         )
           return new WorkerError(409, "INVALID_CLAIM");
+        if (op === "result") {
+          const body = input.result;
+          if (
+            current.base_version === null ||
+            !current.input_hash ||
+            (body?.baseVersion !== undefined && body.baseVersion !== current.base_version)
+          )
+            return new WorkerError(409, "BASE_VERSION_CONFLICT");
+          const dutyRow = await tx
+            .selectFrom("worker_duties")
+            .select("origins_json")
+            .where("id", "=", dutyId)
+            .executeTakeFirstOrThrow();
+          // Return validation denials before writing the result so the request
+          // counter and denial audit commit together. Write failures must roll back.
+          let parsed: ReturnType<typeof validateSubmission>;
+          try {
+            parsed = validateSubmission(body ?? {}, JSON.parse(dutyRow.origins_json), summaryLimit);
+          } catch (error) {
+            if (error instanceof WorkerError) return error;
+            throw error;
+          }
+          const submittedAt = now().toISOString();
+          if (validUntil <= submittedAt) return new WorkerError(401, "INVALID_TOKEN");
+          if (w.expires_at <= submittedAt) return new WorkerError(403, "WORKER_FORBIDDEN");
+          if (!current.expires_at || current.expires_at <= submittedAt)
+            return new WorkerError(409, "LEASE_EXPIRED");
+          await tx
+            .insertInto("worker_results")
+            .values({
+              assignment_id: assignmentId,
+              claim_id: current.claim_id!,
+              base_version: current.base_version,
+              input_hash: current.input_hash,
+              submitted_at: submittedAt,
+              summary: parsed.summary,
+              links_json: JSON.stringify(parsed.links),
+              artifacts_json: JSON.stringify(parsed.artifacts),
+              hidden: 0,
+              returned_at: null,
+              returned_by: null,
+              return_reason: null,
+            })
+            .execute();
+        }
         if (op === "wait") {
           const deadline = Date.parse(input.reviewAt ?? "");
           if (
@@ -689,7 +860,8 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
             .execute();
         }
         const start = op === "claim" || op === "resume";
-        const state = op === "wait" ? "waiting" : op === "release" ? "returned" : "working";
+        const state =
+          op === "result" ? "review" : op === "wait" ? "waiting" : op === "release" ? "returned" : "working";
         const claimId = start ? crypto.randomUUID() : current.claim_id;
         const lease =
           state === "working"
@@ -699,7 +871,7 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
           .updateTable("worker_assignments")
           .set({
             state,
-            claim_id: state === "returned" ? null : claimId,
+            claim_id: state === "returned" || state === "review" ? null : claimId,
             expires_at: lease,
             version: current.version + 1,
             reason: op === "release" ? "released" : (input.reason ?? null),
@@ -710,6 +882,12 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
           })
           .where("id", "=", assignmentId)
           .where("version", "=", current.version)
+          .$if(op === "result", (q) =>
+            q
+              .where("state", "=", "working")
+              .where("claim_id", "=", input.claimId!)
+              .where("expires_at", ">", now().toISOString()),
+          )
           .returning("id")
           .executeTakeFirst();
         requireCondition(updated, 409, "VERSION_CONFLICT");
@@ -721,10 +899,10 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
           operation: op,
           fingerprint,
           claim_id: claimId,
-          task_version: task.version,
+          task_version: op === "result" ? current.base_version! : task.version,
           state,
           lease_until: lease,
-          input_hash: inputHash,
+          input_hash: op === "result" ? current.input_hash! : inputHash,
           expires_at: new Date(time.getTime() + replayDays * 86400000).toISOString(),
         };
         await tx.insertInto("worker_operations").values(receipt).execute();
@@ -839,10 +1017,68 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
       }
     },
 
+    async results(input: Actor & { taskId: string }) {
+      const context: Audit = { ...input };
+      return audited(
+        "results",
+        context,
+        async (tx) => {
+          const { task, project } = await humanTask(tx, input, false);
+          context.projectId = project.id;
+          const { inputHash } = await taskInput(tx, task);
+          const rows = await tx
+            .selectFrom("worker_results as r")
+            .innerJoin("worker_assignments as a", "a.id", "r.assignment_id")
+            .innerJoin("worker_duties as d", "d.id", "a.duty_id")
+            .selectAll("r")
+            .select(["a.duty_id", "a.state", "d.origins_json"])
+            .where("a.task_id", "=", task.id)
+            .where("a.project_id", "=", project.id)
+            .where("r.hidden", "=", 0)
+            .orderBy("r.submitted_at", "desc")
+            .orderBy("r.assignment_id")
+            .execute();
+          const items = rows.map((row) => {
+            const origins: string[] = JSON.parse(row.origins_json);
+            const links = (JSON.parse(row.links_json) as string[]).filter((url) => permittedLink(url, origins));
+            const artifacts = (JSON.parse(row.artifacts_json) as Artifact[])
+              .filter((a) => permittedLink(a.url, origins))
+              .map(({ acceptance, ...artifact }) => ({
+                ...artifact,
+                acceptance: acceptance
+                  ? {
+                      ...acceptance,
+                      source: "worker_reported",
+                      versionMatches: acceptance.version === artifact.version,
+                    }
+                  : null,
+              }));
+            return {
+              assignmentId: row.assignment_id,
+              dutyId: row.duty_id,
+              state: row.state,
+              submittedAt: row.submitted_at,
+              baseVersion: row.base_version,
+              changed: row.input_hash !== inputHash,
+              summary: row.summary,
+              links,
+              artifacts,
+              returnedAt: row.returned_at,
+              returnedBy: row.returned_by,
+              returnReason: row.return_reason,
+            };
+          });
+          context.fields = Object.keys(items[0] ?? {});
+          return { items };
+        },
+        true,
+      );
+    },
     async manageJob(
       input: Actor & {
         taskId: string;
-        action: "assign" | "answer" | "takeBack";
+        action: "assign" | "answer" | "takeBack" | "sendBack";
+        reason?: string;
         dutyId?: string;
         assignmentId?: string;
         claimId?: string;
@@ -869,43 +1105,7 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
           context.dutyId = dutyId;
           context.workerId = w.id;
           context.ownerId = await responsible(tx, w);
-          const task = await tx
-            .selectFrom("tasks")
-            .selectAll()
-            .where("workspace_id", "=", input.workspaceId)
-            .where("id", "=", input.taskId)
-            .executeTakeFirst();
-          requireCondition(task?.project_id && !task.deleted_at && !task.completed_at, 404, "NOT_FOUND");
-          const repos = repositories(tx);
-          const project = await repos.projects.findByIdForUpdate(task.project_id as ProjectId);
-          requireCondition(
-            project && !project.archivedAt && project.workspaceId === input.workspaceId,
-            404,
-            "NOT_FOUND",
-          );
-          const current = await tx
-            .selectFrom("tasks")
-            .selectAll()
-            .$if(options.driver === "postgres", (q) => q.forUpdate())
-            .where("id", "=", task.id)
-            .where("version", "=", task.version)
-            .where("project_id", "=", project.id)
-            .executeTakeFirst();
-          requireCondition(current, 409, "VERSION_CONFLICT");
-          const userId = input.userId as UserId;
-          const role = await resolveActorProjectRole(repos, userId, project);
-          const read = await evaluateProjectAuthzInTx({
-            repos,
-            evaluator: options.evaluator,
-            project,
-            actor: { actorType: "user", channel: "web", userId },
-            resourceType: "task",
-            resourceId: task.id,
-            resourceVersion: task.version,
-            action: "read",
-            legacyAllowed: canWriteProjectTasks(role),
-          });
-          requireCondition(read.allowed, 404, "NOT_FOUND");
+          const { task, project, current, userId, role, repos } = await humanTask(tx, input, true);
           const allowed = await evaluateProjectAuthzInTx({
             repos,
             evaluator: options.evaluator,
@@ -953,6 +1153,70 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
             return { assignmentId: id, state: "pending" };
           }
           requireCondition(previous && previous.id === input.assignmentId, 409, "VERSION_CONFLICT");
+          if (input.action === "sendBack") {
+            requireCondition(previous.state === "review", 409, "INVALID_STATE");
+            const reason = label(input.reason ?? "", 2000);
+            requireCondition(!reason.includes("\0"), 400, "INVALID_REASON");
+            const grants = await tx
+              .selectFrom("worker_grants")
+              .select("operation")
+              .where("duty_id", "=", dutyId)
+              .where("project_id", "=", project.id)
+              .execute();
+            const time = now().toISOString();
+            const retry =
+              w.status === "active" &&
+              w.expires_at > time &&
+              context.ownerId &&
+              current.assignee_id &&
+              (await member(tx, input.workspaceId, current.assignee_id)) &&
+              ["none", "accepted"].includes(current.triage_state) &&
+              ["list", "claim", "result"].every((op) => grants.some((g) => g.operation === op)) &&
+              (await tx
+                .selectFrom("worker_credentials")
+                .select("duty_id")
+                .where("duty_id", "=", dutyId)
+                .where((eb) => eb.or([eb("valid_until", "is", null), eb("valid_until", ">", time)]))
+                .executeTakeFirst());
+            const updated = await tx
+              .updateTable("worker_results")
+              .set({ returned_by: userId, returned_at: time, return_reason: reason })
+              .where("assignment_id", "=", previous.id)
+              .where("hidden", "=", 0)
+              .where("returned_at", "is", null)
+              .returning("assignment_id")
+              .executeTakeFirst();
+            requireCondition(updated, 409, "INVALID_STATE");
+            const revised = await tx
+              .updateTable("worker_assignments")
+              .set({
+                state: retry ? "closed" : "returned",
+                reason: retry ? "revision_requested" : "worker_unavailable",
+                version: previous.version + 1,
+              })
+              .where("id", "=", previous.id)
+              .where("version", "=", previous.version)
+              .where("state", "=", "review")
+              .returning("id")
+              .executeTakeFirst();
+            requireCondition(revised, 409, "VERSION_CONFLICT");
+            if (!retry) return { assignmentId: previous.id, state: "returned" };
+            const id = crypto.randomUUID();
+            await tx
+              .insertInto("worker_assignments")
+              .values({
+                id,
+                task_id: task.id,
+                project_id: project.id,
+                duty_id: dutyId,
+                state: "pending",
+                requested_by: userId,
+                revision_reason: reason,
+                version: 1,
+              })
+              .execute();
+            return { assignmentId: id, state: "pending" };
+          }
           const returning = input.action === "takeBack";
           requireCondition(
             returning ||

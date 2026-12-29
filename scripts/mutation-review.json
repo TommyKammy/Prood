@@ -1,7 +1,14 @@
 [
   {
     "check": "状態",
-    "condition": "編集権限と課題版・依頼IDで依頼、回答、取り上げを判定",
+    "condition": "作業中の依頼・引き受け番号・期限・基準版を照合し結果を一意に保存",
+    "routes": [
+      "POST /api/worker/v1/tasks/:id/result"
+    ]
+  },
+  {
+    "check": "状態",
+    "condition": "編集権限と課題版・依頼IDで依頼、回答、取り上げ、確認待ちの差し戻しを判定",
     "routes": [
       "POST /api/v1/workspaces/:workspaceId/tasks/:id/worker"
     ]

@@ -1105,12 +1105,19 @@ export interface ProodDatabase {
   worker_credentials: { digest: string; duty_id: string; valid_until: string | null };
   worker_tokens: { digest: string; credential_digest: string; audience: string; expires_at: string };
   worker_limits: { bucket: string; period: string; attempts: number };
+  worker_results: {
+    assignment_id: string; claim_id: string; base_version: number; input_hash: string;
+    submitted_at: string; summary: string; links_json: string; artifacts_json: string;
+    hidden: import("kysely").Generated<number>;
+    returned_by: string | null; returned_at: string | null; return_reason: string | null;
+  };
   worker_operations: {
     duty_id: string; key_digest: string; assignment_id: string; operation: string; fingerprint: string;
     claim_id: string | null; task_version: number; state: string; lease_until: string | null;
     input_hash: string; expires_at: string;
   };
   worker_assignments: {
+    revision_reason: string | null;
     release_note: string | null; requested_by: string | null; review_at: string | null; answer: string | null;
     base_version: number | null; input_hash: string | null;
     id: string;

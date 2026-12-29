@@ -10,10 +10,12 @@ type Update = Actor & { workerId: string; expectedVersion: number };
 // Keep DB types and host-only emergency controls outside the HTTP adapter.
 type JobAuth = Trace & { token: string; runId: string };
 export interface WorkerService {
+  results(input: Actor & { taskId: string }): Promise<object>;
   manageJob(
     input: Actor & {
       taskId: string;
-      action: "assign" | "answer" | "takeBack";
+      action: "assign" | "answer" | "takeBack" | "sendBack";
+      reason?: string;
       dutyId?: string;
       assignmentId?: string;
       claimId?: string;
@@ -31,6 +33,7 @@ export interface WorkerService {
       claimId?: string;
       reason?: string;
       reviewAt?: string;
+      result?: Record<string, unknown>;
     },
   ): Promise<object>;
   list(input: Actor): Promise<object>;
@@ -147,10 +150,17 @@ export function registerWorkerBoundary(
       return failure(c, error, retryAfterSeconds);
     }
   });
-  for (const operation of ["claim", "renew", "wait", "resume", "release"] as const) {
+  for (const operation of ["claim", "renew", "wait", "resume", "result", "release"] as const) {
     app.post(`/api/worker/v1/tasks/:id/${operation}`, async (c) => {
       try {
-        const input = await parseJsonBody(c, ["assignmentId", "claimId", "reason", "reviewAt"], 8192);
+        const input =
+          operation === "result"
+            ? await parseJsonBody(
+                c,
+                ["assignmentId", "claimId", "summary", "baseVersion", "links", "artifacts"],
+                65536,
+              )
+            : await parseJsonBody(c, ["assignmentId", "claimId", "reason", "reviewAt"], 8192);
         if (
           !input ||
           typeof input.assignmentId !== "string" ||
@@ -165,6 +175,7 @@ export function registerWorkerBoundary(
           await service.job({
             ...auth(c),
             operation,
+            result: operation === "result" ? input : undefined,
             taskId: c.req.param("id"),
             key: c.req.header("idempotency-key") ?? "",
             assignmentId: input.assignmentId,
@@ -216,13 +227,29 @@ export function registerWorkerAdmin(
   resolve: ReturnType<typeof createActorResolver>,
   retryAfterSeconds = 30,
 ) {
+  app.get("/api/v1/workspaces/:workspaceId/tasks/:id/worker", session, async (c) => {
+    c.header("Cache-Control", "no-store");
+    const actor = await resolve(c, c.get("session"));
+    if (!actor.ok) return actor.response;
+    try {
+      return c.json(
+        await service.results({
+          workspaceId: c.req.param("workspaceId"),
+          userId: actor.actor.userId!,
+          taskId: c.req.param("id"),
+        }),
+      );
+    } catch (error) {
+      return failure(c, error, retryAfterSeconds);
+    }
+  });
   app.post("/api/v1/workspaces/:workspaceId/tasks/:id/worker", session, async (c) => {
     c.header("Cache-Control", "no-store");
     const actor = await resolve(c, c.get("session"));
     if (!actor.ok) return actor.response;
     const input = await parseJsonBody(
       c,
-      ["action", "assignmentId", "dutyId", "expectedVersion", "answer", "claimId"],
+      ["action", "assignmentId", "dutyId", "expectedVersion", "answer", "claimId", "reason"],
       16384,
     );
     const invalid = () => c.json({ code: "INVALID_INPUT", retryable: false }, 400);
@@ -248,6 +275,8 @@ export function registerWorkerAdmin(
         typeof assignmentId === "string"
       )
         return c.json(await service.manageJob({ ...base, action, answer, assignmentId, claimId }));
+      if (action === "sendBack" && typeof assignmentId === "string" && typeof input.reason === "string")
+        return c.json(await service.manageJob({ ...base, action, assignmentId, reason: input.reason }));
       if (action === "takeBack" && typeof assignmentId === "string")
         return c.json(await service.manageJob({ ...base, action, assignmentId }));
       return invalid();

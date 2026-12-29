@@ -48,10 +48,10 @@ Capacity-Stop 発動時（`active === true`）、[`createAuditBackpressureGuard`
 - **承認確定・委任設定**: `decideTaskApproval`, `upsertPolicy`, `setPolicyApprovers`, `answerApproval`, `reassignApproval`, `delegateApproval`, `executeOperation`
 - **一括変更・エクスポート・インポート・破壊的削除**: `bulkEditTasks`, `startCsvExport`, `generateCsvExport`, `importProjectTasksCsv`, `deleteTask`, `deletePortfolio`, `purgeTrashItem`, `deleteAttachment`, `deleteNote`、および MCP 登録上の全 `riskLevel === "destructive"` ツール
 
-- **AI担当者（ADR 0018、実装予定）** 登録、再開、期限延長、許可変更、資格発行、依頼・差し戻し、AI側の全要求（交換・読取・再送照会を含む）を停止する。拒否は既存カウンタに加え、配送キューから独立した永続監査ログに時刻・操作・検証済み主体・要求ID・理由を記録する。秘密値・本文を含めず、記録不能時も開示せず障害を通知する。
+- **AI担当者（ADR 0018）** 登録、再開、期限延長、許可変更、資格発行、依頼・差し戻し、AI側の全要求（交換・読取・再送照会を含む）を停止する。拒否は既存カウンタに加え、配送キューから独立した永続監査ログに時刻・操作・検証済み主体・要求ID・理由を記録する。秘密値・本文を含めず、記録不能時も開示せず障害を通知する。
 
 #### Category B — 障害復旧・セキュリティ統制・日常参照のため **常時継続**
-- **AI担当者（ADR 0018、実装予定）** 個別・一括・CLI停止、人による取り上げ、失効・復元時の無効化は滞留中も実行する。通常の認可とローカル監査は維持し、外部配送完了を待たない。
+- **AI担当者（ADR 0018）** 個別・一括・CLI停止、人による結果履歴の閲覧・取り上げ、失効・復元時の無効化は滞留中も実行する。通常の認可とローカル監査は維持し、外部配送完了を待たない。
 - **セキュリティ即時封じ込め／復旧**: `setUserDisabled`, `revokeWorkspaceInvitation`, `revokeApprovalDelegation`, `cancelApprovalByActor`, `cancelOperation`, `withdrawDueChangeRequest`, `sign-out` / `revokeUserSessions`, `bootstrapInitialAdmin` / `external-admin`, `issuePasswordResetToken` / `completePasswordReset`, `manageAutomation(op === "stop")`
 - **参照・検索・SSE・監査**: すべての読取 API・検索・SSE・`GET /api/v1/admin/audit-backpressure`・MCP 読取ツール（`whoami`, `list_tasks` 等）・ViewerToken/AuditViewer 参照・ヘルスチェック
 - **通常の非高リスク編集**: 通常のタスク作成・更新・開始・コメント、プロジェクト公開範囲以外のメタ情報編集（`visibility` 不変の `updateProject`）、セクション/ステータス更新、Worker 自身の `outbox_events` 配送・`runExpirySweep`・`runRetentionOnce`

@@ -5,7 +5,7 @@ import {
   taskSourceAliasMigration, taskDeliveryMigration,
   integrationTaskMigration,
   taskSourceMigration,
-  workerMigration, workerJobMigration,
+  workerMigration, workerJobMigration, workerResultMigration,
   businessAppOperationMigration,
   businessAppAuthMigration,
   businessAppMigration,
@@ -2370,4 +2370,5 @@ export const SQLITE_MIGRATIONS: readonly MigrationDefinition[] = [
   taskDeliveryMigration(false),
   workerMigration,
   workerJobMigration(false),
+  workerResultMigration(false),
 ];

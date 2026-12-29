@@ -110,3 +110,29 @@ export function workerJobMigration(pg: boolean): MigrationDefinition {
     ],
   };
 }
+
+// A round trip to another project must not expose the previous project's results.
+export function workerResultMigration(pg: boolean): MigrationDefinition {
+  const trigger = `CREATE TRIGGER hide_moved_worker_results AFTER UPDATE OF project_id ON tasks
+    FOR EACH ROW WHEN (OLD.project_id IS NOT NULL AND (NEW.project_id IS NULL OR NEW.project_id <> OLD.project_id))`;
+  const hide = `UPDATE worker_results SET hidden = 1 WHERE assignment_id IN
+    (SELECT id FROM worker_assignments WHERE task_id = NEW.id)`;
+  return {
+    version: 84, name: "0084_worker_results",
+    statements: [
+      "ALTER TABLE worker_assignments ADD COLUMN revision_reason TEXT",
+      `CREATE TABLE worker_results (
+        assignment_id TEXT PRIMARY KEY REFERENCES worker_assignments(id) ON DELETE CASCADE,
+        claim_id TEXT NOT NULL UNIQUE, base_version INTEGER NOT NULL, input_hash TEXT NOT NULL,
+        submitted_at TEXT NOT NULL, summary TEXT NOT NULL, links_json TEXT NOT NULL, artifacts_json TEXT NOT NULL,
+        hidden INTEGER NOT NULL DEFAULT 0 CHECK (hidden IN (0,1)),
+        returned_by TEXT, returned_at TEXT, return_reason TEXT
+      )`,
+      "CREATE INDEX worker_assignment_history ON worker_assignments(task_id, project_id)",
+      ...(pg ? [
+        `CREATE FUNCTION hide_moved_worker_results_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ${hide}; RETURN NEW; END; $$`,
+        `${trigger} EXECUTE FUNCTION hide_moved_worker_results_fn()`,
+      ] : [`${trigger} BEGIN ${hide}; END`]),
+    ],
+  };
+}

@@ -4,7 +4,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 
 後半3列は [#143 の分類基準と調査結果](issue143-entry-review.md) に沿った静的レビュー。件数は入口単位で集計する。
 
-照合 118件、条件付 6件、任意 0件、未指定 0件、部分 0件、追記 48件、状態 46件、再評価 2件、出力 6件。
+照合 118件、条件付 6件、任意 0件、未指定 0件、部分 0件、追記 48件、状態 47件、再評価 2件、出力 6件。
 
 | 種別 | 入口 | 版の識別子 | 再送キー | 従来の確認観点 | 分類 | 判定 | 版の対象・操作条件 |
 |---|---|---|---|---|---|---|---|
@@ -195,7 +195,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | POST | [`/api/v1/workspaces/:workspaceId/requests`](../apps/server/src/routes/portfolios.ts) | — | — | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | フォームのトークンと設定版を確認して依頼を新規登録 |
 | POST | [`/api/v1/workspaces/:workspaceId/rules/publish`](../apps/server/src/routes/rules.ts) | ○ | — | 状態遷移・対象の存在条件 | 新規・追記 | 追記 | ルールの新しい版を発行。同じルールID・版の重複を拒否 |
 | POST | [`/api/v1/workspaces/:workspaceId/task-templates`](../apps/server/src/routes/work.ts) | — | — | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | 新しいテンプレートの保存 |
-| POST | [`/api/v1/workspaces/:workspaceId/tasks/:id/worker`](../apps/server/src/routes/workers.ts) | ○ | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 編集権限と課題版・依頼IDで依頼、回答、取り上げを判定 |
+| POST | [`/api/v1/workspaces/:workspaceId/tasks/:id/worker`](../apps/server/src/routes/workers.ts) | ○ | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 編集権限と課題版・依頼IDで依頼、回答、取り上げ、確認待ちの差し戻しを判定 |
 | POST | [`/api/v1/workspaces/:workspaceId/tasks/:taskRef/move`](../apps/server/src/routes/work.ts) | — | — | 版照合（対象レコード） | 既存更新 | 照合 | タスク版。移動は移動先とカスタム項目の影響も確認 |
 | POST | [`/api/v1/workspaces/:workspaceId/tasks/:taskRef/reorder`](../apps/server/src/routes/work.ts) | — | — | 版照合対象・並び・集合・一括操作 | 既存更新 | 照合 | 移動元の版・更新日時と指定した前後行の版・更新日時・並び順 |
 | POST | [`/api/v1/workspaces/:workspaceId/tasks/:taskRef/start`](../apps/server/src/routes/work.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 開始可能な状態と引受条件を更新時に再確認 |
@@ -211,6 +211,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | POST | [`/api/worker/v1/tasks/:id/claim`](../apps/server/src/routes/workers.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 依頼IDと未引受状態、日次予算を確認 |
 | POST | [`/api/worker/v1/tasks/:id/release`](../apps/server/src/routes/workers.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 引き受け番号と返却理由を確認 |
 | POST | [`/api/worker/v1/tasks/:id/renew`](../apps/server/src/routes/workers.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 有効な引き受け番号・期限を確認 |
+| POST | [`/api/worker/v1/tasks/:id/result`](../apps/server/src/routes/workers.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 作業中の依頼・引き受け番号・期限・基準版を照合し結果を一意に保存 |
 | POST | [`/api/worker/v1/tasks/:id/resume`](../apps/server/src/routes/workers.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 待ちの番号を照合し新番号を発行 |
 | POST | [`/api/worker/v1/tasks/:id/wait`](../apps/server/src/routes/workers.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 作業中の番号、理由と見直し日を確認 |
 | PUT | [`/api/v1/me/out-of-office`](../apps/server/src/routes/profile.ts) | ○ | — | 本人の選択・反応・既読状態 | 既存更新 | 照合 | 表示設定・通知設定は初回null、既存値は更新日時。プロフィールと不在設定は本人の更新日時を照合 |

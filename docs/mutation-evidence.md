@@ -1,6 +1,6 @@
 # #143 更新入口と契約テストの実行記録
 
-両DBで呼出あり 226 / 226件。両DBで成功あり 226件。
+両DBで呼出あり 227 / 227件。両DBで成功あり 227件。
 
 照合・条件付のうち両DBで成功・400・409をすべて観測した入口は 99 / 124件。
 
@@ -234,6 +234,7 @@
 | `POST /api/worker/v1/tasks/:id/claim` | 状態 | [404][phase37-c-worker-jobs.test.ts] [409][phase37-c-worker-jobs.test.ts] [429][phase37-c-worker-jobs.test.ts] [成功][phase37-c-worker-jobs.test.ts] | [404][phase37-c-worker-jobs.test.ts] [409][phase37-c-worker-jobs.test.ts] [429][phase37-c-worker-jobs.test.ts] [成功][phase37-c-worker-jobs.test.ts] |
 | `POST /api/worker/v1/tasks/:id/release` | 状態 | [成功][phase37-c-worker-jobs.test.ts] | [成功][phase37-c-worker-jobs.test.ts] |
 | `POST /api/worker/v1/tasks/:id/renew` | 状態 | [401][phase37-c-worker-jobs.test.ts] [404][phase37-c-worker-jobs.test.ts] [409][phase37-c-worker-jobs.test.ts] [成功][phase37-c-worker-jobs.test.ts] | [401][phase37-c-worker-jobs.test.ts] [404][phase37-c-worker-jobs.test.ts] [409][phase37-c-worker-jobs.test.ts] [成功][phase37-c-worker-jobs.test.ts] |
+| `POST /api/worker/v1/tasks/:id/result` | 状態 | [400][phase37-d-worker-results.test.ts] [401][phase37-d-worker-results.test.ts] [404][phase37-d-worker-results.test.ts] [409][phase37-d-worker-results.test.ts] [429][phase37-d-worker-results.test.ts] [503][phase37-d-worker-results.test.ts] [成功][phase37-d-worker-results.test.ts] | [400][phase37-d-worker-results.test.ts] [401][phase37-d-worker-results.test.ts] [404][phase37-d-worker-results.test.ts] [409][phase37-d-worker-results.test.ts] [429][phase37-d-worker-results.test.ts] [503][phase37-d-worker-results.test.ts] [成功][phase37-d-worker-results.test.ts] |
 | `POST /api/worker/v1/tasks/:id/resume` | 状態 | [成功][phase37-c-worker-jobs.test.ts] | [成功][phase37-c-worker-jobs.test.ts] |
 | `POST /api/worker/v1/tasks/:id/wait` | 状態 | [400][phase37-c-worker-jobs.test.ts] [成功][phase37-c-worker-jobs.test.ts] | [400][phase37-c-worker-jobs.test.ts] [成功][phase37-c-worker-jobs.test.ts] |
 
@@ -289,4 +290,5 @@
 [v62-backup-restore.test.ts]: ../tests/contracts/v62-backup-restore.test.ts
 [work-items-outbox.test.ts]: ../tests/contracts/work-items-outbox.test.ts
 [phase37-b-ai-workers.test.ts]: ../tests/contracts/phase37-b-ai-workers.test.ts
+[phase37-d-worker-results.test.ts]: ../tests/contracts/phase37-d-worker-results.test.ts
 [phase37-c-worker-jobs.test.ts]: ../tests/contracts/phase37-c-worker-jobs.test.ts

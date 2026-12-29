@@ -1,0 +1,147 @@
+import { expect } from "vitest";
+import { createWorkerService, type WorkerOptions } from "@prood/persistence-common";
+import { createApp } from "@prood/server";
+
+import { setupHarness } from "./automation-harness.js";
+
+export async function setup(options: WorkerOptions = {}) {
+  const h = await setupHarness();
+  const { workspaceId, adminId, approverId, project, db, idGenerator } = h;
+  const sql = db.kysely;
+  let millis = h.clock.now().getTime();
+  const clock = { now: () => new Date(millis) };
+  let blocked = false;
+  const service = createWorkerService(sql, {
+    driver: db.driver,
+    ...clock,
+    leaseSeconds: 5,
+    ...options,
+    async checkCapacity() {
+      if (blocked) throw Error("backlog");
+    },
+  });
+  const actor = { workspaceId, userId: adminId };
+  const registration = {
+    ...actor,
+    ownerId: approverId,
+    backupId: null,
+    displayName: "Agent",
+    expiresAt: new Date(millis + 3600000).toISOString(),
+    duties: [{ name: "Draft", origins: ["https://docs.example"] }],
+  };
+  const worker = await service.register(registration);
+  const dutyId = worker.duties[0]!.id;
+  await service.grant({
+    ...actor,
+    dutyId,
+    expectedVersion: 1,
+    projectId: project.id,
+    operations: ["list", "claim", "renew", "wait", "resume", "release", "result", "operations"],
+  });
+  const { accessToken } = await service.exchange(await service.issue({ ...actor, dutyId }));
+  const identity = { authProvider: "oidc-test", authSubject: "admin" };
+  await db.uow.run((repos) =>
+    repos.users.linkAuthIdentity({ ...identity, userId: adminId, createdAt: clock.now().toISOString() }),
+  );
+  const origin = "https://prood.test";
+  const app = createApp({
+    dbHealth: db,
+    uow: db.uow,
+    idGenerator,
+    clock,
+    businessAppHttps: true,
+    workerService: service,
+    trustedOrigins: [origin],
+    auth: {
+      async handler() {
+        return new Response(null, { status: 404 });
+      },
+      async getSession(headers) {
+        return headers.get("cookie") === "session=valid"
+          ? {
+              ...identity,
+              sessionId: "test",
+              email: "admin@p23.test",
+              emailVerified: true,
+              name: "Admin",
+              expiresAt: registration.expiresAt,
+            }
+          : null;
+      },
+      async revokeUserSessions() {},
+    },
+  });
+  const admin = (path: string, body: object) =>
+    app.request(origin + "/api/v1/workspaces/" + workspaceId + path, {
+      method: "POST",
+      headers: { cookie: "session=valid", origin, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  const task = async () => {
+    const row = await db.uow.run((repos) =>
+      repos.tasks.create({
+        id: idGenerator.next("tsk"),
+        workspaceId,
+        projectId: project.id,
+        parentTaskId: null,
+        statusId: null,
+        title: "Task",
+        description: "draft",
+        assigneeId: approverId,
+        createdBy: adminId,
+        dueOn: null,
+        position: 0,
+        createdAt: clock.now().toISOString(),
+      }),
+    );
+    const human = (body: object) => admin("/tasks/" + row.id + "/worker", body);
+    const assign = () => human({ action: "assign", dutyId, expectedVersion: row.version });
+    return { id: row.id, assign, human };
+  };
+  const call = (path: string, body?: object, key = "test") =>
+    app.request(origin + "/api/worker/v1/" + path, {
+      method: body ? "POST" : "GET",
+      headers: {
+        authorization: "Bearer " + accessToken,
+        "x-worker-run-id": "run1",
+        "content-type": "application/json",
+        "idempotency-key": key,
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  const job = async () => {
+    const t = await task();
+    const response = await t.assign();
+    expect(response.status).toBe(200);
+    const { assignmentId } = await response.json();
+    const send = (op: string, body: object = {}, key = op) =>
+      call("tasks/" + t.id + "/" + op, { assignmentId, ...body }, key);
+    return { ...t, assignmentId, send };
+  };
+  const state = (id: string) =>
+    sql.selectFrom("worker_assignments").selectAll().where("id", "=", id).executeTakeFirstOrThrow();
+  return {
+    ...h,
+    clock,
+    service,
+    sql,
+    actor,
+    registration,
+    worker,
+    results: (id: string) =>
+      app.request(origin + "/api/v1/workspaces/" + workspaceId + "/tasks/" + id + "/worker", {
+        headers: { cookie: "session=valid" },
+      }),
+    adminRequest: admin,
+    call,
+    task,
+    job,
+    state,
+    advance: (ms: number) => {
+      millis += ms;
+    },
+    block: () => {
+      blocked = true;
+    },
+  };
+}

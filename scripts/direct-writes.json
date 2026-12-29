@@ -117,9 +117,11 @@
     "1 createWorkerService.issue insertInto:worker_credentials",
     "1 createWorkerService.job insertInto:worker_limits",
     "1 createWorkerService.job insertInto:worker_operations",
+    "1 createWorkerService.job insertInto:worker_results",
     "1 createWorkerService.job updateTable:worker_assignments",
-    "1 createWorkerService.manageJob insertInto:worker_assignments",
-    "1 createWorkerService.manageJob updateTable:worker_assignments",
+    "2 createWorkerService.manageJob insertInto:worker_assignments",
+    "2 createWorkerService.manageJob updateTable:worker_assignments",
+    "1 createWorkerService.manageJob updateTable:worker_results",
     "1 createWorkerService.record insertInto:worker_audit",
     "1 createWorkerService.recoverJobs deleteFrom:worker_operations",
     "2 createWorkerService.recoverJobs updateTable:worker_assignments",
@@ -652,7 +654,10 @@
     "1 <module> sql:CREATE TABLE:worker_tokens",
     "1 workerJobMigration sql:ALTER TABLE:worker_assignments",
     "1 workerJobMigration sql:CREATE TABLE:worker_operations",
-    "2 workerJobMigration sql:UPDATE:worker_assignments"
+    "2 workerJobMigration sql:UPDATE:worker_assignments",
+    "1 workerResultMigration sql:ALTER TABLE:worker_assignments",
+    "1 workerResultMigration sql:CREATE TABLE:worker_results",
+    "1 workerResultMigration sql:UPDATE:worker_results"
   ],
   "packages/persistence/postgres/src/backup.ts": [
     "1 backupPostgresDatabase fs:mkdirSync",

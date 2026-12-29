@@ -36,5 +36,5 @@ export interface DbSmokeAdapter extends DatabaseHealthPort {
 }
 
 export { taskDeliveryMigration } from "./task-delivery-migration.js";
-export { workerMigration, workerJobMigration } from "./worker-migration.js";
+export { workerMigration, workerJobMigration, workerResultMigration } from "./worker-migration.js";
 export * from "./ai-workers.js";

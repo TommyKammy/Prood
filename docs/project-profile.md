@@ -75,7 +75,7 @@ Proodは[運用体制・障害連絡票のひな形](operations-template.md)、[
 
 #### DB全表の分類
 
-スキーマ v83。[保持期間・削除方法の棚卸しとPO決定事項](retention-inventory.md)に現行値と段階導入の条件を記載。監査原本に IP アドレスを保存しない。[監査と業務イベントの分離](audit-separation.md) に移行と保持条件を記載。「正本」はProodが管理する業務データ（組込認証のローカル記録を含む）です。「再生成」は入力が残る場合に再構築可能な索引です。「その他」には失うと再送制御や監査に影響する記録も含みます。この分類はバックアップからの除外や削除の許可を意味しません。活動投影は元イベントの保持期間を超えて再生成できると仮定しません。
+スキーマ v84。[保持期間・削除方法の棚卸しとPO決定事項](retention-inventory.md)に現行値と段階導入の条件を記載。監査原本に IP アドレスを保存しない。[監査と業務イベントの分離](audit-separation.md) に移行と保持条件を記載。「正本」はProodが管理する業務データ（組込認証のローカル記録を含む）です。「再生成」は入力が残る場合に再構築可能な索引です。「その他」には失うと再送制御や監査に影響する記録も含みます。この分類はバックアップからの除外や削除の許可を意味しません。活動投影は元イベントの保持期間を超えて再生成できると仮定しません。
 
 | DB | 分類 | 内容 | 表名 |
 | --- | --- | --- | --- |
@@ -109,7 +109,7 @@ Proodは[運用体制・障害連絡票のひな形](operations-template.md)、[
 | 共通 | その他 | 復元元の識別・世代と起動許可 | `recovery_origin`、`recovery_permit` |
 | 共通 | その他 | 監査の5年保存と保持処理の最終成功・試算 | `retention_audit_archive`、`retention_progress` |
 | 共通 | その他 | 監査原本を含む配送待ち・リアルタイム配信と保持位置 | `outbox_events`、`realtime_events`、`realtime_retention_state` |
-| 共通 | 正本 | [AI担当者の登録、職務、許可、資格情報の照合値、依頼](adr-0018-ai-assignee.md) | `ai_workers`、`worker_duties`、`worker_grants`、`worker_credentials`、`worker_assignments` |
+| 共通 | 正本 | [AI担当者の登録、職務、許可、資格情報の照合値、依頼](adr-0018-ai-assignee.md) | `ai_workers`、`worker_duties`、`worker_grants`、`worker_credentials`、`worker_assignments`、`worker_results` |
 | 共通 | その他 | AI担当者のトークン照合値、利用上限の集計、ローカル監査 | `worker_tokens`、`worker_limits`、`worker_operations`、`worker_audit` |
 | 共通 | 正本 | 業務アプリ資格情報の照合値と失効期限 | `business_app_credentials` |
 | 共通 | その他 | 業務アプリの再送照合と操作結果 | `business_app_requests` |
@@ -140,9 +140,9 @@ Proodは[運用体制・障害連絡票のひな形](operations-template.md)、[
 
 | 入口 | 認証・境界 | 操作と処理・記録 |
 | --- | --- | --- |
-| `/api/worker/*` | HTTPS、職務専用の資格情報またはトークン。ブラウザーセッションとの混在不可 | 資格交換、権限照会、依頼一覧、引き受け・更新・待ち・再開・返却、再送結果の照会。ローカルの worker_audit に成功・拒否を記録 |
+| `/api/worker/*` | HTTPS、職務専用の資格情報またはトークン。ブラウザーセッションとの混在不可 | 資格交換、権限照会、依頼一覧、引き受け・更新・待ち・再開・返却・結果提出、再送結果の照会。ローカルの worker_audit に成功・拒否を記録 |
 | `/api/v1/workspaces/:workspaceId/workers` と配下 | 人のセッション。停止は管理者または責任者、延長は有効な責任者本人、ほかは管理者 | [AI担当者の管理](adr-0018-ai-assignee.md)。登録・職務許可・期限・停止・再開 |
-| `/api/v1/workspaces/:workspaceId/tasks/:id/worker` | 人のセッションと課題の編集権限 | 依頼・待ちへの回答・取り上げ。取り上げは監査配送滞留中も許可 |
+| `/api/v1/workspaces/:workspaceId/tasks/:id/worker` | 人のセッションと課題の閲覧権限。更新は編集権限も必要 | 結果履歴の照会・依頼・待ちへの回答・差し戻し・取り上げ。取り上げは監査配送滞留中も許可 |
 | Web静的配信・画面遷移 | 公開 | HTML、アセット、同意・自動化画面の配信と転送のみ。業務データを返さず、必要なアクセス記録は配信元で取得 |
 | `/healthz`、`/api/v1/health`、`/api/v1/auth/profile`、`/.well-known/*` | 公開 | 稼働確認、ログイン方式・OAuth探索情報。サーバーが応答しHTTP計測で確認 |
 | `/api/auth/*` Standalone | Better Auth。登録・ログインはセッション確立前、ログアウトは本人セッション | アカウント・セッション管理。認証基盤が処理し、認証失敗記録とHTTP計測で確認 |
