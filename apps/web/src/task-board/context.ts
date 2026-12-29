@@ -157,7 +157,8 @@ export function createBoardContext(opts: BoardViewOptions) {
     drag: null as { task: TaskDto; key: string; row: Element | null; tasks: TaskDto[] } | null,
     boardEl: null as HTMLElement | null,
   };
-  if (activeGroupBy !== "none" && rowGroup.axis !== "section" && !sameAxis(rowGroup.axis, rowGroup.fieldId)) {
+  if (activeGroupBy !== "none" && rowGroup.axis !== "section" && rowGroup.axis !== "sourceApp" &&
+      rowGroup.axis !== "sourceType" && rowGroup.axis !== "sourcePurpose" && !sameAxis(rowGroup.axis, rowGroup.fieldId)) {
     view.activeSubGroupBy = rowGroup.axis;
     view.rowFieldId = rowGroup.axis === "none" ? null : rowGroup.fieldId;
     view.missingRow = rowGroup.unavailable && rowGroup.axis !== "none";
@@ -165,7 +166,7 @@ export function createBoardContext(opts: BoardViewOptions) {
   const displayAxis = () => {
     if (view.grouping.unavailable) return "none";
     switch (view.grouping.axis) {
-      case "assignee": case "due": case "completion": case "none": return view.grouping.axis;
+      case "sourceApp": case "sourceType": case "sourcePurpose": case "assignee": case "due": case "completion": case "none": return view.grouping.axis;
       default: return null;
     }
   };
@@ -176,7 +177,7 @@ export function createBoardContext(opts: BoardViewOptions) {
     opts.tasks, opts.parents, filtered && !!opts.filters?.includeSubtasks,
   );
   // Hidden siblings cannot be used as reliable reorder neighbors.
-  const canMove = canWrite && !filtered;
+  const canMove = canWrite && !filtered && !activeGroupBy.startsWith("source");
   const conflictText = el("span", { text: t("board.conflict") });
   const conflict = el(
     "div",

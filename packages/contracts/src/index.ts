@@ -875,7 +875,7 @@ export interface TaskWorkEntry {
 
 export interface TaskDetailResponse extends TaskResponse {
   /** Authorized detail only. Exclude from shared task snapshots and search projections. */
-  sourceLinks?: (import("@prood/domain").TaskSource & { appName: string })[];
+  sourceLinks?: import("@prood/domain").TaskSourceLink[];
 }
 
 export interface TaskResponse {
@@ -928,6 +928,7 @@ export interface TaskListResponse {
  * `GET /api/v1/projects/:projectId/tasks`.
  */
 export interface TaskFilterQuery {
+  source?: string;
   status?: string | string[];
   section?: string | string[];
   assignee?: string | string[];
@@ -952,6 +953,7 @@ export interface AppliedTaskFilterDto {
   status: string[];
   section?: string[];
   assignee: string[];
+  source?: string;
   createdBy?: string[];
   dueBucket: TaskDueFilter[];
   taskKind?: TaskKind[];
@@ -1516,6 +1518,7 @@ export interface StartCsvExportResponse {
 }
 
 export interface GenerateCsvExportRequest {
+  sourceColumns?: ("appName" | "recordLabel" | "url")[];
   downloadToken: string;
 }
 

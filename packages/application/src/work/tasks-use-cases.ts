@@ -1480,6 +1480,8 @@ export function createTaskUseCases(
       ),
     ]);
 
+    const tags = includePlacements
+      ? await repos.businessApps.sourceTags(project.workspaceId, filteredTasks.map(t => t.id)) : undefined;
     const links = includePlacements
       ? await placements.listPlacements(repos, actor, project, filterWithCustomFields) : [];
     return {
@@ -1487,8 +1489,9 @@ export function createTaskUseCases(
       data: {
         contractVersion: CONTRACT_VERSION,
         ...(links.length ? { placements: links } : {}),
-        tasks: filteredTasks.map((t) =>
-          toTaskDto(
+        tasks: filteredTasks.map((t) => ({
+          ...(tags?.has(t.id) && { sourceTags: tags.get(t.id) }),
+          ...toTaskDto(
             t,
             project.id,
             issueKeysByTaskId.get(t.id) ?? null,
@@ -1499,7 +1502,7 @@ export function createTaskUseCases(
             approvalStatuses.get(t.id),
             customFieldsByTaskId.get(t.id),
           ),
-        ),
+        })),
         filter: toAppliedTaskFilterDto(filterWithCustomFields),
       },
     };
@@ -1635,7 +1638,7 @@ export function createTaskUseCases(
           data: {
             contractVersion: CONTRACT_VERSION,
             ...(options?.includeSourceLinks && actor.userId && {
-              sourceLinks: await repos.businessApps.listTaskSources(task.workspaceId, task.id, deps.sourceUrlPolicy),
+              sourceLinks: (await repos.businessApps.listTaskSources(task.workspaceId, [task.id], deps.sourceUrlPolicy))[task.id] ?? [],
             }),
             ...(options?.includePersonalPriority && actor.userId && actor.userId === task.assigneeId &&
               canWriteProjectTasks(role) && !effectiveProject.archivedAt && {
@@ -1726,6 +1729,10 @@ export function createTaskUseCases(
 
         const data = await buildProjectTaskListInTx(repos, project, options?.includeStatus);
         if (options?.includePlacements) {
+          const tags = await repos.businessApps.sourceTags(project.workspaceId, data.tasks.map(task => task.id));
+          for (const task of data.tasks) {
+            if (tags.has(task.id)) Object.assign(task, {sourceTags: tags.get(task.id)});
+          }
           const links = await placements.listPlacements(repos, actor, project);
           if (links.length) data.placements = links;
         }

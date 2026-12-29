@@ -195,8 +195,8 @@ export function createBoardToolbar(ctx: BoardContext, renderColumns: () => void)
     if (missing) select.append(el("option", { val: "missing", disabled: true, text: t("board.missingField") }));
     if (rows) select.append(el("option", { val: "none", text: t("list.subGroupBy.none") }));
     select.append(el("optgroup", { attrs: { label: t("board.standard") } },
-      ...(["section", "completion", "assignee", "due"] as const)
-        .filter(axis => !rows || axis !== "section")
+      ...(["section", "completion", "assignee", "due", "sourceApp", "sourceType", "sourcePurpose"] as const)
+        .filter(axis => !rows || (axis !== "section" && !axis.startsWith("source")))
         .map(axis => el("option", { val: axis, text: t(`list.groupBy.${axis}`) }))));
     if (stages.length || groupableCustomFields.length) {
       const roleLabel = t("list.groupBy.status");

@@ -1,3 +1,4 @@
+import { validSourceFilter } from "@prood/domain";
 import { isTimestamp, nextTimestamp } from "./display-version.js";
 import { checkOrder } from "./display-version.js";
 import {
@@ -97,6 +98,7 @@ const PROJECT_VIEW_FILTER_KEYS = new Set([
   "status",
   "section",
   "assignee",
+  "source",
   "createdBy",
   "dueBucket",
   "taskKind",
@@ -163,6 +165,7 @@ function hasNonEmptyViewTabFilters(filters: ProjectViewTabFilterDto): boolean {
     (filters.status !== undefined && filters.status.length > 0) ||
     (filters.section !== undefined && filters.section.length > 0) ||
     (filters.assignee !== undefined && filters.assignee.length > 0) ||
+    !!filters.source ||
     (filters.createdBy !== undefined && filters.createdBy.length > 0) ||
     (filters.dueBucket !== undefined && filters.dueBucket.length > 0) ||
     (filters.taskKind !== undefined && filters.taskKind.length > 0) ||
@@ -285,6 +288,10 @@ function sanitizeProjectViewTabFilters(
     }
   }
 
+  if (value.source !== undefined) {
+    if (!validSourceFilter(value.source)) return null;
+    filters.source = value.source;
+  }
   if (value.createdBy !== undefined) {
     if (!Array.isArray(value.createdBy)) {
       return null;

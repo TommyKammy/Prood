@@ -5,6 +5,8 @@ import type {
   TaskDto,
   UpdateTaskRequest,
 } from "@prood/contracts";
+import { sourceRecords } from "./source-records.js";
+import type { TaskSourceLink } from "@prood/domain";
 import { el } from "./dom.js";
 import type { MessageKey } from "./i18n/messages.js";
 import { getTask, updateTask } from "./task-api.js";
@@ -67,6 +69,17 @@ export class TaskPaneController {
   ) => string;
   private project: ProjectDto;
   private canWrite: boolean;
+  private sources: HTMLElement | null = null;
+  private sourceData: TaskSourceLink[] = [];
+
+  private showSources(links: TaskSourceLink[]) {
+    if (JSON.stringify(this.sourceData) === JSON.stringify(links)) return;
+    this.sourceData = links;
+    this.sources?.remove();
+    this.sources = sourceRecords(links, this.t);
+    if (this.sources) this.descriptionSection?.element.before(this.sources);
+  }
+
   private draftDirty = false;
   private editSeq = 0;
   private notice = "";
@@ -272,6 +285,7 @@ export class TaskPaneController {
       nextMembershipSeq: () => this.placements.nextMembershipSeq(),
       isCurrentMembershipSeq: (seq) =>
         this.placements.isCurrentMembershipSeq(seq),
+      updateSources: links => this.showSources(links),
       updateMemberships: (items) => this.placements.updateMemberships(items),
       setMemberships: (items) => this.placements.setMemberships(items),
       resetMemberships: () => this.placements.resetMemberships(),
@@ -610,6 +624,7 @@ export class TaskPaneController {
     }
     this.sync.syncSeq += 1;
     this.sync.recordObservedTask(res.data.task);
+    this.showSources(res.data.sourceLinks ?? []);
     this.placements.setMemberships(res.data.memberships ?? []);
     const visit = this.opts.visit;
     this.opts.visit = undefined;
@@ -867,6 +882,7 @@ export class TaskPaneController {
       priority: this.priority.render(task),
       subtaskForm: readOnly ? null : this.subtasksSection.renderForm(),
     });
+    if (this.sources) this.descriptionSection.element.before(this.sources);
     this.header.renderBanners();
     enhanceFields(this.sectionHost, fields, task);
     const priority = this.element.querySelector<HTMLElement>(".prood-quick-priority");
@@ -1226,6 +1242,7 @@ export class TaskPaneController {
   }
 
   private disableForm(): void {
+    if (this.sync.deleted) this.showSources([]);
     this.priority.revoke();
     this.closeQuickPicker();
     this.opts.forgetCommentDraft?.();

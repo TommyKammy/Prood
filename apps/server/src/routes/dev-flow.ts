@@ -193,10 +193,12 @@ export function registerDevFlowRoutes(
       const actorResult = await resolveActorOrRespond(c, c.get("session"));
       if (!actorResult.ok) return actorResult.response;
       const state = c.req.query("state");
+      c.header("Cache-Control", "private, no-store");
       const result = await workUseCases!.listProjectTriageTasks(
         actorResult.actor,
         projectId,
         {
+          includeSourceLinks: true,
           ...(state !== undefined ? { state } : {}),
           ...(c.req.query("cursor") !== undefined ? { cursor: c.req.query("cursor")! } : {}),
           ...(limitParsed.value !== undefined

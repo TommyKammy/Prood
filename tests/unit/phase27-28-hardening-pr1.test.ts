@@ -108,6 +108,7 @@ function makeSyncHost(overrides: Partial<TaskPaneSyncHost> = {}) {
     isCurrentMembershipSeq: () => true,
     updateMemberships: () => {},
     setMemberships: () => {},
+    updateSources: () => {},
     resetMemberships: () => {},
     onProjectChanged: () => {},
     onWriteRevoked: () => {},

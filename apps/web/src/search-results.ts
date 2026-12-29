@@ -1,3 +1,4 @@
+import { sourceGroup } from "./source-filters.js";
 import type { WorkspaceSearchItemDto } from "@prood/contracts";
 import { createCopyControl } from "./clipboard.js";
 import { el } from "./dom.js";
@@ -43,11 +44,11 @@ export class SearchResults {
 
   private moveTo(index: number): void {
     // Preserve each row's native details state and copy controls.
-    const old = this.element.children[this.activeIndex];
+    const old = this.element.querySelectorAll(":scope > [data-search-result-id]")[this.activeIndex];
     old?.classList.remove("is-active");
     old?.querySelector("[data-search-select]")?.removeAttribute("aria-current");
     this.activeIndex = index;
-    const row = this.element.children[index];
+    const row = this.element.querySelectorAll(":scope > [data-search-result-id]")[index];
     row?.classList.add("is-active");
     row?.querySelector("[data-search-select]")?.setAttribute("aria-current", "true");
     row?.scrollIntoView?.({ block: "nearest" });
@@ -59,7 +60,7 @@ export class SearchResults {
     this.element.replaceChildren();
   }
 
-  render(items: readonly WorkspaceSearchItemDto[], activeIndex: number): void {
+  render(items: readonly WorkspaceSearchItemDto[], activeIndex: number, axis = ""): void {
     this.items = items;
     this.activeIndex = activeIndex;
     const { projects, i18n } = this.callbacks.getContext();
@@ -67,7 +68,18 @@ export class SearchResults {
     const projectNameById = new Map(projects.map((p) => [p.id, p.name]));
 
     this.element.replaceChildren();
-    items.forEach((entry, index) => {
+    const group = (item: WorkspaceSearchItemDto) => sourceGroup(item, axis, t("origin.human"));
+    if (axis) {
+      const selected = items[activeIndex];
+      this.items = [...items].sort((a, b) => group(a).key.localeCompare(group(b).key));
+      if (activeIndex > 0 && selected) this.activeIndex = activeIndex = this.items.indexOf(selected);
+    }
+    let last = "";
+    this.items.forEach((entry, index) => {
+      if (axis && last !== group(entry).key) {
+        last = group(entry).key;
+        this.element.append(el("li", {text: group(entry).label, attrs: {role: "presentation"}}));
+      }
       const projectName = entry.projectId
         ? projectNameById.get(entry.projectId)
         : undefined;
@@ -145,6 +157,6 @@ export class SearchResults {
         ),
       );
     });
-    this.element.children[activeIndex]?.scrollIntoView?.({ block: "nearest" });
+    this.element.querySelectorAll(":scope > [data-search-result-id]")[activeIndex]?.scrollIntoView?.({ block: "nearest" });
   }
 }

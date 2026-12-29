@@ -1,3 +1,4 @@
+import { sourceOptions } from "../source-filters.js";
 import { isTaskDueFilter, TASK_DUE_FILTERS, TASK_DUE_QUICK_FILTERS } from "@prood/domain";
 import { el } from "../dom.js";
 import type { I18nInstance } from "../i18n/messages.js";
@@ -127,15 +128,9 @@ export function renderQuickFilterPills(
 export function renderFilterBar(
   opts: Pick<
     TaskListViewOptions,
-    | "project"
-    | "i18n"
-    | "filters"
-    | "sections"
-    | "unsectioned"
-    | "customFields"
-    | "onFiltersChange"
+    | "project" | "i18n" | "filters" | "sections" | "unsectioned" | "customFields" | "onFiltersChange"
     | "onResetFilters"
-  >,
+  > & {tasks?: readonly unknown[]},
   mode: "instant" | "submit" = "instant",
   draft: Map<string, string[]> = new Map(),
 ): HTMLElement {
@@ -169,6 +164,7 @@ export function renderFilterBar(
           ? { section: current.section }
           : {}),
       assignee: mode === "submit" && !draft.has("assignee") ? current.assignee : assignee.value,
+      ...(source.value && {source: source.value}),
       ...(author ? { createdBy: author } : {}),
       dueBucket: dueBucket.value,
       taskKind: mode === "submit" && !draft.has("taskKind") ? current.taskKind : taskKind.value,
@@ -281,6 +277,9 @@ export function renderFilterBar(
     cls: "prood-select",
     attrs: { "data-task-filter": "assignee" },
   });
+  const source = el("select", { cls: "prood-select", id: "prood-filter-source", attrs: { "data-task-filter": "source" } },
+    ...sourceOptions(opts.tasks ?? [], draft.get("source")?.[0] ?? current.source ?? "", t));
+  source.value = current.source ?? "";
   const createdBySelect = el("select", {
     id: "prood-filter-created-by",
     cls: "prood-select",
@@ -385,6 +384,7 @@ export function renderFilterBar(
   for (const control of [
     status,
     assignee,
+    source,
     createdBySelect,
     dueBucket,
     taskKind,
@@ -520,6 +520,7 @@ export function renderFilterBar(
     ...(project.statuses.length || current.status ? [["status", t("filter.status"), status] as [string, string, HTMLSelectElement]] : []),
     ...(sectionSelect ? [["section", t("filter.section"), sectionSelect] as [string, string, HTMLSelectElement]] : []),
     ["assignee", t("filter.assignee"), assignee],
+    ["source", t("origin.filter"), source],
     ["createdBy", t("filter.createdBy"), createdBySelect],
     ["dueBucket", t("filter.dueBucket"), dueBucket],
     ["taskKind", t("filter.taskKind"), taskKind],
@@ -666,6 +667,13 @@ export function renderActiveFilterChips(
       key: "assignee",
       label: `${t("filter.assignee")}: ${localizeUserFilterValue(filters.assignee, opts, t)}`,
       clear: () => opts.onFiltersChange?.({ ...filters, assignee: "" }),
+    });
+  }
+  if (filters.source) {
+    chips.push({
+      key: "source",
+      label: `${t("origin.filter")}: ${sourceOptions(opts.tasks, filters.source, t).find(o => o.value === filters.source)?.text}`,
+      clear: () => opts.onFiltersChange?.({ ...filters, source: "" }),
     });
   }
   if (filters.createdBy) {

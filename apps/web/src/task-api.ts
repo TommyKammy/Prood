@@ -86,7 +86,7 @@ import type {
   TaskRecurrenceResponse,
   TaskDetailResponse,
   TaskResponse,
-  TriageListResponse,
+  TriageHttpResponse,
   UpdateCustomFieldRequest,
   UpdateWorkspaceCustomFieldRequest,
   UpdateProjectSectionRequest,
@@ -815,11 +815,12 @@ export const generateCsvExport = (
   projectId: ProjectId,
   exportId: string,
   downloadToken: string,
+  sourceColumns: string[] = [],
 ) =>
   apiRequest<GenerateCsvExportResponse>(
     `/api/v1/projects/${encodeURIComponent(projectId)}/csv-exports/${encodeURIComponent(exportId)}/generate`,
     "POST",
-    { downloadToken },
+    { downloadToken, ...(sourceColumns.length && {sourceColumns}) },
   );
 
 export async function downloadCsvExport(
@@ -1079,7 +1080,7 @@ export const listProjectTriageTasks = (
   limit = 50,
   cursor?: string,
 ) =>
-  apiRequest<TriageListResponse>(
+  apiRequest<TriageHttpResponse>(
     `/api/v1/projects/${encodeURIComponent(projectId)}/triage?state=${encodeURIComponent(state)}&limit=${limit}${cursor ? "&cursor=" + encodeURIComponent(cursor) : ""}`,
   );
 

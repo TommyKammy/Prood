@@ -88,6 +88,11 @@ export interface TriageCountsDto {
   totalQueue: number;
 }
 
+/** Only for the authorized HTTP page. Do not include in shared tasks or MCP. */
+export interface TriageHttpResponse extends TriageListResponse {
+  sourceLinksByTask?: Record<string, import("@prood/domain").TaskSourceLink[]>;
+}
+
 export interface TriageListResponse {
   contractVersion: typeof CONTRACT_VERSION;
   projectId: ProjectId;

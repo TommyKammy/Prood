@@ -79,6 +79,7 @@ export interface TaskFilterState {
   cycle?: string;
   triage?: string;
   assignee: string;
+  source?: string;
   createdBy?: string;
   dueBucket: string;
   taskKind?: string;
@@ -253,6 +254,7 @@ export const listProjectTasks = (
     if (filter.cycle) q.set("cycle", filter.cycle);
     if (filter.triage) q.set("triage", filter.triage);
     if (filter.assignee !== "") q.set("assignee", filter.assignee);
+    if (filter.source) q.set("source", filter.source);
     if (filter.createdBy) q.set("createdBy", filter.createdBy);
     if (filter.dueBucket !== "") q.set("dueBucket", filter.dueBucket);
     if (filter.taskKind) q.set("taskKind", filter.taskKind);
@@ -289,7 +291,7 @@ export function searchWorkspace(
   input: WorkspaceSearchQuery,
 ): Promise<ApiCallResult<WorkspaceSearchResponse>> {
   const q = new URLSearchParams({ q: input.query });
-  for (const key of ["assignee", "completion", "due", "offset"] as const) {
+  for (const key of ["source", "assignee", "completion", "due", "offset"] as const) {
     if (input[key]) q.set(key, String(input[key]));
   }
   if (input.types && input.types.length > 0) q.set("types", input.types.join(","));

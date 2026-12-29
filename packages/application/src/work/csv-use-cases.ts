@@ -315,6 +315,11 @@ export function createCsvUseCases(
       return fail(400, "VALIDATION_ERROR", "error.validation");
     }
 
+    const columns = rawInput.sourceColumns === undefined ? [] : rawInput.sourceColumns;
+    if (!Array.isArray(columns) || columns.length > 3 || new Set(columns).size !== columns.length ||
+        columns.some(key => !["appName", "recordLabel", "url"].includes(key))) {
+      return fail(400, "VALIDATION_ERROR", "error.validation");
+    }
     const blocked = await checkAuditBackpressure<GenerateCsvExportResponse>(
       "csv.export.generate",
     );
@@ -486,8 +491,15 @@ export function createCsvUseCases(
         return String(raw);
       };
 
+      const sources: Record<string, import("@prood/domain").TaskSourceLink[]> = {};
+      for (const column of columns) extraColumns.push({key: column, header: "source." + column});
+      for (let i = 0; columns.length && i < taskList.tasks.length; i += 500) {
+        Object.assign(sources, await repos.businessApps.listTaskSources(project.workspaceId,
+          taskList.tasks.slice(i, i + 500).map(task => task.id), deps.sourceUrlPolicy));
+      }
       const exportRows: CsvExportTaskRow[] = taskList.tasks.map((task) => {
         const cfRow: Record<string, string | number> = {};
+        for (const column of columns) cfRow[column] = (sources[task.id] ?? []).map(link => link[column] ?? "").join("; ");
         for (const def of activeDefs) {
           cfRow[def.id] = formatExportFieldValue(def, task.customFields?.[def.id]);
         }
@@ -506,7 +518,7 @@ export function createCsvUseCases(
           dueOn: task.dueOn,
           completedAt: task.completedAt,
           createdAt: task.createdAt,
-          ...(activeDefs.length > 0 ? { customFields: cfRow } : {}),
+          ...(extraColumns.length > 0 ? { customFields: cfRow } : {}),
         };
       });
 

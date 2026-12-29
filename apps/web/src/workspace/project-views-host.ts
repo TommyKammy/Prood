@@ -177,6 +177,7 @@ export class ProjectViewsHost {
     return this.deps.lazyLoader.load("bd", async () => {
       const [mod] = await Promise.all([
         import("../task-board.js"),
+        ensureFeatureStylesheet("board"),
         this.deps.host.ensureViewMessages(),
         this.deps.ensureCopySupport(),
         this.deps.ensureSidebar(),
@@ -431,6 +432,7 @@ export class ProjectViewsHost {
     return d.lazyLoader.load("msg", async () => {
       const [mod] = await Promise.all([
         import("../project-messages-view.js"),
+        ensureFeatureStylesheet("messages"),
         d.host.ensureViewMessages(),
         ensureViewsStylesheet(),
       ]);

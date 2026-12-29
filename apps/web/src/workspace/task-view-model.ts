@@ -1,3 +1,4 @@
+import { sourceGroup } from "../source-filters.js";
 import { businessNow } from "../business-clock.js";
 import { japanDate } from "@prood/domain";
 import { isTaskCompleted, getDueBucketDateBounds, isValidIsoDate } from "@prood/domain";
@@ -433,7 +434,7 @@ export function groupTasksForView(
   ).map(group => ({ ...group, sectionId: null, statusId: null, section: null }));
 }
 
-export type DisplayAxis = "assignee" | "due" | "completion" | "none";
+export type DisplayAxis = "sourceApp" | "sourceType" | "sourcePurpose" | "assignee" | "due" | "completion" | "none";
 
 // Linked cards expose only shared metadata. Bucket them together with native
 // cards so a linked-only column survives the hide-empty filter.
@@ -450,6 +451,13 @@ export function groupDisplayItems<T extends Pick<TaskDto, "assigneeId" | "assign
       groups.set(key, entry);
     }
     return entry;
+  }
+  if (axis.startsWith("source")) {
+    for (const item of items) {
+      const group = sourceGroup(item, axis, t("origin.human"));
+      bucket(group.key, group.label).tasks.push(item);
+    }
+    return [...groups.values()].sort((a, b) => a.label.localeCompare(b.label));
   }
   if (axis === "assignee") {
     for (const item of items) {

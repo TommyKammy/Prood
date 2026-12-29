@@ -1,3 +1,4 @@
+import { portfolioSources } from "./portfolio-sources.js";
 import { createNavIcon } from "./nav-icons.js";
 import { PortfolioReview } from "./portfolio-review.js";
 import type { PortfolioDto } from "@prood/contracts";
@@ -295,6 +296,15 @@ export class PortfoliosViewController {
     const t = (key: MessageKey) => this.host.i18n.t(key);
     const readOnly = isViewerRole(this.host.context.workspaceRole);
 
+    // Preserve only expansion across rollup redraws. Re-fetch under the current permissions.
+    const sources = portfolioSources(
+      selected.projectIds.filter(id => this.host.context.projects.some(p => p.id === id)),
+      t, id => this.host.onOpenTask?.(id),
+    );
+    sources.dataset.sourceSummary = selected.id;
+    const previous = this.element.querySelector<HTMLDetailsElement>("details[data-source-summary]");
+    if (previous?.open && previous.dataset.sourceSummary === selected.id) sources.open = true;
+
     const pinned = this.host.personal?.read("pf-pin")[0] === selected.id;
     const pin = this.host.personal && el("button", { cls: "prood-btn-secondary prood-btn-compact",
       attrs: { "data-pf-pin": true, "aria-pressed": String(pinned) }, text: t(pinned ? "pf.unpin" : "pf.pin"),
@@ -438,6 +448,7 @@ export class PortfoliosViewController {
         attrs: { "data-testid": "portfolio-detail" },
       },
       selected.description && el("p",{cls:"prood-muted",text:selected.description}),
+      sources,
       !readOnly && this.nav.summary.render(selected,this.host.context.userId,this.host.i18n,target=>this.nav.pageLink(target),this.element),
       header,
       editProjectsPanel,

@@ -1,3 +1,4 @@
+import { validSourceFilter } from "@prood/domain";
 import { statusFieldsEnabled } from "./status-values.js";
 import { syncStatusDefinition, translateStatusTokens } from "../status-fields.js";
 import {
@@ -240,6 +241,7 @@ function parseProjectViewTabFilters(raw: string): ProjectViewTabFilterDto {
       filters.taskKind = kinds;
     }
   }
+  if (validSourceFilter(source.source)) filters.source = source.source;
   if (
     typeof source.completion === "string" &&
     (TASK_COMPLETION_FILTERS as readonly string[]).includes(source.completion)

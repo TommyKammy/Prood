@@ -49,6 +49,7 @@ export interface WorkspaceSearchQuery {
   limit?: number;
   offset?: number;
   assignee?: string;
+  source?: string;
   completion?: string;
   due?: string;
   cfFilters?: CustomFieldSearchClause[];

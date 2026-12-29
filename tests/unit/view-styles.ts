@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 const src = resolve(import.meta.dirname, "../../apps/web/src");
-const entry = ["views", "knowledge-lazy", "schedule-lazy", "portfolio-lazy"]
+const entry = ["views", "knowledge-lazy", "schedule-lazy", "portfolio-lazy", "board-lazy", "messages-lazy"]
   .map(name => readFileSync(resolve(src, "styles-" + name + ".css"), "utf8"))
   .join("\n");
 

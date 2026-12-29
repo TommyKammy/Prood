@@ -1071,7 +1071,7 @@ export function createDevFlowUseCases(
     async listProjectTriageTasks(
       actor: AuditActorContext,
       projectIdRaw: string,
-      input?: { state?: string; limit?: number; cursor?: string },
+      input?: { state?: string; limit?: number; cursor?: string; includeSourceLinks?: boolean },
     ): Promise<WorkUseCaseResult<TriageListResponse>> {
       if (!actor.userId) {
         return fail(401, "UNAUTHORIZED", "error.unauthorized");
@@ -1152,9 +1152,13 @@ export function createDevFlowUseCases(
             contractVersion: CONTRACT_VERSION,
             projectId: project.id,
             tasks: dtos,
+            ...(input?.includeSourceLinks && {
+              sourceLinksByTask: await repos.businessApps.listTaskSources(
+                project.workspaceId, dtos.map(task => task.id), deps.sourceUrlPolicy),
+            }),
             nextCursor: tasks.length > limit && last ? last.createdAt + "|" + last.id : null,
             counts,
-          },
+          } satisfies import("@prood/contracts").TriageHttpResponse,
         };
       });
     },

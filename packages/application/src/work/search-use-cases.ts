@@ -1,3 +1,4 @@
+import { matchesSource, validSourceFilter, type SourceTag } from "@prood/domain";
 import {
   CONTRACT_VERSION,
   type SearchNotesResponse,
@@ -215,6 +216,8 @@ export function createSearchUseCases(runtime: WorkRuntime) {
         limit?: number;
         offset?: number;
         assignee?: string;
+        source?: string;
+        includeSourceTags?: boolean;
         completion?: string;
         due?: string;
         cfFilters?: unknown;
@@ -242,11 +245,12 @@ export function createSearchUseCases(runtime: WorkRuntime) {
       const cfClauses: CustomFieldSearchClause[] = cfValidation.clauses;
       if (!Number.isSafeInteger(offset) || offset < 0 ||
           (assignee && assignee !== "me" && assignee !== "none" && !isValidEntityId("usr", assignee)) ||
+          (input.source && !validSourceFilter(input.source)) ||
           (completion && completion !== "completed" && completion !== "incomplete") ||
           (due && !isTaskDueFilter(due))) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
-      const taskOnly = Boolean(assignee || completion || due || cfClauses.length > 0);
+      const taskOnly = Boolean(input.source || assignee || completion || due || cfClauses.length > 0);
       const limit = offset + size + 1;
 
       let types: WorkspaceSearchEntityType[];
@@ -376,6 +380,7 @@ export function createSearchUseCases(runtime: WorkRuntime) {
             else cfDefsByProject.set(d.projectId, [d]);
           }
         }
+        let pageTags = new Map<string, SourceTag[]>();
         const resolveTaskItem = async (
           task: TaskRecord,
           preResolved?: {
@@ -447,7 +452,11 @@ export function createSearchUseCases(runtime: WorkRuntime) {
               return null;
             }
           }
+          const tags = (input.includeSourceTags || input.source)
+            ? (pageTags.has(task.id) ? pageTags : await repos.businessApps.sourceTags(workspaceId, [task.id])).get(task.id) ?? [] : [];
+          if (input.source && !matchesSource(tags, input.source)) return null;
           return {
+            ...(input.includeSourceTags && tags.length && { sourceTags: tags }),
             entityType: "task",
             id: task.id,
             projectId: entry.project.id,
@@ -555,6 +564,10 @@ export function createSearchUseCases(runtime: WorkRuntime) {
               ...(cursor ? { before: cursor } : {}),
             });
             if (tasks.length === 0) break;
+            if (input.includeSourceTags || input.source) {
+              pageTags = await repos.businessApps.sourceTags(workspaceId, tasks.map(task => task.id));
+              for (const task of tasks) if (!pageTags.has(task.id)) pageTags.set(task.id, []);
+            }
             const detailIds = queryNorm ? tasks.filter(task =>
               !classifyTextMatch(normalizeSearchText(task.title), normalizeSearchText(task.description), queryNorm)
             ).map(task => task.id) : [];

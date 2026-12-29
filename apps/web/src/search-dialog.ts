@@ -101,7 +101,7 @@ export class SearchPaletteController {
       },
       showResults: (items, activeIndex, appended) => {
         if (appended) this.searchInput.focus();
-        this.results.render(items, activeIndex);
+        this.results.render(items, activeIndex, this.details.group.value);
       },
     });
     this.more.onclick = () => void this.search.loadMore();

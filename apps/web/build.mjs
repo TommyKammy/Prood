@@ -44,7 +44,7 @@ async function buildCss(entryName, relativeEntry) {
 const shellCssPath = await buildCss("shell", "src/styles.css");
 const viewsCssPath = await buildCss("views", "src/styles-views.css");
 const featureCss = {};
-for (const name of ["schedule", "knowledge", "portfolio"]) {
+for (const name of ["schedule", "knowledge", "portfolio", "board", "messages"]) {
   const path = await buildCss(name, `src/styles-${name}-lazy.css`);
   featureCss[name] = `/assets/${basename(path)}`;
 }
@@ -170,6 +170,7 @@ assertComposedCatalog(
 
 async function buildLocaleCatalog(locale, relativeEntry) {
   const result = await esbuild.build({
+    charset: "utf8",
     entryPoints: {
       [`locale-${locale}`]: resolve(__dirname, relativeEntry),
     },
@@ -195,6 +196,7 @@ const jsResult = await esbuild.build({
   entryPoints: { shell: resolve(__dirname, "src/shell-entry.ts") },
   bundle: true,
   splitting: true,
+  charset: "utf8",
   format: "esm",
   platform: "browser",
   target: ["es2022"],

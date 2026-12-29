@@ -1,3 +1,4 @@
+import { sourceOptions } from "./source-filters.js";
 import type { WorkspaceSearchEntityType } from "@prood/contracts";
 import { TASK_DUE_FILTERS, type ProjectId } from "@prood/domain";
 import { el } from "./dom.js";
@@ -28,6 +29,14 @@ export class SearchDetails {
   });
   private project = el("select", { cls: "prood-select", attrs: { "data-search-project": true } });
   private assignee = el("select", { cls: "prood-select", attrs: { "data-search-assignee": true } });
+  readonly group = el("select", { cls: "prood-select", attrs: {"data-search-group": true} });
+  private source = el("select", { cls: "prood-select", attrs: { "data-search-source": true } });
+
+  showSources(items: readonly unknown[], value = this.source.value) {
+    this.source.replaceChildren(...sourceOptions(items, value, this.callbacks.getContext().i18n.t));
+    this.source.value = value;
+  }
+
   private completion = el("select", { cls: "prood-select", attrs: { "data-search-completion": true } });
   private due = el("select", { cls: "prood-select", attrs: { "data-search-due": true } });
   readonly element = el("details", { cls: "prood-search-details" });
@@ -55,13 +64,14 @@ export class SearchDetails {
   taskFilters() {
     const cfFilters = this.fields.activeFilters();
     return {
+      ...(this.source.value && {source: this.source.value}),
       assignee: this.assignee.value, due: this.due.value, completion: this.completion.value,
       ...(cfFilters.length ? { cfFilters } : {}),
     };
   }
 
   clearTaskFilters(): void {
-    this.assignee.value = this.due.value = this.completion.value = "";
+    this.assignee.value = this.group.value = this.source.value = this.due.value = this.completion.value = "";
     if (this.fields.hasClauses) this.fields.restore();
   }
 
@@ -88,7 +98,7 @@ export class SearchDetails {
   }
 
   get taskOnly() {
-    return !!(this.due.value || this.completion.value || this.assignee.value || this.fields.hasClauses);
+    return !!(this.group.value || this.source.value || this.due.value || this.completion.value || this.assignee.value || this.fields.hasClauses);
   }
 
   // The palette can open before workspace projects arrive. Preserve the scoped
@@ -157,6 +167,9 @@ export class SearchDetails {
       choose(this.assignee, "filter.assignee"),
       choose(this.due, "filter.dueBucket", option("", t("filter.dueAll")),
         ...TASK_DUE_FILTERS.map(d => option(d, t(`filter.due.${d}`)))),
+      choose(this.group, "origin.group", option("", t("origin.none")),
+        ...(["sourceApp", "sourceType", "sourcePurpose"] as const).map(key => option(key, t(`list.groupBy.${key}`)))),
+      choose(this.source, "origin.filter", ...sourceOptions([], "", t)),
       choose(this.completion, "filter.completion", option("", t("filter.completionAll")),
         option("incomplete", t("filter.completionIncomplete")), option("completed", t("filter.completionCompleted"))));
     this.syncProjects("");
@@ -171,7 +184,7 @@ export class SearchDetails {
     };
     const snapshot = () => ({
       query: this.callbacks.searchInput.value.trim(), filter: this.filter,
-      project: this.project.value, ...this.taskFilters(),
+      project: this.project.value, group: this.group.value, ...this.taskFilters(),
     });
     const name = el("input", { cls: "prood-input", placeholder: t("search.saveName"),
       attrs: { "data-search-name": true, maxlength: 60, "aria-label": t("search.saveName") } });
@@ -202,6 +215,8 @@ export class SearchDetails {
           this.syncProjects(s.project);
           members(s.assignee);
           this.due.value = s.due;
+          this.group.value = s.group ?? "";
+          this.showSources([], typeof s.source === "string" ? s.source : "");
           this.completion.value = s.completion;
           this.fields.restore(Array.isArray(s.cfFilters) ? s.cfFilters : []);
           this.fields.load(this.project.value);

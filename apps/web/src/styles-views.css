@@ -26,7 +26,6 @@
 
 /* Task views, scheduling and activity */
 @import "./styles/task-filters.css";
-@import "./styles/task-board.css";
 @import "./styles/task-pane.css";
 @import "./styles/task-dependencies.css";
 @import "./styles/workbench.css";
@@ -76,5 +75,4 @@
 @import "./styles/inbox-preferences.css";
 @import "./styles/task-description.css";
 @import "./styles/project-files.css";
-@import "./styles/project-messages.css";
 @import "./styles/task-pane-actions.css";
