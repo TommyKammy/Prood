@@ -42,6 +42,7 @@ export interface TaskPaneSyncHost {
   disableForm(): void;
   nextMembershipSeq(): number;
   isCurrentMembershipSeq(seq: number): boolean;
+  updateSources(links: import("@prood/domain").TaskSourceLink[]): void;
   updateMemberships(items: TaskMembershipDto[]): void;
   setMemberships(items: TaskMembershipDto[]): void;
   resetMemberships(): void;
@@ -267,6 +268,7 @@ export class TaskPaneSyncController {
     const res = await getTask(this.host.opts.taskId);
     if (this.host.isDestroyed() || !this.state || seq !== this.syncSeq) return;
     if (!res.ok) {
+      if ([401, 403, 404].includes(res.status)) this.host.updateSources([]);
       if (res.code === "NOT_FOUND") {
         this.deleted = true;
         this.host.disableForm();
@@ -275,6 +277,7 @@ export class TaskPaneSyncController {
     }
     const membershipsFresh = this.host.isCurrentMembershipSeq(membershipSeq);
     const subtasksTriggered = this.applyReconciledTask(res.data.task);
+    if (!this.host.isDestroyed() && !this.deleted) this.host.updateSources(res.data.sourceLinks ?? []);
     if (
       membershipsFresh &&
       !this.host.isDestroyed() &&
@@ -579,6 +582,7 @@ export class TaskPaneSyncController {
     this.reloading = false;
     if (this.host.isDestroyed() || this.isLocked()) return;
     if (!res.ok) {
+      if ([401, 403, 404].includes(res.status)) this.host.updateSources([]);
       if (res.code === "NOT_FOUND") {
         this.deleted = true;
         this.host.disableForm();
@@ -619,6 +623,7 @@ export class TaskPaneSyncController {
     ) {
       this.host.setMemberships(res.data.memberships ?? []);
     }
+    this.host.updateSources(res.data.sourceLinks ?? []);
     this.state = initialTaskPaneState(effectiveTask);
     this.host.setDraftDirty(false);
     this.remoteUpdate = false;

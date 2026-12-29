@@ -875,7 +875,7 @@ export interface TaskWorkEntry {
 
 export interface TaskDetailResponse extends TaskResponse {
   /** Authorized detail only. Exclude from shared task snapshots and search projections. */
-  sourceLinks?: (import("@prood/domain").TaskSource & { appName: string })[];
+  sourceLinks?: import("@prood/domain").TaskSourceLink[];
 }
 
 export interface TaskResponse {

@@ -1,3 +1,4 @@
+import { sourceRecords } from "./source-records.js";
 import { businessNow } from "./business-clock.js";
 import { japanDate } from "@prood/domain";
 import type {
@@ -120,6 +121,14 @@ export function renderDevFlowView(
   let error = "";
 
   let triageTasks: TaskDto[] = [];
+  let sources: Record<string, import("@prood/domain").TaskSourceLink[]> = {};
+  function clearDeniedTriage(status: number) {
+    if (![401, 403, 404].includes(status)) return;
+    triageTasks = [];
+    sources = {};
+    triageCursor = null;
+    triageCounts = { pending: 0, snoozed: 0, totalQueue: 0 };
+  }
   let triageCursor: string | null = null;
   let triageCounts: TriageCountsDto = { pending: 0, snoozed: 0, totalQueue: 0 };
   let snoozeDates = new Map<TaskPublicId, string>();
@@ -247,9 +256,11 @@ export function renderDevFlowView(
     const fetchErrors: string[] = [];
     if (triageRes.ok) {
       triageTasks = triageRes.data.tasks;
+      sources = triageRes.data.sourceLinksByTask ?? {};
       triageCursor = triageRes.data.nextCursor ?? null;
       triageCounts = triageRes.data.counts;
     } else {
+      clearDeniedTriage(triageRes.status);
       fetchErrors.push(translateError(triageRes));
     }
 
@@ -790,6 +801,7 @@ export function renderDevFlowView(
               : task.triageMergedIntoTaskId ?? "",
           }),
         ),
+        sourceRecords(sources[task.id], t),
         task.description
           ? el("p", { cls: "prood-muted", text: task.description })
           : null,
@@ -925,9 +937,13 @@ export function renderDevFlowView(
         if (destroyed || seq !== loadSeq || cursor !== triageCursor) return;
         if (page.ok) {
           triageTasks.push(...page.data.tasks);
+          Object.assign(sources, page.data.sourceLinksByTask);
           triageCursor = page.data.nextCursor ?? null;
           error = "";
-        } else error = translateError(page);
+        } else {
+          clearDeniedTriage(page.status);
+          error = translateError(page);
+        }
         render();
       };
       container.appendChild(more);
@@ -1567,6 +1583,7 @@ export function renderDevFlowView(
       const nextKey = ctxKey();
       if (prevKey !== nextKey) {
         triageTasks = [];
+        sources = {};
         cycles = [];
         webhook = null;
         deliveries = [];

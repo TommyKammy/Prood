@@ -24,6 +24,11 @@ export interface TaskSource extends TaskSourceKey {
   readonly sourceState: "open" | "resolved" | "deleted";
 }
 
+export interface TaskSourceLink extends TaskSource {
+  readonly appName: string;
+  readonly appStatus: BusinessApp["status"];
+}
+
 const fields = new Set(["recordType", "recordId", "purpose", "recordLabel", "url"]);
 const code = /^[a-z][a-z0-9_]{0,63}$/;
 const identifier = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;

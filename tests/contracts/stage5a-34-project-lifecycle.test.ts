@@ -523,6 +523,9 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     const detail = await api<TaskDetailResponse>(h, admin.jar, "GET", path);
     expect(detail.data.sourceLinks).toMatchObject([{ ...source, appName: "CRM", sourceState: "open" }]);
     expect(detail.data.task).not.toHaveProperty("sourceLinks");
+    const triagePath = "/api/v1/projects/" + projectId + "/triage?state=pending";
+    const triageDenied = await api(h, member.jar, "GET", triagePath);
+    expect(triageDenied.status).toBe(404);
     const denied = await api(h, member.jar, "GET", path);
     expect(denied.status).toBe(404);
     const search = await api<{ items: unknown[] }>(h, member.jar, "GET", base + "/search?q=Task");
@@ -537,11 +540,32 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(authorized.payload).not.toHaveProperty("sourceLinks");
     const mcp = await callMcpTool(h, member.userId, "viewer@example.com", "get_task", { taskRef: task.id }, 42);
     expect(mcp.isError).toBe(true);
-    for (const response of [denied.data, search.data, dashboard.data, csv.data, authorized.payload, mcp.payload]) {
+    for (const response of [denied.data, triageDenied.data, search.data, dashboard.data, csv.data, authorized.payload, mcp.payload]) {
       for (const value of [source.recordLabel, source.url, source.recordId]) {
         expect(JSON.stringify(response)).not.toContain(value);
       }
     }
+  });
+
+  it("returns only the requested triage page's sources to HTTP and excludes them from MCP", async () => {
+    const { h, admin, register, projectId } = await businessAppFixture();
+    const { token } = await register("CRM");
+    for (const recordId of ["one", "two"]) {
+      expect((await integration(h, token, { projectId, title: "Review", source: { ...source, recordId } }, recordId)).status).toBe(200);
+      h.clock.advanceMs(1000);
+    }
+    const triage = await api<import("@prood/contracts").TriageHttpResponse>(h, admin.jar, "GET",
+      "/api/v1/projects/" + projectId + "/triage?state=pending&limit=1");
+    expect(triage.status).toBe(200);
+    expect(triage.data.tasks).toHaveLength(1);
+    expect(triage.data.tasks[0]).not.toHaveProperty("sourceLinks");
+    expect(Object.keys(triage.data.sourceLinksByTask!)).toEqual([triage.data.tasks[0]!.id]);
+    expect(triage.data.sourceLinksByTask![triage.data.tasks[0]!.id])
+      .toMatchObject([{ appName: "CRM", appStatus: "active", purpose: source.purpose }]);
+    const mcp = await callMcpTool(h, admin.userId, "admin@example.com", "list_triage_tasks", { projectId }, 43);
+    expect(mcp.isError).toBe(false);
+    expect(mcp.payload).not.toHaveProperty("sourceLinksByTask");
+    expect(JSON.stringify(mcp.payload)).not.toContain(source.url);
   });
 
   it("changes the business app origin atomically and keeps URL suffixes intact", async () => {

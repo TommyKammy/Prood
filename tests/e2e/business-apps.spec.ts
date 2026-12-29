@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { ADMIN_EMAIL, ADMIN_PASSWORD, bootstrapAdmin, createProject, createWorkspace, startE2EServer } from "./helpers.js";
+import { ADMIN_EMAIL, ADMIN_PASSWORD, api, bootstrapAdmin, createProject, createTask, createWorkspace, startE2EServer } from "./helpers.js";
 
 test("workspace admin registers an app, edits grants and suspends and resumes it", async ({ page }) => {
   const server = await startE2EServer({
@@ -95,4 +95,68 @@ test("workspace admin registers an app, edits grants and suspends and resumes it
   } finally {
     await server.close();
   }
+});
+
+test("source records are readable before triage and in task detail without interpreting labels as HTML", async ({ page }) => {
+  const server = await startE2EServer();
+  try {
+    const jar = await bootstrapAdmin(server);
+    const ws = await createWorkspace(server, jar, "Sources", "sources-" + Date.now());
+    const base = "/api/v1/workspaces/" + ws.id;
+    const settings = await api<{ settings: { updatedAt: string } }>(server.baseURL, base + "/settings", { jar });
+    expect((await api(server.baseURL, base + "/settings", { jar, method: "PATCH",
+      json: { expectedUpdatedAt: settings.data.settings.updatedAt, devProjectsEnabled: true } })).status).toBe(200);
+    const project = await createProject(server, jar, ws.id, "Review");
+    expect((await api(server.baseURL, "/api/v1/projects/" + project.id + "/dev-settings/enable",
+      { jar, method: "POST", json: { prefix: "REV" } })).status).toBe(200);
+    const task = await createTask(server, jar, project.id, { title: "Review materials", triageState: "pending" });
+    const plain = await createTask(server, jar, project.id, { title: "No references", triageState: "pending" });
+    const label = "<img src=x onerror=alert(1)>" + "長".repeat(68);
+    const owner = await server.db.kysely.selectFrom("users").select("id").where("email", "=", ADMIN_EMAIL).executeTakeFirstOrThrow();
+    for (const [name, status, state] of [["CRM", "suspended", "resolved"], ["LMS", "deleted", "deleted"]] as const) {
+      const origin = "https://" + name.toLowerCase() + ".example";
+      const id = "app_" + (name === "CRM" ? "1" : "2").repeat(26);
+      await server.db.kysely.insertInto("business_apps").values({
+        id, workspace_id: ws.id, display_name: name, owner_id: owner.id, origin, status,
+        project_ids_json: JSON.stringify([project.id]), operations_json: "[]", version: 1,
+      }).execute();
+      await server.db.kysely.insertInto("task_source_links").values({
+        task_id: task.id, app_id: id, record_type: "course", record_id: "C-012", purpose: "review",
+        record_label: name === "CRM" ? label : null, url: origin + "/C-012", source_state: state, source_version: 2,
+      }).execute();
+    }
+    await page.goto(server.baseURL);
+    await page.fill('input[name="email"]', ADMIN_EMAIL);
+    await page.fill('input[name="password"]', ADMIN_PASSWORD);
+    await page.click('[data-login-form] button[type="submit"]');
+    await page.click('[data-builtin-view-tab="dev-flow"]');
+    await page.click('[data-dev-flow-tab="triage"]');
+    const card = page.locator('[data-triage-item="' + task.id + '"]');
+    await expect(card.locator(".prood-sources a")).toHaveCount(2);
+    await expect(card.locator(".prood-sources")).toContainText("review");
+    await expect(page.locator('[data-triage-item="' + plain.id + '"] .prood-sources')).toHaveCount(0);
+    await card.locator("[data-triage-open-task]").click();
+    const section = page.locator(".prood-task-pane .prood-sources");
+    await expect(section.locator("a")).toHaveCount(2);
+    await expect(section.locator("img")).toHaveCount(0);
+    for (const text of [label, "C-012", "CRM", "LMS", /アプリ停止中|App suspended/, /アプリ削除済み|App deleted/,
+      /元のアプリで解消済み|Resolved in source app/, /元のアプリで削除済み|Deleted in source app/]) {
+      await expect(section).toContainText(text);
+    }
+    const link = section.locator("a").first();
+    await expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    await expect(link).toHaveAttribute("target", "_blank");
+    await expect(link).toContainText("crm.example");
+    await page.context().route("https://crm.example/**", route => route.fulfill({ body: "Example" }));
+    const opened = page.waitForEvent("popup");
+    await link.focus();
+    await page.keyboard.press("Enter");
+    const popup = await opened;
+    await expect(popup).toHaveURL("https://crm.example/C-012");
+    await popup.close();
+    await page.locator("[data-task-pane-close]").click();
+    await page.locator('[data-triage-open-task="' + plain.id + '"]').click();
+    await expect(page.locator(".prood-task-pane .prood-pane-description")).toBeVisible();
+    await expect(section).toHaveCount(0);
+  } finally { await server.close(); }
 });

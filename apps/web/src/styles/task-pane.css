@@ -913,3 +913,13 @@ html:has([data-task-pane-overlay]) { overscroll-behavior: none; }
   opacity: 0.55;
   cursor: not-allowed;
 }
+
+.prood-sources { min-width: 0; overflow-wrap: anywhere; }
+.prood-sources ul { list-style: none; padding: 0; margin: .5rem 0; display: grid; gap: .75rem; }
+.prood-source-row { border-inline-start: 3px solid var(--prood-border); padding-inline-start: .75rem; }
+.prood-source-meta, .prood-source-row a { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .625rem; }
+.prood-source-meta, .prood-sources small, .prood-source-domain { color: var(--prood-muted); font-size: .8125rem; }
+.prood-source-state { border-radius: .375rem; padding: .1rem .375rem; background: var(--prood-surface-subtle); }
+.prood-source-row a { margin-top: .25rem; color: var(--prood-accent-tint-fg); text-decoration: none; width: fit-content; max-width: 100%; }
+.prood-source-row a bdi:first-child { text-decoration: underline; text-underline-offset: .18em; }
+.prood-source-row a:focus-visible { outline: 2px solid var(--prood-accent); outline-offset: 3px; }

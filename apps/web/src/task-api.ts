@@ -86,7 +86,7 @@ import type {
   TaskRecurrenceResponse,
   TaskDetailResponse,
   TaskResponse,
-  TriageListResponse,
+  TriageHttpResponse,
   UpdateCustomFieldRequest,
   UpdateWorkspaceCustomFieldRequest,
   UpdateProjectSectionRequest,
@@ -1079,7 +1079,7 @@ export const listProjectTriageTasks = (
   limit = 50,
   cursor?: string,
 ) =>
-  apiRequest<TriageListResponse>(
+  apiRequest<TriageHttpResponse>(
     `/api/v1/projects/${encodeURIComponent(projectId)}/triage?state=${encodeURIComponent(state)}&limit=${limit}${cursor ? "&cursor=" + encodeURIComponent(cursor) : ""}`,
   );
 
