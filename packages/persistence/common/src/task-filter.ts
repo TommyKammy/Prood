@@ -98,6 +98,15 @@ export function buildTaskFilterCondition(
     sql`${sql.ref(`${TASK_FILTER_TASK_ALIAS}.deleted_at`)} IS NULL`,
   ];
 
+  if (filter.source) {
+    const source = filter.source;
+    const match = source.startsWith("type:") ? sql`s.record_type = ${source.slice(5)}`
+      : source.startsWith("purpose:") ? sql`s.purpose = ${source.slice(8)}`
+      : source === "linked" || source === "human" ? sql`1=1` : sql`s.app_id = ${source}`;
+    const exists = sql`EXISTS (SELECT 1 FROM task_source_links s WHERE s.task_id = ${sql.ref(TASK_FILTER_TASK_ALIAS + ".id")} AND ${match})`;
+    conditions.push(source === "human" ? sql`NOT ${exists}` : exists);
+  }
+
   if (!filter.includeSubtasks) {
     conditions.push(
       sql`${sql.ref(`${TASK_FILTER_TASK_ALIAS}.parent_task_id`)} IS NULL`,

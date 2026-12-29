@@ -105,6 +105,7 @@ export function registerWorkRoutes(
     const filter: RawTaskFilterInput = {
       ...(status !== undefined ? { status } : {}),
       ...(assignee !== undefined ? { assignee } : {}),
+      ...(c.req.query("source") && { source: c.req.query("source") }),
       ...(createdBy !== undefined ? { createdBy } : {}),
       ...(dueBucket !== undefined ? { dueBucket } : {}),
       ...(taskKind !== undefined ? { taskKind } : {}),
@@ -583,6 +584,7 @@ export function registerWorkRoutes(
           query: c.req.query("q") ?? "",
           offset: Number(c.req.query("offset") ?? 0),
           assignee: c.req.query("assignee"),
+          source: c.req.query("source"), includeSourceTags: true,
           completion: c.req.query("completion"),
           due: c.req.query("due"),
           ...(cfFilters !== undefined ? { cfFilters } : {}),

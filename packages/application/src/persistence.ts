@@ -4534,6 +4534,8 @@ export interface TransactionRepositories {
     countAppRequest(appId: BusinessAppRecord["id"] | null, minute: string, kind: "token" | "operation"): Promise<{
       appId: BusinessAppRecord["id"] | null; workspaceId: WorkspaceId | null; attempts: number;
     }>;
+    sourceTags(workspaceId: WorkspaceId, ids: readonly TaskPublicId[]):
+      Promise<Map<string, import("@prood/domain").SourceTag[]>>;
     listTaskSources(workspaceId: WorkspaceId, taskIds: TaskPublicId[], policy?: import("@prood/domain").SourceUrlPolicy):
       Promise<Record<string, import("@prood/domain").TaskSourceLink[]>>;
     migrateSourceOrigin(appId: BusinessAppRecord["id"], previous: string, next: string,

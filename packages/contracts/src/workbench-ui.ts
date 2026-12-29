@@ -43,6 +43,7 @@ export interface ProjectViewTabFilterDto {
   status?: string[];
   section?: string[];
   assignee?: string[];
+  source?: string;
   createdBy?: string[];
   dueBucket?: TaskDueFilter[];
   taskKind?: TaskKind[];

@@ -193,6 +193,24 @@ export function businessApps(ctx: KyselyRepoContext): TransactionRepositories["b
       return { appId: app ? appId : null,
         workspaceId: (app?.workspace_id ?? null) as BusinessAppRecord["workspaceId"] | null, attempts: row.attempts };
     },
+    async sourceTags(workspaceId, ids) {
+      ctx.assertActive?.();
+      const tags = new Map<string, import("@prood/domain").SourceTag[]>();
+      for (let i = 0; i < ids.length; i += 500) {
+        const rows = await db.selectFrom("task_source_links as s")
+          .innerJoin("business_apps as a", "a.id", "s.app_id")
+          .where("a.workspace_id", "=", workspaceId).where("s.task_id", "in", ids.slice(i, i + 500))
+          .select(["s.task_id", "s.app_id", "a.display_name", "s.record_type", "s.purpose"])
+          .distinct().orderBy("s.app_id").orderBy("s.record_type").orderBy("s.purpose").execute();
+        for (const row of rows) {
+          const items = tags.get(row.task_id) ?? [];
+          items.push({ appId: row.app_id as BusinessAppRecord["id"], appName: row.display_name,
+            recordType: row.record_type, purpose: row.purpose });
+          tags.set(row.task_id, items);
+        }
+      }
+      return tags;
+    },
     async listTaskSources(workspaceId, taskIds, policy) {
       ctx.assertActive?.();
       const byTask: Record<string, import("@prood/domain").TaskSourceLink[]> = {};

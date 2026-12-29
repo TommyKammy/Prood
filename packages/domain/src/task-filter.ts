@@ -1,3 +1,4 @@
+import { validSourceFilter, matchesSource, type SourceTag } from "./task-source.js";
 import type { StatusCategory } from "./access.js";
 import {
   isValidEntityId,
@@ -271,6 +272,7 @@ export type TaskFilterValidationError =
   | "invalid_due_bucket"
   | "invalid_task_kind"
   | "invalid_cycle"
+  | "invalid_source"
   | "invalid_triage"
   | "invalid_as_of_date"
   | "invalid_completion"
@@ -305,6 +307,7 @@ export interface ResolvedCycleFilter {
  * Empty arrays mean "no restriction" for that dimension.
  */
 export interface ResolvedTaskFilter {
+  source?: string;
   asOfDate: string;
   timezone: string;
   status: ResolvedStatusFilter | null;
@@ -334,6 +337,7 @@ export type RawTaskFilterValue =
  * as well.
  */
 export interface RawTaskFilterInput {
+  source?: string;
   status?: RawTaskFilterValue;
   section?: RawTaskFilterValue;
   assignee?: RawTaskFilterValue;
@@ -768,6 +772,7 @@ export function resolveTaskFilter(
     return { ok: false, reason: "invalid_cycle" };
   }
 
+  if (raw?.source && !validSourceFilter(raw.source)) return { ok: false, reason: "invalid_source" };
   const resolvedTriage = resolveTriageStates(raw?.triage);
   if (!resolvedTriage.ok) {
     return { ok: false, reason: "invalid_triage" };
@@ -778,6 +783,7 @@ export function resolveTaskFilter(
     filter: {
       asOfDate: resolvedAsOfDate.asOfDate,
       timezone,
+      ...(raw?.source && { source: raw.source }),
       status: resolvedStatus.status,
       section: resolvedSection.section,
       ...(resolvedCycle.cycle ? { cycle: resolvedCycle.cycle } : {}),
@@ -799,6 +805,7 @@ export function resolveTaskFilter(
  * is accepted for compatibility and has no effect on completion.
  */
 export interface TaskFilterableTask {
+  sourceTags?: SourceTag[];
   statusId: StatusId | null;
   sectionId?: SectionId | null;
   cycleId?: CycleId | null;
@@ -849,6 +856,7 @@ export function matchesTaskFilter(
     }
   }
 
+  if (filter.source && !matchesSource(task.sourceTags ?? [], filter.source)) return false;
   if (filter.section !== null) {
     const sectionId = task.sectionId ?? null;
     const matchesSectionId =

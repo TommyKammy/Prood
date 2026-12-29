@@ -1,3 +1,4 @@
+import { validSourceFilter } from "@prood/domain";
 import { writePortfolioPage, type PortfolioPage } from "../portfolio-route.js";
 import type { ProjectViewTabDto } from "@prood/contracts";
 import {
@@ -161,6 +162,7 @@ export function parseTaskFilters(params: URLSearchParams): TaskFilterState {
         token === "unassigned" ||
         isValidEntityId("usr", token),
     ),
+    ...(validSourceFilter(params.get("source")) && { source: params.get("source")! }),
     ...(createdBy ? { createdBy } : {}),
     dueBucket: parseMultiTokenParam(params, "dueBucket", isTaskDueFilter),
     ...(taskKind ? { taskKind } : {}),
@@ -181,6 +183,7 @@ export function hasActiveTaskFilters(filters: TaskFilterState): boolean {
     filters.status !== "" ||
     (filters.section ?? "") !== "" ||
     filters.assignee !== "" ||
+    !!filters.source ||
     (filters.createdBy ?? "") !== "" ||
     filters.dueBucket !== "" ||
     (filters.taskKind ?? "") !== "" ||
@@ -200,6 +203,7 @@ export function sameTaskFilters(a: TaskFilterState, b: TaskFilterState): boolean
     a.status === b.status &&
     (a.section ?? "") === (b.section ?? "") &&
     a.assignee === b.assignee &&
+    (a.source ?? "") === (b.source ?? "") &&
     (a.createdBy ?? "") === (b.createdBy ?? "") &&
     a.dueBucket === b.dueBucket &&
     (a.taskKind ?? "") === (b.taskKind ?? "") &&
@@ -327,6 +331,7 @@ export function buildSyncedUrlHref(
   setOrDelete("status", filters.status);
   setOrDelete("section", filters.section ?? "");
   setOrDelete("assignee", filters.assignee);
+  setOrDelete("source", filters.source ?? "");
   setOrDelete("createdBy", filters.createdBy ?? "");
   setOrDelete("dueBucket", filters.dueBucket);
   setOrDelete("taskKind", filters.taskKind ?? "");

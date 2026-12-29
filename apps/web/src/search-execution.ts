@@ -33,7 +33,7 @@ export function sortSearchItems(
 interface SearchExecutionCallbacks {
   getContext(): SearchContext;
   getQuery(): string;
-  details: Pick<SearchDetails, "filter" | "taskOnly" | "hasActiveFilter" | "projectId" | "taskFilters">;
+  details: Partial<Pick<SearchDetails, "showSources">> & Pick<SearchDetails, "filter" | "taskOnly" | "hasActiveFilter" | "projectId" | "taskFilters">;
   setStatus(text: string, moreLabel?: string): void;
   showResults(items: WorkspaceSearchItemDto[], activeIndex: number, appended: boolean): void;
 }
@@ -118,6 +118,7 @@ export class SearchExecution {
       if (next !== undefined && next > offset) this.page = { key, offset: next, items };
       setStatus(items.length ? "" : i18n.t("search.noResults"),
         this.page ? i18n.t(offset ? "search.next" : "search.more") : undefined);
+      details.showSources?.(items);
       showResults(items, Math.min(start, items.length - 1), offset > 0);
       return;
     }

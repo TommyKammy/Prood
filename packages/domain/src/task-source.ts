@@ -132,3 +132,18 @@ export function parseIntegrationTaskCreate(body: unknown, key: string | undefine
     },
   } as const;
 }
+
+/** Minimal authorized list metadata. No external URL, label or record ID. */
+export type SourceTag = Pick<TaskSourceLink, "appId" | "appName" | "recordType" | "purpose">;
+
+export function validSourceFilter(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  return value === "linked" || value === "human" || isValidEntityId("app", value)
+    || /^(type|purpose):[a-z][a-z0-9_]{0,63}$/.test(value);
+}
+
+export function matchesSource(tags: readonly SourceTag[], source: string) {
+  if (source === "human") return !tags.length;
+  if (source === "linked") return tags.length > 0;
+  return tags.some(tag => tag.appId === source || "type:" + tag.recordType === source || "purpose:" + tag.purpose === source);
+}

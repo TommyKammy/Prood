@@ -928,6 +928,7 @@ export interface TaskListResponse {
  * `GET /api/v1/projects/:projectId/tasks`.
  */
 export interface TaskFilterQuery {
+  source?: string;
   status?: string | string[];
   section?: string | string[];
   assignee?: string | string[];
@@ -952,6 +953,7 @@ export interface AppliedTaskFilterDto {
   status: string[];
   section?: string[];
   assignee: string[];
+  source?: string;
   createdBy?: string[];
   dueBucket: TaskDueFilter[];
   taskKind?: TaskKind[];
