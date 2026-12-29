@@ -87,7 +87,10 @@ export async function checkBusinessAppAccess(
 ) {
   const { app, limited } = await resolveCaller(repos, token, now);
   const granted = !limited && app && permitsBusinessApp(app, { workspaceId: app.workspaceId, ...target, appId: app.id });
-  const project = granted ? await repos.projects.findById(target.projectId) : null;
+  // Check the write lock before authorizing a create. An archive can race with an unlocked read.
+  const accessible = granted && (target.operation !== "task.create"
+    || await repos.projects.lockForTaskWrite(target.projectId));
+  const project = accessible ? await repos.projects.findById(target.projectId) : null;
   const allowed = !!app && !!project && project.workspaceId === app.workspaceId && !project.deletedAt;
   await repos.outbox.append({
     id: ids.next("out"), eventId: ids.next("evt"), schemaVersion: OUTBOX_SCHEMA_VERSION,

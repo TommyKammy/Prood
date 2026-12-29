@@ -65,7 +65,7 @@ export function integrationTasks({ deps, trackedUow, appendOutbox }: WorkRuntime
         const result = await runBusinessAppWrite(repos, deps.idGenerator, deps.clock.now(), token,
           { projectId, operation: "task.create", input, idempotencyKey },
           async (tx, principal) => {
-            await tx.projects.lockForTaskWrite(projectId);
+            // checkBusinessAppAccess holds the project write lock through commit.
             const project = await tx.projects.findById(projectId);
             if (!project || project.deletedAt || project.workspaceId !== principal.workspaceId)
               throw new Error("Integration project changed");

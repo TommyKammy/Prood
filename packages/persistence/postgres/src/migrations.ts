@@ -2,6 +2,7 @@ import { sql } from "kysely";
 import {
   independentCompletionMigration,
   statusFieldMigration,
+  taskSourceAliasMigration,
   integrationTaskMigration,
   taskSourceMigration,
   businessAppOperationMigration,
@@ -2092,4 +2093,5 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
   businessAppOperationMigration,
   taskSourceMigration,
   integrationTaskMigration,
+  taskSourceAliasMigration,
 ];

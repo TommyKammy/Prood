@@ -101,13 +101,15 @@
     "1 createS3AttachmentStorage.put object:PUT"
   ],
   "packages/persistence/common/src/business-apps.ts": [
-    "2 <module> sql:ALTER TABLE:task_source_links",
+    "3 <module> sql:ALTER TABLE:task_source_links",
     "1 <module> sql:CREATE TABLE:business_app_credentials",
     "1 <module> sql:CREATE TABLE:business_app_requests",
     "1 <module> sql:CREATE TABLE:business_app_token_limits",
     "1 <module> sql:CREATE TABLE:business_app_tokens",
     "1 <module> sql:CREATE TABLE:business_apps",
+    "1 <module> sql:CREATE TABLE:task_source_aliases",
     "1 <module> sql:CREATE TABLE:task_source_links",
+    "1 <module> sql:INSERT INTO:task_source_aliases",
     "1 <module> sql:UPDATE:task_source_links",
     "1 businessApps.attachSource insertInto:task_source_links",
     "1 businessApps.countAppRequest insertInto:business_app_token_limits",
@@ -582,7 +584,9 @@
   ],
   "packages/persistence/common/src/task-source-lifecycle.ts": [
     "1 syncTaskSources deleteFrom:task_source_links",
-    "1 syncTaskSources insertInto:task_source_links"
+    "1 syncTaskSources insertInto:task_source_aliases",
+    "1 syncTaskSources insertInto:task_source_links",
+    "1 syncTaskSources updateTable:task_source_aliases"
   ],
   "packages/persistence/common/src/timeline-index.ts": [
     "1 <module> sql:CREATE TABLE:timeline_task_events",

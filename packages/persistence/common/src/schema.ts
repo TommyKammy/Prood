@@ -1069,8 +1069,12 @@ export interface AiExecutionLogTable {
 }
 
 export interface ProodDatabase {
+  task_source_aliases: {
+    app_id: string;
+    original_task_id: string;
+    task_id: string;
+  };
   task_source_links: {
-    original_task_id: string | null;
     source_version: number;
     task_id: string; app_id: string; record_type: string; record_id: string; purpose: string;
     record_label: string | null; url: string; source_state: import("@prood/domain").TaskSource["sourceState"];
