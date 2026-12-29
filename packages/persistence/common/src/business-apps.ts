@@ -215,7 +215,7 @@ export function businessApps(ctx: KyselyRepoContext): TransactionRepositories["b
         }).execute();
         return true;
       }
-      const previous = await db.selectFrom("business_apps").select("origin").where("id", "=", record.id).executeTakeFirst();
+      const previous = await db.selectFrom("business_apps").select(["origin", "operations_json"]).where("id", "=", record.id).executeTakeFirst();
       const result = await db.updateTable("business_apps").set(values)
         .where("workspace_id", "=", record.workspaceId).where("id", "=", record.id)
         .where("status", "!=", "deleted").where("version", "=", record.version - 1).executeTakeFirst();
@@ -228,9 +228,11 @@ export function businessApps(ctx: KyselyRepoContext): TransactionRepositories["b
           .where("status", "in", ["pending", "leased", "failed"])
           .where("task_id", "in", db.selectFrom("tasks").select("id").where("project_id", "in", record.projectIds)).execute();
       }
-      await db.updateTable("task_deliveries").set({status: "cancelled", lease: null})
-        .where("app_id", "=", record.id).where("app_version", "<", record.version)
-        .where("status", "in", ["pending", "leased", "failed"]).execute();
+      if (previous && JSON.parse(previous.operations_json).includes("task.notify")) {
+        await db.updateTable("task_deliveries").set({status: "cancelled", lease: null})
+          .where("app_id", "=", record.id).where("app_version", "<", record.version)
+          .where("status", "in", ["pending", "leased", "failed"]).execute();
+      }
       if (record.status === "deleted") {
         await db.deleteFrom("business_app_token_limits").where("bucket", "in", [record.id, "operation:" + record.id]).execute();
         await db.deleteFrom("business_app_requests").where("app_id", "=", record.id).execute();

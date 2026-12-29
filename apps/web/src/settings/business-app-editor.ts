@@ -73,6 +73,15 @@ export function openAppEditor(root: HTMLElement, workspaceId: WorkspaceId, userI
   const labels = { "task.create": t("apps.createTask"), "task.read": t("apps.readTask"), "task.source-state": t("apps.source"), "task.notify": t("apps.notify") };
   const operations = choices(t("apps.operations"), new Map(BUSINESS_APP_OPERATIONS.map(op => [op, labels[op] + " · " + op])),
     app?.operations ?? []);
+  const read = form.querySelector<HTMLInputElement>('input[value="task.read"]')!;
+  const notify = form.querySelector<HTMLInputElement>('input[value="task.notify"]')!;
+  const syncNotify = () => {
+    notify.disabled = !read.checked || !(app?.origin ?? origin.value.trim()).startsWith("https://");
+    if (notify.disabled) notify.checked = false;
+  };
+  read.addEventListener("change", syncNotify);
+  origin.addEventListener("input", syncNotify);
+  syncNotify();
   const notice = el("div", { attrs: { role: "alert" } });
   const cancel = el("button", { cls: "prood-btn-secondary", text: t("action.cancel"), on: { click: () => dialog.close() } });
   const submit = el("button", { cls: "prood-btn-primary", type: "submit", text: t(app ? "apps.apply" : "apps.add"), disabled: !app });

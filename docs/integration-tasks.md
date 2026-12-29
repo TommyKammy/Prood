@@ -34,9 +34,9 @@ node examples/integration-tasks/client.mjs
 
 実際に登録する場合は [入力例](../examples/integration-tasks/request.json) を許可済みプロジェクトと登録オリジンに合わせる。環境変数 PROOD_BASE_URL、PROOD_APP_ID、PROOD_APP_SECRET、PROOD_KEY を設定し、上のコマンドに --live を付ける。サンプルでは再起動後も同じ PROOD_KEY を渡す。設定値をコミットしない。
 
-## 状態変更通知の検討（#191、第1段階）
+## 状態変更通知（#191）
 
-現時点で利用できるのは照会と業務アプリからの元記録の状態更新。Proodからの外部配送はまだ行わない。
+登録先ごとのオプトイン。設定していないアプリには送らない。
 
 ### 照会の実測条件
 
@@ -44,10 +44,17 @@ node examples/integration-tasks/client.mjs
 
 再現コマンドは `PROOD_TEST_DB=sqlite pnpm exec vitest run --project db-contracts tests/contracts/stage5a-34-project-lifecycle.test.ts -t "measures record polling"`。
 
-### 通知の契約案
+### 通知の契約
 
 - v1照会と同じ分類（removed → declined → done → triage → open の優先順）を更新前後で比較する。pending と snoozed の移動や件名だけの変更は対象外。
 - CloudEvents 1.0 の source は `/prood`、type は `prood.task.state_changed.v1`、subject は `task/{id}`。data は version のみ。本文、担当者、元記録の属性は含めない。
 - 配送側は同一トランザクションでイベントIDと発生時刻を確定し、再送時も維持する。受信側は署名と送信時刻を検証し、source と id の組で重複を排除する。タスクごとに反映済みの版以下は無視し、新しい版なら照会で最新状態を取得する。反映と重複排除の記録は同時に確定する。
 - 通知後に全件を再照会すると回数削減にならない。画面はキャッシュを参照し、変化したタスクのみ再取得する。高頻度の更新や欠落には差分照会が必要。
-- 次段階で、登録元と現在の閲覧許可の照合、統合前後のID対応、削除・復元時の扱い、専用配送キューと再送台帳を設計する。既存の監査・自動化の配送を待たせない。
+
+### 送受信の設定
+
+1. DBをv81へ移行する。業務アプリ管理で HTTPS オリジン、対象プロジェクト、task.read と task.notify を指定する。登録済みオリジンの `/.well-known/prood/task-events` のみが送信先となる。アプリ別に鍵とオリジンが一致する場合だけ送信する。
+2. 独立した worker プロセスに `PROOD_TASK_NOTIFICATION_KEYS_FILE` を指定する。値はworkerだけが読めるJSONファイルへの絶対パス。形式は `{"app_…":{"origin":"https://crm.example","kid":"v1","secret":"<アプリ固有の32バイトの乱数を小文字16進64桁にした値>"}}`。鍵はリポジトリ・ログ・ブラウザに含めない。未設定時は配送を実行しない。受信側に新旧の鍵を登録してからファイルを原子的に差し替える。送信ごとに再読込する。移行後に旧鍵を削除する。
+3. Content-Type は application/cloudevents+json。Prood-Key-Id で鍵を選び、Prood-Timestamp（送信時のUnix秒）とピリオドと未加工の本文を連結し HMAC-SHA256 の小文字16進表現を Prood-Signature と比較する。許容差は前後300秒。[受信例](../examples/integration-tasks/receiver.mjs) はメモリ内で動作する。実運用では署名検証後に永続化して速やかに2xxを返す。
+4. 初回を含む8回、待ち時間は5秒から倍増。最大5秒、応答本文16 KiB、ヘッダー8 KiB。リダイレクトは失敗。リースは30秒で失効。上限到達後は業務アプリ管理で停止件数を確認し、問題解消後にアプリごとに再送する。許可の取り消し、停止、オリジン変更時に旧配送を無効化する。送信済みの内容は回収できない。
+5. 欠落時は `GET /api/integrations/v1/tasks?changedSince=2026-12-29T00:00:00.000Z` を使用する。指定UTC時刻より更新日時が新しい閲覧可能な元記録付きタスクの id と version のみを返す。本文更新など通知対象外の変更も含む。最大100件で next を after に渡す。同じ changedSince で全ページを読み、次回は前回開始時刻に重複期間を設け、版で重複を除く。完全削除したタスクは含まない。統合後は旧IDを照会して統合先を確認する。

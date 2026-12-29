@@ -902,6 +902,44 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       .executeTakeFirst()).toEqual({ completed_at: null, version: 1 });
   });
 
+  it("keeps a stalled app outside task transactions and the other delivery lane", async () => {
+    const { h, register, projectId } = await businessAppFixture();
+    const grants = ["task.create", "task.read", "task.notify"];
+    const slow = await register("Slow", grants);
+    const fast = await register("Fast", grants);
+    const db = h.db.kysely;
+    const stamp = h.clock.now().toISOString();
+    async function finish(token: string) {
+      const task = await (await integration(h, token, {projectId, title: "Review", source})).json();
+      await db.updateTable("tasks").set({version: 2, completed_at: stamp}).where("id", "=", task.id).execute();
+      return task.id;
+    }
+    const first = await finish(slow.token);
+    let entered!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    const delayed = new Promise<void>(resolve => { release = resolve; });
+    const clock = () => Date.parse(stamp);
+    const ongoing = deliverOne(h.db.uow, slow.id, "", async () => {
+      entered();
+      await delayed;
+      return false;
+    }, clock);
+    try {
+      await started;
+      await db.updateTable("tasks").set({version: 3, title: "Edited"}).where("id", "=", first).execute();
+      await finish(fast.token);
+      await deliverOne(h.db.uow, fast.id, "", async () => true, clock);
+      const rows = await db.selectFrom("task_deliveries").select(["app_id", "status"]).execute();
+      expect(rows).toHaveLength(2);
+      expect(rows).toContainEqual({app_id: fast.id, status: "sent"});
+      expect(rows).toContainEqual({app_id: slow.id, status: "leased"});
+    } finally {
+      release();
+      await ongoing;
+    }
+  });
+
   it("queues only committed category changes for opted-in apps", async () => {
     const { h, register, projectId, work, actor, workspaceId } = await businessAppFixture();
     const own = await register("CRM", ["task.create", "task.read", "task.notify"]);
