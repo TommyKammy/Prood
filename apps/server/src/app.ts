@@ -1,3 +1,4 @@
+import { integrationRoutes } from "./routes/integration-tasks.js";
 import { parseTokenRequest } from "./business-app-token.js";
 import { Hono } from "hono";
 import { routePath } from "hono/route";
@@ -101,6 +102,7 @@ export interface RealtimeAppOptions {
 
 export interface AppDeps {
   businessAppHttps?: boolean;
+  integrationBaseUrl?: string;
   sourceUrlPolicy?: import("@prood/domain").SourceUrlPolicy;
   timelineHistory?: { newer: boolean; summary: boolean; navigation?: boolean; bookmark?: boolean };
   operatorConsole?: string;
@@ -164,12 +166,13 @@ export function createApp(deps: AppDeps): Hono {
 
   app.use("*", async (c, next) => {
     const startMs = Date.now();
-    const tokenEndpoint = c.req.path === "/api/integrations/oauth/token";
+    const tokenEndpoint = c.req.path.startsWith("/api/integrations/");
     const correlationId = (tokenEndpoint ? null :
       sanitizeCorrelationId(c.req.header("x-correlation-id")) ??
       sanitizeCorrelationId(c.req.header("x-request-id"))) ??
       deps.idGenerator?.next("evt") ??
       `cor_${startMs.toString(36)}`;
+    if (tokenEndpoint) c.header("x-correlation-id", correlationId);
     const operationId = tokenEndpoint ? null :
       sanitizeCorrelationId(c.req.header("idempotency-key")) ??
       sanitizeCorrelationId(c.req.header("x-operation-id"));
@@ -373,6 +376,7 @@ export function createApp(deps: AppDeps): Hono {
         })
       : null;
     if (workUseCases && deps.businessAppHttps) {
+      if (deps.integrationBaseUrl) integrationRoutes(app, workUseCases, deps.integrationBaseUrl);
       app.post("/api/integrations/oauth/token", async c => {
         c.header("Cache-Control", "no-store");
         c.header("Pragma", "no-cache");

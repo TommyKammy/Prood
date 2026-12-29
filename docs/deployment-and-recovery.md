@@ -2,6 +2,10 @@
 
 **導入前の確認**　1環境は1社専用です。会社ごとにProodとDBを分け、ワークスペースは社内の区切りにだけ使います。社外ユーザーのログインを計画する前に[会社の境界と分離方針](project-profile.md#company-boundary)を確認してください。
 
+**v80への移行**　既存の統合元IDをアプリ別の `task_source_aliases` に移す。v79以前の重複排除で既に失われた旧IDは自動復元できない。
+
+**v79への移行**　元記録参照に初期タスクIDと通知版を追加する。既存参照は移行時のタスクIDと版0で初期化する。以後の統合では元IDを保持し、元タスクの完全削除時は元IDを消去する。
+
 **v78への移行**　業務アプリの元記録への参照を保持する `task_source_links` とタスク別索引を追加する。既存タスクの説明文やGitHubリンクからの自動変換は行わない。
 
 **v77への移行**　業務アプリ用の再送記録を追加する。利用者の既存の冪等キーは移行しない。復元確定時の停止・権限初期化・資格情報の失効はv76と同様。業務APIの呼び出し回数も初期化する。
@@ -14,7 +18,7 @@
 
 **Before upgrading** — Only exact `NODE_ENV=development` and `NODE_ENV=test` enable local defaults. Missing, empty or unknown values use production checks. Set a persistent `PROOD_AUTH_SECRET` (at least 32 characters) for the server and authentication CLI before starting. Preserve the encryption key separately. If an environment previously used a development fallback, plan for new sessions, AI credential re-entry and GitHub webhook secret regeneration on both sides. See the [local setup](../README.md).
 
-This runbook defines the production deployment topologies, secret/key custody rules, encrypted online backup and full-table restore procedures, mandatory `prood restore finalize` execution, post-disaster event-ID reconciliation, and monitoring/recovery procedures (schema `v78`).
+This runbook defines the production deployment topologies, secret/key custody rules, encrypted online backup and full-table restore procedures, mandatory `prood restore finalize` execution, post-disaster event-ID reconciliation, and monitoring/recovery procedures (schema `v80`).
 
 ---
 

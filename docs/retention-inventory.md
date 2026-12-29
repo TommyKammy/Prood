@@ -45,7 +45,8 @@
 | `retention_audit_archive`、`retention_progress` | v72追加。監査投影と最終成功・集計 | 発生から5年、進捗は単一行を更新 |
 | `outbox_events`、`realtime_events`、`realtime_retention_state` | 配送済み30日、即時履歴7日 | 監査の保存確認を必須化。配信位置はDB廃止まで維持 |
 | `business_app_credentials` | v76。現行と直前の照合値のみ。直前は交換後24時間で無効 | 次の交換またはアプリ削除で消去 |
-| `task_source_links` | v78。元記録の識別子・用途・任意ラベル・URL・状態 | タスクの完全削除で連動削除。ごみ箱では保持 |
+| `task_source_aliases` | v80。アプリ別の旧IDと現在の統合先 | 旧タスク・統合先・アプリの完全削除で連動削除 |
+| `task_source_links` | v78。元記録の識別子・用途・任意ラベル・URL・状態、v79から通知版 | タスクの完全削除で連動削除。ごみ箱では保持 |
 | `business_app_requests` | v77。再送照合用ハッシュ、申告者の照合値、タスクIDと操作結果 | 30日で失効し、アプリの次回書き込みまたは削除時に消去。タスク完全削除時はIDをNULLにする |
 | `business_app_token_limits` | v76。アプリ単位と不明クライアント共通の分間集計 | 次の時間枠で上書き、復元時に消去 |
 | `business_app_tokens` | v76。発行後最長5分で無効 | 同じ資格情報の次回発行時に期限切れを消去。停止・削除と資格情報削除でも消去 |

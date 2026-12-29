@@ -1981,6 +1981,7 @@ export async function startNodeServer(): Promise<void> {
         nodeEnv: process.env.NODE_ENV,
         allowHttpLocalhost: process.env.PROOD_BUSINESS_APP_HTTP_LOCALHOST === "true",
       },
+      integrationBaseUrl: config.baseURL,
       businessAppHttps: new URL(config.baseURL).protocol === "https:",
       timelineHistory: {
         newer: process.env.PROOD_TIMELINE_NEWER === "1",

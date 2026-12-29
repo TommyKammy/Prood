@@ -4,6 +4,7 @@
 
 | 入口 | SQLite | PostgreSQL |
 | --- | --- | --- |
+| `POST /api/integrations/v1/tasks/:id/source-state` | [個別試験](../tests/contracts/stage5a-34-project-lifecycle.test.ts) | [個別試験](../tests/contracts/stage5a-34-project-lifecycle.test.ts) |
 | `PATCH /api/v1/workspaces/:workspaceId/business-apps/:appId` | [個別試験](../tests/contracts/stage5a-34-project-lifecycle.test.ts) | [個別試験](../tests/contracts/stage5a-34-project-lifecycle.test.ts) |
 | `DELETE /api/v1/attachments/:attachmentId` | [404](../tests/contracts/phase30a-project-files.test.ts) | [404](../tests/contracts/phase30a-project-files.test.ts) |
 | `DELETE /api/v1/notes/:noteId` | [個別試験](../tests/contracts/stage3-18-knowledge.test.ts) | [個別試験](../tests/contracts/stage3-18-knowledge.test.ts) |

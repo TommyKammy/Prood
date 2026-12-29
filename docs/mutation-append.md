@@ -88,4 +88,5 @@
 
 | 入口 | 分類 | 契約試験名の一部 | 成功 | 競合 | 判定 |
 | --- | --- | --- | --- | --- | --- |
+| `POST /api/integrations/v1/tasks` | 追記 | [creates a pending integration task](../tests/contracts/stage5a-34-project-lifecycle.test.ts) | 2 | 409 | 同一キーの再送・別キー同時送信を検証。 |
 | `POST /api/v1/workspaces/:workspaceId/business-apps` | 追記 | [persists business app grants](../tests/contracts/stage5a-34-project-lifecycle.test.ts) | 2 | — | 同一内容も別IDで登録する。 |

@@ -43,23 +43,54 @@ export function businessAppAuditActorId(event: OutboxEventRecord) {
     && event.targetType === "business_app" ? event.targetId
     : event.eventType === "business_app.access.allowed" || event.eventType === "business_app.access.denied"
       || event.eventType === "business_app.operation.succeeded" || event.eventType === "business_app.operation.denied"
+      || event.eventType === "task.created" || event.eventType === "task.source.resolved"
+      || event.eventType === "task.source.deleted"
       ? event.payload.actorAppId : null;
   return typeof id === "string" && isValidEntityId("app", id) ? id : null;
+}
+
+async function resolveCaller(repos: TransactionRepositories, token: string, now: Date) {
+  const app = /^pat_[0-9a-f]{64}$/.test(token)
+    ? await repos.businessApps.resolveToken(await digest(token), audience, now.toISOString()) : null;
+  const counter = app && await repos.businessApps.countAppRequest(app.id, now.toISOString().slice(0, 16), "operation");
+  return { app, limited: !!counter && counter.attempts > 60 };
+}
+
+// Task and record lookups apply project grants in the query, before pagination.
+export async function integrationCaller(repos: TransactionRepositories, token: string, now: Date,
+  ids: IdGenerator, operation: "task.read" | "task.source-state") {
+  const { app, limited } = await resolveCaller(repos, token, now);
+  const permitted = app && !limited && app.operations.includes(operation);
+  const audit = async (allowed: boolean, reason?: string) => repos.outbox.append({
+    id: ids.next("out"), eventId: ids.next("evt"), schemaVersion: OUTBOX_SCHEMA_VERSION,
+    workspaceId: app?.workspaceId ?? null, projectId: null,
+    eventType: allowed ? "business_app.access.allowed" : "business_app.access.denied",
+    action: operation, outcome: allowed ? "succeeded" : "denied",
+    actorUserId: null, actorType: app ? "system" : "anonymous", channel: "api",
+    targetType: "business_app", targetId: app?.id ?? null,
+    reasonCode: allowed ? null : reason ?? (limited ? "RATE_LIMITED" : app ? "FORBIDDEN" : "INVALID_TOKEN"),
+    payload: app ? { actorAppId: app.id } : {}, occurredAt: now.toISOString(),
+  });
+  if (!permitted) await audit(false);
+  if (!app) return { status: 401 as const };
+  if (limited) return { status: 429 as const, headers: { "Retry-After": String(60 - now.getUTCSeconds()) } };
+  if (!permitted) return { status: 403 as const };
+  return { status: 200 as const, app, audit };
 }
 
 // Call inside the business transaction. Commit denials without invoking the operation.
 // This audit records the authorization decision, not completion of the task operation.
 export async function checkBusinessAppAccess(
   repos: TransactionRepositories, token: string, now: Date,
-  target: { workspaceId: WorkspaceId; projectId: ProjectId; operation: BusinessAppOperation },
+  target: { workspaceId?: WorkspaceId; projectId: ProjectId; operation: BusinessAppOperation },
   ids: IdGenerator,
 ) {
-  const app = /^pat_[0-9a-f]{64}$/.test(token)
-    ? await repos.businessApps.resolveToken(await digest(token), audience, now.toISOString()) : null;
-  const counter = app && await repos.businessApps.countAppRequest(app.id, now.toISOString().slice(0, 16), "operation");
-  const limited = counter && counter.attempts > 60;
-  const granted = !limited && app && permitsBusinessApp(app, { ...target, appId: app.id });
-  const project = granted ? await repos.projects.findById(target.projectId) : null;
+  const { app, limited } = await resolveCaller(repos, token, now);
+  const granted = !limited && app && permitsBusinessApp(app, { workspaceId: app.workspaceId, ...target, appId: app.id });
+  // Check the write lock before authorizing a create. An archive can race with an unlocked read.
+  const accessible = granted && (target.operation !== "task.create"
+    || await repos.projects.lockForTaskWrite(target.projectId));
+  const project = accessible ? await repos.projects.findById(target.projectId) : null;
   const allowed = !!app && !!project && project.workspaceId === app.workspaceId && !project.deletedAt;
   await repos.outbox.append({
     id: ids.next("out"), eventId: ids.next("evt"), schemaVersion: OUTBOX_SCHEMA_VERSION,

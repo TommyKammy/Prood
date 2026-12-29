@@ -1,3 +1,4 @@
+import { integrationTasks } from "./work/integration-tasks.js";
 import { createOverviewUseCases } from "./work/overview-use-cases.js";
 import { createPlanningUseCases } from "./work/planning.js";
 import { createAdminUseCases } from "./work/admin-use-cases.js";
@@ -87,6 +88,7 @@ export function createWorkUseCases(deps: WorkUseCaseDeps) {
     ...createScheduleUseCases(runtime, issueKeyHelpers),
     ...createNotificationUseCases(runtime),
     ...createAdminUseCases(runtime),
+    ...integrationTasks(runtime, issueKeyHelpers),
     ...createProjectUseCases(runtime),
     ...createSectionUseCases(runtime),
     ...createSearchUseCases(runtime),

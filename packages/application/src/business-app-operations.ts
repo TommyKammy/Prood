@@ -8,7 +8,7 @@ import type { IdGenerator } from "./id.js";
 
 const retentionMs = 30 * 24 * 60 * 60_000;
 export interface BusinessAppRequest {
-  workspaceId: WorkspaceId;
+  workspaceId?: WorkspaceId;
   projectId: ProjectId;
   operation: "task.create" | "task.source-state";
   idempotencyKey: string;
@@ -33,12 +33,12 @@ export async function runBusinessAppWrite(
   request: BusinessAppRequest, execute: BusinessAppHandler,
   policy?: import("@prood/domain").SourceUrlPolicy,
 ) {
-  const { operation, projectId, workspaceId, input, reportedRequesterId } = request;
-  const decision = await checkBusinessAppAccess(repos, token, now, { operation, projectId, workspaceId }, ids);
+  const { operation, projectId, input, reportedRequesterId } = request;
+  const decision = await checkBusinessAppAccess(repos, token, now, { operation, projectId, ...(request.workspaceId ? { workspaceId: request.workspaceId } : {}) }, ids);
   if (decision.status !== 200) return decision;
   const { principal } = decision;
   const key = typeof request.idempotencyKey === "string" && normalizeIdempotencyKey(request.idempotencyKey);
-  const { appId } = principal;
+  const { appId, workspaceId } = principal;
   async function audit(status: number, taskId?: TaskPublicId, replayed = false) {
     await repos.outbox.append({
       id: ids.next("out"), eventId: ids.next("evt"), schemaVersion: OUTBOX_SCHEMA_VERSION,

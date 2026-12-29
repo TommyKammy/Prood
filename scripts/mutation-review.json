@@ -1,6 +1,16 @@
 [
   {
     "check": "追記",
+    "condition": "アプリ別の冪等キーと未完了参照の重複検査",
+    "routes": ["POST /api/integrations/v1/tasks"]
+  },
+  {
+    "check": "照合",
+    "condition": "元記録の sourceVersion が保存版より大きい場合のみ適用",
+    "routes": ["POST /api/integrations/v1/tasks/:id/source-state"]
+  },
+  {
+    "check": "追記",
     "condition": "新しいアプリIDで個別登録",
     "routes": [
       "POST /api/v1/workspaces/:workspaceId/business-apps"

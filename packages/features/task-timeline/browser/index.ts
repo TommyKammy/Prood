@@ -182,6 +182,8 @@ function buildDictionary(locale: LocaleCode, commentsOnly = false): TimelineDict
   const eventLabelsJa: Record<string, string> = {
     "eventType.comment.created": "コメント",
     "eventType.task.created": "タスク作成",
+    "eventType.task.source.deleted": "元のアプリでは削除済み",
+    "eventType.task.source.resolved": "元のアプリでは解消済み",
     "eventType.task.updated": "タスク更新",
     "eventType.task.started": "作業開始",
     "eventType.task.moved": "タスク移動",
@@ -197,6 +199,8 @@ function buildDictionary(locale: LocaleCode, commentsOnly = false): TimelineDict
   const eventLabelsEn: Record<string, string> = {
     "eventType.comment.created": "Comment",
     "eventType.task.created": "Task created",
+    "eventType.task.source.deleted": "Deleted in source app",
+    "eventType.task.source.resolved": "Resolved in source app",
     "eventType.task.updated": "Task updated",
     "eventType.task.started": "Task started",
     "eventType.task.moved": "Task moved",

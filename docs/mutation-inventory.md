@@ -4,7 +4,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 
 後半3列は [#143 の分類基準と調査結果](issue143-entry-review.md) に沿った静的レビュー。件数は入口単位で集計する。
 
-照合 114件、条件付 6件、任意 0件、未指定 0件、部分 0件、追記 46件、状態 39件、再評価 2件、出力 5件。
+照合 115件、条件付 6件、任意 0件、未指定 0件、部分 0件、追記 47件、状態 39件、再評価 2件、出力 5件。
 
 | 種別 | 入口 | 版の識別子 | 再送キー | 従来の確認観点 | 分類 | 判定 | 版の対象・操作条件 |
 |---|---|---|---|---|---|---|---|
@@ -110,6 +110,8 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | PATCH | [`/api/v1/workspaces/:workspaceId/portfolios/:portfolioId`](../apps/server/src/routes/portfolios.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | ポートフォリオ版 |
 | PATCH | [`/api/v1/workspaces/:workspaceId/settings`](../apps/server/src/routes/work.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | ワークスペースをロックし設定の更新日時を照合 |
 | PATCH | [`/api/v1/workspaces/:workspaceId/tasks/:taskRef`](../apps/server/src/routes/work.ts) | — | — | 版照合（対象レコード） | 既存更新 | 照合 | タスク版。移動は移動先とカスタム項目の影響も確認 |
+| POST | [`/api/integrations/v1/tasks/:id/source-state`](../apps/server/src/routes/integration-tasks.ts) | — | — | 元記録の単調増加版 | 既存更新 | 照合 | 元記録の sourceVersion が保存版より大きい場合のみ適用 |
+| POST | [`/api/integrations/v1/tasks`](../apps/server/src/routes/integration-tasks.ts) | — | — | 業務アプリの再送キー | 新規・追記 | 追記 | アプリ別の冪等キーと未完了参照の重複検査 |
 | POST | [`/api/v1/approval-delegations`](../apps/server/src/routes/collaboration.ts) | — | ○ | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | 新しい代理承認の委任を登録 |
 | POST | [`/api/v1/approval-requests/:requestId/answer`](../apps/server/src/routes/collaboration.ts) | — | ○ | 申請状態・適用対象の前提 | 既存更新 | 照合 | 保留中の申請と回答権限を確認し、期限変更・一括変更の対象内容版と旧値を再照合 |
 | POST | [`/api/v1/approval-requests/:requestId/reassign`](../apps/server/src/routes/collaboration.ts) | — | ○ | 申請状態・適用対象の前提 | 状態遷移 | 状態 | 再割当元が現担当者で、申請が処理可能なこと |
