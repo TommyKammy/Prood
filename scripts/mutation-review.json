@@ -1,5 +1,47 @@
 [
   {
+    "check": "状態",
+    "condition": "編集権限と課題版・依頼IDで依頼、回答、取り上げを判定",
+    "routes": [
+      "POST /api/v1/workspaces/:workspaceId/tasks/:id/worker"
+    ]
+  },
+  {
+    "check": "状態",
+    "condition": "依頼IDと未引受状態、日次予算を確認",
+    "routes": [
+      "POST /api/worker/v1/tasks/:id/claim"
+    ]
+  },
+  {
+    "check": "状態",
+    "condition": "有効な引き受け番号・期限を確認",
+    "routes": [
+      "POST /api/worker/v1/tasks/:id/renew"
+    ]
+  },
+  {
+    "check": "状態",
+    "condition": "作業中の番号、理由と見直し日を確認",
+    "routes": [
+      "POST /api/worker/v1/tasks/:id/wait"
+    ]
+  },
+  {
+    "check": "状態",
+    "condition": "待ちの番号を照合し新番号を発行",
+    "routes": [
+      "POST /api/worker/v1/tasks/:id/resume"
+    ]
+  },
+  {
+    "check": "状態",
+    "condition": "引き受け番号と返却理由を確認",
+    "routes": [
+      "POST /api/worker/v1/tasks/:id/release"
+    ]
+  },
+  {
     "check": "照合",
     "condition": "AI登録の版を照合して変更",
     "routes": [

@@ -1060,7 +1060,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       record_id: source.recordId, purpose: source.purpose, record_label: null, url: source.url,
       source_state: "resolved" as const, source_version: 7 };
     await h.db.kysely.insertInto("task_source_links").values(legacy).execute();
-    expect(await h.db.migrate()).toEqual({ appliedVersions: [80, 81, 82], currentVersion: 82 });
+    expect(await h.db.migrate()).toEqual({ appliedVersions: [80, 81, 82, 83], currentVersion: 83 });
     const read = (token: string) => integration(h, token, undefined, "read", "/" + old.id);
     expect(await (await read(own.token)).json()).toMatchObject({ id: target.id });
     expect((await read(other.token)).status).toBe(404);
@@ -2367,7 +2367,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(recents50.data.recents.map((r) => r.targetId)).not.toContain(taskIds[0]);
   });
 
-  it("upgrades through v82 without changing tasks or GitHub links and restores links and preferences", async () => {
+  it("upgrades through v83 without changing tasks or GitHub links and restores links and preferences", async () => {
     const keyMaterial = parseBackupKeyMaterial(randomBytes(32).toString("hex"));
     const idGen = createSystemIdGenerator();
 
@@ -2487,11 +2487,11 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       }).execute();
       const legacy = await db.kysely.selectFrom("tasks").selectAll().where("id", "=", taskId).executeTakeFirstOrThrow();
       const github = await db.kysely.selectFrom("task_github_links").selectAll().executeTakeFirstOrThrow();
-      expect(await db.migrate()).toEqual({ appliedVersions: [78, 79, 80, 81, 82], currentVersion: 82 });
+      expect(await db.migrate()).toEqual({ appliedVersions: [78, 79, 80, 81, 82, 83], currentVersion: 83 });
       expect(await db.kysely.selectFrom("tasks").selectAll().where("id", "=", taskId).executeTakeFirstOrThrow()).toEqual(legacy);
       expect(await db.kysely.selectFrom("task_github_links").selectAll().execute()).toEqual([github]);
       expect(await db.kysely.selectFrom("task_source_links").selectAll().execute()).toEqual([]);
-      expect(await db.migrate()).toEqual({ appliedVersions: [], currentVersion: 82 });
+      expect(await db.migrate()).toEqual({ appliedVersions: [], currentVersion: 83 });
       await db.uow.run(async repos => {
         expect(await repos.inboxItems.findById(itemId)).toMatchObject({ readAt: null, archivedAt: null });
         await repos.inboxItems.updateState({
@@ -2550,7 +2550,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         encryptionKey: keyMaterial,
         nextEpoch: idGen.next("epc"),
       });
-      expect(bak.schemaVersion).toBe(82);
+      expect(bak.schemaVersion).toBe(83);
       await srcDb.close();
 
       await restoreSqliteDatabase({
@@ -2601,7 +2601,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         outputPath: bakPath,
         encryptionKey: keyMaterial,
       });
-      expect(exported.schemaVersion).toBe(82);
+      expect(exported.schemaVersion).toBe(83);
       await srcDb.close();
 
       const dstDb = createPostgresDatabase({ connectionString: databaseUrl, schema: dstSchema });

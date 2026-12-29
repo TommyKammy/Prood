@@ -213,7 +213,7 @@ describe("37-B AI worker identity and authority (#263)", () => {
     await expect(limited.authorize({ ...authorization, token, limit: 6 }))
       .rejects.toMatchObject({ status: 400, code: "INVALID_LIMIT" });
     await limited.authorize({ ...authorization, token, limit: 5 });
-    // Phase 37-C will account for successful claims in the claim transaction.
+    // Seed the counter for the read-only authorization probe.
     await sql.insertInto("worker_limits").values({ bucket: "day:" + worker.id,
       period: f.clock.now().toISOString().slice(0, 10), attempts: 2 }).execute();
     await expect(limited.authorize({ ...authorization, token, operation: "claim" }))

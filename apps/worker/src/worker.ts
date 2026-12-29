@@ -132,6 +132,7 @@ export interface ProodWorkerOptions {
   recoveryExport?: () => Promise<string>;
   retentionIntervalMs?: number;
   retentionWindows?: RetentionWindows;
+  recoverWorkerJobs?: () => Promise<void>;
   retentionEnabled?: boolean;
   /** No environment or production entry point enables this before F3 acceptance. */
   transientRetention?: { introducedAt: string };
@@ -918,6 +919,13 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
 
   async function runRetentionCore(): Promise<RetentionPurgeResult> {
     const nowIso = clock.now().toISOString();
+    // A failed assignment sweep must not starve the independent retention jobs.
+    let recoveryError: Error | undefined;
+    try {
+      await options.recoverWorkerJobs?.();
+    } catch (error) {
+      recoveryError = new Error("Worker assignment recovery failed", { cause: error });
+    }
     const result = await retentionPurge.purge({ nowIso });
     if (attachmentGc) await runAttachmentGcOnce();
     await options.uow.run(async repos => {
@@ -928,6 +936,7 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       }
       await repos.retention.checkpoint(cutoffs);
     });
+    if (recoveryError) throw recoveryError;
     counters.retentionRuns += 1;
     retentionState = {
       ...retentionState,

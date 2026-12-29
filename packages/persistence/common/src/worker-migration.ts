@@ -56,3 +56,57 @@ export const workerMigration: MigrationDefinition = {
     "CREATE INDEX worker_audit_time ON worker_audit(worker_id,occurred_at)",
   ],
 };
+
+export function workerJobMigration(pg: boolean): MigrationDefinition {
+  function trigger(name: string, target: string, condition: string, body: string) {
+    const statement = `CREATE TRIGGER ${name} AFTER UPDATE OF ${target} FOR EACH ROW WHEN (${condition})`;
+    return pg
+      ? [
+          `CREATE FUNCTION ${name}_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ${body} RETURN NEW; END; $$`,
+          `${statement} EXECUTE FUNCTION ${name}_fn()`,
+        ]
+      : [`${statement} BEGIN ${body} END`];
+  }
+  const end = "claim_id = NULL, expires_at = NULL, review_at = NULL, version = version + 1";
+  const open = "state IN ('pending','working','waiting','review')";
+  const moved = "NEW.project_id IS NULL OR NEW.project_id <> OLD.project_id";
+  const closed = `NEW.deleted_at IS NOT NULL OR NEW.completed_at IS NOT NULL OR NEW.triage_state NOT IN ('none','accepted') OR ${moved}`;
+  return {
+    version: 83,
+    name: "0083_worker_jobs",
+    statements: [
+      ...[
+        "release_note TEXT",
+        "requested_by TEXT",
+        "review_at TEXT",
+        "answer TEXT",
+        "base_version INTEGER",
+        "input_hash TEXT",
+      ].map((field) => "ALTER TABLE worker_assignments ADD COLUMN " + field),
+      `CREATE TABLE worker_operations (
+      duty_id TEXT NOT NULL REFERENCES worker_duties(id) ON DELETE CASCADE, key_digest TEXT NOT NULL,
+      assignment_id TEXT NOT NULL REFERENCES worker_assignments(id) ON DELETE CASCADE, operation TEXT NOT NULL,
+      fingerprint TEXT NOT NULL, claim_id TEXT, task_version INTEGER NOT NULL, state TEXT NOT NULL,
+      lease_until TEXT, input_hash TEXT NOT NULL, expires_at TEXT NOT NULL, PRIMARY KEY(duty_id,key_digest)
+    )`,
+      "CREATE INDEX worker_operations_expiry ON worker_operations(expires_at)",
+      "CREATE INDEX worker_operations_assignment ON worker_operations(assignment_id)",
+      "CREATE INDEX worker_jobs_expiry ON worker_assignments(state,expires_at)",
+      ...trigger(
+        "end_worker_task",
+        "project_id, completed_at, deleted_at, triage_state, assignee_id ON tasks",
+        `${closed} OR NEW.assignee_id IS NULL`,
+        `UPDATE worker_assignments SET ${end}, state = CASE WHEN ${closed} THEN 'closed' ELSE 'returned' END,
+        reason = CASE WHEN ${closed} THEN 'task_closed' ELSE 'unassigned' END
+        WHERE task_id = NEW.id AND ${open} AND (state <> 'review' OR ${closed});`,
+      ),
+      ...trigger(
+        "end_worker_project",
+        "archived_at, deleted_at ON projects",
+        "NEW.archived_at IS NOT NULL OR NEW.deleted_at IS NOT NULL",
+        `UPDATE worker_assignments SET ${end}, state = 'closed', reason = 'project_closed'
+        WHERE project_id = NEW.id AND ${open};`,
+      ),
+    ],
+  };
+}

@@ -1,6 +1,6 @@
 # #143 更新入口と契約テストの実行記録
 
-両DBで呼出あり 220 / 220件。両DBで成功あり 220件。
+両DBで呼出あり 226 / 226件。両DBで成功あり 226件。
 
 照合・条件付のうち両DBで成功・400・409をすべて観測した入口は 99 / 124件。
 
@@ -230,6 +230,12 @@
 | `POST /api/v1/workspaces/:workspaceId/workers/restart` | 照合 | [400][stage5a-34-project-lifecycle.test.ts] [409][stage5a-34-project-lifecycle.test.ts] [成功][stage5a-34-project-lifecycle.test.ts] [比較400][stage5a-34-project-lifecycle.test.ts] [比較409][stage5a-34-project-lifecycle.test.ts] | [400][stage5a-34-project-lifecycle.test.ts] [409][stage5a-34-project-lifecycle.test.ts] [成功][stage5a-34-project-lifecycle.test.ts] [比較400][stage5a-34-project-lifecycle.test.ts] [比較409][stage5a-34-project-lifecycle.test.ts] |
 | `POST /api/v1/workspaces/:workspaceId/workers/stop` | 状態 | [400][stage5a-34-project-lifecycle.test.ts] [成功][stage5a-34-project-lifecycle.test.ts] | [400][stage5a-34-project-lifecycle.test.ts] [成功][stage5a-34-project-lifecycle.test.ts] |
 | `POST /api/worker/oauth/token` | 出力 | [401][phase37-b-ai-workers.test.ts] [成功][phase37-b-ai-workers.test.ts] | [401][phase37-b-ai-workers.test.ts] [成功][phase37-b-ai-workers.test.ts] |
+| `POST /api/v1/workspaces/:workspaceId/tasks/:id/worker` | 状態 | [409][phase37-c-worker-jobs.test.ts] [成功][phase37-c-worker-jobs.test.ts] | [409][phase37-c-worker-jobs.test.ts] [成功][phase37-c-worker-jobs.test.ts] |
+| `POST /api/worker/v1/tasks/:id/claim` | 状態 | [404][phase37-c-worker-jobs.test.ts] [409][phase37-c-worker-jobs.test.ts] [429][phase37-c-worker-jobs.test.ts] [成功][phase37-c-worker-jobs.test.ts] | [404][phase37-c-worker-jobs.test.ts] [409][phase37-c-worker-jobs.test.ts] [429][phase37-c-worker-jobs.test.ts] [成功][phase37-c-worker-jobs.test.ts] |
+| `POST /api/worker/v1/tasks/:id/release` | 状態 | [成功][phase37-c-worker-jobs.test.ts] | [成功][phase37-c-worker-jobs.test.ts] |
+| `POST /api/worker/v1/tasks/:id/renew` | 状態 | [401][phase37-c-worker-jobs.test.ts] [404][phase37-c-worker-jobs.test.ts] [409][phase37-c-worker-jobs.test.ts] [成功][phase37-c-worker-jobs.test.ts] | [401][phase37-c-worker-jobs.test.ts] [404][phase37-c-worker-jobs.test.ts] [409][phase37-c-worker-jobs.test.ts] [成功][phase37-c-worker-jobs.test.ts] |
+| `POST /api/worker/v1/tasks/:id/resume` | 状態 | [成功][phase37-c-worker-jobs.test.ts] | [成功][phase37-c-worker-jobs.test.ts] |
+| `POST /api/worker/v1/tasks/:id/wait` | 状態 | [400][phase37-c-worker-jobs.test.ts] [成功][phase37-c-worker-jobs.test.ts] | [400][phase37-c-worker-jobs.test.ts] [成功][phase37-c-worker-jobs.test.ts] |
 
 [atomic-start-task.test.ts]: ../tests/contracts/atomic-start-task.test.ts
 [c1-p1b-approval-ui-api.test.ts]: ../tests/contracts/c1-p1b-approval-ui-api.test.ts
@@ -283,3 +289,4 @@
 [v62-backup-restore.test.ts]: ../tests/contracts/v62-backup-restore.test.ts
 [work-items-outbox.test.ts]: ../tests/contracts/work-items-outbox.test.ts
 [phase37-b-ai-workers.test.ts]: ../tests/contracts/phase37-b-ai-workers.test.ts
+[phase37-c-worker-jobs.test.ts]: ../tests/contracts/phase37-c-worker-jobs.test.ts

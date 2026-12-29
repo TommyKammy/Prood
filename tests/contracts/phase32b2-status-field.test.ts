@@ -33,7 +33,7 @@ describe(`v68 project status cutover (${driver})`, () => {
       }).execute();
       expect(await preflight(env)).toMatchObject({ code: 0, projects: 1, assigned: 2, options: 2, sameNameProjects: 1 });
       expect((await db.getAppliedMigrationVersions()).at(-1)).toBe(67);
-      expect((await db.migrate()).appliedVersions).toEqual([68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82]);
+      expect((await db.migrate()).appliedVersions).toEqual([68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83]);
       const statuses = await db.uow.run(repos => repos.statuses.listByProject(project));
       expect(statuses).toMatchObject([{ id: done, name: "Released" }, { id: progress, name: "Done" }]);
       const field = statuses[0]!.fieldId!;

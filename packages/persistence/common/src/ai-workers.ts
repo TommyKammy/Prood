@@ -1,3 +1,17 @@
+import {
+  evaluateProjectAuthzInTx,
+  resolveActorProjectRole,
+  type EvaluateProjectAuthzInput,
+} from "@prood/application";
+import {
+  canWriteProjectTasks,
+  isValidIsoTimestamp,
+  type UserId,
+  type TaskPublicId,
+  type ProjectId,
+  type WorkspaceId,
+} from "@prood/domain";
+import { createKyselyRepositories } from "./repositories.js";
 import { sql, type Kysely, type Transaction } from "kysely";
 import type { ProodDatabase } from "./schema.js";
 
@@ -17,6 +31,8 @@ type Audit = Trace &
     cli?: boolean;
     reason?: string;
     workerIds?: string[];
+    resources?: string[];
+    fields?: string[];
   };
 export interface WorkerOptions {
   now?: () => Date;
@@ -24,6 +40,11 @@ export interface WorkerOptions {
   minuteLimit?: number;
   dailyLimit?: number;
   pageLimit?: number;
+  evaluator?: EvaluateProjectAuthzInput["evaluator"];
+  driver?: "sqlite" | "postgres";
+  leaseSeconds?: number;
+  reviewDays?: number;
+  replayDays?: number;
   registrationDays?: number;
   tokenSeconds?: number;
 }
@@ -32,6 +53,7 @@ export class WorkerError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
+    readonly retryAfter?: number,
   ) {
     super(code);
     this.name = "WorkerError";
@@ -116,7 +138,12 @@ async function duty(tx: Tx, dutyId: string, workspaceId: string) {
   return lock(tx, row.worker_id, workspaceId);
 }
 
-async function returnToHumans(tx: Tx, worker: Worker, reason: string, scope?: { dutyId: string; projectId: string }) {
+async function returnToHumans(
+  tx: Tx,
+  worker: Worker,
+  reason: string,
+  scope?: { dutyId: string; projectId: string },
+) {
   const duties = tx.selectFrom("worker_duties").select("id").where("worker_id", "=", worker.id);
   let q = tx
     .updateTable("worker_assignments")
@@ -124,7 +151,14 @@ async function returnToHumans(tx: Tx, worker: Worker, reason: string, scope?: { 
     .where("state", "in", ["pending", "working", "waiting"]);
   if (scope) q = q.where("duty_id", "=", scope.dutyId).where("project_id", "=", scope.projectId);
   await q
-    .set({ state: "returned", claim_id: null, expires_at: null, reason, version: sql<number>`version + 1` })
+    .set({
+      state: "returned",
+      claim_id: null,
+      expires_at: null,
+      review_at: null,
+      reason,
+      version: sql<number>`version + 1`,
+    })
     .execute();
 }
 
@@ -146,8 +180,25 @@ async function invalidate(tx: Tx, worker: Worker, reason: string) {
 }
 
 export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOptions = {}) {
-  const { now = () => new Date(), minuteLimit = 60, dailyLimit = 100, registrationDays = 90, pageLimit = 50, tokenSeconds = 900 } = options;
-  for (const n of [registrationDays, minuteLimit, dailyLimit, pageLimit, tokenSeconds]) {
+  const { leaseSeconds = 900, reviewDays = 30, replayDays = 30 } = options;
+  const {
+    now = () => new Date(),
+    minuteLimit = 60,
+    dailyLimit = 100,
+    registrationDays = 90,
+    pageLimit = 50,
+    tokenSeconds = 900,
+  } = options;
+  for (const n of [
+    leaseSeconds,
+    reviewDays,
+    replayDays,
+    registrationDays,
+    minuteLimit,
+    dailyLimit,
+    pageLimit,
+    tokenSeconds,
+  ]) {
     requireCondition(Number.isSafeInteger(n) && n > 0 && n <= 2147483647, 500, "INVALID_WORKER_CONFIG");
   }
 
@@ -175,7 +226,10 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
     await conn
       .insertInto("worker_audit")
       .values({
-        id, occurred_at: time, last_at: time, attempts: 1,
+        id,
+        occurred_at: time,
+        last_at: time,
+        attempts: 1,
         worker_id: workerId ?? null,
         duty_id: dutyId ?? null,
         owner_id: ownerId ?? null,
@@ -190,16 +244,20 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
           taskId,
           reason,
           workerIds,
+          resources: context.resources,
+          fields: context.fields,
           outcome: error ? "denied" : "succeeded",
           code: error?.code,
         }),
       })
-      .onConflict(conflict => conflict.column("id").doUpdateSet({
-        attempts: sql<number>`worker_audit.attempts + 1`,
-        last_at: sql<string>`CASE WHEN excluded.last_at > worker_audit.last_at THEN excluded.last_at ELSE worker_audit.last_at END`,
-        occurred_at: sql<string>`CASE WHEN excluded.occurred_at < worker_audit.occurred_at THEN excluded.occurred_at ELSE worker_audit.occurred_at END`,
-        run_id: sql<string>`CASE WHEN excluded.occurred_at < worker_audit.occurred_at THEN excluded.run_id ELSE worker_audit.run_id END`,
-      }))
+      .onConflict((conflict) =>
+        conflict.column("id").doUpdateSet({
+          attempts: sql<number>`worker_audit.attempts + 1`,
+          last_at: sql<string>`CASE WHEN excluded.last_at > worker_audit.last_at THEN excluded.last_at ELSE worker_audit.last_at END`,
+          occurred_at: sql<string>`CASE WHEN excluded.occurred_at < worker_audit.occurred_at THEN excluded.occurred_at ELSE worker_audit.occurred_at END`,
+          run_id: sql<string>`CASE WHEN excluded.occurred_at < worker_audit.occurred_at THEN excluded.run_id ELSE worker_audit.run_id END`,
+        }),
+      )
       .execute();
   }
 
@@ -276,7 +334,8 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
     const current = now().getTime();
     requireCondition(
       Number.isFinite(time) &&
-        time > current && time - current <= registrationDays * 86400000 &&
+        time > current &&
+        time - current <= registrationDays * 86400000 &&
         value.length <= 35 &&
         /^\d{4}-\d{2}-\d{2}T/.test(value) &&
         /(?:Z|[+-]\d\d:\d\d)$/.test(value),
@@ -286,12 +345,21 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
     return new Date(time).toISOString();
   }
 
+  function limitError(daily: boolean) {
+    const windowMs = daily ? 86400000 : 60000;
+    return new WorkerError(
+      429,
+      daily ? "WORKER_DAILY_LIMIT" : "WORKER_RATE_LIMIT",
+      Math.ceil((windowMs - (now().getTime() % windowMs)) / 1000),
+    );
+  }
+
   async function throttle(tx: Tx, worker: Worker) {
     const bucket = "minute:" + worker.id;
     const period = now().toISOString().slice(0, 16);
     const row = await tx.selectFrom("worker_limits").selectAll().where("bucket", "=", bucket).executeTakeFirst();
     const attempts = row?.period === period ? row.attempts + 1 : 1;
-    if (attempts > minuteLimit) return new WorkerError(429, "WORKER_RATE_LIMIT");
+    if (attempts > minuteLimit) return limitError(false);
     await tx
       .insertInto("worker_limits")
       .values({ bucket, period, attempts })
@@ -300,7 +368,620 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
     return undefined;
   }
 
+  async function authenticated<T>(
+    input: Trace & {
+      token: string;
+      operation: string;
+      projectId?: string;
+      taskId?: string;
+      runId: string;
+      limit?: number;
+    },
+    execute: (
+      tx: Tx,
+      worker: Worker,
+      dutyId: string,
+      audit: Audit,
+      validUntil: string,
+    ) => Promise<T | WorkerError>,
+  ) {
+    const context: Audit = {
+      runId: input.runId,
+      traceparent: input.traceparent,
+      projectId: input.projectId,
+      taskId: input.taskId,
+    };
+    const known = operations.includes(input.operation);
+    const result = await audited(
+      known ? input.operation : "unsupported",
+      context,
+      async (tx) => {
+        requireCondition(
+          typeof input.token === "string" && /^pwt_[a-f0-9]{64}$/.test(input.token),
+          401,
+          "INVALID_TOKEN",
+        );
+        const hash = await digest(input.token);
+        const query = tx
+          .selectFrom("worker_tokens as t")
+          .innerJoin("worker_credentials as c", "c.digest", "t.credential_digest")
+          .innerJoin("worker_duties as d", "d.id", "c.duty_id")
+          .select(["d.worker_id", "c.duty_id", "c.valid_until", "t.expires_at"])
+          .where("t.digest", "=", hash)
+          .where("t.audience", "=", audience);
+        const found = await query.executeTakeFirst();
+        requireCondition(found, 401, "INVALID_TOKEN");
+        const w = await lock(tx, found.worker_id);
+        const current = await query.executeTakeFirst();
+        requireCondition(current, 401, "INVALID_TOKEN");
+        context.dutyId = current.duty_id;
+        const denied = await validate(tx, context, w);
+        if (denied) return denied;
+        const time = now().toISOString();
+        if (current.expires_at <= time || (current.valid_until && current.valid_until <= time))
+          return new WorkerError(401, "INVALID_TOKEN");
+        const rate = await throttle(tx, w);
+        if (rate) return rate;
+        if (!validRun(input.runId)) return new WorkerError(400, "INVALID_RUN_ID");
+        if (
+          input.limit !== undefined &&
+          (!Number.isSafeInteger(input.limit) || input.limit < 1 || input.limit > pageLimit)
+        ) {
+          return new WorkerError(400, "INVALID_LIMIT");
+        }
+        if (!known) return new WorkerError(404, "NOT_FOUND");
+        const validUntil =
+          current.valid_until && current.valid_until < current.expires_at
+            ? current.valid_until
+            : current.expires_at;
+        return execute(tx, w, current.duty_id, context, validUntil);
+      },
+      false,
+      input.token,
+    );
+    if (result instanceof WorkerError) throw result;
+    return result;
+  }
+
+  function repositories(tx: Tx) {
+    return createKyselyRepositories(
+      tx,
+      (error) => {
+        throw error;
+      },
+      undefined,
+      options.driver,
+    );
+  }
+
   return {
+    async listJobs(
+      input: Trace & { token: string; runId: string; limit?: number; state?: string; cursor?: string },
+    ) {
+      return authenticated({ ...input, operation: "list" }, async (tx, w, dutyId, context) => {
+        const state = input.state ?? "pending";
+        requireCondition(state === "pending" || state === "working" || state === "waiting", 400, "INVALID_STATE");
+        requireCondition(!input.cursor || /^[a-f0-9-]{36}$/.test(input.cursor), 400, "INVALID_CURSOR");
+        const limit = input.limit ?? pageLimit;
+        const rows = await tx
+          .selectFrom("worker_assignments as a")
+          .innerJoin("tasks as t", "t.id", "a.task_id")
+          .innerJoin("projects as p", "p.id", "a.project_id")
+          .innerJoin("worker_grants as g", (j) =>
+            j.onRef("g.duty_id", "=", "a.duty_id").onRef("g.project_id", "=", "p.id"),
+          )
+          .innerJoin("workspace_memberships as m", (j) =>
+            j.onRef("m.workspace_id", "=", "p.workspace_id").onRef("m.user_id", "=", "t.assignee_id"),
+          )
+          .innerJoin("users as u", "u.id", "m.user_id")
+          .select([
+            "a.id as assignmentId",
+            "a.task_id as taskId",
+            "a.project_id as projectId",
+            "a.state",
+            "a.claim_id as claimId",
+            "a.expires_at as expiresAt",
+            "a.review_at as reviewAt",
+            "a.reason",
+            "t.title",
+            "t.due_on as dueOn",
+            "t.version",
+          ])
+          .where("a.duty_id", "=", dutyId)
+          .where("a.state", "=", state)
+          .where("g.operation", "=", "list")
+          .where("p.workspace_id", "=", w.workspace_id)
+          .where("t.workspace_id", "=", w.workspace_id)
+          .whereRef("t.project_id", "=", "p.id")
+          .where("p.archived_at", "is", null)
+          .where("p.deleted_at", "is", null)
+          .where("u.disabled_at", "is", null)
+          .where("t.completed_at", "is", null)
+          .where("t.deleted_at", "is", null)
+          .where("t.triage_state", "in", ["none", "accepted"])
+          .$if(state === "working", (q) => q.where("a.expires_at", ">", now().toISOString()))
+          .$if(state === "pending", (q) =>
+            q.where(
+              "p.id",
+              "in",
+              tx
+                .selectFrom("worker_grants")
+                .select("project_id")
+                .where("duty_id", "=", dutyId)
+                .where("operation", "=", "claim"),
+            ),
+          )
+          .where("a.id", ">", input.cursor ?? "")
+          .orderBy("a.id")
+          .limit(limit + 1)
+          .execute();
+        const items = rows.slice(0, limit);
+        context.resources = items.map((row) => row.taskId);
+        context.fields = Object.keys(items[0] ?? {});
+        return {
+          items,
+          hasMore: rows.length > limit,
+          nextCursor: rows.length > limit ? items.at(-1)!.assignmentId : null,
+        };
+      });
+    },
+
+    async job(
+      input: Trace & {
+        token: string;
+        runId: string;
+        operation: string;
+        taskId?: string;
+        assignmentId?: string;
+        key: string;
+        claimId?: string;
+        reason?: string;
+        reviewAt?: string;
+      },
+    ) {
+      return authenticated<object>(input, async (tx, w, dutyId, context, validUntil) => {
+        const op = input.operation;
+        const lookup = op === "operations";
+        requireCondition(
+          ["claim", "renew", "wait", "resume", "release", "operations"].includes(op),
+          400,
+          "INVALID_OPERATION",
+        );
+        requireCondition(
+          typeof input.key === "string" && /^[a-zA-Z0-9_.:-]{1,128}$/.test(input.key),
+          400,
+          "INVALID_KEY",
+        );
+        const keyDigest = await digest(input.key);
+        const fingerprint = await digest(
+          JSON.stringify([op, input.taskId, input.assignmentId, input.claimId, input.reason, input.reviewAt]),
+        );
+        const old = await tx
+          .selectFrom("worker_operations")
+          .selectAll()
+          .where("duty_id", "=", dutyId)
+          .where("key_digest", "=", keyDigest)
+          .executeTakeFirst();
+        const missing = new WorkerError(404, "NOT_FOUND");
+        if (lookup && !old) return missing;
+        const assignmentId = old?.assignment_id ?? input.assignmentId;
+        requireCondition(assignmentId, 400, "INVALID_INPUT");
+        const assignment = await tx
+          .selectFrom("worker_assignments")
+          .selectAll()
+          .where("id", "=", assignmentId)
+          .where("duty_id", "=", dutyId)
+          .executeTakeFirst();
+        if (
+          !assignment ||
+          assignment.state === "closed" ||
+          (assignment.state === "returned" && assignment.reason !== "released")
+        )
+          return missing;
+        context.projectId = assignment.project_id;
+        context.taskId = assignment.task_id;
+        const project = await repositories(tx).projects.findByIdForUpdate(assignment.project_id as ProjectId);
+        if (!project || project.archivedAt || project.workspaceId !== w.workspace_id) return missing;
+        const grants = await tx
+          .selectFrom("worker_grants")
+          .select("operation")
+          .where("duty_id", "=", dutyId)
+          .where("project_id", "=", project.id)
+          .execute();
+        const granted = (name: string) => grants.some((g) => g.operation === name);
+        if (!granted(op) || (old && !granted(old.operation))) return missing;
+        const task = await tx
+          .selectFrom("tasks")
+          .selectAll()
+          .$if(options.driver === "postgres", (q) => q.forUpdate())
+          .where("id", "=", assignment.task_id)
+          .where("project_id", "=", project.id)
+          .where("workspace_id", "=", w.workspace_id)
+          .where("completed_at", "is", null)
+          .where("deleted_at", "is", null)
+          .where("triage_state", "in", ["none", "accepted"])
+          .executeTakeFirst();
+        if (!task?.assignee_id || !(await member(tx, w.workspace_id, task.assignee_id))) return missing;
+        const current = await tx
+          .selectFrom("worker_assignments")
+          .selectAll()
+          .where("id", "=", assignment.id)
+          .executeTakeFirst();
+        if (!current || current.version !== assignment.version) return missing;
+        const time = now();
+        const iso = time.toISOString();
+        if (validUntil <= iso) return new WorkerError(401, "INVALID_TOKEN");
+        if (w.expires_at <= iso) return new WorkerError(403, "WORKER_FORBIDDEN");
+        if (old && old.expires_at <= iso) return new WorkerError(410, "KEY_EXPIRED");
+        if (old && !lookup && old.fingerprint !== fingerprint) return new WorkerError(409, "KEY_CONFLICT");
+        if (!lookup && task.id !== input.taskId) return missing;
+        const reference = await repositories(tx).businessApps.listTaskSources(w.workspace_id as WorkspaceId, [
+          task.id as TaskPublicId,
+        ]);
+        const sources = (reference[task.id] ?? []).filter((s) => s.appStatus === "active").map((s) => s.url);
+        const payload = { title: task.title, description: task.description, dueOn: task.due_on, sources };
+        const inputHash = await digest(JSON.stringify(payload));
+        const response = (row: ProodDatabase["worker_operations"], claimIdForAnswer = current.claim_id) => {
+          const expose = ["claim", "resume"].includes(row.operation) && current.state !== "returned";
+          const result = {
+            assignmentId: row.assignment_id,
+            claimId: row.claim_id,
+            state: row.state,
+            version: row.task_version,
+            expiresAt: row.lease_until,
+            ...(expose
+              ? {
+                  ...payload,
+                  answer:
+                    row.operation === "resume" &&
+                    row.claim_id === claimIdForAnswer &&
+                    (current.state === "working" || !old)
+                      ? current.answer
+                      : null,
+                  currentVersion: task.version,
+                  changed: inputHash !== row.input_hash,
+                }
+              : {}),
+          };
+          context.fields = Object.keys(result);
+          return result;
+        };
+        if (current.state === "working" && (!current.expires_at || current.expires_at <= iso))
+          return new WorkerError(409, "LEASE_EXPIRED");
+        if (old) return response(old);
+        if (current.state === "returned") return missing;
+        if (
+          op === "claim"
+            ? current.state !== "pending"
+            : !current.claim_id ||
+              input.claimId !== current.claim_id ||
+              !(
+                (current.state === "working" && op !== "resume") ||
+                (current.state === "waiting" && (op === "resume" || op === "release"))
+              )
+        )
+          return new WorkerError(409, "INVALID_CLAIM");
+        if (op === "wait") {
+          const deadline = Date.parse(input.reviewAt ?? "");
+          if (
+            !["materials", "decision", "external"].includes(input.reason ?? "") ||
+            !input.reviewAt?.endsWith("Z") ||
+            !isValidIsoTimestamp(input.reviewAt) ||
+            !(deadline > time.getTime() && deadline - time.getTime() <= reviewDays * 86400000)
+          )
+            return new WorkerError(400, "INVALID_WAIT");
+        }
+        if (op === "release" && !input.reason?.trim()) return new WorkerError(400, "INVALID_REASON");
+        if (op === "claim") {
+          const bucket = "day:" + w.id;
+          const period = iso.slice(0, 10);
+          const day = await tx
+            .selectFrom("worker_limits")
+            .selectAll()
+            .where("bucket", "=", bucket)
+            .executeTakeFirst();
+          const attempts = day?.period === period ? day.attempts + 1 : 1;
+          if (attempts > dailyLimit) return limitError(true);
+          await tx
+            .insertInto("worker_limits")
+            .values({ bucket, period, attempts })
+            .onConflict((c) => c.column("bucket").doUpdateSet({ period, attempts }))
+            .execute();
+        }
+        const start = op === "claim" || op === "resume";
+        const state = op === "wait" ? "waiting" : op === "release" ? "returned" : "working";
+        const claimId = start ? crypto.randomUUID() : current.claim_id;
+        const lease =
+          state === "working"
+            ? new Date(Math.min(Date.parse(w.expires_at), time.getTime() + leaseSeconds * 1000)).toISOString()
+            : null;
+        const updated = await tx
+          .updateTable("worker_assignments")
+          .set({
+            state,
+            claim_id: state === "returned" ? null : claimId,
+            expires_at: lease,
+            version: current.version + 1,
+            reason: op === "release" ? "released" : (input.reason ?? null),
+            release_note: op === "release" ? label(input.reason!, 500) : null,
+            ...(op === "wait" ? { answer: null } : {}),
+            review_at: op === "wait" ? new Date(input.reviewAt!).toISOString() : null,
+            ...(start ? { base_version: task.version, input_hash: inputHash } : {}),
+          })
+          .where("id", "=", assignmentId)
+          .where("version", "=", current.version)
+          .returning("id")
+          .executeTakeFirst();
+        requireCondition(updated, 409, "VERSION_CONFLICT");
+        if (op === "release") context.reason = label(input.reason!, 500);
+        const receipt = {
+          duty_id: dutyId,
+          key_digest: keyDigest,
+          assignment_id: assignmentId,
+          operation: op,
+          fingerprint,
+          claim_id: claimId,
+          task_version: task.version,
+          state,
+          lease_until: lease,
+          input_hash: inputHash,
+          expires_at: new Date(time.getTime() + replayDays * 86400000).toISOString(),
+        };
+        await tx.insertInto("worker_operations").values(receipt).execute();
+        return response(receipt, claimId);
+      });
+    },
+
+    async recoverJobs() {
+      const time = now().toISOString();
+      await db.deleteFrom("worker_operations").where("expires_at", "<=", time).execute();
+      // Account changes need not update the task row. Recheck membership again
+      // inside the worker transaction before returning each affected assignment.
+      const missingAssignee = (column: "a.task_id" | "worker_assignments.task_id") => sql<boolean>`NOT EXISTS (
+        SELECT 1 FROM tasks t
+        JOIN workspace_memberships m ON m.workspace_id = t.workspace_id AND m.user_id = t.assignee_id
+        JOIN users u ON u.id = m.user_id AND u.disabled_at IS NULL
+        WHERE t.id = ${sql.ref(column)}
+      )`;
+      const active = await db
+        .selectFrom("ai_workers as w")
+        .select("w.id")
+        .where("w.status", "=", "active")
+        .where((eb) =>
+          eb.or([
+            eb("w.expires_at", "<=", time),
+            eb.not(
+              eb.exists(
+                eb
+                  .selectFrom("workspace_memberships as m")
+                  .innerJoin("users as u", "u.id", "m.user_id")
+                  .select("u.id")
+                  .whereRef("m.workspace_id", "=", "w.workspace_id")
+                  .where("u.disabled_at", "is", null)
+                  .where((e) =>
+                    e.or([e("u.id", "=", e.ref("w.owner_id")), e("u.id", "=", e.ref("w.backup_owner_id"))]),
+                  ),
+              ),
+            ),
+            eb.exists(
+              eb
+                .selectFrom("worker_assignments as a")
+                .innerJoin("worker_duties as d", "a.duty_id", "d.id")
+                .select("a.id")
+                .whereRef("d.worker_id", "=", "w.id")
+                .where("a.state", "in", ["pending", "working", "waiting"])
+                .where((e) =>
+                  e.or([
+                    missingAssignee("a.task_id"),
+                    e.and([e("a.state", "=", "working"), e("a.expires_at", "<=", time)]),
+                  ]),
+                ),
+            ),
+          ]),
+        )
+        .orderBy("w.id")
+        .execute();
+      for (const { id } of active) {
+        await db.transaction().execute(async (tx) => {
+          const worker = await lock(tx, id);
+          if (worker.status !== "active") return;
+          const context: Audit = { workerId: id, workspaceId: worker.workspace_id };
+          if (await validate(tx, context, worker)) {
+            context.reason = context.ownerId ? "registration_expired" : "owner_unavailable";
+            await record(tx, "recover", context);
+            return;
+          }
+          const duties = tx.selectFrom("worker_duties").select("id").where("worker_id", "=", id);
+          const unassigned = await tx
+            .updateTable("worker_assignments")
+            .set({
+              state: "returned",
+              reason: "assignee_unavailable",
+              claim_id: null,
+              expires_at: null,
+              review_at: null,
+              version: sql<number>`version+1`,
+            })
+            .where("duty_id", "in", duties)
+            .where("state", "in", ["pending", "working", "waiting"])
+            .where(missingAssignee("worker_assignments.task_id"))
+            .returning(["task_id", "duty_id"])
+            .execute();
+          for (const row of unassigned)
+            await record(tx, "recover", {
+              ...context,
+              taskId: row.task_id,
+              dutyId: row.duty_id,
+              reason: "assignee_unavailable",
+            });
+          const expired = await tx
+            .updateTable("worker_assignments")
+            .set({
+              state: "returned",
+              reason: "lease_expired",
+              claim_id: null,
+              expires_at: null,
+              version: sql<number>`version+1`,
+            })
+            .where("duty_id", "in", duties)
+            .where("state", "=", "working")
+            .where("expires_at", "<=", time)
+            .returning(["task_id", "duty_id"])
+            .execute();
+          for (const row of expired)
+            await record(tx, "recover", {
+              ...context,
+              taskId: row.task_id,
+              dutyId: row.duty_id,
+              reason: "lease_expired",
+            });
+        });
+      }
+    },
+
+    async manageJob(
+      input: Actor & {
+        taskId: string;
+        action: "assign" | "answer" | "takeBack";
+        dutyId?: string;
+        assignmentId?: string;
+        claimId?: string;
+        answer?: string;
+        expectedVersion?: number;
+      },
+    ) {
+      const context: Audit = { workspaceId: input.workspaceId, userId: input.userId, taskId: input.taskId };
+      return audited(
+        input.action,
+        context,
+        async (tx) => {
+          const assigning = input.action === "assign";
+          const active = tx
+            .selectFrom("worker_assignments")
+            .selectAll()
+            .where("task_id", "=", input.taskId)
+            .where("state", "in", ["pending", "working", "waiting", "review"]);
+          const dutyId = assigning
+            ? input.dutyId
+            : (await active.where("id", "=", input.assignmentId ?? "").executeTakeFirst())?.duty_id;
+          requireCondition(dutyId, 404, "NOT_FOUND");
+          const w = await duty(tx, dutyId, input.workspaceId);
+          context.dutyId = dutyId;
+          context.workerId = w.id;
+          context.ownerId = await responsible(tx, w);
+          const task = await tx
+            .selectFrom("tasks")
+            .selectAll()
+            .where("workspace_id", "=", input.workspaceId)
+            .where("id", "=", input.taskId)
+            .executeTakeFirst();
+          requireCondition(task?.project_id && !task.deleted_at && !task.completed_at, 404, "NOT_FOUND");
+          const repos = repositories(tx);
+          const project = await repos.projects.findByIdForUpdate(task.project_id as ProjectId);
+          requireCondition(
+            project && !project.archivedAt && project.workspaceId === input.workspaceId,
+            404,
+            "NOT_FOUND",
+          );
+          const current = await tx
+            .selectFrom("tasks")
+            .selectAll()
+            .$if(options.driver === "postgres", (q) => q.forUpdate())
+            .where("id", "=", task.id)
+            .where("version", "=", task.version)
+            .where("project_id", "=", project.id)
+            .executeTakeFirst();
+          requireCondition(current, 409, "VERSION_CONFLICT");
+          const userId = input.userId as UserId;
+          const role = await resolveActorProjectRole(repos, userId, project);
+          const read = await evaluateProjectAuthzInTx({
+            repos,
+            evaluator: options.evaluator,
+            project,
+            actor: { actorType: "user", channel: "web", userId },
+            resourceType: "task",
+            resourceId: task.id,
+            resourceVersion: task.version,
+            action: "read",
+            legacyAllowed: canWriteProjectTasks(role),
+          });
+          requireCondition(read.allowed, 404, "NOT_FOUND");
+          const allowed = await evaluateProjectAuthzInTx({
+            repos,
+            evaluator: options.evaluator,
+            project,
+            actor: { actorType: "user", channel: "web", userId },
+            resourceType: "task",
+            resourceId: task.id,
+            resourceVersion: task.version,
+            action: "write",
+            legacyAllowed: canWriteProjectTasks(role),
+          });
+          requireCondition(allowed.allowed, 404, "NOT_FOUND");
+          context.projectId = project.id;
+          const previous = await active.executeTakeFirst();
+          if (assigning) {
+            requireCondition(input.expectedVersion === current.version && !previous, 409, "VERSION_CONFLICT");
+            requireCondition(
+              current.assignee_id &&
+                (await member(tx, input.workspaceId, current.assignee_id)) &&
+                ["accepted", "none"].includes(current.triage_state),
+              409,
+              "INELIGIBLE_TASK",
+            );
+            requireCondition(w.status === "active" && w.expires_at > now().toISOString() && context.ownerId);
+            const permits = await tx
+              .selectFrom("worker_grants")
+              .select("operation")
+              .where("duty_id", "=", dutyId)
+              .where("project_id", "=", project.id)
+              .execute();
+            requireCondition(["list", "claim"].every((op) => permits.some((row) => row.operation === op)));
+            const id = crypto.randomUUID();
+            await tx
+              .insertInto("worker_assignments")
+              .values({
+                id,
+                task_id: task.id,
+                project_id: project.id,
+                duty_id: dutyId,
+                state: "pending",
+                requested_by: userId,
+                version: 1,
+              })
+              .execute();
+            return { assignmentId: id, state: "pending" };
+          }
+          requireCondition(previous && previous.id === input.assignmentId, 409, "VERSION_CONFLICT");
+          const returning = input.action === "takeBack";
+          requireCondition(
+            returning ||
+              (input.action === "answer" && previous.state === "waiting" && previous.claim_id === input.claimId),
+            409,
+            "INVALID_STATE",
+          );
+          await tx
+            .updateTable("worker_assignments")
+            .set({
+              ...(returning
+                ? {
+                    state: "returned" as const,
+                    reason: "taken_back",
+                    claim_id: null,
+                    expires_at: null,
+                    review_at: null,
+                  }
+                : { answer: label(input.answer ?? "", 2000) }),
+              version: previous.version + 1,
+            })
+            .where("id", "=", previous.id)
+            .execute();
+          return { assignmentId: previous.id, state: returning ? "returned" : "waiting" };
+        },
+        input.action === "takeBack",
+      );
+    },
+
     async register(
       input: Actor & {
         displayName: string;
@@ -315,7 +996,9 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
         await admin(tx, input);
         requireCondition(await member(tx, input.workspaceId, input.ownerId));
         if (input.backupId !== null) {
-          requireCondition(input.backupId !== input.ownerId && (await member(tx, input.workspaceId, input.backupId)));
+          requireCondition(
+            input.backupId !== input.ownerId && (await member(tx, input.workspaceId, input.backupId)),
+          );
         }
         requireCondition(
           Array.isArray(input.duties) && input.duties.length > 0 && input.duties.length <= 100,
@@ -401,7 +1084,9 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
       );
     },
 
-    async grant(input: Actor & { dutyId: string; projectId: string; operations: string[]; expectedVersion: number }) {
+    async grant(
+      input: Actor & { dutyId: string; projectId: string; operations: string[]; expectedVersion: number },
+    ) {
       const context: Audit = {
         userId: input.userId,
         workspaceId: input.workspaceId,
@@ -466,7 +1151,9 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
       });
     },
 
-    async extend(input: Actor & { workerId: string; ownerId: string; expiresAt: string; expectedVersion: number }) {
+    async extend(
+      input: Actor & { workerId: string; ownerId: string; expiresAt: string; expectedVersion: number },
+    ) {
       const context: Audit = { userId: input.userId, workspaceId: input.workspaceId, workerId: input.workerId };
       return audited("extend", context, async (tx) => {
         const w = await lock(tx, input.workerId, input.workspaceId);
@@ -487,7 +1174,7 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
       });
     },
 
-    async stop(input: Actor & { workerIds: string[]; reason: string; cli?: boolean }) {
+    async stop(input: Actor & { workerIds: string[]; all?: boolean; reason: string; cli?: boolean }) {
       const context: Audit = {
         userId: input.userId,
         workspaceId: input.workspaceId,
@@ -499,17 +1186,34 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
         context,
         async (tx) => {
           context.reason = label(input.reason, 500);
-          requireCondition(Array.isArray(input.workerIds) && input.workerIds.length > 0, 400, "INVALID_INPUT");
-          const isAdmin = input.cli === true || (await member(tx, input.workspaceId, input.userId))?.role === "admin";
-          for (const id of Array.from(new Set(input.workerIds)).sort()) {
+          requireCondition(
+            Array.isArray(input.workerIds) && (input.all ? !input.workerIds.length : input.workerIds.length > 0),
+            400,
+            "INVALID_INPUT",
+          );
+          const isAdmin =
+            input.cli === true || (await member(tx, input.workspaceId, input.userId))?.role === "admin";
+          if (input.all) requireCondition(isAdmin);
+          const targets = input.all
+            ? (
+                await tx
+                  .selectFrom("ai_workers")
+                  .select("id")
+                  .where("workspace_id", "=", input.workspaceId)
+                  .where("status", "=", "active")
+                  .execute()
+              ).map((r) => r.id)
+            : input.workerIds;
+          for (const id of Array.from(new Set(targets)).sort()) {
             const w = await lock(tx, id, input.workspaceId);
             context.workerId = w.id;
             context.ownerId = await responsible(tx, w);
             requireCondition(isAdmin || (context.ownerId && context.ownerId === input.userId));
             if (w.status !== "suspended") await invalidate(tx, w, "stopped");
-            if (input.workerIds.length > 1) await record(tx, "stop_member", { ...context, workerIds: undefined });
+            if (input.all || input.workerIds.length > 1)
+              await record(tx, "stop_member", { ...context, workerIds: undefined });
           }
-          return { stopped: true };
+          return { stopped: true, count: new Set(targets).size };
         },
         true,
       );
@@ -620,99 +1324,51 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
         limit?: number;
       },
     ) {
-      const context: Audit = {
-        runId: input.runId,
-        traceparent: input.traceparent,
-        projectId: input.projectId,
-        taskId: input.taskId,
-      };
-      const known = operations.includes(input.operation);
-      const result = await audited(
-        known ? input.operation : "unsupported",
-        context,
-        async (tx) => {
-          requireCondition(
-            typeof input.token === "string" && /^pwt_[a-f0-9]{64}$/.test(input.token),
-            401,
-            "INVALID_TOKEN",
-          );
-          const hash = await digest(input.token);
-          const query = tx
-            .selectFrom("worker_tokens as t")
-            .innerJoin("worker_credentials as c", "c.digest", "t.credential_digest")
-            .innerJoin("worker_duties as d", "d.id", "c.duty_id")
-            .select(["d.worker_id", "c.duty_id", "c.valid_until", "t.expires_at"])
-            .where("t.digest", "=", hash)
-            .where("t.audience", "=", audience);
-          const found = await query.executeTakeFirst();
-          requireCondition(found, 401, "INVALID_TOKEN");
-          const w = await lock(tx, found.worker_id);
-          const current = await query.executeTakeFirst();
-          requireCondition(current, 401, "INVALID_TOKEN");
-          context.dutyId = current.duty_id;
-          const denied = await validate(tx, context, w);
-          if (denied) return denied;
-          const time = now().toISOString();
-          if (current.expires_at <= time || (current.valid_until && current.valid_until <= time))
-            return new WorkerError(401, "INVALID_TOKEN");
-          const rate = await throttle(tx, w);
-          if (rate) return rate;
-          if (!validRun(input.runId)) return new WorkerError(400, "INVALID_RUN_ID");
-          if (
-            input.limit !== undefined &&
-            (!Number.isSafeInteger(input.limit) || input.limit < 1 || input.limit > pageLimit)
-          ) {
-            return new WorkerError(400, "INVALID_LIMIT");
-          }
-          const missing = new WorkerError(404, "NOT_FOUND");
-          if (!known || !input.projectId) return missing;
-          const grant = await tx
-            .selectFrom("worker_grants as g")
-            .innerJoin("projects as p", "p.id", "g.project_id")
-            .select("g.operation")
-            .where("g.duty_id", "=", current.duty_id)
-            .where("g.project_id", "=", input.projectId)
-            .where("g.operation", "=", input.operation)
-            .where("p.workspace_id", "=", w.workspace_id)
-            .where("p.archived_at", "is", null)
-            .where("p.deleted_at", "is", null)
+      return authenticated(input, async (tx, w, dutyId, context) => {
+        const missing = new WorkerError(404, "NOT_FOUND");
+        if (!input.projectId) return missing;
+        const grant = await tx
+          .selectFrom("worker_grants as g")
+          .innerJoin("projects as p", "p.id", "g.project_id")
+          .select("g.operation")
+          .where("g.duty_id", "=", dutyId)
+          .where("g.project_id", "=", input.projectId)
+          .where("g.operation", "=", input.operation)
+          .where("p.workspace_id", "=", w.workspace_id)
+          .where("p.archived_at", "is", null)
+          .where("p.deleted_at", "is", null)
+          .executeTakeFirst();
+        if (!grant) return missing;
+        if (input.taskId !== undefined) {
+          const task = await tx
+            .selectFrom("worker_assignments as a")
+            .innerJoin("tasks as t", "a.task_id", "t.id")
+            .select("a.id")
+            .where("a.duty_id", "=", dutyId)
+            .where("a.project_id", "=", input.projectId)
+            .where("a.state", "in", ["pending", "working", "waiting"])
+            .where("t.workspace_id", "=", w.workspace_id)
+            .where("t.id", "=", input.taskId)
+            .where("t.project_id", "=", input.projectId)
+            .where("t.assignee_id", "is not", null)
+            .where("t.deleted_at", "is", null)
+            .where("t.completed_at", "is", null)
+            .where("t.triage_state", "in", ["none", "accepted"])
             .executeTakeFirst();
-          if (!grant) return missing;
-          if (input.taskId !== undefined) {
-            const task = await tx
-              .selectFrom("worker_assignments as a")
-              .innerJoin("tasks as t", "a.task_id", "t.id")
-              .select("a.id")
-              .where("a.duty_id", "=", current.duty_id)
-              .where("a.project_id", "=", input.projectId)
-              .where("a.state", "in", ["pending", "working", "waiting"])
-              .where("t.workspace_id", "=", w.workspace_id)
-              .where("t.id", "=", input.taskId)
-              .where("t.project_id", "=", input.projectId)
-              .where("t.assignee_id", "is not", null)
-              .where("t.deleted_at", "is", null)
-              .where("t.completed_at", "is", null)
-              .where("t.triage_state", "in", ["none", "accepted"])
-              .executeTakeFirst();
-            if (!task) return missing;
-          }
-          // 37-C must consume this budget in the successful claim transaction only.
-          if (input.operation === "claim") {
-            const used = await tx
-              .selectFrom("worker_limits")
-              .select("attempts")
-              .where("bucket", "=", "day:" + w.id)
-              .where("period", "=", time.slice(0, 10))
-              .executeTakeFirst();
-            if (used && used.attempts >= dailyLimit) return new WorkerError(429, "WORKER_DAILY_LIMIT");
-          }
-          return { workerId: w.id, dutyId: current.duty_id, ownerId: context.ownerId! };
-        },
-        false,
-        input.token,
-      );
-      if (result instanceof WorkerError) throw result;
-      return result;
+          if (!task) return missing;
+        }
+        // This probe is read-only. job() reserves capacity in the claim transaction.
+        if (input.operation === "claim") {
+          const used = await tx
+            .selectFrom("worker_limits")
+            .select("attempts")
+            .where("bucket", "=", "day:" + w.id)
+            .where("period", "=", now().toISOString().slice(0, 10))
+            .executeTakeFirst();
+          if (used && used.attempts >= dailyLimit) return limitError(true);
+        }
+        return { workerId: w.id, dutyId: dutyId, ownerId: context.ownerId! };
+      });
     },
 
     async reject(input: Trace & { token?: string; code: string }) {

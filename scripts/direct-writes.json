@@ -51,6 +51,7 @@
     "1 <module> import:@prood/integration-storage:createAttachmentStorageFromEnv",
     "1 <module> import:@prood/integration-storage:resolveAttachmentLimitsFromEnv",
     "1 <module> import:@prood/persistence-common:assertRecoveryReady",
+    "1 <module> import:@prood/persistence-common:createWorkerService",
     "1 <module> import:@prood/persistence-postgres:createPostgresDatabase",
     "1 <module> import:@prood/persistence-sqlite:createSqliteDatabase"
   ],
@@ -114,7 +115,14 @@
     "1 createWorkerService.issue deleteFrom:worker_credentials",
     "1 createWorkerService.issue deleteFrom:worker_tokens",
     "1 createWorkerService.issue insertInto:worker_credentials",
+    "1 createWorkerService.job insertInto:worker_limits",
+    "1 createWorkerService.job insertInto:worker_operations",
+    "1 createWorkerService.job updateTable:worker_assignments",
+    "1 createWorkerService.manageJob insertInto:worker_assignments",
+    "1 createWorkerService.manageJob updateTable:worker_assignments",
     "1 createWorkerService.record insertInto:worker_audit",
+    "1 createWorkerService.recoverJobs deleteFrom:worker_operations",
+    "2 createWorkerService.recoverJobs updateTable:worker_assignments",
     "1 createWorkerService.register insertInto:ai_workers",
     "1 createWorkerService.register insertInto:worker_duties",
     "1 createWorkerService.restart updateTable:ai_workers",
@@ -206,6 +214,7 @@
     "1 applyRecovery deleteFrom:worker_credentials",
     "1 applyRecovery deleteFrom:worker_grants",
     "1 applyRecovery deleteFrom:worker_limits",
+    "1 applyRecovery deleteFrom:worker_operations",
     "1 applyRecovery deleteFrom:worker_tokens",
     "1 applyRecovery deleteFrom:workspace_invitations",
     "1 applyRecovery insertInto:recovery_permit",
@@ -640,7 +649,10 @@
     "1 <module> sql:CREATE TABLE:worker_duties",
     "1 <module> sql:CREATE TABLE:worker_grants",
     "1 <module> sql:CREATE TABLE:worker_limits",
-    "1 <module> sql:CREATE TABLE:worker_tokens"
+    "1 <module> sql:CREATE TABLE:worker_tokens",
+    "1 workerJobMigration sql:ALTER TABLE:worker_assignments",
+    "1 workerJobMigration sql:CREATE TABLE:worker_operations",
+    "2 workerJobMigration sql:UPDATE:worker_assignments"
   ],
   "packages/persistence/postgres/src/backup.ts": [
     "1 backupPostgresDatabase fs:mkdirSync",

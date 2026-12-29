@@ -303,7 +303,7 @@ export async function runAdminCli(
   if (commandArgs[0] === "worker-stop") {
     const [, workspaceId, reason, ...workerIds] = commandArgs;
     if (!workspaceId || !isValidEntityId("wks", workspaceId) || !reason?.trim() || !workerIds.length) {
-      writeLine("Usage: admin worker-stop <workspace> <reason> <worker...>");
+      writeLine("Usage: admin worker-stop <workspace> <reason> <worker...|--all>");
       return 1;
     }
     let db: KyselyBackedDatabaseClient | undefined;
@@ -311,7 +311,8 @@ export async function runAdminCli(
       db = deps.db ?? selectDatabaseClient(env);
       await assertRecoveryReady(db);
       const service = createWorkerService(db.kysely);
-      await service.stop({ workspaceId, userId: "host-cli", workerIds, reason, cli: true });
+      const all = workerIds.length === 1 && workerIds[0] === "--all";
+      await service.stop({ workspaceId, userId: "host-cli", workerIds: all ? [] : workerIds, all, reason, cli: true });
       writeLine("Workers stopped");
       return 0;
     } catch {
@@ -2045,7 +2046,7 @@ export async function startNodeServer(): Promise<void> {
 
     const apiApp = createApp({
       workerService: createWorkerService(db.kysely, {
-        ...workerSettings(process.env),
+        ...workerSettings(process.env), driver: db.driver, evaluator: authzEvaluator,
         checkCapacity: () => auditBackpressure.enforceOrThrow("worker.operation"),
       }),
       sourceUrlPolicy: {
@@ -2153,6 +2154,7 @@ export async function startNodeServer(): Promise<void> {
 
     embeddedWorker = embeddedWorkerEnabled
       ? createProodWorker({
+          recoverWorkerJobs: () => createWorkerService(db.kysely).recoverJobs(),
           recoveryExport: () => exportRecovery(db),
           uow: db.uow,
           clock,

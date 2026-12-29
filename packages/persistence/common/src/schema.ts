@@ -1105,7 +1105,14 @@ export interface ProodDatabase {
   worker_credentials: { digest: string; duty_id: string; valid_until: string | null };
   worker_tokens: { digest: string; credential_digest: string; audience: string; expires_at: string };
   worker_limits: { bucket: string; period: string; attempts: number };
+  worker_operations: {
+    duty_id: string; key_digest: string; assignment_id: string; operation: string; fingerprint: string;
+    claim_id: string | null; task_version: number; state: string; lease_until: string | null;
+    input_hash: string; expires_at: string;
+  };
   worker_assignments: {
+    release_note: string | null; requested_by: string | null; review_at: string | null; answer: string | null;
+    base_version: number | null; input_hash: string | null;
     id: string;
     task_id: string;
     project_id: string;

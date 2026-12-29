@@ -154,6 +154,13 @@
     "POST /api/v1/workspaces/:workspaceId/ai/task-summary"
   ],
   "状態遷移・対象の存在条件": [
+    "POST /api/v1/workspaces/:workspaceId/tasks/:id/worker",
+    "POST /api/worker/v1/tasks/:id/claim",
+    "POST /api/worker/v1/tasks/:id/renew",
+    "POST /api/worker/v1/tasks/:id/wait",
+    "POST /api/worker/v1/tasks/:id/resume",
+    "POST /api/worker/v1/tasks/:id/release",
+
     "POST /api/v1/workspaces/:workspaceId/workers/stop",
     "DELETE /api/v1/approval-delegations/:delegationId",
     "DELETE /api/v1/projects/:projectId/members/:userId",
