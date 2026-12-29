@@ -9,13 +9,13 @@ function category(row: "OLD" | "NEW") {
 }
 
 export function taskDeliveryMigration(pg: boolean): MigrationDefinition {
-  const id = pg ? "substr(replace(gen_random_uuid()::text, '-', ''),1,26)" : "lower(hex(randomblob(13)))";
+  const id = pg ? "substr(replace(gen_random_uuid()::text, '-', ''),1,25)" : "substr(lower(hex(randomblob(13))),1,25)";
   const contains = (field: string, value: string) => pg
     ? `a.${field}::jsonb @> jsonb_build_array(${value}::text)`
     : `EXISTS (SELECT 1 FROM json_each(a.${field}) WHERE value = ${value})`;
   const insert = `INSERT INTO task_deliveries
       (id, app_id, app_version, task_id, task_version, occurred_at, status, attempts, available_at)
-    SELECT 'evt_' || ${id}, a.id, a.version, NEW.id, NEW.version, NEW.updated_at, 'pending', 0, NEW.updated_at
+    SELECT 'evt_0' || ${id}, a.id, a.version, NEW.id, NEW.version, NEW.updated_at, 'pending', 0, NEW.updated_at
     FROM business_apps a JOIN projects p ON p.id = NEW.project_id AND p.workspace_id = a.workspace_id
     WHERE a.workspace_id = NEW.workspace_id AND a.status = 'active' AND p.deleted_at IS NULL
       AND a.id IN (SELECT app_id FROM task_source_links WHERE task_id = NEW.id)

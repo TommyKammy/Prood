@@ -26,14 +26,20 @@ export function integrationTaskEvent(before: Snapshot, after: Snapshot, id: Even
     throw new RangeError("Invalid integration task transition");
   }
   if (integrationTaskState(before) === integrationTaskState(after)) return null;
+  return taskChangeEnvelope(id, after.id, after.version, occurredAt);
+}
+
+export function taskChangeEnvelope(id: EventId, taskId: TaskPublicId, version: number, occurredAt: Date) {
+  if (!isValidEntityId("evt", id) || !isValidEntityId("tsk", taskId)
+      || !Number.isSafeInteger(version) || version < 1) throw new RangeError("Invalid task event");
   return {
     specversion: "1.0",
     id,
     source: "/prood",
     type: "prood.task.state_changed.v1",
-    subject: "task/" + after.id,
+    subject: "task/" + taskId,
     time: occurredAt.toISOString(),
     datacontenttype: "application/json",
-    data: { version: after.version },
+    data: { version },
   } as const;
 }
