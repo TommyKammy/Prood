@@ -1,3 +1,4 @@
+import { checkIntegrationResponse } from "../integration-task-schema.js";
 import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
@@ -707,10 +708,13 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
 
   const endpoint = "https://prood.test/api/integrations/v1/tasks";
   async function integration(h: Harness, token: string, body?: unknown, key = "key", suffix = "") {
-    return h.app.request(endpoint + suffix, {
+    const response = await h.app.request(endpoint + suffix, {
       headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", "Idempotency-Key": key },
       ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
     });
+    const path = "/api/integrations/v1/tasks" + suffix.split("?")[0]!.replace(/^\/tsk_[^/]+/, "/{id}");
+    await checkIntegrationResponse(path, body === undefined ? "get" : "post", response);
+    return response;
   }
 
   it("orders integration source notifications without completing tasks or repeating activity", async () => {

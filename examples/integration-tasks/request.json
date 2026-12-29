@@ -1,0 +1,10 @@
+{
+  "projectId": "prj_00000000000000000000000000",
+  "title": "教材を確認",
+  "source": {
+    "recordType": "course",
+    "recordId": "C-012",
+    "purpose": "review",
+    "url": "https://crm.example/courses/C-012"
+  }
+}
