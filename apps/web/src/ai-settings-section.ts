@@ -5,7 +5,7 @@ import type {
   WorkspaceAiSettingsResponse,
 } from "@prood/contracts";
 import {
-  AI_PURPOSES, CLOUD_MODELS, type CloudProvider, type CloudRoutes,
+  AI_PURPOSES, CLOUD_PROVIDERS, cloudRoot, cloudRates, selectedCloudModel, type CloudProvider, type CloudRoutes,
   DEFAULT_AI_TIMEOUT_MS,
   MAX_AI_TIMEOUT_MS,
   MIN_AI_TIMEOUT_MS,
@@ -109,6 +109,8 @@ class AiSettingsController {
   private disposed = false;
   private loading = false;
   private saving = false;
+  private pendingModels: Partial<Record<CloudProvider,string>> = {};
+  private checking: CloudProvider | null = null;
   private notice = "";
   private error = "";
   private errorCanReload = false;
@@ -145,6 +147,7 @@ class AiSettingsController {
 
   dispose(): void {
     this.disposed = true;
+    this.pendingModels = {};
     this.loadSeq += 1;
     this.monitoringSeq += 1;
   }
@@ -281,7 +284,7 @@ class AiSettingsController {
                   },
                   el("td", { text: ex.purpose==="task_summary" && ex.targetType==="workspace"
                     ? t("ai.cloud.test") : ex.purpose==="task_summary" && ex.outcome==="succeeded" && !ex.resultProposalId
-                      && Object.values(CLOUD_MODELS).some(m=>ex.model===m || ex.model.startsWith(m+"-"))
+                      && CLOUD_PROVIDERS.some(p=>cloudRates(p,ex.model.replace(/-\d{4}-\d{2}-\d{2}$/, "")))
                       ? t("ai.cloud.worker") : t(purposeLabelKey(ex.purpose)) }),
                   el("td", {}, el("code", { cls: "prood-mono", text: ex.model })),
                   el("td", { text: t(outcomeLabelKey(ex.outcome)) }),
@@ -653,9 +656,24 @@ class AiSettingsController {
       this.renderState();
     };
 
-    const providers = ["openai", "opencode"] as const;
-    const names = { openai: "OpenAI", opencode: "OpenCode" };
+    const providers = CLOUD_PROVIDERS;
+    const names = {
+      openai: "ChatGPT (OpenAI API)",
+      opencode: "OpenCode Console",
+      opencode_go: "OpenCode Go",
+    };
+    const currentModel = (p: CloudProvider) => selectedCloudModel(p, settings.cloud?.catalogs?.[p]);
     const cloudFields = providers.map((p) => {
+      const blocked = settings.blockedProviders?.includes(p);
+      const catalog = settings.cloud?.catalogs?.[p];
+      const used = Object.values(settings.cloud?.routes ?? {}).filter((value) => value === p).length;
+      const button = (label: string, action: () => void) =>
+        el("button", {
+          cls: "prood-btn-secondary prood-btn-compact",
+          text: label,
+          disabled: this.saving,
+          on: { click: action },
+        });
       const id = "prood-cloud-" + p;
       const stored = settings.cloud?.last4[p];
       const key = el("input", {
@@ -663,7 +681,7 @@ class AiSettingsController {
         type: "password",
         cls: "prood-input",
         val: draft.cloudKeys[p] ?? "",
-        disabled: this.saving || draft.cloudKeys[p] === null,
+        disabled: this.saving || !!blocked || draft.cloudKeys[p] === null,
         attrs: { autocomplete: "new-password", maxlength: 4096 },
         placeholder: stored ? t("ai.settings.apiKeyStored", { last4: stored }) : t("ai.settings.apiKeyNone"),
       });
@@ -671,22 +689,90 @@ class AiSettingsController {
         if (key.value.trim()) draft.cloudKeys[p] = key.value.trim();
         else delete draft.cloudKeys[p];
       });
-      const clear = el("input", {
-        type: "checkbox",
-        checked: draft.cloudKeys[p] === null,
-        disabled: this.saving,
+      const apply = async (kind: "save" | "delete" | "refresh" | "model") => {
+        if (this.saving) return;
+        if (kind === "save" && !key.value.trim()) {
+          key.focus();
+          return;
+        }
+        if (
+          kind === "delete" &&
+          (used ||
+            Object.values(draft.routes).includes(p) ||
+            !window.confirm(t("ai.cloud.removeConfirm", { provider: names[p] })))
+        )
+          return;
+        const next = kind === "delete" ? null : key.value.trim();
+        if (kind === "save") draft.cloudKeys[p] = next;
+        const seq = ++this.loadSeq;
+        this.saving = true;
+        this.checking = p;
+        this.error = this.notice = "";
+        this.renderState();
+        const res = await updateWorkspaceAiSettings(this.opts.workspaceId, {
+          expectedUpdatedAt: settings.updatedAt,
+          ...(kind === "model"
+            ? { selectCloudModel: { provider: p, model: modelSelect.value } }
+            : kind === "refresh"
+              ? { refreshProvider: p }
+              : { cloudKeys: { [p]: next } }),
+          ...(kind === "delete" &&
+          !settings.baseUrl &&
+          !providers.some((other) => other !== p && settings.cloud?.last4[other])
+            ? { enabled: false }
+            : {}),
+        });
+        if (seq !== this.loadSeq) return;
+        this.saving = false;
+        this.checking = null;
+        this.errorCanReload = !res.ok && res.status === 409;
+        if (!res.ok) this.error = names[p] + " · " + translateApiError(this.opts.i18n, res.messageKey);
+        else {
+          this.data = res.data;
+          delete this.pendingModels[p];
+          if (kind === "save" || kind === "delete") delete draft.cloudKeys[p];
+          if (kind === "delete" && !res.data.settings?.enabled) draft.enabled = false;
+          this.notice = t(
+            kind === "delete"
+              ? "ai.cloud.removed"
+              : kind === "model"
+                ? "ai.cloud.modelSaved"
+                : "ai.cloud.verified",
+            {
+              provider: names[p],
+            },
+          );
+          this.opts.onAvailabilityChanged?.(res.data.availability);
+        }
+        this.renderState();
+      };
+      const save = button(t(stored ? "ai.cloud.replace" : "ai.cloud.add"), () => void apply("save"));
+      save.className = "prood-btn-primary prood-btn-compact";
+      save.disabled = this.saving || !!blocked || !key.value.trim();
+      key.addEventListener("input", () => {
+        save.disabled = this.saving || !!blocked || !key.value.trim();
+        syncRoutes();
       });
-      clear.addEventListener("change", () => {
-        if (clear.checked) draft.cloudKeys[p] = null;
-        else delete draft.cloudKeys[p];
-        key.value = "";
-        key.disabled = clear.checked;
+      key.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          save.click();
+        }
       });
+      const edit = el(
+        "div",
+        { cls: "prood-stack prood-gw-edit" },
+        fieldGroup(id, t("ai.settings.apiKey") + " · " + names[p], key),
+        save,
+      );
+      const remove = button(t("ai.cloud.remove"), () => void apply("delete"));
+      remove.dataset.remove = p;
+      remove.disabled = this.saving || !!used || Object.values(draft.routes).includes(p);
       const test = el("button", {
         type: "button",
         cls: "prood-btn-secondary prood-btn-compact",
         text: t("ai.cloud.test"),
-        disabled: this.saving || !stored || !settings.enabled,
+        disabled: this.saving || !!blocked || !stored || !settings.enabled || !currentModel(p),
       });
       test.addEventListener("click", async () => {
         if (!settings.updatedAt || !window.confirm(t("ai.cloud.confirm", { provider: names[p] }))) return;
@@ -706,19 +792,106 @@ class AiSettingsController {
         this.renderState();
         void this.refreshMonitoring();
       });
+      const selected = currentModel(p);
+      const available = catalog?.models ?? (stored && selected ? [selected] : []);
+      const modelSelect = el(
+        "select",
+        {
+          id: id + "-model",
+          cls: "prood-select",
+          disabled: this.saving || !!blocked || !available.length,
+          attrs: { "data-cloud-model": p },
+        },
+        !selected || !stored
+          ? el("option", {
+              val: "",
+              disabled: true,
+              text: t(stored ? "ai.cloud.choose" : "ai.cloud.afterKey"),
+            })
+          : null,
+        ...available.map((model) => el("option", { val: model, text: model })),
+      );
+      const pending = this.pendingModels[p];
+      modelSelect.value = pending && available.includes(pending) ? pending : stored ? (selected ?? "") : "";
+      const saveModel = button(t("ai.cloud.apply"), () => void apply("model"));
+      saveModel.disabled = true;
+      saveModel.dataset.saveModel = p;
+      const rates = el("small", { cls: "prood-count" });
+      const showRate = () => {
+        const price = cloudRates(p, modelSelect.value);
+        rates.textContent = price
+          ? t("ai.cloud.rates", { input: String(price[0]), output: String(price[1]) })
+          : "";
+      };
+      const syncModel = () => {
+        saveModel.disabled = this.saving || !!blocked || !modelSelect.value || modelSelect.value === selected;
+        test.disabled =
+          this.saving || !!blocked || !settings.enabled || !selected || modelSelect.value !== selected;
+        showRate();
+      };
+      syncModel();
+      modelSelect.addEventListener("change", () => {
+        if (modelSelect.value === selected) delete this.pendingModels[p];
+        else this.pendingModels[p] = modelSelect.value;
+        syncModel();
+      });
+      const refresh = button(t("ai.cloud.refresh"), () => void apply("refresh"));
+      refresh.disabled = this.saving || !!blocked;
       return el(
-        "div",
-        {},
-        fieldGroup(id, names[p] + " · " + CLOUD_MODELS[p], key),
+        "section",
+        { cls: "prood-gw-card", attrs: { "data-provider": p } },
+        el(
+          "div",
+          { cls: "prood-gw-row" },
+          el("strong", { text: names[p] }),
+          el("span", {
+            cls: "prood-gw-badge",
+            attrs: { "data-ready": !!stored },
+            text:
+              this.checking === p
+                ? t("ai.cloud.checking")
+                : used
+                  ? t("ai.cloud.used", { count: String(used) })
+                  : t(stored ? "ai.cloud.saved" : "ai.cloud.empty"),
+          }),
+        ),
+        el("span", { cls: "prood-count", text: cloudRoot(p).slice(8) }),
+        fieldGroup(id + "-model", t("ai.cloud.model"), modelSelect),
+        stored ? el("div", { cls: "prood-gw-row" }, rates, saveModel) : null,
+        stored && !selected
+          ? el("small", {
+              cls: "prood-gw-alert",
+              text: t(available.length ? "ai.cloud.reselect" : "error.ai.cloudModelMissing"),
+            })
+          : null,
+        stored && !catalog?.models ? el("small", { cls: "prood-count", text: t("ai.cloud.old") }) : null,
+        p === "opencode_go" ? el("small", { cls: "prood-count", text: t("ai.cloud.go") }) : null,
+        blocked ? el("small", { cls: "prood-gw-alert", text: t("error.ai.cloudBlocked") }) : null,
+        stored
+          ? el("span", { cls: "prood-count", text: t("ai.settings.apiKeyStored", { last4: stored }) })
+          : null,
+        stored
+          ? el("span", {
+              cls: "prood-count",
+              text: catalog
+                ? t("ai.cloud.checked", {
+                    count: String(catalog.count),
+                    ms: String(catalog.latencyMs),
+                    date: new Date(catalog.checkedAt).toLocaleString(this.opts.i18n.getLocale()),
+                  })
+                : t("ai.cloud.unchecked"),
+            })
+          : null,
+        stored ? el("div", { cls: "prood-ai-actions" }, refresh, test, remove) : null,
+        used ? el("small", { cls: "prood-count", text: t("ai.cloud.inUse") }) : null,
         stored
           ? el(
-              "label",
-              { cls: "prood-check-label" },
-              clear,
-              el("span", { text: t("ai.settings.clearApiKey") }),
+              "details",
+              { attrs: { open: !!draft.cloudKeys[p] } },
+              el("summary", { text: t("ai.cloud.change") }),
+              edit,
             )
-          : null,
-        test,
+          : edit,
       );
     });
     const routeFields = ([...AI_PURPOSES, "worker"] as const).map((purpose) => {
@@ -727,12 +900,19 @@ class AiSettingsController {
         "select",
         { id, cls: "prood-select", disabled: this.saving },
         el("option", { val: "", text: t(purpose === "worker" ? "ai.cloud.off" : "ai.cloud.default") }),
-        ...providers.map((p) => el("option", { val: p, text: names[p] + " · " + CLOUD_MODELS[p] })),
+        ...providers.map((p) =>
+          el("option", {
+            val: p,
+            text:
+              names[p] + (settings.cloud?.last4[p] ? " · " + (currentModel(p) ?? t("ai.cloud.choose")) : ""),
+          }),
+        ),
       );
       select.value = draft.routes[purpose] ?? "";
       select.addEventListener("change", () => {
         if (select.value) draft.routes[purpose] = select.value as CloudProvider;
         else delete draft.routes[purpose];
+        syncRoutes();
       });
       return fieldGroup(
         id,
@@ -741,6 +921,55 @@ class AiSettingsController {
       );
     });
 
+    const syncRoutes = () => {
+      for (const card of cloudFields) {
+        const remove = card.querySelector<HTMLButtonElement>("[data-remove]");
+        if (remove) {
+          const provider = remove.dataset.remove as CloudProvider;
+          remove.disabled =
+            this.saving ||
+            Object.values(settings.cloud?.routes ?? {}).includes(provider) ||
+            Object.values(draft.routes).includes(provider);
+        }
+      }
+      for (const field of routeFields) {
+        const select = field.querySelector("select")!;
+        for (const option of Array.from(select.options)) {
+          const provider = option.value as CloudProvider;
+          if (provider)
+            option.disabled =
+              !!settings.blockedProviders?.includes(provider) ||
+              !currentModel(provider) || (!settings.cloud?.last4[provider] && !draft.cloudKeys[provider]);
+        }
+      }
+    };
+    syncRoutes();
+    const row = el(
+      "div",
+      { cls: "prood-gw-row" },
+      el(
+        "label",
+        { cls: "prood-check-label" },
+        enabledToggle,
+        el("strong", { text: t("ai.settings.enabled") }),
+      ),
+      el("span", {
+        cls: "prood-gw-badge",
+        attrs: { "data-ready": draft.enabled },
+        text: t(draft.enabled ? "ai.cloud.active" : "ai.cloud.off"),
+      }),
+    );
+    enabledToggle.addEventListener("change", () => {
+      const badge = row.querySelector(".prood-gw-badge")!;
+      badge.textContent = t(draft.enabled ? "ai.cloud.active" : "ai.cloud.off");
+      badge.toggleAttribute("data-ready", draft.enabled);
+    });
+    const dirty = el("span", { cls: "prood-count", attrs: { role: "status" } });
+    const markDirty = () => {
+      dirty.textContent =
+        JSON.stringify(draft) !== JSON.stringify(draftFromSettings(settings)) ? t("ai.cloud.dirty") : "";
+    };
+    markDirty();
     const form = el(
       "form",
       {
@@ -754,50 +983,59 @@ class AiSettingsController {
           },
         },
       },
-      el(
-        "label",
-        { cls: "prood-check-label" },
-        enabledToggle,
-        el("span", { text: t("ai.settings.enabled") }),
-      ),
+      row,
       el(
         "div",
-        { cls: "prood-profile-grid" },
-        fieldGroup("prood-ai-provider", t("ai.settings.provider"), providerSelect),
-        fieldGroup("prood-ai-base-url", t("ai.settings.baseUrl"), baseUrlInput),
-      ),
-      fieldGroup(
-        "prood-ai-api-key",
-        t("ai.settings.apiKey"),
-        apiKeyInput,
-        "prood-field",
+        { cls: "prood-gw-row" },
+        el("h3", { cls: "prood-view-subtitle", text: t("ai.cloud.title") }),
         el("span", {
           cls: "prood-count",
-          attrs: { "data-ai-api-key-status": true },
-          text: apiKeyStatusText,
+          text: t("ai.cloud.total", { count: String(Object.keys(settings.cloud?.last4 ?? {}).length) }),
         }),
       ),
-      settings.hasApiKey
-        ? el(
-            "label",
-            { cls: "prood-check-label" },
-            clearKeyToggle,
-            el("span", { text: t("ai.settings.clearApiKey") }),
-          )
-        : null,
-      el("h3",{cls:"prood-view-subtitle",text:t("ai.cloud.title")}),
-      el("p",{text:t("ai.cloud.help")}),
-      el("div",{cls:"prood-profile-grid"},...cloudFields),
-      el("div",{cls:"prood-profile-grid"},...routeFields),
-      el("h3", { cls: "prood-view-subtitle", text: t("ai.settings.modelsTitle") }),
+      el("p", { cls: "prood-count", text: t("ai.cloud.help") }),
+      el("div", { cls: "prood-gw-grid prood-gw-providers" }, ...cloudFields),
+      el("h3", { cls: "prood-view-subtitle", text: t("ai.cloud.routing") }),
+      el("div", { cls: "prood-gw-grid" }, ...routeFields),
       el(
-        "div",
-        { cls: "prood-profile-grid" },
-        ...AI_PURPOSES.map((purpose) =>
+        "details",
+        { cls: "prood-gw-card", attrs: { open: !!draft.baseUrl || !!draft.apiKey } },
+        el("summary", { text: t("ai.cloud.legacy") }),
+        el(
+          "div",
+          { cls: "prood-stack" },
+          el(
+            "div",
+            { cls: "prood-profile-grid" },
+            fieldGroup("prood-ai-provider", t("ai.settings.provider"), providerSelect),
+            fieldGroup("prood-ai-base-url", t("ai.settings.baseUrl"), baseUrlInput),
+          ),
           fieldGroup(
-            `prood-ai-model-${purpose}`,
-            t(purposeLabelKey(purpose)),
-            modelInputs.get(purpose)!,
+            "prood-ai-api-key",
+            t("ai.settings.apiKey"),
+            apiKeyInput,
+            "prood-field",
+            el("span", {
+              cls: "prood-count",
+              attrs: { "data-ai-api-key-status": true },
+              text: apiKeyStatusText,
+            }),
+          ),
+          settings.hasApiKey
+            ? el(
+                "label",
+                { cls: "prood-check-label" },
+                clearKeyToggle,
+                el("span", { text: t("ai.settings.clearApiKey") }),
+              )
+            : null,
+          el("h3", { cls: "prood-view-subtitle", text: t("ai.settings.modelsTitle") }),
+          el(
+            "div",
+            { cls: "prood-profile-grid" },
+            ...AI_PURPOSES.map((purpose) =>
+              fieldGroup(`prood-ai-model-${purpose}`, t(purposeLabelKey(purpose)), modelInputs.get(purpose)!),
+            ),
           ),
         ),
       ),
@@ -811,7 +1049,8 @@ class AiSettingsController {
       ),
       el(
         "div",
-        { cls: "prood-ai-actions" },
+        { cls: "prood-ai-actions prood-gw-save" },
+        dirty,
         el("button", {
           type: "submit",
           cls: "prood-btn-primary",
@@ -822,6 +1061,8 @@ class AiSettingsController {
       ),
     );
 
+    form.addEventListener("input", markDirty);
+    form.addEventListener("change", markDirty);
     this.body.append(form);
     this.renderUsage();
     this.body.append(this.usageHost);
@@ -843,6 +1084,7 @@ class AiSettingsController {
         this.renderState();
         return;
       }
+      this.pendingModels = {};
       this.data = settingsRes.data;
       if (settingsRes.data.settings) {
         this.draft = draftFromSettings(settingsRes.data.settings);

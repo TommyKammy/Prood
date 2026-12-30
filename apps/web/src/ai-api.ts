@@ -104,7 +104,7 @@ export function listAiExecutions(
   );
 }
 
-export function testCloudConnection(workspaceId: WorkspaceId, provider: "openai"|"opencode", expectedUpdatedAt:string) {
+export function testCloudConnection(workspaceId: WorkspaceId, provider: import("@prood/domain").CloudProvider, expectedUpdatedAt:string) {
   return apiRequest<{summary:string}>(
     `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/ai/connection-test`,
     "POST", {provider,expectedUpdatedAt},

@@ -262,7 +262,6 @@
 .prood-list-panel .prood-inline-cell-inner { vertical-align: middle; }
 .prood-list-panel .prood-list-child-count { flex: none; }
 .prood-list-panel .prood-table [data-task-row].is-selected > :is(th,td) { background: var(--prood-surface-selected); }
-.prood-list-panel .is-selected .prood-list-leading-cell { box-shadow: inset 3px 0 var(--prood-focus); }
 .prood-list-panel .prood-bulk-actions {
   display: flex;
   align-items: center;

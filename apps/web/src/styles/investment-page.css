@@ -29,7 +29,6 @@
 }
 .pf-page .inv-section { border:0; border-radius:0; padding:0; }
 .pf-page .inv-stack > .inv-section + .inv-section { border-top:1px solid var(--prood-border); padding-top:.85rem; }
-.pf-page .inv-section.wf-target { padding-inline-start:.85rem; }
 .pf-page .wf-option:hover { border-color:var(--prood-border); background:var(--prood-surface-hover); }
 .pf-page .wf-option[aria-pressed=true] {
   border-color:var(--prood-border); box-shadow:none; background:var(--prood-accent-tint);

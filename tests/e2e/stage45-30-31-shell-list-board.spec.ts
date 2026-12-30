@@ -543,6 +543,8 @@ test("List navigates rows, inserts siblings and children, reorders sections and 
   await expect(row(last.id)).toBeFocused();
   await page.keyboard.press("Shift+ArrowUp");
   await expect(page.locator("[data-task-row].is-selected")).toHaveCount(2);
+  await expect(page.locator("[data-task-row].is-selected .prood-list-leading-cell").first())
+    .toHaveCSS("box-shadow", "none");
   await page.keyboard.press("Shift+ArrowDown");
   await expect(page.locator("[data-task-row].is-selected")).toHaveCount(1);
   await page.keyboard.press("Escape");

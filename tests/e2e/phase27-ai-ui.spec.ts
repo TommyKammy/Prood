@@ -40,6 +40,10 @@ interface MockGatewayMode {
 
 function createMockLlmGateway(mode: MockGatewayMode = {}): LlmGatewayPort {
   return {
+    async listCloudModels(provider) {
+      return provider === "openai" ? ["gpt-6-luna","gpt-6.2-sol","text-embedding-3-small"]
+        : ["deepseek-v4.1-flash","glm-5.3-flash"];
+    },
     async validateBaseUrl() {
       // Allow test mock URL without outbound DNS resolution.
     },
@@ -139,7 +143,11 @@ async function enableAiInSettings(page: Page, server: E2EServer, wsId: string, p
   await page.goto(`${server.baseURL}/?workspace=${wsId}&project=${projectId}&view=settings`);
   await page.locator('[data-settings-category="ai"]').click();
   await expect(page.locator("[data-ai-settings-form]")).toBeVisible();
+  const active = page.locator('[data-settings-category="ai"][aria-current="page"]');
+  await expect(active).toHaveCSS("box-shadow", "none");
+  await expect(active).toHaveCSS("border-inline-start-width", "0px");
   await page.locator("[data-ai-enabled-toggle]").check();
+  await page.locator("details:has([data-ai-provider-select]) > summary").click();
   await page.locator("[data-ai-provider-select]").selectOption("openai_compatible");
   await page.locator("[data-ai-base-url]").fill("https://ai.example.test/v1");
   await page.locator("[data-ai-api-key]").fill("sk-test-secret-key-4321");
@@ -442,6 +450,58 @@ test("Phase 27: Viewer read-only AI access and error handling across surfaces", 
     }
 
     expect(errors).toEqual([]);
+  } finally {
+    await server.close();
+  }
+});
+
+test("AI gateway checks the provider before saving and protects assigned keys", async ({ page }) => {
+  const server = await startE2EServer({ llmGateway: createMockLlmGateway() });
+  try {
+    const jar = await bootstrapAdmin(server);
+    const ws = await createWorkspace(server, jar, "Provider UI", "provider-ui");
+    const project = await createProject(server, jar, ws.id, "Project");
+    await loginPage(page, server.baseURL, ADMIN_EMAIL, ADMIN_PASSWORD);
+    await page.goto(server.baseURL + "/?workspace=" + ws.id + "&project=" + project.id + "&view=settings");
+    await page.locator('[data-settings-category="ai"]').click();
+    const card = page.locator('[data-provider="openai"]');
+    const worker = page.locator("#prood-cloud-route-worker");
+    await expect(worker.locator('option[value="openai"]')).toBeDisabled();
+    await page.locator("#prood-cloud-openai").fill("test-provider-9876");
+    await card.locator("button").first().click();
+    await expect(card).toContainText("9876");
+    await expect(card).not.toContainText("test-provider");
+    await expect(card).toContainText("ms");
+    await page.locator("[data-ai-enabled-toggle]").check();
+    await worker.selectOption("openai");
+    await page.locator("[data-ai-settings-save]").click();
+    await expect(card.locator("[data-remove]")).toBeDisabled();
+    await expect(card.locator('input[type="password"]')).toHaveValue("");
+    await expect(card).toContainText("gpt-6-luna");
+    await card.locator(".prood-ai-actions button").first().click();
+    await expect(card.locator(".prood-ai-actions button").first()).toBeEnabled();
+    await expect(worker).toHaveValue("openai");
+    const go = page.locator('[data-provider="opencode_go"]');
+    await go.locator('input[type="password"]').fill("test-go-1234");
+    await go.locator("button").first().click();
+    await expect(go).toContainText("1234");
+    for (const [provider, id] of [
+      ["openai", "gpt-6.2-sol"],
+      ["opencode_go", "glm-5.3-flash"],
+    ] as const) {
+      const select = page.locator(`[data-cloud-model="${provider}"]`);
+      await expect(select.locator("option")).toHaveCount(2);
+      await select.selectOption(id);
+      const save = page.locator(`[data-save-model="${provider}"]`);
+      await save.click();
+      await expect(worker.locator(`option[value="${provider}"]`)).toContainText(id);
+    }
+    await page.reload();
+    await page.locator('[data-settings-category="ai"]').click();
+    await expect(card.locator("select")).toHaveValue("gpt-6.2-sol");
+    await expect(go.locator("select")).toHaveValue("glm-5.3-flash");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect.poll(() => card.evaluate((n) => n.scrollWidth - n.clientWidth)).toBeLessThanOrEqual(1);
   } finally {
     await server.close();
   }
