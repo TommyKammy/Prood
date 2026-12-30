@@ -802,6 +802,7 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
         reason?: string;
         reviewAt?: string;
         confirmedVersion?: number;
+        confirmedInputHash?: string;
         result?: Record<string, unknown>;
       },
     ) {
@@ -816,7 +817,11 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
         if (typeof input.key !== "string" || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(input.key))
           return new WorkerError(400, "INVALID_KEY");
         const confirmed = input.confirmedVersion;
-        if (confirmed !== undefined && (op !== "renew" || !Number.isSafeInteger(confirmed) || confirmed < 1))
+        const confirmedHash = input.confirmedInputHash;
+        if ((confirmed !== undefined || confirmedHash !== undefined) && (
+          op !== "renew" || confirmed === undefined || !Number.isSafeInteger(confirmed) || confirmed < 1 ||
+          typeof confirmedHash !== "string" || !/^[a-f0-9]{64}$/.test(confirmedHash)
+        ))
           return new WorkerError(400, "INVALID_INPUT");
         const keyDigest = await digest(input.key);
         const fingerprint = await digest(
@@ -828,7 +833,7 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
             input.reason,
             input.reviewAt,
             // Keep fingerprints for pre-H2 renewals without an acknowledgement.
-            ...(confirmed === undefined ? [] : [confirmed]),
+            ...(confirmed === undefined ? [] : [confirmed, confirmedHash]),
             ...(op === "result" ? [canonicalizeIdempotencyPayload(input.result)] : []),
           ]),
         );
@@ -917,6 +922,7 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
             ...(expose
               ? {
                   ...payload,
+                  inputHash,
                   revisionReason: current.revision_reason,
                   answer: row.operation === "resume" ? current.answer : null,
                   currentVersion: task.version,
@@ -942,7 +948,7 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
               )
         )
           return new WorkerError(409, "INVALID_CLAIM");
-        if (confirmed !== undefined && confirmed !== task.version)
+        if (confirmed !== undefined && (confirmed !== task.version || confirmedHash !== inputHash))
           return new WorkerError(409, "VERSION_CONFLICT");
         if (op === "result") {
           const body = input.result;

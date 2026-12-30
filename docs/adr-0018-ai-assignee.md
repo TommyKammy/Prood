@@ -38,7 +38,7 @@ AI単位で全職務を通算し、初期案は一覧50件、UTC日次の新規�
 |---|---|---|
 | 依頼なし・人に戻った | 人が依頼 | 引き受け前。新しい依頼IDを発行 |
 | 引き受け前 | claim | 作業中。新番号、サーバー時刻から15分の期限、課題の版を返す |
-| 作業中 | renew | 作業中。現番号が有効な間だけ期限を更新。確認版を指定した場合は一致時のみ基準も更新 |
+| 作業中 | renew | 作業中。現番号が有効な間だけ期限を更新。確認版と入力指紋を指定した場合は一致時のみ基準も更新 |
 | 作業中 | wait | 待ち。資料待ち・人の判断待ち等の区分と、未来かつ30日以内の見直し日時が必須。短期の期限を解除 |
 | 待ち | 見直し日時に到達 | 待ちのまま人の要対応一覧に表示。自動再開しない |
 | 待ち | resume | 作業中。待ちに入った番号を照合し、新番号と新期限を発行。最新の説明と課題版、人からの回答を返して基準版を更新。見直し日経過後も再開可能 |
@@ -209,15 +209,15 @@ AI単位で全職務を通算し、初期案は一覧50件、UTC日次の新規�
 
 作業を続けるには currentState が working かつ claimValid が true であることが必要。通信断後は新しいキーで renew に成功してから続ける。現在の権限を優先し、取り上げ・許可撤回・プロジェクト移動・回収後は404、登録停止・失効時は401または403で拒否する。
 
-- claim / resume は有効な作業中の同一番号に限り、最新の件名・説明・期限・元記録、差し戻し理由、currentVersion と初回からの changed を返す。回答は resume でのみ開示する。
+- claim / resume は有効な作業中の同一番号に限り、最新の件名・説明・期限・元記録、差し戻し理由、currentVersion、返却した入力の inputHash と初回からの changed を返す。回答は resume でのみ開示する。
 - 番号交代後、待ち、期限切れ、提出済み、自主返却後の過去の claim / resume / renew には固定項目と currentState、claimValid だけを返す。既存の result の変更判定は維持する。
 - 回収前の期限切れの同一要求は記録を照会できる。新しいキーでの期限切れ操作は409。以前は待ち状態でも取得できた本文を必要とするクライアントは resume 成功後に読む。
 
 ### POST /api/worker/v1/tasks/{id}/renew
 
 1. 通常は `{"assignmentId":"…","claimId":"…"}` を送る。期限だけを延長し、基準版と入力指紋は維持する。作業中の有効な番号には `baseVersion`（現在の基準版）、`currentVersion`（現在の課題版）、`changed`（現在の基準指紋との差）を返す。進捗や時間だけの変更は差に含めない。renew は本文を開示しない。
-2. 変更があれば現在の番号を発行した claim / resume の記録を照会する。実行側が内容を確認した後、新しいキーで `{"assignmentId":"…","claimId":"…","confirmedVersion":3}` のように確認した currentVersion を送る。
-3. confirmedVersion は正の安全な整数。形式不正は400。現在版と不一致なら409 VERSION_CONFLICT とし、期限・基準は変えない。一致した場合だけ延長と基準版・指紋の更新を一括確定する。成功直後は changed=false となる。
-4. 再送でも version は初回のまま、baseVersion・currentVersion・changed は照会時点の値。確認版の有無や値を同じキーで変えると409 KEY_CONFLICT。確認版なしの既存キーとの互換性を維持する。
+2. 変更があれば現在の番号を発行した claim / resume の記録を照会する。実行側が内容を確認した後、新しいキーで `{"assignmentId":"…","claimId":"…","confirmedVersion":3,"confirmedInputHash":"…"}` のように、同じ応答で確認した currentVersion と inputHash を対で送る。inputHash はサーバーが返した値をそのまま使う。
+3. confirmedVersion は正の安全な整数、confirmedInputHash は小文字16進64桁。片方だけの指定や形式不正は400。元記録のURLは課題版が変わらずに移行されるため、版と入力指紋のいずれかが現在値と不一致なら409 VERSION_CONFLICT とし、期限・基準は変えない。一致した場合だけ延長と基準版・指紋の更新を一括確定する。成功直後は changed=false となる。
+4. 再送でも version は初回のまま、baseVersion・currentVersion・changed は照会時点の値。確認版・指紋の有無や値を同じキーで変えると409 KEY_CONFLICT。確認版なしの既存キーとの互換性を維持する。
 
 [両DBの再送・確認版の受入試験](../tests/contracts/phase37-h-worker-replay.test.ts) と [待ち・番号交代・期限境界の試験](../tests/contracts/phase37-c-worker-jobs.test.ts) を参照。

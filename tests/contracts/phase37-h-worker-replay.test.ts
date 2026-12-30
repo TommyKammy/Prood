@@ -4,8 +4,9 @@ import { setup } from "./worker-job-harness.js";
 it("37-H renew compares content, only advances an acknowledged live version and never repeats it", async () => {
   const f = await setup();
   const job = await f.job();
-  const { claimId } = await (await job.send("claim")).json();
-  const renew = (key: string, confirmedVersion?: unknown) => job.send("renew", { claimId, confirmedVersion }, key);
+  const { claimId, inputHash } = await (await job.send("claim")).json();
+  const renew = (key: string, confirmedVersion?: unknown, hash = inputHash) =>
+    job.send("renew", { claimId, confirmedVersion, confirmedInputHash: confirmedVersion === undefined ? undefined : hash }, key);
   const state = () => f.state(job.assignmentId);
   const first = await state();
   f.advance(1000);
@@ -31,13 +32,13 @@ it("37-H renew compares content, only advances an acknowledged live version and 
 
   const latest = await (await f.call("operations/claim")).json();
   expect(latest).toMatchObject({ version: 1, currentVersion: 3, description: "revision", changed: true });
-  const ack = await (await renew("ack", latest.currentVersion)).json();
+  const ack = await (await renew("ack", latest.currentVersion, latest.inputHash)).json();
   expect(ack).toMatchObject({ changed: false, baseVersion: 3, currentVersion: 3, version: 3 });
   const accepted = await state();
   expect(accepted.input_hash).not.toBe(first.input_hash);
   expect(accepted.base_version).toBe(3);
   await f.sql.updateTable("tasks").set({ title: "new title", version: 4 }).where("id", "=", job.id).execute();
-  const replay = await (await renew("ack", 3)).json();
+  const replay = await (await renew("ack", 3, latest.inputHash)).json();
   expect(replay).toMatchObject({ changed: true, baseVersion: 3, version: 3, currentVersion: 4, expiresAt: ack.expiresAt });
   expect(await (await f.call("operations/ack")).json()).toEqual(replay);
   expect((await renew("ack", 4)).status).toBe(409);
@@ -105,7 +106,8 @@ it("37-H serializes concurrent confirmations and audits just the fields returned
   const { claimId } = await (await job.send("claim")).json();
   await f.sql.updateTable("tasks").set({ description: "updated content", version: 2 }).where("id", "=", job.id).execute();
   const before = await f.state(job.assignmentId);
-  const confirm = () => job.send("renew", { claimId, confirmedVersion: 2 }, "confirm");
+  const { inputHash } = await (await job.send("claim")).json();
+  const confirm = () => job.send("renew", { claimId, confirmedVersion: 2, confirmedInputHash: inputHash }, "confirm");
   const pair = await Promise.all([confirm(), confirm()]);
   const receipts = await Promise.all(pair.map(r => r.json()));
   expect(receipts[0]).toMatchObject({ baseVersion: 2, changed: false, claimValid: true });
@@ -118,4 +120,50 @@ it("37-H serializes concurrent confirmations and audits just the fields returned
     .where("operation", "=", "operations").executeTakeFirstOrThrow();
   expect(JSON.parse(audit.details_json).fields.sort()).toEqual(Object.keys(replay).sort());
   expect(audit.details_json).not.toContain("updated content");
+});
+
+it.each([false, true])("37-H rejects unseen origin changes at the same version (reconfirm: %s)", async reconfirm => {
+  const f = await setup();
+  const job = await f.job();
+  const app = await f.work.manageBusinessApps(f.admin, f.workspaceId, { kind: "create", input: {
+    displayName: "CRM", origin: "https://crm.example", ownerId: f.adminId,
+    projectIds: [f.project.id], operations: ["task.read"],
+  } });
+  if (!app.ok) throw Error(app.code);
+  const id = app.data.apps[0]!.id;
+  await f.sql.insertInto("task_source_links").values({
+    task_id: job.id, app_id: id, record_type: "deal", record_id: "1", purpose: "review",
+    url: "https://crm.example/deals/1", record_label: null, source_state: "open", source_version: 1,
+  }).execute();
+  const original = await (await job.send("claim")).json();
+  expect(original.sources).toEqual(["https://crm.example/deals/1"]);
+  const before = await f.state(job.assignmentId);
+  const moved = await f.work.manageBusinessApps(f.admin, f.workspaceId, {
+    kind: "update", id, input: { expectedVersion: 1, origin: "https://new.example" },
+  });
+  expect(moved.ok).toBe(true);
+  const latest = await (await f.call("operations/claim")).json();
+  expect(latest).toMatchObject({ currentVersion: original.currentVersion, changed: true, sources: ["https://new.example/deals/1"] });
+  const confirm = (confirmedInputHash: string) => job.send("renew", {
+    claimId: original.claimId, confirmedVersion: original.currentVersion, confirmedInputHash,
+  }, "confirm");
+  f.advance(500);
+  expect(original.inputHash).toMatch(/^[a-f0-9]{64}$/);
+  expect(latest.inputHash).not.toBe(original.inputHash);
+  for (const invalid of [
+    { confirmedVersion: 1 }, { confirmedInputHash: latest.inputHash },
+    { confirmedVersion: 1, confirmedInputHash: "bad" }, { confirmedVersion: 1, confirmedInputHash: null },
+  ]) {
+    expect((await job.send("renew", { claimId: original.claimId, ...invalid }, "invalid")).status).toBe(400);
+  }
+  const stale = await confirm(original.inputHash);
+  expect(stale.status).toBe(409);
+  expect(await f.state(job.assignmentId)).toEqual(before);
+  expect(await (await job.send("renew", { claimId: original.claimId })).json()).toMatchObject({ changed: true });
+  if (reconfirm) {
+    expect(await (await confirm(latest.inputHash)).json()).toMatchObject({ changed: false });
+    expect(await (await confirm(original.inputHash)).json()).toMatchObject({ code: "KEY_CONFLICT" });
+  }
+  const result = await job.send("result", { claimId: original.claimId, summary: "Draft" });
+  expect(await result.json()).toMatchObject({ state: "review", changed: !reconfirm });
 });
