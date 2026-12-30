@@ -398,3 +398,58 @@ describe("Stage 4 PR 26: AI domain helpers, cipher, HTTP client & Retraced mappi
     expect(JSON.stringify(mapped)).not.toContain("sk-never-copy");
   });
 });
+
+it.each(["openai", "opencode"] as const)(
+  "uses the fixed %s wire format and bills measured tokens",
+  async (cloudProvider) => {
+    const openai = cloudProvider === "openai";
+    const model = openai ? "gpt-6-luna" : "deepseek-v4.1-flash";
+    const baseUrl = openai
+      ? "https://api.openai.com/v1/responses"
+      : "https://opencode.ai/inference/openai/v1/chat/completions";
+    let bad = false;
+    const client = createOpenAiCompatibleLlmClient({
+      lookup: async () => [{ address: "1.1.1.1", family: 4 }],
+      fetch: async (url, init) => {
+        expect(String(url)).toBe(baseUrl);
+        const payload = JSON.parse(String(init?.body));
+        expect(payload.user).toBeUndefined();
+        if (openai)
+          expect(payload).toMatchObject({ store: false, service_tier: "default", max_output_tokens: 128 });
+        else expect(payload).toMatchObject({ thinking: { type: "disabled" }, max_tokens: 128 });
+        const total_tokens = bad ? 0 : 110;
+        return Response.json(
+          openai
+            ? {
+                model,
+                status: "completed",
+                output: [{ type: "message", content: [{ type: "output_text", text: "OK" }] }],
+                usage: { input_tokens: 100, output_tokens: 10, total_tokens },
+              }
+            : {
+                model,
+                choices: [{ message: { content: "OK" } }],
+                usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens },
+              },
+        );
+      },
+    });
+    const req = {
+      cloudProvider,
+      baseUrl,
+      model,
+      apiKey: "test-value",
+      providerKind: "openai_compatible" as const,
+      messages: [{ role: "user" as const, content: "Hello" }],
+      timeoutMs: 2000,
+      maxTokens: 128,
+      userTag: "internal",
+    };
+    expect(await client.completeChat(req)).toMatchObject({
+      content: "OK",
+      estimatedCostMicros: openai ? 15 : 42,
+    });
+    bad = true;
+    await expect(client.completeChat(req)).rejects.toThrow("Inconsistent");
+  },
+);

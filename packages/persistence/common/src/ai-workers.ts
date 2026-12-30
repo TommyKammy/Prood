@@ -954,19 +954,42 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
         )
           return new WorkerError(409, "INVALID_CLAIM");
         if (op === "draft") {
-          if (current.input_hash !== inputHash || !context.ownerId) return new WorkerError(409,"VERSION_CONFLICT");
-          const prompt = JSON.stringify({title:payload.title,description:payload.description,
-            dueOn:payload.dueOn,revisionReason:current.revision_reason,answer:current.answer});
-          if (new TextEncoder().encode(prompt).length > 7000) return new WorkerError(400,"INPUT_TOO_LONG");
+          if (current.input_hash !== inputHash || !context.ownerId)
+            return new WorkerError(409, "VERSION_CONFLICT");
+          const prompt = JSON.stringify({
+            title: payload.title,
+            description: payload.description,
+            dueOn: payload.dueOn,
+            revisionReason: current.revision_reason,
+            answer: current.answer,
+          });
+          if (new TextEncoder().encode(prompt).length > 7000) return new WorkerError(400, "INPUT_TOO_LONG");
           if (!input.verifyDraft) {
-            await tx.insertInto("worker_operations").values({
-              duty_id:dutyId,key_digest:keyDigest,assignment_id:assignmentId,operation:op,fingerprint,
-              claim_id:current.claim_id,task_version:task.version,state:current.state,lease_until:current.expires_at,
-              input_hash:inputHash,expires_at:new Date(time.getTime()+replayDays*86400000).toISOString(),
-            }).execute();
+            await tx
+              .insertInto("worker_operations")
+              .values({
+                duty_id: dutyId,
+                key_digest: keyDigest,
+                assignment_id: assignmentId,
+                operation: op,
+                fingerprint,
+                claim_id: current.claim_id,
+                task_version: task.version,
+                state: current.state,
+                lease_until: current.expires_at,
+                input_hash: inputHash,
+                expires_at: new Date(time.getTime() + replayDays * 86400000).toISOString(),
+              })
+              .execute();
           }
-          context.fields=["title","description","dueOn","revisionReason","answer"];
-          return {workspaceId:w.workspace_id,projectId:project.id,ownerId:context.ownerId,taskId:task.id,prompt};
+          context.fields = ["title", "description", "dueOn", "revisionReason", "answer"];
+          return {
+            workspaceId: w.workspace_id,
+            projectId: project.id,
+            ownerId: context.ownerId,
+            taskId: task.id,
+            prompt,
+          };
         }
         if (confirmed !== undefined && (confirmed !== task.version || confirmedHash !== inputHash))
           return new WorkerError(409, "VERSION_CONFLICT");

@@ -174,7 +174,7 @@
     "1 createWorkerService.issue deleteFrom:worker_tokens",
     "1 createWorkerService.issue insertInto:worker_credentials",
     "1 createWorkerService.job insertInto:worker_limits",
-    "1 createWorkerService.job insertInto:worker_operations",
+    "2 createWorkerService.job insertInto:worker_operations",
     "1 createWorkerService.job insertInto:worker_results",
     "1 createWorkerService.job updateTable:worker_assignments",
     "2 createWorkerService.manageJob insertInto:worker_assignments",

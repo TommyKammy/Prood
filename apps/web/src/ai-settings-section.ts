@@ -279,7 +279,10 @@ class AiSettingsController {
                       "data-ai-execution-outcome": ex.outcome,
                     },
                   },
-                  el("td", { text: t(purposeLabelKey(ex.purpose)) }),
+                  el("td", { text: ex.purpose==="task_summary" && ex.targetType==="workspace"
+                    ? t("ai.cloud.test") : ex.purpose==="task_summary" && ex.outcome==="succeeded" && !ex.resultProposalId
+                      && Object.values(CLOUD_MODELS).some(m=>ex.model===m || ex.model.startsWith(m+"-"))
+                      ? t("ai.cloud.worker") : t(purposeLabelKey(ex.purpose)) }),
                   el("td", {}, el("code", { cls: "prood-mono", text: ex.model })),
                   el("td", { text: t(outcomeLabelKey(ex.outcome)) }),
                   el("td", { text: String(ex.totalTokens) }),
@@ -650,53 +653,92 @@ class AiSettingsController {
       this.renderState();
     };
 
-    const providers = ["openai","opencode"] as const;
-    const names = {openai:"OpenAI",opencode:"OpenCode"};
-    const cloudFields = providers.map(p => {
+    const providers = ["openai", "opencode"] as const;
+    const names = { openai: "OpenAI", opencode: "OpenCode" };
+    const cloudFields = providers.map((p) => {
       const id = "prood-cloud-" + p;
       const stored = settings.cloud?.last4[p];
-      const key = el("input",{id,type:"password",cls:"prood-input",val:draft.cloudKeys[p] ?? "",
-        disabled:this.saving || draft.cloudKeys[p]===null,attrs:{autocomplete:"new-password",maxlength:4096},
-        placeholder:stored ? t("ai.settings.apiKeyStored",{last4:stored}) : t("ai.settings.apiKeyNone")});
-      key.addEventListener("input",()=>{
-        if (key.value.trim()) draft.cloudKeys[p]=key.value.trim();
+      const key = el("input", {
+        id,
+        type: "password",
+        cls: "prood-input",
+        val: draft.cloudKeys[p] ?? "",
+        disabled: this.saving || draft.cloudKeys[p] === null,
+        attrs: { autocomplete: "new-password", maxlength: 4096 },
+        placeholder: stored ? t("ai.settings.apiKeyStored", { last4: stored }) : t("ai.settings.apiKeyNone"),
+      });
+      key.addEventListener("input", () => {
+        if (key.value.trim()) draft.cloudKeys[p] = key.value.trim();
         else delete draft.cloudKeys[p];
       });
-      const clear = el("input",{type:"checkbox",checked:draft.cloudKeys[p]===null,disabled:this.saving});
-      clear.addEventListener("change",()=>{
-        if (clear.checked) draft.cloudKeys[p]=null;
+      const clear = el("input", {
+        type: "checkbox",
+        checked: draft.cloudKeys[p] === null,
+        disabled: this.saving,
+      });
+      clear.addEventListener("change", () => {
+        if (clear.checked) draft.cloudKeys[p] = null;
         else delete draft.cloudKeys[p];
-        key.value=""; key.disabled=clear.checked;
+        key.value = "";
+        key.disabled = clear.checked;
       });
-      const test = el("button",{type:"button",cls:"prood-button",text:t("ai.cloud.test"),
-        disabled:this.saving || !stored || !settings.enabled});
-      test.addEventListener("click",async()=>{
-        if (!settings.updatedAt || !window.confirm(t("ai.cloud.confirm",{provider:names[p]}))) return;
-        this.saving=true;
-        this.error=""; this.notice="";
-        const seq=++this.loadSeq;
-        this.renderState();
-        const res=await testCloudConnection(this.opts.workspaceId,p,settings.updatedAt);
-        if (seq!==this.loadSeq) return;
-        this.saving=false;
-        if (res.ok) this.notice=t("ai.cloud.success",{provider:names[p]});
-        else this.error=translateApiError(this.opts.i18n,res.messageKey);
-        this.renderState();
+      const test = el("button", {
+        type: "button",
+        cls: "prood-btn-secondary prood-btn-compact",
+        text: t("ai.cloud.test"),
+        disabled: this.saving || !stored || !settings.enabled,
       });
-      return el("div",{},fieldGroup(id,names[p]+" · "+CLOUD_MODELS[p],key),
-        stored ? el("label",{cls:"prood-check-label"},clear,el("span",{text:t("ai.settings.clearApiKey")})) : null,test);
+      test.addEventListener("click", async () => {
+        if (!settings.updatedAt || !window.confirm(t("ai.cloud.confirm", { provider: names[p] }))) return;
+        this.saving = true;
+        this.error = "";
+        this.notice = "";
+        const seq = ++this.loadSeq;
+        this.renderState();
+        const res = await testCloudConnection(this.opts.workspaceId, p, settings.updatedAt);
+        if (seq !== this.loadSeq) return;
+        this.saving = false;
+        if (res.ok) this.notice = t("ai.cloud.success", { provider: names[p] });
+        else {
+          this.errorCanReload = res.status === 409;
+          this.error = translateApiError(this.opts.i18n, res.messageKey);
+        }
+        this.renderState();
+        void this.refreshMonitoring();
+      });
+      return el(
+        "div",
+        {},
+        fieldGroup(id, names[p] + " · " + CLOUD_MODELS[p], key),
+        stored
+          ? el(
+              "label",
+              { cls: "prood-check-label" },
+              clear,
+              el("span", { text: t("ai.settings.clearApiKey") }),
+            )
+          : null,
+        test,
+      );
     });
-    const routeFields = ([...AI_PURPOSES,"worker"] as const).map(purpose=>{
-      const id="prood-cloud-route-"+purpose;
-      const select=el("select",{id,cls:"prood-select",disabled:this.saving},
-        el("option",{val:"",text:t(purpose==="worker" ? "ai.cloud.off":"ai.cloud.default")}),
-        ...providers.map(p=>el("option",{val:p,text:names[p]+" · "+CLOUD_MODELS[p]})));
-      select.value=draft.routes[purpose] ?? "";
-      select.addEventListener("change",()=>{
-        if (select.value) draft.routes[purpose]=select.value as CloudProvider;
+    const routeFields = ([...AI_PURPOSES, "worker"] as const).map((purpose) => {
+      const id = "prood-cloud-route-" + purpose;
+      const select = el(
+        "select",
+        { id, cls: "prood-select", disabled: this.saving },
+        el("option", { val: "", text: t(purpose === "worker" ? "ai.cloud.off" : "ai.cloud.default") }),
+        ...providers.map((p) => el("option", { val: p, text: names[p] + " · " + CLOUD_MODELS[p] })),
+      );
+      select.value = draft.routes[purpose] ?? "";
+      select.addEventListener("change", () => {
+        if (select.value) draft.routes[purpose] = select.value as CloudProvider;
         else delete draft.routes[purpose];
       });
-      return fieldGroup(id,purpose==="worker" ? t("ai.cloud.worker") : t(purposeLabelKey(purpose)),select);
+      return fieldGroup(
+        id,
+        purpose === "worker" ? t("ai.cloud.worker") : t(purposeLabelKey(purpose)),
+        select,
+      );
     });
 
     const form = el(

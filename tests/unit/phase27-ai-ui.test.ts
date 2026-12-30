@@ -346,6 +346,8 @@ describe("Phase 27: Workspace AI Settings UI", () => {
       if (url.endsWith("/ai/settings") && init?.method === "PATCH") {
         const body = JSON.parse(String(init.body));
         expect(body.enabled).toBe(true);
+        expect(body.cloudKeys).toEqual({opencode:"test-password"});
+        expect(body.cloudRoutes).toEqual({worker:"opencode"});
         expect(body.monthlyBudgetMicros).toBe(10_500_000);
         expect(body.timeoutMs).toBeUndefined();
         expect(body.expectedUpdatedAt).toBe(adminSettings.settings!.updatedAt);
@@ -383,6 +385,14 @@ describe("Phase 27: Workspace AI Settings UI", () => {
     expect(row?.textContent).toContain("成功");
 
     const toggle = section.querySelector<HTMLInputElement>("[data-ai-enabled-toggle]")!;
+    const key = section.querySelector<HTMLInputElement>("#prood-cloud-opencode")!;
+    expect(key.type).toBe("password");
+    key.value="test-password";
+    key.dispatchEvent(new window!.Event("input"));
+    const select=section.querySelector<HTMLSelectElement>("#prood-cloud-route-worker")!;
+    expect(select.value).toBe("");
+    select.value="opencode";
+    select.dispatchEvent(new window!.Event("change"));
     toggle.checked = true;
     section.querySelector<HTMLInputElement>("[data-ai-budget-usd]")!.value = "10.5";
     section

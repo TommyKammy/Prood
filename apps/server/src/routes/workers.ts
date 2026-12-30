@@ -197,22 +197,40 @@ export function registerWorkerBoundary(
           return await invalid(c);
         if (operation === "draft") {
           const ai = gateway?.();
-          if (!ai) return c.json({code:"GATEWAY_DISABLED",retryable:false},503);
-          const job = {...auth(c),operation,taskId:c.req.param("id"),key:c.req.header("idempotency-key") ?? "",
-            assignmentId:input.assignmentId,claimId:input.claimId as string};
-          type Source = {workspaceId:import("@prood/domain").WorkspaceId;ownerId:import("@prood/domain").UserId;
-            projectId:import("@prood/domain").ProjectId;taskId:string;prompt:string};
-          const source = await service.job(job) as Source;
+          if (!ai) return c.json({ code: "GATEWAY_DISABLED", retryable: false }, 503);
+          const job = {
+            ...auth(c),
+            operation,
+            taskId: c.req.param("id"),
+            key: c.req.header("idempotency-key") ?? "",
+            assignmentId: input.assignmentId,
+            claimId: input.claimId as string,
+          };
+          type Source = {
+            workspaceId: import("@prood/domain").WorkspaceId;
+            ownerId: import("@prood/domain").UserId;
+            projectId: import("@prood/domain").ProjectId;
+            taskId: string;
+            prompt: string;
+          };
+          const source = (await service.job(job)) as Source;
           const verify = async () => {
-            const live = await service.job({...job,verifyDraft:true}) as Source;
-            if (live.ownerId !== source.ownerId || live.prompt !== source.prompt || live.projectId !== source.projectId)
+            const live = (await service.job({ ...job, verifyDraft: true })) as Source;
+            if (
+              live.ownerId !== source.ownerId ||
+              live.prompt !== source.prompt ||
+              live.projectId !== source.projectId
+            )
               throw new Error("Draft authorization changed");
           };
-          const result = await ai.directGeneration({userId:source.ownerId,actorType:"agent",channel:"api"},
-            source.workspaceId,{projectId:source.projectId,taskId:source.taskId,prompt:source.prompt,verify});
-          if (!result.ok) return c.json({code:"DRAFT_UNAVAILABLE",retryable:false},result.status);
+          const result = await ai.directGeneration(
+            { userId: source.ownerId, actorType: "agent", channel: "api" },
+            source.workspaceId,
+            { projectId: source.projectId, taskId: source.taskId, prompt: source.prompt, verify },
+          );
+          if (!result.ok) return c.json({ code: "DRAFT_UNAVAILABLE", retryable: false }, result.status);
           await verify();
-          return c.json({summary:result.data.summary});
+          return c.json({ summary: result.data.summary });
         }
         return c.json(
           await service.job({

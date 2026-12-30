@@ -107,7 +107,7 @@ C2 の単体比較用 CLI は架空データを使う独立した検証用に限
 ### 39-C2d の試行手順
 
 1. サーバーの既存の暗号化設定を維持し、PROOD_AI_ALLOWED_HOSTS に利用するホスト（api.openai.com、opencode.ai）を追加する。
-2. 設定 → AI ゲートウェイでキーと月額上限を保存する。テストは保存済みのキーで短文を送信する。モデルと料金前提は [39-C1](../phase39-c1-model-survey.md) を参照。
+2. 設定 → AI ゲートウェイでキーと月額上限を保存する。テストは保存済みのキーで短文を送信する。モデルと料金前提は [39-C1](phase39-c1-model-survey.md) を参照。
 3. 架空データだけのプロジェクトで list、claim、renew、draft、result を許可し、AI担当者の接続先を選択する。
 4. ビルドした Runner を `node apps/ai-runner/dist/cli.js --gateway https://host projectId credentialFile privateDirectory` で起動する。credentialFile は Prood の担当者資格だけを含む。
 5. 作業中の課題の件名、説明、期限、差し戻し理由、回答を使う。元記録URLは送らない。生成は結果提出と別操作。同一キーの再実行は409とし、応答喪失時は実行履歴を確認する。

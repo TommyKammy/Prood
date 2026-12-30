@@ -130,6 +130,10 @@ node apps/ai-runner/pilot/quality-report.mjs generalization < "$log"
 
 [受入判定と不合格の内訳](../../docs/phase39-b-acceptance.md)は `node apps/ai-runner/pilot/acceptance.mjs` で再集計できる。
 
+### 39-C2d　設定画面の接続を使う
+
+[AIゲートウェイへの接続手順](../../docs/adr-0019-ai-runner.md#39-c2d-の試行手順)に従い、専用の `draft` 権限と `--gateway` を指定する。Prood の資格だけで実行し、APIキーは Prood サーバーで管理する。以下の単独試験とは別に月間上限を設定する。
+
 ### 39-C2　OpenCode Console / OpenAI の接続試験
 
 [設定・費用・復旧手順](../../docs/phase39-c2-cloud.md)を参照。リポジトリ直下で以下を実行すると外部通信なしで試行件数と予約額を確認できる。既定のProod起動やCIから実APIへの送信は行わない。
