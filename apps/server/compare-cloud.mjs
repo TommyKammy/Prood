@@ -21,6 +21,7 @@ import {
 } from "../ai-runner/pilot/cloud-comparison.mjs";
 import { existsSync, openSync, writeFileSync, closeSync } from "node:fs";
 
+const revision = process.env.PROOD_COMPARE_REVISION ?? "c3";
 const [workspaceId, userId, mode, dir] = process.argv.slice(2);
 if (
   process.env.NODE_ENV !== "development" ||
@@ -71,7 +72,7 @@ async function run() {
     const catalog = initial.cloud?.keys[p]?.catalog;
     if (!catalog || selectedCloudModel(p, catalog) !== m) throw Error("Unexpected model");
   }
-  console.error("Preflight", fixtures().length, models);
+  console.error("Preflight", revision, fixtures(revision).length, models);
   if (!mode) return;
   if (mode !== "--live" || !dir || process.argv.length !== 6)
     throw Error("Expected --live and a private output directory");
@@ -97,6 +98,7 @@ async function run() {
               return { ...res.data, content: res.data.summary };
             },
             (line) => writeFileSync(fd, line),
+            revision,
           );
         }
       },

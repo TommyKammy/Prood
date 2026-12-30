@@ -1,0 +1,77 @@
+import { draftGuidance, timesIn } from "./prompt.mjs";
+
+export function draftPrompt(source) {
+  const facts = [source.title, source.description, source.revisionReason].join("\n");
+  const rules = [
+    '資料からそのまま参加者に渡せる短い日本語の案内文を作成。JSONオブジェクト {"summary":"案内本文"} のみを返す。キーは必ず半角小文字のsummary一つ。本文は文字列。',
+    "件名と確定した事実を省略しない。日時・場所・費用・参加条件・否定・未定を正確に保持。内部記録、撤回文、不採用案、編集指示、解説は書かない。資料にない約束・依頼・補足は禁止。",
+    draftGuidance(source),
+  ];
+  if (source.revisionReason)
+    rules.push("revisionReasonの最新の訂正事項を本文に必ず反映し、指示文は転記しない。");
+  if (/変更|繰り上げ/.test(facts))
+    rules.push("変更があれば変更した旨と変更後の値を明記。繰り上げは繰り上げと書く。");
+  if (/承認|採択|掲載が決/.test(facts))
+    rules.push("承認・採択・掲載決定した引用の内容も必ず本文に含める。");
+  if (/添付/.test(facts)) rules.push("添付資料の有無や事前確認を省かない。");
+  if (/確認中/.test(facts)) rules.push("矛盾する候補をすべて挙げ、確認中と明記する。");
+  if (/題名|展「/.test(facts)) rules.push("作品名や展示名は括弧の中を一字も変えずに記載。");
+  return rules.filter(Boolean).join("\n") + "\n資料：" + JSON.stringify(source);
+}
+
+// Conservative checks on selected facts only. Never use the benchmark answer patterns.
+export function requireFacts(summary, source) {
+  const facts = [source.title, source.description, source.revisionReason]
+    .join("\n")
+    .normalize("NFKC");
+  const text = summary.normalize("NFKC");
+  const need = (ok) => {
+    if (!ok) throw Error("Missing or inconsistent fact");
+  };
+  for (const time of timesIn((source.revisionReason ?? "").normalize("NFKC")))
+    need(timesIn(text).includes(time));
+  if (/撮影禁止/.test(source.revisionReason ?? ""))
+    need(/撮影.{0,10}(禁止|できません|ご遠慮|不可)/u.test(text));
+  if (/添付資料はありません/.test(facts))
+    need(/添付資料.{0,5}(ありません|ございません|なし|ない)/u.test(text));
+  if (/添付資料を事前にご確認/.test(facts))
+    need(/添付資料/u.test(text) && /事前|あらかじめ/u.test(text) && /確認/u.test(text));
+  if (/日時変更|会場変更|繰り上げ/.test(facts)) need(/変更|移動|振替|繰り上|早ま|前倒/.test(text));
+  if (/確認中/.test(facts)) {
+    need(/確認中|未確定|確認しています/.test(text));
+    for (const [, place] of facts.matchAll(/(?:では|で)([東西南北](?:館|棟))/gu))
+      need(text.includes(place));
+  }
+  for (const [, fee] of facts.matchAll(/「[^」]*?([0-9,]+円)」という文言で承認/gu))
+    need(text.replaceAll(",", "").includes(fee.replaceAll(",", "")));
+  if (/掲載が決まりました。『昼食を配布/.test(facts)) need(/昼食|弁当/.test(text));
+  if (/入場料はまだ決まっていません/.test(facts))
+    need(/入場料|料金/.test(text) && /未定|決まっていません|未確定/.test(text));
+  for (const [, name] of facts.matchAll(/「([^」]+)」という題名/gu)) need(text.includes(name));
+  if (/(?:改めて|追って|後日).{0,8}(お知らせ|連絡)/u.test(text))
+    need(/改めて|追って|後日/u.test(facts));
+}
+
+// Retrospective only: keep the measured C3a pipeline and original latency intact.
+export function reviewRisk(summary, source) {
+  const facts = [source.title, source.description, source.revisionReason]
+    .join("\n")
+    .normalize("NFKC");
+  const text = summary.normalize("NFKC");
+  const pending = /未定|決まっていません|未確定|確認中|調整中|検討中|未決定/u;
+  if (pending.test(text) && !pending.test(facts)) return "unsupported-pending";
+  for (const [, quote] of facts.matchAll(
+    /[「『]([^「」『』]+)[」』](?:という案内|という文面)?は(?:無効|白紙|撤回)/gu,
+  )) {
+    // A withdrawn announcement cannot establish the opposite claim either.
+    const action = quote.match(/^([^、。]{2,20})を(提供|配布|貸出|販売)(?:する|します)?$/u);
+    if (action && text.includes(action[1]) && text.includes(action[2])) return "withdrawn-detail";
+    const amount = quote.match(/[0-9][0-9,]*円/u)?.[0];
+    if (
+      text.includes(quote) ||
+      (amount && text.replaceAll(",", "").includes(amount.replaceAll(",", "")))
+    )
+      return "withdrawn-detail";
+  }
+  return null;
+}

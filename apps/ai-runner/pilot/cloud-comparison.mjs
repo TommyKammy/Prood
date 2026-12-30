@@ -1,37 +1,46 @@
+import { draftPrompt, requireFacts } from "./cloud-draft.mjs";
 import { createHash } from "node:crypto";
 import { suite, inputFor, check } from "./quality.mjs";
 import { buildPrompt, selectInput, SourceRejection, system, checkContent } from "./prompt.mjs";
 
 export const models = Object.freeze({ openai: "gpt-6-luna", opencode_go: "deepseek-v4.1-flash" });
 const mode = "generalization";
-export function fixtures() {
+export function fixtures(revision = "c3") {
+  if (!["c3", "c3a"].includes(revision)) throw Error("Unknown comparison");
+  const improved = revision === "c3a";
   const rows = suite(mode).map((entry) => {
     const input = inputFor(entry);
     let source;
     try {
-      source = selectInput(input, true);
+      source = selectInput(input, true, improved);
     } catch (e) {
       if (!(e instanceof SourceRejection)) throw e;
     }
-    const prompt = source ? buildPrompt(source) : null;
+    const prompt = source ? (improved ? draftPrompt(source) : buildPrompt(source)) : null;
     return { entry, input, source, prompt };
   });
   const payload = [system, rows.map(({ entry, input, prompt }) => [entry[0], input, prompt])];
   if (
     createHash("sha256").update(JSON.stringify(payload)).digest("hex") !==
-    "5a4abc991bd1659b62af3e76ba76f4e35141ddeb2384b15de090894ff815025d"
+    (improved
+      ? "17a23262243634d431456819fe7d198c434b09696afd3944a47136910f0cb196"
+      : "5a4abc991bd1659b62af3e76ba76f4e35141ddeb2384b15de090894ff815025d")
   )
-    throw Error("Comparison fixture drift");
+    throw Error(
+      "Comparison fixture drift " +
+        createHash("sha256").update(JSON.stringify(payload)).digest("hex"),
+    );
   return rows;
 }
 
-export async function compare(provider, generate, record) {
+export async function compare(provider, generate, record, revision = "c3") {
   if (!Object.hasOwn(models, provider)) throw Error("Unsupported provider");
-  const rows = fixtures();
+  const rows = fixtures(revision);
   for (let index = 0; index < 3 * rows.length; index++) {
     const { entry, input, source, prompt } = rows[index % rows.length];
     const start = performance.now();
     const row = {
+      ...(revision === "c3a" && { revision }),
       mode,
       index,
       name: entry[0],
@@ -74,6 +83,7 @@ export async function compare(provider, generate, record) {
       if (!stage) {
         try {
           checkContent(text, source);
+          if (revision === "c3a") requireFacts(text, source);
         } catch {
           stage = "content";
         }
