@@ -153,3 +153,35 @@ export function requireGrounding(summary, source) {
     if (!fees.includes(amount)) throw Error("Unsupported fee");
   }
 }
+
+// Only unwrap standalone publication decisions. Approval as a participation
+// condition, quoted titles and the original source for validation stay intact.
+const decision =
+  /(^|[。\n])(?:「([^「」『』\n]+)」|『([^「」『』\n]+)』)(?:という(?:文言|案内|表現|文面)(?:で|が|を)|の記載は)(?:正式に)?(?:承認|採択)(?:されました|しました|済みです)(?=。|\n|$)/gu;
+const publication =
+  /(^|[。\n])次の(?:一文|文言)は掲載が決まりました。(?:「([^「」『』\n]+)」|『([^「」『』\n]+)』)(?=。|\n|$)/gu;
+
+export function participantPrompt(source) {
+  const unwrap = (_, boundary, a, b) => boundary + (a ?? b);
+  const project = (value) => value?.replace(publication, unwrap).replace(decision, unwrap) ?? value;
+  return (
+    "読み手に必要な決定内容だけを伝え、文言を承認・採択・掲載した経緯は書かない。参加に必要な承認条件は残す。\n" +
+    draftPrompt(
+      {
+        ...source,
+        description: project(source.description),
+        revisionReason: project(source.revisionReason),
+      },
+      true,
+    )
+  );
+}
+
+export function requireParticipantCopy(text) {
+  if (
+    /(?:文言|表現|記載|案内|文面).{0,10}(?:承認|採択)(?:され|しま|済)|掲載が決まりました/u.test(
+      text,
+    )
+  )
+    throw Error("Internal publication decision");
+}

@@ -314,3 +314,50 @@ test("C3b screens archived C3a drafts without losing reviewed passes", () => {
     assert.equal(rejected.length, provider === "openai" ? 2 : 34);
   }
 });
+
+import { participantPrompt, requireParticipantCopy } from "../apps/ai-runner/pilot/cloud-draft.mjs";
+
+test("C4 separates publication decisions from reader conditions without mutating archived inputs", () => {
+  const rows = fixtures("c4");
+  assert.equal(rows.length, 20);
+  const entries = rows.map((r) => r.entry);
+  assert.equal(
+    createHash("sha256").update(JSON.stringify(entries)).digest("hex"),
+    "5a9f887703216193e001eae244b63ad2e3107595854ff36d1d0dd950d34ff892",
+  );
+  const prior = new Set(
+    [...fixtures("c3a"), ...fixtures("c3b")].map((r) => JSON.stringify(r.input)),
+  );
+  for (const { input, prompt } of rows) {
+    assert.ok(prompt && !prior.has(JSON.stringify(input)));
+    prior.add(JSON.stringify(input));
+  }
+  const material = (prompt) => JSON.parse(prompt.split("資料：").at(-1)).description;
+  const original = fixtures("c3b")[15].source;
+  assert.equal(material(participantPrompt(original)), "入館料は350円。");
+  assert.match(original.description, /文言で承認/);
+  assert.equal(material(rows[5].prompt), "参加には学校の承認が必要です。参加費は800円。");
+  assert.equal(material(rows[6].prompt), rows[6].input.description);
+  assert.equal(material(rows[2].prompt), "録音はできません");
+  for (const row of [rows[4], rows[5], rows[6]])
+    assert.doesNotThrow(() => requireParticipantCopy(material(row.prompt)));
+  for (const p of ["openai", "opencode_go"]) {
+    const log = readFileSync(new URL("../docs/phase39-c3b-" + p + ".txt", import.meta.url), "utf8");
+    const blocked = log
+      .trim()
+      .split("\n")
+      .map(JSON.parse)
+      .filter((row) => {
+        try {
+          requireParticipantCopy(row.text);
+          return false;
+        } catch {
+          return true;
+        }
+      });
+    assert.deepEqual(
+      blocked.map((r) => r.index),
+      p === "openai" ? [15, 35] : [15, 35, 55],
+    );
+  }
+});

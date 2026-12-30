@@ -95,3 +95,28 @@ it("39-C3b reproduces the reviewed results for the 20 new cases without network 
     expect(report.fresh).toEqual(report.all);
   }
 }, 20000);
+
+it("39-C4 rejects critical errors even at the 95 percent pass threshold", () => {
+  const result = spawnSync(process.execPath, ["apps/ai-runner/pilot/cloud-acceptance.mjs", "c4"], {
+    encoding: "utf8",
+    timeout: 15000,
+  });
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  const reports = result.stdout.trim().split("\n").map((line) => JSON.parse(line));
+  expect(reports).toMatchObject([
+    {
+      provider: "openai",
+      sent: 60,
+      fresh: { total: 60, pass: 60, critical: 0 },
+      costMicros: 4679,
+      accepted: true,
+    },
+    {
+      provider: "opencode_go",
+      sent: 60,
+      fresh: { total: 60, pass: 57, critical: 2, omission: 1 },
+      costMicros: 5842,
+      accepted: false,
+    },
+  ]);
+}, 20000);

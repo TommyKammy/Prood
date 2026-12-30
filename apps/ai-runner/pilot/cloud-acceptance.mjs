@@ -9,7 +9,7 @@ import { meetsCriteria } from "./acceptance-criteria.mjs";
 import { comparisonMode, fixtures, models } from "./cloud-comparison.mjs";
 
 const revision = process.argv[2] ?? "c3";
-assert.ok(["c3", "c3a", "c3b"].includes(revision));
+assert.ok(["c3", "c3a", "c3b", "c4"].includes(revision));
 const read = (name) =>
   readFileSync(new URL("../../../docs/phase39-" + revision + "-" + name, import.meta.url), "utf8");
 const reviews = JSON.parse(read("review.json"));
@@ -71,7 +71,7 @@ for (const [provider, model] of Object.entries(models)) {
     if (stage !== "input") assert.ok(Number.isSafeInteger(row.costMicros) && row.costMicros >= 0);
     attempts.push({
       grade: stage ?? grades.get(i),
-      fresh: revision === "c3b" || i % cases.length >= 32,
+      fresh: revision === "c4" || revision === "c3b" || i % cases.length >= 32,
       cost: row.costMicros ?? 0,
       ms: row.ms,
     });

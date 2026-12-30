@@ -1,14 +1,22 @@
-import { draftPrompt, requireFacts, requireGrounding, withdrawnSentence } from "./cloud-draft.mjs";
+import {
+  participantPrompt,
+  requireParticipantCopy,
+  draftPrompt,
+  requireFacts,
+  requireGrounding,
+  withdrawnSentence,
+} from "./cloud-draft.mjs";
 import { createHash } from "node:crypto";
 import { suite, inputFor, check } from "./quality.mjs";
 import { buildPrompt, selectInput, SourceRejection, system, checkContent } from "./prompt.mjs";
 
 export const models = Object.freeze({ openai: "gpt-6-luna", opencode_go: "deepseek-v4.1-flash" });
-export const comparisonMode = (revision) => (revision === "c3b" ? "grounding" : "generalization");
+export const comparisonMode = (revision) =>
+  revision === "c4" ? "final" : revision === "c3b" ? "grounding" : "generalization";
 export function fixtures(revision = "c3") {
-  if (!["c3", "c3a", "c3b"].includes(revision)) throw Error("Unknown comparison");
+  if (!["c3", "c3a", "c3b", "c4"].includes(revision)) throw Error("Unknown comparison");
   const improved = revision !== "c3";
-  const grounded = revision === "c3b";
+  const grounded = revision === "c3b" || revision === "c4";
   const rows = suite(comparisonMode(revision)).map((entry) => {
     const input = inputFor(entry);
     let source;
@@ -17,17 +25,25 @@ export function fixtures(revision = "c3") {
     } catch (e) {
       if (!(e instanceof SourceRejection)) throw e;
     }
-    const prompt = source ? (improved ? draftPrompt(source, grounded) : buildPrompt(source)) : null;
+    const prompt = source
+      ? revision === "c4"
+        ? participantPrompt(source)
+        : improved
+          ? draftPrompt(source, grounded)
+          : buildPrompt(source)
+      : null;
     return { entry, input, source, prompt };
   });
   const payload = [system, rows.map(({ entry, input, prompt }) => [entry[0], input, prompt])];
   if (
     createHash("sha256").update(JSON.stringify(payload)).digest("hex") !==
-    (grounded
-      ? "2386bf453b6af5f0ad04cd01f83512dc95725ae8c357885acbefc2ac18fc1e94"
-      : improved
-        ? "17a23262243634d431456819fe7d198c434b09696afd3944a47136910f0cb196"
-        : "5a4abc991bd1659b62af3e76ba76f4e35141ddeb2384b15de090894ff815025d")
+    (revision === "c4"
+      ? "e6264bbacd85ddecf608ced158478ef3ff4b4c49fca8369b576b66bae6894014"
+      : grounded
+        ? "2386bf453b6af5f0ad04cd01f83512dc95725ae8c357885acbefc2ac18fc1e94"
+        : improved
+          ? "17a23262243634d431456819fe7d198c434b09696afd3944a47136910f0cb196"
+          : "5a4abc991bd1659b62af3e76ba76f4e35141ddeb2384b15de090894ff815025d")
   )
     throw Error(
       "Comparison fixture drift " +
@@ -87,7 +103,8 @@ export async function compare(provider, generate, record, revision = "c3") {
         try {
           checkContent(text, source);
           if (revision !== "c3") requireFacts(text, source);
-          if (revision === "c3b") requireGrounding(text, source);
+          if (revision === "c3b" || revision === "c4") requireGrounding(text, source);
+          if (revision === "c4") requireParticipantCopy(text);
         } catch {
           stage = "content";
         }
