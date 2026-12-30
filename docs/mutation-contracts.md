@@ -39,6 +39,8 @@ delete_project_view、reorder_project_section、delete_project_section、delete_
 
 ## 入力項目の管理
 
+[#145 の入口別調査と再現結果](issue145-input-review.md) に、共通検査を通らない操作と受入までの残作業を記載した。
+
 - HTTPの業務用JSONは `parseJsonBody` または `parseOptionalJsonBody` の第2引数に、その入口が受け付ける項目名を列挙する。独自のサイズ制限を持つAIとノートも同じ検査を通す。未定義の項目があれば業務処理の前に400を返し、`error.details.fields` に項目名だけを含める。
 - 変更系のURLパラメーターはセッション確認後に検査する。新しい検索条件を追加するときは利用するルートとHTTPメソッドを絞り、誤記を含む要求の回帰テストを追加する。
 - 動的なカスタム項目のID、入れ子の構造、操作ごとの条件や書込権限は業務側の検査も必要。入口の項目一覧だけではこれらを保証できない。MCPの更新ツールではオブジェクトスキーマを厳格に扱う。
