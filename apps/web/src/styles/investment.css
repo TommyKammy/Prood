@@ -125,7 +125,7 @@
 .wf-archive { margin-bottom:.75rem; }
 .wf-archive summary { cursor:pointer; }
 .wf-archive .inv-row { margin-top:.75rem; }
-.wf-target { border-color:var(--prood-accent); box-shadow:inset 3px 0 var(--prood-accent); }
+.wf-target { background:var(--prood-accent-tint); }
 .wf-queue .prood-week-card strong { font-size:.94rem; }
 .wf-queue .prood-week-card .wf-pending { color:var(--prood-accent-tint-fg); }
 .wf-queue .prood-week-card .wf-returned { color:var(--prood-warning); }

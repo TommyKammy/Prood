@@ -7,7 +7,7 @@ const prior = new RegExp("^" + inlinePrior.source, "u");
 const current = /^(?:確定(?:事項|版)?|決定事項|採用案)\s*[:：]\s*/u;
 
 // Keep quoted sentences together. Refuse ambiguous boundaries in labelled input.
-export function selectFacts(value, reviewed = false) {
+export function selectFacts(value, reviewed = false, formal = false) {
   if (
     !value ||
     (!reviewed && !/(?:旧案|旧情報|不採用|却下|採用しなかった|確定|決定事項|採用案)/u.test(value))
@@ -28,7 +28,8 @@ export function selectFacts(value, reviewed = false) {
     if (!line) return;
     if (reviewed) {
       if (skipQuote) {
-        if (!/^(?:「[^」]+」|『[^』]+』)。?$/u.test(line)) throw new SourceRejection("Unclear skipped quote");
+        if (!/^(?:「[^」]+」|『[^』]+』)。?$/u.test(line))
+          throw new SourceRejection("Unclear skipped quote");
         skipQuote = false;
         return;
       }
@@ -55,7 +56,9 @@ export function selectFacts(value, reviewed = false) {
       labelled = true;
       const body = line.slice(label.length).replace(/。$/u, "").trim();
       if (reviewed) {
-        const partial = body.match(/^[^、。「」『』]+、ただし([^、。「」『』]+)(?:で確定|に決定)$/u);
+        const partial = body.match(
+          /^[^、。「」『』]+、ただし([^、。「」『』]+)(?:で確定|に決定)$/u,
+        );
         if (
           partial &&
           partial[1].trim() &&
@@ -79,7 +82,9 @@ export function selectFacts(value, reviewed = false) {
     // A second label in the same sentence has no reliable boundary.
     if (inlinePrior.test(visible)) throw new SourceRejection("Ambiguous inline draft");
     const confirmed =
-      line.match(current)?.[0] ?? (reviewed && line.match(/^(?:最終決定|決定版|最終版)\s*[:：]\s*/u)?.[0]);
+      line.match(current)?.[0] ??
+      (formal ? line.match(/^正式決定\s*[:：]\s*/u)?.[0] : undefined) ??
+      (reviewed && line.match(/^(?:最終決定|決定版|最終版)\s*[:：]\s*/u)?.[0]);
     if (confirmed) {
       labelled = true;
       if (!line.slice(confirmed.length).replace(/[。「」『』\s]/gu, ""))
@@ -104,10 +109,10 @@ export function selectFacts(value, reviewed = false) {
   return kept.join("\n") || null;
 }
 
-export function selectInput(data, reviewed = false) {
-  const title = selectFacts(data.title, reviewed);
-  const description = selectFacts(data.description, reviewed);
-  const revision = selectFacts(data.revisionReason, reviewed);
+export function selectInput(data, reviewed = false, formal = false) {
+  const title = selectFacts(data.title, reviewed, formal);
+  const description = selectFacts(data.description, reviewed, formal);
+  const revision = selectFacts(data.revisionReason, reviewed, formal);
   if (data.revisionReason && !revision?.trim()) throw new SourceRejection("No current revision");
   if (!title?.trim() || (data.description && !description?.trim() && !revision?.trim()))
     throw new SourceRejection("No current facts");
@@ -116,7 +121,9 @@ export function selectInput(data, reviewed = false) {
 
 // Narrow rejection rules for the fictional pilot. No rewrite or second inference.
 export function checkContent(summary, source) {
-  const facts = [source.title, source.description, source.revisionReason].join("\n").normalize("NFKC");
+  const facts = [source.title, source.description, source.revisionReason]
+    .join("\n")
+    .normalize("NFKC");
   const text = summary.normalize("NFKC");
   if (/(?:明記|記載|追記|書き直し|作成)してください|と書いてください/u.test(text))
     throw Error("Editorial instruction");
@@ -149,7 +156,9 @@ export function checkContent(summary, source) {
   )) {
     if (/[0-9]|正午|午前|午後|時刻/u.test(place)) continue;
     if (
-      !text.split(/[。\n]/u).some((sentence) => sentence.includes(place) && sentence.includes("集合")) ||
+      !text
+        .split(/[。\n]/u)
+        .some((sentence) => sentence.includes(place) && sentence.includes("集合")) ||
       !text.includes(day + "曜")
     )
       throw Error("Missing meeting point");
@@ -169,7 +178,8 @@ export function checkContent(summary, source) {
   // A simple affirmative correction should survive as a fact, not an editing request.
   for (const clause of (source.revisionReason ?? "").normalize("NFKC").split(/[。\n]/u)) {
     const required =
-      clause.match(/^今回は([^、。]{1,32})です$/u)?.[1] ?? clause.match(/^([^、。]{1,32})が必要です$/u)?.[1];
+      clause.match(/^今回は([^、。]{1,32})です$/u)?.[1] ??
+      clause.match(/^([^、。]{1,32})が必要です$/u)?.[1];
     if (required && !text.includes(required)) throw Error("Missing correction");
   }
   const amounts = new Set(amountsIn(facts));
@@ -190,7 +200,7 @@ function hasMeeting(text) {
 }
 
 // Compare numeric hours and minutes only. Do not confuse a change of notation with a change of time.
-function timesIn(text) {
+export function timesIn(text) {
   const result = [];
   for (const [, period, hour, minutes, clock] of text.matchAll(
     /(?<![0-9])(午前|午後)?([0-9]+)(?:時(?!間)(半|[0-9]+分)?|:([0-9]{2,}))/gu,
@@ -213,7 +223,9 @@ function timesIn(text) {
 
 // Only add constraints where a draft is especially prone to inventing or omitting details.
 export function needsMeetingGuide(source) {
-  const facts = [source.title, source.description, source.revisionReason].join("\n").normalize("NFKC");
+  const facts = [source.title, source.description, source.revisionReason]
+    .join("\n")
+    .normalize("NFKC");
   return (
     hasMeeting(facts) &&
     /[月火水木金土日]曜/u.test(facts) &&

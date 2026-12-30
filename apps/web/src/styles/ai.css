@@ -207,3 +207,43 @@
     border: 1px solid CanvasText;
   }
 }
+
+.prood-gw-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  gap: 1rem;
+}
+.prood-gw-card {
+  min-width: 0;
+  border: 1px solid var(--prood-border);
+  border-radius: var(--prood-radius-md);
+  background: var(--prood-surface);
+  padding: 1rem;
+  overflow-wrap: anywhere;
+}
+section.prood-gw-card { display: flex; flex-direction: column; gap: .6rem; }
+.prood-gw-card summary { cursor: pointer; font-size: .875rem; font-weight: 600; }
+.prood-gw-card details[open] summary, details.prood-gw-card[open] summary { margin-bottom: .9rem; }
+.prood-gw-card code { font-size: .8125rem; }
+.prood-gw-card .prood-gw-edit { display:grid; gap:.75rem; }
+.prood-gw-edit button { justify-self:start; }
+.prood-gw-alert { color: var(--prood-muted); line-height:1.55; }
+.prood-settings-page [data-ai-settings-section] .prood-settings-form { max-width: none; }
+[data-ai-settings-section] .prood-stack { display:flex; flex-direction:column; gap:1rem; }
+[data-ai-settings-section] .prood-ai-usage-grid { margin-top:.6rem; }
+[data-ai-settings-section] .prood-ai-actions { flex-wrap:wrap; }
+[data-ai-settings-section] .prood-gw-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+@media (max-width: 950px) {
+  [data-ai-settings-section] .prood-gw-grid { grid-template-columns:minmax(0,1fr); }
+}
+.prood-gw-grid :is(.prood-field, .prood-select, .prood-input) { min-width: 0; max-width: 100%; }
+.prood-gw-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
+.prood-gw-badge { background: var(--prood-surface-subtle); color: var(--prood-muted); border-radius: 1rem; padding: .2rem .6rem; font-size: .75rem; }
+.prood-gw-badge[data-ready] { background: color-mix(in srgb, var(--prood-accent) 10%, transparent); color: var(--prood-accent); }
+.prood-gw-save { padding-block: .35rem; justify-content: flex-end; }
+
+[data-ai-settings-section] .prood-gw-providers {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17.25rem),1fr));
+  align-items: start;
+}
+.prood-gw-card .prood-select { width:100%; }

@@ -28,7 +28,9 @@ export interface WorkspaceAiSettingsDto {
   readonly baseUrl: string | null;
   readonly hasApiKey: boolean;
   readonly apiKeyLast4: string | null;
+  readonly blockedProviders?: import("@prood/domain").CloudProvider[];
   readonly cloud?: {
+    catalogs?: Partial<Record<import("@prood/domain").CloudProvider, import("@prood/domain").CloudCatalog>>;
     last4: Partial<Record<import("@prood/domain").CloudProvider, string>>;
     routes: import("@prood/domain").CloudRoutes;
   };
@@ -60,6 +62,8 @@ export interface UpdateWorkspaceAiSettingsRequest {
   readonly baseUrl?: string | null;
   readonly apiKey?: string | null;
   readonly clearApiKey?: boolean;
+  readonly selectCloudModel?: { provider: import("@prood/domain").CloudProvider; model:string };
+  readonly refreshProvider?: import("@prood/domain").CloudProvider;
   readonly cloudKeys?: Partial<Record<import("@prood/domain").CloudProvider, string | null>>;
   readonly cloudRoutes?: import("@prood/domain").CloudRoutes;
   readonly models?: Partial<Record<AiPurpose, string | null>>;

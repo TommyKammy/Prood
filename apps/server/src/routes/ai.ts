@@ -8,7 +8,7 @@ import type {
   AiTaskSummaryRequest,
   UpdateWorkspaceAiSettingsRequest,
 } from "@prood/contracts";
-import { isValidEntityId, type WorkspaceId } from "@prood/domain";
+import { isCloudProvider, isValidEntityId, type WorkspaceId } from "@prood/domain";
 import {
   errorBody,
   sendWorkResult,
@@ -173,7 +173,7 @@ export function registerAiRoutes(app: Hono<AppEnv>, deps: AiRouteDeps): void {
         UpdateWorkspaceAiSettingsRequest & Record<string, unknown>
       >(c, [
         "enabled", "providerKind", "baseUrl", "apiKey", "clearApiKey",
-        "cloudKeys", "cloudRoutes", "models", "monthlyBudgetMicros", "monthlyTokenLimit", "timeoutMs", "expectedUpdatedAt",
+        "selectCloudModel", "refreshProvider", "cloudKeys", "cloudRoutes", "models", "monthlyBudgetMicros", "monthlyTokenLimit", "timeoutMs", "expectedUpdatedAt",
       ]);
       if (!bodyResult.ok) return bodyResult.response;
       const actor = await resolveActorOrRespond(c, c.get("session"));
@@ -193,7 +193,7 @@ export function registerAiRoutes(app: Hono<AppEnv>, deps: AiRouteDeps): void {
     const body = await readBoundedJsonBody<Record<string, unknown>>(c, ["provider", "expectedUpdatedAt"]);
     if (!body.ok) return body.response;
     const { provider, expectedUpdatedAt } = body.body;
-    if ((provider !== "openai" && provider !== "opencode") || typeof expectedUpdatedAt !== "string")
+    if (!isCloudProvider(provider) || typeof expectedUpdatedAt !== "string")
       return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
     const actor = await resolveActorOrRespond(c, c.get("session"));
     if (!actor.ok) return actor.response;

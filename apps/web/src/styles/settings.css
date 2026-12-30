@@ -87,11 +87,10 @@
   color: var(--prood-fg);
   background: var(--prood-accent-tint);
   font-weight: 600;
-  box-shadow: inset 3px 0 0 var(--prood-accent);
 }
 @media (forced-colors: active) {
   .prood-settings-nav button[aria-current="page"] {
-    border-inline-start: 3px solid Highlight;
+    text-decoration: underline;
   }
   .prood-icon-swatch.is-active {
     outline: 2px solid Highlight;

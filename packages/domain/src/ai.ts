@@ -185,16 +185,80 @@ export function extractApiKeyLast4(apiKey: string): string | null {
   return trimmed.slice(-4);
 }
 
-export const CLOUD_MODELS = { openai: "gpt-6-luna", opencode: "deepseek-v4.1-flash" } as const;
-export type CloudProvider = keyof typeof CLOUD_MODELS;
+export const CLOUD_PROVIDERS = ["openai", "opencode_go", "opencode"] as const;
+export type CloudProvider = (typeof CLOUD_PROVIDERS)[number];
+export const CLOUD_MODELS = {
+  openai: "gpt-6-luna",
+  opencode: "deepseek-v4.1-flash",
+  opencode_go: "deepseek-v4.1-flash",
+} as const;
+export function isCloudProvider(value: unknown): value is CloudProvider {
+  return CLOUD_PROVIDERS.some((p) => p === value);
+}
+export function cloudRoot(provider: CloudProvider) {
+  if (provider === "openai") return "https://api.openai.com";
+  return provider === "opencode_go" ? "https://opencode.ai/inference/go" : "https://opencode.ai/inference";
+}
+export function cloudEndpoint(provider: CloudProvider) {
+  return cloudRoot(provider) + (provider === "openai" ? "/v1/responses" : "/openai/v1/chat/completions");
+}
 export type CloudRoutes = Partial<Record<AiPurpose | "worker", CloudProvider>>;
+export interface CloudCatalog {
+  checkedAt: string;
+  count: number;
+  latencyMs: number;
+  models?: string[];
+  selected?: string | null;
+}
 export interface CloudSettings {
-  keys: Partial<Record<CloudProvider, { encrypted: string; last4: string }>>;
+  keys: Partial<Record<CloudProvider, { encrypted: string; last4: string; catalog?: CloudCatalog }>>;
   routes: CloudRoutes;
 }
 
-// USD micro-units. Use uncached input prices and round the entire request up.
-export function cloudCostMicros(provider: CloudProvider, input: number, output: number) {
-  const [read, write] = provider === "openai" ? [100, 500] as const : [300, 1200] as const;
-  return Math.ceil((input * read + output * write) / 1000);
+// USD per million text tokens, standard short context, uncached. Go uses the
+// equivalent pay-as-you-go estimate for budgeting, even for included usage.
+const openAiRates = new Map<string, [number, number]>([
+  ["gpt-5.4", [2.5, 15]],
+  ["gpt-5.4-mini", [0.75, 4.5]],
+  ["gpt-5.5", [5, 30]],
+  ["gpt-5-mini", [0.25, 2]],
+  ["gpt-6-luna", [0.1, 0.5]],
+  ["gpt-6.1-terra", [1, 5]],
+  ["gpt-6.2-sol", [2, 10]],
+  ["gpt-6.3-astra", [8, 40]],
+]);
+const consoleRates = new Map<string, [number, number]>([
+  ["deepseek-v4.1-flash", [0.3, 1.2]],
+  ["deepseek-v4.1-flash-fast", [0.6, 2.4]],
+  ["deepseek-v4.1-flash-ultra-fast", [1.2, 4.8]],
+  ["deepseek-v4-pro", [1.74, 3.48]],
+  ["minimax-m3.1-flash", [0.15, 0.6]],
+  ["minimax-m3", [0.3, 1.2]],
+  ["minimax-m2.7", [0.3, 1.2]],
+  ["minimax-m2.5", [0.3, 1.2]],
+  ["glm-5.3-flash", [0.15, 0.5]],
+  ["glm-5.3", [1.4, 4.4]],
+  ["glm-5.3-fast", [2.8, 8.8]],
+  ["kimi-k2.5", [0.6, 3]],
+  ["kimi-k2.6", [0.95, 4]],
+  ["kimi-k3", [3, 15]],
+  ["kimi-k3.1-pro", [2, 10]],
+  ["kimi-k3.1-pro-fast", [4, 20]],
+  ["qwen3.8-max", [2, 6]],
+  ["qwen3.8-flash", [0.15, 0.47]],
+  ["qwen3.6-plus", [0.5, 3]],
+]);
+export function cloudRates(provider: CloudProvider, model: string) {
+  return (provider === "openai" ? openAiRates : consoleRates).get(model);
+}
+export function selectedCloudModel(provider: CloudProvider, catalog?: CloudCatalog) {
+  // Pre-catalog connections keep their original model until refreshed.
+  if (!catalog?.models) return CLOUD_MODELS[provider];
+  const id = catalog.selected;
+  return id && catalog.models.includes(id) && cloudRates(provider, id) ? id : null;
+}
+export function cloudCostMicros(provider: CloudProvider, input: number, output: number, model: string) {
+  const rates = cloudRates(provider, model);
+  if (!rates) throw new Error("Unpriced cloud model");
+  return Math.ceil((input * Math.round(rates[0] * 1000) + output * Math.round(rates[1] * 1000)) / 1000);
 }

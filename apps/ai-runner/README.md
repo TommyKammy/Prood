@@ -130,6 +130,14 @@ node apps/ai-runner/pilot/quality-report.mjs generalization < "$log"
 
 [受入判定と不合格の内訳](../../docs/phase39-b-acceptance.md)は `node apps/ai-runner/pilot/acceptance.mjs` で再集計できる。
 
+### 39-C3 / C3a　クラウド比較
+
+登録済みのOpenAIとOpenCode Goを使う。Consoleは対象外。
+[初回の比較](../../docs/phase39-c3-comparison.md)と[出力形式・必須情報保持の再検証](../../docs/phase39-c3a-comparison.md)はそれぞれ
+`node apps/ai-runner/pilot/cloud-acceptance.mjs c3` と
+`node apps/ai-runner/pilot/cloud-acceptance.mjs c3a` で通信せずに再集計できる。
+終了コード0は記録の整合性を示す。受入判定は各モデルの `accepted` を参照。
+
 ### 39-C2d　設定画面の接続を使う
 
 [AIゲートウェイへの接続手順](../../docs/adr-0019-ai-runner.md#39-c2d-の試行手順)に従い、専用の `draft` 権限と `--gateway` を指定する。Prood の資格だけで実行し、APIキーは Prood サーバーで管理する。以下の単独試験とは別に月間上限を設定する。

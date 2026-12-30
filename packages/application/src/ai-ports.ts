@@ -1,5 +1,5 @@
 import type {
-  AiProviderKind,
+  AiProviderKind, CloudProvider,
   AuditActorContext,
   NoteId,
   TaskPublicId,
@@ -13,7 +13,7 @@ export interface LlmChatMessage {
 }
 
 export interface LlmChatCompletionRequest {
-  readonly cloudProvider?: "openai" | "opencode";
+  readonly cloudProvider?: CloudProvider;
   readonly providerKind: AiProviderKind;
   readonly baseUrl: string;
   readonly apiKey: string | null;
@@ -36,6 +36,8 @@ export interface LlmChatCompletionResult {
 }
 
 export interface LlmGatewayPort {
+  allowsCloudHost?(provider: CloudProvider): boolean;
+  listCloudModels?(provider: CloudProvider, key: string): Promise<string[]>;
   validateBaseUrl?(baseUrl: string): Promise<void>;
   completeChat(
     request: LlmChatCompletionRequest,
