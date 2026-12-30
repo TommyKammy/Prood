@@ -126,7 +126,10 @@ export async function runOnce(dir: string, o: Options, model: Model = mock()) {
       if (o.signal) signals.push(o.signal);
       const signal = AbortSignal.any(signals);
       const { title, description, dueOn, revisionReason } = input;
-      const draft = model({title, description, dueOn, revisionReason}, signal)
+      const draft = (o.gateway
+        ? request<{summary:string}>(path + "draft", "draft-" + job.claimKey + "-" + job.changes,
+            {assignmentId,claimId:job.claimId},deadline(),undefined,signal).then(r=>r.data.summary)
+        : model({title, description, dueOn, revisionReason}, signal))
         .then(summary => ({ summary }), () => ({ summary: "" }));
       try {
         for (;;) {

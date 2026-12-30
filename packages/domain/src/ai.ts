@@ -192,3 +192,9 @@ export interface CloudSettings {
   keys: Partial<Record<CloudProvider, { encrypted: string; last4: string }>>;
   routes: CloudRoutes;
 }
+
+// USD micro-units. Use uncached input prices and round the entire request up.
+export function cloudCostMicros(provider: CloudProvider, input: number, output: number) {
+  const [read, write] = provider === "openai" ? [100, 500] as const : [300, 1200] as const;
+  return Math.ceil((input * read + output * write) / 1000);
+}

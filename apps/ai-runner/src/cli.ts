@@ -9,14 +9,14 @@ const controller = new AbortController();
 for (const event of ["SIGINT", "SIGTERM"] as const) process.once(event, () => controller.abort());
 try {
   const [mode, origin, projectId, file, dir, extra] = process.argv.slice(2);
-  if ((mode !== "--once" && mode !== "--pilot") || !origin || !projectId || !file || !dir || extra !== undefined)
-    throw new Halt("USAGE: --once|--pilot https://host projectId credentialFile privateDirectory");
+  if ((mode !== "--gateway" && mode !== "--once" && mode !== "--pilot") || !origin || !projectId || !file || !dir || extra !== undefined)
+    throw new Halt("USAGE: --once|--pilot|--gateway https://host projectId credentialFile privateDirectory");
   if (mode === "--pilot" && origin !== "https://127.0.0.1:8443") throw new Halt("PILOT_ONLY");
   privatePath(file);
   const env = process.env;
   const number = (name: string, fallback: number) => Number(env["PROOD_RUNNER_" + name] ?? fallback);
   const result = await runOnce(dir, {
-    origin, projectId, credential: readFileSync(file, "utf8").trim(), signal: controller.signal,
+    gateway:mode==="--gateway", origin, projectId, credential: readFileSync(file, "utf8").trim(), signal: controller.signal,
     heartbeatMs: number("HEARTBEAT_MS", 30000), timeoutMs: number("TIMEOUT_MS", 5000),
     generationMs: number("GENERATION_MS", 120000), marginMs: number("MARGIN_MS", 15000),
     retries: number("RETRIES", 2), summaryLimit: number("SUMMARY_LIMIT", 2000),

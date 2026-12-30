@@ -246,6 +246,7 @@ SQLite と PostgreSQL 18 の隔離DBで、既存の正常系の要求に未知�
 | [`POST /api/webhooks/github/:webhookId`](../apps/server/src/routes/dev-flow.ts#L426) | 個別 | 外部署名付きイベント。提供元の拡張項目を区別 |
 | [`POST /api/worker/oauth/token`](../apps/server/src/routes/workers.ts#L195) | 個別 | 対象外（認証） |
 | [`POST /api/worker/v1/tasks/:id/claim`](../apps/server/src/routes/workers.ts#L156) | 共通JSON | 検索条件・項目名（claim で再現） |
+| [`POST /api/worker/v1/tasks/:id/draft`](../apps/server/src/routes/workers.ts) | 共通JSON | 作業中の依頼と引き受け番号を確認 |
 | [`POST /api/worker/v1/tasks/:id/release`](../apps/server/src/routes/workers.ts#L156) | 共通JSON | claim と同じ処理を要確認 |
 | [`POST /api/worker/v1/tasks/:id/renew`](../apps/server/src/routes/workers.ts#L156) | 共通JSON | claim と同じ処理を要確認 |
 | [`POST /api/worker/v1/tasks/:id/result`](../apps/server/src/routes/workers.ts#L156) | 共通JSON | claim と同じ処理を要確認 |

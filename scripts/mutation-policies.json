@@ -150,6 +150,7 @@
     "POST /api/v1/projects/:projectId/similar-tasks",
     "POST /api/v1/workspaces/:workspaceId/ai/automation-rule-draft",
     "POST /api/v1/workspaces/:workspaceId/ai/connection-test",
+    "POST /api/worker/v1/tasks/:id/draft",
     "POST /api/v1/workspaces/:workspaceId/ai/note-draft",
     "POST /api/v1/workspaces/:workspaceId/ai/search-assist",
     "POST /api/v1/workspaces/:workspaceId/ai/task-summary"

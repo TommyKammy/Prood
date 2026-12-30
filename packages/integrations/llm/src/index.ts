@@ -10,7 +10,7 @@ import type {
   LlmGatewayPort,
 } from "@prood/application";
 import {
-  MAX_AI_RESPONSE_CHARS,
+  MAX_AI_RESPONSE_CHARS, cloudCostMicros,
   normalizeAiGatewayBaseUrl,
 } from "@prood/domain";
 
@@ -1034,8 +1034,10 @@ export function createOpenAiCompatibleLlmClient(
         toNonNegativeInt(rec.usage?.total_tokens),
         promptTokens + completionTokens,
       );
+      if (request.cloudProvider && rec.usage?.total_tokens !== promptTokens + completionTokens)
+        throw new LlmGatewayError("bad_response","Inconsistent cloud usage");
       const estimatedCostMicros = request.cloudProvider
-        ? Math.ceil((promptTokens * (responses ? 100 : 300) + completionTokens * (responses ? 500 : 1200))/1000)
+        ? cloudCostMicros(request.cloudProvider,promptTokens,completionTokens)
         : parseCostMicrosHeader(costHeader);
 
       const firstChoice = Array.isArray(rec.choices) ? rec.choices[0] : undefined;

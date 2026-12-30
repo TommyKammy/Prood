@@ -433,6 +433,7 @@ POST /api/v1/workspaces/:workspaceId/workers/restart session
 POST /api/v1/workspaces/:workspaceId/workers/stop session
 POST /api/worker/oauth/token
 POST /api/worker/v1/tasks/:id/claim
+POST /api/worker/v1/tasks/:id/draft
 POST /api/worker/v1/tasks/:id/release
 POST /api/worker/v1/tasks/:id/renew
 POST /api/worker/v1/tasks/:id/result

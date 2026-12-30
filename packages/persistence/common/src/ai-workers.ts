@@ -20,7 +20,7 @@ import type { KyselyBackedDatabaseClient } from "./migrations.js";
 import type { ProodDatabase } from "./schema.js";
 
 const audience = "urn:prood:worker:v1";
-const operations = ["list", "claim", "renew", "wait", "resume", "result", "release", "operations"];
+const operations = ["list", "claim", "draft", "renew", "wait", "resume", "result", "release", "operations"];
 type Tx = Kysely<ProodDatabase>;
 type Worker = ProodDatabase["ai_workers"];
 type Actor = { workspaceId: string; userId: string };
@@ -803,6 +803,7 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
         reviewAt?: string;
         confirmedVersion?: number;
         confirmedInputHash?: string;
+        verifyDraft?: boolean;
         result?: Record<string, unknown>;
       },
     ) {
@@ -810,7 +811,7 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
         const op = input.operation;
         const lookup = op === "operations";
         requireCondition(
-          ["claim", "renew", "wait", "resume", "result", "release", "operations"].includes(op),
+          ["claim", "draft", "renew", "wait", "resume", "result", "release", "operations"].includes(op),
           400,
           "INVALID_OPERATION",
         );
@@ -933,7 +934,11 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
           context.fields = Object.keys(result);
           return result;
         };
-        if (old) return response(old, current);
+        if (op === "draft") {
+          if (!granted("claim") || !granted("renew") || !granted("result")) return missing;
+          if (old && !input.verifyDraft) return new WorkerError(409, "DRAFT_ALREADY_REQUESTED");
+          if (input.verifyDraft && (!old || old.input_hash !== inputHash)) return missing;
+        } else if (old) return response(old, current);
         if (current.state === "working" && (!current.expires_at || current.expires_at <= iso))
           return new WorkerError(409, "LEASE_EXPIRED");
         if (current.state === "returned") return missing;
@@ -948,6 +953,21 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
               )
         )
           return new WorkerError(409, "INVALID_CLAIM");
+        if (op === "draft") {
+          if (current.input_hash !== inputHash || !context.ownerId) return new WorkerError(409,"VERSION_CONFLICT");
+          const prompt = JSON.stringify({title:payload.title,description:payload.description,
+            dueOn:payload.dueOn,revisionReason:current.revision_reason,answer:current.answer});
+          if (new TextEncoder().encode(prompt).length > 7000) return new WorkerError(400,"INPUT_TOO_LONG");
+          if (!input.verifyDraft) {
+            await tx.insertInto("worker_operations").values({
+              duty_id:dutyId,key_digest:keyDigest,assignment_id:assignmentId,operation:op,fingerprint,
+              claim_id:current.claim_id,task_version:task.version,state:current.state,lease_until:current.expires_at,
+              input_hash:inputHash,expires_at:new Date(time.getTime()+replayDays*86400000).toISOString(),
+            }).execute();
+          }
+          context.fields=["title","description","dueOn","revisionReason","answer"];
+          return {workspaceId:w.workspace_id,projectId:project.id,ownerId:context.ownerId,taskId:task.id,prompt};
+        }
         if (confirmed !== undefined && (confirmed !== task.version || confirmedHash !== inputHash))
           return new WorkerError(409, "VERSION_CONFLICT");
         if (op === "result") {
