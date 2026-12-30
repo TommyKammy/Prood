@@ -221,3 +221,18 @@ it("38-D returns work on grant withdrawal and never submits delayed output", asy
   expect((await f.state(job.assignmentId)).state).toBe("returned");
   expect(await results()).toEqual([]);
 });
+
+it("39-C5 blocks a stale meeting point before submission and permits a corrected retry", async () => {
+  const { dir, options, job, results } = await fixture();
+  await runOnce(dir, options, async () => "西口に集合します。");
+  const response = await job.human({
+    action: "sendBack", assignmentId: job.assignmentId, reason: "集合場所を北口に訂正してください。",
+  });
+  expect(response.ok).toBe(true);
+  await expect(runOnce(dir, options, async () => "西口に集合します。")).rejects.toThrow("UNVERIFIED_REVISION");
+  expect(await results()).toHaveLength(1);
+  expect(readFileSync(join(dir, "job.json"), "utf8")).not.toMatch(/北口|西口|訂正|summary/);
+  expect(await runOnce(dir, options, async () => "西口ではなく北口に集合します。"))
+    .toMatchObject({ status: "review" });
+  expect(await results()).toHaveLength(2);
+});
