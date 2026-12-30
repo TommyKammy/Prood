@@ -125,3 +125,86 @@ it("39-A2 verifies both published runs and rejects mixed variants", () => {
     expect(report(lines, mode).status).not.toBe(0);
   }
 });
+
+it("39-A3 records preprocessing separately from generation for all ten probes", () => {
+  const run = spawnSync(process.execPath, ["apps/ai-runner/pilot/quality-source.mjs"], { encoding: "utf8" });
+  expect(run.status).toBe(0);
+  const records = run.stdout
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  expect(records).toHaveLength(10);
+  expect(new Set(records.map((row) => row.name)).size).toBe(10);
+  for (const name of ["承認した料金", "維持された時刻", "採用した引用", "名称内の旧案"]) {
+    expect(records).toContainEqual({ name, missing: [], retained: [] });
+  }
+  const snapshot = readFileSync("docs/phase39-a3-source.jsonl", "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  expect(records).toEqual(snapshot);
+  expect(snapshot.find((row) => row.name === "部分撤回").missing).toHaveLength(1);
+  expect(snapshot.find((row) => row.name === "新しい見出し").rejected).toBe("Unclear end of old draft");
+});
+
+it("39-A3 keeps rejected inputs in the denominator and checks their paired failure lines", () => {
+  const lines = readFileSync("docs/phase39-a3-samples.txt", "utf8").trim().split("\n");
+  const result = report(lines, "holdout");
+  expect(result.status).toBe(0);
+  const [summary, ...details] = result.stdout.trim().split("\n");
+  expect(JSON.parse(summary!)).toEqual({
+    total: 30,
+    accepted: 27,
+    matched: 18,
+    medianMs: 2368.5,
+    p95Ms: 3915,
+    maxMs: 4028,
+  });
+  expect(details).toHaveLength(10);
+  expect(JSON.parse(details[8]!)).toMatchObject({
+    name: "新しい見出し",
+    drafts: ["rejected:input"],
+    matched: [null, null, null],
+  });
+  expect(
+    report(
+      lines.filter((line) => !line.startsWith("failure 8 ")),
+      "holdout",
+    ).status,
+  ).not.toBe(0);
+  expect(report(lines, "compare").status).not.toBe(0);
+});
+
+// These verdicts apply only to the reviewed drafts. Never infer a verdict from the case name alone.
+it("39-A3 reproduces the content review and the six false positives from the archived run", () => {
+  const samples = readFileSync("docs/phase39-a3-samples.txt", "utf8").trim().split("\n");
+  const result = report(samples, "holdout");
+  expect(result.status).toBe(0);
+  const details = result.stdout
+    .trim()
+    .split("\n")
+    .slice(1)
+    .map((line) => JSON.parse(line));
+  const reviewed = readFileSync("docs/phase39-a3-review.jsonl", "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  expect(reviewed).toHaveLength(details.length);
+  let passed = 0;
+  let falsePositives = 0;
+  for (const [i, row] of details.entries()) {
+    const verdict = reviewed[i];
+    expect(row.name).toBe(verdict.name);
+    expect(row.drafts).toEqual(verdict.drafts);
+    expect(row.variant).toEqual(verdict.variant);
+    expect(verdict.pass).toHaveLength(row.drafts.length);
+    for (const [j, variant] of row.variant.entries()) {
+      const pass = verdict.pass[variant - 1];
+      expect(typeof pass).toBe("boolean");
+      if (pass) passed++;
+      else if (row.matched[j]) falsePositives++;
+    }
+  }
+  expect(passed).toBe(12);
+  expect(falsePositives).toBe(6);
+});

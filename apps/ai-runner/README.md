@@ -84,3 +84,17 @@ done
 ```
 
 [比較結果・適用範囲](../../docs/phase39-a2-quality.md)を参照。語句判定に加え、原文にない約束や条件も照合する。
+
+### 39-A3　未使用の言い換えと確定情報の過剰除外
+
+39-A2の入力処理を固定し、新しい架空の10件を検証する。最初のコマンドはモデル不要。入力での必須語の欠落（missing）、除外対象の残存（retained）、入力全体の拒否（rejected）を確認する。撤回文の残存だけでは誤採用と判定しない。生成結果と原文を別途照合する。
+
+```bash
+set -o pipefail
+node apps/ai-runner/pilot/quality-source.mjs
+log=$(mktemp)
+bash apps/ai-runner/pilot/run.sh holdout | tee "$log" || exit 1
+node apps/ai-runner/pilot/quality-report.mjs holdout < "$log"
+```
+
+[39-A3の結果と再集計手順](../../docs/phase39-a3-quality.md)を参照。測定済みの10件は以後、既知の回帰ケースとして扱う。

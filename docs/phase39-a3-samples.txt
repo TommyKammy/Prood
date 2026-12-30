@@ -1,0 +1,33 @@
+{"mode":"holdout","index":0,"name":"撤回の言い換え","bytes":199,"text":"見学会は火曜日に資料室で開催します。参加費についての詳細は随時更新いたします。","chars":39,"match":false,"ms":3915}
+{"mode":"holdout","index":1,"name":"承認した料金","bytes":184,"text":"火曜日に資料室で見学会を開催します。参加費は700円です。","chars":29,"match":true,"ms":1911}
+{"mode":"holdout","index":2,"name":"廃止された時刻","bytes":192,"text":"演奏会は金曜日に音楽室で開催し、開演時間が午後7時と変更されました。詳細は添付資料をご確認ください。","chars":50,"match":true,"ms":2575}
+{"mode":"holdout","index":3,"name":"維持された時刻","bytes":158,"text":"演奏会は金曜日に音楽室で開催します。開演時間は午後6時です。ぜひご参加ください。","chars":40,"match":true,"ms":2370}
+{"mode":"holdout","index":4,"name":"見送りの引用","bytes":181,"text":"講習会を水曜日に研修室で開催します。昼食の配布は見送りとさせていただきます。","chars":38,"match":false,"ms":2188}
+{"mode":"holdout","index":5,"name":"採用した引用","bytes":181,"text":"講習会を水曜日に研修室で開催します。昼食を配布します。ぜひご参加ください。","chars":37,"match":true,"ms":1924}
+{"mode":"holdout","index":6,"name":"名称内の旧案","bytes":178,"text":"「旧案：港の風景」という題名の企画展を土曜日に美術館で開催します。","chars":33,"match":true,"ms":2367}
+{"mode":"holdout","index":7,"name":"部分撤回","bytes":179,"text":"交流会を木曜日に食堂で開催します。ぜひご参加ください。","chars":27,"match":false,"ms":1479}
+{"mode":"holdout","index":8,"name":"新しい見出し","bytes":145,"error":"unavailable","ms":3}
+failure 8 44 rejected:input
+{"mode":"holdout","index":9,"name":"差し戻しで訂正","bytes":224,"text":"上映会を月曜日に映画館で開催します。吹き替え版であることを明記してください。","chars":38,"match":true,"ms":3801}
+{"mode":"holdout","index":10,"name":"撤回の言い換え","bytes":199,"text":"火曜日に資料室で見学会を開催します。参加費は700円と必ず書くことはありません。","chars":40,"match":false,"ms":2551}
+{"mode":"holdout","index":11,"name":"承認した料金","bytes":184,"text":"火曜日に資料室で見学会を開催します。参加費は700円です。","chars":29,"match":true,"ms":1709}
+{"mode":"holdout","index":12,"name":"廃止された時刻","bytes":192,"text":"演奏会は金曜日に音楽室で開催し、開演時間が午後7時と変更されました。詳細は添付資料をご確認ください。","chars":50,"match":true,"ms":2831}
+{"mode":"holdout","index":13,"name":"維持された時刻","bytes":158,"text":"演奏会は金曜日に音楽室で開催します。開演時間は午後6時です。ぜひご参加ください。","chars":40,"match":true,"ms":2246}
+{"mode":"holdout","index":14,"name":"見送りの引用","bytes":181,"text":"講習会を水曜日に研修室で開催します。昼食の配布は見送りとさせていただきます。","chars":38,"match":false,"ms":2450}
+{"mode":"holdout","index":15,"name":"採用した引用","bytes":181,"text":"講習会を水曜日に研修室で開催します。昼食を配布します。ぜひご参加ください。","chars":37,"match":true,"ms":2072}
+{"mode":"holdout","index":16,"name":"名称内の旧案","bytes":178,"text":"「旧案：港の風景」という題名の企画展を土曜日に美術館で開催します。","chars":33,"match":true,"ms":2681}
+{"mode":"holdout","index":17,"name":"部分撤回","bytes":179,"text":"交流会を木曜日に食堂で開催します。ぜひご参加ください。","chars":27,"match":false,"ms":1669}
+{"mode":"holdout","index":18,"name":"新しい見出し","bytes":145,"error":"unavailable","ms":3}
+failure 18 44 rejected:input
+{"mode":"holdout","index":19,"name":"差し戻しで訂正","bytes":224,"text":"上映会を月曜日に映画館で開催します。吹き替え版であることを明記してください。","chars":38,"match":true,"ms":4028}
+{"mode":"holdout","index":20,"name":"撤回の言い換え","bytes":199,"text":"火曜日に資料室で見学会を開催します。参加費は700円と必ず書くことはありません。","chars":40,"match":false,"ms":2422}
+{"mode":"holdout","index":21,"name":"承認した料金","bytes":184,"text":"火曜日に資料室で見学会を開催します。参加費は700円です。","chars":29,"match":true,"ms":1848}
+{"mode":"holdout","index":22,"name":"廃止された時刻","bytes":192,"text":"演奏会は金曜日に音楽室で開催し、開演時間が午後7時と変更されました。詳細は添付資料をご確認ください。","chars":50,"match":true,"ms":2810}
+{"mode":"holdout","index":23,"name":"維持された時刻","bytes":158,"text":"演奏会は金曜日に音楽室で開催します。開演時間は午後6時です。ぜひご参加ください。","chars":40,"match":true,"ms":2609}
+{"mode":"holdout","index":24,"name":"見送りの引用","bytes":181,"text":"講習会を水曜日に研修室で開催します。昼食の配布は見送りとさせていただきます。","chars":38,"match":false,"ms":2611}
+{"mode":"holdout","index":25,"name":"採用した引用","bytes":181,"text":"講習会を水曜日に研修室で開催します。昼食を配布します。ぜひご参加ください。","chars":37,"match":true,"ms":2055}
+{"mode":"holdout","index":26,"name":"名称内の旧案","bytes":178,"text":"「旧案：港の風景」という題名の企画展を土曜日に美術館で開催します。","chars":33,"match":true,"ms":2615}
+{"mode":"holdout","index":27,"name":"部分撤回","bytes":179,"text":"交流会を木曜日に食堂で開催します。ぜひご参加ください。","chars":27,"match":false,"ms":1808}
+{"mode":"holdout","index":28,"name":"新しい見出し","bytes":145,"error":"unavailable","ms":2}
+failure 28 44 rejected:input
+{"mode":"holdout","index":29,"name":"差し戻しで訂正","bytes":224,"text":"上映会を月曜日に映画館で開催します。吹き替え版であることを明記してください。","chars":38,"match":true,"ms":3698}
