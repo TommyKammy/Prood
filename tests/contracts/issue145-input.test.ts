@@ -54,7 +54,7 @@ it("#145 rejects worker query and body fields before processing or consuming the
   });
   expect(unauthenticated.status).toBe(401);
   expect(await unauthenticated.json()).toEqual({ code: "INVALID_WORKER_AUTH", retryable: false });
-  for (const op of ["claim", "renew", "wait", "resume", "result", "release"]) {
+  for (const op of ["claim", "draft", "renew", "wait", "resume", "result", "release"]) {
     for (const response of [
       await a.send(op + "?unexpected145=not-for-output", {}, op),
       await a.send(op, { unexpected145: "not-for-output" }),
