@@ -23,6 +23,7 @@
     { "path": "packages/features/task-timeline" },
     { "path": "packages/features/timeline" },
     { "path": "packages/features/workbench" },
+    { "path": "apps/ai-runner" },
     { "path": "apps/worker" },
     { "path": "apps/server" },
     { "path": "apps/web" }

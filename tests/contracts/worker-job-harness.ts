@@ -7,12 +7,13 @@ import { setupHarness } from "./automation-harness.js";
 export async function setup(
   options: WorkerOptions = {},
   features: Pick<Parameters<typeof createApp>[0], "attachmentStorage" | "timelineHistory" | "authzEvaluator"> = {},
+  pilot = false,
 ) {
   const h = await setupHarness();
   const { workspaceId, adminId, approverId, project, db, idGenerator } = h;
   const sql = db.kysely;
-  let millis = h.clock.now().getTime();
-  const clock = { now: () => new Date(millis) };
+  let millis = pilot ? Date.now() : h.clock.now().getTime();
+  const clock = { now: () => pilot ? new Date() : new Date(millis) };
   let blocked = false;
   const service = createWorkerService(db, {
     ...clock,
@@ -38,9 +39,10 @@ export async function setup(
     dutyId,
     expectedVersion: 1,
     projectId: project.id,
-    operations: ["list", "claim", "renew", "wait", "resume", "release", "result", "operations"],
+    operations: pilot ? ["list", "claim", "renew", "result"] : ["list", "claim", "renew", "wait", "resume", "release", "result", "operations"],
   });
-  const { accessToken } = await service.exchange(await service.issue({ ...actor, dutyId }));
+  const issued = await service.issue({ ...actor, dutyId });
+  const { accessToken } = await service.exchange(issued);
   const identity = { authProvider: "oidc-test", authSubject: "admin" };
   await db.uow.run((repos) =>
     repos.users.linkAuthIdentity({ ...identity, userId: adminId, createdAt: clock.now().toISOString() }),
@@ -88,8 +90,8 @@ export async function setup(
         projectId: project.id,
         parentTaskId: null,
         statusId: null,
-        title: "Task",
-        description: "draft",
+        title: pilot ? "架空の青空会議のお知らせ" : "Task",
+        description: pilot ? "水曜日に図書室で開催。参加者への案内を作成。" : "draft",
         assigneeId: approverId,
         createdBy: adminId,
         dueOn: null,
@@ -125,6 +127,7 @@ export async function setup(
     sql.selectFrom("worker_assignments").selectAll().where("id", "=", id).executeTakeFirstOrThrow();
   return {
     ...h,
+    pilotCredential: pilot ? issued.credential : undefined,
     app,
     origin,
     clock,

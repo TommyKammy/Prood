@@ -1,4 +1,43 @@
 {
+  "apps/ai-runner/pilot/adapter.mjs": [
+    "1 <module> fs:cpSync",
+    "1 <module> import:node:fs:chmodSync",
+    "1 <module> import:node:fs:cpSync",
+    "1 <module> import:node:fs:symlinkSync"
+  ],
+  "apps/ai-runner/pilot/stage.mjs": [
+    "1 <module> fs:copyFileSync",
+    "2 <module> fs:mkdirSync",
+    "1 <module> import:node:fs:copyFileSync",
+    "1 <module> import:node:fs:createReadStream",
+    "1 <module> import:node:fs:linkSync",
+    "1 <module> import:node:fs:mkdirSync",
+    "1 <module> import:node:fs:readFileSync"
+  ],
+  "apps/ai-runner/src/cli.ts": [
+    "1 <module> import:node:fs:readFileSync"
+  ],
+  "apps/ai-runner/src/journal.ts": [
+    "1 <module> import:node:fs:closeSync",
+    "1 <module> import:node:fs:fsyncSync",
+    "1 <module> import:node:fs:lstatSync",
+    "1 <module> import:node:fs:mkdirSync",
+    "1 <module> import:node:fs:openSync",
+    "1 <module> import:node:fs:readFileSync",
+    "1 <module> import:node:fs:renameSync",
+    "1 <module> import:node:fs:rmSync",
+    "1 <module> import:node:fs:writeFileSync",
+    "1 exclusive fs:mkdirSync",
+    "1 exclusive fs:openSync",
+    "1 exclusive fs:renameSync",
+    "2 exclusive fs:rmSync",
+    "1 exclusive fs:writeFileSync"
+  ],
+  "apps/ai-runner/src/model.ts": [
+    "1 <module> import:node:fs:mkdtempSync",
+    "1 <module> import:node:fs:rmSync",
+    "1 mock fs:rmSync"
+  ],
   "apps/server/src/index.ts": [
     "1 <module> import:@prood/integration-storage:createAttachmentStorageFromEnv",
     "1 <module> import:@prood/integration-storage:resolveAttachmentLimitsFromEnv",

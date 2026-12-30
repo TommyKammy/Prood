@@ -1,5 +1,7 @@
 # ADR 0018 AI担当者への作業依頼と人への引き継ぎ
 
+実行クライアントの配置と接続方式は [ADR 0019](adr-0019-ai-runner.md) を参照。
+
 骨格・再送契約承認済み（Phase 37-A）。[Issue #263](https://github.com/TommyKammy/Prood/issues/263) と
 [Composable Core 追加の決まり](https://github.com/TommyKammy/ComposableCoreStandard/blob/main/Composable%20Core%20追加の決まり.md) W-01〜W-07 を対象とする。
 基準は Prood a6b0b466。以下は実装前の設計であり、API名・数値・表名は案。
