@@ -40,7 +40,7 @@ runner=(docker run --rm "${safe[@]}" --user 10002:10001 -v "$id:/ipc:ro" -v "$bo
 "${runner[@]}" "$node" node --input-type=module -e 'import {isolated} from "/dist/socket.js"; await isolated(AbortSignal.timeout(5000))'
 case "${1:-check}" in
   check) ;;
-  quality|baseline|compare|holdout|reviewed|followup)
+  quality|baseline|compare|holdout|reviewed|followup|generalization)
     total=$(node --input-type=module -e 'import { suite } from "./apps/ai-runner/pilot/quality.mjs"; console.log(suite(process.argv[1]).length * 3)' "$1")
     for ((i=0; i<total; i++)); do
       rc=0
