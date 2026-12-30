@@ -1324,6 +1324,7 @@ export const viewsEnMessages = {
   "worker.mismatch": "Version mismatch",
   "worker.version": "Version",
   "worker.base": "Task version",
+  "worker.sentBackResult": "Result sent back for revision",
   "worker.history": "Previous result",
   "worker.result": "AI result",
   "worker.error": "Could not load AI work.",

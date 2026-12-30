@@ -146,6 +146,9 @@ for (const locale of ["ja", "en"])
       await expect(panel.locator("textarea")).toHaveValue("Check totals");
       await action("sendBack").press("Enter");
       await expect(panel).toContainText("Check totals");
+      await expect(panel.locator("[data-worker-result] summary")).toContainText(
+        locale === "ja" ? "差し戻し済みの結果" : "Result sent back for revision",
+      );
       await action("takeBack").press("Enter");
       await action("takeBack").press("Enter");
       await expect(action("assign")).toBeVisible();

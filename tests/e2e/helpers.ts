@@ -132,6 +132,7 @@ export interface StartE2EServerOptions {
 }
 
 export interface E2EServer {
+  workerRequest(path: string, init: RequestInit): Promise<Response>;
   baseURL: string;
   db: KyselyBackedDatabaseClient;
   driver: DbDriverKind;
@@ -372,8 +373,11 @@ export async function startE2EServer(
         detail: info.detail,
       }),
   });
+  const workerService = createWorkerService(db,{now:clock.now,evaluator:authzEvaluator});
+  // Keep worker HTTPS handling separate from the public HTTP test listener.
+  let pilot: ReturnType<typeof createApp> | undefined;
   const app = createApp({
-    workerService:createWorkerService(db,{now:clock.now,evaluator:authzEvaluator}),
+    workerService,
     ...(options.sourceUrlPolicy && { sourceUrlPolicy: options.sourceUrlPolicy }),
     ...(options.timelineHistory && { timelineHistory: options.timelineHistory }),
     clock,
@@ -401,6 +405,12 @@ export async function startE2EServer(
 
   return {
     baseURL,
+    async workerRequest(path, init) {
+      if (!path.startsWith("/api/worker/")) throw Error("Unexpected pilot route");
+      pilot ??= createApp({workerService, businessAppHttps:true, clock, dbHealth: db, auth,
+        uow:db.uow, idGenerator, trustedOrigins:["https://prood.test"]});
+      return pilot.request("https://prood.test"+path, init);
+    },
     db,
     driver,
     sqliteFilePath,

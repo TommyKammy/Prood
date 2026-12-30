@@ -113,7 +113,7 @@ export function workerPanel(
         { attrs: { open, "data-worker-result": true } },
         el("summary", {
           text:
-            (open ? t("worker.result") : t("worker.history")) +
+            (item.returnReason ? t("worker.sentBackResult") : open ? t("worker.result") : t("worker.history")) +
             " · " +
             date(item.submittedAt) +
             " · " +
