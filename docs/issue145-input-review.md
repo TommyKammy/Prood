@@ -1,6 +1,6 @@
 # #145 第1段階　作成・更新要求の入力検証
 
-[Issue #145](https://github.com/TommyKammy/Prood/issues/145) の C-05d を対象とする。基準は main の `5795189e`。**未受入**。下記の件数は入口の数であり、試験合格数ではない。
+[Issue #145](https://github.com/TommyKammy/Prood/issues/145) の C-05d を対象とする。基準は main の `5795189e`。**第1段階では未受入**。現在の判定は[第4段階の受入結果](issue145-acceptance.md)を参照。下記の件数は入口の数であり、試験合格数ではない。
 
 ## 両DBで再現した差分
 

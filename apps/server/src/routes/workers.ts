@@ -1,7 +1,7 @@
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { parseTokenRequest } from "../business-app-token.js";
-import { UnknownInputFields, parseJsonBody, type AppEnv, type createActorResolver } from "../middleware.js";
+import { checkInputFields, UnknownInputFields, parseJsonBody, type AppEnv, type createActorResolver } from "../middleware.js";
 
 type Actor = { workspaceId: string; userId: string };
 type Trace = { runId?: string; traceparent?: string };
@@ -289,6 +289,12 @@ export function registerWorkerAdmin(
     const invalid = () => c.json({ code: "INVALID_INPUT", retryable: false }, 400);
     if (!input) return invalid();
     const { action, assignmentId, dutyId, expectedVersion, answer, claimId } = input;
+    const fields = action === "assign" ? ["dutyId", "expectedVersion"]
+      : action === "answer" ? ["assignmentId", "claimId", "answer"]
+      : action === "sendBack" ? ["assignmentId", "reason"]
+      : action === "takeBack" ? ["assignmentId"] : null;
+    if (!fields) return invalid();
+    checkInputFields(Object.keys(input), ["action", ...fields]);
     const base = {
       workspaceId: c.req.param("workspaceId"),
       userId: actor.actor.userId!,
@@ -388,6 +394,13 @@ export function registerWorkerAdmin(
         duties,
       } = input;
       const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
+      if (action === "register" && Array.isArray(duties)) {
+        for (const duty of duties) {
+          if (duty && typeof duty === "object" && !Array.isArray(duty)) {
+            checkInputFields(Object.keys(duty), ["name", "origins"]);
+          }
+        }
+      }
       try {
         if (action === "register") {
           if (
@@ -400,8 +413,7 @@ export function registerWorkerAdmin(
               (d) =>
                 d &&
                 typeof d.name === "string" &&
-                strings(d.origins) &&
-                Object.keys(d).every((k) => k === "name" || k === "origins"),
+                strings(d.origins),
             )
           )
             return invalid();

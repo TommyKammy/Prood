@@ -447,6 +447,11 @@ export function registerWorkRoutes(
     if (!body) {
       return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
     }
+    for (const anchor of [body.expectedBefore, body.expectedAfter]) {
+      if (anchor && typeof anchor === "object" && !Array.isArray(anchor)) {
+        checkInputFields(Object.keys(anchor), ["version", "updatedAt", "sortOrder"]);
+      }
+    }
     const actorResult = await resolveActorOrRespond(c, c.get("session"));
     if (!actorResult.ok) {
       return actorResult.response;

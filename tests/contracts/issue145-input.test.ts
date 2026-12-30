@@ -66,3 +66,44 @@ it("#145 rejects worker query and body fields before processing or consuming the
   expect(await f.state(a.assignmentId)).toEqual(before);
   expect((await a.send("claim")).status).toBe(200);
 });
+
+it("#145 refuses fields belonging to another human worker action before any transition", async () => {
+  const f = await setup();
+  const a = await f.job();
+  const assignmentId = a.assignmentId;
+  const before = await f.state(assignmentId);
+  for (const [action, extra, field] of [
+    ["takeBack", { assignmentId, reason: "private-value" }, "reason"],
+    ["assign", { assignmentId }, "assignmentId"],
+    ["answer", { assignmentId, reason: "private-value" }, "reason"],
+    ["sendBack", { assignmentId, answer: "private-value" }, "answer"],
+  ] as const) {
+    const res = await a.human({ action, ...extra });
+    expect(res.status, action).toBe(400);
+    const payload = await res.json();
+    expect(payload).toMatchObject({ error: { details: { fields: [field] } } });
+    expect(JSON.stringify(payload)).not.toContain("private-value");
+    expect(await f.state(assignmentId)).toEqual(before);
+  }
+  expect((await a.human({ action: "takeBack", assignmentId })).status).toBe(200);
+});
+
+it("#145 identifies unknown nested fields on registration and both reorder anchors", async () => {
+  const f = await setup();
+  const { displayName, ownerId, expiresAt, duties } = f.registration;
+  const task = await f.task();
+  const invalid = { typo: "private-value" };
+  const responses = [
+    await f.adminRequest("/workers/register", {
+      displayName, ownerId, expiresAt, duties: [...duties, { name: "Two", origins: [], ...invalid }],
+    }),
+    ...await Promise.all(["expectedBefore", "expectedAfter"].map(key =>
+      f.adminRequest("/tasks/" + task.id + "/reorder", { [key]: invalid }))),
+  ];
+  for (const response of responses) {
+    expect(response.status).toBe(400);
+    const payload = await response.json();
+    expect(payload).toMatchObject({ error: { details: { fields: ["typo"] } } });
+    expect(JSON.stringify(payload)).not.toContain("private-value");
+  }
+});

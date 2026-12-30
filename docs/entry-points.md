@@ -52,9 +52,9 @@ USE /api/v1/* trustedOriginMiddleware
 ## routes/admin.ts
 
 ```text
-DELETE /api/v1/projects/:projectId/members/:userId requireSessionWithCore
-DELETE /api/v1/workspaces/:workspaceId/invitations/:invitationId requireSessionWithCore
-DELETE /api/v1/workspaces/:workspaceId/members/:userId requireSessionWithCore
+DELETE /api/v1/projects/:projectId/members/:userId requireSessionWithCore requireNoInputFields
+DELETE /api/v1/workspaces/:workspaceId/invitations/:invitationId requireSessionWithCore requireNoInputFields
+DELETE /api/v1/workspaces/:workspaceId/members/:userId requireSessionWithCore requireNoInputFields
 GET /api/v1/admin/accesskit/status requireSessionWithCore
 GET /api/v1/admin/audit-backpressure requireSessionWithCore
 GET /api/v1/admin/settings/signup-policy requireSessionWithCore
@@ -77,8 +77,8 @@ POST /api/v1/workspaces requireSessionWithCore
 POST /api/v1/workspaces/:workspaceId/business-apps requireSessionWithCore
 POST /api/v1/workspaces/:workspaceId/invitations requireSessionWithCore
 POST /api/v1/workspaces/:workspaceId/members requireSessionWithCore
-POST /api/v1/workspaces/:workspaceId/members/:userId/disable requireSessionWithCore
-POST /api/v1/workspaces/:workspaceId/members/:userId/enable requireSessionWithCore
+POST /api/v1/workspaces/:workspaceId/members/:userId/disable requireSessionWithCore requireNoInputFields
+POST /api/v1/workspaces/:workspaceId/members/:userId/enable requireSessionWithCore requireNoInputFields
 POST /api/v1/workspaces/:workspaceId/members/:userId/password-reset-token requireSessionWithCore
 ```
 
@@ -124,12 +124,12 @@ POST /api/v1/projects/:projectId/automation/:rule requireSessionWithCore applyRa
 ## routes/collaboration.ts
 
 ```text
-DELETE /api/v1/approval-delegations/:delegationId requireSessionWithCore
+DELETE /api/v1/approval-delegations/:delegationId requireSessionWithCore requireNoInputFields
 DELETE /api/v1/tasks/:taskRef/comments/:commentId requireSessionWithCore
-DELETE /api/v1/tasks/:taskRef/comments/:commentId/reactions/:emoji requireSessionWithCore reactionsRateLimit
-DELETE /api/v1/tasks/:taskRef/followers/:userId requireSessionWithCore
-DELETE /api/v1/tasks/:taskRef/reactions/:emoji requireSessionWithCore reactionsRateLimit
-DELETE /api/v1/workspaces/:workspaceId/trash/:itemType/:itemId requireSessionWithCore
+DELETE /api/v1/tasks/:taskRef/comments/:commentId/reactions/:emoji requireSessionWithCore requireNoInputFields reactionsRateLimit
+DELETE /api/v1/tasks/:taskRef/followers/:userId requireSessionWithCore requireNoInputFields
+DELETE /api/v1/tasks/:taskRef/reactions/:emoji requireSessionWithCore requireNoInputFields reactionsRateLimit
+DELETE /api/v1/workspaces/:workspaceId/trash/:itemType/:itemId requireSessionWithCore requireNoInputFields
 GET /api/v1/approval-delegations requireSessionWithCore
 GET /api/v1/approval-requests requireSessionWithCore
 GET /api/v1/approval-requests/:requestId requireSessionWithCore
@@ -167,12 +167,12 @@ POST /api/v1/tasks/:taskRef/due-change-requests requireSessionWithCore
 POST /api/v1/tasks/:taskRef/followers requireSessionWithCore
 POST /api/v1/tasks/:taskRef/reactions requireSessionWithCore reactionsRateLimit
 POST /api/v1/tasks/:taskRef/timeline/comments requireSessionWithCore
-POST /api/v1/workspaces/:workspaceId/inbox/:inboxItemId/archive requireSessionWithCore
-POST /api/v1/workspaces/:workspaceId/inbox/:inboxItemId/read requireSessionWithCore
-POST /api/v1/workspaces/:workspaceId/inbox/:inboxItemId/unarchive requireSessionWithCore
-POST /api/v1/workspaces/:workspaceId/inbox/:inboxItemId/unread requireSessionWithCore
+POST /api/v1/workspaces/:workspaceId/inbox/:inboxItemId/archive requireSessionWithCore requireNoInputFields
+POST /api/v1/workspaces/:workspaceId/inbox/:inboxItemId/read requireSessionWithCore requireNoInputFields
+POST /api/v1/workspaces/:workspaceId/inbox/:inboxItemId/unarchive requireSessionWithCore requireNoInputFields
+POST /api/v1/workspaces/:workspaceId/inbox/:inboxItemId/unread requireSessionWithCore requireNoInputFields
 POST /api/v1/workspaces/:workspaceId/inbox/read-all requireSessionWithCore
-POST /api/v1/workspaces/:workspaceId/trash/:itemType/:itemId/restore requireSessionWithCore
+POST /api/v1/workspaces/:workspaceId/trash/:itemType/:itemId/restore requireSessionWithCore requireNoInputFields
 PUT /api/v1/tasks/:taskRef/followers/me requireSessionWithCore
 PUT /api/v1/workspaces/:workspaceId/my-tasks/:taskId/priority requireSessionWithCore
 ```
@@ -189,8 +189,8 @@ PUT /api/v1/projects/:projectId/dashboard/layout requireSessionWithCore
 ## routes/dev-flow.ts
 
 ```text
-DELETE /api/v1/projects/:projectId/cycles/:cycleId requireSessionWithCore
-DELETE /api/v1/projects/:projectId/github-webhook requireSessionWithCore
+DELETE /api/v1/projects/:projectId/cycles/:cycleId requireSessionWithCore requireNoInputFields
+DELETE /api/v1/projects/:projectId/github-webhook requireSessionWithCore requireNoInputFields
 GET /api/v1/projects/:projectId/cycles requireSessionWithCore
 GET /api/v1/projects/:projectId/github-webhook requireSessionWithCore
 GET /api/v1/projects/:projectId/github-webhook/deliveries requireSessionWithCore
@@ -219,9 +219,9 @@ POST /api/integrations/v1/tasks/:id/source-state
 
 ```text
 DELETE /api/v1/projects/:projectId/messages/:messageId requireSessionWithCore
-DELETE /api/v1/projects/:projectId/messages/:messageId/reactions/:emoji requireSessionWithCore reactionsRateLimit
+DELETE /api/v1/projects/:projectId/messages/:messageId/reactions/:emoji requireSessionWithCore requireNoInputFields reactionsRateLimit
 DELETE /api/v1/projects/:projectId/messages/:messageId/replies/:replyId requireSessionWithCore
-DELETE /api/v1/projects/:projectId/messages/:messageId/replies/:replyId/reactions/:emoji requireSessionWithCore reactionsRateLimit
+DELETE /api/v1/projects/:projectId/messages/:messageId/replies/:replyId/reactions/:emoji requireSessionWithCore requireNoInputFields reactionsRateLimit
 GET /api/v1/projects/:projectId/messages requireSessionWithCore
 GET /api/v1/projects/:projectId/messages/:messageId requireSessionWithCore
 PATCH /api/v1/projects/:projectId/messages/:messageId requireSessionWithCore
@@ -261,7 +261,7 @@ POST /api/v1/workspaces/:workspaceId/notifications/bounces requireSessionWithCor
 ## routes/portfolios.ts
 
 ```text
-DELETE /api/v1/workspaces/:workspaceId/portfolios/:portfolioId requireSessionWithCore
+DELETE /api/v1/workspaces/:workspaceId/portfolios/:portfolioId requireSessionWithCore requireNoInputFields
 GET /api/v1/workspaces/:workspaceId/capacities requireSessionWithCore
 GET /api/v1/workspaces/:workspaceId/investment-queue requireSessionWithCore
 GET /api/v1/workspaces/:workspaceId/portfolio-outlook requireSessionWithCore
@@ -308,7 +308,7 @@ POST /api/v1/workspaces/:workspaceId/rules/publish requireSessionWithCore
 ## routes/schedules.ts
 
 ```text
-DELETE /api/v1/projects/:projectId/schedules/:jobId requireSessionWithCore applyRateLimit
+DELETE /api/v1/projects/:projectId/schedules/:jobId requireSessionWithCore requireNoInputFields applyRateLimit
 GET /api/v1/projects/:projectId/schedules requireSessionWithCore
 GET /api/v1/projects/:projectId/schedules/:jobId/runs requireSessionWithCore
 PATCH /api/v1/projects/:projectId/schedules/:jobId requireSessionWithCore applyRateLimit
@@ -339,10 +339,10 @@ DELETE /api/v1/projects/:projectId/sections/:sectionId requireSessionWithCore se
 DELETE /api/v1/projects/:projectId/statuses/:statusId requireSessionWithCore
 DELETE /api/v1/task-templates/:templateId requireSessionWithCore
 DELETE /api/v1/tasks/:taskId/recurrence requireSessionWithCore
-DELETE /api/v1/tasks/:taskRef requireSessionWithCore
+DELETE /api/v1/tasks/:taskRef requireSessionWithCore requireNoInputFields
 DELETE /api/v1/tasks/:taskRef/dependencies/:dependencyId requireSessionWithCore
-DELETE /api/v1/workspaces/:workspaceId/custom-fields/:libraryFieldId requireSessionWithCore
-DELETE /api/v1/workspaces/:workspaceId/me/favorites/:targetType/:targetId requireSessionWithCore
+DELETE /api/v1/workspaces/:workspaceId/custom-fields/:libraryFieldId requireSessionWithCore requireNoInputFields
+DELETE /api/v1/workspaces/:workspaceId/me/favorites/:targetType/:targetId requireSessionWithCore requireNoInputFields
 GET /api/v1/project-templates/:templateId/versions requireSessionWithCore
 GET /api/v1/projects/:projectId/clone-preview requireSessionWithCore
 GET /api/v1/projects/:projectId/custom-fields requireSessionWithCore
