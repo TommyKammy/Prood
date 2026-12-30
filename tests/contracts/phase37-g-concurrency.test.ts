@@ -85,7 +85,9 @@ it("37-G continues recovery after one worker fails and reports it at the end", a
     await raw(f.sql, `CREATE TRIGGER fail_recovery BEFORE UPDATE ON ai_workers WHEN OLD.id = '${first}' BEGIN SELECT RAISE(ABORT, 'fixture'); END`);
   }
   f.advance(3600001);
-  await expect(f.service.recoverJobs()).rejects.toBeInstanceOf(AggregateError);
+  const failure = await f.service.recoverJobs().catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(AggregateError);
+  expect((failure as AggregateError).errors.map(e => e.message)).toEqual(["Assignment recovery failed for worker " + first]);
   expect((await workers()).map(w => w.status)).toEqual(["active","suspended"]);
 });
 

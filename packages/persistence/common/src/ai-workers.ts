@@ -1050,7 +1050,12 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
 
     async recoverJobs() {
       const time = now().toISOString();
-      await run(tx => tx.deleteFrom("worker_operations").where("expires_at", "<=", time).execute());
+      const failures: Error[] = [];
+      try {
+        await run(tx => tx.deleteFrom("worker_operations").where("expires_at", "<=", time).execute());
+      } catch (cause) {
+        failures.push(new Error("Worker receipt cleanup failed", { cause }));
+      }
       // Account changes need not update the task row. Recheck membership again
       // inside the worker transaction before returning each affected assignment.
       const missingAssignee = (column: "a.task_id" | "worker_assignments.task_id") => sql<boolean>`NOT EXISTS (
@@ -1097,8 +1102,8 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
         )
         .orderBy("w.id")
         .execute());
-      for (const { id } of active) {
-        await run(async (tx) => {
+      const recover = (id: string) =>
+        run(async (tx) => {
           const worker = await lock(tx, id);
           if (worker.status !== "active") return;
           const context: Audit = { workerId: id, workspaceId: worker.workspace_id };
@@ -1153,7 +1158,14 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
               reason: "lease_expired",
             });
         });
+      for (const { id } of active) {
+        try {
+          await recover(id);
+        } catch (cause) {
+          failures.push(new Error("Assignment recovery failed for worker " + id, { cause }));
+        }
       }
+      if (failures.length) throw new AggregateError(failures, "Worker recovery incomplete");
     },
 
     async inbox(input: Actor & { projectId: string }) {

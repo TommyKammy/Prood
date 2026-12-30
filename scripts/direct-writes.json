@@ -124,16 +124,16 @@
     "1 createWorkerService.manageJob updateTable:worker_results",
     "1 createWorkerService.record insertInto:worker_audit",
     "1 createWorkerService.recoverJobs deleteFrom:worker_operations",
-    "2 createWorkerService.recoverJobs updateTable:worker_assignments",
+    "2 createWorkerService.recoverJobs.recover updateTable:worker_assignments",
     "1 createWorkerService.register insertInto:ai_workers",
     "1 createWorkerService.register insertInto:worker_duties",
     "1 createWorkerService.restart updateTable:ai_workers",
     "1 createWorkerService.throttle insertInto:worker_limits",
-    "1 invalidate deleteFrom:worker_credentials",
-    "1 invalidate deleteFrom:worker_tokens",
-    "1 invalidate updateTable:ai_workers",
     "1 lock updateTable:ai_workers",
-    "1 returnToHumans updateTable:worker_assignments"
+    "1 returnToHumans updateTable:worker_assignments",
+    "1 suspendLocked deleteFrom:worker_credentials",
+    "1 suspendLocked deleteFrom:worker_tokens",
+    "1 suspendLocked updateTable:ai_workers"
   ],
   "packages/persistence/common/src/business-apps.ts": [
     "3 <module> sql:ALTER TABLE:task_source_links",
