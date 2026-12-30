@@ -310,7 +310,7 @@ export async function runAdminCli(
     try {
       db = deps.db ?? selectDatabaseClient(env);
       await assertRecoveryReady(db);
-      const service = createWorkerService(db.kysely);
+      const service = createWorkerService(db);
       const all = workerIds.length === 1 && workerIds[0] === "--all";
       await service.stop({ workspaceId, userId: "host-cli", workerIds: all ? [] : workerIds, all, reason, cli: true });
       writeLine("Workers stopped");
@@ -346,7 +346,7 @@ export async function runAdminCli(
         retracedConfigured: Boolean(createRetracedClientFromEnv(env)),
       });
       const guard = createAuditBackpressureGuard({ uow: db.uow, clock, policy });
-      const service = createWorkerService(db.kysely, {
+      const service = createWorkerService(db, {
         ...workerSettings(env), now: () => clock.now(), checkCapacity: () => guard.enforceOrThrow("worker.operation"),
       });
       const result = await service.issue({ workspaceId, userId: actor, dutyId });
@@ -2045,8 +2045,8 @@ export async function startNodeServer(): Promise<void> {
     );
 
     const apiApp = createApp({
-      workerService: createWorkerService(db.kysely, {
-        ...workerSettings(process.env), driver: db.driver, evaluator: authzEvaluator,
+      workerService: createWorkerService(db, {
+        ...workerSettings(process.env), evaluator: authzEvaluator,
         checkCapacity: () => auditBackpressure.enforceOrThrow("worker.operation"),
       }),
       sourceUrlPolicy: {
@@ -2154,7 +2154,7 @@ export async function startNodeServer(): Promise<void> {
 
     embeddedWorker = embeddedWorkerEnabled
       ? createProodWorker({
-          recoverWorkerJobs: () => createWorkerService(db.kysely).recoverJobs(),
+          recoverWorkerJobs: () => createWorkerService(db).recoverJobs(),
           recoveryExport: () => exportRecovery(db),
           uow: db.uow,
           clock,

@@ -14,7 +14,7 @@ async function fixture() {
   const sql = db.kysely;
   let now = h.clock.now().getTime();
   const clock = { now: () => new Date(now) };
-  const service = createWorkerService(sql, clock);
+  const service = createWorkerService(db, clock);
   const admin = { workspaceId, userId: adminId };
   const registration = {
     ...admin, displayName: "Research", ownerId: approverId, backupId: salesId,
@@ -55,7 +55,7 @@ describe("37-B AI worker identity and authority (#263)", () => {
   it("bounds registration and owner extensions relative to request time", async () => {
     const f = await fixture();
     for (const days of [90, 3]) {
-      const svc = days === 90 ? f.service : createWorkerService(f.sql, { ...f.clock, registrationDays: days });
+      const svc = days === 90 ? f.service : createWorkerService(f.db, { ...f.clock, registrationDays: days });
       const expiry = (offset: number) => new Date(f.clock.now().getTime() + days * 86400000 + offset).toISOString();
       await expect(svc.register({ ...f.registration, expiresAt: expiry(1) })).rejects.toMatchObject({ code: "INVALID_EXPIRY" });
       const worker = await svc.register({ ...f.registration, expiresAt: expiry(0) });
@@ -209,7 +209,7 @@ describe("37-B AI worker identity and authority (#263)", () => {
     const trace = await sql.selectFrom("worker_audit").select("traceparent").where("run_id", "=", "safe")
       .executeTakeFirstOrThrow();
     expect(trace.traceparent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/);
-    const limited = createWorkerService(sql, { ...f.clock, pageLimit: 5, dailyLimit: 2, minuteLimit: 50 });
+    const limited = createWorkerService(f.db, { ...f.clock, pageLimit: 5, dailyLimit: 2, minuteLimit: 50 });
     await expect(limited.authorize({ ...authorization, token, limit: 6 }))
       .rejects.toMatchObject({ status: 400, code: "INVALID_LIMIT" });
     await limited.authorize({ ...authorization, token, limit: 5 });
@@ -218,7 +218,7 @@ describe("37-B AI worker identity and authority (#263)", () => {
       period: f.clock.now().toISOString().slice(0, 10), attempts: 2 }).execute();
     await expect(limited.authorize({ ...authorization, token, operation: "claim" }))
       .rejects.toMatchObject({ status: 429, code: "WORKER_DAILY_LIMIT" });
-    const throttled = createWorkerService(sql, { ...f.clock, minuteLimit: 1 });
+    const throttled = createWorkerService(f.db, { ...f.clock, minuteLimit: 1 });
     f.advance(60_000);
     await throttled.authorize({ ...authorization, token });
     await expect(throttled.authorize({ ...authorization, token, runId: "first" })).rejects.toMatchObject({status: 429});
@@ -251,7 +251,7 @@ describe("37-B AI worker identity and authority (#263)", () => {
     const status = await guard.getStatus();
     expect(status.active).toBe(true);
     expect(status.reasons.includes("probe_failed")).toBe(mode === "probe failure");
-    const protectedService = createWorkerService(sql, {
+    const protectedService = createWorkerService(f.db, {
       ...clock, checkCapacity: () => guard.enforceOrThrow("worker.operation"),
     });
     const outbox = () => sql.selectFrom("outbox_events").select("event_id").execute();

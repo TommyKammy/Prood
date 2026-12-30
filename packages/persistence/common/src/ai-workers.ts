@@ -15,12 +15,13 @@ import {
   type WorkspaceId,
 } from "@prood/domain";
 import { createKyselyRepositories } from "./repositories.js";
-import { sql, type Kysely, type Transaction } from "kysely";
+import { sql, type Kysely } from "kysely";
+import type { KyselyBackedDatabaseClient } from "./migrations.js";
 import type { ProodDatabase } from "./schema.js";
 
 const audience = "urn:prood:worker:v1";
 const operations = ["list", "claim", "renew", "wait", "resume", "result", "release", "operations"];
-type Tx = Transaction<ProodDatabase>;
+type Tx = Kysely<ProodDatabase>;
 type Worker = ProodDatabase["ai_workers"];
 type Actor = { workspaceId: string; userId: string };
 type Trace = { runId?: string; traceparent?: string };
@@ -44,7 +45,6 @@ export interface WorkerOptions {
   dailyLimit?: number;
   pageLimit?: number;
   evaluator?: EvaluateProjectAuthzInput["evaluator"];
-  driver?: "sqlite" | "postgres";
   leaseSeconds?: number;
   reviewDays?: number;
   summaryLimit?: number;
@@ -227,7 +227,7 @@ async function returnToHumans(
     .execute();
 }
 
-async function invalidate(tx: Tx, worker: Worker, reason: string) {
+async function suspendLocked(tx: Tx, worker: Worker, reason: string) {
   const duties = tx.selectFrom("worker_duties").select("id").where("worker_id", "=", worker.id);
   const credentials = tx.selectFrom("worker_credentials").select("digest").where("duty_id", "in", duties);
   await tx.deleteFrom("worker_tokens").where("credential_digest", "in", credentials).execute();
@@ -244,7 +244,8 @@ async function invalidate(tx: Tx, worker: Worker, reason: string) {
     .execute();
 }
 
-export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOptions = {}) {
+export function createWorkerService(client: KyselyBackedDatabaseClient, options: WorkerOptions = {}) {
+  const { driver, runWorkerTransaction: run } = client;
   const { leaseSeconds = 900, reviewDays = 30, replayDays = 30 } = options;
   const {
     now = () => new Date(),
@@ -370,23 +371,23 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
         try {
           await options.checkCapacity();
         } catch {
-          if (secret) await db.transaction().execute((tx) => identify(tx, secret, context));
+          if (secret) await run((tx) => identify(tx, secret, context));
           throw new WorkerError(503, "AUDIT_BACKPRESSURE");
         }
       }
       // Authorize and read results from one snapshot without taking project/task
       // write locks in the opposite order to dependency edits. Keep the audit atomic.
-      const transaction = db.transaction();
-      const scoped = operation === "results" && options.driver === "postgres"
-        ? transaction.setIsolationLevel("repeatable read")
-        : transaction;
-      return await scoped.execute(async (tx) => {
+      const initial = { ...context };
+      return await run(async (tx) => {
+        // Never carry authorization or audit fields from a rolled-back attempt.
+        for (const key of Object.keys(context) as (keyof Audit)[]) delete context[key];
+        Object.assign(context, initial);
         const result = await fn(tx);
         await record(tx, operation, context, result instanceof WorkerError ? result : undefined);
         return result;
-      });
+      }, operation === "results");
     } catch (error) {
-      if (error instanceof WorkerError) await record(db, operation, context, error);
+      if (error instanceof WorkerError) await run(tx => record(tx, operation, context, error));
       throw error;
     }
   }
@@ -524,8 +525,33 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
         throw error;
       },
       undefined,
-      options.driver,
+      driver,
     );
+  }
+
+  // Registration locks prevent new jobs while the human bulk-edit lock order
+  // is applied across the entire stop set, not separately for each worker.
+  async function lockJobs(
+    tx: Tx,
+    ids: string[],
+    scope?: { dutyId: string; projectId: string },
+    recoveryIds?: string[],
+  ) {
+    if (driver !== "postgres" || ids.length === 0) return;
+    const duties = tx.selectFrom("worker_duties").select("id").where("worker_id", "in", ids);
+    let jobs = tx.selectFrom("worker_assignments")
+      .where("duty_id", "in", duties)
+      .where("state", "in", ["pending", "working", "waiting"]);
+    if (scope) jobs = jobs.where("duty_id", "=", scope.dutyId).where("project_id", "=", scope.projectId);
+    if (recoveryIds) jobs = jobs.where(sql<boolean>`id = ANY(${recoveryIds}::text[])`);
+    const candidates = await jobs.select("task_id").execute();
+    await repositories(tx).tasks.lockByIdsForUpdate(candidates.map(row => row.task_id as TaskPublicId));
+    await jobs.select("id").orderBy("task_id").orderBy("id").forUpdate().execute();
+  }
+
+  async function invalidate(tx: Tx, worker: Worker, reason: string) {
+    await lockJobs(tx, [worker.id]);
+    await suspendLocked(tx, worker, reason);
   }
 
   async function humanTask(tx: Tx, input: Actor & { taskId: string }, write: boolean) {
@@ -548,7 +574,7 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
     const current = !write ? task : await tx
       .selectFrom("tasks")
       .selectAll()
-      .$if(options.driver === "postgres", (q) => q.forUpdate())
+      .$if(driver === "postgres", (q) => q.forUpdate())
       .where("id", "=", task.id)
       .where("version", "=", task.version)
       .where("project_id", "=", project.id)
@@ -838,7 +864,7 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
         const task = await tx
           .selectFrom("tasks")
           .selectAll()
-          .$if(options.driver === "postgres", (q) => q.forUpdate())
+          .$if(driver === "postgres", (q) => q.forUpdate())
           .where("id", "=", assignment.task_id)
           .where("project_id", "=", project.id)
           .where("workspace_id", "=", w.workspace_id)
@@ -1030,7 +1056,12 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
 
     async recoverJobs() {
       const time = now().toISOString();
-      await db.deleteFrom("worker_operations").where("expires_at", "<=", time).execute();
+      const failures: Error[] = [];
+      try {
+        await run(tx => tx.deleteFrom("worker_operations").where("expires_at", "<=", time).execute());
+      } catch (cause) {
+        failures.push(new Error("Worker receipt cleanup failed", { cause }));
+      }
       // Account changes need not update the task row. Recheck membership again
       // inside the worker transaction before returning each affected assignment.
       const missingAssignee = (column: "a.task_id" | "worker_assignments.task_id") => sql<boolean>`NOT EXISTS (
@@ -1039,7 +1070,7 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
         JOIN users u ON u.id = m.user_id AND u.disabled_at IS NULL
         WHERE t.id = ${sql.ref(column)}
       )`;
-      const active = await db
+      const active = await run(tx => tx
         .selectFrom("ai_workers as w")
         .select("w.id")
         .where("w.status", "=", "active")
@@ -1076,9 +1107,9 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
           ]),
         )
         .orderBy("w.id")
-        .execute();
-      for (const { id } of active) {
-        await db.transaction().execute(async (tx) => {
+        .execute());
+      const recover = (id: string) =>
+        run(async (tx) => {
           const worker = await lock(tx, id);
           if (worker.status !== "active") return;
           const context: Audit = { workerId: id, workspaceId: worker.workspace_id };
@@ -1088,6 +1119,24 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
             return;
           }
           const duties = tx.selectFrom("worker_duties").select("id").where("worker_id", "=", id);
+          // Never queue a lease sweep behind unrelated work. Freeze the
+          // candidate IDs before locking, then recheck eligibility on update.
+          let selected = sql<boolean>`TRUE`;
+          if (driver === "postgres") {
+            const candidates = await tx.selectFrom("worker_assignments")
+              .select("id")
+              .where("duty_id", "in", duties)
+              .where("state", "in", ["pending", "working", "waiting"])
+              .where(eb => eb.or([
+                missingAssignee("worker_assignments.task_id"),
+                eb.and([eb("state", "=", "working"), eb("expires_at", "<=", time)]),
+              ]))
+              .execute();
+            if (!candidates.length) return;
+            const recoveryIds = candidates.map(row => row.id);
+            await lockJobs(tx, [id], undefined, recoveryIds);
+            selected = sql<boolean>`id = ANY(${recoveryIds}::text[])`;
+          }
           const unassigned = await tx
             .updateTable("worker_assignments")
             .set({
@@ -1099,6 +1148,7 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
               version: sql<number>`version+1`,
             })
             .where("duty_id", "in", duties)
+            .where(selected)
             .where("state", "in", ["pending", "working", "waiting"])
             .where(missingAssignee("worker_assignments.task_id"))
             .returning(["task_id", "duty_id"])
@@ -1120,6 +1170,7 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
               version: sql<number>`version+1`,
             })
             .where("duty_id", "in", duties)
+            .where(selected)
             .where("state", "=", "working")
             .where("expires_at", "<=", time)
             .returning(["task_id", "duty_id"])
@@ -1132,7 +1183,14 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
               reason: "lease_expired",
             });
         });
+      for (const { id } of active) {
+        try {
+          await recover(id);
+        } catch (cause) {
+          failures.push(new Error("Assignment recovery failed for worker " + id, { cause }));
+        }
       }
+      if (failures.length) throw new AggregateError(failures, "Worker recovery incomplete");
     },
 
     async inbox(input: Actor & { projectId: string }) {
@@ -1637,8 +1695,10 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
           .where("project_id", "=", input.projectId)
           .returning("operation")
           .execute();
-        if (old.some((r) => !input.operations.includes(r.operation)))
+        if (old.some((r) => !input.operations.includes(r.operation))) {
+          await lockJobs(tx, [w.id], input);
           await returnToHumans(tx, w, "permission_revoked", input);
+        }
         if (input.operations.length) {
           await tx
             .insertInto("worker_grants")
@@ -1713,12 +1773,19 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
                   .execute()
               ).map((r) => r.id)
             : input.workerIds;
+          const locked: { worker: Worker; ownerId: Audit["ownerId"] }[] = [];
           for (const id of Array.from(new Set(targets)).sort()) {
             const w = await lock(tx, id, input.workspaceId);
             context.workerId = w.id;
             context.ownerId = await responsible(tx, w);
             requireCondition(isAdmin || (context.ownerId && context.ownerId === input.userId));
-            if (w.status !== "suspended") await invalidate(tx, w, "stopped");
+            locked.push({ worker: w, ownerId: context.ownerId });
+          }
+          await lockJobs(tx, locked.filter(({ worker }) => worker.status !== "suspended").map(({ worker }) => worker.id));
+          for (const { worker: w, ownerId } of locked) {
+            context.workerId = w.id;
+            context.ownerId = ownerId;
+            if (w.status !== "suspended") await suspendLocked(tx, w, "stopped");
             if (input.all || input.workerIds.length > 1)
               await record(tx, "stop_member", { ...context, workerIds: undefined });
           }
@@ -1882,7 +1949,7 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
 
     async reject(input: Trace & { token?: string; code: string }) {
       const context: Audit = { runId: input.runId, traceparent: input.traceparent };
-      return db.transaction().execute(async (tx) => {
+      return run(async (tx) => {
         if (input.token) await identify(tx, input.token, context);
         const invalidInput = input.code === "INVALID_INPUT" && !!context.workerId;
         await record(tx, "reject", context, invalidInput

@@ -17,6 +17,10 @@ const RETRYABLE_PG_CONNECTION_SQLSTATES = new Set([
   "53300", // too_many_connections
 ]);
 
+export function isPostgresConflictCode(code: unknown): boolean {
+  return code === "40001" || code === "40P01" || code === "55P03";
+}
+
 function collectErrorChain(root: unknown): unknown[] {
   const result: unknown[] = [];
   const seen = new Set<unknown>();
@@ -105,7 +109,7 @@ export function mapPostgresError(error: unknown): never {
         cause: error,
       });
     }
-    if (code === "40001" || code === "40P01" || code === "55P03") {
+    if (isPostgresConflictCode(code)) {
       throw new PersistenceError(topMessage, {
         code: "TRANSIENT_CONFLICT",
         driver: "postgres",

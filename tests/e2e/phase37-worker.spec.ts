@@ -41,7 +41,7 @@ for (const locale of ["ja", "en"])
       const actor = { workspaceId: ws.id, userId };
       const task = await createTask(server, jar, project.id, { title: "Quarterly report", assigneeId: userId });
       const other = await createTask(server, jar, project.id, { title: "Another task" });
-      const service = createWorkerService(db.kysely, { driver: db.driver });
+      const service = createWorkerService(db);
       const worker = await service.register({
         ...actor,
         displayName: "Helper",

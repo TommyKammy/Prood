@@ -14,8 +14,7 @@ export async function setup(
   let millis = h.clock.now().getTime();
   const clock = { now: () => new Date(millis) };
   let blocked = false;
-  const service = createWorkerService(sql, {
-    driver: db.driver,
+  const service = createWorkerService(db, {
     ...clock,
     leaseSeconds: 5,
     ...options,

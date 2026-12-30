@@ -373,7 +373,7 @@ export async function startE2EServer(
       }),
   });
   const app = createApp({
-    workerService:createWorkerService(db.kysely,{driver:db.driver,now:clock.now,evaluator:authzEvaluator}),
+    workerService:createWorkerService(db,{now:clock.now,evaluator:authzEvaluator}),
     ...(options.sourceUrlPolicy && { sourceUrlPolicy: options.sourceUrlPolicy }),
     ...(options.timelineHistory && { timelineHistory: options.timelineHistory }),
     clock,

@@ -17,7 +17,7 @@ import {
   type MigrationRunResult,
   type ProodDatabase,
 } from "@prood/persistence-common";
-import { mapPostgresError } from "./errors.js";
+import { isPostgresConflictCode, mapPostgresError } from "./errors.js";
 import { POSTGRES_MIGRATIONS } from "./migrations.js";
 
 export interface PostgresDatabaseOptions {
@@ -326,6 +326,20 @@ export function createPostgresDatabase(
   return {
     driver: "postgres",
     kysely: db,
+    async runWorkerTransaction(fn, repeatableRead = false) {
+      if (txStorage.getStore()) throw new Error("Nested worker transaction");
+      return executeWithTransientRetry(retryPolicy, async () => {
+        try {
+          const transaction = db.transaction();
+          const scoped = repeatableRead ? transaction.setIsolationLevel("repeatable read") : transaction;
+          return await scoped.execute(tx => txStorage.run(true, () => fn(tx)));
+        } catch (error) {
+          if (isPostgresConflictCode((error as { code?: unknown })?.code))
+            mapPostgresError(error);
+          throw error;
+        }
+      });
+    },
     uow,
 
     async ping(): Promise<{ ok: true }> {
