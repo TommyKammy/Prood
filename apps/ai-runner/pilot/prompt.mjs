@@ -7,7 +7,7 @@ const prior = new RegExp("^" + inlinePrior.source, "u");
 const current = /^(?:確定(?:事項|版)?|決定事項|採用案)\s*[:：]\s*/u;
 
 // Keep quoted sentences together. Refuse ambiguous boundaries in labelled input.
-export function selectFacts(value, reviewed = false, formal = false) {
+export function selectFacts(value, reviewed = false, formal = false, withdrawn) {
   if (
     !value ||
     (!reviewed && !/(?:旧案|旧情報|不採用|却下|採用しなかった|確定|決定事項|採用案)/u.test(value))
@@ -27,6 +27,10 @@ export function selectFacts(value, reviewed = false, formal = false) {
     part = "";
     if (!line) return;
     if (reviewed) {
+      if (!skipQuote && withdrawn?.test(line)) {
+        labelled = true;
+        return;
+      }
       if (skipQuote) {
         if (!/^(?:「[^」]+」|『[^』]+』)。?$/u.test(line))
           throw new SourceRejection("Unclear skipped quote");
@@ -109,10 +113,10 @@ export function selectFacts(value, reviewed = false, formal = false) {
   return kept.join("\n") || null;
 }
 
-export function selectInput(data, reviewed = false, formal = false) {
-  const title = selectFacts(data.title, reviewed, formal);
-  const description = selectFacts(data.description, reviewed, formal);
-  const revision = selectFacts(data.revisionReason, reviewed, formal);
+export function selectInput(data, reviewed = false, formal = false, withdrawn) {
+  const title = selectFacts(data.title, reviewed, formal, withdrawn);
+  const description = selectFacts(data.description, reviewed, formal, withdrawn);
+  const revision = selectFacts(data.revisionReason, reviewed, formal, withdrawn);
   if (data.revisionReason && !revision?.trim()) throw new SourceRejection("No current revision");
   if (!title?.trim() || (data.description && !description?.trim() && !revision?.trim()))
     throw new SourceRejection("No current facts");

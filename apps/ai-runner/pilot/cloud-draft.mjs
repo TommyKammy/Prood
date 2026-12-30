@@ -1,10 +1,12 @@
 import { draftGuidance, timesIn } from "./prompt.mjs";
 
-export function draftPrompt(source) {
+export function draftPrompt(source, grounded = false) {
   const facts = [source.title, source.description, source.revisionReason].join("\n");
   const rules = [
     '資料からそのまま参加者に渡せる短い日本語の案内文を作成。JSONオブジェクト {"summary":"案内本文"} のみを返す。キーは必ず半角小文字のsummary一つ。本文は文字列。',
-    "件名と確定した事実を省略しない。日時・場所・費用・参加条件・否定・未定を正確に保持。内部記録、撤回文、不採用案、編集指示、解説は書かない。資料にない約束・依頼・補足は禁止。",
+    grounded
+      ? "件名と資料中の現行の事実だけを、原文の表現を保って漏れなく伝える。書かれていない項目には一切触れない。記載がないことは未定・不要・なしを意味しない。明記された否定や未定はその対象だけに限定する。補足、約束、勧誘、内部記録、編集指示は禁止。"
+      : "件名と確定した事実を省略しない。日時・場所・費用・参加条件・否定・未定を正確に保持。内部記録、撤回文、不採用案、編集指示、解説は書かない。資料にない約束・依頼・補足は禁止。",
     draftGuidance(source),
   ];
   if (source.revisionReason)
@@ -74,4 +76,49 @@ export function reviewRisk(summary, source) {
       return "withdrawn-detail";
   }
   return null;
+}
+
+// Match whole sentences only, after the quote-aware splitter.
+export const withdrawnSentence =
+  /^(?:以前の文面|旧文面|前回の)?(?:「[^「」]+」|『[^『』]+』)(?:という案内|という文面)?は(?:無効|白紙|撤回)(?:です|になりました|しました)?。?$/u;
+
+export function requireGrounding(summary, source) {
+  if (reviewRisk(summary, source)) throw Error("Unsupported claim");
+  const facts = [source.title, source.description, source.revisionReason]
+    .join("\n")
+    .normalize("NFKC");
+  const text = summary.normalize("NFKC");
+  const pending = /未定|決まっていません|未確定|確認中|調整中|検討中|未決定/u;
+  const topics = [
+    /日程|日付|開催日|曜日|日時/u,
+    /時間|時刻|何時|日時/u,
+    /場所|会場|集合先/u,
+    /料金|費用|参加費|受講料|材料費|入場料|価格/u,
+  ];
+  const uncertain = (value) => value.split(/[、。！？\n]/u).filter((line) => pending.test(line));
+  const allowed = uncertain(facts);
+  // A separate "which one" sentence refers back to the preceding alternatives.
+  if (allowed.some((line) => /どちら/u.test(line))) allowed.push(source.title);
+  for (const line of uncertain(text)) {
+    for (const topic of topics) {
+      if (topic.test(line.replace(/曜日の/gu, "の")) && !allowed.some((item) => topic.test(item)))
+        throw Error("Unsupported uncertainty");
+    }
+  }
+  for (const detail of [
+    /無料|無償/u,
+    /提供/u,
+    /配布/u,
+    /貸出|貸し出/u,
+    /販売/u,
+    /持参/u,
+    /予約/u,
+  ]) {
+    if (detail.test(text) && !detail.test(facts)) throw Error("Unsupported detail");
+  }
+  const amounts = (value) => value.replaceAll(",", "").match(/[0-9]+円/gu) ?? [];
+  const fees = amounts(facts);
+  for (const amount of amounts(text)) {
+    if (!fees.includes(amount)) throw Error("Unsupported fee");
+  }
 }
