@@ -10,6 +10,7 @@ export interface Job {
   assignmentId: string;
   taskId: string;
   claimKey: string;
+  draftRetryKey?: string;
   started: number;
   claimId?: string;
   deadline?: number;
@@ -28,6 +29,7 @@ function validate(job: Job) {
       typeof job.runId !== "string" || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(job.runId) ||
       !Number.isSafeInteger(job.started) || job.started > Date.now() ||
       !Number.isSafeInteger(job.changes) || job.changes < 0 || job.changes > 1 ||
+      (job.draftRetryKey !== undefined && !id(job.draftRetryKey)) ||
       (job.claimId !== undefined && !id(job.claimId)) ||
       (job.deadline !== undefined && !Number.isSafeInteger(job.deadline)) ||
       (job.hash !== undefined && !hash(job.hash)) ||

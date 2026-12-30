@@ -101,7 +101,7 @@ it("runs through the gateway without exposing model keys or replaying an interru
           calls++;
           return {
             model: req.model,
-            content: "For human review",
+            content: calls === 2 ? "西口に集合します。" : calls === 3 ? "北口に集合します。" : "For human review",
             promptTokens: 10,
             completionTokens: 5,
             totalTokens: 15,
@@ -151,13 +151,24 @@ it("runs through the gateway without exposing model keys or replaying an interru
     fetch: send,
   };
   try {
-    await f.job();
+    const first = await f.job();
     expect(await runOnce(dir, opts)).toMatchObject({ status: "review" });
+    const back = await first.human({
+      action: "sendBack", assignmentId: first.assignmentId, reason: "集合場所を北口に訂正してください。",
+    });
+    expect(back.ok).toBe(true);
+    await expect(runOnce(dir, opts)).rejects.toThrow("UNVERIFIED_REVISION");
+    expect(calls).toBe(2);
+    expect(await runOnce(dir, opts)).toMatchObject({ status: "review" });
+    expect(calls).toBe(3);
     const second = await f.job();
     lose = true;
     await expect(runOnce(dir, opts)).rejects.toThrow("INVALID_DRAFT");
-    expect(requests).toBe(2);
-    expect(calls).toBe(2);
+    expect(requests).toBe(4);
+    expect(calls).toBe(4);
+    lose = false;
+    await expect(runOnce(dir, opts)).rejects.toThrow("INVALID_DRAFT");
+    expect(calls).toBe(4);
     expect((await f.state(second.assignmentId)).state).toBe("working");
   } finally {
     rmSync(dir, { recursive: true, force: true });

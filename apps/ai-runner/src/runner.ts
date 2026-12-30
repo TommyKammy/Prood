@@ -1,3 +1,4 @@
+import { revisionVerified } from "./revision.js";
 import { randomUUID } from "node:crypto";
 import { client, Halt, type Options, type Page, type Receipt } from "./client.js";
 import { exclusive, type Job } from "./journal.js";
@@ -127,7 +128,7 @@ export async function runOnce(dir: string, o: Options, model: Model = mock()) {
       const signal = AbortSignal.any(signals);
       const { title, description, dueOn, revisionReason } = input;
       const draft = (o.gateway
-        ? request<{summary:string}>(path + "draft", "draft-" + job.claimKey + "-" + job.changes,
+        ? request<{summary:string}>(path + "draft", "draft-" + (job.draftRetryKey ?? job.claimKey) + "-" + job.changes,
             {assignmentId,claimId:job.claimId},deadline(),undefined,signal).then(r=>r.data.summary)
         : model({title, description, dueOn, revisionReason}, signal))
         .then(summary => ({ summary }), () => ({ summary: "" }));
@@ -148,6 +149,15 @@ export async function runOnce(dir: string, o: Options, model: Model = mock()) {
           if (changed || controller.signal.aborted) break;
           if (signal.aborted) throw new Halt("MODEL_ABORTED");
           if (!result) continue;
+          if (!revisionVerified(result.summary, description, revisionReason)) {
+            // A completed, rejected draft is safe to replace on a manual restart.
+            // Never rotate this key for an interrupted or uncertain generation.
+            if (o.gateway) {
+              job.draftRetryKey = randomUUID();
+              save(job);
+            }
+            throw new Halt("UNVERIFIED_REVISION");
+          }
           job.pending = { kind: "result", key: randomUUID() };
           save(job);
           const { data } = await request<Receipt>(path + "result", job.pending.key, {
