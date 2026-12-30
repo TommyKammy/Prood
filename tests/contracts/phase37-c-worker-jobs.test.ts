@@ -36,21 +36,25 @@ it("37-C serializes claims, waits without a lease, refreshes input and returns t
     200,
   );
   await f.sql.updateTable("tasks").set({ version: 2, progress: 50 }).where("id", "=", a.id).execute();
-  expect(await (await f.call("operations/" + key)).json()).toMatchObject({ changed: false, version: 1 });
+  expect(await (await f.call("operations/" + key)).json()).toMatchObject({ currentState: "waiting", claimValid: true, version: 1 });
   await f.sql
     .updateTable("tasks")
     .set({ version: 3, description: "new", assignee_id: f.adminId })
     .where("id", "=", a.id)
     .execute();
-  expect(await (await a.send("claim", {}, key)).json()).toMatchObject({
-    changed: true,
-    description: "new",
-    version: 1,
-    claimId,
-  });
+  const waiting = await (await a.send("claim", {}, key)).json();
+  expect(waiting).toMatchObject({ state: "working", currentState: "waiting", claimValid: true, version: 1, claimId });
+  expect(waiting).not.toHaveProperty("description");
+  expect(waiting).not.toHaveProperty("answer");
   const resume = await (await a.send("resume", { claimId })).json();
   expect(resume).toMatchObject({ answer: "go", description: "new", version: 3 });
   expect(resume.claimId).not.toBe(claimId);
+  for (const reply of [await a.send("claim", {}, key), await f.call("operations/" + key)]) {
+    expect(await reply.json()).toEqual({
+      state: "working", currentState: "working", claimId, claimValid: false,
+      assignmentId: a.assignmentId, version: 1, expiresAt: claim.expiresAt,
+    });
+  }
   expect((await f.state(a.assignmentId)).base_version).toBe(3);
   expect((await a.send("renew", { claimId }, "stale")).status).toBe(409);
   expect((await a.send("release", { claimId: resume.claimId, reason: "done" })).status).toBe(200);
@@ -175,7 +179,10 @@ it("37-C prevents stale replay at lease expiry and purges expired operation meta
   expect(await records()).toHaveLength(1);
   expect(JSON.stringify(await records())).not.toContain("draft");
   f.advance(5000);
-  expect((await a.send("claim")).status).toBe(409);
+  const replay = await (await a.send("claim")).json();
+  expect(replay).toMatchObject({ currentState: "working", claimValid: false });
+  expect(replay).not.toHaveProperty("description");
+  expect((await a.send("renew", { claimId: replay.claimId })).status).toBe(409);
   f.advance(86400000);
   await f.service.recoverJobs();
   expect(await records()).toHaveLength(0);
@@ -197,7 +204,9 @@ it("binds each human answer to the current wait and never reuses an earlier answ
   expect((await f.state(a.assignmentId)).answer).toBeNull();
   expect((await answer(first.claimId)).status).toBe(409);
   expect((await answer(second.claimId)).status).toBe(200);
-  expect(await (await f.call("operations/resume")).json()).toMatchObject({ answer: null });
+  const waiting = await (await f.call("operations/resume")).json();
+  expect(waiting).toMatchObject({ currentState: "waiting", claimValid: true });
+  expect(waiting).not.toHaveProperty("answer");
   const third = await (await a.send("resume", { claimId: second.claimId }, "resume-2")).json();
   expect(third.answer).toBe("approved draft");
 });
