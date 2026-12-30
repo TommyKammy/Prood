@@ -36,6 +36,7 @@ export interface WorkerService {
       reviewAt?: string;
       confirmedVersion?: number;
       confirmedInputHash?: string;
+      verifyDraft?: boolean;
       result?: Record<string, unknown>;
     },
   ): Promise<object>;
@@ -95,6 +96,7 @@ export function registerWorkerBoundary(
   service: WorkerService | undefined,
   https: boolean,
   retryAfterSeconds = 30,
+  gateway?: () => import("@prood/application").AiUseCases | null,
 ) {
   // Run before any session, MCP or integration handler, including on hosts without worker support.
   app.use("*", async (c, next) => {
@@ -102,7 +104,7 @@ export function registerWorkerBoundary(
     const auth = c.req.header("authorization") ?? "";
     const token = /^Bearer (pwt_[a-f0-9]{64})$/i.exec(auth)?.[1];
     const taskMutation = c.req.method === "POST" &&
-      /^\/api\/worker\/v1\/tasks\/[^/]+\/(claim|renew|wait|resume|result|release)$/.test(c.req.path);
+      /^\/api\/worker\/v1\/tasks\/[^/]+\/(claim|draft|renew|wait|resume|result|release)$/.test(c.req.path);
     const mixed =
       c.req.header("cookie") !== undefined ||
       c.req.header("origin") !== undefined ||
@@ -161,7 +163,7 @@ export function registerWorkerBoundary(
       return failure(c, error, retryAfterSeconds);
     }
   });
-  for (const operation of ["claim", "renew", "wait", "resume", "result", "release"] as const) {
+  for (const operation of ["claim", "draft", "renew", "wait", "resume", "result", "release"] as const) {
     app.post(`/api/worker/v1/tasks/:id/${operation}`, async (c) => {
       try {
         const query = new URL(c.req.url).searchParams;
@@ -172,6 +174,7 @@ export function registerWorkerBoundary(
               return parseJsonBody(c, ["assignmentId"], 8192);
             case "renew":
               return parseJsonBody(c, ["assignmentId", "claimId", "confirmedVersion", "confirmedInputHash"], 8192);
+            case "draft":
             case "resume":
               return parseJsonBody(c, ["assignmentId", "claimId"], 8192);
             case "wait":
@@ -192,6 +195,43 @@ export function registerWorkerBoundary(
           (operation === "wait" ? typeof input.reviewAt !== "string" : input.reviewAt !== undefined)
         )
           return await invalid(c);
+        if (operation === "draft") {
+          const ai = gateway?.();
+          if (!ai) return c.json({ code: "GATEWAY_DISABLED", retryable: false }, 503);
+          const job = {
+            ...auth(c),
+            operation,
+            taskId: c.req.param("id"),
+            key: c.req.header("idempotency-key") ?? "",
+            assignmentId: input.assignmentId,
+            claimId: input.claimId as string,
+          };
+          type Source = {
+            workspaceId: import("@prood/domain").WorkspaceId;
+            ownerId: import("@prood/domain").UserId;
+            projectId: import("@prood/domain").ProjectId;
+            taskId: string;
+            prompt: string;
+          };
+          const source = (await service.job(job)) as Source;
+          const verify = async () => {
+            const live = (await service.job({ ...job, verifyDraft: true })) as Source;
+            if (
+              live.ownerId !== source.ownerId ||
+              live.prompt !== source.prompt ||
+              live.projectId !== source.projectId
+            )
+              throw new Error("Draft authorization changed");
+          };
+          const result = await ai.directGeneration(
+            { userId: source.ownerId, actorType: "agent", channel: "api" },
+            source.workspaceId,
+            { projectId: source.projectId, taskId: source.taskId, prompt: source.prompt, verify },
+          );
+          if (!result.ok) return c.json({ code: "DRAFT_UNAVAILABLE", retryable: false }, result.status);
+          await verify();
+          return c.json({ summary: result.data.summary });
+        }
         return c.json(
           await service.job({
             ...auth(c),

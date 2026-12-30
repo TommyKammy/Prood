@@ -10,7 +10,7 @@ import type {
   LlmGatewayPort,
 } from "@prood/application";
 import {
-  MAX_AI_RESPONSE_CHARS,
+  MAX_AI_RESPONSE_CHARS, cloudCostMicros,
   normalizeAiGatewayBaseUrl,
 } from "@prood/domain";
 
@@ -766,7 +766,8 @@ export function createOpenAiCompatibleLlmClient(
     async completeChat(
       request: LlmChatCompletionRequest,
     ): Promise<LlmChatCompletionResult> {
-      const endpoint = resolveChatCompletionsUrl(request.baseUrl);
+      const responses = request.cloudProvider === "openai";
+      const endpoint = responses ? "https://api.openai.com/v1/responses" : resolveChatCompletionsUrl(request.baseUrl);
       const controller = new AbortController();
       const timeoutHandle = setTimeout(() => {
         controller.abort(new Error("AI gateway request timed out"));
@@ -795,6 +796,21 @@ export function createOpenAiCompatibleLlmClient(
           : {}),
         ...(request.userTag ? { user: request.userTag } : {}),
       };
+      if (request.cloudProvider) {
+        delete payload.user;
+        delete payload.temperature;
+        delete payload.max_tokens;
+        if (responses) {
+          delete payload.messages;
+          delete payload.response_format;
+          Object.assign(payload, {input: request.messages, store:false, service_tier:"default",
+            max_output_tokens:request.maxTokens ?? 1024,
+            ...(request.responseFormatJson && {text:{format:{type:"json_object"}}})});
+        } else {
+          payload.thinking = {type:"disabled"};
+          payload.max_tokens = request.maxTokens ?? 1024;
+        }
+      }
       const payloadJson = JSON.stringify(payload);
 
       let status: number;
@@ -997,13 +1013,56 @@ export function createOpenAiCompatibleLlmClient(
         };
       };
 
+      if (request.cloudProvider) {
+        const data = body as {
+          service_tier?: string;
+          status?: string;
+          usage?: { input_tokens: number; output_tokens: number };
+          output?: Array<{ type: string; content?: Array<{ type: string; text: string }> }>;
+        };
+        if (responses) {
+          rec.usage = {
+            prompt_tokens: data.usage?.input_tokens,
+            completion_tokens: data.usage?.output_tokens,
+            total_tokens: rec.usage?.total_tokens,
+          };
+          rec.choices = [
+            {
+              message: {
+                content: data.output
+                  ?.find((x) => x.type === "message")
+                  ?.content?.find((x) => x.type === "output_text")?.text,
+              },
+            },
+          ];
+        }
+        const dated =
+          responses &&
+          typeof rec.model === "string" &&
+          rec.model.startsWith(request.model) &&
+          /^-\d{4}-\d{2}-\d{2}$/.test(rec.model.slice(request.model.length));
+        if (
+          (rec.model !== request.model && !dated) ||
+          (responses &&
+            (data.status !== "completed" ||
+              (data.service_tier != null && data.service_tier !== "default"))) ||
+          ![rec.usage?.prompt_tokens, rec.usage?.completion_tokens].every(
+            (n) => Number.isSafeInteger(n) && Number(n) > 0,
+          )
+        )
+          throw new LlmGatewayError("bad_response", "Unexpected cloud model or usage");
+      }
       const promptTokens = toNonNegativeInt(rec.usage?.prompt_tokens);
       const completionTokens = toNonNegativeInt(rec.usage?.completion_tokens);
       const totalTokens = Math.max(
         toNonNegativeInt(rec.usage?.total_tokens),
         promptTokens + completionTokens,
       );
-      const estimatedCostMicros = parseCostMicrosHeader(costHeader);
+      if (request.cloudProvider && rec.usage?.total_tokens !== promptTokens + completionTokens)
+        throw new LlmGatewayError("bad_response", "Inconsistent cloud usage");
+      const estimatedCostMicros = request.cloudProvider
+        ? cloudCostMicros(request.cloudProvider, promptTokens, completionTokens)
+        : parseCostMicrosHeader(costHeader);
 
       const firstChoice = Array.isArray(rec.choices) ? rec.choices[0] : undefined;
       const rawContent =

@@ -6,7 +6,7 @@ import { setupHarness } from "./automation-harness.js";
 
 export async function setup(
   options: WorkerOptions = {},
-  features: Pick<Parameters<typeof createApp>[0], "attachmentStorage" | "timelineHistory" | "authzEvaluator"> = {},
+  features: Pick<Parameters<typeof createApp>[0], "llmGateway" | "aiSecretCipher" | "attachmentStorage" | "timelineHistory" | "authzEvaluator"> = {},
   pilot = false,
 ) {
   const h = await setupHarness();

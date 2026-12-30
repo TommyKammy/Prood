@@ -173,7 +173,7 @@ export function registerAiRoutes(app: Hono<AppEnv>, deps: AiRouteDeps): void {
         UpdateWorkspaceAiSettingsRequest & Record<string, unknown>
       >(c, [
         "enabled", "providerKind", "baseUrl", "apiKey", "clearApiKey",
-        "models", "monthlyBudgetMicros", "monthlyTokenLimit", "timeoutMs", "expectedUpdatedAt",
+        "cloudKeys", "cloudRoutes", "models", "monthlyBudgetMicros", "monthlyTokenLimit", "timeoutMs", "expectedUpdatedAt",
       ]);
       if (!bodyResult.ok) return bodyResult.response;
       const actor = await resolveActorOrRespond(c, c.get("session"));
@@ -186,6 +186,25 @@ export function registerAiRoutes(app: Hono<AppEnv>, deps: AiRouteDeps): void {
       return sendWorkResult(c, result);
     },
   );
+
+  app.post("/api/v1/workspaces/:workspaceId/ai/connection-test", requireSessionWithCore, async (c) => {
+    const parsed = parseWorkspaceId(c);
+    if (!parsed.ok || !aiUseCases) return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+    const body = await readBoundedJsonBody<Record<string, unknown>>(c, ["provider", "expectedUpdatedAt"]);
+    if (!body.ok) return body.response;
+    const { provider, expectedUpdatedAt } = body.body;
+    if ((provider !== "openai" && provider !== "opencode") || typeof expectedUpdatedAt !== "string")
+      return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+    const actor = await resolveActorOrRespond(c, c.get("session"));
+    if (!actor.ok) return actor.response;
+    return sendWorkResult(
+      c,
+      await aiUseCases.directGeneration(actor.actor, parsed.workspaceId, {
+        probe: provider,
+        version: expectedUpdatedAt,
+      }),
+    );
+  });
 
   app.post(
     "/api/v1/workspaces/:workspaceId/ai/task-summary",

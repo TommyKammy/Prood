@@ -3470,6 +3470,7 @@ export interface WorkspaceAiSettingsRecord {
   readonly baseUrl: string | null;
   readonly apiKeyEncrypted: string | null;
   readonly apiKeyLast4: string | null;
+  readonly cloud?: import("@prood/domain").CloudSettings;
   readonly models: AiModelsConfig;
   readonly monthlyBudgetMicros: number | null;
   readonly monthlyTokenLimit: number | null;
@@ -3485,6 +3486,7 @@ export interface UpsertWorkspaceAiSettingsInput {
   readonly baseUrl: string | null;
   readonly apiKeyEncrypted: string | null;
   readonly apiKeyLast4: string | null;
+  readonly cloud?: import("@prood/domain").CloudSettings;
   readonly models: AiModelsConfig;
   readonly monthlyBudgetMicros: number | null;
   readonly monthlyTokenLimit: number | null;

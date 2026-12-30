@@ -28,6 +28,10 @@ export interface WorkspaceAiSettingsDto {
   readonly baseUrl: string | null;
   readonly hasApiKey: boolean;
   readonly apiKeyLast4: string | null;
+  readonly cloud?: {
+    last4: Partial<Record<import("@prood/domain").CloudProvider, string>>;
+    routes: import("@prood/domain").CloudRoutes;
+  };
   readonly models: AiModelsConfig;
   readonly monthlyBudgetMicros: number | null;
   readonly monthlyTokenLimit: number | null;
@@ -56,6 +60,8 @@ export interface UpdateWorkspaceAiSettingsRequest {
   readonly baseUrl?: string | null;
   readonly apiKey?: string | null;
   readonly clearApiKey?: boolean;
+  readonly cloudKeys?: Partial<Record<import("@prood/domain").CloudProvider, string | null>>;
+  readonly cloudRoutes?: import("@prood/domain").CloudRoutes;
   readonly models?: Partial<Record<AiPurpose, string | null>>;
   readonly monthlyBudgetMicros?: number | null;
   readonly monthlyTokenLimit?: number | null;

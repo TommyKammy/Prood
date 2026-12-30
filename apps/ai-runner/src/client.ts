@@ -3,6 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 export class Halt extends Error {}
 export interface Options {
+  gateway?: boolean;
   origin: string;
   projectId: string;
   credential: string;
@@ -49,7 +50,7 @@ export function client(o: Options, runId: string) {
   let until = 0;
 
   async function request<T>(path: string, key?: string, body?: object, deadline = Infinity,
-    onInterrupt?: () => void): Promise<{ data: T; retried: boolean }> {
+    onInterrupt?: () => void, draftSignal?: AbortSignal): Promise<{ data: T; retried: boolean }> {
     const exchange = path === "oauth/token";
     let interrupted = false;
     for (let attempt = 0; ; attempt++) {
@@ -71,7 +72,7 @@ export function client(o: Options, runId: string) {
       };
       if (key) headers["idempotency-key"] = key;
       if (exchange || body) headers["content-type"] = exchange ? "application/x-www-form-urlencoded" : "application/json";
-      const timer = AbortSignal.timeout(timeout);
+      const timer = draftSignal ?? AbortSignal.timeout(timeout);
       let delay = 250 * (attempt + 1);
       try {
         const response = await fetcher(o.origin + "/api/worker/" + path, {
@@ -90,6 +91,7 @@ export function client(o: Options, runId: string) {
         if (error instanceof Halt) throw error;
         o.signal?.throwIfAborted();
       }
+      if (draftSignal) throw new Halt("DRAFT_INTERRUPTED");
       onInterrupt?.();
       if (attempt >= (o.retries ?? 2) || !Number.isFinite(delay) || delay > 86400000 ||
           Date.now() + delay + timeout >= deadline) throw new Halt("RETRY_EXHAUSTED");

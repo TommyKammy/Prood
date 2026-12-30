@@ -129,3 +129,16 @@ node apps/ai-runner/pilot/quality-report.mjs generalization < "$log"
 [初回の保存記録](../../docs/phase39-b-samples.txt)の再集計は、上の最終行の入力を `docs/phase39-b-samples.txt` に変更する。起動時の表示を除き、失敗行を含めて保存した。語句一致は内容の正しさを保証しない。
 
 [受入判定と不合格の内訳](../../docs/phase39-b-acceptance.md)は `node apps/ai-runner/pilot/acceptance.mjs` で再集計できる。
+
+### 39-C2d　設定画面の接続を使う
+
+[AIゲートウェイへの接続手順](../../docs/adr-0019-ai-runner.md#39-c2d-の試行手順)に従い、専用の `draft` 権限と `--gateway` を指定する。Prood の資格だけで実行し、APIキーは Prood サーバーで管理する。以下の単独試験とは別に月間上限を設定する。
+
+### 39-C2　OpenCode Console / OpenAI の接続試験
+
+[設定・費用・復旧手順](../../docs/phase39-c2-cloud.md)を参照。リポジトリ直下で以下を実行すると外部通信なしで試行件数と予約額を確認できる。既定のProod起動やCIから実APIへの送信は行わない。
+
+```bash
+node apps/ai-runner/pilot/cloud.mjs opencode
+node apps/ai-runner/pilot/cloud.mjs openai
+```

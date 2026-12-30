@@ -1,6 +1,6 @@
 # #143 更新入口と契約テストの実行記録
 
-両DBで呼出あり 227 / 227件。両DBで成功あり 227件。
+両DBで呼出あり 229 / 229件。両DBで成功あり 229件。
 
 照合・条件付のうち両DBで成功・400・409をすべて観測した入口は 99 / 124件。
 
@@ -172,6 +172,8 @@
 | `POST /api/v1/tasks/:taskRef/timeline/comments` | 追記 | [400][stage35-task-timeline.test.ts] [403][stage35-task-timeline.test.ts] [409][stage35-task-timeline.test.ts] [成功][stage35-task-timeline.test.ts] | [400][stage35-task-timeline.test.ts] [403][stage35-task-timeline.test.ts] [409][stage35-task-timeline.test.ts] [成功][stage35-task-timeline.test.ts] |
 | `POST /api/v1/workspaces` | 追記 | [409][stage3-19-timeline-dependencies.test.ts] [503][stage5c-45-audit-backpressure.test.ts] [成功][mcp-sdk-parity.test.ts] | [409][stage3-19-timeline-dependencies.test.ts] [503][stage5c-45-audit-backpressure.test.ts] [成功][mcp-sdk-parity.test.ts] |
 | `POST /api/v1/workspaces/:workspaceId/ai/automation-rule-draft` | 出力 | [403][stage4-26-ai-gateway.test.ts] [422][stage4-26-ai-gateway.test.ts] [成功][stage4-26-ai-gateway.test.ts] | [403][stage4-26-ai-gateway.test.ts] [422][stage4-26-ai-gateway.test.ts] [成功][stage4-26-ai-gateway.test.ts] |
+| `POST /api/v1/workspaces/:workspaceId/ai/connection-test` | 出力 | [403][stage4-26-ai-gateway.test.ts] [409][stage4-26-ai-gateway.test.ts] [成功][stage4-26-ai-gateway.test.ts] | [403][stage4-26-ai-gateway.test.ts] [409][stage4-26-ai-gateway.test.ts] [成功][stage4-26-ai-gateway.test.ts] |
+| `POST /api/worker/v1/tasks/:id/draft` | 出力 | [404][phase39-cloud.test.ts] [409][phase39-cloud.test.ts] [429][phase39-cloud.test.ts] [成功][phase39-cloud.test.ts] | [404][phase39-cloud.test.ts] [409][phase39-cloud.test.ts] [429][phase39-cloud.test.ts] [成功][phase39-cloud.test.ts] |
 | `POST /api/v1/workspaces/:workspaceId/ai/note-draft` | 出力 | [403][phase27-28-hardening-pr1.test.ts] [404][stage4-26-ai-gateway.test.ts] [成功][phase27-28-hardening-pr1.test.ts] | [403][phase27-28-hardening-pr1.test.ts] [404][stage4-26-ai-gateway.test.ts] [成功][phase27-28-hardening-pr1.test.ts] |
 | `POST /api/v1/workspaces/:workspaceId/ai/search-assist` | 出力 | [404][stage5b-37-accesskit.test.ts] [429][stage4-26-ai-gateway.test.ts] [503][stage4-26-ai-gateway.test.ts] [成功][stage4-26-ai-gateway.test.ts] | [404][stage5b-37-accesskit.test.ts] [429][stage4-26-ai-gateway.test.ts] [503][stage4-26-ai-gateway.test.ts] [成功][stage4-26-ai-gateway.test.ts] |
 | `POST /api/v1/workspaces/:workspaceId/ai/task-summary` | 出力 | [401][stage4-27-exit-verification.test.ts] [403][stage4-26-ai-gateway.test.ts] [404][stage4-26-ai-gateway.test.ts] [503][stage4-26-ai-gateway.test.ts] [成功][stage4-26-ai-gateway.test.ts] | [401][stage4-27-exit-verification.test.ts] [403][stage4-26-ai-gateway.test.ts] [404][stage4-26-ai-gateway.test.ts] [503][stage4-26-ai-gateway.test.ts] [成功][stage4-26-ai-gateway.test.ts] |
@@ -292,3 +294,5 @@
 [phase37-b-ai-workers.test.ts]: ../tests/contracts/phase37-b-ai-workers.test.ts
 [phase37-d-worker-results.test.ts]: ../tests/contracts/phase37-d-worker-results.test.ts
 [phase37-c-worker-jobs.test.ts]: ../tests/contracts/phase37-c-worker-jobs.test.ts
+
+[phase39-cloud.test.ts]: ../tests/contracts/phase39-cloud.test.ts

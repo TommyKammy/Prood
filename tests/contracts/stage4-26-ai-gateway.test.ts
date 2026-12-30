@@ -241,6 +241,7 @@ interface TestHarness {
 async function setupHarness(
   options: {
     now?: Date;
+    gateway?: ReturnType<typeof createOpenAiCompatibleLlmClient>;
     includeLlmGateway?: boolean;
     includeCipher?: boolean;
   } = {},
@@ -436,7 +437,7 @@ async function setupHarness(
     idGenerator: ids,
     ...(options.includeLlmGateway !== false
       ? {
-          llmGateway: createOpenAiCompatibleLlmClient({
+          llmGateway: options.gateway ?? createOpenAiCompatibleLlmClient({
             allowedHosts: ["127.0.0.1"],
           }),
         }
@@ -507,6 +508,31 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
     expect(again).toEqual({ appliedVersions: [], currentVersion: 86 });
   });
 
+  it("tests saved cloud connections with admin rights, current version and shared usage", async () => {
+    const calls:string[]=[];
+    const h=await setupHarness({gateway:{async completeChat(req){
+      calls.push(req.apiKey ?? "");
+      return {content:"private output",model:req.model,promptTokens:10,completionTokens:1,totalTokens:11,estimatedCostMicros:4};
+    }}});
+    const root=`/api/v1/workspaces/${h.workspaceId}/ai/`;
+    const saved=await h.reqAs("admin","PATCH",root+"settings",{enabled:true,
+      cloudKeys:{openai:"test-key-one",opencode:"test-key-two"},cloudRoutes:{task_summary:"openai"}});
+    expect(saved.status).toBe(200);
+    const data=await saved.json() as WorkspaceAiSettingsResponse;
+    expect(data.availability.configuredPurposes).toEqual(["task_summary"]);
+    const body={expectedUpdatedAt:data.settings?.updatedAt,provider:"openai"};
+    const path=root+"connection-test";
+    expect((await h.reqAs("member","POST",path,body)).status).toBe(403);
+    expect((await h.reqAs("admin","POST",path,{...body,expectedUpdatedAt:"old"})).status).toBe(409);
+    for(const provider of ["openai","opencode"]){
+      const response=await h.reqAs("admin","POST",path,{...body,provider});
+      expect(response.status).toBe(200);
+      expect(await response.text()).not.toContain("private output");
+    }
+    expect(calls).toEqual(["test-key-one","test-key-two"]);
+    expect((await h.db.uow.run(r=>r.ai.getUsageTotalsSince(h.workspaceId,"2000-01-01T00:00:00.000Z"))).totalTokens).toBe(22);
+  });
+
   it("enforces admin-only AI settings, encrypts API keys at rest, and never leaks secrets", async () => {
     const h = await setupHarness();
     const secretKey = "sk-litellm-prod-secret-7788";
@@ -537,6 +563,8 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
         providerKind: "litellm",
         baseUrl: "http://127.0.0.1:4000/",
         apiKey: secretKey,
+        cloudKeys: { openai: "test-cloud-1234", opencode: "test-cloud-5678" },
+        cloudRoutes: { worker: "opencode" },
         models: {
           task_summary: "gpt-4o-mini",
           note_draft: "gpt-4o-mini",
@@ -550,6 +578,8 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
     );
     expect(adminPatch.status).toBe(200);
     const adminJson = (await adminPatch.json()) as WorkspaceAiSettingsResponse;
+    expect(adminJson.settings?.cloud?.last4).toEqual({openai:"1234",opencode:"5678"});
+    expect(JSON.stringify(adminJson)).not.toContain("test-cloud");
     expect(adminJson.isAdminView).toBe(true);
     expect(adminJson.settings?.baseUrl).toBe("http://127.0.0.1:4000");
     expect(adminJson.settings?.hasApiKey).toBe(true);
@@ -560,6 +590,10 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
     const stored = await h.db.uow.run((repos) =>
       repos.ai.findSettings(h.workspaceId),
     );
+    expect(JSON.stringify(stored)).not.toContain("test-cloud");
+    expect(stored?.cloud?.keys.openai?.encrypted).toMatch(/^v2:/);
+    expect((await h.reqAs("admin","PATCH",`/api/v1/workspaces/${h.workspaceId}/ai/settings`,
+      {expectedUpdatedAt:stored?.updatedAt, cloudKeys:{opencode:null}})).status).toBe(400);
     expect(stored?.apiKeyEncrypted).toBeTruthy();
     expect(stored?.apiKeyEncrypted?.startsWith("v2:")).toBe(true);
     expect(stored?.apiKeyEncrypted).not.toContain(secretKey);

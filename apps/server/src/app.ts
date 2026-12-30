@@ -265,8 +265,9 @@ export function createApp(deps: AppDeps): Hono {
     }
   });
 
+  let workerGateway: ReturnType<typeof createAiUseCases> | null = null;
   registerWorkerBoundary(app, deps.workerService, deps.businessAppHttps === true,
-    deps.auditBackpressure?.policy.retryAfterSeconds);
+    deps.auditBackpressure?.policy.retryAfterSeconds, () => workerGateway);
 
   app.onError((err, c) => {
     if (err instanceof UnknownInputFields) {
@@ -546,6 +547,8 @@ export function createApp(deps: AppDeps): Hono {
           ...(deps.realtimeHub ? { realtimeHub: deps.realtimeHub } : {}),
         })
       : null;
+
+    workerGateway = aiUseCases;
 
     async function recordAuthFailure(
       path: string,

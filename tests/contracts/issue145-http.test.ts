@@ -12,7 +12,7 @@ const routes = Array.from(inventory.matchAll(/^\| (POST|PUT|PATCH|DELETE) \| \[`
 
 // Tested separately with actual bearer credentials in issue145-input and stage5a-34.
 const separate = new Set([
-  ...["claim", "renew", "resume", "wait", "release", "result"].map(op => "POST /api/worker/v1/tasks/:id/" + op),
+  ...["claim", "draft", "renew", "resume", "wait", "release", "result"].map(op => "POST /api/worker/v1/tasks/:id/" + op),
   "POST /api/integrations/v1/tasks", "POST /api/integrations/v1/tasks/:id/source-state",
   // Authentication and the externally defined GitHub event envelope are not business request bodies.
   "POST /api/worker/oauth/token", "POST /api/v1/auth/password-reset/complete", "POST /api/webhooks/github/:webhookId",
