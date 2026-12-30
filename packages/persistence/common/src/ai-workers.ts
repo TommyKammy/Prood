@@ -801,6 +801,7 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
         claimId?: string;
         reason?: string;
         reviewAt?: string;
+        confirmedVersion?: number;
         result?: Record<string, unknown>;
       },
     ) {
@@ -814,6 +815,9 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
         );
         if (typeof input.key !== "string" || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(input.key))
           return new WorkerError(400, "INVALID_KEY");
+        const confirmed = input.confirmedVersion;
+        if (confirmed !== undefined && (op !== "renew" || !Number.isSafeInteger(confirmed) || confirmed < 1))
+          return new WorkerError(400, "INVALID_INPUT");
         const keyDigest = await digest(input.key);
         const fingerprint = await digest(
           JSON.stringify([
@@ -823,6 +827,8 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
             input.claimId,
             input.reason,
             input.reviewAt,
+            // Keep fingerprints for pre-H2 renewals without an acknowledgement.
+            ...(confirmed === undefined ? [] : [confirmed]),
             ...(op === "result" ? [canonicalizeIdempotencyPayload(input.result)] : []),
           ]),
         );
@@ -889,7 +895,7 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
         const { payload, inputHash } = await taskInput(tx, task);
         const response = (
           row: ProodDatabase["worker_operations"],
-          live: Pick<typeof current, "state" | "claim_id" | "expires_at">,
+          live: Pick<typeof current, "state" | "claim_id" | "expires_at" | "input_hash" | "base_version">,
         ) => {
           const claimValid = !!row.claim_id && row.claim_id === live.claim_id &&
             (live.state === "waiting" ||
@@ -904,6 +910,9 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
             version: row.task_version,
             expiresAt: row.lease_until,
             ...(row.operation === "result" ? { changed: inputHash !== row.input_hash } : {}),
+            ...(row.operation === "renew" && claimValid && live.state === "working"
+              ? { baseVersion: live.base_version, currentVersion: task.version, changed: inputHash !== live.input_hash }
+              : {}),
             ...(expose
               ? {
                   ...payload,
@@ -932,6 +941,8 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
               )
         )
           return new WorkerError(409, "INVALID_CLAIM");
+        if (confirmed !== undefined && confirmed !== task.version)
+          return new WorkerError(409, "VERSION_CONFLICT");
         if (op === "result") {
           const body = input.result;
           if (
@@ -1023,17 +1034,17 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
             release_note: op === "release" ? label(input.reason!, 500) : null,
             ...(op === "wait" ? { answer: null } : {}),
             review_at: op === "wait" ? new Date(input.reviewAt!).toISOString() : null,
-            ...(start ? { base_version: task.version, input_hash: inputHash } : {}),
+            ...(start || confirmed !== undefined ? { base_version: task.version, input_hash: inputHash } : {}),
           })
           .where("id", "=", assignmentId)
           .where("version", "=", current.version)
-          .$if(op === "result", (q) =>
+          .$if(op === "result" || op === "renew", (q) =>
             q
               .where("state", "=", "working")
               .where("claim_id", "=", input.claimId!)
               .where("expires_at", ">", now().toISOString()),
           )
-          .returning(["id", "state", "claim_id", "expires_at"])
+          .returning(["id", "state", "claim_id", "expires_at", "input_hash", "base_version"])
           .executeTakeFirst();
         requireCondition(updated, 409, "VERSION_CONFLICT");
         if (op === "release") context.reason = "released";
