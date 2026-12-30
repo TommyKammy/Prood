@@ -170,3 +170,54 @@ it("38-B clears only a definitively lost first claim and can poll again", async 
   expect(await runOnce(dir, options)).toMatchObject({status: "idle"});
   expect(await results()).toHaveLength(0);
 });
+
+it("38-D cancels the old generation and requires a fresh renew after a dropped heartbeat", async () => {
+  const { dir, options, results, send } = await fixture();
+  const keys: string[] = [];
+  const flaky: typeof fetch = async (url, init) => {
+    const response = await send(url, init);
+    if (String(url).endsWith("/renew")) {
+      keys.push(new Headers(init?.headers).get("idempotency-key")!);
+      if (keys.length === 2) throw Error("lost heartbeat");
+    }
+    return response;
+  };
+  let generations = 0;
+  let resumedKeys: string[] = [];
+  const outcome = await runOnce(dir, {...options, heartbeatMs: 100, fetch: flaky}, async (_, signal) => {
+    if (++generations === 1) {
+      await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), {once:true}));
+      return "late draft";
+    }
+    resumedKeys = [...keys];
+    return "fresh draft";
+  });
+  expect(outcome.status).toBe("review");
+  expect(generations).toBe(2);
+  expect(resumedKeys).toHaveLength(4);
+  expect(resumedKeys[1]).toBeTruthy();
+  expect(resumedKeys[2]).toBe(resumedKeys[1]);
+  expect(new Set(resumedKeys).size).toBe(3);
+  expect(await results()).toMatchObject([{summary:"fresh draft"}]);
+});
+
+it("38-D returns work on grant withdrawal and never submits delayed output", async () => {
+  const { dir, options, results, f, job } = await fixture();
+  let cancelled = false;
+  let submissions = 0;
+  const fetch: typeof globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith("/result")) submissions++;
+    return options.fetch(url, init);
+  };
+  await expect(runOnce(dir, {...options, fetch, heartbeatMs: 100}, async (_, signal) => {
+    await f.service.grant({...f.actor, dutyId:f.worker.duties[0]!.id, projectId:f.project.id,
+      expectedVersion:3, operations:[]});
+    if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), {once:true}));
+    cancelled = true;
+    return "late draft";
+  })).rejects.toThrow("HTTP_404");
+  expect(cancelled).toBe(true);
+  expect(submissions).toBe(0);
+  expect((await f.state(job.assignmentId)).state).toBe("returned");
+  expect(await results()).toEqual([]);
+});

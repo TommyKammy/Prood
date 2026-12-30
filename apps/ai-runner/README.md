@@ -34,3 +34,17 @@ node apps/ai-runner/dist/cli.js --once https://prood.example.invalid PROJECT_ID 
 ## 隔離されたローカル実証
 
 [38-Cの手順と制約](../../docs/phase38-c-isolation.md) を参照。リポジトリ直下で `bash apps/ai-runner/pilot/run.sh probe` の成功後、`bash apps/ai-runner/pilot/run.sh trial` で試験用Proodに接続する。内部用の `--pilot` は試験入口だけに接続し、模擬版への切り替えは行わない。切断すると推論コンテナも終了するので、再試験はスクリプトから行う。
+
+## 38-D 障害時の実証
+
+38-Cと同じ前提で、リポジトリ直下から以下を順に実行する。各回で試験環境を作り直す。
+
+```sh
+bash apps/ai-runner/pilot/run.sh trial
+bash apps/ai-runner/pilot/run.sh recovery
+```
+
+- trial は管理者の停止、recovery は通信断、提出時の強制終了、権限撤回を扱う。試験時の延長間隔は1秒。API拒否時刻、CLIが拒否を出力したことをホストが観測した時刻、推論コンテナの終了確認時刻を操作開始から測る。終了確認にはCLIの終了待ちとDockerの照会時間を含む。
+- 通信断は、生成中の延長がDBに反映された後、HTTPS入口で応答を返さずに接続を3回切って再現する。推論コンテナの終了と未提出を確認し、モデルを再起動して同じ記録でCLIを起動する。未確認の延長を同じキーで照合し、新しいキーで再延長する。
+- 提出確定から応答までの間にCLIを強制終了する。残ったロックを検知し、プロセス終了を確認してロックを除いた後も VERIFY_SUBMISSION で止まることを検証する。試験ではDBの確認待ちと提出回数を検査してから記録を退避する。実利用時の照合と退避は人が行う。
+- 別の依頼で4権限を撤回する。生成中の依頼が人へ戻り、遅延提出が拒否され、先の確認待ち1件だけが残ることを検査する。
