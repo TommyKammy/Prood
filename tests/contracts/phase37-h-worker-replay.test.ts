@@ -46,3 +46,55 @@ it("37-H renew compares content, only advances an acknowledged live version and 
   expect((await job.send("result", { ...result, baseVersion: 1 }, "old")).status).toBe(409);
   expect(await (await job.send("result", result)).json()).toMatchObject({ version: 3, changed: true });
 });
+
+it.each(["result", "release"] as const)("37-H keeps receipts without inputs after %s", async operation => {
+  const f = await setup();
+  const job = await f.job();
+  const claim = await (await job.send("claim")).json();
+  const { claimId } = claim;
+  const renewal = await (await job.send("renew", { claimId })).json();
+  const next = operation === "result" ? "review" : "returned";
+  const body = operation === "result" ? { claimId, summary: "Draft" } : { claimId, reason: "handoff" };
+  const receipt = await (await job.send(operation, body)).json();
+  expect(receipt).toMatchObject({ state: next, currentState: next, claimValid: false, claimId });
+  const before = await f.state(job.assignmentId);
+  for (const [key, original] of [["claim", claim], ["renew", renewal]] as const) {
+    for (const response of [await f.call("operations/" + key), await job.send(key, key === "claim" ? {} : { claimId })]) {
+      expect(await response.json()).toEqual({
+        assignmentId: job.assignmentId, state: "working", currentState: next, claimValid: false,
+        claimId, version: original.version, expiresAt: original.expiresAt,
+      });
+    }
+  }
+  expect(await f.state(job.assignmentId)).toEqual(before);
+});
+
+it.each(["takeBack", "revoke", "stop", "expire"])("37-H respects current access after %s", async action => {
+  const f = await setup();
+  const job = await f.job();
+  expect((await job.send("claim")).status).toBe(200);
+  switch (action) {
+    case "takeBack":
+      expect((await job.human({ action, assignmentId: job.assignmentId })).status).toBe(200);
+      break;
+    case "revoke":
+      await f.service.grant({
+        ...f.actor, dutyId: f.worker.duties[0]!.id, projectId: f.project.id, operations: [], expectedVersion: 2,
+      });
+      break;
+    case "stop":
+      await f.service.stop({ ...f.actor, workerIds: [f.worker.id], reason: "stop" });
+      break;
+    case "expire":
+      await f.sql.updateTable("ai_workers").set({ expires_at: f.clock.now().toISOString() })
+        .where("id", "=", f.worker.id).execute();
+      break;
+  }
+  for (const response of [await job.send("claim"), await f.call("operations/claim")]) {
+    expect(action === "expire" ? [403, 401] : [action === "stop" ? 401 : 404]).toContain(response.status);
+    const body = await response.json();
+    expect(body).not.toHaveProperty("currentState");
+    expect(body).not.toHaveProperty("description");
+    expect(body).not.toHaveProperty("claimId");
+  }
+});
