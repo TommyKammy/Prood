@@ -38,6 +38,18 @@ function shouldDeferRender(
     const resume = () => {
       if (ctx.host.isConnected) ctx.render();
     };
+    // A background settings refresh must not detach the pressed category before click.
+    if (ctx.activeView === "settings") {
+      const nav = root.querySelector<HTMLElement>("[data-settings-workspace]");
+      if (
+        nav &&
+        nav.dataset.settingsUser === ctx.host.sessionProfile?.user.id &&
+        nav.dataset.settingsWorkspace === ctx.activeWorkspaceId &&
+        nav.dataset.settingsProject === (ctx.activeProjectId ?? "") &&
+        (!ctx.activeProjectId || ctx.data.projects.some((p) => p.id === ctx.activeProjectId)) &&
+        deferRender(nav, "shell", resume)
+      ) return true;
+    }
     const tabs = root.querySelector<HTMLElement>("[data-project-view-tabs]");
     if (
       tabs &&

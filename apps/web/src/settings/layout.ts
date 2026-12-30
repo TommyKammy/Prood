@@ -1,9 +1,10 @@
+import { holdRender } from "../render-session.js";
 import { alertBanner, el } from "../dom.js";
 import { createNavIcon, type NavIconName } from "../nav-icons.js";
 import type { SettingsPanelOptions } from "./options.js";
 
 type LayoutOptions = Pick<SettingsPanelOptions,
-  "category" | "onCategoryChange" | "i18n" | "workspaceError" | "projectError" | "projectNotice">;
+  "workspaceId" | "userId" | "category" | "onCategoryChange" | "i18n" | "workspaceError" | "projectError" | "projectNotice"> & Partial<Pick<SettingsPanelOptions, "project">>;
 
 interface SettingsSections {
   general: HTMLElement;
@@ -31,6 +32,13 @@ export function renderSettingsLayout(opts: LayoutOptions, sections: SettingsSect
   const nav = el("nav", {
     cls: "prood-settings-nav",
     attrs: { "aria-label": t("nav.settings") },
+  });
+  nav.dataset.settingsWorkspace = opts.workspaceId ?? "";
+  nav.dataset.settingsProject = opts.project?.id ?? "";
+  nav.dataset.settingsUser = opts.userId ?? "";
+  nav.addEventListener("pointerdown", (event) => {
+    if (event.button === 0 && (event.target as Element).closest("[data-settings-category]"))
+      holdRender(nav, "press");
   });
   const picker = el("select", {
     cls: "prood-select prood-settings-picker",

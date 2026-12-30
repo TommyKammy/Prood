@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildAttachmentProxyPath,
   buildAttachmentStorageKey,
@@ -309,46 +309,45 @@ describe("PR 17 storage adapters (LocalFS & S3-compatible SigV4)", () => {
   });
 
   it("aborts S3 ListObjectsV2 if headers arrive promptly but the response body stalls past timeoutMs", async () => {
-    let bodyStarted = false;
-    const server = createServer((_req: IncomingMessage, res: ServerResponse) => {
-      res.writeHead(200, { "content-type": "application/xml" });
-      res.write('<?xml version="1.0" encoding="UTF-8"?><ListBucketResult>');
-      bodyStarted = true;
-      // Intentionally stall without calling res.end()
-    });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (!address || typeof address === "string") {
-      throw new Error("Expected TCP server address");
-    }
-
+    // Control the body independently of socket scheduling and keep-alive teardown.
+    // The following test still exercises native HTTP and real paginated responses.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
+      let response: Response | undefined;
+      let signal: AbortSignal | undefined;
       const storage = createS3AttachmentStorage({
-        endpoint: `http://127.0.0.1:${address.port}`,
+        endpoint: "https://storage.example.test",
         bucket: "prood-bucket",
         region: "ap-northeast-1",
         accessKeyId: "test-access-key",
         secretAccessKey: "test-secret-key",
         timeoutMs: 250,
+        async fetch(_url, init) {
+          const requestSignal = init.signal!;
+          signal = requestSignal;
+          response = new Response(new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("<ListBucketResult>"));
+              // Leave the stream open until the adapter aborts the request.
+              requestSignal.addEventListener("abort", () => controller.error(requestSignal.reason), {
+                once: true,
+              });
+            },
+          }), { headers: { "content-type": "application/xml" } });
+          return response;
+        },
       });
 
-      const started = Date.now();
-      await expect(
-        (async () => {
-          for await (const _obj of storage.list("ws/")) {
-            // noop
-          }
-        })(),
-      ).rejects.toMatchObject({ name: "AbortError" });
-      expect(bodyStarted).toBe(true);
-      const elapsedMs = Date.now() - started;
-      expect(elapsedMs).toBeLessThan(1500);
+      const listing = storage.list("ws/")[Symbol.asyncIterator]().next();
+      const aborted = expect(listing).rejects.toMatchObject({ name: "AbortError" });
+      await vi.advanceTimersByTimeAsync(249);
+      expect(response?.bodyUsed).toBe(true);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signal?.aborted).toBe(true);
+      await aborted;
     } finally {
-      await new Promise<void>((resolve) => {
-        server.close(() => resolve());
-        // An aborted fetch can leave a connection without a ServerResponse.
-        server.closeAllConnections();
-      });
+      vi.useRealTimers();
     }
   });
 
