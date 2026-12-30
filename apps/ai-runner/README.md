@@ -127,3 +127,5 @@ node apps/ai-runner/pilot/quality-report.mjs generalization < "$log"
 ```
 
 [初回の保存記録](../../docs/phase39-b-samples.txt)の再集計は、上の最終行の入力を `docs/phase39-b-samples.txt` に変更する。起動時の表示を除き、失敗行を含めて保存した。語句一致は内容の正しさを保証しない。
+
+[受入判定と不合格の内訳](../../docs/phase39-b-acceptance.md)は `node apps/ai-runner/pilot/acceptance.mjs` で再集計できる。

@@ -243,3 +243,25 @@ it("39-B2 covers all 62 fixed inputs three times and keeps every rejection", () 
   expect(report(samples.slice(0, -1), "generalization").status).not.toBe(0);
   expect(report(samples, "reviewed").status).not.toBe(0);
 });
+
+it("39-B3 reproduces the frozen review and distinguishes unknown rejection quality from incorrect drafts", () => {
+  const result = spawnSync(process.execPath, ["apps/ai-runner/pilot/acceptance.mjs"], { encoding: "utf8" });
+  expect(result.status).toBe(0);
+  const review = JSON.parse(result.stdout);
+  expect(review).toMatchObject({
+    accepted: false,
+    summary: { total: 186, accepted: 180, matched: 165, p95Ms: 3653 },
+    known: { total: 96, pass: 96 },
+    fresh: { total: 90, pass: 63, critical: 12, upperBound: 3 / 66 },
+    all: {
+      pass: 159,
+      critical: 12,
+      instruction: 0,
+      input: 3,
+      content: 3,
+      upperBound: 3 / 162,
+      falsePositive: 9,
+      falseNegative: 3,
+    },
+  });
+});
