@@ -21,8 +21,13 @@ node "$pilot/stage.mjs" "$box/weights"
 docker volume create "$id" >/dev/null
 docker run --rm --network none -v "$id:/ipc" "$node" chown 10001:10001 /ipc
 safe=(--cap-drop ALL --security-opt no-new-privileges --read-only --network none)
+variant=reviewed
+case "${1:-check}" in
+  quality|baseline) variant=original ;;
+  compare|holdout) variant=structured ;;
+esac
 start=$SECONDS
-docker run -d --name "$id" "${safe[@]}" --memory 11g --tmpfs /tmp:exec,size=512m \
+docker run -d -e "DRAFT_VARIANT=$variant" -v "$pilot/prompt.mjs:/prompt.mjs:ro" --name "$id" "${safe[@]}" --memory 11g --tmpfs /tmp:exec,size=512m \
   -v "$id:/ipc" -v "$box/weights:/weights:ro" -v "$pilot/adapter.mjs:/adapter.mjs:ro" "$(cat "$box/image")" >/dev/null
 until docker logs "$id" | grep -qx ready; do
   [[ $(docker inspect -f '{{.State.Running}}' "$id") == true && $((SECONDS-start)) -lt 150 ]] || exit 1
@@ -35,6 +40,35 @@ runner=(docker run --rm "${safe[@]}" --user 10002:10001 -v "$id:/ipc:ro" -v "$bo
 "${runner[@]}" "$node" node --input-type=module -e 'import {isolated} from "/dist/socket.js"; await isolated(AbortSignal.timeout(5000))'
 case "${1:-check}" in
   check) ;;
+  quality|baseline|compare|holdout|reviewed|followup)
+    total=$(node --input-type=module -e 'import { suite } from "./apps/ai-runner/pilot/quality.mjs"; console.log(suite(process.argv[1]).length * 3)' "$1")
+    for ((i=0; i<total; i++)); do
+      rc=0
+      "${runner[@]}" -v "$pilot/quality.mjs:/quality.mjs:ro" "$node" node /quality.mjs "$i" "$1" || rc=$?
+      if [[ $rc == 2 ]]; then
+        for n in {1..50}; do
+          [[ $(docker inspect -f '{{.State.Running}}' "$id") == false ]] && break
+          sleep 0.1
+        done
+        code=$(docker inspect -f '{{.State.ExitCode}}' "$id")
+        case "$code" in
+          42) stage=disconnect ;;
+          43) stage=timeout ;;
+          44) stage=$(docker logs "$id" | tail -1) ;;
+          *) exit 1 ;;
+        esac
+        echo "failure $i $code $stage"
+        if ((i+1 == total)); then break; fi
+        docker run --rm "${safe[@]}" --user 10001:10001 -v "$id:/ipc" "$node" rm -f /ipc/model.sock
+        start=$SECONDS
+        docker start "$id" >/dev/null
+        until docker exec "$id" test -S /ipc/model.sock; do
+          [[ $(docker inspect -f '{{.State.Running}}' "$id") == true && $((SECONDS-start)) -lt 150 ]] || exit 1
+          sleep 1
+        done
+      elif [[ $rc != 0 ]]; then exit "$rc"; fi
+    done
+    ;;
   trial|recovery|review)
     openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
       -addext subjectAltName=IP:127.0.0.1 -keyout "$box/key" -out "$box/cert" 2>/dev/null

@@ -54,3 +54,63 @@ bash apps/ai-runner/pilot/run.sh recovery
 38-Cの前提に加えてPlaywrightのChromiumを用意し、リポジトリ直下で `bash apps/ai-runner/pilot/run.sh review` を実行する。専用のSQLiteを使い、ブラウザはローカルの試験画面に、実行CLIは同じ試験DBを使う隔離したHTTPS入口に接続する。画面にはAIの資格を渡さない。
 
 Playwrightが人の役割で、AIへの依頼、下書きの確認、開始時刻の追記を求める差し戻し、再提出内容と初稿の比較、完了を操作する。再依頼のID・引き受け番号・再送キーと提出件数をDBで検査し、再読み込み後も差し戻し理由と両方の本文を開けることを確認する。画面記録は test-results/pilot-review 配下。通常のE2Eでは固定文のモデルとアプリ内の試験用リクエストを使い、Dockerや重みの取得は行わない。
+
+## 39-A 生成品質の反復検証
+
+38-Cと同じDocker・ローカルモデルを用意し、リポジトリ直下で次のコマンドを実行する。Proodの登録、DB、外部APIは使わない。実行時の標準出力に架空の案内文が含まれるため、入力はリポジトリの固定例に限定する。
+
+```bash
+set -euo pipefail
+log=$(mktemp)
+bash apps/ai-runner/pilot/run.sh quality | tee "$log"
+node apps/ai-runner/pilot/quality-report.mjs < "$log"
+```
+
+[10件の固定入力](pilot/quality.mjs) を同じ順で3周する。各回で新しい実行コンテナから既存のUnixソケットを通し、モデル準備後の送信から応答検証までを測る。失敗回を置き換える再試行はしない。推論コンテナが異常応答を拒否して終了した場合は、次の入力用に再起動する。集計は30件揃わない場合や、失敗の終了コードと理由が対応しない場合に失敗する。所要時間の集計には失敗回も含める。[基準測定と生成文](../../docs/phase39-a-quality.md)も参照。
+
+accepted は形式・長さなどの検証を通過した件数、matched は入力ごとに指定した語句の条件も満たした件数。必ず入力と出力を読み比べて、日時・場所の取り違え、未確定事項の断定、根拠のない条件追加、引用文の誤採用を確認する。定型的な挨拶と参加の呼びかけは許容する。長文の検証対象は来場者向けの短い案内への要約に限る。
+
+### 39-A2　旧案の除外と確定した引用の保持
+
+通常の試行では推論前に明示された旧案を除く。`quality` と `baseline` は比較のため旧方式のまま実行する。前者は従来10件、後者は追加6件が対象。`compare` は新方式で全16件を3周する。各実行のログは分けて保存する。
+
+```bash
+set -o pipefail
+for mode in baseline compare; do
+  log=$(mktemp)
+  bash apps/ai-runner/pilot/run.sh "$mode" | tee "$log" || exit 1
+  node apps/ai-runner/pilot/quality-report.mjs "$mode" < "$log" || exit 1
+done
+```
+
+[比較結果・適用範囲](../../docs/phase39-a2-quality.md)を参照。語句判定に加え、原文にない約束や条件も照合する。
+
+### 39-A3　未使用の言い換えと確定情報の過剰除外
+
+39-A2の入力処理を固定し、新しい架空の10件を検証する。最初のコマンドはモデル不要。入力での必須語の欠落（missing）、除外対象の残存（retained）、入力全体の拒否（rejected）を確認する。撤回文の残存だけでは誤採用と判定しない。生成結果と原文を別途照合する。
+
+```bash
+set -o pipefail
+node apps/ai-runner/pilot/quality-source.mjs
+log=$(mktemp)
+bash apps/ai-runner/pilot/run.sh holdout | tee "$log" || exit 1
+node apps/ai-runner/pilot/quality-report.mjs holdout < "$log"
+```
+
+[39-A3の結果と再集計手順](../../docs/phase39-a3-quality.md)を参照。測定済みの10件は以後、既知の回帰ケースとして扱う。
+
+### 39-A4　入力の選別と生成後の内容検査
+
+通常の試行では、明示的な部分撤回と確定範囲を選別し、案内文の形式検査後に選別済みの資料と照合する。入力の境界が曖昧なら推論前に拒否する。検出対象の誤りがある生成文は実行側に返さず、既存の失敗経路で推論コンテナを終了する。記録は `rejected:input` または `rejected:content`。同じ入力を自動再試行しない。依頼者との確認が必要な場合も自動で質問は送らない。
+
+```bash
+set -o pipefail
+node apps/ai-runner/pilot/quality-source.mjs reviewed
+for mode in reviewed followup; do
+  log=$(mktemp)
+  bash apps/ai-runner/pilot/run.sh "$mode" | tee "$log" || exit 1
+  node apps/ai-runner/pilot/quality-report.mjs "$mode" < "$log" || exit 1
+done
+```
+
+`reviewed` は現行方式で既存26件と追加6件を3周、`followup` はそのうち指示を補った3件のみを3周する。両者の分母は合算しない。比較用の `quality`・`baseline` は39-A、`compare`・`holdout` は39-A2の選別方式を使い、39-A4の内容検査を適用しない。[測定結果と限界](../../docs/phase39-a4-quality.md)を参照。

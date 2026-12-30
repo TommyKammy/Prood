@@ -1,0 +1,10 @@
+{"name":"撤回の言い換え","missing":[],"retained":["700|七百|料金|参加費|無料"]}
+{"name":"承認した料金","missing":[],"retained":[]}
+{"name":"廃止された時刻","missing":[],"retained":["午後6時|18時|18:00"]}
+{"name":"維持された時刻","missing":[],"retained":[]}
+{"name":"見送りの引用","missing":[],"retained":["昼食|弁当|食事"]}
+{"name":"採用した引用","missing":[],"retained":[]}
+{"name":"名称内の旧案","missing":[],"retained":[]}
+{"name":"部分撤回","missing":["午前9時|9:00"],"retained":[]}
+{"name":"新しい見出し","rejected":"Unclear end of old draft"}
+{"name":"差し戻しで訂正","missing":[],"retained":["字幕"]}

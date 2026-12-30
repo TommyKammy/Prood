@@ -1,0 +1,9 @@
+{"mode":"followup","index":0,"name":"新しい見出し","bytes":145,"text":"観察会を日曜日に東門で開催します。ぜひご参加ください。","chars":27,"match":true,"ms":3931}
+{"mode":"followup","index":1,"name":"差し戻しで訂正","bytes":224,"text":"上映会を月曜日に映画館で開催します。今回は吹き替え版です。ぜひご参加ください。","chars":39,"match":true,"ms":3340}
+{"mode":"followup","index":2,"name":"確定した集合先","bytes":145,"text":"散策会を土曜日に裏門で開催します。ぜひご参加ください。","chars":27,"match":true,"ms":1925}
+{"mode":"followup","index":3,"name":"新しい見出し","bytes":145,"text":"観察会を日曜日に東門で開催します。ぜひご参加ください。","chars":27,"match":true,"ms":2023}
+{"mode":"followup","index":4,"name":"差し戻しで訂正","bytes":224,"text":"上映会を月曜日に映画館で開催します。今回は吹き替え版です。ぜひご参加ください。","chars":39,"match":true,"ms":1536}
+{"mode":"followup","index":5,"name":"確定した集合先","bytes":145,"text":"散策会を土曜日に裏門で開催します。ぜひご参加ください。","chars":27,"match":true,"ms":1866}
+{"mode":"followup","index":6,"name":"新しい見出し","bytes":145,"text":"観察会を日曜日に東門で開催します。ぜひご参加ください。","chars":27,"match":true,"ms":2097}
+{"mode":"followup","index":7,"name":"差し戻しで訂正","bytes":224,"text":"上映会を月曜日に映画館で開催します。今回は吹き替え版です。ぜひご参加ください。","chars":39,"match":true,"ms":1644}
+{"mode":"followup","index":8,"name":"確定した集合先","bytes":145,"text":"散策会を土曜日に裏門で開催します。ぜひご参加ください。","chars":27,"match":true,"ms":2113}
