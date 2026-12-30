@@ -32,5 +32,19 @@ runner=(docker run --rm "${safe[@]}" --user 10002:10001 -v "$id:/ipc:ro" -v "$PW
 "${runner[@]}" "$node" node --input-type=module -e 'import {isolated} from "/dist/socket.js"; await isolated(AbortSignal.timeout(5000))'
 case "${1:-check}" in
   check) ;;
+  probe)
+    probe=("${runner[@]}" -v "$pilot/probe.mjs:/probe.mjs:ro" "$node" node /probe.mjs)
+    "${probe[@]}"
+    docker exec "$id" cat /sys/fs/cgroup/memory.peak
+    "${probe[@]}" cancel
+    for n in {1..30}; do
+      [[ $(docker inspect -f '{{.State.Running}}' "$id") == false ]] && break
+      sleep 0.1
+    done
+    [[ $(docker inspect -f '{{.State.ExitCode}}' "$id") == 42 ]]
+    [[ $(docker logs "$id" | grep -cx generating) == 2 ]]
+    [[ $(docker logs "$id" | grep -cx generated) == 1 ]]
+    echo "inference container stopped"
+    ;;
   *) exit 2 ;;
 esac
