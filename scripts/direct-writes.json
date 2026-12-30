@@ -8,6 +8,9 @@
     "1 <module> import:node:fs:cpSync",
     "1 <module> import:node:fs:symlinkSync"
   ],
+  "apps/ai-runner/pilot/cloud-acceptance.mjs": [
+    "1 <module> import:node:fs:readFileSync"
+  ],
   "apps/ai-runner/pilot/cloud-budget.mjs": [
     "1 <module> import:node:sqlite:DatabaseSync",
     "1 openBudget sql:CREATE TABLE:IF",
@@ -56,6 +59,15 @@
     "1 <module> import:node:fs:mkdtempSync",
     "1 <module> import:node:fs:rmSync",
     "1 mock fs:rmSync"
+  ],
+  "apps/server/compare-cloud.mjs": [
+    "1 <module> import:@prood/persistence-sqlite:createSqliteDatabase",
+    "1 <module> import:node:fs:closeSync",
+    "1 <module> import:node:fs:existsSync",
+    "1 <module> import:node:fs:openSync",
+    "1 <module> import:node:fs:writeFileSync",
+    "1 run fs:openSync",
+    "1 run fs:writeFileSync"
   ],
   "apps/server/src/index.ts": [
     "1 <module> import:@prood/integration-storage:createAttachmentStorageFromEnv",
