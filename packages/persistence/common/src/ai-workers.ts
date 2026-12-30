@@ -801,6 +801,8 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
         claimId?: string;
         reason?: string;
         reviewAt?: string;
+        confirmedVersion?: number;
+        confirmedInputHash?: string;
         result?: Record<string, unknown>;
       },
     ) {
@@ -814,6 +816,13 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
         );
         if (typeof input.key !== "string" || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(input.key))
           return new WorkerError(400, "INVALID_KEY");
+        const confirmed = input.confirmedVersion;
+        const confirmedHash = input.confirmedInputHash;
+        if ((confirmed !== undefined || confirmedHash !== undefined) && (
+          op !== "renew" || confirmed === undefined || !Number.isSafeInteger(confirmed) || confirmed < 1 ||
+          typeof confirmedHash !== "string" || !/^[a-f0-9]{64}$/.test(confirmedHash)
+        ))
+          return new WorkerError(400, "INVALID_INPUT");
         const keyDigest = await digest(input.key);
         const fingerprint = await digest(
           JSON.stringify([
@@ -823,6 +832,8 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
             input.claimId,
             input.reason,
             input.reviewAt,
+            // Keep fingerprints for pre-H2 renewals without an acknowledgement.
+            ...(confirmed === undefined ? [] : [confirmed, confirmedHash]),
             ...(op === "result" ? [canonicalizeIdempotencyPayload(input.result)] : []),
           ]),
         );
@@ -879,6 +890,8 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
           .where("id", "=", assignment.id)
           .executeTakeFirst();
         if (!current || current.version !== assignment.version) return missing;
+        const { payload, inputHash } = await taskInput(tx, task);
+        // Source resolution can wait on I/O. Check the live deadlines afterwards.
         const time = now();
         const iso = time.toISOString();
         if (validUntil <= iso) return new WorkerError(401, "INVALID_TOKEN");
@@ -886,28 +899,32 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
         if (old && old.expires_at <= iso) return new WorkerError(410, "KEY_EXPIRED");
         if (old && !lookup && old.fingerprint !== fingerprint) return new WorkerError(409, "KEY_CONFLICT");
         if (!lookup && task.id !== input.taskId) return missing;
-        const { payload, inputHash } = await taskInput(tx, task);
-        const response = (row: ProodDatabase["worker_operations"], claimIdForAnswer = current.claim_id) => {
-          const expose =
-            ["claim", "resume"].includes(row.operation) &&
-            ["working", "waiting", "pending"].includes(current.state);
+        const response = (
+          row: ProodDatabase["worker_operations"],
+          live: Pick<typeof current, "state" | "claim_id" | "expires_at" | "input_hash" | "base_version">,
+        ) => {
+          const claimValid = !!row.claim_id && row.claim_id === live.claim_id &&
+            (live.state === "waiting" ||
+              (live.state === "working" && !!live.expires_at && live.expires_at > now().toISOString()));
+          const expose = claimValid && live.state === "working" && ["claim", "resume"].includes(row.operation);
           const result = {
             assignmentId: row.assignment_id,
             claimId: row.claim_id,
             state: row.state,
+            currentState: live.state,
+            claimValid,
             version: row.task_version,
             expiresAt: row.lease_until,
             ...(row.operation === "result" ? { changed: inputHash !== row.input_hash } : {}),
+            ...(row.operation === "renew" && claimValid && live.state === "working"
+              ? { baseVersion: live.base_version, currentVersion: task.version, changed: inputHash !== live.input_hash }
+              : {}),
             ...(expose
               ? {
                   ...payload,
+                  inputHash,
                   revisionReason: current.revision_reason,
-                  answer:
-                    row.operation === "resume" &&
-                    row.claim_id === claimIdForAnswer &&
-                    (current.state === "working" || !old)
-                      ? current.answer
-                      : null,
+                  answer: row.operation === "resume" ? current.answer : null,
                   currentVersion: task.version,
                   changed: inputHash !== row.input_hash,
                 }
@@ -916,9 +933,9 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
           context.fields = Object.keys(result);
           return result;
         };
+        if (old) return response(old, current);
         if (current.state === "working" && (!current.expires_at || current.expires_at <= iso))
           return new WorkerError(409, "LEASE_EXPIRED");
-        if (old) return response(old);
         if (current.state === "returned") return missing;
         if (
           op === "claim"
@@ -931,6 +948,8 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
               )
         )
           return new WorkerError(409, "INVALID_CLAIM");
+        if (confirmed !== undefined && (confirmed !== task.version || confirmedHash !== inputHash))
+          return new WorkerError(409, "VERSION_CONFLICT");
         if (op === "result") {
           const body = input.result;
           if (
@@ -1022,17 +1041,17 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
             release_note: op === "release" ? label(input.reason!, 500) : null,
             ...(op === "wait" ? { answer: null } : {}),
             review_at: op === "wait" ? new Date(input.reviewAt!).toISOString() : null,
-            ...(start ? { base_version: task.version, input_hash: inputHash } : {}),
+            ...(start || confirmed !== undefined ? { base_version: task.version, input_hash: inputHash } : {}),
           })
           .where("id", "=", assignmentId)
           .where("version", "=", current.version)
-          .$if(op === "result", (q) =>
+          .$if(op === "result" || op === "renew", (q) =>
             q
               .where("state", "=", "working")
               .where("claim_id", "=", input.claimId!)
               .where("expires_at", ">", now().toISOString()),
           )
-          .returning("id")
+          .returning(["id", "state", "claim_id", "expires_at", "input_hash", "base_version"])
           .executeTakeFirst();
         requireCondition(updated, 409, "VERSION_CONFLICT");
         if (op === "release") context.reason = "released";
@@ -1050,7 +1069,7 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
           expires_at: new Date(time.getTime() + replayDays * 86400000).toISOString(),
         };
         await tx.insertInto("worker_operations").values(receipt).execute();
-        return response(receipt, claimId);
+        return response(receipt, updated);
       });
     },
 

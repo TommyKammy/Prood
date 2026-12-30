@@ -34,6 +34,8 @@ export interface WorkerService {
       claimId?: string;
       reason?: string;
       reviewAt?: string;
+      confirmedVersion?: number;
+      confirmedInputHash?: string;
       result?: Record<string, unknown>;
     },
   ): Promise<object>;
@@ -169,6 +171,7 @@ export function registerWorkerBoundary(
             case "claim":
               return parseJsonBody(c, ["assignmentId"], 8192);
             case "renew":
+              return parseJsonBody(c, ["assignmentId", "claimId", "confirmedVersion", "confirmedInputHash"], 8192);
             case "resume":
               return parseJsonBody(c, ["assignmentId", "claimId"], 8192);
             case "wait":
@@ -193,6 +196,8 @@ export function registerWorkerBoundary(
           await service.job({
             ...auth(c),
             operation,
+            confirmedVersion: input.confirmedVersion as number | undefined,
+            confirmedInputHash: input.confirmedInputHash as string | undefined,
             result: operation === "result" ? input : undefined,
             taskId: c.req.param("id"),
             key: c.req.header("idempotency-key") ?? "",
