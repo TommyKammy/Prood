@@ -11,7 +11,7 @@ const raw = <T = unknown>(db: Fixture["sql"], sql: string) => db.executeQuery<T>
 });
 const stop = (f: Fixture) => f.service.stop({ ...f.actor, workerIds: [f.worker.id], reason: "maintenance" });
 
-async function withWriter<T>(f: Fixture, fn: () => Promise<T>, release = true) {
+async function withWriter<T>(f: Fixture, fn: () => T | Promise<T>, release = true) {
   const file = (await raw<{file: string}>(f.sql, "PRAGMA database_list")).rows[0]!.file;
   await raw(f.sql, "PRAGMA busy_timeout = 0");
   const child = spawn(process.execPath, ["-e", `

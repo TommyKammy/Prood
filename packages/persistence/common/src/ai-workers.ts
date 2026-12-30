@@ -15,12 +15,13 @@ import {
   type WorkspaceId,
 } from "@prood/domain";
 import { createKyselyRepositories } from "./repositories.js";
-import { sql, type Kysely, type Transaction } from "kysely";
+import { sql, type Kysely } from "kysely";
+import type { KyselyBackedDatabaseClient } from "./migrations.js";
 import type { ProodDatabase } from "./schema.js";
 
 const audience = "urn:prood:worker:v1";
 const operations = ["list", "claim", "renew", "wait", "resume", "result", "release", "operations"];
-type Tx = Transaction<ProodDatabase>;
+type Tx = Kysely<ProodDatabase>;
 type Worker = ProodDatabase["ai_workers"];
 type Actor = { workspaceId: string; userId: string };
 type Trace = { runId?: string; traceparent?: string };
@@ -44,7 +45,6 @@ export interface WorkerOptions {
   dailyLimit?: number;
   pageLimit?: number;
   evaluator?: EvaluateProjectAuthzInput["evaluator"];
-  driver?: "sqlite" | "postgres";
   leaseSeconds?: number;
   reviewDays?: number;
   summaryLimit?: number;
@@ -244,7 +244,8 @@ async function invalidate(tx: Tx, worker: Worker, reason: string) {
     .execute();
 }
 
-export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOptions = {}) {
+export function createWorkerService(client: KyselyBackedDatabaseClient, options: WorkerOptions = {}) {
+  const { driver, runWorkerTransaction: run } = client;
   const { leaseSeconds = 900, reviewDays = 30, replayDays = 30 } = options;
   const {
     now = () => new Date(),
@@ -370,23 +371,23 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
         try {
           await options.checkCapacity();
         } catch {
-          if (secret) await db.transaction().execute((tx) => identify(tx, secret, context));
+          if (secret) await run((tx) => identify(tx, secret, context));
           throw new WorkerError(503, "AUDIT_BACKPRESSURE");
         }
       }
       // Authorize and read results from one snapshot without taking project/task
       // write locks in the opposite order to dependency edits. Keep the audit atomic.
-      const transaction = db.transaction();
-      const scoped = operation === "results" && options.driver === "postgres"
-        ? transaction.setIsolationLevel("repeatable read")
-        : transaction;
-      return await scoped.execute(async (tx) => {
+      const initial = { ...context };
+      return await run(async (tx) => {
+        // Never carry authorization or audit fields from a rolled-back attempt.
+        for (const key of Object.keys(context) as (keyof Audit)[]) delete context[key];
+        Object.assign(context, initial);
         const result = await fn(tx);
         await record(tx, operation, context, result instanceof WorkerError ? result : undefined);
         return result;
-      });
+      }, operation === "results");
     } catch (error) {
-      if (error instanceof WorkerError) await record(db, operation, context, error);
+      if (error instanceof WorkerError) await run(tx => record(tx, operation, context, error));
       throw error;
     }
   }
@@ -524,7 +525,7 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
         throw error;
       },
       undefined,
-      options.driver,
+      driver,
     );
   }
 
@@ -548,7 +549,7 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
     const current = !write ? task : await tx
       .selectFrom("tasks")
       .selectAll()
-      .$if(options.driver === "postgres", (q) => q.forUpdate())
+      .$if(driver === "postgres", (q) => q.forUpdate())
       .where("id", "=", task.id)
       .where("version", "=", task.version)
       .where("project_id", "=", project.id)
@@ -838,7 +839,7 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
         const task = await tx
           .selectFrom("tasks")
           .selectAll()
-          .$if(options.driver === "postgres", (q) => q.forUpdate())
+          .$if(driver === "postgres", (q) => q.forUpdate())
           .where("id", "=", assignment.task_id)
           .where("project_id", "=", project.id)
           .where("workspace_id", "=", w.workspace_id)
@@ -1030,7 +1031,7 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
 
     async recoverJobs() {
       const time = now().toISOString();
-      await db.deleteFrom("worker_operations").where("expires_at", "<=", time).execute();
+      await run(tx => tx.deleteFrom("worker_operations").where("expires_at", "<=", time).execute());
       // Account changes need not update the task row. Recheck membership again
       // inside the worker transaction before returning each affected assignment.
       const missingAssignee = (column: "a.task_id" | "worker_assignments.task_id") => sql<boolean>`NOT EXISTS (
@@ -1039,7 +1040,7 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
         JOIN users u ON u.id = m.user_id AND u.disabled_at IS NULL
         WHERE t.id = ${sql.ref(column)}
       )`;
-      const active = await db
+      const active = await run(tx => tx
         .selectFrom("ai_workers as w")
         .select("w.id")
         .where("w.status", "=", "active")
@@ -1076,9 +1077,9 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
           ]),
         )
         .orderBy("w.id")
-        .execute();
+        .execute());
       for (const { id } of active) {
-        await db.transaction().execute(async (tx) => {
+        await run(async (tx) => {
           const worker = await lock(tx, id);
           if (worker.status !== "active") return;
           const context: Audit = { workerId: id, workspaceId: worker.workspace_id };
@@ -1882,7 +1883,7 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
 
     async reject(input: Trace & { token?: string; code: string }) {
       const context: Audit = { runId: input.runId, traceparent: input.traceparent };
-      return db.transaction().execute(async (tx) => {
+      return run(async (tx) => {
         if (input.token) await identify(tx, input.token, context);
         const invalidInput = input.code === "INVALID_INPUT" && !!context.workerId;
         await record(tx, "reject", context, invalidInput

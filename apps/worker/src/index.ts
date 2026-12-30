@@ -211,7 +211,7 @@ export async function startWorkerProcess(
       retracedConfigured: Boolean(outboxDispatcher),
     });
     const worker = createProodWorker({
-      recoverWorkerJobs: () => createWorkerService(db.kysely).recoverJobs(),
+      recoverWorkerJobs: () => createWorkerService(db).recoverJobs(),
       recoveryExport: () => exportRecovery(db, env),
       uow: db.uow,
       authzEvaluator,

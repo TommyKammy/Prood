@@ -201,6 +201,10 @@ export interface DatabaseClient extends DatabaseHealthPort {
 
 export interface KyselyBackedDatabaseClient extends DatabaseClient {
   readonly kysely: Kysely<ProodDatabase>;
+  runWorkerTransaction<T>(
+    fn: (tx: Kysely<ProodDatabase>) => Promise<T>,
+    repeatableRead?: boolean,
+  ): Promise<T>;
 }
 
 export const automationMigration: MigrationDefinition = {

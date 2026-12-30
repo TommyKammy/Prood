@@ -194,7 +194,7 @@ async function startTestHttpServer(
   });
 
   const app = createApp({
-    workerService: createWorkerService(db.kysely),
+    workerService: createWorkerService(db),
     businessAppHttps: true,
     clock,
     dbHealth: db,
@@ -483,7 +483,7 @@ describe(`MCP OAuth 2.1 interoperability with Better Auth & FastMCP (${targetDb}
 
     // Both real credentials must remain confined to their own HTTP surfaces,
     // even when a valid human session would otherwise authorize the request.
-    const service = createWorkerService(db.kysely);
+    const service = createWorkerService(db);
     const actor = { workspaceId: wksId, userId: me.user.id };
     const worker = await service.register({
       ...actor, displayName: "Test worker", ownerId: actor.userId, backupId: null,

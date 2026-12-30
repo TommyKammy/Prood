@@ -385,6 +385,19 @@ export function createSqliteDatabase(
   return {
     driver: "sqlite",
     kysely: db,
+    async runWorkerTransaction(fn) {
+      if (txStorage.getStore()) throw new Error("Nested worker transaction");
+      return executeWithTransientRetry(retryPolicy, async () => {
+        try {
+          return await db.connection().execute(conn =>
+            runImmediateTx(conn, tx => txStorage.run(true, () => fn(tx))),
+          );
+        } catch (error) {
+          if (isSqliteDriverError(error)) mapSqliteError(error);
+          throw error;
+        }
+      });
+    },
     uow,
 
     async ping(): Promise<{ ok: true }> {

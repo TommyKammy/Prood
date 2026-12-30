@@ -326,6 +326,20 @@ export function createPostgresDatabase(
   return {
     driver: "postgres",
     kysely: db,
+    async runWorkerTransaction(fn, repeatableRead = false) {
+      if (txStorage.getStore()) throw new Error("Nested worker transaction");
+      return executeWithTransientRetry(retryPolicy, async () => {
+        try {
+          const transaction = db.transaction();
+          const scoped = repeatableRead ? transaction.setIsolationLevel("repeatable read") : transaction;
+          return await scoped.execute(tx => txStorage.run(true, () => fn(tx)));
+        } catch (error) {
+          if (["40001", "40P01", "55P03"].includes(String((error as {code?: string})?.code)))
+            mapPostgresError(error);
+          throw error;
+        }
+      });
+    },
     uow,
 
     async ping(): Promise<{ ok: true }> {

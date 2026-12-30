@@ -572,8 +572,7 @@ test.describe("Stage 5C Exit Cross-Cutting E2E (Enterprise OIDC + MCP SDK + Capa
         }),
     });
     const app = createApp({
-      workerService: createWorkerService(db.kysely, {
-        driver: db.driver,
+      workerService: createWorkerService(db, {
         now: clock.now,
         evaluator: authzEvaluator,
       }),

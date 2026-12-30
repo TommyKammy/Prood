@@ -166,7 +166,7 @@ async function createHarness(targetVersion?: number): Promise<Harness> {
     trustedOrigins: ["http://prood.test"],
   });
   const app = createApp({
-    workerService: createWorkerService(db.kysely, { now: () => clock.now() }),
+    workerService: createWorkerService(db, { now: () => clock.now() }),
     businessAppHttps: true,
     integrationBaseUrl: "https://prood.test",
     clock,
