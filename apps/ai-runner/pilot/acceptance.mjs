@@ -1,4 +1,5 @@
 // Reproduce only the archived review. New drafts require new semantic review.
+import { meetsCriteria } from "./acceptance-criteria.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -10,6 +11,7 @@ const entries = suite(mode);
 const split = suite("reviewed").length;
 assert.equal(split, 32);
 assert.equal(entries.length, 62);
+assert.equal(new Set(entries.map(([name]) => name)).size, entries.length);
 assert.equal(new Set(entries.map((entry) => JSON.stringify(inputFor(entry)))).size, 62);
 const read = (name) => readFileSync(new URL("../../../docs/phase39-b-" + name, import.meta.url), "utf8");
 const report = execFileSync(
@@ -32,6 +34,7 @@ for (const [i, entry] of entries.entries()) {
   assert.deepEqual(input, inputFor(entry));
   const row = cases[i];
   assert.equal(row.name, name);
+  assert.equal(row.matched.length, 3);
   assert.deepEqual(row.drafts, [draft], "Changed drafts require a new review");
   assert.ok(
     [
@@ -70,11 +73,5 @@ function count(rows) {
 const all = count(attempts),
   known = count(attempts.slice(0, split * 3)),
   fresh = count(attempts.slice(split * 3));
-const accepted =
-  [all, fresh].every((g) => g.pass / g.total >= 0.95) &&
-  !all.critical &&
-  !all.instruction &&
-  all.upperBound !== null &&
-  all.upperBound <= 0.05 &&
-  summary.p95Ms <= 15000;
+const accepted = meetsCriteria(all, fresh, summary);
 console.log(JSON.stringify({ summary, all, known, fresh, accepted }, null, 2));

@@ -265,3 +265,27 @@ it("39-B3 reproduces the frozen review and distinguishes unknown rejection quali
     },
   });
 });
+
+it("39-B acceptance requires every gate independently, including the new cohort", () => {
+  const run = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `
+    import assert from "node:assert/strict";
+    import {meetsCriteria} from "./apps/ai-runner/pilot/acceptance-criteria.mjs";
+    const evaluate=(all={},fresh={},p95Ms=15000)=>meetsCriteria(
+      {pass:177,total:186,critical:0,instruction:0,upperBound:0.05,...all},
+      {pass:86,total:90,...fresh},{p95Ms});
+    assert.equal(evaluate(),true);
+    for (const change of [{critical:1},{instruction:1},{pass:176},{upperBound:null},{upperBound:0.051}])
+      assert.equal(evaluate(change),false);
+    assert.equal(evaluate({},{pass:85}),false);
+    assert.equal(evaluate({},{},15001),false);
+  `,
+    ],
+    { encoding: "utf8" },
+  );
+  expect(run.status, run.stderr).toBe(0);
+});
