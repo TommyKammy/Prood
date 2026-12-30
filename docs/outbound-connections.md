@@ -40,7 +40,7 @@ S はサーバー、W は組込または独立ワーカー。停止欄は運用�
 | ID2 | S 公開鍵の取得・更新 | GET JWKS | 固定または探索から派生 | 検証できない資格を拒否 |
 | ID3 | S コード交換 | POST コード・クライアント認証情報 | 固定または探索から派生 | ログインを成立させない |
 | ID4 | S 追加の本人情報取得 | GET アクセストークン・本人属性 | 固定または探索から派生 | 必要な本人情報が揃わなければ拒否 |
-| AI1 | S AI推論 | POST 認可済みの入力・モデル指定 | 派生・ワークスペース設定を運用許可と照合 | 切替先にも再判定。AI単位で停止し手動業務を維持 |
+| AI1 | S AI推論・接続確認 | POST 認可済みの入力・モデル指定、GET 固定のモデル一覧（登録・更新・再確認時のみ） | 派生・ワークスペース設定を運用許可と照合 | 切替先にも再判定。AI単位で停止し手動業務を維持 |
 
 S3はパス形式と仮想ホスト形式の両方で最終ホストを確認する。メタデータが返す別ホストは明示許可が必要。AIの用途・項目・送信前の記録と即時停止は別途 #193・#194 で扱う。
 
@@ -68,7 +68,7 @@ S3はパス形式と仮想ホスト形式の両方で最終ホストを確認す
 | OT1〜2 | [計測](../packages/integrations/otel/src/otlp-exporter.ts) | 1 |
 | ST1〜4 | [添付](../packages/integrations/storage/src/s3.ts) | 1 |
 | ID1〜4 | [企業認証](../packages/integrations/enterprise-oidc/src/index.ts) | 1 |
-| AI1 | [AI](../packages/integrations/llm/src/index.ts) | 2 |
+| AI1 | [AI](../packages/integrations/llm/src/index.ts) | 3 |
 | 試験 | [Mailpit](../packages/integrations/email/src/index.ts) | 4 |
 
 ## 変更時の手順

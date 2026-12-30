@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from "node:crypto";
 import { lookup as dnsLookup } from "node:dns/promises";
 import * as http from "node:http";
 import * as https from "node:https";
@@ -10,7 +11,7 @@ import type {
   LlmGatewayPort,
 } from "@prood/application";
 import {
-  MAX_AI_RESPONSE_CHARS, cloudCostMicros,
+  MAX_AI_RESPONSE_CHARS, cloudCostMicros, cloudRoot, cloudEndpoint,
   normalizeAiGatewayBaseUrl,
 } from "@prood/domain";
 
@@ -560,10 +561,11 @@ interface RawHttpResult {
   readonly bodyText: string;
 }
 
-function sendPinnedJsonPost(input: {
+function sendPinnedJson(input: {
   readonly url: URL;
   readonly pinnedAddresses: readonly PinnedAddress[];
   readonly headers: Record<string, string>;
+  readonly method?: "GET";
   readonly body: string;
   readonly signal: AbortSignal;
   readonly maxResponseBytes: number;
@@ -590,7 +592,7 @@ function sendPinnedJsonPost(input: {
             ? 443
             : 80,
         path: `${input.url.pathname}${input.url.search}`,
-        method: "POST",
+        method: input.method ?? "POST",
         headers: {
           ...input.headers,
           "content-length": String(bodyBuf.byteLength),
@@ -753,6 +755,57 @@ export function createOpenAiCompatibleLlmClient(
       : DEFAULT_MAX_AI_RESPONSE_BYTES;
 
   return {
+    allowsCloudHost(provider) {
+      return (
+        !strictAllowlist ||
+        matchesAllowedHosts(
+          new URL(cloudRoot(provider)),
+          parsedAllowed,
+        )
+      );
+    },
+    async listCloudModels(provider, key) {
+      const endpoint = cloudRoot(provider) + "/v1/models";
+      const signal = AbortSignal.timeout(10000);
+      const resolved = await awaitWithAbort(
+        resolveAndValidateEndpoint(endpoint, parsedAllowed, strictAllowlist, lookupFn),
+        signal,
+      );
+      const headers = { authorization: "Bearer " + key, accept: "application/json" };
+      let status: number;
+      let text: string;
+      if (customFetch) {
+        const response = await customFetch(endpoint, { method: "GET", redirect: "error", headers, signal });
+        status = response.status;
+        if (!response.ok) void response.body?.cancel().catch(() => undefined);
+        text = response.ok ? await readResponseTextBounded(response, maxResponseBytes) : "";
+      } else {
+        const result = await sendPinnedJson({
+          url: resolved.url,
+          pinnedAddresses: resolved.pinnedAddresses,
+          method: "GET",
+          headers,
+          body: "",
+          signal,
+          maxResponseBytes,
+        });
+        status = result.status;
+        text = result.bodyText;
+      }
+      if (status === 401 || status === 403) throw new LlmGatewayError("auth_failed", "Model list denied");
+      if (status === 429) throw new LlmGatewayError("rate_limited", "Model list rate limited");
+      if (status !== 200) throw new LlmGatewayError("bad_response", "Model list unavailable");
+      const data: unknown = JSON.parse(text)?.data;
+      if (!Array.isArray(data)) throw new LlmGatewayError("bad_response", "Invalid model list");
+      return [
+        ...new Set<string>(
+          data
+            .map((item) => item?.id)
+            .filter((id) => typeof id === "string" && id.length > 0 && id.length <= 256),
+        ),
+      ];
+    },
+
     async validateBaseUrl(baseUrl: string): Promise<void> {
       const endpoint = resolveChatCompletionsUrl(baseUrl);
       await resolveAndValidateEndpoint(
@@ -767,7 +820,7 @@ export function createOpenAiCompatibleLlmClient(
       request: LlmChatCompletionRequest,
     ): Promise<LlmChatCompletionResult> {
       const responses = request.cloudProvider === "openai";
-      const endpoint = responses ? "https://api.openai.com/v1/responses" : resolveChatCompletionsUrl(request.baseUrl);
+      const endpoint = request.cloudProvider ? cloudEndpoint(request.cloudProvider) : resolveChatCompletionsUrl(request.baseUrl);
       const controller = new AbortController();
       const timeoutHandle = setTimeout(() => {
         controller.abort(new Error("AI gateway request timed out"));
@@ -779,6 +832,12 @@ export function createOpenAiCompatibleLlmClient(
       };
       if (request.apiKey) {
         headers.authorization = `Bearer ${request.apiKey}`;
+      }
+
+      if (request.cloudProvider === "opencode_go") {
+        // Go groups calls by conversation. Never send the underlying Prood identifiers.
+        headers["x-opencode-session"] = "ses_" + createHash("sha256")
+          .update(request.userTag ?? randomUUID()).digest("hex").slice(0, 32);
       }
 
       const payload: Record<string, unknown> = {
@@ -807,7 +866,7 @@ export function createOpenAiCompatibleLlmClient(
             max_output_tokens:request.maxTokens ?? 1024,
             ...(request.responseFormatJson && {text:{format:{type:"json_object"}}})});
         } else {
-          payload.thinking = {type:"disabled"};
+          if (request.model.startsWith("deepseek-")) payload.thinking = {type:"disabled"};
           payload.max_tokens = request.maxTokens ?? 1024;
         }
       }
@@ -921,7 +980,7 @@ export function createOpenAiCompatibleLlmClient(
         } else {
           let rawResult: RawHttpResult;
           try {
-            rawResult = await sendPinnedJsonPost({
+            rawResult = await sendPinnedJson({
               url: resolved.url,
               pinnedAddresses: resolved.pinnedAddresses,
               headers,
@@ -1061,7 +1120,7 @@ export function createOpenAiCompatibleLlmClient(
       if (request.cloudProvider && rec.usage?.total_tokens !== promptTokens + completionTokens)
         throw new LlmGatewayError("bad_response", "Inconsistent cloud usage");
       const estimatedCostMicros = request.cloudProvider
-        ? cloudCostMicros(request.cloudProvider, promptTokens, completionTokens)
+        ? cloudCostMicros(request.cloudProvider, promptTokens, completionTokens, request.model)
         : parseCostMicrosHeader(costHeader);
 
       const firstChoice = Array.isArray(rec.choices) ? rec.choices[0] : undefined;

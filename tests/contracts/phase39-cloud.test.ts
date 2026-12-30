@@ -20,6 +20,7 @@ it("limits cloud drafts to granted live claims and bills without submitting", as
         },
       },
       llmGateway: {
+        async listCloudModels(){return ["gpt-6-luna","deepseek-v4.1-flash"];},
         async completeChat(req) {
           calls++;
           if (expire) f.advance(6000);
@@ -93,7 +94,9 @@ it("runs through the gateway without exposing model keys or replaying an interru
         },
       },
       llmGateway: {
+        async listCloudModels(){return ["gpt-6-luna","gpt-6.2-sol"];},
         async completeChat(req) {
+          expect(req.model).toBe("gpt-6.2-sol");
           expect(req.apiKey).toBe("only-at-server");
           calls++;
           return {
@@ -123,6 +126,7 @@ it("runs through the gateway without exposing model keys or replaying an interru
     body: JSON.stringify({
       enabled: true,
       cloudKeys: { openai: "only-at-server" },
+      selectCloudModel: {provider:"openai",model:"gpt-6.2-sol"},
       cloudRoutes: { worker: "openai" },
     }),
   });

@@ -508,9 +508,101 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
     expect(again).toEqual({ appliedVersions: [], currentVersion: 86 });
   });
 
+  it("uses the saved model and never substitutes a missing model on refresh", async () => {
+    const generated: string[] = [];
+    let ids = ["deepseek-v4.1-flash", "glm-5.3", "unknown"];
+    const h = await setupHarness({
+      gateway: {
+        async listCloudModels() {
+          return ids;
+        },
+        async completeChat(req) {
+          generated.push(req.cloudProvider + "/" + req.model);
+          return {
+            content: "OK",
+            model: req.model,
+            promptTokens: 10,
+            completionTokens: 2,
+            totalTokens: 12,
+            estimatedCostMicros: 3,
+          };
+        },
+      },
+    });
+    const root = `/api/v1/workspaces/${h.workspaceId}/ai/`;
+    const patch = async (payload: object) => {
+      const res = await h.reqAs("admin", "PATCH", root + "settings", payload);
+      expect(res.status).toBe(200);
+      return ((await res.json()) as WorkspaceAiSettingsResponse).settings!;
+    };
+    const provider = "opencode_go";
+    const first = await patch({
+      enabled: true,
+      cloudKeys: { opencode_go: "test-go-only" },
+      cloudRoutes: { worker: provider },
+    });
+    for (const model of ["unknown", "gpt-6-luna", "kimi-k2.5"]) {
+      expect(
+        (
+          await h.reqAs("admin", "PATCH", root + "settings", {
+            expectedUpdatedAt: first.updatedAt,
+            selectCloudModel: { provider, model },
+          })
+        ).status,
+      ).toBe(400);
+    }
+    const second = await patch({
+      expectedUpdatedAt: first.updatedAt,
+      selectCloudModel: { provider, model: "glm-5.3" },
+    });
+    const probe = (expectedUpdatedAt: string | null) =>
+      h.reqAs("admin", "POST", root + "connection-test", { provider, expectedUpdatedAt });
+    expect((await probe(second.updatedAt)).status).toBe(200);
+    ids = ["unpriced-model"];
+    const third = await patch({ expectedUpdatedAt: second.updatedAt, refreshProvider: provider });
+    expect(third.cloud?.catalogs?.opencode_go?.selected).toBeNull();
+    expect((await probe(third.updatedAt)).status).toBe(503);
+    expect(generated).toEqual(["opencode_go/glm-5.3"]);
+  });
+
+  it("checks catalogs before saving and preserves the previous key on failure", async () => {
+    const calls: string[] = [];
+    const h = await setupHarness({
+      gateway: {
+        async completeChat() {
+          throw Error("must not generate");
+        },
+        async listCloudModels(_, key) {
+          calls.push(key);
+          return key === "accepted-key" ? ["gpt-6-luna", "other-model"] : ["other-model"];
+        },
+      },
+    });
+    const path = `/api/v1/workspaces/${h.workspaceId}/ai/settings`;
+    const cloudKeys = { openai: "accepted-key" };
+    expect((await h.reqAs("member", "PATCH", path, { cloudKeys })).status).toBe(403);
+    expect(calls).toHaveLength(0);
+    const first = await h.reqAs("admin", "PATCH", path, { cloudKeys });
+    expect(first.status).toBe(200);
+    const data = (await first.json()) as WorkspaceAiSettingsResponse;
+    expect(data.settings?.cloud?.catalogs?.openai?.count).toBe(2);
+    const expectedUpdatedAt = data.settings?.updatedAt;
+    expect(
+      (await h.reqAs("admin", "PATCH", path, { expectedUpdatedAt, cloudKeys: { openai: "wrong-key" } }))
+        .status,
+    ).toBe(400);
+    expect(
+      (await h.reqAs("admin", "PATCH", path, { expectedUpdatedAt, refreshProvider: "openai" })).status,
+    ).toBe(200);
+    expect(
+      (await h.reqAs("admin", "PATCH", path, { expectedUpdatedAt, refreshProvider: "openai" })).status,
+    ).toBe(409);
+    expect(calls).toEqual(["accepted-key", "wrong-key", "accepted-key"]);
+  });
+
   it("tests saved cloud connections with admin rights, current version and shared usage", async () => {
     const calls:string[]=[];
-    const h=await setupHarness({gateway:{async completeChat(req){
+    const h=await setupHarness({gateway:{async listCloudModels(){return ["gpt-6-luna","deepseek-v4.1-flash"];},async completeChat(req){
       calls.push(req.apiKey ?? "");
       return {content:"private output",model:req.model,promptTokens:10,completionTokens:1,totalTokens:11,estimatedCostMicros:4};
     }}});
@@ -534,7 +626,8 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
   });
 
   it("enforces admin-only AI settings, encrypts API keys at rest, and never leaks secrets", async () => {
-    const h = await setupHarness();
+    const h = await setupHarness({gateway:{...createOpenAiCompatibleLlmClient({allowedHosts:["127.0.0.1"]}),
+      async listCloudModels(){return ["gpt-6-luna","deepseek-v4.1-flash"];}}});
     const secretKey = "sk-litellm-prod-secret-7788";
 
     // Member cannot PATCH settings (403), outsider gets 404

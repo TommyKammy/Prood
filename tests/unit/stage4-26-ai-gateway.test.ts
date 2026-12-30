@@ -453,3 +453,61 @@ it.each(["openai", "opencode"] as const)(
     await expect(client.completeChat(req)).rejects.toThrow("Inconsistent");
   },
 );
+
+it("checks only the selected catalog via the configured egress policy", async () => {
+  const calls: string[] = [];
+  const gateway = createOpenAiCompatibleLlmClient({
+    allowedHosts: ["opencode.ai"],
+    strictAllowlist: true,
+    lookup: async () => [{ address: "1.1.1.1", family: 4 }],
+    fetch: async (url, init) => {
+      calls.push(String(url));
+      expect(init?.method).toBe("GET");
+      expect(init?.redirect).toBe("error");
+      expect(init?.body).toBeUndefined();
+      return Response.json({ data: [{ id: "deepseek-v4.1-flash" }, { id: "deepseek-v4.1-flash" }, null] });
+    },
+  });
+  expect(gateway.allowsCloudHost!("openai")).toBe(false);
+  await expect(gateway.listCloudModels!("openai", "test-key")).rejects.toMatchObject({
+    code: "egress_blocked",
+  });
+  expect(await gateway.listCloudModels!("opencode", "test-key")).toEqual(["deepseek-v4.1-flash"]);
+  expect(calls).toEqual(["https://opencode.ai/inference/v1/models"]);
+});
+
+it("isolates Go discovery and inference and prices the selected model", async () => {
+  const urls: string[] = [];
+  const client = createOpenAiCompatibleLlmClient({
+    lookup: async () => [{ address: "1.1.1.1", family: 4 }],
+    fetch: async (url, init) => {
+      urls.push(String(url));
+      if (init?.method === "GET") return Response.json({ data: [{ id: "glm-5.3" }] });
+      const payload = JSON.parse(String(init?.body));
+      expect(new Headers(init?.headers).get("x-opencode-session")).toMatch(/^ses_[0-9a-f]{32}$/);
+      expect(payload.user).toBeUndefined();
+      expect(payload.model).toBe("glm-5.3");
+      return Response.json({
+        model: payload.model,
+        choices: [{ message: { content: "OK" } }],
+        usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 },
+      });
+    },
+  });
+  await client.listCloudModels!("opencode_go", "test-key");
+  const output = await client.completeChat({
+    providerKind: "openai_compatible",
+    baseUrl: "https://opencode.ai",
+    cloudProvider: "opencode_go",
+    userTag: "internal-only",
+    model: "glm-5.3",
+    apiKey: "test-key",
+    timeoutMs: 2000,
+    messages: [{ role: "user", content: "OK" }],
+  });
+  expect(output.estimatedCostMicros).toBe(184);
+  expect(urls).toEqual([
+    "https://opencode.ai/inference/go/v1/models",
+    "https://opencode.ai/inference/go/openai/v1/chat/completions",
+  ]);
+});

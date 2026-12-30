@@ -6,8 +6,24 @@ AI 担当者の接続は [ADR 0019](adr-0019-ai-runner.md) に従う。サーバ
 `PROOD_AI_ENCRYPTION_KEY`（32文字以上）と `PROOD_AI_ALLOWED_HOSTS` を設定する。
 既存の暗号化キーを変更すると既存の接続を復号できなくなるので注意する。
 管理者が設定 → AIゲートウェイで利用する接続のキーを保存し、用途を割り当てる。
-テストは有料の可能性がある。Runner のホストにプロバイダーキーを置く必要はない。
+新規登録・キー更新・モデル再確認では OpenAI の `/v1/models` または OpenCode の `/inference/v1/models` に GET し、対応モデルの存在を確認する。タスク本文を使わない。取得できないときは保存済みの接続を維持する。モデル一覧へのアクセスだけでは生成権限や残高は分からない。別途「生成テスト」を実行すると課金される可能性がある。Runner のホストにプロバイダーキーを置く必要はない。
 有効な接続を確認してから架空データのプロジェクトに限定して試す。
+
+### 接続ごとのモデル選択
+
+ChatGPT（OpenAI API）、OpenCode Go、OpenCode Console はそれぞれキーと選択モデルを別に保存する。
+Go の一覧は `https://opencode.ai/inference/go/v1/models`、生成は
+`https://opencode.ai/inference/go/openai/v1/chat/completions` を使用する。
+生成時にはワークスペース・利用者・用途・対象ごとに安定した識別子を `x-opencode-session` に付ける。
+既存の接続では「モデルを再確認」を押す。取得した一覧のうち、Prood が生成形式と単価を扱える
+モデルを選択して「モデルを保存」を押すと、接続を利用中の全用途と生成テストに反映される。
+再確認で選択モデルがなくなった場合は別のモデルに切り替えず、再選択まで生成を停止する。
+一覧取得エラーでは以前の設定を維持する。
+
+費用は [OpenAI 標準料金](https://developers.openai.com/api/docs/pricing/) と
+[OpenCode 通常料金](https://opencode.ai/docs/console/models/) を使った概算。
+一時割引は含まない。[Go](https://opencode.ai/docs/console/go/) の月額枠内も
+同じ従量課金換算額で予算を管理する。超過時の残高利用設定は OpenCode 側で確認する。
 
 ## 独立した比較試験用 CLI
 
