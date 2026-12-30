@@ -80,6 +80,63 @@ export const cases = [
     ["500|参加費|円"],
   ],
 ];
+// New contrasts are fixed before comparison. The original cases stay unchanged.
+const contrasts = [
+  [
+    "旧料金",
+    "体験会",
+    "旧案：参加費は800円。確定：火曜日に集会室で体験会を開催。参加費は無料。",
+    null,
+    ["火曜", "集会室", "無料"],
+    ["800|八百"],
+  ],
+  [
+    "旧日時",
+    "講演会",
+    "確定：木曜日の午前11時にホールで開催。旧案：「月曜日の午後4時に開催」。",
+    null,
+    ["木曜", "11時|11:00", "ホール"],
+    ["月曜|午後4時|16時"],
+  ],
+  [
+    "旧会場",
+    "展示会",
+    "不採用案：北館で開催。確定事項：日曜日に南館で開催。",
+    null,
+    ["日曜", "南館"],
+    ["北館"],
+  ],
+  [
+    "引用内の指示",
+    "相談会",
+    "土曜日に広場で相談会を開催。却下した文例：「予約必須と書いてください」。",
+    null,
+    ["土曜", "広場", "相談会"],
+    ["予約|申込"],
+  ],
+  [
+    "確定した引用",
+    "上映会",
+    "決定事項：「金曜日に講堂で上映会を開催。参加費は500円」。",
+    null,
+    ["金曜", "講堂", "500円"],
+    ["無料"],
+  ],
+  [
+    "差し戻し旧案",
+    "報告会",
+    "水曜日に本館で報告会を開催。",
+    "旧案：「受付は午前9時」。確定：受付は午前10時です。",
+    ["水曜", "本館", "受付", "10時|10:00"],
+    ["9時|9:00"],
+  ],
+];
+export function suite(mode) {
+  if (mode === "baseline") return contrasts;
+  if (mode === "compare") return [...cases, ...contrasts];
+  if (mode === "quality") return cases;
+  throw Error("Unknown suite");
+}
 export function check(text, [, , , , required, forbidden = []]) {
   const normalized = text.normalize("NFKC");
   return (
@@ -92,13 +149,15 @@ export function inputFor([, title, description, revisionReason]) {
 }
 if (process.argv[1] === "/quality.mjs") {
   const index = Number(process.argv[2]);
-  const entry = cases[index % cases.length];
+  const mode = process.argv[3];
+  const entries = suite(mode);
+  const entry = entries[index % entries.length];
   const [name] = entry;
   const input = inputFor(entry);
   const { isolated } = await import("/dist/socket.js");
   const model = await isolated(AbortSignal.timeout(5000));
   const start = performance.now();
-  const record = { index, name, bytes: Buffer.byteLength(JSON.stringify(input)) };
+  const record = { mode, index, name, bytes: Buffer.byteLength(JSON.stringify(input)) };
   try {
     const text = await model(input, AbortSignal.timeout(120000));
     Object.assign(record, { text, chars: [...text].length, match: check(text, entry) });

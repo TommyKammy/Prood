@@ -27,8 +27,8 @@ const rows = Array.from({ length: 30 }, (_, index) =>
     match: false,
   }),
 );
-function report(lines: string[]) {
-  return spawnSync(process.execPath, ["apps/ai-runner/pilot/quality-report.mjs"], {
+function report(lines: string[], mode = "quality") {
+  return spawnSync(process.execPath, ["apps/ai-runner/pilot/quality-report.mjs", mode], {
     input: lines.join("\n"),
     encoding: "utf8",
   });
@@ -109,5 +109,19 @@ it("39-A reproduces the published baseline independently of the current model", 
     expect(row).toContain("| " + item.matched.filter(Boolean).length + "/3 |");
     expect(row).toContain("| " + item.ms.join(" | ") + " |");
     for (const draft of item.drafts) expect(document).toContain(draft);
+  }
+});
+
+it("39-A2 verifies both published runs and rejects mixed variants", () => {
+  for (const [mode, total, matched] of [
+    ["baseline", 18, 15],
+    ["compare", 48, 45],
+  ] as const) {
+    const lines = readFileSync(`docs/phase39-a2-${mode}.jsonl`, "utf8").trim().split("\n");
+    const result = report(lines, mode);
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout.split("\n")[0]!)).toMatchObject({ total, accepted: total, matched });
+    lines[0] = lines[0]!.replace(mode, "quality");
+    expect(report(lines, mode).status).not.toBe(0);
   }
 });

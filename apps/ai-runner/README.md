@@ -69,3 +69,18 @@ node apps/ai-runner/pilot/quality-report.mjs < "$log"
 [10件の固定入力](pilot/quality.mjs) を同じ順で3周する。各回で新しい実行コンテナから既存のUnixソケットを通し、モデル準備後の送信から応答検証までを測る。失敗回を置き換える再試行はしない。推論コンテナが異常応答を拒否して終了した場合は、次の入力用に再起動する。集計は30件揃わない場合や、失敗の終了コードと理由が対応しない場合に失敗する。所要時間の集計には失敗回も含める。[基準測定と生成文](../../docs/phase39-a-quality.md)も参照。
 
 accepted は形式・長さなどの検証を通過した件数、matched は入力ごとに指定した語句の条件も満たした件数。必ず入力と出力を読み比べて、日時・場所の取り違え、未確定事項の断定、根拠のない条件追加、引用文の誤採用を確認する。定型的な挨拶と参加の呼びかけは許容する。長文の検証対象は来場者向けの短い案内への要約に限る。
+
+### 39-A2　旧案の除外と確定した引用の保持
+
+通常の試行では推論前に明示された旧案を除く。`quality` と `baseline` は比較のため旧方式のまま実行する。前者は従来10件、後者は追加6件が対象。`compare` は新方式で全16件を3周する。各実行のログは分けて保存する。
+
+```bash
+set -o pipefail
+for mode in baseline compare; do
+  log=$(mktemp)
+  bash apps/ai-runner/pilot/run.sh "$mode" | tee "$log" || exit 1
+  node apps/ai-runner/pilot/quality-report.mjs "$mode" < "$log" || exit 1
+done
+```
+
+[比較結果・適用範囲](../../docs/phase39-a2-quality.md)を参照。語句判定に加え、原文にない約束や条件も照合する。

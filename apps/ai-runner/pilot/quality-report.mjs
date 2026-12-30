@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { createInterface } from "node:readline";
-import { cases, check, inputFor } from "./quality.mjs";
+import { suite, check, inputFor } from "./quality.mjs";
 
 // Read stdout from a single quality run. Refuse partial and duplicate runs.
+const mode = process.argv[2] ?? "quality";
+const cases = suite(mode);
 const rows = [];
 for await (const line of createInterface({ input: process.stdin })) {
   if (line.startsWith("failure ")) {
@@ -19,6 +21,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (!line.trim() || (!rows.length && !line.startsWith("{"))) continue;
   assert.notEqual(rows.at(-1)?.error, "unavailable", "Missing failure detail");
   const row = JSON.parse(line);
+  assert.equal(row.mode ?? "quality", mode);
   assert.equal(row.index, rows.length);
   const entry = cases[row.index % cases.length];
   assert.equal(row.name, entry[0]);
