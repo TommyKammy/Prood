@@ -537,6 +537,8 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
         providerKind: "litellm",
         baseUrl: "http://127.0.0.1:4000/",
         apiKey: secretKey,
+        cloudKeys: { openai: "test-cloud-1234", opencode: "test-cloud-5678" },
+        cloudRoutes: { worker: "opencode" },
         models: {
           task_summary: "gpt-4o-mini",
           note_draft: "gpt-4o-mini",
@@ -550,6 +552,8 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
     );
     expect(adminPatch.status).toBe(200);
     const adminJson = (await adminPatch.json()) as WorkspaceAiSettingsResponse;
+    expect(adminJson.settings?.cloud?.last4).toEqual({openai:"1234",opencode:"5678"});
+    expect(JSON.stringify(adminJson)).not.toContain("test-cloud");
     expect(adminJson.isAdminView).toBe(true);
     expect(adminJson.settings?.baseUrl).toBe("http://127.0.0.1:4000");
     expect(adminJson.settings?.hasApiKey).toBe(true);
@@ -560,6 +564,10 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
     const stored = await h.db.uow.run((repos) =>
       repos.ai.findSettings(h.workspaceId),
     );
+    expect(JSON.stringify(stored)).not.toContain("test-cloud");
+    expect(stored?.cloud?.keys.openai?.encrypted).toMatch(/^v2:/);
+    expect((await h.reqAs("admin","PATCH",`/api/v1/workspaces/${h.workspaceId}/ai/settings`,
+      {expectedUpdatedAt:stored?.updatedAt, cloudKeys:{opencode:null}})).status).toBe(400);
     expect(stored?.apiKeyEncrypted).toBeTruthy();
     expect(stored?.apiKeyEncrypted?.startsWith("v2:")).toBe(true);
     expect(stored?.apiKeyEncrypted).not.toContain(secretKey);

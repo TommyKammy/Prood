@@ -922,6 +922,7 @@ export function createNotificationAndAiRepositories(ctx: KyselyRepoContext) {
       baseUrl: row.base_url,
       apiKeyEncrypted: row.api_key_encrypted,
       apiKeyLast4: row.api_key_last4,
+      cloud: JSON.parse(row.models_json)?._cloud,
       models: parseAiModelsJson(row.models_json),
       monthlyBudgetMicros: toNullableNumber(row.monthly_budget_micros),
       monthlyTokenLimit: toNullableNumber(row.monthly_token_limit),
@@ -1038,7 +1039,7 @@ export function createNotificationAndAiRepositories(ctx: KyselyRepoContext) {
           normalizedModels[key] = value.trim();
         }
       }
-      const modelsJson = JSON.stringify(normalizedModels);
+      const modelsJson = JSON.stringify({ ...normalizedModels, _cloud: input.cloud });
       await runQuery(
         () =>
           executor
@@ -1083,6 +1084,7 @@ export function createNotificationAndAiRepositories(ctx: KyselyRepoContext) {
         baseUrl: input.baseUrl,
         apiKeyEncrypted: input.apiKeyEncrypted,
         apiKeyLast4: input.apiKeyLast4,
+        cloud: input.cloud,
         models: normalizedModels,
         monthlyBudgetMicros: input.monthlyBudgetMicros,
         monthlyTokenLimit: input.monthlyTokenLimit,

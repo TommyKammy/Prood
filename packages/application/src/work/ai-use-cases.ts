@@ -16,7 +16,7 @@ import {
   type WorkspaceAiSettingsResponse,
 } from "@prood/contracts";
 import {
-  AI_PURPOSES,
+  AI_PURPOSES, type CloudSettings, type CloudProvider,
   canManageProject,
   canReadProject,
   canWriteProjectTasks,
@@ -40,7 +40,6 @@ import {
   sanitizeAiText,
   type AiExecutionId,
   type AiExecutionOutcome,
-  type AiModelsConfig,
   type AiProposalId,
   type AiProviderKind,
   type AiPurpose,
@@ -311,26 +310,15 @@ function extractProposalReferencedSources(
   };
 }
 
-function listConfiguredPurposes(models: AiModelsConfig): AiPurpose[] {
-  const configured: AiPurpose[] = [];
-  for (const purpose of AI_PURPOSES) {
-    const model = models[purpose];
-    if (typeof model === "string" && model.trim().length > 0) {
-      configured.push(purpose);
-    }
-  }
-  return configured;
-}
-
 function toAvailabilityDto(
   workspaceId: WorkspaceId,
   settings: WorkspaceAiSettingsRecord | null,
 ): WorkspaceAiPublicAvailabilityDto {
   const configuredPurposes = settings
-    ? listConfiguredPurposes(settings.models)
+    ? AI_PURPOSES.filter(p => settings.cloud?.routes[p] || (settings.baseUrl && settings.models[p]))
     : [];
   const enabled = Boolean(
-    settings?.enabled && settings.baseUrl && configuredPurposes.length > 0,
+    settings?.enabled && configuredPurposes.length > 0,
   );
   return {
     workspaceId,
@@ -363,6 +351,10 @@ function toSettingsDto(
     workspaceId: settings.workspaceId,
     enabled: settings.enabled,
     providerKind: settings.providerKind,
+    ...(settings.cloud && { cloud: {
+      routes: settings.cloud.routes,
+      last4: Object.fromEntries(Object.entries(settings.cloud.keys).map(([p,k]) => [p,k.last4])),
+    } }),
     baseUrl: settings.baseUrl,
     hasApiKey: settings.apiKeyEncrypted !== null,
     apiKeyLast4: settings.apiKeyLast4,
@@ -1434,6 +1426,27 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         apiKeyLast4ToStore = extractApiKeyLast4(rawApiKey);
       }
 
+      const provider = (p: unknown): p is CloudProvider => p === "openai" || p === "opencode";
+      const routes = rawInput.cloudRoutes;
+      const keys = rawInput.cloudKeys ?? {};
+      if ((routes !== undefined && (!isPlainObject(routes) || Object.entries(routes).some(
+        ([p,v]) => !(isValidAiPurpose(p) || p === "worker") || !provider(v)))) ||
+        rawInput.cloudKeys === null || !isPlainObject(keys)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const encrypted: CloudSettings["keys"] = {};
+      for (const [p,key] of Object.entries(keys)) {
+        if (!provider(p) || (key !== null && (typeof key !== "string" || !/^[!-~]{8,4096}$/.test(key)))) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (key === null) continue;
+        if (!deps.aiSecretCipher) return fail(503, "SERVICE_UNAVAILABLE", "error.ai.cipherUnavailable");
+        encrypted[p] = {
+          encrypted: await deps.aiSecretCipher.encrypt(key, workspaceId + ":cloud:" + p),
+          last4: key.slice(-4),
+        };
+      }
+
       // Phase 3: atomic upsert + outbox audit.
       const result = await deps.uow.run(async (repos) => {
         await repos.workspaces.findByIdForUpdate?.(workspaceId);
@@ -1463,7 +1476,15 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
           baseUrlInput !== undefined
             ? baseUrlInput
             : (existing?.baseUrl ?? null);
-        if (nextEnabled && !nextBaseUrl) {
+        const cloud: CloudSettings = {
+          routes: (routes as CloudSettings["routes"] | undefined) ?? existing?.cloud?.routes ?? {},
+          keys: { ...existing?.cloud?.keys, ...encrypted },
+        };
+        for (const p of ["openai","opencode"] as const) if (keys[p] === null) delete cloud.keys[p];
+        if (Object.values(cloud.routes).some(p => !cloud.keys[p])) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (nextEnabled && !nextBaseUrl && !Object.keys(cloud.routes).length && !Object.keys(cloud.keys).length) {
           return fail(400, "VALIDATION_ERROR", "error.ai.baseUrlRequired");
         }
         if (nextBaseUrl === null && typeof rawApiKey === "string") {
@@ -1538,6 +1559,8 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
           changedFields.push("providerKind");
         }
         if ((existing?.baseUrl ?? null) !== nextBaseUrl) changedFields.push("baseUrl");
+        if (Object.keys(keys).length) changedFields.push("cloudKeys");
+        if (JSON.stringify(existing?.cloud?.routes ?? {}) !== JSON.stringify(cloud.routes)) changedFields.push("cloudRoutes");
         if (apiKeyChanged) changedFields.push("apiKey");
         if (
           AI_PURPOSES.some(
@@ -1566,6 +1589,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
           baseUrl: nextBaseUrl,
           apiKeyEncrypted: effectiveApiKeyEncrypted,
           apiKeyLast4: effectiveApiKeyLast4,
+          cloud,
           models: nextModels,
           monthlyBudgetMicros: nextMonthlyBudgetMicros,
           monthlyTokenLimit: nextMonthlyTokenLimit,
@@ -1588,7 +1612,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
             providerKind: saved.providerKind,
             enabled: saved.enabled,
             hasApiKey: saved.apiKeyEncrypted !== null,
-            configuredPurposeCount: listConfiguredPurposes(saved.models).length,
+            configuredPurposeCount: toAvailabilityDto(workspaceId, saved).configuredPurposes.length,
             changedFields,
             apiKeyChanged,
             baseUrlOrigin: saved.baseUrl ? new URL(saved.baseUrl).origin : null,

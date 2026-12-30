@@ -184,3 +184,11 @@ export function extractApiKeyLast4(apiKey: string): string | null {
   }
   return trimmed.slice(-4);
 }
+
+export const CLOUD_MODELS = { openai: "gpt-6-luna", opencode: "deepseek-v4.1-flash" } as const;
+export type CloudProvider = keyof typeof CLOUD_MODELS;
+export type CloudRoutes = Partial<Record<AiPurpose | "worker", CloudProvider>>;
+export interface CloudSettings {
+  keys: Partial<Record<CloudProvider, { encrypted: string; last4: string }>>;
+  routes: CloudRoutes;
+}

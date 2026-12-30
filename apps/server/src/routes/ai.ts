@@ -173,7 +173,7 @@ export function registerAiRoutes(app: Hono<AppEnv>, deps: AiRouteDeps): void {
         UpdateWorkspaceAiSettingsRequest & Record<string, unknown>
       >(c, [
         "enabled", "providerKind", "baseUrl", "apiKey", "clearApiKey",
-        "models", "monthlyBudgetMicros", "monthlyTokenLimit", "timeoutMs", "expectedUpdatedAt",
+        "cloudKeys", "cloudRoutes", "models", "monthlyBudgetMicros", "monthlyTokenLimit", "timeoutMs", "expectedUpdatedAt",
       ]);
       if (!bodyResult.ok) return bodyResult.response;
       const actor = await resolveActorOrRespond(c, c.get("session"));
