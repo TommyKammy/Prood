@@ -32,6 +32,12 @@ runner=(docker run --rm "${safe[@]}" --user 10002:10001 -v "$id:/ipc:ro" -v "$PW
 "${runner[@]}" "$node" node --input-type=module -e 'import {isolated} from "/dist/socket.js"; await isolated(AbortSignal.timeout(5000))'
 case "${1:-check}" in
   check) ;;
+  trial)
+    openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
+      -addext subjectAltName=IP:127.0.0.1 -keyout "$box/key" -out "$box/cert" 2>/dev/null
+    PROOD_TEST_DB=sqlite PILOT_BOX="$box" PILOT_NODE="$node" PILOT_ID="$id" \
+      pnpm exec vitest run --project db-contracts tests/contracts/phase38-c-trial.test.ts
+    ;;
   probe)
     probe=("${runner[@]}" -v "$pilot/probe.mjs:/probe.mjs:ro" "$node" node /probe.mjs)
     "${probe[@]}"
