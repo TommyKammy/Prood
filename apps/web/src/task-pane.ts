@@ -1,3 +1,4 @@
+import { workerPanel } from "./worker-ui.js";
 import { syncChoiceColor } from "./single-select.js";
 import type {
   ProjectDto,
@@ -99,6 +100,7 @@ export class TaskPaneController {
   private undo: { key: QuickKey; previous: string; version: number } | null = null;
   private readonly header: TaskPaneHeaderController;
   private readonly properties: TaskPanePropertiesController;
+  private worker?: ReturnType<typeof workerPanel>;
   private syncFormDisplay?: (task: TaskDto) => void;
   private readonly placements: TaskPanePlacementsController;
   private readonly sync: TaskPaneSyncController;
@@ -423,7 +425,10 @@ export class TaskPaneController {
       t: this.t,
       comments: this.commentsSection,
       discardComment: () => this.opts.forgetCommentDraft?.(),
-      explicitActions: [this.subtasksSection, this.approvalsSection, this.dueChangeSection],
+      explicitActions: [this.subtasksSection, this.approvalsSection, this.dueChangeSection, {
+        hasUnsavedChanges: () => this.worker?.hasUnsavedChanges() ?? false,
+        hasPendingMutation: () => this.worker?.hasPendingMutation() ?? false,
+      }],
       saveableSections: [this.customFieldsSection, this.recurrenceSection],
       pendingMutations: [this.attachmentsSection, this.placements, this.priority, this.followersSection, this.dependenciesSection],
       form: {
@@ -882,6 +887,18 @@ export class TaskPaneController {
       priority: this.priority.render(task),
       subtaskForm: readOnly ? null : this.subtasksSection.renderForm(),
     });
+    if (task.projectId && !this.sync.deleted) {
+      this.worker ??= workerPanel(
+        this.project.workspaceId,
+        task.id,
+        this.opts.i18n,
+        () => this.canWrite && !this.sync.isLocked() && !this.moving && !this.destroyed,
+        () => this.flushEdits(),
+        () => this.leaveGuard.onMutationSettled(),
+      );
+      formBody.querySelector("[data-task-pane-primary-grid]")?.after(this.worker.root);
+      void this.worker.load();
+    }
     if (this.sources) this.descriptionSection.element.before(this.sources);
     this.header.renderBanners();
     enhanceFields(this.sectionHost, fields, task);
@@ -1210,6 +1227,7 @@ export class TaskPaneController {
         if (priority) this.element.querySelector("[data-task-pane-primary-grid]")?.append(priority);
       }
       this.syncFormDisplay?.(this.sync.state.task);
+      void this.worker?.load();
       this.header.syncVersion();
       this.updateGroupBadges();
       this.header.renderBanners();

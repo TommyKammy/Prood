@@ -5,6 +5,7 @@ import {
   taskSourceAliasMigration, taskDeliveryMigration,
   integrationTaskMigration,
   taskSourceMigration,
+  workerMigration, workerJobMigration, workerResultMigration, workerInboxMigration, workerAuditMigration,
   businessAppOperationMigration,
   businessAppAuthMigration,
   businessAppMigration,
@@ -2095,4 +2096,9 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
   integrationTaskMigration,
   taskSourceAliasMigration,
   taskDeliveryMigration(true),
+  workerMigration,
+  workerJobMigration(true),
+  workerResultMigration(true),
+  workerInboxMigration(true),
+  workerAuditMigration,
 ];

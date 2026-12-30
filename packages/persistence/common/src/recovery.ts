@@ -368,9 +368,22 @@ export async function applyRecovery(client: Client, state: RecoveryState, now: s
       state.generation <= source.generation
     )
       throw new Error("Recovery export must follow this backup");
+    // A backup can predate a rotation, suspension or grant revocation. Never restore authority.
+    await db.deleteFrom("worker_operations").execute();
+    await db.deleteFrom("worker_tokens").execute();
+    await db.deleteFrom("worker_credentials").execute();
+    await db.deleteFrom("worker_grants").execute();
+    await db.deleteFrom("worker_limits").execute();
+    await db.updateTable("worker_duties").set({ origins_json: "[]" }).execute();
+    await db.updateTable("ai_workers").set({
+      status: "suspended", generation: sql<number>`generation + 1`, version: sql<number>`version + 1`,
+    }).execute();
+    // Unlike a normal suspension, restore also invalidates assignments awaiting human review.
+    await db.updateTable("worker_assignments").set({
+      state: "returned", claim_id: null, expires_at: null, review_at: null, answer: null, reason: "restore", version: sql<number>`version + 1`,
+    }).where("state", "in", ["pending", "working", "waiting", "review"]).execute();
     await restrictAccess(db, client.driver, state, now);
     await reapplyDeletion(db, client.driver, state, now);
-    // A backup can predate a rotation, suspension or grant revocation. Never restore authority.
     await db.deleteFrom("business_app_tokens").execute();
     await db.deleteFrom("business_app_credentials").execute();
     await db.deleteFrom("business_app_token_limits").execute();

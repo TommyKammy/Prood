@@ -1,3 +1,4 @@
+import {createWorkerService} from "@prood/persistence-common";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server as HttpServer } from "node:http";
@@ -372,6 +373,7 @@ export async function startE2EServer(
       }),
   });
   const app = createApp({
+    workerService:createWorkerService(db.kysely,{driver:db.driver,now:clock.now,evaluator:authzEvaluator}),
     ...(options.sourceUrlPolicy && { sourceUrlPolicy: options.sourceUrlPolicy }),
     ...(options.timelineHistory && { timelineHistory: options.timelineHistory }),
     clock,

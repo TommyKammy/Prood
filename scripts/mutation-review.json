@@ -1,5 +1,84 @@
 [
   {
+    "check": "状態",
+    "condition": "作業中の依頼・引き受け番号・期限・基準版を照合し結果を一意に保存",
+    "routes": [
+      "POST /api/worker/v1/tasks/:id/result"
+    ]
+  },
+  {
+    "check": "状態",
+    "condition": "編集権限と課題版・依頼IDで依頼、回答、取り上げ、確認待ちの差し戻しを判定",
+    "routes": [
+      "POST /api/v1/workspaces/:workspaceId/tasks/:id/worker"
+    ]
+  },
+  {
+    "check": "状態",
+    "condition": "依頼IDと未引受状態、日次予算を確認",
+    "routes": [
+      "POST /api/worker/v1/tasks/:id/claim"
+    ]
+  },
+  {
+    "check": "状態",
+    "condition": "有効な引き受け番号・期限を確認",
+    "routes": [
+      "POST /api/worker/v1/tasks/:id/renew"
+    ]
+  },
+  {
+    "check": "状態",
+    "condition": "作業中の番号、理由と見直し日を確認",
+    "routes": [
+      "POST /api/worker/v1/tasks/:id/wait"
+    ]
+  },
+  {
+    "check": "状態",
+    "condition": "待ちの番号を照合し新番号を発行",
+    "routes": [
+      "POST /api/worker/v1/tasks/:id/resume"
+    ]
+  },
+  {
+    "check": "状態",
+    "condition": "引き受け番号と返却理由を確認",
+    "routes": [
+      "POST /api/worker/v1/tasks/:id/release"
+    ]
+  },
+  {
+    "check": "照合",
+    "condition": "AI登録の版を照合して変更",
+    "routes": [
+      "POST /api/v1/workspaces/:workspaceId/workers/grant",
+      "POST /api/v1/workspaces/:workspaceId/workers/extend",
+      "POST /api/v1/workspaces/:workspaceId/workers/restart"
+    ]
+  },
+  {
+    "check": "状態",
+    "condition": "停止は版を問わず対象と権限を照合",
+    "routes": [
+      "POST /api/v1/workspaces/:workspaceId/workers/stop"
+    ]
+  },
+  {
+    "check": "追記",
+    "condition": "AI担当者の新規登録",
+    "routes": [
+      "POST /api/v1/workspaces/:workspaceId/workers/register"
+    ]
+  },
+  {
+    "check": "出力",
+    "condition": "職務資格と有効状態を確認して発行",
+    "routes": [
+      "POST /api/worker/oauth/token"
+    ]
+  },
+  {
     "check": "追記",
     "condition": "アプリ別の冪等キーと未完了参照の重複検査",
     "routes": ["POST /api/integrations/v1/tasks"]

@@ -75,7 +75,7 @@ Proodは[運用体制・障害連絡票のひな形](operations-template.md)、[
 
 #### DB全表の分類
 
-スキーマ v81。[保持期間・削除方法の棚卸しとPO決定事項](retention-inventory.md)に現行値と段階導入の条件を記載。監査原本に IP アドレスを保存しない。[監査と業務イベントの分離](audit-separation.md) に移行と保持条件を記載。「正本」はProodが管理する業務データ（組込認証のローカル記録を含む）です。「再生成」は入力が残る場合に再構築可能な索引です。「その他」には失うと再送制御や監査に影響する記録も含みます。この分類はバックアップからの除外や削除の許可を意味しません。活動投影は元イベントの保持期間を超えて再生成できると仮定しません。
+スキーマ v84。[保持期間・削除方法の棚卸しとPO決定事項](retention-inventory.md)に現行値と段階導入の条件を記載。監査原本に IP アドレスを保存しない。[監査と業務イベントの分離](audit-separation.md) に移行と保持条件を記載。「正本」はProodが管理する業務データ（組込認証のローカル記録を含む）です。「再生成」は入力が残る場合に再構築可能な索引です。「その他」には失うと再送制御や監査に影響する記録も含みます。この分類はバックアップからの除外や削除の許可を意味しません。活動投影は元イベントの保持期間を超えて再生成できると仮定しません。
 
 | DB | 分類 | 内容 | 表名 |
 | --- | --- | --- | --- |
@@ -109,6 +109,8 @@ Proodは[運用体制・障害連絡票のひな形](operations-template.md)、[
 | 共通 | その他 | 復元元の識別・世代と起動許可 | `recovery_origin`、`recovery_permit` |
 | 共通 | その他 | 監査の5年保存と保持処理の最終成功・試算 | `retention_audit_archive`、`retention_progress` |
 | 共通 | その他 | 監査原本を含む配送待ち・リアルタイム配信と保持位置 | `outbox_events`、`realtime_events`、`realtime_retention_state` |
+| 共通 | 正本 | [AI担当者の登録、職務、許可、資格情報の照合値、依頼](adr-0018-ai-assignee.md) | `ai_workers`、`worker_duties`、`worker_grants`、`worker_credentials`、`worker_assignments`、`worker_results` |
+| 共通 | その他 | AI担当者のトークン照合値、利用上限の集計、ローカル監査 | `worker_tokens`、`worker_limits`、`worker_operations`、`worker_audit` |
 | 共通 | 正本 | 業務アプリ資格情報の照合値と失効期限 | `business_app_credentials` |
 | 共通 | その他 | 業務アプリの再送照合と操作結果 | `business_app_requests` |
 | 共通 | その他 | 業務アプリのトークン発行・業務操作の回数 | `business_app_token_limits` |
@@ -138,6 +140,11 @@ Proodは[運用体制・障害連絡票のひな形](operations-template.md)、[
 
 | 入口 | 認証・境界 | 操作と処理・記録 |
 | --- | --- | --- |
+| `/api/worker/*` | HTTPS、職務専用の資格情報またはトークン。ブラウザーセッションとの混在不可 | 資格交換、権限照会、依頼一覧、引き受け・更新・待ち・再開・返却・結果提出、再送結果の照会。ローカルの worker_audit に成功・拒否を記録 |
+| `/api/v1/workspaces/:workspaceId/workers/audit` | 人の管理者セッション | [AI担当者の監査照会](adr-0018-ai-assignee.md)。記録時の組織に限定し、配送滞留中も参照可能 |
+| `/api/v1/workspaces/:workspaceId/workers` と配下 | 人のセッション。停止は管理者または責任者、延長は有効な責任者本人、ほかは管理者 | [AI担当者の管理](adr-0018-ai-assignee.md)。登録・職務許可・期限・停止・再開 |
+| `/api/v1/workspaces/:workspaceId/projects/:id/worker-inbox` | 人のセッションとプロジェクト・課題ごとの閲覧権限 | AIの結果の確認待ち・人への引き継ぎ。課題ID、確認待ちかどうか、対応理由のみ |
+| `/api/v1/workspaces/:workspaceId/tasks/:id/worker` | 人のセッションと課題の閲覧権限。更新は編集権限も必要 | 結果履歴の照会・依頼・待ちへの回答・差し戻し・取り上げ。取り上げは監査配送滞留中も許可 |
 | Web静的配信・画面遷移 | 公開 | HTML、アセット、同意・自動化画面の配信と転送のみ。業務データを返さず、必要なアクセス記録は配信元で取得 |
 | `/healthz`、`/api/v1/health`、`/api/v1/auth/profile`、`/.well-known/*` | 公開 | 稼働確認、ログイン方式・OAuth探索情報。サーバーが応答しHTTP計測で確認 |
 | `/api/auth/*` Standalone | Better Auth。登録・ログインはセッション確立前、ログアウトは本人セッション | アカウント・セッション管理。認証基盤が処理し、認証失敗記録とHTTP計測で確認 |
@@ -168,6 +175,8 @@ Proodは[運用体制・障害連絡票のひな形](operations-template.md)、[
 | `admin completion-preflight` | 移行前の旧スキーマを直接読み、完了状態の差分を報告 | 読取専用。作業記録で管理 |
 | `admin completion-backfill` | 旧スキーマにレビュー済み計画を適用する移行専用処理 backfillTaskCompletion | v66 に限定。管理者を照合しタスクごとの成功を同時確定。失敗時は別途記録 |
 | `admin status-field-preflight` | 移行前の定義と値を直接検査し、変換可否を報告 | 読取専用。作業記録で管理 |
+| `admin worker-secret` | 職務の資格を更新し、非公開ファイルへ書き込む | ワークスペース管理者を確認し、旧資格・トークンの失効と監査を同時確定 |
+| `admin worker-stop` | ホスト管理権限で個別・一括停止 | IdP・外部監査配送に依存せず、対象と停止理由をローカル監査に記録 |
 | `admin business-app-secret` | [業務アプリの資格情報を発行・交換](business-apps.md)。非公開ファイルに一度だけ書き込む | 管理者と登録版を照合。DBへの保存と成功監査を同時確定。ファイル書込は確定後 |
 | `admin mcp-control` | [MCPの緊急停止・再開・許可・取消](mcp-control.md) | 有効なインスタンス管理者。設定と監査を同時確定 |
 | `admin status-field-role` | 書き込み停止中に changeStatusRole で定義と値を一括移行。[移行手順](phase32-b2-status-field-migration.md)を参照 | 実行者ID必須。成功監査と更新を同時確定し、拒否・失敗は別途記録 |

@@ -48,7 +48,7 @@ import {
 import { createAiSecretCipher } from "@prood/integration-llm";
 import { createProodMcpServer } from "@prood/integration-mcp-sdk";
 import { createLocalFsAttachmentStorage } from "@prood/integration-storage";
-import type { KyselyBackedDatabaseClient } from "@prood/persistence-common";
+import { createWorkerService, type KyselyBackedDatabaseClient } from "@prood/persistence-common";
 import {
   createPostgresDatabase,
   createPostgresSchema,
@@ -572,6 +572,11 @@ test.describe("Stage 5C Exit Cross-Cutting E2E (Enterprise OIDC + MCP SDK + Capa
         }),
     });
     const app = createApp({
+      workerService: createWorkerService(db.kysely, {
+        driver: db.driver,
+        now: clock.now,
+        evaluator: authzEvaluator,
+      }),
       authProfile: "enterprise",
       enterpriseBreakGlassEnabled: false,
       clock,

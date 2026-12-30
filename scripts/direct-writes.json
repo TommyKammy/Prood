@@ -6,6 +6,7 @@
     "1 <module> import:@prood/persistence-common:backfillTaskCompletion",
     "1 <module> import:@prood/persistence-common:changeStatusRole",
     "1 <module> import:@prood/persistence-common:createPassphraseKeyMaterial",
+    "1 <module> import:@prood/persistence-common:createWorkerService",
     "1 <module> import:@prood/persistence-common:parseBackupKeyMaterial",
     "1 <module> import:@prood/persistence-common:readCompletionPreflight",
     "1 <module> import:@prood/persistence-common:readStatusFieldPreflight",
@@ -31,9 +32,9 @@
     "1 <module> import:node:fs:writeFileSync",
     "1 auditedCommand fs:openSync",
     "1 auditedCommand.record fs:writeFileSync",
-    "1 runAdminCli fs:openSync",
-    "1 runAdminCli fs:unlinkSync",
-    "1 runAdminCli fs:writeFileSync"
+    "2 runAdminCli fs:openSync",
+    "2 runAdminCli fs:unlinkSync",
+    "2 runAdminCli fs:writeFileSync"
   ],
   "apps/web/build.mjs": [
     "4 <module> fs:copyFileSync",
@@ -50,6 +51,7 @@
     "1 <module> import:@prood/integration-storage:createAttachmentStorageFromEnv",
     "1 <module> import:@prood/integration-storage:resolveAttachmentLimitsFromEnv",
     "1 <module> import:@prood/persistence-common:assertRecoveryReady",
+    "1 <module> import:@prood/persistence-common:createWorkerService",
     "1 <module> import:@prood/persistence-postgres:createPostgresDatabase",
     "1 <module> import:@prood/persistence-sqlite:createSqliteDatabase"
   ],
@@ -102,6 +104,36 @@
   "packages/integrations/storage/src/s3.ts": [
     "1 createS3AttachmentStorage.delete object:DELETE",
     "1 createS3AttachmentStorage.put object:PUT"
+  ],
+  "packages/persistence/common/src/ai-workers.ts": [
+    "1 createWorkerService.exchange deleteFrom:worker_tokens",
+    "1 createWorkerService.exchange insertInto:worker_tokens",
+    "1 createWorkerService.extend updateTable:ai_workers",
+    "1 createWorkerService.grant deleteFrom:worker_grants",
+    "1 createWorkerService.grant insertInto:worker_grants",
+    "1 createWorkerService.grant updateTable:ai_workers",
+    "1 createWorkerService.issue deleteFrom:worker_credentials",
+    "1 createWorkerService.issue deleteFrom:worker_tokens",
+    "1 createWorkerService.issue insertInto:worker_credentials",
+    "1 createWorkerService.job insertInto:worker_limits",
+    "1 createWorkerService.job insertInto:worker_operations",
+    "1 createWorkerService.job insertInto:worker_results",
+    "1 createWorkerService.job updateTable:worker_assignments",
+    "2 createWorkerService.manageJob insertInto:worker_assignments",
+    "2 createWorkerService.manageJob updateTable:worker_assignments",
+    "1 createWorkerService.manageJob updateTable:worker_results",
+    "1 createWorkerService.record insertInto:worker_audit",
+    "1 createWorkerService.recoverJobs deleteFrom:worker_operations",
+    "2 createWorkerService.recoverJobs updateTable:worker_assignments",
+    "1 createWorkerService.register insertInto:ai_workers",
+    "1 createWorkerService.register insertInto:worker_duties",
+    "1 createWorkerService.restart updateTable:ai_workers",
+    "1 createWorkerService.throttle insertInto:worker_limits",
+    "1 invalidate deleteFrom:worker_credentials",
+    "1 invalidate deleteFrom:worker_tokens",
+    "1 invalidate updateTable:ai_workers",
+    "1 lock updateTable:ai_workers",
+    "1 returnToHumans updateTable:worker_assignments"
   ],
   "packages/persistence/common/src/business-apps.ts": [
     "3 <module> sql:ALTER TABLE:task_source_links",
@@ -181,10 +213,18 @@
     "1 applyRecovery deleteFrom:oauthAccessToken",
     "1 applyRecovery deleteFrom:oauthRefreshToken",
     "1 applyRecovery deleteFrom:password_reset_tokens",
+    "1 applyRecovery deleteFrom:worker_credentials",
+    "1 applyRecovery deleteFrom:worker_grants",
+    "1 applyRecovery deleteFrom:worker_limits",
+    "1 applyRecovery deleteFrom:worker_operations",
+    "1 applyRecovery deleteFrom:worker_tokens",
     "1 applyRecovery deleteFrom:workspace_invitations",
     "1 applyRecovery insertInto:recovery_permit",
+    "1 applyRecovery updateTable:ai_workers",
     "1 applyRecovery updateTable:business_apps",
     "1 applyRecovery updateTable:recovery_origin",
+    "1 applyRecovery updateTable:worker_assignments",
+    "1 applyRecovery updateTable:worker_duties",
     "1 captureRecovery updateTable:recovery_origin",
     "1 reapplyDeletion deleteFrom:csv_export_jobs",
     "1 reapplyDeletion deleteFrom:task_project_placements",
@@ -479,7 +519,8 @@
     "1 retentionRepository.collectTransient sql:DELETE FROM:inbox_items",
     "1 retentionRepository.collectTransient sql:DELETE FROM:retention_audit_archive",
     "1 retentionRepository.collectTransient sql:DELETE FROM:timeline_cursors",
-    "1 retentionRepository.collectTransient sql:DELETE FROM:user_recent_items"
+    "1 retentionRepository.collectTransient sql:DELETE FROM:user_recent_items",
+    "1 retentionRepository.collectTransient sql:DELETE FROM:worker_audit"
   ],
   "packages/persistence/common/src/repositories/status-values.ts": [
     "1 setStatusValues deleteFrom:task_custom_field_values",
@@ -602,6 +643,26 @@
   "packages/persistence/common/src/timeline-index.ts": [
     "1 <module> sql:CREATE TABLE:timeline_task_events",
     "1 indexTimelineEvents insertInto:timeline_task_events"
+  ],
+  "packages/persistence/common/src/worker-migration.ts": [
+    "1 <module> sql:ALTER TABLE:worker_audit",
+    "1 <module> sql:CREATE TABLE:ai_workers",
+    "1 <module> sql:CREATE TABLE:worker_assignments",
+    "1 <module> sql:CREATE TABLE:worker_audit",
+    "1 <module> sql:CREATE TABLE:worker_credentials",
+    "1 <module> sql:CREATE TABLE:worker_duties",
+    "1 <module> sql:CREATE TABLE:worker_grants",
+    "1 <module> sql:CREATE TABLE:worker_limits",
+    "1 <module> sql:CREATE TABLE:worker_tokens",
+    "1 up updateTable:worker_audit",
+    "1 workerInboxMigration sql:ALTER TABLE:worker_assignments",
+    "1 workerInboxMigration.hide sql:UPDATE:worker_assignments",
+    "1 workerJobMigration sql:ALTER TABLE:worker_assignments",
+    "1 workerJobMigration sql:CREATE TABLE:worker_operations",
+    "2 workerJobMigration sql:UPDATE:worker_assignments",
+    "1 workerResultMigration sql:ALTER TABLE:worker_assignments",
+    "1 workerResultMigration sql:CREATE TABLE:worker_results",
+    "1 workerResultMigration sql:UPDATE:worker_results"
   ],
   "packages/persistence/postgres/src/backup.ts": [
     "1 backupPostgresDatabase fs:mkdirSync",

@@ -45,6 +45,12 @@
 | `retention_audit_archive`、`retention_progress` | v72追加。監査投影と最終成功・集計 | 発生から5年、進捗は単一行を更新 |
 | `outbox_events`、`realtime_events`、`realtime_retention_state` | 配送済み30日、即時履歴7日 | 監査の保存確認を必須化。配信位置はDB廃止まで維持 |
 | `business_app_credentials` | v76。現行と直前の照合値のみ。直前は交換後24時間で無効 | 次の交換またはアプリ削除で消去 |
+| `ai_workers`、`worker_duties`、`worker_grants` | v82。AI担当者の登録・職務・許可 | ワークスペース削除に連動。復元後は登録停止・許可と許可オリジンを消去 |
+| `worker_assignments` | v82。依頼状態と引き受け番号 | 課題の完全削除に連動。復元時は確認待ちを含む未終了分を人に戻し、番号を無効化 |
+| `worker_credentials`、`worker_tokens`、`worker_limits` | v82。資格・トークン照合値と期間別利用数 | 復元時に全消去。資格の削除はトークンにも連動 |
+| `worker_results` | v84。提出結果、成果物参照・版、実行側の受入申告、差し戻し理由 | 課題の完全削除時に依頼と連動して消去。別プロジェクトに移動後は旧結果を非表示 |
+| `worker_operations` | 再送判定用の指紋と操作結果 | 既定30日、復元時と課題完全削除時にも消去 |
+| `worker_audit` | v82。配送滞留時も記録する独立したローカル監査。v86で記録時の組織IDと保存期限用の索引を追加 | [管理者の照会と保存](adr-0018-ai-assignee.md)。専用表で最終発生から5年保存。既存の回収条件に従い1回最大500件。復元確定で明示消去しない |
 | `task_deliveries` | v81。状態通知ID・版・配送状況 | タスク・アプリの完全削除で連動削除。復元後はアプリの版と許可を照合し旧通知を送らない |
 | `task_source_aliases` | v80。アプリ別の旧IDと現在の統合先 | 旧タスク・統合先・アプリの完全削除で連動削除 |
 | `task_source_links` | v78。元記録の識別子・用途・任意ラベル・URL・状態、v79から通知版 | タスクの完全削除で連動削除。ごみ箱では保持 |

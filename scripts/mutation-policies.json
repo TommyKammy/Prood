@@ -2,6 +2,9 @@
   "業務アプリの再送キー": ["POST /api/integrations/v1/tasks"],
   "元記録の単調増加版": ["POST /api/integrations/v1/tasks/:id/source-state"],
   "版照合（対象レコード）": [
+    "POST /api/v1/workspaces/:workspaceId/workers/grant",
+    "POST /api/v1/workspaces/:workspaceId/workers/extend",
+    "POST /api/v1/workspaces/:workspaceId/workers/restart",
     "PATCH /api/v1/workspaces/:workspaceId/business-apps/:appId",
     "DELETE /api/v1/notes/:noteId",
     "DELETE /api/v1/project-templates/:templateId",
@@ -68,6 +71,7 @@
     "PUT /api/v1/workspaces/:workspaceId/portfolios/:portfolioId/investments/:quarter/workflow"
   ],
   "作成・追記（再送は別途確認）": [
+    "POST /api/v1/workspaces/:workspaceId/workers/register",
     "POST /api/v1/workspaces/:workspaceId/business-apps",
     "MCP apply_project_template",
     "MCP apply_task_template",
@@ -139,6 +143,7 @@
     "PUT /api/v1/workspaces/:workspaceId/my-tasks/:taskId/priority"
   ],
   "生成・照会・出力": [
+    "POST /api/worker/oauth/token",
     "POST /api/v1/projects/:projectId/csv-exports/:exportId/download",
     "POST /api/v1/projects/:projectId/csv-exports/:exportId/generate",
     "POST /api/v1/projects/:projectId/csv-exports",
@@ -149,6 +154,15 @@
     "POST /api/v1/workspaces/:workspaceId/ai/task-summary"
   ],
   "状態遷移・対象の存在条件": [
+    "POST /api/worker/v1/tasks/:id/result",
+    "POST /api/v1/workspaces/:workspaceId/tasks/:id/worker",
+    "POST /api/worker/v1/tasks/:id/claim",
+    "POST /api/worker/v1/tasks/:id/renew",
+    "POST /api/worker/v1/tasks/:id/wait",
+    "POST /api/worker/v1/tasks/:id/resume",
+    "POST /api/worker/v1/tasks/:id/release",
+
+    "POST /api/v1/workspaces/:workspaceId/workers/stop",
     "DELETE /api/v1/approval-delegations/:delegationId",
     "DELETE /api/v1/projects/:projectId/members/:userId",
     "DELETE /api/v1/workspaces/:workspaceId/invitations/:invitationId",

@@ -1,4 +1,5 @@
 import { integrationRoutes } from "./routes/integration-tasks.js";
+import { registerWorkerBoundary, registerWorkerAdmin, type WorkerService } from "./routes/workers.js";
 import { parseTokenRequest } from "./business-app-token.js";
 import { Hono } from "hono";
 import { routePath } from "hono/route";
@@ -101,6 +102,7 @@ export interface RealtimeAppOptions {
 }
 
 export interface AppDeps {
+  workerService?: WorkerService;
   businessAppHttps?: boolean;
   integrationBaseUrl?: string;
   sourceUrlPolicy?: import("@prood/domain").SourceUrlPolicy;
@@ -166,7 +168,8 @@ export function createApp(deps: AppDeps): Hono {
 
   app.use("*", async (c, next) => {
     const startMs = Date.now();
-    const tokenEndpoint = c.req.path.startsWith("/api/integrations/");
+    const workerEndpoint = c.req.path.startsWith("/api/worker/");
+    const tokenEndpoint = workerEndpoint || c.req.path.startsWith("/api/integrations/");
     const correlationId = (tokenEndpoint ? null :
       sanitizeCorrelationId(c.req.header("x-correlation-id")) ??
       sanitizeCorrelationId(c.req.header("x-request-id"))) ??
@@ -186,7 +189,7 @@ export function createApp(deps: AppDeps): Hono {
       span = telemetry?.startSpan({
         name: `http ${c.req.method.toUpperCase()}`,
         kind: "server",
-        parentTraceparent: tokenEndpoint ? null : c.req.header("traceparent") ?? null,
+        parentTraceparent: tokenEndpoint && !workerEndpoint ? null : c.req.header("traceparent") ?? null,
         correlationId,
         operationId,
         attributes: {
@@ -261,6 +264,9 @@ export function createApp(deps: AppDeps): Hono {
       }
     }
   });
+
+  registerWorkerBoundary(app, deps.workerService, deps.businessAppHttps === true,
+    deps.auditBackpressure?.policy.retryAfterSeconds);
 
   app.onError((err, c) => {
     if (err instanceof UnknownInputFields) {
@@ -1049,6 +1055,8 @@ export function createApp(deps: AppDeps): Hono {
       resolveActorOrRespond,
     });
 
+    if (deps.workerService) registerWorkerAdmin(api, deps.workerService, requireSessionWithCore, resolveActorOrRespond,
+      deps.auditBackpressure?.policy.retryAfterSeconds);
     registerAdminRoutes(api, {
       workUseCases,
       identityUseCases,

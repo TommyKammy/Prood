@@ -67,6 +67,11 @@ export function retentionRepository(ctx: KyselyRepoContext): RetentionRepository
         AND token IN (SELECT token FROM timeline_cursors WHERE expires_at <= ${c.at}
           ORDER BY expires_at LIMIT 500)
       `.execute(executor), mapError, assertActive);
+      // This standalone store is itself the local audit archive. A refusal
+      // bucket remains in scope until its last event reaches five years.
+      await runQuery(() => sql`DELETE FROM worker_audit WHERE ${aged(sql`last_at`, c)} AND id IN (
+        SELECT id FROM worker_audit WHERE ${aged(sql`last_at`, c)} ORDER BY last_at,id LIMIT 500)
+      `.execute(executor), mapError, assertActive);
       await runQuery(() => sql`DELETE FROM retention_audit_archive WHERE event_id IN (
         SELECT event_id FROM retention_audit_archive WHERE ${aged(sql`occurred_at`, c)}
         ORDER BY occurred_at LIMIT 500)

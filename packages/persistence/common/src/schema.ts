@@ -1089,6 +1089,62 @@ export interface ProodDatabase {
     task_id: string | null; result: string; task_version: number; state: string;
     expires_at: string;
   };
+  ai_workers: {
+    id: string;
+    workspace_id: string;
+    display_name: string;
+    owner_id: string;
+    backup_owner_id: string | null;
+    status: "active" | "suspended";
+    expires_at: string;
+    generation: number;
+    version: number;
+  };
+  worker_duties: { id: string; worker_id: string; name: string; origins_json: string };
+  worker_grants: { duty_id: string; project_id: string; operation: string };
+  worker_credentials: { digest: string; duty_id: string; valid_until: string | null };
+  worker_tokens: { digest: string; credential_digest: string; audience: string; expires_at: string };
+  worker_limits: { bucket: string; period: string; attempts: number };
+  worker_results: {
+    assignment_id: string; claim_id: string; base_version: number; input_hash: string;
+    submitted_at: string; summary: string; links_json: string; artifacts_json: string;
+    hidden: import("kysely").Generated<number>;
+    returned_by: string | null; returned_at: string | null; return_reason: string | null;
+  };
+  worker_operations: {
+    duty_id: string; key_digest: string; assignment_id: string; operation: string; fingerprint: string;
+    claim_id: string | null; task_version: number; state: string; lease_until: string | null;
+    input_hash: string; expires_at: string;
+  };
+  worker_assignments: {
+    inbox_hidden: import("kysely").Generated<number>;
+    revision_reason: string | null;
+    release_note: string | null; requested_by: string | null; review_at: string | null; answer: string | null;
+    base_version: number | null; input_hash: string | null;
+    id: string;
+    task_id: string;
+    project_id: string;
+    duty_id: string;
+    state: "pending" | "working" | "waiting" | "review" | "returned" | "closed";
+    claim_id: string | null;
+    expires_at: string | null;
+    reason: string | null;
+    version: number;
+  };
+  worker_audit: {
+    workspace_id: string | null;
+    last_at: string;
+    attempts: number;
+    id: string;
+    occurred_at: string;
+    worker_id: string | null;
+    duty_id: string | null;
+    owner_id: string | null;
+    run_id: string | null;
+    traceparent: string | null;
+    operation: string;
+    details_json: string;
+  };
   business_app_token_limits: { bucket: string; minute: string; attempts: number };
   business_app_credentials: { digest: string; app_id: string; valid_until: string | null };
   business_app_tokens: { digest: string; credential_digest: string; audience: string; expires_at: string };

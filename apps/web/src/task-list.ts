@@ -1,3 +1,5 @@
+import { workerInbox, type WorkerInboxItem } from "./api.js";
+
 import { singleSelect, statusChoices } from "./single-select.js";
 import { completionControl, completionMark, completionSummary, projectCompletion } from "./task-completion.js";
 import type {
@@ -246,6 +248,45 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     onOpenShortcuts: opts.onOpenShortcuts,
   });
   container.append(toolbar);
+  const ai = el(
+    "select",
+    {
+      cls: "prood-select prood-worker-filter",
+      attrs: { "data-worker-filter": true, "aria-label": t("worker.title") },
+    },
+    ...(
+      [
+        ["", "worker.all"],
+        ["review", "worker.reviewFilter"],
+        ["returned", "worker.returnedFilter"],
+      ] as const
+    ).map(([val, key]) => el("option", { val, text: t(key), selected: val === state.workerFilter })),
+  );
+  const loadStatus = el("span", { attrs: { role: "status" } });
+  toolbar.querySelector(".prood-list-toolbar-right")?.prepend(ai);
+  container.append(loadStatus);
+  let inbox = new Map<string, WorkerInboxItem>();
+  let generation = 0;
+  async function loadInbox() {
+    const seq = ++generation;
+    inbox.clear();
+    loadStatus.textContent = state.workerFilter ? t("worker.loading") : "";
+    updateSearch?.();
+    if (!state.workerFilter) return;
+    const response = await workerInbox(project.workspaceId, project.id);
+    if (seq !== generation || !ai.isConnected) return;
+    const items = response.ok ? response.data.items : null;
+    loadStatus.textContent = Array.isArray(items) ? "" : t("worker.error");
+    if (Array.isArray(items)) inbox = new Map(items.map((item) => [item.taskId, item]));
+    updateSearch?.();
+  }
+  ai.onchange = () => {
+    state.workerFilter = ai.value;
+    void loadInbox();
+  };
+  ai.addEventListener("worker-refresh", () => {
+    if (state.workerFilter) void loadInbox();
+  });
   if (state.fieldToast) {
     const owner = state.fieldManager?.open && state.fieldToast.hasAttribute("data-cf-field-toast")
       ? state.fieldManager : container;
@@ -1101,7 +1142,8 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
 
   // Keep the input and its IME composition mounted while narrowing the loaded rows.
   updateSearch = () => {
-    if (searching !== state.searchOpen) setSearchMode(state.searchOpen);
+    const filtered = !!state.workerFilter;
+    if (searching !== (state.searchOpen || filtered)) setSearchMode(state.searchOpen || filtered);
     const query = state.searchText.trim().toLocaleLowerCase();
     const matches = new Set<TaskPublicId>();
     if (query) {
@@ -1116,8 +1158,22 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     }
     visibleTaskIds.length = 0;
     for (const id of allIds) {
-      const hidden = !!query && !matches.has(id);
+      const status = inbox.get(id);
+      const hidden =
+        (!!query && !matches.has(id)) ||
+        (filtered && !(state.workerFilter === "review" ? status?.review : status?.attention));
       const row = rowsById.get(id)!;
+      row.querySelector("[data-worker-reason]")?.remove();
+      if (filtered && !hidden && status?.attention)
+        row
+          .querySelector("[data-inline-edit-title]")
+          ?.after(
+            el("span", {
+              cls: "prood-badge",
+              attrs: { "data-worker-reason": true },
+              text: t(("worker." + status.attention) as import("./i18n/messages.js").MessageKey),
+            }),
+          );
       if (row.hidden !== hidden) row.hidden = hidden;
       if (!hidden) visibleTaskIds.push(id);
     }
@@ -1125,38 +1181,39 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     if (placements.length) {
       for (const row of table.querySelectorAll<HTMLElement>("[data-placement]")) {
         const title = row.querySelector("button")?.textContent ?? "";
-        row.hidden = !!query && !title.toLocaleLowerCase().includes(query);
+        row.hidden = filtered || !!query && !title.toLocaleLowerCase().includes(query);
         if (!row.hidden) matchedLinks++;
       }
     }
     for (const [index, body] of bodies.entries()) {
       const group = groups[index]!;
-      const total = query
+      const total = query || filtered
         ? body.querySelectorAll("[data-task-row]:not([hidden]), [data-placement]:not([hidden])").length
         : group.tasks.length + (layout.groupBy === "section" ? bySection.get(group.key)?.length ?? 0 : 0);
-      body.hidden = !!query && total === 0;
+      body.hidden = (!!query || filtered) && total === 0;
       const badge = body.querySelector(".prood-section-header-left .prood-badge");
       if (badge) badge.textContent = formatTaskCount(total);
       let showHeader = false;
       for (let i = body.children.length - 1; i >= 0; i--) {
         const item = body.children[i] as HTMLElement;
         if (item.hasAttribute("data-list-subgroup")) {
-          item.hidden = !!query && !showHeader;
+          item.hidden = (!!query || filtered) && !showHeader;
           showHeader = false;
         } else if (item.hasAttribute("data-task-row") && !item.hidden) showHeader = true;
       }
     }
-    emptySearch.hidden = !searching || visibleTaskIds.length + matchedLinks > 0;
+    emptySearch.hidden = !!loadStatus.textContent || !searching || visibleTaskIds.length + matchedLinks > 0;
     if (countEl) {
       const count = searching ? visibleTaskIds.length + matchedLinks : tasks.length + placements.length;
       countEl.textContent = searching ? formatTaskCount(count) : summary;
       countEl.dataset.taskCount = String(count);
     }
-    refreshCfFooter?.(query ? new Set(visibleTaskIds) : undefined);
+    refreshCfFooter?.(query || filtered ? new Set(visibleTaskIds) : undefined);
     selection.paintSelection();
     opts.onVisibleTaskIdsChange?.([...visibleTaskIds]);
   };
-  if (state.searchOpen) updateSearch();
+  if (state.workerFilter) void loadInbox();
+  else if (state.searchOpen) updateSearch();
   else {
     selection.paintSelection();
     opts.onVisibleTaskIdsChange?.(visibleTaskIds);

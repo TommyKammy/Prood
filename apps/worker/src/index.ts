@@ -1,5 +1,5 @@
 import { startTaskNotifications } from "./task-notifications.js";
-import { assertRecoveryReady } from "@prood/persistence-common";
+import { assertRecoveryReady, createWorkerService } from "@prood/persistence-common";
 import { exportRecovery } from "./recovery.js";
 export * from "./recovery.js";
 import { resolve } from "node:path";
@@ -211,6 +211,7 @@ export async function startWorkerProcess(
       retracedConfigured: Boolean(outboxDispatcher),
     });
     const worker = createProodWorker({
+      recoverWorkerJobs: () => createWorkerService(db.kysely).recoverJobs(),
       recoveryExport: () => exportRecovery(db, env),
       uow: db.uow,
       authzEvaluator,

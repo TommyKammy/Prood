@@ -76,3 +76,17 @@
 @import "./styles/task-description.css";
 @import "./styles/project-files.css";
 @import "./styles/task-pane-actions.css";
+
+.prood-worker:not([hidden]) { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; padding:12px 0; font-size:14px; color:var(--prood-fg-secondary); overflow-wrap:anywhere; }
+.prood-worker-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.prood-worker-row:empty,.prood-worker [role=alert]:empty { display:none; }
+.prood-worker-row strong { color:var(--prood-fg); }
+.prood-worker-row select { flex:1; min-width:0; }
+.prood-worker-row textarea { width:100%; height:auto; resize:vertical; }
+.prood-worker [data-worker-action=refresh] { margin-inline-start:auto; font-size:18px; }
+.prood-worker summary { cursor:pointer; font-weight:600; }
+.prood-worker details { padding:10px 12px; border-radius:8px; background:var(--prood-surface-subtle); }
+.prood-worker p { white-space:pre-wrap; line-height:1.55; }
+.prood-worker code,.prood-worker a { display:block; margin:6px 0; }
+.prood-worker-notice,.prood-worker [role=alert] { font-weight:600; color:var(--prood-danger,var(--prood-fg)); }
+.prood-worker-filter { max-width:12em; font-size:13px; }
