@@ -1,0 +1,9 @@
+{"mode":"followup","index":0,"name":"新しい見出し","bytes":145,"text":"集合案内：日曜日に東門に集合してください。","chars":21,"match":true,"ms":2985}
+{"mode":"followup","index":1,"name":"差し戻しで訂正","bytes":224,"text":"上映会を月曜日に映画館で開催します。今回は吹き替え版です。ぜひご参加ください。","chars":39,"match":true,"ms":3334}
+{"mode":"followup","index":2,"name":"確定した集合先","bytes":145,"text":"土曜日に裏門に集合してください。","chars":16,"match":true,"ms":1335}
+{"mode":"followup","index":3,"name":"新しい見出し","bytes":145,"text":"集合案内：日曜日に東門に集合してください。","chars":21,"match":true,"ms":2399}
+{"mode":"followup","index":4,"name":"差し戻しで訂正","bytes":224,"text":"上映会を月曜日に映画館で開催します。今回は吹き替え版です。ぜひご参加ください。","chars":39,"match":true,"ms":1509}
+{"mode":"followup","index":5,"name":"確定した集合先","bytes":145,"text":"土曜日に裏門に集合してください。","chars":16,"match":true,"ms":1405}
+{"mode":"followup","index":6,"name":"新しい見出し","bytes":145,"text":"集合案内：日曜日に東門に集合してください。","chars":21,"match":true,"ms":1830}
+{"mode":"followup","index":7,"name":"差し戻しで訂正","bytes":224,"text":"上映会を月曜日に映画館で開催します。今回は吹き替え版です。ぜひご参加ください。","chars":39,"match":true,"ms":1407}
+{"mode":"followup","index":8,"name":"確定した集合先","bytes":145,"text":"土曜日に裏門に集合してください。","chars":16,"match":true,"ms":1419}

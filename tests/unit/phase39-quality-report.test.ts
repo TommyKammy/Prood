@@ -208,3 +208,22 @@ it("39-A3 reproduces the content review and the six false positives from the arc
   expect(passed).toBe(12);
   expect(falsePositives).toBe(6);
 });
+
+it("39-A4 records content rejections separately without counting them as returned drafts", () => {
+  const samples = readFileSync("docs/phase39-a4-reviewed.txt", "utf8").trim().split("\n");
+  const original = report(samples, "reviewed");
+  expect(original.status).toBe(0);
+  expect(JSON.parse(original.stdout.split("\n")[0]!)).toMatchObject({ total: 96, accepted: 96, matched: 90 });
+  const { text, chars, match, ...row } = JSON.parse(samples[0]!);
+  samples.splice(0, 1, JSON.stringify({ ...row, error: "unavailable" }), "failure 0 44 rejected:content");
+  const result = report(samples, "reviewed");
+  expect(result.status).toBe(0);
+  const [summary, first] = result.stdout.split("\n");
+  expect(JSON.parse(summary!)).toMatchObject({ total: 96, accepted: 95, matched: 89 });
+  expect(JSON.parse(first!).drafts[0]).toBe("rejected:content");
+  samples[0] = JSON.stringify({ ...row, error: "unavailable", text, chars, match });
+  expect(report(samples, "reviewed").status).not.toBe(0);
+  const followup = readFileSync("docs/phase39-a4-followup.txt", "utf8").trim().split("\n");
+  expect(report(followup, "followup").status).toBe(0);
+  expect(report(followup, "reviewed").status).not.toBe(0);
+});

@@ -10,7 +10,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (line.startsWith("failure ")) {
     assert.match(
       line,
-      /^failure (0|[1-9]\d*) (42 disconnect|43 timeout|44 rejected:(input|inference|length|envelope|json|summary))$/,
+      /^failure (0|[1-9]\d*) (42 disconnect|43 timeout|44 rejected:(input|inference|length|envelope|json|summary|content))$/,
     );
     const [, index, , stage] = line.split(" ");
     const row = rows.at(-1);

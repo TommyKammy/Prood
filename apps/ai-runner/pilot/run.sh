@@ -21,9 +21,10 @@ node "$pilot/stage.mjs" "$box/weights"
 docker volume create "$id" >/dev/null
 docker run --rm --network none -v "$id:/ipc" "$node" chown 10001:10001 /ipc
 safe=(--cap-drop ALL --security-opt no-new-privileges --read-only --network none)
-variant=structured
+variant=reviewed
 case "${1:-check}" in
   quality|baseline) variant=original ;;
+  compare|holdout) variant=structured ;;
 esac
 start=$SECONDS
 docker run -d -e "DRAFT_VARIANT=$variant" -v "$pilot/prompt.mjs:/prompt.mjs:ro" --name "$id" "${safe[@]}" --memory 11g --tmpfs /tmp:exec,size=512m \
@@ -39,7 +40,7 @@ runner=(docker run --rm "${safe[@]}" --user 10002:10001 -v "$id:/ipc:ro" -v "$bo
 "${runner[@]}" "$node" node --input-type=module -e 'import {isolated} from "/dist/socket.js"; await isolated(AbortSignal.timeout(5000))'
 case "${1:-check}" in
   check) ;;
-  quality|baseline|compare|holdout)
+  quality|baseline|compare|holdout|reviewed|followup)
     total=$(node --input-type=module -e 'import { suite } from "./apps/ai-runner/pilot/quality.mjs"; console.log(suite(process.argv[1]).length * 3)' "$1")
     for ((i=0; i<total; i++)); do
       rc=0

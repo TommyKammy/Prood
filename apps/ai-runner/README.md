@@ -98,3 +98,19 @@ node apps/ai-runner/pilot/quality-report.mjs holdout < "$log"
 ```
 
 [39-A3の結果と再集計手順](../../docs/phase39-a3-quality.md)を参照。測定済みの10件は以後、既知の回帰ケースとして扱う。
+
+### 39-A4　入力の選別と生成後の内容検査
+
+通常の試行では、明示的な部分撤回と確定範囲を選別し、案内文の形式検査後に選別済みの資料と照合する。入力の境界が曖昧なら推論前に拒否する。検出対象の誤りがある生成文は実行側に返さず、既存の失敗経路で推論コンテナを終了する。記録は `rejected:input` または `rejected:content`。同じ入力を自動再試行しない。依頼者との確認が必要な場合も自動で質問は送らない。
+
+```bash
+set -o pipefail
+node apps/ai-runner/pilot/quality-source.mjs reviewed
+for mode in reviewed followup; do
+  log=$(mktemp)
+  bash apps/ai-runner/pilot/run.sh "$mode" | tee "$log" || exit 1
+  node apps/ai-runner/pilot/quality-report.mjs "$mode" < "$log" || exit 1
+done
+```
+
+`reviewed` は現行方式で既存26件と追加6件を3周、`followup` はそのうち指示を補った3件のみを3周する。両者の分母は合算しない。比較用の `quality`・`baseline` は39-A、`compare`・`holdout` は39-A2の選別方式を使い、39-A4の内容検査を適用しない。[測定結果と限界](../../docs/phase39-a4-quality.md)を参照。

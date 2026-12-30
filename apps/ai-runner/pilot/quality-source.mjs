@@ -2,11 +2,13 @@
 import { selectInput, SourceRejection } from "./prompt.mjs";
 import { inputFor, suite } from "./quality.mjs";
 
-for (const entry of suite("holdout")) {
+const mode = process.argv[2] ?? "holdout";
+if (mode !== "holdout" && mode !== "reviewed") throw Error("Unknown source suite");
+for (const entry of suite(mode)) {
   const [name, , , , required, forbidden = []] = entry;
   let selected;
   try {
-    selected = selectInput(inputFor(entry));
+    selected = selectInput(inputFor(entry), mode === "reviewed");
   } catch (error) {
     if (!(error instanceof SourceRejection)) throw error;
     console.log(JSON.stringify({ name, rejected: error.message }));
