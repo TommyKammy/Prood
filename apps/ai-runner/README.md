@@ -1,6 +1,6 @@
 # AI実行クライアント（Phase 38-B）
 
-[ADR 0019](../../docs/adr-0019-ai-runner.md) の単発実行版。**モデルは固定文を返す模擬プロセスだが、指定先のAPIでは実際に依頼を引き受け、結果を提出する。** 試験用の架空データだけを使う。Claude Code、Codex、外部推論APIは呼ばない。
+[ADR 0019](../../docs/adr-0019-ai-runner.md) の単発実行版。**`--once` のモデルは固定文を返す模擬プロセスだが、指定先のAPIでは実際に依頼を引き受け、結果を提出する。** 試験用の架空データだけを使う。Claude Code、Codex、外部推論APIは呼ばない。
 
 ## 起動
 
@@ -29,4 +29,8 @@ node apps/ai-runner/dist/cli.js --once https://prood.example.invalid PROJECT_ID 
 
 環境変数の接頭辞は `PROOD_RUNNER_`。時間はミリ秒単位。既定値は HEARTBEAT_MS=30000、TIMEOUT_MS=5000、MARGIN_MS=15000、GENERATION_MS=120000、RETRIES=2、SUMMARY_LIMIT=2000。試験用に MOCK_DELAY_MS で応答を遅延し、MOCK_FAIL=1 で異常終了を再現できる。
 
-子プロセスには専用の空の作業ディレクトリと空の環境変数を渡す。同じOS利用者で動く固定プログラムであり、OSの権限分離やネットワーク隔離は提供しない。任意コマンドや実モデルへの差し替えは38-Cの隔離検証後に扱う。
+子プロセスには専用の空の作業ディレクトリと空の環境変数を渡す。同じOS利用者で動く固定プログラムであり、OSの権限分離やネットワーク隔離は提供しない。任意コマンドには対応しない。
+
+## 隔離されたローカル実証
+
+[38-Cの手順と制約](../../docs/phase38-c-isolation.md) を参照。リポジトリ直下で `bash apps/ai-runner/pilot/run.sh probe` の成功後、`bash apps/ai-runner/pilot/run.sh trial` で試験用Proodに接続する。内部用の `--pilot` は試験入口だけに接続し、模擬版への切り替えは行わない。切断すると推論コンテナも終了するので、再試験はスクリプトから行う。

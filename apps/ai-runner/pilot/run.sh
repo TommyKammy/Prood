@@ -7,12 +7,15 @@ box=$(mktemp -d "$HOME/.ollama/prood.XXXXXXXX")
 id=prood-${box##*.}
 id=$(echo "$id" | tr '[:upper:]' '[:lower:]')
 cleanup() {
-  docker rm -f "$id" >/dev/null 2>&1 || true
-  docker volume rm "$id" >/dev/null 2>&1 || true
+  docker rm -f "$id-cli" "$id-api" "$id" >/dev/null 2>&1 || true
+  docker volume rm -f "$id-state" "$id-secret" "$id" >/dev/null 2>&1 || true
   rm -rf "$box"
 }
 trap cleanup EXIT
 pnpm --filter @prood/ai-runner build
+mkdir "$box/dist"
+cp apps/ai-runner/dist/{cli,socket,client,model,journal,runner}.js "$box/dist/"
+chmod 755 "$box/dist"
 docker build -q - < "$pilot/Dockerfile" > "$box/image"
 node "$pilot/stage.mjs" "$box/weights"
 docker volume create "$id" >/dev/null
@@ -26,8 +29,8 @@ until docker logs "$id" | grep -qx ready; do
   sleep 1
 done
 echo "ready in $((SECONDS-start))s"
-docker exec "$id" sh -ec 'test "$(id -u)" = 10001 && test "$(ls /sys/class/net)" = lo && test ! -e /state && test ! -e /credential && test ! -e /var/run/docker.sock'
-runner=(docker run --rm "${safe[@]}" --user 10002:10001 -v "$id:/ipc:ro" -v "$PWD/apps/ai-runner/dist:/dist:ro")
+docker exec "$id" sh -ec 'test "$(id -u)" = 10001 && test "$(ls /sys/class/net)" = lo && test ! -e /state && test ! -e /secret && test ! -e /var/run/docker.sock'
+runner=(docker run --rm "${safe[@]}" --user 10002:10001 -v "$id:/ipc:ro" -v "$box/dist:/dist:ro")
 "${runner[@]}" "$node" sh -ec 'test "$(id -u)" = 10002 && test ! -w /ipc && test ! -e /weights && test "$(ls /sys/class/net)" = lo'
 "${runner[@]}" "$node" node --input-type=module -e 'import {isolated} from "/dist/socket.js"; await isolated(AbortSignal.timeout(5000))'
 case "${1:-check}" in

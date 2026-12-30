@@ -11,12 +11,16 @@ symlinkSync("/weights/blobs", "/tmp/models/blobs");
 const child = spawn("/usr/bin/ollama", ["serve"], { stdio: "ignore" });
 child.on("exit", () => process.exit(1));
 async function generate(args) {
+  const timeout = setTimeout(() => process.exit(43), 120000);
+  timeout.unref();
   const response = await fetch(base + "generate", { method: "POST",
     body: JSON.stringify({ model, stream: false, keep_alive: -1,
       options: { num_ctx: 4096, num_predict: 128, temperature: 0 }, ...args }),
-    signal: AbortSignal.timeout(120000) });
-  if (!response.ok) throw Error(args.prompt ? "Inference unavailable" : await response.text());
-  return response.json();
+  });
+  if (!response.ok) throw Error("Inference unavailable");
+  const result = await response.json();
+  clearTimeout(timeout);
+  return result;
 }
 for (let i = 0; i < 100; i++) {
   if (await fetch(base + "version").then(r => r.ok, () => false)) break;
@@ -57,6 +61,6 @@ createServer(async (req, res) => {
     console.log("generated");
     res.end(JSON.stringify({ summary: value.summary }));
   } catch {
-    res.writeHead(502).end();
+    res.writeHead(502).end(() => process.exit(44));
   } finally { busy = false; }
 }).listen(path, () => { chmodSync(path, 0o660); console.log("ready"); });

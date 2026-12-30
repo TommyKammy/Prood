@@ -17,7 +17,7 @@ it.runIf(id && node && box)("38-C3 submits one draft and stops the second infere
   try {
     execFileSync("docker", ["run","--rm","-i","--network","none","-v",secret+":/secret","-v",state+":/state",
       node,"sh","-ec","umask 077; cat >/secret/file; chmod 700 /state; chown 10002 /secret/file /state"], { input: credential });
-    const server = spawn("docker", ["run","--rm","-i","--name",api,...safe,"--network","none","--user","10003",
+    const server = spawn("docker", ["run","--rm","--log-driver","none","-i","--name",api,...safe,"--network","none","--user","10003",
       "-v",root+"/pilot/endpoint.mjs:/endpoint.mjs:ro",node,"node","/endpoint.mjs"]);
     server.stdin.write(JSON.stringify({cert:readFileSync(box+"/cert","utf8"),key:readFileSync(box+"/key","utf8")})+"\n");
     const lines = createInterface({ input:server.stdout })[Symbol.asyncIterator]();
@@ -36,7 +36,7 @@ it.runIf(id && node && box)("38-C3 submits one draft and stops the second infere
     const serving = serve();
     const run = () => {
       const cli = spawn("docker",["run","--rm","--name",id+"-cli",...safe,"--network","container:"+api,
-        "--user","10002:10001","-v",id+":/ipc:ro","-v",root+"/dist:/dist:ro","-v",secret+":/secret:ro",
+        "--user","10002:10001","-v",id+":/ipc:ro","-v",box+"/dist:/dist:ro","-v",secret+":/secret:ro",
         "-v",state+":/state","-v",box+"/cert:/ca.pem:ro","-e","NODE_EXTRA_CA_CERTS=/ca.pem",
         "-e","PROOD_RUNNER_HEARTBEAT_MS=1000",node,"node","/dist/cli.js","--pilot","https://127.0.0.1:8443",
         f.project.id,"/secret/file","/state"]);

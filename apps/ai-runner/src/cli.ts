@@ -11,6 +11,7 @@ try {
   const [mode, origin, projectId, file, dir, extra] = process.argv.slice(2);
   if ((mode !== "--once" && mode !== "--pilot") || !origin || !projectId || !file || !dir || extra !== undefined)
     throw new Halt("USAGE: --once|--pilot https://host projectId credentialFile privateDirectory");
+  if (mode === "--pilot" && origin !== "https://127.0.0.1:8443") throw new Halt("PILOT_ONLY");
   privatePath(file);
   const env = process.env;
   const number = (name: string, fallback: number) => Number(env["PROOD_RUNNER_" + name] ?? fallback);
