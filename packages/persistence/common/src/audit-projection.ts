@@ -13,6 +13,7 @@ const versions = new Set([
   "newVersion", "recordVersion", "policyRevision", "revision", "resourceVersion",
 ]);
 const fields = new Set([
+  "insertBeforeTaskId", "beforeTaskId", "afterTaskId",
   "apiKey", "baseUrl", "model", "enabled", "triageMergedIntoTaskId", "title", "description", "body", "name", "email", "statusId", "sectionId", "parentTaskId",
   "startOn", "dueOn", "assigneeId", "priority", "progress", "taskKind", "completedAt",
   "isCompleted", "completed", "customFields", "workLog", "statusRole", "estimateMinutes", "sortOrder", "projectId",

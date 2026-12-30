@@ -769,6 +769,26 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
     );
     expect(headerMismatch.status).toBe(400);
 
+    // The title is writable, but moving into the private destination is not.
+    const moves = () => h.db.kysely.selectFrom("outbox_events")
+      .select(["id", "event_type", "actor_user_id", "target_id", "reason_code", "outcome", "payload_json"])
+      .where("actor_user_id", "=", member.userId).where("action", "=", "task.move").execute();
+    for (const prefix of ["/api/v1", "/api/v1/workspaces/" + wsId]) {
+      const before = await moves();
+      const rejected = await api<ApiErrorResponse>(h, member.jar, "PATCH", prefix + "/tasks/" + a1.id,
+        { title: "private-value", projectId: prjPriv.id, expectedVersion: a1.version });
+      expect(rejected.status).toBe(404);
+      expect(JSON.stringify(rejected.data)).not.toContain("private-value");
+      const added = (await moves()).filter(row => !before.some(previous => previous.id === row.id));
+      expect(added).toEqual([expect.objectContaining({
+        event_type: "task.move.denied", outcome: "denied", target_id: prjPriv.id,
+        actor_user_id: member.userId, reason_code: "FORBIDDEN",
+      })]);
+      expect(added[0]!.payload_json).not.toContain("private-value");
+      const unchanged = await api<TaskResponse>(h, owner.jar, "GET", "/api/v1/tasks/" + a1.id);
+      expect(unchanged.data.task).toMatchObject({ title: a1.title, projectId: prjA.id, version: a1.version });
+    }
+
     // Mixed batch containing a1 + privTask (belongs to inaccessible private project):
     // must fail atomically with 404, leave a1 untouched, and log 1 denied audit without privTask.id!
     const mixedFail = await api<ApiErrorResponse>(
@@ -795,6 +815,9 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       .where("event_type", "=", "task.bulk_edit.denied")
       .execute();
     expect(deniedRows.length).toBe(1);
+    expect(deniedRows[0]).toMatchObject({
+      actor_user_id: member.userId, target_id: prjA.id, outcome: "denied", reason_code: "FORBIDDEN",
+    });
     expect(deniedRows[0]?.payload_json).not.toContain(privTask.id);
 
     // Viewer denied (403); non-member on private project (404)

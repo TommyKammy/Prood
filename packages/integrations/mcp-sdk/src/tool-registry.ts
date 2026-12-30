@@ -616,6 +616,11 @@ const PROJECT_VIEW_KIND_SCHEMA = z.enum([
   "notes",
 ]);
 
+const TASK_CUSTOM_FIELD_VALUES = z.record(
+  z.string().refine(key => isValidEntityId("cfd", key)),
+  z.unknown(),
+);
+
 const PROJECT_VIEW_TAB_FILTER_SCHEMA = z
   .object({
     status: z.array(z.string().min(1)).optional(),
@@ -1893,7 +1898,7 @@ export function createProodMcpToolRegistry(
         dueOn: z.string().nullable().optional(),
         taskKind: z.enum(["task", "milestone"]).optional(),
         progress: z.number().int().min(0).max(100).optional(),
-        customFields: z.record(z.string(), z.unknown()).optional(),
+        customFields: TASK_CUSTOM_FIELD_VALUES.optional(),
       })
       .strict(),
     scopes: [MCP_WRITE_SCOPE],
@@ -1956,7 +1961,7 @@ export function createProodMcpToolRegistry(
         dueOn: z.string().nullable().optional(),
         taskKind: z.enum(["task", "milestone"]).optional(),
         progress: z.number().int().min(0).max(100).optional(),
-        customFields: z.record(z.string(), z.unknown()).optional(),
+        customFields: TASK_CUSTOM_FIELD_VALUES.optional(),
         expectedVersion: z.number().int().positive().describe("Required. Read the current record first and pass its version."),
       })
       .strict(),
@@ -2974,7 +2979,7 @@ export function createProodMcpToolRegistry(
           z.object({
             label: z.string().min(1).max(60),
             color: z.enum(CUSTOM_FIELD_OPTION_COLORS).optional(),
-          }),
+          }).strict(),
         )
         .optional(),
       workspaceId: z.string().optional(),
@@ -3023,7 +3028,7 @@ export function createProodMcpToolRegistry(
             label: z.string().min(1).max(60),
             color: z.enum(CUSTOM_FIELD_OPTION_COLORS).optional(),
             archived: z.boolean().optional(),
-          }),
+          }).strict(),
         )
         .optional(),
       workspaceId: z.string().optional(),
@@ -3061,7 +3066,7 @@ export function createProodMcpToolRegistry(
       "Read get_task first and pass task.version in expectedTaskVersion. Key values by cfd_* field ID and use null to clear a value.",
     parameters: z.object({
       taskRef: z.string().min(1),
-      values: z.record(z.string(), z.unknown()),
+      values: TASK_CUSTOM_FIELD_VALUES,
       expectedTaskVersion: z.number().int().positive(),
       workspaceId: z.string().optional(),
     }),

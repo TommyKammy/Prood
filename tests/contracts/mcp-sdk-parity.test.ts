@@ -629,6 +629,16 @@ describe(`Stage 5C PR 42b — Official MCP SDK Production Contracts & OTel Telem
         });
         expect(note.isError).not.toBe(true);
 
+        const invalidField = await adminClient.callTool({
+          name: "create_custom_field",
+          arguments: {
+            projectId: pubPrj.id, name: "Component", fieldType: "single_select",
+            options: [{ label: "One" }, { label: "Two", typo: "private-value" }],
+          },
+        });
+        expect(invalidField.isError).toBe(true);
+        expect(JSON.stringify(invalidField)).not.toContain("private-value");
+
         const cf = await adminClient.callTool({
           name: "create_custom_field",
           arguments: {
@@ -640,6 +650,16 @@ describe(`Stage 5C PR 42b — Official MCP SDK Production Contracts & OTel Telem
         expect(cf.isError).not.toBe(true);
         const cfId = parseToolText<CustomFieldDefinitionResponse>(cf as never).field.id;
 
+        const invalidValues = await adminClient.callTool({
+          name: "set_task_custom_fields",
+          arguments: {
+            taskRef: createdTask.id,
+            expectedTaskVersion: parseToolText<{ task: {version: number} }>(started as never).task.version,
+            values: { [cfId]: "not applied", typo: "private-value" },
+          },
+        });
+        expect(invalidValues.isError).toBe(true);
+        expect(JSON.stringify(invalidValues)).not.toContain("private-value");
         const setCf = await adminClient.callTool({
           name: "set_task_custom_fields",
           arguments: {

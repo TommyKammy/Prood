@@ -257,6 +257,14 @@ describe("Stage 5A PR 36 Domain: CSV Export Formula Defense & Strict Import Pars
     expect(csv).toContain('"Line 1\n+LINE2"');
   });
 
+  it("only accepts cf: headers registered by the target project", () => {
+    const config = { allowedExtraHeaders: ["cf: Title"] };
+    expect(parseTasksCsv("title,cf: title\nTask,extra", config).ok).toBe(true);
+    const rejected = parseTasksCsv("title,cf: typo\nTask,private-value", config);
+    expect(rejected).toMatchObject({ ok: false, errors: [{ row: 1, field: "cf: typo" }] });
+    expect(JSON.stringify(rejected)).not.toContain("private-value");
+  });
+
   it("parses valid RFC 4180 CSV and rejects unknown headers, malformed quotes, milestone/date errors, and row/cell limits", () => {
     expect(CSV_IMPORT_MAX_BYTES).toBe(1024 * 1024);
 

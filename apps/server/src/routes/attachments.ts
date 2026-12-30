@@ -360,24 +360,22 @@ export function registerAttachmentRoutes(
         }
         expectedVersion = parsed;
       }
-      if (c.req.header("content-type")) {
-        const body = await parseOptionalJsonBody(c, ["expectedVersion"]);
-        if (!body) {
+      const body = await parseOptionalJsonBody(c, ["expectedVersion"]);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      if (body.expectedVersion !== undefined) {
+        if (
+          typeof body.expectedVersion !== "number" ||
+          !Number.isSafeInteger(body.expectedVersion) ||
+          body.expectedVersion < 1
+        ) {
           return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
         }
-        if (body.expectedVersion !== undefined) {
-          if (
-            typeof body.expectedVersion !== "number" ||
-            !Number.isSafeInteger(body.expectedVersion) ||
-            body.expectedVersion < 1
-          ) {
-            return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
-          }
-          if (expectedVersion !== undefined && expectedVersion !== body.expectedVersion) {
-            return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
-          }
-          expectedVersion = body.expectedVersion;
+        if (expectedVersion !== undefined && expectedVersion !== body.expectedVersion) {
+          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
         }
+        expectedVersion = body.expectedVersion;
       }
 
       const idempotencyKey = c.req.header("idempotency-key") ?? undefined;
@@ -403,21 +401,19 @@ export function registerAttachmentRoutes(
       }
 
       let expectedVersion: number | undefined;
-      if (c.req.header("content-type")) {
-        const body = await parseOptionalJsonBody(c, ["expectedVersion"]);
-        if (!body) {
+      const body = await parseOptionalJsonBody(c, ["expectedVersion"]);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      if (body.expectedVersion !== undefined) {
+        if (
+          typeof body.expectedVersion !== "number" ||
+          !Number.isSafeInteger(body.expectedVersion) ||
+          body.expectedVersion < 1
+        ) {
           return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
         }
-        if (body.expectedVersion !== undefined) {
-          if (
-            typeof body.expectedVersion !== "number" ||
-            !Number.isSafeInteger(body.expectedVersion) ||
-            body.expectedVersion < 1
-          ) {
-            return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
-          }
-          expectedVersion = body.expectedVersion;
-        }
+        expectedVersion = body.expectedVersion;
       }
 
       const idempotencyKey = c.req.header("idempotency-key") ?? undefined;

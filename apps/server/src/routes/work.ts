@@ -64,6 +64,16 @@ import {
 
 const TASK_LIST_GZIP_MIN_BYTES = 4096;
 
+function checkOptionFields(options: unknown, updating: boolean): void {
+  if (!Array.isArray(options)) return;
+  const allowed = updating ? ["id", "label", "color", "archived"] : ["label", "color"];
+  for (const option of options) {
+    if (option && typeof option === "object" && !Array.isArray(option)) {
+      checkInputFields(Object.keys(option), allowed);
+    }
+  }
+}
+
 function checkCustomFieldIds(values: unknown): void {
   if (!values || typeof values !== "object" || Array.isArray(values)) return;
   const invalid = Object.keys(values).filter(key => !isValidEntityId("cfd", key));
@@ -2024,6 +2034,7 @@ export function registerWorkRoutes(
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
+      checkOptionFields(body.options, false);
       const actorResult = await resolveActorOrRespond(c, c.get("session"));
       if (!actorResult.ok) return actorResult.response;
       const result = await workUseCases!.createWorkspaceCustomField({
@@ -2058,6 +2069,7 @@ export function registerWorkRoutes(
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
+      checkOptionFields(body.options, true);
       const actorResult = await resolveActorOrRespond(c, c.get("session"));
       if (!actorResult.ok) return actorResult.response;
       const result = await workUseCases!.updateWorkspaceCustomField({
@@ -2135,6 +2147,7 @@ export function registerWorkRoutes(
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
+      checkOptionFields(body.options, false);
       const actorResult = await resolveActorOrRespond(c, c.get("session"));
       if (!actorResult.ok) return actorResult.response;
       const result = await workUseCases!.createCustomField({
@@ -2179,6 +2192,7 @@ export function registerWorkRoutes(
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
+      checkOptionFields(body.options, true);
       const actorResult = await resolveActorOrRespond(c, c.get("session"));
       if (!actorResult.ok) return actorResult.response;
       const result = await workUseCases!.updateCustomField({

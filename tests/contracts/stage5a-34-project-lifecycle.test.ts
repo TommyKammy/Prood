@@ -839,6 +839,27 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       .toEqual([{ id: detail.id }]);
   });
 
+  it("#145 rejects unknown integration fields without consuming the operation", async () => {
+    const { h, register, projectId } = await businessAppFixture();
+    const { token } = await register("CRM", ["task.create", "task.source-state"]);
+    const check = async (body: object, key: string, suffix: string) => {
+      for (const query of [false, true]) {
+        const response = await integration(h, token, query ? body : { ...body, unexpected145: "private-value" },
+          key, suffix + (query ? "?unexpected145=private-value" : ""));
+        expect(response.status).toBe(400);
+        expect(await response.json()).toEqual({ code: "UNKNOWN_FIELD", field: "unexpected145", traceId: expect.any(String) });
+      }
+      const accepted = await integration(h, token, body, key, suffix);
+      expect(accepted.status).toBe(200);
+      return accepted.json();
+    };
+    const task = await check({ projectId, title: "Review", source }, "create", "");
+    await check({
+      recordType: source.recordType, recordId: source.recordId, purpose: source.purpose,
+      sourceVersion: 7, sourceState: "deleted",
+    }, "notice", "/" + task.id + "/source-state");
+  });
+
   it("follows integration task merges and preserves the notification version at the destination", async () => {
     const { h, admin, register, projectId } = await businessAppFixture();
     const { token } = await register("CRM", ["task.create", "task.read", "task.source-state"]);
