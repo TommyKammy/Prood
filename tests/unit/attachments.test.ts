@@ -309,11 +309,11 @@ describe("PR 17 storage adapters (LocalFS & S3-compatible SigV4)", () => {
   });
 
   it("aborts S3 ListObjectsV2 if headers arrive promptly but the response body stalls past timeoutMs", async () => {
-    const stalledResponses: ServerResponse[] = [];
+    let bodyStarted = false;
     const server = createServer((_req: IncomingMessage, res: ServerResponse) => {
-      stalledResponses.push(res);
       res.writeHead(200, { "content-type": "application/xml" });
       res.write('<?xml version="1.0" encoding="UTF-8"?><ListBucketResult>');
+      bodyStarted = true;
       // Intentionally stall without calling res.end()
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -329,7 +329,7 @@ describe("PR 17 storage adapters (LocalFS & S3-compatible SigV4)", () => {
         region: "ap-northeast-1",
         accessKeyId: "test-access-key",
         secretAccessKey: "test-secret-key",
-        timeoutMs: 50,
+        timeoutMs: 250,
       });
 
       const started = Date.now();
@@ -339,14 +339,16 @@ describe("PR 17 storage adapters (LocalFS & S3-compatible SigV4)", () => {
             // noop
           }
         })(),
-      ).rejects.toThrow();
+      ).rejects.toMatchObject({ name: "AbortError" });
+      expect(bodyStarted).toBe(true);
       const elapsedMs = Date.now() - started;
       expect(elapsedMs).toBeLessThan(1500);
     } finally {
-      for (const res of stalledResponses) {
-        res.destroy();
-      }
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        // An aborted fetch can leave a connection without a ServerResponse.
+        server.closeAllConnections();
+      });
     }
   });
 

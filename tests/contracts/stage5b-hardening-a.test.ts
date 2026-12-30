@@ -606,13 +606,14 @@ describe(`Stage 5B Hardening-5Ba Contracts (${driver})`, () => {
       userId: disabledUser.userId,
       role: "member",
     });
-    await httpJson(
+    const disableUser = await httpJson(
       h.app,
       admin.jar,
       "POST",
       `/api/v1/workspaces/${wsId}/members/${disabledUser.userId}/disable`,
-      { disabled: true },
+      {},
     );
+    expect(disableUser.status).toBe(200);
     const assignDisabled = await httpJson<ApiErrorResponse>(
       h.app,
       member.jar,
@@ -789,7 +790,7 @@ describe(`Stage 5B Hardening-5Ba Contracts (${driver})`, () => {
       admin.jar,
       "POST",
       `/api/v1/workspaces/${wsId}/members/${bob.userId}/disable`,
-      { disabled: true },
+      {},
     );
     expect(disableBob.status).toBe(200);
 

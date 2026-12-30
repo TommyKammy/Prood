@@ -38,6 +38,7 @@ import {
   type AppContext,
   type AppEnv,
   type createActorResolver,
+  requireNoInputFields,
 } from "../middleware.js";
 
 export interface CollaborationRouteDeps {
@@ -291,6 +292,7 @@ export function registerCollaborationRoutes(
   app.delete(
     "/api/v1/tasks/:taskRef/followers/:userId",
     requireSessionWithCore,
+    requireNoInputFields,
     async (c) => {
       const parsedWs = parseWorkspaceQueryParam(c);
       if (!parsedWs.ok) {
@@ -371,6 +373,7 @@ export function registerCollaborationRoutes(
   app.delete(
     "/api/v1/tasks/:taskRef/reactions/:emoji",
     requireSessionWithCore,
+    requireNoInputFields,
     reactionsRateLimit,
     async (c) => {
       const parsedWs = parseWorkspaceQueryParam(c);
@@ -428,6 +431,7 @@ export function registerCollaborationRoutes(
   app.delete(
     "/api/v1/tasks/:taskRef/comments/:commentId/reactions/:emoji",
     requireSessionWithCore,
+    requireNoInputFields,
     reactionsRateLimit,
     async (c) => {
       const parsedWs = parseWorkspaceQueryParam(c);
@@ -906,6 +910,7 @@ export function registerCollaborationRoutes(
     app.post(
       `/api/v1/workspaces/:workspaceId/inbox/:inboxItemId/${action}`,
       requireSessionWithCore,
+      requireNoInputFields,
       async (c) => {
         const resolved = await resolveWorkspaceActor(c);
         if (!resolved.ok) {
@@ -943,6 +948,7 @@ export function registerCollaborationRoutes(
   app.post(
     "/api/v1/workspaces/:workspaceId/trash/:itemType/:itemId/restore",
     requireSessionWithCore,
+    requireNoInputFields,
     async (c) => {
       const resolved = await resolveWorkspaceActor(c);
       if (!resolved.ok) {
@@ -965,6 +971,7 @@ export function registerCollaborationRoutes(
   app.delete(
     "/api/v1/workspaces/:workspaceId/trash/:itemType/:itemId",
     requireSessionWithCore,
+    requireNoInputFields,
     async (c) => {
       const resolved = await resolveWorkspaceActor(c);
       if (!resolved.ok) {
@@ -1289,6 +1296,7 @@ export function registerCollaborationRoutes(
   app.delete(
     "/api/v1/approval-delegations/:delegationId",
     requireSessionWithCore,
+    requireNoInputFields,
     async (c) => {
       if (!workflowApprovalUseCases) {
         return c.json(errorBody("INTERNAL_ERROR", "error.generic"), 500);

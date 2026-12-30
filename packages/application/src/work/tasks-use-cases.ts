@@ -183,6 +183,14 @@ export function createTaskUseCases(
     verifyCrossProjectParentReadableInTx,
     checkAuditBackpressure,
   } = runtime;
+  // A denied descendant check occurs after the tentative move. Persist only the
+  // refusal, in a fresh transaction after the parent and its values roll back.
+  class MoveDenied extends RollbackWorkResultError<TaskResponse> {
+    constructor(readonly audit: Parameters<typeof appendOutbox>[1]) {
+      super(fail(403, "FORBIDDEN", "error.forbidden"));
+    }
+  }
+
   const {
     partitionMovingSubtreeInTx,
     remapMovingSubtreeStatusesInTx,
@@ -1162,7 +1170,21 @@ export function createTaskUseCases(
         resourceType: "task", resourceId: anchor.id, resourceVersion: anchor.version,
         action: "read", legacyAllowed: canReadProject(initialRole),
       });
-      if (!access.allowed) return fail(404, "NOT_FOUND", "error.notFound");
+      if (!access.allowed) {
+        await appendOutbox(repos, {
+          workspaceId: effectiveProject.workspaceId, projectId: effectiveProject.id,
+          eventType: "task.create.denied", action: "task.create", outcome: "denied",
+          actor, targetType: "project", targetId: effectiveProject.id,
+          reasonCode: access.deniedByDualEnforcement ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN",
+          payload: {
+            projectId: effectiveProject.id, changedFields: ["insertBeforeTaskId"],
+            ...(access.deniedByDualEnforcement
+              ? { accessKitReasonCode: access.reasonCode, policyRevision: access.policyRevision }
+              : {}),
+          },
+        });
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
       interval = { left: siblings[index - 1]?.sortOrder ?? null, right: anchor.sortOrder };
     }
 
@@ -2329,8 +2351,22 @@ export function createTaskUseCases(
               resourceType: "task", resourceId: parent.id, resourceVersion: parent.version, action,
               legacyAllowed: action === "read" ? canReadProject(sourceRole) : canWriteProjectTasks(sourceRole),
             });
-            if (!access.allowed) return action === "read"
-              ? fail(404, "NOT_FOUND", "error.notFound") : fail(403, "FORBIDDEN", "error.forbidden");
+            if (!access.allowed) {
+              await appendOutbox(repos, {
+                workspaceId: sourceProject.workspaceId, projectId: sourceProject.id,
+                eventType: "task.update.denied", action: "task.update", outcome: "denied",
+                actor, targetType: "task", targetId: existing.id,
+                reasonCode: access.deniedByDualEnforcement ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN",
+                payload: {
+                  taskId: existing.id, projectId: sourceProject.id, changedFields: ["parentTaskId"],
+                  ...(access.deniedByDualEnforcement
+                    ? { accessKitReasonCode: access.reasonCode, policyRevision: access.policyRevision }
+                    : {}),
+                },
+              });
+              return action === "read"
+                ? fail(404, "NOT_FOUND", "error.notFound") : fail(403, "FORBIDDEN", "error.forbidden");
+            }
           }
           // Follow structural parents even past explicit project ownership boundaries.
           const seen = new Set<TaskPublicId>([existing.id]);
@@ -2508,7 +2544,18 @@ export function createTaskUseCases(
                     legacyAllowed: action === "read" ? canReadProject(sourceRole) : canWriteProjectTasks(sourceRole),
                   });
                   if (!permission.allowed) {
-                    throw new RollbackWorkResultError(fail(403, "FORBIDDEN", "error.forbidden"));
+                    throw new MoveDenied({
+                      workspaceId: sourceProject.workspaceId, projectId: sourceProject.id,
+                      eventType: "task.move.denied", action: "task.move", outcome: "denied",
+                      actor, targetType: "task", targetId: existing.id,
+                      reasonCode: permission.deniedByDualEnforcement ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN",
+                      payload: {
+                        taskId: existing.id, projectId: sourceProject.id, changedFields: ["projectId"],
+                        ...(permission.deniedByDualEnforcement
+                          ? { accessKitReasonCode: permission.reasonCode, policyRevision: permission.policyRevision }
+                          : {}),
+                      },
+                    });
                   }
                 }
                 versions.set(child.id, child.version);
@@ -2932,6 +2979,10 @@ export function createTaskUseCases(
         };
           });
         } catch (error) {
+          if (error instanceof MoveDenied) {
+            await trackedUow.run(repos => appendOutbox(repos, error.audit));
+            return error.result;
+          }
           if (error instanceof RollbackWorkResultError) {
             return error.result as WorkUseCaseResult<TaskResponse>;
           }
@@ -4053,6 +4104,19 @@ export function createTaskUseCases(
                   },
                 );
                 if (!neighborReadAuthz.allowed) {
+                  await appendOutbox(repos, {
+                    workspaceId: effectiveProject.workspaceId, projectId: effectiveProject.id,
+                    eventType: "task.update.denied", action: "task.reorder", outcome: "denied",
+                    actor, targetType: "task", targetId: existing.id,
+                    reasonCode: neighborReadAuthz.deniedByDualEnforcement ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN",
+                    payload: {
+                      taskId: existing.id, projectId: effectiveProject.id,
+                      changedFields: [candidate.id === beforeTaskId ? "beforeTaskId" : "afterTaskId"],
+                      ...(neighborReadAuthz.deniedByDualEnforcement
+                        ? { accessKitReasonCode: neighborReadAuthz.reasonCode, policyRevision: neighborReadAuthz.policyRevision }
+                        : {}),
+                    },
+                  });
                   return false;
                 }
               }

@@ -958,10 +958,16 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     for (const change of [correction, cancel, { ...cancel, id: "entry_missing_123" }]) {
       expect((await put(change, saved.version, peer.jar)).status).toBe(404);
     }
+    const peerEvents = () => h.db.kysely.selectFrom("outbox_events")
+      .select(["id", "event_type", "outcome"]).where("actor_user_id", "=", peer.userId)
+      .where("target_id", "=", task.id).where("action", "=", "task.update").execute();
+    const prior = await peerEvents();
     const mixed = await reqJson<TaskResponse>(h.app, peer.jar, url, {
       method: "PATCH", body: { expectedVersion: saved.version, title: "Do not persist", workLog: correction },
     });
     expect(mixed.status).toBe(400);
+    const added = (await peerEvents()).filter(row => !prior.some(existing => existing.id === row.id));
+    expect(added).toEqual([expect.objectContaining({ event_type: "task.update.denied", outcome: "denied" })]);
     // A missing entry must have the same external response, without a denial audit.
     const absent = await reqJson<TaskResponse>(h.app, peer.jar, url, {
       method: "PATCH", body: { expectedVersion: saved.version, title: "Do not persist",

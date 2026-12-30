@@ -15,6 +15,7 @@ import {
   MCP_REQUIRED_WHOAMI_SCOPE,
   MCP_WRITE_SCOPE,
   type CreateWorkspaceResponse,
+  type WorkspaceCustomFieldResponse,
   type CustomFieldDefinitionListResponse,
   type CustomFieldDefinitionResponse,
   type ProjectResponse,
@@ -89,6 +90,7 @@ function targetDriver(): "sqlite" | "postgres" {
 }
 
 interface Harness {
+  evaluator?: ReturnType<typeof createProodAccessKitEvaluator>;
   driver: "sqlite" | "postgres";
   db: KyselyBackedDatabaseClient;
   app: ReturnType<typeof createApp>;
@@ -226,6 +228,7 @@ async function createHarness(options?: {
   });
 
   const harness: Harness = {
+    ...(authzEvaluator && { evaluator: authzEvaluator }),
     driver,
     db,
     app,
@@ -552,6 +555,32 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
     );
     const projectId = prj.data.project.id;
 
+    const projectFields = `/api/v1/projects/${projectId}/custom-fields`;
+    const workspaceFields = `/api/v1/workspaces/${ws.data.workspace.id}/custom-fields`;
+    const malformedOptions = [{ label: "First" }, { label: "Last", typo: "private-value" }];
+    const rejectOptions = async (path: string, method: "POST" | "PATCH", input: object) => {
+      const response = await reqJson(h.app, adminJar, path, {
+        method, body: { ...input, options: malformedOptions },
+      });
+      expect(response.status).toBe(400);
+      expect(response.data).toMatchObject({ error: { details: { fields: ["typo"] } } });
+      expect(JSON.stringify(response.data)).not.toContain("private-value");
+    };
+    for (const path of [projectFields, workspaceFields]) {
+      const before = await reqJson(h.app, adminJar, path, { method: "GET" });
+      expect(before.status).toBe(200);
+      await rejectOptions(path, "POST", { name: "Severity", fieldType: "single_select" });
+      expect((await reqJson(h.app, adminJar, path, { method: "GET" })).data).toEqual(before.data);
+    }
+    const library = await reqJson<WorkspaceCustomFieldResponse>(h.app, adminJar, workspaceFields, {
+      method: "POST", body: { name: "Library", fieldType: "single_select", options: [{ label: "Keep" }] },
+    });
+    expect(library.status).toBe(201);
+    const libraryBefore = await reqJson(h.app, adminJar, workspaceFields, { method: "GET" });
+    await rejectOptions(workspaceFields + "/" + library.data.field.id, "PATCH", {
+      name: "Not applied", expectedVersion: library.data.field.version,
+    });
+    expect((await reqJson(h.app, adminJar, workspaceFields, { method: "GET" })).data).toEqual(libraryBefore.data);
     // Create single_select field
     const created1 = await reqJson<CustomFieldDefinitionResponse>(
       h.app,
@@ -573,6 +602,11 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
     expect(created1.status).toBe(201);
     const sevField = created1.data.field;
     expect(sevField.options).toHaveLength(2);
+    const beforeEdit = await reqJson(h.app, adminJar, projectFields, { method: "GET" });
+    await rejectOptions(projectFields + "/" + sevField.id, "PATCH", {
+      name: "Not applied", expectedVersion: sevField.version,
+    });
+    expect((await reqJson(h.app, adminJar, projectFields, { method: "GET" })).data).toEqual(beforeEdit.data);
     const highOpt = sevField.options[0]!;
     const lowOpt = sevField.options[1]!;
 
@@ -1136,6 +1170,29 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
       method: "POST",
       body: { projectId: projectB, expectedVersion: setValues.data.taskVersion, customFieldGuard },
     });
+    const evaluator = h.evaluator!;
+    const evaluate = evaluator.evaluate.bind(evaluator);
+    for (const action of ["read", "write"]) {
+      evaluator.evaluate = input => input.resourceId === sub1.id && input.action === action
+        ? { allowed: false, mode: "dual", matched: false, deniedByDualEnforcement: true,
+            accessKitOutcome: "deny", reasonCode: "MANDATORY_DENY" }
+        : evaluate(input);
+      const events = () => h.db.kysely.selectFrom("outbox_events").selectAll().execute();
+      const prior = await events();
+      const denied = await checkMove("check");
+      expect(denied.status).toBe(403);
+      expect(JSON.stringify(denied.data)).not.toContain(sub1.id);
+      const added = (await events()).filter(event => !prior.some(row => row.id === event.id));
+      expect(added).toEqual([expect.objectContaining({
+        event_type: "task.move.denied", target_id: t1.id, actor_user_id: admin.userId,
+        outcome: "denied", reason_code: "ACCESSKIT_DUAL_DENY",
+      })]);
+      expect(added[0]!.payload_json).not.toContain(sub1.id);
+      expect(JSON.parse(added[0]!.payload_json)).toMatchObject({ changedFields: ["projectId"] });
+      evaluator.evaluate = evaluate;
+      const current = await reqJson<TaskResponse>(h.app, admin.jar, "/api/v1/tasks/" + t1.id);
+      expect(current.data.task).toMatchObject({ version: setValues.data.taskVersion, effectiveProjectId: projectA });
+    }
     const preview = await checkMove("check");
     expect(preview.status).toBe(409);
     const impact = preview.data.error.details;

@@ -59,9 +59,20 @@ import {
   type AppContext,
   type AppEnv,
   type createActorResolver,
+  requireNoInputFields,
 } from "../middleware.js";
 
 const TASK_LIST_GZIP_MIN_BYTES = 4096;
+
+function checkOptionFields(options: unknown, updating: boolean): void {
+  if (!Array.isArray(options)) return;
+  const allowed = updating ? ["id", "label", "color", "archived"] : ["label", "color"];
+  for (const option of options) {
+    if (option && typeof option === "object" && !Array.isArray(option)) {
+      checkInputFields(Object.keys(option), allowed);
+    }
+  }
+}
 
 function checkCustomFieldIds(values: unknown): void {
   if (!values || typeof values !== "object" || Array.isArray(values)) return;
@@ -435,6 +446,11 @@ export function registerWorkRoutes(
     >(c, ["expectedVersion", "expectedUpdatedAt", "expectedBefore", "expectedAfter", "beforeTaskId", "afterTaskId", "sectionId"]);
     if (!body) {
       return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+    }
+    for (const anchor of [body.expectedBefore, body.expectedAfter]) {
+      if (anchor && typeof anchor === "object" && !Array.isArray(anchor)) {
+        checkInputFields(Object.keys(anchor), ["version", "updatedAt", "sortOrder"]);
+      }
     }
     const actorResult = await resolveActorOrRespond(c, c.get("session"));
     if (!actorResult.ok) {
@@ -871,7 +887,7 @@ export function registerWorkRoutes(
     },
   );
 
-  app.delete("/api/v1/tasks/:taskRef", requireSessionWithCore, async (c) => {
+  app.delete("/api/v1/tasks/:taskRef", requireSessionWithCore, requireNoInputFields, async (c) => {
     const parsedWs = parseWorkspaceQueryParam(c);
     if (!parsedWs.ok) {
       return parsedWs.response;
@@ -1434,6 +1450,7 @@ export function registerWorkRoutes(
   app.delete(
     "/api/v1/workspaces/:workspaceId/me/favorites/:targetType/:targetId",
     requireSessionWithCore,
+    requireNoInputFields,
     async (c) => {
       const workspaceId = c.req.param("workspaceId");
       const targetType = c.req.param("targetType");
@@ -2022,6 +2039,7 @@ export function registerWorkRoutes(
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
+      checkOptionFields(body.options, false);
       const actorResult = await resolveActorOrRespond(c, c.get("session"));
       if (!actorResult.ok) return actorResult.response;
       const result = await workUseCases!.createWorkspaceCustomField({
@@ -2056,6 +2074,7 @@ export function registerWorkRoutes(
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
+      checkOptionFields(body.options, true);
       const actorResult = await resolveActorOrRespond(c, c.get("session"));
       if (!actorResult.ok) return actorResult.response;
       const result = await workUseCases!.updateWorkspaceCustomField({
@@ -2071,6 +2090,7 @@ export function registerWorkRoutes(
   app.delete(
     "/api/v1/workspaces/:workspaceId/custom-fields/:libraryFieldId",
     requireSessionWithCore,
+    requireNoInputFields,
     async (c) => {
       const actorResult = await resolveActorOrRespond(c, c.get("session"));
       if (!actorResult.ok) return actorResult.response;
@@ -2132,6 +2152,7 @@ export function registerWorkRoutes(
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
+      checkOptionFields(body.options, false);
       const actorResult = await resolveActorOrRespond(c, c.get("session"));
       if (!actorResult.ok) return actorResult.response;
       const result = await workUseCases!.createCustomField({
@@ -2176,6 +2197,7 @@ export function registerWorkRoutes(
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
+      checkOptionFields(body.options, true);
       const actorResult = await resolveActorOrRespond(c, c.get("session"));
       if (!actorResult.ok) return actorResult.response;
       const result = await workUseCases!.updateCustomField({

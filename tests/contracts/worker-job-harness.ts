@@ -4,7 +4,10 @@ import { createApp } from "@prood/server";
 
 import { setupHarness } from "./automation-harness.js";
 
-export async function setup(options: WorkerOptions = {}) {
+export async function setup(
+  options: WorkerOptions = {},
+  features: Pick<Parameters<typeof createApp>[0], "attachmentStorage" | "timelineHistory" | "authzEvaluator"> = {},
+) {
   const h = await setupHarness();
   const { workspaceId, adminId, approverId, project, db, idGenerator } = h;
   const sql = db.kysely;
@@ -45,6 +48,7 @@ export async function setup(options: WorkerOptions = {}) {
   );
   const origin = "https://prood.test";
   const app = createApp({
+    ...features,
     dbHealth: db,
     uow: db.uow,
     idGenerator,

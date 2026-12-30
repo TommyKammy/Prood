@@ -365,7 +365,7 @@ export function parseTasksCsv(
     const norm = rawHeaders[col]!.trim().toLowerCase();
     const mapped = HEADER_ALIASES[norm];
     if (!mapped) {
-      if (norm.startsWith("cf: ") || allowedExtras.has(norm)) {
+      if (allowedExtras.has(norm)) {
         canonicalHeaders.push(`__extra__:${col}`);
         continue;
       }

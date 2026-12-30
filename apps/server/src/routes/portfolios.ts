@@ -8,6 +8,7 @@ import {
   sendWorkResult,
   type AppEnv,
   type createActorResolver,
+  requireNoInputFields,
 } from "../middleware.js";
 
 export interface PortfolioRouteDeps {
@@ -197,6 +198,7 @@ export function registerPortfolioRoutes(
   app.delete(
     "/api/v1/workspaces/:workspaceId/portfolios/:portfolioId",
     requireSessionWithCore,
+    requireNoInputFields,
     async (c) => {
       const workspaceId = c.req.param("workspaceId");
       const portfolioId = c.req.param("portfolioId");

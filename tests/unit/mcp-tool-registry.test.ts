@@ -235,6 +235,46 @@ describe("MCP Common Tool Registry metadata completeness (5C-01)", () => {
     expect(JSON.stringify(records)).not.toContain("private");
   });
 
+  it("#145 rejects unexpected arguments in every mutation schema and nested field option", () => {
+    const registry = createProodMcpToolRegistry({
+      ...createTestDeps({ value: Date.now() }),
+      knowledgeUseCases: {} as KnowledgeMcpPort,
+      attachmentUseCases: {} as AttachmentMcpPort,
+    });
+    const writes = registry.tools.filter(tool => !tool.meta.annotations.readOnlyHint);
+    expect(writes).toHaveLength(42);
+    for (const tool of writes) {
+      const result = tool.parameters.safeParse({ unexpected145: "private-value" });
+      // Missing required arguments alone must not make this assertion pass.
+      expect(result.error?.issues, tool.meta.name).toContainEqual(
+        expect.objectContaining({ code: "unrecognized_keys", keys: ["unexpected145"] }),
+      );
+    }
+    for (const [name, args, key] of [
+      ["create_task", { projectRef: "p", title: "title", idempotencyKey: "test" }, "customFields"],
+      ["update_task", { taskId: "task", expectedVersion: 1 }, "customFields"],
+      ["set_task_custom_fields", { taskRef: "task", expectedTaskVersion: 1 }, "values"],
+    ] as const) {
+      const schema = writes.find(tool => tool.meta.name === name)!.parameters;
+      const values = { cfd_01j00000000000000000000000: "example" };
+      expect(schema.safeParse({ ...args, [key]: values }).success, name).toBe(true);
+      expect(schema.safeParse({ ...args, [key]: { ...values, typo: "private-value" } }).success, name).toBe(false);
+    }
+    const options = [{ label: "One" }, { label: "Two" }];
+    for (const [name, args] of [
+      ["create_custom_field", { projectId: "project", fieldType: "single_select", name: "Field" }],
+      ["update_custom_field", { projectId: "project", fieldId: "field", expectedVersion: 1 }],
+    ] as const) {
+      const schema = writes.find(tool => tool.meta.name === name)!.parameters;
+      expect(schema.safeParse({ ...args, options }).success).toBe(true);
+      const invalid = schema.safeParse({ ...args, options: [options[0], { label: "Two", typo: "private-value" }] });
+      expect(invalid.success, name).toBe(false);
+      expect(invalid.error?.issues).toContainEqual(expect.objectContaining({
+        code: "unrecognized_keys", keys: ["typo"], path: ["options", 1],
+      }));
+    }
+  });
+
   it("wires optional knowledge (7) and attachment (1) capabilities cleanly onto the 68 core tools", async () => {
     const baseDeps = createTestDeps({ value: Date.now() });
     const coreOnly = createProodMcpToolRegistry(baseDeps);

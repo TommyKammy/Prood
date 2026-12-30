@@ -1180,6 +1180,24 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
     );
     expect(tooLargeRes.status).toBe(413);
 
+    const unknownColumn = await h.app.request(
+      `http://prood.test/api/v1/projects/${project.id}/tasks/import-csv`,
+      {
+        method: "POST",
+        headers: {
+          origin: "http://prood.test",
+          cookie: admin.jar.toHeader(),
+          "content-type": "text/csv; charset=utf-8",
+          "x-prood-upload": "1",
+        },
+        body: "title,cf: typo\nFirst,\nSecond,private-value",
+      },
+    );
+    expect(unknownColumn.status).toBe(400);
+    const rejection = await unknownColumn.json();
+    expect(rejection).toMatchObject({ error: { details: { errors: [{ row: 1, field: "cf: typo" }] } } });
+    expect(JSON.stringify(rejection)).not.toContain("private-value");
+
     // Atomic rollback: row 2 valid, row 3 has unknown status -> 400 + 0 tasks created
     const partialBadCsv = [
       "title,status,section",

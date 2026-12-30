@@ -714,7 +714,7 @@ describe(`Stage 5B Hardening-5Bb Contracts (${driver})`, () => {
       admin.jar,
       "POST",
       `/api/v1/workspaces/${wsId}/members/${delegate.userId}/disable`,
-      { disabled: true },
+      {},
     );
     expect(disableRes.status).toBe(200);
     const wlRes = await httpJson<WorkspaceWorkloadResponse>(

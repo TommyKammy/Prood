@@ -35,3 +35,14 @@ it("requires a closed field list at every JSON reader call", () => {
   }
   expect(checked.length).toBeGreaterThanOrEqual(133);
 });
+
+it("keeps the #145 input review aligned with every HTTP mutation and MCP write tool", () => {
+  const inventory = readFileSync(resolve("docs/mutation-inventory.md"), "utf8");
+  const review = readFileSync(resolve("docs/issue145-input-review.md"), "utf8");
+  const registered = Array.from(inventory.matchAll(/^\| (\w+) \| \[`([^`]+)`\]/gm),
+    match => match[1] + " " + match[2]);
+  const reviewed = Array.from(review.matchAll(/^\| \[`([^`]+)`\]\(.+?\) \| (共通JSON|本文なし|個別|MCP) \|/gm),
+    match => match[1]);
+  expect(registered.length).toBeGreaterThan(0);
+  expect(reviewed.sort()).toEqual(registered.sort());
+});

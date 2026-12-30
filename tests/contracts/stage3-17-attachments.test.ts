@@ -261,11 +261,13 @@ async function uploadViaHttp(
     mimeType: string;
     bytes: Uint8Array;
     idempotencyKey?: string;
+    unexpectedField?: boolean;
     omitUploadHeader?: boolean;
     secFetchSite?: string;
   },
 ): Promise<Response> {
   const form = new FormData();
+  if (input.unexpectedField) form.set("unexpected145", "not-for-output");
   form.set("workspaceId", input.workspaceId);
   form.set("ownerType", input.ownerType);
   form.set("ownerId", input.ownerId);
@@ -429,6 +431,15 @@ describe(`Stage 3 PR 17 attachments contracts (${process.env.PROOD_TEST_DB})`, (
       secFetchSite: "cross-site",
     });
     expect(crossSiteRes.status).toBe(403);
+
+    const malformed = await uploadViaHttp(harness.app, ctx.member.jar, {
+      workspaceId: ctx.workspaceId, ownerType: "task", ownerId: ctx.taskId,
+      filename: "diagram.png", mimeType: "image/png", bytes: VALID_PNG, unexpectedField: true,
+    });
+    expect(malformed.status).toBe(400);
+    const rejected = await malformed.json();
+    expect(rejected).toMatchObject({ error: { details: { fields: ["unexpected145"] } } });
+    expect(JSON.stringify(rejected)).not.toContain("not-for-output");
 
     // 2. Active content / masqueraded uploads (HTML/SVG) are rejected with 415 and never stored.
     for (const bad of [

@@ -1,7 +1,7 @@
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { parseTokenRequest } from "../business-app-token.js";
-import { UnknownInputFields, parseJsonBody, type AppEnv, type createActorResolver } from "../middleware.js";
+import { checkInputFields, UnknownInputFields, parseJsonBody, type AppEnv, type createActorResolver } from "../middleware.js";
 
 type Actor = { workspaceId: string; userId: string };
 type Trace = { runId?: string; traceparent?: string };
@@ -54,7 +54,7 @@ export interface WorkerService {
   extend(input: Update & { ownerId: string; expiresAt: string }): Promise<unknown>;
   restart(input: Update): Promise<unknown>;
   stop(input: Actor & { workerIds: string[]; all?: boolean; reason: string }): Promise<unknown>;
-  reject(input: Trace & { token?: string; code: string }): Promise<unknown>;
+  reject(input: Trace & { token?: string; code: string }): Promise<boolean>;
   exchange(input: Trace & { credential: string }): Promise<{ accessToken: string; expiresAt: string }>;
   authorize(input: {
     token: string;
@@ -99,11 +99,13 @@ export function registerWorkerBoundary(
     const worker = c.req.path.startsWith("/api/worker/");
     const auth = c.req.header("authorization") ?? "";
     const token = /^Bearer (pwt_[a-f0-9]{64})$/i.exec(auth)?.[1];
+    const taskMutation = c.req.method === "POST" &&
+      /^\/api\/worker\/v1\/tasks\/[^/]+\/(claim|renew|wait|resume|result|release)$/.test(c.req.path);
     const mixed =
       c.req.header("cookie") !== undefined ||
       c.req.header("origin") !== undefined ||
       c.req.header("sec-fetch-site") !== undefined ||
-      (c.req.url.includes("?") && !(c.req.method === "GET" && c.req.path === "/api/worker/v1/tasks"));
+      (c.req.url.includes("?") && !taskMutation && !(c.req.method === "GET" && c.req.path === "/api/worker/v1/tasks"));
     if (!worker && !/(?:^|[,\s])(?:pwt_|pwc_)/i.test(auth)) return next();
     c.header("Cache-Control", "no-store");
     const exchange = c.req.path === "/api/worker/oauth/token" && c.req.method === "POST";
@@ -121,9 +123,14 @@ export function registerWorkerBoundary(
     token: c.req.header("authorization")!.slice(7),
     runId: c.req.header("x-worker-run-id") ?? "",
   });
-  async function invalid(c: Context) {
-    await service!.reject({ ...auth(c), code: "INVALID_INPUT" });
-    return c.json({ code: "INVALID_INPUT", retryable: false }, 400);
+  async function invalid(c: Context, fields?: string[]) {
+    try {
+      const identified = await service!.reject({ ...auth(c), code: "INVALID_INPUT" });
+      if (!identified) return c.json({ code: "INVALID_WORKER_AUTH", retryable: false }, 401);
+      return c.json({ code: "INVALID_INPUT", retryable: false, ...(fields && { fields }) }, 400);
+    } catch (error) {
+      return failure(c, error, retryAfterSeconds);
+    }
   }
   app.get("/api/worker/v1/tasks", async (c) => {
     try {
@@ -155,14 +162,23 @@ export function registerWorkerBoundary(
   for (const operation of ["claim", "renew", "wait", "resume", "result", "release"] as const) {
     app.post(`/api/worker/v1/tasks/:id/${operation}`, async (c) => {
       try {
-        const input =
-          operation === "result"
-            ? await parseJsonBody(
-                c,
-                ["assignmentId", "claimId", "summary", "baseVersion", "links", "artifacts"],
-                65536,
-              )
-            : await parseJsonBody(c, ["assignmentId", "claimId", "reason", "reviewAt"], 8192);
+        const query = new URL(c.req.url).searchParams;
+        if (query.size) return await invalid(c, [...new Set(query.keys())]);
+        const input = await (() => {
+          switch (operation) {
+            case "claim":
+              return parseJsonBody(c, ["assignmentId"], 8192);
+            case "renew":
+            case "resume":
+              return parseJsonBody(c, ["assignmentId", "claimId"], 8192);
+            case "wait":
+              return parseJsonBody(c, ["assignmentId", "claimId", "reason", "reviewAt"], 8192);
+            case "release":
+              return parseJsonBody(c, ["assignmentId", "claimId", "reason"], 8192);
+            case "result":
+              return parseJsonBody(c, ["assignmentId", "claimId", "summary", "baseVersion", "links", "artifacts"], 65536);
+          }
+        })();
         if (
           !input ||
           typeof input.assignmentId !== "string" ||
@@ -187,7 +203,7 @@ export function registerWorkerBoundary(
           }),
         );
       } catch (error) {
-        if (error instanceof UnknownInputFields) return invalid(c);
+        if (error instanceof UnknownInputFields) return invalid(c, error.fields);
         return failure(c, error, retryAfterSeconds);
       }
     });
@@ -273,6 +289,12 @@ export function registerWorkerAdmin(
     const invalid = () => c.json({ code: "INVALID_INPUT", retryable: false }, 400);
     if (!input) return invalid();
     const { action, assignmentId, dutyId, expectedVersion, answer, claimId } = input;
+    const fields = action === "assign" ? ["dutyId", "expectedVersion"]
+      : action === "answer" ? ["assignmentId", "claimId", "answer"]
+      : action === "sendBack" ? ["assignmentId", "reason"]
+      : action === "takeBack" ? ["assignmentId"] : null;
+    if (!fields) return invalid();
+    checkInputFields(Object.keys(input), ["action", ...fields]);
     const base = {
       workspaceId: c.req.param("workspaceId"),
       userId: actor.actor.userId!,
@@ -372,6 +394,13 @@ export function registerWorkerAdmin(
         duties,
       } = input;
       const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
+      if (action === "register" && Array.isArray(duties)) {
+        for (const duty of duties) {
+          if (duty && typeof duty === "object" && !Array.isArray(duty)) {
+            checkInputFields(Object.keys(duty), ["name", "origins"]);
+          }
+        }
+      }
       try {
         if (action === "register") {
           if (
@@ -384,8 +413,7 @@ export function registerWorkerAdmin(
               (d) =>
                 d &&
                 typeof d.name === "string" &&
-                strings(d.origins) &&
-                Object.keys(d).every((k) => k === "name" || k === "origins"),
+                strings(d.origins),
             )
           )
             return invalid();
