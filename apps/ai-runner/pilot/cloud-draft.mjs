@@ -95,13 +95,44 @@ export function requireGrounding(summary, source) {
     /場所|会場|集合先/u,
     /料金|費用|参加費|受講料|材料費|入場料|価格/u,
   ];
-  const uncertain = (value) => value.split(/[、。！？\n]/u).filter((line) => pending.test(line));
-  const allowed = uncertain(facts);
-  // A separate "which one" sentence refers back to the preceding alternatives.
-  if (allowed.some((line) => /どちら/u.test(line))) allowed.push(source.title);
-  for (const line of uncertain(text)) {
+  // Bind each predicate to its nearest topic, including coordinated subjects.
+  // A confirmed fact elsewhere in the sentence is not part of that subject.
+  const topicPattern = new RegExp(topics.map((topic) => topic.source).join("|"), "gu");
+  const modifiedTopic = new RegExp("^の(?:集合|開催|開始)?(" + topicPattern.source + ")", "u");
+  function uncertainSubjects(value) {
+    const subjects = [];
+    for (const clause of value.split(/[、。！？\n]/u)) {
+      let start = 0;
+      for (const match of clause.matchAll(new RegExp(pending.source, "gu"))) {
+        const before = clause.slice(start, match.index);
+        start = match.index + match[0].length;
+        const modifier = clause.slice(start).match(modifiedTopic);
+        if (modifier) {
+          subjects.push(modifier[1]);
+          continue;
+        }
+        const mentions = [...before.matchAll(topicPattern)];
+        let first = mentions.at(-1)?.index;
+        if (first === undefined) {
+          // A separate "which one" sentence refers back to the alternatives.
+          if (/どちら/u.test(before)) subjects.push(source.title);
+          continue;
+        }
+        for (let i = mentions.length - 2; i >= 0; i--) {
+          const previous = mentions[i];
+          const link = before.slice(previous.index + previous[0].length, first);
+          if (!/^(?:と|や|・|及び|および|ならびに)(?:集合|開催|開始)?$/u.test(link)) break;
+          first = previous.index;
+        }
+        subjects.push(before.slice(first));
+      }
+    }
+    return subjects;
+  }
+  const allowed = uncertainSubjects(facts);
+  for (const subject of uncertainSubjects(text)) {
     for (const topic of topics) {
-      if (topic.test(line.replace(/曜日の/gu, "の")) && !allowed.some((item) => topic.test(item)))
+      if (topic.test(subject) && !allowed.some((item) => topic.test(item)))
         throw Error("Unsupported uncertainty");
     }
   }

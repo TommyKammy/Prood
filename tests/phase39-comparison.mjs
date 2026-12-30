@@ -269,6 +269,24 @@ test("C3b freezes a separate set, removes only withdrawn sentences and rejects u
   assert.equal(JSON.parse(report.stdout.split("\n")[0]).total, 60);
 });
 
+test("C3b distinguishes confirmed and pending subjects in a combined sentence", () => {
+  const { source } = fixtures("c3b").find(({ entry }) => entry[0] === "未定の範囲");
+  const combined = "探鳥散歩は日曜日に実施しますが集合場所は未定です。";
+  assert.doesNotThrow(() => requireGrounding(combined, source));
+  assert.doesNotThrow(() => requireGrounding("集合場所は未定ですが日曜日に実施します。", source));
+  for (const draft of [
+    "開催日と集合場所は未定です。",
+    "集合場所は未定で開催日も未定です。",
+    "未定の開催日です。",
+  ]) {
+    assert.throws(() => requireGrounding(draft, source), /Unsupported uncertainty/);
+    assert.throws(
+      () => requireGrounding(draft, { ...source, description: combined }),
+      /Unsupported uncertainty/,
+    );
+  }
+});
+
 test("C3b screens archived C3a drafts without losing reviewed passes", () => {
   const cases = fixtures("c3a");
   const read = (file) =>
