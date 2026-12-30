@@ -50,3 +50,22 @@ it("39-D drops internal publication text, unsupported claims and malformed envel
     expect(readAnnouncement(JSON.stringify({ summary }), source)).toBeNull();
   }
 });
+
+it("39-D removes publication history at the start of a human answer", () => {
+  const draft = prepareAnnouncement(
+    JSON.stringify({
+      ...job,
+      answer: "「入館料は350円」という文言で承認されました。",
+    }),
+  )!;
+  const material = JSON.parse(draft.messages[1].content.split("資料：").at(-1)!);
+  expect(material.description).toContain("入館料は350円");
+  expect(material.description).not.toContain("承認されました");
+  expect(readAnnouncement('{"summary":"見学会は東館で開催します。"}', draft.source)).toBeNull();
+});
+
+it("39-D does not let sanitization truncate a correction", () => {
+  const noisy = "token=a ".repeat(420) + "参加費を800円に訂正";
+  const prepared = prepareAnnouncement(JSON.stringify({ ...job, revisionReason: noisy }));
+  expect(prepared).toBeNull();
+});

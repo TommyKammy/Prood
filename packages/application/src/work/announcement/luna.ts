@@ -18,7 +18,9 @@ interface AnnouncementSource {
 function clean(value: unknown) {
   if (value === null) return null;
   if (typeof value !== "string" || value.length > 7000) throw Error("Invalid worker input");
-  return sanitizeAiText(value, 7000);
+  const cleaned = sanitizeAiText(value, 7001);
+  if (cleaned.length > 7000) throw Error("Worker input too long after redaction");
+  return cleaned;
 }
 
 // Parse only the server-built worker payload. Never pass arbitrary job metadata to the model.
@@ -43,7 +45,7 @@ export function prepareAnnouncement(payload: string) {
     const source: AnnouncementSource = answer
       ? {
           ...selected,
-          description: [selected.description, "回答：" + answer].filter(Boolean).join("\n"),
+          description: [selected.description, "回答：\n" + answer].filter(Boolean).join("\n"),
         }
       : selected;
     const prompt = participantPrompt(source);

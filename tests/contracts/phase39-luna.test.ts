@@ -69,13 +69,18 @@ async function fixture(model = "gpt-6-luna") {
   expect(response.status).toBe(200);
   const dir = mkdtempSync(join(tmpdir(), "luna-test-"));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
-  const run = () =>
+  const run = (loseRejection = false) =>
     runOnce(dir, {
       origin: f.origin,
       projectId: f.project.id,
       credential: f.pilotCredential!,
       gateway: true,
-      fetch: async (url, init) => f.app.request(String(url), init),
+      fetch: async (url, init) => {
+        const response = await f.app.request(String(url), init);
+        if (loseRejection && response.status === 422 && String(url).endsWith("/draft"))
+          throw Error("lost rejection");
+        return response;
+      },
     });
   const results = () => f.sql.selectFrom("worker_results").select(["summary"]).execute();
   const logs = () =>
@@ -138,7 +143,7 @@ it("39-D bills rejected content without returning the draft or submitting result
     reply(draft);
     const response = await job.send("draft", { claimId }, "rejected-" + i);
     expect(response.status).toBe(422);
-    expect(await response.json()).toEqual({ code: "DRAFT_UNAVAILABLE", retryable: false });
+    expect(await response.json()).toEqual({ code: "DRAFT_REJECTED", retryable: false });
   }
   expect(await results()).toEqual([]);
   const entries = await logs();
@@ -147,4 +152,46 @@ it("39-D bills rejected content without returning the draft or submitting result
     expect(entry).toMatchObject({ outcome: "failed", error_code: "INVALID_ANNOUNCEMENT" });
     expect(Number(entry.estimated_cost_micros)).toBe(7);
   }
+});
+
+it("39-D permits a manual restart after a definitive content rejection only", async () => {
+  const { f, run, requests, results, reply } = await fixture();
+  await f.job();
+  reply("bad output");
+  await expect(run()).rejects.toThrow("INVALID_DRAFT");
+  expect(requests).toHaveLength(1);
+  expect(await results()).toHaveLength(0);
+  reply(JSON.stringify({ summary: "青空会議は水曜日に図書室で開催します。" }));
+  expect(await run()).toMatchObject({ status: "review" });
+  expect(requests).toHaveLength(2);
+  expect(await results()).toHaveLength(1);
+});
+
+it("39-D keeps the generation key when a rejected response is lost", async () => {
+  const { f, run, requests, results, reply } = await fixture();
+  await f.job();
+  reply("bad output");
+  await expect(run(true)).rejects.toThrow("INVALID_DRAFT");
+  await expect(run()).rejects.toThrow("INVALID_DRAFT");
+  expect(requests).toHaveLength(1);
+  expect(await results()).toHaveLength(0);
+});
+
+it("39-D does not treat the legacy provider default as an explicit selection", async () => {
+  const { f, run, requests, logs } = await fixture();
+  const settings = f.sql
+    .selectFrom("workspace_ai_settings")
+    .select("models_json")
+    .where("workspace_id", "=", f.workspaceId);
+  const models = JSON.parse((await settings.executeTakeFirstOrThrow()).models_json);
+  delete models._cloud.keys.openai.catalog;
+  await f.sql
+    .updateTable("workspace_ai_settings")
+    .set({ models_json: JSON.stringify(models) })
+    .where("workspace_id", "=", f.workspaceId)
+    .execute();
+  await f.job();
+  await expect(run()).rejects.toThrow("INVALID_DRAFT");
+  expect(requests).toHaveLength(0);
+  expect(await logs()).toHaveLength(0);
 });

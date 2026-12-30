@@ -82,6 +82,8 @@ export function client(o: Options, runId: string) {
         });
         if (response.ok) return { data: await response.json() as T, retried: interrupted || attempt > 0 };
         const error = await response.json().catch(() => null) as {code?: string; retryable?: boolean} | null;
+        if (draftSignal && response.status === 422 && error?.code === "DRAFT_REJECTED")
+          throw new Halt("DRAFT_REJECTED");
         if (response.status === 409 && (error?.code === "VERSION_CONFLICT" || error?.code === "INVALID_CLAIM"))
           throw new Halt(error.code);
         if (![429, 503].includes(response.status) || error?.retryable !== true)

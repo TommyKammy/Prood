@@ -720,7 +720,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
 
     const model = cloudProvider ? selectedCloudModel(cloudProvider,key?.catalog) : settings.models[input.purpose];
     if (input.worker && deps.lunaAnnouncementProjectId === input.projectId &&
-        (cloudProvider !== "openai" || model !== "gpt-6-luna")) {
+        (cloudProvider !== "openai" || model !== "gpt-6-luna" || key?.catalog?.selected !== model)) {
       return { ok: false, result: fail(503, "SERVICE_UNAVAILABLE", "error.ai.modelNotConfigured") };
     }
     if (!model) {
@@ -1288,7 +1288,9 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         ...context, executionId, model, promptTokens, completionTokens, totalTokens,
         estimatedCostMicros, outcome: "failed", errorCode: "INVALID_ANNOUNCEMENT",
       });
-      return fail(422, "VALIDATION_ERROR", "error.validation");
+      return fail(422, "VALIDATION_ERROR", "error.validation", {
+        details: { draftRejected: true },
+      });
     }
     const valid = await deps.uow.run(async (repos) => {
       const saved = await repos.ai.finalizeExecutionLog({

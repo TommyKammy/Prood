@@ -228,7 +228,13 @@ export function registerWorkerBoundary(
             source.workspaceId,
             { projectId: source.projectId, taskId: source.taskId, prompt: source.prompt, verify },
           );
-          if (!result.ok) return c.json({ code: "DRAFT_UNAVAILABLE", retryable: false }, result.status);
+          if (!result.ok) {
+            if (result.status === 422 && result.details?.draftRejected === true) {
+              await verify();
+              return c.json({ code: "DRAFT_REJECTED", retryable: false }, 422);
+            }
+            return c.json({ code: "DRAFT_UNAVAILABLE", retryable: false }, result.status);
+          }
           await verify();
           return c.json({ summary: result.data.summary });
         }
