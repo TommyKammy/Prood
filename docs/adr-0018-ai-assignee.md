@@ -149,6 +149,8 @@ AI単位で全職務を通算し、初期案は一覧50件、UTC日次の新規�
 | PROOD_WORKER_REPLAY_DAYS | 30 | 37-Cの再送記録保持日数 |
 | PROOD_WORKER_SUMMARY_LIMIT | 2000 | 結果提出時の要約文字数 |
 
+日本語案内文の試行には別途 [PROOD_WORKER_LUNA_PROJECT_ID](phase39-d-luna.md) を指定できる。未指定の場合は従来の汎用下書きを維持する。
+
 37-Bの[契約試験](../tests/contracts/phase37-b-ai-workers.test.ts)は依頼・日次利用数の初期データを投入して判定を確認する。実際の依頼作成、日次利用数の成功時加算、取り上げ、期限の定期回収、再送処理は37-Cで扱う。37-Bの登録・許可操作にタスク実行用の再送契約は適用しない。
 
 ## 37-Cの実装契約（スキーマ v83）

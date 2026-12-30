@@ -1,3 +1,4 @@
+import { prepareAnnouncement, readAnnouncement } from "./announcement/luna.js";
 import { isTimestamp, nextTimestamp } from "./display-version.js";
 import {
   CONTRACT_VERSION,
@@ -91,6 +92,7 @@ import {
 import { fail, isPlainObject, type WorkUseCaseResult } from "./shared.js";
 
 export interface AiUseCasesDeps {
+  readonly lunaAnnouncementProjectId?: string;
   readonly uow: UnitOfWork;
   readonly idGenerator: IdGenerator;
   readonly clock: Clock;
@@ -717,6 +719,10 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
     }
 
     const model = cloudProvider ? selectedCloudModel(cloudProvider,key?.catalog) : settings.models[input.purpose];
+    if (input.worker && deps.lunaAnnouncementProjectId === input.projectId &&
+        (cloudProvider !== "openai" || model !== "gpt-6-luna")) {
+      return { ok: false, result: fail(503, "SERVICE_UNAVAILABLE", "error.ai.modelNotConfigured") };
+    }
     if (!model) {
       return {
         ok: false,
@@ -1205,6 +1211,9 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
   ): Promise<WorkUseCaseResult<{ summary: string; model?: string; costMicros?: number }>> {
     const probe = "probe" in job;
     const evaluation = probe ? job.evaluation : undefined;
+    const luna = !probe && deps.lunaAnnouncementProjectId === job.projectId;
+    const announcement = luna ? prepareAnnouncement(job.prompt) : null;
+    if (luna && !announcement) return fail(422, "VALIDATION_ERROR", "error.validation");
     if (
       probe &&
       evaluation &&
@@ -1252,8 +1261,8 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
       verify: probe ? undefined : job.verify,
       prepared: slot.prepared,
       maxTokens: probe && !evaluation ? 128 : 1024,
-      responseFormatJson: evaluation ? true : undefined,
-      messages: evaluation
+      responseFormatJson: evaluation || announcement ? true : undefined,
+      messages: announcement ? announcement.messages : evaluation
         ? [
             { role: "system", content: evaluation.system },
             { role: "user", content: evaluation.prompt },
@@ -1273,6 +1282,14 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
     const { content, model, promptTokens, completionTokens, totalTokens, estimatedCostMicros } =
       result.llmResult;
     const executionId = slot.prepared.executionId;
+    const summary = announcement ? readAnnouncement(content, announcement.source) : content;
+    if (summary === null) {
+      await recordFailedExecution({
+        ...context, executionId, model, promptTokens, completionTokens, totalTokens,
+        estimatedCostMicros, outcome: "failed", errorCode: "INVALID_ANNOUNCEMENT",
+      });
+      return fail(422, "VALIDATION_ERROR", "error.validation");
+    }
     const valid = await deps.uow.run(async (repos) => {
       const saved = await repos.ai.finalizeExecutionLog({
         id: executionId,
@@ -1311,7 +1328,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
     return {
       ok: true,
       data: {
-        summary: probe && !evaluation ? "" : content,
+        summary: probe && !evaluation ? "" : summary,
         ...(evaluation && { model, costMicros: estimatedCostMicros }),
       },
     };

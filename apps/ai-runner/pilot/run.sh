@@ -14,7 +14,7 @@ cleanup() {
 trap cleanup EXIT
 pnpm --filter @prood/ai-runner build
 mkdir "$box/dist"
-cp apps/ai-runner/dist/{cli,socket,client,model,journal,runner}.js "$box/dist/"
+cp apps/ai-runner/dist/{cli,socket,client,model,journal,revision,runner}.js "$box/dist/"
 chmod 755 "$box/dist"
 docker build -q - < "$pilot/Dockerfile" > "$box/image"
 node "$pilot/stage.mjs" "$box/weights"
@@ -27,7 +27,7 @@ case "${1:-check}" in
   compare|holdout) variant=structured ;;
 esac
 start=$SECONDS
-docker run -d -e "DRAFT_VARIANT=$variant" -v "$pilot/prompt.mjs:/prompt.mjs:ro" --name "$id" "${safe[@]}" --memory 11g --tmpfs /tmp:exec,size=512m \
+docker run -d -e "DRAFT_VARIANT=$variant" -v "$PWD/packages/application/src/work/announcement/prompt.mjs:/prompt.mjs:ro" --name "$id" "${safe[@]}" --memory 11g --tmpfs /tmp:exec,size=512m \
   -v "$id:/ipc" -v "$box/weights:/weights:ro" -v "$pilot/adapter.mjs:/adapter.mjs:ro" "$(cat "$box/image")" >/dev/null
 until docker logs "$id" | grep -qx ready; do
   [[ $(docker inspect -f '{{.State.Running}}' "$id") == true && $((SECONDS-start)) -lt 150 ]] || exit 1
