@@ -114,3 +114,16 @@ done
 ```
 
 `reviewed` は現行方式で既存26件と追加6件を3周、`followup` はそのうち指示を補った3件のみを3周する。両者の分母は合算しない。比較用の `quality`・`baseline` は39-A、`compare`・`holdout` は39-A2の選別方式を使い、39-A4の内容検査を適用しない。[測定結果と限界](../../docs/phase39-a4-quality.md)を参照。
+
+### 39-B　固定評価セットによる受入試験
+
+[事前の基準](../../docs/phase39-b-protocol.md)に沿い、39-A4の32件と新規30件を3周する。架空データのみ。モデルは deepseek-r1:8b、測定時のマニフェストの SHA-256 は `6995872bfe4c521a67b32da386cd21d5c6e819b6e0d62f79f64ec83be99f5763`。入力と指示はコミット bc15a24 で固定した。初回測定以降は全件を既知の回帰ケースとして扱う。
+
+```bash
+set -o pipefail
+log=$(mktemp)
+bash apps/ai-runner/pilot/run.sh generalization | tee "$log" || exit 1
+node apps/ai-runner/pilot/quality-report.mjs generalization < "$log"
+```
+
+[初回の保存記録](../../docs/phase39-b-samples.txt)の再集計は、上の最終行の入力を `docs/phase39-b-samples.txt` に変更する。起動時の表示を除き、失敗行を含めて保存した。語句一致は内容の正しさを保証しない。

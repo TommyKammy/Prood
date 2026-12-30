@@ -227,3 +227,19 @@ it("39-A4 records content rejections separately without counting them as returne
   expect(report(followup, "followup").status).toBe(0);
   expect(report(followup, "reviewed").status).not.toBe(0);
 });
+
+it("39-B2 covers all 62 fixed inputs three times and keeps every rejection", () => {
+  const samples = readFileSync("docs/phase39-b-samples.txt", "utf8").trim().split("\n");
+  const run = report(samples, "generalization");
+  expect(run.status).toBe(0);
+  const [first, ...rest] = run.stdout.trim().split("\n");
+  expect(rest).toHaveLength(62);
+  const details = rest.map((line) => JSON.parse(line));
+  expect(new Set(details.map((d) => d.name)).size).toBe(62);
+  const summary = JSON.parse(first!);
+  expect(summary.total).toBe(186);
+  expect(summary.accepted + samples.filter((s) => s.startsWith("failure ")).length).toBe(186);
+  expect(summary.p95Ms).toBe(details.flatMap((d) => d.ms).sort((a, b) => a - b)[176]);
+  expect(report(samples.slice(0, -1), "generalization").status).not.toBe(0);
+  expect(report(samples, "reviewed").status).not.toBe(0);
+});
