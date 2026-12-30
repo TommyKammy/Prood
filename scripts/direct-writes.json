@@ -8,6 +8,22 @@
     "1 <module> import:node:fs:cpSync",
     "1 <module> import:node:fs:symlinkSync"
   ],
+  "apps/ai-runner/pilot/cloud-budget.mjs": [
+    "1 <module> import:node:sqlite:DatabaseSync",
+    "1 openBudget sql:CREATE TABLE:IF",
+    "1 openBudget.accountPending sql:UPDATE:attempts",
+    "1 openBudget.reserve sql:INSERT INTO:attempts",
+    "1 openBudget.settle sql:UPDATE:attempts"
+  ],
+  "apps/ai-runner/pilot/cloud.mjs": [
+    "1 <module> import:node:fs:closeSync",
+    "1 <module> import:node:fs:constants",
+    "1 <module> import:node:fs:fstatSync",
+    "1 <module> import:node:fs:lstatSync",
+    "1 <module> import:node:fs:openSync",
+    "1 <module> import:node:fs:readFileSync",
+    "1 <module> import:node:fs:realpathSync"
+  ],
   "apps/ai-runner/pilot/stage.mjs": [
     "1 <module> fs:copyFileSync",
     "2 <module> fs:mkdirSync",

@@ -1,0 +1,50 @@
+# 39-C2　クラウドAPIの接続試験
+
+[39-C1](phase39-c1-model-survey.md)の2経路を別プロセスの評価コマンドから使用する。試験対象は[39-B](phase39-b-protocol.md)の基本・資料なし・解除・指示引用・矛盾保留の5件。入力の指紋を照合し、任意の文章、実タスク、外部ファイル、接続先URLを引数として受け取らない。ProodのDBや職務トークンも使わない。通常のAI担当者に外部通信を追加しない。
+
+| 引数 | 固定API | 送信するモデル | 1回の予約額 |
+|---|---|---|---:|
+| opencode | [Console Chat Completions](https://opencode.ai/docs/console/models/) | deepseek-v4.1-flash | $0.0036864 |
+| openai | [Responses](https://developers.openai.com/api/reference/resources/responses/methods/create) | gpt-6-luna | $0.0013312 |
+
+## 初期設定
+
+macOS / Linux、Node 22.13以降の22系または24系を想定。リポジトリ直下から実行する。専用の利用枠とAPIキーを発行し、対象モデルの利用条件、保存条件、単価を確認する。OpenCodeは従量課金のConsole用、OpenAIはAPI組織内の専用プロジェクト用。CLIのログイン資格やGoの契約を流用しない。
+
+```bash
+bash apps/ai-runner/pilot/set-cloud-key.sh opencode
+bash apps/ai-runner/pilot/set-cloud-key.sh openai
+```
+
+プロンプトで選択先のキーを入力する。値は非表示。引数、環境変数、チャット、リポジトリにキーを書かない。初回設定は既存ファイルを上書きしない。保存先はホーム内の `~/.config/prood-ai-eval/`（700）、各 `opencode.key` と `openai.key`（600、平文）。専用ファイルを読み取り専用で開く。ファイルの暗号化や同一OSユーザーの別プロセスからの隔離は提供しない。更新時は対象キーを発行元で失効させ、そのキーのファイルだけを取り除き再設定する。予算台帳は維持する。
+
+## 実行
+
+```bash
+# 通信・キー読み取りなし
+node apps/ai-runner/pilot/cloud.mjs opencode
+node apps/ai-runner/pilot/cloud.mjs openai
+# 実課金あり。実行する側だけを選ぶ。末尾は累計セント上限
+env -i HOME="$HOME" PATH="$PATH" node apps/ai-runner/pilot/cloud.mjs opencode --live 5
+env -i HOME="$HOME" PATH="$PATH" node apps/ai-runner/pilot/cloud.mjs openai --live 5
+```
+
+一度に1社、1件ずつ。HTTPSの送信先をコードで固定しリダイレクトを禁止する。OSの通信制限は別途必要。両経路で同じ日本語の指示と選別を適用し、OpenAIはstore=falseとJSON Schema、OpenCodeはJSONオブジェクトを指定。応答の形式や内容を検査し、本文、ヘッダー、プロバイダーのエラー本文を出力しない。出力の checked は機械検査の通過のみ。内容の正しさを採点する39-C3とは区別する。内容拒否も費用に計上して次に進み、形式不一致、認証失敗、429、タイムアウト（30秒）、モデル・利用量不一致、OpenAIの想定外の料金区分、割込みでは停止する。中止後に利用量が確認できた応答は精算し、結果は採用しない。再試行・別経路への切替はしない。
+
+## 費用と未精算の処理
+
+共有台帳は同じディレクトリの budget.sqlite。金額は10億分の1米ドル単位。上限は起動時の累計判定に使う1〜100セント、既定100。実行を繰り返しても支出は累積する。上限の指定自体は次の起動に引き継がない。2026-12-30の[OpenCode](https://opencode.ai/docs/console/models/)割引前の入力/出力単価0.30/1.20ドル、[OpenAI](https://developers.openai.com/api/docs/pricing/)短文標準0.10/0.50ドル（各100万トークン当たり）を使用。割引・キャッシュは見込まない。単価変更時は実行前に設定とテストを更新する。
+
+各送信前に最大4096バイトの固定リクエストに対して入力8192トークン分を見積もり、出力上限1024を加えて予約する。返却されたトークン数に基づく推計で精算する。プロバイダー追加分、単価変更、税・手数料、他環境での利用は制御できない。請求上限の保証ではない。
+
+HTTPエラー、応答の途中切断、利用量不明、料金区分の不一致などでは予約を残す。未精算が残ると両社の次の送信を止める。台帳初回作成後は以下で確認できる。
+
+```bash
+node apps/ai-runner/pilot/cloud.mjs --status
+```
+
+used は予約込み、pendingId は未精算番号。実行プロセスの終了と提供元の利用明細を照合し、請求が予約範囲内であることを確認する。確認後、予約から2分以上経っていれば `node apps/ai-runner/pilot/cloud.mjs --account-pending 番号` で予約全額を使用済みにする。金額が確認できない場合や予約超過の場合は再開しない。通信断や中止で請求が取り消されるとは限らない。
+
+## オフライン試験
+
+`node --test tests/phase39-cloud.mjs` は模擬通信、一時ディレクトリ、ダミーキーで両社のリクエストと異常処理を確認する。実キーや実APIの互換性は別途確認する。
