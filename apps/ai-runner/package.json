@@ -1,0 +1,9 @@
+{
+  "name": "@prood/ai-runner",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -b",
+    "start": "node dist/cli.js"
+  }
+}
