@@ -227,7 +227,7 @@ async function returnToHumans(
     .execute();
 }
 
-async function invalidate(tx: Tx, worker: Worker, reason: string) {
+async function suspendLocked(tx: Tx, worker: Worker, reason: string) {
   const duties = tx.selectFrom("worker_duties").select("id").where("worker_id", "=", worker.id);
   const credentials = tx.selectFrom("worker_credentials").select("digest").where("duty_id", "in", duties);
   await tx.deleteFrom("worker_tokens").where("credential_digest", "in", credentials).execute();
@@ -527,6 +527,25 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
       undefined,
       driver,
     );
+  }
+
+  // Registration locks prevent new jobs while the human bulk-edit lock order
+  // is applied across the entire stop set, not separately for each worker.
+  async function lockJobs(tx: Tx, ids: string[], scope?: { dutyId: string; projectId: string }) {
+    if (driver !== "postgres" || ids.length === 0) return;
+    const duties = tx.selectFrom("worker_duties").select("id").where("worker_id", "in", ids);
+    let jobs = tx.selectFrom("worker_assignments")
+      .where("duty_id", "in", duties)
+      .where("state", "in", ["pending", "working", "waiting"]);
+    if (scope) jobs = jobs.where("duty_id", "=", scope.dutyId).where("project_id", "=", scope.projectId);
+    const candidates = await jobs.select("task_id").execute();
+    await repositories(tx).tasks.lockByIdsForUpdate(candidates.map(row => row.task_id as TaskPublicId));
+    await jobs.select("id").orderBy("task_id").orderBy("id").forUpdate().execute();
+  }
+
+  async function invalidate(tx: Tx, worker: Worker, reason: string) {
+    await lockJobs(tx, [worker.id]);
+    await suspendLocked(tx, worker, reason);
   }
 
   async function humanTask(tx: Tx, input: Actor & { taskId: string }, write: boolean) {
@@ -1089,6 +1108,7 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
             return;
           }
           const duties = tx.selectFrom("worker_duties").select("id").where("worker_id", "=", id);
+          await lockJobs(tx, [id]);
           const unassigned = await tx
             .updateTable("worker_assignments")
             .set({
@@ -1638,8 +1658,10 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
           .where("project_id", "=", input.projectId)
           .returning("operation")
           .execute();
-        if (old.some((r) => !input.operations.includes(r.operation)))
+        if (old.some((r) => !input.operations.includes(r.operation))) {
+          await lockJobs(tx, [w.id], input);
           await returnToHumans(tx, w, "permission_revoked", input);
+        }
         if (input.operations.length) {
           await tx
             .insertInto("worker_grants")
@@ -1714,12 +1736,19 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
                   .execute()
               ).map((r) => r.id)
             : input.workerIds;
+          const locked: { worker: Worker; ownerId: Audit["ownerId"] }[] = [];
           for (const id of Array.from(new Set(targets)).sort()) {
             const w = await lock(tx, id, input.workspaceId);
             context.workerId = w.id;
             context.ownerId = await responsible(tx, w);
             requireCondition(isAdmin || (context.ownerId && context.ownerId === input.userId));
-            if (w.status !== "suspended") await invalidate(tx, w, "stopped");
+            locked.push({ worker: w, ownerId: context.ownerId });
+          }
+          await lockJobs(tx, locked.filter(({ worker }) => worker.status !== "suspended").map(({ worker }) => worker.id));
+          for (const { worker: w, ownerId } of locked) {
+            context.workerId = w.id;
+            context.ownerId = ownerId;
+            if (w.status !== "suspended") await suspendLocked(tx, w, "stopped");
             if (input.all || input.workerIds.length > 1)
               await record(tx, "stop_member", { ...context, workerIds: undefined });
           }

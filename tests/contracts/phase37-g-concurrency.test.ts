@@ -88,3 +88,61 @@ it("37-G continues recovery after one worker fails and reports it at the end", a
   await expect(f.service.recoverJobs()).rejects.toBeInstanceOf(AggregateError);
   expect((await workers()).map(w => w.status)).toEqual(["active","suspended"]);
 });
+
+// Hold the last task until one operation owns the first and the other is
+// demonstrably queued behind it. The gate is a third, independent connection.
+async function waiter(tx: Fixture["sql"], blocker: number) {
+  for (let i = 0; i < 150; i++) {
+    const { rows } = await raw<{pid: number}>(tx, `
+      SELECT pid FROM pg_locks WHERE NOT granted AND ${blocker} = ANY(pg_blocking_pids(pid)) LIMIT 1`);
+    if (rows[0]) return rows[0].pid;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  throw Error("Expected a blocked transaction");
+}
+
+for (const action of ["stop", "revoke", "recover"]) {
+  for (const humanFirst of [false, true]) {
+    it.skipIf(!pg)(`37-G serializes ${action} with bulk completion (human first: ${humanFirst})`, async () => {
+      const f = await setup();
+      const jobs = [await f.job(), await f.job()];
+      for (const job of jobs)
+        expect((await job.send("claim", {}, "claim-" + job.id)).status).toBe(200);
+      const ids = jobs.map(j => j.id).sort();
+      f.advance(6000);
+      const worker = async () => {
+        if (action === "stop") return stop(f);
+        if (action === "recover") return f.service.recoverJobs();
+        return f.service.grant({
+          ...f.actor, dutyId: f.worker.duties[0]!.id, projectId: f.project.id, operations: [], expectedVersion: 2,
+        });
+      };
+      const human = async () => {
+        const result = await f.work.bulkEditTasks(f.admin, f.project.id, {
+          action: "complete", taskIds: [...ids].reverse(), expectedVersions: Object.fromEntries(ids.map(id => [id, 1])),
+        });
+        expect(result.ok).toBe(true);
+      };
+      const attempts: Promise<unknown>[] = [];
+      try {
+        await f.sql.transaction().execute(async tx => {
+          await tx.selectFrom("tasks").select("id").where("id", "=", ids[1]!).forUpdate().executeTakeFirstOrThrow();
+          const gate = (await raw<{pid: number}>(tx, "SELECT pg_backend_pid() AS pid")).rows[0]!;
+          attempts.push(humanFirst ? human() : worker());
+          const first = await waiter(tx, gate.pid);
+          attempts.push(humanFirst ? worker() : human());
+          await waiter(tx, first);
+        });
+      } finally {
+        await Promise.all(attempts);
+      }
+      for (const job of jobs) {
+        expect(await f.state(job.assignmentId)).toMatchObject({
+          state: humanFirst ? "closed" : "returned", claim_id: null, version: 3,
+        });
+      }
+      const tasks = await f.sql.selectFrom("tasks").select(["version", "completed_at"]).where("id","in",ids).execute();
+      expect(tasks.filter(t => t.version === 2 && t.completed_at)).toHaveLength(2);
+    });
+  }
+}
