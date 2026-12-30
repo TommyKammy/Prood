@@ -8,7 +8,8 @@ let pending;
 lines.once("line", config => {
   lines.on("line", line => {
     const { status, body } = JSON.parse(line);
-    pending.writeHead(status, { "content-type": "application/json" }).end(body);
+    if (status === 0) pending.destroy();
+    else pending.writeHead(status, { "content-type": "application/json" }).end(body);
     pending = undefined;
   });
   createServer(JSON.parse(config), async (req, res) => {

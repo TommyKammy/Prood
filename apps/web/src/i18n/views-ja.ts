@@ -1314,6 +1314,7 @@ export const viewsJaMessages = {
   "worker.mismatch": "受入版と不一致",
   "worker.version": "版",
   "worker.base": "課題の基準版",
+  "worker.sentBackResult": "差し戻し済みの結果",
   "worker.history": "過去の結果",
   "worker.result": "AIの結果",
   "worker.error": "AIの状態を取得できませんでした",
