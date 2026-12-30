@@ -13,6 +13,7 @@ export interface LlmChatMessage {
 }
 
 export interface LlmChatCompletionRequest {
+  readonly cloudProvider?: "openai" | "opencode";
   readonly providerKind: AiProviderKind;
   readonly baseUrl: string;
   readonly apiKey: string | null;

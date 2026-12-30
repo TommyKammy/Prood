@@ -90,6 +90,7 @@ GET /api/v1/workspaces/:workspaceId/ai/proposals requireSessionWithCore
 GET /api/v1/workspaces/:workspaceId/ai/settings requireSessionWithCore
 PATCH /api/v1/workspaces/:workspaceId/ai/settings requireSessionWithCore
 POST /api/v1/workspaces/:workspaceId/ai/automation-rule-draft requireSessionWithCore
+POST /api/v1/workspaces/:workspaceId/ai/connection-test requireSessionWithCore
 POST /api/v1/workspaces/:workspaceId/ai/note-draft requireSessionWithCore
 POST /api/v1/workspaces/:workspaceId/ai/search-assist requireSessionWithCore
 POST /api/v1/workspaces/:workspaceId/ai/task-summary requireSessionWithCore

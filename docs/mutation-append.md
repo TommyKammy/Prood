@@ -79,6 +79,7 @@
 | `POST /api/v1/projects/:projectId/similar-tasks` | 出力 | [handles Triage lifecycle](../tests/contracts/stage5b-40-dev-flow.test.ts) | 2 | — | 検索を並行実行してもタスクと成功イベントに変更なし。 |
 | `POST /api/v1/workspaces/:workspaceId/ai/automation-rule-draft` | 出力 | [executes all 4 AI capabilities](../tests/contracts/stage4-26-ai-gateway.test.ts) | 1 | — | 提案は未確定。ルールやノートを作成しない。 |
 | `POST /api/v1/workspaces/:workspaceId/ai/search-assist` | 出力 | [executes all 4 AI capabilities](../tests/contracts/stage4-26-ai-gateway.test.ts) | 1 | — | 提案は未確定。ルールやノートを作成しない。 |
+| `POST /api/v1/workspaces/:workspaceId/ai/connection-test` | 出力 | [tests saved cloud connections](../tests/contracts/stage4-26-ai-gateway.test.ts) | 1 | — | 保存版を照合し固定文で接続確認。 |
 | `POST /api/v1/workspaces/:workspaceId/ai/note-draft` | 出力 | [executes all 4 AI capabilities](../tests/contracts/stage4-26-ai-gateway.test.ts) | 1 | — | 保存指定時は別の新規ノートを作成し、参照元を維持。 |
 | `POST /api/v1/workspaces/:workspaceId/ai/task-summary` | 出力 | [executes all 4 AI capabilities](../tests/contracts/stage4-26-ai-gateway.test.ts) | 1 | — | 保存指定時は別の新規ノートを作成し、参照元を維持。 |
 | `POST /api/v1/workspaces/:workspaceId/me/recents` | 再評価 | [enforces user isolation](../tests/contracts/stage5a-34-project-lifecycle.test.ts) | 2 | — | 同じ対象の閲覧は履歴1件。非公開化後は表示しない。 |

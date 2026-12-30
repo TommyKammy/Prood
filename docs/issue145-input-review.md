@@ -208,6 +208,7 @@ SQLite と PostgreSQL 18 の隔離DBで、既存の正常系の要求に未知�
 | [`POST /api/v1/workspaces/:workspaceId/ai/automation-rule-draft`](../apps/server/src/routes/ai.ts#L268) | 共通JSON | 出力専用。更新の有無を区別 |
 | [`POST /api/v1/workspaces/:workspaceId/ai/note-draft`](../apps/server/src/routes/ai.ts#L216) | 共通JSON | 出力専用。更新の有無を区別 |
 | [`POST /api/v1/workspaces/:workspaceId/ai/search-assist`](../apps/server/src/routes/ai.ts#L242) | 共通JSON | 出力専用。更新の有無を区別 |
+| [`POST /api/v1/workspaces/:workspaceId/ai/connection-test`](../apps/server/src/routes/ai.ts) | 共通JSON | 管理者限定の接続確認 |
 | [`POST /api/v1/workspaces/:workspaceId/ai/task-summary`](../apps/server/src/routes/ai.ts#L190) | 共通JSON | 出力専用。更新の有無を区別 |
 | [`POST /api/v1/workspaces/:workspaceId/business-apps`](../apps/server/src/routes/admin.ts#L93) | 共通JSON | — |
 | [`POST /api/v1/workspaces/:workspaceId/custom-fields`](../apps/server/src/routes/work.ts#L2017) | 共通JSON | — |

@@ -241,6 +241,7 @@ interface TestHarness {
 async function setupHarness(
   options: {
     now?: Date;
+    gateway?: ReturnType<typeof createOpenAiCompatibleLlmClient>;
     includeLlmGateway?: boolean;
     includeCipher?: boolean;
   } = {},
@@ -436,7 +437,7 @@ async function setupHarness(
     idGenerator: ids,
     ...(options.includeLlmGateway !== false
       ? {
-          llmGateway: createOpenAiCompatibleLlmClient({
+          llmGateway: options.gateway ?? createOpenAiCompatibleLlmClient({
             allowedHosts: ["127.0.0.1"],
           }),
         }
@@ -505,6 +506,31 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
 
     const again = await db.migrate();
     expect(again).toEqual({ appliedVersions: [], currentVersion: 86 });
+  });
+
+  it("tests saved cloud connections with admin rights, current version and shared usage", async () => {
+    const calls:string[]=[];
+    const h=await setupHarness({gateway:{async completeChat(req){
+      calls.push(req.apiKey ?? "");
+      return {content:"private output",model:req.model,promptTokens:10,completionTokens:1,totalTokens:11,estimatedCostMicros:4};
+    }}});
+    const root=`/api/v1/workspaces/${h.workspaceId}/ai/`;
+    const saved=await h.reqAs("admin","PATCH",root+"settings",{enabled:true,
+      cloudKeys:{openai:"test-key-one",opencode:"test-key-two"},cloudRoutes:{task_summary:"openai"}});
+    expect(saved.status).toBe(200);
+    const data=await saved.json() as WorkspaceAiSettingsResponse;
+    expect(data.availability.configuredPurposes).toEqual(["task_summary"]);
+    const body={expectedUpdatedAt:data.settings?.updatedAt,provider:"openai"};
+    const path=root+"connection-test";
+    expect((await h.reqAs("member","POST",path,body)).status).toBe(403);
+    expect((await h.reqAs("admin","POST",path,{...body,expectedUpdatedAt:"old"})).status).toBe(409);
+    for(const provider of ["openai","opencode"]){
+      const response=await h.reqAs("admin","POST",path,{...body,provider});
+      expect(response.status).toBe(200);
+      expect(await response.text()).not.toContain("private output");
+    }
+    expect(calls).toEqual(["test-key-one","test-key-two"]);
+    expect((await h.db.uow.run(r=>r.ai.getUsageTotalsSince(h.workspaceId,"2000-01-01T00:00:00.000Z"))).totalTokens).toBe(22);
   });
 
   it("enforces admin-only AI settings, encrypts API keys at rest, and never leaks secrets", async () => {

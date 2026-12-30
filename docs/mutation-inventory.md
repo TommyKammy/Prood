@@ -4,7 +4,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 
 後半3列は [#143 の分類基準と調査結果](issue143-entry-review.md) に沿った静的レビュー。件数は入口単位で集計する。
 
-照合 118件、条件付 6件、任意 0件、未指定 0件、部分 0件、追記 48件、状態 47件、再評価 2件、出力 6件。
+照合 118件、条件付 6件、任意 0件、未指定 0件、部分 0件、追記 48件、状態 47件、再評価 2件、出力 7件。
 
 | 種別 | 入口 | 版の識別子 | 再送キー | 従来の確認観点 | 分類 | 判定 | 版の対象・操作条件 |
 |---|---|---|---|---|---|---|---|
@@ -169,6 +169,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | POST | [`/api/v1/tasks/:taskRef/start`](../apps/server/src/routes/work.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 開始可能な状態と引受条件を更新時に再確認 |
 | POST | [`/api/v1/tasks/:taskRef/timeline/comments`](../apps/server/src/routes/collaboration.ts) | — | ○ | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | 既存コメントを上書きしない投稿 |
 | POST | [`/api/v1/workspaces/:workspaceId/ai/automation-rule-draft`](../apps/server/src/routes/ai.ts) | — | — | 生成・照会・出力 | 更新対象外 | 出力 | 検索・類似度判定・草案生成・要約。提案の適用は別操作 |
+| POST | [`/api/v1/workspaces/:workspaceId/ai/connection-test`](../apps/server/src/routes/ai.ts) | ○ | — | 生成・照会・出力 | 更新対象外 | 出力 | 検索・類似度判定・草案生成・要約。提案の適用は別操作 |
 | POST | [`/api/v1/workspaces/:workspaceId/ai/note-draft`](../apps/server/src/routes/ai.ts) | — | — | 生成・照会・出力 | 更新対象外 | 出力 | 検索・類似度判定・草案生成・要約。提案の適用は別操作 |
 | POST | [`/api/v1/workspaces/:workspaceId/ai/search-assist`](../apps/server/src/routes/ai.ts) | — | — | 生成・照会・出力 | 更新対象外 | 出力 | 検索・類似度判定・草案生成・要約。提案の適用は別操作 |
 | POST | [`/api/v1/workspaces/:workspaceId/ai/task-summary`](../apps/server/src/routes/ai.ts) | — | — | 生成・照会・出力 | 更新対象外 | 出力 | 検索・類似度判定・草案生成・要約。提案の適用は別操作 |

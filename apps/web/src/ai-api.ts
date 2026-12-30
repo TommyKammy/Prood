@@ -103,3 +103,10 @@ export function listAiExecutions(
     `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/ai/executions?limit=${encodeURIComponent(String(limit))}`,
   );
 }
+
+export function testCloudConnection(workspaceId: WorkspaceId, provider: "openai"|"opencode", expectedUpdatedAt:string) {
+  return apiRequest<{summary:string}>(
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/ai/connection-test`,
+    "POST", {provider,expectedUpdatedAt},
+  );
+}
