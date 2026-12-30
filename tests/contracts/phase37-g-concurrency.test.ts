@@ -148,3 +148,32 @@ for (const action of ["stop", "revoke", "recover"]) {
     });
   }
 }
+
+it.skipIf(!pg)("37-G recovers an expired lease while another task of the same worker is locked", async () => {
+  const f = await setup();
+  const expired = await f.job();
+  const current = await f.job();
+  expect((await expired.send("claim")).status).toBe(200);
+  f.advance(6000);
+  expect((await current.send("claim", {}, "current")).status).toBe(200);
+  let recovery: Promise<void> | undefined;
+  try {
+    await f.sql.transaction().execute(async tx => {
+      await tx.selectFrom("tasks").select("id").where("id", "=", current.id).forUpdate().executeTakeFirstOrThrow();
+      const { pid } = (await raw<{pid: number}>(tx, "SELECT pg_backend_pid() AS pid")).rows[0]!;
+      let done = false;
+      recovery = f.service.recoverJobs();
+      void recovery.then(() => { done = true; }, () => { done = true; });
+      for (let i = 0; !done && i < 200; i++) {
+        const blocked = await raw(tx, `SELECT pid FROM pg_locks WHERE NOT granted AND ${pid} = ANY(pg_blocking_pids(pid))`);
+        expect(blocked.rows).toHaveLength(0);
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      expect(done).toBe(true);
+    });
+  } finally {
+    await recovery;
+  }
+  expect((await f.state(expired.assignmentId)).state).toBe("returned");
+  expect((await f.state(current.assignmentId)).state).toBe("working");
+});

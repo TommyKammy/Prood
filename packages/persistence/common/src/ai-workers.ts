@@ -531,13 +531,19 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
 
   // Registration locks prevent new jobs while the human bulk-edit lock order
   // is applied across the entire stop set, not separately for each worker.
-  async function lockJobs(tx: Tx, ids: string[], scope?: { dutyId: string; projectId: string }) {
+  async function lockJobs(
+    tx: Tx,
+    ids: string[],
+    scope?: { dutyId: string; projectId: string },
+    recoveryIds?: string[],
+  ) {
     if (driver !== "postgres" || ids.length === 0) return;
     const duties = tx.selectFrom("worker_duties").select("id").where("worker_id", "in", ids);
     let jobs = tx.selectFrom("worker_assignments")
       .where("duty_id", "in", duties)
       .where("state", "in", ["pending", "working", "waiting"]);
     if (scope) jobs = jobs.where("duty_id", "=", scope.dutyId).where("project_id", "=", scope.projectId);
+    if (recoveryIds) jobs = jobs.where(sql<boolean>`id = ANY(${recoveryIds}::text[])`);
     const candidates = await jobs.select("task_id").execute();
     await repositories(tx).tasks.lockByIdsForUpdate(candidates.map(row => row.task_id as TaskPublicId));
     await jobs.select("id").orderBy("task_id").orderBy("id").forUpdate().execute();
@@ -1113,7 +1119,24 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
             return;
           }
           const duties = tx.selectFrom("worker_duties").select("id").where("worker_id", "=", id);
-          await lockJobs(tx, [id]);
+          // Never queue a lease sweep behind unrelated work. Freeze the
+          // candidate IDs before locking, then recheck eligibility on update.
+          let selected = sql<boolean>`TRUE`;
+          if (driver === "postgres") {
+            const candidates = await tx.selectFrom("worker_assignments")
+              .select("id")
+              .where("duty_id", "in", duties)
+              .where("state", "in", ["pending", "working", "waiting"])
+              .where(eb => eb.or([
+                missingAssignee("worker_assignments.task_id"),
+                eb.and([eb("state", "=", "working"), eb("expires_at", "<=", time)]),
+              ]))
+              .execute();
+            if (!candidates.length) return;
+            const recoveryIds = candidates.map(row => row.id);
+            await lockJobs(tx, [id], undefined, recoveryIds);
+            selected = sql<boolean>`id = ANY(${recoveryIds}::text[])`;
+          }
           const unassigned = await tx
             .updateTable("worker_assignments")
             .set({
@@ -1125,6 +1148,7 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
               version: sql<number>`version+1`,
             })
             .where("duty_id", "in", duties)
+            .where(selected)
             .where("state", "in", ["pending", "working", "waiting"])
             .where(missingAssignee("worker_assignments.task_id"))
             .returning(["task_id", "duty_id"])
@@ -1146,6 +1170,7 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
               version: sql<number>`version+1`,
             })
             .where("duty_id", "in", duties)
+            .where(selected)
             .where("state", "=", "working")
             .where("expires_at", "<=", time)
             .returning(["task_id", "duty_id"])

@@ -17,7 +17,7 @@ import {
   type MigrationRunResult,
   type ProodDatabase,
 } from "@prood/persistence-common";
-import { mapPostgresError } from "./errors.js";
+import { isPostgresConflictCode, mapPostgresError } from "./errors.js";
 import { POSTGRES_MIGRATIONS } from "./migrations.js";
 
 export interface PostgresDatabaseOptions {
@@ -334,7 +334,7 @@ export function createPostgresDatabase(
           const scoped = repeatableRead ? transaction.setIsolationLevel("repeatable read") : transaction;
           return await scoped.execute(tx => txStorage.run(true, () => fn(tx)));
         } catch (error) {
-          if (["40001", "40P01", "55P03"].includes(String((error as {code?: string})?.code)))
+          if (isPostgresConflictCode((error as { code?: unknown })?.code))
             mapPostgresError(error);
           throw error;
         }
