@@ -39,6 +39,15 @@ delete_project_view、reorder_project_section、delete_project_section、delete_
 
 ## 入力項目の管理
 
+### #145 第2段階の変更
+
+- 本文の項目を受け付けない変更操作は、セッション確認後に `requireNoInputFields` を通す。本文なしまたは空の JSON オブジェクトを使用する。メンバーの無効化・有効化は URL で指定し、`disabled` を送らない。
+- 添付 multipart は `workspaceId`、`ownerType`、`ownerId`、`filename`、`file` のみ。初期管理者作成と招待受諾は URL の検索項目を受け付けない。
+- AI 担当者のタスク操作6件は操作別の本文項目だけを許可する。認証済みの要求に未知の本文・検索項目がある場合は 400、`INVALID_INPUT`、`retryable: false` と `fields` を返す。入力値を含めず、実行や再送キーの消費前に拒否する。
+- [本文なし24入口とAIタスク操作の契約試験](../tests/contracts/issue145-input.test.ts) を両DBで実行する。全入口の入れ子・動的項目・権限外項目の検査は第3段階で扱う。
+
+### 調査時点の基準
+
 [#145 の入口別調査と再現結果](issue145-input-review.md) に、共通検査を通らない操作と受入までの残作業を記載した。
 
 - HTTPの業務用JSONは `parseJsonBody` または `parseOptionalJsonBody` の第2引数に、その入口が受け付ける項目名を列挙する。独自のサイズ制限を持つAIとノートも同じ検査を通す。未定義の項目があれば業務処理の前に400を返し、`error.details.fields` に項目名だけを含める。

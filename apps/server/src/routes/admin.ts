@@ -37,6 +37,8 @@ import {
   type AuthFailureRecorder,
   type IdentityUseCases,
   type createActorResolver,
+  checkInputFields,
+  requireNoInputFields,
 } from "../middleware.js";
 
 export interface AdminRouteDeps {
@@ -149,6 +151,7 @@ export function registerAdminRoutes(
     if (!workUseCases) {
       return c.json(errorBody("INTERNAL_ERROR", "error.generic"), 500);
     }
+    checkInputFields(new URL(c.req.url).searchParams.keys(), []);
     const body = await parseJsonBody<
       BootstrapAdminRequest & Record<string, unknown>
     >(c, ["token", "email", "displayName", "password"]);
@@ -164,6 +167,7 @@ export function registerAdminRoutes(
     if (!workUseCases) {
       return c.json(errorBody("INTERNAL_ERROR", "error.generic"), 500);
     }
+    checkInputFields(new URL(c.req.url).searchParams.keys(), []);
     const body = await parseJsonBody<
       AcceptInvitationRequest & Record<string, unknown>
     >(c, ["token", "displayName", "password"]);
@@ -407,6 +411,7 @@ export function registerAdminRoutes(
   app.delete(
     "/api/v1/workspaces/:workspaceId/members/:userId",
     requireSessionWithCore,
+    requireNoInputFields,
     async (c) => {
       noStore(c);
       if (!workUseCases) {
@@ -437,6 +442,7 @@ export function registerAdminRoutes(
   app.post(
     "/api/v1/workspaces/:workspaceId/members/:userId/disable",
     requireSessionWithCore,
+    requireNoInputFields,
     async (c) => {
       noStore(c);
       if (!workUseCases) {
@@ -468,6 +474,7 @@ export function registerAdminRoutes(
   app.post(
     "/api/v1/workspaces/:workspaceId/members/:userId/enable",
     requireSessionWithCore,
+    requireNoInputFields,
     async (c) => {
       noStore(c);
       if (!workUseCases) {
@@ -597,6 +604,7 @@ export function registerAdminRoutes(
   app.delete(
     "/api/v1/workspaces/:workspaceId/invitations/:invitationId",
     requireSessionWithCore,
+    requireNoInputFields,
     async (c) => {
       noStore(c);
       if (!workUseCases) {
@@ -717,6 +725,7 @@ export function registerAdminRoutes(
   app.delete(
     "/api/v1/projects/:projectId/members/:userId",
     requireSessionWithCore,
+    requireNoInputFields,
     async (c) => {
       noStore(c);
       if (!workUseCases) {

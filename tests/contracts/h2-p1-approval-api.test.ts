@@ -638,6 +638,12 @@ describe(`H2-P1 user-facing REST API contracts (${targetDb})`, () => {
       delegationId: created.delegation.id,
     });
 
+    const malformed = await authedFetch(app, app.scene.approver, revokePath, {
+      method: "DELETE", body: { unexpected145: "not-for-output" },
+    });
+    expect(malformed.status).toBe(400);
+    expect(await malformed.json()).toMatchObject({ error: { details: { fields: ["unexpected145"] } } });
+
     const revoke = () => authedFetch(app, app.scene.approver, revokePath, {
       method: "DELETE",
     });

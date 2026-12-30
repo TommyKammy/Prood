@@ -1882,9 +1882,13 @@ export function createWorkerService(db: Kysely<ProodDatabase>, options: WorkerOp
 
     async reject(input: Trace & { token?: string; code: string }) {
       const context: Audit = { runId: input.runId, traceparent: input.traceparent };
-      await db.transaction().execute(async (tx) => {
+      return db.transaction().execute(async (tx) => {
         if (input.token) await identify(tx, input.token, context);
-        await record(tx, "reject", context, new WorkerError(401, input.code));
+        const invalidInput = input.code === "INVALID_INPUT" && !!context.workerId;
+        await record(tx, "reject", context, invalidInput
+          ? new WorkerError(400, "INVALID_INPUT")
+          : new WorkerError(401, input.code === "INVALID_INPUT" ? "INVALID_WORKER_AUTH" : input.code));
+        return !!context.workerId;
       });
     },
   };

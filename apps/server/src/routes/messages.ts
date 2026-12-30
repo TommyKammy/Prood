@@ -15,6 +15,7 @@ import {
   parseOptionalJsonBody,
   sendWorkResult,
   type AppEnv,
+  requireNoInputFields,
 } from "../middleware.js";
 
 export interface MessageRouteDeps {
@@ -307,6 +308,7 @@ export function registerMessageRoutes(
   app.delete(
     "/api/v1/projects/:projectId/messages/:messageId/reactions/:emoji",
     requireSessionWithCore,
+    requireNoInputFields,
     reactionsRateLimit,
     async (c) => {
       const actorResult = await resolveActorOrRespond(c, c.get("session"));
@@ -347,6 +349,7 @@ export function registerMessageRoutes(
   app.delete(
     "/api/v1/projects/:projectId/messages/:messageId/replies/:replyId/reactions/:emoji",
     requireSessionWithCore,
+    requireNoInputFields,
     reactionsRateLimit,
     async (c) => {
       const actorResult = await resolveActorOrRespond(c, c.get("session"));

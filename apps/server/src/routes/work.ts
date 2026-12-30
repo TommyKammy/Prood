@@ -59,6 +59,7 @@ import {
   type AppContext,
   type AppEnv,
   type createActorResolver,
+  requireNoInputFields,
 } from "../middleware.js";
 
 const TASK_LIST_GZIP_MIN_BYTES = 4096;
@@ -871,7 +872,7 @@ export function registerWorkRoutes(
     },
   );
 
-  app.delete("/api/v1/tasks/:taskRef", requireSessionWithCore, async (c) => {
+  app.delete("/api/v1/tasks/:taskRef", requireSessionWithCore, requireNoInputFields, async (c) => {
     const parsedWs = parseWorkspaceQueryParam(c);
     if (!parsedWs.ok) {
       return parsedWs.response;
@@ -1434,6 +1435,7 @@ export function registerWorkRoutes(
   app.delete(
     "/api/v1/workspaces/:workspaceId/me/favorites/:targetType/:targetId",
     requireSessionWithCore,
+    requireNoInputFields,
     async (c) => {
       const workspaceId = c.req.param("workspaceId");
       const targetType = c.req.param("targetType");
@@ -2071,6 +2073,7 @@ export function registerWorkRoutes(
   app.delete(
     "/api/v1/workspaces/:workspaceId/custom-fields/:libraryFieldId",
     requireSessionWithCore,
+    requireNoInputFields,
     async (c) => {
       const actorResult = await resolveActorOrRespond(c, c.get("session"));
       if (!actorResult.ok) return actorResult.response;

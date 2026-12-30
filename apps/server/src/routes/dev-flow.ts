@@ -13,6 +13,7 @@ import {
   type AppEnv,
   type createActorResolver,
   type RouteRateLimitOptions,
+  requireNoInputFields,
 } from "../middleware.js";
 
 export interface DevFlowRouteDeps {
@@ -153,6 +154,7 @@ export function registerDevFlowRoutes(
   app.delete(
     "/api/v1/projects/:projectId/cycles/:cycleId",
     requireSessionWithCore,
+    requireNoInputFields,
     async (c) => {
       const projectId = c.req.param("projectId");
       const cycleId = c.req.param("cycleId");
@@ -334,6 +336,7 @@ export function registerDevFlowRoutes(
   app.delete(
     "/api/v1/projects/:projectId/github-webhook",
     requireSessionWithCore,
+    requireNoInputFields,
     async (c) => {
       const projectId = c.req.param("projectId");
       if (!isValidEntityId("prj", projectId)) {

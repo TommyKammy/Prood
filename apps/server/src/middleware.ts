@@ -419,6 +419,14 @@ export async function parseOptionalJsonBody<T extends Record<string, unknown>>(
   }
 }
 
+// Preserve empty requests and legacy {} payloads, but never ignore supplied fields.
+export const requireNoInputFields: MiddlewareHandler<AppEnv> = async (c, next) => {
+  if (!(await parseOptionalJsonBody(c, [], 8192))) {
+    return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+  }
+  return next();
+};
+
 export async function readBoundedRawBytes(
   c: Context,
   maxBytes: number,

@@ -806,14 +806,22 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
       const tokenResult = await server.runCli(["admin", "bootstrap-token"]);
       expect(tokenResult.code).toBe(0);
       const bootstrapToken = tokenResult.json.token as string;
+      const bootstrapInput = {
+        token: bootstrapToken,
+        email: ADMIN_EMAIL,
+        displayName: "Bootstrap Admin",
+        password: ADMIN_PASSWORD,
+      };
+      const bootstrapBadQuery = await server.request("/api/v1/bootstrap/admin?unexpected145=not-for-output", {
+        method: "POST", json: bootstrapInput,
+      });
+      expect(bootstrapBadQuery.status).toBe(400);
+      const bootstrapError = await bootstrapBadQuery.json();
+      expect(bootstrapError).toMatchObject({ error: { details: { fields: ["unexpected145"] } } });
+      expect(JSON.stringify(bootstrapError)).not.toContain("not-for-output");
       const bootstrapRes = await server.request("/api/v1/bootstrap/admin", {
         method: "POST",
-        json: {
-          token: bootstrapToken,
-          email: ADMIN_EMAIL,
-          displayName: "Bootstrap Admin",
-          password: ADMIN_PASSWORD,
-        },
+        json: bootstrapInput,
       });
       expect(bootstrapRes.status).toBe(201);
       const bootstrapBody = (await bootstrapRes.json()) as BootstrapAdminResponse;
@@ -896,13 +904,21 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         },
       );
       expect(memberInvitation.status).toBe(201);
+      const acceptInput = {
+        token: memberInvitation.data.token,
+        displayName: "Workspace Member",
+        password: MEMBER_PASSWORD,
+      };
+      const acceptBadQuery = await server.request("/api/v1/invitations/accept?unexpected145=not-for-output", {
+        method: "POST", json: acceptInput,
+      });
+      expect(acceptBadQuery.status).toBe(400);
+      const acceptError = await acceptBadQuery.json();
+      expect(acceptError).toMatchObject({ error: { details: { fields: ["unexpected145"] } } });
+      expect(JSON.stringify(acceptError)).not.toContain("not-for-output");
       const acceptInvitation = () => server.request("/api/v1/invitations/accept", {
         method: "POST",
-        json: {
-          token: memberInvitation.data.token,
-          displayName: "Workspace Member",
-          password: MEMBER_PASSWORD,
-        },
+        json: acceptInput,
       });
       const acceptInvitationResults = await Promise.all([acceptInvitation(), acceptInvitation()]);
       expect(acceptInvitationResults.filter(r => r.status === 201)).toHaveLength(1);
@@ -2535,7 +2551,6 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
           bootstrap.jar,
           {
             method: "POST",
-            json: { disabled: true },
           },
         ),
       ]);
@@ -2567,7 +2582,7 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         const disableAdmin2 = await server.webJson(
           `/api/v1/workspaces/${workspaceId}/members/${admin2UserId}/disable`,
           bootstrap.jar,
-          { method: "POST", json: { disabled: true } },
+          { method: "POST" },
         );
         expect(disableAdmin2.status).toBe(200);
       }
@@ -3067,10 +3082,17 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
       //    broadcasts workspace.member.updated to BOTH workspaces over SSE.
       const sseACountBefore = sseA.stream.frames.length;
       const sseBCountBefore = sseB.stream.frames.length;
-      const disableRes = await server.webJson<UpdateUserDisabledResponse>(
+      const badDisable = await server.webJson<ApiErrorResponse>(
         `/api/v1/workspaces/${wsA}/members/${joinedUserId}/disable`,
         admin.jar,
         { method: "POST", json: { disabled: true } },
+      );
+      expect(badDisable.status).toBe(400);
+      expect(badDisable.data).toMatchObject({ error: { details: { fields: ["disabled"] } } });
+      const disableRes = await server.webJson<UpdateUserDisabledResponse>(
+        `/api/v1/workspaces/${wsA}/members/${joinedUserId}/disable`,
+        admin.jar,
+        { method: "POST" },
       );
       expect(disableRes.status).toBe(200);
 

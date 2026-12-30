@@ -5,6 +5,7 @@ import {
 } from "@prood/application";
 import { buildContentDispositionHeader } from "@prood/domain";
 import {
+  checkInputFields,
   applyAuditBackpressureHeaders,
   createActorResolver,
   errorBody,
@@ -168,6 +169,7 @@ export function registerAttachmentRoutes(
       return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
     }
 
+    checkInputFields(formData.keys(), ["workspaceId", "ownerType", "ownerId", "filename", "file"]);
     const workspaceIdRaw = formData.get("workspaceId");
     const ownerTypeRaw = formData.get("ownerType");
     const ownerIdRaw = formData.get("ownerId");

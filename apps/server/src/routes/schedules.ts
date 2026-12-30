@@ -11,6 +11,7 @@ import {
   sendWorkResult,
   type AppEnv,
   type createActorResolver,
+  requireNoInputFields,
 } from "../middleware.js";
 
 export interface ScheduleRouteDeps {
@@ -105,6 +106,7 @@ export function registerScheduleRoutes(
   app.delete(
     "/api/v1/projects/:projectId/schedules/:jobId",
     requireSessionWithCore,
+    requireNoInputFields,
     applyRateLimit,
     async (c) => {
       if (!workUseCases) {
