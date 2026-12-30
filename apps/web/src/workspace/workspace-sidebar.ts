@@ -1,4 +1,5 @@
 import type { ProjectId, WorkspaceId } from "@prood/domain";
+import { deferRender, holdRender } from "../render-session.js";
 import type { ShellView } from "../shell-views.js";
 import type { ProodShellElement } from "../shell.js";
 import type { WorkbenchHost } from "./personal-host.js";
@@ -55,10 +56,20 @@ export class WorkspaceSidebar {
     });
   }
 
+  // Both lazy loading and a full shell refresh can replace the pressed button.
+  private deferNavigation?: (scope: "shell" | "sidebar", resume: () => void) => boolean;
+
+  deferNavigationRender(resume: () => void): boolean {
+    return this.deferNavigation?.("shell", resume) ?? false;
+  }
+
   refresh(): void {
     const { host, renderState } = this.deps;
     const current = host.ensureMountNodes()?.querySelector<HTMLElement>(".prood-sidebar");
     if (!current || !this.sidebarMod) return;
+    if (this.deferNavigation?.("sidebar", () => {
+      if (current.isConnected) this.refresh();
+    })) return;
     const restoreState = renderState.captureSidebar(current);
     const next = this.render(current.querySelector<HTMLElement>("[data-workspace-select]"));
     current.replaceWith(next);
@@ -66,6 +77,29 @@ export class WorkspaceSidebar {
   }
 
   render(workspaceSelect: HTMLElement | null): HTMLElement {
+    const sidebar = this.build(workspaceSelect);
+    const d = this.deps;
+    const workspace = d.getWorkspaceId();
+    const project = d.getProjectId();
+    const view = d.getView();
+    const user = d.host.sessionProfile?.user.id;
+    const currentRole = () => d.host.sessionProfile?.memberships.find(m => m.workspaceId === workspace)?.role;
+    const role = currentRole();
+    this.deferNavigation = undefined;
+    sidebar.addEventListener("pointerdown", event => {
+      if (event.button !== 0 || !(event.target as Element).closest("button[data-nav-view]")) return;
+      holdRender(sidebar, "press");
+      this.deferNavigation = (scope, resume) =>
+        sidebar.isConnected && d.host.authState === "authenticated" &&
+        d.host.sessionProfile?.user.id === user && !!role && currentRole() === role &&
+        d.getWorkspaceId() === workspace && d.getProjectId() === project && d.getView() === view &&
+        (!project || d.data.projects.some(p => p.id === project)) &&
+        deferRender(sidebar, scope, resume);
+    });
+    return sidebar;
+  }
+
+  private build(workspaceSelect: HTMLElement | null): HTMLElement {
     const d = this.deps;
     const { host, lifecycle, data, prefs, workbench } = d;
     const { i18n, sessionProfile } = host;
