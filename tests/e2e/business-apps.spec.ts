@@ -227,7 +227,15 @@ test("source records are readable before triage and in task detail without inter
       await route.continue();
     });
     try {
-      await page.click('[data-nav-view="portfolios"]');
+      // Force a shell refresh while the native portfolio click is still in flight.
+      const portfolios = page.locator('[data-nav-view="portfolios"]');
+      await expect(page.locator("[data-sidebar-toggle]")).toBeVisible();
+      await portfolios.hover();
+      await page.mouse.down();
+      await page.locator("[data-sidebar-toggle]").evaluate(button => (button as HTMLElement).click());
+      await page.mouse.up();
+      await expect(page.locator(".prood-workspace-layout")).toHaveAttribute("data-sidebar-collapsed", "true");
+      await expect(portfolios).toHaveAttribute("aria-current", "page");
       await page.click("[data-source-summary] summary");
     } finally { release(); }
     await expect(page.getByTestId("portfolio-rollup-table")).toBeVisible();

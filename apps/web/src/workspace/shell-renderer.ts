@@ -38,6 +38,7 @@ function shouldDeferRender(
     const resume = () => {
       if (ctx.host.isConnected) ctx.render();
     };
+    if (ctx.sidebar.deferNavigationRender(resume)) return true;
     // A background settings refresh must not detach the pressed category before click.
     if (ctx.activeView === "settings") {
       const nav = root.querySelector<HTMLElement>("[data-settings-workspace]");

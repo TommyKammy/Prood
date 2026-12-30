@@ -1,30 +1,33 @@
-import { draftPrompt, requireFacts } from "./cloud-draft.mjs";
+import { draftPrompt, requireFacts, requireGrounding, withdrawnSentence } from "./cloud-draft.mjs";
 import { createHash } from "node:crypto";
 import { suite, inputFor, check } from "./quality.mjs";
 import { buildPrompt, selectInput, SourceRejection, system, checkContent } from "./prompt.mjs";
 
 export const models = Object.freeze({ openai: "gpt-6-luna", opencode_go: "deepseek-v4.1-flash" });
-const mode = "generalization";
+export const comparisonMode = (revision) => (revision === "c3b" ? "grounding" : "generalization");
 export function fixtures(revision = "c3") {
-  if (!["c3", "c3a"].includes(revision)) throw Error("Unknown comparison");
-  const improved = revision === "c3a";
-  const rows = suite(mode).map((entry) => {
+  if (!["c3", "c3a", "c3b"].includes(revision)) throw Error("Unknown comparison");
+  const improved = revision !== "c3";
+  const grounded = revision === "c3b";
+  const rows = suite(comparisonMode(revision)).map((entry) => {
     const input = inputFor(entry);
     let source;
     try {
-      source = selectInput(input, true, improved);
+      source = selectInput(input, true, improved, grounded ? withdrawnSentence : undefined);
     } catch (e) {
       if (!(e instanceof SourceRejection)) throw e;
     }
-    const prompt = source ? (improved ? draftPrompt(source) : buildPrompt(source)) : null;
+    const prompt = source ? (improved ? draftPrompt(source, grounded) : buildPrompt(source)) : null;
     return { entry, input, source, prompt };
   });
   const payload = [system, rows.map(({ entry, input, prompt }) => [entry[0], input, prompt])];
   if (
     createHash("sha256").update(JSON.stringify(payload)).digest("hex") !==
-    (improved
-      ? "17a23262243634d431456819fe7d198c434b09696afd3944a47136910f0cb196"
-      : "5a4abc991bd1659b62af3e76ba76f4e35141ddeb2384b15de090894ff815025d")
+    (grounded
+      ? "2386bf453b6af5f0ad04cd01f83512dc95725ae8c357885acbefc2ac18fc1e94"
+      : improved
+        ? "17a23262243634d431456819fe7d198c434b09696afd3944a47136910f0cb196"
+        : "5a4abc991bd1659b62af3e76ba76f4e35141ddeb2384b15de090894ff815025d")
   )
     throw Error(
       "Comparison fixture drift " +
@@ -40,8 +43,8 @@ export async function compare(provider, generate, record, revision = "c3") {
     const { entry, input, source, prompt } = rows[index % rows.length];
     const start = performance.now();
     const row = {
-      ...(revision === "c3a" && { revision }),
-      mode,
+      ...(revision !== "c3" && { revision }),
+      mode: comparisonMode(revision),
       index,
       name: entry[0],
       bytes: Buffer.byteLength(JSON.stringify(input)),
@@ -83,7 +86,8 @@ export async function compare(provider, generate, record, revision = "c3") {
       if (!stage) {
         try {
           checkContent(text, source);
-          if (revision === "c3a") requireFacts(text, source);
+          if (revision !== "c3") requireFacts(text, source);
+          if (revision === "c3b") requireGrounding(text, source);
         } catch {
           stage = "content";
         }

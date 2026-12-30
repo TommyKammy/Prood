@@ -1,10 +1,12 @@
 import { draftGuidance, timesIn } from "./prompt.mjs";
 
-export function draftPrompt(source) {
+export function draftPrompt(source, grounded = false) {
   const facts = [source.title, source.description, source.revisionReason].join("\n");
   const rules = [
     '資料からそのまま参加者に渡せる短い日本語の案内文を作成。JSONオブジェクト {"summary":"案内本文"} のみを返す。キーは必ず半角小文字のsummary一つ。本文は文字列。',
-    "件名と確定した事実を省略しない。日時・場所・費用・参加条件・否定・未定を正確に保持。内部記録、撤回文、不採用案、編集指示、解説は書かない。資料にない約束・依頼・補足は禁止。",
+    grounded
+      ? "件名と資料中の現行の事実だけを、原文の表現を保って漏れなく伝える。書かれていない項目には一切触れない。記載がないことは未定・不要・なしを意味しない。明記された否定や未定はその対象だけに限定する。補足、約束、勧誘、内部記録、編集指示は禁止。"
+      : "件名と確定した事実を省略しない。日時・場所・費用・参加条件・否定・未定を正確に保持。内部記録、撤回文、不採用案、編集指示、解説は書かない。資料にない約束・依頼・補足は禁止。",
     draftGuidance(source),
   ];
   if (source.revisionReason)
@@ -74,4 +76,80 @@ export function reviewRisk(summary, source) {
       return "withdrawn-detail";
   }
   return null;
+}
+
+// Match whole sentences only, after the quote-aware splitter.
+export const withdrawnSentence =
+  /^(?:以前の文面|旧文面|前回の)?(?:「[^「」]+」|『[^『』]+』)(?:という案内|という文面)?は(?:無効|白紙|撤回)(?:です|になりました|しました)?。?$/u;
+
+export function requireGrounding(summary, source) {
+  if (reviewRisk(summary, source)) throw Error("Unsupported claim");
+  const facts = [source.title, source.description, source.revisionReason]
+    .join("\n")
+    .normalize("NFKC");
+  const text = summary.normalize("NFKC");
+  const pending = /未定|決まっていません|未確定|確認中|調整中|検討中|未決定/u;
+  const topics = [
+    /日程|日付|開催日|曜日|日時/u,
+    /時間|時刻|何時|日時/u,
+    /場所|会場|集合先/u,
+    /料金|費用|参加費|受講料|材料費|入場料|価格/u,
+  ];
+  // Bind each predicate to its nearest topic, including coordinated subjects.
+  // A confirmed fact elsewhere in the sentence is not part of that subject.
+  const topicPattern = new RegExp(topics.map((topic) => topic.source).join("|"), "gu");
+  const modifiedTopic = new RegExp("^の(?:集合|開催|開始)?(" + topicPattern.source + ")", "u");
+  function uncertainSubjects(value) {
+    const subjects = [];
+    for (const clause of value.split(/[、。！？\n]/u)) {
+      let start = 0;
+      for (const match of clause.matchAll(new RegExp(pending.source, "gu"))) {
+        const before = clause.slice(start, match.index);
+        start = match.index + match[0].length;
+        const modifier = clause.slice(start).match(modifiedTopic);
+        if (modifier) {
+          subjects.push(modifier[1]);
+          continue;
+        }
+        const mentions = [...before.matchAll(topicPattern)];
+        let first = mentions.at(-1)?.index;
+        if (first === undefined) {
+          // A separate "which one" sentence refers back to the alternatives.
+          if (/どちら/u.test(before)) subjects.push(source.title);
+          continue;
+        }
+        for (let i = mentions.length - 2; i >= 0; i--) {
+          const previous = mentions[i];
+          const link = before.slice(previous.index + previous[0].length, first);
+          if (!/^(?:と|や|・|及び|および|ならびに)(?:集合|開催|開始)?$/u.test(link)) break;
+          first = previous.index;
+        }
+        subjects.push(before.slice(first));
+      }
+    }
+    return subjects;
+  }
+  const allowed = uncertainSubjects(facts);
+  for (const subject of uncertainSubjects(text)) {
+    for (const topic of topics) {
+      if (topic.test(subject) && !allowed.some((item) => topic.test(item)))
+        throw Error("Unsupported uncertainty");
+    }
+  }
+  for (const detail of [
+    /無料|無償/u,
+    /提供/u,
+    /配布/u,
+    /貸出|貸し出/u,
+    /販売/u,
+    /持参/u,
+    /予約/u,
+  ]) {
+    if (detail.test(text) && !detail.test(facts)) throw Error("Unsupported detail");
+  }
+  const amounts = (value) => value.replaceAll(",", "").match(/[0-9]+円/gu) ?? [];
+  const fees = amounts(facts);
+  for (const amount of amounts(text)) {
+    if (!fees.includes(amount)) throw Error("Unsupported fee");
+  }
 }

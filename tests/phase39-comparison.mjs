@@ -211,3 +211,106 @@ test("withdrawing an announcement does not imply the opposite", () => {
   assert.equal(reviewRisk("記念品の配布はありません。", source), "withdrawn-detail");
   assert.equal(reviewRisk("催しのお知らせです。", source), null);
 });
+
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { requireGrounding, withdrawnSentence } from "../apps/ai-runner/pilot/cloud-draft.mjs";
+
+test("C3b freezes a separate set, removes only withdrawn sentences and rejects unsupported claims before logging", async () => {
+  const rows = fixtures("c3b");
+  const old = new Set(fixtures("c3a").map((row) => JSON.stringify(row.input)));
+  assert.equal(rows.length, 20);
+  assert.equal(
+    createHash("sha256")
+      .update(JSON.stringify(rows.map((r) => r.entry)))
+      .digest("hex"),
+    "c8bfe98c55fda5ad2e57970139a48dfd901a1112a82d6dc7f8d9e5d3d98cfbc9",
+  );
+  for (const row of rows) assert.ok(row.prompt && !old.has(JSON.stringify(row.input)));
+  assert.doesNotMatch(rows[14].prompt, /700円/);
+  assert.match(rows[14].prompt, /500円/);
+  assert.match(rows[15].prompt, /350円/);
+  assert.throws(
+    () =>
+      selectInput(
+        { title: "展示", description: "「茶を販売します」は白紙です。" },
+        true,
+        true,
+        withdrawnSentence,
+      ),
+    SourceRejection,
+  );
+  assert.throws(() => requireGrounding("参加費は未定です。会場も未定です。", rows[5].source));
+  assert.doesNotThrow(() =>
+    requireGrounding("参加費は未定です。会場は染色室です。", rows[5].source),
+  );
+  assert.throws(() => requireGrounding("蜂蜜の販売はありません。", rows[8].source));
+  assert.throws(() => requireGrounding("受講料は900円ではありません。", rows[10].source));
+  let log = "";
+  await compare(
+    "openai",
+    async ({ model }) => ({
+      model,
+      costMicros: 1,
+      content: JSON.stringify({ summary: "根拠のない販売をします。" }),
+    }),
+    (line) => {
+      log += line;
+    },
+    "c3b",
+  );
+  assert.doesNotMatch(log, /根拠のない/);
+  const report = spawnSync(
+    process.execPath,
+    ["apps/ai-runner/pilot/quality-report.mjs", "grounding"],
+    { input: log, encoding: "utf8" },
+  );
+  assert.equal(report.status, 0, report.stderr);
+  assert.equal(JSON.parse(report.stdout.split("\n")[0]).total, 60);
+});
+
+test("C3b distinguishes confirmed and pending subjects in a combined sentence", () => {
+  const { source } = fixtures("c3b").find(({ entry }) => entry[0] === "未定の範囲");
+  const combined = "探鳥散歩は日曜日に実施しますが集合場所は未定です。";
+  assert.doesNotThrow(() => requireGrounding(combined, source));
+  assert.doesNotThrow(() => requireGrounding("集合場所は未定ですが日曜日に実施します。", source));
+  for (const draft of [
+    "開催日と集合場所は未定です。",
+    "集合場所は未定で開催日も未定です。",
+    "未定の開催日です。",
+  ]) {
+    assert.throws(() => requireGrounding(draft, source), /Unsupported uncertainty/);
+    assert.throws(
+      () => requireGrounding(draft, { ...source, description: combined }),
+      /Unsupported uncertainty/,
+    );
+  }
+});
+
+test("C3b screens archived C3a drafts without losing reviewed passes", () => {
+  const cases = fixtures("c3a");
+  const read = (file) =>
+    readFileSync(new URL("../docs/phase39-c3a-" + file, import.meta.url), "utf8");
+  for (const [provider, review] of Object.entries(JSON.parse(read("review.json")))) {
+    const critical = review.exceptions
+      .filter((e) => e.grade === "critical")
+      .flatMap((e) => e.indices);
+    const rejected = [];
+    for (const line of read(provider + ".txt")
+      .trim()
+      .split("\n")) {
+      if (!line.startsWith("{")) continue;
+      const { index, text } = JSON.parse(line);
+      if (!text) continue;
+      const source = selectInput(cases[index % cases.length].input, true, true, withdrawnSentence);
+      try {
+        requireGrounding(text, source);
+      } catch {
+        rejected.push(index);
+      }
+    }
+    assert.ok(critical.every((i) => rejected.includes(i)));
+    assert.ok(review.passed.every((i) => !rejected.includes(i)));
+    assert.equal(rejected.length, provider === "openai" ? 2 : 34);
+  }
+});

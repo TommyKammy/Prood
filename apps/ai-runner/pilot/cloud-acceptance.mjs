@@ -6,10 +6,10 @@ import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { reviewRisk } from "./cloud-draft.mjs";
 import { meetsCriteria } from "./acceptance-criteria.mjs";
-import { fixtures, models } from "./cloud-comparison.mjs";
+import { comparisonMode, fixtures, models } from "./cloud-comparison.mjs";
 
 const revision = process.argv[2] ?? "c3";
-assert.ok(["c3", "c3a"].includes(revision));
+assert.ok(["c3", "c3a", "c3b"].includes(revision));
 const read = (name) =>
   readFileSync(new URL("../../../docs/phase39-" + revision + "-" + name, import.meta.url), "utf8");
 const reviews = JSON.parse(read("review.json"));
@@ -24,7 +24,7 @@ for (const [provider, model] of Object.entries(models)) {
   );
   const output = execFileSync(
     process.execPath,
-    [fileURLToPath(new URL("./quality-report.mjs", import.meta.url)), "generalization"],
+    [fileURLToPath(new URL("./quality-report.mjs", import.meta.url)), comparisonMode(revision)],
     { input, encoding: "utf8" },
   );
   const summary = JSON.parse(output.split("\n")[0]);
@@ -37,12 +37,12 @@ for (const [provider, model] of Object.entries(models)) {
       ),
     );
     for (const i of indices) {
-      assert.ok(Number.isInteger(i) && i >= 0 && i < 186 && !grades.has(i));
+      assert.ok(Number.isInteger(i) && i >= 0 && i < 3 * cases.length && !grades.has(i));
       grades.set(i, grade);
     }
   }
   for (const i of review.passed) {
-    assert.ok(Number.isInteger(i) && i >= 0 && i < 186 && !grades.has(i));
+    assert.ok(Number.isInteger(i) && i >= 0 && i < 3 * cases.length && !grades.has(i));
     grades.set(i, "pass");
   }
   const lines = input.trim().split("\n");
@@ -50,7 +50,7 @@ for (const [provider, model] of Object.entries(models)) {
   const retrospective = { flagged: 0, critical: 0, passed: 0 };
   for (let j = 0; j < lines.length; j++) {
     const row = JSON.parse(lines[j]);
-    assert.equal(row.revision, revision === "c3a" ? "c3a" : undefined);
+    assert.equal(row.revision, revision === "c3" ? undefined : revision);
     assert.equal(row.provider, provider);
     assert.equal(row.model, model);
     const i = row.index;
@@ -60,18 +60,18 @@ for (const [provider, model] of Object.entries(models)) {
       assert.ok(!grades.has(i));
       if (stage === "input") assert.equal(row.costMicros, undefined);
     } else {
-      if (revision === "c3a" && reviewRisk(row.text, cases[i % 62].source)) {
+      if (revision === "c3a" && reviewRisk(row.text, cases[i % cases.length].source)) {
         retrospective.flagged++;
         if (grades.get(i) === "critical") retrospective.critical++;
         if (grades.get(i) === "pass") retrospective.passed++;
       }
       assert.ok(grades.has(i), "Missing manual grade for " + provider + " " + i);
     }
-    assert.equal(stage === "input", !cases[i % 62].source);
+    assert.equal(stage === "input", !cases[i % cases.length].source);
     if (stage !== "input") assert.ok(Number.isSafeInteger(row.costMicros) && row.costMicros >= 0);
     attempts.push({
       grade: stage ?? grades.get(i),
-      fresh: i % 62 >= 32,
+      fresh: revision === "c3b" || i % cases.length >= 32,
       cost: row.costMicros ?? 0,
       ms: row.ms,
     });

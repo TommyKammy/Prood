@@ -2,6 +2,7 @@
 // between pointerdown and click (or mousedown and drop) cancels the action.
 interface RenderSession {
   shell?: () => void;
+  sidebar?: () => void;
   list?: () => void;
 }
 const sessions = new WeakMap<HTMLElement, RenderSession>();
@@ -27,7 +28,7 @@ export function holdRender(element: HTMLElement, interaction: "drag" | "press" |
     controller.abort();
     sessions.delete(element);
     // Let the drop or click handler apply its optimistic change first.
-    const render = session.shell ?? session.list;
+    const render = session.shell ?? session.sidebar ?? session.list;
     if (render) setTimeout(render, 0);
   };
   const end = interaction === "menu" ? ["popstate"] :

@@ -13,7 +13,7 @@ import type {
 } from "@prood/domain";
 import { createI18n } from "@prood/web/i18n";
 import { jaMessages } from "../../apps/web/src/i18n/ja.js";
-import { deferRender } from "../../apps/web/src/render-session.js";
+import { deferRender, holdRender } from "../../apps/web/src/render-session.js";
 import { renderBoardView, resetBoardViewState } from "../../apps/web/src/task-board.js";
 import { renderTaskListView, type TaskListViewOptions } from "../../apps/web/src/task-list.js";
 import { moveToEditor } from "../../apps/web/src/task-list/keyboard.js";
@@ -168,6 +168,32 @@ describe("Phase 26.5 Batch 2: UX-190b task pane, UX-190c list click, UX-190f boa
     expect(press(input, "Escape")).toBe(true);
     expect(document.querySelector("[data-inline-title-input]")).toBeNull();
     expect(onSelectTask).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases sidebar presses on cancellation and prioritizes a pending shell render", () => {
+    vi.useFakeTimers();
+    try {
+      installHappyDom();
+      const sidebar = document.createElement("aside");
+      const full = vi.fn();
+      const partial = vi.fn();
+      holdRender(sidebar, "press");
+      expect(deferRender(sidebar, "shell", full)).toBe(true);
+      expect(deferRender(sidebar, "sidebar", partial)).toBe(true);
+      window.dispatchEvent(new window.PointerEvent("pointercancel"));
+      expect(full).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(full).toHaveBeenCalledTimes(1);
+      expect(partial).not.toHaveBeenCalled();
+      expect(deferRender(sidebar, "sidebar", partial)).toBe(false);
+      holdRender(sidebar, "press");
+      expect(deferRender(sidebar, "sidebar", partial)).toBe(true);
+      window.dispatchEvent(new window.PointerEvent("pointerup"));
+      vi.advanceTimersByTime(1);
+      expect(partial).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps a title press intact and opens the current row exactly once after a refresh", () => {
