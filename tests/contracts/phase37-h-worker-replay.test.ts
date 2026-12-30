@@ -98,3 +98,24 @@ it.each(["takeBack", "revoke", "stop", "expire"])("37-H respects current access 
     expect(body).not.toHaveProperty("claimId");
   }
 });
+
+it("37-H serializes concurrent confirmations and audits just the fields returned on replay", async () => {
+  const f = await setup();
+  const job = await f.job();
+  const { claimId } = await (await job.send("claim")).json();
+  await f.sql.updateTable("tasks").set({ description: "updated content", version: 2 }).where("id", "=", job.id).execute();
+  const before = await f.state(job.assignmentId);
+  const confirm = () => job.send("renew", { claimId, confirmedVersion: 2 }, "confirm");
+  const pair = await Promise.all([confirm(), confirm()]);
+  const receipts = await Promise.all(pair.map(r => r.json()));
+  expect(receipts[0]).toMatchObject({ baseVersion: 2, changed: false, claimValid: true });
+  expect(receipts[1]).toEqual(receipts[0]);
+  expect(await f.state(job.assignmentId)).toMatchObject({ version: before.version + 1, base_version: 2 });
+  expect((await job.send("release", { claimId, reason: "done" })).status).toBe(200);
+  const replay = await (await f.call("operations/confirm")).json();
+  expect(replay).toMatchObject({ claimValid: false, currentState: "returned" });
+  const audit = await f.sql.selectFrom("worker_audit").select("details_json")
+    .where("operation", "=", "operations").executeTakeFirstOrThrow();
+  expect(JSON.parse(audit.details_json).fields.sort()).toEqual(Object.keys(replay).sort());
+  expect(audit.details_json).not.toContain("updated content");
+});

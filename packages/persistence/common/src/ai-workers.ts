@@ -885,6 +885,8 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
           .where("id", "=", assignment.id)
           .executeTakeFirst();
         if (!current || current.version !== assignment.version) return missing;
+        const { payload, inputHash } = await taskInput(tx, task);
+        // Source resolution can wait on I/O. Check the live deadlines afterwards.
         const time = now();
         const iso = time.toISOString();
         if (validUntil <= iso) return new WorkerError(401, "INVALID_TOKEN");
@@ -892,7 +894,6 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
         if (old && old.expires_at <= iso) return new WorkerError(410, "KEY_EXPIRED");
         if (old && !lookup && old.fingerprint !== fingerprint) return new WorkerError(409, "KEY_CONFLICT");
         if (!lookup && task.id !== input.taskId) return missing;
-        const { payload, inputHash } = await taskInput(tx, task);
         const response = (
           row: ProodDatabase["worker_operations"],
           live: Pick<typeof current, "state" | "claim_id" | "expires_at" | "input_hash" | "base_version">,
