@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
+import { observeSubmissions, readPilotAudit } from "../worker-reconciliation.js";
 import { withPilot } from "../worker-pilot.js";
 import { it, expect } from "vitest";
 import { setup } from "./worker-job-harness.js";
@@ -31,10 +32,11 @@ it.runIf(id && node && box)(
         await delay(100);
       expect(docker("inspect", "-f", "{{.State.ExitCode}}", id)).toBe("42");
     };
+    const evidence = observeSubmissions((path, init) => f.app.request(f.origin + path, init));
     await withPilot(
       f.project.id,
       credential,
-      (path, init) => f.app.request(f.origin + path, init),
+      evidence.request,
       async (run) => {
         const first = await f.job();
         if (recovery) {
@@ -130,11 +132,50 @@ it.runIf(id && node && box)(
         expect(Date.now() - start).toBeLessThan(6000);
         expect(submissions).toBe(1);
         expect(modelEvents("generated")).toBe(1);
+        // Unknown callers share a single minute bucket across operations.
+        const denialCount = async () => {
+          const rows = await f.sql.selectFrom("worker_audit").selectAll().execute();
+          return rows
+            .filter((row) => {
+              const details = JSON.parse(row.details_json);
+              return (
+                details.outcome === "denied" &&
+                (recovery
+                  ? row.operation === "result" &&
+                    row.worker_id === f.worker.id &&
+                    details.actor === "ai_worker"
+                  : row.worker_id === null && row.workspace_id === null && details.actor === "unknown")
+              );
+            })
+            .reduce((sum, row) => sum + row.attempts, 0);
+        };
+        const before = await denialCount();
         expect((await second.send("result", { claimId, baseVersion: 1, summary: "late" })).status).toBe(
           recovery ? 404 : 401,
         );
         expect((await f.state(first.assignmentId)).state).toBe("review");
         expect((await f.state(second.assignmentId)).state).toBe("returned");
+        await evidence.verify(
+          f.db,
+          {
+            workspaceId: f.workspaceId,
+            workerId: f.worker.id,
+            dutyId: f.worker.duties[0]!.id,
+            projectId: f.project.id,
+          },
+          [{ assignmentId: first.assignmentId, taskId: first.id, attempts: 1 }],
+        );
+        expect(await denialCount()).toBe(before + 1);
+        const audit = await readPilotAudit(f.service, f.actor);
+        const controls = audit.filter(
+          (item) =>
+            item.operation === (recovery ? "grant" : "stop") &&
+            item.outcome === "succeeded" &&
+            item.userId === f.actor.userId &&
+            item.workerId === f.worker.id,
+        );
+        // The fixture grants once at registration. Withdrawal adds a second grant record.
+        expect(controls).toHaveLength(recovery ? 2 : 1);
         const results = await f.sql
           .selectFrom("worker_results")
           .select(["assignment_id", "summary"])

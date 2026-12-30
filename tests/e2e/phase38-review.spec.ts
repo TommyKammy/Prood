@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createWorkerService } from "@prood/persistence-common";
 import { runOnce } from "../../apps/ai-runner/src/runner.js";
+import { observeSubmissions, readPilotAudit } from "../worker-reconciliation.js";
 import { withPilot } from "../worker-pilot.js";
 import {
   ADMIN_EMAIL,
@@ -96,6 +97,7 @@ for (const revoke of pilot ? [false] : [false, true])
         await expect(action("takeBack")).toBeVisible();
         const [first] = await assignments();
         expect(first?.state).toBe("pending");
+        const evidence = observeSubmissions(server.workerRequest);
         const scenario = async (run: () => Promise<string>) => {
           const review = async (assignmentId: string) => {
             expect(await run()).toContain('"status":"review"');
@@ -129,7 +131,29 @@ for (const revoke of pilot ? [false] : [false, true])
           await expect(action("sendBack")).toBeHidden();
           await expect(panel).toContainText(reason);
           const rows = await assignments();
+          const audit = await readPilotAudit(service, actor);
+          for (const operation of ["assign", "sendBack"]) {
+            expect(audit.filter((item) => item.operation === operation)).toMatchObject([
+              {
+                outcome: "succeeded",
+                actor: "human",
+                userId,
+                projectId: project.id,
+                taskId: task.id,
+                dutyId,
+                workerId: worker.id,
+              },
+            ]);
+          }
+          expect(JSON.stringify(audit).includes(reason)).toBe(false);
+          const resultAudit = () =>
+            evidence.verify(
+              server.db,
+              { workspaceId: ws.id, projectId: project.id, workerId: worker.id, dutyId },
+              rows.map((row) => ({ assignmentId: row.id, taskId: task.id, attempts: 1 })),
+            );
           if (revoke) {
+            await resultAudit();
             expect(rows).toMatchObject([{ id: first!.id, state: "returned", reason: "worker_unavailable" }]);
             await expect(panel.locator("[data-worker-result] summary")).toContainText("差し戻し済みの結果");
             await expect(current).toHaveText(original);
@@ -175,6 +199,15 @@ for (const revoke of pilot ? [false] : [false, true])
           await expect
             .poll(async () => (await assignments()).map((r) => r.state))
             .toEqual(["closed", "closed"]);
+          await resultAudit();
+          const changes = await sql
+            .selectFrom("task_activity_events")
+            .select(["actor_user_id", "payload_json"])
+            .where("task_id", "=", task.id)
+            .where("event_type", "=", "task.updated")
+            .execute();
+          const done = changes.filter((row) => JSON.parse(row.payload_json).after?.completedAt);
+          expect(done.map((row) => row.actor_user_id)).toEqual([userId]);
           await page.reload();
           await expect(page.locator("[data-task-pane-complete-toggle]")).toHaveAttribute(
             "aria-pressed",
@@ -198,8 +231,7 @@ for (const revoke of pilot ? [false] : [false, true])
           await retained.locator("summary").click();
           await expect(retained.getByText(revised, { exact: true })).toBeVisible();
         };
-        if (pilot)
-          await withPilot(project.id, credential, server.workerRequest, (run) => scenario(() => run(0)));
+        if (pilot) await withPilot(project.id, credential, evidence.request, (run) => scenario(() => run(0)));
         else
           await scenario(async () =>
             JSON.stringify(
@@ -210,7 +242,7 @@ for (const revoke of pilot ? [false] : [false, true])
                   projectId: project.id,
                   credential,
                   fetch: async (url, init) =>
-                    server.workerRequest(new URL(String(url)).pathname + new URL(String(url)).search, init!),
+                    evidence.request(new URL(String(url)).pathname + new URL(String(url)).search, init!),
                 },
                 async (input) =>
                   input.revisionReason === reason

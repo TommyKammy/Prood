@@ -74,7 +74,11 @@ for (const locale of ["ja", "en"])
       await action("refresh").press("Enter");
       await expect(panel).toContainText(locale === "ja" ? "実行を頼むAI担当者" : "AI worker");
       await panel.locator("select").selectOption(dutyId);
+      // The old chooser already has this value. Wait for refresh to replace it
+      // before checking selection preservation and pressing Enter on Assign.
+      const oldChooser = await panel.locator("select").elementHandle();
       await action("refresh").press("Enter");
+      await oldChooser.waitForElementState("hidden", { timeout: 15000 });
       await expect(panel.locator("select")).toHaveValue(dutyId);
       await action("assign").press("Enter");
       await expect(action("takeBack")).toBeVisible();
