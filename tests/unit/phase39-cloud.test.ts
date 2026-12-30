@@ -74,3 +74,24 @@ it("39-C3a keeps observed quality separate from retrospective screening", () => 
     },
   ]);
 }, 20000);
+
+it("39-C3b reproduces the reviewed results for the 20 new cases without network access", () => {
+  const result = spawnSync(process.execPath, ["apps/ai-runner/pilot/cloud-acceptance.mjs", "c3b"], {
+    encoding: "utf8",
+    timeout: 15000,
+  });
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  const reports = result.stdout.trim().split("\n").map((line) => JSON.parse(line));
+  expect(reports).toHaveLength(2);
+  for (const [index, report] of reports.entries()) {
+    const editorial = index === 0 ? 2 : 3;
+    expect(report).toMatchObject({
+      provider: index === 0 ? "openai" : "opencode_go",
+      sent: 60,
+      all: { total: 60, pass: 60 - editorial, critical: 0, editorial, content: 0 },
+      costMicros: index === 0 ? 3749 : 4979,
+      accepted: true,
+    });
+    expect(report.fresh).toEqual(report.all);
+  }
+}, 20000);
