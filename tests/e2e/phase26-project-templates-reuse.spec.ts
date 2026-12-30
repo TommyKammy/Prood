@@ -78,7 +78,17 @@ test.afterAll(async () => {
 
 test("clone project dialog previews included/excluded items and creates clone", async () => {
   await adminPage.locator('[data-nav-view="settings"]').click();
-  await adminPage.locator('[data-settings-category="actions"]').click();
+  // Reproduce a shell refresh between the press and native click.
+  const actions = adminPage.locator('[data-settings-category="actions"]');
+  const toggle = adminPage.locator("[data-sidebar-toggle]");
+  await actions.hover();
+  await adminPage.mouse.down();
+  await toggle.evaluate(button => (button as HTMLElement).click());
+  await adminPage.mouse.up();
+  await expect(adminPage.locator(".prood-workspace-layout")).toHaveAttribute("data-sidebar-collapsed", "true");
+  await expect(actions).toHaveAttribute("aria-current", "page");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
   await adminPage.locator('[data-testid="open-clone-dialog-btn"]').click();
 
   const dialog = adminPage.locator('[data-testid="clone-project-dialog"]');
