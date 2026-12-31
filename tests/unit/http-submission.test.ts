@@ -86,3 +86,34 @@ it("recovers ambiguous submissions across reloads without storing content or reu
   expect((await submissionKey("approval", args)).key).not.toBe(first.key);
   expect(rows.size).toBe(1);
 });
+
+it("keeps a view creation key across reloads per actor and rotates it after success", async () => {
+  mockSessionStorage();
+  const send = vi.fn()
+    .mockRejectedValueOnce(new Error("response lost"))
+    .mockImplementation(async () => Response.json({ tab: { id: "v" } }, { status: 201 }));
+  vi.stubGlobal("fetch", send);
+  const submit = async (user: string) => {
+    vi.resetModules();
+    const { ViewTabsController } = await import("../../apps/web/src/workspace/view-tabs-controller.js");
+    const tabs = new ViewTabsController({
+      getActiveUserId: () => user, getActiveWorkspaceId: () => "w", getActiveProjectId: () => "p",
+      getActiveView: () => "board", render: vi.fn(),
+      // Simulate leaving the page before rendering the result.
+      guard: { begin: vi.fn(), isCurrent: () => false },
+    } as unknown as ConstructorParameters<typeof ViewTabsController>[0]);
+    tabs.viewTabNameDraft = "Board";
+    tabs.viewTabSaveFilters = false;
+    await Promise.all([tabs.submitCreateViewTab(), tabs.submitCreateViewTab()]);
+  };
+  await submit("alice");
+  await submit("bob");
+  await submit("alice");
+  await submit("alice");
+  expect(send).toHaveBeenCalledTimes(4);
+  const keys = send.mock.calls.map(([, opts]) => JSON.parse(opts.body).idempotencyKey);
+  expect(keys[0]).toBeTruthy();
+  expect(keys[1]).not.toBe(keys[0]);
+  expect(keys[2]).toBe(keys[0]);
+  expect(keys[3]).not.toBe(keys[0]);
+});

@@ -944,6 +944,16 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
             if (!await validFieldFilters(repos, projectId, filters)) return fail(400, "VALIDATION_ERROR", "error.validation");
             const existingTabs =
               await repos.projectViewTabs.listByProject(projectId);
+            // Legacy callers cannot distinguish a retry from an intentional copy.
+            // Check under the project lock, before changing defaults or emitting events.
+            if (idempotencyKey === null && existingTabs.some(tab =>
+              tab.createdBy === actor.userId && tab.name === name && tab.viewKind === viewKind &&
+              tab.isDefault === isDefault && tab.icon === icon &&
+              canonicalizeIdempotencyPayload(tab.filters) === canonicalizeIdempotencyPayload(filters) &&
+              canonicalizeIdempotencyPayload(tab.layout) === canonicalizeIdempotencyPayload(layout)
+            )) {
+              return fail(409, "CONFLICT", "error.idempotencyConflict");
+            }
             if (existingTabs.length >= MAX_PROJECT_VIEW_TABS) {
               return fail(409, "CONFLICT", "error.conflict");
             }

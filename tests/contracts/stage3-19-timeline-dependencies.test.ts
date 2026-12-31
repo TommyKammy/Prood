@@ -977,6 +977,35 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     return { h, admin, projId, wsId, post, invoke };
   }
 
+  it("replays note edits, revision restores and deletes across HTTP and MCP", async () => {
+    const { h, admin, wsId, post, invoke } = await appendFixture();
+    const created = await post(`workspaces/${wsId}/notes`, { title: "Original" }, "note-create");
+    const noteId = (created.data.note as { id: string }).id;
+    async function race(tool: string, method: string, input: object, event: string, revisionId?: string) {
+      const path = `http://prood.test/api/v1/notes/${noteId}` +
+        (revisionId ? `/revisions/${revisionId}/restore` : "");
+      const web = () => h.app.request(path, {
+        method, body: JSON.stringify(input),
+        headers: { origin: "http://prood.test", cookie: admin.jar.toHeader(),
+          "content-type": "application/json", "Idempotency-Key": tool },
+      });
+      const mcp = () => invoke(tool, { noteId, ...input, ...(revisionId ? { revisionId } : {}), idempotencyKey: tool });
+      const [response, result] = await Promise.all([web(), mcp()]);
+      expect(result.isError, JSON.stringify(result.payload.error)).toBe(false);
+      expect(response.status, tool).toBe(200);
+      expect([(await response.json()).idempotentReplay, result.payload.idempotentReplay].sort()).toEqual([false, true]);
+      expect((await (await web()).json()).idempotentReplay).toBe(true);
+      expect((await mcp()).payload.idempotentReplay).toBe(true);
+      expect(await h.db.kysely.selectFrom("outbox_events").select("event_id")
+        .where("event_type", "=", event).where("target_id", "=", noteId).execute()).toHaveLength(1);
+    }
+    await race("update_note", "PATCH", { expectedVersion: 1, title: "Updated" }, "note.updated");
+    const revisions = await invoke("list_note_revisions", { noteId });
+    const first = (revisions.payload.revisions as { id: string; version: number }[]).find(r => r.version === 1)!;
+    await race("restore_note_revision", "POST", { expectedVersion: 2 }, "note.restored", first.id);
+    await race("delete_note", "DELETE", { expectedVersion: 3 }, "note.deleted");
+  });
+
   it("shares creation keys across HTTP and MCP for sections, views, notes and approvals", async () => {
     const { h, admin, projId, wsId, post, invoke } = await appendFixture();
     const project = { projectId: projId };
@@ -1209,7 +1238,10 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     expect(stale.isError).toBe(true);
     expect(JSON.stringify(stale.payload)).toContain("VERSION_CONFLICT");
     await verifyBeforeDelete();
-    const deleted = await callTool(9, "delete_task_dependency", { ...target, expectedVersion });
+    const remove = { ...target, expectedVersion, idempotencyKey: "remove-edge" };
+    const deleted = await callTool(9, "delete_task_dependency", remove);
+    expect((await callTool(52, "delete_task_dependency", remove)).payload)
+      .toMatchObject({ deletedDependencyId: depId, idempotentReplay: true });
     expect(deleted.isError).toBe(false);
 
     // Distinct keys race for one edge, not for the same idempotency record.

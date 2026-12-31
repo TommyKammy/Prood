@@ -970,6 +970,21 @@ describe(`Stage 3 PR 17 attachments contracts (${process.env.PROOD_TEST_DB})`, (
     ];
     expect(sameBodies.map((b) => b.idempotentReplay).sort()).toEqual([false, true]);
 
+    const restore = () => harness.app.request(`http://prood.test/api/v1/attachments/${attSame.id}/restore`, {
+      method: "POST",
+      headers: { ...sameDelOpts.headers, "Idempotency-Key": "same-attachment-restore" },
+      body: JSON.stringify({ expectedVersion: 2 }),
+    });
+    const restored = await Promise.all([restore(), restore()]);
+    expect(restored.map(r => r.status)).toEqual([200, 200]);
+    const results = await Promise.all(restored.map(r => r.json()));
+    expect(results.map(r => r.idempotentReplay).sort()).toEqual([false, true]);
+    expect(await (await restore()).json()).toMatchObject({
+      attachment: { id: attSame.id, version: 3 }, idempotentReplay: true,
+    });
+    expect(await harness.db.kysely.selectFrom("outbox_events").select("event_id")
+      .where("event_type", "=", "attachment.restored").where("target_id", "=", attSame.id).execute()).toHaveLength(1);
+
     // 4. Orphan sweep cursor advances across batches so earlier registered objects never starve later orphans,
     //    and abandoned local temp files older than grace are reclaimed while fresh ones stay untouched.
     const trailingOrphanKey = `ws/${ctx.workspaceId}/att/att_zzzzzzzzzzzzzzzzzzzzzzzzzz`;
