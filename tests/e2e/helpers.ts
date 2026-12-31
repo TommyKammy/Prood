@@ -129,6 +129,8 @@ export interface StartE2EServerOptions {
    * Optional LLM gateway mock for AI UI E2E tests (Phase 27).
    */
   llmGateway?: import("@prood/application").LlmGatewayPort;
+  // Resolve after the browser fixture has created its isolated project.
+  lunaProject?: () => string;
 }
 
 export interface E2EServer {
@@ -408,6 +410,11 @@ export async function startE2EServer(
     async workerRequest(path, init) {
       if (!path.startsWith("/api/worker/")) throw Error("Unexpected pilot route");
       pilot ??= createApp({workerService, businessAppHttps:true, clock, dbHealth: db, auth,
+        ...(options.lunaProject && {
+          lunaAnnouncementProjectId: options.lunaProject(),
+          llmGateway: options.llmGateway,
+          aiSecretCipher: createAiSecretCipher(AUTH_SECRET),
+        }),
         uow:db.uow, idGenerator, trustedOrigins:["https://prood.test"]});
       return pilot.request("https://prood.test"+path, init);
     },

@@ -18,15 +18,75 @@ import {
   startE2EServer,
 } from "./helpers.js";
 
-test.use({ locale: "ja-JP" });
+test.use({ locale: "ja-JP", ...(process.env.PILOT_MODE === "luna-review" && { channel: "chrome" }) });
 const pilot = process.env.PILOT_MODE === "review";
-for (const revoke of pilot ? [false] : [false, true])
+const captureLuna = process.env.PILOT_MODE === "luna-review";
+for (const mode of pilot ? ["local"] : ["local", "revoke", "luna"]) {
+  const revoke = mode === "revoke";
+  const luna = mode === "luna";
   test(
-    revoke
-      ? "38-E keeps the sent-back label when the worker is unavailable"
-      : "38-E review, return, resubmit and complete in task details",
+    luna
+      ? "39-E requests, generates, sends back and completes a Luna draft in the WebUI"
+      : revoke
+        ? "38-E keeps the sent-back label when the worker is unavailable"
+        : "38-E review, return, resubmit and complete in task details",
     async ({ page }, info) => {
-      const server = await startE2EServer();
+      const reason = luna
+        ? "開始時刻を午後3時に訂正してください。"
+        : "開始時刻は午後3時です。案内に開始時刻を明記してください。";
+      let projectId = "";
+      const title = "架空の青空会議のお知らせ";
+      const description = luna
+        ? "水曜日の午後2時に図書室で開催。"
+        : "水曜日に図書室で開催。参加者への案内を作成。";
+      // Replay the two reviewed 39-E responses without outbound requests or provider credentials.
+      const samples = [
+        {
+          summary: title + "\n水曜日の午後2時に図書室で開催。",
+          promptTokens: 275,
+          completionTokens: 135,
+          estimatedCostMicros: 95,
+        },
+        {
+          summary: title + "\n水曜日の午後3時に図書室で開催。",
+          promptTokens: 312,
+          completionTokens: 119,
+          estimatedCostMicros: 91,
+        },
+      ];
+      let calls = 0;
+      const server = await startE2EServer(
+        luna
+          ? {
+              lunaProject: () => projectId,
+              llmGateway: {
+                async listCloudModels() {
+                  return ["gpt-6-luna"];
+                },
+                async completeChat(req) {
+                  expect(req.model).toBe("gpt-6-luna");
+                  expect(req.responseFormatJson).toBe(true);
+                  expect(req.cloudProvider).toBe("openai");
+                  const prompt = req.messages[1]!.content;
+                  expect(prompt).toContain("文言を承認");
+                  expect(JSON.parse(prompt.split("資料：").at(-1)!)).toEqual({
+                    title,
+                    description,
+                    dueOn: null,
+                    revisionReason: calls === 0 ? null : reason,
+                  });
+                  const { summary, ...usage } = samples[calls++]!;
+                  return {
+                    model: req.model,
+                    content: JSON.stringify({ summary }),
+                    ...usage,
+                    totalTokens: usage.promptTokens + usage.completionTokens,
+                  };
+                },
+              },
+            }
+          : {},
+      );
       const dir = mkdtempSync(join(tmpdir(), "review-"));
       try {
         const jar = await bootstrapAdmin(server);
@@ -45,6 +105,21 @@ for (const revoke of pilot ? [false] : [false, true])
         ).toBe(200);
         const ws = await createWorkspace(server, jar, "試験チーム", "review-team");
         const project = await createProject(server, jar, ws.id, "架空の会議");
+        projectId = project.id;
+        if (luna) {
+          const saved = await api(server.baseURL, "/api/v1/workspaces/" + ws.id + "/ai/settings", {
+            jar,
+            method: "PATCH",
+            json: {
+              enabled: true,
+              cloudKeys: { openai: "synthetic-test-only" },
+              selectCloudModel: { provider: "openai", model: "gpt-6-luna" },
+              cloudRoutes: { worker: "openai" },
+              monthlyBudgetMicros: 100000,
+            },
+          });
+          expect(saved.status).toBe(200);
+        }
         const sql = server.db.kysely;
         const { user_id: userId } = await sql
           .selectFrom("workspace_memberships")
@@ -53,8 +128,8 @@ for (const revoke of pilot ? [false] : [false, true])
           .executeTakeFirstOrThrow();
         const actor = { workspaceId: ws.id, userId };
         const task = await createTask(server, jar, project.id, {
-          title: "架空の青空会議のお知らせ",
-          description: "水曜日に図書室で開催。参加者への案内を作成。",
+          title,
+          description,
           assigneeId: userId,
         });
         const service = createWorkerService(server.db);
@@ -72,7 +147,9 @@ for (const revoke of pilot ? [false] : [false, true])
           projectId: project.id,
           dutyId,
           expectedVersion: 1,
-          operations: ["list", "claim", "renew", "result"],
+          operations: luna
+            ? ["list", "claim", "renew", "draft", "result"]
+            : ["list", "claim", "renew", "result"],
         });
         const { credential } = await service.issue({ ...actor, dutyId });
         await page.goto(server.baseURL);
@@ -85,20 +162,24 @@ for (const revoke of pilot ? [false] : [false, true])
         const panel = page.locator("[data-worker-panel]");
         const action = (key: string) => panel.locator('[data-worker-action="' + key + '"]');
         const current = panel.locator("[data-worker-result][open] p");
-        const reason = "開始時刻は午後3時です。案内に開始時刻を明記してください。";
         const assignments = () =>
           sql.selectFrom("worker_assignments").selectAll().where("task_id", "=", task.id).execute();
         const capture = async (name: string) => {
-          if (pilot) await page.screenshot({ animations: "disabled", path: info.outputPath(name + ".png") });
+          if (pilot || (captureLuna && luna))
+            await page.screenshot({ animations: "disabled", path: info.outputPath(name + ".png") });
         };
         await open();
         await panel.locator("select").selectOption(dutyId);
         await action("assign").click();
         await expect(action("takeBack")).toBeVisible();
-        const [first] = await assignments();
+        await capture("assigned");
+        const initial = await assignments();
+        expect(initial).toHaveLength(1);
+        const [first] = initial;
         expect(first?.state).toBe("pending");
         const evidence = observeSubmissions(server.workerRequest);
         const scenario = async (run: () => Promise<string>) => {
+          const seen = new Set<string>();
           const review = async (assignmentId: string) => {
             expect(await run()).toContain('"status":"review"');
             await action("refresh").click();
@@ -108,6 +189,43 @@ for (const revoke of pilot ? [false] : [false, true])
               .select("summary")
               .where("assignment_id", "=", assignmentId)
               .executeTakeFirstOrThrow();
+            if (luna) {
+              const sample = samples[seen.size]!;
+              expect(calls).toBe(seen.size + 1);
+              expect(result.summary).toBe(sample.summary);
+              const logs = await sql
+                .selectFrom("ai_execution_logs")
+                .select([
+                  "id",
+                  "project_id",
+                  "target_type",
+                  "target_id",
+                  "model",
+                  "outcome",
+                  "prompt_tokens",
+                  "completion_tokens",
+                  "total_tokens",
+                  "estimated_cost_micros",
+                ])
+                .where("workspace_id", "=", ws.id)
+                .execute();
+              expect(logs).toHaveLength(calls);
+              const fresh = logs.filter((log) => !seen.has(log.id));
+              expect(fresh).toHaveLength(1);
+              const log = fresh[0]!;
+              expect(log).toMatchObject({
+                project_id: project.id,
+                target_type: "task",
+                target_id: task.id,
+                model: "gpt-6-luna",
+                outcome: "succeeded",
+                prompt_tokens: sample.promptTokens,
+                completion_tokens: sample.completionTokens,
+                total_tokens: sample.promptTokens + sample.completionTokens,
+              });
+              expect(Number(log.estimated_cost_micros)).toBe(sample.estimatedCostMicros);
+              seen.add(log.id);
+            }
             expect(result.summary).toContain("図書室");
             expect(result.summary).toContain("水曜");
             await expect(current).toHaveText(result.summary);
@@ -117,6 +235,7 @@ for (const revoke of pilot ? [false] : [false, true])
           };
           const original = await review(first!.id);
           expect(original).not.toMatch(/午後[3３三]時|15[:：]00|15時/);
+          if (luna) expect(original.normalize("NFKC")).toMatch(/午後[2二]時|14:00|14時/);
           await capture("first");
           await panel.locator("textarea").fill(reason);
           if (revoke)
@@ -174,6 +293,7 @@ for (const revoke of pilot ? [false] : [false, true])
           await capture("revised");
           expect(revised).toMatch(/午後[3３三]時|15[:：]00|15時/);
           expect(revised).not.toBe(original);
+          if (luna) expect(revised.normalize("NFKC")).not.toMatch(/午後[2二]時|14:00|14時/);
           const history = panel.locator("[data-worker-result]:not([open])");
           await history.locator("summary").click();
           await expect(panel.getByText(original, { exact: true })).toBeVisible();
@@ -190,6 +310,7 @@ for (const revoke of pilot ? [false] : [false, true])
             expect(claimId).toBeTruthy();
             expect(group.every((o) => o.claim_id === claimId)).toBe(true);
             expect(group.some((o) => o.operation === "renew")).toBe(true);
+            expect(group.filter((o) => o.operation === "draft")).toHaveLength(luna ? 1 : 0);
             expect(group.filter((o) => o.operation === "result")).toHaveLength(1);
           }
           expect(new Set(ops.map((o) => o.key_digest)).size).toBe(ops.length);
@@ -224,12 +345,16 @@ for (const revoke of pilot ? [false] : [false, true])
           const retained = resultByHeading("過去の結果");
           await expect(sentBack.locator("summary")).toBeVisible();
           await expect(retained.locator("summary")).toBeVisible();
-          await capture("completed");
+          if (!luna) await capture("completed");
           await sentBack.locator("summary").click();
           await expect(sentBack.getByText(original, { exact: true })).toBeVisible();
           await expect(sentBack).toContainText(reason);
           await retained.locator("summary").click();
           await expect(retained.getByText(revised, { exact: true })).toBeVisible();
+          if (luna) {
+            expect((await getTask(server, jar, task.id)).task?.description).toBe(description);
+            await capture("completed");
+          }
         };
         if (pilot) await withPilot(project.id, credential, evidence.request, (run) => scenario(() => run(0)));
         else
@@ -241,13 +366,18 @@ for (const revoke of pilot ? [false] : [false, true])
                   origin: "https://prood.test",
                   projectId: project.id,
                   credential,
+                  gateway: luna,
                   fetch: async (url, init) =>
                     evidence.request(new URL(String(url)).pathname + new URL(String(url)).search, init!),
                 },
-                async (input) =>
-                  input.revisionReason === reason
-                    ? "水曜日の午後3時に図書室で開催します。"
-                    : "水曜日に図書室で開催します。",
+                luna
+                  ? async () => {
+                      throw Error("Unexpected local model");
+                    }
+                  : async (input) =>
+                      input.revisionReason === reason
+                        ? "水曜日の午後3時に図書室で開催します。"
+                        : "水曜日に図書室で開催します。",
               ),
             ),
           );
@@ -257,3 +387,4 @@ for (const revoke of pilot ? [false] : [false, true])
       }
     },
   );
+}
