@@ -1,3 +1,4 @@
+export * from "./purge-preflight.js";
 export * from "./recovery.js";
 import type { DatabaseHealthPort } from "@prood/application";
 import type { DbDriverKind } from "@prood/contracts";

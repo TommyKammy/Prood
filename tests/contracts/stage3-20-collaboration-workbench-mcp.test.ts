@@ -1,3 +1,4 @@
+import { readPurgePreflight } from "@prood/persistence-common";
 import { fixtureWrite } from "../fixture-submission.js";
 import { raceOneEvent } from "./state-race.js";
 import { approvalTargets, fieldTargets, guardRejectedWrite, taskTargets } from "./rejected-write.js";
@@ -2957,6 +2958,9 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       expect(JSON.stringify(frame.data)).not.toContain(marker);
     }
     expect(await tablesWithMarker(h, marker)).toEqual([]);
+    expect(await readPurgePreflight(h.db)).toMatchObject({
+      task: { residual: 0, noDirectHit: 1 }, note: { residual: 0, noDirectHit: 1 },
+    });
     // All three attachments must now be in `deleting` status with `deletedAt` set.
     await h.db.uow.run(async (repos) => {
       for (const id of [parentAtt.attId, childAtt.attId, noteAtt.attId]) {

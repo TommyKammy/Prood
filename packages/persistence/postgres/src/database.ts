@@ -5,6 +5,7 @@ import type { TransactionRepositories, UnitOfWork } from "@prood/application";
 import {
   assertSafeMigrationDefinition,
   readCompletionPreflight,
+  readPurgePreflight,
   createGuardedMigrationDb,
   createKyselyRepositories,
   executeWithTransientRetry,
@@ -46,6 +47,22 @@ export async function readPostgresCompletionPreflight(
   });
   try {
     return await readCompletionPreflight({ driver: "postgres", kysely }, details, schema);
+  } finally {
+    await kysely.destroy();
+  }
+}
+
+export async function readPostgresPurgePreflight(
+  connectionString: string, schema: string | undefined,
+) {
+  if (schema && (!VALID_PG_IDENTIFIER.test(schema) || schema.length > 63)) {
+    throw new Error("Invalid PROOD_PG_SCHEMA");
+  }
+  const kysely = new Kysely<ProodDatabase>({
+    dialect: new PostgresDialect({ pool: new Pool({ connectionString, max: 1 }) }),
+  });
+  try {
+    return await readPurgePreflight({ driver: "postgres", kysely }, schema);
   } finally {
     await kysely.destroy();
   }

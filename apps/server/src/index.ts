@@ -82,6 +82,7 @@ import {
   createPassphraseKeyMaterial,
   parseBackupKeyMaterial,
   readCompletionPreflight,
+  readPurgePreflight,
   readStatusFieldPreflight,
   type BackupKeyMaterial,
   type KyselyBackedDatabaseClient,
@@ -91,12 +92,14 @@ import {
   createPostgresDatabase,
   createPostgresRealtimeListener,
   readPostgresCompletionPreflight,
+  readPostgresPurgePreflight,
   restorePostgresDatabase,
 } from "@prood/persistence-postgres";
 import {
   backupSqliteDatabase,
   createSqliteDatabase,
   readSqliteCompletionPreflight,
+  readSqlitePurgePreflight,
   readSqliteStatusFieldPreflight,
   restoreSqliteDatabase,
 } from "@prood/persistence-sqlite";
@@ -517,6 +520,23 @@ export async function runAdminCli(
       return 1;
     } finally {
       if (!deps.db) await db?.close();
+    }
+  }
+
+  if (commandArgs[0] === "purge-preflight") {
+    const driver = deps.db?.driver ?? env.PROOD_DB_DRIVER ?? (env.DATABASE_URL ? "postgres" : "sqlite");
+    try {
+      if (commandArgs.length !== 1) throw new Error("Unexpected arguments");
+      const report = deps.db ? await readPurgePreflight(deps.db)
+        : driver === "sqlite" ? await readSqlitePurgePreflight(env.PROOD_SQLITE_PATH ?? resolve("prood.sqlite"))
+        : driver === "postgres" && env.DATABASE_URL
+          ? await readPostgresPurgePreflight(env.DATABASE_URL, env.PROOD_PG_SCHEMA?.trim()) : undefined;
+      if (!report) throw new Error("Invalid database configuration");
+      writeLine(JSON.stringify({ driver, ...report }));
+      return [report.task, report.note].some(r => r.residual || r.unverified) ? 2 : 0;
+    } catch {
+      writeLine(JSON.stringify({ error: "Cannot inspect purge history. Check admin purge-preflight, v72+ schema and read access." }));
+      return 1;
     }
   }
 
