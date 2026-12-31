@@ -10,7 +10,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 |---|---|---|---|---|---|---|---|
 | DELETE | [`/api/v1/approval-delegations/:delegationId`](../apps/server/src/routes/collaboration.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 委任IDと本人の取消権限、未取消を確認 |
 | DELETE | [`/api/v1/attachments/:attachmentId`](../apps/server/src/routes/attachments.ts) | ○ | ○ | 版照合（対象レコード） | 既存更新 | 照合 | 添付IDと対象版。復元は削除状態も確認 |
-| DELETE | [`/api/v1/notes/:noteId`](../apps/server/src/routes/notes.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | 現在のノート版。履歴復元は復元元の版と区別 |
+| DELETE | [`/api/v1/notes/:noteId`](../apps/server/src/routes/notes.ts) | ○ | ○ | 版照合（対象レコード） | 既存更新 | 照合 | 現在のノート版。履歴復元は復元元の版と区別 |
 | DELETE | [`/api/v1/project-templates/:templateId`](../apps/server/src/routes/work.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | 編集・削除するテンプレートの版 |
 | DELETE | [`/api/v1/projects/:projectId/custom-fields/:fieldId`](../apps/server/src/routes/work.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | 項目版を必須とし、利用影響の確認と併用 |
 | DELETE | [`/api/v1/projects/:projectId/cycles/:cycleId`](../apps/server/src/routes/dev-flow.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | サイクル版と操作可能な状態 |
@@ -85,7 +85,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | PATCH | [`/api/v1/admin/settings/signup-policy`](../apps/server/src/routes/admin.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | インスタンス設定をロックし表示時の更新日時を照合 |
 | PATCH | [`/api/v1/me/preferences`](../apps/server/src/routes/ui-preferences.ts) | ○ | — | 本人の選択・反応・既読状態 | 既存更新 | 照合 | 表示設定・通知設定は初回null、既存値は更新日時。プロフィールと不在設定は本人の更新日時を照合 |
 | PATCH | [`/api/v1/me/profile`](../apps/server/src/routes/profile.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | 表示設定・通知設定は初回null、既存値は更新日時。プロフィールと不在設定は本人の更新日時を照合 |
-| PATCH | [`/api/v1/notes/:noteId`](../apps/server/src/routes/notes.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | 現在のノート版。履歴復元は復元元の版と区別 |
+| PATCH | [`/api/v1/notes/:noteId`](../apps/server/src/routes/notes.ts) | ○ | ○ | 版照合（対象レコード） | 既存更新 | 照合 | 現在のノート版。履歴復元は復元元の版と区別 |
 | PATCH | [`/api/v1/project-templates/:templateId`](../apps/server/src/routes/work.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | 編集・削除するテンプレートの版 |
 | PATCH | [`/api/v1/projects/:projectId/custom-fields/:fieldId`](../apps/server/src/routes/work.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | 対象フィールド定義の版 |
 | PATCH | [`/api/v1/projects/:projectId/cycles/:cycleId`](../apps/server/src/routes/dev-flow.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | サイクル版と操作可能な状態 |
@@ -111,7 +111,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | PATCH | [`/api/v1/workspaces/:workspaceId/settings`](../apps/server/src/routes/work.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | ワークスペースをロックし設定の更新日時を照合 |
 | PATCH | [`/api/v1/workspaces/:workspaceId/tasks/:taskRef`](../apps/server/src/routes/work.ts) | — | — | 版照合（対象レコード） | 既存更新 | 照合 | タスク版。移動は移動先とカスタム項目の影響も確認 |
 | POST | [`/api/integrations/v1/tasks/:id/source-state`](../apps/server/src/routes/integration-tasks.ts) | — | — | 元記録の単調増加版 | 既存更新 | 照合 | 元記録の sourceVersion が保存版より大きい場合のみ適用 |
-| POST | [`/api/integrations/v1/tasks`](../apps/server/src/routes/integration-tasks.ts) | — | — | 業務アプリの再送キー | 新規・追記 | 追記 | アプリ別の冪等キーと未完了参照の重複検査 |
+| POST | [`/api/integrations/v1/tasks`](../apps/server/src/routes/integration-tasks.ts) | — | ○ | 業務アプリの再送キー | 新規・追記 | 追記 | アプリ別の冪等キーと未完了参照の重複検査 |
 | POST | [`/api/v1/approval-delegations`](../apps/server/src/routes/collaboration.ts) | — | ○ | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | 新しい代理承認の委任を登録 |
 | POST | [`/api/v1/approval-requests/:requestId/answer`](../apps/server/src/routes/collaboration.ts) | — | ○ | 申請状態・適用対象の前提 | 既存更新 | 照合 | 保留中の申請と回答権限を確認し、期限変更・一括変更の対象内容版と旧値を再照合 |
 | POST | [`/api/v1/approval-requests/:requestId/reassign`](../apps/server/src/routes/collaboration.ts) | — | ○ | 申請状態・適用対象の前提 | 状態遷移 | 状態 | 再割当元が現担当者で、申請が処理可能なこと |
@@ -121,7 +121,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | POST | [`/api/v1/bootstrap/admin`](../apps/server/src/routes/admin.ts) | — | — | 作成・追記（再送は別途確認） | 状態遷移 | 状態 | 初期管理者未作成かつ有効な初期化要求 |
 | POST | [`/api/v1/due-change-requests/:operationId/withdraw`](../apps/server/src/routes/collaboration.ts) | — | ○ | 申請状態・適用対象の前提 | 状態遷移 | 状態 | 申請者自身かつ取り下げ可能な申請 |
 | POST | [`/api/v1/invitations/accept`](../apps/server/src/routes/admin.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 招待が有効かつ未受諾 |
-| POST | [`/api/v1/notes/:noteId/revisions/:revisionId/restore`](../apps/server/src/routes/notes.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | 現在のノート版。履歴復元は復元元の版と区別 |
+| POST | [`/api/v1/notes/:noteId/revisions/:revisionId/restore`](../apps/server/src/routes/notes.ts) | ○ | ○ | 版照合（対象レコード） | 既存更新 | 照合 | 現在のノート版。履歴復元は復元元の版と区別 |
 | POST | [`/api/v1/projects/:projectId/archive`](../apps/server/src/routes/work.ts) | ○ | — | 版照合（対象レコード） | 既存更新 | 照合 | プロジェクト版。アーカイブ状態も確認 |
 | POST | [`/api/v1/projects/:projectId/automation/:rule`](../apps/server/src/routes/automation.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | ルールrevisionを照合。権限確認のみ指定不要 |
 | POST | [`/api/v1/projects/:projectId/clone`](../apps/server/src/routes/work.ts) | — | — | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | 元の内容を変更せずコピー先を新規作成 |
@@ -187,7 +187,7 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | POST | [`/api/v1/workspaces/:workspaceId/members/:userId/enable`](../apps/server/src/routes/admin.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 対象者の有効・無効状態と管理者制約を確認 |
 | POST | [`/api/v1/workspaces/:workspaceId/members/:userId/password-reset-token`](../apps/server/src/routes/admin.ts) | — | — | 状態遷移・対象の存在条件 | 新規・追記 | 追記 | 新しいパスワード再設定トークンの発行 |
 | POST | [`/api/v1/workspaces/:workspaceId/members`](../apps/server/src/routes/admin.ts) | — | — | 状態遷移・対象の存在条件 | 新規・追記 | 追記 | 未所属の利用者を追加。既存所属には拒否 |
-| POST | [`/api/v1/workspaces/:workspaceId/notes`](../apps/server/src/routes/notes.ts) | — | — | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | ノートの新規作成 |
+| POST | [`/api/v1/workspaces/:workspaceId/notes`](../apps/server/src/routes/notes.ts) | — | ○ | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | ノートの新規作成 |
 | POST | [`/api/v1/workspaces/:workspaceId/notifications/bounces`](../apps/server/src/routes/notifications.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 配信失敗の登録または解除。対象者の現状と操作条件を確認 |
 | POST | [`/api/v1/workspaces/:workspaceId/portfolios`](../apps/server/src/routes/portfolios.ts) | — | — | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | ポートフォリオの新規作成 |
 | POST | [`/api/v1/workspaces/:workspaceId/project-templates/:templateId/apply`](../apps/server/src/routes/work.ts) | — | — | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | テンプレートから新しいプロジェクトまたはタスクを生成 |
@@ -209,13 +209,13 @@ HTTP の変更メソッドと readOnlyHint が false の MCP ツールを列挙�
 | POST | [`/api/v1/workspaces`](../apps/server/src/routes/admin.ts) | — | — | 作成・追記（再送は別途確認） | 新規・追記 | 追記 | 新規プロジェクトまたはワークスペース作成 |
 | POST | [`/api/webhooks/github/:webhookId`](../apps/server/src/routes/dev-flow.ts) | — | — | 状態遷移・対象の存在条件 | 自動処理 | 再評価 | Webhook受信時に現在の連携設定と対象を参照して反映 |
 | POST | [`/api/worker/oauth/token`](../apps/server/src/routes/workers.ts) | — | — | 生成・照会・出力 | 更新対象外 | 出力 | 職務資格と有効状態を確認して発行 |
-| POST | [`/api/worker/v1/tasks/:id/claim`](../apps/server/src/routes/workers.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 依頼IDと未引受状態、日次予算を確認 |
-| POST | [`/api/worker/v1/tasks/:id/draft`](../apps/server/src/routes/workers.ts) | — | — | 生成・照会・出力 | 更新対象外 | 出力 | 検索・類似度判定・草案生成・要約。提案の適用は別操作 |
-| POST | [`/api/worker/v1/tasks/:id/release`](../apps/server/src/routes/workers.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 引き受け番号と返却理由を確認 |
-| POST | [`/api/worker/v1/tasks/:id/renew`](../apps/server/src/routes/workers.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 有効な引き受け番号・期限を確認 |
-| POST | [`/api/worker/v1/tasks/:id/result`](../apps/server/src/routes/workers.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 作業中の依頼・引き受け番号・期限・基準版を照合し結果を一意に保存 |
-| POST | [`/api/worker/v1/tasks/:id/resume`](../apps/server/src/routes/workers.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 待ちの番号を照合し新番号を発行 |
-| POST | [`/api/worker/v1/tasks/:id/wait`](../apps/server/src/routes/workers.ts) | — | — | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 作業中の番号、理由と見直し日を確認 |
+| POST | [`/api/worker/v1/tasks/:id/claim`](../apps/server/src/routes/workers.ts) | — | ○ | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 依頼IDと未引受状態、日次予算を確認 |
+| POST | [`/api/worker/v1/tasks/:id/draft`](../apps/server/src/routes/workers.ts) | — | ○ | 生成・照会・出力 | 更新対象外 | 出力 | 検索・類似度判定・草案生成・要約。提案の適用は別操作 |
+| POST | [`/api/worker/v1/tasks/:id/release`](../apps/server/src/routes/workers.ts) | — | ○ | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 引き受け番号と返却理由を確認 |
+| POST | [`/api/worker/v1/tasks/:id/renew`](../apps/server/src/routes/workers.ts) | — | ○ | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 有効な引き受け番号・期限を確認 |
+| POST | [`/api/worker/v1/tasks/:id/result`](../apps/server/src/routes/workers.ts) | — | ○ | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 作業中の依頼・引き受け番号・期限・基準版を照合し結果を一意に保存 |
+| POST | [`/api/worker/v1/tasks/:id/resume`](../apps/server/src/routes/workers.ts) | — | ○ | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 待ちの番号を照合し新番号を発行 |
+| POST | [`/api/worker/v1/tasks/:id/wait`](../apps/server/src/routes/workers.ts) | — | ○ | 状態遷移・対象の存在条件 | 状態遷移 | 状態 | 作業中の番号、理由と見直し日を確認 |
 | PUT | [`/api/v1/me/out-of-office`](../apps/server/src/routes/profile.ts) | ○ | — | 本人の選択・反応・既読状態 | 既存更新 | 照合 | 表示設定・通知設定は初回null、既存値は更新日時。プロフィールと不在設定は本人の更新日時を照合 |
 | PUT | [`/api/v1/projects/:projectId/custom-fields/reorder`](../apps/server/src/routes/work.ts) | — | — | 版照合対象・並び・集合・一括操作 | 既存更新 | 照合 | 変更前の有効項目ID順を照合 |
 | PUT | [`/api/v1/projects/:projectId/dashboard/layout`](../apps/server/src/routes/dashboard.ts) | ○ | — | 版照合対象・個別契約 | 既存更新 | 照合 | 本人の配置版を照合し初回はnull |

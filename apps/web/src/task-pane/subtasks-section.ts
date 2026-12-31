@@ -1,3 +1,4 @@
+import { submissionKey } from "../submission-key.js";
 import { isTaskCompleted } from "@prood/domain";
 import { completionMark } from "../task-completion.js";
 import type { TaskDto } from "@prood/contracts";
@@ -198,13 +199,18 @@ export class TaskPaneSubtasksSection {
             this.setDisabled(true);
             button.textContent = t("taskPane.addingSubtask");
             const parentSectionId = this.host.getState()?.task.sectionId ?? null;
-            void createTask(this.host.getProject().id, {
+            const project = this.host.getProject();
+            const payload = {
               title,
               ...(this.dueOn ? { dueOn: this.dueOn } : {}),
               ...(this.assigneeId ? { assigneeId: this.assigneeId } : {}),
               parentTaskId: this.host.opts.taskId,
               ...(parentSectionId ? { sectionId: parentSectionId } : {}),
-            }).then((res) => {
+            };
+            const submission = submissionKey("pane-subtask",
+              [this.host.opts.currentUserId, project.workspaceId, project.id, payload]);
+            void createTask(project.id, { ...payload, idempotencyKey: submission.key }).then((res) => {
+              submission.settle(res);
               this.creatingSubtask = false;
               this.host.onMutationSettled?.();
               if (this.host.isDestroyed()) return;

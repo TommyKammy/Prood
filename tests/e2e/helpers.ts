@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.ts";
 import {createWorkerService} from "@prood/persistence-common";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -468,7 +469,7 @@ export async function api<T>(
     headers?: Record<string, string>;
   } = {},
 ): Promise<{ status: number; data: T; headers: Headers }> {
-  const res = await fetch(`${baseURL}${path}`, {
+  const res = await fetch(`${baseURL}${path}`, fixtureWrite(path, {
     method: init.method ?? "GET",
     headers: {
       origin: baseURL,
@@ -477,7 +478,7 @@ export async function api<T>(
       ...init.headers,
     },
     body: init.json === undefined ? undefined : JSON.stringify(init.json),
-  });
+  }));
   const text = await res.text();
   return {
     status: res.status,

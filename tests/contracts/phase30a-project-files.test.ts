@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.js";
 import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -148,7 +149,7 @@ async function req(
   if (method !== "GET" && method !== "HEAD") {
     headers.set("origin", BASE_URL);
   }
-  const res = await app.request(`${BASE_URL}${path}`, { method, headers, body });
+  const res = await app.request(`${BASE_URL}${path}`, fixtureWrite(path, { method, headers, body }));
   opts.jar?.updateFrom(res);
   return res;
 }

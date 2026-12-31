@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.js";
 import { taskReorderPreconditions } from "@prood/domain";
 import { grantTestClient } from "../grant-mcp.js";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -282,11 +283,11 @@ async function httpJson<T>(
   }
   if (body !== undefined) headers.set("Content-Type", "application/json");
   const res = await app.fetch(
-    new Request(`http://prood.test${path}`, {
+    new Request(`http://prood.test${path}`, fixtureWrite(path, {
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
-    }),
+    })),
   );
   if (jar) jar.updateFrom(res);
   const text = await res.text();
@@ -2533,7 +2534,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       form.set("ownerId", ownerId);
       form.set("filename", filename);
       form.set("file", new Blob([validPng], { type: "image/png" }), filename);
-      return h.app.request("http://prood.test/api/v1/attachments", {
+      return h.app.request("http://prood.test/api/v1/attachments", fixtureWrite("http://prood.test/api/v1/attachments", {
         method: "POST",
         headers: {
           origin: "http://prood.test",
@@ -2541,7 +2542,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
           "X-Prood-Upload": "1",
         },
         body: form,
-      });
+      }));
     };
 
     const upTaskRes = await uploadForm("task", bTaskId, "task-secret.png");

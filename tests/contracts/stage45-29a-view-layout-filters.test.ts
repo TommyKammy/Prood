@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -253,7 +254,7 @@ async function api<T>(
   headers: Record<string, string> = {},
 ): Promise<ApiCallResult<T>> {
   const hasJson = body !== undefined;
-  const res = await h.app.request(`http://prood.test${path}`, {
+  const res = await h.app.request(`http://prood.test${path}`, fixtureWrite(path, {
     method,
     headers: {
       origin: "http://prood.test",
@@ -262,7 +263,7 @@ async function api<T>(
       ...headers,
     },
     ...(hasJson ? { body: JSON.stringify(body) } : {}),
-  });
+  }));
   const raw = await res.text();
   return {
     status: res.status,

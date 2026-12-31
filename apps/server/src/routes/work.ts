@@ -214,7 +214,7 @@ export function registerWorkRoutes(
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
       checkCustomFieldIds(body.customFields);
-      if (!readSubmissionKey(body, c.req.header("idempotency-key"))) {
+      if (!readSubmissionKey(body, c.req.header("idempotency-key"), "required")) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
       const actorResult = await resolveActorOrRespond(c, c.get("session"));
@@ -1053,7 +1053,7 @@ export function registerWorkRoutes(
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
-      if (!readSubmissionKey(body, c.req.header("idempotency-key"))) {
+      if (!readSubmissionKey(body, c.req.header("idempotency-key"), "required")) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
       const actorResult = await resolveActorOrRespond(c, c.get("session"));
@@ -1653,7 +1653,7 @@ export function registerWorkRoutes(
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
-      if (!readSubmissionKey(body, c.req.header("idempotency-key"))) {
+      if (!readSubmissionKey(body, c.req.header("idempotency-key"), "required")) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
       const actorResult = await resolveActorOrRespond(c, c.get("session"));

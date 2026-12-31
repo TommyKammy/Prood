@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.js";
 import { expect, test, type Page } from "@playwright/test";
 import type { MeResponse, MyTasksResponse } from "@prood/contracts";
 import {
@@ -147,9 +148,9 @@ test("search opens the matching comment, field or file", async ({ page }) => {
     form.set("ownerId", task.id);
     form.set("filename", "jasmine.txt");
     form.set("file", new Blob(["hello"], { type: "text/plain" }), "jasmine.txt");
-    const upload = await fetch(server.baseURL + "/api/v1/attachments", {
+    const upload = await fetch(server.baseURL + "/api/v1/attachments", fixtureWrite(server.baseURL + "/api/v1/attachments", {
       method: "POST", headers: { origin: server.baseURL, cookie: jar.toHeader(), "X-Prood-Upload": "1" }, body: form,
-    });
+    }));
     expect(upload.status).toBe(201);
     await login(page, server.baseURL);
     for (const [term, kind] of [["lavender", "comment"], ["sunflower", "field"], ["jasmine", "attachment"]] as const) {

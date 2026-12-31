@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.js";
 import { guardRejectedWrite } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
@@ -239,11 +240,11 @@ async function api<T>(
   if (key) headers["Idempotency-Key"] = key;
   if (jar) headers.cookie = jar.toHeader();
   if (body !== undefined) headers["content-type"] = "application/json";
-  const res = await h.app.request(`http://prood.test${path}`, {
+  const res = await h.app.request(`http://prood.test${path}`, fixtureWrite(path, {
     method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
+  }));
   if (jar) jar.updateFrom(res);
   const text = await res.text();
   return {
@@ -387,8 +388,15 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
     expect(updatedTpl.status).toBe(200);
     expect(updatedTpl.data.template.version).toBe(2);
 
+    const missing = () => h.app.request(`http://prood.test/api/v1/projects/${devProject.id}/task-templates/${tpl.id}/apply`, {
+      method: "POST",
+      headers: { origin: "http://prood.test", cookie: admin.jar.toHeader(), "content-type": "application/json" },
+      body: JSON.stringify({ title: "Investigate DB latency", baseDate: "2026-12-10" }),
+    });
+    expect((await Promise.all([missing(), missing()])).map(r => r.status)).toEqual([400, 400]);
+
     // Apply in Dev project with explicit baseDate & idempotencyKey
-    const applied1 = await api<ApplyTaskTemplateResponse>(
+    const applyOnce = () => api<ApplyTaskTemplateResponse>(
       h,
       admin.jar,
       "POST",
@@ -399,7 +407,11 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
         idempotencyKey: "tpl-apply-001",
       },
     );
-    expect(applied1.status).toBe(201);
+    const pair = await Promise.all([applyOnce(), applyOnce()]);
+    expect(pair.map(r => r.status)).toEqual([201, 201]);
+    expect(pair.map(r => r.data.idempotentReplay).sort()).toEqual([false, true]);
+    const applied1 = pair.find(r => !r.data.idempotentReplay)!;
+    expect(pair[0].data.task.id).toBe(pair[1].data.task.id);
     expect(applied1.data.task.title).toBe("Investigate DB latency");
     expect(applied1.data.task.issueKey).toBe("PLAT-1");
     expect(applied1.data.task.progress).toBe(10);

@@ -1,3 +1,4 @@
+import { submissionKey } from "../submission-key.js";
 import type {
   ProjectDto,
   ProjectTabSettings,
@@ -478,16 +479,12 @@ export class ViewTabsController {
     this.viewTabSubmitting = true;
     this.viewTabsError = "";
     d.render();
-    const idempotencyKey =
-      typeof crypto !== "undefined" && "randomUUID" in crypto
-        ? crypto.randomUUID()
-        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const icon = this.viewTabIconDraft.trim();
     const copyFrom =
       d.getActiveView() === "list" && this.viewTabKindDraft === "list"
         ? (this.activeCustomViewTabId ?? "list")
         : null;
-    const res = await createProjectViewTab(projectId, {
+    const payload = {
       name,
       viewKind: this.viewTabKindDraft,
       ...(icon ? { icon } : {}),
@@ -500,8 +497,10 @@ export class ViewTabsController {
         ? { layout: this.activeViewLayout }
         : {}),
       isDefault: this.viewTabMakeDefault,
-      idempotencyKey,
-    });
+    };
+    const submission = submissionKey("project-view", [d.getActiveUserId(), workspaceId, projectId, payload]);
+    const res = await createProjectViewTab(projectId, { ...payload, idempotencyKey: submission.key });
+    submission.settle(res);
     if (
       !d.guard.isCurrent(token) ||
       d.getActiveWorkspaceId() !== workspaceId ||

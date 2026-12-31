@@ -1,3 +1,4 @@
+import { setSubmissionUser } from "../submission-key.js";
 import type { MeResponse } from "@prood/contracts";
 import type { AuthoritySnapshot } from "./generation-guard.js";
 import type { PreferencesController } from "./preferences-controller.js";
@@ -36,6 +37,7 @@ export function createSessionController(ctx: ScopeContext, deps: SessionDependen
       ctx.projectViews.resetViewSingletons();
     }
     ctx.activeUserId = profile.user.id;
+    setSubmissionUser(profile.user.id);
 
     const memberships = profile.memberships ?? [];
     if (memberships.length > 0 && !deps.isSpecialRoute()) {
@@ -90,6 +92,7 @@ export function createSessionController(ctx: ScopeContext, deps: SessionDependen
     ctx.realtimeBridge.close();
     ctx.guard.invalidateSession();
     ctx.activeUserId = null;
+    setSubmissionUser(null);
     ctx.activeWorkspaceId = null;
     ctx.activeView = "list";
     ctx.projectViews.resetViewSingletons();

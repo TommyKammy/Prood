@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server as HttpServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -376,11 +377,11 @@ describe(`Stage 2 PR 13a SSE 50-connection write latency SLA (${targetDb})`, () 
         headers.set("content-type", "application/json");
         body = JSON.stringify(init.json);
       }
-      const response = await fetch(`${baseUrl}${path}`, {
+      const response = await fetch(`${baseUrl}${path}`, fixtureWrite(path, {
         method: init.method ?? "GET",
         headers,
         body,
-      });
+      }));
       init.jar?.updateFrom(response);
       return response;
     }

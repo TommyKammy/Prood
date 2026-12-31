@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.js";
 import { guardRejectedWrite } from "./rejected-write.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server as HttpServer } from "node:http";
@@ -207,7 +208,7 @@ async function startTestServer(db: KyselyBackedDatabaseClient): Promise<TestServ
     options: { json?: unknown; headers?: Record<string, string> } = {},
   ): Promise<{ status: number; data: T; headers: Headers }> {
     const hasJson = options.json !== undefined;
-    const res = await fetch(`${baseURL}${path}`, {
+    const res = await fetch(`${baseURL}${path}`, fixtureWrite(path, {
       method,
       headers: {
         cookie: user.jar.toHeader(),
@@ -215,7 +216,7 @@ async function startTestServer(db: KyselyBackedDatabaseClient): Promise<TestServ
         ...(options.headers ?? {}),
       },
       ...(hasJson ? { body: JSON.stringify(options.json) } : {}),
-    });
+    }));
     const text = await res.text();
     return {
       status: res.status,

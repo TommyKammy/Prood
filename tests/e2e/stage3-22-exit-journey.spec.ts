@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.js";
 import { expect, test, type Page } from "@playwright/test";
 import { addDaysToIsoDate, formatDateInTimezone } from "@prood/domain";
 import type {
@@ -491,7 +492,7 @@ test("Stage 3 exit journey: IME-safe search, Nobita conflict/history, attachment
       new Blob([new Uint8Array(bytes)], { type: mimeType }),
       filename,
     );
-    return fetch(`${server!.baseURL}/api/v1/attachments`, {
+    return fetch(`${server!.baseURL}/api/v1/attachments`, fixtureWrite(`${server!.baseURL}/api/v1/attachments`, {
       method: "POST",
       headers: {
         origin: server!.baseURL,
@@ -499,7 +500,7 @@ test("Stage 3 exit journey: IME-safe search, Nobita conflict/history, attachment
         "X-Prood-Upload": "1",
       },
       body: form,
-    });
+    }));
   };
 
   const htmlUpload = await upload(

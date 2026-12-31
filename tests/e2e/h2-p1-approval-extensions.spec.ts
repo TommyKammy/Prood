@@ -111,9 +111,23 @@ test("H2-P1 E2E: send-back in Inbox -> returned state & resubmit in Task Detail"
       const dateInput = requesterCtx.page.locator("[data-due-change-date]");
       await expect(dateInput).toHaveValue("2027-02-20");
       await dateInput.fill("2027-02-26");
+      const keys: string[] = [];
+      await requesterCtx.page.route("**/due-change-requests*", async route => {
+        if (route.request().method() !== "POST") return route.continue();
+        keys.push(route.request().postDataJSON().idempotencyKey);
+        if (keys.length === 1) return route.fulfill({ status: 503, json: { error: { code: "UNAVAILABLE" } } });
+        await route.continue();
+      });
+      await requesterCtx.page.locator("[data-due-change-submit]").click();
+      await expect(requesterCtx.page.locator("[data-task-pane-due-change-error]")).toBeVisible();
+      await requesterCtx.page.reload();
+      await resubmitBtn.click();
+      await dateInput.fill("2027-02-26");
       await requesterCtx.page.locator("[data-due-change-submit]").click();
 
       await expect(statusEl).toHaveAttribute("data-due-change-status", "pending");
+      expect(keys[0]).toBeTruthy();
+      expect(keys).toEqual([keys[0], keys[0]]);
       await expect(requesterCtx.page.locator("[data-task-pane-due-change]")).toContainText(
         "2027-02-26",
       );

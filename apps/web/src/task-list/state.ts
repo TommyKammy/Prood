@@ -23,6 +23,7 @@ import type { I18nInstance, MessageKey } from "../i18n/messages.js";
 import { canWriteProject } from "../project-permissions.js";
 
 export interface TaskListViewOptions {
+  currentUserId?: string | null;
   manageStatuses?: import("../status-editor.js").StatusManager;
   feedback?: import("../completion-feedback.js").CompletionFeedback;
   projectHeader?: HTMLElement | null;
@@ -94,6 +95,7 @@ export interface ListInsertion {
 }
 
 export interface SectionSubmission {
+  submission?: ReturnType<typeof import("../submission-key.js").submissionKey>;
   insertion: ListInsertion;
   customFields?: Record<string, CustomFieldValue>;
   key: string;

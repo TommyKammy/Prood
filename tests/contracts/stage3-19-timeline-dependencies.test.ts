@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.js";
 import { createKnowledgeUseCases } from "@prood/feature-knowledge/server";
 import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
@@ -296,7 +297,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     // 1. startOn validation on create: inverted range rejected with 400
     const badCreate = await h.app.request(
       `http://prood.test/api/v1/projects/${pubProjId}/tasks`,
-      {
+      fixtureWrite(`http://prood.test/api/v1/projects/${pubProjId}/tasks`, {
         method: "POST",
         headers: {
           origin: "http://prood.test",
@@ -308,7 +309,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
           startOn: "2026-12-10",
           dueOn: "2026-12-05",
         }),
-      },
+      }),
     );
     expect(badCreate.status).toBe(400);
 
@@ -322,7 +323,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     ) => {
       const res = await h.app.request(
         `http://prood.test/api/v1/projects/${projectId}/tasks`,
-        {
+        fixtureWrite(`http://prood.test/api/v1/projects/${projectId}/tasks`, {
           method: "POST",
           headers: {
             origin: "http://prood.test",
@@ -330,7 +331,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
             "content-type": "application/json",
           },
           body: JSON.stringify({ title, startOn, dueOn }),
-        },
+        }),
       );
       expect(res.status).toBe(201);
       return ((await res.json()) as TaskResponse).task;
@@ -977,10 +978,70 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     return { h, admin, projId, wsId, post, invoke };
   }
 
+  it("#197 rejects keyless POSTs and commits one result per explicit operation", async () => {
+    // appendFixture.post sends raw requests: no fixtureWrite defaults here.
+    const { h, admin, projId, wsId, post } = await appendFixture();
+    async function verify(path: string, body: object, field: string, event: string) {
+      const missing = () => post(path, body);
+      const rejected = [...await Promise.all([missing(), missing()]), await missing()];
+      expect(rejected.map(r => r.status), path).toEqual([400, 400, 400]);
+      const events = () => h.db.kysely.selectFrom("outbox_events").select("target_id")
+        .where("event_type", "=", event).where("outcome", "=", "succeeded").execute();
+      expect(await events()).toEqual([]);
+      const send = () => post(path, body, "first-" + field);
+      const responses = [...await Promise.all([send(), send()]), await send()];
+      expect(responses.map(r => r.status).sort(), path).toEqual([200, 200, 201]);
+      const ids = responses.map(r => (r.data[field] as { id: string }).id);
+      expect(ids[0]).toBeTruthy();
+      expect(new Set(ids).size).toBe(1);
+      expect(await events()).toEqual([{ target_id: ids[0] }]);
+      const next = await post(path, body, "next-" + field);
+      expect(next.status, path).toBe(201);
+      expect((next.data[field] as { id: string }).id).not.toBe(ids[0]);
+      expect(await events()).toHaveLength(2);
+      return ids[0]!;
+    }
+    const task = await verify(`projects/${projId}/tasks`, { title: "Review" }, "task", "task.created");
+    await verify(`tasks/${task}/comments`, { body: "Review" }, "comment", "task.comment.created");
+    await verify(`projects/${projId}/sections`, { name: "Review" }, "section", "project.section.created");
+    await verify(`workspaces/${wsId}/notes`, { title: "Review", projectId: projId }, "note", "note.created");
+    await verify(`tasks/${task}/approvals`, { approverUserId: admin.userId, note: "Review" },
+      "approval", "task.approval.requested");
+  });
+
+  it("replays note edits, revision restores and deletes across HTTP and MCP", async () => {
+    const { h, admin, wsId, post, invoke } = await appendFixture();
+    const created = await post(`workspaces/${wsId}/notes`, { title: "Original" }, "note-create");
+    const noteId = (created.data.note as { id: string }).id;
+    async function race(tool: string, method: string, input: object, event: string, revisionId?: string) {
+      const path = `http://prood.test/api/v1/notes/${noteId}` +
+        (revisionId ? `/revisions/${revisionId}/restore` : "");
+      const web = () => h.app.request(path, fixtureWrite(path, {
+        method, body: JSON.stringify(input),
+        headers: { origin: "http://prood.test", cookie: admin.jar.toHeader(),
+          "content-type": "application/json", "Idempotency-Key": tool },
+      }));
+      const mcp = () => invoke(tool, { noteId, ...input, ...(revisionId ? { revisionId } : {}), idempotencyKey: tool });
+      const [response, result] = await Promise.all([web(), mcp()]);
+      expect(result.isError, JSON.stringify(result.payload.error)).toBe(false);
+      expect(response.status, tool).toBe(200);
+      expect([(await response.json()).idempotentReplay, result.payload.idempotentReplay].sort()).toEqual([false, true]);
+      expect((await (await web()).json()).idempotentReplay).toBe(true);
+      expect((await mcp()).payload.idempotentReplay).toBe(true);
+      expect(await h.db.kysely.selectFrom("outbox_events").select("event_id")
+        .where("event_type", "=", event).where("target_id", "=", noteId).execute()).toHaveLength(1);
+    }
+    await race("update_note", "PATCH", { expectedVersion: 1, title: "Updated" }, "note.updated");
+    const revisions = await invoke("list_note_revisions", { noteId });
+    const first = (revisions.payload.revisions as { id: string; version: number }[]).find(r => r.version === 1)!;
+    await race("restore_note_revision", "POST", { expectedVersion: 2 }, "note.restored", first.id);
+    await race("delete_note", "DELETE", { expectedVersion: 3 }, "note.deleted");
+  });
+
   it("shares creation keys across HTTP and MCP for sections, views, notes and approvals", async () => {
     const { h, admin, projId, wsId, post, invoke } = await appendFixture();
     const project = { projectId: projId };
-    const task = await post(`projects/${projId}/tasks`, { title: "Review" });
+    const task = await post(`projects/${projId}/tasks`, { title: "Review" }, "review-task");
     const taskRef = (task.data.task as { id: string }).id;
     async function check(path: string, tool: string, ref: object, input: object,
       field: string, event: string, change: object) {
@@ -1031,7 +1092,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     await create("workspaces", workspace, "workspace");
     expect(await post("workspaces", workspace)).toMatchObject({ status: 409, data: { error: { messageKey: "error.workspaceSlugTaken" } } });
     await independent(ws + "/projects", { name: "Separate" }, "project");
-    const source = await create(project + "/tasks", { title: "Source" }, "task");
+    const source = await create(project + "/tasks", { title: "Source", idempotencyKey: "source-task" }, "task");
     await independent(`tasks/${source}/copy`, { title: "Another" }, "task");
     await independent(project + "/clone", { includeTasks: true }, "project");
     await independent(ws + "/task-templates", { name: "Reusable", payload: { title: "Child" } }, "template");
@@ -1209,7 +1270,10 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     expect(stale.isError).toBe(true);
     expect(JSON.stringify(stale.payload)).toContain("VERSION_CONFLICT");
     await verifyBeforeDelete();
-    const deleted = await callTool(9, "delete_task_dependency", { ...target, expectedVersion });
+    const remove = { ...target, expectedVersion, idempotencyKey: "remove-edge" };
+    const deleted = await callTool(9, "delete_task_dependency", remove);
+    expect((await callTool(52, "delete_task_dependency", remove)).payload)
+      .toMatchObject({ deletedDependencyId: depId, idempotentReplay: true });
     expect(deleted.isError).toBe(false);
 
     // Distinct keys race for one edge, not for the same idempotency record.

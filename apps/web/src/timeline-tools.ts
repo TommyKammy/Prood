@@ -124,16 +124,13 @@ export function renderTimelineTools(
       const save = el("button", { type: "submit", cls: "prood-btn-primary prood-btn-compact", text: t("action.createTask") });
       const error = el("span", { cls: "prood-error", attrs: { role: "alert" } });
       const form = el("form", { cls: "prood-timeline-new" }, title, section, date, error, save);
-      let key: string | undefined;
-      form.addEventListener("input", () => { key = undefined; });
       form.addEventListener("submit", async ev => {
         ev.preventDefault();
         if (!title.value.trim() || save.disabled) return;
         title.readOnly = section.disabled = date.readOnly = save.disabled = true;
-        key ??= crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
         const result = await createTask(opts.project.id, {
           title: title.value.trim(), sectionId: opts.sections?.find(item => item.id === section.value)?.id ?? null,
-          startOn: date.value, dueOn: date.value, idempotencyKey: key,
+          startOn: date.value, dueOn: date.value,
         });
         title.readOnly = section.disabled = date.readOnly = save.disabled = false;
         if (!result.ok) {

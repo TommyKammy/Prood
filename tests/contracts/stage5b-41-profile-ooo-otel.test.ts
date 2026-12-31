@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.js";
 import { guardRejectedWrite } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -287,11 +288,11 @@ async function httpJson<T>(
     headers.origin = "http://prood.test";
     headers["sec-fetch-site"] = "same-origin";
   }
-  const res = await app.request(path, {
+  const res = await app.request(path, fixtureWrite(path, {
     method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
+  }));
   jar?.updateFrom(res);
   const data = (await res.json().catch(() => ({}))) as T;
   return { status: res.status, data, headers: res.headers };

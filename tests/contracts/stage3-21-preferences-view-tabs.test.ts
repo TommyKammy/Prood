@@ -720,6 +720,44 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
     ).toBe(true);
   });
 
+  it("commits one view and one event for concurrent retries, then permits a distinct operation", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h.app, "views-replay@example.com", "Views Replay");
+    await h.db.uow.run(async (repos) => {
+      await repos.users.setInstanceAdmin(admin.userId, true, h.clock.now().toISOString());
+    });
+    const workspaceId = await createWorkspace(h, admin.jar, "Replay WS");
+    const projectId = await createProject(h, admin.jar, workspaceId, "Replay Project");
+    const submit = (key: string, name = "Board") => api<ProjectViewTabResponse>(
+      h, admin.jar, "POST", `/api/v1/projects/${projectId}/views`,
+      { name, viewKind: "board", idempotencyKey: key },
+    );
+    const pair = await Promise.all([submit("first"), submit("first")]);
+    expect(pair.map(r => r.status).sort()).toEqual([200, 201]);
+    const id = pair[0]!.data.tab.id;
+    expect(pair[1]!.data.tab.id).toBe(id);
+    expect((await submit("first")).data.tab.id).toBe(id);
+    expect((await submit("first", "Changed")).status).toBe(409);
+    expect((await listTabs(h, admin.jar, projectId)).tabs.map(tab => tab.id)).toEqual([id]);
+    expect(await h.db.kysely.selectFrom("outbox_events").select("event_id")
+      .where("event_type", "=", "project.view_tab.created").where("target_id", "=", id).execute()).toHaveLength(1);
+    const next = await submit("next");
+    expect(next.status).toBe(201);
+    expect(next.data.tab.id).not.toBe(id);
+
+    const legacy = (filters = {}) => api<ProjectViewTabResponse>(
+      h, admin.jar, "POST", `/api/v1/projects/${projectId}/views`,
+      { name: "Legacy", viewKind: "board", filters, isDefault: true },
+    );
+    const race = await Promise.all([legacy(), legacy()]);
+    expect(race.map(r => r.status).sort()).toEqual([201, 409]);
+    expect((await legacy()).status).toBe(409);
+    expect((await listTabs(h, admin.jar, projectId)).tabs.filter(tab => tab.name === "Legacy")).toHaveLength(1);
+    expect(await h.db.kysely.selectFrom("outbox_events").select("event_id")
+      .where("event_type", "=", "project.view_tab.created").where("project_id", "=", projectId).execute()).toHaveLength(3);
+    expect((await legacy({ completion: "incomplete" })).status).toBe(201);
+  });
+
   it("creates, reads, renames, filters, defaults, reorders and deletes view tabs with idempotency and optimistic locking", async () => {
     const h = await createHarness();
     const admin = await signUpUser(h.app, "views-admin@example.com", "Views Admin");

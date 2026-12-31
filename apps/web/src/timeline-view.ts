@@ -1,3 +1,4 @@
+import { httpSubmissionKey } from "./submission-key.js";
 import { copyTextToClipboard } from "./clipboard.js";
 import { projectCompletion } from "./task-completion.js";
 import { renderCalendarTools, renderTimelineTools, sectionControl } from "./timeline-tools.js";
@@ -197,7 +198,12 @@ export function renderTimelineView(options: ScheduleViewOptions): HTMLElement {
       scheduleShift: { days, expectedVersions: Object.fromEntries(tasks.map(task => [task.id, task.version])) },
     }),
     onCalendarCreate: options.onCalendarCreate,
-    onCreateTask: options.sectionsLoadError ? undefined : createTask,
+    onCreateTask: options.sectionsLoadError ? undefined : async (projectId, { idempotencyKey, ...body }) => {
+      const submission = httpSubmissionKey(`/api/v1/projects/${projectId}/tasks`, body, idempotencyKey);
+      const result = await createTask(projectId, { ...body, idempotencyKey: submission.key });
+      submission.settle(result);
+      return result;
+    },
     onCreateDependency: createTaskDependency,
     onDeleteDependency: deleteTaskDependency,
     timelinePreferenceKey: options.timelinePreferenceKey,

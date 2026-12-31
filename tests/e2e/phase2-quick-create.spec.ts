@@ -170,3 +170,59 @@ test("Quick create offers permitted destinations only and opens the newly saved 
     await server.close();
   }
 });
+
+for (const kind of ["task", "note"] as const) {
+  test(`Quick create retries a committed ${kind} after response loss and reload`, async ({ page }) => {
+    const server = await startE2EServer();
+    try {
+      const jar = await bootstrapAdmin(server);
+      const ws = await createWorkspace(server, jar, "Quick retry", "quick-retry");
+      const project = await createProject(server, jar, ws.id, "Retry");
+      await login(page, server.baseURL);
+      await page.goto(`${server.baseURL}/?workspace=${ws.id}&project=${project.id}&view=list`);
+      const path = kind === "task" ? `projects/${project.id}/tasks` : `workspaces/${ws.id}/notes`;
+      const attempts: { key: string; id: string; status: number }[] = [];
+      await page.route("**/api/v1/" + path, async route => {
+        const req = route.request();
+        if (req.method() !== "POST") return route.continue();
+        const response = await route.fetch();
+        const data = await response.json();
+        attempts.push({
+          key: req.postDataJSON().idempotencyKey ?? req.headers()["idempotency-key"],
+          id: data[kind]?.id, status: response.status(),
+        });
+        if (attempts.length === 1) return route.abort("connectionreset");
+        await route.fulfill({ response });
+      });
+      const dialog = page.locator(`[data-quick-dialog="${kind}"]`);
+      const submit = async () => {
+        await expect(page.locator("[data-list-toolbar]")).toBeVisible();
+        await openCreate(page, kind);
+        await expect(dialog.locator("[data-quick-destination]")).toHaveValue(project.id);
+        await dialog.locator("[data-quick-title]").fill("Quick retry");
+        await dialog.locator("form").evaluate((form: HTMLFormElement) => {
+          form.requestSubmit();
+          form.requestSubmit();
+        });
+      };
+      await submit();
+      await expect(dialog.getByRole("alert")).toBeVisible();
+      expect(attempts).toHaveLength(1);
+      expect(attempts[0]!.key).toBeTruthy();
+      expect(attempts[0]!.id).toBeTruthy();
+      expect(attempts[0]!.status).toBe(201);
+      await page.reload();
+      await submit();
+      await expect(dialog).toHaveCount(0);
+      expect(attempts[1]).toEqual({ ...attempts[0], status: 200 });
+      await submit();
+      await expect(dialog).toHaveCount(0);
+      expect(attempts).toHaveLength(3);
+      expect(attempts[2]!.status).toBe(201);
+      expect(attempts[2]!.key).not.toBe(attempts[0]!.key);
+      expect(attempts[2]!.id).not.toBe(attempts[0]!.id);
+    } finally {
+      await server.close();
+    }
+  });
+}

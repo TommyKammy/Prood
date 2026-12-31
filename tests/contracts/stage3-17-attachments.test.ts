@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.js";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -290,11 +291,11 @@ async function uploadViaHttp(
     headers["Sec-Fetch-Site"] = input.secFetchSite;
   }
 
-  return app.request("http://prood.test/api/v1/attachments", {
+  return app.request("http://prood.test/api/v1/attachments", fixtureWrite("http://prood.test/api/v1/attachments", {
     method: "POST",
     headers,
     body: form,
-  });
+  }));
 }
 
 async function setupWorkspaceProjectAndTask(harness: TestHarness) {
@@ -482,15 +483,30 @@ describe(`Stage 3 PR 17 attachments contracts (${process.env.PROOD_TEST_DB})`, (
     });
     expect(outsiderUpload.status).toBe(404);
 
+    // Bypass fixture defaults and send a valid multipart payload without a key.
+    const missing = () => {
+      const form = new FormData();
+      form.set("workspaceId", ctx.workspaceId);
+      form.set("ownerType", "task");
+      form.set("ownerId", ctx.taskId);
+      form.set("file", new Blob([new Uint8Array(VALID_PNG)], { type: "image/png" }), "same.png");
+      return harness.app.request("http://prood.test/api/v1/attachments", {
+        method: "POST", body: form,
+        headers: { origin: "http://prood.test", cookie: ctx.member.jar.toHeader(), "X-Prood-Upload": "1" },
+      });
+    };
+    expect((await Promise.all([missing(), missing()])).map(r => r.status)).toEqual([400, 400]);
+    expect(await harness.db.kysely.selectFrom("attachments").select("id").execute()).toEqual([]);
+
     // 4. Member uploads valid PNG with Idempotency-Key.
-    const submitOnce = () => uploadViaHttp(harness.app, ctx.member.jar, {
+    const submitOnce = (idempotencyKey = "upload-key-1") => uploadViaHttp(harness.app, ctx.member.jar, {
       workspaceId: ctx.workspaceId,
       ownerType: "task",
       ownerId: ctx.taskId,
       filename: "仕様書.png",
       mimeType: "image/png",
       bytes: VALID_PNG,
-      idempotencyKey: "upload-key-1",
+      idempotencyKey,
     });
     const pair = await Promise.all([submitOnce(), submitOnce()]);
     expect(pair.filter(r => r.status === 201)).toHaveLength(1);
@@ -668,6 +684,9 @@ describe(`Stage 3 PR 17 attachments contracts (${process.env.PROOD_TEST_DB})`, (
     expect(
       attEvents.filter((e) => e.eventType === "attachment.upload.denied").length,
     ).toBeGreaterThanOrEqual(3);
+    const fresh = await submitOnce("upload-key-new");
+    expect(fresh.status).toBe(201);
+    expect(((await fresh.json()) as UploadAttachmentResponse).attachment.id).not.toBe(upBody.attachment.id);
   });
 
   it("enforces ADR-0004 §4.4: DB failure rollback cleanup, ambiguous commit reconciliation, Step 3 vs GC exclusion, and delayed put sweep", async () => {
@@ -870,7 +889,7 @@ describe(`Stage 3 PR 17 attachments contracts (${process.env.PROOD_TEST_DB})`, (
         controller.enqueue(oversizedChunk);
       },
     });
-    const streamReq = new Request("http://prood.test/api/v1/attachments", {
+    const streamReq = new Request("http://prood.test/api/v1/attachments", fixtureWrite("http://prood.test/api/v1/attachments", {
       method: "POST",
       headers: {
         origin: "http://prood.test",
@@ -881,7 +900,7 @@ describe(`Stage 3 PR 17 attachments contracts (${process.env.PROOD_TEST_DB})`, (
       body: stream,
       // Node fetch/Request requires duplex: "half" for ReadableStream bodies
       ...({ duplex: "half" } as Record<string, unknown>),
-    });
+    }));
     const streamRes = await harness.app.request(streamReq);
     expect(streamRes.status).toBe(413);
     // Stream was cancelled early rather than buffering all 10 chunks (640 KiB > 257 KiB limit).
@@ -969,6 +988,21 @@ describe(`Stage 3 PR 17 attachments contracts (${process.env.PROOD_TEST_DB})`, (
       (await sameR2.json()) as DeleteAttachmentResponse,
     ];
     expect(sameBodies.map((b) => b.idempotentReplay).sort()).toEqual([false, true]);
+
+    const restore = () => harness.app.request(`http://prood.test/api/v1/attachments/${attSame.id}/restore`, {
+      method: "POST",
+      headers: { ...sameDelOpts.headers, "Idempotency-Key": "same-attachment-restore" },
+      body: JSON.stringify({ expectedVersion: 2 }),
+    });
+    const restored = await Promise.all([restore(), restore()]);
+    expect(restored.map(r => r.status)).toEqual([200, 200]);
+    const results = await Promise.all(restored.map(r => r.json()));
+    expect(results.map(r => r.idempotentReplay).sort()).toEqual([false, true]);
+    expect(await (await restore()).json()).toMatchObject({
+      attachment: { id: attSame.id, version: 3 }, idempotentReplay: true,
+    });
+    expect(await harness.db.kysely.selectFrom("outbox_events").select("event_id")
+      .where("event_type", "=", "attachment.restored").where("target_id", "=", attSame.id).execute()).toHaveLength(1);
 
     // 4. Orphan sweep cursor advances across batches so earlier registered objects never starve later orphans,
     //    and abandoned local temp files older than grace are reclaimed while fresh ones stay untouched.

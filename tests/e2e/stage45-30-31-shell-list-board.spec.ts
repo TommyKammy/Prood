@@ -761,7 +761,42 @@ test("List comparison accepts an existing row drop and can promote an inherited 
   await page.locator("[data-task-pane-close]").click();
 });
 
-test("List commits on a neighboring cell click and accepts three titles before the first save finishes", async () => {
+test("List retries a committed section task after response loss and reload", async () => {
+  const page = adminPage;
+  const project = await createProject(server, adminJar, workspaceId, "Section retry", "workspace");
+  const path = "/api/v1/projects/" + project.id;
+  const section = await api<{ section: { id: string } }>(server.baseURL, path + "/sections",
+    { method: "POST", jar: adminJar, json: { name: "Retry" } });
+  const id = section.data.section.id;
+  const attempts: string[] = [];
+  await page.route("**" + path + "/tasks", async route => {
+    if (route.request().method() !== "POST") return route.continue();
+    attempts.push(route.request().postDataJSON().idempotencyKey);
+    const saved = await route.fetch();
+    expect(saved.status()).toBe(attempts.length === 1 ? 201 : 200);
+    if (attempts.length === 1) return route.abort("connectionreset");
+    await route.fulfill({ response: saved });
+  });
+  await page.goto(server.baseURL + "/?workspace=" + workspaceId + "&project=" + project.id + "&view=list");
+  const submit = async () => {
+    await page.locator(`[data-section-quick-open="${id}"]`).click();
+    const input = page.locator(`[data-section-quick-add="${id}"]`);
+    await input.fill("Retry after reload");
+    await input.press("Enter");
+  };
+  await submit();
+  await expect(page.locator("[data-section-submission] button")).toBeVisible();
+  await page.reload();
+  await submit();
+  await expect.poll(() => attempts.length).toBe(2);
+  await expect(page.locator("[data-section-submission]")).toHaveCount(0);
+  expect(attempts[0]).toBeTruthy();
+  expect(attempts[1]).toBe(attempts[0]);
+  await page.reload();
+  await expect(page.locator("[data-inline-edit-title]")).toHaveText(["Retry after reload"]);
+});
+
+test("List commits on a neighboring cell click and accepts repeated titles before the first save finishes", async () => {
   const target = await createProject(server, adminJar, workspaceId, "Continuous list editing", "workspace");
   const section = await api<{ section: { id: string } }>(server.baseURL,
     `/api/v1/projects/${target.id}/sections`, { method: "POST", jar: adminJar, json: { name: "Queue" } });
@@ -801,7 +836,7 @@ test("List commits on a neighboring cell click and accepts three titles before t
     }
     await route.continue();
   });
-  const titles = ["設計する", "レビューする", "公開する"];
+  const titles = ["設計する", "レビューする", "公開する", "公開する"];
   try {
     await adminPage.locator(`[data-section-quick-open="${sectionId}"]`).click();
     await expect(quick).toBeFocused();

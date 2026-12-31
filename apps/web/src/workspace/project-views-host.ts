@@ -1020,6 +1020,7 @@ export class ProjectViewsHost {
       );
       const tabVersion = listTab?.version;
       return this.renderTaskListFn({
+        currentUserId: userId,
         manageStatuses: d.statusManagerFor?.(activeProject),
         fieldViewKey: [userId, activeProject.id, viewKey].join(":"),
         hasPendingPaneField: (id) => d.hasPendingPaneField(id),

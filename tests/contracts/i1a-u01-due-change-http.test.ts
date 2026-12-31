@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.js";
 import { approvalTargets, guardRejectedWrite } from "./rejected-write.js";
 import { afterEach, describe, expect, it } from "vitest";
 import type { DbDriverKind } from "@prood/contracts";
@@ -61,7 +62,7 @@ async function authedFetch(
 ): Promise<Response> {
   const { cookies, headers = {} } = await app.session(userId);
   const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
-  return fetch(`${app.baseUrl}${path}`, {
+  return fetch(`${app.baseUrl}${path}`, fixtureWrite(path, {
     method: init.method ?? "GET",
     headers: {
       ...headers,
@@ -70,7 +71,7 @@ async function authedFetch(
       ...(init.headers ?? {}),
     },
     ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
-  });
+  }));
 }
 
 // Each app owns a fresh database/schema. Include queued work, not just visible
@@ -134,12 +135,33 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
     expect(state.successfulEvents.filter(e => e.event_type === "dueChange.requested")).toHaveLength(1);
     expect((await submit("first-operation")).status).toBe(200);
     expect(await workflowState(app)).toEqual(state);
-    const withdrawal = await authedFetch(app, requester,
-      `/api/v1/due-change-requests/${state.operations[0]!.id}/withdraw?workspaceId=${tenantId}`,
-      { method: "POST", body: {} });
-    expect(withdrawal.status).toBe(200);
+    const withdraw = () => authedFetch(app, requester,
+      `/api/v1/due-change-requests/${ids[0]}/withdraw?workspaceId=${tenantId}`,
+      { method: "POST", body: keyed ? { idempotencyKey: "withdraw-first" } : {} });
+    const withdrawals = await Promise.all([withdraw(), withdraw()]);
+    expect(withdrawals.map(response => response.status)).toEqual([200, 200]);
+    for (const response of withdrawals) {
+      expect(await response.json()).toMatchObject({ request: { operationId: ids[0], status: "canceled" } });
+    }
+    const canceled = await workflowState(app);
+    expect((await withdraw()).status).toBe(200);
+    expect(await workflowState(app)).toEqual(canceled);
     expect((await submit("second-operation")).status).toBe(201);
-    expect((await workflowState(app)).operations).toHaveLength(2);
+    const reopened = await workflowState(app);
+    expect(reopened.operations).toHaveLength(2);
+    if (keyed) {
+      // A delayed retry must resolve to the old request, even with an identical new one pending.
+      const delayed = await submit("first-operation");
+      expect(delayed.status).toBe(200);
+      expect(await delayed.json()).toMatchObject({
+        idempotentReplay: true, request: { operationId: ids[0], status: "canceled" },
+      });
+      const changed = await authedFetch(app, requester, path, {
+        method: "POST", body: { requestedDueOn: "2027-03-11", reason: "changed", idempotencyKey: "first-operation" },
+      });
+      expect(changed.status).toBe(409);
+      expect(await workflowState(app)).toEqual(reopened);
+    }
   });
 
   it("rejects a viewer's due change without creating a request, notifications or success audit", async () => {

@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.js";
 import { rejectDisclosure } from "./reject-disclosure.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -483,11 +484,11 @@ async function setupHarness(
         headers.set("content-type", "application/json");
       }
       return Promise.resolve(
-        app.request(path, {
+        app.request(path, fixtureWrite(path, {
           method,
           headers,
           ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-        }),
+        })),
       );
     },
   };

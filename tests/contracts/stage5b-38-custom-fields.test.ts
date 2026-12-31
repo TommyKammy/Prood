@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.js";
 import { fieldTargets, guardRejectedWrite } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
@@ -258,13 +259,13 @@ async function reqJson<T>(
   if (options?.body !== undefined) {
     headers["content-type"] = "application/json";
   }
-  const res = await app.request(path, {
+  const res = await app.request(path, fixtureWrite(path, {
     method: options?.method ?? "GET",
     headers,
     ...(options?.body !== undefined
       ? { body: JSON.stringify(options.body) }
       : {}),
-  });
+  }));
   if (jar) jar.updateFrom(res);
   const data = (await res.json()) as T;
   return { status: res.status, data };

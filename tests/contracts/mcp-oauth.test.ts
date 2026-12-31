@@ -670,7 +670,7 @@ describe(`MCP OAuth 2.1 interoperability with Better Auth & FastMCP (${targetDb}
         ).isError,
       ).not.toBe(true);
       const path = "/api/v1/projects/" + project.id + "/tasks";
-      const web = await req(path, { title: "From Web" });
+      const web = await req(path, { title: "From Web", idempotencyKey: "oauth-web-task" });
       expect(web.status).toBe(201);
       const webTask = (await web.json()).task;
       expect(
@@ -687,7 +687,7 @@ describe(`MCP OAuth 2.1 interoperability with Better Auth & FastMCP (${targetDb}
         ).status,
       ).toBe(200);
       // Atomic start_task transition also triggers status.changed & assignee.changed once, and no-ops on replay.
-      const startCandidateRes = await req(path, { title: "Start via MCP" });
+      const startCandidateRes = await req(path, { title: "Start via MCP", idempotencyKey: "oauth-start-task" });
       expect(startCandidateRes.status).toBe(201);
       const startCandidate = (await startCandidateRes.json()).task;
       const startRes = await client.callTool({

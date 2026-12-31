@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.js";
 import { afterEach, describe, expect, it } from "vitest";
 import type {
   AnswerApprovalRequestResponse,
@@ -48,7 +49,7 @@ async function authedFetch(
 ): Promise<Response> {
   const { cookies, headers = {} } = await app.session(userId);
   const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
-  return fetch(`${app.baseUrl}${path}`, {
+  return fetch(`${app.baseUrl}${path}`, fixtureWrite(path, {
     method: init.method ?? "GET",
     headers: {
       ...headers,
@@ -57,7 +58,7 @@ async function authedFetch(
       ...(init.headers ?? {}),
     },
     ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
-  });
+  }));
 }
 
 async function openDueChangeWithApproval(
@@ -513,6 +514,14 @@ describe(`H2-P1 user-facing REST API contracts (${targetDb})`, () => {
         })
       ).status,
     ).toBe(400);
+    const session = await app.session(app.scene.approver);
+    const missing = () => fetch(app.baseUrl + delPath, {
+      method: "POST",
+      headers: { ...session.headers, "content-type": "application/json",
+        cookie: session.cookies.map(c => c.name + "=" + c.value).join("; ") },
+      body: JSON.stringify({ toUserId: app.scene.member, startsAt, endsAt }),
+    });
+    expect((await Promise.all([missing(), missing()])).map(r => r.status)).toEqual([400, 400]);
     const listAfterInvalid = await authedFetch(app, app.scene.approver, delPath);
     expect(listAfterInvalid.status).toBe(200);
     const emptyList =
@@ -680,6 +689,12 @@ describe(`H2-P1 user-facing REST API contracts (${targetDb})`, () => {
         )
       ).status,
     ).toBe(403);
+    const fresh = await authedFetch(app, app.scene.approver, delPath, {
+      method: "POST",
+      body: { toUserId: app.scene.member, startsAt, endsAt, requestKey: "new-grant" },
+    });
+    expect(fresh.status).toBe(201);
+    expect(((await fresh.json()) as CreateApprovalDelegationResponse).delegation.id).not.toBe(created.delegation.id);
   });
 });
 

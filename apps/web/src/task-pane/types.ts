@@ -118,10 +118,10 @@ export interface TaskPaneSectionHost {
   onSectionMetaChanged?(): void;
 }
 
-export function idempotencyKey(): string | undefined {
+export function idempotencyKey(): string {
   return typeof globalThis.crypto?.randomUUID === "function"
     ? globalThis.crypto.randomUUID()
-    : undefined;
+    : `web_${Date.now()}_${Math.random().toString(36).slice(2)}`;
 }
 
 export function formatPaneDateTime(

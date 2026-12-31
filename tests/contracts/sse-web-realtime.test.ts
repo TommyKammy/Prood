@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -593,11 +594,11 @@ async function startRealtimeTestServer(
       headers.set("content-type", "application/json");
       body = JSON.stringify(init.json);
     }
-    const res = await fetch(`${baseUrl}${path}`, {
+    const res = await fetch(`${baseUrl}${path}`, fixtureWrite(path, {
       method: init.method ?? "GET",
       headers,
       body,
-    });
+    }));
     init.jar?.updateFrom(res);
     return res;
   }

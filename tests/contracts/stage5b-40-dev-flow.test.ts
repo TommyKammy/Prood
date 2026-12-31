@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.js";
 import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { createHmac, randomBytes } from "node:crypto";
@@ -267,7 +268,7 @@ async function httpJson<T>(
   path: string,
   body?: unknown,
 ): Promise<{ status: number; data: T }> {
-  const res = await app.request(`http://prood.test${path}`, {
+  const res = await app.request(`http://prood.test${path}`, fixtureWrite(path, {
     method,
     headers: {
       origin: "http://prood.test",
@@ -275,7 +276,7 @@ async function httpJson<T>(
       ...(body !== undefined ? { "content-type": "application/json" } : {}),
     },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-  });
+  }));
   if (jar) jar.updateFrom(res);
   return { status: res.status, data: (await res.json()) as T };
 }

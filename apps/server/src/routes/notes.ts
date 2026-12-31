@@ -10,7 +10,7 @@ import type {
   RestoreNoteRevisionRequest,
   UpdateNoteRequest,
 } from "@prood/contracts";
-import { DEFAULT_NOTE_MAX_BYTES, HARD_NOTE_MAX_BYTES } from "@prood/domain";
+import { DEFAULT_NOTE_MAX_BYTES, HARD_NOTE_MAX_BYTES, normalizeIdempotencyKey } from "@prood/domain";
 import {
   applyAuditBackpressureHeaders,
   errorBody,
@@ -283,11 +283,13 @@ export function registerNoteRoutes(
         return c.json(errorBody(parsed.code, parsed.messageKey), parsed.status);
       }
 
+      const key = normalizeIdempotencyKey(c.req.header("idempotency-key") ?? "");
+      if (!key) return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       const result = await knowledgeUseCases!.createNote(
         resolved.actor,
         c.req.param("workspaceId"),
         parsed.data ?? {},
-        c.req.header("idempotency-key") ?? null,
+        key,
       );
       return respondKnowledgeResult(c, result);
     },

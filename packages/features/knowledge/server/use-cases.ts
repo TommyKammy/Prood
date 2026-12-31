@@ -1227,6 +1227,11 @@ function buildKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
             }
 
             if (existing.version !== input.expectedVersion) {
+              // A concurrent commit may become visible between the key and note reads.
+              if (idempotencyKey !== null && actor.userId !== null &&
+                  await repos.idempotency.findByKey(actor.userId, OP_NOTE_UPDATE, idempotencyKey)) {
+                throw new ConcurrentNoteIdempotencyConflict();
+              }
               return fail(409, "VERSION_CONFLICT", "error.versionConflict", {
                 currentVersion: existing.version,
               });
@@ -1596,6 +1601,11 @@ function buildKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
               return fail(403, "FORBIDDEN", "error.forbidden");
             }
             if (existing.version !== input.expectedVersion) {
+              // A concurrent commit may become visible between the key and note reads.
+              if (idempotencyKey !== null && actor.userId !== null &&
+                  await repos.idempotency.findByKey(actor.userId, OP_NOTE_RESTORE, idempotencyKey)) {
+                throw new ConcurrentNoteIdempotencyConflict();
+              }
               return fail(409, "VERSION_CONFLICT", "error.versionConflict", {
                 currentVersion: existing.version,
               });

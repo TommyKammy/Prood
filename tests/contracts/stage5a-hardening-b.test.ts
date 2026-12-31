@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -209,7 +210,7 @@ async function api<T>(
     headers["content-type"] = "application/json";
     init.body = JSON.stringify(body);
   }
-  const res = await h.app.request(`http://prood.test${path}`, init);
+  const res = await h.app.request(`http://prood.test${path}`, fixtureWrite(path, init));
   if (jar) jar.updateFrom(res);
   const text = await res.text();
   const data = (text ? JSON.parse(text) : null) as T;

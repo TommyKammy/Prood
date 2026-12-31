@@ -983,3 +983,57 @@ test("a quick update keeps focus in the subtask draft entered while saving", asy
     await expect(input).toHaveValue("First child");
   } finally { release(); await server.close(); }
 });
+
+test("Nobita resolves a lost comment response without a duplicate post", async ({ page }) => {
+  const server = await startE2EServer();
+  try {
+    const { pane } = await setup(page, server);
+    const submissions: string[] = [];
+    await page.route("**/timeline/comments?*", async route => {
+      submissions.push(route.request().postDataJSON().submissionId);
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      await route.abort("connectionreset");
+    });
+    await pane.locator("[data-comment-start]").click();
+    await expect(pane.locator("[data-comment-editor] .nb-body")).toBeFocused();
+    await page.keyboard.insertText("Only once");
+    await pane.locator("[part~=submit-button]").click();
+    await expect(pane.locator("[data-comment-body]")).toHaveCount(1);
+    await expect(pane.locator("[data-comment-body] p")).toHaveText(["Only once"]);
+    await expect(pane.locator("timeline-kit textarea")).toHaveValue("");
+    expect(submissions).toHaveLength(1);
+    expect(submissions[0]).toBeTruthy();
+    await page.reload();
+    await expect(pane.locator("[data-comment-body]")).toHaveCount(1);
+    await expect(pane.locator("[data-comment-body] p")).toHaveText(["Only once"]);
+  } finally { await server.close(); }
+});
+
+test("Approval form reuses the key after an unavailable response and reload", async ({ page }) => {
+  const server = await startE2EServer();
+  try {
+    const { pane } = await setup(page, server);
+    const keys: string[] = [];
+    await page.route("**/approvals*", async route => {
+      if (route.request().method() !== "POST") return route.continue();
+      keys.push(route.request().postDataJSON().idempotencyKey);
+      if (keys.length === 1) return route.fulfill({ status: 503, json: { error: { code: "UNAVAILABLE" } } });
+      await route.continue();
+    });
+    const submit = async () => {
+      const form = pane.locator("[data-task-pane-approval-request]");
+      if (!await form.isVisible()) await pane.locator("[data-pane-group=requests] > summary").click();
+      await pane.locator("[data-task-pane-approval-note]").fill("Review");
+      await pane.locator("[data-task-pane-approval-request-submit]").click();
+    };
+    await submit();
+    await expect.poll(() => keys.length).toBe(1);
+    await expect(pane.locator("[data-task-pane-approval-request-submit]")).toBeEnabled();
+    await page.reload();
+    await submit();
+    await expect(pane.locator("[data-task-pane-approval-status=pending]")).toBeVisible();
+    expect(keys[0]).toBeTruthy();
+    expect(keys).toEqual([keys[0], keys[0]]);
+  } finally { await server.close(); }
+});
