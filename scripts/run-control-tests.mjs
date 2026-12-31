@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { rmSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { inventory, joinContracts, verifyRuns, verifyPending } from "./assessment-counts.mjs";
+import { lineEvidence } from "./control-results.mjs";
 import { contracts } from "./control-contracts.mjs";
 
 const db = process.env.PROOD_TEST_DB;
@@ -13,6 +14,9 @@ verifyPending(joined, json("scripts/control-pending.json"));
 mkdirSync("coverage", { recursive: true });
 const report = "coverage/control-tests-" + db + ".json";
 const dir = "coverage/controls-" + db;
+rmSync(dir + "/assessment.json", { force: true });
+rmSync(report, { force: true });
+const revision = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 const vitest = createRequire(import.meta.url).resolve("vitest/vitest.mjs");
 execFileSync(process.execPath, [vitest, "run", "--config", "scripts/control-coverage.config.mjs",
   "--reporter=json", "--outputFile=" + report], { stdio: "inherit" });
@@ -33,7 +37,10 @@ for (const source of requiredSources) {
   const file = Object.keys(summary).find(key => key.endsWith("/" + source));
   if (!file || !summary[file].branches.covered) throw Error("No branch evidence for " + source);
 }
-const assessment = { db, passed: results.numPassedTests, skipped: results.numPendingTests, branches,
+const { sites } = JSON.parse(execFileSync(process.execPath, ["scripts/control-inventory.mjs", "--json"],
+  { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }));
+const assessment = { db, revision, candidateLines: lineEvidence(sites, json(dir + "/coverage-final.json")),
+  passed: results.numPassedTests, skipped: results.numPendingTests, branches,
   registered: joined.rows.filter(r => r.contract).map(r => r.key) };
 writeFileSync(dir + "/assessment.json", JSON.stringify(assessment, null, 2) + "\n");
 console.log(db, results.numPassedTests, "passed,", results.numPendingTests, "skipped, branches", branches);

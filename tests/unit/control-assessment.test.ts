@@ -47,3 +47,43 @@ it("does not accept a skipped, unrelated or incomplete mode matrix", () => {
   expect(() => verifyRuns(report(result("off"), { ...result("dual"), title: "checks share" }), rows)).toThrow(/dual/);
   expect(() => verifyRuns({ success: false }, rows)).toThrow(/Incomplete/);
 });
+
+const { lineEvidence, pairedResults } = await import(pathToFileURL(resolve("scripts/control-results.mjs")).href);
+
+it("distinguishes an unexecuted mapped line from a missing source map", () => {
+  const sites = [1, 2, 3].map(line => ({ category: "stop", path: "job.ts", line }));
+  const file = {
+    statementMap: { a: { start: { line: 1 } }, b: { start: { line: 2 } }, c: { start: { line: 1 } } },
+    s: { a: 1, b: 0, c: 0 },
+  };
+  expect(lineEvidence(sites, { [resolve("job.ts")]: file })).toEqual({
+    stop: { observed: 1, notObserved: 1, unmapped: 1 },
+  });
+});
+
+it("requires matching revisions, registrations and both database reports", () => {
+  const sqlite = { db: "sqlite", passed: 2, branches: { covered: 1 }, registered: ["A"], revision: "same" };
+  const postgres = { ...sqlite, db: "postgres" };
+  expect(pairedResults({ sqlite, postgres }, "same", ["A"])).toEqual({ sqlite, postgres });
+  expect(() => pairedResults({ sqlite }, "same", ["A"])).toThrow(/postgres/);
+  expect(() => pairedResults({ sqlite, postgres }, "changed", ["A"])).toThrow(/stale/);
+  expect(() => pairedResults({ sqlite, postgres }, "same", ["B"])).toThrow(/stale/);
+});
+
+it("only attributes a state comparison to a single request in a passing test", async () => {
+  const { attributeObservations, compareObservations } = await import(pathToFileURL(resolve("scripts/control-results.mjs")).href);
+  const key = "POST /task";
+  const row = { key, category: "http-write", postgres: {}, sqlite: {} };
+  const lookup = new Map([[key, row]]);
+  const test = ["file", "case"];
+  const passed = new Set([JSON.stringify(test)]);
+  const start = ["guard:start", "g", ...test];
+  const end = ["guard:verified", "g", ...test];
+  const call = [key, 403, ...test];
+  expect(attributeObservations([start, call, end], new Set(), lookup, "sqlite")).toBe(0);
+  attributeObservations([start, call, end], passed, lookup, "postgres");
+  attributeObservations([start, call, call, end], passed, lookup, "sqlite");
+  expect(compareObservations([row]).total.forbiddenStateCompared).toBe(0);
+  attributeObservations([start, call, end], passed, lookup, "sqlite");
+  expect(compareObservations([row]).total.forbiddenStateCompared).toBe(1);
+});

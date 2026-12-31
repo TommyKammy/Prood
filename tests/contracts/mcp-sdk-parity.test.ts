@@ -683,6 +683,28 @@ describe(`Stage 5C PR 42b — Official MCP SDK Production Contracts & OTel Telem
         });
         expect(att.isError).not.toBe(true);
 
+        // Compare the same resources for a permitted actor and a non-member.
+        for (const [name, args, expected] of [
+          ["list_project_cycles", { projectId: pubPrj.id }, { projectId: pubPrj.id, cycles: [] }],
+          ["find_similar_tasks", { taskRef: createdTask.id }, { items: expect.any(Array) }],
+        ] as const) {
+          const allowed = await adminClient.callTool({ name, arguments: args });
+          expect(allowed.isError).not.toBe(true);
+          expect(parseToolText(allowed as never)).toMatchObject(expected);
+          const denied = await outsiderClient.callTool({ name, arguments: args });
+          expect(denied.isError).toBe(true);
+          expect(parseToolText<McpToolErrorPayload>(denied as never).error.status).toBe(404);
+        }
+        for (const preview of ["clone-preview", "template-preview"]) {
+          const path = srv.baseURL + "/api/v1/projects/" + privPrj.id + "/" + preview;
+          const allowed = await fetch(path, { headers: { cookie: admin.jar.toHeader() } });
+          expect(allowed.status, preview).toBe(200);
+          await allowed.json();
+          const denied = await fetch(path, { headers: { cookie: outsider.jar.toHeader() } });
+          expect(denied.status, preview).toBe(404);
+          expect(await denied.text()).not.toContain("Private Vault");
+        }
+
         // 2. Negative authorization parity: Viewer write -> 403 FORBIDDEN; Outsider private project -> 404 NOT_FOUND
         const unchanged = await guardRejectedWrite(srv.db, taskTargets);
         const viewerWrite = await viewerClient.callTool({
