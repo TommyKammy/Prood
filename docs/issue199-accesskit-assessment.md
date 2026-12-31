@@ -20,7 +20,7 @@
 
 ## 移行時の判断事項
 
-- 公開3製品の engines.node はすべて >=26.13.0 <27。[旧同梱物](../packages/vendor/accesskit-UPSTREAM.json)は梱包時に >=22.0.0 に緩和していた。[Prood](../package.json)は >=22.0.0、[CI](../.github/workflows/ci.yml)と[Docker](../Dockerfile)は22系。単体動作だけでは対応を保証できない。
+- 公開3製品の engines.node はすべて >=26.13.0 <27。[旧同梱物](https://github.com/TommyKammy/Prood/blob/aa56a71208b32ee8b1f01aeac7d39ea74f327a0e/packages/vendor/accesskit-UPSTREAM.json)は梱包時に >=22.0.0 に緩和していた。[Prood](../package.json)は >=22.0.0、[CI](../.github/workflows/ci.yml)と[Docker](../Dockerfile)は22系。単体動作だけでは対応を保証できない。
 - Proodが22系を維持するなら現行同梱版を継続する。npm移行はAccessKit側で対応版を公開するか、Prood側で26系への移行を決め、ビルド・実行・CIの対象をそろえてから実施する。新版はDeveloper Previewのため版を固定する。
 - 移行PRでは旧tgz・来歴台帳の扱い、依存棚卸し、ADR 0008、配布・復旧手順、管理画面の版表示を合わせる。旧構成に戻す場合はロックファイルと同梱物、import、実行環境を同じリビジョンに戻す。今回の試行で実リポジトリの依存は変更していない。
 

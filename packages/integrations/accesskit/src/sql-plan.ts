@@ -9,7 +9,7 @@ import {
   type Rule,
   type RuleMatchProvider,
   type Scalar,
-} from "@accesskit/core";
+} from "@accesskit-js/core";
 import {
   attributesOf,
   checkMapping,
@@ -19,7 +19,7 @@ import {
   withAuthzContext,
   type PlanMapping,
   type Unsupported,
-} from "@accesskit/plan-kysely";
+} from "@accesskit-js/plan-kysely";
 import { sql, type Kysely, type RawBuilder, type SqlBool } from "kysely";
 
 export {
@@ -86,7 +86,7 @@ export function buildProodAccessQueryPlan(
 }
 
 /**
- * Turns a `QueryPlan` from `@accesskit/core` into a bound-parameter Kysely `RawBuilder<SqlBool>`
+ * Turns a `QueryPlan` from `@accesskit-js/core` into a bound-parameter Kysely `RawBuilder<SqlBool>`
  * matching SQLite reference adapter semantics (`COLLATE BINARY`, validity checks, safe negation).
  */
 export function sqliteWhereOf(

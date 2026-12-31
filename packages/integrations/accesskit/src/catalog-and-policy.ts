@@ -7,8 +7,8 @@ import {
   type PolicyDefinition,
   type Rule,
   type RuleMatchProvider,
-} from "@accesskit/core";
-import { createCaslProvider } from "@accesskit/provider-casl";
+} from "@accesskit-js/core";
+import { createCaslProvider } from "@accesskit-js/provider-casl";
 import type { AuthzAction, AuthzResourceType } from "@prood/application";
 
 export const PROOD_ACCESSKIT_ROLES = [

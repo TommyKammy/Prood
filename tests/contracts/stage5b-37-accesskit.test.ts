@@ -2445,7 +2445,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
     expect(okRes.data.mode).toBe("shadow");
     expect(okRes.data.catalogRef?.id).toBe("prood_work_catalog");
     expect(okRes.data.policyRef?.semanticsVersion).toBe("strict/1");
-    expect(okRes.data.providerVersion).toContain("@accesskit/provider-casl");
+    expect(okRes.data.providerVersion).toBe("@accesskit-js/provider-casl@0.1.1+@casl/ability@7.1.3");
   });
 
   it("enforces owner authz on attachments, refills note listings, enforces note:delete & compound create_note, and gates source task read on includeTasks (Codex P1/P2)", async () => {
