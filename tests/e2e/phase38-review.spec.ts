@@ -2,6 +2,7 @@ import { test, expect } from "@playwright/test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { cloudCostMicros } from "@prood/domain";
 import { createWorkerService } from "@prood/persistence-common";
 import { runOnce } from "../../apps/ai-runner/src/runner.js";
 import { observeSubmissions, readPilotAudit } from "../worker-reconciliation.js";
@@ -20,12 +21,14 @@ import {
 
 test.use({ locale: "ja-JP", ...(process.env.PILOT_MODE === "luna-review" && { channel: "chrome" }) });
 const pilot = process.env.PILOT_MODE === "review";
+const pilotBudgetMicros = 10_000;
 const captureLuna = process.env.PILOT_MODE === "luna-review";
-for (const mode of pilot ? ["local"] : ["local", "revoke", "luna"]) {
+for (const mode of pilot ? ["local"] : ["local", "revoke", "luna", "luna40"]) {
   const revoke = mode === "revoke";
-  const luna = mode === "luna";
+  const replay40 = mode === "luna40";
+  const luna = mode === "luna" || replay40;
   test(
-    luna
+    replay40 ? "40-A reconciles Luna costs, audit events and suspension after review" : luna
       ? "39-E requests, generates, sends back and completes a Luna draft in the WebUI"
       : revoke
         ? "38-E keeps the sent-back label when the worker is unavailable"
@@ -39,19 +42,21 @@ for (const mode of pilot ? ["local"] : ["local", "revoke", "luna"]) {
       const description = luna
         ? "水曜日の午後2時に図書室で開催。"
         : "水曜日に図書室で開催。参加者への案内を作成。";
-      // Replay the two reviewed 39-E responses without outbound requests or provider credentials.
+      // Replay 39-E and 40-A summaries and usage without outbound requests or provider credentials.
       const samples = [
         {
           summary: title + "\n水曜日の午後2時に図書室で開催。",
           promptTokens: 275,
-          completionTokens: 135,
-          estimatedCostMicros: 95,
+          completionTokens: replay40 ? 93 : 135,
+          estimatedCostMicros: replay40 ? 74 : 95,
         },
         {
-          summary: title + "\n水曜日の午後3時に図書室で開催。",
+          summary: replay40
+            ? title + "\n青空会議は水曜日の午後3時に図書室で開催します。"
+            : title + "\n水曜日の午後3時に図書室で開催。",
           promptTokens: 312,
-          completionTokens: 119,
-          estimatedCostMicros: 91,
+          completionTokens: replay40 ? 180 : 119,
+          estimatedCostMicros: replay40 ? 122 : 91,
         },
       ];
       let calls = 0;
@@ -115,12 +120,17 @@ for (const mode of pilot ? ["local"] : ["local", "revoke", "luna"]) {
               cloudKeys: { openai: "synthetic-test-only" },
               selectCloudModel: { provider: "openai", model: "gpt-6-luna" },
               cloudRoutes: { worker: "openai" },
-              monthlyBudgetMicros: 100000,
+              monthlyBudgetMicros: pilotBudgetMicros,
             },
           });
           expect(saved.status).toBe(200);
         }
         const sql = server.db.kysely;
+        if (luna) {
+          const settings = await sql.selectFrom("workspace_ai_settings")
+            .select("monthly_budget_micros").where("workspace_id", "=", ws.id).executeTakeFirstOrThrow();
+          expect(Number(settings.monthly_budget_micros)).toBe(pilotBudgetMicros);
+        }
         const { user_id: userId } = await sql
           .selectFrom("workspace_memberships")
           .select("user_id")
@@ -224,6 +234,38 @@ for (const mode of pilot ? ["local"] : ["local", "revoke", "luna"]) {
                 total_tokens: sample.promptTokens + sample.completionTokens,
               });
               expect(Number(log.estimated_cost_micros)).toBe(sample.estimatedCostMicros);
+              expect(Number(log.estimated_cost_micros)).toBe(
+                cloudCostMicros("openai", log.prompt_tokens!, log.completion_tokens!, "gpt-6-luna"),
+              );
+              const spent = logs.reduce((sum, row) => sum + Number(row.estimated_cost_micros), 0);
+              expect(spent).toBeLessThanOrEqual(pilotBudgetMicros);
+              const events = await sql
+                .selectFrom("outbox_events")
+                .select(["event_type", "payload_json", "project_id", "target_type", "target_id", "outcome"])
+                .where("workspace_id", "=", ws.id)
+                .where("event_type", "like", "ai.execution.%")
+                .execute();
+              expect(events).toHaveLength(2 * calls);
+              for (const event of events) {
+                expect(event).toMatchObject({
+                  project_id: project.id, target_type: "task", target_id: task.id, outcome: "succeeded",
+                });
+              }
+              const correlated = events
+                .map((row) => ({ type: row.event_type, payload: JSON.parse(row.payload_json) }))
+                .filter((event) => event.payload.executionId === log.id);
+              expect(correlated.map((event) => event.type).sort()).toEqual([
+                "ai.execution.completed",
+                "ai.execution.dispatch_authorized",
+              ]);
+              const dispatch = correlated.find((event) => event.type === "ai.execution.dispatch_authorized");
+              expect(dispatch?.payload).toMatchObject({
+                destinationOrigin: "https://api.openai.com",
+                requestedModel: "gpt-6-luna",
+              });
+              expect(JSON.stringify(events)).not.toContain("青空会議");
+              expect(JSON.stringify(events)).not.toContain(reason);
+              expect(JSON.stringify(events)).not.toContain("synthetic-test-only");
               seen.add(log.id);
             }
             expect(result.summary).toContain("図書室");
@@ -354,6 +396,19 @@ for (const mode of pilot ? ["local"] : ["local", "revoke", "luna"]) {
           if (luna) {
             expect((await getTask(server, jar, task.id)).task?.description).toBe(description);
             await capture("completed");
+            await service.stop({ ...actor, workerIds: [worker.id], reason: "pilot complete" });
+            expect((await assignments()).map((row) => row.state)).toEqual(["closed", "closed"]);
+            const stopped = await sql.selectFrom("ai_workers").select("status")
+              .where("id", "=", worker.id).executeTakeFirstOrThrow();
+            expect(stopped.status).toBe("suspended");
+            // One worker and one duty in this isolated database.
+            for (const table of ["worker_credentials", "worker_tokens"] as const) {
+              const count = await sql.selectFrom(table).select((eb) => eb.fn.countAll().as("n"))
+                .executeTakeFirstOrThrow();
+              expect(Number(count.n)).toBe(0);
+            }
+            const stops = (await readPilotAudit(service, actor)).filter((item) => item.operation === "stop");
+            expect(stops).toMatchObject([{ outcome: "succeeded", workerId: worker.id }]);
           }
         };
         if (pilot) await withPilot(project.id, credential, evidence.request, (run) => scenario(() => run(0)));
