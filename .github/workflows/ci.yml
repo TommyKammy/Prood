@@ -36,6 +36,8 @@ jobs:
       - run: node scripts/check-direct-writes.mjs
       - run: bash scripts/check-standard.sh
       - run: pnpm check:controls
+        env:
+          CONTROL_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
       - run: pnpm test:unit
       - run: pnpm measure:shell
 
