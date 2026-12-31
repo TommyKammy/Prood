@@ -48,12 +48,12 @@ export function inventory() {
 export function joinContracts({ rows, events }, contracts, readTest = read) {
   const byKey = new Map(rows.map(row => [row.key, row]));
   const byEvent = new Map(events.map(key => [key, []]));
-  for (const [key, file, title, audits] of contracts) {
+  for (const [key, file, title, audits, options] of contracts) {
     const row = byKey.get(key);
     if (!row || row.contract) throw Error("Unknown or duplicate contract: " + key);
     if (!/^(unit|contracts)\/[\w.-]+$/.test(file) || !title || !readTest("tests/" + file + ".test.ts").includes(title))
       throw Error("Missing test: " + key);
-    row.contract = { file, title, audits };
+    row.contract = { file, title, audits, ...options };
     for (const event of audits) {
       if (!byEvent.has(event)) throw Error("Unknown audit: " + event);
       byEvent.get(event).push(key);
@@ -77,4 +77,26 @@ export function verifyPending({ rows, audits }, baseline) {
       throw Error("Remove obsolete pending entries from " + key);
   }
   return pending;
+}
+
+// A passing file alone is insufficient. Check the registered parameter and
+// every required mode against the individual Vitest cases, including skips.
+export function verifyRuns(report, rows) {
+  if (!report.success || report.numFailedTests) throw Error("Incomplete Vitest run");
+  const results = file => report.testResults.find(r => r.name.endsWith("/tests/" + file + ".test.ts"))?.assertionResults ?? [];
+  const boundaries = results("unit/control-boundaries");
+  for (const { key, contract, boundary } of rows) {
+    if (boundary) {
+      const name = boundary === "scope" ? "MCP scope contract for " + key.slice(4) : "session rule for " + key;
+      if (!boundaries.some(t => t.title === name && t.status === "passed")) throw Error("Missing boundary: " + key);
+    }
+    if (!contract) continue;
+    const title = contract.title.replace("%s", contract.parameter ?? "%s");
+    const matches = results(contract.file).filter(t => t.title.startsWith(title));
+    if (!matches.length || matches.some(t => t.status !== "passed")) throw Error("Missing passing contract: " + key);
+    for (const mode of contract.modes ?? []) {
+      if (!matches.some(t => t.ancestorTitles.includes("evidence: " + mode) || t.title.endsWith("(" + mode + ")")))
+        throw Error("Missing " + mode + " case: " + key);
+    }
+  }
 }

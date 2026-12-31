@@ -16,45 +16,49 @@ it("has session and scope contracts for all registered boundary families", () =>
   expect(MCP_TOOL_CATALOG.length).toBeGreaterThan(0);
 });
 
-it.each(sessions)("session rule for $method $route", async ({ method, route, guard }) => {
-  const valid: AuthSessionInfo = {
-    sessionId: "fixture", authProvider: "local", authSubject: "subject", email: "test@example.test",
-    name: "Test", expiresAt: "2099-01-01T00:00:00Z",
-  };
-  const auth = { getSession: vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(valid) } as unknown as AuthPort;
-  const failure = vi.fn(async () => {});
-  const middleware = createSessionMiddleware(auth, failure, { requireCoreDeps: guard !== "requireSession", hasCoreDeps: true });
-  const next = vi.fn(async () => {});
-  const set = vi.fn();
-  const context = {
-    req: { method, path: route, routePath: route, raw: { headers: new Headers() },
-      url: "https://example.test" + route, queries: () => [] },
-    json: (body: unknown, status: number) => Response.json(body, { status }), header: vi.fn(), set,
-  } as unknown as AppContext;
-  const denied = await middleware(context, next);
-  expect(denied).toMatchObject({ status: 401 });
-  expect(failure).toHaveBeenCalledWith(route, "UNAUTHORIZED");
-  expect(next).not.toHaveBeenCalled();
-  expect(set).not.toHaveBeenCalled();
-  await middleware(context, next);
-  expect(set).toHaveBeenCalledWith("session", valid);
-  expect(next).toHaveBeenCalledTimes(1);
-  expect(failure).toHaveBeenCalledTimes(1);
-});
+for (const { method, route, guard } of sessions) {
+  it("session rule for " + method + " " + route, async () => {
+    const valid: AuthSessionInfo = {
+      sessionId: "fixture", authProvider: "local", authSubject: "subject", email: "test@example.test",
+      name: "Test", expiresAt: "2099-01-01T00:00:00Z",
+    };
+    const auth = { getSession: vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(valid) } as unknown as AuthPort;
+    const failure = vi.fn(async () => {});
+    const middleware = createSessionMiddleware(auth, failure, { requireCoreDeps: guard !== "requireSession", hasCoreDeps: true });
+    const next = vi.fn(async () => {});
+    const set = vi.fn();
+    const context = {
+      req: { method, path: route, routePath: route, raw: { headers: new Headers() },
+        url: "https://example.test" + route, queries: () => [] },
+      json: (body: unknown, status: number) => Response.json(body, { status }), header: vi.fn(), set,
+    } as unknown as AppContext;
+    const denied = await middleware(context, next);
+    expect(denied).toMatchObject({ status: 401 });
+    expect(failure).toHaveBeenCalledWith(route, "UNAUTHORIZED");
+    expect(next).not.toHaveBeenCalled();
+    expect(set).not.toHaveBeenCalled();
+    await middleware(context, next);
+    expect(set).toHaveBeenCalledWith("session", valid);
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(failure).toHaveBeenCalledTimes(1);
+  });
+}
 
-it.each(MCP_TOOL_CATALOG)("MCP scope contract for $name", tool => {
-  const expected = tool.annotations.readOnlyHint ? "prood:read" : "prood:write";
-  expect(tool.requiredScopes).toContain(expected);
-  const message = { method: "tools/call", params: { name: tool.name } };
-  const check = (body: unknown, grants: readonly string[]) =>
-    checkTokenScopes(MCP_TOOL_REQUIRED_SCOPES, "https://example.test/metadata", body, grants);
-  expect(check(message, tool.requiredScopes)).toBeNull();
-  for (const scope of tool.requiredScopes) {
-    const remaining = tool.requiredScopes.filter(s => s !== scope);
-    for (const body of [message, [{ method: "tools/list" }, message]]) {
-      const denied = check(body, remaining);
-      expect(denied?.status).toBe(403);
-      expect(denied?.headers.get("www-authenticate")).toContain("insufficient_scope");
+for (const tool of MCP_TOOL_CATALOG) {
+  it("MCP scope contract for " + tool.name, () => {
+    const expected = tool.annotations.readOnlyHint ? "prood:read" : "prood:write";
+    expect(tool.requiredScopes).toContain(expected);
+    const message = { method: "tools/call", params: { name: tool.name } };
+    const check = (body: unknown, grants: readonly string[]) =>
+      checkTokenScopes(MCP_TOOL_REQUIRED_SCOPES, "https://example.test/metadata", body, grants);
+    expect(check(message, tool.requiredScopes)).toBeNull();
+    for (const scope of tool.requiredScopes) {
+      const remaining = tool.requiredScopes.filter(s => s !== scope);
+      for (const body of [message, [{ method: "tools/list" }, message]]) {
+        const denied = check(body, remaining);
+        expect(denied?.status).toBe(403);
+        expect(denied?.headers.get("www-authenticate")).toContain("insufficient_scope");
+      }
     }
-  }
-});
+  });
+}
