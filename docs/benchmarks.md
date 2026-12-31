@@ -2,6 +2,8 @@
 
 PR 01 fixes the benchmark conditions and baseline transfer metrics so subsequent PRs can compare performance under identical rules.
 
+[Phase 41-E](phase41-e-validation.md) compares Node.js 22.23.5 and 26.13.0 with the corresponding AccessKit packages. The original measurements below retain their historical environments.
+
 ## 1. Fixed Measurement Conditions
 
 | Dimension | Standard Condition |
