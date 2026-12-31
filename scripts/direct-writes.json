@@ -80,6 +80,7 @@
     "1 <module> import:@prood/persistence-common:parseBackupKeyMaterial",
     "1 <module> import:@prood/persistence-common:readCompletionPreflight",
     "1 <module> import:@prood/persistence-common:readStatusFieldPreflight",
+    "1 <module> import:@prood/persistence-common:scheduleReplayCutover",
     "1 <module> import:@prood/persistence-postgres:backupPostgresDatabase",
     "1 <module> import:@prood/persistence-postgres:createPostgresDatabase",
     "1 <module> import:@prood/persistence-postgres:createPostgresRealtimeListener",
@@ -315,13 +316,20 @@
     "1 restrictAccess updateTable:workspace_memberships"
   ],
   "packages/persistence/common/src/replay-policy.ts": [
+    "1 <module> sql:ALTER TABLE:replay_policy",
+    "1 <module> sql:UPDATE:idempotency_records",
     "1 collectReplayReceipts sql:DELETE FROM:idempotency_records",
+    "1 collectReplayReceipts sql:UPDATE:approval_delegations",
     "1 collectReplayReceipts sql:UPDATE:idempotency_records",
     "1 collectReplayReceipts updateTable:replay_policy",
     "2 replayMigration sql:ALTER TABLE:idempotency_records",
     "1 replayMigration sql:CREATE TABLE:replay_policy",
     "1 replayMigration sql:INSERT INTO:replay_policy",
-    "1 rotateReplayGeneration updateTable:replay_policy"
+    "1 rotateReplayGeneration updateTable:replay_policy",
+    "1 scheduleReplayCutover updateTable:approval_delegations",
+    "1 scheduleReplayCutover updateTable:attachments",
+    "1 scheduleReplayCutover updateTable:idempotency_records",
+    "1 scheduleReplayCutover updateTable:replay_policy"
   ],
   "packages/persistence/common/src/repositories/approvals.ts": [
     "1 createApprovalRepositories.cancelWithVersion updateTable:task_approvals",

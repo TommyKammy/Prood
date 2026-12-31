@@ -1,3 +1,5 @@
+import { checkTime, prepareReplayKey, readReplayWindow, validateReplayTime } from "../replay-policy.js";
+import { ReplayRejected } from "@prood/domain";
 import { saveActivity } from "../task-activity.js";
 import { archiveAudit } from "./retention.js";
 import { auditProjection, auditTarget } from "../audit-projection.js";
@@ -399,11 +401,18 @@ export function createOutboxAndRealtimeRepositories(ctx: KyselyRepoContext) {
   };
 
   const idempotency: IdempotencyRepository = {
+    async replayWindow() {
+      assertActive?.();
+      if (ctx.schemaCapabilities?.hasReplayCutover === false) return undefined;
+      return readReplayWindow(executor, driver);
+    },
     async findByKey(
       actorUserId: UserId,
       operation: string,
       idempotencyKey: string,
     ): Promise<IdempotencyRecord | null> {
+      assertActive?.();
+      const prepared = await prepareReplayKey(executor, driver, operation, idempotencyKey, ctx.schemaCapabilities?.hasReplayCutover);
       const row = await runQuery(
         () =>
           executor
@@ -411,36 +420,45 @@ export function createOutboxAndRealtimeRepositories(ctx: KyselyRepoContext) {
             .selectAll()
             .where("actor_user_id", "=", actorUserId)
             .where("operation", "=", operation)
-            .where("idempotency_key", "=", idempotencyKey)
+            .where("idempotency_key", "=", prepared.key)
             .executeTakeFirst(),
         mapError,
         assertActive,
       );
-      return row ? toIdempotencyRecord(row) : null;
+      if (prepared.legacy) checkTime(prepared.legacy, idempotencyKey, row?.created_at);
+      if ((prepared.window || prepared.legacy) && row?.request_fingerprint === "purged") {
+        throw new ReplayRejected("REPLAY_INVALIDATED");
+      }
+      return row ? toIdempotencyRecord({ ...row, idempotency_key: idempotencyKey }) : null;
     },
 
     async createIfAbsent(
       input: CreateIdempotencyRecordInput,
     ): Promise<IdempotencyRecord | null> {
+      assertActive?.();
+      const prepared = await prepareReplayKey(executor, driver, input.operation, input.idempotencyKey, ctx.schemaCapabilities?.hasReplayCutover);
+      const legacy = prepared.legacy && checkTime(prepared.legacy, input.idempotencyKey);
+      // An upload reservation is not a completed operation. GC needs its key until settlement.
+      const deadline = input.operation === "attachment.upload" ? undefined : prepared.window ?? legacy ?? input.replayWindow;
       const row = await runQuery(
         () =>
           executor
             .insertInto("idempotency_records")
             .values({
-              ...(input.replayWindow ? {
-                replay_expires_at: new Date(input.replayWindow.expiresAtMs).toISOString(),
-                replay_retain_until: new Date(input.replayWindow.retainUntilMs).toISOString(),
+              ...(deadline ? {
+                replay_expires_at: new Date(deadline.expiresAtMs).toISOString(),
+                replay_retain_until: new Date(deadline.retainUntilMs).toISOString(),
               } : {}),
               actor_user_id: input.actorUserId,
               operation: input.operation,
-              idempotency_key: input.idempotencyKey,
+              idempotency_key: prepared.key,
               request_fingerprint: input.requestFingerprint,
               workspace_id: input.workspaceId,
               project_id: input.projectId,
               target_type: input.targetType,
               target_id: input.targetId,
               response_json: input.responseJson,
-              created_at: input.createdAt,
+              created_at: prepared.legacy ? new Date(prepared.legacy.dbNowMs).toISOString() : input.createdAt,
             })
             .onConflict((oc) =>
               oc
@@ -452,7 +470,8 @@ export function createOutboxAndRealtimeRepositories(ctx: KyselyRepoContext) {
         mapError,
         assertActive,
       );
-      return row ? toIdempotencyRecord(row) : null;
+      if (prepared.window || prepared.legacy) await validateReplayTime(executor, driver, input.idempotencyKey);
+      return row ? toIdempotencyRecord({ ...row, idempotency_key: input.idempotencyKey }) : null;
     },
 
     async deleteByKey(
@@ -480,18 +499,24 @@ export function createOutboxAndRealtimeRepositories(ctx: KyselyRepoContext) {
       idempotencyKey: string,
       responseJson: string,
     ): Promise<boolean> {
+      const prepared = await prepareReplayKey(executor, driver, operation, idempotencyKey, ctx.schemaCapabilities?.hasReplayCutover);
+      const deadline = prepared.window ?? (prepared.legacy && checkTime(prepared.legacy, idempotencyKey));
       const result = await runQuery(
         () =>
           executor
             .updateTable("idempotency_records")
-            .set({ response_json: responseJson })
+            .set({ response_json: responseJson, ...(deadline ? {
+              replay_expires_at: new Date(deadline.expiresAtMs).toISOString(),
+              replay_retain_until: new Date(deadline.retainUntilMs).toISOString(),
+            } : {}) })
             .where("actor_user_id", "=", actorUserId)
             .where("operation", "=", operation)
-            .where("idempotency_key", "=", idempotencyKey)
+            .where("idempotency_key", "=", prepared.key)
             .executeTakeFirst(),
         mapError,
         assertActive,
       );
+      if (prepared.window || prepared.legacy) await validateReplayTime(executor, driver, idempotencyKey);
       return Number(result.numUpdatedRows) > 0;
     },
   };

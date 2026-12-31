@@ -78,3 +78,12 @@ export function evaluateReplayWindow(
   if (receipt?.invalidated) return { action: "reject", code: "REPLAY_INVALIDATED" };
   return { action: receipt ? "compare" : "create", expiresAtMs, retainUntilMs };
 }
+
+// Throw across the unit-of-work boundary so a deadline crossed during a write
+// cannot commit the mutation without its receipt.
+export class ReplayRejected extends Error {
+  constructor(readonly code: "INVALID_INPUT" | "REPLAY_EXPIRED" | "REPLAY_INVALIDATED") {
+    super(code);
+  }
+  get status(): 400 | 409 { return this.code === "INVALID_INPUT" ? 400 : 409; }
+}

@@ -1166,6 +1166,7 @@ export interface ProodDatabase {
     generation: string;
     started_at: string;
     legacy_cutover: string | null;
+    enforce_legacy: number;
     collected_through: string;
     last_collection: string | null;
   };

@@ -712,7 +712,7 @@ export function createTaskUseCases(
             idempotencyKey && actor.userId
               ? await repos.idempotency.findByKey(
                   actor.userId,
-                  TASK_CREATE_OPERATION,
+                  submittedBy ? "task.create.form" : TASK_CREATE_OPERATION,
                   idempotencyKey,
                 )
               : null;
@@ -918,7 +918,7 @@ export function createTaskUseCases(
     if (idempotencyKey !== null && actor.userId !== null) {
       const existing = await repos.idempotency.findByKey(
         actor.userId,
-        TASK_CREATE_OPERATION,
+        submittedBy ? "task.create.form" : TASK_CREATE_OPERATION,
         idempotencyKey,
       );
       if (existing) {
@@ -1340,7 +1340,7 @@ export function createTaskUseCases(
     ) {
       const inserted = await repos.idempotency.createIfAbsent({
         actorUserId: actor.userId,
-        operation: TASK_CREATE_OPERATION,
+        operation: submittedBy ? "task.create.form" : TASK_CREATE_OPERATION,
         idempotencyKey,
         requestFingerprint,
         workspaceId: effectiveProject.workspaceId,

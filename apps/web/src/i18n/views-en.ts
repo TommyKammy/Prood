@@ -888,6 +888,7 @@ export const viewsEnMessages = {
     "This issue key matches tasks in multiple workspaces. Specify a workspace.",
   "error.ambiguousProjectPrefix":
     "This project prefix matches projects in multiple workspaces. Specify a workspace.",
+  "error.replayUnavailable": "This operation cannot be retried. Check the latest state before submitting a new operation.",
   "error.idempotencyConflict":
     "This idempotency key was already used with different request parameters.",
   "error.taskAlreadyAssigned": "This task is already assigned to another user.",

@@ -1,3 +1,4 @@
+import { refreshReplayPolicy, newOperationKey } from "./submission-key.js";
 import type { LocaleCode, NoteId, ProjectId, TaskPublicId, WorkspaceId } from "@prood/domain";
 
 export interface KnowledgeViewOptions {
@@ -87,6 +88,7 @@ export function renderKnowledgeView(options: KnowledgeViewOptions): HTMLElement 
     pendingNoteId = null;
     controller = featureModule.createKnowledgeView({
       ...options,
+      newOperationKey, refreshReplayPolicy,
       ...(requestedNoteId ? { initialNoteId: requestedNoteId } : {}),
     });
     controllerKey = key;

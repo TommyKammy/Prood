@@ -35,6 +35,8 @@ import {
 } from "@prood/domain";
 
 export interface KnowledgeViewOptions {
+  newOperationKey?: () => string;
+  refreshReplayPolicy?: (code: string) => Promise<void>;
   workspaceId: WorkspaceId;
   userId?: string;
   projectName?: (id: ProjectId) => string | undefined;
@@ -72,7 +74,7 @@ function newIdempotencyKey(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-async function fetchJson<T>(
+async function fetchKnowledgeJson<T>(
   url: string,
   init: RequestInit = {},
 ): Promise<ApiResult<T>> {
@@ -176,6 +178,11 @@ export function createKnowledgeView(
   options: KnowledgeViewOptions,
 ): KnowledgeViewController {
   defineNobitaEditor();
+  async function fetchJson<T>(url: string, init: RequestInit = {}): Promise<ApiResult<T>> {
+    const result = await fetchKnowledgeJson<T>(url, init);
+    if (!result.ok) await options.refreshReplayPolicy?.(result.code);
+    return result;
+  }
 
   const root = el("section", "prood-knowledge");
   root.setAttribute("data-knowledge-view", "true");
@@ -484,7 +491,7 @@ export function createKnowledgeView(
       {
         method: "POST",
         headers: {
-          "Idempotency-Key": newIdempotencyKey(),
+          "Idempotency-Key": options.newOperationKey?.() ?? newIdempotencyKey(),
         },
         body: JSON.stringify({
           projectId: targetProjectId,
@@ -893,7 +900,7 @@ export function createKnowledgeView(
         method: "POST",
         headers: {
           "X-Prood-Upload": "1",
-          "Idempotency-Key": newIdempotencyKey(),
+          "Idempotency-Key": options.newOperationKey?.() ?? newIdempotencyKey(),
         },
         body: form,
       });
@@ -1192,7 +1199,7 @@ export function createKnowledgeView(
       {
         method: "PATCH",
         headers: {
-          "Idempotency-Key": newIdempotencyKey(),
+          "Idempotency-Key": options.newOperationKey?.() ?? newIdempotencyKey(),
         },
         body,
         // Keepalive allows small edits to finish even during tab unload;
@@ -1259,7 +1266,7 @@ export function createKnowledgeView(
         {
           method: "PATCH",
           headers: {
-            "Idempotency-Key": newIdempotencyKey(),
+            "Idempotency-Key": options.newOperationKey?.() ?? newIdempotencyKey(),
           },
           body,
           ...(opts.keepaliveIfSmall && body.length <= 60_000 ? { keepalive: true } : {}),
@@ -1371,7 +1378,7 @@ export function createKnowledgeView(
       {
         method: "POST",
         headers: {
-          "Idempotency-Key": newIdempotencyKey(),
+          "Idempotency-Key": options.newOperationKey?.() ?? newIdempotencyKey(),
         },
         body: JSON.stringify({
           projectId: targetProjectId,
@@ -1437,7 +1444,7 @@ export function createKnowledgeView(
       {
         method: "POST",
         headers: {
-          "Idempotency-Key": newIdempotencyKey(),
+          "Idempotency-Key": options.newOperationKey?.() ?? newIdempotencyKey(),
         },
         body: JSON.stringify({ expectedVersion }),
       },
@@ -1485,7 +1492,7 @@ export function createKnowledgeView(
       {
         method: "DELETE",
         headers: {
-          "Idempotency-Key": newIdempotencyKey(),
+          "Idempotency-Key": options.newOperationKey?.() ?? newIdempotencyKey(),
         },
         body: JSON.stringify({ expectedVersion }),
       },

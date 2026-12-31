@@ -146,6 +146,7 @@ Proodは[運用体制・障害連絡票のひな形](operations-template.md)、[
 | `/api/v1/workspaces/:workspaceId/projects/:id/worker-inbox` | 人のセッションとプロジェクト・課題ごとの閲覧権限 | AIの結果の確認待ち・人への引き継ぎ。課題ID、確認待ちかどうか、対応理由のみ |
 | `/api/v1/workspaces/:workspaceId/tasks/:id/worker` | 人のセッションと課題の閲覧権限。更新は編集権限も必要 | 結果履歴の照会・依頼・待ちへの回答・差し戻し・取り上げ。取り上げは監査配送滞留中も許可 |
 | Web静的配信・画面遷移 | 公開 | HTML、アセット、同意・自動化画面の配信と転送のみ。業務データを返さず、必要なアクセス記録は配信元で取得 |
+| `/api/v1/replay-policy` | 公開・読み取り専用 | HTTP・MCP向けの再送キー形式、公開世代、DB時刻、旧形式の切替時刻。利用者・業務情報を含めずキャッシュ禁止 |
 | `/healthz`、`/api/v1/health`、`/api/v1/auth/profile`、`/.well-known/*` | 公開 | 稼働確認、ログイン方式・OAuth探索情報。サーバーが応答しHTTP計測で確認 |
 | `/api/auth/*` Standalone | Better Auth。登録・ログインはセッション確立前、ログアウトは本人セッション | アカウント・セッション管理。認証基盤が処理し、認証失敗記録とHTTP計測で確認 |
 | OAuth発行・登録・鍵公開 | StandaloneのOAuthプロバイダー。公開メタデータ・クライアント登録と利用者の同意・コード交換を区別 | プロバイダーがクライアント、同意、トークンを管理。登録の制限は #144 で追跡。HTTP計測と登録状態で確認 |

@@ -1,3 +1,4 @@
+import { newOperationKey } from "./submission-key.js";
 import type {
   ProjectDto,
   ProjectFileItemDto,
@@ -41,10 +42,7 @@ export interface ProjectFilesViewController {
 }
 
 function makeIdempotencyKey(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
-  }
-  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return newOperationKey();
 }
 
 function formatFileSize(bytes: number): string {

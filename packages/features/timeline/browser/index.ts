@@ -86,6 +86,7 @@ export interface ScheduleViewOptions extends TimelineActions {
     value: string | null,
   ) => Promise<{ ok: boolean; messageKey?: string }>;
   onShiftSchedules?: (tasks: readonly TaskDto[], days: number) => Promise<{ ok: boolean; code?: string }>;
+  newOperationKey?: () => string;
   onCreateTask?: (projectId: ProjectDto["id"], task: CellTask) => Promise<
     { ok: true; data: TaskResponse } | { ok: false; messageKey: string }
   >;
@@ -334,13 +335,14 @@ export function createScheduleView(
     const result = await opts.onCreateTask(opts.project.id, task);
     if (destroyed || generation !== projectGeneration) return false;
     if (!result.ok) {
+      if (result.messageKey === "error.replayUnavailable") composer.resetSubmission();
       setNotice(opts.t(result.messageKey));
       return false;
     }
     collapsedSections.delete(task.sectionId);
     opts.onTaskUpdated(result.data.task);
     return true;
-  });
+  }, opts.newOperationKey);
 
   const initTodayIso = formatDateInTimezone(
     new Date(),

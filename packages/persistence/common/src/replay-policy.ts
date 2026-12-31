@@ -1,6 +1,6 @@
 import { sql, type Transaction } from "kysely";
 import type { DbDriverKind } from "@prood/contracts";
-import { REPLAY_CLOCK_SKEW_MS, type ReplayWindow } from "@prood/domain";
+import { evaluateReplayWindow, ReplayRejected, REPLAY_CLOCK_SKEW_MS, REPLAY_WINDOW_MS, type ReplayWindow } from "@prood/domain";
 import type { MigrationDefinition } from "./migrations.js";
 import type { ProodDatabase } from "./schema.js";
 
@@ -43,11 +43,21 @@ export function replayMigration(driver: DbDriverKind): MigrationDefinition {
   };
 }
 
+export const replayCutoverMigration: MigrationDefinition = {
+  version: 88,
+  name: "0088_replay_cutover",
+  statements: [
+    "ALTER TABLE replay_policy ADD COLUMN enforce_legacy INTEGER NOT NULL DEFAULT 0 CHECK(enforce_legacy IN (0,1))",
+    // Form receipts use a server-assembled token:user:key identity. Keep them independent.
+    "UPDATE idempotency_records SET operation='task.create.form' WHERE operation='task.create' AND substr(idempotency_key,1,4)='req_' AND substr(idempotency_key,31,5)=':usr_' AND substr(idempotency_key,62,1)=':'",
+  ],
+};
+
 export async function rotateReplayGeneration(tx: Tx, driver: DbDriverKind) {
   await tx.updateTable("replay_policy").set({
     generation: sql.raw<string>(generationSql(driver)),
     started_at: sql.raw<string>(clock(driver)),
-    legacy_cutover: null, last_collection: null,
+    legacy_cutover: null, enforce_legacy: 1, last_collection: null,
   }).where("singleton", "=", 1).returning("singleton").executeTakeFirstOrThrow();
 }
 
@@ -59,9 +69,10 @@ async function policyRow(tx: DbExecutor, driver: DbDriverKind, exclusive: boolea
   return { row, time };
 }
 
-export async function readReplayWindow(tx: DbExecutor, driver: DbDriverKind): Promise<ReplayWindow> {
+export async function readReplayWindow(tx: DbExecutor, driver: DbDriverKind): Promise<ReplayWindow & { enforceLegacy: boolean }> {
   const { row, time } = await policyRow(tx, driver, false);
   return {
+    enforceLegacy: row.enforce_legacy === 1,
     generation: row.generation, generationStartMs: Date.parse(row.started_at),
     legacyCutoverMs: row.legacy_cutover === null ? null : Date.parse(row.legacy_cutover),
     dbNowMs: Date.parse(time), collectedThroughMs: Date.parse(row.collected_through),
@@ -90,12 +101,19 @@ export async function collectReplayReceipts(tx: DbExecutor, driver: DbDriverKind
       WHERE replay_expires_at <= ${time} AND replay_retain_until > ${time}
         AND (target_id <> 'purged' OR request_fingerprint <> 'purged' OR response_json <> '{}') ORDER BY replay_expires_at LIMIT ${batch}
     ) AND replay_expires_at <= ${time} AND replay_retain_until > ${time}`.execute(tx);
+  // Retire the lookup key only. An active delegation can outlive its receipt.
+  const retired = await sql`UPDATE approval_delegations SET request_key=${"\u0001retired:"} || id
+    WHERE id IN (SELECT id FROM approval_delegations
+      WHERE (request_key LIKE ${"\u0001p1:%"} AND substr(request_key,5,13) <= ${String(now)})
+        OR (request_key LIKE ${"\u0001l1:%"} AND ${row.legacy_cutover ?? epoch} <= ${time}
+          AND created_at <= ${new Date(now - REPLAY_WINDOW_MS).toISOString()})
+      ORDER BY request_key LIMIT ${batch})`.execute(tx);
   const deleted = Number(removed.numAffectedRows);
   const scrubbed = Number(redacted.numAffectedRows);
   // A full batch may have a backlog. Continue at the next worker tick.
   await tx.updateTable("replay_policy").set({
     collected_through: time,
-    last_collection: deleted >= batch || scrubbed >= batch ? null : time,
+    last_collection: deleted >= batch || scrubbed >= batch || Number(retired.numAffectedRows) >= batch ? null : time,
   }).where("singleton", "=", 1).execute();
   return { deleted, scrubbed };
 }
@@ -113,4 +131,109 @@ export async function replayBacklog(db: DbExecutor, driver: DbDriverKind) {
           AND (target_id <> 'purged' OR request_fingerprint <> 'purged' OR response_json <> '{}')
     ) pending`.execute(db)).rows[0]!;
   return { count: Number(count), oldest };
+}
+
+// Shared receipts and the two dedicated reservation/delegation paths.
+const operations = new Set(["task.create", "note.create", "project.section.create",
+  "task.comment.create", "task.approval.request", "task_template.apply", "attachment.upload", "approval.delegate",
+  "attachment.delete", "attachment.restore", "note.update", "note.delete", "note.restore",
+  "task.bulk_edit", "project.view_tab.create", "project.message.convert",
+  "task.dependency.create", "task.dependency.delete"]);
+
+function managed(operation: string) {
+  return operations.has(operation) || operation.startsWith("due-change.request:") ||
+    operation.startsWith("change-set.request:");
+}
+
+async function storedKey(key: string, prefix: string) {
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
+  return "\u0001" + prefix + ":" +
+    Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+}
+
+export async function prepareReplayKey(
+  tx: DbExecutor, driver: DbDriverKind, operation: string, key: string, supported = true,
+) {
+  if (!supported || !managed(operation)) return { key };
+  const policy = await readReplayWindow(tx, driver);
+  if (!/^p1\./i.test(key)) {
+    if (!policy.enforceLegacy) return { key };
+    return { key: await storedKey(key, "l1"), legacy: policy };
+  }
+  const decision = checkTime(policy, key);
+  const prefix = operation === "approval.delegate" ? "p1:" + decision.expiresAtMs : "p1";
+  return { key: await storedKey(key, prefix), window: decision };
+}
+
+export function checkTime(window: ReplayWindow, key: string, created?: string) {
+  const decision = evaluateReplayWindow(key, window, created === undefined ? null :
+    { createdAtMs: Date.parse(created), invalidated: false });
+  if (decision.action === "reject") throw new ReplayRejected(decision.code);
+  return decision;
+}
+
+export async function validateReplayTime(tx: DbExecutor, driver: DbDriverKind, key: string, created?: string) {
+  return checkTime(await readReplayWindow(tx, driver), key, created);
+}
+
+// Run once before serving writes. The policy lock serializes startup and receipt
+// creation. Never shorten a published window or revive a restored generation.
+export async function scheduleReplayCutover(tx: Tx, driver: DbDriverKind, iso: string) {
+  const cutoff = Date.parse(iso);
+  if (!Number.isFinite(cutoff) || new Date(cutoff).toISOString() !== iso) {
+    throw new Error("Expected a UTC replay cutover including milliseconds");
+  }
+  const { row, time } = await policyRow(tx, driver, true);
+  if (row.enforce_legacy) {
+    if (row.legacy_cutover === null || row.legacy_cutover === iso) return;
+    throw new Error("Replay cutover already scheduled");
+  }
+  if (cutoff < Math.max(Date.parse(time), Date.parse(row.collected_through)) + REPLAY_WINDOW_MS) {
+    throw new Error("Replay cutover needs at least 30 days of notice");
+  }
+  if (await tx.selectFrom("attachments").select("id").where("upload_status", "!=", "ready")
+      .where("idempotency_key", "is not", null).executeTakeFirst()) {
+    throw new Error("Settle pending uploads before replay migration");
+  }
+  const deadline = (key: string, created: string) => {
+    if (/^p1\./i.test(key)) throw new Error("Reserved replay prefix in legacy receipts");
+    const start = Date.parse(created);
+    if (!Number.isFinite(start) || start > Date.parse(time)) throw new Error("Unverified receipt timestamp");
+    return { replay_expires_at: new Date(start + REPLAY_WINDOW_MS).toISOString(),
+      replay_retain_until: new Date(Math.max(start + REPLAY_WINDOW_MS, cutoff)).toISOString() };
+  };
+  // Only unconverted rows are selected. A failed conversion rolls the whole transition back.
+  for (;;) {
+    const rows = await tx.selectFrom("idempotency_records")
+      .select(["actor_user_id", "operation", "idempotency_key", "created_at"])
+      .where("replay_expires_at", "is", null)
+      .where(eb => eb.or([eb("operation", "in", [...operations]),
+        eb("operation", "like", "due-change.request:%"), eb("operation", "like", "change-set.request:%")]))
+      .limit(batch).execute();
+    if (!rows.length) break;
+    for (const r of rows) {
+      const dates = deadline(r.idempotency_key, r.created_at);
+      await tx.updateTable("idempotency_records").set({
+        ...dates, idempotency_key: await storedKey(r.idempotency_key, "l1"),
+        ...(dates.replay_expires_at <= time ? {
+          request_fingerprint: "purged", target_id: "purged", project_id: null, response_json: "{}",
+        } : {}),
+      }).where("actor_user_id", "=", r.actor_user_id).where("operation", "=", r.operation)
+        .where("idempotency_key", "=", r.idempotency_key).execute();
+    }
+  }
+  await tx.updateTable("attachments").set({ idempotency_key: null, idempotency_actor_id: null })
+    .where("upload_status", "=", "ready").where("idempotency_key", "is not", null).execute();
+  for (;;) {
+    const rows = await tx.selectFrom("approval_delegations").select(["id", "request_key", "created_at"])
+      .where("request_key", "not like", "\u0001%").limit(batch).execute();
+    if (!rows.length) break;
+    for (const r of rows) {
+      deadline(r.request_key, r.created_at);
+      await tx.updateTable("approval_delegations").set({ request_key: await storedKey(r.request_key, "l1") })
+        .where("id", "=", r.id).execute();
+    }
+  }
+  await tx.updateTable("replay_policy").set({ legacy_cutover: iso, enforce_legacy: 1, last_collection: null })
+    .where("singleton", "=", 1).execute();
 }

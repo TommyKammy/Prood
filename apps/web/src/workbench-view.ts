@@ -1,3 +1,4 @@
+import { refreshReplayPolicy, newOperationKey } from "./submission-key.js";
 import { apiRequest } from "./api.js";
 import type { InvestmentQueueResponse, ProjectDto } from "@prood/contracts";
 import type {
@@ -269,6 +270,7 @@ export function renderWorkbenchView(options: WorkbenchViewOptions): HTMLElement 
   queueEvents?.abort();
   queueEvents = new AbortController();
   const featureOptions: FeatureOptions = {
+    newOperationKey, refreshReplayPolicy,
     investmentQueue: investmentQueue(options,queueEvents.signal),
     pinnedPortfolio,
     mode: options.mode,

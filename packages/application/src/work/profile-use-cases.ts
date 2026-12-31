@@ -195,6 +195,7 @@ export function createProfileUseCases(runtime: WorkRuntime) {
   ): Promise<ApprovalDelegationId> {
     const delegationId = deps.idGenerator.next("adg");
     await repos.workflowApprovals.createDelegation({
+      internalOoo: true,
       id: delegationId,
       workspaceId,
       fromUserId,

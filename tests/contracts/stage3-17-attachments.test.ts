@@ -1,3 +1,4 @@
+import { createReplayKey } from "@prood/domain";
 import { fixtureWrite } from "../fixture-submission.js";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
@@ -684,7 +685,15 @@ describe(`Stage 3 PR 17 attachments contracts (${process.env.PROOD_TEST_DB})`, (
     expect(
       attEvents.filter((e) => e.eventType === "attachment.upload.denied").length,
     ).toBeGreaterThanOrEqual(3);
-    const fresh = await submitOnce("upload-key-new");
+    const policy = await (await harness.app.request("http://prood.test/api/v1/replay-policy")).json();
+    const versioned = createReplayKey(policy.generation, policy.serverTimeMs, crypto.randomUUID());
+    expect((await submitOnce("p1.invalid")).status).toBe(400);
+    const fresh = await submitOnce(versioned);
+    expect((await submitOnce(versioned)).status).toBe(200);
+    const receipts = await harness.db.kysely.selectFrom("idempotency_records")
+      .selectAll().where("operation", "=", "attachment.upload").where("replay_expires_at", "is not", null).execute();
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]!.idempotency_key).not.toBe(versioned);
     expect(fresh.status).toBe(201);
     expect(((await fresh.json()) as UploadAttachmentResponse).attachment.id).not.toBe(upBody.attachment.id);
   });

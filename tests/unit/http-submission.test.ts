@@ -139,3 +139,36 @@ it("isolates unconfirmed common HTTP writes across sign-out and user changes", a
   expect(new Set(keys).size).toBe(3);
   expect(keys[3]).toBe(keys[0]);
 });
+
+it("#196 keeps the exact p1 key across reload and generation changes until an explicit new operation", async () => {
+  mockSessionStorage();
+  const url = "/api/v1/projects/test/tasks";
+  const policy = { format: "p1" as const, generation: "a".repeat(32), serverTimeMs: Date.now(), legacyCutoverMs: null };
+  const web = await import("../../apps/web/src/submission-key.js");
+  web.setSubmissionUser("user", policy);
+  const first = web.httpSubmissionKey(url, { title: "new" });
+  expect(first.key.startsWith("p1." + policy.generation + ".")).toBe(true);
+  first.settle({ ok: false, status: 503 });
+  vi.resetModules();
+  const restored = await import("../../apps/web/src/submission-key.js");
+  restored.setSubmissionUser("user", { ...policy, generation: "b".repeat(32) });
+  const retry = restored.httpSubmissionKey(url, { title: "new" });
+  expect(retry.key).toBe(first.key);
+  retry.settle({ ok: false, status: 409 });
+  expect(restored.httpSubmissionKey(url, { title: "new" }).key.startsWith("p1." + "b".repeat(32))).toBe(true);
+});
+
+it("#196 issues p1 keys when the browser only exposes getRandomValues", async () => {
+  const web = await import("../../apps/web/src/submission-key.js");
+  const generation = "c".repeat(32);
+  web.setSubmissionUser("user", { format: "p1", generation, serverTimeMs: Date.now(), legacyCutoverMs: null });
+  vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
+  try {
+    const first = web.newOperationKey();
+    expect(first.startsWith("p1." + generation + ".")).toBe(true);
+    expect(web.newOperationKey()).not.toBe(first);
+  } finally {
+    vi.unstubAllGlobals();
+    web.setSubmissionUser(null);
+  }
+});

@@ -1,6 +1,6 @@
 import { checkDeployment } from "./deployment-notice.js";
 import { syncBusinessClock } from "./business-clock.js";
-import { needsSubmissionKey, httpSubmissionKey } from "./submission-key.js";
+import { refreshReplayPolicy, needsSubmissionKey, httpSubmissionKey } from "./submission-key.js";
 import type {
   ApiErrorResponse,
   ApplyProjectTemplateRequest,
@@ -128,6 +128,7 @@ async function send<T>(url: string, method: string, body?: unknown, idempotencyK
     const parsed = (await res.json().catch(() => null)) as (T & ApiErrorResponse) | null;
     if (res.ok && parsed) return { ok: true, data: parsed as T };
     const err = parsed?.error;
+    await refreshReplayPolicy(err?.code);
     return {
       ok: false,
       status: res.status,

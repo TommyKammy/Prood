@@ -1,3 +1,4 @@
+import { ReplayRejected } from "@prood/domain";
 import { releaseToolResult } from "./disclosure.js";
 import { z } from "zod";
 import {
@@ -860,6 +861,13 @@ export function createProodMcpToolRegistry(
               ? deps.knowledgeUseCases?.withTransaction(scope.uow, scope.realtimeHub, scope.auditBackpressure)
               : undefined,
           });
+        }).catch(error => {
+          if (error instanceof ReplayRejected) {
+            throwMcpToolError(error.status, error.code === "INVALID_INPUT" ? "VALIDATION_ERROR" : error.code,
+              error.status === 400 ? "error.validation" : "error.replayUnavailable",
+              { details: { retryable: false } });
+          }
+          throw error;
         });
       },
     });

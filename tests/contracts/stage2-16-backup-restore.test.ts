@@ -1070,12 +1070,16 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     // Start server against restored DB and verify SSE resync -> live update -> zero key collisions.
     const restoredSrv = await startHttpServerForDb(restoredDb);
     cleanups.push(() => restoredSrv.close());
-    const taskReplay = await restoredSrv.workUseCases.createTask(adminActor, secret.id, createInput);
-    const noteReplay = await notesFor(restoredDb).createNote(adminActor, workspaceId, noteInput, "f5-note-create");
-    for (const replay of [taskReplay, noteReplay]) {
-      if (replay.ok) throw new Error("Purged creation replay succeeded");
-      expect([404, 409]).toContain(replay.status);
-      expect(JSON.stringify(replay)).not.toContain(marker);
+    // Direct use cases throw to roll back the write. HTTP and MCP translate this
+    // refusal to a 409, without exposing the deleted text.
+    for (const replay of [
+      () => restoredSrv.workUseCases.createTask(adminActor, secret.id, createInput),
+      () => notesFor(restoredDb).createNote(adminActor, workspaceId, noteInput, "f5-note-create"),
+    ]) {
+      const rejection = await replay().then(() => { throw new Error("Purged creation replay succeeded"); },
+        (error: unknown) => error);
+      expect(rejection).toMatchObject({ code: "REPLAY_EXPIRED", status: 409 });
+      expect(JSON.stringify(rejection)).not.toContain(marker);
     }
     expect(await tablesWithMarker(target, marker)).toEqual([]);
     expect(await restoredSrv.workUseCases.getTask(reader, rootId, { includeSourceLinks: true }))

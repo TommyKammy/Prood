@@ -43,7 +43,11 @@ const interactive = "input, button, [data-timeline-bar], [data-timeline-dep-hit]
 export class TimelineCellComposer {
   private draft: Draft | null = null;
 
-  constructor(private save: (task: CellTask) => Promise<boolean>) {}
+  resetSubmission() {
+    if (this.draft) delete this.draft.lastTitle;
+  }
+
+  constructor(private save: (task: CellTask) => Promise<boolean>, private issueKey?: () => string) {}
 
   get editing() { return !!this.draft; }
 
@@ -63,7 +67,7 @@ export class TimelineCellComposer {
       return;
     }
     // A retry of the same request must not create another task if its response was lost.
-    if (title !== draft.lastTitle) draft.key = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    if (title !== draft.lastTitle) draft.key = this.issueKey?.() ?? crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     draft.lastTitle = title;
     draft.saving = true;
     draft.input.readOnly = true;

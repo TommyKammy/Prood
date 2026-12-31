@@ -36,6 +36,7 @@ GET /.well-known/oauth-protected-resource/mcp
 GET /api/v1/auth/profile
 GET /api/v1/health
 GET /api/v1/me requireSession
+GET /api/v1/replay-policy
 GET /api/v1/workspaces/:workspaceId/membership requireSession
 GET /healthz
 POST /api/integrations/oauth/token

@@ -2,7 +2,8 @@ import { fixtureWrite } from "../fixture-submission.js";
 import { createKnowledgeUseCases } from "@prood/feature-knowledge/server";
 import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
-import { randomBytes } from "node:crypto";
+import { createReplayKey } from "@prood/domain";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -978,9 +979,48 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     return { h, admin, projId, wsId, post, invoke };
   }
 
-  it("#197 rejects keyless POSTs and commits one result per explicit operation", async () => {
+  it("#196 shares versioned task keys across HTTP and MCP and rejects obsolete generations", async () => {
+    const { h, admin, projId, post, invoke } = await appendFixture();
+    const config = await h.app.request("http://prood.test/api/v1/replay-policy");
+    expect(config.status).toBe(200);
+    const policy = await config.json() as { generation: string; serverTimeMs: number };
+    const profile = await h.app.request("http://prood.test/api/v1/me", {
+      headers: { cookie: admin.jar.toHeader() },
+    });
+    expect(await profile.json()).toMatchObject({ replayPolicy: { generation: policy.generation } });
+    const key = createReplayKey(policy.generation, policy.serverTimeMs, randomUUID());
+    const path = `projects/${projId}/tasks`;
+    const body = { title: "Versioned" };
+    const mcp = (idempotencyKey: string) => invoke("create_task", { ...body, projectRef: projId, idempotencyKey });
+    const first = await post(path, body, key);
+    expect(first.status, JSON.stringify(first.data)).toBe(201);
+    const taskId = (first.data.task as { id: string }).id;
+    const second = await mcp(key);
+    expect(second.payload).toMatchObject({ task: { id: taskId }, idempotentReplay: true });
+    const record = await h.db.kysely.selectFrom("idempotency_records").selectAll()
+      .where("target_id", "=", taskId).executeTakeFirstOrThrow();
+    expect(record.idempotency_key).not.toBe(key);
+    expect(record.replay_expires_at).toBe(new Date(policy.serverTimeMs + 30 * 86400000).toISOString());
+    expect((await post(path, { title: "changed" }, key)).status).toBe(409);
+    for (const [bad, code, status] of [
+      ["p1.invalid", "VALIDATION_ERROR", 400],
+      [createReplayKey(policy.generation, policy.serverTimeMs - 31 * 86400000, randomUUID()), "REPLAY_EXPIRED", 409],
+      [createReplayKey("0".repeat(32), policy.serverTimeMs, randomUUID()), "REPLAY_EXPIRED", 409],
+    ] as const) {
+      const response = await post(path, body, bad);
+      expect(response.status).toBe(status);
+      expect(response.data.error).toMatchObject({ code, details: { retryable: false } });
+      expect((await mcp(bad)).payload.error).toMatchObject({ code, status });
+    }
+    expect(await h.db.kysely.selectFrom("tasks").select("id").where("title", "=", body.title).execute())
+      .toEqual([{ id: taskId }]);
+  });
+
+  it.each(["legacy", "p1"])("#197 rejects keyless POSTs and commits one result per explicit operation (%s)", async format => {
     // appendFixture.post sends raw requests: no fixtureWrite defaults here.
     const { h, admin, projId, wsId, post } = await appendFixture();
+    const config = await h.app.request("http://prood.test/api/v1/replay-policy");
+    const policy = await config.json() as { generation: string; serverTimeMs: number };
     async function verify(path: string, body: object, field: string, event: string) {
       const missing = () => post(path, body);
       const rejected = [...await Promise.all([missing(), missing()]), await missing()];
@@ -988,13 +1028,20 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
       const events = () => h.db.kysely.selectFrom("outbox_events").select("target_id")
         .where("event_type", "=", event).where("outcome", "=", "succeeded").execute();
       expect(await events()).toEqual([]);
-      const send = () => post(path, body, "first-" + field);
+      const key = format === "legacy" ? "first-" + field :
+        createReplayKey(policy.generation, policy.serverTimeMs, randomUUID());
+      const send = () => post(path, body, key);
       const responses = [...await Promise.all([send(), send()]), await send()];
       expect(responses.map(r => r.status).sort(), path).toEqual([200, 200, 201]);
       const ids = responses.map(r => (r.data[field] as { id: string }).id);
       expect(ids[0]).toBeTruthy();
       expect(new Set(ids).size).toBe(1);
       expect(await events()).toEqual([{ target_id: ids[0] }]);
+      if (format === "p1") {
+        const bad = await post(path, body, "p1.bad");
+        expect(bad.status, path).toBe(400);
+        expect(await events()).toEqual([{ target_id: ids[0] }]);
+      }
       const next = await post(path, body, "next-" + field);
       expect(next.status, path).toBe(201);
       expect((next.data[field] as { id: string }).id).not.toBe(ids[0]);
@@ -1340,7 +1387,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
       const srcDb = createSqliteDatabase({ filePath: srcPath });
       await srcDb.migrate({ targetVersion: 16 });
       const upgraded = await srcDb.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87], currentVersion: 87 });
+      expect(upgraded).toEqual({ appliedVersions: [17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88], currentVersion: 88 });
 
       await srcDb.uow.run(async (repos) => {
         await repos.workspaces.create({ id: wsId, slug: "mig-19", name: "Mig 19", createdAt: nowIso });
@@ -1435,7 +1482,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
       const srcDb = createPostgresDatabase({ connectionString: databaseUrl, schema: srcSchema });
       await srcDb.migrate({ targetVersion: 16 });
       const upgraded = await srcDb.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87], currentVersion: 87 });
+      expect(upgraded).toEqual({ appliedVersions: [17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88], currentVersion: 88 });
 
       await srcDb.uow.run(async (repos) => {
         await repos.workspaces.create({ id: wsId, slug: "mig-19-pg", name: "Mig 19 PG", createdAt: nowIso });

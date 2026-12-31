@@ -728,6 +728,7 @@ export interface ApprovalDelegationRecord {
 }
 
 export interface CreateApprovalDelegationInput {
+  internalOoo?: boolean;
   id: ApprovalDelegationId;
   workspaceId: WorkspaceId;
   fromUserId: UserId;
@@ -1829,6 +1830,7 @@ export interface OutboxRepository {
 }
 
 export interface IdempotencyRepository {
+  replayWindow?(): Promise<import("@prood/domain").ReplayWindow | undefined>;
   findByKey(
     actorUserId: UserId,
     operation: string,
