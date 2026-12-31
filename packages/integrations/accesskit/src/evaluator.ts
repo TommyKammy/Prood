@@ -3,8 +3,8 @@ import {
   type CompiledPolicy,
   type Rule,
   type RuleMatchProvider,
-} from "@accesskit/core";
-import { createCaslProvider } from "@accesskit/provider-casl";
+} from "@accesskit-js/core";
+import { createCaslProvider } from "@accesskit-js/provider-casl";
 import type {
   AccessKitEntryPointStatsDto,
   AccessKitMismatchEntryDto,

@@ -1,9 +1,9 @@
 # syntax=docker/dockerfile:1.7
 
-FROM node:22-bookworm-slim AS base
+FROM node:26.13.0-bookworm-slim AS base
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
-RUN corepack enable && corepack prepare pnpm@10.34.9 --activate
+RUN npm install --global --no-audit --no-fund pnpm@10.34.9
 
 FROM base AS build
 WORKDIR /app
@@ -14,11 +14,12 @@ COPY packages ./packages
 RUN pnpm install --frozen-lockfile
 RUN pnpm build
 COPY scripts/package-runtime.mjs scripts/check-runtime.mjs ./scripts/
-# A separate, offline installation keeps the build/test tree out of the image.
+# Normalize private checkout modes only on the packaged files read by USER node.
 RUN --network=none node scripts/package-runtime.mjs /runtime \
-    && node scripts/check-runtime.mjs /runtime
+    && node scripts/check-runtime.mjs /runtime \
+    && chmod -R a+rX,go-w /runtime
 
-FROM node:22-bookworm-slim AS runtime
+FROM node:26.13.0-bookworm-slim AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 # Install PostgreSQL client matching the target server major version (16 or 18).
@@ -48,5 +49,6 @@ RUN mkdir -p /data /data/attachments /backups \
 
 ENV PROOD_RECOVERY_DIR=/backups/recovery
 USER node
+RUN --network=none node --input-type=module -e "await import('./apps/server/dist/index.js'); await import('./apps/worker/dist/index.js')"
 EXPOSE 3000
 CMD ["node", "apps/server/dist/index.js"]

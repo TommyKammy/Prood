@@ -801,6 +801,15 @@ export function defaultWorkspaceClock() {
   return { now, today: formatDateInTimezone(now(), DEFAULT_WORKSPACE_TIMEZONE) };
 }
 
+// Portfolio routes use the Japanese business day, even in UTC browsers.
+export function portfolioPeriod(offset = 0) {
+  const day = new Date(defaultWorkspaceClock().today + "T00:00:00Z");
+  day.setUTCMonth(day.getUTCMonth() + 3 * offset, 1);
+  const year = day.getUTCFullYear();
+  const number = Math.floor(day.getUTCMonth() / 3) + 1;
+  return { year, number, quarter: year + "-Q" + number };
+}
+
 export function todayIso(offsetDays = 0): string {
   const date = new Date();
   date.setUTCHours(0, 0, 0, 0);

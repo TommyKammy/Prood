@@ -2,7 +2,7 @@
 
 ## ローカル開発
 
-Node.js 22 と pnpm 10.34.9 を用意し、リポジトリ直下で実行します。
+Node.js 26.13.0 以上 27 未満と pnpm 10.34.9 を使用します。CI と同じバージョンは [.node-version](.node-version) で確認できます。リポジトリ直下で実行してください。
 
 ```sh
 pnpm install --frozen-lockfile

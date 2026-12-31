@@ -13,9 +13,9 @@
     "build": "tsc -b"
   },
   "dependencies": {
-    "@accesskit/core": "0.1.0",
-    "@accesskit/plan-kysely": "0.1.0",
-    "@accesskit/provider-casl": "0.1.0",
+    "@accesskit-js/core": "0.1.1",
+    "@accesskit-js/plan-kysely": "0.1.1",
+    "@accesskit-js/provider-casl": "0.1.1",
     "@prood/application": "workspace:*",
     "@prood/contracts": "workspace:*",
     "@prood/domain": "workspace:*",

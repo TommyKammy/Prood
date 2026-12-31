@@ -218,7 +218,14 @@ test("source records are readable before triage and in task detail without inter
     }).execute();
     expect((await api(server.baseURL, base + "/portfolios", {jar, method: "POST",
       json: {name: "Sources", projectIds: [project.id, secret.id]}})).status).toBe(201);
-    await page.reload();
+    // Reproduce a sidebar press before the initial project list is available.
+    let releaseProjects!: () => void;
+    const projectsReady = new Promise<void>(resolve => { releaseProjects = resolve; });
+    const projectList = server.baseURL + base + "/projects";
+    await page.route(projectList, async route => {
+      await projectsReady;
+      await route.continue();
+    }, { times: 1 });
     // Opening the app summary while the ordinary rollup is in flight must survive its redraw.
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
@@ -227,6 +234,8 @@ test("source records are readable before triage and in task detail without inter
       await route.continue();
     });
     try {
+      // Confirm the list is actually in flight before pressing the navigation button.
+      await Promise.all([page.waitForRequest(projectList), page.reload()]);
       // Force a shell refresh while the native portfolio click is still in flight.
       const portfolios = page.locator('[data-nav-view="portfolios"]');
       await expect(page.locator("[data-sidebar-toggle]")).toBeVisible();
@@ -234,10 +243,11 @@ test("source records are readable before triage and in task detail without inter
       await page.mouse.down();
       await page.locator("[data-sidebar-toggle]").evaluate(button => (button as HTMLElement).click());
       await page.mouse.up();
+      releaseProjects();
       await expect(page.locator(".prood-workspace-layout")).toHaveAttribute("data-sidebar-collapsed", "true");
       await expect(portfolios).toHaveAttribute("aria-current", "page");
       await page.click("[data-source-summary] summary");
-    } finally { release(); }
+    } finally { releaseProjects(); release(); }
     await expect(page.getByTestId("portfolio-rollup-table")).toBeVisible();
     await expect(page.locator("[data-source-summary]")).toHaveJSProperty("open", true);
     const counts = page.locator("[data-source-count=pending]");

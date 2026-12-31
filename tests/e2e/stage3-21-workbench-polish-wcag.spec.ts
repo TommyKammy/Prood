@@ -18,6 +18,7 @@ import {
   createProject,
   createTask,
   inviteUser,
+  defaultWorkspaceClock,
   startE2EServer,
   toggleSidebarTheme,
   type CookieJar,
@@ -1040,7 +1041,8 @@ test("Stage 3 PR 21: real-browser WCAG AA audit across all screens in light/dark
   browser,
 }) => {
   test.setTimeout(240_000);
-  server = await startE2EServer();
+  const clock = defaultWorkspaceClock();
+  server = await startE2EServer({ now: clock.now });
   const adminJar = await bootstrapAdmin(server);
 
   const workspaceRes = await api<CreateWorkspaceResponse>(
@@ -1069,17 +1071,17 @@ test("Stage 3 PR 21: real-browser WCAG AA audit across all screens in light/dark
   const mainTask = await createTask(server, adminJar, projectId, {
     title: "Ship accessible workbench",
     description: "Contrast, focus and typography.",
-    startOn: "2026-12-02",
-    dueOn: "2026-12-08",
+    startOn: `${clock.today.slice(0, 7)}-02`,
+    dueOn: `${clock.today.slice(0, 7)}-08`,
   });
   await createTask(server, adminJar, projectId, {
     title: "Review approval badge",
-    startOn: "2026-12-03",
-    dueOn: "2026-12-05",
+    startOn: `${clock.today.slice(0, 7)}-03`,
+    dueOn: `${clock.today.slice(0, 7)}-05`,
   });
   await createTask(server, adminJar, projectId, {
     title: "Audit dark palette",
-    dueOn: "2026-12-03",
+    dueOn: `${clock.today.slice(0, 7)}-03`,
   });
   await createNoteWithCodeBlock(
     server.baseURL,

@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { newInvestmentPlan } from "@prood/domain";
 import type { MeResponse, PortfolioResponse } from "@prood/contracts";
 import {
-  ADMIN_EMAIL, ADMIN_PASSWORD, USER_PASSWORD, api, bootstrapAdmin, createProject, createWorkspace, inviteUser, startE2EServer,
+  portfolioPeriod, ADMIN_EMAIL, ADMIN_PASSWORD, USER_PASSWORD, api, bootstrapAdmin, createProject, createWorkspace, inviteUser, startE2EServer,
 } from "./helpers.js";
 
 test("a new owner can resubmit without old reader access and admins can recover a missing source", async ({ page, browser }) => {
@@ -29,8 +29,7 @@ test("a new owner can resubmit without old reader access and admins can recover 
       benefit: "Launch", proposer: "", projectId: null });
     const source = await createProject(server,owner,ws.id,"Execution");
     plan.items[0]!.projectId = source.id;
-    const now = await page.evaluate(()=>[new Date().getFullYear(),Math.floor(new Date().getMonth()/3)+1]);
-    const quarter = now[0]+"-Q"+now[1];
+    const { quarter } = portfolioPeriod();
     const endpoint = root+"/"+portfolio.id+"/investments/"+quarter;
     const put = async (path:string,jar:typeof owner,json:unknown) =>
       expect((await api(server.baseURL,path,{method:"PUT",jar,json})).status).toBe(200);

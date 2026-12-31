@@ -3,19 +3,19 @@
 - **Status**: Accepted
 - **Date**: 2026-12-07
 - **Stage / PR**: Stage 5B / PR 37 (`I3-02`)
-- **Upstream Pin**: `TommyKammy/AccessKit @ e323125ea96ce5357bcfbe2495f12d63d663023a` (v0.1.0 Developer Preview, 2026-12-27, `MIT` license), vendored in [`packages/vendor/accesskit-UPSTREAM.json`](../packages/vendor/accesskit-UPSTREAM.json)
+- **Upstream Pin**: [AccessKit v0.1.1 Developer Preview](https://github.com/TommyKammy/AccessKit/releases/tag/v0.1.1) (MIT). Phase 41-D pins all three npm packages to 0.1.1 in the [adapter manifest](../packages/integrations/accesskit/package.json) and verifies distribution integrity via [pnpm-lock.yaml](../pnpm-lock.yaml).
 
 ## 1. Context
 
 Prood enforces server-side workspace and project authorization across HTTP, FastMCP (`/mcp`), List/Filter, Workspace Search, Dashboard Aggregation, SSE Realtime polling, Worker, and Draflow entry points, with strict fail-closed and private-project zero-leakage guarantees (`SEC-01`, `SEC-02`, `SEC-06`, `SEC-07`, `SEC-08`).
 
-Per [`11_Adoption_Roadmap.md §3`](../docs/project-profile.md) (`I3-02`), Prood adopts AccessKit (`@accesskit/core`, `@accesskit/provider-casl`, `@accesskit/plan-kysely`) behind a pure application port without disturbing Prood's domain invariants or weakening legacy enforcement.
+Per [`11_Adoption_Roadmap.md §3`](../docs/project-profile.md) (`I3-02`), Prood adopts AccessKit (`@accesskit-js/core`, `@accesskit-js/provider-casl`, `@accesskit-js/plan-kysely`) behind a pure application port without disturbing Prood's domain invariants or weakening legacy enforcement.
 
 ## 2. Decision
 
 1. **Port & Boundary Isolation (`ARC-03`)**:
-   - [`packages/application/src/authz-port.ts`](../packages/application/src/authz-port.ts) defines the pure `AuthorizationEvaluatorPort`, `AuthzEvaluationInput`, and `AuthzEvaluationResult` interfaces with zero runtime or `@accesskit/*` imports, preserving Cloudflare Workers portability (`ADR-0001`).
-   - [`packages/integrations/accesskit`](../packages/integrations/accesskit/src/index.ts) wraps `@accesskit/core`, `@accesskit/provider-casl` (`@casl/ability@7.1.3`), and `@accesskit/plan-kysely` (`I3-01a/b`).
+   - [`packages/application/src/authz-port.ts`](../packages/application/src/authz-port.ts) defines the pure `AuthorizationEvaluatorPort`, `AuthzEvaluationInput`, and `AuthzEvaluationResult` interfaces with zero runtime or `@accesskit-js/*` imports, preserving Cloudflare Workers portability (`ADR-0001`).
+   - [`packages/integrations/accesskit`](../packages/integrations/accesskit/src/index.ts) wraps `@accesskit-js/core`, `@accesskit-js/provider-casl` (`@casl/ability@7.1.3`), and `@accesskit-js/plan-kysely` (`I3-01a/b`).
 
 2. **Bounded `strict/1` Policies & Exact Role/Visibility Parity**:
    - Prood's `resolveEffectiveProjectRole`, `canReadProject`, `canWriteProjectTasks`, and `canManageProject` semantics (`ws_admin` override, `ws_viewer` write cap via `mandatoryDenies`, `workspace` vs `private` project membership scoping, and soft-deleted `mandatoryDenies`) are compiled per `resourceType` (39 rules each, strictly within AccessKit's `MAX_RULES = 256` and `MAX_POLICY_BYTES = 64 KiB` bounds) with allowlisted DTO fields and `hardProhibitedFields`.
@@ -26,7 +26,7 @@ Per [`11_Adoption_Roadmap.md §3`](../docs/project-profile.md) (`I3-02`), Prood 
    - **`dual`**: Enforces `legacyAllowed && accessKitAllowed` (strict AND composition, fail-closed on `STALE_CONTEXT`, `MANDATORY_DENY`, `NO_GRANT`, `TENANT_MISMATCH`, `INACTIVE`, or provider errors). Dual denials append a `ACCESSKIT_DUAL_DENY` denied audit outbox record in write transactions.
 
 4. **SQL `QueryPlan` & RLS Verification (`I3-01a/b`)**:
-   - [`sql-plan.ts`](../packages/integrations/accesskit/src/sql-plan.ts) connects `@accesskit/core`'s `planAccess` to `@accesskit/plan-kysely` (`whereOf`, `pageOf`, `checkMapping`, `checkRls`, `withAuthzContext`) on PostgreSQL 16/18 and a bound-parameter `sqliteWhereOf` compiler matching AccessKit's reference SQLite adapter on SQLite, verifying set-level equivalence against per-row `authorize()` and Prood list/search/dashboard queries.
+   - [`sql-plan.ts`](../packages/integrations/accesskit/src/sql-plan.ts) connects `@accesskit-js/core`'s `planAccess` to `@accesskit-js/plan-kysely` (`whereOf`, `pageOf`, `checkMapping`, `checkRls`, `withAuthzContext`) on PostgreSQL 16/18 and a bound-parameter `sqliteWhereOf` compiler matching AccessKit's reference SQLite adapter on SQLite, verifying set-level equivalence against per-row `authorize()` and Prood list/search/dashboard queries.
 
 5. **Admin Visibility & Rollback**:
    - `GET /api/v1/admin/accesskit/status` (requires authenticated active `isInstanceAdmin`) reports current `mode`, compiled `policyRef` / `catalogRef` / `providerVersion`, and per-entrypoint parity stats with `Cache-Control: no-store`.

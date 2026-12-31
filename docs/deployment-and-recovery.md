@@ -49,7 +49,7 @@ Prood ships two officially verified production topologies (both tested in CI and
 
 Docker compiles the entire workspace, then installs the server and worker dependency graph into a fresh directory offline using the same frozen lockfile. Commit changes to `.pnpmfile.cjs` and the lockfile together. The hook keeps Better Auth's optional Vitest peer out of production. Browser libraries bundled by esbuild belong in the feature's development dependencies when no server code imports them.
 
-The image build checks for broken links, unexpected build tools and missing entry-point imports. To inventory an image and run the integration checks from a checkout with Node 22, pnpm and Docker, use the following commands.
+The image build checks for broken links, unexpected build tools and missing entry-point imports. To inventory an image and run the integration checks from a checkout with Node 26.13.0, pnpm and Docker, use the following commands.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -500,7 +500,9 @@ External calls run outside core business transactions. Check the affected paths 
 
 ## 10. Stage 5B AccessKit Dual Authorization Enforcement (`PROOD_ACCESSKIT_MODE`, PR 37 / Hardening-5Ba)
 
-Prood evaluates authorization across HTTP, MCP, Approvals, Dev Flow, and Custom Fields using `@prood/integration-accesskit` (`@accesskit/core` + `@accesskit/provider-casl` + `@accesskit/plan-kysely`):
+Install the three AccessKit 0.1.1 Developer Preview packages from npm with `pnpm install --frozen-lockfile` before packaging. The offline runtime step reuses the populated pnpm store. Restore the matching manifest and lockfile together when rebuilding an earlier version.
+
+Prood evaluates authorization across HTTP, MCP, Approvals, Dev Flow, and Custom Fields using `@prood/integration-accesskit` (`@accesskit-js/core` + `@accesskit-js/provider-casl` + `@accesskit-js/plan-kysely`):
 
 1. **Modes (`PROOD_ACCESSKIT_MODE`)**:
    - `off` (**default**): AccessKit evaluation is disabled; legacy Prood RBAC/membership gates execute alone.

@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import type { InvestmentResponse, InvestmentSummary, MeResponse, PortfolioResponse } from "@prood/contracts";
 import { newInvestmentPlan } from "@prood/domain";
 import {
-  ADMIN_EMAIL, ADMIN_PASSWORD, api, bootstrapAdmin, createProject, createTask, createWorkspace, inviteUser, startE2EServer,
+  portfolioPeriod, ADMIN_EMAIL, ADMIN_PASSWORD, api, bootstrapAdmin, createProject, createTask, createWorkspace, inviteUser, startE2EServer,
 } from "./helpers.js";
 
 async function setup(page:Page,server:Awaited<ReturnType<typeof startE2EServer>>) {
@@ -14,10 +14,7 @@ async function setup(page:Page,server:Awaited<ReturnType<typeof startE2EServer>>
     method:"POST",jar:owner,json:{name,projectIds:[project.id]},
   })).data.portfolio;
   const first = await create("Growth"), second = await create("Operations");
-  const quarter = await page.evaluate(()=>{
-    const now = new Date();
-    return now.getFullYear()+"-Q"+(1+Math.floor(now.getMonth()/3));
-  });
+  const { quarter } = portfolioPeriod();
   const endpoint = root+"/"+first.id+"/investments/"+quarter;
   const url = server.baseURL+"/?workspace="+ws.id+"&project="+project.id+"&view=portfolios&portfolio="+first.id;
   const auth = await page.request.post(server.baseURL+"/api/auth/sign-in/email",{

@@ -44,7 +44,7 @@ Node.js 22.24.0、pnpm 10.34.9 でルートを含む26のマニフェストを�
 
 | 部品 | 版と用途 |
 | --- | --- |
-| AccessKit | core・plan-kysely・provider-casl 0.1.0。サーバー側。[再梱包記録](../packages/vendor/accesskit-UPSTREAM.json) に Node.js 要件を22以上に緩和した記載あり。更新時に上流の対応範囲とProodでの動作を別々に確認 |
+| AccessKit | core・plan-kysely・provider-casl 0.1.0。サーバー側。[再梱包記録](https://github.com/TommyKammy/Prood/blob/aa56a71208b32ee8b1f01aeac7d39ea74f327a0e/packages/vendor/accesskit-UPSTREAM.json) に Node.js 要件を22以上に緩和した記載あり。更新時に上流の対応範囲とProodでの動作を別々に確認 |
 | Draflow | core・nodes・rules 0.1.0 はサーバー側。host-conformance 0.6.0 は配布外 |
 | Nobita | core・element 0.1.1。core は両方、element は Web |
 | TimelineKit | core・element 0.5.1。core は両方、element は Web |

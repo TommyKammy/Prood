@@ -4,7 +4,7 @@
 
 ## 起動
 
-Node.js 22、pnpm、POSIX環境でリポジトリのルートから実行する。専用の1プロジェクト・1職務に list、claim、renew、result だけを付与する。職務資格は [ADR 0018](../../docs/adr-0018-ai-assignee.md) の worker-secret で発行したファイルを使う。資格と実行記録はリポジトリ外に置く。資格ファイルは実行者所有の0600、実行ディレクトリは実行者所有の0700とする。
+Node.js 26.13.0、pnpm、POSIX環境でリポジトリのルートから実行する。専用の1プロジェクト・1職務に list、claim、renew、result だけを付与する。職務資格は [ADR 0018](../../docs/adr-0018-ai-assignee.md) の worker-secret で発行したファイルを使う。資格と実行記録はリポジトリ外に置く。資格ファイルは実行者所有の0600、実行ディレクトリは実行者所有の0700とする。
 
 ```sh
 pnpm --filter @prood/ai-runner build

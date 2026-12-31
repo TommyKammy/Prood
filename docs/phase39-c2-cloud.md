@@ -38,7 +38,7 @@ Go の一覧は `https://opencode.ai/inference/go/v1/models`、生成は
 
 ## 初期設定
 
-macOS / Linux、Node 22.13以降の22系または24系を想定。リポジトリ直下から実行する。専用の利用枠とAPIキーを発行し、対象モデルの利用条件、保存条件、単価を確認する。OpenCodeは従量課金のConsole用、OpenAIはAPI組織内の専用プロジェクト用。CLIのログイン資格やGoの契約を流用しない。
+macOS / Linux、Node.js 26.13.0以上27未満を想定。リポジトリ直下から実行する。専用の利用枠とAPIキーを発行し、対象モデルの利用条件、保存条件、単価を確認する。OpenCodeは従量課金のConsole用、OpenAIはAPI組織内の専用プロジェクト用。CLIのログイン資格やGoの契約を流用しない。
 
 ```bash
 bash apps/ai-runner/pilot/set-cloud-key.sh opencode
