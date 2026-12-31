@@ -1,6 +1,6 @@
 import { integrationTaskState, parseIntegrationTaskCreate } from "@prood/domain";
 import { integrationCaller } from "../business-app-auth.js";
-import { runBusinessAppWrite } from "../business-app-operations.js";
+import { businessWriteTransaction, runBusinessAppWrite } from "../business-app-operations.js";
 import type { WorkRuntime } from "./shared.js";
 import type { IssueKeyHelpers } from "./issue-keys-use-cases.js";
 
@@ -60,7 +60,7 @@ export function integrationTasks({ deps, trackedUow, appendOutbox }: WorkRuntime
       const { input, idempotencyKey } = parsed;
       const { projectId } = input;
       await deps.auditBackpressure?.enforceOrThrow("business_app.operation");
-      return trackedUow.run(async repos => {
+      return businessWriteTransaction(trackedUow, async repos => {
         const result = await runBusinessAppWrite(repos, deps.idGenerator, deps.clock.now(), token,
           { projectId, operation: "task.create", input, idempotencyKey },
           async (tx, principal) => {

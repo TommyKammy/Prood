@@ -1,9 +1,9 @@
 import {
-  OUTBOX_SCHEMA_VERSION, canonicalizeIdempotencyPayload, normalizeIdempotencyKey, parseTaskSource, type TaskSource,
+  OUTBOX_SCHEMA_VERSION, evaluateReplayWindow, canonicalizeIdempotencyPayload, normalizeIdempotencyKey, parseTaskSource, type TaskSource,
   type BusinessAppId, type ProjectId, type TaskPublicId, type WorkspaceId,
 } from "@prood/domain";
 import { checkBusinessAppAccess, digest } from "./business-app-auth.js";
-import type { TransactionRepositories } from "./persistence.js";
+import type { TransactionRepositories, UnitOfWork } from "./persistence.js";
 import type { IdGenerator } from "./id.js";
 
 const retentionMs = 30 * 24 * 60 * 60_000;
@@ -27,6 +27,25 @@ export interface BusinessAppResult {
 export type BusinessAppHandler = (repos: TransactionRepositories,
   principal: { appId: BusinessAppId; workspaceId: WorkspaceId }) => Promise<BusinessAppResult>;
 
+// A late expiry must roll back the handler, including its success audit.
+// Carry only the denial event into a separate transaction.
+type AuditEvent = Parameters<TransactionRepositories["outbox"]["append"]>[0];
+class ExpiredWrite extends Error {
+  constructor(readonly denial: AuditEvent) { super("REPLAY_EXPIRED"); }
+}
+
+export async function businessWriteTransaction<T>(
+  uow: UnitOfWork, write: (repos: TransactionRepositories) => Promise<T>,
+) {
+  try {
+    return await uow.run(write);
+  } catch (error) {
+    if (!(error instanceof ExpiredWrite)) throw error;
+    await uow.run(r => r.outbox.append(error.denial));
+    return { status: 409, code: "REPLAY_EXPIRED" } as const;
+  }
+}
+
 // The handler runs on the same transaction as the receipt. Throwing rolls both back.
 export async function runBusinessAppWrite(
   repos: TransactionRepositories, ids: IdGenerator, now: Date, token: string,
@@ -39,27 +58,52 @@ export async function runBusinessAppWrite(
   const { principal } = decision;
   const key = typeof request.idempotencyKey === "string" && normalizeIdempotencyKey(request.idempotencyKey);
   const { appId, workspaceId } = principal;
-  async function audit(status: number, taskId?: TaskPublicId, replayed = false) {
-    await repos.outbox.append({
+  function event(status: number, taskId?: TaskPublicId, replayed = false, reason?: string): AuditEvent {
+    return {
       id: ids.next("out"), eventId: ids.next("evt"), schemaVersion: OUTBOX_SCHEMA_VERSION,
       workspaceId, projectId, actorUserId: null, actorType: "system", channel: "api",
       eventType: status === 200 ? "business_app.operation.succeeded" : "business_app.operation.denied",
       action: operation, outcome: status === 200 ? "succeeded" : "denied",
       targetType: taskId ? "task" : "project", targetId: taskId ?? projectId,
-      reasonCode: status === 200 ? null : status === 409 ? "IDEMPOTENCY_CONFLICT"
-        : status === 404 ? "NOT_FOUND" : "VALIDATION_ERROR",
+      reasonCode: reason ?? (status === 200 ? null : status === 409 ? "IDEMPOTENCY_CONFLICT"
+        : status === 404 ? "NOT_FOUND" : "VALIDATION_ERROR"),
       payload: { actorAppId: appId, replayed }, occurredAt: now.toISOString(),
-    });
+    };
   }
+  const audit = (...args: Parameters<typeof event>) => repos.outbox.append(event(...args));
   if (!key || (reportedRequesterId !== undefined && (typeof reportedRequesterId !== "string" ||
     !/^[a-zA-Z0-9_.:-]{1,128}$/.test(reportedRequesterId)))) {
     await audit(400);
     return { status: 400 as const };
   }
+  let expiresAt = now.getTime() + retentionMs;
+  let lookupTime = now.toISOString();
+  if (/^p1\./i.test(key)) {
+    const window = await repos.idempotency.replayWindow?.();
+    if (!window) throw new Error("Missing integration replay policy");
+    const verdict = evaluateReplayWindow(key, window, null);
+    if (verdict.action === "reject") {
+      if (verdict.code === "INVALID_INPUT") {
+        await audit(400);
+        return { status: 400 as const, field: "Idempotency-Key", code: "INVALID_FIELD" };
+      }
+      await audit(409, undefined, false, verdict.code);
+      return { status: 409 as const, code: verdict.code };
+    }
+    lookupTime = new Date(window.dbNowMs).toISOString();
+    expiresAt = verdict.expiresAtMs;
+  }
+  const verifyDeadline = async () => {
+    if (!/^p1\./i.test(key)) return;
+    const window = await repos.idempotency.replayWindow?.();
+    if (!window) throw new Error("Missing integration replay policy");
+    if (evaluateReplayWindow(key, window, null).action === "reject")
+      throw new ExpiredWrite(event(409, undefined, false, "REPLAY_EXPIRED"));
+  };
   const requesterDigest = reportedRequesterId === undefined ? null : await digest(appId + ":" + reportedRequesterId);
   const keyDigest = await digest(key);
   const fingerprint = await digest(canonicalizeIdempotencyPayload({ projectId, input, requesterDigest }));
-  const previous = await repos.businessApps.findReceipt(appId, operation, keyDigest, now.toISOString());
+  const previous = await repos.businessApps.findReceipt(appId, operation, keyDigest, lookupTime);
   if (previous) {
     if (previous.fingerprint !== fingerprint) {
       await audit(409);
@@ -71,6 +115,7 @@ export async function runBusinessAppWrite(
       return { status: 404 as const };
     }
     await audit(200, task.id, true);
+    await verifyDeadline();
     return { status: 200 as const, replayed: true, data: {
       id: task.id, version: previous.version, state: previous.state, result: previous.result,
     } };
@@ -106,8 +151,9 @@ export async function runBusinessAppWrite(
   if (source && !existing) await repos.businessApps.attachSource(task.id, source);
   await repos.businessApps.recordReceipt({
     appId, operation, keyDigest, fingerprint, requesterDigest, taskId: id, version, state, result,
-    expiresAt: new Date(now.getTime() + retentionMs).toISOString(),
+    expiresAt: new Date(expiresAt).toISOString(),
   });
   await audit(200, id);
+  await verifyDeadline();
   return { status: 200 as const, replayed: false, data: { id, version, state, result } };
 }

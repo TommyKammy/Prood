@@ -410,7 +410,10 @@ export async function startE2EServer(
   return {
     baseURL,
     async workerRequest(path, init) {
-      if (!path.startsWith("/api/worker/")) throw Error("Unexpected pilot route");
+      const headers = new Headers(init.headers);
+      const policyRead = path === "/api/v1/replay-policy" && init.method === "GET" &&
+        !headers.has("authorization") && !headers.has("cookie");
+      if (!policyRead && !path.startsWith("/api/worker/")) throw Error("Unexpected pilot route");
       pilot ??= createApp({workerService, businessAppHttps:true, clock, dbHealth: db, auth,
         ...(options.lunaProject && {
           lunaAnnouncementProjectId: options.lunaProject(),

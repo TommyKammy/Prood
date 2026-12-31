@@ -35,7 +35,20 @@ it("#196 persists generation and collects only settled receipts with explicit de
   })).rejects.toThrow("rollback");
   expect((await read()).collectedThroughMs).toBe(0);
   expect(await find("expired")).not.toBeNull();
+  // These IDs are also used to recover business state, independent of replay age.
+  const command = { workspace_id: workspaceId, command_id: "cmd", operation_id: "op",
+    fingerprint: "fp", created_at: new Date(0).toISOString() };
+  const approval = { ...command, command_type: "execute" as const, outcome_json: '{"status":"accepted"}' };
+  const workflow = { ...command, command_type: "apply" as const, outcome_json: '{"status":"refused"}' };
+  await db.kysely.insertInto("approval_command_results").values(approval).execute();
+  await db.kysely.insertInto("workflow_command_results").values(workflow).execute();
   await sweep();
+  await db.uow.run(async r => {
+    expect(await r.approvalOperations.findCommandResult(workspaceId, "execute", "cmd"))
+      .toMatchObject({ operationId: "op", fingerprint: "fp", outcomeJson: approval.outcome_json });
+    expect(await r.workflowCommands.listResultsByOperation(workspaceId, "op"))
+      .toMatchObject([{ commandId: "cmd", fingerprint: "fp", outcomeJson: workflow.outcome_json }]);
+  });
   expect(await find("expired")).toBeNull();
   expect(await find("legacy")).toMatchObject({
     targetId: "purged", responseJson: "{}", requestFingerprint: "purged",

@@ -470,7 +470,7 @@ export function createOutboxAndRealtimeRepositories(ctx: KyselyRepoContext) {
         mapError,
         assertActive,
       );
-      if (prepared.window || prepared.legacy) await validateReplayTime(executor, driver, input.idempotencyKey);
+      if (prepared.window || prepared.legacy) await validateReplayTime(executor, driver, prepared.timeKey ?? input.idempotencyKey);
       return row ? toIdempotencyRecord({ ...row, idempotency_key: input.idempotencyKey }) : null;
     },
 
@@ -516,7 +516,7 @@ export function createOutboxAndRealtimeRepositories(ctx: KyselyRepoContext) {
         mapError,
         assertActive,
       );
-      if (prepared.window || prepared.legacy) await validateReplayTime(executor, driver, idempotencyKey);
+      if (prepared.window || prepared.legacy) await validateReplayTime(executor, driver, prepared.timeKey ?? idempotencyKey);
       return Number(result.numUpdatedRows) > 0;
     },
   };

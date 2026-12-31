@@ -214,7 +214,9 @@ test("request options are public labels only, routes are fixed and submissions a
     await expect(page.locator("[data-plan-input=answer]")).toHaveCount(0);
     await page.selectOption("[data-plan-input=requestType]", "Copy");
     await page.fill("[data-plan-input=answer]", "2027-04-02");
+    const submission = page.waitForRequest(req => req.method() === "POST" && new URL(req.url()).pathname.endsWith("/requests"));
     await page.click("[data-plan-action=request]");
+    expect((await submission).postDataJSON().key).toMatch(/^p1\./);
     await expect(page.locator("[data-plan-action=request]")).toHaveCount(0);
     const submitted = (await api<TaskListResponse>(server.baseURL,base+"/tasks",{jar})).data.tasks;
     expect(submitted.find(t=>t.title === "Review")?.description).toBe("Copy deadline: 2027-04-02");

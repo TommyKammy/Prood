@@ -2280,6 +2280,14 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect(tasks).toMatchObject([{ title: "Help", description: "Hello", createdBy: member.userId }]);
     expect((await reqJson(h.app, member.jar, base + "/tasks")).status).toBe(404);
     expect((await send("Different")).status).toBe(409);
+    const policy = (await reqJson<{ generation: string; serverTimeMs: number }>(h.app, member.jar, "/api/v1/replay-policy")).data;
+    const key = "p1." + policy.generation + "." + policy.serverTimeMs + "." + crypto.randomUUID();
+    const submit = (k: string) => reqJson(h.app, member.jar, root + "/requests",
+      { method: "POST", body: { token, key: k, title: "New", description: "Hello", dueOn: null } });
+    expect((await submit(key)).status).toBe(200);
+    expect((await submit(key)).status).toBe(200);
+    expect((await submit(key.replace(policy.generation, "b".repeat(32)))).status).toBe(409);
+    expect((await reqJson<TaskListResponse>(h.app, admin.jar, base + "/tasks")).data.tasks).toHaveLength(2);
     expect((await write({ action: "form", revision: 1, enabled: false })).status).toBe(200);
     expect((await send("Hello")).status).toBe(404);
   });

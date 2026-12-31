@@ -318,6 +318,7 @@
   "packages/persistence/common/src/replay-policy.ts": [
     "1 <module> sql:ALTER TABLE:replay_policy",
     "1 <module> sql:UPDATE:idempotency_records",
+    "1 collectReplayReceipts sql:DELETE FROM:business_app_requests",
     "1 collectReplayReceipts sql:DELETE FROM:idempotency_records",
     "1 collectReplayReceipts sql:UPDATE:approval_delegations",
     "1 collectReplayReceipts sql:UPDATE:idempotency_records",

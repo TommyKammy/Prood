@@ -167,3 +167,41 @@ it.each([false, true])("37-H rejects unseen origin changes at the same version (
   const result = await job.send("result", { claimId: original.claimId, summary: "Draft" });
   expect(await result.json()).toMatchObject({ state: "review", changed: !reconfirm });
 });
+
+it("#196 prevents re-claim after a generation change and receipt removal", async () => {
+  const f = await setup();
+  const job = await f.job();
+  const { generation } = await f.sql.selectFrom("replay_policy").selectAll().executeTakeFirstOrThrow();
+  const key = "p1." + generation + "." + Date.now() + "." + crypto.randomUUID();
+  const claim = () => job.send("claim", {}, key);
+  await f.sql.updateTable("replay_policy").set({ started_at: new Date(0).toISOString() }).execute();
+  const expired = "p1." + generation + "." + (Date.now() - 31 * 86400000) + "." + crypto.randomUUID();
+  expect((await job.send("claim", {}, expired)).status).toBe(410);
+  expect((await job.send("claim", {}, "p1.bad")).status).toBe(400);
+  const first = await claim();
+  expect(first.status).toBe(200);
+  expect((await (await claim()).json()).claimId).toBe((await first.json()).claimId);
+  await f.sql.deleteFrom("worker_operations").execute();
+  await f.sql.updateTable("replay_policy").set({ generation: "a".repeat(32) }).execute();
+  expect((await claim()).status).toBe(410);
+  expect((await f.call("operations/" + key)).status).toBe(410);
+  expect(await f.sql.selectFrom("worker_operations").selectAll().execute()).toHaveLength(0);
+});
+
+it("#196 purges worker receipts only for the deleted task", async () => {
+  const f = await setup();
+  const one = await f.job();
+  const two = await f.job();
+  const { generation } = await f.sql.selectFrom("replay_policy").selectAll().executeTakeFirstOrThrow();
+  const key = () => "p1." + generation + "." + Date.now() + "." + crypto.randomUUID();
+  const old = key();
+  expect((await one.send("claim", {}, old)).status).toBe(200);
+  expect((await two.send("claim", {}, key())).status).toBe(200);
+  await f.db.uow.run(async r => {
+    await r.tasks.softDeleteSubtree([one.id], f.clock.now().toISOString(), "purge");
+    await r.tasks.purgeByIds([one.id], [one.id], f.project.id);
+  });
+  expect(await f.sql.selectFrom("worker_operations").select("assignment_id").execute())
+    .toEqual([{ assignment_id: two.assignmentId }]);
+  expect((await one.send("claim", {}, old)).status).toBe(404);
+});

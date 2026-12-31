@@ -730,6 +730,7 @@
               "FORBIDDEN",
               "NOT_FOUND",
               "IDEMPOTENCY_CONFLICT",
+              "REPLAY_EXPIRED",
               "RATE_LIMITED",
               "TEMPORARILY_UNAVAILABLE",
               "VERSION_CONFLICT"

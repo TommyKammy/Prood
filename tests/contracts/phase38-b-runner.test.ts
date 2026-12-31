@@ -93,6 +93,7 @@ it("38-B resumes a pending renew after restart with a new heartbeat before gener
   await expect(runOnce(dir, settings)).rejects.toThrow("RETRY_EXHAUSTED");
   await runOnce(dir, settings, async () => {
     expect(keys).toHaveLength(3);
+    expect(keys[0]).toMatch(/^p1\./);
     expect(keys[0]).toBe(keys[1]);
     expect(keys[2]).not.toBe(keys[1]);
     return "Recovered";

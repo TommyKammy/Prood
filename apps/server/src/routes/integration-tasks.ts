@@ -101,6 +101,8 @@ export function integrationRoutes(app: Hono, work: ReturnType<typeof createWorkU
       if (result.status === 429) c.header("Retry-After", result.headers["Retry-After"]);
       if (result.status === 400) return "field" in result
         ? failure(c, 400, result.field, result.code) : failure(c, 400, "source.url");
+      if (result.status === 409 && "code" in result && result.code === "REPLAY_EXPIRED")
+        return failure(c, 409, undefined, result.code);
       if (result.status !== 200) return failure(c, result.status);
       return c.json({ ...result.data, url: url(result.workspaceId, result.projectId, result.data.id) });
     } catch { return failure(c, 503); }

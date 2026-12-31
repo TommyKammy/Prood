@@ -13,7 +13,9 @@ lines.once("line", config => {
     pending = undefined;
   });
   createServer(JSON.parse(config), async (req, res) => {
-    if (pending || !req.url.startsWith("/api/worker/")) return res.writeHead(403).end();
+    const policyRead = req.url === "/api/v1/replay-policy" && req.method === "GET" &&
+      req.headers.authorization === undefined && req.headers.cookie === undefined;
+    if (pending || (!policyRead && !req.url.startsWith("/api/worker/"))) return res.writeHead(403).end();
     let body = "";
     for await (const part of req) body += part;
     pending = res;

@@ -61,16 +61,16 @@ export async function rotateReplayGeneration(tx: Tx, driver: DbDriverKind) {
   }).where("singleton", "=", 1).returning("singleton").executeTakeFirstOrThrow();
 }
 
-async function policyRow(tx: DbExecutor, driver: DbDriverKind, exclusive: boolean) {
+async function policyRow(tx: DbExecutor, driver: DbDriverKind, exclusive: boolean | "preview") {
   const query = tx.selectFrom("replay_policy").selectAll().where("singleton", "=", 1);
-  const locked = driver === "sqlite" ? query : exclusive ? query.forUpdate() : query.forShare();
+  const locked = driver === "sqlite" || exclusive === "preview" ? query : exclusive ? query.forUpdate() : query.forShare();
   const row = await locked.executeTakeFirstOrThrow();
   const { time } = await tx.selectNoFrom(sql.raw<string>(clock(driver)).as("time")).executeTakeFirstOrThrow();
   return { row, time };
 }
 
-export async function readReplayWindow(tx: DbExecutor, driver: DbDriverKind): Promise<ReplayWindow & { enforceLegacy: boolean }> {
-  const { row, time } = await policyRow(tx, driver, false);
+export async function readReplayWindow(tx: DbExecutor, driver: DbDriverKind, mode?: "preview"): Promise<ReplayWindow & { enforceLegacy: boolean }> {
+  const { row, time } = await policyRow(tx, driver, mode ?? false);
   return {
     enforceLegacy: row.enforce_legacy === 1,
     generation: row.generation, generationStartMs: Date.parse(row.started_at),
@@ -108,7 +108,13 @@ export async function collectReplayReceipts(tx: DbExecutor, driver: DbDriverKind
         OR (request_key LIKE ${"\u0001l1:%"} AND ${row.legacy_cutover ?? epoch} <= ${time}
           AND created_at <= ${new Date(now - REPLAY_WINDOW_MS).toISOString()})
       ORDER BY request_key LIMIT ${batch})`.execute(tx);
-  const deleted = Number(removed.numAffectedRows);
+  // Collect idle integrations too, without requiring another authenticated request.
+  const integrations = await sql`DELETE FROM business_app_requests
+    WHERE (app_id, operation, key_digest) IN (
+      SELECT app_id, operation, key_digest FROM business_app_requests
+      WHERE expires_at <= ${time} ORDER BY expires_at LIMIT ${batch}
+    ) AND expires_at <= ${time}`.execute(tx);
+  const deleted = Number(removed.numAffectedRows) + Number(integrations.numAffectedRows);
   const scrubbed = Number(redacted.numAffectedRows);
   // A full batch may have a backlog. Continue at the next worker tick.
   await tx.updateTable("replay_policy").set({
@@ -129,12 +135,14 @@ export async function replayBacklog(db: DbExecutor, driver: DbDriverKind) {
       SELECT replay_expires_at AS deadline FROM idempotency_records
         WHERE replay_expires_at <= ${clockSql} AND replay_retain_until > ${clockSql}
           AND (target_id <> 'purged' OR request_fingerprint <> 'purged' OR response_json <> '{}')
+      UNION ALL
+      SELECT expires_at AS deadline FROM business_app_requests WHERE expires_at <= ${clockSql}
     ) pending`.execute(db)).rows[0]!;
   return { count: Number(count), oldest };
 }
 
 // Shared receipts and the two dedicated reservation/delegation paths.
-const operations = new Set(["task.create", "note.create", "project.section.create",
+const operations = new Set(["task.create.form", "task.create", "note.create", "project.section.create",
   "task.comment.create", "task.approval.request", "task_template.apply", "attachment.upload", "approval.delegate",
   "attachment.delete", "attachment.restore", "note.update", "note.delete", "note.restore",
   "task.bulk_edit", "project.view_tab.create", "project.message.convert",
@@ -151,6 +159,11 @@ async function storedKey(key: string, prefix: string) {
     Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
 }
 
+function timeKey(operation: string, key: string) {
+  return operation === "task.create.form" && key.startsWith("p1.") && /:[a-f0-9]{32}$/.test(key)
+    ? key.slice(0, -33) : key;
+}
+
 export async function prepareReplayKey(
   tx: DbExecutor, driver: DbDriverKind, operation: string, key: string, supported = true,
 ) {
@@ -160,9 +173,9 @@ export async function prepareReplayKey(
     if (!policy.enforceLegacy) return { key };
     return { key: await storedKey(key, "l1"), legacy: policy };
   }
-  const decision = checkTime(policy, key);
+  const decision = checkTime(policy, timeKey(operation, key));
   const prefix = operation === "approval.delegate" ? "p1:" + decision.expiresAtMs : "p1";
-  return { key: await storedKey(key, prefix), window: decision };
+  return { key: await storedKey(key, prefix), window: decision, timeKey: timeKey(operation, key) };
 }
 
 export function checkTime(window: ReplayWindow, key: string, created?: string) {

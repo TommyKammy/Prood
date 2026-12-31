@@ -676,6 +676,9 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
   it("preserves business app links across trash and moves, hides inaccessible targets and cascades purge", async () => {
     const { h, admin, workspaceId, projectId, create, submit, links, now } = await sourceLifecycleFixture();
     const task = await create("original");
+    const { generation } = await h.db.kysely.selectFrom("replay_policy").selectAll().executeTakeFirstOrThrow();
+    const scoped = "p1." + generation + "." + Date.now() + "." + crypto.randomUUID();
+    expect(await submit(scoped)).toMatchObject({ status: 200, data: { id: task.id } });
     const saved = [{ task_id: task.id, purpose: "review" }];
     const trash = () => h.db.uow.run(r => r.tasks.softDeleteSubtree([task.id], now, "batch"));
     await trash();
@@ -699,6 +702,9 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     await move(projectId);
     await trash();
     await h.db.uow.run(r => r.tasks.purgeByIds([task.id], [task.id], projectId));
+    expect(await links()).toEqual([]);
+    expect(await submit(scoped)).toEqual({ status: 404 });
+    expect(await submit("original")).toEqual({ status: 404 });
     expect(await links()).toEqual([]);
     expect((await create("after-purge")).id).not.toBe(task.id);
   });
@@ -763,6 +769,64 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     return response;
   }
 
+  it("#196 rejects expired integration keys even after idle receipt collection", async () => {
+    const { h, register, projectId } = await businessAppFixture();
+    const { token } = await register("CRM");
+    const db = h.db.kysely;
+    const { generation } = await db.selectFrom("replay_policy").selectAll().executeTakeFirstOrThrow();
+    const key = "p1." + generation + "." + Date.now() + "." + crypto.randomUUID();
+    const post = (k: string) => integration(h, token, { projectId, title: "Review", source }, k);
+    expect((await post("p1.bad")).status).toBe(400);
+    await db.updateTable("replay_policy").set({ started_at: new Date(0).toISOString() }).execute();
+    const expired = "p1." + generation + "." + (Date.now() - 31 * 86400000) + "." + crypto.randomUUID();
+    expect((await post(expired)).status).toBe(409);
+    const first = await post(key);
+    expect(first.status).toBe(200);
+    expect(await (await post(key)).json()).toEqual(await first.json());
+    await db.updateTable("business_app_requests").set({ expires_at: new Date(0).toISOString() }).execute();
+    const { replayBacklog } = await import("@prood/persistence-common");
+    expect((await replayBacklog(db, h.driver)).count).toBe(1);
+    await db.updateTable("replay_policy").set({ generation: "a".repeat(32), last_collection: null }).execute();
+    await h.db.uow.run(r => r.retention!.collectReplayReceipts());
+    expect(await db.selectFrom("business_app_requests").selectAll().execute()).toHaveLength(0);
+    const stale = await post(key);
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ code: "REPLAY_EXPIRED" });
+    expect(await db.selectFrom("business_app_requests").selectAll().execute()).toHaveLength(0);
+  });
+
+  it("#196 rolls back an integration write that expires during processing and audits only the denial", async () => {
+    const { h, register, projectId, ids } = await businessAppFixture();
+    const { token } = await register("CRM");
+    const { generation } = await h.db.kysely.selectFrom("replay_policy").selectAll().executeTakeFirstOrThrow();
+    const key = "p1." + generation + "." + Date.now() + "." + crypto.randomUUID();
+    let written = false;
+    const app = createApp({
+      businessAppHttps: true, integrationBaseUrl: "https://prood.test",
+      clock: h.clock, auth: h.auth, idGenerator: ids, trustedOrigins: ["http://prood.test"],
+      dbHealth: { driver: h.driver, ping: () => h.db.ping() },
+      uow: { run: fn => h.db.uow.run(repos => fn({ ...repos,
+        businessApps: { ...repos.businessApps, async recordReceipt(receipt) {
+          await repos.businessApps.recordReceipt(receipt);
+          written = true;
+        } },
+        idempotency: { ...repos.idempotency, async replayWindow() {
+          const window = await repos.idempotency.replayWindow!();
+          return window && written ? { ...window, dbNowMs: window.dbNowMs + 31 * 86400000 } : window;
+        } },
+      })) },
+    });
+    const res = await integration({ ...h, app }, token, { projectId, title: "Late", source }, key);
+    expect(written).toBe(true);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ code: "REPLAY_EXPIRED" });
+    for (const table of ["tasks", "task_source_links", "business_app_requests"] as const)
+      expect(await h.db.kysely.selectFrom(table).selectAll().execute()).toEqual([]);
+    expect(await h.db.kysely.selectFrom("outbox_events").select("event_type")
+      .where("event_type", "in", ["business_app.operation.succeeded", "business_app.operation.denied"]).execute())
+      .toEqual([{ event_type: "business_app.operation.denied" }]);
+  });
+
   it("rolls back the entire integration request on a late outbox failure and accepts a retry", async () => {
     const { h, register, projectId, ids } = await businessAppFixture();
     const { token } = await register("CRM");
@@ -823,10 +887,15 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     const { h, register, projectId } = await businessAppFixture();
     const app = await register("CRM", ["task.read", "task.create"]);
     const file = "../../examples/integration-tasks/client.mjs";
-    const { submit } = await import(file);
+    const { submit, issueKey } = await import(file);
+    const issued = await issueKey("https://prood.test", (url: URL, init: RequestInit) => {
+      expect(new Headers(init.headers).has("Authorization")).toBe(false);
+      return h.app.request(url.href, init);
+    });
+    expect(issued).toMatch(/^p1\./);
     let lost = false;
     const { created, detail } = await submit("https://prood.test", app.id, app.secret,
-      { projectId, title: "Review", source }, "resend", async (url: URL, options: RequestInit) => {
+      { projectId, title: "Review", source }, issued, async (url: URL, options: RequestInit) => {
         const response = await h.app.request(url.href, options);
         if (!lost && url.pathname.endsWith("/tasks") && response.ok) {
           lost = true;

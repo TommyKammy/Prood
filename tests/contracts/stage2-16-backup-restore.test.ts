@@ -639,6 +639,16 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
       url: "https://crm.example/course/C-012?tab=review#details", sourceState: "open",
     } as const;
     const doomedId = doomed.data.task.id;
+    await live.insertInto("worker_operations").values({
+      duty_id: "duty", key_digest: "before-restore", assignment_id: "working", operation: "claim",
+      fingerprint: "old", claim_id: "working", task_version: 1, state: "working",
+      lease_until: expires, input_hash: "previous", expires_at: expires,
+    }).execute();
+    await live.insertInto("business_app_requests").values({
+      app_id: appId, operation: "task.create", key_digest: "before-restore", fingerprint: "old",
+      requester_digest: null, task_id: doomedId, result: "created", task_version: 1,
+      state: "triage", expires_at: expires,
+    }).execute();
     await primaryDb.uow.run(async repos => {
       await repos.businessApps.attachSource(rootId, link);
       await repos.businessApps.attachSource(rootId, { ...link, purpose: "update", recordLabel: null, sourceState: "resolved" });
@@ -988,6 +998,10 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     expect(await restored.selectFrom("worker_assignments").select("state").execute()).toHaveLength(5);
     const policy = () => restored.selectFrom("replay_policy").selectAll().executeTakeFirstOrThrow();
     expect(await policy()).toEqual(originalPolicy);
+    expect(await restored.selectFrom("worker_operations").select("key_digest").execute())
+      .toEqual([{ key_digest: "before-restore" }]);
+    expect(await restored.selectFrom("business_app_requests").select("task_id").execute())
+      .toEqual([{ task_id: doomedId }]);
     // Run mandatory `prood restore finalize` CLI on the restored DB.
     const finalizeOutput: string[] = [];
     const exitCode = await runJournaledRestoreCli(["restore", "finalize"], {
@@ -999,6 +1013,9 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     await assertRecoveryReady(restoredDb);
     expect((await policy()).generation).not.toBe(originalPolicy.generation);
     expect((await policy()).legacy_cutover).toBeNull();
+    expect(await restored.selectFrom("worker_operations").selectAll().execute()).toEqual([]);
+    expect(await restored.selectFrom("business_app_requests").select(["key_digest", "task_id"]).execute())
+      .toEqual([{ key_digest: "before-restore", task_id: null }]);
     expect(await readLinks()).toEqual(snapshotLinks.filter(row => row.task_id === rootId));
     expect(await restoredDb.uow.run(repos => repos.businessApps.findOpenSource(link))).toBe(rootId);
     expect(await restored.selectFrom("business_app_credentials").select("app_id").execute()).toHaveLength(0);

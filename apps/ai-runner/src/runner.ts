@@ -16,6 +16,23 @@ export async function runOnce(dir: string, o: Options, model: Model = mock()) {
   return exclusive(dir, async (previous, save) => {
     const runId = previous?.runId ?? randomUUID();
     const request = client(o, runId);
+    let policy: { generation: string; offset: number } | undefined;
+    async function issueKey() {
+      if (!policy) {
+        const timeoutSignal = AbortSignal.timeout(timeout);
+        const response = await (o.fetch ?? fetch)(o.origin + "/api/v1/replay-policy", {
+          method: "GET", redirect: "error", credentials: "omit", cache: "no-store",
+          signal: o.signal ? AbortSignal.any([o.signal, timeoutSignal]) : timeoutSignal,
+        });
+        if (!response.ok) throw new Halt("REPLAY_POLICY_UNAVAILABLE");
+        const raw = await response.json();
+        if (raw?.format !== "p1" || typeof raw.generation !== "string" || !/^[a-f0-9]{32}$/.test(raw.generation) ||
+            !Number.isSafeInteger(raw.serverTimeMs) || !/^[1-9][0-9]{12}$/.test(String(raw.serverTimeMs)))
+          throw new Halt("INVALID_REPLAY_POLICY");
+        policy = { generation: raw.generation, offset: raw.serverTimeMs - Date.now() };
+      }
+      return "p1." + policy.generation + "." + (Date.now() + policy.offset) + "." + randomUUID();
+    }
     async function select(): Promise<Job | undefined> {
       let cursor = "";
       do {
@@ -23,7 +40,7 @@ export async function runOnce(dir: string, o: Options, model: Model = mock()) {
         const item = data.items.find(row => row.projectId === o.projectId && row.assignmentId && row.taskId);
         if (item) return {
           projectId: o.projectId, origin: o.origin, runId, taskId: item.taskId,
-          assignmentId: item.assignmentId, started: Date.now(), changes: 0, claimKey: randomUUID(),
+          assignmentId: item.assignmentId, started: Date.now(), changes: 0, claimKey: await issueKey(),
         };
         const next = data.hasMore && data.nextCursor ? "&cursor=" + encodeURIComponent(data.nextCursor) : "";
         if (data.hasMore && (!next || next <= cursor)) throw new Halt("INVALID_CURSOR");
@@ -64,7 +81,7 @@ export async function runOnce(dir: string, o: Options, model: Model = mock()) {
       for (let n = 0; n < 4; n++) {
         const outstanding = job.pending;
         const pending = outstanding ?? {
-          kind: "renew" as const, key: randomUUID(),
+          kind: "renew" as const, key: await issueKey(),
           confirmedVersion: confirm?.currentVersion, confirmedInputHash: confirm?.inputHash,
         };
         job.pending = pending;
@@ -166,7 +183,7 @@ export async function runOnce(dir: string, o: Options, model: Model = mock()) {
             prepareRestart();
             throw new Halt("UNVERIFIED_REVISION");
           }
-          job.pending = { kind: "result", key: randomUUID() };
+          job.pending = { kind: "result", key: await issueKey() };
           save(job);
           const { data } = await request<Receipt>(path + "result", job.pending.key, {
             assignmentId, claimId: job.claimId, baseVersion: job.baseVersion, summary: result.summary,

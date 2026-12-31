@@ -1,3 +1,5 @@
+import { evaluateReplayWindow, REPLAY_WINDOW_MS } from "@prood/domain";
+import { readReplayWindow } from "./replay-policy.js";
 import {
   evaluateProjectAuthzInTx,
   resolveActorProjectRole,
@@ -824,6 +826,21 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
           typeof confirmedHash !== "string" || !/^[a-f0-9]{64}$/.test(confirmedHash)
         ))
           return new WorkerError(400, "INVALID_INPUT");
+        const replayDeadline = async (mode?: "preview") => {
+          if (!/^p1\./i.test(input.key)) return undefined;
+          const window = await readReplayWindow(tx, driver, mode);
+          const verdict = evaluateReplayWindow(input.key, window, null);
+          if (verdict.action === "reject") return verdict.code === "INVALID_INPUT"
+            ? new WorkerError(400, "INVALID_KEY") : new WorkerError(410, "KEY_EXPIRED");
+          const end = verdict.expiresAtMs - REPLAY_WINDOW_MS + Math.min(REPLAY_WINDOW_MS, replayDays * 86400000);
+          if (end <= Math.max(window.dbNowMs, window.collectedThroughMs, now().getTime()))
+            return new WorkerError(410, "KEY_EXPIRED");
+          return end;
+        };
+        // Do not hold a shared policy lock while waiting on project/task writers.
+        // A collector waiting for an exclusive lock can block their own shared read.
+        const initialDeadline = await replayDeadline("preview");
+        if (initialDeadline instanceof WorkerError) return initialDeadline;
         const keyDigest = await digest(input.key);
         const fingerprint = await digest(
           JSON.stringify([
@@ -892,11 +909,14 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
           .executeTakeFirst();
         if (!current || current.version !== assignment.version) return missing;
         const { payload, inputHash } = await taskInput(tx, task);
-        // Source resolution can wait on I/O. Check the live deadlines afterwards.
+        // Take the policy lock after task locks, then sample the live lease clock.
+        const deadline = await replayDeadline();
+        if (deadline instanceof WorkerError) return deadline;
         const time = now();
         const iso = time.toISOString();
         if (validUntil <= iso) return new WorkerError(401, "INVALID_TOKEN");
         if (w.expires_at <= iso) return new WorkerError(403, "WORKER_FORBIDDEN");
+        const receiptExpiry = new Date(deadline ?? (time.getTime() + replayDays * 86400000)).toISOString();
         if (old && old.expires_at <= iso) return new WorkerError(410, "KEY_EXPIRED");
         if (old && !lookup && old.fingerprint !== fingerprint) return new WorkerError(409, "KEY_CONFLICT");
         if (!lookup && task.id !== input.taskId) return missing;
@@ -978,7 +998,7 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
                 state: current.state,
                 lease_until: current.expires_at,
                 input_hash: inputHash,
-                expires_at: new Date(time.getTime() + replayDays * 86400000).toISOString(),
+                expires_at: receiptExpiry,
               })
               .execute();
           }
@@ -1109,7 +1129,7 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
           state,
           lease_until: lease,
           input_hash: op === "result" ? current.input_hash! : inputHash,
-          expires_at: new Date(time.getTime() + replayDays * 86400000).toISOString(),
+          expires_at: receiptExpiry,
         };
         await tx.insertInto("worker_operations").values(receipt).execute();
         return response(receipt, updated);
