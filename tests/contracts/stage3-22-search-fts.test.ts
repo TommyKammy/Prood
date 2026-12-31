@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { runJournaledRestoreCli } from "../journaled-restore.js";
 import { createHash, randomBytes } from "node:crypto";
@@ -323,7 +324,7 @@ async function createHarness(): Promise<Harness> {
     path: string,
     init: { method?: string; json?: unknown } = {},
   ): Promise<Response> =>
-    app.request(`http://prood.test${path}`, {
+    app.request(`http://prood.test${path}`, fixtureWrite(path, {
       method: init.method ?? "GET",
       headers: {
         origin: "http://prood.test",
@@ -331,7 +332,7 @@ async function createHarness(): Promise<Harness> {
         ...(init.json !== undefined ? { "content-type": "application/json" } : {}),
       },
       ...(init.json !== undefined ? { body: JSON.stringify(init.json) } : {}),
-    });
+    }));
 
   return {
     db,

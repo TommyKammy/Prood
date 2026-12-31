@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../../fixture-submission.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -362,11 +363,11 @@ describe(`Stage 4 PR 27 Live External Stack Exit Verification [${targetDb}]`, ()
     ) => {
       const headers = new Headers({ "x-test-session": tok });
       if (body !== undefined) headers.set("content-type", "application/json");
-      return app.request(path, {
+      return app.request(path, fixtureWrite(path, {
         method,
         headers,
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-      });
+      }));
     };
 
     const adminActor: AuditActorContext = {

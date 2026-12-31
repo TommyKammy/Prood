@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.js";
 import { guardRejectedWrite } from "./rejected-write.js";
 import { assertRecoveryReady } from "@prood/persistence-common";
 import { exportRecovery } from "@prood/worker";
@@ -121,7 +122,7 @@ async function httpJson<T>(
   path: string,
   body?: unknown,
 ): Promise<{ status: number; data: T }> {
-  const res = await app.request(`http://prood.test${path}`, {
+  const res = await app.request(`http://prood.test${path}`, fixtureWrite(path, {
     method,
     headers: {
       origin: "http://prood.test",
@@ -129,7 +130,7 @@ async function httpJson<T>(
       ...(body !== undefined ? { "content-type": "application/json" } : {}),
     },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-  });
+  }));
   const text = await res.text();
   return {
     status: res.status,

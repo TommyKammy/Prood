@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.js";
 import { grantTestClient } from "../grant-mcp.js";
 import {
   createHash,
@@ -661,7 +662,7 @@ async function apiJson<T>(
   path: string,
   body?: unknown,
 ): Promise<{ status: number; data: T; headers: Headers }> {
-  const res = await fetch(`${baseURL}${path}`, {
+  const res = await fetch(`${baseURL}${path}`, fixtureWrite(path, {
     method,
     headers: {
       origin: baseURL,
@@ -669,7 +670,7 @@ async function apiJson<T>(
       ...(body !== undefined ? { "content-type": "application/json" } : {}),
     },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-  });
+  }));
   const text = await res.text();
   return {
     status: res.status,

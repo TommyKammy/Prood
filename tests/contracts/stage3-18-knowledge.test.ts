@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.js";
 import { guardRejectedWrite, noteTargets } from "./rejected-write.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -228,7 +229,7 @@ async function uploadAttachment(
   const copy = new Uint8Array(input.bytes.byteLength);
   copy.set(input.bytes);
   form.set("file", new Blob([copy.buffer], { type: input.mimeType }), input.filename);
-  return app.request("http://prood.test/api/v1/attachments", {
+  return app.request("http://prood.test/api/v1/attachments", fixtureWrite("http://prood.test/api/v1/attachments", {
     method: "POST",
     headers: {
       origin: "http://prood.test",
@@ -236,7 +237,7 @@ async function uploadAttachment(
       "X-Prood-Upload": "1",
     },
     body: form,
-  });
+  }));
 }
 
 async function setupEnv(harness: Harness) {
@@ -341,7 +342,7 @@ describe(`Stage 3 PR 18 Knowledge contracts (${process.env.PROOD_TEST_DB})`, () 
     // 1. Viewer cannot create a note (403); outsider gets 404
     const viewerCreate = await harness.app.request(
       `http://prood.test/api/v1/workspaces/${env.workspaceId}/notes`,
-      {
+      fixtureWrite(`http://prood.test/api/v1/workspaces/${env.workspaceId}/notes`, {
         method: "POST",
         headers: {
           origin: "http://prood.test",
@@ -349,13 +350,13 @@ describe(`Stage 3 PR 18 Knowledge contracts (${process.env.PROOD_TEST_DB})`, () 
           "content-type": "application/json",
         },
         body: JSON.stringify({ title: "Viewer Attempt" }),
-      },
+      }),
     );
     expect(viewerCreate.status).toBe(403);
 
     const outsiderCreate = await harness.app.request(
       `http://prood.test/api/v1/workspaces/${env.workspaceId}/notes`,
-      {
+      fixtureWrite(`http://prood.test/api/v1/workspaces/${env.workspaceId}/notes`, {
         method: "POST",
         headers: {
           origin: "http://prood.test",
@@ -363,7 +364,7 @@ describe(`Stage 3 PR 18 Knowledge contracts (${process.env.PROOD_TEST_DB})`, () 
           "content-type": "application/json",
         },
         body: JSON.stringify({ title: "Outsider Attempt" }),
-      },
+      }),
     );
     expect(outsiderCreate.status).toBe(404);
 
@@ -549,7 +550,7 @@ describe(`Stage 3 PR 18 Knowledge contracts (${process.env.PROOD_TEST_DB})`, () 
     // Create a note in the shared project
     const cRes = await harness.app.request(
       `http://prood.test/api/v1/workspaces/${env.workspaceId}/notes`,
-      {
+      fixtureWrite(`http://prood.test/api/v1/workspaces/${env.workspaceId}/notes`, {
         method: "POST",
         headers: {
           origin: "http://prood.test",
@@ -557,7 +558,7 @@ describe(`Stage 3 PR 18 Knowledge contracts (${process.env.PROOD_TEST_DB})`, () 
           "content-type": "application/json",
         },
         body: JSON.stringify({ projectId: env.publicProjectId, title: "Media Policy Note" }),
-      },
+      }),
     );
     expect(cRes.status).toBe(201);
     const note = ((await cRes.json()) as NoteResponse).note;
@@ -782,7 +783,7 @@ describe(`Stage 3 PR 18 Knowledge contracts (${process.env.PROOD_TEST_DB})`, () 
     // 1. Editor A creates a private note inside the private project
     const privNoteRes = await harness.app.request(
       `http://prood.test/api/v1/workspaces/${env.workspaceId}/notes`,
-      {
+      fixtureWrite(`http://prood.test/api/v1/workspaces/${env.workspaceId}/notes`, {
         method: "POST",
         headers: {
           origin: "http://prood.test",
@@ -794,7 +795,7 @@ describe(`Stage 3 PR 18 Knowledge contracts (${process.env.PROOD_TEST_DB})`, () 
           title: "OMEGA_SECRET_NOTE_999",
           icon: "🔒",
         }),
-      },
+      }),
     );
     expect(privNoteRes.status).toBe(201);
     const privNote = ((await privNoteRes.json()) as NoteResponse).note;
@@ -912,7 +913,7 @@ describe(`Stage 3 PR 18 Knowledge contracts (${process.env.PROOD_TEST_DB})`, () 
 
     const sharedCreate = await harness.app.request(
       `http://prood.test/api/v1/workspaces/${env.workspaceId}/notes`,
-      {
+      fixtureWrite(`http://prood.test/api/v1/workspaces/${env.workspaceId}/notes`, {
         method: "POST",
         headers: {
           origin: "http://prood.test",
@@ -924,7 +925,7 @@ describe(`Stage 3 PR 18 Knowledge contracts (${process.env.PROOD_TEST_DB})`, () 
           title: "Public Weekly Sync",
           docJson: sharedDoc,
         }),
-      },
+      }),
     );
     expect(sharedCreate.status).toBe(201);
     const sharedNote = ((await sharedCreate.json()) as NoteResponse).note;

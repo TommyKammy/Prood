@@ -150,7 +150,7 @@ async function exercise(build, step, token) {
       workspace = (await post("/api/v1/workspaces", { name: "Rollback Test", slug: "rollback" })).workspace.id;
       project = (await post("/api/v1/workspaces/" + workspace + "/projects",
         { name: "Rollback project", visibility: "workspace", kind: "general" })).project.id;
-      task = (await post("/api/v1/projects/" + project + "/tasks", { title: "Rollback verification" })).task.id;
+      task = (await post("/api/v1/projects/" + project + "/tasks", { title: "Rollback verification", idempotencyKey: randomBytes(16).toString("hex") })).task.id;
     }
     // A separate browser context keeps the reader's permissions independent
     // of the writer's login through all four server restarts.

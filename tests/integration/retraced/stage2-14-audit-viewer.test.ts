@@ -543,7 +543,7 @@ async function seedScenario(
 
   const publicTaskRes = await app.request(
     `/api/v1/projects/${publicProjectId}/tasks`,
-    jsonRequest(adminToken, { title: `14 Public task ${suffix}` }),
+    jsonRequest(adminToken, { idempotencyKey: crypto.randomUUID(), title: `14 Public task ${suffix}` }),
   );
   expect(publicTaskRes.status).toBe(201);
   const publicTaskBody = (await publicTaskRes.json()) as {
@@ -553,7 +553,7 @@ async function seedScenario(
 
   const privateTaskRes = await app.request(
     `/api/v1/projects/${privateProjectId}/tasks`,
-    jsonRequest(adminToken, { title: `14 Private task ${suffix}` }),
+    jsonRequest(adminToken, { idempotencyKey: crypto.randomUUID(), title: `14 Private task ${suffix}` }),
   );
   expect(privateTaskRes.status).toBe(201);
   const privateTaskBody = (await privateTaskRes.json()) as {
@@ -563,7 +563,7 @@ async function seedScenario(
 
   const mcpTaskRes = await app.request(
     `/api/v1/projects/${publicProjectId}/tasks`,
-    jsonRequest(adminToken, { title: `14 MCP task ${suffix}` }),
+    jsonRequest(adminToken, { idempotencyKey: crypto.randomUUID(), title: `14 MCP task ${suffix}` }),
   );
   expect(mcpTaskRes.status).toBe(201);
   const mcpTaskBody = (await mcpTaskRes.json()) as {

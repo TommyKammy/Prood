@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -849,14 +850,14 @@ describe(`Stage 4 Hardening Part 2 Contracts [${targetDb}]`, () => {
       path: string,
       body?: unknown,
     ) =>
-      app.request(path, {
+      app.request(path, fixtureWrite(path, {
         method,
         headers: {
           "x-test-session": tok,
           ...(body !== undefined ? { "content-type": "application/json" } : {}),
         },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-      });
+      }));
 
     // 1. Set API key, then PATCH with apiKey: "" -> key MUST stay intact!
     const setRes = await reqAs(

@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -185,11 +186,11 @@ function createServerHarness(
       body = JSON.stringify(init.json);
     }
     return app.request(
-      new Request(`${BASE_URL}${path}`, {
+      new Request(`${BASE_URL}${path}`, fixtureWrite(path, {
         method: init.method ?? "GET",
         headers,
         body,
-      }),
+      })),
     );
   }
 

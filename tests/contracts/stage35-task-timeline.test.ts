@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.js";
 import { guardRejectedWrite } from "./rejected-write.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -180,11 +181,11 @@ async function reqJson<T>(
     headers["content-type"] = "application/json";
     body = JSON.stringify(options.body);
   }
-  const res = await app.request(`http://localhost:3000${path}`, {
+  const res = await app.request(`http://localhost:3000${path}`, fixtureWrite(path, {
     method: options.method ?? "GET",
     headers,
     ...(body !== undefined ? { body } : {}),
-  });
+  }));
   options.jar?.capture(res);
   const data = (await res.json()) as T;
   return { status: res.status, data, features: res.headers.get("x-prood-timeline") };

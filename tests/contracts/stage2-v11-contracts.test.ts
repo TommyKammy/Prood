@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.js";
 import { guardRejectedWrite, mutationState, taskTargets } from "./rejected-write.js";
 import { taskReorderPreconditions } from "@prood/domain";
 import { grantTestClient } from "../grant-mcp.js";
@@ -402,7 +403,7 @@ async function startTestHttpServer(db: KyselyBackedDatabaseClient) {
       headers?: Record<string, string>;
     } = {},
   ): Promise<{ status: number; data: T }> {
-    const res = await fetch(`${baseURL}${path}`, {
+    const res = await fetch(`${baseURL}${path}`, fixtureWrite(path, {
       method: init.method ?? "GET",
       headers: {
         origin: baseURL,
@@ -413,7 +414,7 @@ async function startTestHttpServer(db: KyselyBackedDatabaseClient) {
         ...init.headers,
       },
       body: init.json !== undefined ? JSON.stringify(init.json) : undefined,
-    });
+    }));
     return { status: res.status, data: (await res.json()) as T };
   }
 

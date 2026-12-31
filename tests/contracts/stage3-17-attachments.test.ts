@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.js";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -290,11 +291,11 @@ async function uploadViaHttp(
     headers["Sec-Fetch-Site"] = input.secFetchSite;
   }
 
-  return app.request("http://prood.test/api/v1/attachments", {
+  return app.request("http://prood.test/api/v1/attachments", fixtureWrite("http://prood.test/api/v1/attachments", {
     method: "POST",
     headers,
     body: form,
-  });
+  }));
 }
 
 async function setupWorkspaceProjectAndTask(harness: TestHarness) {
@@ -870,7 +871,7 @@ describe(`Stage 3 PR 17 attachments contracts (${process.env.PROOD_TEST_DB})`, (
         controller.enqueue(oversizedChunk);
       },
     });
-    const streamReq = new Request("http://prood.test/api/v1/attachments", {
+    const streamReq = new Request("http://prood.test/api/v1/attachments", fixtureWrite("http://prood.test/api/v1/attachments", {
       method: "POST",
       headers: {
         origin: "http://prood.test",
@@ -881,7 +882,7 @@ describe(`Stage 3 PR 17 attachments contracts (${process.env.PROOD_TEST_DB})`, (
       body: stream,
       // Node fetch/Request requires duplex: "half" for ReadableStream bodies
       ...({ duplex: "half" } as Record<string, unknown>),
-    });
+    }));
     const streamRes = await harness.app.request(streamReq);
     expect(streamRes.status).toBe(413);
     // Stream was cancelled early rather than buffering all 10 chunks (640 KiB > 257 KiB limit).

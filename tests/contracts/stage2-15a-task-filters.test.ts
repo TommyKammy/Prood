@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server as HttpServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -1613,7 +1614,7 @@ describe(`stage2 15a task filters (${targetDb})`, () => {
 
     const createInvalid = await fetch(
       `${server.baseURL}/api/v1/projects/${scenario.main.id}/tasks`,
-      {
+      fixtureWrite(`${server.baseURL}/api/v1/projects/${scenario.main.id}/tasks`, {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -1621,7 +1622,7 @@ describe(`stage2 15a task filters (${targetDb})`, () => {
           cookie: scenario.admin.jar.toHeader(),
         },
         body: JSON.stringify({ title: "Invalid due", dueOn: "2026-04-31" }),
-      },
+      }),
     );
     expect(createInvalid.status).toBe(400);
   });

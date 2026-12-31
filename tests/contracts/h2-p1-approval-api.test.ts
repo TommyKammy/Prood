@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.js";
 import { afterEach, describe, expect, it } from "vitest";
 import type {
   AnswerApprovalRequestResponse,
@@ -48,7 +49,7 @@ async function authedFetch(
 ): Promise<Response> {
   const { cookies, headers = {} } = await app.session(userId);
   const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
-  return fetch(`${app.baseUrl}${path}`, {
+  return fetch(`${app.baseUrl}${path}`, fixtureWrite(path, {
     method: init.method ?? "GET",
     headers: {
       ...headers,
@@ -57,7 +58,7 @@ async function authedFetch(
       ...(init.headers ?? {}),
     },
     ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
-  });
+  }));
 }
 
 async function openDueChangeWithApproval(

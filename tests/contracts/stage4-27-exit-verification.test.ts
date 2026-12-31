@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -452,11 +453,11 @@ async function setupExitHarness(initialNow: Date): Promise<ExitHarness> {
         headers.set("content-type", "application/json");
       }
       return Promise.resolve(
-        app.request(path, {
+        app.request(path, fixtureWrite(path, {
           method,
           headers,
           ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-        }),
+        })),
       );
     },
   };

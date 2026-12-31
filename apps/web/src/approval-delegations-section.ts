@@ -1,3 +1,4 @@
+import { submissionKey } from "./submission-key.js";
 import type {
   ApiErrorResponse,
   ApprovalDelegationDto,
@@ -235,21 +236,17 @@ class ApprovalDelegationsSection {
     this.error = "";
     this.notice = "";
     this.render();
-    const requestKey =
-      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-        ? `dlg_${crypto.randomUUID()}`
-        : `dlg_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    const body = { toUserId, startsAt: startsDate.toISOString(), endsAt: endsDate.toISOString() };
+    const submission = submissionKey("approval-delegation", [
+      this.options.userId, this.options.workspaceId, body,
+    ]);
     const wsQuery = `?workspaceId=${encodeURIComponent(this.options.workspaceId)}`;
     const res = await delegationRequest<CreateApprovalDelegationResponse>(
       `/api/v1/approval-delegations${wsQuery}`,
       "POST",
-      {
-        toUserId,
-        startsAt: startsDate.toISOString(),
-        endsAt: endsDate.toISOString(),
-        requestKey,
-      },
+      { ...body, requestKey: submission.key },
     );
+    submission.settle(res);
     this.busy = false;
     if (!res.ok) {
       this.error = translateApiError(this.i18n, res.messageKey);

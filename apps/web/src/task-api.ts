@@ -646,9 +646,8 @@ export async function uploadAttachment(input: {
     Accept: "application/json",
     "X-Prood-Upload": "1",
   };
-  if (input.idempotencyKey) {
-    headers["Idempotency-Key"] = input.idempotencyKey;
-  }
+  headers["Idempotency-Key"] = input.idempotencyKey ?? globalThis.crypto?.randomUUID?.() ??
+    `upload_${Date.now()}_${Math.random().toString(36).slice(2)}`;
   try {
     const res = await fetch("/api/v1/attachments", {
       method: "POST",

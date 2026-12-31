@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.js";
 import { guardRejectedWrite } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
@@ -239,11 +240,11 @@ async function api<T>(
   if (key) headers["Idempotency-Key"] = key;
   if (jar) headers.cookie = jar.toHeader();
   if (body !== undefined) headers["content-type"] = "application/json";
-  const res = await h.app.request(`http://prood.test${path}`, {
+  const res = await h.app.request(`http://prood.test${path}`, fixtureWrite(path, {
     method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
+  }));
   if (jar) jar.updateFrom(res);
   const text = await res.text();
   return {

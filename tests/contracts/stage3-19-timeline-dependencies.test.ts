@@ -1,3 +1,4 @@
+import { fixtureWrite } from "../fixture-submission.js";
 import { createKnowledgeUseCases } from "@prood/feature-knowledge/server";
 import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
@@ -296,7 +297,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     // 1. startOn validation on create: inverted range rejected with 400
     const badCreate = await h.app.request(
       `http://prood.test/api/v1/projects/${pubProjId}/tasks`,
-      {
+      fixtureWrite(`http://prood.test/api/v1/projects/${pubProjId}/tasks`, {
         method: "POST",
         headers: {
           origin: "http://prood.test",
@@ -308,7 +309,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
           startOn: "2026-12-10",
           dueOn: "2026-12-05",
         }),
-      },
+      }),
     );
     expect(badCreate.status).toBe(400);
 
@@ -322,7 +323,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     ) => {
       const res = await h.app.request(
         `http://prood.test/api/v1/projects/${projectId}/tasks`,
-        {
+        fixtureWrite(`http://prood.test/api/v1/projects/${projectId}/tasks`, {
           method: "POST",
           headers: {
             origin: "http://prood.test",
@@ -330,7 +331,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
             "content-type": "application/json",
           },
           body: JSON.stringify({ title, startOn, dueOn }),
-        },
+        }),
       );
       expect(res.status).toBe(201);
       return ((await res.json()) as TaskResponse).task;
@@ -984,11 +985,11 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     async function race(tool: string, method: string, input: object, event: string, revisionId?: string) {
       const path = `http://prood.test/api/v1/notes/${noteId}` +
         (revisionId ? `/revisions/${revisionId}/restore` : "");
-      const web = () => h.app.request(path, {
+      const web = () => h.app.request(path, fixtureWrite(path, {
         method, body: JSON.stringify(input),
         headers: { origin: "http://prood.test", cookie: admin.jar.toHeader(),
           "content-type": "application/json", "Idempotency-Key": tool },
-      });
+      }));
       const mcp = () => invoke(tool, { noteId, ...input, ...(revisionId ? { revisionId } : {}), idempotencyKey: tool });
       const [response, result] = await Promise.all([web(), mcp()]);
       expect(result.isError, JSON.stringify(result.payload.error)).toBe(false);
@@ -1009,7 +1010,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
   it("shares creation keys across HTTP and MCP for sections, views, notes and approvals", async () => {
     const { h, admin, projId, wsId, post, invoke } = await appendFixture();
     const project = { projectId: projId };
-    const task = await post(`projects/${projId}/tasks`, { title: "Review" });
+    const task = await post(`projects/${projId}/tasks`, { title: "Review" }, "review-task");
     const taskRef = (task.data.task as { id: string }).id;
     async function check(path: string, tool: string, ref: object, input: object,
       field: string, event: string, change: object) {
@@ -1060,7 +1061,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     await create("workspaces", workspace, "workspace");
     expect(await post("workspaces", workspace)).toMatchObject({ status: 409, data: { error: { messageKey: "error.workspaceSlugTaken" } } });
     await independent(ws + "/projects", { name: "Separate" }, "project");
-    const source = await create(project + "/tasks", { title: "Source" }, "task");
+    const source = await create(project + "/tasks", { title: "Source", idempotencyKey: "source-task" }, "task");
     await independent(`tasks/${source}/copy`, { title: "Another" }, "task");
     await independent(project + "/clone", { includeTasks: true }, "project");
     await independent(ws + "/task-templates", { name: "Reusable", payload: { title: "Child" } }, "template");
