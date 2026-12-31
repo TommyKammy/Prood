@@ -1,3 +1,4 @@
+import { refreshReplayPolicy, newOperationKey } from "./submission-key.js";
 import type {
   AnswerApprovalRequestBody,
   AnswerApprovalRequestResponse,
@@ -516,6 +517,7 @@ export async function restoreAttachment(
       return { ok: true, data: parsed as RestoreAttachmentResponse };
     }
     if (parsed?.error) {
+      await refreshReplayPolicy(parsed.error.code);
       return {
         ok: false,
         status: res.status,
@@ -600,6 +602,7 @@ export async function deleteAttachment(
       return { ok: true, data: parsed as DeleteAttachmentResponse };
     }
     const err = parsed?.error;
+    await refreshReplayPolicy(err?.code);
     return {
       ok: false,
       status: res.status,
@@ -646,8 +649,7 @@ export async function uploadAttachment(input: {
     Accept: "application/json",
     "X-Prood-Upload": "1",
   };
-  headers["Idempotency-Key"] = input.idempotencyKey ?? globalThis.crypto?.randomUUID?.() ??
-    `upload_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+  headers["Idempotency-Key"] = input.idempotencyKey ?? newOperationKey();
   try {
     const res = await fetch("/api/v1/attachments", {
       method: "POST",
@@ -662,6 +664,7 @@ export async function uploadAttachment(input: {
       return { ok: true, data: parsed as UploadAttachmentResponse };
     }
     const err = parsed?.error;
+    await refreshReplayPolicy(err?.code);
     return {
       ok: false,
       status: res.status,

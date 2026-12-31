@@ -394,6 +394,7 @@ export function businessApps(ctx: KyselyRepoContext): TransactionRepositories["b
     async findReceipt(appId, operation, keyDigest, now) {
       ctx.assertActive?.();
       await db.deleteFrom("business_app_requests").where("app_id", "=", appId)
+        .where("operation", "=", operation).where("key_digest", "=", keyDigest)
         .where("expires_at", "<=", now).execute();
       const row = await db.selectFrom("business_app_requests").selectAll()
         .where("app_id", "=", appId).where("operation", "=", operation)

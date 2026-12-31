@@ -599,6 +599,9 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     if (!moved.ok) throw new Error(moved.code);
     let concurrentTaskId: string | undefined;
     const live = primaryDb.kysely;
+    const originalPolicy = await live.updateTable("replay_policy")
+      .set({ legacy_cutover: "2035-01-01T00:00:00.000Z" }).where("singleton", "=", 1)
+      .returningAll().executeTakeFirstOrThrow();
     // A restored copy must not recover permission to call the worker API.
     const expires = "2099-01-01T00:00:00.000Z";
     await live.insertInto("ai_workers").values({
@@ -636,6 +639,16 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
       url: "https://crm.example/course/C-012?tab=review#details", sourceState: "open",
     } as const;
     const doomedId = doomed.data.task.id;
+    await live.insertInto("worker_operations").values({
+      duty_id: "duty", key_digest: "before-restore", assignment_id: "working", operation: "claim",
+      fingerprint: "old", claim_id: "working", task_version: 1, state: "working",
+      lease_until: expires, input_hash: "previous", expires_at: expires,
+    }).execute();
+    await live.insertInto("business_app_requests").values({
+      app_id: appId, operation: "task.create", key_digest: "before-restore", fingerprint: "old",
+      requester_digest: null, task_id: doomedId, result: "created", task_version: 1,
+      state: "triage", expires_at: expires,
+    }).execute();
     await primaryDb.uow.run(async repos => {
       await repos.businessApps.attachSource(rootId, link);
       await repos.businessApps.attachSource(rootId, { ...link, purpose: "update", recordLabel: null, sourceState: "resolved" });
@@ -983,6 +996,12 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     expect(await readLinks()).toEqual(snapshotLinks);
     expect(await restored.selectFrom("worker_tokens").select("digest").execute()).toEqual([{ digest: "old-token" }]);
     expect(await restored.selectFrom("worker_assignments").select("state").execute()).toHaveLength(5);
+    const policy = () => restored.selectFrom("replay_policy").selectAll().executeTakeFirstOrThrow();
+    expect(await policy()).toEqual(originalPolicy);
+    expect(await restored.selectFrom("worker_operations").select("key_digest").execute())
+      .toEqual([{ key_digest: "before-restore" }]);
+    expect(await restored.selectFrom("business_app_requests").select("task_id").execute())
+      .toEqual([{ task_id: doomedId }]);
     // Run mandatory `prood restore finalize` CLI on the restored DB.
     const finalizeOutput: string[] = [];
     const exitCode = await runJournaledRestoreCli(["restore", "finalize"], {
@@ -992,6 +1011,11 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     });
     expect(exitCode).toBe(0);
     await assertRecoveryReady(restoredDb);
+    expect((await policy()).generation).not.toBe(originalPolicy.generation);
+    expect((await policy()).legacy_cutover).toBeNull();
+    expect(await restored.selectFrom("worker_operations").selectAll().execute()).toEqual([]);
+    expect(await restored.selectFrom("business_app_requests").select(["key_digest", "task_id"]).execute())
+      .toEqual([{ key_digest: "before-restore", task_id: null }]);
     expect(await readLinks()).toEqual(snapshotLinks.filter(row => row.task_id === rootId));
     expect(await restoredDb.uow.run(repos => repos.businessApps.findOpenSource(link))).toBe(rootId);
     expect(await restored.selectFrom("business_app_credentials").select("app_id").execute()).toHaveLength(0);
@@ -1063,12 +1087,16 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     // Start server against restored DB and verify SSE resync -> live update -> zero key collisions.
     const restoredSrv = await startHttpServerForDb(restoredDb);
     cleanups.push(() => restoredSrv.close());
-    const taskReplay = await restoredSrv.workUseCases.createTask(adminActor, secret.id, createInput);
-    const noteReplay = await notesFor(restoredDb).createNote(adminActor, workspaceId, noteInput, "f5-note-create");
-    for (const replay of [taskReplay, noteReplay]) {
-      if (replay.ok) throw new Error("Purged creation replay succeeded");
-      expect([404, 409]).toContain(replay.status);
-      expect(JSON.stringify(replay)).not.toContain(marker);
+    // Direct use cases throw to roll back the write. HTTP and MCP translate this
+    // refusal to a 409, without exposing the deleted text.
+    for (const replay of [
+      () => restoredSrv.workUseCases.createTask(adminActor, secret.id, createInput),
+      () => notesFor(restoredDb).createNote(adminActor, workspaceId, noteInput, "f5-note-create"),
+    ]) {
+      const rejection = await replay().then(() => { throw new Error("Purged creation replay succeeded"); },
+        (error: unknown) => error);
+      expect(rejection).toMatchObject({ code: "REPLAY_EXPIRED", status: 409 });
+      expect(JSON.stringify(rejection)).not.toContain(marker);
     }
     expect(await tablesWithMarker(target, marker)).toEqual([]);
     expect(await restoredSrv.workUseCases.getTask(reader, rootId, { includeSourceLinks: true }))

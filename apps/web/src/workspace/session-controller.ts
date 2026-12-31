@@ -37,7 +37,7 @@ export function createSessionController(ctx: ScopeContext, deps: SessionDependen
       ctx.projectViews.resetViewSingletons();
     }
     ctx.activeUserId = profile.user.id;
-    setSubmissionUser(profile.user.id);
+    setSubmissionUser(profile.user.id, profile.replayPolicy);
 
     const memberships = profile.memberships ?? [];
     if (memberships.length > 0 && !deps.isSpecialRoute()) {

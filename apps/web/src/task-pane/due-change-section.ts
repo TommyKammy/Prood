@@ -12,7 +12,12 @@ import {
   listDueChangeRequests,
   withdrawDueChangeRequest,
 } from "../task-api.js";
-import { idempotencyKey, type TaskPaneSectionHost } from "./types.js";
+import type { TaskPaneSectionHost } from "./types.js";
+
+// Answers and withdrawals use durable workflow command IDs, not create receipts.
+function idempotencyKey() {
+  return globalThis.crypto?.randomUUID?.() ?? `tp_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+}
 
 /** Returns whether any visible due-change or change-set approval still requires background polling. */
 export function needsDueChangeSectionPoll(

@@ -1,3 +1,4 @@
+import { createReplayKey } from "@prood/domain";
 import { fixtureWrite } from "../fixture-submission.js";
 import { afterEach, describe, expect, it } from "vitest";
 import type {
@@ -689,10 +690,15 @@ describe(`H2-P1 user-facing REST API contracts (${targetDb})`, () => {
         )
       ).status,
     ).toBe(403);
-    const fresh = await authedFetch(app, app.scene.approver, delPath, {
+    const policy = await (await fetch(app.baseUrl + "/api/v1/replay-policy")).json();
+    const versioned = createReplayKey(policy.generation, policy.serverTimeMs, crypto.randomUUID());
+    const grant = (requestKey: string) => authedFetch(app, app.scene.approver, delPath, {
       method: "POST",
-      body: { toUserId: app.scene.member, startsAt, endsAt, requestKey: "new-grant" },
+      body: { toUserId: app.scene.member, startsAt, endsAt, requestKey },
     });
+    expect((await grant("p1.invalid")).status).toBe(400);
+    const fresh = await grant(versioned);
+    expect((await grant(versioned)).status).toBe(200);
     expect(fresh.status).toBe(201);
     expect(((await fresh.json()) as CreateApprovalDelegationResponse).delegation.id).not.toBe(created.delegation.id);
   });

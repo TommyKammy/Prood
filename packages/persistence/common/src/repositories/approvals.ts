@@ -422,6 +422,8 @@ function toTaskApprovalReceiptRecord(
   };
 }
 
+import { checkTime, prepareReplayKey, validateReplayTime } from "../replay-policy.js";
+
 export function createApprovalRepositories(ctx: KyselyRepoContext) {
   const { executor, mapError, assertActive, driver } = ctx;
   const taskApprovals: TaskApprovalRepository = {
@@ -1790,17 +1792,19 @@ export function createApprovalRepositories(ctx: KyselyRepoContext) {
       workspaceId: WorkspaceId,
       requestKey: string,
     ): Promise<ApprovalDelegationRecord | null> {
+      const prepared = await prepareReplayKey(executor, driver, "approval.delegate", requestKey, ctx.schemaCapabilities?.hasReplayCutover);
       const row = await runQuery(
         () =>
           executor
             .selectFrom("approval_delegations")
             .selectAll()
             .where("workspace_id", "=", workspaceId)
-            .where("request_key", "=", requestKey)
+            .where("request_key", "=", prepared.key)
             .executeTakeFirst(),
         mapError,
         assertActive,
       );
+      if (prepared.legacy) checkTime(prepared.legacy, requestKey, row?.created_at);
       return row ? toApprovalDelegationRecord(row) : null;
     },
 
@@ -1891,6 +1895,9 @@ export function createApprovalRepositories(ctx: KyselyRepoContext) {
     async createDelegation(
       input: CreateApprovalDelegationInput,
     ): Promise<ApprovalDelegationRecord> {
+      const prepared = await prepareReplayKey(executor, driver, "approval.delegate", input.requestKey,
+        !input.internalOoo && ctx.schemaCapabilities?.hasReplayCutover);
+      if (prepared.legacy) checkTime(prepared.legacy, input.requestKey);
       const row = await runQuery(
         () =>
           executor
@@ -1903,14 +1910,15 @@ export function createApprovalRepositories(ctx: KyselyRepoContext) {
               starts_at_ms: input.startsAtMs,
               ends_at_ms: input.endsAtMs,
               revoked_at_ms: null,
-              request_key: input.requestKey,
-              created_at: input.createdAt,
+              request_key: prepared.key,
+              created_at: prepared.legacy ? new Date(prepared.legacy.dbNowMs).toISOString() : input.createdAt,
             })
             .returningAll()
             .executeTakeFirstOrThrow(),
         mapError,
         assertActive,
       );
+      if (prepared.window || prepared.legacy) await validateReplayTime(executor, driver, input.requestKey);
       return toApprovalDelegationRecord(row);
     },
 

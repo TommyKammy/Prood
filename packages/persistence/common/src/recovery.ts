@@ -1,3 +1,4 @@
+import { rotateReplayGeneration } from "./replay-policy.js";
 import { sql } from "kysely";
 import { MAX_TASK_PROJECT_HOPS, movedSubtaskStatusResolver } from "@prood/application";
 import { setStatusValues, statusExpression } from "./repositories/status-values.js";
@@ -402,6 +403,7 @@ export async function applyRecovery(client: Client, state: RecoveryState, now: s
       .set({ generation: state.generation })
       .where("singleton", "=", 1)
       .execute();
+    await rotateReplayGeneration(db, client.driver);
     await db.insertInto("recovery_permit").values({ singleton: 1 }).execute();
   });
 }

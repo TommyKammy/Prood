@@ -226,3 +226,42 @@ for (const kind of ["task", "note"] as const) {
     }
   });
 }
+
+test("#196 refreshes a stale generation without resubmitting or losing the draft", async ({ page }) => {
+  const server = await startE2EServer();
+  try {
+    const jar = await bootstrapAdmin(server);
+    const ws = await createWorkspace(server, jar, "Generation", "replay-generation");
+    const project = await createProject(server, jar, ws.id, "Generation");
+    await login(page, server.baseURL);
+    await page.goto(`${server.baseURL}/?workspace=${ws.id}&project=${project.id}&view=list`);
+    await expect(page.locator("[data-list-toolbar]")).toBeVisible();
+    await openCreate(page, "task");
+    const dialog = page.locator('[data-quick-dialog="task"]');
+    const title = dialog.locator("[data-quick-title]");
+    await title.fill("Review before retry");
+    const keys: string[] = [];
+    const path = "/api/v1/projects/" + project.id + "/tasks";
+    page.on("request", req => {
+      if (req.method() === "POST" && req.url().endsWith(path)) keys.push(req.postDataJSON().idempotencyKey);
+    });
+    const next = "b".repeat(32);
+    await server.db.kysely.updateTable("replay_policy").set({ generation: next }).where("singleton", "=", 1).execute();
+    const refresh = page.waitForResponse(r => r.url().endsWith("/api/v1/replay-policy") && r.ok());
+    await dialog.locator("[data-quick-submit]").click();
+    await expect(dialog.getByRole("alert")).toBeVisible();
+    await refresh;
+    await expect(title).toHaveValue("Review before retry");
+    expect(keys).toHaveLength(1);
+    expect(keys[0]).toMatch(/^p1\./);
+    const tasks = () => server.db.kysely.selectFrom("tasks").select("id").where("title", "=", "Review before retry").execute();
+    expect(await tasks()).toHaveLength(0);
+    await dialog.locator("[data-quick-submit]").click();
+    await expect(dialog).toHaveCount(0);
+    expect(keys).toHaveLength(2);
+    expect(keys[1]?.startsWith("p1." + next + ".")).toBe(true);
+    expect(await tasks()).toHaveLength(1);
+  } finally {
+    await server.close();
+  }
+});

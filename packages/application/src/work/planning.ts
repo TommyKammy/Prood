@@ -1,3 +1,4 @@
+import { digest } from "../business-app-auth.js";
 import { CONTRACT_VERSION, type PlanningResponse, type RequestForm, type RequestQuestion, type WeeklyReport, type ReportHighlight, type PortfolioProfile } from "@prood/contracts";
 import {
   REQUEST_DESCRIPTION_LIMIT, requestDescription, addDaysToIsoDate, completionWeek, isTaskCompleted, type CustomFieldId, type SectionId,
@@ -283,7 +284,7 @@ export function createPlanningUseCases(runtime: WorkRuntime, create: CreateTaskI
           if (!submit) { forms.push(form); continue; }
           if (!isPlainObject(body) || !valid(body.title, 200) || !body.title.trim() ||
               !valid(body.description, REQUEST_DESCRIPTION_LIMIT) || (form.descriptionRequired && !body.description.trim()) ||
-              !valid(body.key, 48) || !/^[a-zA-Z0-9_-]{12,48}$/.test(body.key) ||
+              !valid(body.key, 86) || !/^(?:[a-zA-Z0-9_-]{12,48}|p1\.[a-f0-9]{32}\.[0-9]{13}\.[a-f0-9-]{36})$/.test(body.key) ||
               (body.dueOn === null ? form.dueRequired : !valid(body.dueOn, 10) || !isValidIsoDate(body.dueOn))) return invalid();
           const option = typeof body.requestType === "string"
             ? mapping.options.find(o => o.label === body.requestType) : undefined;
@@ -308,7 +309,11 @@ export function createPlanningUseCases(runtime: WorkRuntime, create: CreateTaskI
             title: body.title.trim(), description, dueOn: typeof body.dueOn === "string" ? body.dueOn : null,
             ...(routing.sectionId && { sectionId: routing.sectionId }),
             ...(routing.fieldId && option && { customFields: { [routing.fieldId]: option.id } }),
-            idempotencyKey: [form.token, actor.userId, body.key].join(":"),
+            // Keep the full time-bearing key readable until the repository validates it.
+            // A 128-bit scope digest keeps the composite within the 128-character limit.
+            idempotencyKey: body.key.startsWith("p1.")
+              ? body.key + ":" + (await digest(form.token + ":" + actor.userId)).slice(0, 32)
+              : [form.token, actor.userId, body.key].join(":"),
           }, { submittedBy: actor.userId });
           if (!result.ok) throw new RollbackWorkResultError(result.status === 409 ? conflict() : invalid());
           return { ok: true, data: { contractVersion: CONTRACT_VERSION, accepted: true } };

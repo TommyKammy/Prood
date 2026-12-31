@@ -1,3 +1,4 @@
+import { newOperationKey } from "./submission-key.js";
 import type { ProjectDto, ReportHighlight, PlanningResponse, RequestForm, WorkloadTaskDto, WorkspaceWorkloadResponse } from "@prood/contracts";
 import { REQUEST_DESCRIPTION_LIMIT, requestDescription, DEFAULT_TASK_HOURS, PROJECT_HEALTH_STATUSES, workloadHours, type UserId } from "@prood/domain";
 import { apiRequest } from "./api.js";
@@ -366,7 +367,7 @@ export async function requests(workspace: string, i18n: I18nInstance) {
   const select = el("select", { cls: "prood-select" },
     ...forms.map(f => el("option", { val: f.token, text: f.name })));
   let fields = requestFields(forms[0]!,t);
-  const key = Array.from(crypto.getRandomValues(new Uint32Array(4))).map(n => n.toString(16).padStart(8, "0")).join("");
+  let key = newOperationKey();
   select.onchange = () => {
     const next = requestFields(forms[select.selectedIndex]!,t);
     fields.node.replaceWith(next.node);
@@ -380,6 +381,7 @@ export async function requests(workspace: string, i18n: I18nInstance) {
     const res = await apiRequest(url,"POST",{key,token:select.value,...fields.read()});
     busy(false);
     if (res.ok) body.replaceChildren();
+    else if (res.code === "REPLAY_EXPIRED" || res.code === "REPLAY_INVALIDATED") key = newOperationKey();
     status.textContent = t(res.ok ? "planning.sent" : res.messageKey === "planning.tooLong" ? "planning.tooLong" : res.status === 409 || res.status === 404
       ? "planning.formChanged" : "planning.failed");
   };

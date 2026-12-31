@@ -12,6 +12,7 @@ import {
   type UploadAttachmentResponse,
 } from "@prood/contracts";
 import {
+  ReplayRejected,
   buildAttachmentProxyPath,
   buildAttachmentStorageKey,
   canReadProject,
@@ -939,7 +940,7 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
             actor.userId !== null &&
             repos.idempotency.updateResponse
           ) {
-            await repos.idempotency.updateResponse(
+            const updated = await repos.idempotency.updateResponse(
               actor.userId,
               OP_ATTACHMENT_UPLOAD,
               idempotencyKey,
@@ -948,6 +949,7 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
                 attachment: dto,
               }),
             );
+            if (!updated) throw new UploadClaimLostError();
           }
 
           await appendOutboxAudit(repos, deps.idGenerator, {
@@ -992,6 +994,10 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
             await deps.storage.delete(reserved.storageKey).catch(() => undefined);
           }
           return fail(409, "CONFLICT", "error.attachmentUploadExpired");
+        }
+        if (error instanceof ReplayRejected) {
+          await cleanupUncommittedUploading(reserved.id, reserved.storageKey, deps.clock.now().toISOString());
+          throw error;
         }
         if (error instanceof DeterministicStep3Error) {
           await cleanupUncommittedUploading(

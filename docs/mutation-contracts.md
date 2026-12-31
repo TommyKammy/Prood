@@ -39,6 +39,8 @@ delete_project_view、reorder_project_section、delete_project_section、delete_
 - `Idempotency-Key` のみ。ノート作成・添付アップロード。
 - `Idempotency-Key` または本文 `requestKey`。承認の代理登録。
 
+再送キーの期限、失効応答、対象操作と旧形式の移行は [#196の再送契約](issue196-replay-contract.md) を参照。
+
 [全パスと移行対象](issue197-replay-inventory.md#第5-1段階8入口の移行契約)。期限変更は従来の保留中照合を維持。以下の33-Cの任意キーの記述は移行前の履歴。
 
 ## 再送の識別

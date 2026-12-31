@@ -47,6 +47,7 @@ import {
   createPlainTextNoteDocJson,
 } from "@prood/feature-knowledge/server";
 import {
+  ReplayRejected,
   isValidEntityId,
   normalizeHttpRouteTemplate,
   parseTraceparent,
@@ -271,6 +272,11 @@ export function createApp(deps: AppDeps): Hono {
     deps.auditBackpressure?.policy.retryAfterSeconds, () => workerGateway);
 
   app.onError((err, c) => {
+    if (err instanceof ReplayRejected) {
+      return c.json(errorBody(err.code === "INVALID_INPUT" ? "VALIDATION_ERROR" : err.code,
+        err.status === 400 ? "error.validation" : "error.replayUnavailable",
+        { details: { retryable: false } }), err.status);
+    }
     if (err instanceof UnknownInputFields) {
       return c.json(errorBody("VALIDATION_ERROR", "error.validation", {
         details: { fields: err.fields },
@@ -284,6 +290,20 @@ export function createApp(deps: AppDeps): Hono {
       );
     }
     return c.json(errorBody("INTERNAL_ERROR", "error.generic"), 500);
+  });
+
+  async function replayPolicy() {
+    if (!deps.uow) return undefined;
+    const window = await deps.uow.run(repos => repos.idempotency?.replayWindow?.() ?? Promise.resolve(undefined));
+    return window && { format: "p1" as const, generation: window.generation,
+      serverTimeMs: window.dbNowMs, legacyCutoverMs: window.legacyCutoverMs };
+  }
+
+  app.get("/api/v1/replay-policy", async c => {
+    c.header("Cache-Control", "no-store");
+    const policy = await replayPolicy();
+    if (!policy) return c.json(errorBody("INTERNAL_ERROR", "error.generic"), 503);
+    return c.json(policy);
   });
 
   app.get("/healthz", async (c) => {
@@ -836,7 +856,7 @@ export function createApp(deps: AppDeps): Hono {
             }
           }
         }
-        return c.json(response, 200);
+        return c.json({ ...response, replayPolicy: await replayPolicy() }, 200);
       } catch (error) {
         if (isUserDisabledError(error)) {
           await recordAuthFailure(c.req.path, "USER_DISABLED");

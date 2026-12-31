@@ -1,3 +1,4 @@
+import { newOperationKey } from "../submission-key.js";
 import type {
   CustomFieldValueDto,
   ProjectDto,
@@ -119,9 +120,7 @@ export interface TaskPaneSectionHost {
 }
 
 export function idempotencyKey(): string {
-  return typeof globalThis.crypto?.randomUUID === "function"
-    ? globalThis.crypto.randomUUID()
-    : `web_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+  return newOperationKey();
 }
 
 export function formatPaneDateTime(

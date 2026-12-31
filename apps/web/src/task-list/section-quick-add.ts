@@ -200,6 +200,9 @@ export function appendSectionQuickAdd(
       }
       const result = await createTask(opts.project.id, { ...payload, idempotencyKey: item.submission.key });
       item.submission.settle(result);
+      if (!result.ok && (result.code === "REPLAY_EXPIRED" || result.code === "REPLAY_INVALIDATED")) {
+        delete item.submission;
+      }
       if (!isListStateCurrent(state)) return;
       if (!result.ok) {
         item.error = t((result.messageKey as MessageKey) || "error.generic");

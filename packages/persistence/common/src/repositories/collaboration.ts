@@ -134,6 +134,8 @@ function toInboxItemRecord(
   };
 }
 
+import { prepareReplayKey } from "../replay-policy.js";
+
 export function createCollaborationRepositories(ctx: KyselyRepoContext) {
   const { executor, mapError, assertActive, driver } = ctx;
   function toAttachmentRecord(row: {
@@ -186,6 +188,8 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
     async createUploading(
       input: CreateUploadingAttachmentInput,
     ): Promise<AttachmentRecord> {
+      const reservationKey = input.idempotencyKey
+        ? (await prepareReplayKey(executor, driver, "attachment.upload", input.idempotencyKey, ctx.schemaCapabilities?.hasReplayCutover)).key : null;
       const row = await runQuery(
         () =>
           executor
@@ -207,7 +211,7 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
               version: 1,
               uploaded_by: input.uploadedBy,
               idempotency_actor_id: input.idempotencyActorId,
-              idempotency_key: input.idempotencyKey,
+              idempotency_key: reservationKey,
               created_at: input.createdAt,
               updated_at: input.createdAt,
               deleted_at: null,
@@ -482,6 +486,7 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
             .updateTable("attachments")
             .set({
               upload_status: "ready",
+              idempotency_key: null, idempotency_actor_id: null,
               updated_at: updatedAt,
             })
             .where("id", "=", id)

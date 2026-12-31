@@ -1,4 +1,4 @@
-import { runBusinessAppWrite, type BusinessAppRequest, type BusinessAppHandler } from "../business-app-operations.js";
+import { businessWriteTransaction, runBusinessAppWrite, type BusinessAppRequest, type BusinessAppHandler } from "../business-app-operations.js";
 import { exchangeBusinessAppSecret, newBusinessAppSecret } from "../business-app-auth.js";
 import { isTimestamp, isMembershipVersion, nextTimestamp, membershipVersion } from "./display-version.js";
 import { isCustomFieldOptionColor, MAX_CUSTOM_FIELDS_PER_PROJECT, MAX_CUSTOM_FIELD_OPTIONS, MAX_CUSTOM_FIELD_OPTION_LABEL_LENGTH } from "@prood/domain";
@@ -569,7 +569,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
   return {
     async executeBusinessAppWrite(token: string, request: BusinessAppRequest, execute: BusinessAppHandler) {
       await deps.auditBackpressure?.enforceOrThrow("business_app.operation");
-      return trackedUow.run(repos => runBusinessAppWrite(repos, deps.idGenerator, deps.clock.now(), token, request, execute, deps.sourceUrlPolicy));
+      return businessWriteTransaction(trackedUow, repos => runBusinessAppWrite(repos, deps.idGenerator, deps.clock.now(), token, request, execute, deps.sourceUrlPolicy));
     },
 
     async issueBusinessAppToken(input:

@@ -31,6 +31,7 @@ export interface RetentionProgress {
 }
 
 export interface RetentionRepository {
+  collectReplayReceipts(): Promise<void>;
   progress(): Promise<RetentionProgress | null>;
   checkpoint(c: RetentionCutoffs): Promise<void>;
   // Only called by isolated acceptance tests until F3 verifies cross-store deletion.

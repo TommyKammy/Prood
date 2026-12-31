@@ -881,6 +881,7 @@ export const viewsJaMessages = {
     "この課題キーは複数のワークスペースのタスクと一致します。ワークスペースを指定してください。",
   "error.ambiguousProjectPrefix":
     "このプロジェクト接頭辞は複数のワークスペースのプロジェクトと一致します。ワークスペースを指定してください。",
+  "error.replayUnavailable": "この操作は再送できません。最新の状態を確認してから、必要な場合だけ新しい操作として送信してください。",
   "error.idempotencyConflict": "この冪等キーは異なるリクエストパラメータで既に使用されています。",
   "error.taskAlreadyAssigned": "このタスクは既に別のユーザーに割り当てられています。",
   "error.taskCompletedReopenRequired":

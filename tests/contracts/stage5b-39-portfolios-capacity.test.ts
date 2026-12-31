@@ -417,9 +417,9 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       const pre = await db.migrate({ targetVersion: 40 });
       expect(pre.currentVersion).toBe(40);
       const upgraded = await db.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86], currentVersion: 86 });
+      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88], currentVersion: 88 });
       const rerun = await db.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 86 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 88 });
 
       const outPath = join(dir, "bak.prood-backup");
       const key = parseBackupKeyMaterial(randomBytes(32).toString("hex"));
@@ -430,7 +430,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
         encryptionKey: key,
         nextEpoch: idGen.next("epc"),
       });
-      expect(backup.schemaVersion).toBe(86);
+      expect(backup.schemaVersion).toBe(88);
       await db.close();
 
       const restoredPath = join(dir, "restored.sqlite");
@@ -439,7 +439,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
         targetPath: restoredPath,
         decryptionKey: key,
       });
-      expect(restored.schemaVersion).toBe(86);
+      expect(restored.schemaVersion).toBe(88);
     } else {
       const url = process.env.DATABASE_URL!;
       const schema = `prood_v41_up_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -449,9 +449,9 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       const pre = await db.migrate({ targetVersion: 40 });
       expect(pre.currentVersion).toBe(40);
       const upgraded = await db.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86], currentVersion: 86 });
+      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88], currentVersion: 88 });
       const rerun = await db.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 86 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 88 });
       await db.close();
     }
   });
@@ -2280,6 +2280,14 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect(tasks).toMatchObject([{ title: "Help", description: "Hello", createdBy: member.userId }]);
     expect((await reqJson(h.app, member.jar, base + "/tasks")).status).toBe(404);
     expect((await send("Different")).status).toBe(409);
+    const policy = (await reqJson<{ generation: string; serverTimeMs: number }>(h.app, member.jar, "/api/v1/replay-policy")).data;
+    const key = "p1." + policy.generation + "." + policy.serverTimeMs + "." + crypto.randomUUID();
+    const submit = (k: string) => reqJson(h.app, member.jar, root + "/requests",
+      { method: "POST", body: { token, key: k, title: "New", description: "Hello", dueOn: null } });
+    expect((await submit(key)).status).toBe(200);
+    expect((await submit(key)).status).toBe(200);
+    expect((await submit(key.replace(policy.generation, "b".repeat(32)))).status).toBe(409);
+    expect((await reqJson<TaskListResponse>(h.app, admin.jar, base + "/tasks")).data.tasks).toHaveLength(2);
     expect((await write({ action: "form", revision: 1, enabled: false })).status).toBe(200);
     expect((await send("Hello")).status).toBe(404);
   });

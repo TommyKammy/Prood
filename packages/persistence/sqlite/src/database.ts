@@ -601,6 +601,7 @@ export function createSqliteDatabase(
       schemaCapabilities.hasTaskTimelineIndex = currentVersion >= 57;
       schemaCapabilities.hasStatusFields = currentVersion >= 68;
       schemaCapabilities.hasTaskActivity = currentVersion >= 74;
+      schemaCapabilities.hasReplayCutover = currentVersion >= 88;
       schemaCapabilities.hasBusinessEvents = currentVersion >= 69;
       return {
         appliedVersions: newlyApplied,

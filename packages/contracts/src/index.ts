@@ -57,6 +57,8 @@ import type { UserOutOfOfficeDto } from "./profile.js";
 export const CONTRACT_VERSION = 1 as const;
 
 export type ApiErrorCode =
+  | "REPLAY_EXPIRED"
+  | "REPLAY_INVALIDATED"
   | "VALIDATION_ERROR"
   | "NOT_FOUND"
   | "FORBIDDEN"
@@ -142,6 +144,7 @@ export interface WorkspaceMembershipSummary {
 }
 
 export interface MeResponse {
+  replayPolicy?: { format: "p1"; generation: string; serverTimeMs: number; legacyCutoverMs: number | null };
   contractVersion: typeof CONTRACT_VERSION;
   user: AuthUserSummary;
   memberships: WorkspaceMembershipSummary[];

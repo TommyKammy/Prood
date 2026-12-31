@@ -424,6 +424,8 @@ export interface OutboxEventTable {
 }
 
 export interface IdempotencyRecordTable {
+  replay_expires_at: import("kysely").Generated<string | null>;
+  replay_retain_until: import("kysely").Generated<string | null>;
   actor_user_id: string;
   operation: string;
   idempotency_key: string;
@@ -1158,6 +1160,15 @@ export interface ProodDatabase {
     operations_json: string;
     project_ids_json: string;
     version: number;
+  };
+  replay_policy: {
+    singleton: number;
+    generation: string;
+    started_at: string;
+    legacy_cutover: string | null;
+    enforce_legacy: number;
+    collected_through: string;
+    last_collection: string | null;
   };
   recovery_origin: { singleton: number; origin: string; generation: number };
   recovery_permit: { singleton: number };

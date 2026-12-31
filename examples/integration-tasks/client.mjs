@@ -4,6 +4,21 @@ import { setTimeout as pause } from "node:timers/promises";
 
 const fixture = async name => JSON.parse(await readFile(new URL(name + ".json", import.meta.url), "utf8"));
 
+// Persist this value with the input before calling submit. Never issue a replacement on retry.
+export async function issueKey(base, send = fetch) {
+  const origin = new URL(base);
+  if (origin.protocol !== "https:" || origin.username || origin.password) throw new Error("HTTPS origin required");
+  const response = await send(new URL("/api/v1/replay-policy", origin), {
+    method: "GET", credentials: "omit", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(10000),
+  });
+  if (!response.ok) throw new Error("Replay policy HTTP " + response.status);
+  const policy = await response.json();
+  if (policy?.format !== "p1" || typeof policy.generation !== "string" || !/^[a-f0-9]{32}$/.test(policy.generation) ||
+      !Number.isSafeInteger(policy.serverTimeMs) || !/^[1-9][0-9]{12}$/.test(String(policy.serverTimeMs)))
+    throw new Error("Invalid replay policy");
+  return "p1." + policy.generation + "." + policy.serverTimeMs + "." + crypto.randomUUID();
+}
+
 export async function submit(base, clientId, secret, input, key, send = fetch, sleep = pause) {
   const origin = new URL(base);
   if (origin.protocol !== "https:" || origin.username || origin.password) throw new Error("HTTPS origin required");
@@ -54,10 +69,14 @@ export async function demo() {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { PROOD_BASE_URL, PROOD_APP_ID, PROOD_APP_SECRET, PROOD_KEY } = process.env;
-  if (process.argv[2] === "--live" && !(PROOD_BASE_URL && PROOD_APP_ID && PROOD_APP_SECRET && PROOD_KEY))
-    throw new Error("Set PROOD_BASE_URL, PROOD_APP_ID, PROOD_APP_SECRET and PROOD_KEY");
-  const { detail } = process.argv[2] === "--live"
-    ? await submit(PROOD_BASE_URL, PROOD_APP_ID, PROOD_APP_SECRET, await fixture("request"), PROOD_KEY)
-    : await demo();
-  console.log(detail.id, detail.state, detail.url);
+  if (process.argv[2] === "--issue-key") {
+    console.log(await issueKey(PROOD_BASE_URL));
+  } else {
+    if (process.argv[2] === "--live" && !(PROOD_BASE_URL && PROOD_APP_ID && PROOD_APP_SECRET && PROOD_KEY))
+      throw new Error("Set PROOD_BASE_URL, PROOD_APP_ID, PROOD_APP_SECRET and PROOD_KEY");
+    const { detail } = process.argv[2] === "--live"
+      ? await submit(PROOD_BASE_URL, PROOD_APP_ID, PROOD_APP_SECRET, await fixture("request"), PROOD_KEY)
+      : await demo();
+    console.log(detail.id, detail.state, detail.url);
+  }
 }

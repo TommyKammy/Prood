@@ -1,4 +1,4 @@
-import { submissionKey } from "./submission-key.js";
+import { refreshReplayPolicy, submissionKey } from "./submission-key.js";
 import type {
   ApiErrorResponse,
   ApprovalDelegationDto,
@@ -57,6 +57,7 @@ async function delegationRequest<T>(
       parsed && typeof parsed === "object" && "error" in parsed
         ? parsed.error
         : null;
+    await refreshReplayPolicy(err?.code);
     return {
       ok: false,
       status: response.status,

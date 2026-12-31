@@ -57,6 +57,8 @@ export type WorkbenchMode = "home" | "my-tasks" | "inbox" | "trash";
 export type WorkbenchNavigateTarget = "inbox" | "my-tasks";
 
 export interface WorkbenchViewOptions extends MyTaskActions {
+  newOperationKey?: () => string;
+  refreshReplayPolicy?: (code: string) => Promise<void>;
   personal?: { read(kind: string): unknown[]; write(kind: string, items: unknown[]): boolean };
   onSavedSearch?: (name: string) => void;
   onBookmarks?: () => void;
@@ -1109,10 +1111,10 @@ class WorkbenchController implements WorkbenchViewController {
         if (!title || !projectId) return;
         const signature = JSON.stringify([projectId, title, dueOn, this.opts.userId ?? null]);
         if (state.idempotencySignature !== signature || !state.idempotencyKey) {
-          state.idempotencyKey =
+          state.idempotencyKey = this.opts.newOperationKey?.() ?? (
             typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
               ? crypto.randomUUID()
-              : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+              : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
           state.idempotencySignature = signature;
         }
         const reqKey = state.idempotencyKey;
@@ -1131,6 +1133,10 @@ class WorkbenchController implements WorkbenchViewController {
               ...(this.opts.userId ? { assigneeId: this.opts.userId } : {}),
             },
           );
+          if (!res.ok && (res.code === "REPLAY_EXPIRED" || res.code === "REPLAY_INVALIDATED")) {
+            await this.opts.refreshReplayPolicy?.(res.code);
+            state.idempotencyKey = null;
+          }
           if (
             this.destroyed ||
             this.opts.workspaceId !== workspaceId ||

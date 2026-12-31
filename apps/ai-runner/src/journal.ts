@@ -21,11 +21,13 @@ export interface Job {
 }
 
 const id = (v: unknown) => typeof v === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(v);
+const replayKey = (v: unknown) => id(v) || (typeof v === "string" &&
+  /^p1\.[a-f0-9]{32}\.[1-9][0-9]{12}\.[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(v));
 const hash = (v: unknown) => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
 
 function validate(job: Job) {
   const pending = job?.pending;
-  if (!job || !id(job.assignmentId) || !id(job.taskId) || !id(job.claimKey) ||
+  if (!job || !id(job.assignmentId) || !id(job.taskId) || !replayKey(job.claimKey) ||
       typeof job.runId !== "string" || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(job.runId) ||
       !Number.isSafeInteger(job.started) || job.started > Date.now() ||
       !Number.isSafeInteger(job.changes) || job.changes < 0 || job.changes > 1 ||
@@ -33,7 +35,7 @@ function validate(job: Job) {
       (job.claimId !== undefined && !id(job.claimId)) ||
       (job.deadline !== undefined && !Number.isSafeInteger(job.deadline)) ||
       (job.hash !== undefined && !hash(job.hash)) ||
-      (pending !== undefined && (!pending || !job.claimId || !id(pending.key) ||
+      (pending !== undefined && (!pending || !job.claimId || !replayKey(pending.key) ||
         !["renew", "result"].includes(pending.kind) ||
         (pending.confirmedVersion === undefined ? pending.confirmedInputHash !== undefined :
           !Number.isSafeInteger(pending.confirmedVersion) || pending.confirmedVersion < 1 || !hash(pending.confirmedInputHash)))))

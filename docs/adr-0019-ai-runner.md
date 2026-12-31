@@ -38,7 +38,7 @@ flowchart LR
 試験用ワークスペース内の1プロジェクト・1職務だけに `list`、`claim`、`renew`、`result` を付与。実行側でもプロジェクトIDを照合し、対象外は引き受けない。登録・職務資格発行・停止は人が管理する。既存の [管理CLI](../apps/server/src/index.ts) が出力する資格ファイルを実行クライアントだけに読み取り専用で渡す。実行引数やログに資格を載せない。
 
 1. `POST /api/worker/oauth/token` で職務資格を交換する。Basic の利用者名は worker、フォームは `grant_type=client_credentials`。返却された access_token はメモリ内だけで管理し、expires_at を読む。登録・トークン・引き受けの期限を区別する。
-2. 以下のパスは `/api/worker/v1` 起点。Bearer、X-Worker-Run-Id（UUID）、有効な traceparent を使用する。更新ごとに異なるUUIDを Idempotency-Key とし、同一操作の再送では同じキー・パス・本文を使う。
+2. 以下のパスは `/api/worker/v1` 起点。Bearer、X-Worker-Run-Id（UUID）、有効な traceparent を使用する。引き受け・延長・提出の新規操作は同一オリジンの GET /api/v1/replay-policy から認証情報なしで取得した世代・時刻と UUID v4 で [p1 キー](issue196-replay-contract.md) を発行し、同一操作の再送では同じキー・パス・本文を使う。
 3. `GET /tasks?state=pending&limit=1` で候補を得る。必要なら nextCursor をたどる。タスクIDと依頼IDを分け、一覧だけでは推論を開始しない。
 
 | 操作 | POST /tasks/{taskId}/ 以下の本文 | 成功後の判断 |
