@@ -198,6 +198,7 @@ test("Timeline creates a one-day task in the clicked cell and section", async ({
   expect(task).toMatchObject({ title: "Release review", sectionId: build, startOn: day, dueOn: day });
   await expect(field).toHaveCount(0);
   expect(writes).toHaveLength(2);
+  expect(JSON.parse(writes[0]!).idempotencyKey).toBeTruthy();
   expect(JSON.parse(writes[0]!)).toEqual(JSON.parse(writes[1]!));
   const bar = page.locator(`[data-timeline-bar="${task.id}"]`);
   await expect(bar).toBeVisible();

@@ -1,6 +1,6 @@
 import { checkDeployment } from "./deployment-notice.js";
 import { syncBusinessClock } from "./business-clock.js";
-import { needsSubmissionKey, submissionKey } from "./submission-key.js";
+import { needsSubmissionKey, httpSubmissionKey } from "./submission-key.js";
 import type {
   ApiErrorResponse,
   ApplyProjectTemplateRequest,
@@ -99,7 +99,7 @@ async function req<T>(
       (body && typeof body === "object" && "idempotencyKey" in body && body.idempotencyKey !== undefined)) {
     return send<T>(url, method, body, idempotencyKey);
   }
-  const submission = submissionKey(url, body);
+  const submission = httpSubmissionKey(url, body);
   const result = await send<T>(url, method, body, submission.key);
   submission.settle(result);
   return result;

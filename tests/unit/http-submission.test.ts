@@ -117,3 +117,19 @@ it("keeps a view creation key across reloads per actor and rotates it after succ
   expect(keys[2]).toBe(keys[0]);
   expect(keys[3]).not.toBe(keys[0]);
 });
+
+it("isolates unconfirmed common HTTP writes across sign-out and user changes", async () => {
+  mockSessionStorage();
+  const { apiRequest } = await import("../../apps/web/src/api.js");
+  const { setSubmissionUser } = await import("../../apps/web/src/submission-key.js");
+  const send = vi.fn().mockRejectedValue(new Error("offline"));
+  vi.stubGlobal("fetch", send);
+  for (const actor of ["alice", null, "bob", "alice"]) {
+    setSubmissionUser(actor);
+    await apiRequest("/api/v1/projects/p/sections", "POST", { name: "Inbox" });
+  }
+  const keys = send.mock.calls.map(([, opts]) => opts.headers["Idempotency-Key"]);
+  expect(keys[0]).toBeTruthy();
+  expect(new Set(keys).size).toBe(3);
+  expect(keys[3]).toBe(keys[0]);
+});

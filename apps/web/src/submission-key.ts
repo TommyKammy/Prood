@@ -7,7 +7,18 @@ const prefix = "prood:pending-submission:";
 type Pending = { key: string; expires: number };
 const pending = new Map<string, Pending>();
 
-export function submissionKey(scope: string, input: unknown) {
+let activeUser: string | null = null;
+
+export function setSubmissionUser(userId: string | null) {
+  activeUser = userId;
+}
+
+// Callers that share the generic HTTP client do not carry a viewer in the body.
+export function httpSubmissionKey(url: string, body: unknown, initialKey?: string) {
+  return submissionKey("http", [activeUser, url, body], initialKey);
+}
+
+export function submissionKey(scope: string, input: unknown, initialKey?: string) {
   // Derive the slot synchronously so authority cannot change between the
   // user's action and dispatch. The request key itself is random.
   const slot = prefix + bytesToHex(sha256(new TextEncoder().encode(JSON.stringify([scope, input]))));
@@ -37,7 +48,7 @@ export function submissionKey(scope: string, input: unknown) {
       }
     }
   } catch { /* Ignore malformed or inaccessible storage. */ }
-  const key = entry?.key ?? globalThis.crypto?.randomUUID?.() ??
+  const key = entry?.key ?? initialKey ?? globalThis.crypto?.randomUUID?.() ??
     `web_${now}_${Math.random().toString(36).slice(2)}`;
   entry ??= { key, expires: now + lifetime };
   pending.set(slot, entry);

@@ -1,3 +1,4 @@
+import { submissionKey } from "./submission-key.js";
 import type { NoteResponse, ProjectDto } from "@prood/contracts";
 import type { ProjectId, UserId, WorkspaceId } from "@prood/domain";
 import { addDaysToIsoDate, getTaskDueWeekBounds, isValidIsoDate, matchesTaskDueFilter } from "@prood/domain";
@@ -160,8 +161,6 @@ export class QuickCreate {
       form);
     this.dialog = dialog;
     let composing = false;
-    let lastBody = "";
-    let key = "";
     const dismiss = () => {
       dialog.close();
       dialog.remove();
@@ -197,25 +196,24 @@ export class QuickCreate {
       }
       const projectId = projects.find(p => p.id === destination.value)?.id ?? null;
       if (!projectId && !allowWorkspace) return;
-      const signature = JSON.stringify([name, projectId, due.value, self.checked]);
-      if (lastBody !== signature) {
-        key = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-        lastBody = signature;
-      }
+      const fields = {
+        title: name,
+        ...(opts.sourceHref && { description: opts.sourceHref }),
+        ...(due.value && { dueOn: due.value }),
+        ...(self.checked && { assigneeId: userId }),
+      };
+      const submission = submissionKey("quick-" + kind,
+        [userId, workspaceId, projectId, task ? fields : name]);
       const reason = explain();
       const controls = [title, destination, due, self, submit, cancel, close, ...choices.querySelectorAll("button")];
       controls.forEach(control => { control.disabled = true; });
       submit.textContent = t("workspace.creating");
       error.hidden = true;
       const result = task && projectId
-        ? await createTask(projectId, {
-            title: name, idempotencyKey: key,
-          ...(opts.sourceHref && { description: opts.sourceHref }),
-            ...(due.value && { dueOn: due.value }),
-            ...(self.checked && { assigneeId: userId }),
-          })
+        ? await createTask(projectId, { ...fields, idempotencyKey: submission.key })
         : await apiRequest<NoteResponse>(`/api/v1/workspaces/${workspaceId}/notes`, "POST",
-            { title: name, projectId }, key);
+            { title: name, projectId }, submission.key);
+      submission.settle(result);
       if (this.dialog !== dialog || !dialog.isConnected) return;
       if (!result.ok) {
         controls.forEach(control => { control.disabled = false; });

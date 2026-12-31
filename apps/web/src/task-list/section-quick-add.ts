@@ -1,3 +1,4 @@
+import { submissionKey } from "../submission-key.js";
 import type { TaskDto } from "@prood/contracts";
 import { createTask } from "../api.js";
 import { el } from "../dom.js";
@@ -180,12 +181,25 @@ export function appendSectionQuickAdd(
     renderSubmission(item);
     const save = async () => {
       if (!isListStateCurrent(state)) return;
-      const result = await createTask(opts.project.id, {
-        title: item.title, sectionId: insertion.sectionId, idempotencyKey: item.key,
+      const payload = {
+        title: item.title, sectionId: insertion.sectionId,
         ...(item.customFields ? { customFields: item.customFields } : {}),
         ...(parentId ? { parentTaskId: parentId } : {}),
         ...(insertion.beforeId ? { insertBeforeTaskId: insertion.beforeId } : {}),
-      });
+      };
+      // Allocate only when the queue dispatches. Identical pasted rows are
+      // independent operations, even if an earlier row still awaits retry.
+      if (!item.submission) {
+        const active = new Set(Array.from(state.sectionSubmissions, row => row.submission?.key));
+        let index = 0;
+        do {
+          item.submission = submissionKey("list-add", [
+            opts.currentUserId, opts.project.workspaceId, opts.project.id, payload, index++,
+          ]);
+        } while (active.has(item.submission.key));
+      }
+      const result = await createTask(opts.project.id, { ...payload, idempotencyKey: item.submission.key });
+      item.submission.settle(result);
       if (!isListStateCurrent(state)) return;
       if (!result.ok) {
         item.error = t((result.messageKey as MessageKey) || "error.generic");
