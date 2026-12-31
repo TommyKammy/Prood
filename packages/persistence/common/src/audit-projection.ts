@@ -77,8 +77,11 @@ export function auditProjection(input: unknown, eventType = ""): Record<string, 
         if ((key === "rule" || key === "run") && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(value)) result[key] = value;
         if (key === "delegate" && isValidEntityId("usr", value)) result.delegate = value;
       }
+      if (key === "executionId" && isValidEntityId("air", value) &&
+          ["ai.execution.dispatch_authorized", "ai.execution.completed", "ai.execution.failed", "ai.execution.denied"].includes(eventType)) {
+        result.executionId = value;
+      }
       if (eventType === "ai.execution.dispatch_authorized") {
-        if (key === "executionId" && isValidEntityId("air", value)) result.executionId = value;
         if (key === "destinationOrigin" && /^https?:\/\/[a-zA-Z0-9.:[\]-]+$/.test(value)) {
           try { if (new URL(value).origin === value) result.destinationOrigin = value; } catch { /* omit */ }
         }

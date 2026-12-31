@@ -34,3 +34,13 @@ it("limits Retraced correlation fields to the corresponding event family and val
   expect(auditProjection({ path: "/mcp", detail: "token=private" }, "auth.failed")).toEqual({ path: "/mcp" });
   expect(auditProjection({ path: "/mcp?token=private" }, "auth.failed")).toEqual({});
 });
+
+it("retains valid execution IDs only on dispatch and terminal execution events", () => {
+  const executionId = "air_01j00000000000000000000000";
+  for (const step of ["dispatch_authorized", "completed", "failed", "denied"]) {
+    const event = "ai.execution." + step;
+    expect(auditProjection({ executionId, prompt: "private" }, event)).toEqual({ executionId });
+    expect(auditProjection({ executionId: "private" }, event)).toEqual({});
+  }
+  expect(auditProjection({ executionId }, "ai.execution.other")).toEqual({});
+});
