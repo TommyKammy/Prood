@@ -17,7 +17,7 @@ interface SidebarDeps {
   chrome: Pick<ShellChromeRenderer, "renderSidebarPlaceholder">;
   lazyLoader: LazyModuleLoader;
   renderState: WorkspaceRenderState;
-  data: Pick<ProjectDataController, "projects" | "workspaceSettings">;
+  data: Pick<ProjectDataController, "projects" | "workspaceSettings" | "loadingWorkspace">;
   lifecycle: ProjectLifecycleController;
   prefs: PreferencesController;
   templates: Pick<TemplatesController, "projectTemplates">;
@@ -93,7 +93,10 @@ export class WorkspaceSidebar {
         sidebar.isConnected && d.host.authState === "authenticated" &&
         d.host.sessionProfile?.user.id === user && !!role && currentRole() === role &&
         d.getWorkspaceId() === workspace && d.getProjectId() === project && d.getView() === view &&
-        (!project || d.data.projects.some(p => p.id === project)) &&
+        // A deep link supplies the project ID before the initial list arrives.
+        // An empty list after loading still invalidates a removed project.
+        (!project || (d.data.loadingWorkspace && d.data.projects.length === 0) ||
+          d.data.projects.some(p => p.id === project)) &&
         deferRender(sidebar, scope, resume);
     });
     return sidebar;
