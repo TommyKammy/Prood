@@ -930,6 +930,7 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     if (attachmentGc) await runAttachmentGcOnce();
     await options.uow.run(async repos => {
       if (!repos.retention) return;
+      await repos.retention.collectReplayReceipts();
       const cutoffs = retentionCutoffs(new Date(nowIso));
       if (options.transientRetention) {
         await repos.retention.collectTransient(cutoffs, options.transientRetention.introducedAt);

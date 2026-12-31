@@ -911,6 +911,8 @@ export interface IdempotencyRecord {
 }
 
 export interface CreateIdempotencyRecordInput {
+  /** Only finalized operations with an enforced replay window may opt in. */
+  replayWindow?: { expiresAtMs: number; retainUntilMs: number };
   actorUserId: UserId;
   operation: string;
   idempotencyKey: string;

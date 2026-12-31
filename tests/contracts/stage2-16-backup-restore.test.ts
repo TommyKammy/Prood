@@ -599,6 +599,9 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     if (!moved.ok) throw new Error(moved.code);
     let concurrentTaskId: string | undefined;
     const live = primaryDb.kysely;
+    const originalPolicy = await live.updateTable("replay_policy")
+      .set({ legacy_cutover: "2035-01-01T00:00:00.000Z" }).where("singleton", "=", 1)
+      .returningAll().executeTakeFirstOrThrow();
     // A restored copy must not recover permission to call the worker API.
     const expires = "2099-01-01T00:00:00.000Z";
     await live.insertInto("ai_workers").values({
@@ -983,6 +986,8 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     expect(await readLinks()).toEqual(snapshotLinks);
     expect(await restored.selectFrom("worker_tokens").select("digest").execute()).toEqual([{ digest: "old-token" }]);
     expect(await restored.selectFrom("worker_assignments").select("state").execute()).toHaveLength(5);
+    const policy = () => restored.selectFrom("replay_policy").selectAll().executeTakeFirstOrThrow();
+    expect(await policy()).toEqual(originalPolicy);
     // Run mandatory `prood restore finalize` CLI on the restored DB.
     const finalizeOutput: string[] = [];
     const exitCode = await runJournaledRestoreCli(["restore", "finalize"], {
@@ -992,6 +997,8 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     });
     expect(exitCode).toBe(0);
     await assertRecoveryReady(restoredDb);
+    expect((await policy()).generation).not.toBe(originalPolicy.generation);
+    expect((await policy()).legacy_cutover).toBeNull();
     expect(await readLinks()).toEqual(snapshotLinks.filter(row => row.task_id === rootId));
     expect(await restoredDb.uow.run(repos => repos.businessApps.findOpenSource(link))).toBe(rootId);
     expect(await restored.selectFrom("business_app_credentials").select("app_id").execute()).toHaveLength(0);

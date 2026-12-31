@@ -32,7 +32,7 @@ import type {
 } from "@prood/domain";
 import type { IdempotencyRecordTable } from "../schema.js";
 
-function toIdempotencyRecord(row: IdempotencyRecordTable): IdempotencyRecord {
+function toIdempotencyRecord(row: import("kysely").Selectable<IdempotencyRecordTable>): IdempotencyRecord {
   return {
     actorUserId: row.actor_user_id as UserId,
     operation: row.operation,
@@ -427,6 +427,10 @@ export function createOutboxAndRealtimeRepositories(ctx: KyselyRepoContext) {
           executor
             .insertInto("idempotency_records")
             .values({
+              ...(input.replayWindow ? {
+                replay_expires_at: new Date(input.replayWindow.expiresAtMs).toISOString(),
+                replay_retain_until: new Date(input.replayWindow.retainUntilMs).toISOString(),
+              } : {}),
               actor_user_id: input.actorUserId,
               operation: input.operation,
               idempotency_key: input.idempotencyKey,

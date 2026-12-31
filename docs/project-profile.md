@@ -106,7 +106,7 @@ Proodは[運用体制・障害連絡票のひな形](operations-template.md)、[
 | 共通 | その他 | 認証セッション・検証・鍵・一時資格 | `auth_session`、`auth_verification`、`jwks`、`oauthAccessToken`、`oauthRefreshToken`、`oauthClientAssertion`、`bootstrap_tokens`、`password_reset_tokens` |
 | 共通 | その他 | 移行履歴 | `prood_schema_migrations` |
 | 共通 | その他 | 自動化・承認の業務用スナップショット（監査配送対象外） | `business_event_data` |
-| 共通 | その他 | 復元元の識別・世代と起動許可 | `recovery_origin`、`recovery_permit` |
+| 共通 | その他 | 復元元の識別・世代と起動許可 | `recovery_origin`、`recovery_permit`、`replay_policy` |
 | 共通 | その他 | 監査の5年保存と保持処理の最終成功・試算 | `retention_audit_archive`、`retention_progress` |
 | 共通 | その他 | 監査原本を含む配送待ち・リアルタイム配信と保持位置 | `outbox_events`、`realtime_events`、`realtime_retention_state` |
 | 共通 | 正本 | [AI担当者の登録、職務、許可、資格情報の照合値、依頼](adr-0018-ai-assignee.md) | `ai_workers`、`worker_duties`、`worker_grants`、`worker_credentials`、`worker_assignments`、`worker_results` |

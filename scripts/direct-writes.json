@@ -314,6 +314,15 @@
     "1 restrictAccess updateTable:users",
     "1 restrictAccess updateTable:workspace_memberships"
   ],
+  "packages/persistence/common/src/replay-policy.ts": [
+    "1 collectReplayReceipts sql:DELETE FROM:idempotency_records",
+    "1 collectReplayReceipts sql:UPDATE:idempotency_records",
+    "1 collectReplayReceipts updateTable:replay_policy",
+    "2 replayMigration sql:ALTER TABLE:idempotency_records",
+    "1 replayMigration sql:CREATE TABLE:replay_policy",
+    "1 replayMigration sql:INSERT INTO:replay_policy",
+    "1 rotateReplayGeneration updateTable:replay_policy"
+  ],
   "packages/persistence/common/src/repositories/approvals.ts": [
     "1 createApprovalRepositories.cancelWithVersion updateTable:task_approvals",
     "1 createApprovalRepositories.create insertInto:approval_operations",

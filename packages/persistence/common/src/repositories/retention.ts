@@ -1,5 +1,6 @@
 import type { RetentionRepository, RetentionPreview, RetentionCutoffs } from "@prood/application";
 import { sql, type RawBuilder } from "kysely";
+import { collectReplayReceipts } from "../replay-policy.js";
 import { runQuery, type KyselyRepoContext } from "./shared.js";
 
 export function aged(column: RawBuilder<unknown>, c: RetentionCutoffs) {
@@ -22,6 +23,9 @@ export async function archiveAudit(ctx: KyselyRepoContext, filter: RawBuilder<un
 export function retentionRepository(ctx: KyselyRepoContext): RetentionRepository {
   const { executor, mapError, assertActive } = ctx;
   return {
+    async collectReplayReceipts() {
+      await runQuery(() => collectReplayReceipts(executor, ctx.driver), mapError, assertActive);
+    },
     async progress() {
       const result = await runQuery(() => sql<{last_success: string; last_preview: string; counts_json: string}>`
         SELECT last_success, last_preview, counts_json FROM retention_progress WHERE singleton=1
