@@ -1087,6 +1087,8 @@ export interface ProodDatabase {
     record_label: string | null; url: string; source_state: import("@prood/domain").TaskSource["sourceState"];
   };
   business_app_requests: {
+    replay_format: import("kysely").Generated<string>;
+    accepted_at: import("kysely").Generated<string | null>;
     app_id: string; operation: string; key_digest: string; fingerprint: string; requester_digest: string | null;
     task_id: string | null; result: string; task_version: number; state: string;
     expires_at: string;
@@ -1114,6 +1116,8 @@ export interface ProodDatabase {
     returned_by: string | null; returned_at: string | null; return_reason: string | null;
   };
   worker_operations: {
+    replay_format: import("kysely").Generated<string>;
+    accepted_at: import("kysely").Generated<string | null>;
     duty_id: string; key_digest: string; assignment_id: string; operation: string; fingerprint: string;
     claim_id: string | null; task_version: number; state: string; lease_until: string | null;
     input_hash: string; expires_at: string;
@@ -1161,7 +1165,12 @@ export interface ProodDatabase {
     project_ids_json: string;
     version: number;
   };
+  legacy_replay_guards: {
+    service: string; principal: string; operation: string; key_digest: string; retire_at: string;
+  };
   replay_policy: {
+    integration_cutover: import("kysely").Generated<string | null>;
+    worker_cutover: import("kysely").Generated<string | null>;
     singleton: number;
     generation: string;
     started_at: string;

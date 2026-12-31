@@ -96,3 +96,25 @@ it("fails closed on invalid policy or generation inputs", () => {
   expect(() => evaluateReplayWindow(key, at(NaN), null)).toThrow(RangeError);
   expect(() => evaluateReplayWindow("old", at(now, { legacyCutoverMs: NaN }), null)).toThrow(RangeError);
 });
+
+it("#196 keeps service cutovers independent while enforcing the shorter receipt deadline", () => {
+  const day = 86400000;
+  const t = now + days30;
+  const worker = (time: number) => at(time, { legacyCutoverMs: t });
+  const integration = at(t, { legacyCutoverMs: t + day });
+  const last = { createdAtMs: t - 1, invalidated: false };
+  expect(evaluateReplayWindow("old", worker(t), null, day)).toEqual(expired);
+  expect(evaluateReplayWindow("old", integration, null).action).toBe("create");
+  expect(evaluateReplayWindow("old", worker(t), last, day)).toEqual({
+    action: "compare", expiresAtMs: t - 1 + day, retainUntilMs: t - 1 + day,
+  });
+  expect(evaluateReplayWindow("old", worker(t - 1 + day), last, day)).toEqual(expired);
+  expect(evaluateReplayWindow("old", worker(now), null, day)).toEqual({
+    action: "create", expiresAtMs: now + day, retainUntilMs: t,
+  });
+  expect(evaluateReplayWindow(key, worker(now + day), null, day)).toEqual(expired);
+  expect(evaluateReplayWindow("old", at(t - 1, { collectedThroughMs: t }), null, day)).toEqual(expired);
+  for (const duration of [0, -1, NaN, days30 + 1]) {
+    expect(() => evaluateReplayWindow("old", worker(now), null, duration)).toThrow(RangeError);
+  }
+});

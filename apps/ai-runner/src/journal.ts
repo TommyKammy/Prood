@@ -10,7 +10,9 @@ export interface Job {
   assignmentId: string;
   taskId: string;
   claimKey: string;
+  // Older jobs derive the wire key from draftRetryKey or claimKey plus changes.
   draftRetryKey?: string;
+  draftKey?: string;
   started: number;
   claimId?: string;
   deadline?: number;
@@ -32,6 +34,8 @@ function validate(job: Job) {
       !Number.isSafeInteger(job.started) || job.started > Date.now() ||
       !Number.isSafeInteger(job.changes) || job.changes < 0 || job.changes > 1 ||
       (job.draftRetryKey !== undefined && !id(job.draftRetryKey)) ||
+      (job.draftKey !== undefined && (job.draftRetryKey !== undefined ||
+        !replayKey(job.draftKey) || !job.draftKey.startsWith("p1."))) ||
       (job.claimId !== undefined && !id(job.claimId)) ||
       (job.deadline !== undefined && !Number.isSafeInteger(job.deadline)) ||
       (job.hash !== undefined && !hash(job.hash)) ||

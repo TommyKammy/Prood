@@ -41,7 +41,8 @@
 | `auth_session`、`auth_verification`、`jwks`、`oauthAccessToken`、`oauthRefreshToken`、`oauthClientAssertion`、`bootstrap_tokens`、`password_reset_tokens` | 認証ごとに失効条件あり | 資格は失効後30日以内に回収、鍵は検証対象の失効・ローテーション完了後 |
 | `prood_schema_migrations` | なし | DB廃止まで。業務本文を格納しない |
 | `business_event_data` | 配送済み監査と連動、対象限定の完全削除あり | 本文は監査と別管理。利用終了後30日以内、完全削除を優先 |
-| `replay_policy` | v87で再送世代、切替時刻、回収済み時刻を追加。v88で[旧形式の受付制御](issue196-replay-contract.md#旧形式の受付終了手順)を追加 | DB廃止まで1行。復元確定時に世代を更新 |
+| `legacy_replay_guards` | v89。専用APIの旧形式の再実行を防ぐ主体・操作・ダイジェスト | 個別の初回受付終了時に失効し定期回収。復元時に消去 |
+| `replay_policy` | v87で再送世代、切替時刻、回収済み時刻を追加。v88で[旧形式の受付制御](issue196-replay-contract.md#旧形式の受付終了手順)を追加。v89で業務アプリとAI担当者の切替日時を個別に保存 | DB廃止まで1行。復元確定時に世代を更新 |
 | `recovery_origin`、`recovery_permit` | v73追加。復元元・世代と起動許可 | DB廃止まで。外部記録は直近2世代 |
 | `retention_audit_archive`、`retention_progress` | v72追加。監査投影と最終成功・集計 | 発生から5年、進捗は単一行を更新 |
 | `outbox_events`、`realtime_events`、`realtime_retention_state` | 配送済み30日、即時履歴7日 | 監査の保存確認を必須化。配信位置はDB廃止まで維持 |

@@ -22,6 +22,7 @@ export interface KyselySchemaCapabilities {
   hasPortfolioTables?: boolean;
   hasSidebarProjectOrder?: boolean;
   hasBusinessEvents?: boolean;
+  hasDedicatedReplay?: boolean;
   hasReplayCutover?: boolean;
   hasTaskActivity?: boolean;
   hasTaskTimelineIndex?: boolean;

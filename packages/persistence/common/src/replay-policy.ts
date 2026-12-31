@@ -53,8 +53,30 @@ export const replayCutoverMigration: MigrationDefinition = {
   ],
 };
 
+export const dedicatedReplayMigration: MigrationDefinition = {
+  version: 89,
+  name: "0089_dedicated_replay",
+  statements: [
+    "ALTER TABLE replay_policy ADD COLUMN integration_cutover TEXT",
+    "ALTER TABLE replay_policy ADD COLUMN worker_cutover TEXT",
+    // v88 databases finalized after restore must not reopen legacy access on upgrade.
+    "UPDATE replay_policy SET integration_cutover='1970-01-01T00:00:00.000Z', worker_cutover='1970-01-01T00:00:00.000Z' WHERE enforce_legacy=1 AND legacy_cutover IS NULL",
+    ...["business_app_requests", "worker_operations"].flatMap(table => [
+      `ALTER TABLE ${table} ADD COLUMN replay_format TEXT NOT NULL DEFAULT 'unknown' CHECK(replay_format IN ('unknown','legacy','p1'))`,
+      `ALTER TABLE ${table} ADD COLUMN accepted_at TEXT`,
+    ]),
+    `CREATE TABLE legacy_replay_guards (
+      service TEXT NOT NULL CHECK(service IN ('integration','worker')),
+      principal TEXT NOT NULL, operation TEXT NOT NULL, key_digest TEXT NOT NULL, retire_at TEXT NOT NULL,
+      PRIMARY KEY(service, principal, operation, key_digest))`,
+    "CREATE INDEX legacy_replay_retirement ON legacy_replay_guards(retire_at)",
+  ],
+};
+
 export async function rotateReplayGeneration(tx: Tx, driver: DbDriverKind) {
+  await tx.deleteFrom("legacy_replay_guards").execute();
   await tx.updateTable("replay_policy").set({
+    integration_cutover: epoch, worker_cutover: epoch,
     generation: sql.raw<string>(generationSql(driver)),
     started_at: sql.raw<string>(clock(driver)),
     legacy_cutover: null, enforce_legacy: 1, last_collection: null,
@@ -69,9 +91,18 @@ async function policyRow(tx: DbExecutor, driver: DbDriverKind, exclusive: boolea
   return { row, time };
 }
 
+function dedicatedTime(value: string | null | undefined) {
+  if (value == null) return null;
+  const ms = Date.parse(value);
+  if (value.length !== 24 || !Number.isFinite(ms) || new Date(ms).toISOString() !== value) throw new Error("Invalid dedicated replay policy");
+  return ms;
+}
+
 export async function readReplayWindow(tx: DbExecutor, driver: DbDriverKind, mode?: "preview"): Promise<ReplayWindow & { enforceLegacy: boolean }> {
   const { row, time } = await policyRow(tx, driver, mode ?? false);
   return {
+    integrationCutoverMs: dedicatedTime(row.integration_cutover),
+    workerCutoverMs: dedicatedTime(row.worker_cutover),
     enforceLegacy: row.enforce_legacy === 1,
     generation: row.generation, generationStartMs: Date.parse(row.started_at),
     legacyCutoverMs: row.legacy_cutover === null ? null : Date.parse(row.legacy_cutover),
@@ -114,7 +145,12 @@ export async function collectReplayReceipts(tx: DbExecutor, driver: DbDriverKind
       SELECT app_id, operation, key_digest FROM business_app_requests
       WHERE expires_at <= ${time} ORDER BY expires_at LIMIT ${batch}
     ) AND expires_at <= ${time}`.execute(tx);
-  const deleted = Number(removed.numAffectedRows) + Number(integrations.numAffectedRows);
+  const guards = await sql`DELETE FROM legacy_replay_guards
+    WHERE (service, principal, operation, key_digest) IN (
+      SELECT service, principal, operation, key_digest FROM legacy_replay_guards
+      WHERE retire_at <= ${time} ORDER BY retire_at LIMIT ${batch}
+    ) AND retire_at <= ${time}`.execute(tx);
+  const deleted = Number(removed.numAffectedRows) + Number(integrations.numAffectedRows) + Number(guards.numAffectedRows);
   const scrubbed = Number(redacted.numAffectedRows);
   // A full batch may have a backlog. Continue at the next worker tick.
   await tx.updateTable("replay_policy").set({
@@ -137,6 +173,8 @@ export async function replayBacklog(db: DbExecutor, driver: DbDriverKind) {
           AND (target_id <> 'purged' OR request_fingerprint <> 'purged' OR response_json <> '{}')
       UNION ALL
       SELECT expires_at AS deadline FROM business_app_requests WHERE expires_at <= ${clockSql}
+      UNION ALL
+      SELECT retire_at AS deadline FROM legacy_replay_guards WHERE retire_at <= ${clockSql}
     ) pending`.execute(db)).rows[0]!;
   return { count: Number(count), oldest };
 }
@@ -193,7 +231,7 @@ export async function validateReplayTime(tx: DbExecutor, driver: DbDriverKind, k
 // creation. Never shorten a published window or revive a restored generation.
 export async function scheduleReplayCutover(tx: Tx, driver: DbDriverKind, iso: string) {
   const cutoff = Date.parse(iso);
-  if (!Number.isFinite(cutoff) || new Date(cutoff).toISOString() !== iso) {
+  if (iso.length !== 24 || !Number.isFinite(cutoff) || new Date(cutoff).toISOString() !== iso) {
     throw new Error("Expected a UTC replay cutover including milliseconds");
   }
   const { row, time } = await policyRow(tx, driver, true);
@@ -249,4 +287,58 @@ export async function scheduleReplayCutover(tx: Tx, driver: DbDriverKind, iso: s
   }
   await tx.updateTable("replay_policy").set({ legacy_cutover: iso, enforce_legacy: 1, last_collection: null })
     .where("singleton", "=", 1).execute();
+}
+
+type Service = "worker" | "integration";
+
+// Keep the digest independently of the receipt's lifetime and assignment FK.
+// Old digests do not identify the wire format. Protect unknown rows as well.
+export async function scheduleDedicatedCutover(tx: Tx, driver: DbDriverKind, service: Service, iso: string) {
+  const cutoff = Date.parse(iso);
+  if (iso.length !== 24 || !Number.isFinite(cutoff) || new Date(cutoff).toISOString() !== iso)
+    throw new Error("Expected a UTC replay cutover including milliseconds");
+  const { row, time } = await policyRow(tx, driver, true);
+  const previous = service === "worker" ? row.worker_cutover : row.integration_cutover;
+  if (previous != null) {
+    if (previous === epoch || previous === iso) return;
+    throw new Error("Dedicated replay cutover already scheduled");
+  }
+  if (cutoff < Math.max(Date.parse(time), Date.parse(row.collected_through)) + REPLAY_WINDOW_MS)
+    throw new Error("Dedicated replay cutover needs at least 30 days of notice");
+
+  const source = service === "worker"
+    ? sql`SELECT duty_id AS principal, '' AS operation, key_digest, expires_at FROM worker_operations WHERE replay_format <> 'p1'`
+    : sql`SELECT app_id AS principal, operation, key_digest, expires_at FROM business_app_requests WHERE replay_format <> 'p1'`;
+  // Validate each distinct expiry in bounded batches before changing policy.
+  let after: string | undefined;
+  for (;;) {
+    const dates = await sql<{expires_at: string}>`SELECT DISTINCT expires_at FROM (${source}) r
+      ${after === undefined ? sql`` : sql`WHERE expires_at > ${after}`}
+      ORDER BY expires_at LIMIT ${batch}`.execute(tx);
+    for (const { expires_at } of dates.rows) {
+      const ms = Date.parse(expires_at);
+      if (expires_at.length !== 24 || !Number.isFinite(ms) || new Date(ms).toISOString() !== expires_at || ms > cutoff)
+        throw new Error("Invalid or outstanding dedicated receipt deadline");
+      after = expires_at;
+    }
+    if (dates.rows.length < batch) break;
+  }
+  await sql`INSERT INTO legacy_replay_guards(service, principal, operation, key_digest, retire_at)
+    SELECT ${service}, principal, operation, key_digest, ${iso} FROM (${source}) r`.execute(tx);
+  if (service === "worker") {
+    await tx.deleteFrom("worker_operations").where("expires_at", "<=", time).execute();
+  } else {
+    await tx.deleteFrom("business_app_requests").where("expires_at", "<=", time).execute();
+  }
+  await tx.updateTable("replay_policy").set({
+    ...(service === "worker" ? { worker_cutover: iso } : { integration_cutover: iso }),
+    last_collection: null,
+  }).where("singleton", "=", 1).execute();
+}
+
+export async function hasLegacyGuard(db: DbExecutor, service: Service, principal: string,
+  operation: string, digest: string) {
+  return !!await db.selectFrom("legacy_replay_guards").select("service")
+    .where("service", "=", service).where("principal", "=", principal)
+    .where("operation", "=", operation).where("key_digest", "=", digest).executeTakeFirst();
 }

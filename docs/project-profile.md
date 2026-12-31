@@ -106,7 +106,7 @@ Proodは[運用体制・障害連絡票のひな形](operations-template.md)、[
 | 共通 | その他 | 認証セッション・検証・鍵・一時資格 | `auth_session`、`auth_verification`、`jwks`、`oauthAccessToken`、`oauthRefreshToken`、`oauthClientAssertion`、`bootstrap_tokens`、`password_reset_tokens` |
 | 共通 | その他 | 移行履歴 | `prood_schema_migrations` |
 | 共通 | その他 | 自動化・承認の業務用スナップショット（監査配送対象外） | `business_event_data` |
-| 共通 | その他 | 復元元の識別・世代と起動許可 | `recovery_origin`、`recovery_permit`、`replay_policy` |
+| 共通 | その他 | 復元元の識別・世代と起動許可 | `recovery_origin`、`recovery_permit`、`replay_policy`、`legacy_replay_guards` |
 | 共通 | その他 | 監査の5年保存と保持処理の最終成功・試算 | `retention_audit_archive`、`retention_progress` |
 | 共通 | その他 | 監査原本を含む配送待ち・リアルタイム配信と保持位置 | `outbox_events`、`realtime_events`、`realtime_retention_state` |
 | 共通 | 正本 | [AI担当者の登録、職務、許可、資格情報の照合値、依頼](adr-0018-ai-assignee.md) | `ai_workers`、`worker_duties`、`worker_grants`、`worker_credentials`、`worker_assignments`、`worker_results` |
@@ -175,6 +175,7 @@ Proodは[運用体制・障害連絡票のひな形](operations-template.md)、[
 | `admin reset-password-token` | 対象と管理者を照合し issuePasswordResetToken で再設定用トークン発行 | 管理者による発行を記録。CLI入力エラーを含む全失敗の記録は未確認 |
 | `admin completion-preflight` | 移行前の旧スキーマを直接読み、完了状態の差分を報告 | 読取専用。作業記録で管理 |
 | `admin completion-backfill` | 旧スキーマにレビュー済み計画を適用する移行専用処理 backfillTaskCompletion | v66 に限定。管理者を照合しタスクごとの成功を同時確定。失敗時は別途記録 |
+| `admin purge-preflight` | [過去の完全削除分](permanent-deletion.md#過去分の読み取り専用検査)を種類・判定別に集計 | 読取専用。本文・キー・個別IDは出力しない |
 | `admin status-field-preflight` | 移行前の定義と値を直接検査し、変換可否を報告 | 読取専用。作業記録で管理 |
 | `admin worker-secret` | 職務の資格を更新し、非公開ファイルへ書き込む | ワークスペース管理者を確認し、旧資格・トークンの失効と監査を同時確定 |
 | `admin worker-stop` | ホスト管理権限で個別・一括停止 | IdP・外部監査配送に依存せず、対象と停止理由をローカル監査に記録 |

@@ -4519,6 +4519,9 @@ export interface DevFlowRepository {
 }
 
 export interface BusinessAppReceipt {
+  format?: "legacy" | "p1";
+  acceptedAt?: string;
+  guardUntil?: string;
   appId: BusinessAppRecord["id"];
   operation: string;
   keyDigest: string;
@@ -4564,7 +4567,8 @@ export interface TransactionRepositories {
         & { projectId: ProjectId }>>;
     findOpenSource(key: import("@prood/domain").TaskSourceKey): Promise<TaskPublicId | null>;
     attachSource(taskId: TaskPublicId, source: import("@prood/domain").TaskSource): Promise<void>;
-    findReceipt(appId: BusinessAppRecord["id"], operation: string, keyDigest: string, now: string):
+    hasLegacyGuard(appId: BusinessAppRecord["id"], operation: string, keyDigest: string): Promise<boolean>;
+    findReceipt(appId: BusinessAppRecord["id"], operation: string, keyDigest: string, now?: string):
       Promise<BusinessAppReceipt | null>;
     recordReceipt(receipt: BusinessAppReceipt): Promise<void>;
     rotate(appId: BusinessAppRecord["id"], digest: string, previousUntil: string): Promise<void>;

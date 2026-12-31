@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cloudCostMicros } from "@prood/domain";
 import { expect, it, onTestFinished } from "vitest";
+import { exclusive } from "../../apps/ai-runner/src/journal.js";
 import { runOnce } from "../../apps/ai-runner/src/runner.js";
 import { observeSubmissions, readPilotAudit } from "../worker-reconciliation.js";
 import { setup } from "./worker-job-harness.js";
@@ -109,6 +110,7 @@ async function fixture(model = "gpt-6-luna", monthlyBudgetMicros = 100000) {
     run,
     drafts,
     draftKeys,
+    dir,
     submissionAttempts: () => submissionAttempts,
     evidence,
     requests,
@@ -188,6 +190,24 @@ it("39-D permits a manual restart after a definitive content rejection only", as
   expect(await run()).toMatchObject({ status: "review" });
   expect(requests).toHaveLength(2);
   expect(await results()).toHaveLength(1);
+});
+
+it("#196 preserves pre-upgrade draft keys across restart and changes format only after definitive rejection", async () => {
+  const { f, run, requests, draftKeys, reply, dir } = await fixture();
+  const task = await f.job();
+  const claimKey = crypto.randomUUID();
+  const retry = crypto.randomUUID();
+  await exclusive(dir, async (_, save) => save({
+    origin: f.origin, projectId: f.project.id, taskId: task.id, assignmentId: task.assignmentId,
+    claimKey, draftRetryKey: retry, runId: crypto.randomUUID(), started: Date.now(), changes: 0,
+  }));
+  reply("bad output");
+  await expect(run()).rejects.toThrow("INVALID_DRAFT");
+  expect(draftKeys).toEqual(["draft-" + retry + "-0"]);
+  reply(JSON.stringify({ summary: "青空会議は水曜日に図書室で開催します。" }));
+  expect(await run()).toMatchObject({ status: "review" });
+  expect(draftKeys[1]).toMatch(/^p1\./);
+  expect(requests).toHaveLength(2);
 });
 
 it("39-D keeps the generation key when a rejected response is lost", async () => {
@@ -338,7 +358,7 @@ for (const action of ["stop", "revoke", "disconnect"] as const) {
         { status: 503, body: { code: "DRAFT_UNAVAILABLE", retryable: false } },
         { status: 409, body: { code: "DRAFT_ALREADY_REQUESTED", retryable: false } },
       ]);
-      expect(draftKeys[0]).toBeTruthy();
+      expect(draftKeys[0]).toMatch(/^p1\./);
       expect(draftKeys).toEqual([draftKeys[0], draftKeys[0]]);
       expect((await state()).state).toBe("working");
       expect(await logs()).toMatchObject([{ error_code: "AI_PROVIDER_ERROR" }]);
@@ -394,7 +414,7 @@ it("40-D isolates five consecutive drafts and remains idle with only reviews pen
   expect(submissionAttempts()).toBe(expected.size);
   expect(requests).toHaveLength(expected.size);
   expect(draftKeys).toHaveLength(expected.size);
-  expect(draftKeys.every(Boolean)).toBe(true);
+  expect(draftKeys.every(key => key?.startsWith("p1."))).toBe(true);
   expect(new Set(draftKeys).size).toBe(expected.size);
   await evidence.verify(
     f.db,

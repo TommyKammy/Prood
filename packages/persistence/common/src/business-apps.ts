@@ -1,3 +1,4 @@
+import { hasLegacyGuard } from "./replay-policy.js";
 import { normalizeTaskSourceUrl } from "@prood/domain";
 import { sql } from "kysely";
 import type { BusinessAppRecord, TransactionRepositories } from "@prood/application";
@@ -391,9 +392,13 @@ export function businessApps(ctx: KyselyRepoContext): TransactionRepositories["b
         url: source.url, source_state: source.sourceState,
       }).execute();
     },
+    async hasLegacyGuard(appId, operation, keyDigest) {
+      ctx.assertActive?.();
+      return hasLegacyGuard(db, "integration", appId, operation, keyDigest);
+    },
     async findReceipt(appId, operation, keyDigest, now) {
       ctx.assertActive?.();
-      await db.deleteFrom("business_app_requests").where("app_id", "=", appId)
+      if (now) await db.deleteFrom("business_app_requests").where("app_id", "=", appId)
         .where("operation", "=", operation).where("key_digest", "=", keyDigest)
         .where("expires_at", "<=", now).execute();
       const row = await db.selectFrom("business_app_requests").selectAll()
@@ -407,7 +412,14 @@ export function businessApps(ctx: KyselyRepoContext): TransactionRepositories["b
     },
     async recordReceipt(receipt) {
       ctx.assertActive?.();
+      if (receipt.guardUntil) await db.insertInto("legacy_replay_guards").values({
+        service: "integration", principal: receipt.appId, operation: receipt.operation,
+        key_digest: receipt.keyDigest, retire_at: receipt.guardUntil,
+      }).execute();
       await db.insertInto("business_app_requests").values({
+        ...(ctx.schemaCapabilities?.hasDedicatedReplay === false ? {} : {
+          replay_format: receipt.format ?? "unknown", accepted_at: receipt.acceptedAt ?? null,
+        }),
         app_id: receipt.appId, operation: receipt.operation, key_digest: receipt.keyDigest,
         fingerprint: receipt.fingerprint, requester_digest: receipt.requesterDigest, task_id: receipt.taskId, result: receipt.result,
         state: receipt.state, task_version: receipt.version, expires_at: receipt.expiresAt,

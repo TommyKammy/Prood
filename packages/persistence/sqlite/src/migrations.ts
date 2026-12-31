@@ -5,7 +5,7 @@ import {
   taskSourceAliasMigration, taskDeliveryMigration,
   integrationTaskMigration,
   taskSourceMigration,
-  replayMigration, replayCutoverMigration,
+  replayMigration, replayCutoverMigration, dedicatedReplayMigration,
   workerMigration, workerJobMigration, workerResultMigration, workerInboxMigration, workerAuditMigration,
   businessAppOperationMigration,
   businessAppAuthMigration,
@@ -2376,4 +2376,5 @@ export const SQLITE_MIGRATIONS: readonly MigrationDefinition[] = [
   workerAuditMigration,
   replayMigration("sqlite"),
   replayCutoverMigration,
+  dedicatedReplayMigration,
 ];
