@@ -24,6 +24,7 @@ export * from "./events.js";
 export * from "./fractional-index.js";
 export * from "./id.js";
 export * from "./idempotency.js";
+export * from "./replay-window.js";
 export * from "./identity.js";
 export * from "./locale.js";
 export * from "./notifications.js";
