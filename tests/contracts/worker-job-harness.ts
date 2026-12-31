@@ -84,7 +84,7 @@ export async function setup(
       headers: { cookie: "session=valid", origin, "content-type": "application/json" },
       body: JSON.stringify(body),
     });
-  const task = async () => {
+  const task = async (pilotDescription?: string) => {
     const row = await db.uow.run((repos) =>
       repos.tasks.create({
         id: idGenerator.next("tsk"),
@@ -93,7 +93,7 @@ export async function setup(
         parentTaskId: null,
         statusId: null,
         title: pilot ? "架空の青空会議のお知らせ" : "Task",
-        description: pilot ? "水曜日に図書室で開催。参加者への案内を作成。" : "draft",
+        description: pilot ? (pilotDescription ?? "水曜日に図書室で開催。参加者への案内を作成。") : "draft",
         assigneeId: approverId,
         createdBy: adminId,
         dueOn: null,
@@ -116,8 +116,8 @@ export async function setup(
       },
       body: body ? JSON.stringify(body) : undefined,
     });
-  const job = async () => {
-    const t = await task();
+  const job = async (pilotDescription?: string) => {
+    const t = await task(pilotDescription);
     const response = await t.assign();
     expect(response.status).toBe(200);
     const { assignmentId } = await response.json();

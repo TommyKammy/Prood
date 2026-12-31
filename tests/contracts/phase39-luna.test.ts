@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { cloudCostMicros } from "@prood/domain";
 import { expect, it, onTestFinished } from "vitest";
 import { runOnce } from "../../apps/ai-runner/src/runner.js";
-import { readPilotAudit } from "../worker-reconciliation.js";
+import { observeSubmissions, readPilotAudit } from "../worker-reconciliation.js";
 import { setup } from "./worker-job-harness.js";
 import { rejectDisclosure } from "./reject-disclosure.js";
 
@@ -77,6 +77,7 @@ async function fixture(model = "gpt-6-luna", monthlyBudgetMicros = 100000) {
   const drafts: { status: number; body: unknown }[] = [];
   const draftKeys: (string | null)[] = [];
   let submissionAttempts = 0;
+  const evidence = observeSubmissions((url, init) => f.app.request(url, init));
   const run = (loseRejection = false) =>
     runOnce(dir, {
       origin: f.origin,
@@ -87,7 +88,9 @@ async function fixture(model = "gpt-6-luna", monthlyBudgetMicros = 100000) {
         const path = new URL(String(url)).pathname;
         if (path.endsWith("/result")) submissionAttempts++;
         if (path.endsWith("/draft")) draftKeys.push(new Headers(init?.headers).get("idempotency-key"));
-        const response = await f.app.request(String(url), init);
+        const response = path.endsWith("/result")
+          ? await evidence.request(String(url), init!)
+          : await f.app.request(String(url), init);
         if (path.endsWith("/draft")) {
           drafts.push({ status: response.status, body: await response.clone().json() });
           if (loseRejection && response.status === 422) throw Error("lost rejection");
@@ -107,6 +110,7 @@ async function fixture(model = "gpt-6-luna", monthlyBudgetMicros = 100000) {
     drafts,
     draftKeys,
     submissionAttempts: () => submissionAttempts,
+    evidence,
     requests,
     results,
     logs,
@@ -369,3 +373,66 @@ for (const action of ["stop", "revoke", "disconnect"] as const) {
     if (action === "revoke") await stop();
   });
 }
+
+it("40-D isolates five consecutive drafts and remains idle with only reviews pending", async () => {
+  const { f, run, requests, reply, submissionAttempts, draftKeys, evidence } = await fixture("gpt-6-luna", 10_000);
+  const expected = new Map<string, { taskId: string; summary: string }>();
+  for (const day of ["月", "火", "水", "木", "金"]) {
+    const description = `${day}曜日に図書室で開催。参加者への案内を作成。`;
+    const summary = `青空会議は${day}曜日に図書室で開催します。`;
+    const job = await f.job(description);
+    expected.set(job.assignmentId, { taskId: job.id, summary });
+    reply(JSON.stringify({ summary }));
+    expect(await run()).toMatchObject({ status: "review" });
+    expect(requests).toHaveLength(expected.size);
+    const prompt = JSON.parse(requests.at(-1)!).messages[1].content;
+    expect(JSON.parse(prompt.split("資料：").at(-1))).toEqual({
+      title: "架空の青空会議のお知らせ", description, dueOn: null, revisionReason: null,
+    });
+    expect(await run()).toMatchObject({ status: "idle" });
+  }
+  expect(submissionAttempts()).toBe(expected.size);
+  expect(requests).toHaveLength(expected.size);
+  expect(draftKeys).toHaveLength(expected.size);
+  expect(draftKeys.every(Boolean)).toBe(true);
+  expect(new Set(draftKeys).size).toBe(expected.size);
+  await evidence.verify(
+    f.db,
+    { workspaceId: f.workspaceId, projectId: f.project.id, workerId: f.worker.id, dutyId: f.worker.duties[0]!.id },
+    [...expected].map(([assignmentId, { taskId }]) => ({ assignmentId, taskId, attempts: 1 })),
+  );
+  const results = await f.sql.selectFrom("worker_results").selectAll().execute();
+  expect(results).toHaveLength(expected.size);
+  const logs = await f.sql.selectFrom("ai_execution_logs")
+    .select(["id", "target_id", "outcome", "estimated_cost_micros"]).execute();
+  expect(logs).toHaveLength(expected.size);
+  const events = await f.sql.selectFrom("outbox_events")
+    .select(["target_id", "payload_json", "event_type"]).where("event_type", "like", "ai.execution.%").execute();
+  expect(events).toHaveLength(2 * expected.size);
+  for (const [id, { taskId, summary }] of expected) {
+    const assignment = await f.state(id);
+    expect(assignment).toMatchObject({ state: "review", task_id: taskId, claim_id: null });
+    expect(results.find((row) => row.assignment_id === id)).toMatchObject({
+      summary, hidden: 0,
+    });
+    const log = logs.find((row) => row.target_id === taskId);
+    expect(log?.outcome).toBe("succeeded");
+    expect(Number(log?.estimated_cost_micros)).toBe(7);
+    const pair = events.filter((row) => row.target_id === taskId);
+    expect(pair.map((row) => row.event_type).sort()).toEqual([
+      "ai.execution.completed", "ai.execution.dispatch_authorized",
+    ]);
+    for (const row of pair) expect(JSON.parse(row.payload_json).executionId).toBe(log!.id);
+  }
+  await f.service.stop({ ...f.actor, workerIds: [f.worker.id], reason: "end of trial" });
+  const worker = await f.sql.selectFrom("ai_workers").select("status")
+    .where("id", "=", f.worker.id).executeTakeFirstOrThrow();
+  expect(worker.status).toBe("suspended");
+  const retained = await f.sql.selectFrom("worker_results")
+    .select(["assignment_id", "summary", "hidden"]).execute();
+  expect(retained).toHaveLength(expected.size);
+  for (const [id, { summary }] of expected) {
+    expect((await f.state(id)).state).toBe("review");
+    expect(retained).toContainEqual({ assignment_id: id, summary, hidden: 0 });
+  }
+});
