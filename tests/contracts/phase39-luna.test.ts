@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { cloudCostMicros } from "@prood/domain";
 import { expect, it, onTestFinished } from "vitest";
 import { runOnce } from "../../apps/ai-runner/src/runner.js";
+import { observeSubmissions, readPilotAudit } from "../worker-reconciliation.js";
 import { setup } from "./worker-job-harness.js";
 import { rejectDisclosure } from "./reject-disclosure.js";
 
@@ -73,6 +74,10 @@ async function fixture(model = "gpt-6-luna", monthlyBudgetMicros = 100000) {
   expect(response.status).toBe(200);
   const dir = mkdtempSync(join(tmpdir(), "luna-test-"));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const drafts: { status: number; body: unknown }[] = [];
+  const draftKeys: (string | null)[] = [];
+  let submissionAttempts = 0;
+  const evidence = observeSubmissions((url, init) => f.app.request(url, init));
   const run = (loseRejection = false) =>
     runOnce(dir, {
       origin: f.origin,
@@ -80,9 +85,16 @@ async function fixture(model = "gpt-6-luna", monthlyBudgetMicros = 100000) {
       credential: f.pilotCredential!,
       gateway: true,
       fetch: async (url, init) => {
-        const response = await f.app.request(String(url), init);
-        if (loseRejection && response.status === 422 && String(url).endsWith("/draft"))
-          throw Error("lost rejection");
+        const path = new URL(String(url)).pathname;
+        if (path.endsWith("/result")) submissionAttempts++;
+        if (path.endsWith("/draft")) draftKeys.push(new Headers(init?.headers).get("idempotency-key"));
+        const response = path.endsWith("/result")
+          ? await evidence.request(String(url), init!)
+          : await f.app.request(String(url), init);
+        if (path.endsWith("/draft")) {
+          drafts.push({ status: response.status, body: await response.clone().json() });
+          if (loseRejection && response.status === 422) throw Error("lost rejection");
+        }
         return response;
       },
     });
@@ -95,6 +107,10 @@ async function fixture(model = "gpt-6-luna", monthlyBudgetMicros = 100000) {
   return {
     f,
     run,
+    drafts,
+    draftKeys,
+    submissionAttempts: () => submissionAttempts,
+    evidence,
     requests,
     results,
     logs,
@@ -281,4 +297,142 @@ it("39-F does not send or charge when dispatch authorization cannot be recorded"
   expect(requests).toHaveLength(0);
   await reconcile(f, { failed: { cost: 0, events: ["failed"] } });
   expect(await results()).toEqual([]);
+});
+
+for (const action of ["stop", "revoke", "disconnect"] as const) {
+  it(`40-B withholds the draft and prevents repeat billing on ${action}`, async () => {
+    const { f, run, drafts, draftKeys, submissionAttempts, requests, results, logs, onGeneration } =
+      await fixture("gpt-6-luna", 3333);
+    const job = await f.job();
+    const state = () => f.state(job.assignmentId);
+    const audit = async () =>
+      (await readPilotAudit(f.service, f.actor)).filter((row) =>
+        row.workerId === f.worker.id && ["stop", "grant"].includes(row.operation),
+      );
+    const prior = new Set((await audit()).map((row) => row.id));
+    const stop = () =>
+      f.service.stop({ ...f.actor, workerIds: [f.worker.id], reason: "end of trial" });
+    let interrupted = false;
+    onGeneration(async () => {
+      if (action === "stop") await stop();
+      if (action === "revoke") {
+        await f.service.grant({
+          ...f.actor,
+          dutyId: f.worker.duties[0]!.id,
+          projectId: f.project.id,
+          expectedVersion: 3,
+          operations: [],
+        });
+      }
+      interrupted = true;
+      if (action === "disconnect") throw Error("response lost");
+    });
+    await expect(run()).rejects.toThrow("INVALID_DRAFT");
+    expect(interrupted).toBe(true);
+    expect(drafts).toHaveLength(1);
+    if (action === "disconnect") {
+      expect(drafts[0]!.status).toBe(503);
+      expect((await state()).state).toBe("working");
+      await expect(run()).rejects.toThrow("INVALID_DRAFT");
+      expect(drafts).toEqual([
+        { status: 503, body: { code: "DRAFT_UNAVAILABLE", retryable: false } },
+        { status: 409, body: { code: "DRAFT_ALREADY_REQUESTED", retryable: false } },
+      ]);
+      expect(draftKeys[0]).toBeTruthy();
+      expect(draftKeys).toEqual([draftKeys[0], draftKeys[0]]);
+      expect((await state()).state).toBe("working");
+      expect(await logs()).toMatchObject([{ error_code: "AI_PROVIDER_ERROR" }]);
+      await stop();
+      await reconcile(f, {
+        failed: {
+          cost: cloudCostMicros("openai", 8192, 1024, "gpt-6-luna"),
+          events: ["dispatch_authorized", "failed"],
+        },
+      });
+    } else {
+      expect(drafts).toEqual([
+        action === "stop"
+          ? { status: 401, body: { code: "INVALID_TOKEN", retryable: false } }
+          : { status: 404, body: { code: "NOT_FOUND", retryable: false } },
+      ]);
+      await reconcile(f, {
+        succeeded: { cost: 7, events: ["dispatch_authorized", "completed"] },
+      });
+    }
+    expect(await state()).toMatchObject({
+      state: "returned",
+      reason: action === "revoke" ? "permission_revoked" : "stopped",
+    });
+    expect(requests).toHaveLength(1);
+    expect(submissionAttempts()).toBe(0);
+    expect(await results()).toEqual([]);
+    const changes = (await audit()).filter((row) => !prior.has(row.id));
+    expect(changes).toMatchObject([
+      { operation: action === "revoke" ? "grant" : "stop", outcome: "succeeded" },
+    ]);
+    if (action === "revoke") await stop();
+  });
+}
+
+it("40-D isolates five consecutive drafts and remains idle with only reviews pending", async () => {
+  const { f, run, requests, reply, submissionAttempts, draftKeys, evidence } = await fixture("gpt-6-luna", 10_000);
+  const expected = new Map<string, { taskId: string; summary: string }>();
+  for (const day of ["月", "火", "水", "木", "金"]) {
+    const description = `${day}曜日に図書室で開催。参加者への案内を作成。`;
+    const summary = `青空会議は${day}曜日に図書室で開催します。`;
+    const job = await f.job(description);
+    expected.set(job.assignmentId, { taskId: job.id, summary });
+    reply(JSON.stringify({ summary }));
+    expect(await run()).toMatchObject({ status: "review" });
+    expect(requests).toHaveLength(expected.size);
+    const prompt = JSON.parse(requests.at(-1)!).messages[1].content;
+    expect(JSON.parse(prompt.split("資料：").at(-1))).toEqual({
+      title: "架空の青空会議のお知らせ", description, dueOn: null, revisionReason: null,
+    });
+    expect(await run()).toMatchObject({ status: "idle" });
+  }
+  expect(submissionAttempts()).toBe(expected.size);
+  expect(requests).toHaveLength(expected.size);
+  expect(draftKeys).toHaveLength(expected.size);
+  expect(draftKeys.every(Boolean)).toBe(true);
+  expect(new Set(draftKeys).size).toBe(expected.size);
+  await evidence.verify(
+    f.db,
+    { workspaceId: f.workspaceId, projectId: f.project.id, workerId: f.worker.id, dutyId: f.worker.duties[0]!.id },
+    [...expected].map(([assignmentId, { taskId }]) => ({ assignmentId, taskId, attempts: 1 })),
+  );
+  const results = await f.sql.selectFrom("worker_results").selectAll().execute();
+  expect(results).toHaveLength(expected.size);
+  const logs = await f.sql.selectFrom("ai_execution_logs")
+    .select(["id", "target_id", "outcome", "estimated_cost_micros"]).execute();
+  expect(logs).toHaveLength(expected.size);
+  const events = await f.sql.selectFrom("outbox_events")
+    .select(["target_id", "payload_json", "event_type"]).where("event_type", "like", "ai.execution.%").execute();
+  expect(events).toHaveLength(2 * expected.size);
+  for (const [id, { taskId, summary }] of expected) {
+    const assignment = await f.state(id);
+    expect(assignment).toMatchObject({ state: "review", task_id: taskId, claim_id: null });
+    expect(results.find((row) => row.assignment_id === id)).toMatchObject({
+      summary, hidden: 0,
+    });
+    const log = logs.find((row) => row.target_id === taskId);
+    expect(log?.outcome).toBe("succeeded");
+    expect(Number(log?.estimated_cost_micros)).toBe(7);
+    const pair = events.filter((row) => row.target_id === taskId);
+    expect(pair.map((row) => row.event_type).sort()).toEqual([
+      "ai.execution.completed", "ai.execution.dispatch_authorized",
+    ]);
+    for (const row of pair) expect(JSON.parse(row.payload_json).executionId).toBe(log!.id);
+  }
+  await f.service.stop({ ...f.actor, workerIds: [f.worker.id], reason: "end of trial" });
+  const worker = await f.sql.selectFrom("ai_workers").select("status")
+    .where("id", "=", f.worker.id).executeTakeFirstOrThrow();
+  expect(worker.status).toBe("suspended");
+  const retained = await f.sql.selectFrom("worker_results")
+    .select(["assignment_id", "summary", "hidden"]).execute();
+  expect(retained).toHaveLength(expected.size);
+  for (const [id, { summary }] of expected) {
+    expect((await f.state(id)).state).toBe("review");
+    expect(retained).toContainEqual({ assignment_id: id, summary, hidden: 0 });
+  }
 });

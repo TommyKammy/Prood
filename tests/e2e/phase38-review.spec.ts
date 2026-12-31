@@ -63,6 +63,7 @@ for (const mode of pilot ? ["local"] : ["local", "revoke", "luna", "luna40"]) {
       const server = await startE2EServer(
         luna
           ? {
+              withAuditWorker: replay40,
               lunaProject: () => projectId,
               llmGateway: {
                 async listCloudModels() {
@@ -241,7 +242,7 @@ for (const mode of pilot ? ["local"] : ["local", "revoke", "luna", "luna40"]) {
               expect(spent).toBeLessThanOrEqual(pilotBudgetMicros);
               const events = await sql
                 .selectFrom("outbox_events")
-                .select(["event_type", "payload_json", "project_id", "target_type", "target_id", "outcome"])
+                .select(["event_id", "event_type", "payload_json", "project_id", "target_type", "target_id", "outcome"])
                 .where("workspace_id", "=", ws.id)
                 .where("event_type", "like", "ai.execution.%")
                 .execute();
@@ -266,6 +267,20 @@ for (const mode of pilot ? ["local"] : ["local", "revoke", "luna", "luna40"]) {
               expect(JSON.stringify(events)).not.toContain("青空会議");
               expect(JSON.stringify(events)).not.toContain(reason);
               expect(JSON.stringify(events)).not.toContain("synthetic-test-only");
+              if (replay40) {
+                const received = () => server.receivedAudit().filter((e) => e.action.startsWith("ai.execution."));
+                await expect.poll(() => received().length).toBe(events.length);
+                for (const event of events) {
+                  const node = received().find((e) => e.external_id === event.event_id);
+                  expect(node).toMatchObject({ action: event.event_type, is_failure: false });
+                  expect(node?.fields).toContainEqual({
+                    key: "ai.executionId",
+                    value: JSON.parse(event.payload_json).executionId,
+                  });
+                }
+                expect(JSON.stringify(received())).not.toContain(reason);
+                expect(JSON.stringify(received())).not.toMatch(/青空会議|図書室|synthetic-test-only/);
+              }
               seen.add(log.id);
             }
             expect(result.summary).toContain("図書室");
