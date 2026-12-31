@@ -122,7 +122,7 @@ export function registerCollaborationRoutes(
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
-      if (!readSubmissionKey(body, c.req.header("idempotency-key"))) {
+      if (!readSubmissionKey(body, c.req.header("idempotency-key"), "required")) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
       const actorResult = await resolveActorOrRespond(c, c.get("session"));
@@ -494,7 +494,7 @@ export function registerCollaborationRoutes(
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
-      if (!readSubmissionKey(body, c.req.header("idempotency-key"))) {
+      if (!readSubmissionKey(body, c.req.header("idempotency-key"), "required")) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
       const actorResult = await resolveActorOrRespond(c, c.get("session"));
@@ -1265,17 +1265,11 @@ export function registerCollaborationRoutes(
       if (!body) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
-      const headerIdempotencyKey = c.req.header("idempotency-key");
-      if (headerIdempotencyKey !== undefined) {
-        if (
-          body.requestKey !== undefined &&
-          (typeof body.requestKey !== "string" ||
-            body.requestKey.trim() !== headerIdempotencyKey.trim())
-        ) {
-          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
-        }
-        body.requestKey = headerIdempotencyKey;
+      const submission = { idempotencyKey: body.requestKey };
+      if (!readSubmissionKey(submission, c.req.header("idempotency-key"), "required")) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
+      body.requestKey = submission.idempotencyKey;
       const actorResult = await resolveActorOrRespond(c, c.get("session"));
       if (!actorResult.ok) {
         return actorResult.response;

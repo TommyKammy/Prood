@@ -3,7 +3,7 @@ import {
   createAttachmentUseCases,
   type AttachmentUseCaseResult,
 } from "@prood/application";
-import { buildContentDispositionHeader } from "@prood/domain";
+import { buildContentDispositionHeader, normalizeIdempotencyKey } from "@prood/domain";
 import {
   checkInputFields,
   applyAuditBackpressureHeaders,
@@ -192,8 +192,9 @@ export function registerAttachmentRoutes(
           ? fileEntry.name
           : "attachment";
 
+    const idempotencyKey = normalizeIdempotencyKey(c.req.header("idempotency-key") ?? "");
+    if (!idempotencyKey) return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
     const bytes = new Uint8Array(await fileEntry.arrayBuffer());
-    const idempotencyKey = c.req.header("idempotency-key") ?? undefined;
 
     const result = await attachmentUseCases.uploadAttachment(resolved.actor, {
       workspaceId: workspaceIdRaw,

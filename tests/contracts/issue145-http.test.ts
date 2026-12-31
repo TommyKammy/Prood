@@ -132,7 +132,7 @@ it.each(["read", "write"] as const)("#145 audits a denied parent %s exactly once
       "task.update.denied", child.id, "parentTaskId");
   }
   if (action === "read") {
-    await send("POST", "projects/" + f.project.id + "/tasks", { insertBeforeTaskId: parent.id },
+    await send("POST", "projects/" + f.project.id + "/tasks", { insertBeforeTaskId: parent.id, idempotencyKey: "denied-parent" },
       "task.create.denied", f.project.id, "insertBeforeTaskId");
   }
 });

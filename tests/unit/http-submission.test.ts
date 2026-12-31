@@ -14,6 +14,12 @@ it("normalizes matching keys, rejects ambiguous keys and allows legacy requests"
   expect(readSubmissionKey(body, "other")).toBe(false);
   expect(readSubmissionKey({}, " ")).toBe(false);
   expect(readSubmissionKey({})).toBe(true);
+  expect(readSubmissionKey({}, undefined, "required")).toBe(false);
+  expect(readSubmissionKey({}, "  ", "required")).toBe(false);
+  expect(readSubmissionKey({}, "x".repeat(129), "required")).toBe(false);
+  expect(readSubmissionKey({ idempotencyKey: "one" }, "two", "required")).toBe(false);
+  expect(readSubmissionKey({ idempotencyKey: "one" }, undefined, "required")).toBe(true);
+  expect(readSubmissionKey({}, "one", "required")).toBe(true);
 });
 
 it.each([

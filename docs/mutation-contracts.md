@@ -31,6 +31,16 @@ delete_project_view、reorder_project_section、delete_project_section、delete_
 
 [更新入口一覧](mutation-inventory.md) はルートやツールの変更時に `node scripts/mutation-inventory.mjs` で再生成する。
 
+## 現行のHTTP再送契約（#197）
+
+**互換性変更**　次の8件のPOSTはキーが必須。未指定・空・不正・ヘッダーと本文の不一致は400。操作開始時にUUIDを発行し、応答不明時は同じ入力とキーで再送する。意図した別操作には別キーを使う。同じキーの異なる内容は409。クライアントを更新してからサーバーを切り替える。
+
+- `Idempotency-Key` または本文 `idempotencyKey`。タスク、セクション、通常コメント、通常承認の作成、タスクテンプレート適用。
+- `Idempotency-Key` のみ。ノート作成・添付アップロード。
+- `Idempotency-Key` または本文 `requestKey`。承認の代理登録。
+
+[全パスと移行対象](issue197-replay-inventory.md#第5-1段階8入口の移行契約)。期限変更は従来の保留中照合を維持。以下の33-Cの任意キーの記述は移行前の履歴。
+
 ## 再送の識別
 
 [#197 第1段階の入口別棚卸しと試験結果](issue197-replay-inventory.md)を参照。以下の33-C各段階の記録は当時の判定。

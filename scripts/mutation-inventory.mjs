@@ -65,7 +65,7 @@ function scan(file) {
         const { check, condition } = review;
         counts.set(check, counts.get(check) + 1);
         const version = /\b(?:expected(?:Task|Field)?Versions?|expectedUpdatedAt|expectedRevision|revision|version)\b/i.test(code);
-        const key = /readSubmissionKey|idempotencyKey|submissionId|requestKey/i.test(code);
+        const key = /readSubmissionKey|idempotency-?Key|submissionId|requestKey/i.test(code);
         rows.push(`| ${kind} | [\`${name}\`](../${file}) | ${version ? "○" : "—"} | ${key ? "○" : "—"} | ${policy} | ${classes.get(check)} | ${check} | ${condition} |`);
       };
       if (/^(?:app|api)\.(post|put|patch|delete|on)$/.test(call)) {
