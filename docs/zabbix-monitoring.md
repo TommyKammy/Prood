@@ -45,7 +45,7 @@
 
 ## 2. 隔離環境での再実行
 
-Node.js 22とDockerを使い、リポジトリ直下で実行する。
+Node.js 26.13.0とDockerを使い、リポジトリ直下で実行する。
 
 ```sh
 docker build -t prood:g24-smoke .

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,8 +33,21 @@ test("vendor evidence requires both digests and a source revision", () => {
   }
 });
 
+test("keep the deployment and pilot runtime pins aligned", () => {
+  const read = file => readFileSync(new URL("../" + file, import.meta.url), "utf8");
+  const version = read(".node-version").trim();
+  const manifest = JSON.parse(read("package.json"));
+  const dockerfile = read("Dockerfile");
+  const [node] = deploymentImages(dockerfile, read("deploy/postgres/docker-compose.yml"));
+  assert.equal(node, `node:${version}-bookworm-slim`);
+  assert.ok(dockerfile.includes(" " + manifest.packageManager + "\n"));
+  const image = read("apps/ai-runner/pilot/Dockerfile").match(/^FROM (node@sha256:[a-f0-9]{64}) AS node$/m);
+  assert.ok(image);
+  assert.ok(read("apps/ai-runner/pilot/run.sh").split("\n").includes("node=" + image[1]));
+});
+
 test("review changed build stages and additional deployment images", () => {
-  const dockerfile = "FROM node:22 AS base\nFROM base AS build\nFROM node:22 AS runtime";
+  const dockerfile = "FROM node:26 AS base\nFROM base AS build\nFROM node:26 AS runtime";
   const compose = '    image: postgres:${PG_VERSION:-16}-alpine';
   assert.equal(deploymentImages(dockerfile, compose).length, 3);
   assert.throws(() => deploymentImages(dockerfile + "\nFROM other", compose));

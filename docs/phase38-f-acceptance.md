@@ -35,7 +35,7 @@
 | recovery | 通信断・再起動後に確定した提出を1件だけ保持。権限撤回後の遅延提出404、結果の追加なし |
 | review | Chromiumで初稿と再提出稿を確認し、人が完了。2依頼に各1件の結果と提出記録があり、差し戻しと完了の主体が一致 |
 
-Node 22で PROOD_TEST_DB に sqlite または postgres を指定し、PostgreSQLでは専用の DATABASE_URL を設定する。Webビルド後、以下を実行する。
+Node 26.13.0で PROOD_TEST_DB に sqlite または postgres を指定し、PostgreSQLでは専用の DATABASE_URL を設定する。Webビルド後、以下を実行する。
 
 ```sh
 pnpm exec vitest run --project db-contracts tests/contracts/phase38-*

@@ -49,7 +49,7 @@ Prood ships two officially verified production topologies (both tested in CI and
 
 Docker compiles the entire workspace, then installs the server and worker dependency graph into a fresh directory offline using the same frozen lockfile. Commit changes to `.pnpmfile.cjs` and the lockfile together. The hook keeps Better Auth's optional Vitest peer out of production. Browser libraries bundled by esbuild belong in the feature's development dependencies when no server code imports them.
 
-The image build checks for broken links, unexpected build tools and missing entry-point imports. To inventory an image and run the integration checks from a checkout with Node 22, pnpm and Docker, use the following commands.
+The image build checks for broken links, unexpected build tools and missing entry-point imports. To inventory an image and run the integration checks from a checkout with Node 26.13.0, pnpm and Docker, use the following commands.
 
 ```sh
 pnpm install --frozen-lockfile

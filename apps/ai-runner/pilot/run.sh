@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 pilot=$PWD/apps/ai-runner/pilot
-node=node@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
+node=node@sha256:add5c17c14752c54d2f3d519ec46a3815684d41c33f198bcb09fb998f7dcbf68
 box=$(mktemp -d "$HOME/.ollama/prood.XXXXXXXX")
 id=prood-${box##*.}
 id=$(echo "$id" | tr '[:upper:]' '[:lower:]')
