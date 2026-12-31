@@ -140,6 +140,43 @@ interface ActiveSessionEntry {
   queue: Promise<void>;
 }
 
+export function checkTokenScopes(
+  requiredScopes: McpTransportDriver["requiredScopes"],
+  resourceMetadataUrl: string,
+  parsedBody: unknown,
+  tokenScopes: readonly string[],
+): Response | null {
+  const messages = Array.isArray(parsedBody) ? parsedBody : [parsedBody];
+  for (const msg of messages) {
+    if (!msg || typeof msg !== "object") {
+      continue;
+    }
+    const record = msg as { method?: unknown; params?: { name?: unknown } };
+    if (
+      record.method === "tools/call" &&
+      typeof record.params?.name === "string"
+    ) {
+      const required = requiredScopes.get(record.params.name);
+      if (required && required.length > 0) {
+        const missing = required.filter(
+          (scope) => !tokenScopes.includes(scope),
+        );
+        if (missing.length > 0) {
+          const requiredScope = missing.join(" ");
+          return buildUnauthorizedResponse(
+            403,
+            "insufficient_scope",
+            `Insufficient scope: ${requiredScope} required`,
+            resourceMetadataUrl,
+            requiredScope,
+          );
+        }
+      }
+    }
+  }
+  return null;
+}
+
 /**
  * Shared, transport-independent Web-Standard Streamable HTTP boundary & session guard
  * verifying Origin headers, OAuth bearer tokens, per-tool scopes, principal isolation,
@@ -183,6 +220,8 @@ export function createProodMcpHttpHandler(
 
   const resourceUrl = new URL(deps.resource);
   const resourceMetadataUrl = `${resourceUrl.origin}/.well-known/oauth-protected-resource`;
+  const checkScopes = (body: unknown, scopes: readonly string[]) =>
+    checkTokenScopes(driver.requiredScopes, resourceMetadataUrl, body, scopes);
   const activeSessions = new Map<string, ActiveSessionEntry>();
 
   async function closeSessionEntry(entry: ActiveSessionEntry): Promise<void> {
@@ -263,41 +302,6 @@ export function createProodMcpHttpHandler(
     entry.tokenExpiresAtMs = token.expiresAt > 0 ? token.expiresAt * 1000 : 0;
     activeSessions.delete(sessionId);
     activeSessions.set(sessionId, entry);
-  }
-
-  function checkTokenScopes(
-    parsedBody: unknown,
-    tokenScopes: readonly string[],
-  ): Response | null {
-    const messages = Array.isArray(parsedBody) ? parsedBody : [parsedBody];
-    for (const msg of messages) {
-      if (!msg || typeof msg !== "object") {
-        continue;
-      }
-      const record = msg as { method?: unknown; params?: { name?: unknown } };
-      if (
-        record.method === "tools/call" &&
-        typeof record.params?.name === "string"
-      ) {
-        const required = driver.requiredScopes.get(record.params.name);
-        if (required && required.length > 0) {
-          const missing = required.filter(
-            (scope) => !tokenScopes.includes(scope),
-          );
-          if (missing.length > 0) {
-            const requiredScope = missing.join(" ");
-            return buildUnauthorizedResponse(
-              403,
-              "insufficient_scope",
-              `Insufficient scope: ${requiredScope} required`,
-              resourceMetadataUrl,
-              requiredScope,
-            );
-          }
-        }
-      }
-    }
-    return null;
   }
 
   function enqueueSessionWork<T>(
@@ -411,7 +415,7 @@ export function createProodMcpHttpHandler(
               "Session belongs to a different principal",
             );
           }
-          const earlyScopeError = checkTokenScopes(
+          const earlyScopeError = checkScopes(
             parsedBody,
             authResult.token.scopes,
           );
@@ -446,7 +450,7 @@ export function createProodMcpHttpHandler(
           });
         }
 
-        const earlyScopeError = checkTokenScopes(
+        const earlyScopeError = checkScopes(
           parsedBody,
           authResult.token.scopes,
         );

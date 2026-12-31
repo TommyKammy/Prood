@@ -9,7 +9,10 @@ const categories = Object.fromEntries(Object.entries(Object.groupBy(rows, row =>
 const { sites, counts } = JSON.parse(execFileSync(process.execPath, ["scripts/control-inventory.mjs", "--json"],
   { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }));
 const summary = {
-  operations: rows.length, categories, auditEntries: audits.length, candidates: counts,
+  operations: rows.length, categories,
+  sessionRules: rows.filter(r => r.boundary === "session").length,
+  scopeRules: rows.filter(r => r.boundary === "scope").length,
+  auditEntries: audits.length, candidates: counts,
   pendingOperations: pending.operations.length, pendingEvents: pending.events.length,
 };
 console.log(JSON.stringify(process.argv.includes("--json") ? { summary, rows, audits, sites } : summary, null, 2));

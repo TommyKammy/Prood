@@ -108,3 +108,9 @@
 `node scripts/control-assessment.mjs --json` は入口・更新分類・試験と監査種別、ソース上の候補を出力する。[対応表](../scripts/control-contracts.mjs) は試験ファイル、試験名、監査種別を指定する。対応は検証箇所への参照であり合格判定ではない。[未登録一覧](../scripts/control-pending.json) は導入時の未整理分。除外ではない。新規登録をここに追加せず契約試験を登録し、対応済みの行を削除する。
 
 従来の #143 の観測に読取を加えるには、空のディレクトリを PROOD_TRACE_DIR に指定し、PROOD_TRACE_READS=1 で各DBの `pnpm exec vitest run --config scripts/mutation-trace.config.mjs --reporter=json --outputFile=対象ディレクトリ/DB名.json` を実行する。DB名は sqlite / postgres。両方が完了後、`node scripts/control-observations.mjs 対象ディレクトリ --json` でテスト名とステータスを照合する。準備処理の呼出や401も含むため、認可・拒否時の無変更・監査の受入には加算しない。
+
+## 199-4C　追加した試験
+
+[共通境界の試験](../tests/unit/control-boundaries.test.ts) でセッションを要求する283登録のメソッド・パスを使い、セッションなしの401、拒否記録の呼出、後続処理が実行されないこと、有効なセッションでの引継ぎを照合する。MCP 76ツールは実際のスコープ判定を単独・複数メッセージで検証する。どちらも共通処理の単体試験であり、個別の業務ロール判定や各ルートの実配線までは保証しない。
+
+[HTTP](../tests/contracts/work-items-outbox.test.ts) の作成・更新と [MCP](../tests/contracts/mcp-sdk-parity.test.ts) の作成で、閲覧者の拒否前後のタスク関連表・通知・成功監査を照合。MCPでは再送後も作成監査が1件であること、拒否の主体・対象・理由と非公開プロジェクトの読取可否も確認した。Worker 8分類は試験参照を登録したが、各分類内の全停止条件の確認は別途必要。

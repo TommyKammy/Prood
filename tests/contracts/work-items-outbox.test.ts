@@ -1,3 +1,4 @@
+import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { fixtureWrite } from "../fixture-submission.js";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -718,6 +719,7 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     });
     expect(viewerReadOpen.status).toBe(200);
 
+    const verifyCreateDenied = await guardRejectedWrite(db, taskTargets);
     const viewerCreateOpen = await harness.request(
       `/api/v1/projects/${openProj.id}/tasks`,
       {
@@ -731,12 +733,15 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
       "FORBIDDEN",
     );
 
+    await verifyCreateDenied();
+    const verifyUpdateDenied = await guardRejectedWrite(db, taskTargets);
     const viewerUpdateOpen = await harness.request(`/api/v1/tasks/${openTask.id}`, {
       method: "PATCH",
       cookieHeader: viewer.jar.toHeader(),
       json: { title: "Viewer Mutated", expectedVersion: openTask.version },
     });
     expect(viewerUpdateOpen.status).toBe(403);
+    await verifyUpdateDenied();
 
     const unchangedOpen = await db.uow.run((repos) => repos.tasks.findById(openTask.id));
     expect(unchangedOpen?.title).toBe("Open Task");

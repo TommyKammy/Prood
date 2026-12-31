@@ -7,27 +7,28 @@ export function operations(entries, profile, reviews) {
   const writes = new Map(reviews.flatMap(group => group.routes.map(key => [key, group.check])));
   const seen = new Set();
   const rows = [];
-  function add(key, category) {
+  function add(key, category, boundary) {
     if (seen.has(key)) throw Error("Duplicate operation: " + key);
     seen.add(key);
     const mutation = writes.get(key);
     if (["http-write", "mcp-write"].includes(category) !== Boolean(mutation)) throw Error("Check mutation classification: " + key);
-    rows.push({ key, category, mutation });
+    rows.push({ key, category, mutation, boundary });
   }
   for (const [, section, block] of entries.matchAll(/^## (.+)\n\n```text\n([\s\S]*?)\n```/gm)) {
     for (const line of block.split("\n").filter(Boolean)) {
-      const [verbs, path] = line.split(" ");
+      const [verbs, path, guard] = line.split(" ");
+      const boundary = ["session", "requireSessionWithCore", "requireSession"].includes(guard) ? "session" : undefined;
       for (const method of verbs.split(",")) {
         if (section === "Worker") add("Worker " + line, "worker");
         else if (section === "MCP") {
           if (!/^prood:(read|write)$/.test(path)) throw Error("Unexpected scope: " + line);
-          add("MCP " + method, path === "prood:write" ? "mcp-write" : "mcp-read");
+          add("MCP " + method, path === "prood:write" ? "mcp-write" : "mcp-read", "scope");
         } else if (method === "USE" || method === "ROUTE") continue;
         else if (method === "GET") add("GET " + path,
-          path === "/api/v1/workspaces/:workspaceId/events" ? "sse" : section === "index.ts" ? "shell" : "http-read");
+          path === "/api/v1/workspaces/:workspaceId/events" ? "sse" : section === "index.ts" ? "shell" : "http-read", boundary);
         else if (method === "POST" && path === "/api/integrations/oauth/token") add(method + " " + path, "token");
         else if (method === "ALL") add("ALL " + path, "transport");
-        else if (/^(POST|PUT|PATCH|DELETE)$/.test(method)) add(method + " " + path, "http-write");
+        else if (/^(POST|PUT|PATCH|DELETE)$/.test(method)) add(method + " " + path, "http-write", boundary);
         else throw Error("Unclassified: " + line);
       }
     }
