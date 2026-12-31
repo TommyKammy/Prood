@@ -516,13 +516,15 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
     repos: TransactionRepositories,
     actor: AuditActorContext,
     projectId: ProjectId,
-    mutationAction: "write" | "delete" = "write",
+    operation: "write" | "delete" | "shareLayout",
     targetId?: string,
   ): Promise<LockedProjectResult<T>> {
     const loaded = await loadLockedReadableProject<T>(repos, actor, projectId);
     if (!loaded.ok) {
       return loaded;
     }
+    const sharedLayout = operation === "shareLayout";
+    const mutationAction = sharedLayout ? "write" : operation;
     const effectiveTargetId = targetId ?? loaded.project.id;
     const writeAuthz = await evaluateProjectAuthz(
       repos,
@@ -537,7 +539,7 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
       },
     );
     if (!writeAuthz.allowed) {
-      if (writeAuthz.deniedByDualEnforcement) {
+      if (sharedLayout || writeAuthz.deniedByDualEnforcement) {
         const isDelete = mutationAction === "delete";
         await appendOutbox(repos, {
           workspaceId: loaded.project.workspaceId,
@@ -550,13 +552,16 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
             : "project.view_tab.write",
           outcome: "denied",
           actor,
-          targetType: "project_view_tab",
+          targetType: sharedLayout ? "project" : "project_view_tab",
           targetId: effectiveTargetId,
-          reasonCode: "ACCESSKIT_DUAL_DENY",
+          reasonCode: writeAuthz.deniedByDualEnforcement ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN",
           payload: {
             projectId: loaded.project.id,
-            accessKitReasonCode: writeAuthz.reasonCode,
-            policyRevision: writeAuthz.policyRevision,
+            ...(sharedLayout ? { scope: "shared" } : {}),
+            ...(writeAuthz.deniedByDualEnforcement ? {
+              accessKitReasonCode: writeAuthz.reasonCode,
+              policyRevision: writeAuthz.policyRevision,
+            } : {}),
           },
         });
       }
@@ -779,7 +784,7 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
       const shared = input.scope === "shared";
       return trackedUow.run(async repos => {
         const loaded = shared
-          ? await loadLockedWritableProject<ProjectViewTabListResponse>(repos, actor, projectId)
+          ? await loadLockedWritableProject<ProjectViewTabListResponse>(repos, actor, projectId, "shareLayout")
           : await loadLockedReadableProject<ProjectViewTabListResponse>(repos, actor, projectId);
         if (!loaded.ok) return loaded.result;
         if (shared && (loaded.project.archivedAt || loaded.project.deletedAt)) {

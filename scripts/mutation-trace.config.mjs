@@ -90,7 +90,7 @@ export default defineConfig({
         return inject("const app = new Hono();", `
           app.use("*", async (c, next) => {
             await next();
-            if (["POST", "PATCH", "PUT", "DELETE"].includes(c.req.method)) {
+            if ((process.env.PROOD_TRACE_READS === "1" && c.req.method === "GET") || ["POST", "PATCH", "PUT", "DELETE"].includes(c.req.method)) {
               traceMutation(c.req.method + " " + c.req.routePath, c.res.status);
             }
           });
@@ -112,10 +112,10 @@ export default defineConfig({
         return inject("execute: async (args, sessionAuth) => {", "return (async () => {",
           "\n            },\n        });", `
           })().then(value => {
-            if (!def.annotations.readOnlyHint) traceMutation("MCP " + meta.name, 200);
+            if (process.env.PROOD_TRACE_READS === "1" || !def.annotations.readOnlyHint) traceMutation("MCP " + meta.name, 200);
             return value;
           }, error => {
-            if (!def.annotations.readOnlyHint) traceMutation("MCP " + meta.name, error.status ?? "error");
+            if (process.env.PROOD_TRACE_READS === "1" || !def.annotations.readOnlyHint) traceMutation("MCP " + meta.name, error.status ?? "error");
             throw error;
           });`);
       }

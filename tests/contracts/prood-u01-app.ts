@@ -15,6 +15,7 @@ import type {
 import {
   createRealtimeHub,
   createSystemIdGenerator,
+  type AuthorizationEvaluatorPort,
   createWorkflowApprovalUseCases,
   createWorkUseCases,
   resolveActorProjectRole,
@@ -55,6 +56,7 @@ const U01_AUTH_SECRET = "prood-draflow-u01-contract-secret-at-least-32-chars";
 const U01_USER_PASSWORD = "u01-synthetic-password-123";
 
 export interface OpenProodU01AppOptions {
+  authzEvaluator?: AuthorizationEvaluatorPort;
   driver?: DbDriverKind;
   startMs?: number;
 }
@@ -184,7 +186,9 @@ export async function openProodU01App(
     trustedOrigins: [baseUrl],
     clock: authClock,
   });
+  const authz = options?.authzEvaluator ? { authzEvaluator: options.authzEvaluator } : {};
   const work = createWorkUseCases({
+    ...authz,
     uow: db.uow,
     idGenerator,
     clock,
@@ -192,6 +196,7 @@ export async function openProodU01App(
     auth,
   });
   const workflowApprovals = createWorkflowApprovalUseCases({
+    ...authz,
     uow: db.uow,
     idGenerator,
     clock,
@@ -210,6 +215,7 @@ export async function openProodU01App(
   });
 
   const app = createApp({
+    ...authz,
     clock,
     dbHealth: db,
     auth,

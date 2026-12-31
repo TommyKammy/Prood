@@ -35,8 +35,58 @@ jobs:
       - run: pnpm check:boundaries
       - run: node scripts/check-direct-writes.mjs
       - run: bash scripts/check-standard.sh
+      - run: pnpm check:controls
+        env:
+          CONTROL_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
       - run: pnpm test:unit
       - run: pnpm measure:shell
+
+  control-contracts:
+    name: authorization contracts and branches (SQLite, PostgreSQL 18)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: prood
+          POSTGRES_PASSWORD: prood
+          POSTGRES_DB: prood_test
+          PGDATA: /tmp/pgdata
+        ports:
+          - 5432:5432
+        options: >-
+          --tmpfs /tmp/pgdata:rw,noexec,nosuid,size=1536m
+          --health-cmd "pg_isready -U prood -d prood_test"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm test:controls
+        env:
+          PROOD_TEST_DB: sqlite
+      - run: pnpm test:controls
+        env:
+          PROOD_TEST_DB: postgres
+          DATABASE_URL: postgres://prood:prood@127.0.0.1:5432/prood_test
+      - run: node scripts/control-assessment.mjs --paired > coverage/control-summary.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: control-coverage
+          path: |
+            coverage/control-summary.json
+            coverage/controls-*/assessment.json
+            coverage/controls-*/coverage-summary.json
+          if-no-files-found: error
+          retention-days: 7
 
   distribution:
     name: runtime image (SQLite, PostgreSQL)

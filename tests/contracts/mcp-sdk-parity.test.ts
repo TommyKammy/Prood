@@ -1,3 +1,4 @@
+import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -682,7 +683,30 @@ describe(`Stage 5C PR 42b — Official MCP SDK Production Contracts & OTel Telem
         });
         expect(att.isError).not.toBe(true);
 
+        // Compare the same resources for a permitted actor and a non-member.
+        for (const [name, args, expected] of [
+          ["list_project_cycles", { projectId: pubPrj.id }, { projectId: pubPrj.id, cycles: [] }],
+          ["find_similar_tasks", { taskRef: createdTask.id }, { items: expect.any(Array) }],
+        ] as const) {
+          const allowed = await adminClient.callTool({ name, arguments: args });
+          expect(allowed.isError).not.toBe(true);
+          expect(parseToolText(allowed as never)).toMatchObject(expected);
+          const denied = await outsiderClient.callTool({ name, arguments: args });
+          expect(denied.isError).toBe(true);
+          expect(parseToolText<McpToolErrorPayload>(denied as never).error.status).toBe(404);
+        }
+        for (const preview of ["clone-preview", "template-preview"]) {
+          const path = srv.baseURL + "/api/v1/projects/" + privPrj.id + "/" + preview;
+          const allowed = await fetch(path, { headers: { cookie: admin.jar.toHeader() } });
+          expect(allowed.status, preview).toBe(200);
+          await allowed.json();
+          const denied = await fetch(path, { headers: { cookie: outsider.jar.toHeader() } });
+          expect(denied.status, preview).toBe(404);
+          expect(await denied.text()).not.toContain("Private Vault");
+        }
+
         // 2. Negative authorization parity: Viewer write -> 403 FORBIDDEN; Outsider private project -> 404 NOT_FOUND
+        const unchanged = await guardRejectedWrite(srv.db, taskTargets);
         const viewerWrite = await viewerClient.callTool({
           name: "create_task",
           arguments: {
@@ -696,6 +720,24 @@ describe(`Stage 5C PR 42b — Official MCP SDK Production Contracts & OTel Telem
         expect(viewerErr.error.status).toBe(403);
         expect(viewerErr.error.code).toBe("FORBIDDEN");
 
+        await unchanged();
+        const taskAudit = await srv.db.kysely.selectFrom("outbox_events")
+          .select(["event_type", "actor_user_id", "target_id", "reason_code", "outcome"])
+          .where("workspace_id", "=", wsId).where("channel", "=", "mcp")
+          .where("event_type", "in", ["task.created", "task.create.denied"]).execute();
+        expect(taskAudit.filter(row => row.target_id === createdTask.id)).toEqual([{
+          event_type: "task.created", actor_user_id: admin.userId, target_id: createdTask.id,
+          outcome: "succeeded", reason_code: null,
+        }]);
+        expect(taskAudit.filter(row => row.actor_user_id === viewer.userId)).toEqual([{
+          event_type: "task.create.denied", actor_user_id: viewer.userId, target_id: pubPrj.id,
+          outcome: "denied", reason_code: "FORBIDDEN",
+        }]);
+        const permittedRead = await adminClient.callTool({
+          name: "get_project", arguments: { projectRef: privPrj.id },
+        });
+        expect(permittedRead.isError).not.toBe(true);
+        expect(parseToolText<{ project: { id: string } }>(permittedRead as never).project.id).toBe(privPrj.id);
         const outsiderRead = await outsiderClient.callTool({
           name: "get_project",
           arguments: { projectRef: privPrj.id },

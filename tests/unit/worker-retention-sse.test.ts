@@ -1,3 +1,4 @@
+import { checkEvidence } from "../control-evidence.js";
 import { describe, expect, it, vi } from "vitest";
 import {
   createRetentionPurgeUseCase,
@@ -243,6 +244,38 @@ async function waitUntil(
 }
 
 describe("createProodWorker (unit)", () => {
+  it.each([false, true])("schedules retention only when enabled and stops it on shutdown (%s)", async enabled => {
+    vi.useFakeTimers();
+    const recover = vi.fn(async () => {});
+    const purge = vi.fn(async () => 0);
+    const worker = createProodWorker({
+      uow: createFakeUow(createFakeRepos({
+        outbox: { purgeDeliveredBefore: purge },
+        automation: {
+          purgeUnconfirmedBefore: async () => 0,
+          purgeReceiptsBefore: async () => ({ deletedReceipts: 0, deletedChecks: 0, deletedDeliveries: 0 }),
+        },
+        realtimeEvents: { prune: async () => ({ deletedCount: 0, prunedThroughTxid: "0", prunedThroughSeq: 0 }) },
+      })),
+      recoverWorkerJobs: recover, retentionEnabled: enabled, retentionIntervalMs: 1000,
+      schedulesEnabled: false, approvalExpiryEnabled: false, dueSoonEnabled: false,
+    });
+    try {
+      await worker.start();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(recover).toHaveBeenCalledTimes(enabled ? 2 : 0);
+      if (enabled) expect(purge).toHaveBeenCalledTimes(2);
+      else checkEvidence("stop", "retention-disabled", purge.mock.calls.length, n => n + 1, n => expect(n).toBe(0));
+      await worker.stop();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(recover).toHaveBeenCalledTimes(enabled ? 2 : 0);
+      checkEvidence("stop", "retention-stopped", purge.mock.calls.length, n => n + 1, n => expect(n).toBe(enabled ? 2 : 0));
+    } finally {
+      await worker.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it("tracks a blocked poll independently of health, empty queues and restart", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(NOW_MS);

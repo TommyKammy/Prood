@@ -1,7 +1,11 @@
+import { checkEvidence } from "../control-evidence.js";
 import { fixtureWrite } from "../fixture-submission.js";
 import { approvalTargets, guardRejectedWrite } from "./rejected-write.js";
+import { observeAuthorization } from "./authorization-evidence.js";
+import type { AuthorizationEvaluatorPort } from "@prood/application";
 import { afterEach, describe, expect, it } from "vitest";
-import type { DbDriverKind } from "@prood/contracts";
+import { PROJECT_TAB_KEYS } from "@prood/domain";
+import type { DbDriverKind, ProjectViewTabListResponse } from "@prood/contracts";
 import { openProodU01App, type ProodU01App } from "./prood-u01-app.js";
 
 const targetDb = process.env.PROOD_TEST_DB as DbDriverKind | undefined;
@@ -44,8 +48,8 @@ afterEach(async () => {
   }
 });
 
-async function openApp(): Promise<ProodU01App> {
-  const app = await openProodU01App({ driver: targetDb });
+async function openApp(authzEvaluator?: AuthorizationEvaluatorPort): Promise<ProodU01App> {
+  const app = await openProodU01App({ driver: targetDb, ...(authzEvaluator ? { authzEvaluator } : {}) });
   cleanups.push(() => app.close());
   return app;
 }
@@ -80,7 +84,7 @@ async function workflowState(app: ProodU01App) {
   const db = app.db.kysely;
   return {
     taskIds: await db.selectFrom("tasks").select("id").orderBy("id").execute(),
-    task: await db.selectFrom("tasks").select(["due_on", "version", "subject_content_version"])
+    task: await db.selectFrom("tasks").select(["title", "deleted_at", "due_on", "version", "subject_content_version"])
       .where("id", "=", app.taskRef).executeTakeFirstOrThrow(),
     operations: await db.selectFrom("approval_operations").select(["id", "state"]).orderBy("id").execute(),
     approvals: await db.selectFrom("task_approvals").select(["id", "status", "version"]).orderBy("id").execute(),
@@ -92,6 +96,23 @@ async function workflowState(app: ProodU01App) {
       .select(["event_id", "event_type", "actor_user_id", "target_id"])
       .where("outcome", "=", "succeeded").orderBy("event_id").execute(),
   };
+}
+
+async function setWorkspaceRole(app: ProodU01App, role: "viewer" | "member") {
+  const result = await app.db.kysely.updateTable("workspace_memberships").set({ role })
+    .where("workspace_id", "=", app.scene.tenantId).where("user_id", "=", app.scene.requester).executeTakeFirst();
+  expect(result.numUpdatedRows).toBe(1n);
+}
+
+async function expectAudit(app: ProodU01App, type: string, actor: string, target: string, reason: string | null) {
+  const rows = await app.db.kysely.selectFrom("outbox_events")
+    .select(["event_id", "actor_user_id", "target_id", "outcome", "reason_code"])
+    .where("workspace_id", "=", app.scene.tenantId).where("event_type", "=", type).execute();
+  checkEvidence("audit", type, rows, values => values.slice(1), values => expect(values).toEqual([{
+    event_id: expect.any(String), actor_user_id: actor, target_id: target,
+    outcome: reason === null ? "succeeded" : "denied", reason_code: reason,
+  }]));
+  return rows[0]!.event_id;
 }
 
 describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () => {
@@ -164,52 +185,197 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
     }
   });
 
-  it("rejects a viewer's due change without creating a request, notifications or success audit", async () => {
-    const app = await openApp();
+  it.each(["off", "shadow", "dual"] as const)("rejects a viewer's due change without creating a request, notifications or success audit (%s)", async (mode) => {
+    const evidence = observeAuthorization(mode);
+    const app = await openApp(evidence.evaluator);
     const { tenantId, requester } = app.scene;
     const db = app.db.kysely;
     const path = `/api/v1/tasks/${app.taskRef}/due-change-requests?workspaceId=${tenantId}`;
-    const setRole = async (role: "viewer" | "member") => {
-      const result = await db.updateTable("workspace_memberships").set({ role })
-        .where("workspace_id", "=", tenantId).where("user_id", "=", requester).executeTakeFirst();
-      expect(result.numUpdatedRows).toBe(1n);
+    const submit = async (role: "viewer" | "member") => {
+      evidence.beginRequest();
+      const response = await authedFetch(app, requester, path, {
+        method: "POST",
+        headers: { "idempotency-key": "viewer-due-change" },
+        body: { requestedDueOn: "2027-02-15" },
+      });
+      const target = {
+        entryPoint: "api", resourceType: "task", resourceId: app.taskRef,
+        workspaceId: tenantId, actorUserId: requester, workspaceRole: role,
+      } as const;
+      evidence.expectAgreement({ ...target, action: "read", allowed: true });
+      evidence.expectAgreement({ ...target, action: "write", allowed: role === "member" });
+      return response;
     };
-    const submit = () => authedFetch(app, requester, path, {
-      method: "POST",
-      headers: { "idempotency-key": "viewer-due-change" },
-      body: { requestedDueOn: "2027-02-15" },
-    });
+    const denials = () => db.selectFrom("outbox_events").select(["actor_user_id", "target_id", "reason_code"])
+      .where("event_type", "=", "dueChange.request.denied").where("outcome", "=", "denied").execute();
+    const denial = { actor_user_id: requester, target_id: app.taskRef, reason_code: "FORBIDDEN" };
 
-    await setRole("viewer");
+    await setWorkspaceRole(app, "viewer");
     expect((await authedFetch(app, requester, path)).status).toBe(200);
     const before = await workflowState(app);
-    expect((await submit()).status).toBe(403);
+    expect((await submit("viewer")).status).toBe(403);
     expect(await workflowState(app)).toEqual(before);
-    expect(await db.selectFrom("outbox_events").select(["actor_user_id", "target_id", "reason_code"])
-      .where("event_type", "=", "dueChange.request.denied").where("outcome", "=", "denied")
-      .execute()).toEqual([{ actor_user_id: requester, target_id: app.taskRef, reason_code: "FORBIDDEN" }]);
+    expect(await denials()).toEqual([denial]);
     expect(await db.selectFrom("idempotency_records").select("target_id")
       .where("actor_user_id", "=", requester).where("idempotency_key", "=", "viewer-due-change")
       .execute()).toEqual([]);
 
     // Identical actor, body and key: only the write permission changes.
-    await setRole("member");
-    const accepted = await submit();
+    await setWorkspaceRole(app, "member");
+    const accepted = await submit("member");
     expect(accepted.status).toBe(201);
     const { request } = await accepted.json() as { request: { operationId: string } };
     const after = await workflowState(app);
     expect(after.task).toEqual(before.task);
     expect(after.operations.map(row => row.id)).toEqual([request.operationId]);
     const events = after.successfulEvents.filter(row => row.event_type === "dueChange.requested");
-    expect(events).toEqual([expect.objectContaining({
-      actor_user_id: requester, target_id: request.operationId,
-    })]);
+    checkEvidence("audit", "dueChange.requested", events, rows => rows.slice(1), rows =>
+      expect(rows).toEqual([expect.objectContaining({ actor_user_id: requester, target_id: request.operationId })]));
     expect(after.deliveries).toEqual([{ event_type: "operation.requested", event_id: events[0]!.event_id }]);
 
+    expect(await denials()).toEqual([denial]);
     // A stored success must not bypass the current role on replay.
-    await setRole("viewer");
-    expect((await submit()).status).toBe(403);
+    await setWorkspaceRole(app, "viewer");
+    expect((await submit("viewer")).status).toBe(403);
     expect(await workflowState(app)).toEqual(after);
+    checkEvidence("audit", "dueChange.request.denied/replay", await denials(), rows => rows.slice(1),
+      rows => expect(rows).toEqual([denial, denial]));
+  });
+
+  describe.each(["off", "shadow", "dual"] as const)("evidence: %s", mode => {
+    it("requires write access to rename a task", async () => {
+      const evidence = observeAuthorization(mode);
+      const app = await openApp(evidence.evaluator);
+      const { requester, tenantId } = app.scene;
+      const before = await workflowState(app);
+      const title = "Reviewed task title";
+      for (const role of ["viewer", "member"] as const) {
+        await setWorkspaceRole(app, role);
+        evidence.beginRequest();
+        const response = await authedFetch(app, requester, "/api/v1/tasks/" + app.taskRef, {
+          method: "PATCH", body: { title, expectedVersion: before.task.version },
+        });
+        evidence.expectAgreement({
+          entryPoint: "web", workspaceId: tenantId, actorUserId: requester, workspaceRole: role,
+          resourceType: "task", resourceId: app.taskRef, action: "write", allowed: role === "member",
+        });
+        if (role === "viewer") {
+          expect(response.status).toBe(403);
+          expect(await workflowState(app)).toEqual(before);
+          await expectAudit(app, "task.update.denied", requester, app.taskRef, "FORBIDDEN");
+        } else {
+          expect(response.status).toBe(200);
+          expect((await workflowState(app)).task).toMatchObject({ title, version: before.task.version + 1 });
+          await expectAudit(app, "task.updated", requester, app.taskRef, null);
+        }
+      }
+    });
+
+    it("allows only the requester to withdraw a pending request", async () => {
+      const evidence = observeAuthorization(mode);
+      const app = await openApp(evidence.evaluator);
+      const { tenantId, member, requester } = app.scene;
+      const query = "?workspaceId=" + tenantId;
+      const created = await authedFetch(app, requester, "/api/v1/tasks/" + app.taskRef + "/due-change-requests" + query, {
+        method: "POST", body: { requestedDueOn: "2027-02-10" },
+      });
+      expect(created.status).toBe(201);
+      const { request: { operationId } } = await created.json() as { request: { operationId: string } };
+      const before = await workflowState(app);
+      const withdraw = (user: string) => authedFetch(app, user, "/api/v1/due-change-requests/" + operationId + "/withdraw" + query,
+        { method: "POST", body: { idempotencyKey: "withdraw-evidence" } });
+      expect((await withdraw(member)).status).toBe(403);
+      expect(await workflowState(app)).toEqual(before);
+      await expectAudit(app, "dueChange.withdraw.denied", member, operationId, "FORBIDDEN");
+      const response = await withdraw(requester);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ request: { operationId, status: "canceled" } });
+      const after = await workflowState(app);
+      expect(after.task).toEqual(before.task);
+      expect(after.operations).toEqual([{ id: operationId, state: "canceled" }]);
+      checkEvidence("audit", "operation.canceled", after.successfulEvents.filter(row => row.event_type === "operation.canceled"),
+        rows => rows.slice(1), rows => expect(rows).toEqual([
+          expect.objectContaining({ actor_user_id: requester, target_id: operationId }),
+        ]));
+    });
+
+    it("distinguishes task visibility from approval authority", async () => {
+      const evidence = observeAuthorization(mode);
+      const app = await openApp(evidence.evaluator);
+      const { tenantId, requester, member, approver } = app.scene;
+      const query = "?workspaceId=" + tenantId;
+      const created = await authedFetch(app, requester, "/api/v1/tasks/" + app.taskRef + "/due-change-requests" + query, {
+        method: "POST", body: { requestedDueOn: "2027-02-10" },
+      });
+      expect(created.status).toBe(201);
+      const { request } = await created.json() as { request: { operationId: string } };
+      const id = await createApprovalForOp(app, request.operationId);
+      const before = await workflowState(app);
+      for (const actor of [member, approver]) {
+        evidence.beginRequest();
+        const response = await authedFetch(app, actor, "/api/v1/approval-requests/" + id + "/answer" + query, {
+          method: "POST", body: { answer: "approve", requestKey: "approval-" + actor },
+        });
+        evidence.expectAgreement({
+          entryPoint: "api", workspaceId: tenantId, actorUserId: actor, workspaceRole: "member",
+          resourceType: "task", resourceId: app.taskRef, action: "read", allowed: true,
+        });
+        if (actor === member) {
+          expect(response.status).toBe(403);
+          expect(await workflowState(app)).toEqual(before);
+          await expectAudit(app, "approval.answer.denied", member, id, "NOT_ASSIGNED");
+        } else {
+          expect(response.status).toBe(200);
+          const after = await workflowState(app);
+          expect(after.answers).toHaveLength(1);
+          const event = await expectAudit(app, "approval.decision.committed", approver, id, null);
+          expect(after.deliveries).toContainEqual({ event_type: "approval.decision.committed", event_id: event });
+        }
+      }
+    });
+
+    it.each(["share", "delete"] as const)("checks viewer refusal and member success for %s", async operation => {
+      const evidence = observeAuthorization(mode);
+      const app = await openApp(evidence.evaluator);
+      const { requester, tenantId } = app.scene;
+      const db = app.db.kysely;
+      const project = new URL(app.urls.task, app.baseUrl).searchParams.get("project")!;
+      const views = "/api/v1/projects/" + project + "/views";
+      const read = async () => {
+        const result = await authedFetch(app, requester, views);
+        expect(result.status).toBe(200);
+        return (await result.json() as ProjectViewTabListResponse).settings!;
+      };
+      const sharing = operation === "share";
+      const target = sharing ? project : app.taskRef;
+      const settings = sharing ? await read() : undefined;
+      const layout = { order: [...PROJECT_TAB_KEYS], hidden: ["calendar"], defaultKey: "board" };
+      const before = await workflowState(app);
+      for (const role of ["viewer", "member"] as const) {
+        await setWorkspaceRole(app, role);
+        evidence.beginRequest();
+        const result = sharing
+          ? await authedFetch(app, requester, views + "/settings", {
+              method: "PUT", body: { expectedRevision: settings!.revision, scope: "shared", layout },
+            })
+          : await authedFetch(app, requester, "/api/v1/tasks/" + target + "?expectedVersion=" + before.task.version, { method: "DELETE" });
+        const actor = { entryPoint: "web", actorUserId: requester, workspaceId: tenantId, workspaceRole: role } as const;
+        evidence.expectAgreement({ ...actor, resourceId: target, resourceType: sharing ? "project" : "task", action: "read", allowed: true });
+        evidence.expectAgreement({ ...actor, resourceId: target, resourceType: sharing ? "view_tab" : "task",
+          action: sharing ? "write" : "delete", allowed: role === "member" });
+        if (role === "viewer") {
+          expect(result.status).toBe(403);
+          expect(await workflowState(app)).toEqual(before);
+          if (sharing) expect(await read()).toEqual(settings);
+          await expectAudit(app, sharing ? "project.view_tab.write.denied" : "task.delete.denied", requester, target, "FORBIDDEN");
+        } else {
+          expect(result.status).toBe(200);
+          if (sharing) expect((await read()).shared).toEqual(layout);
+          else expect((await db.selectFrom("tasks").select("deleted_at").where("id", "=", target).executeTakeFirstOrThrow()).deleted_at).not.toBeNull();
+          await expectAudit(app, sharing ? "project.view_tab.reordered" : "task.deleted", requester, target, null);
+        }
+      }
+    });
   });
 
   it("enforces authentication, tenant isolation, and role checks across all 5 endpoints", async () => {

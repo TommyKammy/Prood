@@ -1,3 +1,4 @@
+import { checkEvidence } from "../control-evidence.js";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -33,17 +34,21 @@ describe(`status role maintenance (${driver})`, () => {
         const plan = { projectId: project, expectedFieldId: active.id, expectedVersion: active.version,
           releasedName: "Confidential former status", fieldId: null };
         writeFileSync(file, JSON.stringify(plan));
-        expect(await execute()).toBe(1);
-        expect(await execute("--actor-id", "operator@example.test")).toBe(1);
+        const expectStopped = async (label: string, result: Promise<number>) => {
+          checkEvidence("stop", label, await result, () => 0, status => expect(status).toBe(1));
+          expect(await state()).toEqual(before);
+        };
+        await expectStopped("no-actor", execute());
+        await expectStopped("invalid-actor", execute("--actor-id", "operator@example.test"));
         await db.kysely.updateTable("users").set({ is_instance_admin: 0 }).where("id", "=", admin).execute();
-        expect(await run()).toBe(1);
+        await expectStopped("non-admin", run());
         await db.kysely.updateTable("users").set({ is_instance_admin: 1 }).where("id", "=", admin).execute();
         await db.kysely.updateTable("users").set({ disabled_at: new Date().toISOString() }).where("id", "=", admin).execute();
-        expect(await run()).toBe(1);
+        await expectStopped("disabled", run());
         await db.kysely.updateTable("users").set({ disabled_at: null }).where("id", "=", admin).execute();
         expect((await audit()).map(row => row.reason_code)).toEqual(Array(4).fill("FORBIDDEN"));
         writeFileSync(file, "{");
-        expect(await run()).toBe(1);
+        await expectStopped("invalid-plan", run());
         expect((await audit()).filter(row => row.reason_code === "INVALID_PLAN")).toHaveLength(1);
         writeFileSync(file, JSON.stringify(plan));
         expect(await state()).toEqual(before);
