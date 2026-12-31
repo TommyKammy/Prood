@@ -8,6 +8,7 @@ export async function setup(
   options: WorkerOptions = {},
   features: Pick<Parameters<typeof createApp>[0], "llmGateway" | "aiSecretCipher" | "attachmentStorage" | "timelineHistory" | "authzEvaluator"> = {},
   pilot = false,
+  luna = false,
 ) {
   const h = await setupHarness();
   const { workspaceId, adminId, approverId, project, db, idGenerator } = h;
@@ -56,6 +57,7 @@ export async function setup(
     clock,
     businessAppHttps: true,
     workerService: service,
+    lunaAnnouncementProjectId: luna ? project.id : undefined,
     trustedOrigins: [origin],
     auth: {
       async handler() {

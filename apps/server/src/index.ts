@@ -2044,7 +2044,11 @@ export async function startNodeServer(): Promise<void> {
       config.secret,
     );
 
+    const lunaAnnouncementProjectId = process.env.PROOD_WORKER_LUNA_PROJECT_ID?.trim();
+    if (lunaAnnouncementProjectId !== undefined && !isValidEntityId("prj", lunaAnnouncementProjectId))
+      throw new Error("Invalid PROOD_WORKER_LUNA_PROJECT_ID");
     const apiApp = createApp({
+      lunaAnnouncementProjectId,
       workerService: createWorkerService(db, {
         ...workerSettings(process.env), evaluator: authzEvaluator,
         checkCapacity: () => auditBackpressure.enforceOrThrow("worker.operation"),

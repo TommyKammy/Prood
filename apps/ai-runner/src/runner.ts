@@ -131,7 +131,18 @@ export async function runOnce(dir: string, o: Options, model: Model = mock()) {
         ? request<{summary:string}>(path + "draft", "draft-" + (job.draftRetryKey ?? job.claimKey) + "-" + job.changes,
             {assignmentId,claimId:job.claimId},deadline(),undefined,signal).then(r=>r.data.summary)
         : model({title, description, dueOn, revisionReason}, signal))
-        .then(summary => ({ summary }), () => ({ summary: "" }));
+        .then(
+          summary => ({ summary, rejected: false }),
+          error => ({ summary: "", rejected: o.gateway && error instanceof Halt && error.message === "DRAFT_REJECTED" }),
+        );
+      // Only a definitive rejection permits a fresh generation on manual restart.
+      // Transport failures must keep the same key to avoid duplicate charges.
+      const prepareRestart = () => {
+        if (o.gateway) {
+          job.draftRetryKey = randomUUID();
+          save(job);
+        }
+      };
       try {
         for (;;) {
           const remaining = deadline() - Date.now() - timeout;
@@ -143,19 +154,16 @@ export async function runOnce(dir: string, o: Options, model: Model = mock()) {
           const result = await Promise.race([draft, tick]);
           clearTimeout(timer);
           if (signal.aborted) throw new Halt("MODEL_ABORTED");
-          if (result && (!result.summary.trim() || [...result.summary].length > limit))
+          if (result && (typeof result.summary !== "string" || !result.summary.trim() || [...result.summary].length > limit)) {
+            if (result.rejected) prepareRestart();
             throw new Halt("INVALID_DRAFT");
+          }
           changed = await renew(undefined, abort);
           if (changed || controller.signal.aborted) break;
           if (signal.aborted) throw new Halt("MODEL_ABORTED");
           if (!result) continue;
           if (!revisionVerified(result.summary, description, revisionReason)) {
-            // A completed, rejected draft is safe to replace on a manual restart.
-            // Never rotate this key for an interrupted or uncertain generation.
-            if (o.gateway) {
-              job.draftRetryKey = randomUUID();
-              save(job);
-            }
+            prepareRestart();
             throw new Halt("UNVERIFIED_REVISION");
           }
           job.pending = { kind: "result", key: randomUUID() };

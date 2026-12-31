@@ -103,6 +103,7 @@ export interface RealtimeAppOptions {
 
 export interface AppDeps {
   workerService?: WorkerService;
+  lunaAnnouncementProjectId?: string;
   businessAppHttps?: boolean;
   integrationBaseUrl?: string;
   sourceUrlPolicy?: import("@prood/domain").SourceUrlPolicy;
@@ -532,6 +533,7 @@ export function createApp(deps: AppDeps): Hono {
       : undefined;
     const aiUseCases = hasCoreDeps
       ? createAiUseCases({
+          lunaAnnouncementProjectId: deps.lunaAnnouncementProjectId,
           uow: deps.uow!,
           idGenerator: deps.idGenerator!,
           clock: deps.clock,
