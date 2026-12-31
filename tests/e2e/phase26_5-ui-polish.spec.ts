@@ -7,6 +7,7 @@ import {
   createProject,
   createTask,
   createWorkspace,
+  defaultWorkspaceClock,
   startE2EServer,
 } from "./helpers.js";
 
@@ -206,7 +207,8 @@ test("Phase 26.5 Batch 2: task pane collapse, list click/dblclick/F2/mobile open
 test("Phase 26.5 Batch 3: calendar span bars/filter popover, automation Japanese name/clean init, unified toolbar & shortcuts", async ({
   page,
 }) => {
-  const server = await startE2EServer();
+  const clock = defaultWorkspaceClock();
+  const server = await startE2EServer({ now: clock.now });
   const cspViolations: string[] = [];
   page.on("console", (msg) => {
     if (msg.type() === "error" && /content security policy|csp/i.test(msg.text())) {
@@ -223,8 +225,7 @@ test("Phase 26.5 Batch 3: calendar span bars/filter popover, automation Japanese
     const jar = await bootstrapAdmin(server);
     const ws = await createWorkspace(server, jar, "Batch3 WS", "batch3-ws");
     const project = await createProject(server, jar, ws.id, "Batch3 Project");
-    const todayIso = new Date().toISOString().slice(0, 10);
-    const monthPrefix = todayIso.slice(0, 7);
+    const monthPrefix = clock.today.slice(0, 7);
     const multiTask = await createTask(server, jar, project.id, {
       title: "Sprint window",
       startOn: `${monthPrefix}-10`,
@@ -250,6 +251,7 @@ test("Phase 26.5 Batch 3: calendar span bars/filter popover, automation Japanese
 
     // UX-190g: Calendar renders multi-day span bar (no inline style), nowrap Schedule today, unified filter popover.
     const spanBars = page.locator(`.prood-calendar-span-bar[data-calendar-task="${multiTask.id}"]`);
+    await expect(spanBars.first()).toBeVisible();
     const spanCount = await spanBars.count();
     expect(spanCount).toBeGreaterThanOrEqual(1);
     expect(spanCount).toBeLessThanOrEqual(2);

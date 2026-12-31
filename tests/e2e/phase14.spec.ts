@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { newInvestmentPlan } from "@prood/domain";
 import type { MeResponse, PortfolioResponse, InvestmentWorkflowResponse } from "@prood/contracts";
 import {
-  ADMIN_EMAIL, ADMIN_PASSWORD, USER_PASSWORD, api, bootstrapAdmin, createProject, createTask, createWorkspace,
+  portfolioPeriod, ADMIN_EMAIL, ADMIN_PASSWORD, USER_PASSWORD, api, bootstrapAdmin, createProject, createTask, createWorkspace,
   inviteUser, startE2EServer, getTask, patchTask,
 } from "./helpers.js";
 
@@ -25,10 +25,8 @@ test("review and decide from the personal queue, then track delivery against the
     const me = async (session: typeof jar) => (await api<MeResponse>(server.baseURL,"/api/v1/me",{jar:session})).data.user.id;
     const r = await me(await inviteUser(server,jar,ws.id,reviewEmail,"member"));
     const a = await me(await inviteUser(server,jar,ws.id,decisionEmail,"member"));
-    const now = new Date();
-    const start = new Date(now.getFullYear(),Math.floor(now.getMonth()/3)*3-3,1);
-    const quarter = start.getFullYear() + "-Q" + (Math.floor(start.getMonth()/3)+1);
-    const month = start.getFullYear() + "-" + String(start.getMonth()+1).padStart(2,"0");
+    const { year, number, quarter } = portfolioPeriod(-1);
+    const month = year + "-" + String(3 * number - 2).padStart(2, "0");
     const work = await createTask(server,jar,project.id,{title:"公開確認",assigneeId:r,startOn:month+"-02",dueOn:month+"-18",estimateHours:32});
     let id = 0;
     const plan = newInvestmentPlan(await me(jar),()=>String(++id));

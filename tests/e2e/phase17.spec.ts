@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { newInvestmentPlan } from "@prood/domain";
 import type { MeResponse, PortfolioResponse } from "@prood/contracts";
 import {
-  ADMIN_EMAIL, ADMIN_PASSWORD, USER_PASSWORD, api, bootstrapAdmin, createProject, createWorkspace, inviteUser, startE2EServer,
+  portfolioPeriod, ADMIN_EMAIL, ADMIN_PASSWORD, USER_PASSWORD, api, bootstrapAdmin, createProject, createWorkspace, inviteUser, startE2EServer,
 } from "./helpers.js";
 
 test("quarterly outlook, scheduled changes, measured outcomes and selective meeting reports", async ({ page, browser }) => {
@@ -29,8 +29,7 @@ test("quarterly outlook, scheduled changes, measured outcomes and selective meet
       benefit: "Launch", proposer: "", projectId: null });
     const source = await createProject(server,owner,ws.id,"Execution");
     plan.items[0]!.projectId = source.id;
-    const now = await page.evaluate(()=>[new Date().getFullYear(),Math.floor(new Date().getMonth()/3)+1]);
-    const quarter = now[0]+"-Q"+now[1];
+    const { quarter, year, number } = portfolioPeriod();
     const endpoint = root+"/"+portfolio.id+"/investments/"+quarter;
     const put = async (path:string,jar:typeof owner,json:unknown) =>
       expect((await api(server.baseURL,path,{method:"PUT",jar,json})).status).toBe(200);
@@ -61,7 +60,7 @@ test("quarterly outlook, scheduled changes, measured outcomes and selective meet
     await page.click("[data-inv=workflow]");
     const flow = (key:string)=>page.locator("[data-flow="+key+"]");
     await flow("roadmap").click();
-    const date = (month:number,day:number)=>new Date(Date.UTC(now[0]!,3*now[1]!+month,day)).toISOString().slice(0,10);
+    const date = (month:number,day:number)=>new Date(Date.UTC(year,3*number+month,day)).toISOString().slice(0,10);
     const original = date(-1,28), revised = date(0,3);
     await flow("start").fill(date(-2,1));
     await flow("end").fill(original);
