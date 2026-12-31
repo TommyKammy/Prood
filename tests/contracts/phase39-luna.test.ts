@@ -1,11 +1,14 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { cloudCostMicros } from "@prood/domain";
 import { expect, it, onTestFinished } from "vitest";
 import { runOnce } from "../../apps/ai-runner/src/runner.js";
 import { setup } from "./worker-job-harness.js";
+import { rejectDisclosure } from "./reject-disclosure.js";
 
-async function fixture(model = "gpt-6-luna") {
+async function fixture(model = "gpt-6-luna", monthlyBudgetMicros = 100000) {
+  let beforeReply: (() => Promise<void>) | undefined;
   const requests: string[] = [];
   let content = JSON.stringify({ summary: "青空会議は水曜日に図書室で開催します。" });
   const f = await setup(
@@ -31,6 +34,7 @@ async function fixture(model = "gpt-6-luna") {
               json: req.responseFormatJson,
             }),
           );
+          await beforeReply?.();
           return {
             model: req.model,
             content,
@@ -62,7 +66,7 @@ async function fixture(model = "gpt-6-luna") {
         cloudKeys: { openai: "server-only-key" },
         cloudRoutes: { worker: "openai" },
         selectCloudModel: { provider: "openai", model },
-        monthlyBudgetMicros: 100000,
+        monthlyBudgetMicros,
       }),
     },
   );
@@ -94,6 +98,9 @@ async function fixture(model = "gpt-6-luna") {
     requests,
     results,
     logs,
+    onGeneration(fn: () => Promise<void>) {
+      beforeReply = fn;
+    },
     reply: (s: string) => {
       content = s;
     },
@@ -194,4 +201,84 @@ it("39-D does not treat the legacy provider default as an explicit selection", a
   await expect(run()).rejects.toThrow("INVALID_DRAFT");
   expect(requests).toHaveLength(0);
   expect(await logs()).toHaveLength(0);
+});
+
+async function reconcile(
+  f: Awaited<ReturnType<typeof fixture>>["f"],
+  expectedRuns: Record<string, { cost: number; events: string[] }>,
+) {
+  const events = await f.sql
+    .selectFrom("outbox_events")
+    .select(["event_type", "payload_json"])
+    .where("event_type", "like", "ai.execution.%")
+    .execute();
+  const rows = await f.sql
+    .selectFrom("ai_execution_logs")
+    .select(["id", "outcome", "estimated_cost_micros"])
+    .execute();
+  expect(rows.map((r) => r.outcome).sort()).toEqual(Object.keys(expectedRuns).sort());
+  const expected = rows.flatMap((row) => {
+    const run = expectedRuns[row.outcome]!;
+    expect(Number(row.estimated_cost_micros)).toBe(run.cost);
+    return run.events.map((step) => "ai.execution." + step + ":" + row.id);
+  });
+  expect(
+    events.map((e) => e.event_type + ":" + JSON.parse(e.payload_json).executionId).sort(),
+  ).toEqual(expected.sort());
+  expect(JSON.stringify(events)).not.toMatch(/青空会議|server-only-key/);
+}
+
+it("39-F stops during generation, records the cost once and withholds the response", async () => {
+  const { f, requests, results, onGeneration } = await fixture();
+  const job = await f.job();
+  const { claimId } = await (await job.send("claim")).json();
+  onGeneration(async () => {
+    await f.service.stop({ ...f.actor, workerIds: [f.worker.id], reason: "maintenance" });
+  });
+  for (const key of ["during", "after"]) {
+    const response = await job.send("draft", { claimId }, key);
+    expect([401, 403, 404]).toContain(response.status);
+    expect(await response.text()).not.toContain("青空会議");
+  }
+  expect((await f.state(job.assignmentId)).state).toBe("returned");
+  expect(
+    await f.sql.selectFrom("worker_audit").select("id").where("operation", "=", "stop").execute(),
+  ).toHaveLength(1);
+  expect(requests).toHaveLength(1);
+  expect(await results()).toEqual([]);
+  await reconcile(f, {
+    succeeded: { cost: 7, events: ["dispatch_authorized", "completed"] },
+  });
+});
+
+it("39-F keeps the reservation on uncertain delivery and blocks the next dispatch", async () => {
+  const reserve = cloudCostMicros("openai", 8192, 1024, "gpt-6-luna");
+  const { f, requests, results, onGeneration } = await fixture("gpt-6-luna", reserve);
+  const job = await f.job();
+  const { claimId } = await (await job.send("claim")).json();
+  onGeneration(async () => {
+    throw Error("transport interrupted");
+  });
+  expect((await job.send("draft", { claimId })).ok).toBe(false);
+  expect((await job.send("draft", { claimId }, "another")).status).toBe(429);
+  expect(requests).toHaveLength(1);
+  await reconcile(f, {
+    failed: { cost: reserve, events: ["dispatch_authorized", "failed"] },
+    budget_exceeded: { cost: 0, events: ["denied"] },
+  });
+  expect(await results()).toEqual([]);
+});
+
+it("39-F does not send or charge when dispatch authorization cannot be recorded", async () => {
+  const { f, run, requests, results } = await fixture();
+  await f.job();
+  const restore = await rejectDisclosure(f.db);
+  try {
+    await expect(run()).rejects.toThrow("INVALID_DRAFT");
+  } finally {
+    await restore();
+  }
+  expect(requests).toHaveLength(0);
+  await reconcile(f, { failed: { cost: 0, events: ["failed"] } });
+  expect(await results()).toEqual([]);
 });

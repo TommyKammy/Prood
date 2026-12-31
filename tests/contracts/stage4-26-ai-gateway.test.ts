@@ -1012,6 +1012,7 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
     );
     expect(aiCompletedEvents).toHaveLength(4);
     const mapped = mapOutboxEventToRetraced(aiCompletedEvents[0]!);
+    expect(mapped.fields["ai.executionId"]).toMatch(/^air_/);
     expect(mapped.fields["ai.purpose"]).toBe("task_summary");
     expect(mapped.fields["ai.model"]).toBe("gpt-4o-mini");
     expect(mapped.fields["ai.resultNoteId"]).toBe(summaryData.createdNote!.id);
