@@ -602,6 +602,10 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     const originalPolicy = await live.updateTable("replay_policy")
       .set({ legacy_cutover: "2035-01-01T00:00:00.000Z" }).where("singleton", "=", 1)
       .returningAll().executeTakeFirstOrThrow();
+    await live.insertInto("legacy_replay_guards").values({
+      service: "integration", principal: appId, operation: "task.create", key_digest: "pre-restore",
+      retire_at: "2035-01-01T00:00:00.000Z",
+    }).execute();
     // A restored copy must not recover permission to call the worker API.
     const expires = "2099-01-01T00:00:00.000Z";
     await live.insertInto("ai_workers").values({
@@ -998,6 +1002,8 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     expect(await restored.selectFrom("worker_assignments").select("state").execute()).toHaveLength(5);
     const policy = () => restored.selectFrom("replay_policy").selectAll().executeTakeFirstOrThrow();
     expect(await policy()).toEqual(originalPolicy);
+    expect(await restored.selectFrom("legacy_replay_guards").select("key_digest").execute())
+      .toEqual([{ key_digest: "pre-restore" }]);
     expect(await restored.selectFrom("worker_operations").select("key_digest").execute())
       .toEqual([{ key_digest: "before-restore" }]);
     expect(await restored.selectFrom("business_app_requests").select("task_id").execute())
@@ -1013,6 +1019,9 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     await assertRecoveryReady(restoredDb);
     expect((await policy()).generation).not.toBe(originalPolicy.generation);
     expect((await policy()).legacy_cutover).toBeNull();
+    expect(await policy()).toMatchObject({ worker_cutover: new Date(0).toISOString(),
+      integration_cutover: new Date(0).toISOString() });
+    expect(await restored.selectFrom("legacy_replay_guards").selectAll().execute()).toEqual([]);
     expect(await restored.selectFrom("worker_operations").selectAll().execute()).toEqual([]);
     expect(await restored.selectFrom("business_app_requests").select(["key_digest", "task_id"]).execute())
       .toEqual([{ key_digest: "before-restore", task_id: null }]);

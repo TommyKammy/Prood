@@ -13,6 +13,9 @@ export function createReplayKey(generation: string, issuedAtMs: number, uuid: st
 }
 
 export interface ReplayWindow {
+  // Dedicated APIs have independent schedules. Zero denotes revocation on restore.
+  integrationCutoverMs?: number | null;
+  workerCutoverMs?: number | null;
   generation: string;
   generationStartMs: number;
   // null after restore: no legacy request, including a replay, may run.
@@ -45,9 +48,12 @@ export function evaluateReplayWindow(
   rawKey: string,
   window: ReplayWindow,
   receipt: ReplayReceipt | null,
+  // A shorter operation contract must never extend the format's absolute limit.
+  lifetimeMs = REPLAY_WINDOW_MS,
 ): ReplayDecision {
   const { generation, generationStartMs, legacyCutoverMs, dbNowMs, collectedThroughMs } = window;
-  if (!generationPattern.test(generation) ||
+  if (!Number.isSafeInteger(lifetimeMs) || lifetimeMs < 1 || lifetimeMs > REPLAY_WINDOW_MS ||
+      !generationPattern.test(generation) ||
       ![generationStartMs, dbNowMs, collectedThroughMs].every(validTime) ||
       (legacyCutoverMs !== null && !validTime(legacyCutoverMs))) {
     throw new RangeError("Invalid replay window configuration");
@@ -63,14 +69,14 @@ export function evaluateReplayWindow(
     const issued = Number(match[2]);
     if (match[1] !== generation || issued < generationStartMs) return expired;
     if (issued > now + REPLAY_CLOCK_SKEW_MS) return invalid;
-    expiresAtMs = issued + REPLAY_WINDOW_MS;
+    expiresAtMs = issued + lifetimeMs;
     retainUntilMs = expiresAtMs;
   } else {
     if (legacyCutoverMs === null || now >= legacyCutoverMs + REPLAY_WINDOW_MS) return expired;
     if (!receipt && now >= legacyCutoverMs) return expired;
     const created = receipt ? receipt.createdAtMs : now;
     if (created === null || !validTime(created) || created >= legacyCutoverMs || created > now) return expired;
-    expiresAtMs = created + REPLAY_WINDOW_MS;
+    expiresAtMs = created + lifetimeMs;
     // Before cutover, dropping the last trace would allow an old key to create again.
     retainUntilMs = Math.max(expiresAtMs, legacyCutoverMs);
   }

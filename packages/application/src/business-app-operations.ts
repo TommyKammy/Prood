@@ -76,35 +76,45 @@ export async function runBusinessAppWrite(
     await audit(400);
     return { status: 400 as const };
   }
-  let expiresAt = now.getTime() + retentionMs;
-  let lookupTime = now.toISOString();
-  if (/^p1\./i.test(key)) {
-    const window = await repos.idempotency.replayWindow?.();
+  const versioned = /^p1\./i.test(key);
+  const window = await repos.idempotency.replayWindow?.();
+  const cutoff = window?.integrationCutoverMs;
+  const scheduled = !versioned && cutoff != null;
+  const clockMs = window && (versioned || scheduled)
+    ? Math.max(window.dbNowMs, window.collectedThroughMs) : now.getTime();
+  let expiresAt = clockMs + retentionMs;
+  const expired = async () => {
+    await audit(409, undefined, false, "REPLAY_EXPIRED");
+    return { status: 409, code: "REPLAY_EXPIRED" } as const;
+  };
+  if (versioned) {
     if (!window) throw new Error("Missing integration replay policy");
     const verdict = evaluateReplayWindow(key, window, null);
     if (verdict.action === "reject") {
-      if (verdict.code === "INVALID_INPUT") {
-        await audit(400);
-        return { status: 400 as const, field: "Idempotency-Key", code: "INVALID_FIELD" };
-      }
-      await audit(409, undefined, false, verdict.code);
-      return { status: 409 as const, code: verdict.code };
+      if (verdict.code !== "INVALID_INPUT") return expired();
+      await audit(400);
+      return { status: 400 as const, field: "Idempotency-Key", code: "INVALID_FIELD" };
     }
-    lookupTime = new Date(window.dbNowMs).toISOString();
     expiresAt = verdict.expiresAtMs;
-  }
-  const verifyDeadline = async () => {
-    if (!/^p1\./i.test(key)) return;
-    const window = await repos.idempotency.replayWindow?.();
-    if (!window) throw new Error("Missing integration replay policy");
-    if (evaluateReplayWindow(key, window, null).action === "reject")
+  } else if (scheduled && clockMs >= cutoff + retentionMs) return expired();
+  const verifyDeadline = async (end: number) => {
+    if (!versioned && !scheduled) return;
+    const current = await repos.idempotency.replayWindow?.();
+    if (!current) throw new Error("Missing integration replay policy");
+    if (Math.max(current.dbNowMs, current.collectedThroughMs) >= end ||
+        (versioned && evaluateReplayWindow(key, current, null).action === "reject"))
       throw new ExpiredWrite(event(409, undefined, false, "REPLAY_EXPIRED"));
   };
   const requesterDigest = reportedRequesterId === undefined ? null : await digest(appId + ":" + reportedRequesterId);
   const keyDigest = await digest(key);
   const fingerprint = await digest(canonicalizeIdempotencyPayload({ projectId, input, requesterDigest }));
-  const previous = await repos.businessApps.findReceipt(appId, operation, keyDigest, lookupTime);
+  const previous = await repos.businessApps.findReceipt(appId, operation, keyDigest,
+    versioned || scheduled ? undefined : now.toISOString());
+  if (!previous && scheduled && (clockMs >= cutoff ||
+      await repos.businessApps.hasLegacyGuard(appId, operation, keyDigest))) return expired();
   if (previous) {
+    const end = Date.parse(previous.expiresAt);
+    if (!Number.isFinite(end) || clockMs >= end) return expired();
     if (previous.fingerprint !== fingerprint) {
       await audit(409);
       return { status: 409 as const };
@@ -115,7 +125,7 @@ export async function runBusinessAppWrite(
       return { status: 404 as const };
     }
     await audit(200, task.id, true);
-    await verifyDeadline();
+    await verifyDeadline(end);
     return { status: 200 as const, replayed: true, data: {
       id: task.id, version: previous.version, state: previous.state, result: previous.result,
     } };
@@ -151,9 +161,11 @@ export async function runBusinessAppWrite(
   if (source && !existing) await repos.businessApps.attachSource(task.id, source);
   await repos.businessApps.recordReceipt({
     appId, operation, keyDigest, fingerprint, requesterDigest, taskId: id, version, state, result,
+    format: versioned ? "p1" : "legacy", acceptedAt: new Date(clockMs).toISOString(),
+    ...(scheduled && { guardUntil: new Date(cutoff).toISOString() }),
     expiresAt: new Date(expiresAt).toISOString(),
   });
   await audit(200, id);
-  await verifyDeadline();
+  await verifyDeadline(scheduled ? cutoff : expiresAt);
   return { status: 200 as const, replayed: false, data: { id, version, state, result } };
 }

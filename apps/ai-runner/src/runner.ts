@@ -107,6 +107,10 @@ export async function runOnce(dir: string, o: Options, model: Model = mock()) {
           if (data.baseVersion !== pending.confirmedVersion) throw new Halt("INVALID_RENEW");
           job.hash = pending.confirmedInputHash;
           job.changes++;
+          if (o.gateway) {
+            job.draftKey = await issueKey();
+            delete job.draftRetryKey;
+          }
         }
         confirm = undefined;
         if (!outstanding && !retried) {
@@ -120,7 +124,10 @@ export async function runOnce(dir: string, o: Options, model: Model = mock()) {
       throw new Halt("RETRY_EXHAUSTED");
     }
 
-    if (!previous) save(job);
+    if (!previous) {
+      if (o.gateway) job.draftKey = await issueKey();
+      save(job);
+    }
     let input = (await readClaim()).data;
     // Receipt expiry is historical. Always verify the current lease and baseline.
     // A successful renewal may have outlived the locally recorded lease.
@@ -145,7 +152,7 @@ export async function runOnce(dir: string, o: Options, model: Model = mock()) {
       const signal = AbortSignal.any(signals);
       const { title, description, dueOn, revisionReason } = input;
       const draft = (o.gateway
-        ? request<{summary:string}>(path + "draft", "draft-" + (job.draftRetryKey ?? job.claimKey) + "-" + job.changes,
+        ? request<{summary:string}>(path + "draft", job.draftKey ?? "draft-" + (job.draftRetryKey ?? job.claimKey) + "-" + job.changes,
             {assignmentId,claimId:job.claimId},deadline(),undefined,signal).then(r=>r.data.summary)
         : model({title, description, dueOn, revisionReason}, signal))
         .then(
@@ -154,9 +161,10 @@ export async function runOnce(dir: string, o: Options, model: Model = mock()) {
         );
       // Only a definitive rejection permits a fresh generation on manual restart.
       // Transport failures must keep the same key to avoid duplicate charges.
-      const prepareRestart = () => {
+      const prepareRestart = async () => {
         if (o.gateway) {
-          job.draftRetryKey = randomUUID();
+          job.draftKey = await issueKey();
+          delete job.draftRetryKey;
           save(job);
         }
       };
@@ -172,7 +180,7 @@ export async function runOnce(dir: string, o: Options, model: Model = mock()) {
           clearTimeout(timer);
           if (signal.aborted) throw new Halt("MODEL_ABORTED");
           if (result && (typeof result.summary !== "string" || !result.summary.trim() || [...result.summary].length > limit)) {
-            if (result.rejected) prepareRestart();
+            if (result.rejected) await prepareRestart();
             throw new Halt("INVALID_DRAFT");
           }
           changed = await renew(undefined, abort);
@@ -180,7 +188,7 @@ export async function runOnce(dir: string, o: Options, model: Model = mock()) {
           if (signal.aborted) throw new Halt("MODEL_ABORTED");
           if (!result) continue;
           if (!revisionVerified(result.summary, description, revisionReason)) {
-            prepareRestart();
+            await prepareRestart();
             throw new Halt("UNVERIFIED_REVISION");
           }
           job.pending = { kind: "result", key: await issueKey() };

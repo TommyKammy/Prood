@@ -144,7 +144,7 @@ export interface WorkspaceMembershipSummary {
 }
 
 export interface MeResponse {
-  replayPolicy?: { format: "p1"; generation: string; serverTimeMs: number; legacyCutoverMs: number | null };
+  replayPolicy?: { format: "p1"; generation: string; serverTimeMs: number; legacyCutoverMs: number | null; integrationCutoverMs?: number | null; workerCutoverMs?: number | null };
   contractVersion: typeof CONTRACT_VERSION;
   user: AuthUserSummary;
   memberships: WorkspaceMembershipSummary[];

@@ -296,7 +296,8 @@ export function createApp(deps: AppDeps): Hono {
     if (!deps.uow) return undefined;
     const window = await deps.uow.run(repos => repos.idempotency?.replayWindow?.() ?? Promise.resolve(undefined));
     return window && { format: "p1" as const, generation: window.generation,
-      serverTimeMs: window.dbNowMs, legacyCutoverMs: window.legacyCutoverMs };
+      serverTimeMs: window.dbNowMs, legacyCutoverMs: window.legacyCutoverMs,
+      integrationCutoverMs: window.integrationCutoverMs ?? null, workerCutoverMs: window.workerCutoverMs ?? null };
   }
 
   app.get("/api/v1/replay-policy", async c => {

@@ -1,5 +1,5 @@
 import { evaluateReplayWindow, REPLAY_WINDOW_MS } from "@prood/domain";
-import { readReplayWindow } from "./replay-policy.js";
+import { hasLegacyGuard, readReplayWindow } from "./replay-policy.js";
 import {
   evaluateProjectAuthzInTx,
   resolveActorProjectRole,
@@ -826,22 +826,22 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
           typeof confirmedHash !== "string" || !/^[a-f0-9]{64}$/.test(confirmedHash)
         ))
           return new WorkerError(400, "INVALID_INPUT");
-        const replayDeadline = async (mode?: "preview") => {
-          if (!/^p1\./i.test(input.key)) return undefined;
-          const window = await readReplayWindow(tx, driver, mode);
-          const verdict = evaluateReplayWindow(input.key, window, null);
+        const versioned = /^p1\./i.test(input.key);
+        const keyDigest = await digest(input.key);
+        const replayDeadline = (window: Awaited<ReturnType<typeof readReplayWindow>>) => {
+          if (!versioned) return undefined;
+          const verdict = evaluateReplayWindow(input.key, window, null,
+            Math.min(REPLAY_WINDOW_MS, replayDays * 86400000));
           if (verdict.action === "reject") return verdict.code === "INVALID_INPUT"
             ? new WorkerError(400, "INVALID_KEY") : new WorkerError(410, "KEY_EXPIRED");
-          const end = verdict.expiresAtMs - REPLAY_WINDOW_MS + Math.min(REPLAY_WINDOW_MS, replayDays * 86400000);
-          if (end <= Math.max(window.dbNowMs, window.collectedThroughMs, now().getTime()))
-            return new WorkerError(410, "KEY_EXPIRED");
-          return end;
+          if (verdict.expiresAtMs <= now().getTime()) return new WorkerError(410, "KEY_EXPIRED");
+          return verdict.expiresAtMs;
         };
         // Do not hold a shared policy lock while waiting on project/task writers.
         // A collector waiting for an exclusive lock can block their own shared read.
-        const initialDeadline = await replayDeadline("preview");
+        const preview = await readReplayWindow(tx, driver, "preview");
+        const initialDeadline = replayDeadline(preview);
         if (initialDeadline instanceof WorkerError) return initialDeadline;
-        const keyDigest = await digest(input.key);
         const fingerprint = await digest(
           JSON.stringify([
             op,
@@ -861,7 +861,22 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
           .where("duty_id", "=", dutyId)
           .where("key_digest", "=", keyDigest)
           .executeTakeFirst();
+        const legacyExpired = async (window: typeof preview) => {
+          const cutoff = window.workerCutoverMs;
+          if (versioned || cutoff == null) return false;
+          const current = Math.max(window.dbNowMs, window.collectedThroughMs);
+          if (current >= cutoff + REPLAY_WINDOW_MS) return true;
+          if (old) {
+            // A shorter policy applies immediately. Never infer acceptance for pre-v89 digests.
+            const expiry = Date.parse(old.expires_at);
+            const limit = old.accepted_at == null ? expiry
+              : Date.parse(old.accepted_at) + Math.min(REPLAY_WINDOW_MS, replayDays * 86400000);
+            return !(Math.min(expiry, limit) > current);
+          }
+          return current >= cutoff || await hasLegacyGuard(tx, "worker", dutyId, "", keyDigest);
+        };
         const missing = new WorkerError(404, "NOT_FOUND");
+        if (await legacyExpired(preview)) return new WorkerError(410, "KEY_EXPIRED");
         if (lookup && !old) return missing;
         const assignmentId = old?.assignment_id ?? input.assignmentId;
         requireCondition(assignmentId, 400, "INVALID_INPUT");
@@ -910,18 +925,31 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
         if (!current || current.version !== assignment.version) return missing;
         const { payload, inputHash } = await taskInput(tx, task);
         // Take the policy lock after task locks, then sample the live lease clock.
-        const deadline = await replayDeadline();
+        const policy = await readReplayWindow(tx, driver);
+        if (await legacyExpired(policy)) return new WorkerError(410, "KEY_EXPIRED");
+        const deadline = replayDeadline(policy);
         if (deadline instanceof WorkerError) return deadline;
         const time = now();
         const iso = time.toISOString();
         if (validUntil <= iso) return new WorkerError(401, "INVALID_TOKEN");
         if (w.expires_at <= iso) return new WorkerError(403, "WORKER_FORBIDDEN");
-        const receiptExpiry = new Date(deadline ?? (time.getTime() + replayDays * 86400000)).toISOString();
+        const cutoff = versioned ? null : policy.workerCutoverMs;
+        const accepted = cutoff == null && !versioned ? time.getTime() : Math.max(policy.dbNowMs, policy.collectedThroughMs);
+        const duration = cutoff == null ? replayDays * 86400000 : Math.min(REPLAY_WINDOW_MS, replayDays * 86400000);
+        const receiptExpiry = new Date(deadline ?? (accepted + duration)).toISOString();
+        const metadata = { replay_format: versioned ? "p1" : "legacy", accepted_at: new Date(accepted).toISOString() };
+        const reserveLegacy = async () => {
+          if (cutoff == null) return;
+          await tx.insertInto("legacy_replay_guards").values({
+            service: "worker", principal: dutyId, operation: "", key_digest: keyDigest,
+            retire_at: new Date(cutoff).toISOString(),
+          }).execute();
+        };
         if (old && old.expires_at <= iso) return new WorkerError(410, "KEY_EXPIRED");
         if (old && !lookup && old.fingerprint !== fingerprint) return new WorkerError(409, "KEY_CONFLICT");
         if (!lookup && task.id !== input.taskId) return missing;
         const response = (
-          row: ProodDatabase["worker_operations"],
+          row: import("kysely").Selectable<ProodDatabase["worker_operations"]>,
           live: Pick<typeof current, "state" | "claim_id" | "expires_at" | "input_hash" | "base_version">,
         ) => {
           const claimValid = !!row.claim_id && row.claim_id === live.claim_id &&
@@ -985,6 +1013,7 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
           });
           if (new TextEncoder().encode(prompt).length > 7000) return new WorkerError(400, "INPUT_TOO_LONG");
           if (!input.verifyDraft) {
+            await reserveLegacy();
             await tx
               .insertInto("worker_operations")
               .values({
@@ -998,7 +1027,7 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
                 state: current.state,
                 lease_until: current.expires_at,
                 input_hash: inputHash,
-                expires_at: receiptExpiry,
+                ...metadata, expires_at: receiptExpiry,
               })
               .execute();
           }
@@ -1129,8 +1158,9 @@ export function createWorkerService(client: KyselyBackedDatabaseClient, options:
           state,
           lease_until: lease,
           input_hash: op === "result" ? current.input_hash! : inputHash,
-          expires_at: receiptExpiry,
+          ...metadata, expires_at: receiptExpiry,
         };
+        await reserveLegacy();
         await tx.insertInto("worker_operations").values(receipt).execute();
         return response(receipt, updated);
       });

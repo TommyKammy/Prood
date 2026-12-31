@@ -1,5 +1,5 @@
 import { workerSettings } from "./worker-settings.js";
-import { assertRecoveryReady, createWorkerService, scheduleReplayCutover } from "@prood/persistence-common";
+import { assertRecoveryReady, createWorkerService, scheduleDedicatedCutover, scheduleReplayCutover } from "@prood/persistence-common";
 import { exportRecovery, reconcileRestore } from "@prood/worker";
 import { selectContentEncoding } from "./content-encoding.js";
 import { getRequestListener, serve } from "@hono/node-server";
@@ -1832,7 +1832,13 @@ export async function startNodeServer(): Promise<void> {
     await db.migrate();
     await assertRecoveryReady(db);
     const cutover = process.env.PROOD_REPLAY_LEGACY_CUTOVER;
-    if (cutover) await db.kysely.transaction().execute(tx => scheduleReplayCutover(tx, db.driver, cutover));
+    const integration = process.env.PROOD_INTEGRATION_LEGACY_CUTOVER;
+    const worker = process.env.PROOD_WORKER_LEGACY_CUTOVER;
+    if (cutover || integration || worker) await db.kysely.transaction().execute(async tx => {
+      if (cutover) await scheduleReplayCutover(tx, db.driver, cutover);
+      if (integration) await scheduleDedicatedCutover(tx, db.driver, "integration", integration);
+      if (worker) await scheduleDedicatedCutover(tx, db.driver, "worker", worker);
+    });
     await applyStartupInstanceSettings(db);
 
     const origin = new URL(config.baseURL).origin;

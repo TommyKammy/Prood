@@ -205,3 +205,45 @@ it("#196 purges worker receipts only for the deleted task", async () => {
     .toEqual([{ assignment_id: two.assignmentId }]);
   expect((await one.send("claim", {}, old)).status).toBe(404);
 });
+
+it("#196 enforces worker cutover for mutations and lookups even after cleanup", async () => {
+  const f = await setup({ replayDays: 1 });
+  const { scheduleDedicatedCutover } = await import("@prood/persistence-common");
+  const time = (days: number) => new Date(Date.now() + days * 86400000).toISOString();
+  const before = await f.job();
+  expect((await before.send("claim", {}, "earlier")).status).toBe(200);
+  await f.sql.updateTable("worker_operations").set({ replay_format: "unknown", accepted_at: null,
+    expires_at: time(-1) }).execute();
+  const t = time(31);
+  await f.sql.transaction().execute(tx => scheduleDedicatedCutover(tx, f.db.driver, "worker", t));
+  const policy = await (await f.app.request("/api/v1/replay-policy")).json();
+  expect(policy).toMatchObject({ workerCutoverMs: Date.parse(t), integrationCutoverMs: null });
+  const fresh = await f.job();
+  expect((await fresh.send("claim", {}, "earlier")).status).toBe(410);
+  expect((await f.call("operations/earlier")).status).toBe(410);
+  const claim = await fresh.send("claim", {}, "during");
+  expect(claim.status).toBe(200);
+  const id = (await claim.json()).claimId;
+  expect(await f.sql.selectFrom("worker_operations").selectAll().executeTakeFirstOrThrow())
+    .toMatchObject({ replay_format: "legacy", accepted_at: expect.any(String) });
+  await f.sql.updateTable("replay_policy").set({ worker_cutover: time(-1) }).execute();
+  expect((await (await fresh.send("claim", {}, "during")).json()).claimId).toBe(id);
+  expect((await f.call("operations/during")).status).toBe(200);
+  expect((await f.call("operations/unknown")).status).toBe(410);
+  expect((await fresh.send("renew", { claimId: id }, "new")).status).toBe(410);
+  // Simulate a receipt written before reducing the window from 30 days to one.
+  await f.sql.updateTable("worker_operations").set({ accepted_at: time(-2), expires_at: time(28) }).execute();
+  expect((await f.call("operations/during")).status).toBe(410);
+  expect((await fresh.send("claim", {}, "during")).status).toBe(410);
+  await f.sql.updateTable("worker_operations").set({ accepted_at: null, replay_format: "unknown" }).execute();
+  expect((await f.call("operations/during")).status).toBe(200);
+  const p1 = "p1." + policy.generation + "." + Date.now() + "." + crypto.randomUUID();
+  expect((await fresh.send("renew", { claimId: id }, p1)).status).toBe(200);
+  await f.sql.updateTable("replay_policy").set({ worker_cutover: time(-31) }).execute();
+  expect((await fresh.send("claim", {}, "during")).status).toBe(410);
+  expect((await f.call("operations/during")).status).toBe(410);
+  const { rotateReplayGeneration } = await import("@prood/persistence-common");
+  await f.sql.transaction().execute(tx => rotateReplayGeneration(tx, f.db.driver));
+  expect((await f.call("operations/" + p1)).status).toBe(410);
+  expect((await fresh.send("renew", { claimId: id }, "old-after-restore")).status).toBe(410);
+});

@@ -769,6 +769,52 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     return response;
   }
 
+  it("#196 schedules integration cutover independently and blocks reclaimed legacy keys", async () => {
+    const { scheduleDedicatedCutover, rotateReplayGeneration } = await import("@prood/persistence-common");
+    const { h, register, projectId } = await businessAppFixture("workspace", 88);
+    const { token } = await register("CRM");
+    const db = h.db.kysely;
+    const post = (key: string) => integration(h, token, { projectId, title: "Review", source }, key);
+    const policy = async () => (await h.app.request("/api/v1/replay-policy")).json();
+    const schedule = (when: string) => db.transaction().execute(tx =>
+      scheduleDedicatedCutover(tx, h.driver, "integration", when));
+    const iso = (days: number) => new Date(Date.now() + days * 86400000).toISOString();
+    const t = iso(31);
+    expect((await post("before")).status).toBe(200);
+    const original = await db.selectFrom("business_app_requests").select("expires_at").executeTakeFirstOrThrow();
+    expect((await h.db.migrate()).appliedVersions).toEqual([89]);
+    expect(await db.selectFrom("business_app_requests").selectAll().executeTakeFirstOrThrow())
+      .toMatchObject({ replay_format: "unknown", accepted_at: null, expires_at: original.expires_at });
+    await db.updateTable("business_app_requests").set({ expires_at: iso(35) }).execute();
+    await expect(schedule("+010000-01-01T00:00:00.000Z")).rejects.toThrow("UTC");
+    await expect(schedule(iso(29))).rejects.toThrow("30 days");
+    await expect(schedule(t)).rejects.toThrow("deadline");
+    expect((await policy()).integrationCutoverMs).toBeNull();
+    await db.updateTable("business_app_requests").set({ expires_at: iso(-1) }).execute();
+    await schedule(t);
+    await schedule(t);
+    await expect(schedule(iso(32))).rejects.toThrow("already scheduled");
+    expect(await policy()).toMatchObject({ integrationCutoverMs: Date.parse(t), legacyCutoverMs: null, workerCutoverMs: null });
+    expect(await db.selectFrom("business_app_requests").selectAll().execute()).toHaveLength(0);
+    expect((await post("before")).status).toBe(409);
+    expect((await post("during")).status).toBe(200);
+    const receipt = await db.selectFrom("business_app_requests").selectAll().executeTakeFirstOrThrow();
+    expect(receipt).toMatchObject({ replay_format: "legacy", accepted_at: expect.any(String) });
+    const past = iso(-1);
+    await db.updateTable("replay_policy").set({ integration_cutover: past, last_collection: null }).execute();
+    await db.updateTable("legacy_replay_guards").set({ retire_at: past }).execute();
+    await h.db.uow.run(r => r.retention!.collectReplayReceipts());
+    expect(await db.selectFrom("legacy_replay_guards").selectAll().execute()).toHaveLength(0);
+    expect((await post("during")).status).toBe(200);
+    expect((await post("after")).status).toBe(409);
+    const key = "p1." + (await policy()).generation + "." + Date.now() + "." + crypto.randomUUID();
+    expect((await post(key)).status).toBe(200);
+    await db.transaction().execute(tx => rotateReplayGeneration(tx, h.driver));
+    await schedule(t);
+    expect(await policy()).toMatchObject({ integrationCutoverMs: 0, workerCutoverMs: 0 });
+    for (const k of ["during", "after", key]) expect((await post(k)).status).toBe(409);
+  });
+
   it("#196 rejects expired integration keys even after idle receipt collection", async () => {
     const { h, register, projectId } = await businessAppFixture();
     const { token } = await register("CRM");
@@ -1151,7 +1197,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       record_id: source.recordId, purpose: source.purpose, record_label: null, url: source.url,
       source_state: "resolved" as const, source_version: 7 };
     await h.db.kysely.insertInto("task_source_links").values(legacy).execute();
-    expect(await h.db.migrate()).toEqual({ appliedVersions: [80, 81, 82, 83, 84, 85, 86, 87, 88], currentVersion: 88 });
+    expect(await h.db.migrate()).toEqual({ appliedVersions: [80, 81, 82, 83, 84, 85, 86, 87, 88, 89], currentVersion: 89 });
     const read = (token: string) => integration(h, token, undefined, "read", "/" + old.id);
     expect(await (await read(own.token)).json()).toMatchObject({ id: target.id });
     expect((await read(other.token)).status).toBe(404);
@@ -2578,11 +2624,11 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       }).execute();
       const legacy = await db.kysely.selectFrom("tasks").selectAll().where("id", "=", taskId).executeTakeFirstOrThrow();
       const github = await db.kysely.selectFrom("task_github_links").selectAll().executeTakeFirstOrThrow();
-      expect(await db.migrate()).toEqual({ appliedVersions: [78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88], currentVersion: 88 });
+      expect(await db.migrate()).toEqual({ appliedVersions: [78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89], currentVersion: 89 });
       expect(await db.kysely.selectFrom("tasks").selectAll().where("id", "=", taskId).executeTakeFirstOrThrow()).toEqual(legacy);
       expect(await db.kysely.selectFrom("task_github_links").selectAll().execute()).toEqual([github]);
       expect(await db.kysely.selectFrom("task_source_links").selectAll().execute()).toEqual([]);
-      expect(await db.migrate()).toEqual({ appliedVersions: [], currentVersion: 88 });
+      expect(await db.migrate()).toEqual({ appliedVersions: [], currentVersion: 89 });
       await db.uow.run(async repos => {
         expect(await repos.inboxItems.findById(itemId)).toMatchObject({ readAt: null, archivedAt: null });
         await repos.inboxItems.updateState({
@@ -2641,7 +2687,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         encryptionKey: keyMaterial,
         nextEpoch: idGen.next("epc"),
       });
-      expect(bak.schemaVersion).toBe(88);
+      expect(bak.schemaVersion).toBe(89);
       await srcDb.close();
 
       await restoreSqliteDatabase({
@@ -2692,7 +2738,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         outputPath: bakPath,
         encryptionKey: keyMaterial,
       });
-      expect(exported.schemaVersion).toBe(88);
+      expect(exported.schemaVersion).toBe(89);
       await srcDb.close();
 
       const dstDb = createPostgresDatabase({ connectionString: databaseUrl, schema: dstSchema });
