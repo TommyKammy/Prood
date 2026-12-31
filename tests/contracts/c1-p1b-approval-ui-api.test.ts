@@ -469,7 +469,7 @@ describe(`C1-P1b Approval UI API contracts (${targetDb})`, () => {
     });
   });
 
-  it("prefers an unanswered delegated slot in Task Pane & detail views when two ALL-mode assignees delegate to the same user", async () => {
+  it("blocks a second ALL vote in Task Pane, detail and HTTP while preserving the other assignee’s vote", async () => {
     const app = await openApp();
     const wsQuery = `?workspaceId=${encodeURIComponent(app.scene.tenantId)}`;
     const nowMs = app.host.clock.now();
@@ -526,8 +526,8 @@ describe(`C1-P1b Approval UI API contracts (${targetDb})`, () => {
     expect(dueReq).toMatchObject({
       operationId,
       approvalRequestId: requestId,
-      canAnswer: true,
-      unanswerableReason: null,
+      canAnswer: false,
+      unanswerableReason: "already_answered",
       onBehalfOfUserId: app.scene.secondApprover,
     });
 
@@ -540,8 +540,8 @@ describe(`C1-P1b Approval UI API contracts (${targetDb})`, () => {
     const detailJson = (await detailRes.json()) as ApprovalRequestDetailResponse;
     expect(detailJson.approval).toMatchObject({
       requestId,
-      canAnswer: true,
-      unanswerableReason: null,
+      canAnswer: false,
+      unanswerableReason: "already_answered",
     });
 
     const secondAns = await authedFetch(
@@ -557,8 +557,16 @@ describe(`C1-P1b Approval UI API contracts (${targetDb})`, () => {
         },
       },
     );
-    expect(secondAns.status).toBe(200);
-    expect(await secondAns.json()).toMatchObject({
+    expect(secondAns.status).toBe(403);
+    expect(await app.host.receipt(app.scene.tenantId, requestId)).toBeUndefined();
+    const distinct = await authedFetch(
+      app,
+      app.scene.secondApprover,
+      `/api/v1/approval-requests/${encodeURIComponent(requestId)}/answer${wsQuery}`,
+      { method: "POST", body: { answer: "approve", requestKey: "k-distinct" } },
+    );
+    expect(distinct.status).toBe(200);
+    expect(await distinct.json()).toMatchObject({
       status: "accepted",
       result: "approved",
     });

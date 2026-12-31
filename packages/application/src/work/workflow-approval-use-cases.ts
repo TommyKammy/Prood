@@ -1039,6 +1039,42 @@ function buildWorkflowApprovalUseCases(
     );
   }
 
+  function isApprovalOriginator(
+    approval: TaskApprovalRecord,
+    operation: ApprovalOperationRecord | null,
+    userId: UserId,
+  ) {
+    return userId === approval.requestedBy || userId === operation?.requesterUserId ||
+      userId === operation?.agentId;
+  }
+
+  function hasAnsweredAllModeRequest(
+    approval: TaskApprovalRecord,
+    answers: readonly { actorUserId: UserId }[],
+    actor: UserId,
+  ) {
+    return approval.approvalMode === "all" && answers.some((answer) => answer.actorUserId === actor);
+  }
+
+  // Older pending requests may already contain duplicate or self approvals.
+  function hasInvalidPriorAnswers(
+    approval: TaskApprovalRecord,
+    operation: ApprovalOperationRecord | null,
+    answers: readonly { actorUserId: UserId; slotUserId: UserId }[],
+  ) {
+    if (approval.approvalMode !== "all") return false;
+    const actors = new Set<UserId>();
+    for (const { actorUserId, slotUserId } of answers) {
+      if (
+        actors.has(actorUserId) ||
+        isApprovalOriginator(approval, operation, actorUserId) ||
+        isApprovalOriginator(approval, operation, slotUserId)
+      ) return true;
+      actors.add(actorUserId);
+    }
+    return false;
+  }
+
   async function resolveActorDelegationSlot(
     repos: TransactionRepositories,
     workspaceId: WorkspaceId,
@@ -1050,14 +1086,14 @@ function buildWorkflowApprovalUseCases(
     answeredSlots?: ReadonlySet<UserId>,
   ): Promise<UserId | undefined> {
     if (
-      actorUserId === approval.requestedBy ||
-      (operation.agentId && actorUserId === operation.agentId) ||
+      isApprovalOriginator(approval, operation, actorUserId) ||
       assignees.includes(actorUserId)
     ) {
       return undefined;
     }
     let firstAnsweredSlot: UserId | undefined;
     for (const assigneeId of assignees) {
+      if (isApprovalOriginator(approval, operation, assigneeId)) continue;
       const [hasDelegation, delegatorActive] = await Promise.all([
         repos.workflowApprovals.hasActiveDelegation({
           workspaceId,
@@ -1091,7 +1127,7 @@ function buildWorkflowApprovalUseCases(
       operation: ApprovalOperationRecord;
       approval: TaskApprovalRecord | null;
       assignees: readonly UserId[];
-      answeredSlots: ReadonlySet<UserId>;
+      answers: readonly { actorUserId: UserId; slotUserId: UserId }[];
       isSubjectStale: boolean;
       activeForOperation: boolean;
       nowMs: number;
@@ -1108,7 +1144,6 @@ function buildWorkflowApprovalUseCases(
       operation,
       approval,
       assignees,
-      answeredSlots,
       isSubjectStale,
       activeForOperation,
       nowMs,
@@ -1136,6 +1171,7 @@ function buildWorkflowApprovalUseCases(
       return { canAnswer: false, unanswerableReason: "already_answered" };
     }
 
+    const answeredSlots = new Set(input.answers.map((answer) => answer.slotUserId));
     const directAssigned = assignees.includes(actorUserId);
     const delegatedSlot =
       preferredOnBehalfOfUserId ??
@@ -1158,15 +1194,16 @@ function buildWorkflowApprovalUseCases(
       };
     }
     if (
-      actorUserId === approval.requestedBy ||
-      (operation.agentId && actorUserId === operation.agentId)
+      isApprovalOriginator(approval, operation, actorUserId) ||
+      isApprovalOriginator(approval, operation, slotUserId) ||
+      hasInvalidPriorAnswers(approval, operation, input.answers)
     ) {
       return {
         canAnswer: false,
         unanswerableReason: "not_assigned_or_forbidden",
       };
     }
-    if (answeredSlots.has(slotUserId)) {
+    if (answeredSlots.has(slotUserId) || hasAnsweredAllModeRequest(approval, input.answers, actorUserId)) {
       return {
         canAnswer: false,
         unanswerableReason: "already_answered",
@@ -1306,7 +1343,6 @@ function buildWorkflowApprovalUseCases(
           options.task,
         ),
       ]);
-      const answeredSlots = new Set(answers.map((a) => a.slotUserId));
       const activeForOperation =
         options.actorActive ??
         (await isUserActiveForOperation(
@@ -1322,7 +1358,7 @@ function buildWorkflowApprovalUseCases(
         operation,
         approval,
         assignees,
-        answeredSlots,
+        answers,
         isSubjectStale,
         activeForOperation,
         nowMs,
@@ -1462,14 +1498,13 @@ function buildWorkflowApprovalUseCases(
             operation.taskId,
           ),
         ]);
-      const answeredSlots = new Set(answers.map((a) => a.slotUserId));
       const evalRes = await computeAnswerabilityForActor(repos, {
         workspaceId: operation.workspaceId,
         actorUserId,
         operation,
         approval,
         assignees,
-        answeredSlots,
+        answers,
         isSubjectStale,
         activeForOperation,
         nowMs,
@@ -2546,9 +2581,8 @@ function buildWorkflowApprovalUseCases(
               }
 
               if (
-                input.actorUserId === approval.requestedBy ||
-                (linkedOperation?.agentId &&
-                  input.actorUserId === linkedOperation.agentId)
+                isApprovalOriginator(approval, linkedOperation, input.actorUserId) ||
+                (requestedOnBehalfOf !== null && isApprovalOriginator(approval, linkedOperation, requestedOnBehalfOf))
               ) {
                 await auditDenial(repos, input.workspaceId, input.actorUserId, "approval.answer", "self_approval", { requestId: input.requestId, onBehalfOfUserId: input.onBehalfOfUserId });
                 return {
@@ -2689,6 +2723,23 @@ function buildWorkflowApprovalUseCases(
               const existingAnswers = await repos.workflowApprovals.listAnswers(
                 approval.id,
               );
+              // The approval lock serializes different slots. Same-key retries returned above.
+              if (hasAnsweredAllModeRequest(approval, existingAnswers, input.actorUserId)) {
+                await auditDenial(repos, input.workspaceId, input.actorUserId, "approval.answer",
+                  "duplicate_approver", { requestId: approval.id, onBehalfOfUserId: requestedOnBehalfOf });
+                return {
+                  result: { status: "denied" as const, reason: "duplicate_approver" },
+                  mutated: false,
+                };
+              }
+              if (hasInvalidPriorAnswers(approval, linkedOperation, existingAnswers)) {
+                await auditDenial(repos, input.workspaceId, input.actorUserId, "approval.answer",
+                  "invalid_prior_answers", { requestId: approval.id, onBehalfOfUserId: requestedOnBehalfOf });
+                return {
+                  result: { status: "denied" as const, reason: "invalid_prior_answers" },
+                  mutated: false,
+                };
+              }
               const nextAnswers = [
                 ...existingAnswers.map((entry) => ({ answer: entry.answer })),
                 { answer: input.answer },
@@ -2888,11 +2939,7 @@ function buildWorkflowApprovalUseCases(
                     approval.operationId,
                   )
                 : null;
-              if (
-                input.toUserId === approval.requestedBy ||
-                (linkedOperation?.agentId &&
-                  input.toUserId === linkedOperation.agentId)
-              ) {
+              if (isApprovalOriginator(approval, linkedOperation, input.toUserId)) {
                 await auditDenial(repos, input.workspaceId, input.actorUserId, "approval.reassign", "self_approval", { requestId: input.requestId, fromUserId: input.fromUserId, toUserId: input.toUserId });
                 return {
                   result: {
@@ -2913,6 +2960,12 @@ function buildWorkflowApprovalUseCases(
                 };
               }
 
+              if (approval.approvalMode === "all" &&
+                  await repos.workflowApprovals.findAnswerByApprovalAndActor(approval.id, input.toUserId)) {
+                await auditDenial(repos, input.workspaceId, input.actorUserId, "approval.reassign",
+                  "duplicate_approver", { requestId: approval.id, fromUserId: input.fromUserId, toUserId: input.toUserId });
+                return { result: { status: "refused" as const, reason: "answered" }, mutated: false };
+              }
               const targetActive = await isUserActiveForOperation(
                 repos,
                 input.workspaceId,
@@ -7064,7 +7117,7 @@ function buildWorkflowApprovalUseCases(
               operation,
               approval,
               assignees: assigneeIds,
-              answeredSlots,
+              answers,
               isSubjectStale,
               activeForOperation,
               nowMs,
@@ -7122,7 +7175,7 @@ function buildWorkflowApprovalUseCases(
             operation,
             approval,
             assignees: assigneeIds,
-            answeredSlots,
+            answers,
             isSubjectStale,
             activeForOperation,
             nowMs,
@@ -7319,7 +7372,7 @@ function buildWorkflowApprovalUseCases(
           operation,
           approval,
           assignees,
-          answeredSlots,
+          answers: progressSnapshot.answers,
           isSubjectStale,
           activeForOperation: opAccess.active,
           nowMs: nowDate.getTime(),
@@ -7718,14 +7771,13 @@ function buildWorkflowApprovalUseCases(
         if (!isSubjectStale || !activeForOperation) {
           return false;
         }
-        const answeredSlots = new Set(answers.map((entry) => entry.slotUserId));
         const evalRes = await computeAnswerabilityForActor(repos, {
           workspaceId,
           actorUserId,
           operation,
           approval,
           assignees,
-          answeredSlots,
+          answers,
           isSubjectStale,
           activeForOperation,
           nowMs,
