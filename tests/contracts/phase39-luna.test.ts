@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { cloudCostMicros } from "@prood/domain";
 import { expect, it, onTestFinished } from "vitest";
 import { runOnce } from "../../apps/ai-runner/src/runner.js";
+import { readPilotAudit } from "../worker-reconciliation.js";
 import { setup } from "./worker-job-harness.js";
 import { rejectDisclosure } from "./reject-disclosure.js";
 
@@ -73,6 +74,9 @@ async function fixture(model = "gpt-6-luna", monthlyBudgetMicros = 100000) {
   expect(response.status).toBe(200);
   const dir = mkdtempSync(join(tmpdir(), "luna-test-"));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const drafts: { status: number; body: unknown }[] = [];
+  const draftKeys: (string | null)[] = [];
+  let submissionAttempts = 0;
   const run = (loseRejection = false) =>
     runOnce(dir, {
       origin: f.origin,
@@ -80,9 +84,14 @@ async function fixture(model = "gpt-6-luna", monthlyBudgetMicros = 100000) {
       credential: f.pilotCredential!,
       gateway: true,
       fetch: async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        if (path.endsWith("/result")) submissionAttempts++;
+        if (path.endsWith("/draft")) draftKeys.push(new Headers(init?.headers).get("idempotency-key"));
         const response = await f.app.request(String(url), init);
-        if (loseRejection && response.status === 422 && String(url).endsWith("/draft"))
-          throw Error("lost rejection");
+        if (path.endsWith("/draft")) {
+          drafts.push({ status: response.status, body: await response.clone().json() });
+          if (loseRejection && response.status === 422) throw Error("lost rejection");
+        }
         return response;
       },
     });
@@ -95,6 +104,9 @@ async function fixture(model = "gpt-6-luna", monthlyBudgetMicros = 100000) {
   return {
     f,
     run,
+    drafts,
+    draftKeys,
+    submissionAttempts: () => submissionAttempts,
     requests,
     results,
     logs,
@@ -282,3 +294,78 @@ it("39-F does not send or charge when dispatch authorization cannot be recorded"
   await reconcile(f, { failed: { cost: 0, events: ["failed"] } });
   expect(await results()).toEqual([]);
 });
+
+for (const action of ["stop", "revoke", "disconnect"] as const) {
+  it(`40-B withholds the draft and prevents repeat billing on ${action}`, async () => {
+    const { f, run, drafts, draftKeys, submissionAttempts, requests, results, logs, onGeneration } =
+      await fixture("gpt-6-luna", 3333);
+    const job = await f.job();
+    const state = () => f.state(job.assignmentId);
+    const audit = async () =>
+      (await readPilotAudit(f.service, f.actor)).filter((row) =>
+        row.workerId === f.worker.id && ["stop", "grant"].includes(row.operation),
+      );
+    const prior = new Set((await audit()).map((row) => row.id));
+    const stop = () =>
+      f.service.stop({ ...f.actor, workerIds: [f.worker.id], reason: "end of trial" });
+    let interrupted = false;
+    onGeneration(async () => {
+      if (action === "stop") await stop();
+      if (action === "revoke") {
+        await f.service.grant({
+          ...f.actor,
+          dutyId: f.worker.duties[0]!.id,
+          projectId: f.project.id,
+          expectedVersion: 3,
+          operations: [],
+        });
+      }
+      interrupted = true;
+      if (action === "disconnect") throw Error("response lost");
+    });
+    await expect(run()).rejects.toThrow("INVALID_DRAFT");
+    expect(interrupted).toBe(true);
+    expect(drafts).toHaveLength(1);
+    if (action === "disconnect") {
+      expect(drafts[0]!.status).toBe(503);
+      expect((await state()).state).toBe("working");
+      await expect(run()).rejects.toThrow("INVALID_DRAFT");
+      expect(drafts).toEqual([
+        { status: 503, body: { code: "DRAFT_UNAVAILABLE", retryable: false } },
+        { status: 409, body: { code: "DRAFT_ALREADY_REQUESTED", retryable: false } },
+      ]);
+      expect(draftKeys[0]).toBeTruthy();
+      expect(draftKeys).toEqual([draftKeys[0], draftKeys[0]]);
+      expect((await state()).state).toBe("working");
+      expect(await logs()).toMatchObject([{ error_code: "AI_PROVIDER_ERROR" }]);
+      await stop();
+      await reconcile(f, {
+        failed: {
+          cost: cloudCostMicros("openai", 8192, 1024, "gpt-6-luna"),
+          events: ["dispatch_authorized", "failed"],
+        },
+      });
+    } else {
+      expect(drafts).toEqual([
+        action === "stop"
+          ? { status: 401, body: { code: "INVALID_TOKEN", retryable: false } }
+          : { status: 404, body: { code: "NOT_FOUND", retryable: false } },
+      ]);
+      await reconcile(f, {
+        succeeded: { cost: 7, events: ["dispatch_authorized", "completed"] },
+      });
+    }
+    expect(await state()).toMatchObject({
+      state: "returned",
+      reason: action === "revoke" ? "permission_revoked" : "stopped",
+    });
+    expect(requests).toHaveLength(1);
+    expect(submissionAttempts()).toBe(0);
+    expect(await results()).toEqual([]);
+    const changes = (await audit()).filter((row) => !prior.has(row.id));
+    expect(changes).toMatchObject([
+      { operation: action === "revoke" ? "grant" : "stop", outcome: "succeeded" },
+    ]);
+    if (action === "revoke") await stop();
+  });
+}
