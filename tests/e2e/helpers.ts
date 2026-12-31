@@ -141,6 +141,7 @@ export interface E2EServer {
   sqliteFilePath: string | null;
   pgSchema: string | null;
   pgConnectionString: string | null;
+  receivedAudit(): RetracedEventNode[];
   flushWorker(): Promise<void>;
   close(): Promise<void>;
 }
@@ -249,7 +250,7 @@ function createInMemoryRetracedAuditHarness() {
     },
   };
 
-  return { outboxDispatcher, auditLog };
+  return { outboxDispatcher, auditLog, received: () => [...nodesByExternalId.values()] };
 }
 
 export async function startE2EServer(
@@ -423,6 +424,7 @@ export async function startE2EServer(
     sqliteFilePath,
     pgSchema: schema,
     pgConnectionString,
+    receivedAudit: () => auditHarness?.received() ?? [],
     async flushWorker() {
       if (!worker) return;
       for (let i = 0; i < 20; i++) {
