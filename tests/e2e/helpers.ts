@@ -1,4 +1,4 @@
-import { fixtureWrite } from "../fixture-submission.js";
+import { fixtureWrite } from "../fixture-submission.ts";
 import {createWorkerService} from "@prood/persistence-common";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
