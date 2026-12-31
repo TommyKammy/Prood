@@ -682,3 +682,154 @@ describe(`H2-P1 user-facing REST API contracts (${targetDb})`, () => {
     ).toBe(403);
   });
 });
+
+describe(`#241 distinct actors for ALL approvals (${targetDb})`, () => {
+  async function setupApproval(mode: "all" | "any" = "all") {
+    const app = await openApp();
+    const { tenantId, requester, approver, secondApprover, member, allPolicy } = app.scene;
+    const { admin } = await app.host.reassignment!.prepare(app.scene);
+    const { requestId } = await openDueChangeWithApproval(app, "2027-02-28", mode === "all" ? allPolicy : app.scene.anyPolicy);
+    const query = "?workspaceId=" + tenantId;
+    const base = "/api/v1/approval-requests";
+    const path = base + "/" + requestId;
+    async function delegate(from: string, to = member) {
+      const now = app.host.clock.now();
+      const result = await app.host.delegation!.delegate({
+        tenantId, from, to, startsAt: now - 1000, endsAt: now + 60_000, requestKey: crypto.randomUUID(),
+      });
+      expect(result.status).toBe("delegated");
+    }
+    const answer = (user: string, principal?: string, requestKey = crypto.randomUUID(), value = "approve") =>
+      authedFetch(app, user, path + "/answer" + query, {
+        method: "POST", body: { answer: value, onBehalfOfUserId: principal, requestKey },
+      });
+    const move = (fromUserId: string, toUserId: string) =>
+      authedFetch(app, admin, path + "/reassign" + query, {
+        method: "POST", body: { fromUserId, toUserId, reason: "coverage" },
+      });
+    async function checkBlocked() {
+      const list = await authedFetch(app, member, base + query);
+      expect(list.status).toBe(200);
+      const items = ((await list.json()) as ListApprovalRequestsResponse).items
+        .filter((item) => item.requestId === requestId);
+      expect(items.some((item) => item.canAnswer)).toBe(false);
+      const detail = await authedFetch(app, member, path + query);
+      expect(detail.status).toBe(200);
+      expect((await detail.json()).approval.canAnswer).toBe(false);
+    }
+    const db = app.db.kysely;
+    async function checkDenial(actor: string, principal: string, reason: string) {
+      const events = await db.selectFrom("outbox_events").selectAll()
+        .where("event_type", "=", "approval.answer.denied")
+        .where("target_id", "=", requestId).where("actor_user_id", "=", actor).execute();
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({ reason_code: reason, outcome: "denied" });
+      expect(JSON.parse(events[0]!.payload_json)).toMatchObject({ requestId, onBehalfOfUserId: principal });
+    }
+    return { app, db, tenantId, requester, approver, secondApprover, member, admin, requestId,
+      delegate, answer, move, checkBlocked, checkDenial };
+  }
+
+  it("serializes two slots, permits replay and recovers through reassignment", async () => {
+    const f = await setupApproval();
+    const slots = [f.approver, f.secondApprover];
+    for (const slot of slots) await f.delegate(slot);
+    const keys = slots.map(() => crypto.randomUUID());
+    // Prepare authentication once so both HTTP requests race at the approval boundary.
+    const { cookies, headers } = await f.app.session(f.member);
+    const url = f.app.baseUrl + "/api/v1/approval-requests/" + f.requestId + "/answer?workspaceId=" + f.tenantId;
+    const responses = await Promise.all(slots.map((slot, i) => fetch(url, {
+      method: "POST",
+      headers: { ...headers, cookie: cookies.map((c) => c.name + "=" + c.value).join("; "), "content-type": "application/json" },
+      body: JSON.stringify({ answer: "approve", onBehalfOfUserId: slot, requestKey: keys[i] }),
+    })));
+    expect(responses.map((r) => r.status).sort()).toEqual([200, 403]);
+    const winner = responses.findIndex((r) => r.status === 200);
+    const remaining = slots[1 - winner]!;
+    expect((await f.answer(f.member, slots[winner], keys[winner])).status).toBe(200);
+    await f.checkDenial(f.member, remaining, "DUPLICATE_APPROVER");
+    await f.checkBlocked();
+    const answers = await f.db.selectFrom("task_approval_answers").selectAll()
+      .where("approval_id", "=", f.requestId).execute();
+    expect(answers).toHaveLength(1);
+    expect(await f.app.host.receipt(f.tenantId, f.requestId)).toBeUndefined();
+    expect((await f.move(remaining, f.member)).status).toBe(409);
+    expect((await f.move(remaining, f.admin)).status).toBe(200);
+    expect((await f.answer(f.admin)).status).toBe(200);
+    expect((await f.app.host.receipt(f.tenantId, f.requestId))?.decisions).toEqual([
+      { actor: f.member, onBehalfOf: slots[winner], answer: "approve" },
+      { actor: f.admin, answer: "approve" },
+    ]);
+  });
+
+  it("counts a direct answer only once even with a delegation", async () => {
+    const f = await setupApproval();
+    await f.delegate(f.secondApprover, f.approver);
+    expect((await f.answer(f.approver)).status).toBe(200);
+    expect((await f.answer(f.approver, f.secondApprover)).status).toBe(403);
+    await f.checkDenial(f.approver, f.secondApprover, "CO_ASSIGNEE_DELEGATE");
+    expect((await f.answer(f.secondApprover)).status).toBe(200);
+  });
+
+  it("prevents a prior delegate from answering directly after a legacy reassignment", async () => {
+    const f = await setupApproval();
+    await f.delegate(f.approver);
+    expect((await f.answer(f.member, f.approver)).status).toBe(200);
+    await f.db.updateTable("task_approval_assignees").set({ user_id: f.member })
+      .where("approval_id", "=", f.requestId).where("user_id", "=", f.secondApprover).execute();
+    await f.checkBlocked();
+    expect((await f.answer(f.member)).status).toBe(403);
+    expect(await f.app.host.receipt(f.tenantId, f.requestId)).toBeUndefined();
+  });
+
+  it("does not finalize an older pending request containing duplicate actors", async () => {
+    const f = await setupApproval();
+    await f.db.insertInto("task_approval_assignees").values({
+      workspace_id: f.tenantId, approval_id: f.requestId, user_id: f.admin, position: 3,
+    }).execute();
+    for (const principal of [f.approver, f.secondApprover]) {
+      expect((await f.answer(principal)).status).toBe(200);
+      await f.db.updateTable("task_approval_answers")
+        .set({ actor_user_id: f.member, on_behalf_of_user_id: principal })
+        .where("approval_id", "=", f.requestId).where("slot_user_id", "=", principal).execute();
+    }
+    expect((await f.answer(f.admin)).status).toBe(403);
+    expect(await f.app.host.receipt(f.tenantId, f.requestId)).toBeUndefined();
+  });
+
+  it("does not finalize an older pending request with a vote by the requester", async () => {
+    const f = await setupApproval();
+    expect((await f.answer(f.approver)).status).toBe(200);
+    await f.db.updateTable("task_approval_answers")
+      .set({ actor_user_id: f.requester, on_behalf_of_user_id: f.approver })
+      .where("approval_id", "=", f.requestId).execute();
+    await f.delegate(f.secondApprover);
+    await f.checkBlocked();
+    expect((await f.answer(f.member, f.secondApprover)).status).toBe(403);
+    await f.checkDenial(f.member, f.secondApprover, "INVALID_PRIOR_ANSWERS");
+    expect(await f.app.host.receipt(f.tenantId, f.requestId)).toBeUndefined();
+  });
+
+  it("preserves ANY delegation after one rejected slot", async () => {
+    const f = await setupApproval("any");
+    await f.delegate(f.approver);
+    await f.delegate(f.secondApprover);
+    expect((await f.answer(f.member, f.approver, crypto.randomUUID(), "reject")).status).toBe(200);
+    expect((await f.answer(f.member, f.secondApprover)).status).toBe(200);
+    expect((await f.app.host.receipt(f.tenantId, f.requestId))?.decisions).toHaveLength(2);
+  });
+
+  it("rejects the requester on either side of a delegation", async () => {
+    const f = await setupApproval();
+    await f.delegate(f.approver, f.requester);
+    expect((await f.answer(f.requester, f.approver)).status).toBe(403);
+    await f.checkDenial(f.requester, f.approver, "SELF_APPROVAL");
+    // Creation and reassignment already exclude this slot. Exercise a legacy record.
+    await f.db.updateTable("task_approval_assignees").set({ user_id: f.requester })
+      .where("approval_id", "=", f.requestId).where("user_id", "=", f.secondApprover).executeTakeFirstOrThrow();
+    await f.delegate(f.requester);
+    expect((await f.answer(f.member, f.requester)).status).toBe(403);
+    await f.checkDenial(f.member, f.requester, "SELF_APPROVAL");
+    await f.checkBlocked();
+  });
+});
