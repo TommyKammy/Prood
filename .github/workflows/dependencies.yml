@@ -53,6 +53,9 @@ jobs:
         run: node scripts/dependency-licenses.mjs inventory.json
 
   notices:
+    permissions:
+      contents: read
+      vulnerability-alerts: read
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -65,7 +68,7 @@ jobs:
           node-version: 22
       - name: Read existing repository notices
         env:
-          GH_TOKEN: ${{ secrets.DEPENDABOT_ALERTS_READ }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [[ -n "$GH_TOKEN" ]] && gh api --paginate --slurp \
             "repos/$GITHUB_REPOSITORY/dependabot/alerts?state=open&per_page=100" \

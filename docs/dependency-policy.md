@@ -6,9 +6,9 @@
 
 main の notices ジョブは [Dependabot の既存の通知](https://docs.github.com/en/rest/dependabot/alerts#list-dependabot-alerts-for-a-repository) を全ページ読み、未解決の Critical・High を番号単位で集計する。
 これは既定ブランチに対する通知。PRの差分やコンテナ内のOS、同梱コードの網羅的な評価には使えない。
-Dependabot alerts を有効にし、このリポジトリの Dependabot alerts 読み取りに限定した資格情報を Actions secret の DEPENDABOT_ALERTS_READ に設定する。
+リポジトリで Dependabot alerts を有効にする。main の notices ジョブに限り、GitHub Actions が発行する一時的な GITHUB_TOKEN に `vulnerability-alerts: read` を付与する。個人トークンの登録は不要。
 PRではこのジョブを実行しない。通知本文をログや成果物に出さない。
-開発中は件数を警告し、未設定・取得失敗・形式不正は状態不明と表示する。通知の確認を完了した扱いにはしない。
+開発中は件数を警告し、権限不足・取得失敗・形式不正は状態不明と表示する。通知の確認を完了した扱いにはしない。
 
 ## 定期確認
 
