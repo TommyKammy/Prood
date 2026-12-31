@@ -1,4 +1,15 @@
-import { inventory } from "./assessment-counts.mjs";
-const { rows, events } = inventory();
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { inventory, joinContracts, verifyPending } from "./assessment-counts.mjs";
+import { contracts } from "./control-contracts.mjs";
+
+const { rows, audits } = joinContracts(inventory(), contracts);
+const pending = verifyPending({ rows, audits }, JSON.parse(readFileSync("scripts/control-pending.json", "utf8")));
 const categories = Object.fromEntries(Object.entries(Object.groupBy(rows, row => row.category)).map(([k, v]) => [k, v.length]));
-console.log(JSON.stringify({ operations: rows.length, categories, auditEntries: events.length }, null, 2));
+const { sites, counts } = JSON.parse(execFileSync(process.execPath, ["scripts/control-inventory.mjs", "--json"],
+  { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }));
+const summary = {
+  operations: rows.length, categories, auditEntries: audits.length, candidates: counts,
+  pendingOperations: pending.operations.length, pendingEvents: pending.events.length,
+};
+console.log(JSON.stringify(process.argv.includes("--json") ? { summary, rows, audits, sites } : summary, null, 2));

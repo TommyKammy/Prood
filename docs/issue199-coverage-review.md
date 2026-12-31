@@ -102,3 +102,9 @@
 [入口台帳](entry-points.md) と [CLI表](project-profile.md#cli) は登録コードと既存の単体試験で照合する。複数メソッドを展開し、HTTP更新187、MCP更新42を [更新分類](../scripts/mutation-review.json) と双方向照合。HTTP読取123、SSE 1、MCP読取34、トークン発行1、Worker 8、CLI 18、Webシェル14、認証・MCPの包括ルート3を合わせて431登録。USE はミドルウェア、ROUTE は登録の委譲で、個別の操作として二重計上しない。包括ルート内のライブラリ処理は登録単位で数える。公開資産を含め未確認を自動で除外しない。
 
 分類と受入は別に管理する。業務操作は許可・拒否、拒否時の副作用、該当する監査と再送を確認する。読取と購読は開示範囲を、定時処理とCLIは正常・停止を確認する。DB依存試験はSQLiteとPostgreSQL 18双方の成功を必要とする。静的な候補数、イベント種別数、テストの通過数を相互に代用しない。
+
+## 199-4B　契約試験と台帳の対応
+
+`node scripts/control-assessment.mjs --json` は入口・更新分類・試験と監査種別、ソース上の候補を出力する。[対応表](../scripts/control-contracts.mjs) は試験ファイル、試験名、監査種別を指定する。対応は検証箇所への参照であり合格判定ではない。[未登録一覧](../scripts/control-pending.json) は導入時の未整理分。除外ではない。新規登録をここに追加せず契約試験を登録し、対応済みの行を削除する。
+
+従来の #143 の観測に読取を加えるには、空のディレクトリを PROOD_TRACE_DIR に指定し、PROOD_TRACE_READS=1 で各DBの `pnpm exec vitest run --config scripts/mutation-trace.config.mjs --reporter=json --outputFile=対象ディレクトリ/DB名.json` を実行する。DB名は sqlite / postgres。両方が完了後、`node scripts/control-observations.mjs 対象ディレクトリ --json` でテスト名とステータスを照合する。準備処理の呼出や401も含むため、認可・拒否時の無変更・監査の受入には加算しない。

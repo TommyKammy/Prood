@@ -43,3 +43,37 @@ export function inventory() {
   if (!events.length || !rows.some(r => r.category === "cli")) throw Error("Incomplete inventory");
   return { rows, events };
 }
+
+export function joinContracts({ rows, events }, contracts, readTest = read) {
+  const byKey = new Map(rows.map(row => [row.key, row]));
+  const byEvent = new Map(events.map(key => [key, []]));
+  for (const [key, file, title, audits] of contracts) {
+    const row = byKey.get(key);
+    if (!row || row.contract) throw Error("Unknown or duplicate contract: " + key);
+    if (!/^(unit|contracts)\/[\w.-]+$/.test(file) || !title || !readTest("tests/" + file + ".test.ts").includes(title))
+      throw Error("Missing test: " + key);
+    row.contract = { file, title, audits };
+    for (const event of audits) {
+      if (!byEvent.has(event)) throw Error("Unknown audit: " + event);
+      byEvent.get(event).push(key);
+    }
+  }
+  return { rows, audits: [...byEvent].map(([event, operations]) => ({ event, operations })) };
+}
+
+// Existing entries without a reviewed test are debt, not exemptions. New ones
+// must have a test. Removing a linked test must also cause a regression.
+export function verifyPending({ rows, audits }, baseline) {
+  const pending = {
+    operations: rows.filter(row => !row.contract).map(row => row.key),
+    events: audits.filter(row => !row.operations.length).map(row => row.event),
+  };
+  for (const [key, entries] of Object.entries(pending)) {
+    const known = new Set(baseline[key]);
+    const missing = entries.filter(entry => !known.has(entry));
+    if (missing.length) throw Error("Register contract tests for " + missing.join(", "));
+    if (known.size !== entries.length || baseline[key].length !== known.size)
+      throw Error("Remove obsolete pending entries from " + key);
+  }
+  return pending;
+}
