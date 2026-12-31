@@ -978,6 +978,37 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     return { h, admin, projId, wsId, post, invoke };
   }
 
+  it("#197 rejects keyless POSTs and commits one result per explicit operation", async () => {
+    // appendFixture.post sends raw requests: no fixtureWrite defaults here.
+    const { h, admin, projId, wsId, post } = await appendFixture();
+    async function verify(path: string, body: object, field: string, event: string) {
+      const missing = () => post(path, body);
+      const rejected = [...await Promise.all([missing(), missing()]), await missing()];
+      expect(rejected.map(r => r.status), path).toEqual([400, 400, 400]);
+      const events = () => h.db.kysely.selectFrom("outbox_events").select("target_id")
+        .where("event_type", "=", event).where("outcome", "=", "succeeded").execute();
+      expect(await events()).toEqual([]);
+      const send = () => post(path, body, "first-" + field);
+      const responses = [...await Promise.all([send(), send()]), await send()];
+      expect(responses.map(r => r.status).sort(), path).toEqual([200, 200, 201]);
+      const ids = responses.map(r => (r.data[field] as { id: string }).id);
+      expect(ids[0]).toBeTruthy();
+      expect(new Set(ids).size).toBe(1);
+      expect(await events()).toEqual([{ target_id: ids[0] }]);
+      const next = await post(path, body, "next-" + field);
+      expect(next.status, path).toBe(201);
+      expect((next.data[field] as { id: string }).id).not.toBe(ids[0]);
+      expect(await events()).toHaveLength(2);
+      return ids[0]!;
+    }
+    const task = await verify(`projects/${projId}/tasks`, { title: "Review" }, "task", "task.created");
+    await verify(`tasks/${task}/comments`, { body: "Review" }, "comment", "task.comment.created");
+    await verify(`projects/${projId}/sections`, { name: "Review" }, "section", "project.section.created");
+    await verify(`workspaces/${wsId}/notes`, { title: "Review", projectId: projId }, "note", "note.created");
+    await verify(`tasks/${task}/approvals`, { approverUserId: admin.userId, note: "Review" },
+      "approval", "task.approval.requested");
+  });
+
   it("replays note edits, revision restores and deletes across HTTP and MCP", async () => {
     const { h, admin, wsId, post, invoke } = await appendFixture();
     const created = await post(`workspaces/${wsId}/notes`, { title: "Original" }, "note-create");

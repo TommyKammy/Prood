@@ -514,6 +514,14 @@ describe(`H2-P1 user-facing REST API contracts (${targetDb})`, () => {
         })
       ).status,
     ).toBe(400);
+    const session = await app.session(app.scene.approver);
+    const missing = () => fetch(app.baseUrl + delPath, {
+      method: "POST",
+      headers: { ...session.headers, "content-type": "application/json",
+        cookie: session.cookies.map(c => c.name + "=" + c.value).join("; ") },
+      body: JSON.stringify({ toUserId: app.scene.member, startsAt, endsAt }),
+    });
+    expect((await Promise.all([missing(), missing()])).map(r => r.status)).toEqual([400, 400]);
     const listAfterInvalid = await authedFetch(app, app.scene.approver, delPath);
     expect(listAfterInvalid.status).toBe(200);
     const emptyList =
@@ -681,6 +689,12 @@ describe(`H2-P1 user-facing REST API contracts (${targetDb})`, () => {
         )
       ).status,
     ).toBe(403);
+    const fresh = await authedFetch(app, app.scene.approver, delPath, {
+      method: "POST",
+      body: { toUserId: app.scene.member, startsAt, endsAt, requestKey: "new-grant" },
+    });
+    expect(fresh.status).toBe(201);
+    expect(((await fresh.json()) as CreateApprovalDelegationResponse).delegation.id).not.toBe(created.delegation.id);
   });
 });
 

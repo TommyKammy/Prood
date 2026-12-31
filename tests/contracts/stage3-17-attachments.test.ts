@@ -483,15 +483,30 @@ describe(`Stage 3 PR 17 attachments contracts (${process.env.PROOD_TEST_DB})`, (
     });
     expect(outsiderUpload.status).toBe(404);
 
+    // Bypass fixture defaults and send a valid multipart payload without a key.
+    const missing = () => {
+      const form = new FormData();
+      form.set("workspaceId", ctx.workspaceId);
+      form.set("ownerType", "task");
+      form.set("ownerId", ctx.taskId);
+      form.set("file", new Blob([new Uint8Array(VALID_PNG)], { type: "image/png" }), "same.png");
+      return harness.app.request("http://prood.test/api/v1/attachments", {
+        method: "POST", body: form,
+        headers: { origin: "http://prood.test", cookie: ctx.member.jar.toHeader(), "X-Prood-Upload": "1" },
+      });
+    };
+    expect((await Promise.all([missing(), missing()])).map(r => r.status)).toEqual([400, 400]);
+    expect(await harness.db.kysely.selectFrom("attachments").select("id").execute()).toEqual([]);
+
     // 4. Member uploads valid PNG with Idempotency-Key.
-    const submitOnce = () => uploadViaHttp(harness.app, ctx.member.jar, {
+    const submitOnce = (idempotencyKey = "upload-key-1") => uploadViaHttp(harness.app, ctx.member.jar, {
       workspaceId: ctx.workspaceId,
       ownerType: "task",
       ownerId: ctx.taskId,
       filename: "仕様書.png",
       mimeType: "image/png",
       bytes: VALID_PNG,
-      idempotencyKey: "upload-key-1",
+      idempotencyKey,
     });
     const pair = await Promise.all([submitOnce(), submitOnce()]);
     expect(pair.filter(r => r.status === 201)).toHaveLength(1);
@@ -669,6 +684,9 @@ describe(`Stage 3 PR 17 attachments contracts (${process.env.PROOD_TEST_DB})`, (
     expect(
       attEvents.filter((e) => e.eventType === "attachment.upload.denied").length,
     ).toBeGreaterThanOrEqual(3);
+    const fresh = await submitOnce("upload-key-new");
+    expect(fresh.status).toBe(201);
+    expect(((await fresh.json()) as UploadAttachmentResponse).attachment.id).not.toBe(upBody.attachment.id);
   });
 
   it("enforces ADR-0004 §4.4: DB failure rollback cleanup, ambiguous commit reconciliation, Step 3 vs GC exclusion, and delayed put sweep", async () => {
