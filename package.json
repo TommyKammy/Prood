@@ -12,6 +12,8 @@
     "build:web": "pnpm --filter @prood/web build",
     "build": "pnpm build:ts && pnpm build:web",
     "typecheck": "tsc -b && tsc -p tsconfig.tests.json --noEmit",
+    "inventory:controls": "node scripts/control-inventory.mjs",
+    "test:control-evidence": "node scripts/control-evidence.mjs",
     "check:boundaries": "node scripts/check-boundaries.mjs",
     "measure:list": "PROOD_TEST_DB=sqlite playwright test -c tests/loading/playwright.config.ts",
     "measure:shell": "node scripts/measure-shell.mjs",

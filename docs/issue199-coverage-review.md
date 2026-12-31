@@ -46,3 +46,51 @@
 [共通の試験補助](../tests/contracts/authorization-evidence.ts) で実際の評価器を観測する。off は評価呼出なしでHTTPとDBの結果を確認する。shadow と dual はリクエスト単位で読取・書込の呼出を必須とし、主体・所属・役割・対象・入口と、既存判定・AccessKit判定・一致フラグ・最終判定を照合する。HTTPの成否だけから両者の一致を推定しない。
 
 再実行は各DBの PROOD_TEST_DB を指定して `pnpm exec vitest run --project db-contracts i1a-u01-due-change-http stage5b-37-accesskit` を実行する。PostgreSQL は試験用 DATABASE_URL も指定する。SQLite 32成功、PostgreSQL専用1件スキップ。PostgreSQL 18 は33成功。表の3行はモードごとに連続した1試験。制御欠落時の検出率は未測定で、全操作の受入判定には含めない。
+
+## 第3段階　承認・共有・削除の代表操作
+
+[HTTP契約試験](../tests/contracts/i1a-u01-due-change-http.test.ts) の `evidence:` グループで、各操作を off / shadow / dual で実行する。各試験内で拒否後に許可される操作も実行し、入力不備で一律に拒否されていないことを確認する。
+
+| 操作 | 判定の分担 | 拒否と監査 | 許可と監査 |
+|---|---|---|---|
+| 期限変更の承認回答 | タスク読取は両者に許可。承認者の指定は業務側で別に判定 | 未指定メンバーは403、回答・配送は増えず、approval.answer.denied / NOT_ASSIGNED | 指定承認者は200、回答1件、approval.decision.committed と同じイベントIDの配送 |
+| プロジェクトの共有タブ配置保存 | project の read と view_tab の write。個人設定の変更は対象外 | 閲覧者は403、配置・版は不変、project.view_tab.write.denied / FORBIDDEN | メンバーは200、同じ版で保存した配置を再取得、project.view_tab.reordered |
+| タスク削除 | task の read と delete | 閲覧者は403、削除日時・版は不変、task.delete.denied / FORBIDDEN | メンバーは200、削除日時を確認、task.deleted |
+
+共有配置の書込拒否は両DBの3モードで監査が欠落していた。共有配置の保存を明示的に区別し、既存の拒否イベントに対象プロジェクトと共有範囲を記録する。AccessKitによる追加拒否は ACCESSKIT_DUAL_DENY のままとする。
+
+再実行は第2段階のコマンドに `stage3-21-preferences-view-tabs` を追加する。3操作は独立した検証対象であり、読取と更新、読取と承認者指定は異なる条件なので一組の重複制御として扱わない。共有リンクなど他の操作への展開と全件の検出率評価は未実施。
+
+修正後の3ファイルは SQLite 51件成功（PostgreSQL専用1件を除外）、PostgreSQL 18 では52件成功。追加9件は両DBで全件成功。監査・更新台帳の単体試験9件と型検査も成功。
+
+### 第3段階の追加検証
+
+- タスク名変更は viewer で403、版・件名・通知の不変と task.update.denied、member で同じ版を使った更新、版の増加と task.updated を確認した。
+- 期限変更依頼の取り下げは他メンバーで403、dueChange.withdraw.denied と無変更、依頼者でキャンセル状態と operation.canceled を確認した。依頼者本人の条件は業務側の判定。
+- [保守CLI](../tests/contracts/phase33d2-maintenance.test.ts) は実行者未指定、形式不正、管理者権限なし、無効な利用者、不正な計画の各実行直後に終了コードとDB不変を照合する。[定期回収](../tests/unit/worker-retention-sse.test.ts) は無効時、稼働時、停止後を仮想時計で比較する。
+
+### 自動収集
+
+`pnpm inventory:controls` で件数、`node scripts/control-inventory.mjs --json` で対象ファイル・行・列・関数・分類を出力する。[収集処理](../scripts/control-inventory.mjs) はアプリとパッケージの src 配下のTypeScriptを構文解析する。Web表示、ビルド出力、テスト、型宣言を除外した262ファイルでの結果。
+
+| 分類 | 構文上の候補数 | 判断材料 |
+|---|---:|---|
+| 認可 | 1,085 | 判定関数の呼出、役割や許可を参照する条件 |
+| 監査 | 498 | 監査用関数、outboxへの追記、監査テーブルへの挿入 |
+| 停止条件 | 245 | Worker・保守処理・CLIで return、throw、continue、break を含む if 分岐 |
+
+同じ操作の呼出元と下位判定が並ぶ。別名経由、動的呼出、別モジュール内の補助関数、条件式による早期終了等は未分類になり得る。構文一致は業務上の制御と一対一に対応しない。重複制御の確定前に合算して検出率の分母にしない。[収集試験](../tests/unit/control-inventory.test.ts) は新規ソースの追従、コメント・文字列・ビルド・Webの除外と再現性を検査する。
+
+### 観測結果に対する試験の感度
+
+ビルド後、SQLite は `PROOD_TEST_DB=sqlite pnpm test:control-evidence`、PostgreSQL は試験用 DATABASE_URL を指定して `PROOD_TEST_DB=postgres pnpm test:control-evidence` を実行する。[実行スクリプト](../scripts/control-evidence.mjs) は通常の検証が成功した後、[試験で取得した値](../tests/control-evidence.ts)の変更に同じ照合が反応するかを測る。通常試験の異常終了、想定外の例外、規定数不足は合格扱いにしない。
+
+| 観測値の変更 | SQLite | PostgreSQL 18 |
+|---|---:|---:|
+| 評価器の一致呼出数を0にする | 36/36 | 36/36 |
+| 期待した監査行を1件減らす | 36/36 | 36/36 |
+| 拒否時の終了コードを成功にする、または停止中の回収回数を1増やす | 8/8 | 8/8 |
+
+各DBの80件はモード別・操作別の照合回数。Workerの3件は両実行に共通のDB非依存試験。実行スクリプトでのDB契約試験は各26件成功。単体試験4ファイル39件、型検査、境界検査も成功。
+
+**#199の受入判定は保留。** 実装側の制御を変更した試験は0件であり、全体の検出率は算出不能。観測結果の感度から、全操作の網羅性や見逃し0件を結論付けることはできない。

@@ -1,3 +1,4 @@
+import { checkEvidence } from "../control-evidence.js";
 import type { AuthorizationEvaluatorPort, AuthzEvaluationInput } from "@prood/application";
 import type { AccessKitMode } from "@prood/contracts";
 import { createProodAccessKitEvaluator } from "@prood/integration-accesskit";
@@ -43,7 +44,8 @@ export function observeAuthorization(mode: AccessKitMode): {
           value: { mode, matched: true, allowed, accessKitOutcome: allowed ? "allow" : "deny" },
         });
       }
-      expect(count, expected.action).toBeGreaterThan(0);
+      checkEvidence("authorization", [mode, expected.resourceType, expected.action, expected.workspaceRole, allowed].join("/"),
+        count, () => 0, value => expect(value, expected.action).toBeGreaterThan(0));
     },
   };
 }
