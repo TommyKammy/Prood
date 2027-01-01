@@ -121,6 +121,7 @@ function setupDom() {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   resetTaskListState();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -345,6 +346,8 @@ describe("Stage 5A PR 33 unit: taskKind, progress, filter, sort, routing, UI", (
       startOn: "2026-12-08",
       dueOn: "2026-12-12",
     });
+    // The calendar opens on today in the workspace timezone. Keep the fixture month in view.
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-07T12:00:00Z") });
     const cal = createScheduleView({
       mode: "calendar",
       project: prj,
