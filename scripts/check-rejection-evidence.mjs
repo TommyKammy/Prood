@@ -1,16 +1,18 @@
 // Match reviewed contracts to successful request-scoped assertions on both DBs.
 import { contracts } from "./control-contracts.mjs";
 import { cohorts } from "./rejection-contracts.mjs";
-import { rejectionPlan, assessRejection } from "./rejection-evidence.mjs";
+import { rejectionPlan, assessRejection, successPlan, pairedSuccess } from "./rejection-evidence.mjs";
 import { readObservations } from "./control-traces.mjs";
 import { sessionWrites } from "../tests/contracts/control-http-session.ts";
 
 const dir = process.argv[2];
 if (!dir || dir.startsWith("-")) throw Error("Pass the paired trace directory");
+const successes = process.argv.includes("--success") ? successPlan(contracts) : [];
+const expected = new Set(successes.map(c => JSON.stringify([c.key, c.code])));
 const calls = new Map();
 const observations = readObservations(dir, (key, code, db, file, title) => {
-  if (code < 400) return;
   const id = JSON.stringify([key, code]);
+  if (code < 400 && !expected.has(id)) return;
   if (!calls.has(id)) calls.set(id, { sqlite: [], postgres: [] });
   calls.get(id)[db].push({ file, title });
 });
@@ -32,5 +34,10 @@ const count = field => Object.fromEntries(Object.entries(Object.groupBy(checks, 
 const summary = { byStatus, byPhase: count("phase"), results: count("result"),
   checks: checks.length, missing: missing.length,
   operations: new Set(checks.map(c => c.key)).size, events: new Set(checks.map(c => c.event)).size };
+const missingSuccess = successes.filter(check => {
+  const observed = calls.get(JSON.stringify([check.key, check.code]));
+  return !observed || !pairedSuccess(check, observed);
+});
+if (successes.length) summary.success = { checks: successes.length, missing: missingSuccess };
 console.log(JSON.stringify({ summary, ...process.argv.includes("--json") ? { checks } : { missing } }, null, 2));
-if (missing.length) process.exitCode = 1;
+if (missing.length || missingSuccess.length) process.exitCode = 1;

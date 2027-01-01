@@ -44,3 +44,27 @@ it("requires the same full test on both DBs throughout the evidence chain", () =
   calls.sqlite = [entry("sqlite", "B")];
   expect(assessRejection(check, row, calls)).toBe("request");
 });
+
+it("retains the reviewed success cases and distinguishes creation from lookup", async () => {
+  const { successPlan } = await script("rejection-evidence");
+  const plan = successPlan(contracts) as { key: string; code: number }[];
+  expect(new Set(plan.map(c => c.key)).size).toBe(16);
+  expect(plan.filter(c => c.code === 201).map(c => c.key).sort()).toEqual([
+    "POST /api/v1/tasks/:taskRef/copy", "POST /api/v1/workspaces/:workspaceId/business-apps",
+  ]);
+  expect(() => successPlan([["GET /x", "contracts/x", "case", [], { successCode: 404 }]])).toThrow();
+});
+
+it("does not substitute a setup call or a different database case for the reviewed success test", async () => {
+  const { pairedSuccess, successPlan } = await script("rejection-evidence");
+  const [check] = successPlan([["GET /x", "contracts/primary", "rejects", [], {
+    successCode: 200, alsoFile: "contracts/other", also: ["reads"],
+  }]]);
+  const entry = (db: string) => ({ file: "tests/contracts/other.test.ts", title: "suite (" + db + ") > reads A" });
+  const sqlite = [entry("sqlite")];
+  expect(pairedSuccess(check, { sqlite, postgres: [entry("postgres")] })).toBe(true);
+  for (const postgres of [
+    [], [{ ...entry("postgres"), title: "suite (postgres) > reads B" }],
+    [{ ...entry("postgres"), file: "tests/contracts/primary.test.ts" }],
+  ]) expect(pairedSuccess(check, { sqlite, postgres })).toBe(false);
+});

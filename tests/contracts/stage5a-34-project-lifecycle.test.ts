@@ -1497,6 +1497,8 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     const created = await api<{ apps: { id: string }[] }>(h, admin.jar, "POST", path, {
       displayName: "CRM", origin: "https://crm.example", ownerId: admin.userId,
     });
+    expect(created.status).toBe(201);
+    expect(created.data.apps).toHaveLength(1);
     const id = created.data.apps[0]!.id;
     const dir = mkdtempSync(join(tmpdir(), "prood-secrets-"));
     const file = join(dir, "secret");

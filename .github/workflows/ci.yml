@@ -78,11 +78,17 @@ jobs:
           PROOD_TEST_DB: postgres
           DATABASE_URL: postgres://prood:prood@127.0.0.1:5432/prood_test
       - run: node scripts/control-assessment.mjs --paired > coverage/control-summary.json
+      - name: Verify paired rejection and success evidence
+        shell: bash
+        run: node scripts/run-rejection-evidence.mjs | tee coverage/rejection-summary.json
+        env:
+          DATABASE_URL: postgres://prood:prood@127.0.0.1:5432/prood_test
       - uses: actions/upload-artifact@v4
         with:
           name: control-coverage
           path: |
             coverage/control-summary.json
+            coverage/rejection-summary.json
             coverage/controls-*/assessment.json
             coverage/controls-*/coverage-summary.json
           if-no-files-found: error

@@ -555,6 +555,11 @@ describe(`Dev settings & issue key issuance (${targetDb})`, () => {
     // 7. Prefix rename preserves branchName (`prd-7`) while changing display key (`CORE-7`) and reserving old prefix `PRD`
     const doneStatus = platformProj.statuses.find((s) => s.category === "done")!;
     const devPath = `/api/v1/projects/${platformProj.id}/dev-settings`;
+    const visibleSettings = await harness.request(devPath, { cookieHeader: member1.jar.toHeader() });
+    expect(visibleSettings.status).toBe(200);
+    expect(((await visibleSettings.json()) as ProjectDevSettingsResponse).dev).toMatchObject({
+      namespaceId: enabledBody.dev.namespaceId, prefix: "PRD",
+    });
     expect((await harness.request(devPath, { cookieHeader: admin2.jar.toHeader() })).status).toBe(404);
     const verifyDevSettings = await guardRejectedWrite(db, devTargets, {
       workspace_id: wks1, event_type: "project.dev_settings.update.denied", channel: "web",

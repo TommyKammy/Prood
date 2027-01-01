@@ -48,3 +48,21 @@ export function assessRejection(check, row, calls) {
   const audited = paired(...statuses.map(s => (s?.audits ?? []).filter(a => a.event === event)));
   return compared.isDisjointFrom(audited) ? "audit" : "verified";
 }
+
+// A reviewed success assertion lives in the companion, or the primary case
+// when no companion exists. Never pool different test cases across engines.
+export function successPlan(contracts) {
+  return contracts.flatMap(([key, file, title, , options]) => {
+    if (options?.successCode === undefined) return [];
+    const code = options.successCode;
+    if (!Number.isInteger(code) || code < 200 || code >= 300 || options.also?.length > 1)
+      throw Error("Invalid success contract: " + key);
+    return [{ key, code, file: options.alsoFile ?? file, title: options.also?.[0] ?? title }];
+  });
+}
+
+export function pairedSuccess({ file, title }, calls) {
+  const matches = db => new Set(calls[db].filter(c => c.file === "tests/" + file + ".test.ts" &&
+    c.title.split(" > ").at(-1).startsWith(title)).map(c => normalizedCase(c.title, db)));
+  return !matches("sqlite").isDisjointFrom(matches("postgres"));
+}

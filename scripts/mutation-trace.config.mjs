@@ -1,4 +1,4 @@
-// Opt-in instrumentation. Never loaded by the production build or regular CI.
+// Opt-in instrumentation. Used by the isolated evidence run, never by the production build.
 import { nativePairs } from "./mutation-race.mjs";
 import { defineConfig } from "vitest/config";
 

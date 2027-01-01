@@ -1001,6 +1001,10 @@
     "2 <module> fs:rmSync",
     "1 <module> fs:writeFileSync"
   ],
+  "scripts/run-rejection-evidence.mjs": [
+    "1 <module> fs:mkdirSync",
+    "1 <module> fs:rmSync"
+  ],
   "scripts/smoke-compose.mjs": [
     "1 smoke fs:rmSync",
     "2 smoke fs:writeFileSync"
