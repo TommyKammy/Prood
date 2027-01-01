@@ -831,6 +831,19 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       },
     ];
 
+    const registration = await httpJson<ApiErrorResponse>(h.app, admin.jar, "POST",
+      `/api/v1/workspaces/${wsId}/business-apps`, {
+        displayName: "CRM", origin: "https://crm.example", ownerId: admin.userId,
+        projectIds: [prjId], operations: ["task.create"],
+      });
+    expect(registration.status).toBe(400);
+    expect(await h.db.uow.run(repos => repos.businessApps.list(wsId))).toEqual([]);
+    expect((await h.db.uow.run(repos => repos.outbox.listAll()))
+      .filter(e => e.eventType === "business_app.manage.denied")).toEqual([
+      expect.objectContaining({ actorUserId: admin.userId, targetId: prjId,
+        outcome: "denied", reasonCode: "ACCESSKIT_DUAL_DENY" }),
+    ]);
+
     const searchUnscoped = await httpJson<TaskSearchResponse>(
       h.app,
       admin.jar,
@@ -2436,6 +2449,11 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       "/api/v1/admin/accesskit/status",
     );
     expect(forbidden.status).toBe(403);
+
+    const denied = await h.db.uow.run(repos => repos.outbox.listAll());
+    expect(denied.filter(e => e.eventType === "admin.accesskit_status.read.denied")).toEqual([
+      expect.objectContaining({ actorUserId: nonAdmin.userId, outcome: "denied", reasonCode: "FORBIDDEN" }),
+    ]);
 
     // Instance admin -> 200 with verified refs and zero PII
     const okRes = await httpJson<AccessKitStatusResponse>(

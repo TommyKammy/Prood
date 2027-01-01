@@ -733,6 +733,12 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
       calendar: { status: "pending" },
     });
 
+    const changed = await app.db.uow.run(repos => repos.outbox.listAll());
+    expect(changed.filter(e => e.eventType === "task.dueDateChanged")).toEqual([
+      expect.objectContaining({ workspaceId: app.scene.tenantId, actorUserId: app.scene.requester,
+        outcome: "succeeded", targetType: "task" }),
+    ]);
+
     // Cannot withdraw an already-applied operation -> 409
     const withdrawApplied = await authedFetch(
       app,

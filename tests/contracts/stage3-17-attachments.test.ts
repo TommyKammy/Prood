@@ -407,6 +407,44 @@ async function setupWorkspaceProjectAndTask(harness: TestHarness) {
 }
 
 describe(`Stage 3 PR 17 attachments contracts (${process.env.PROOD_TEST_DB})`, () => {
+  it("verifies attachment deletion and restoration audits and unchanged rows on viewer denial", async () => {
+    const harness = await createHarness();
+    const ctx = await setupWorkspaceProjectAndTask(harness);
+    const upload = await uploadViaHttp(harness.app, ctx.member.jar, {
+      workspaceId: ctx.workspaceId, ownerType: "task", ownerId: ctx.taskId,
+      filename: "audit.png", mimeType: "image/png", bytes: VALID_PNG,
+    });
+    expect(upload.status).toBe(201);
+    const { id } = ((await upload.json()) as UploadAttachmentResponse).attachment;
+    const read = () => harness.db.uow.run(repos => repos.attachments.findById(id));
+    for (const [action, method, suffix, version, denied, success] of [
+      ["attachment.delete", "DELETE", "", 1, "attachment.delete.denied", "attachment.deleted"],
+      ["attachment.restore", "POST", "/restore", 2, "attachment.restore.denied", "attachment.restored"],
+    ] as const) {
+      const request = (cookie: string) => harness.app.request(`http://prood.test/api/v1/attachments/${id}${suffix}`, {
+        method, headers: { origin: "http://prood.test", cookie, "content-type": "application/json" },
+        body: JSON.stringify({ expectedVersion: version }),
+      });
+      const events = async () => (await harness.db.uow.run(repos => repos.outbox.listAll()))
+        .filter(e => e.targetId === id && e.action === action);
+      const before = await read();
+      expect((await request(ctx.viewer.jar.toHeader())).status).toBe(403);
+      expect(await read()).toEqual(before);
+      expect(await events()).toEqual([expect.objectContaining({
+        eventType: denied, actorUserId: ctx.viewer.userId, outcome: "denied", reasonCode: "FORBIDDEN",
+      })]);
+      expect((await request(ctx.member.jar.toHeader())).status).toBe(200);
+      const after = await read();
+      expect(after?.version).toBe(version + 1);
+      expect(after?.deletedAt !== null).toBe(method === "DELETE");
+      const recorded = await events();
+      expect(recorded).toHaveLength(2);
+      expect(recorded).toContainEqual(expect.objectContaining({
+        eventType: success, actorUserId: ctx.member.userId, outcome: "succeeded",
+      }));
+    }
+  });
+
   it("uploads, lists, serves via same-origin auth proxy with security headers, enforces revocation/deletion 404, and records audit events", async () => {
     const harness = await createHarness();
     const ctx = await setupWorkspaceProjectAndTask(harness);

@@ -333,6 +333,9 @@ describe(`Dev settings & issue key issuance (${targetDb})`, () => {
       });
     });
 
+    expect((await harness.request(`/api/v1/workspaces/${wks1}/settings`, {
+      cookieHeader: admin2.jar.toHeader(),
+    })).status).toBe(403);
     // 1. Workspace settings permissions
     const memberReadWs = await harness.request(`/api/v1/workspaces/${wks1}/settings`, {
       cookieHeader: member1.jar.toHeader(),
@@ -537,6 +540,12 @@ describe(`Dev settings & issue key issuance (${targetDb})`, () => {
 
     // 7. Prefix rename preserves branchName (`prd-7`) while changing display key (`CORE-7`) and reserving old prefix `PRD`
     const doneStatus = platformProj.statuses.find((s) => s.category === "done")!;
+    const devPath = `/api/v1/projects/${platformProj.id}/dev-settings`;
+    expect((await harness.request(devPath, { cookieHeader: admin2.jar.toHeader() })).status).toBe(404);
+    expect((await harness.request(devPath, {
+      method: "PATCH", cookieHeader: member1.jar.toHeader(),
+      json: { expectedUpdatedAt: enabledBody.dev.updatedAt, prefix: "DENY" },
+    })).status).toBe(403);
     const renameRes = await harness.request(
       `/api/v1/projects/${platformProj.id}/dev-settings`,
       {
@@ -548,6 +557,23 @@ describe(`Dev settings & issue key issuance (${targetDb})`, () => {
     expect(renameRes.status).toBe(200);
     const renamed = (await renameRes.json()) as ProjectDevSettingsResponse;
     expect(renamed.dev?.prefix).toBe("CORE");
+    const audits = await db.uow.run(repos => repos.outbox.listAll());
+    for (const [eventType, actorUserId, targetId] of [
+      ["workspace.settings.read.denied", admin2.userId, wks1],
+      ["workspace.settings.update.denied", member1.userId, wks1],
+      ["project.dev_enable.denied", member1.userId, platformProj.id],
+      ["project.dev_settings.read.denied", admin2.userId, platformProj.id],
+      ["project.dev_settings.update.denied", member1.userId, platformProj.id],
+      ["project.dev_enabled", admin1.userId, platformProj.id],
+      ["project.dev_settings.updated", admin1.userId, platformProj.id],
+    ] as const) {
+      const denied = eventType.endsWith(".denied");
+      expect(audits.filter(e => e.eventType === eventType && e.actorUserId === actorUserId &&
+        e.targetId === targetId), eventType).toEqual([expect.objectContaining({
+          workspaceId: eventType === "workspace.settings.read.denied" ? null : wks1,
+          outcome: denied ? "denied" : "succeeded", reasonCode: denied ? "FORBIDDEN" : null,
+        })]);
+    }
     expect(renamed.dev?.branchPrefix).toBe("prd");
     expect(renamed.dev?.oldPrefixes).toEqual(["PRD"]);
     expect(renamed.dev?.startStatusId).toBe(doneStatus.id);

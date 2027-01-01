@@ -1045,6 +1045,9 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         })).status).toBe(status);
         await verifyPolicy();
       }
+      expect((await server.webJson("/api/v1/workspaces", invitedSignUp.jar, {
+        method: "POST", json: { name: "Denied workspace", slug: "denied-workspace" },
+      })).status).toBe(403);
       const policyPath = "/api/v1/admin/settings/signup-policy";
       const policyBefore = await server.webJson<InstanceSignupPolicyResponse>(policyPath, adminJar);
       const verifyDeniedPolicy = await guardRejectedWrite(db, ["instance_settings"], {
@@ -1354,6 +1357,19 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         },
       );
       expect(expiredReset.status).toBe(403);
+      const records = await db.uow.run(repos => repos.outbox.listAll());
+      for (const eventType of [
+        "admin.bootstrap_token.issued", "admin.bootstrap_token.denied",
+        "admin.bootstrap.completed", "admin.bootstrap.denied",
+        "instance.signup_policy.updated", "workspace.created", "workspace.create.denied",
+        "workspace.invitation.created", "workspace.invitation.denied",
+        "workspace.invitation.revoked", "workspace.member.role_updated",
+        "user.password_reset_token.issued", "user.password_reset.denied", "project.status.created",
+      ]) {
+        expect(records.some(row => row.eventType === eventType &&
+          row.outcome === (eventType.endsWith(".denied") ? "denied" : "succeeded")), eventType).toBe(true);
+      }
+
       expect((await server.webJson(memberPath + "?expectedMembershipVersion=" + encodeURIComponent(current),
         adminJar, { method: "DELETE" })).status).toBe(200);
     },
