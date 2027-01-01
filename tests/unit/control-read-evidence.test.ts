@@ -43,3 +43,16 @@ it("requires separate evidence for off, shadow and dual", () => {
   expect(() => assessRead(row, cases.slice(1))).toThrow("Unpaired reviewed case");
   expect(assessRead(row, cases).evidence).toContain("3モード");
 });
+
+it("keeps each 5R condition tied to one case with all required responses", async () => {
+  const { listChecks, renderListReview } = await import(pathToFileURL(resolve("scripts/control-read-lists.mjs")).href);
+  const checks = listChecks as [string, string, string, number[], string][];
+  const sample = (key: string) => checks.filter(([operation]) => key === operation)
+    .map(([, suite, name, codes]) => ({ file: "tests/contracts/" + suite + ".test.ts", name, codes }));
+  expect(new Set(checks.map(([key]) => key)).size).toBe(77);
+  expect(renderListReview(sample)).toBe(readFileSync("docs/issue199-5r-operations.md", "utf8"));
+  expect(() => renderListReview((key: string) => sample(key).map(c => ({
+    ...c, codes: c.codes.filter(code => code !== 404),
+  })))).toThrow("Missing or ambiguous evidence");
+  expect(() => renderListReview((key: string) => [...sample(key), ...sample(key)])).toThrow("Missing or ambiguous evidence");
+});

@@ -523,6 +523,83 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(await read(prod)).toMatchObject({ ok: true, data: { sourceLinks: [{ url: "https://crm.example/course/local" }] } });
   });
 
+  it("#199 5R compares scoped lists for the same private project over HTTP and MCP", async () => {
+    const { h, admin, workspaceId, projectId } = await businessAppFixture("private");
+    const reader = await signUpUser(h, "lists@example.com", "Lists");
+    const ws = "/api/v1/workspaces/" + workspaceId;
+    expect((await api(h, admin.jar, "POST", ws + "/members", {
+      userId: reader.userId, role: "member",
+    })).status).toBe(201);
+    const project = "/api/v1/projects/" + projectId;
+    const task = await api<TaskResponse>(h, admin.jar, "POST", project + "/tasks", { title: "PrivateListItem" });
+    expect(task.status).toBe(201);
+    const taskRef = task.data.task.id;
+    const note = await api<{ note: { id: string } }>(h, admin.jar, "POST", ws + "/notes",
+      { projectId, title: "PrivateListItem" });
+    expect(note.status).toBe(201);
+    const noteId = note.data.note.id;
+    const taskPath = "/api/v1/tasks/" + taskRef;
+    for (const path of [
+      ...["members", "cycles", "views", "sections", "dependencies", "custom-fields", "triage", "messages",
+        "overview", "planning"].map(part => project + "/" + part),
+      ...["activity", "approvals", "comments", "followers", "dependencies", "github-links", "similar",
+        "timeline"].map(part => taskPath + "/" + part),
+      "/api/v1/notes/" + noteId + "/revisions",
+    ]) {
+      const allowed = await api(h, admin.jar, "GET", path);
+      expect.soft(allowed.status, path).toBe(200);
+      const denied = await api(h, reader.jar, "GET", path);
+      expect.soft(denied.status, path).toBe(404);
+      expect(JSON.stringify(denied.data)).not.toContain("PrivateListItem");
+    }
+    const query = "PrivateListItem";
+    for (const [suffix, target] of [
+      ["/projects", projectId], ["/notes?limit=1", noteId], ["/notes/search?q=" + query + "&limit=1", noteId],
+      ["/pages/suggest?q=" + query, noteId],
+    ] as const) {
+      const full = await api(h, admin.jar, "GET", ws + suffix);
+      const limited = await api(h, reader.jar, "GET", ws + suffix);
+      expect([full.status, limited.status], suffix).toEqual([200, 200]);
+      expect(JSON.stringify(full.data), suffix).toContain(target);
+      expect(JSON.stringify(limited.data), suffix).not.toContain(target);
+      expect(JSON.stringify(limited.data), suffix).not.toContain(query);
+    }
+    for (const [tool, args, target] of [
+      ["list_projects", { workspaceId }, projectId],
+      ["list_notes", { workspaceId, limit: 1 }, noteId],
+      ["search_notes", { workspaceId, query, limit: 1 }, noteId],
+      ["search_tasks", { workspaceId, query, limit: 1 }, taskRef],
+    ] as const) {
+      const full = await callMcpTool(h, admin.userId, "admin@example.com", tool, args, 73);
+      const limited = await callMcpTool(h, reader.userId, "lists@example.com", tool, args, 74);
+      expect([full.isError, limited.isError], tool).toEqual([false, false]);
+      expect(JSON.stringify(full.payload), tool).toContain(target);
+      expect(JSON.stringify(limited.payload), tool).not.toContain(target);
+      if (tool === "search_tasks") expect(limited.payload.items).toEqual([]);
+      else expect(JSON.stringify(limited.payload), tool).not.toContain(query);
+    }
+    const tools: [string, Record<string, unknown>][] = [
+      ["list_project_members", { projectId }],
+      ["list_project_views", { projectId }],
+      ["list_project_sections", { projectId }],
+      ["list_custom_fields", { projectId }],
+      ["list_triage_tasks", { projectId }],
+      ["list_note_revisions", { noteId }],
+      ["list_task_comments", { taskRef }],
+      ["list_task_approvals", { taskRef }],
+      ["list_task_activity", { taskRef }],
+      ["list_task_dependencies", { taskRef }],
+      ["list_task_github_links", { taskRef }],
+    ];
+    for (const [tool, args] of tools) {
+      const allowed = await callMcpTool(h, admin.userId, "admin@example.com", tool, args, 71);
+      expect.soft(allowed.isError, tool).toBe(false);
+      const denied = await callMcpTool(h, reader.userId, "lists@example.com", tool, args, 72);
+      expect.soft(denied, tool).toMatchObject({ isError: true, payload: { error: { status: 404 } } });
+      expect(JSON.stringify(denied.payload)).not.toContain("PrivateListItem");
+    }
+  });
+
   it("#199 5Q isolates personal identities and private task and note details", async () => {
     const { h, admin, projectId, workspaceId } = await businessAppFixture("private");
     const member = await signUpUser(h, "reader@example.com", "Reader");
@@ -624,6 +701,22 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(Object.keys(triage.data.sourceLinksByTask!)).toEqual([triage.data.tasks[0]!.id]);
     expect(triage.data.sourceLinksByTask![triage.data.tasks[0]!.id])
       .toMatchObject([{ appName: "CRM", appStatus: "active", purpose: source.purpose }]);
+    expect(triage.data.counts).toMatchObject({ pending: 2, totalQueue: 2 });
+    expect(triage.data.nextCursor).toBeTruthy();
+    const next = await api<import("@prood/contracts").TriageHttpResponse>(h, admin.jar, "GET",
+      "/api/v1/projects/" + projectId + "/triage?state=pending&limit=1&cursor=" + encodeURIComponent(triage.data.nextCursor!));
+    expect(next.status).toBe(200);
+    expect(next.data.tasks).toHaveLength(1);
+    expect(next.data.tasks[0]!.id).not.toBe(triage.data.tasks[0]!.id);
+    expect(next.data.nextCursor).toBeNull();
+    expect(next.data.counts).toEqual(triage.data.counts);
+    expect(Object.keys(next.data.sourceLinksByTask!)).toEqual([next.data.tasks[0]!.id]);
+    const second = await callMcpTool(h, admin.userId, "admin@example.com", "list_triage_tasks",
+      { projectId, state: "pending", limit: 1, cursor: triage.data.nextCursor }, 44);
+    expect(second).toMatchObject({ isError: false, payload: {
+      tasks: [{ id: next.data.tasks[0]!.id }], counts: triage.data.counts, nextCursor: null,
+    } });
+    expect(second.payload).not.toHaveProperty("sourceLinksByTask");
     const mcp = await callMcpTool(h, admin.userId, "admin@example.com", "list_triage_tasks", { projectId }, 43);
     expect(mcp.isError).toBe(false);
     expect(mcp.payload).not.toHaveProperty("sourceLinksByTask");

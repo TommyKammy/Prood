@@ -207,6 +207,10 @@ const reviewed = new Map([
     [200, 403], 2256, "失効通知・接続終了"]],
 ]);
 
+export function individuallyReviewed(key) {
+  return reviewed.has(key);
+}
+
 export function readScope() {
   const entries = Object.entries(groups).flatMap(([group, keys]) => keys.map(key => [key, group]));
   const byKey = new Map(entries);

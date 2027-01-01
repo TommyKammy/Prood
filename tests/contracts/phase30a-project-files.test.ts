@@ -444,9 +444,29 @@ describe("Phase 30 PR-A: Project Files tab, restore API, and inline PDF preview 
     expect(placeSecretRes.status).toBe(200);
     const secretAtt = await upload(app, adminJar, workspaceId, "task", secretTask.id, "secret_100%.txt", "text/plain", VALID_TXT);
 
+    const shared = await upload(app, adminJar, workspaceId, "task", taskB.id, "shared.txt", "text/plain", VALID_TXT);
+
     // Outsider (member of workspace, can read/write B, CANNOT read C) must NOT see C's file in B (active or deleted)
     const outsiderBActive = (await (await req(app, `/api/v1/projects/${prjB.id}/files`, { jar: outsiderJar })).json()) as ListProjectFilesResponse;
     expect(outsiderBActive.items.some((i) => i.attachment.id === secretAtt.id)).toBe(false);
+    // The hidden upload must neither consume a slot nor leave a phantom page.
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    do {
+      const url: string = `/api/v1/projects/${prjB.id}/files?limit=1` +
+        (cursor ? "&cursor=" + encodeURIComponent(cursor) : "");
+      const response = await req(app, url, { jar: outsiderJar });
+      expect(response.status).toBe(200);
+      const page = (await response.json()) as ListProjectFilesResponse;
+      expect(page.items).toHaveLength(1);
+      seen.push(page.items[0]!.attachment.id);
+      expect(seen.length).toBeLessThanOrEqual(outsiderBActive.items.length);
+      cursor = page.nextCursor;
+    } while (cursor);
+    expect(seen).toEqual(outsiderBActive.items.map(item => item.attachment.id));
+    expect(seen.sort()).toEqual([pdfAtt.id, shared.id].sort());
+    expect(cursor).toBeNull();
+
     // Admin (can read C) DOES see C's file in B with canWrite: true
     const adminBActive = (await (await req(app, `/api/v1/projects/${prjB.id}/files`, { jar: adminJar })).json()) as ListProjectFilesResponse;
     const adminSecretItem = adminBActive.items.find((i) => i.attachment.id === secretAtt.id);

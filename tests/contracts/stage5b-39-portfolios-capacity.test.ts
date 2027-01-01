@@ -564,6 +564,17 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect(memberRollup.status).toBe(200);
     expect(memberRollup.data.projects.map((p) => p.projectId)).toEqual([wsPrj1.id]);
 
+    expect(memberRollup.data.totals.projectCount).toBe(1);
+    expect((await reqJson(h.app, admin.jar, `/api/v1/projects/${privatePrj.id}/tasks`, {
+      method: "POST", body: { title: "Private rollup task" },
+    })).status).toBe(201);
+    const rollupPath = `/api/v1/workspaces/${wsId}/portfolios/${ptf.id}/rollup`;
+    const full = await reqJson<PortfolioRollupResponse>(h.app, admin.jar, rollupPath);
+    expect(full.data.totals).toMatchObject({ projectCount: 2, totalTasks: 1, openTasks: 1 });
+    const filtered = await reqJson<PortfolioRollupResponse>(h.app, member.jar, rollupPath);
+    expect(filtered.data.totals).toEqual(memberRollup.data.totals);
+    expect(filtered.data.portfolio.projectIds).toEqual([wsPrj1.id]);
+
     // Member updates portfolio projects -> adds Public B (replacing Public A), MUST preserve Admin's hidden privatePrj!
     const portfolioPath = `/api/v1/workspaces/${wsId}/portfolios/${ptf.id}`;
     for (const [event_type, method, suffix, body] of [
