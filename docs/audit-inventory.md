@@ -1,6 +1,6 @@
 # イベント種別と参照元
 
-scripts/audit-inventory.mjs で生成。eventType を持つオブジェクトを広く収集し、転送処理やリアルタイム専用も含める。動的な種別は呼出引数と対応表から展開し、中継や定数参照は式として併記する。全種別に共通の保存規則を適用する。対応表は自動化結果の引数別に候補を絞る。監査はOutboxへの記録経路を優先した分類であり、全操作の試験合格を意味しない。
+scripts/audit-inventory.mjs で生成。eventType を持つオブジェクトを広く収集し、転送処理やリアルタイム専用も含める。動的な種別は呼出引数と対応表から展開し、中継や定数参照は式として併記する。全種別に共通の保存規則を適用する。自動化結果とルール操作は記録処理に到達する候補に絞る。監査はOutboxへの記録経路を優先した分類であり、全操作の試験合格を意味しない。
 
 | 種別または式 | 用途 | 定義・参照 |
 |---|---|---|
@@ -52,10 +52,10 @@ scripts/audit-inventory.mjs で生成。eventType を持つオブジェクトを
 | `automation.notification.sent` | 監査 | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) |
 | `automation.prepared` | 監査 | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) |
 | `automation.review` | 監査 | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) |
-| `automation.rule.check_grants` | 監査 | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) |
+| `automation.rule.check_grants` | 定義のみ | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) |
 | `automation.rule.cloned_paused` | 監査 | [project-reuse-helpers.ts](../packages/application/src/work/project-reuse-helpers.ts) |
-| `automation.rule.preview` | 監査 | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) |
-| `automation.rule.preview_resume` | 監査 | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) |
+| `automation.rule.preview` | 定義のみ | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) |
+| `automation.rule.preview_resume` | 定義のみ | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) |
 | `automation.rule.publish` | 監査 | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) |
 | `automation.rule.publish.denied` | 監査 | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) |
 | `automation.rule.resume` | 監査 | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts) |
@@ -318,7 +318,7 @@ scripts/audit-inventory.mjs で生成。eventType を持つオブジェクトを
 | `式 DUE_TRIGGER_EVENT_MAP[triggerKind]` | 式 | [schedule-use-cases.ts](../packages/application/src/work/schedule-use-cases.ts)（対応表候補 due_before_1h → task.due.before_1h、due_overdue → task.due.overdue、due_today → task.due.today） |
 | `式 OPERATION_CANCELED_EVENT_TYPE` | 式 | [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts)（定数 → operation.canceled） |
 | `式 OPERATION_REQUESTED_DELIVERY_EVENT_TYPE` | 式 | [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts)（定数 → operation.requested） |
-| `式 RULE_OPERATION_EVENT_MAP[op]` | 式 | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts)（対応表候補 check_grants → automation.rule.check_grants、preview → automation.rule.preview、preview_resume → automation.rule.preview_resume、publish → automation.rule.publish、resume → automation.rule.resume、stop → automation.rule.stop） |
+| `式 RULE_OPERATION_EVENT_MAP[op]` | 式 | [automation-use-cases.ts](../packages/application/src/work/automation-use-cases.ts)（対応表候補 publish → automation.rule.publish、resume → automation.rule.resume、stop → automation.rule.stop） |
 | `式 ev.eventType as RealtimeChangeKind` | 式 | [realtime.ts](../packages/application/src/realtime.ts)（値の受け渡し） |
 | `式 event.eventType` | 式 | [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts)（値の受け渡し） [workflow-approval-use-cases.ts](../packages/application/src/work/workflow-approval-use-cases.ts)（値の受け渡し） |
 | `式 eventType` | 式 | [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts)（値の受け渡し） |

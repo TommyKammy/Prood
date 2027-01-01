@@ -1527,6 +1527,9 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
         )
       ).status,
     ).toBe("denied");
+    expect((await db.uow.run(r => r.outbox.listByWorkspace(workspace)))
+      .filter(e => e.eventType === "automation.denied" && e.payload.rule === matched.rule))
+      .toContainEqual(expect.objectContaining({ action: "automation.prepare", outcome: "denied" }));
     await db.kysely
       .deleteFrom("workspace_memberships")
       .where("workspace_id", "=", workspace)
@@ -1867,10 +1870,26 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     await w.updateTask(actor, task.id, { assigneeId: owner.userId });
     expect((await w.executeAutomation(...delayed)).status).toBe("skipped");
     await w.updateTask(actor, task.id, { assigneeId: null });
+    const kept = await start();
+    expect((await w.executeAutomation(...kept)).status).toBe("applied");
+    for (let i = 0; i < 2; i++) {
+      expect((await w.decideAutomation(actor, project.id, "assign", kept[3], "keep")).ok).toBe(true);
+    }
+    expect((await events()).filter(e => e.eventType === "automation.keep" && e.targetId === task.id))
+      .toEqual([expect.objectContaining({ outcome: "succeeded", actorUserId: owner.userId })]);
+    await w.updateTask(actor, task.id, { assigneeId: null });
     const fresh = await start();
     expect((await w.executeAutomation(...fresh, false, () => false)).status).toBe("canceled");
     expect((await w.executeAutomation(...fresh, true)).status).toBe("review");
     expect((await w.executeAutomation(...fresh)).status).toBe("applied");
+    const automationEvents = await events();
+    expect(automationEvents).toContainEqual(expect.objectContaining({
+      eventType: "automation.prepared", payload: expect.objectContaining({ rule: "legacy" }), outcome: "succeeded",
+    }));
+    expect(automationEvents).toContainEqual(expect.objectContaining({
+      eventType: "automation.review", targetId: task.id, outcome: "succeeded",
+      payload: expect.objectContaining({ run: fresh[3] }),
+    }));
     const viewer = await h.signUpUser("observer@example.com", "Observer");
     await db.uow.run(async (r) => {
       const createdAt = new Date().toISOString();

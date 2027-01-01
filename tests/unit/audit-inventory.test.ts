@@ -96,6 +96,10 @@ it("distinguishes audit producers from other consumers and resolves automation b
   })) as Array<{ event: string; purpose: string; sources: { usage: string; fn?: string }[] }>;
   expect(rows.filter(row => row.purpose === "unclassified")).toEqual([]);
   const find = (event: string) => rows.find(row => row.event === event);
+  for (const op of ["preview", "preview_resume", "check_grants"]) {
+    expect(find("automation.rule." + op)?.purpose).toBe("declaration");
+  }
+  expect(find("automation.rule.stop")?.purpose).toBe("audit");
   expect(find("task.removed")?.purpose).toBe("realtime");
   expect(find("operation.requested")?.purpose).toBe("delivery");
   for (const event of ["comment.created", "task.activity"]) expect(find(event)?.purpose).toBe("display");

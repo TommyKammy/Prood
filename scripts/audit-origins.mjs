@@ -1,6 +1,6 @@
 import ts from "typescript";
 
-// Reviewed subsets from evaluate(), execute and decide. Other maps use every key.
+// Reviewed result branches and the rule operations that reach appendOutbox.
 const choices = new Map([
   ["status", ["denied", "skipped", "prepared"]],
   ["outcome", ["denied", "skipped", "applied"]],
@@ -17,8 +17,13 @@ export function eventBinding(expr, declaration, unwrap, literalValues, unresolve
   if (ts.isIdentifier(expr) && ref.text.endsWith("_EVENT_TYPE") && ts.isStringLiteralLike(init))
     return { names: [init.text], label: "定数 → " + init.text };
   if (!ts.isElementAccessExpression(expr) || !ts.isObjectLiteralExpression(init)) return;
-  const selected = path === "packages/application/src/work/automation-use-cases.ts" &&
-    ref.text === "AUTOMATION_RESULT_EVENT_MAP" ? choices.get(expr.argumentExpression.getText()) : undefined;
+  let selected;
+  if (path === "packages/application/src/work/automation-use-cases.ts") {
+    if (ref.text === "AUTOMATION_RESULT_EVENT_MAP") selected = choices.get(expr.argumentExpression.getText());
+    // Preview and grant checks return before the mutation transaction.
+    if (ref.text === "RULE_OPERATION_EVENT_MAP" && expr.argumentExpression.getText() === "op")
+      selected = ["publish", "stop", "resume"];
+  }
   const names = [];
   const pairs = [];
   for (const prop of init.properties) {
@@ -52,6 +57,9 @@ const realtimeCalls = new Set(["emitItem", "appendRealtimeChange", "appendRealti
 export function usage(site) {
   const { call, fn, file, event } = site;
   if (event.startsWith("式 ")) return "reference";
+  if (!call && !fn && file.endsWith("/automation-use-cases.ts") &&
+      ["automation.rule.preview", "automation.rule.preview_resume", "automation.rule.check_grants"].includes(event))
+    return "declaration";
   if (outboxCalls.has(call) || (file === "packages/application/src/business-app-operations.ts" && fn === "event"))
     return "audit";
   if (realtimeCalls.has(call)) return "realtime";
@@ -67,7 +75,7 @@ export function classifyOrigins(sites) {
     .map(([event, sources]) => {
       const uses = new Set(sources.map(usage));
       const purpose = event.startsWith("式 ") ? "expression" : uses.has("audit") ? "audit" :
-        ["delivery", "realtime", "display"].find(kind => uses.has(kind)) ?? "unclassified";
+        ["delivery", "realtime", "display", "declaration"].find(kind => uses.has(kind)) ?? "unclassified";
       return { event, purpose, sources: sources.map(s => ({ ...s, usage: usage(s) })) };
     });
 }

@@ -1754,6 +1754,10 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       role: "viewer",
     });
 
+    const outsider = await signUpUser(h, "outside-lifecycle@example.com", "Outsider");
+    const projectsPath = `/api/v1/workspaces/${wsId}/projects`;
+    expect((await api(h, outsider.jar, "GET", projectsPath)).status).toBe(403);
+    expect((await api(h, viewer.jar, "POST", projectsPath, { name: "Denied" })).status).toBe(403);
     const created = await api<ProjectResponse>(
       h,
       admin.jar,
@@ -1850,6 +1854,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       { expectedVersion: 2, name: "Private Leak Test" },
     );
     expect(memberPrivatePatch.status).toBe(404);
+    expect((await api(h, member.jar, "GET", projectsPath + "/" + prj.id)).status).toBe(404);
 
     // Create a task before archiving
     const taskRes = await api<TaskResponse>(
@@ -1930,6 +1935,23 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     );
     expect(deleted.status).toBe(200);
     expect(deleted.data.deletedProjectId).toBe(prj.id);
+    const lifecycleEvents = await h.db.uow.run(repos => repos.outbox.listAll());
+    for (const [eventType, actorUserId, targetId] of [
+      ["project.list.denied", outsider.userId, wsId],
+      ["project.create.denied", viewer.userId, wsId],
+      ["project.read.denied", member.userId, prj.id],
+      ["project.update.denied", member.userId, prj.id],
+      ["project.created", admin.userId, prj.id],
+      ["project.updated", admin.userId, prj.id],
+      ["project.archived", admin.userId, prj.id],
+      ["project.restored", admin.userId, prj.id],
+      ["project.deleted", admin.userId, prj.id],
+    ] as const) {
+      const denied = eventType.endsWith(".denied");
+      expect(lifecycleEvents.some(e => e.eventType === eventType && e.actorUserId === actorUserId &&
+        e.targetId === targetId && e.outcome === (denied ? "denied" : "succeeded") &&
+        e.reasonCode === (denied ? "FORBIDDEN" : null)), eventType).toBe(true);
+    }
 
     // Make member a project member wouldn't expose deleted project; check viewer also sees nothing
     const viewerDeletedList = await api<ProjectListResponse>(

@@ -274,7 +274,7 @@ async function createWorkspace(
   jar: CookieJar,
   name: string,
   timezone = "UTC",
-): Promise<string> {
+): Promise<WorkspaceId> {
   const res = await api<CreateWorkspaceResponse>(h, jar, "POST", "/api/v1/workspaces", {
     name,
     timezone,
@@ -819,6 +819,25 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       `/api/v1/tasks/${publicTask.id}/comments/${memberCommentId}`,
     );
     expect(outsideDelete.status).toBe(403);
+    expect((await api(h, member.jar, "GET",
+      `/api/v1/tasks/${privateTask.id}/timeline/submissions/sub_never_seen`)).status).toBe(404);
+    expect((await api(h, member.jar, "PUT",
+      `/api/v1/workspaces/${ws1}/my-tasks/${privateTask.id}/priority`,
+      { priority: "high", expectedPriority: null })).status).toBe(404);
+    const auditRows = await h.db.uow.run(repos => repos.outbox.listByWorkspace(ws1));
+    for (const [eventType, actorUserId, targetId] of [
+      ["task.comment.create.denied", viewer.userId, publicTask.id],
+      ["task.comment.read.denied", member.userId, privateTask.id],
+      ["task.comment.update.denied", outsider.userId, publicTask.id],
+      ["task.comment.delete.denied", outsider.userId, publicTask.id],
+      ["task.timeline.submission.read.denied", member.userId, privateTask.id],
+      ["task.priority.denied", member.userId, privateTask.id],
+    ] as const) {
+      expect(auditRows.filter(e => e.eventType === eventType && e.actorUserId === actorUserId &&
+        e.targetId === targetId), eventType).toEqual([expect.objectContaining({
+          outcome: "denied", reasonCode: "FORBIDDEN",
+        })]);
+    }
 
     const deletePath = `/api/v1/tasks/${publicTask.id}/comments/${memberCommentId}`;
     const verifyBeforeDelete = await guardRejectedWrite(h.db, commentTargets);
@@ -1477,6 +1496,8 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       expect(res.status).toBe(404);
       expect(res.raw).not.toContain("PRIVATE_APPROVAL_TASK");
     }
+    expect((await approvalAudit("read", member.userId)).filter(row => row.target_id === privateTask.id))
+      .toEqual([expect.objectContaining({ reason_code: "FORBIDDEN" })]);
   });
 
   it("compares personal priority atomically and rejects missing or stale values without success events", async () => {

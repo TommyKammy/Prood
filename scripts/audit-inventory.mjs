@@ -215,11 +215,11 @@ function sourceLink(key, path) {
 
 const classified = classifyOrigins(origins);
 const labels = { audit: "監査", realtime: "リアルタイム", display: "表示", delivery: "配送",
-  expression: "式", unclassified: "要確認" };
+  declaration: "定義のみ", expression: "式", unclassified: "要確認" };
 const purposes = new Map(classified.map(row => [row.event, labels[row.purpose]]));
 const output = [
   "# イベント種別と参照元", "",
-  "scripts/audit-inventory.mjs で生成。eventType を持つオブジェクトを広く収集し、転送処理やリアルタイム専用も含める。動的な種別は呼出引数と対応表から展開し、中継や定数参照は式として併記する。全種別に共通の保存規則を適用する。対応表は自動化結果の引数別に候補を絞る。監査はOutboxへの記録経路を優先した分類であり、全操作の試験合格を意味しない。", "",
+  "scripts/audit-inventory.mjs で生成。eventType を持つオブジェクトを広く収集し、転送処理やリアルタイム専用も含める。動的な種別は呼出引数と対応表から展開し、中継や定数参照は式として併記する。全種別に共通の保存規則を適用する。自動化結果とルール操作は記録処理に到達する候補に絞る。監査はOutboxへの記録経路を優先した分類であり、全操作の試験合格を意味しない。", "",
   "| 種別または式 | 用途 | 定義・参照 |", "|---|---|---|",
   ...[...entries.keys()].sort().map(key =>
     `| \`${key}\` | ${purposes.get(key)} | ${[...entries.get(key)].sort().map(p => sourceLink(key, p)).join(" ")} |`), ""

@@ -1018,6 +1018,24 @@ describe(`Stage 4 PR 23a — Draflow Phase 9–10 integration & v26 schema (${ta
     expect(err409Body.error.code).toBe("VERSION_CONFLICT");
     expect(err409Body.error.currentVersion).toBe(0);
 
+    const ruleEvents = async () => (await httpDb.uow.run(repos => repos.outbox.listAll()))
+      .filter(e => e.projectId === httpProjectId && e.payload.rule === "ext_hook");
+    const beforePreview = await ruleEvents();
+    for (const op of ["preview", "check_grants"]) {
+      expect((await postRule({ ...publishRule, revision: 0, op })).status).toBe(200);
+      expect(await ruleEvents()).toEqual(beforePreview);
+    }
+    expect((await postRule({ ...publishRule, revision: 0 })).status).toBe(200);
+    expect((await postRule({ op: "stop", revision: 1 })).status).toBe(200);
+    const stopped = await ruleEvents();
+    for (const eventType of ["automation.rule.publish", "automation.rule.stop"]) {
+      expect(stopped.filter(e => e.eventType === eventType)).toEqual([
+        expect.objectContaining({ actorUserId: userSession.userId, outcome: "succeeded" }),
+      ]);
+    }
+    expect((await postRule({ op: "preview_resume", revision: 2 })).status).toBe(200);
+    expect(await ruleEvents()).toEqual(stopped);
+
     // 7. Verify v26 automation_* tables survive full encrypted backup/restore
     const key = {
       kind: "raw-key" as const,

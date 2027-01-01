@@ -500,6 +500,9 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       { method: "POST", body: { name: "Viewer Denied" } },
     );
     expect(viewerCreate.status).toBe(403);
+    expect(await h.db.uow.run(repos => repos.outbox.listByWorkspace(wsId))).toContainEqual(
+      expect.objectContaining({ eventType: "portfolio.create", actorUserId: viewer.userId,
+        targetId: wsId, outcome: "denied", reasonCode: "FORBIDDEN" }));
 
     // Outsider cannot read (anti-existence 404)
     const outsiderList = await reqJson<{ error: { code: string } }>(
@@ -558,6 +561,19 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
 
     // Member updates portfolio projects -> adds Public B (replacing Public A), MUST preserve Admin's hidden privatePrj!
     const portfolioPath = `/api/v1/workspaces/${wsId}/portfolios/${ptf.id}`;
+    for (const [event_type, method, suffix, body] of [
+      ["portfolio.update", "PATCH", "", { expectedVersion: ptf.version, name: "Restricted" }],
+      ["portfolio.projects.update", "PUT", "/projects", { expectedVersion: ptf.version, projectIds: [wsPrj2.id] }],
+      ["portfolio.delete", "DELETE", "?expectedVersion=" + ptf.version, undefined],
+    ] as const) {
+      const verify = await guardRejectedWrite(h.db, portfolioTargets, {
+        workspace_id: wsId, actor_user_id: viewer.userId, target_id: ptf.id,
+        event_type, reason_code: "FORBIDDEN", channel: "web",
+      });
+      expect((await reqJson(h.app, viewer.jar, portfolioPath + suffix, { method, body })).status).toBe(403);
+      await verify();
+    }
+
     for (const [expectedVersion, status] of [[undefined, 400], [ptf.version - 1, 409]] as const) {
       const verifyProjects = await guardRejectedWrite(h.db, portfolioTargets);
       expect((await reqJson(h.app, member.jar, portfolioPath + "/projects", {
@@ -662,6 +678,14 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       { method: "DELETE" },
     );
     expect(deleted.status).toBe(200);
+    const records = await h.db.uow.run(repos => repos.outbox.listByWorkspace(wsId));
+    for (const [eventType, actorUserId] of [
+      ["portfolio.created", admin.userId], ["portfolio.updated", admin.userId],
+      ["portfolio.projects.updated", member.userId], ["portfolio.deleted", admin.userId],
+    ]) {
+      expect(records.some(e => e.eventType === eventType && e.actorUserId === actorUserId &&
+        e.targetId === ptf.id && e.outcome === "succeeded"), eventType).toBe(true);
+    }
 
     const recreate = await reqJson<PortfolioResponse>(
       h.app,
@@ -1314,6 +1338,11 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       },
     );
     expect(memberSelfEdit.status).toBe(200);
+    const capacityEvents = await h.db.uow.run(repos => repos.outbox.listByWorkspace(wsId));
+    expect(capacityEvents.filter(e => e.eventType === "user_capacity.update" && e.actorUserId === member.userId))
+      .toEqual([expect.objectContaining({ targetId: admin.userId, outcome: "denied", reasonCode: "FORBIDDEN" })]);
+    expect(capacityEvents.filter(e => e.eventType === "user_capacity.updated" && e.actorUserId === member.userId))
+      .toEqual([expect.objectContaining({ targetId: member.userId, outcome: "succeeded" })]);
     expect(memberSelfEdit.data.capacity.version).toBe(1);
     expect(memberSelfEdit.data.capacity.isCustom).toBe(true);
 
