@@ -58,13 +58,12 @@ it("keeps each 5R condition tied to one case with all required responses", async
 });
 
 it("assigns each read to one phase and keeps the public exception set explicit", async () => {
-  const { phaseMap, publicCases, followUp } = await import(pathToFileURL(resolve("scripts/control-read-acceptance.mjs")).href);
+  const { phaseMap, publicCases } = await import(pathToFileURL(resolve("scripts/control-read-acceptance.mjs")).href);
   const phases = phaseMap() as Map<string, string>;
   expect([...phases.keys()].sort()).toEqual(rows.map(row => row.key).sort());
   expect(["5O", "5P", "5Q", "5R", "5S"].map(phase =>
     [...phases.values()].filter(value => value === phase).length)).toEqual([15, 26, 31, 77, 9]);
   expect([...publicCases.keys()].sort()).toEqual(rows.filter(r => r.group === "公開範囲").map(r => r.key).sort());
-  for (const key of followUp.keys()) expect(phases.get(key)).toBe("5R");
 });
 
 it("requires paired success in the designated response test, even if another test reads the same path", async () => {
@@ -75,4 +74,39 @@ it("requires paired success in the designated response test, even if another tes
   ], "public", "response fields");
   expect(() => check([403])).toThrow("Missing or ambiguous paired read");
   expect(() => check([200])).not.toThrow();
+});
+
+it("requires the reviewed 5T case for each read, including lists filtered with HTTP 200", async () => {
+  const { readPermissions } = await import(pathToFileURL(resolve("scripts/control-read-permissions.mjs")).href);
+  const { verifyReadPermissions } = await import(pathToFileURL(resolve("scripts/control-read-acceptance.mjs")).href);
+  const cases = readPermissions as { key: string; file: string; title: string; status: number }[];
+  expect(new Set(cases.map(c => c.key)).size).toBe(12);
+  expect(cases.filter(c => c.status === 200).map(c => c.key).sort()).toEqual(["MCP list_templates", "MCP list_trash"]);
+  const sample = (key: string) => {
+    const { file, title, status } = cases.find(c => c.key === key)!;
+    return [{ file: "tests/" + file + ".test.ts", name: "suite > " + title, codes: [...new Set([200, status])] }];
+  };
+  expect(() => verifyReadPermissions(sample)).not.toThrow();
+  for (const { key, title, file, status } of cases) {
+    expect(rows.find(r => r.key === key)).toMatchObject({ contract: { permissions: expect.arrayContaining([{ file, title }]) } });
+    expect(() => verifyReadPermissions((k: string) => k === key
+      ? sample(k).map(c => ({ ...c, codes: c.codes.filter(code => code !== status) })) : sample(k)))
+      .toThrow("Missing read permission evidence");
+  }
+});
+
+it("requires the scope denial audit on both databases and rejects unregistered read events", async () => {
+  const { verifyReadAudits } = await import(pathToFileURL(resolve("scripts/control-read-acceptance.mjs")).href);
+  const row = rows.find(r => r.key.endsWith("/audit/scope"))!;
+  const audit = {
+    file: "tests/contracts/stage5b-37-accesskit.test.ts",
+    title: "suite > enforces AccessKit policies on recurrence",
+    event: "audit.read.denied",
+  };
+  const result = { 403: { audits: [audit] } };
+  expect(() => verifyReadAudits(row, { sqlite: result, postgres: result })).not.toThrow();
+  expect(() => verifyReadAudits(row, { sqlite: result, postgres: {} })).toThrow("Missing paired");
+  expect(() => verifyReadAudits(row, {
+    sqlite: result, postgres: { 403: { audits: [{ ...audit, event: "other.denied" }] } },
+  })).toThrow("Unregistered read audit");
 });

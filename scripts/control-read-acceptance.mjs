@@ -1,10 +1,11 @@
-// #199 5S. Verify the reviewed cases before counting operations. Never equate a 2xx with acceptance.
+// #199 5S–5T. Verify the reviewed cases before counting operations. Never equate a 2xx with acceptance.
 import { pathToFileURL } from "node:url";
 import { readScope, assessRead, collectReads, individuallyReviewed } from "./control-read-evidence.mjs";
 import { rolesKeys, verifyCases as roles } from "./control-read-roles.mjs";
 import { personalKeys, verifyCases as personal } from "./control-read-personal.mjs";
 import { listChecks, renderListReview } from "./control-read-lists.mjs";
 import { readObservations } from "./control-traces.mjs";
+import { readPermissions } from "./control-read-permissions.mjs";
 import { normalizedCase } from "./control-results.mjs";
 
 const ws = "GET /api/v1/workspaces/:workspaceId/";
@@ -23,21 +24,34 @@ export const publicCases = new Map([
   ["GET /api/v1/bootstrap/status", [lifecycle, "契約版と初期化前後のフラグ・キャッシュ禁止"]],
 ]);
 
-// Individual follow-up decisions. Positive reads alone cannot establish the exclusion of other subjects.
-export const followUp = new Map([
-  [ws + "members", "所属外"],
-  ["MCP list_workspace_members", "所属外"],
-  [ws + "capacities", "所属外"],
-  ["MCP get_workspace_member_availability", "所属外"],
-  [ws + "custom-fields", "所属外"],
-  [ws + "project-templates", "所属外"],
-  ["GET /api/v1/project-templates/:templateId/versions", "対象外テンプレート"],
-  ["MCP list_templates", "参加範囲外のテンプレート除外"],
-  ["MCP list_attachments", "添付元の閲覧権限撤回"],
-  ["MCP list_trash", "別利用者の削除済み項目の除外"],
-  ["GET /api/v1/tasks/:taskRef/reactions", "非公開タスクのGET"],
-  [ws + "projects/:id/worker-inbox", "プロジェクトの閲覧権限撤回"],
-]);
+const additional = new Map(readPermissions.map(c => [c.key, c]));
+
+export function verifyReadPermissions(paired) {
+  for (const { key, file, title, status } of readPermissions) {
+    const matches = paired(key).filter(c => c.file === "tests/" + file + ".test.ts" &&
+      c.name.split(" > ").at(-1) === title);
+    if (matches.length !== 1 || !matches[0].codes.includes(200) || !matches[0].codes.includes(status))
+      throw Error("Missing read permission evidence: " + key);
+  }
+}
+
+export function verifyReadAudits({ key, contract }, observation) {
+  for (const db of ["sqlite", "postgres"]) {
+    for (const status of Object.values(observation[db])) {
+      for (const { event } of status.audits ?? []) {
+        if (!contract.audits.includes(event)) throw Error("Unregistered read audit: " + key + " " + event);
+      }
+    }
+  }
+  if (key === ws + "audit/scope") {
+    const matches = db => (observation[db][403]?.audits ?? []).filter(a =>
+      a.event === "audit.read.denied" && a.file === "tests/" + contract.file + ".test.ts" &&
+      a.title.split(" > ").at(-1).startsWith(contract.title));
+    if (!matches("sqlite").some(a => matches("postgres").some(b =>
+      normalizedCase(a.title, "sqlite") === normalizedCase(b.title, "postgres"))))
+      throw Error("Missing paired scope denial audit");
+  }
+}
 
 export function phaseMap() {
   const scope = readScope();
@@ -54,7 +68,7 @@ export function phaseMap() {
   }
   if (scope.length !== phases.size || scope.some(r => !phases.has(r.key) ||
       (r.group === "公開範囲") !== publicCases.has(r.key)) ||
-      [...followUp.keys()].some(key => !phases.has(key))) throw Error("Read review scope drift");
+      additional.size !== readPermissions.length || [...additional.keys()].some(key => phases.get(key) !== "5R")) throw Error("Read review scope drift");
   return phases;
 }
 
@@ -83,6 +97,7 @@ export function renderAcceptance(dir) {
   const phases = phaseMap();
   const { record, paired } = collectReads();
   const observations = new Map(readObservations(dir, record).map(row => [row.key, row]));
+  verifyReadPermissions(paired);
   roles(paired);
   personal(paired);
   renderListReview(paired);
@@ -94,14 +109,17 @@ export function renderAcceptance(dir) {
     const [suite, description] = publicCases.get(key) ?? [];
     requireSuccess(key, cases, suite, suite === oauth ? "completes OAuth discovery" : "#199 5S limits");
     const { codes } = assessRead(row, cases);
+    verifyReadAudits(row, observations.get(key));
     const phase = phases.get(key);
     const link = suite ? "../tests/contracts/" + suite + ".test.ts" : "issue199-" + phase.toLowerCase() + "-operations.md";
-    return `| \`${key}\` | [${phase}](${link}) | ${codes.join(", ")} | ${description ?? followUp.get(key) ?? "—"} | ${contract.audits.join(" / ") || "—"} | ${verifiedSideEffects(observations.get(key))} |`;
+    const review = additional.get(key);
+    const extra = review ? `[${review.condition}](../tests/${review.file}.test.ts)` : "—";
+    return `| \`${key}\` | [${phase}](${link}) | ${codes.join(", ")} | ${description ?? extra} | ${contract.audits.join(" / ") || "—"} | ${verifiedSideEffects(observations.get(key))} |`;
   });
   return [
-    "# #199 第5S段階 読取・購読の横断照合", "",
-    "[判定方法・残課題](issue199-5s-review.md)。応答コードは観測値。無変更欄は共通比較で自動照合できた条件のみ。", "",
-    "| 操作 | 根拠 | 両DB共通応答 | 公開内容または追加確認点 | 登録監査 | 拒否時の無変更 |",
+    "# #199 第5T段階 読取・購読の横断照合", "",
+    "[判定方法・残課題](issue199-5t-review.md)。応答コードは観測値。無変更欄は共通比較で自動照合できた条件のみ。", "",
+    "| 操作 | 根拠 | 両DB共通応答 | 公開内容または5T検査条件 | 登録監査 | 拒否時の無変更 |",
     "|---|---|---|---|---|---|", ...lines,
   ].join("\n") + "\n";
 }

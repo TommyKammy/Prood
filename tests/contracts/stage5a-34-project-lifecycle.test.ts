@@ -1,3 +1,4 @@
+import { createLocalFsAttachmentStorage } from "@prood/integration-storage";
 import { CONTRACT_VERSION } from "@prood/contracts";
 import { fixtureWrite } from "../fixture-submission.js";
 import { deliverOne } from "../../apps/worker/src/task-notifications.js";
@@ -13,6 +14,7 @@ import {
   authorizeBusinessApp,
   type BusinessAppHandler,
   exchangeBusinessAppSecret,
+  createAttachmentUseCases,
   createRealtimeHub,
   createRealtimeUseCases,
   createSystemIdGenerator,
@@ -101,6 +103,7 @@ class CookieJar {
 }
 
 interface Harness {
+  storage?: ReturnType<typeof createLocalFsAttachmentStorage>;
   auth: ReturnType<typeof createBetterAuthAdapter>;
   driver: DbDriverKind;
   db: KyselyBackedDatabaseClient;
@@ -127,7 +130,7 @@ afterEach(async () => {
   }
 });
 
-async function createHarness(targetVersion?: number): Promise<Harness> {
+async function createHarness(targetVersion?: number, storage?: Harness["storage"]): Promise<Harness> {
   const driver = targetDriver();
   let currentMs = Date.parse("2026-12-07T02:00:00.000Z");
   const clock = {
@@ -174,6 +177,7 @@ async function createHarness(targetVersion?: number): Promise<Harness> {
     trustedOrigins: ["http://prood.test"],
   });
   const app = createApp({
+    ...(storage && { attachmentStorage: storage }),
     workerService: createWorkerService(db, { now: () => clock.now() }),
     businessAppHttps: true,
     integrationBaseUrl: "https://prood.test",
@@ -187,6 +191,7 @@ async function createHarness(targetVersion?: number): Promise<Harness> {
   });
 
   const harness: Harness = {
+    ...(storage && { storage }),
     auth,
     driver,
     db,
@@ -271,6 +276,9 @@ async function callMcpTool(
 
   await grantTestClient(h.db.uow, "mcp-34-client");
   const server = createProodMcpServer({
+    ...(h.storage && { attachmentUseCases: createAttachmentUseCases({
+      uow: h.db.uow, idGenerator: createSystemIdGenerator(), clock: h.clock, storage: h.storage,
+    }) }),
     knowledgeUseCases: createKnowledgeUseCases({ uow: h.db.uow, idGenerator: createSystemIdGenerator(), clock: h.clock }),
     resource: "http://prood.test/mcp",
     trustedOrigins: ["http://prood.test"],
@@ -360,8 +368,8 @@ async function callMcpTool(
 }
 
 describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () => {
-  async function businessAppFixture(visibility: "workspace" | "private" = "workspace", targetVersion?: number) {
-    const h = await createHarness(targetVersion);
+  async function businessAppFixture(visibility: "workspace" | "private" = "workspace", targetVersion?: number, storage?: Harness["storage"]) {
+    const h = await createHarness(targetVersion, storage);
     const admin = await signUpUser(h, "admin@example.com", "Admin", true);
     const actor = { actorType: "user", channel: "web", userId: admin.userId } as const;
     const ws = await api<CreateWorkspaceResponse>(h, admin.jar, "POST", "/api/v1/workspaces",
@@ -522,6 +530,106 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(await write(prod, "production")).toEqual({ status: 400 });
     expect(await change(dev, "https://crm.example", 3)).toMatchObject({ ok: true });
     expect(await read(prod)).toMatchObject({ ok: true, data: { sourceLinks: [{ url: "https://crm.example/course/local" }] } });
+  });
+
+  it("#199 5T checks workspace reads before and after joining", async () => {
+    const { h, admin, workspaceId, projectId } = await businessAppFixture();
+    const reader = await signUpUser(h, "reader@example.com", "Reader");
+    const ws = "/api/v1/workspaces/" + workspaceId;
+    const templates = ws + "/project-templates";
+    const created = await api<{ template: { id: string } }>(h, admin.jar, "POST", templates,
+      { name: "OnlyOwnerBlueprint", sourceProjectId: projectId, visibility: "private", includeTasks: false });
+    expect(created.status).toBe(201);
+    const id = created.data.template.id;
+    const versions = "/api/v1/project-templates/" + id + "/versions";
+    for (const [path, code] of [
+      [ws + "/members", 403], [ws + "/capacities", 404], [ws + "/custom-fields", 404],
+      [templates, 403], [versions, 404],
+    ] as const) {
+      expect((await api(h, admin.jar, "GET", path)).status, path).toBe(200);
+      const denied = await api(h, reader.jar, "GET", path);
+      expect(denied.status, path).toBe(code);
+      expect(JSON.stringify(denied.data)).not.toContain(admin.userId);
+      expect(JSON.stringify(denied.data)).not.toContain("OnlyOwnerBlueprint");
+    }
+    const tools = ["list_workspace_members", "get_workspace_member_availability"];
+    const read = (tool: string) => callMcpTool(h, reader.userId, "reader@example.com", tool, { workspaceId }, 81);
+    for (const tool of tools) {
+      const denied = await read(tool);
+      expect(denied, tool).toMatchObject({ isError: true, payload: { error: { status: 403 } } });
+      expect(JSON.stringify(denied.payload)).not.toContain(admin.userId);
+    }
+    expect((await api(h, admin.jar, "POST", ws + "/members", {
+      userId: reader.userId, role: "member",
+    })).status).toBe(201);
+    for (const tool of tools) {
+      const visible = await read(tool);
+      expect(visible.isError, tool).toBe(false);
+      expect(JSON.stringify(visible.payload)).toContain(admin.userId);
+    }
+    expect((await api(h, reader.jar, "GET", versions)).status).toBe(404);
+    for (const path of [ws + "/members", ws + "/capacities", ws + "/custom-fields"]) {
+      expect((await api(h, reader.jar, "GET", path)).status, path).toBe(200);
+    }
+    const shared = await api<{ template: { id: string } }>(h, admin.jar, "POST", templates,
+      { name: "SharedBlueprint", sourceProjectId: projectId, visibility: "workspace", includeTasks: false });
+    expect(shared.status).toBe(201);
+    const expected = [{ id: shared.data.template.id }];
+    expect(await api(h, reader.jar, "GET", templates)).toMatchObject({ status: 200, data: { templates: expected } });
+    const full = await callMcpTool(h, admin.userId, "admin@example.com", "list_templates", { workspaceId }, 82);
+    expect(full).toMatchObject({ isError: false, payload: { projectTemplates: expect.arrayContaining([expect.objectContaining({ id })]) } });
+    const limited = await read("list_templates");
+    expect(limited).toMatchObject({ isError: false, payload: { projectTemplates: expected } });
+    expect(JSON.stringify(limited.payload)).not.toContain(id);
+  });
+
+  it("#199 5T rechecks project membership for attachments, reactions, trash and worker inbox", async () => {
+    const rootDir = mkdtempSync(join(tmpdir(), "prood-read-attachments-"));
+    extraTempDirs.push(rootDir);
+    const { h, admin, workspaceId, projectId } = await businessAppFixture(
+      "private", undefined, createLocalFsAttachmentStorage({ rootDir }),
+    );
+    const reader = await signUpUser(h, "reader@example.com", "Reader");
+    const ws = "/api/v1/workspaces/" + workspaceId;
+    const project = "/api/v1/projects/" + projectId;
+    for (const parent of [ws, project]) {
+      expect((await api(h, admin.jar, "POST", parent + "/members", {
+        userId: reader.userId, role: "member",
+      })).status).toBe(201);
+    }
+    const create = async (title: string) => {
+      const result = await api<TaskResponse>(h, admin.jar, "POST", project + "/tasks", { title });
+      expect(result.status).toBe(201);
+      return result.data.task;
+    };
+    const task = await create("Current");
+    const deleted = await create("Trashed");
+    expect((await api(h, admin.jar, "DELETE",
+      `/api/v1/tasks/${deleted.id}?expectedVersion=${deleted.version}`)).status).toBe(200);
+    const form = new FormData();
+    form.set("workspaceId", workspaceId);
+    form.set("ownerType", "task");
+    form.set("ownerId", task.id);
+    form.set("file", new File(["sample"], "private.txt", { type: "text/plain" }));
+    const upload = await h.app.request("http://prood.test/api/v1/attachments", fixtureWrite("/api/v1/attachments", {
+      method: "POST", body: form, headers: { origin: "http://prood.test", cookie: admin.jar.toHeader(), "x-prood-upload": "1" },
+    }));
+    expect(upload.status).toBe(201);
+    const attachment = (await upload.json()).attachment;
+    const attachments = () => callMcpTool(h, reader.userId, "reader@example.com", "list_attachments",
+      { ownerType: "task", ownerId: task.id }, 83);
+    const trash = () => callMcpTool(h, reader.userId, "reader@example.com", "list_trash", { workspaceId }, 84);
+    const paths = [ws + "/projects/" + projectId + "/worker-inbox",
+      `/api/v1/tasks/${task.id}/reactions?workspaceId=${workspaceId}`];
+    for (const path of paths) expect((await api(h, reader.jar, "GET", path)).status, path).toBe(200);
+    expect(await attachments()).toMatchObject({ isError: false, payload: { attachments: [{ id: attachment.id }] } });
+    expect(await trash()).toMatchObject({ isError: false, payload: { items: [{ id: deleted.id }] } });
+    await h.db.uow.run(repos => repos.projects.deleteMembership(projectId, reader.userId));
+    for (const path of paths) expect((await api(h, reader.jar, "GET", path)).status, path).toBe(404);
+    const denied = await attachments();
+    expect(denied).toMatchObject({ isError: true, payload: { error: { status: 404 } } });
+    expect(JSON.stringify(denied.payload)).not.toContain(attachment.id);
+    expect(await trash()).toMatchObject({ isError: false, payload: { items: [] } });
   });
 
   it("#199 5S limits anonymous health, profile, bootstrap and replay responses to public fields", async () => {

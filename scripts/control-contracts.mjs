@@ -106,7 +106,7 @@ export const phase5L = [
   ["GET /api/v1/workspaces/:workspaceId/ai/settings", "contracts/stage4-26-ai-gateway", "enforces admin-only AI settings", []],
   ["GET /api/v1/projects/:projectId/files", "contracts/phase30a-project-files", "aggregates direct", []],
   ["GET /api/v1/tasks/:taskId/attachments", "contracts/stage5b-37-accesskit", "enforces owner authz", []],
-  ["GET /api/v1/workspaces/:workspaceId/audit/scope", "contracts/stage5b-37-accesskit", auditAccess, []],
+  ["GET /api/v1/workspaces/:workspaceId/audit/scope", "contracts/stage5b-37-accesskit", auditAccess, ["audit.read.denied"]],
   ["GET /api/v1/tasks/:taskRef/timeline/newer", "contracts/stage35-task-timeline", "upgrades cleanly", []],
   ["GET /api/v1/tasks/:taskRef/timeline/summary", "contracts/stage35-task-timeline", "upgrades cleanly", []],
   ["GET /api/v1/workspaces/:workspaceId/inbox/:inboxItemId", "contracts/stage3-20-collaboration-workbench-mcp", "handles comment CRUD", []],
