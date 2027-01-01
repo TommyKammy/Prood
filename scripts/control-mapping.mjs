@@ -1,4 +1,5 @@
 import ts from "typescript";
+import { normalizedCase } from "./control-results.mjs";
 
 // Static references are leads for review. They can include fixtures, skipped
 // tests or a different assertion in the same file. Never promote them to passes.
@@ -99,8 +100,7 @@ export function caseIndex() {
   const byRoute = new Map();
   function add(key, code, db, file, title) {
     if (code !== 403 && code !== 404 && (code < 200 || code >= 300)) return;
-    const normalized = title.replace(" (" + db + ") > ", " (DB) > ")
-      .replace(" [" + db + "] > ", " [DB] > ");
+    const normalized = normalizedCase(title, db);
     const id = JSON.stringify([file, normalized]);
     if (!byRoute.has(key)) byRoute.set(key, new Map());
     const cases = byRoute.get(key);

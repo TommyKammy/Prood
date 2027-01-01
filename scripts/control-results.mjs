@@ -36,10 +36,14 @@ export function pairedResults(reports, revision, registered) {
 
 // Only a single operation between the before snapshot and a successful DB
 // comparison can receive attribution. Never infer an assertion from a response alone.
+export function normalizedCase(title, db) {
+  return title.replace(" (" + db + ") > ", " (DB) > ").replace(" [" + db + "] > ", " [DB] > ");
+}
+
 export function pairedAudits(row, code) {
   return (row.sqlite[code]?.audits ?? []).filter(left =>
     row.postgres[code]?.audits?.some(right => left.file === right.file && left.event === right.event &&
-      left.title.replace(" (sqlite) > ", " (DB) > ") === right.title.replace(" (postgres) > ", " (DB) > ")));
+      normalizedCase(left.title, "sqlite") === normalizedCase(right.title, "postgres")));
 }
 
 export function compareObservations(rows) {
@@ -88,14 +92,16 @@ export function attributeObservations(records, passed, lookup, db, onCall) {
             lookup.get(first.key)?.category === "mcp-write" &&
             second.key === "POST /mcp" && second.code === 200) call = first;
       }
-      if ([401, 403, 404, 429].includes(call?.code) && lookup.has(call.key)) {
+      if ([400, 401, 403, 404, 409, 422, 429].includes(call?.code) && lookup.has(call.key)) {
         const statuses = lookup.get(call.key)[db];
         const audits = statuses[call.code]?.audits ?? [];
         if (typeof auditType === "string" && auditType &&
             !audits.some(a => a.file === file && a.title === title && a.event === auditType)) {
           audits.push({ file, title, event: auditType });
         }
-        statuses[call.code] = { file, title, stateCompared: true, ...(audits.length ? { audits } : {}) };
+        const comparisons = statuses[call.code]?.comparisons ?? [];
+        if (!comparisons.some(c => c.file === file && c.title === title)) comparisons.push({ file, title });
+        statuses[call.code] = { file, title, stateCompared: true, comparisons, ...(audits.length ? { audits } : {}) };
       }
       guard.calls = [];
     } else {

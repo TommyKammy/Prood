@@ -158,7 +158,7 @@ it.each(["http", "mcp"])("keeps only the known %s fixture envelope around one au
   expect(compareObservations([row]).total.forbiddenStateAndAudit).toBe(1);
 });
 
-it.each([401, 404, 429])("requires the same %i rejection and audit on both databases", async code => {
+it.each([400, 401, 404, 409, 422, 429])("requires the same %i rejection and audit on both databases", async code => {
   const { attributeObservations, pairedAudits } = await import(pathToFileURL(resolve("scripts/control-results.mjs")).href);
   const key = "GET /task";
   const row = { key, category: "http-read", postgres: {}, sqlite: {} };
