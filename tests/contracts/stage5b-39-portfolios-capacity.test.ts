@@ -2166,6 +2166,14 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       proposer: "Editor", benefit: "", projectId: project.id });
     const first = await save(0);
     expect(first.data.snapshot?.results[0]?.cost).toBe(2500000);
+    const summary = await reqJson(h.app, admin.jar, url + "/summary");
+    expect(summary.status).toBe(200);
+    expect(summary.data).toMatchObject({ quarter: "2027-Q1", plan: {
+      stage: "draft", budget: 5000000, cost: null, revision: 1,
+    } });
+    const hidden = await reqJson(h.app, viewer.jar, url + "/summary");
+    expect(hidden.status).toBe(404);
+    expect(hidden.data).not.toHaveProperty("plan");
     const outlook = (jar:CookieJar)=>reqJson<import("@prood/contracts").PortfolioOutlook>(h.app,jar,
       root+"/portfolio-outlook?ids="+portfolio.id+"&from=2026-Q4&to=2027-Q1");
     expect((await outlook(admin.jar)).data.rows).toMatchObject([{stage:"draft",quarter:"2027-Q1",cost:2500000}]);

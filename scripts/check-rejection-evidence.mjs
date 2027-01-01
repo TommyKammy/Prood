@@ -7,6 +7,7 @@ import { sessionWrites } from "../tests/contracts/control-http-session.ts";
 if (!process.argv[2]) throw Error("Pass the paired trace directory");
 const rows = new Map(readObservations(process.argv[2]).map(row => [row.key, row]));
 const checks = [];
+const include5E = process.argv.includes("--include-5e");
 function requireEvent(key, code, event, file, title, mode) {
   const row = rows.get(key);
   if (!row) throw Error("Unknown operation " + key);
@@ -19,6 +20,13 @@ for (const key of sessionWrites) {
   requireEvent(key, 401, "auth.failed", "contracts/control-http", "requires a session on each");
 }
 for (const [key, file, title, events, opts] of contracts) {
+  if (include5E && key === "POST /api/integrations/oauth/token") {
+    for (const status of [401, 429]) requireEvent(key, status, "business_app.token.denied", file, title);
+  }
+  if (include5E && ["GET /api/v1/workspaces/:workspaceId/audit/events",
+    "GET /api/v1/workspaces/:workspaceId/audit/export"].includes(key)) {
+    requireEvent(key, 403, "audit.read.denied", file, title);
+  }
   if (key === "POST /api/v1/tasks/:taskRef/due-change-requests") {
     requireEvent(key, 404, "dueChange.request.denied", file, "enforces authentication, tenant isolation, and role checks");
   }
@@ -34,10 +42,12 @@ for (const [key, file, title, events, opts] of contracts) {
   }
 }
 const missing = checks.filter(check => !check.verified);
-const byStatus = Object.fromEntries([401, 403, 404].map(code =>
+const expected = include5E ? { 401: 52, 403: 20, 404: 3, 429: 1 } : { 401: 51, 403: 18, 404: 3 };
+const byStatus = Object.fromEntries(Object.keys(expected).map(Number).map(code =>
   [code, new Set(checks.filter(c => c.code === code).map(c => c.key)).size]));
 const summary = { byStatus, checks: checks.length, missing: missing.length,
   operations: new Set(checks.map(c => c.key)).size, events: new Set(checks.map(c => c.event)).size };
 console.log(JSON.stringify({ summary, ...process.argv.includes("--json") ? { checks } : { missing } }, null, 2));
-if (missing.length || byStatus[401] !== 51 || byStatus[403] !== 18 || byStatus[404] !== 3 || checks.length !== 84)
+if (missing.length || Object.entries(expected).some(([code, count]) => byStatus[code] !== count) ||
+    checks.length !== (include5E ? 88 : 84))
   process.exitCode = 1;

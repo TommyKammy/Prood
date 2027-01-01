@@ -36,6 +36,7 @@ function createWebDistFixture(): WebDistFixture {
     "index.html",
     '<!doctype html><html><head><link rel="stylesheet" href="/assets/shell-ABC123.css" /></head><body><script type="module" src="/assets/shell-ABC123.js"></script></body></html>',
   );
+  write("favicon.ico", "icon");
   write("automation.html", "<!doctype html><html><body>automation review</body></html>");
   write("studio.html", "<!doctype html><html><body>automation studio</body></html>");
   write("shell.js", "console.log('compat shell');");
@@ -56,6 +57,65 @@ function createAssetTestApp() {
 }
 
 describe("@prood/server Web-Standard app", () => {
+  it.each([
+    ["/", "index.html"],
+    ["/oauth/consent", "index.html"],
+    ["/oauth/consent/", "index.html"],
+    ["/automation/studio", "index.html"],
+    ["/automation/review", "automation.html"],
+    ["/automation/review.js", "automation.js"],
+    ["/automation/studio.js", "studio.js"],
+    ["/shell.js", "shell.js"],
+    ["/shell.css", "shell.css"],
+    ["/favicon.ico", "favicon.ico"],
+    ["/assets/:file", "assets/shell-ABC123.js"],
+    ["/chunks/:file", "chunks/settings-ABC123.js"],
+  ] as const)("serves public shell [%s]", async (route, file) => {
+    const fixture = createWebDistFixture();
+    const empty = mkdtempSync(join(tmpdir(), "prood-missing-shell-"));
+    try {
+      const app = createAssetTestApp();
+      const missing = createAssetTestApp();
+      mountWebShellAssets(app, fixture.dir);
+      mountWebShellAssets(missing, empty);
+      const hashed = route.includes(":file");
+      const path = hashed ? "/" + file : route;
+      const response = await app.request(path);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe(fixture.contents.get(file));
+      const mime = file.endsWith(".html") ? "text/html" : file.endsWith(".js") ? "application/javascript" :
+        file.endsWith(".css") ? "text/css" : "image/vnd.microsoft.icon";
+      expect(response.headers.get("content-type")?.split(";")[0]).toBe(mime);
+      expect(response.headers.get("cache-control")).toBe(hashed ? "public, max-age=31536000, immutable" :
+        file === "favicon.ico" ? "public, max-age=86400" : "no-store");
+      expect((await missing.request(path)).status).toBe(404);
+    } finally {
+      rmSync(fixture.dir, { recursive: true, force: true });
+      rmSync(empty, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["/automation", "/projects/:projectId/automation"])("redirects legacy shell [%s]", async route => {
+    const dir = mkdtempSync(join(tmpdir(), "prood-redirect-"));
+    try {
+      const app = createAssetTestApp();
+      mountWebShellAssets(app, dir);
+      const id = generateEntityId("prj", 1_795_000_000_000, new Uint8Array(10).fill(1));
+      const response = await app.request(route.replace(":projectId", id));
+      expect(response.status).toBe(302);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(response.headers.get("location")).toBe(route === "/automation" ?
+        "/?view=automation" : `/?project=${id}&view=automation`);
+      if (route.includes(":projectId")) {
+        const invalid = await app.request("/projects/invalid/automation");
+        expect(invalid.status).toBe(302);
+        expect(invalid.headers.get("location")).toBe("/?view=automation");
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("handles /healthz and /api/v1/health via Fetch Request/Response without Node HTTP", async () => {
     const app = createApp({
       clock: { now: () => new Date("2026-11-27T09:00:00.000Z") },

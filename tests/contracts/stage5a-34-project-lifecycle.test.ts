@@ -1506,9 +1506,19 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         });
       expect((await token(secret, "grant_type=client_credentials&scope=admin")).status).toBe(400);
       expect((await token(secret, undefined, { origin: "https://crm.example" })).status).toBe(400);
+      // The rate counter is expected to advance on rejection. No token or success event may be added.
+      const guardToken = (reason: string) => guardRejectedWrite(h.db,
+        ["business_apps", "business_app_credentials", "business_app_tokens", "business_app_requests"], {
+          workspace_id: workspaceId, event_type: "business_app.token.denied", channel: "api",
+          actor_user_id: null, target_id: id, reason_code: reason,
+        });
+      const verifyInvalid = await guardToken("INVALID_CLIENT");
       const invalid = await token("pas_" + "0".repeat(64));
       expect(invalid.status).toBe(401);
       expect(await invalid.json()).toEqual({ error: "invalid_client" });
+      expect(invalid.headers.get("cache-control")).toBe("no-store");
+      expect(invalid.headers.get("www-authenticate")).toBe('Basic realm="prood-integrations"');
+      await verifyInvalid();
       const ok = await token(secret);
       expect(ok.status).toBe(200);
       expect(ok.headers.get("cache-control")).toBe("no-store");
@@ -1516,12 +1526,21 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       const data = await ok.json() as { access_token: string; expires_in: number };
       expect(data.expires_in).toBe(300);
       expect(data.access_token.startsWith("pat_")).toBe(true);
+      expect(await h.db.kysely.selectFrom("outbox_events")
+        .select(["actor_type", "actor_user_id", "target_id", "outcome", "reason_code", "channel"])
+        .where("workspace_id", "=", workspaceId).where("event_type", "=", "business_app.token.issued")
+        .execute()).toEqual([{ actor_type: "system", actor_user_id: null, target_id: id,
+          outcome: "succeeded", reason_code: null, channel: "api" }]);
       const usage = await api(h, admin.jar, "GET", path);
       expect(usage.data).toMatchObject({ apps: [{
         lastUsedAt: h.clock.now().toISOString(), failures24h: 1,
       }] });
       for (let i = 0; i < 28; i++) expect((await token("wrong")).status).toBe(401);
+      const verifyLimited = await guardToken("RATE_LIMITED");
       const limited = await token(secret);
+      expect(limited.headers.get("cache-control")).toBe("no-store");
+      expect(await limited.json()).toEqual({ error: "rate_limited" });
+      await verifyLimited();
       expect(limited.status).toBe(429);
       expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
       const second = await api<{ apps: { id: string }[] }>(h, admin.jar, "POST", path, {

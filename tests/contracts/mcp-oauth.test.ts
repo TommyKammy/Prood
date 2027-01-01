@@ -423,6 +423,13 @@ describe(`MCP OAuth 2.1 interoperability with Better Auth & FastMCP (${targetDb}
 
     const server = await startTestHttpServer(db);
 
+    const metadata = server.baseURL + "/.well-known/oauth-authorization-server";
+    const canonical = await fetch(metadata);
+    const alias = await fetch(metadata + "/api/auth");
+    expect(canonical.status).toBe(200);
+    expect(alias.status).toBe(200);
+    expect(await alias.json()).toEqual(await canonical.json());
+
     // Unauthenticated /mcp call must return 401 + RFC 9728 resource_metadata
     const unauthMcpRes = await fetch(server.mcpResource, {
       method: "POST",
@@ -504,6 +511,24 @@ describe(`MCP OAuth 2.1 interoperability with Better Auth & FastMCP (${targetDb}
         expect(blocked.status).toBe(401);
         expect(await blocked.json()).toMatchObject({ code: "INVALID_WORKER_AUTH" });
       }
+    }
+
+    // Exercise the registered wildcard separately from the canonical /mcp endpoint.
+    const nested = new URL(server.mcpResource + "/tools");
+    const anonymous = await fetch(nested, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+    });
+    expect(anonymous.status).toBe(401);
+    expect(anonymous.headers.get("www-authenticate")).toContain("resource_metadata=");
+    const nestedClient = new Client({ name: "nested-contract", version: "1.0.0" });
+    try {
+      await nestedClient.connect(new StreamableHTTPClientTransport(nested, {
+        requestInit: { headers: { authorization: `Bearer ${accessToken}` } },
+      }));
+      expect((await nestedClient.listTools()).tools.map(tool => tool.name)).toContain("whoami");
+    } finally {
+      await nestedClient.close();
     }
 
     // Connect real @modelcontextprotocol/sdk Client over StreamableHTTPClientTransport

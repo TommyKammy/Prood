@@ -577,6 +577,15 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
       method: "POST", body: { name: "Library", fieldType: "single_select", options: [{ label: "Keep" }] },
     });
     expect(library.status).toBe(201);
+    const impactPath = workspaceFields + "/" + library.data.field.id + "/impact";
+    const impact = await reqJson(h.app, adminJar, impactPath, { method: "GET" });
+    expect(impact.status).toBe(200);
+    expect(impact.data).toMatchObject({ field: { id: library.data.field.id },
+      linkedProjects: [], totalLinkedProjects: 0, totalValueCount: 0, automationRuleCount: 0 });
+    const outsider = await bootstrapAndSignUp(h, "impact-outsider@example.com", "Outsider");
+    const denied = await reqJson(h.app, outsider.jar, impactPath, { method: "GET" });
+    expect(denied.status).toBe(403);
+    expect(denied.data).not.toHaveProperty("field");
     const libraryBefore = await reqJson(h.app, adminJar, workspaceFields, { method: "GET" });
     await rejectOptions(workspaceFields + "/" + library.data.field.id, "PATCH", {
       name: "Not applied", expectedVersion: library.data.field.version,

@@ -51,7 +51,7 @@ export function compareObservations(rows) {
     observed: group.filter(row => paired(row, () => true)).length,
     success: group.filter(row => paired(row, success)).length,
     successAndForbidden: group.filter(row => paired(row, success) && paired(row, code => code === 403)).length,
-    ...Object.fromEntries([[401, "unauthorized"], [403, "forbidden"], [404, "hidden"]].flatMap(([code, name]) => [
+    ...Object.fromEntries([[401, "unauthorized"], [403, "forbidden"], [404, "hidden"], [429, "rateLimited"]].flatMap(([code, name]) => [
       [name + "StateAndAudit", group.filter(row => pairedAudits(row, code).length).length],
       [name + "StateCompared", group.filter(row => row.sqlite[code]?.stateCompared && row.postgres[code]?.stateCompared).length],
     ])),
@@ -88,7 +88,7 @@ export function attributeObservations(records, passed, lookup, db, onCall) {
             lookup.get(first.key)?.category === "mcp-write" &&
             second.key === "POST /mcp" && second.code === 200) call = first;
       }
-      if ([401, 403, 404].includes(call?.code) && lookup.has(call.key)) {
+      if ([401, 403, 404, 429].includes(call?.code) && lookup.has(call.key)) {
         const statuses = lookup.get(call.key)[db];
         const audits = statuses[call.code]?.audits ?? [];
         if (typeof auditType === "string" && auditType &&

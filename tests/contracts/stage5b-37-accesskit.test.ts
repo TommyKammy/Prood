@@ -1,3 +1,4 @@
+import { guardRejectedWrite } from "./rejected-write.js";
 import { fixtureWrite } from "../fixture-submission.js";
 import { taskReorderPreconditions } from "@prood/domain";
 import { grantTestClient } from "../grant-mcp.js";
@@ -128,6 +129,7 @@ afterEach(async () => {
 });
 
 async function createHarness(options?: {
+  auditLog?: import("@prood/application").AuditLogReaderPort;
   mode?: "off" | "shadow" | "dual";
   extraDeniesForWorkspace?: (workspaceId: string) => readonly Rule[];
   llmGateway?: LlmGatewayPort;
@@ -242,6 +244,7 @@ async function createHarness(options?: {
     mcpHandler,
     authzEvaluator,
     attachmentStorage,
+    ...(options?.auditLog ? { auditLog: options.auditLog } : {}),
     ...(options?.llmGateway ? { llmGateway: options.llmGateway } : {}),
     trustedOrigins: ["http://prood.test"],
     realtimeHub,
@@ -2555,6 +2558,10 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
     const noteAttId = ((await upNoteRes.json()) as { attachment: { id: string } })
       .attachment.id;
 
+    const listed = await httpJson(h.app, member.jar, "GET", `/api/v1/notes/${bNoteId}/attachments`);
+    expect(listed.status).toBe(200);
+    expect(listed.data).toMatchObject({ attachments: [{ id: noteAttId }] });
+
     // Baseline viewer can list & download both attachments before AccessKit deny
     expect(
       (await httpJson<unknown>(h.app, member.jar, "GET", `/api/v1/tasks/${bTaskId}/attachments`)).status,
@@ -4316,7 +4323,24 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
 
   it("enforces AccessKit policies on recurrence (read/write/delete) and audit_log (read/export) in Dual mode (Codex P2)", async () => {
     let activeDenies: Rule[] = [];
+    const searches: string[] = [];
     const h = await createHarness({
+      auditLog: {
+        viewerTokenTtlSeconds: 300,
+        async searchProjectScope() { throw new Error("Unexpected project lookup"); },
+        async searchWorkspaceScope({ workspaceId }) {
+          searches.push(workspaceId);
+          const event = {
+            id: "visible", eventId: null, action: "task.create", crud: "c",
+            occurredAt: null, receivedAt: null, outcome: "succeeded" as const, channel: "web",
+            actorId: null, actorName: null, actorType: null, isAnonymous: false,
+            targetType: null, targetId: null, reasonCode: null, scopeKind: "workspace",
+            workspaceId, projectId: null, groupId: null, fields: {},
+          };
+          return { events: [event, { ...event, id: "other", workspaceId: "other" }],
+            hasMore: false, nextCursor: null };
+        },
+      },
       mode: "dual",
       extraDeniesForWorkspace: () => activeDenies,
     });
@@ -4449,6 +4473,18 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
     ).toBe(404);
 
     // 2. Enforce audit_log read & export in Dual mode
+    activeDenies = [];
+    const audit = `/api/v1/workspaces/${wsId}/audit`;
+    const events = await httpJson(h.app, admin.jar, "GET", audit + "/events");
+    expect(events.status).toBe(200);
+    expect(events.data).toMatchObject({ scope: { workspaceId: wsId }, events: [{ id: "visible" }] });
+    const exported = await httpJson(h.app, admin.jar, "GET", audit + "/export?format=json");
+    expect(exported.status).toBe(200);
+    expect(exported.data).toMatchObject({ workspaceId: wsId, events: [{ id: "visible" }] });
+    expect(await h.db.kysely.selectFrom("outbox_events")
+      .select(["actor_user_id", "target_id", "outcome", "reason_code"])
+      .where("workspace_id", "=", wsId).where("event_type", "=", "audit.exported").execute())
+      .toEqual([{ actor_user_id: admin.userId, target_id: wsId, outcome: "succeeded", reason_code: null }]);
     activeDenies = [
       {
         id: "deny_c13_audit_read",
@@ -4459,23 +4495,18 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
         conditions: [],
       },
     ];
-    const scopeDenied = await httpJson<ApiErrorResponse>(
-      h.app,
-      admin.jar,
-      "GET",
-      `/api/v1/workspaces/${wsId}/audit/scope`,
-    );
-    expect(scopeDenied.status).toBe(403);
-    const auditOutbox = await h.db.kysely
-      .selectFrom("outbox_events")
-      .select(["event_type", "reason_code", "target_id"])
-      .where("workspace_id", "=", wsId)
-      .where("target_id", "=", wsId)
-      .where("reason_code", "=", "ACCESSKIT_DUAL_DENY")
-      .execute();
-    expect(auditOutbox.some((ev) => ev.event_type === "audit.read.denied")).toBe(
-      true,
-    );
+    const expectDenied = async (path: string) => {
+      const verify = await guardRejectedWrite(h.db, ["workspaces", "workspace_memberships"], {
+        workspace_id: wsId, event_type: "audit.read.denied", channel: "web",
+        actor_user_id: admin.userId, target_id: wsId, reason_code: "ACCESSKIT_DUAL_DENY",
+      });
+      const response = await httpJson(h.app, admin.jar, "GET", audit + path);
+      expect(response.status).toBe(403);
+      expect(response.data).not.toHaveProperty("events");
+      await verify();
+    };
+    await expectDenied("/events");
+    await expectDenied("/scope");
 
     // audit_log:export denied while audit_log:read allowed -> scope is 200, export is 403
     activeDenies = [
@@ -4498,15 +4529,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
         )
       ).status,
     ).toBe(200);
-    expect(
-      (
-        await httpJson<ApiErrorResponse>(
-          h.app,
-          admin.jar,
-          "GET",
-          `/api/v1/workspaces/${wsId}/audit/export?format=json`,
-        )
-      ).status,
-    ).toBe(403);
+    await expectDenied("/export?format=json");
+    expect(searches).toEqual([wsId, wsId]);
   });
 });
