@@ -307,6 +307,14 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
     expect(c2.status).toBe(201);
     const msg2 = ((await c2.json()) as ProjectMessageResponse).message;
 
+    const detailPath = `/api/v1/projects/${prjId}/messages/${msg2.id}`;
+    const visible = await req(h.app, detailPath, { jar: viewer.jar });
+    expect(visible.status).toBe(200);
+    expect(await visible.text()).toContain(msg2.id);
+    const hidden = await req(h.app, detailPath, { jar: outsider.jar });
+    expect(hidden.status).toBe(404);
+    expect(await hidden.text()).not.toContain(msg2.id);
+
     const messages = `/api/v1/projects/${prjId}/messages`;
     for (const [expectedVersion, status] of [[undefined, 400], [msg2.version + 1, 409]] as const) {
       const verifyPin = await guardRejectedWrite(h.db, messageTargets);

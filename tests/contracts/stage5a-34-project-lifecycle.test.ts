@@ -40,6 +40,7 @@ import type {
 } from "@prood/contracts";
 import type { ProjectId, SectionId, TaskPublicId, UserId } from "@prood/domain";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
+import { createKnowledgeUseCases } from "@prood/feature-knowledge/server";
 import { createProodMcpServer } from "@prood/integration-mcp-sdk";
 import {
   createWorkerService,
@@ -269,6 +270,7 @@ async function callMcpTool(
 
   await grantTestClient(h.db.uow, "mcp-34-client");
   const server = createProodMcpServer({
+    knowledgeUseCases: createKnowledgeUseCases({ uow: h.db.uow, idGenerator: createSystemIdGenerator(), clock: h.clock }),
     resource: "http://prood.test/mcp",
     trustedOrigins: ["http://prood.test"],
     uow: h.db.uow,
@@ -519,6 +521,57 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(await write(prod, "production")).toEqual({ status: 400 });
     expect(await change(dev, "https://crm.example", 3)).toMatchObject({ ok: true });
     expect(await read(prod)).toMatchObject({ ok: true, data: { sourceLinks: [{ url: "https://crm.example/course/local" }] } });
+  });
+
+  it("#199 5Q isolates personal identities and private task and note details", async () => {
+    const { h, admin, projectId, workspaceId } = await businessAppFixture("private");
+    const member = await signUpUser(h, "reader@example.com", "Reader");
+    const base = "/api/v1/workspaces/" + workspaceId;
+    const asAdmin = (tool: string, args: Record<string, unknown>, id: number) =>
+      callMcpTool(h, admin.userId, "admin@example.com", tool, args, id);
+    const asReader = (tool: string, args: Record<string, unknown>, id: number) =>
+      callMcpTool(h, member.userId, "reader@example.com", tool, args, id);
+    for (const [call, user] of [[asAdmin, admin], [asReader, member]] as const) {
+      expect((await api(h, user.jar, "GET", "/api/v1/me")).data).toMatchObject({ user: { id: user.userId } });
+      expect(await call("whoami", {}, 61)).toMatchObject({ isError: false, payload: { userId: user.userId } });
+    }
+    expect(await asReader("get_my_profile", { workspaceId }, 60)).toMatchObject({
+      isError: true, payload: { error: { status: 403 } },
+    });
+    expect(await asReader("list_inbox", { workspaceId }, 62)).toMatchObject({
+      isError: true, payload: { error: { status: 403 } },
+    });
+    expect((await api(h, admin.jar, "POST", base + "/members", {
+      userId: member.userId, role: "member",
+    })).status).toBe(201);
+    expect(await asReader("list_inbox", { workspaceId }, 63)).toMatchObject({
+      isError: false, payload: { items: expect.any(Array) },
+    });
+    const task = await api<TaskResponse>(h, admin.jar, "POST", "/api/v1/projects/" + projectId + "/tasks",
+      { title: "Private task Q" });
+    expect(task.status).toBe(201);
+    const taskRef = task.data.task.id;
+    const note = await api<{ note: { id: string } }>(h, admin.jar, "POST", base + "/notes",
+      { projectId, title: "Private note Q" });
+    expect(note.status).toBe(201);
+    const noteId = note.data.note.id;
+    const path = "/api/v1/notes/" + noteId;
+    expect((await api(h, admin.jar, "PATCH", path, { expectedVersion: 1, title: "Private note Q2" })).status).toBe(200);
+    const history = await api<{ revisions: { id: string }[] }>(h, admin.jar, "GET", path + "/revisions");
+    const revision = history.data.revisions[0]!.id;
+    for (const url of [base + "/projects/" + projectId, base + "/tasks/" + taskRef, base + "/tasks/" + taskRef + "/worker",
+      path, path + "/revisions/" + revision]) {
+      expect((await api(h, admin.jar, "GET", url)).status, url).toBe(200);
+      const hidden = await api(h, member.jar, "GET", url);
+      expect(hidden.status, url).toBe(404);
+      expect(JSON.stringify(hidden.data)).not.toMatch(/Private (note|task) Q/);
+    }
+    for (const [tool, args] of [["get_note", { noteId }], ["get_task_recurrence", { taskRef }]] as const) {
+      expect((await asAdmin(tool, args, 64)).isError).toBe(false);
+      const hidden = await asReader(tool, args, 65);
+      expect(hidden).toMatchObject({ isError: true, payload: { error: { status: 404 } } });
+      expect(JSON.stringify(hidden.payload)).not.toMatch(/Private (note|task) Q/);
+    }
   });
 
   it("limits business app source details to task readers and keeps private references out of other surfaces", async () => {
@@ -2563,6 +2616,12 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       `/api/v1/workspaces/${wsId}/me/favorites`,
     );
     expect(adminFavs.data.favorites).toHaveLength(0);
+
+    const adminHistory = await api<UserRecentListResponse>(
+      h, admin.jar, "GET", `/api/v1/workspaces/${wsId}/me/recents`,
+    );
+    expect(adminHistory.status).toBe(200);
+    expect(adminHistory.data.recents).toEqual([]);
 
     // Switching pubProj to private immediately revokes it from member's live favorites & recents
     // AND emits a payload-free workspace invalidation (`projectId: null`) to workspace subscribers

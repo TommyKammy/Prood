@@ -610,6 +610,14 @@ describe(`Stage 3.5 — Task Timeline v23 contracts (${targetDriver()})`, () => 
     expect(committedLookup.status).toBe(200);
     expect(committedLookup.data.submission).toEqual(sub1.data.submission);
 
+    const otherLookup = await reqJson<TaskTimelineSubmissionResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/timeline/submissions/sub_idem_1?workspaceId=${workspaceId}`,
+      { jar: viewer.jar },
+    );
+    expect(otherLookup.status).toBe(200);
+    expect(otherLookup.data.submission).toEqual({ status: "unknown" });
+
     // Post 2 more comments to test opaque cursor pagination.
     harness.nowMs += 1000;
     const sub2 = await reqJson<TaskTimelineSubmissionResponse>(
