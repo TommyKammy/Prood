@@ -4,7 +4,7 @@ import { contracts } from "./control-contracts.mjs";
 const db = process.env.PROOD_TEST_DB;
 export default defineConfig({
   test: {
-    include: [...new Set([...contracts.map(([, file]) => "tests/" + file + ".test.ts"),
+    include: [...new Set([...contracts.flatMap(([, file, , , opts]) => [file, opts?.alsoFile].filter(Boolean).map(f => "tests/" + f + ".test.ts")),
       "tests/unit/control-boundaries.test.ts"])],
     testTimeout: 45000,
     maxWorkers: 3,

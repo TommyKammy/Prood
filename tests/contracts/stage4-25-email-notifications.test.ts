@@ -377,6 +377,8 @@ describe(`Stage 4 PR 25: Email notifications (${targetDb})`, () => {
       schedulesEnabled: false,
       approvalExpiryEnabled: false,
     });
+    const disabled = createProodWorker({ uow: db.uow, clock, emailTransport: transport, emailEnabled: false });
+    expect((await disabled.runEmailNotificationsOnce()).claimed).toBe(0);
     const workerB = createProodWorker({
       uow: db.uow,
       workerId: "wrk_email_b",

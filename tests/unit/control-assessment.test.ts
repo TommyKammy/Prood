@@ -95,6 +95,20 @@ it("only attributes a state comparison to a single request in a passing test", a
   expect(compareObservations([row]).total.forbiddenStateAndAudit).toBe(1);
 });
 
+it("requires both enabled and disabled worker variants", () => {
+  const rows = [{ key: "Worker retention", contract: {
+    file: "unit/timer", title: "scheduled", variants: ["(true)", "(false)"],
+  } }];
+  const run = (...values: boolean[]) => verifyRuns({ success: true, testResults: [{
+    name: "/tests/unit/timer.test.ts", assertionResults: values.map(v => ({
+      title: "scheduled (" + v + ")", status: "passed",
+    })),
+  }] }, rows);
+  expect(() => run(true)).toThrow(/variant/);
+  expect(() => run(false, true, false)).toThrow(/variant/);
+  expect(() => run(true, false)).not.toThrow();
+});
+
 it("requires separate positive evidence when the primary test only covers denial", () => {
   const rows = [{ key: "POST /view", contract: { file: "contracts/example", title: "denies", also: ["allows"] } }];
   const passing = { title: "allows", status: "passed" };
@@ -105,6 +119,11 @@ it("requires separate positive evidence when the primary test only covers denial
   expect(() => verifyRuns(report(), rows)).toThrow(/companion/);
   expect(() => verifyRuns(report({ ...passing, status: "pending" }), rows)).toThrow(/companion/);
   expect(() => verifyRuns(report(passing, passing), rows)).toThrow(/companion/);
+  const cross = [{ key: "Worker job", contract: { ...rows[0]!.contract, alsoFile: "unit/timer" } }];
+  expect(() => verifyRuns(report(passing), cross)).toThrow(/companion/);
+  const separate = report();
+  separate.testResults.push({ name: "/tests/unit/timer.test.ts", assertionResults: [passing] });
+  expect(() => verifyRuns(separate, cross)).not.toThrow();
 });
 
 it.each(["http", "mcp"])("keeps only the known %s fixture envelope around one audited operation", async kind => {

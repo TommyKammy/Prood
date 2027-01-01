@@ -442,6 +442,8 @@ describe(`Stage 4 PR 24 scheduled jobs & schedule trigger engine (${targetDb})`,
       retentionEnabled: false,
       approvalExpiryEnabled: false,
     });
+    const disabled = createProodWorker({ uow: db.uow, clock, schedulesEnabled: false });
+    expect(await disabled.runSchedulesOnce()).toBe(0);
     const processed = await worker.runSchedulesOnce();
     expect(processed).toBe(2);
 

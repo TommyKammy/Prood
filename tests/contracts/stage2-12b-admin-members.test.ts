@@ -776,6 +776,30 @@ const membershipTargets = [
 ] as const;
 
 describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () => {
+  it("creates the initial admin via CLI and stops a second initialization", async () => {
+    const db = (await createIsolatedDb()).openClient();
+    await db.migrate();
+    const server = await startTestHttpServer(db);
+    const create = (email: string) => server.runCli([
+      "admin", "create", "--email", email, "--name", "Initial Admin", "--password", ADMIN_PASSWORD,
+    ]);
+    const first = await create(ADMIN_EMAIL);
+    expect(first.code).toBe(0);
+    expect(first.json.user).toMatchObject({ email: ADMIN_EMAIL, isInstanceAdmin: true });
+    const id = (first.json.user as { id: string }).id;
+    expect(id).toBeTruthy();
+    expect(await db.kysely.selectFrom("outbox_events")
+      .select(["actor_user_id", "target_id", "outcome", "reason_code"])
+      .where("event_type", "=", "admin.created").execute()).toEqual([
+      { actor_user_id: id, target_id: id, outcome: "succeeded", reason_code: null },
+    ]);
+    const unchanged = await guardRejectedWrite(db, ["users", "auth_user", "auth_account", "auth_identities"]);
+    const second = await create("second-admin@example.com");
+    expect(second.code).toBe(1);
+    expect(second.json).toMatchObject({ error: "CONFLICT", messageKey: "error.bootstrapAlreadyInitialized" });
+    await unchanged();
+  }, 30_000);
+
   it(
     "runs the full bootstrap → workspace → invitations → roles → project members → statuses → password reset flow without direct DB edits",
     async () => {
@@ -2666,6 +2690,9 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
 
       // 1) Bootstrap initial admin WITHOUT creating any workspace yet, then recover password via CLI.
       const bootstrap = await server.bootstrapAdmin();
+      const unknown = await server.runCli(["admin", "reset-password-token", "--email", "missing@example.com"]);
+      expect(unknown.code).toBe(1);
+      expect(unknown.json).toEqual({ error: "USER_NOT_FOUND" });
       const preWsReset = await server.runCli([
         "admin",
         "reset-password-token",
