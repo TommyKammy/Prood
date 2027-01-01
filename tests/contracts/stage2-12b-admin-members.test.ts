@@ -816,6 +816,12 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
       ]);
       expect(expiredToken.code).toBe(0);
       server.clock.advance(2 * 60_000);
+      const expiredId = await db.kysely.selectFrom("bootstrap_tokens").select("id")
+        .where("token_hash", "=", hashToken(String(expiredToken.json.token))).executeTakeFirstOrThrow();
+      const verifyBootstrap = await guardRejectedWrite(db, ["bootstrap_tokens", "users", "instance_settings"], {
+        workspace_id: null, event_type: "admin.bootstrap.denied", channel: "web",
+        actor_user_id: null, target_id: expiredId.id, reason_code: "FORBIDDEN",
+      });
       const expiredBootstrap = await server.request("/api/v1/bootstrap/admin", {
         method: "POST",
         json: {
@@ -826,6 +832,7 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         },
       });
       expect(expiredBootstrap.status).toBe(403);
+      await verifyBootstrap();
 
       const tokenResult = await server.runCli(["admin", "bootstrap-token"]);
       expect(tokenResult.code).toBe(0);
@@ -909,6 +916,10 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
       );
       expect(expiredInvitation.status).toBe(201);
       server.clock.advance(2 * 60 * 60_000);
+      const verifyInvitation = await guardRejectedWrite(db, ["workspace_invitations", "users", "workspace_memberships"], {
+        workspace_id: null, event_type: "workspace.invitation.denied", channel: "web",
+        actor_user_id: null, target_id: null, reason_code: "FORBIDDEN",
+      });
       const expiredAccept = await server.request("/api/v1/invitations/accept", {
         method: "POST",
         json: {
@@ -918,6 +929,7 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         },
       });
       expect(expiredAccept.status).toBe(403);
+      await verifyInvitation();
       // Valid invitation creates a new user and membership.
       const memberInvitation = await server.webJson<CreateWorkspaceInvitationResponse>(
         `/api/v1/workspaces/${workspaceId}/invitations`,
@@ -1051,9 +1063,14 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         })).status).toBe(status);
         await verifyPolicy();
       }
+      const verifyWorkspaceCreate = await guardRejectedWrite(db, ["workspaces", "workspace_memberships", "workspace_settings"], {
+        workspace_id: null, event_type: "workspace.create.denied", channel: "web",
+        actor_user_id: invitedMe.data.user.id, target_id: null, reason_code: "FORBIDDEN",
+      });
       expect((await server.webJson("/api/v1/workspaces", invitedSignUp.jar, {
         method: "POST", json: { name: "Denied workspace", slug: "denied-workspace" },
       })).status).toBe(403);
+      await verifyWorkspaceCreate();
       const policyPath = "/api/v1/admin/settings/signup-policy";
       const policyBefore = await server.webJson<InstanceSignupPolicyResponse>(policyPath, adminJar);
       const verifyDeniedPolicy = await guardRejectedWrite(db, ["instance_settings"], {
@@ -1351,11 +1368,16 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
       );
       expect(newPasswordSignIn.status).toBe(200);
 
+      const verifyReset = await guardRejectedWrite(db, ["users", "password_reset_tokens"], {
+        workspace_id: workspaceId, event_type: "user.password_reset.denied", channel: "web",
+        actor_user_id: null, target_id: resetRow.id, reason_code: "FORBIDDEN",
+      });
       const reuseReset = await server.request("/api/v1/auth/password-reset/complete", {
         method: "POST",
         json: { token: resetToken, newPassword: "another-password-789" },
       });
       expect(reuseReset.status).toBe(403);
+      await verifyReset();
       const expiringReset = await server.webJson<IssuePasswordResetTokenResponse>(
         `/api/v1/workspaces/${workspaceId}/members/${memberUserId}/password-reset-token`,
         adminJar,
@@ -1933,6 +1955,10 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
       );
       expect(wsAdminSignIn.status).toBe(200);
 
+      const verifyResetIssue = await guardRejectedWrite(db, ["users", "password_reset_tokens"], {
+        workspace_id: workspaceId, event_type: "user.password_reset_token.denied", channel: "web",
+        actor_user_id: wsAdminId, target_id: admin.userId, reason_code: "FORBIDDEN",
+      });
       const denied = await server.webJson<ApiErrorResponse>(
         `/api/v1/workspaces/${workspaceId}/members/${admin.userId}/password-reset-token`,
         wsAdminSignIn.jar,
@@ -1940,6 +1966,7 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
       );
       expect(denied.status).toBe(403);
       expect(denied.data.error.code).toBe("FORBIDDEN");
+      await verifyResetIssue();
       expect(denied.data.error.messageKey).toBe("error.forbidden");
 
       const deniedOutbox = await db.kysely

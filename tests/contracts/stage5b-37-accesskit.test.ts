@@ -1,4 +1,4 @@
-import { guardRejectedWrite } from "./rejected-write.js";
+import { noteTargets, taskTargets, guardRejectedWrite } from "./rejected-write.js";
 import { fixtureWrite } from "../fixture-submission.js";
 import { taskReorderPreconditions } from "@prood/domain";
 import { grantTestClient } from "../grant-mcp.js";
@@ -831,12 +831,17 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       },
     ];
 
+    const verifyRegistration = await guardRejectedWrite(h.db, ["business_apps", "business_app_credentials"], {
+      workspace_id: wsId, event_type: "business_app.manage.denied", channel: "web",
+      actor_user_id: admin.userId, target_id: prjId, reason_code: "ACCESSKIT_DUAL_DENY",
+    });
     const registration = await httpJson<ApiErrorResponse>(h.app, admin.jar, "POST",
       `/api/v1/workspaces/${wsId}/business-apps`, {
         displayName: "CRM", origin: "https://crm.example", ownerId: admin.userId,
         projectIds: [prjId], operations: ["task.create"],
       });
     expect(registration.status).toBe(400);
+    await verifyRegistration();
     expect(await h.db.uow.run(repos => repos.businessApps.list(wsId))).toEqual([]);
     expect((await h.db.uow.run(repos => repos.outbox.listAll()))
       .filter(e => e.eventType === "business_app.manage.denied")).toEqual([
@@ -887,6 +892,10 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
     const mcpParsed = JSON.parse(unifiedSearchMcp.payloadText!) as WorkspaceSearchResponse;
     expect(mcpParsed.items).toHaveLength(0);
 
+    const verifyCopy = await guardRejectedWrite(h.db, taskTargets, {
+      workspace_id: wsId, event_type: "task.copy.denied", channel: "web",
+      actor_user_id: admin.userId, target_id: prjId, reason_code: "ACCESSKIT_DUAL_DENY",
+    });
     const copyDenied = await httpJson<ApiErrorResponse>(
       h.app,
       admin.jar,
@@ -895,6 +904,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       { title: "Blocked Copy" },
     );
     expect(copyDenied.status).toBe(403);
+    await verifyCopy();
 
     const reorderDenied = await httpJson<ApiErrorResponse>(
       h.app,
@@ -905,6 +915,10 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
     );
     expect(reorderDenied.status).toBe(403);
 
+    const verifyStart = await guardRejectedWrite(h.db, taskTargets, {
+      workspace_id: wsId, event_type: "task.start.denied", channel: "web",
+      actor_user_id: admin.userId, target_id: task1Id, reason_code: "ACCESSKIT_DUAL_DENY",
+    });
     const startDenied = await httpJson<ApiErrorResponse>(
       h.app,
       admin.jar,
@@ -913,7 +927,12 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       {},
     );
     expect(startDenied.status).toBe(403);
+    await verifyStart();
 
+    const verifyDeleteProject = await guardRejectedWrite(h.db, ["projects", ...taskTargets], {
+      workspace_id: wsId, event_type: "project.delete.denied", channel: "web",
+      actor_user_id: admin.userId, target_id: prjId, reason_code: "ACCESSKIT_DUAL_DENY",
+    });
     const deleteProjectDenied = await httpJson<ApiErrorResponse>(
       h.app,
       admin.jar,
@@ -921,7 +940,12 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       `/api/v1/projects/${prjId}`,
     );
     expect(deleteProjectDenied.status).toBe(403);
+    await verifyDeleteProject();
 
+    const verifyArchive = await guardRejectedWrite(h.db, ["projects", ...taskTargets], {
+      workspace_id: wsId, event_type: "project.archive.denied", channel: "web",
+      actor_user_id: admin.userId, target_id: prjId, reason_code: "ACCESSKIT_DUAL_DENY",
+    });
     const archiveDenied = await httpJson<ApiErrorResponse>(
       h.app,
       admin.jar,
@@ -930,6 +954,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       {},
     );
     expect(archiveDenied.status).toBe(403);
+    await verifyArchive();
 
     // Clear denies momentarily to archive project & schedule a recurring task, then re-lock
     const savedDenies = [...activeDenies];
@@ -944,6 +969,10 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
     expect(archivedOk.status).toBe(200);
     activeDenies = savedDenies;
 
+    const verifyRestore = await guardRejectedWrite(h.db, ["projects", ...taskTargets], {
+      workspace_id: wsId, event_type: "project.restore.denied", channel: "web",
+      actor_user_id: admin.userId, target_id: prjId, reason_code: "ACCESSKIT_DUAL_DENY",
+    });
     const restoreDenied = await httpJson<ApiErrorResponse>(
       h.app,
       admin.jar,
@@ -952,6 +981,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       {},
     );
     expect(restoreDenied.status).toBe(403);
+    await verifyRestore();
 
     activeDenies = [];
     const restoredOk = await httpJson<ProjectResponse>(
@@ -2711,6 +2741,10 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
         conditions: [],
       },
     ];
+    const verifyDeleteNote = await guardRejectedWrite(h.db, noteTargets, {
+      workspace_id: wsId, event_type: "note.delete.denied", channel: "web",
+      actor_user_id: member.userId, target_id: targetNoteId, reason_code: "ACCESSKIT_DUAL_DENY",
+    });
     const delDenied = await httpJson<ApiErrorResponse>(
       h.app,
       member.jar,
@@ -2718,6 +2752,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       `/api/v1/notes/${targetNoteId}`,
     );
     expect(delDenied.status).toBe(403);
+    await verifyDeleteNote();
 
     const delOutbox = await h.db.kysely
       .selectFrom("outbox_events")

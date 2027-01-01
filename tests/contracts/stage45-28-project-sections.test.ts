@@ -870,6 +870,10 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
     expect(viewerList.status).toBe(200);
     expect(viewerList.data.sections.map((s) => s.id)).toEqual([sec1, sec2, sec3]);
 
+    const verifyViewerCreate = await guardRejectedWrite(h.db, [...taskTargets, "project_sections"], {
+      workspace_id: workspaceId, event_type: "project.section.create.denied", channel: "web",
+      actor_user_id: viewer.userId, target_id: projectId, reason_code: "FORBIDDEN",
+    });
     expect(
       (
         await api(
@@ -881,6 +885,11 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
         )
       ).status,
     ).toBe(403);
+    await verifyViewerCreate();
+    const verifyViewerUpdate = await guardRejectedWrite(h.db, [...taskTargets, "project_sections"], {
+      workspace_id: workspaceId, event_type: "project.section.update.denied", channel: "web",
+      actor_user_id: viewer.userId, target_id: sec1, reason_code: "FORBIDDEN",
+    });
     expect(
       (
         await api(
@@ -892,6 +901,11 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
         )
       ).status,
     ).toBe(403);
+    await verifyViewerUpdate();
+    const verifyViewerReorder = await guardRejectedWrite(h.db, [...taskTargets, "project_sections"], {
+      workspace_id: workspaceId, event_type: "project.section.reorder.denied", channel: "web",
+      actor_user_id: viewer.userId, target_id: sec3, reason_code: "FORBIDDEN",
+    });
     expect(
       (
         await api(
@@ -903,6 +917,11 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
         )
       ).status,
     ).toBe(403);
+    await verifyViewerReorder();
+    const verifyViewerDelete = await guardRejectedWrite(h.db, [...taskTargets, "project_sections"], {
+      workspace_id: workspaceId, event_type: "project.section.delete.denied", channel: "web",
+      actor_user_id: viewer.userId, target_id: sec1, reason_code: "FORBIDDEN",
+    });
     expect(
       (
         await api(
@@ -913,6 +932,7 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
         )
       ).status,
     ).toBe(403);
+    await verifyViewerDelete();
 
     // Outsider & private project isolation -> 404.
     expect(

@@ -224,3 +224,28 @@ it("keeps declarations, delivery, display, realtime and expressions outside the 
   expect(() => assessAudits(rows.map(r => r.event === "example-display" ? { ...r, operations: ["get"] } : r), origins))
     .toThrow("purpose");
 });
+
+it.each([
+  ["atomic-start-task", "MCP start_task", "task.start.denied", 403],
+  ["i1b-change-set-u02", "MCP request_task_change_set", "changeSet.request.denied", 404],
+] as const)("isolates the first audited SDK call in %s", async (fixture, key, event, code) => {
+  const { attributeObservations } = await import(pathToFileURL(resolve("scripts/control-results.mjs")).href);
+  const test = ["tests/contracts/" + fixture + ".test.ts", "case"];
+  const passed = new Set([JSON.stringify(test)]);
+  const handshake = ["GET /mcp", 200, ...test];
+  const call = [key, code, ...test];
+  const envelope = ["POST /mcp", 200, ...test];
+  function observe(...calls: (string | number)[][]) {
+    const row = { category: "mcp-write", sqlite: {} as Record<number, { audits?: unknown[] }> };
+    attributeObservations([
+      ["guard:start", "g", ...test], ...calls, ["guard:verified", "g", ...test, event],
+    ], passed, new Map([[key, row]]), "sqlite");
+    return row.sqlite[code]?.audits;
+  }
+  expect(observe(call, envelope)).toHaveLength(1);
+  expect(observe(handshake, call, envelope)).toHaveLength(1);
+  expect(observe(call, call, envelope)).toBeUndefined();
+  expect(observe(["GET /mcp", 401, ...test], call, envelope)).toBeUndefined();
+  expect(observe(handshake, call, ["POST /mcp", 500, ...test])).toBeUndefined();
+  expect(observe(handshake, envelope, call)).toBeUndefined();
+});

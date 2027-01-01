@@ -420,6 +420,10 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     expect(crossWsDep.status).toBe(404);
 
     // 5. Viewer cannot create dependency (403)
+    const verifyViewerCreate = await guardRejectedWrite(h.db, taskTargets, {
+      workspace_id: ws1Id, event_type: "task.dependency.create.denied", channel: "web",
+      actor_user_id: viewer.userId, target_id: taskA.id, reason_code: "FORBIDDEN",
+    });
     const viewerCreate = await h.app.request(
       `http://prood.test/api/v1/tasks/${taskA.id}/dependencies`,
       {
@@ -433,6 +437,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
       },
     );
     expect(viewerCreate.status).toBe(403);
+    await verifyViewerCreate();
 
     const verifyBeforeCreate = await guardRejectedWrite(h.db, taskTargets);
     for (const [expectedVersion, status] of [[undefined, 400], [taskA.version, 409]] as const) {
@@ -645,7 +650,12 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
         body: JSON.stringify({ expectedVersion }),
       },
     );
+    const verifyViewerDelete = await guardRejectedWrite(h.db, taskTargets, {
+      workspace_id: ws1Id, event_type: "task.dependency.delete.denied", channel: "web",
+      actor_user_id: viewer.userId, target_id: depABBody.dependency.id, reason_code: "FORBIDDEN",
+    });
     expect((await remove(updatedA.version, viewer.jar)).status).toBe(403);
+    await verifyViewerDelete();
     const verifyBeforeDelete = await guardRejectedWrite(h.db, taskTargets);
     expect((await remove()).status).toBe(400);
     await verifyBeforeDelete();

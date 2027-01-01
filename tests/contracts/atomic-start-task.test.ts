@@ -1590,6 +1590,10 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
       `openid profile email ${MCP_READ_SCOPE} ${MCP_WRITE_SCOPE}`,
     );
     const viewerMcp = await server.connectMcpClient(viewerToken.accessToken);
+    const verifyViewerStart = await guardRejectedWrite(db, [...taskTargets, "issue_key_counters"], {
+      workspace_id: wksId, event_type: "task.start.denied", channel: "mcp",
+      actor_user_id: viewer.userId, target_id: genTask.id, reason_code: "FORBIDDEN",
+    });
     const viewerErr = parseToolError(
       await viewerMcp.callTool({ name: "start_task", arguments: { taskRef: genTask.id } }),
     );
@@ -1598,6 +1602,7 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
       status: 403,
       messageKey: "error.forbidden",
     });
+    await verifyViewerStart();
 
     const outbox = await db.uow.run((repos) => repos.outbox.listByWorkspace(wksId));
     expect(

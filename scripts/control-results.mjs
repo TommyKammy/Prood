@@ -92,6 +92,17 @@ export function attributeObservations(records, passed, lookup, db, onCall) {
             lookup.get(first.key)?.category === "mcp-write" &&
             second.key === "POST /mcp" && second.code === 200) call = first;
       }
+      // These SDK clients connect just before their first tool call. The SSE
+      // handshake can finish inside the guard. Never discard unrelated requests.
+      const tool = file === "tests/contracts/atomic-start-task.test.ts" ? "MCP start_task"
+        : file === "tests/contracts/i1b-change-set-u02.test.ts" ? "MCP request_task_change_set" : null;
+      if (tool && auditType && guard.calls.length >= 2) {
+        const [request, envelope] = guard.calls.slice(-2);
+        const handshake = guard.calls.length === 3 && first.key === "GET /mcp" && first.code === 200;
+        if ((guard.calls.length === 2 || handshake) && request.key === tool &&
+            lookup.get(tool)?.category === "mcp-write" && envelope.key === "POST /mcp" &&
+            envelope.code === 200) call = request;
+      }
       if ([400, 401, 403, 404, 409, 422, 429].includes(call?.code) && lookup.has(call.key)) {
         const statuses = lookup.get(call.key)[db];
         const audits = statuses[call.code]?.audits ?? [];

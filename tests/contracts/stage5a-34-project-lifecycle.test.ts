@@ -60,6 +60,11 @@ import {
 } from "@prood/persistence-sqlite";
 import { createApp, runAdminCli } from "@prood/server";
 
+const projectTargets = [
+  ...taskTargets, "projects", "project_memberships", "project_statuses", "project_sections",
+  "project_view_tabs", "scheduled_jobs", "portfolio_projects", "user_favorites",
+] as const;
+
 const AUTH_SECRET = "prood-stage5a-34-lifecycle-secret32";
 
 function targetDriver(): DbDriverKind {
@@ -842,7 +847,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
   });
 
   it("#196 rolls back an integration write that expires during processing and audits only the denial", async () => {
-    const { h, register, projectId, ids } = await businessAppFixture();
+    const { h, register, projectId, workspaceId, ids } = await businessAppFixture();
     const { token } = await register("CRM");
     const { generation } = await h.db.kysely.selectFrom("replay_policy").selectAll().executeTakeFirstOrThrow();
     const key = "p1." + generation + "." + Date.now() + "." + crypto.randomUUID();
@@ -862,10 +867,15 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         } },
       })) },
     });
+    const verifyExpiredWrite = await guardRejectedWrite(h.db, [...taskTargets, "task_source_links", "business_app_requests"], {
+      workspace_id: workspaceId, event_type: "business_app.operation.denied", channel: "api",
+      actor_user_id: null, target_id: projectId, reason_code: "REPLAY_EXPIRED",
+    });
     const res = await integration({ ...h, app }, token, { projectId, title: "Late", source }, key);
     expect(written).toBe(true);
     expect(res.status).toBe(409);
     expect(await res.json()).toMatchObject({ code: "REPLAY_EXPIRED" });
+    await verifyExpiredWrite();
     for (const table of ["tasks", "task_source_links", "business_app_requests"] as const)
       expect(await h.db.kysely.selectFrom(table).selectAll().execute()).toEqual([]);
     expect(await h.db.kysely.selectFrom("outbox_events").select("event_type")
@@ -908,7 +918,12 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     const app = await register("CRM", ["task.read", "task.create"]);
     const body = { projectId, title: "Review", source };
     const denied = await register("Denied", ["task.read"]);
+    const verifyAccess = await guardRejectedWrite(h.db, [...taskTargets, "task_source_links", "business_app_requests"], {
+      workspace_id: workspaceId, event_type: "business_app.access.denied", channel: "api",
+      actor_user_id: null, target_id: projectId, reason_code: "FORBIDDEN",
+    });
     expect((await integration(h, denied.token, body)).status).toBe(403);
+    await verifyAccess();
     expect((await integration(h, "invalid", body)).status).toBe(401);
     expect((await integration(h, app.token, body, "")).status).toBe(400);
     const invalid = await integration(h, app.token, { ...body, description: "private" });
@@ -1770,7 +1785,12 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
       e.eventType === "task.search.denied" && e.actorUserId === outsider.userId))
       .toEqual([expect.objectContaining({ targetId: wsId, outcome: "denied", reasonCode: "FORBIDDEN" })]);
+    const verifyProjectCreate = await guardRejectedWrite(h.db, projectTargets, {
+      workspace_id: wsId, event_type: "project.create.denied", channel: "web",
+      actor_user_id: viewer.userId, target_id: wsId, reason_code: "FORBIDDEN",
+    });
     expect((await api(h, viewer.jar, "POST", projectsPath, { name: "Denied" })).status).toBe(403);
+    await verifyProjectCreate();
     const created = await api<ProjectResponse>(
       h,
       admin.jar,
@@ -1785,10 +1805,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(prj.projectStatus).toBeNull();
     expect(prj.version).toBe(1);
 
-    const projectGuard = () => guardRejectedWrite(h.db, [
-      ...taskTargets, "projects", "project_memberships", "project_statuses", "project_sections",
-      "project_view_tabs", "scheduled_jobs", "portfolio_projects", "user_favorites",
-    ]);
+    const projectGuard = () => guardRejectedWrite(h.db, projectTargets);
     const verifyMissing = await projectGuard();
     // Non-admin member cannot PATCH or archive workspace project (403)
     const missing = await api<ApiErrorResponse>(
@@ -1796,6 +1813,10 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     );
     expect(missing.status).toBe(400);
     await verifyMissing();
+    const verifyProjectUpdate = await guardRejectedWrite(h.db, projectTargets, {
+      workspace_id: wsId, event_type: "project.update.denied", channel: "web",
+      actor_user_id: member.userId, target_id: prj.id, reason_code: "FORBIDDEN",
+    });
     const memberPatch = await api<ApiErrorResponse>(
       h,
       member.jar,
@@ -1804,6 +1825,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       { expectedVersion: 1, name: "Hijack" },
     );
     expect(memberPatch.status).toBe(403);
+    await verifyProjectUpdate();
 
     // Closed DTO / invalid inputs return 400
     const badColor = await api<ApiErrorResponse>(
@@ -2200,6 +2222,10 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(childTask.status).toBe(201);
 
     // Viewer cannot clone (403)
+    const verifyProjectClone = await guardRejectedWrite(h.db, projectTargets, {
+      workspace_id: wsId, event_type: "project.clone.denied", channel: "web",
+      actor_user_id: viewer.userId, target_id: src.id, reason_code: "FORBIDDEN",
+    });
     const viewerClone = await api<ApiErrorResponse>(
       h,
       viewer.jar,
@@ -2208,6 +2234,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       {},
     );
     expect(viewerClone.status).toBe(403);
+    await verifyProjectClone();
     expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
       e.eventType === "project.clone.denied" && e.targetId === src.id))
       .toEqual([expect.objectContaining({ actorUserId: viewer.userId, outcome: "denied" })]);

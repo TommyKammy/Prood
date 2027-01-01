@@ -1,3 +1,4 @@
+import { guardRejectedWrite, approvalTargets } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -486,12 +487,17 @@ describe(`I1b-04 Agent Change Set & U-02 Contracts (${targetDb})`, () => {
 
     const foreignOAuth = await harness.issueOAuthAccessToken(foreign.jar, MCP_WRITE_SCOPE);
     const foreignClient = await harness.connectMcpClient(foreignOAuth.accessToken);
+    const verifyForeignChange = await guardRejectedWrite(db, approvalTargets, {
+      workspace_id: wsId, event_type: "changeSet.request.denied", channel: "api",
+      actor_user_id: foreign.userId, target_id: tasks[0]!.id, reason_code: "FORBIDDEN",
+    });
     const refused = await foreignClient.callTool({
       name: "request_task_change_set",
       arguments: { workspaceId: wsId, idempotencyKey: "foreign-change-set",
         changes: [{ taskId: tasks[0]!.id, dueOn: "2027-04-20" }] },
     });
     expect(refused.isError).toBe(true);
+    await verifyForeignChange();
     const audit = () => db.uow.run(repos => repos.outbox.listByWorkspace(wsId));
     expect((await audit()).filter(e => e.eventType === "changeSet.request.denied")).toEqual([
       expect.objectContaining({ actorUserId: foreign.userId, outcome: "denied", reasonCode: "FORBIDDEN" }),

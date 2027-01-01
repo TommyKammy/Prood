@@ -1,3 +1,4 @@
+import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { createReplayKey } from "@prood/domain";
 import { fixtureWrite } from "../fixture-submission.js";
 import { randomBytes } from "node:crypto";
@@ -428,7 +429,12 @@ describe(`Stage 3 PR 17 attachments contracts (${process.env.PROOD_TEST_DB})`, (
       const events = async () => (await harness.db.uow.run(repos => repos.outbox.listAll()))
         .filter(e => e.targetId === id && e.action === action);
       const before = await read();
+      const verifyAttachment = await guardRejectedWrite(harness.db, ["attachments"], {
+        workspace_id: ctx.workspaceId, event_type: denied, channel: "web",
+        actor_user_id: ctx.viewer.userId, target_id: id, reason_code: "FORBIDDEN",
+      });
       expect((await request(ctx.viewer.jar.toHeader())).status).toBe(403);
+      await verifyAttachment();
       expect(await read()).toEqual(before);
       expect(await events()).toEqual([expect.objectContaining({
         eventType: denied, actorUserId: ctx.viewer.userId, outcome: "denied", reasonCode: "FORBIDDEN",
@@ -502,6 +508,10 @@ describe(`Stage 3 PR 17 attachments contracts (${process.env.PROOD_TEST_DB})`, (
     expect(storedAfterBad).toHaveLength(0);
 
     // 3. Viewer cannot upload (403); outsider cannot upload (404).
+    const verifyUpload = await guardRejectedWrite(harness.db, ["attachments", ...taskTargets], {
+      workspace_id: ctx.workspaceId, event_type: "attachment.upload.denied", channel: "web",
+      actor_user_id: ctx.viewer.userId, target_id: ctx.taskId, reason_code: "FORBIDDEN",
+    });
     const viewerUpload = await uploadViaHttp(harness.app, ctx.viewer.jar, {
       workspaceId: ctx.workspaceId,
       ownerType: "task",
@@ -511,6 +521,7 @@ describe(`Stage 3 PR 17 attachments contracts (${process.env.PROOD_TEST_DB})`, (
       bytes: VALID_PNG,
     });
     expect(viewerUpload.status).toBe(403);
+    await verifyUpload();
 
     const outsiderUpload = await uploadViaHttp(harness.app, ctx.outsider.jar, {
       workspaceId: ctx.workspaceId,

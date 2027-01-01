@@ -792,6 +792,10 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
 
     // Mixed batch containing a1 + privTask (belongs to inaccessible private project):
     // must fail atomically with 404, leave a1 untouched, and log 1 denied audit without privTask.id!
+    const verifyMixed = await guardRejectedWrite(h.db, taskTargets, {
+      workspace_id: wsId, event_type: "task.bulk_edit.denied", channel: "web",
+      actor_user_id: member.userId, target_id: prjA.id, reason_code: "FORBIDDEN",
+    });
     const mixedFail = await api<ApiErrorResponse>(
       h,
       member.jar,
@@ -800,6 +804,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       { action: "complete", taskIds: [a1.id, privTask.id], expectedVersions: { [a1.id]: a1.version, [privTask.id]: privTask.version } },
     );
     expect(mixedFail.status).toBe(404);
+    await verifyMixed();
 
     const checkA1 = await api<TaskResponse>(
       h,

@@ -1234,8 +1234,13 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
         : evaluate(input);
       const events = () => h.db.kysely.selectFrom("outbox_events").selectAll().execute();
       const prior = await events();
+      const verifyMove = await guardRejectedWrite(h.db, fieldTargets, {
+        workspace_id: wsId, event_type: "task.move.denied", channel: "web",
+        actor_user_id: admin.userId, target_id: t1.id, reason_code: "ACCESSKIT_DUAL_DENY",
+      });
       const denied = await checkMove("check");
       expect(denied.status).toBe(403);
+      await verifyMove();
       expect(JSON.stringify(denied.data)).not.toContain(sub1.id);
       const added = (await events()).filter(event => !prior.some(row => row.id === event.id));
       expect(added).toEqual([expect.objectContaining({

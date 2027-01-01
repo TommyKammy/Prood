@@ -453,6 +453,10 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
     expect(initialGet.status).toBe(200);
     expect(initialGet.data.recurrence).toBeNull();
 
+    const verifyViewerRule = await guardRejectedWrite(h.db, taskTargets, {
+      workspace_id: wsId, event_type: "task_recurrence.denied", channel: "web",
+      actor_user_id: viewer.userId, target_id: taskA.id, reason_code: "FORBIDDEN",
+    });
     const viewerPut = await api<ApiErrorResponse>(
       h,
       viewer.jar,
@@ -461,6 +465,7 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
       { frequency: "daily", interval: 1 },
     );
     expect(viewerPut.status).toBe(403);
+    await verifyViewerRule();
 
     const outsiderGet = await api<ApiErrorResponse>(
       h,
@@ -963,6 +968,10 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
     expect(s1.data.exportJob.status).toBe("pending");
 
     // Cross-user theft at Stage 2 denied 403
+    const verifyExport = await guardRejectedWrite(h.db, ["csv_export_jobs"], {
+      workspace_id: wsId, event_type: "csv_export.denied", channel: "web",
+      actor_user_id: other.userId, target_id: s1.data.exportJob.id, reason_code: "FORBIDDEN",
+    });
     const crossGen = await api<ApiErrorResponse>(
       h,
       other.jar,
@@ -971,6 +980,7 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
       { downloadToken: s1.data.downloadToken },
     );
     expect(crossGen.status).toBe(403);
+    await verifyExport();
     expect(await h.db.uow.run(r => r.outbox.listAll())).toContainEqual(expect.objectContaining({
       eventType: "csv_export.denied", targetId: s1.data.exportJob.id, actorUserId: other.userId, outcome: "denied",
     }));
@@ -1155,6 +1165,10 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
     expect(missingHeader.status).toBe(400);
 
     // Viewer denied -> 403
+    const verifyImport = await guardRejectedWrite(h.db, taskTargets, {
+      workspace_id: wsId, event_type: "task.csv_import.denied", channel: "web",
+      actor_user_id: viewer.userId, target_id: project.id, reason_code: "FORBIDDEN",
+    });
     const viewerRes = await h.app.request(
       `http://prood.test/api/v1/projects/${project.id}/tasks/import-csv`,
       {
@@ -1169,6 +1183,7 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
       },
     );
     expect(viewerRes.status).toBe(403);
+    await verifyImport();
     expect(await h.db.uow.run(r => r.outbox.listAll())).toContainEqual(expect.objectContaining({
       eventType: "task.csv_import.denied", actorUserId: viewer.userId, targetId: project.id,
       outcome: "denied", reasonCode: "FORBIDDEN",

@@ -1,3 +1,4 @@
+import { guardRejectedWrite } from "./rejected-write.js";
 import { fixtureWrite } from "../fixture-submission.js";
 import { rejectDisclosure } from "./reject-disclosure.js";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -632,6 +633,10 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
     const secretKey = "sk-litellm-prod-secret-7788";
 
     // Member cannot PATCH settings (403), outsider gets 404
+    const verifySettings = await guardRejectedWrite(h.db, ["workspace_ai_settings"], {
+      workspace_id: h.workspaceId, event_type: "ai.settings.update.denied", channel: "web",
+      actor_user_id: h.memberId, target_id: h.workspaceId, reason_code: "FORBIDDEN",
+    });
     const memberPatch = await h.reqAs(
       "member",
       "PATCH",
@@ -639,6 +644,7 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
       { enabled: true, baseUrl: "http://127.0.0.1:4000" },
     );
     expect(memberPatch.status).toBe(403);
+    await verifySettings();
     expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
       e.eventType === "ai.settings.update.denied" && e.actorUserId === h.memberId))
       .toEqual([expect.objectContaining({ targetId: h.workspaceId, outcome: "denied", reasonCode: "FORBIDDEN" })]);
@@ -1381,6 +1387,10 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
     expect(firstOk.status).toBe(201);
 
     const capturedBeforeCap = mockLlm.captured.length;
+    const verifyBudget = await guardRejectedWrite(h.db, ["workspace_ai_settings", "ai_proposals"], {
+      workspace_id: h.workspaceId, event_type: "ai.execution.denied", channel: "web",
+      actor_user_id: h.memberId, target_id: h.workspaceId, reason_code: "BUDGET_EXCEEDED",
+    });
     const cappedRes = await h.reqAs(
       "member",
       "POST",
@@ -1388,6 +1398,7 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
       { query: "Core" },
     );
     expect(cappedRes.status).toBe(429);
+    await verifyBudget();
     const cappedBody = (await cappedRes.json()) as { error: { code: string } };
     expect(cappedBody.error.code).toBe("BUDGET_EXCEEDED");
     expect(mockLlm.captured.length).toBe(capturedBeforeCap); // LLM was NOT called!

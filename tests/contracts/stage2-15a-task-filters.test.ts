@@ -1,3 +1,4 @@
+import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { fixtureWrite } from "../fixture-submission.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server as HttpServer } from "node:http";
@@ -1390,12 +1391,17 @@ describe(`stage2 15a task filters (${targetDb})`, () => {
       { status: scenario.statuses.todo!.id },
       { assignee: scenario.member.userId },
     ] satisfies RawTaskFilterInput[]) {
+      const verifyPrivate = await guardRejectedWrite(db, taskTargets, {
+        workspace_id: scenario.privateProject.workspaceId, event_type: "project.tasks.read.denied", channel: "web",
+        actor_user_id: scenario.member.userId, target_id: scenario.privateProject.id, reason_code: "FORBIDDEN",
+      });
       const res = await server.getJson<ApiErrorResponse>(
         buildSeedPath(privatePath, rawFilter),
         scenario.member,
       );
       expect(res.status).toBe(404);
       expect(res.data.error.code).toBe("NOT_FOUND");
+      await verifyPrivate();
       denied.push(res);
     }
     const firstDenied = denied[0]!.data;

@@ -1,3 +1,4 @@
+import { guardRejectedWrite, approvalTargets } from "./rejected-write.js";
 import { createReplayKey } from "@prood/domain";
 import { fixtureWrite } from "../fixture-submission.js";
 import { afterEach, describe, expect, it } from "vitest";
@@ -47,8 +48,9 @@ async function authedFetch(
     body?: unknown;
     headers?: Record<string, string>;
   } = {},
+  session?: Awaited<ReturnType<ProodU01App["session"]>>,
 ): Promise<Response> {
-  const { cookies, headers = {} } = await app.session(userId);
+  const { cookies, headers = {} } = session ?? await app.session(userId);
   const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
   return fetch(`${app.baseUrl}${path}`, fixtureWrite(path, {
     method: init.method ?? "GET",
@@ -191,8 +193,14 @@ describe(`H2-P1 user-facing REST API contracts (${targetDb})`, () => {
     async function check(actor: string, path: string, action: string, reason: string,
       target: string | null, ids: Record<string, string>, status: number, body?: Record<string, string>, key?: string) {
       const label = action + "/" + reason;
-      const response = await authedFetch(app, actor, path, body ? { method: "POST", body } : {});
+      const session = await app.session(actor);
+      const verifyAction = await guardRejectedWrite(app.db, approvalTargets, {
+        workspace_id: tenantId, event_type: action + ".denied", channel: "api",
+        actor_user_id: actor, target_id: target, reason_code: reason,
+      });
+      const response = await authedFetch(app, actor, path, body ? { method: "POST", body } : {}, session);
       expect(response.status, label).toBe(status);
+      await verifyAction();
       const code = status === 403 ? "FORBIDDEN" : status === 404 ? "NOT_FOUND" : "VALIDATION_ERROR";
       const messageKey = key ?? (status === 403 ? "error.forbidden" : "error.notFound");
       expect(await response.json(), label).toEqual({ contractVersion: 1, error: { code, messageKey } });
@@ -633,8 +641,14 @@ describe(`H2-P1 user-facing REST API contracts (${targetDb})`, () => {
 
     // Non-owner cannot revoke -> 403; owner revokes -> 200 (and idempotent replay)
     const revokePath = `/api/v1/approval-delegations/${encodeURIComponent(created.delegation.id)}${wsQuery}`;
-    const nonOwner = await authedFetch(app, app.scene.member, revokePath, { method: "DELETE" });
+    const memberSession = await app.session(app.scene.member);
+    const verifyRevoke = await guardRejectedWrite(app.db, approvalTargets, {
+      workspace_id: app.scene.tenantId, event_type: "approval.revoke.denied", channel: "api",
+      actor_user_id: app.scene.member, target_id: created.delegation.id, reason_code: "FORBIDDEN",
+    });
+    const nonOwner = await authedFetch(app, app.scene.member, revokePath, { method: "DELETE" }, memberSession);
     expect(nonOwner.status).toBe(403);
+    await verifyRevoke();
     expect(await nonOwner.json()).toEqual({
       contractVersion: 1, error: { code: "FORBIDDEN", messageKey: "error.forbidden" },
     });
