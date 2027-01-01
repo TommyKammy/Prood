@@ -364,3 +364,38 @@ CLI 18/18、Worker 8/8に正常・停止の代表試験がある。全操作の�
 初回のPostgreSQL計測は790成功・1失敗。別の拒否監査計測と一時DBを共有していた際、Draflowの change-set.stale 試験後に dropPostgresSchema で out of shared memory が発生した。初回は合格に含めていない。max_locks_per_transaction=64 のまま同じDBで専用計測を単独再実行し、791件成功した。同一DBで2種類の計測を同時に走らせない。SQLiteでスキップした5件はPostgreSQLで個別に成功を確認。別集計の単体試験1,575件成功。専用計測と単体試験には重複がある。型・境界・直接更新・台帳の各検査も成功。
 
 5Dから5Eで個別登録は72件から96/431操作（22.27%）、23行から27/323監査（8.36%）へ増加。未登録335操作はHTTP読取110、HTTP更新164、MCP読取30、MCP更新31。監査は296行が未登録。今回追加した7読取・17特殊入口の確認は完了。個別登録率や分岐実行率は必須条件の達成率を表さず、Issue全体の判定は incomplete。
+
+## 199-5F　監査台帳の式と具体名の分離（初回）
+
+[監査台帳](audit-inventory.md)の323行は具体名298件と式25行。5Eの未登録296行の内訳は具体名271件と式25行である。既存の台帳整合検査では全行を引き続き追跡する。追加した `pnpm check:controls` の `auditBreakdown` では具体名のうち27件に操作の試験参照があり、271件は未登録。式を別のイベントとして数えない。具体名にはリアルタイム専用も含まれるため、この比率を必須監査の達成率には使わない。
+
+| 式の区分 | 行数 | 読み方 |
+| --- | ---: | --- |
+| 定数 | 12 | 同じスコープの宣言から具体名を取得 |
+| 対応表の参照 | 5 | キーと具体名の候補を併記。各呼出箇所で利用する部分集合は未確定 |
+| 値の受け渡し | 7 | 引数や永続化済みの値などを参照。発生元の操作を別途照合 |
+| 表示辞書のキー | 1 | タイムライン表示用の参照。イベント発生の根拠には使わない |
+
+定数や対応表の値を既存の別名に変更し、具体名の集合が同じでも、台帳との差分を検出する。関連単体18件、台帳を読む契約試験はSQLite・PostgreSQL 18で各2件成功。型検査、台帳再生成後の一致検査、制御台帳検査も成功。全件再計測は未実施。
+
+## 199-5F　発生元の確認と再計測
+
+1. `node scripts/audit-inventory.mjs --origins` でファイル、行、関数、呼出先、用途を出力する。
+   automation-use-cases.ts の結果表は prepareAutomation（denied/skipped/prepared）、
+   executeAutomation（denied/skipped/applied）、decideAutomation（keep/undo）に分けた。
+   ルール操作表は6キー、期限トリガー表は3キーすべてを使う。部分集合は手動確認したため、分岐変更時に audit-origins.mjs と試験も見直す。
+   input.eventType は添付・ナレッジの appendOutboxAudit、AI の appendAiOutbox、管理・承認のリアルタイム処理へ渡る。
+   params.eventType は共同作業の recordDenied と共通 appendOutbox に渡り、成功時は対象名をリアルタイムにも反映する。
+   ev.eventType は購読、row.event_type はDB変換、record.eventType はDTO、event.eventType とローカル変数は表示・投影、辞書キーは表示用として追跡する。式25行を独立した発生件数には数えない。
+2. 具体名298種のうち、outboxへの記録を確認した294種を監査検証対象とした。複数用途では監査を優先する。
+   残りは task.removed（リアルタイム）、operation.requested（配送）、comment.created と task.activity（表示）。
+   この分類は現行の記録経路に基づく。個々の操作で記録が必須かは操作別契約で判定する。
+3. `node scripts/audit-review.mjs --json` で既存試験を照合する。294種中39種（13.3%）に操作別の対応あり。
+   未対応255種は expect 内の参照93、その他の文字列参照38、静的参照なし124。台帳自体の単体試験を除外し、動的な名前を使う試験の有無は断定しない。
+   今回はサイクル・GitHub Webhookの6操作で成功・拒否12種を追加。共通試験は具体名全種と未知名1種の成功・拒否計598件で保存と配送取得を検査する。合成データなので各操作の発生証明には加算しない。
+4. 両DBの制御試験は SQLite 786件成功・PostgreSQL専用5件スキップ、PostgreSQL 18 は791件成功。分岐網羅率は順に67.91%、68.22%。
+   両DBの証跡に対する `node scripts/check-rejection-evidence.mjs <証跡ディレクトリ> --include-5f` は94項目中不足0（従来指定も84/84、88/88）。
+   分類の単体試験追加後に全単体1,578件成功。型・境界・直接書込検査も成功。
+
+`node scripts/control-assessment.mjs --paired` の判定は incomplete。操作は102/431（23.7%）、具体名全体は39/298（13.1%）。
+未対応の台帳284行は監査255種、他用途4種、式25行。次は静的参照なしの操作から、実際の発生元と成功・拒否の期待値を対にして確認する。

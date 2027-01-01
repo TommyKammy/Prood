@@ -2,7 +2,16 @@ import { expect, it } from "vitest";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 
-const { inventory, operations, joinContracts, verifyPending, verifyRuns } = await import(pathToFileURL(resolve("scripts/assessment-counts.mjs")).href);
+const { auditBreakdown, inventory, operations, joinContracts, verifyPending, verifyRuns } = await import(pathToFileURL(resolve("scripts/assessment-counts.mjs")).href);
+
+it("counts concrete audit names once regardless of aliases and operation links", () => {
+  expect(auditBreakdown([
+    { event: "task.created", operations: ["HTTP", "MCP"] },
+    { event: "task.updated", operations: [] },
+    { event: "式 CREATED_EVENT_TYPE", operations: [] },
+    { event: "式 row.event_type", operations: [] },
+  ])).toEqual({ concrete: 2, linked: 1, pendingConcrete: 1, expressions: 2 });
+});
 
 it("joins every reviewed write, including multi-method HTTP registrations", () => {
   const { rows, events } = inventory();

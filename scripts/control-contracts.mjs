@@ -11,7 +11,15 @@ const viewSuccess = { also: ["creates, reads, renames, filters, defaults, reorde
 const viewMcp = "exposes symmetric MCP view tools and denies viewer writes";
 const noDispatcher = { also: ["never claims outbox or automation rows when the dispatchers are not configured"] };
 const auditAccess = "enforces AccessKit policies on recurrence";
+const devFlow = "contracts/stage5b-40-dev-flow";
+const cycleAudit = "inventories all cycle and webhook denials";
 export const contracts = [
+  ["POST /api/v1/projects/:projectId/cycles", devFlow, cycleAudit, ["project.cycle.create.denied", "project.cycle.created"]],
+  ["PATCH /api/v1/projects/:projectId/cycles/:cycleId", devFlow, cycleAudit, ["project.cycle.update.denied", "project.cycle.updated"]],
+  ["POST /api/v1/projects/:projectId/cycles/:cycleId/complete", devFlow, cycleAudit, ["project.cycle.complete.denied", "project.cycle.completed"]],
+  ["DELETE /api/v1/projects/:projectId/cycles/:cycleId", devFlow, cycleAudit, ["project.cycle.delete.denied", "project.cycle.deleted"]],
+  ["PUT /api/v1/projects/:projectId/github-webhook", devFlow, cycleAudit, ["project.github_webhook.update.denied", "project.github_webhook.updated"]],
+  ["DELETE /api/v1/projects/:projectId/github-webhook", devFlow, cycleAudit, ["project.github_webhook.delete.denied", "project.github_webhook.deleted"]],
   ["POST /api/integrations/oauth/token", "contracts/stage5a-34-project-lifecycle", "delivers business app secrets once",
     ["business_app.token.issued", "business_app.token.denied"]],
   ["GET /", "unit/server-app", "serves public shell [%s]", [], { parameter: "/" }],

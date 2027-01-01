@@ -467,7 +467,7 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
     const project = (await httpJson<ProjectResponse>(h.app, admin.jar, "POST",
       `/api/v1/workspaces/${ws.id}/projects`, { name: "Inventory", visibility: "workspace" })).data.project;
     const base = `/api/v1/projects/${project.id}`;
-    const cycle = { name: marker, startsOn: "2026-12-01", endsOn: "2026-12-14" };
+    const cycle = { name: marker, status: "active", startsOn: "2026-12-01", endsOn: "2026-12-14" };
     const created = await httpJson<ProjectCycleResponse>(h.app, admin.jar, "POST", base + "/cycles", cycle);
     expect(created.status).toBe(201);
     const path = "/cycles/" + created.data.cycle.id;
@@ -482,7 +482,12 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
     ] as const;
     const inventory = readFileSync("docs/audit-inventory.md", "utf8");
     for (const [action, method, suffix, body] of requests) {
+      const verify = await guardRejectedWrite(h.db, [...cycleTargets, ...webhookTargets], {
+        workspace_id: ws.id, event_type: action + ".denied", actor_user_id: viewer.userId,
+        channel: "web", target_id: project.id, reason_code: "FORBIDDEN",
+      });
       const response = await httpJson(h.app, viewer.jar, method, base + suffix, body);
+      await verify();
       expect(response.status, action).toBe(403);
       const eventType = action + ".denied";
       expect(inventory).toContain("| `" + eventType + "` |");
@@ -492,6 +497,36 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
       expect(rows[0]).toMatchObject({ action, outcome: "denied", actor_user_id: viewer.userId, target_id: project.id });
       expect(JSON.stringify(rows)).not.toMatch(/AuditInventoryMarker|inventory-viewer@example\.com/);
     }
+
+    const verifySuccess = async (action: string, target: string) => {
+      const rows = await h.db.kysely.selectFrom("outbox_events")
+        .select(["actor_user_id", "target_id", "event_type", "reason_code", "channel"])
+        .where("workspace_id", "=", ws.id).where("project_id", "=", project.id)
+        .where("action", "=", action).where("outcome", "=", "succeeded").execute();
+      expect(rows).toEqual([{ actor_user_id: admin.userId, target_id: target, event_type: action + "d",
+        reason_code: null, channel: "web" }]);
+    };
+    const current = created.data.cycle;
+    await verifySuccess("project.cycle.create", current.id);
+    const updated = await httpJson<ProjectCycleResponse>(h.app, admin.jar, "PATCH", base + path,
+      { expectedVersion: current.version, name: "Renamed" });
+    expect(updated.status).toBe(200);
+    await verifySuccess("project.cycle.update", current.id);
+    const completed = await httpJson<CompleteProjectCycleResponse>(h.app, admin.jar, "POST",
+      base + path + "/complete", { expectedVersion: updated.data.cycle.version });
+    expect(completed.status).toBe(200);
+    await verifySuccess("project.cycle.complete", current.id);
+    expect((await httpJson(h.app, admin.jar, "DELETE",
+      base + path + "?expectedVersion=" + completed.data.cycle.version)).status).toBe(200);
+    await verifySuccess("project.cycle.delete", current.id);
+    const hook = await httpJson<ProjectGithubWebhookResponse>(h.app, admin.jar, "PUT", base + "/github-webhook",
+      { repositoryFullName: "Acme/Fixture", enabled: false });
+    expect(hook.status).toBe(200);
+    const webhook = hook.data.webhook!;
+    await verifySuccess("project.github_webhook.update", webhook.id);
+    expect((await httpJson(h.app, admin.jar, "DELETE",
+      base + "/github-webhook?expectedVersion=" + webhook.version)).status).toBe(200);
+    await verifySuccess("project.github_webhook.delete", webhook.id);
   });
 
   it("creates and completes a cycle and decides triage through MCP with displayed versions", async () => {

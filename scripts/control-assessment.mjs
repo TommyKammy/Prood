@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { pairedResults } from "./control-results.mjs";
-import { inventory, joinContracts, verifyPending } from "./assessment-counts.mjs";
+import { auditBreakdown, inventory, joinContracts, verifyPending } from "./assessment-counts.mjs";
 import { contracts } from "./control-contracts.mjs";
 
 const { rows, audits } = joinContracts(inventory(), contracts);
@@ -30,7 +30,7 @@ const summary = {
   operations: rows.length, categories,
   sessionRules: rows.filter(r => r.boundary === "session").length,
   scopeRules: rows.filter(r => r.boundary === "scope").length,
-  auditEntries: audits.length, candidates: counts,
+  auditEntries: audits.length, auditBreakdown: auditBreakdown(audits), candidates: counts,
   pendingOperations: pending.operations.length, pendingEvents: pending.events.length,
 };
 if (process.argv.includes("--paired")) {

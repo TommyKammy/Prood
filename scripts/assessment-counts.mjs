@@ -45,6 +45,17 @@ export function inventory() {
   return { rows, events };
 }
 
+// Expression rows track sources, not additional event types to be tested.
+export function auditBreakdown(audits) {
+  const names = audits.filter(row => !row.event.startsWith("式 "));
+  return {
+    concrete: names.length,
+    linked: names.filter(row => row.operations.length > 0).length,
+    pendingConcrete: names.filter(row => !row.operations.length).length,
+    expressions: audits.length - names.length,
+  };
+}
+
 export function joinContracts({ rows, events }, contracts, readTest = read) {
   const byKey = new Map(rows.map(row => [row.key, row]));
   const byEvent = new Map(events.map(key => [key, []]));

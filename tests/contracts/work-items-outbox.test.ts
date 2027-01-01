@@ -253,11 +253,15 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     const now = "2026-12-01T12:00:00.000Z";
     const marker = "D1_PRIVATE_MARKER";
     const taskId = ids.next("tsk");
-    const record = (eventType: string) => ({
+    const actorId = ids.next("usr");
+    await db.uow.run(repos => repos.users.create({
+      id: actorId, email: "audit@example.com", displayName: "Audit fixture", createdAt: now,
+    }));
+    const record = (eventType: string, outcome: "succeeded" | "denied" = "succeeded") => ({
       id: ids.next("out"), eventId: ids.next("evt"), schemaVersion: OUTBOX_SCHEMA_VERSION,
-      workspaceId: null, projectId: null, eventType, action: "test.update", outcome: "succeeded",
-      actorUserId: null, actorType: "user", channel: "web", targetType: "task", targetId: taskId,
-      reasonCode: null, occurredAt: now,
+      workspaceId: null, projectId: null, eventType, action: "test.update", outcome,
+      actorUserId: actorId, actorType: "user", channel: "web", targetType: "task", targetId: taskId,
+      reasonCode: outcome === "denied" ? "FORBIDDEN" : null, occurredAt: now,
       payload: {
         taskId, taskVersion: 7, changes: { title: marker, body: marker, [marker]: marker },
         email: marker + "@example.org", displayName: marker, token: marker, message: marker,
@@ -270,11 +274,14 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
       throw new Error("rollback snapshot");
     })).rejects.toThrow("rollback snapshot");
     expect(await db.kysely.selectFrom("business_event_data").select("event_id").execute()).toEqual([]);
+    // Synthetic storage/dispatch contract, independent of which actions emit these outcomes.
+    const inputs = types.flatMap(type => [record(type), record(type, "denied")]);
+    const expected = new Map(inputs.map(input => [input.eventId, input]));
     await db.uow.run(async repos => {
-      for (const type of types) await repos.outbox.append(record(type));
+      for (const input of inputs) await repos.outbox.append(input);
     });
     const rows = await db.kysely.selectFrom("outbox_events").selectAll().execute();
-    const expectedTypes = [...types].sort();
+    const expectedTypes = inputs.map(input => input.eventType).sort();
     expect(rows.map(row => row.event_type).sort()).toEqual(expectedTypes);
     for (const row of rows) {
       expect(JSON.stringify(row), row.event_type).not.toMatch(/D1_PRIVATE_MARKER|192\.0\.2\.44/);
@@ -282,14 +289,25 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     }
     // Keep checking every type even when the inventory outgrows one worker batch.
     const claimedTypes: string[] = [];
-    while (claimedTypes.length < types.length) {
+    while (claimedTypes.length < inputs.length) {
       const claimed = await db.uow.run(repos => repos.outbox.claimNext!({
         leaseOwner: "audit-test", nowIso: now, leaseExpiresAt: "2026-12-01T12:01:00.000Z", limit: 100,
       }));
       expect(claimed.length).toBeGreaterThan(0);
       expect(JSON.stringify(claimed)).not.toMatch(/D1_PRIVATE_MARKER|192\.0\.2\.44/);
-      claimedTypes.push(...claimed.map(event => event.eventType));
+      for (const event of claimed) {
+        const input = expected.get(event.eventId);
+        expect(input).toBeDefined();
+        expect(event).toMatchObject({
+          eventType: input!.eventType, actorUserId: actorId, actorType: "user", targetId: taskId,
+          targetType: "task", action: "test.update", channel: "web",
+          outcome: input!.outcome, reasonCode: input!.reasonCode,
+        });
+        expected.delete(event.eventId);
+        claimedTypes.push(event.eventType);
+      }
     }
+    expect(expected.size).toBe(0);
     expect(claimedTypes.sort()).toEqual(expectedTypes);
     const business = await db.kysely.selectFrom("business_event_data").selectAll().execute();
     expect(business.some(row => row.snapshot_json.includes(marker))).toBe(true);
