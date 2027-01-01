@@ -1,0 +1,64 @@
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { expect, it } from "vitest";
+
+const { remainingWrites, reviewWrite } = await import(pathToFileURL(resolve("scripts/control-write-evidence.mjs")).href);
+
+it("keeps the two remaining cohorts disjoint after the priority replay review", () => {
+  const rows = remainingWrites() as { key: string; comparison: string; category: string }[];
+  expect(new Set(rows.map(r => r.key)).size).toBe(129);
+  expect(rows.filter(r => r.comparison === "個別照合")).toHaveLength(86);
+  expect(rows.filter(r => r.comparison === "認証のみ")).toHaveLength(43);
+  expect(rows.filter(r => r.category === "mcp-write")).toHaveLength(24);
+  expect(rows.some(r => r.key === "MCP create_note")).toBe(false);
+});
+
+function review(code = 403, change: { file?: string; title?: string; code?: number; audit?: string | false } = {}) {
+  const sqlite = { code, file: "case.ts", title: "suite (sqlite) > denied", audit: "write.denied" };
+  const postgres = { ...sqlite, title: "suite (postgres) > denied", ...change };
+  return reviewWrite({
+    sqlite: { [code]: { comparisons: [sqlite] } },
+    postgres: { [postgres.code]: { comparisons: [postgres] } },
+  }, { sqlite: [sqlite], postgres: [postgres] });
+}
+
+it("pairs only matching status, file, case and audit across engines", () => {
+  expect(review().group).toBe("無変更＋監査");
+  expect(review(404).group).toBe("無変更＋監査");
+  expect(review(403, { file: "other.ts" }).common).toEqual([]);
+  expect(review(403, { title: "suite (postgres) > other" }).common).toEqual([]);
+  expect(review(403, { code: 404 }).common).toEqual([]);
+  expect(review(403, { audit: "other.denied" }).group).toBe("応答のみ");
+  expect(review(403, { audit: false }).group).toBe("応答のみ");
+});
+
+it("does not count authentication, validation or conflict as permission checks", () => {
+  for (const code of [401, 400, 409, 422, 429]) {
+    expect(review(code).group).toBe("要個別確認");
+    expect(review(code).common[0].compared).toBe(true);
+  }
+  const call = { file: "case.ts", title: "case", code: 403 };
+  const calls = { sqlite: [call], postgres: [call] };
+  const evidence = { 403: { comparisons: [call] } };
+  expect(reviewWrite({ sqlite: evidence, postgres: {} }, calls).group).toBe("応答のみ");
+  expect(reviewWrite({ sqlite: evidence, postgres: evidence }, calls).group).toBe("無変更");
+});
+
+it("keeps all 129 reviewed operations in the published table without counting retries twice", async () => {
+  const { readFileSync } = await import("node:fs");
+  const table = readFileSync("docs/issue199-5n9-operations.md", "utf8");
+  const rows = remainingWrites() as { key: string; comparison: string }[];
+  const sections = table.split(/^## /m).slice(1);
+  expect(sections).toHaveLength(2);
+  for (const [i, group] of ["個別照合", "認証のみ"].entries()) {
+    const actual = [...sections[i]!.matchAll(/^\| `([^`]+)` \|/gm)].map(m => m[1]);
+    expect(actual.sort()).toEqual(rows.filter(r => r.comparison === group).map(r => r.key).sort());
+  }
+});
+
+it("renders an operation even when there is no paired response", async () => {
+  const { renderWrites } = await import(pathToFileURL(resolve("scripts/control-write-evidence.mjs")).href);
+  const output = renderWrites([{ key: "MCP example", file: "contracts/example", comparison: "個別照合",
+    group: "要個別確認", common: [] }]);
+  expect(output).toContain("| `MCP example` | — | 要個別確認 | — | — | [登録先](../tests/contracts/example.test.ts)");
+});
