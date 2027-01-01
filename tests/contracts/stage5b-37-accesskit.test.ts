@@ -2504,7 +2504,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
 
     const denied = await h.db.uow.run(repos => repos.outbox.listAll());
     expect(denied.filter(e => e.eventType === "admin.accesskit_status.read.denied")).toEqual([
-      expect.objectContaining({ actorUserId: nonAdmin.userId, outcome: "denied", reasonCode: "FORBIDDEN" }),
+      expect.objectContaining({ actorUserId: nonAdmin.userId, targetType: "instance", targetId: null, outcome: "denied", reasonCode: "FORBIDDEN" }),
     ]);
 
     // Instance admin -> 200 with verified refs and zero PII

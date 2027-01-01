@@ -709,7 +709,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       `/api/v1/tasks/${privateTask.id}/comments`,
     );
     expect(memberPrivateRead.status).toBe(404);
-    for (const route of ["activity", "timeline"]) {
+    for (const route of ["activity", "timeline", "approvals"]) {
       expect((await api(h, member.jar, "GET", `/api/v1/tasks/${privateTask.id}/${route}`)).status).toBe(404);
     }
     expect(memberPrivateRead.raw).not.toContain("CLASSIFIED_COLLAB_TASK");
@@ -861,6 +861,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       ["task.comment.create.denied", viewer.userId, publicTask.id],
       ["task.comment.read.denied", member.userId, privateTask.id],
       ["task.activity.read.denied", member.userId, privateTask.id],
+      ["task.approval.read.denied", member.userId, privateTask.id],
       ["task.timeline.read.denied", member.userId, privateTask.id],
       ["task.comment.update.denied", outsider.userId, publicTask.id],
       ["task.comment.delete.denied", outsider.userId, publicTask.id],

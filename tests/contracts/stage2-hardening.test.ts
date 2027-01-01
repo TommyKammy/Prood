@@ -413,14 +413,15 @@ describe(`Stage 2 independent review hardening (${targetDb})`, () => {
       );
       expect(denied.status).toBe(403);
       expect(denied.data.error.code).toBe("FORBIDDEN");
+      const events = await db.kysely.selectFrom("outbox_events")
+        .select(["target_type", "target_id", "outcome", "reason_code"])
+        .where("event_type", "=", "instance.signup_policy.read.denied")
+        .where("actor_user_id", "=", caller.userId).execute();
+      expect(events).toEqual([{ target_type: "instance", target_id: null, outcome: "denied", reason_code: "FORBIDDEN" }]);
     }
-
-    const deniedEvents = await db.kysely
-      .selectFrom("outbox_events")
-      .select(["event_type", "outcome", "actor_user_id"])
-      .where("event_type", "=", "instance.signup_policy.read.denied")
-      .execute();
-    expect(deniedEvents).toHaveLength(3);
+    const denials = await db.kysely.selectFrom("outbox_events").select("event_id")
+      .where("event_type", "=", "instance.signup_policy.read.denied").execute();
+    expect(denials).toHaveLength(3);
   });
 
   it("prevents unauthenticated disabled-user enumeration on sign-in while blocking valid-password disabled logins cleanly", async () => {

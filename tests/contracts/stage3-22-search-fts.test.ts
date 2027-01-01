@@ -960,21 +960,20 @@ describe(`Stage 3 PR 22 search / FTS contracts (${targetDb})`, () => {
       { headers: { cookie: h.viewer.jar.toHeader() } },
     );
     expect(denied.status).toBe(404);
+    const searchDenials = () => h.db.kysely.selectFrom("outbox_events")
+      .select(["action", "actor_user_id", "target_id", "outcome", "reason_code"])
+      .where("event_type", "=", "workspace.search.denied").execute();
+    const receipt = {
+      action: "workspace.search", actor_user_id: h.viewer.userId, target_id: h.privateProjectId,
+      outcome: "denied", reason_code: "FORBIDDEN",
+    };
+    expect(await searchDenials()).toEqual([receipt]);
     const deniedEmptyQuery = await h.app.request(
       `http://prood.test/api/v1/workspaces/${h.workspaceId}/search?q=&projectId=${h.privateProjectId}`,
       { headers: { cookie: h.viewer.jar.toHeader() } },
     );
     expect(deniedEmptyQuery.status).toBe(404);
-    const outbox = await h.db.kysely
-      .selectFrom("outbox_events")
-      .select(["event_type", "action", "outcome"])
-      .where("event_type", "=", "workspace.search.denied")
-      .execute();
-    expect(outbox).toContainEqual({
-      event_type: "workspace.search.denied",
-      action: "workspace.search",
-      outcome: "denied",
-    });
+    expect(await searchDenials()).toEqual([receipt, receipt]);
 
     const restoredTask = await h.db.uow.run((repos) =>
       repos.tasks.restoreByIds(

@@ -1205,17 +1205,31 @@ describe(`Stage 3 PR 17 attachments contracts (${process.env.PROOD_TEST_DB})`, (
     if (!moveRes.ok) throw new Error(`moveTask failed: ${moveRes.code}`);
 
     // 3. Download (allowed as member, denied as outsider) and delete (as member) AFTER move.
+    const downloads = async () => (await harness.db.uow.run(r => r.outbox.listAll()))
+      .filter(e => e.targetId === att.id && e.action === "attachment.download");
+    const allowedReceipt = expect.objectContaining({
+      eventType: "attachment.downloaded", actorUserId: ctx.member.userId, targetId: att.id,
+      outcome: "succeeded", reasonCode: null,
+    });
+    const deniedReceipt = (actorUserId: string) => expect.objectContaining({
+      eventType: "attachment.download.denied", actorUserId, targetId: att.id,
+      outcome: "denied", reasonCode: "NOT_FOUND",
+    });
     const dlAllowed = await harness.app.request(
       `http://prood.test/api/v1/attachments/${att.id}`,
       { headers: { cookie: ctx.member.jar.toHeader() } },
     );
     expect(dlAllowed.status).toBe(200);
+    expect(await downloads()).toEqual(expect.arrayContaining([allowedReceipt]));
+    expect(await downloads()).toHaveLength(1);
 
     const dlDenied = await harness.app.request(
       `http://prood.test/api/v1/attachments/${att.id}`,
       { headers: { cookie: ctx.outsider.jar.toHeader() } },
     );
     expect(dlDenied.status).toBe(404);
+    expect(await downloads()).toEqual(expect.arrayContaining([allowedReceipt, deniedReceipt(ctx.outsider.userId)]));
+    expect(await downloads()).toHaveLength(2);
 
     const delRes = await harness.app.request(
       `http://prood.test/api/v1/attachments/${att.id}`,
@@ -1237,6 +1251,8 @@ describe(`Stage 3 PR 17 attachments contracts (${process.env.PROOD_TEST_DB})`, (
       { headers: { cookie: ctx.member.jar.toHeader() } },
     );
     expect(dlPostDelete.status).toBe(404);
+    expect(await downloads()).toEqual(expect.arrayContaining([allowedReceipt, deniedReceipt(ctx.outsider.userId), deniedReceipt(ctx.member.userId)]));
+    expect(await downloads()).toHaveLength(3);
 
     // 4. Inspect audit outbox events for this attachment.
     const events = await harness.db.uow.run(async (repos) =>

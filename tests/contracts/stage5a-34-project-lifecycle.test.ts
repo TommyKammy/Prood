@@ -1260,7 +1260,14 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(await (await list()).json()).toMatchObject({ items: [{ id }] });
     const beforeRead = await grants();
     expect((await read(id)).status).toBe(200);
-    expect(await grants()).toHaveLength(beforeRead.length + 1);
+    const afterRead = await grants();
+    expect(afterRead).toHaveLength(beforeRead.length + 1);
+    expect(afterRead.filter(e => !beforeRead.some(old => old.eventId === e.eventId))).toEqual([
+      expect.objectContaining({
+        actorType: "system", actorUserId: null, payload: expect.objectContaining({ actorAppId: app.id }),
+        action: "task.read", targetId: app.id, outcome: "succeeded", reasonCode: null,
+      }),
+    ]);
     expect((await work.manageBusinessApps(actor, workspaceId, { kind: "update", id: app.id,
       input: { expectedVersion: 2, projectIds: [] } })).ok).toBe(true);
     expect((await read(id)).status).toBe(404);

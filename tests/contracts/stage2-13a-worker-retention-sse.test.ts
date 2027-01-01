@@ -2277,7 +2277,7 @@ describe(`Stage 2 PR 13a SSE session cache, LISTEN/NOTIFY & txid guards (${targe
     expect(denied.status).toBe(403);
     expect((await db.uow.run(r => r.outbox.listAll())).filter(e =>
       e.eventType === "realtime.subscribe.denied" && e.targetId === workspaceId))
-      .toEqual([expect.objectContaining({ actorUserId: outsider.userId, outcome: "denied" })]);
+      .toEqual([expect.objectContaining({ actorUserId: outsider.userId, outcome: "denied", reasonCode: "FORBIDDEN" })]);
 
     const aliceSse = await server.connectSse(workspaceId, alice.jar);
     expect(aliceSse.status).toBe(200);
