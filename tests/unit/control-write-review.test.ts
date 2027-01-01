@@ -24,3 +24,22 @@ it("partitions the 221 unlinked 5A writes without overlap or substituting reads"
   expect(writes.filter(r => cohort.has(r.key) && r.category === "http-write")).toHaveLength(125);
   expect(writes.filter(r => cohort.has(r.key) && r.category === "mcp-write")).toHaveLength(6);
 });
+
+it("does not substitute a successful call for the repeated session or SDK checks", async () => {
+  const { boundaryEvidence } = await load("control-write-review");
+  const { contracts } = await load("control-contracts");
+  const calls = sessionWrites.flatMap(key => Array.from({ length: 2 }, () =>
+    [key, 401, "tests/contracts/control-http.test.ts", "requires a session on each of the 50 mounted HTTP writes"]));
+  for (const [key, file, title] of contracts) {
+    if (key.startsWith("POST /api/worker/") || key.startsWith("POST /api/webhooks/"))
+      calls.push([key, 401, "tests/" + file + ".test.ts", title]);
+  }
+  const sdk = [{ file: "tests/contracts/mcp-sdk-parity.test.ts", title: "executes work, knowledge, custom-field, profile/OOO flows" }];
+  const traces = inventory().rows.map(({ key }: { key: string }) => ({ key, sqlite: { 200: {} }, postgres: { 200: {} } }));
+  const paired = { sqlite: calls, postgres: calls };
+  const passed = { sqlite: sdk, postgres: sdk };
+  expect(boundaryEvidence(traces, paired, passed)).toHaveLength(90);
+  expect(() => boundaryEvidence(traces, { ...paired, postgres: calls.slice(1) }, passed)).toThrow(/HTTP refusal/);
+  expect(() => boundaryEvidence(traces, paired, { ...passed, sqlite: [] })).toThrow(/SDK assertion/);
+  expect(() => boundaryEvidence(traces, paired, { ...passed, postgres: [...sdk, ...sdk] })).toThrow(/SDK assertion/);
+});

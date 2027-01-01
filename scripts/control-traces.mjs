@@ -49,7 +49,7 @@ export function retrySuites(first, retry) {
   return [first.testResults.filter(t => t.status === "passed"), retry.testResults];
 }
 
-export function readObservations(dir, onCall, postgresRetry) {
+export function readObservations(dir, onCall, postgresRetry, onPassed) {
   const rows = inventory().rows.map(({ key, category }) => ({ key, category, sqlite: {}, postgres: {} }));
   const lookup = new Map(rows.map(row => [row.key, row]));
   for (const db of ["sqlite", "postgres"]) {
@@ -60,6 +60,7 @@ export function readObservations(dir, onCall, postgresRetry) {
     for (const [index, subset] of suites.entries()) {
       const root = index ? retry : dir;
       const passed = passedCases(subset);
+      onPassed?.(db, passed);
       let observed = 0;
       for (const name of readdirSync(root).filter(n => new RegExp("^" + db + "-[0-9]+\\.jsonl$").test(n)).sort()) {
         const records = readFileSync(join(root, name), "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line));
