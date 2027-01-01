@@ -51,6 +51,8 @@ export const permissionChecks = [
   ["POST /api/v1/workspaces/:workspaceId/workers/extend", 403, false, "contracts/phase37-b-ai-workers", "2/3: isolates HTTP audiences even alongside a valid session, hides out-of-scope projects", "worker_audit"],
   ["POST /api/v1/workspaces/:workspaceId/workers/register", 403, false, "contracts/stage5a-34-project-lifecycle", "37-B protects worker administration with a real session and delivers credentials only via CLI", "worker_audit"],
   ["MCP create_custom_field", 403, "project.custom_field.create", "contracts/mcp-sdk-parity", "executes work, knowledge, custom-field, profile/OOO flows and enforces authz/validation denials"],
-].map(([key, code, audit, file, title, dedicated]) => ({
-  phase: "5N-12b", key, code, audit, file, title, event: dedicated ?? (audit || "拒否Outbox追加なし"),
+  ["POST /api/v1/projects/:projectId/automation/:rule", 403, "automation.decide.denied", "contracts/stage5b-37-accesskit", "enforces AccessKit Dual denies across searchWorkspaceInTx, copyTask, reorderTask, and deleteProject", null, "5N-15b"],
+  ["POST /api/v1/workspaces/:workspaceId/ai/search-assist", 404, "ai.search_assist.denied", "contracts/stage5b-37-accesskit", "enforces section:delete separately from section:write and project/task/note search on ai search-assist (Codex P1/P2)", null, "5N-15b"],
+].map(([key, code, audit, file, title, dedicated, phase = "5N-12b"]) => ({
+  phase, key, code, audit, file, title, event: dedicated ?? (audit || "拒否Outbox追加なし"),
 }));

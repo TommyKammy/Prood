@@ -76,7 +76,9 @@ async function verifyMinimalReceipt(
     .where("event_id", "=", eventId).executeTakeFirstOrThrow();
   const workspaceOnly = expected.target_id === expected.workspace_id;
   expect(receipt.action).toBe(minimalAction);
-  expect(receipt.target_type).toBe(workspaceOnly ? "workspace" : "task");
+  const projectOnly = minimalAction === "automation.decide";
+  expect(receipt.target_type).toBe(workspaceOnly ? "workspace" : projectOnly ? "project" : "task");
+  if (projectOnly) expect(receipt.project_id).toBe(expected.target_id);
   if (workspaceOnly) expect(receipt.project_id).toBeNull();
   // Compare only a digest on failure, so assertion output cannot disclose the submitted body.
   const allowed: Record<string, unknown> = {

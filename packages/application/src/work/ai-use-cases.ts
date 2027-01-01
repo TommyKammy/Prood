@@ -2845,6 +2845,12 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         }
 
         if (projectId !== null && !searchableProjectMap.has(projectId)) {
+          // Never identify a missing or inaccessible project in the receipt.
+          await appendAiOutbox(repos, {
+            workspaceId, projectId: null, actor,
+            eventType: "ai.search_assist.denied", action: "ai.search_assist", outcome: "denied",
+            targetType: "workspace", targetId: workspaceId, reasonCode: "FORBIDDEN", payload: {},
+          });
           return {
             ok: false as const,
             result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),

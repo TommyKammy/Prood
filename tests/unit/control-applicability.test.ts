@@ -28,8 +28,6 @@ it("does not treat a scope test, session failure or unrelated rejection as busin
   expect(rows.filter(row => row.scopeTest)).toHaveLength(35);
   expect(rows.filter(row => row.comparison === "認証のみ")).toHaveLength(31);
   expect(rows.filter(row => row.comparison === "他の拒否").map(row => row.key).sort()).toEqual([
-    "POST /api/v1/projects/:projectId/automation/:rule",
-    "POST /api/v1/workspaces/:workspaceId/ai/search-assist",
     "POST /api/v1/workspaces/:workspaceId/business-apps",
   ]);
   expect(rows.filter(row => row.comparison === "個別照合")).toHaveLength(45);
@@ -69,13 +67,19 @@ it("requires paired state and explicit audit checks for all 57 response-only ope
   const { permissionChecks } = await load("control-permission-checks");
   const { missingComparisons } = await load("control-replay-checks");
   type Check = { key: string; file: string; title: string; code: number; audit: string | false };
-  const checks: Check[] = permissionChecks;
+  const checks: (Check & { phase: string })[] = permissionChecks;
+  const historical = checks.filter(c => c.phase === "5N-12b");
+  expect(checks.filter(c => c.phase === "5N-15b").map(c => [c.key, c.code, c.audit])).toEqual([
+    ["POST /api/v1/projects/:projectId/automation/:rule", 403, "automation.decide.denied"],
+    ["POST /api/v1/workspaces/:workspaceId/ai/search-assist", 404, "ai.search_assist.denied"],
+  ]);
   const original = readFileSync("docs/issue199-5n9-operations.md", "utf8").split("\n")
     .filter(line => line.includes("| 応答のみ |")).map(line => line.split("`")[1]);
   expect(original).toHaveLength(57);
-  expect([...cohorts["5N-12a"].map(([key]: string[]) => key), ...checks.map(c => c.key)].sort())
+  expect([...cohorts["5N-12a"].map(([key]: string[]) => key), ...historical.map(c => c.key)].sort())
     .toEqual(original.sort());
-  expect(checks).toHaveLength(50);
+  expect(historical).toHaveLength(50);
+  expect(checks).toHaveLength(52);
   // 5N-13: only the 14 hidden-target cases and three dedicated worker
   // receipts may omit a denial outbox record. Keep the historical 5N-9 list intact.
   expect(checks.filter(c => c.code === 404 && c.audit === false)).toHaveLength(14);

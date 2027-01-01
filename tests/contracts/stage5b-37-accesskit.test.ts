@@ -1347,6 +1347,12 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
         conditions: [],
       },
     ];
+    const verifyUndoDenied = await guardRejectedWrite(h.db, [
+      ...taskTargets, "automation_rules", "published_rule_revisions", "automation_checks", "automation_receipts",
+    ], {
+      workspace_id: wsId, actor_user_id: admin.userId, channel: "web",
+      target_id: prjId, reason_code: "FORBIDDEN", event_type: "automation.decide.denied",
+    }, "automation.decide");
     const undoDenied = await httpJson<ApiErrorResponse>(
       h.app,
       admin.jar,
@@ -1355,6 +1361,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       { op: "undo", run: "run_ak_undo_1" },
     );
     expect(undoDenied.status).toBe(403);
+    await verifyUndoDenied();
 
     // Enqueue a second manual trigger cleanly, then verify executeAutomation is denied when task:write denied
     activeDenies = [];
@@ -3892,6 +3899,13 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
         conditions: [],
       },
     ];
+    const promptCount = capturedPrompts.length;
+    const verifyScopedProjectSearchDenied = await guardRejectedWrite(h.db, [
+      "workspace_ai_settings", "ai_proposals", "ai_execution_logs", ...noteTargets, ...taskTargets,
+    ], {
+      workspace_id: wsId, actor_user_id: member.userId, channel: "web",
+      target_id: wsId, reason_code: "FORBIDDEN", event_type: "ai.search_assist.denied",
+    }, "ai.search_assist");
     const scopedProjectSearchDenied = await httpJson<ApiErrorResponse>(
       h.app,
       member.jar,
@@ -3900,6 +3914,8 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       { projectId: prjId, query: "Quantum" },
     );
     expect(scopedProjectSearchDenied.status).toBe(404);
+    await verifyScopedProjectSearchDenied();
+    expect(capturedPrompts).toHaveLength(promptCount);
 
     // 3. GET /api/v1/workspaces/:wsId/ai/proposals reauthorizes source tasks and notes
     activeDenies = [];
