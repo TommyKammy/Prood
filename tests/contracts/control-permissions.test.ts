@@ -2,9 +2,9 @@ import { it, expect } from "vitest";
 import { setup } from "./worker-job-harness.js";
 import { guardRejectedWrite, guardWorkerDenial, fieldTargets } from "./rejected-write.js";
 
-it("checks signed-in HTTP denials against existing workspace resources", async () => {
+async function permissionsFixture() {
   const f = await setup();
-  const { workspaceId, sql, project, salesId, adminId, worker } = f;
+  const { workspaceId, sql, project } = f;
   const ws = "/workspaces/" + workspaceId;
   const pr = "/projects/" + project.id;
   const task = await f.task();
@@ -35,6 +35,12 @@ it("checks signed-in HTTP denials against existing workspace resources", async (
     (await sql.selectFrom(table).select("id").executeTakeFirstOrThrow()).id;
   const tpl = "/project-templates/" + await id("project_templates");
   const lib = ws + "/custom-fields/" + await id("workspace_custom_fields");
+  return { f, ws, pr, task, t, userId, createdAt, send, seed, id, tpl, lib };
+}
+
+it("checks signed-in HTTP denials against existing workspace resources", async () => {
+  const { f, ws, pr, task, t, userId, createdAt, send, seed, id, tpl, lib } = await permissionsFixture();
+  const { workspaceId, project, salesId, adminId, worker } = f;
   const search = pr + "/similar-tasks";
   const query = { title: "Task", scope: "workspace" };
   const visible = await send("POST", search, query, "session=valid");
@@ -96,4 +102,24 @@ it("checks signed-in HTTP denials against existing workspace resources", async (
     expect(result.status, method + " " + path).toBe(status);
     await verify();
   }
+}, 60000);
+
+it("checks member HTTP denial receipts independently of nonmember responses", async () => {
+  const { f, ws, userId, createdAt, send, seed } = await permissionsFixture();
+  const { workspaceId, project, sql } = f;
+  await f.db.uow.run(repos => repos.memberships.create({
+    id: f.idGenerator.next("mbr"), workspaceId, userId, role: "viewer", createdAt,
+  }));
+  await seed(ws + "/portfolios", { name: "Second" });
+  const portfolios = await sql.selectFrom("portfolios").select(["id", "version"]).execute();
+  expect(portfolios).toHaveLength(2);
+  const verify = await guardRejectedWrite(f.db, ["portfolios", "portfolio_projects", "projects"], {
+    workspace_id: workspaceId, actor_user_id: userId, channel: "web", target_id: workspaceId,
+    event_type: "portfolio.projects.update", reason_code: "FORBIDDEN",
+  }, "portfolio.projects.update");
+  const response = await send("PUT", ws + "/portfolio-memberships", {
+    changes: portfolios.map(row => ({ portfolioId: row.id, expectedVersion: row.version, projectIds: [project.id] })),
+  });
+  expect(response.status).toBe(403);
+  await verify();
 }, 60000);

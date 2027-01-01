@@ -912,6 +912,27 @@ describe(`Stage 5C PR 42b — Official MCP SDK Production Contracts & OTel Telem
           await verify();
         }
 
+        const memberDenials: [string, string, string, string][] = [
+          ["apply_project_template", "project.create.denied", "project.create", wsId],
+          ["update_custom_field", "project.custom_field.update", "project.custom_field.update", projectId],
+          ["upsert_user_capacity", "user_capacity.update", "user_capacity.update", wsId],
+        ];
+        for (const [name, event, action, target] of memberDenials) {
+          const [, args] = deniedWrites.find(([operation]) => operation === name)!;
+          const verify = await guardRejectedWrite(srv.db, [
+            ...fieldTargets, ...approvalTargets, "projects", "project_memberships", "project_sections", "project_cycles",
+            "task_comments", "task_comment_reactions", "portfolios", "portfolio_projects", "user_capacities",
+            "project_templates", "project_template_versions", "issue_key_counters",
+          ], {
+            workspace_id: wsId, actor_user_id: viewer.userId, channel: "mcp",
+            target_id: target, reason_code: "FORBIDDEN", event_type: event,
+          }, action);
+          const result = await viewerClient.callTool({ name, arguments: args });
+          expect(result.isError, name).toBe(true);
+          expect(parseToolText<McpToolErrorPayload>(result as never).error.status, name).toBe(403);
+          await verify();
+        }
+
         // 4. Disabled user rejected at /mcp boundary (401 invalid_token)
         const disableRes = await fetch(
           `${srv.baseURL}/api/v1/workspaces/${wsId}/members/${viewer.userId}/disable`,

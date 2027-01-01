@@ -70,7 +70,7 @@ export function writeScope({ phases } = {}) {
       key, category, authority: authority(row), condition: entry.condition,
       retry: retry(key, entry.marked, mutation), comparison,
       scopeTest: scopeWrites.some(name => "MCP " + name === key),
-      evidence: [...new Set(checks.map(c => c.code + " " + c.event))],
+      evidence: [...new Set(checks.map(c => (c.condition === "member" ? "所属内 " : "") + c.code + " " + c.event))],
       audits: contract.audits, file: contract.file, title: contract.title,
     };
   });

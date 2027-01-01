@@ -76,7 +76,7 @@ async function verifyMinimalReceipt(
     .where("event_id", "=", eventId).executeTakeFirstOrThrow();
   const workspaceOnly = expected.target_id === expected.workspace_id;
   expect(receipt.action).toBe(minimalAction);
-  const projectOnly = minimalAction === "automation.decide";
+  const projectOnly = !workspaceOnly && (minimalAction === "automation.decide" || minimalAction.startsWith("project."));
   expect(receipt.target_type).toBe(workspaceOnly ? "workspace" : projectOnly ? "project" : "task");
   if (projectOnly) expect(receipt.project_id).toBe(expected.target_id);
   if (workspaceOnly) expect(receipt.project_id).toBeNull();

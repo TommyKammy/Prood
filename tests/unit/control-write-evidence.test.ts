@@ -117,14 +117,14 @@ it("classifies every 5N-15c candidate exactly once without counting entry checks
 it("accounts for all 59 reviewed writes without counting the self-only exception as a denial", async () => {
   const { permissionChecks } = await import(pathToFileURL(resolve("scripts/control-permission-checks.mjs")).href);
   const { cohorts } = await import(pathToFileURL(resolve("scripts/rejection-contracts.mjs")).href);
-  const permissions = permissionChecks as { key: string; phase: string; audit: string | false; event: string }[];
+  const permissions = permissionChecks as { condition?: string; key: string; phase: string; audit: string | false; event: string }[];
   const registered = permissions.filter(c => ["5N-15b", "5N-15d", "5N-15e", "5N-15f"].includes(c.phase));
   const messages = cohorts["5N-15a"].map(([key]: string[]) => key);
   const reviewed = [...messages, ...registered.map(c => c.key), "PATCH /api/v1/me/preferences"];
   expect(reviewed.sort()).toEqual(phase15Writes().map((r: { key: string }) => r.key).sort());
   expect(registered.filter(c => c.event === "worker_audit")).toHaveLength(4);
   expect(registered.filter(c => c.audit === false && c.event !== "worker_audit")).toHaveLength(35);
-  expect(new Set(permissions.map(c => c.key)).size).toBe(permissions.length);
+  expect(new Set(permissions.map(c => JSON.stringify([c.key, c.condition]))).size).toBe(permissions.length);
 });
 
 it("keeps all 35 nonmember checks distinct from the member audit requirements", async () => {

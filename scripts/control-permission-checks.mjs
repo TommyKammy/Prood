@@ -108,3 +108,19 @@ export const permissionChecks = [
 ].map(([key, code, audit, file, title, dedicated, phase = "5N-12b"]) => ({
   phase, key, code, audit, file, title, event: dedicated ?? (audit || "拒否Outbox追加なし"),
 }));
+
+// Keep the original nonmember comparison as a separate requirement for each operation.
+const memberCases = [
+  ["5N-17", "PUT /api/v1/workspaces/:workspaceId/portfolio-memberships", "portfolio.projects.update"],
+  ["5N-17", "MCP apply_project_template", "project.create.denied"],
+  ["5N-17", "MCP update_custom_field", "project.custom_field.update"],
+  ["5N-17", "MCP upsert_user_capacity", "user_capacity.update"],
+];
+for (const [phase, key, audit] of memberCases) {
+  const prior = permissionChecks.find(c => c.key === key && c.audit === false);
+  if (!prior) throw Error("Missing nonmember check: " + key);
+  permissionChecks.push({
+    ...prior, phase, code: 403, audit, event: audit, condition: "member",
+    title: key.startsWith("MCP ") ? prior.title : "checks member HTTP denial receipts independently of nonmember responses",
+  });
+}

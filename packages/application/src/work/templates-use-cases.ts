@@ -2373,7 +2373,7 @@ export function createTemplateUseCases(
                 targetType: "workspace",
                 targetId: workspaceId,
                 reasonCode: "FORBIDDEN",
-                payload: { name, templateId },
+                payload: {},
               });
               return fail(403, "FORBIDDEN", "error.forbidden");
             }

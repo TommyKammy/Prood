@@ -1025,11 +1025,11 @@ export function createCustomFieldUseCases(runtime: WorkRuntime,
             outcome: "denied",
             actor: params.actor,
             targetType: "project",
-            targetId: params.fieldId,
+            targetId: project.id,
             reasonCode: adminAuthz.deniedByDualEnforcement
               ? "ACCESSKIT_DUAL_DENY"
               : "FORBIDDEN",
-            payload: { projectId: project.id, fieldId: params.fieldId },
+            payload: { projectId: project.id },
           });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }

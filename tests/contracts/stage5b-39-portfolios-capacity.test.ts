@@ -1324,7 +1324,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     // Member cannot edit admin's capacity, CAN edit own capacity
     const verifyOtherCapacity = await guardRejectedWrite(h.db, portfolioTargets, {
       workspace_id: wsId, event_type: "user_capacity.update", channel: "web",
-      actor_user_id: member.userId, target_id: admin.userId, reason_code: "FORBIDDEN",
+      actor_user_id: member.userId, target_id: wsId, reason_code: "FORBIDDEN",
     });
     const memberEditOther = await reqJson<{ error: { code: string } }>(
       h.app,
@@ -1352,7 +1352,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect(memberSelfEdit.status).toBe(200);
     const capacityEvents = await h.db.uow.run(repos => repos.outbox.listByWorkspace(wsId));
     expect(capacityEvents.filter(e => e.eventType === "user_capacity.update" && e.actorUserId === member.userId))
-      .toEqual([expect.objectContaining({ targetId: admin.userId, outcome: "denied", reasonCode: "FORBIDDEN" })]);
+      .toEqual([expect.objectContaining({ targetId: wsId, outcome: "denied", reasonCode: "FORBIDDEN" })]);
     expect(capacityEvents.filter(e => e.eventType === "user_capacity.updated" && e.actorUserId === member.userId))
       .toEqual([expect.objectContaining({ targetId: member.userId, outcome: "succeeded" })]);
     expect(memberSelfEdit.data.capacity.version).toBe(1);

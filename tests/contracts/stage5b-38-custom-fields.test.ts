@@ -777,7 +777,7 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
     expect(ambiguous.status).toBe(400);
     await verifyAmbiguous();
     expect(await events("project.custom_field.deleted")).toHaveLength(0);
-    await rejectWrite("project.custom_field.update", sevField.id, "PATCH", fieldPath,
+    await rejectWrite("project.custom_field.update", projectId, "PATCH", fieldPath,
       { name: "Restricted", expectedVersion: updOpt.data.field.version });
     await rejectWrite("project.custom_field.delete", sevField.id, "DELETE",
       fieldPath + "?expectedVersion=" + updOpt.data.field.version);

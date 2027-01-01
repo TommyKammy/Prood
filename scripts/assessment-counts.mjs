@@ -81,12 +81,11 @@ export function joinContracts({ rows, events }, contracts, readTest = read) {
       linked.add(replay.audit);
     }
     // Permission cases run separately from the primary success test, like replays.
-    const permission = permissionChecks.find(check => check.key === key);
-    if (permission) {
+    for (const permission of permissionChecks.filter(check => check.key === key)) {
       if (!/^(unit|contracts)\/[\w.-]+$/.test(permission.file) || !permission.title ||
           !readTest("tests/" + permission.file + ".test.ts").includes(permission.title))
         throw Error("Missing permission test: " + key);
-      row.contract.permission = { file: permission.file, title: permission.title };
+      (row.contract.permissions ??= []).push({ file: permission.file, title: permission.title });
       if (typeof permission.audit === "string") linked.add(permission.audit);
     }
     for (const event of linked) {
@@ -126,8 +125,7 @@ export function verifyRuns(report, rows) {
       if (!boundaries.some(t => t.title === name && t.status === "passed")) throw Error("Missing boundary: " + key);
     }
     if (!contract) continue;
-    if (contract.permission) {
-      const { file, title } = contract.permission;
+    for (const { file, title } of contract.permissions ?? []) {
       const cases = results(file).filter(t => t.title.startsWith(title));
       if (!cases.length || cases.some(t => t.status !== "passed"))
         throw Error("Missing passing permission test: " + key);
