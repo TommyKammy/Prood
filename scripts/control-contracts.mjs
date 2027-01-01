@@ -3,7 +3,19 @@ const modes = ["off", "shadow", "dual"];
 const due = "contracts/i1a-u01-due-change-http";
 const work = "enforces viewer denial, private-project isolation";
 const mcp = "executes work, knowledge, custom-field, profile/OOO flows";
+const adminFlow = "runs the full bootstrap → workspace → invitations → roles";
+const stoppedWorker = "rechecks worker access on wait, resume and release replays after stop";
 export const contracts = [
+  ["POST /api/webhooks/github/:webhookId", "contracts/stage5b-40-dev-flow", "enforces GitHub Webhook HMAC-SHA256", []],
+  ["POST /api/worker/oauth/token", "contracts/phase37-b-ai-workers", "2/3: isolates HTTP audiences", []],
+  ["PATCH /api/v1/admin/settings/signup-policy", "contracts/stage2-12b-admin-members", adminFlow, []],
+  ["POST /api/v1/workspaces/:workspaceId/members", "contracts/stage2-12b-admin-members", adminFlow, []],
+  ["POST /api/v1/workspaces/:workspaceId/invitations", "contracts/stage2-12b-admin-members", adminFlow, []],
+  ["PATCH /api/v1/workspaces/:workspaceId/members/:userId", "contracts/stage2-12b-admin-members", adminFlow, []],
+  ["DELETE /api/v1/workspaces/:workspaceId/members/:userId", "contracts/stage2-12b-admin-members", adminFlow, []],
+  ["POST /api/worker/v1/tasks/:id/wait", "contracts/control-http", stoppedWorker, []],
+  ["POST /api/worker/v1/tasks/:id/resume", "contracts/control-http", stoppedWorker, []],
+  ["POST /api/worker/v1/tasks/:id/release", "contracts/control-http", stoppedWorker, []],
   ["GET /api/v1/tasks/:taskRef", "contracts/work-items-outbox", work, ["task.read.denied"]],
   ["POST /api/v1/projects/:projectId/tasks", "contracts/work-items-outbox", work, ["task.create.denied", "task.created"]],
   ["GET /api/v1/projects/:projectId/tasks", "contracts/work-items-outbox", work, ["auth.failed"]],
