@@ -395,6 +395,13 @@ describe("37-B AI worker identity and authority (#263)", () => {
     const { access_token: token } = await tokenResponse.json();
     expect(token).toMatch(/^pwt_/);
     const headers = { ...bearer(token), "x-worker-run-id": "case-3", traceparent };
+    const tasks = "/api/worker/v1/tasks";
+    expect((await request(tasks, headers)).status).toBe(200);
+    for (const foreign of [{ cookie }, bearer(business.accessToken), bearer("mcp-fixture")]) {
+      const rejected = await request(tasks, foreign);
+      expect(rejected.status).toBe(401);
+      expect(await rejected.text()).not.toContain(grant.projectId);
+    }
     const allowed = await request(access(grant.projectId), headers);
     expect(allowed.status).toBe(200);
     expect(await allowed.json()).toEqual({ allowed: true });

@@ -925,6 +925,15 @@ describe(`Stage 4 PR 24 scheduled jobs & schedule trigger engine (${targetDb})`,
         .toEqual([expect.objectContaining({ actorUserId: httpAdmin.userId, outcome: "succeeded" })]);
     }
 
+    const outside = await signUp("outside-24@example.com", "Outside");
+    for (const suffix of ["", "/" + createdJob.id + "/runs"]) {
+      const path = "/api/v1/projects/" + fx.projectId + "/schedules" + suffix;
+      expect((await app.request(path, { headers: { cookie: httpViewer.cookie } })).status).toBe(200);
+      const hidden = await app.request(path, { headers: { cookie: outside.cookie } });
+      expect(hidden.status).toBe(404);
+      expect(await hidden.text()).not.toContain(createdJob.id);
+    }
+
     const runsRes = await app.request(
       `/api/v1/projects/${fx.projectId}/schedules/${createdJob.id}/runs`,
       { headers: { cookie: httpAdmin.cookie } },

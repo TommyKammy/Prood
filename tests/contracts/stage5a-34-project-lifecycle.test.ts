@@ -762,6 +762,37 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(await h.db.kysely.selectFrom("business_app_requests").select("app_id").execute()).toEqual([]);
   });
 
+  it("#199 5P keeps management reads within the workspace", async () => {
+    const { h, admin, workspaceId, projectId } = await businessAppFixture();
+    const outside = await signUpUser(h, "outside-reads@example.com", "Outside");
+    expect((await api(h, outside.jar, "GET", "/api/v1/me")).status).toBe(200);
+    const ws = "/api/v1/workspaces/" + workspaceId + "/";
+    const project = "/api/v1/projects/" + projectId + "/";
+    for (const [path, status] of [
+      [ws + "invitations", 403],
+      [ws + "ai/executions", 404],
+      [ws + "notifications/deliveries", 404],
+      [ws + "workers", 403],
+      [ws + "workers/audit", 403],
+      [project + "github-webhook", 404],
+      [project + "github-webhook/deliveries", 404],
+    ] as const) {
+      expect((await api(h, admin.jar, "GET", path)).status, path).toBe(200);
+      const result = await api(h, outside.jar, "GET", path);
+      expect(result.status, path).toBe(status);
+      expect(JSON.stringify(result.data)).not.toContain(projectId);
+    }
+    expect((await api(h, admin.jar, "POST", ws + "members", {
+      userId: outside.userId, role: "member",
+    })).status).toBe(201);
+    for (const suffix of ["invitations", "workers", "workers/audit"]) {
+      expect((await api(h, outside.jar, "GET", ws + suffix)).status, suffix).toBe(403);
+    }
+    for (const suffix of ["ai/executions", "notifications/deliveries"]) {
+      expect((await api(h, outside.jar, "GET", ws + suffix)).status, suffix).toBe(200);
+    }
+  });
+
   const endpoint = "https://prood.test/api/integrations/v1/tasks";
   async function integration(h: Harness, token: string, body?: unknown, key = "key", suffix = "") {
     const response = await h.app.request(endpoint + suffix, {
@@ -936,12 +967,15 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect((await read(human.data.task.id)).status).toBe(404);
     const grants = async () => (await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
       e.eventType === "business_app.access.allowed" && e.targetId === app.id && e.outcome === "succeeded");
+    const list = () => integration(h, app.token, undefined, "read", "?recordType=course&recordId=C-012");
+    expect(await (await list()).json()).toMatchObject({ items: [{ id }] });
     const beforeRead = await grants();
     expect((await read(id)).status).toBe(200);
     expect(await grants()).toHaveLength(beforeRead.length + 1);
     expect((await work.manageBusinessApps(actor, workspaceId, { kind: "update", id: app.id,
       input: { expectedVersion: 2, projectIds: [] } })).ok).toBe(true);
     expect((await read(id)).status).toBe(404);
+    expect(await (await list()).json()).toEqual({ items: [], next: null });
     const verifyReplay = await guardRejectedWrite(h.db, [...taskTargets, "task_source_links",
       "business_app_requests", "issue_key_counters"], {
       workspace_id: workspaceId, event_type: "business_app.access.denied", channel: "api",
