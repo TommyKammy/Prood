@@ -1,0 +1,88 @@
+import { it, expect } from "vitest";
+import { setup } from "./worker-job-harness.js";
+import { guardRejectedWrite, guardWorkerDenial, fieldTargets } from "./rejected-write.js";
+
+it("checks signed-in HTTP denials against existing workspace resources", async () => {
+  const f = await setup();
+  const { workspaceId, sql, project, salesId, adminId, worker } = f;
+  const ws = "/workspaces/" + workspaceId;
+  const pr = "/projects/" + project.id;
+  const task = await f.task();
+  const t = "/tasks/" + task.id;
+  const userId = f.idGenerator.next("usr");
+  const createdAt = f.clock.now().toISOString();
+  await f.db.uow.run(async repos => {
+    await repos.users.create({ id: userId, email: "other@p23.test", displayName: "Other", isInstanceAdmin: false, createdAt });
+    await repos.users.linkAuthIdentity({ authProvider: "oidc-test", authSubject: "other", userId, createdAt });
+  });
+  const send = (method: string, path: string, body?: object, cookie = "session=other") =>
+    f.app.request(f.origin + "/api/v1" + path, {
+      method, headers: { origin: f.origin, cookie, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  const seed = async (path: string, body: object) => {
+    const response = await send("POST", path, body, "session=valid");
+    expect(response.status, path + " " + response.status).toBeLessThan(300);
+  };
+  await seed(ws + "/invitations", { email: "new@p23.test", role: "member" });
+  await seed(ws + "/project-templates", { name: "Sample", sourceProjectId: project.id, includeTasks: false });
+  await seed(ws + "/custom-fields", { name: "Budget", fieldType: "number" });
+  await seed(ws + "/portfolios", { name: "Sample" });
+  expect((await f.work.createTaskComment(f.admin, task.id, { body: "Comment" })).ok).toBe(true);
+  await seed(t + "/reactions", { emoji: "thumbs_up" });
+  expect((await send("PUT", t + "/followers/me", { following: true }, "session=valid")).status).toBe(200);
+  const id = async (table: "workspace_invitations" | "project_templates" | "workspace_custom_fields" | "portfolios" | "task_comments") =>
+    (await sql.selectFrom(table).select("id").executeTakeFirstOrThrow()).id;
+  const tpl = "/project-templates/" + await id("project_templates");
+  const lib = ws + "/custom-fields/" + await id("workspace_custom_fields");
+  const cases: [number, string, string, object?][] = [
+    [403, "DELETE", ws + "/invitations/" + await id("workspace_invitations")],
+    [404, "PATCH", pr + "/lead", { leadId: salesId, expectedRevision: 1 }],
+    [404, "POST", pr + "/statuses", { name: "Pending", category: "todo", position: 4 }],
+    [403, "POST", ws + "/members/" + salesId + "/disable"],
+    [404, "DELETE", t + "/followers/" + adminId],
+    [404, "DELETE", t + "/reactions/thumbs_up"],
+    [404, "POST", t + "/comments/" + await id("task_comments") + "/reactions", { emoji: "thumbs_up" }],
+    [404, "POST", t + "/followers", { userId: salesId }],
+    [403, "POST", ws + "/inbox/read-all", {}],
+    [404, "PUT", t + "/followers/me", { following: true }],
+    [404, "PATCH", ws + "/notifications/preferences", { expectedUpdatedAt: null, deliveryMode: "digest" }],
+    [404, "PUT", pr + "/overview", { expectedRevision: 0, startDate: null, dueDate: null, goals: [], resources: [], successCriteria: [] }],
+    [404, "PUT", ws + "/portfolio-memberships", { changes: [{ portfolioId: await id("portfolios"), projectIds: [project.id], expectedVersion: 1 }] }],
+    [403, "PATCH", "/me/profile?workspaceId=" + workspaceId, { displayName: "Modified", expectedUpdatedAt: createdAt }],
+    [403, "PUT", "/me/out-of-office", { workspaceId, enabled: false, expectedUpdatedAt: createdAt }],
+    [404, "DELETE", tpl, { expectedVersion: 1 }],
+    [403, "DELETE", lib + "?expectedVersion=1"],
+    [403, "DELETE", ws + "/me/favorites/project/" + project.id],
+    [404, "PATCH", tpl, { name: "Changed", expectedVersion: 1 }],
+    [403, "PATCH", lib, { name: "Changed", expectedVersion: 1 }],
+    [403, "POST", ws + "/custom-fields", { name: "Time", fieldType: "number" }],
+    [404, "POST", ws + t + "/move", { projectId: project.id, expectedVersion: 1 }],
+    [404, "POST", ws + t + "/reorder", { sectionId: null, expectedUpdatedAt: createdAt, expectedVersion: 1 }],
+    [404, "POST", ws + t + "/start", {}],
+    [403, "POST", ws + "/workers/grant", { dutyId: worker.duties[0]!.id, operations: ["list"], projectId: project.id, expectedVersion: 2 }],
+    [403, "POST", ws + "/workers/stop", { workerIds: [worker.id], reason: "maintenance" }],
+    [403, "POST", ws + "/members/" + salesId + "/enable"],
+    [403, "POST", ws + "/workers/restart", { workerId: worker.id, expectedVersion: 3 }],
+  ];
+  for (const [status, method, path, body] of cases) {
+    if (path.endsWith("/enable")) await seed(ws + "/members/" + salesId + "/disable", {});
+    if (path.endsWith("/restart")) await f.service.stop({...f.actor, workerIds:[worker.id],reason:"test"});
+    const operation = path.split("/").at(-1);
+    const taskEvent = path.startsWith(ws + t + "/") ? (operation === "start" ? "task.start.denied" : "task.update.denied") : null;
+    const verify = operation === "grant" || operation === "stop" || operation === "restart"
+      ? await guardWorkerDenial(f.db, operation, workspaceId, userId)
+      : await guardRejectedWrite(f.db, [
+      ...fieldTargets, "workspace_memberships", "project_memberships", "workspace_invitations", "projects",
+      "users", "user_workspace_ooo_delegations", "user_favorites", "task_reactions", "task_comment_reactions",
+      "task_comments", "project_overviews", "portfolios", "portfolio_projects", "project_templates",
+      "project_template_versions", "ai_workers", "worker_grants", "worker_assignments", "worker_operations",
+    ], taskEvent ? {
+      event_type: taskEvent, workspace_id: workspaceId, actor_user_id: userId,
+      channel: "web", target_id: task.id, reason_code: "FORBIDDEN",
+    } : null);
+    const result = await send(method, path, body);
+    expect(result.status, method + " " + path).toBe(status);
+    await verify();
+  }
+}, 60000);

@@ -48,3 +48,7 @@ node scripts/check-rejection-evidence.mjs "$dir" --success --replays --permissio
 | タスク書き込みを拒否された管理者の自動化取り消し（403） | タスク関連、ルール・公開版・検査・実行記録 | `automation.decide.denied` は確認済みプロジェクトのみ。実行・ルール・タスクのIDは含めない |
 
 どちらも共通の通知・配送・活動・再送記録と成功監査を比較し、拒否監査の主体・経路・操作・対象・理由とペイロードを確認する。先行4操作を合わせて6操作を確認済み。残る53操作は[第5N-15cの操作別判定](issue199-5n15c.md)を参照。Issue全体の受入は保留する。
+
+## 第5N-15d　HTTP 28操作
+
+[HTTP試験](../tests/contracts/control-permissions.test.ts)で有効な別利用者セッションと所属外の実在データを使った。SQLite・PostgreSQL 18の要求別比較は28/28。移動・並べ替え・着手は拒否Outbox、AI管理3操作は worker_audit、残る22操作は拒否Outboxの追加なしを確認した。これは現状の観測であり、監査不要の一律承認ではない。特に403の管理操作の監査方針と、所属内での役割差や複数対象の部分反映は別の確認事項。

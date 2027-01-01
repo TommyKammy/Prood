@@ -121,7 +121,7 @@ export async function guardRejectedWrite(
 // Worker operations record denials in worker_audit, separately from the outbox.
 // Each fixture uses a fresh principal/operation pair in the current minute.
 export async function guardWorkerDenial(
-  db: KyselyBackedDatabaseClient, operation: "assign" | "extend" | "register",
+  db: KyselyBackedDatabaseClient, operation: "assign" | "extend" | "register" | "grant" | "stop" | "restart",
   workspaceId: string, userId: string, targetId?: string,
 ) {
   const verify = await guardRejectedWrite(db, [

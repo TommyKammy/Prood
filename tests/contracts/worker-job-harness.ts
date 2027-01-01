@@ -64,6 +64,7 @@ export async function setup(
         return new Response(null, { status: 404 });
       },
       async getSession(headers) {
+        if (headers.get("cookie") === "session=other") return { ...identity, authSubject: "other", sessionId: "other", email: "other@p23.test", emailVerified: true, name: "Other", expiresAt: registration.expiresAt };
         return headers.get("cookie") === "session=valid"
           ? {
               ...identity,

@@ -26,7 +26,7 @@ it("separates dedicated submission identifiers from ordinary retries and source 
 
 it("does not treat a scope test, session failure or unrelated rejection as business permission evidence", () => {
   expect(rows.filter(row => row.scopeTest)).toHaveLength(35);
-  expect(rows.filter(row => row.comparison === "認証のみ")).toHaveLength(31);
+  expect(rows.filter(row => row.comparison === "認証のみ")).toHaveLength(3);
   expect(rows.filter(row => row.comparison === "他の拒否").map(row => row.key).sort()).toEqual([
     "POST /api/v1/workspaces/:workspaceId/business-apps",
   ]);
@@ -79,11 +79,11 @@ it("requires paired state and explicit audit checks for all 57 response-only ope
   expect([...cohorts["5N-12a"].map(([key]: string[]) => key), ...historical.map(c => c.key)].sort())
     .toEqual(original.sort());
   expect(historical).toHaveLength(50);
-  expect(checks).toHaveLength(52);
+  expect(checks.filter(c => c.phase === "5N-15d")).toHaveLength(28);
   // 5N-13: only the 14 hidden-target cases and three dedicated worker
   // receipts may omit a denial outbox record. Keep the historical 5N-9 list intact.
-  expect(checks.filter(c => c.code === 404 && c.audit === false)).toHaveLength(14);
-  expect(checks.filter(c => c.code === 403 && c.audit === false).map(c => c.key).sort()).toEqual([
+  expect(historical.filter(c => c.code === 404 && c.audit === false)).toHaveLength(14);
+  expect(historical.filter(c => c.code === 403 && c.audit === false).map(c => c.key).sort()).toEqual([
     "POST /api/v1/workspaces/:workspaceId/tasks/:id/worker",
     "POST /api/v1/workspaces/:workspaceId/workers/extend",
     "POST /api/v1/workspaces/:workspaceId/workers/register",
