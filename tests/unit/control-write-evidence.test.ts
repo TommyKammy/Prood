@@ -85,3 +85,31 @@ it("keeps exactly the 59 write candidates identified in 5N-14", () => {
   expect(new Set(keys).size).toBe(59);
   expect(keys.sort()).toEqual(reviewed.sort());
 });
+
+it("classifies every 5N-15c candidate exactly once without counting entry checks as business denials", async () => {
+  const { scopeWrites } = await import("../contracts/control-mcp-scope.js");
+  const { sessionWrites } = await import("../contracts/control-http-session.js");
+  const candidates = readFileSync("docs/issue199-5n15-operations.md", "utf8").split("\n")
+    .filter(line => line.includes("| 要個別確認 |")).map(line => line.split("`")[1]!);
+  const rows = readFileSync("docs/issue199-5n15c.md", "utf8").split("\n")
+    .filter(line => line.startsWith("| `")).map(line => {
+      const [, , group, decision, reason] = line.split("|").map(cell => cell.trim());
+      return { key: line.split("`")[1]!, group, decision, reason };
+    });
+  expect(new Set(candidates).size).toBe(53);
+  expect(rows.map(row => row.key).sort()).toEqual(candidates.sort());
+  expect(rows.filter(row => row.decision === "要")).toHaveLength(52);
+  for (const { key, group, decision, reason } of rows) {
+    expect(reason, key).toBeTruthy();
+    expect(decision).toBe(key === "PATCH /api/v1/me/preferences" ? "不要" : "要");
+    if (key.startsWith("MCP ")) {
+      expect(scopeWrites).toContain(key.slice(4));
+      expect(group).toBe("MCP");
+    } else if (key === "POST /api/worker/oauth/token") {
+      expect(group).toBe("資格交換");
+    } else {
+      expect(sessionWrites).toContain(key);
+      expect(group).toBe(key.endsWith("/similar-tasks") ? "読取" : decision === "不要" ? "本人限定" : "HTTP");
+    }
+  }
+});
