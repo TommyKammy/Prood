@@ -183,6 +183,18 @@ async function appendOutboxAudit(
   });
 }
 
+// An exact replay reads a receipt. Never include the key or note contents.
+async function auditNoteReplayDenial(
+  repos: TransactionRepositories, ids: IdGenerator, actor: AuditActorContext,
+  note: NoteRecord, operation: "create" | "update" | "restore" | "delete", occurredAt: string,
+) {
+  await appendOutboxAudit(repos, ids, {
+    workspaceId: note.workspaceId, projectId: note.projectId,
+    eventType: "note.read.denied", action: "note.read", outcome: "denied",
+    actor, targetId: note.id, reasonCode: "FORBIDDEN", payload: { operation }, occurredAt,
+  });
+}
+
 function toNoteSummaryDto(record: NoteRecord): NoteSummaryDto {
   return {
     id: record.id,
@@ -660,6 +672,7 @@ function buildKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
                   },
                 );
                 if (!access || !access.canRead) {
+                  await auditNoteReplayDenial(repos, deps.idGenerator, actor, existingNote, "create", nowIso);
                   return fail(404, "NOT_FOUND", "error.notFound");
                 }
                 const dto = await buildSanitizedNoteDto(repos, actor, existingNote, deps.authzEvaluator);
@@ -1168,6 +1181,7 @@ function buildKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
                   },
                 );
                 if (!access || !access.canRead) {
+                  await auditNoteReplayDenial(repos, deps.idGenerator, actor, currentNote, "update", nowIso);
                   return fail(404, "NOT_FOUND", "error.notFound");
                 }
                 const dto = await buildSanitizedNoteDto(repos, actor, currentNote, deps.authzEvaluator);
@@ -1568,6 +1582,7 @@ function buildKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
                   },
                 );
                 if (!access || !access.canRead) {
+                  await auditNoteReplayDenial(repos, deps.idGenerator, actor, currentNote, "restore", nowIso);
                   return fail(404, "NOT_FOUND", "error.notFound");
                 }
                 const dto = await buildSanitizedNoteDto(repos, actor, currentNote, deps.authzEvaluator);
@@ -1841,6 +1856,7 @@ function buildKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
                   },
                 );
                 if (!access || !access.canRead) {
+                  await auditNoteReplayDenial(repos, deps.idGenerator, actor, existing, "delete", nowIso);
                   return fail(404, "NOT_FOUND", "error.notFound");
                 }
                 if (!access.canWrite) {

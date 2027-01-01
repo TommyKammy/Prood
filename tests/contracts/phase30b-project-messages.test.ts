@@ -1007,7 +1007,10 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
         json: { projectId: secretPrjId, expectedVersion: patchedTaskVer },
       })).status,
     ).toBe(200);
-    const verifyMoved = await guardRejectedWrite(h.db, [...messageTargets, "issue_key_counters"]);
+    const verifyMoved = await guardRejectedWrite(h.db, [...messageTargets, "issue_key_counters"], {
+      workspace_id: wsId, actor_user_id: alice.userId, channel: "web",
+      event_type: "task.read.denied", target_id: aliceConv.task.id, reason_code: "FORBIDDEN",
+    });
     expect(
       (await req(h.app, `/api/v1/projects/${replayPrjId}/messages/${replayMsg.id}/convert-to-task`, {
         method: "POST",

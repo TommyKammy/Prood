@@ -589,7 +589,10 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
       },
     );
     expect(moveRes.status).toBe(200);
-    const verifyPrivateReplay = await guardRejectedWrite(h.db, [...taskTargets, "task_templates", "issue_key_counters"]);
+    const verifyPrivateReplay = await guardRejectedWrite(h.db, [...taskTargets, "task_templates", "issue_key_counters"], {
+      workspace_id: wsId, actor_user_id: member.userId, channel: "web",
+      event_type: "task.read.denied", target_id: memberApplied.data.task.id, reason_code: "FORBIDDEN",
+    });
     const replayAfterPrivateMove = await api<ApiErrorResponse>(
       h,
       member.jar,

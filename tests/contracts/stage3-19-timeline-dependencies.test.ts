@@ -1047,7 +1047,8 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     const submit = () => invoke(tool, args);
     const targets = [...approvalTargets, ...noteTargets, "workspace_memberships", "project_sections",
       "task_comments", "task_templates", "issue_key_counters"] as const;
-    expect((await submit()).isError).toBe(false);
+    const first = await submit();
+    expect(first.isError).toBe(false);
     // The SDK records one disclosure for each successful response, including a replay.
     const successes = () => h.db.kysely.selectFrom("outbox_events")
       .select(["event_id", "event_type", "actor_user_id", "action", "channel", "reason_code"])
@@ -1085,19 +1086,29 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     const removed = await h.db.kysely.deleteFrom("workspace_memberships")
       .where("workspace_id", "=", wsId).where("user_id", "=", admin.userId).executeTakeFirst();
     expect(Number(removed.numDeletedRows)).toBe(1);
-    const event = tool === "create_project_section" ? "project.section.create.denied" :
-      tool === "create_task_comment" ? "task.comment.create.denied" :
-      tool === "request_task_approval" ? "task.approval.request.denied" : undefined;
-    const verify = await guardRejectedWrite(h.db, targets, event ? {
-      workspace_id: wsId, actor_user_id: admin.userId, channel: "mcp", event_type: event,
-      target_id: "taskRef" in values ? values.taskRef! : projId, reason_code: "FORBIDDEN",
-    } : undefined);
+    const events: Record<string, string> = {
+      create_project_section: "project.section.create.denied",
+      create_task_comment: "task.comment.create.denied",
+      request_task_approval: "task.approval.request.denied",
+      apply_task_template: "project.read.denied",
+      create_task_dependency: "task.read.denied",
+      delete_task_dependency: "task.read.denied",
+      create_note: "note.read.denied", update_note: "note.read.denied",
+      restore_note_revision: "note.read.denied", delete_note: "note.read.denied",
+    };
+    const target = tool === "create_note" ? (first.payload.note as { id: string }).id :
+      "noteId" in values ? values.noteId! : "taskRef" in values ? values.taskRef! : projId;
+    const denial = {
+      workspace_id: wsId, actor_user_id: admin.userId, event_type: events[tool]!,
+      target_id: target, reason_code: "FORBIDDEN",
+    };
+    const verify = await guardRejectedWrite(h.db, targets, { ...denial, channel: "mcp" });
     const denied = await submit();
     expect(denied.isError).toBe(true);
     expect(denied.payload.error).toMatchObject({ status: 404 });
     await verify();
     if (restore) {
-      const verifyHttp = await guardRejectedWrite(h.db, targets);
+      const verifyHttp = await guardRejectedWrite(h.db, targets, { ...denial, channel: "web" });
       const response = await restore();
       expect(response.status).toBe(404);
       expect(response.data).not.toHaveProperty("note");

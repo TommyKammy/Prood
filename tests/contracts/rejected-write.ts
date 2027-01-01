@@ -71,15 +71,18 @@ async function deniedEvents(db: KyselyBackedDatabaseClient) {
 export async function guardRejectedWrite(
   db: KyselyBackedDatabaseClient,
   targets: readonly (keyof ProodDatabase)[],
-  expected?: Denial,
+  // null explicitly requires zero denial events. Omission only compares business effects.
+  expected?: Denial | null,
 ) {
-  const receipts = expected ? await deniedEvents(db) : [];
+  const receipts = expected !== undefined ? await deniedEvents(db) : [];
   const ids = new Set(receipts.map(row => row.event_id));
   const prior = fingerprint(receipts);
   const before = await mutationState(db, targets);
   return async () => {
     expect(await mutationState(db, targets)).toEqual(before);
-    if (expected) {
+    if (expected === null) {
+      expect(fingerprint(await deniedEvents(db))).toEqual(prior);
+    } else if (expected) {
       const after = await deniedEvents(db);
       expect(fingerprint(after.filter(row => ids.has(row.event_id)))).toEqual(prior);
       expect(after.filter(row => !ids.has(row.event_id))).toEqual([{

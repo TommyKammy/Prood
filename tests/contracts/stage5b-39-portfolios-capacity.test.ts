@@ -2326,7 +2326,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect((await submit(key.replace(policy.generation, "b".repeat(32)))).status).toBe(409);
     expect((await reqJson<TaskListResponse>(h.app, admin.jar, base + "/tasks")).data.tasks).toHaveLength(2);
     expect((await write({ action: "form", revision: 1, enabled: false })).status).toBe(200);
-    const verifyDisabled = await guardRejectedWrite(h.db, [...taskTargets, ...portfolioTargets, "issue_key_counters"]);
+    const verifyDisabled = await guardRejectedWrite(h.db, [...taskTargets, ...portfolioTargets, "issue_key_counters"], null);
     expect((await send("Hello")).status).toBe(404);
     await verifyDisabled();
   });

@@ -986,7 +986,10 @@ describe(`Stage 3.5 — Task Timeline v23 contracts (${targetDriver()})`, () => 
     expect((await summary()).data.summary.accessVersion).not.toBe(initialAccessVersion);
     await harness.db.uow.run(repos => repos.projects.deleteMembership(projectId as never, member.userId));
     const verifySubmission = await guardRejectedWrite(harness.db, [...taskTargets, "task_comments",
-      "timeline_comment_submissions", "timeline_cursors"]);
+      "timeline_comment_submissions", "timeline_cursors"], {
+      workspace_id: workspaceId, actor_user_id: member.userId, channel: "web",
+      event_type: "task.comment.create.denied", target_id: taskId, reason_code: "FORBIDDEN",
+    });
     const inaccessible = await repeatSubmission();
     expect(inaccessible.status).toBe(404);
     expect(inaccessible.data).not.toHaveProperty("submission");

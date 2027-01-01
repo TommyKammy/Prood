@@ -11,7 +11,7 @@ function traceMutation(route, status, auditType = undefined) {
   if (!testPath || !currentTestName) return;
   const file = traceRelative(process.cwd(), testPath);
   writeTrace(process.env.PROOD_TRACE_DIR + "/" + process.env.PROOD_TEST_DB + "-" + process.pid + ".jsonl",
-    JSON.stringify([route, status, file, currentTestName, ...(auditType ? [auditType] : [])]) + "\\n");
+    JSON.stringify([route, status, file, currentTestName, ...(auditType !== undefined ? [auditType] : [])]) + "\\n");
 }
 `;
 
@@ -62,7 +62,7 @@ export default defineConfig({
           const guardId = crypto.randomUUID();
           traceMutation("guard:start", guardId);
         `, "  };", `
-          traceMutation("guard:verified", guardId, expected?.event_type);
+          traceMutation("guard:verified", guardId, expected === null ? false : expected?.event_type);
         `);
       }
       if (id.endsWith("/apps/server/dist/app.js")) {

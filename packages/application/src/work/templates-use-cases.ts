@@ -1149,6 +1149,13 @@ export function createTemplateUseCases(
               },
             );
             if (!prjReadAuthz.allowed) {
+              await appendOutbox(repos, {
+                workspaceId: project.workspaceId, projectId: project.id,
+                eventType: "project.read.denied", action: "project.read", outcome: "denied",
+                actor, targetType: "project", targetId: project.id,
+                reasonCode: prjReadAuthz.deniedByDualEnforcement ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN",
+                payload: { projectId: project.id },
+              });
               return fail(404, "NOT_FOUND", "error.notFound");
             }
             const writeAuthz = await evaluateProjectAuthz(

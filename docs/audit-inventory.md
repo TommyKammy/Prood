@@ -101,6 +101,7 @@ scripts/audit-inventory.mjs で生成。eventType を持つオブジェクトを
 | `note.delete.denied` | 監査 | [use-cases.ts](../packages/features/knowledge/server/use-cases.ts) |
 | `note.deleted` | 監査 | [use-cases.ts](../packages/features/knowledge/server/use-cases.ts) |
 | `note.purged` | 監査 | [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts) |
+| `note.read.denied` | 監査 | [use-cases.ts](../packages/features/knowledge/server/use-cases.ts) |
 | `note.restored` | 監査 | [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts) [use-cases.ts](../packages/features/knowledge/server/use-cases.ts) |
 | `note.update.denied` | 監査 | [use-cases.ts](../packages/features/knowledge/server/use-cases.ts) |
 | `note.updated` | 監査 | [use-cases.ts](../packages/features/knowledge/server/use-cases.ts) |
@@ -167,7 +168,7 @@ scripts/audit-inventory.mjs で生成。eventType を持つオブジェクトを
 | `project.message.reply.updated` | 監査 | [project-messages-use-cases.ts](../packages/application/src/work/project-messages-use-cases.ts) |
 | `project.message.updated` | 監査 | [project-messages-use-cases.ts](../packages/application/src/work/project-messages-use-cases.ts) |
 | `project.placements.changed` | 監査 | [task-placements.ts](../packages/application/src/work/task-placements.ts) |
-| `project.read.denied` | 監査 | [projects-use-cases.ts](../packages/application/src/work/projects-use-cases.ts) |
+| `project.read.denied` | 監査 | [projects-use-cases.ts](../packages/application/src/work/projects-use-cases.ts) [templates-use-cases.ts](../packages/application/src/work/templates-use-cases.ts) |
 | `project.restore.denied` | 監査 | [projects-use-cases.ts](../packages/application/src/work/projects-use-cases.ts) |
 | `project.restored` | 監査 | [projects-use-cases.ts](../packages/application/src/work/projects-use-cases.ts) |
 | `project.section.create.denied` | 監査 | [sections-use-cases.ts](../packages/application/src/work/sections-use-cases.ts) |
@@ -250,7 +251,7 @@ scripts/audit-inventory.mjs で生成。eventType を持つオブジェクトを
 | `task.priority.denied` | 監査 | [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts) |
 | `task.purged` | 監査 | [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts) |
 | `task.reaction.updated` | 監査 | [task-reactions-use-cases.ts](../packages/application/src/work/task-reactions-use-cases.ts) |
-| `task.read.denied` | 監査 | [project-messages-use-cases.ts](../packages/application/src/work/project-messages-use-cases.ts) [shared.ts](../packages/application/src/work/shared.ts) [tasks-use-cases.ts](../packages/application/src/work/tasks-use-cases.ts) [templates-use-cases.ts](../packages/application/src/work/templates-use-cases.ts) |
+| `task.read.denied` | 監査 | [dependencies-use-cases.ts](../packages/application/src/work/dependencies-use-cases.ts) [project-messages-use-cases.ts](../packages/application/src/work/project-messages-use-cases.ts) [shared.ts](../packages/application/src/work/shared.ts) [tasks-use-cases.ts](../packages/application/src/work/tasks-use-cases.ts) [templates-use-cases.ts](../packages/application/src/work/templates-use-cases.ts) |
 | `task.removed` | リアルタイム | [realtime.ts](../packages/application/src/realtime.ts) |
 | `task.restored` | 監査 | [collaboration-use-cases.ts](../packages/application/src/work/collaboration-use-cases.ts) |
 | `task.search.denied` | 監査 | [tasks-use-cases.ts](../packages/application/src/work/tasks-use-cases.ts) |

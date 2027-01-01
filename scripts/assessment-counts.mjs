@@ -1,6 +1,7 @@
 // The source-to-document checks in project-profile, mutation-inventory and
 // audit-inventory run alongside this join. Do not count middleware as endpoints.
 import { readFileSync } from "node:fs";
+import { replayChecks } from "./control-replay-checks.mjs";
 const read = path => readFileSync(path, "utf8");
 
 export function operations(entries, profile, reviews) {
@@ -70,7 +71,15 @@ export function joinContracts({ rows, events }, contracts, readTest = read) {
       if (!other || !readTest("tests/" + (options.alsoFile ?? file) + ".test.ts").includes(other)) throw Error("Missing companion test: " + key);
     }
     row.contract = { file, title, audits, ...options };
-    for (const event of audits) {
+    // Replay-only denials have their own paired evidence, independently of
+    // the primary contract and its ordinary rejection scenarios.
+    const replay = replayChecks.find(check => check.key === key);
+    const linked = new Set(audits);
+    if (typeof replay?.audit === "string") {
+      row.contract.replayAudit = replay.audit;
+      linked.add(replay.audit);
+    }
+    for (const event of linked) {
       if (!byEvent.has(event)) throw Error("Unknown audit: " + event);
       byEvent.get(event).push(key);
     }

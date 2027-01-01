@@ -111,7 +111,10 @@ export function attributeObservations(records, passed, lookup, db, onCall) {
           audits.push({ file, title, event: auditType });
         }
         const comparisons = statuses[call.code]?.comparisons ?? [];
-        if (!comparisons.some(c => c.file === file && c.title === title)) comparisons.push({ file, title });
+        const audit = auditType === false || typeof auditType === "string" ? auditType : undefined;
+        if (!comparisons.some(c => c.file === file && c.title === title && c.audit === audit)) {
+          comparisons.push({ file, title, ...(audit === undefined ? {} : { audit }) });
+        }
         statuses[call.code] = { file, title, stateCompared: true, comparisons, ...(audits.length ? { audits } : {}) };
       }
       guard.calls = [];
