@@ -5,6 +5,8 @@ import { inventory, joinContracts, verifyRuns, verifyPending } from "./assessmen
 import { lineEvidence } from "./control-results.mjs";
 import { contracts } from "./control-contracts.mjs";
 
+import { verifyInternal } from "./internal-audits.mjs";
+
 const db = process.env.PROOD_TEST_DB;
 if (!["sqlite", "postgres"].includes(db)) throw Error("Set PROOD_TEST_DB to sqlite or postgres");
 if (db === "postgres" && !process.env.DATABASE_URL) throw Error("Set DATABASE_URL for the test database");
@@ -39,7 +41,9 @@ for (const source of requiredSources) {
 }
 const { sites } = JSON.parse(execFileSync(process.execPath, ["scripts/control-inventory.mjs", "--json"],
   { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }));
-const assessment = { db, revision, candidateLines: lineEvidence(sites, json(dir + "/coverage-final.json")),
+const { rows: auditRows } = JSON.parse(execFileSync(process.execPath, ["scripts/audit-review.mjs", "--json"],
+  { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }));
+const assessment = { db, revision, internalAudits: verifyInternal(results, auditRows), candidateLines: lineEvidence(sites, json(dir + "/coverage-final.json")),
   passed: results.numPassedTests, skipped: results.numPendingTests, branches,
   registered: joined.rows.filter(r => r.contract).map(r => r.key) };
 writeFileSync(dir + "/assessment.json", JSON.stringify(assessment, null, 2) + "\n");

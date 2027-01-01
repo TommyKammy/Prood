@@ -1,3 +1,4 @@
+import { assessAudits } from "./internal-audits.mjs";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { pairedResults } from "./control-results.mjs";
@@ -33,11 +34,16 @@ const summary = {
   auditEntries: audits.length, auditBreakdown: auditBreakdown(audits), candidates: counts,
   pendingOperations: pending.operations.length, pendingEvents: pending.events.length,
 };
+const origins = JSON.parse(execFileSync(process.execPath, ["scripts/audit-inventory.mjs", "--origins"],
+  { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }));
+summary.auditReview = assessAudits(audits, origins);
 if (process.argv.includes("--paired")) {
   const revision = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   const reports = Object.fromEntries(["sqlite", "postgres"].map(db =>
     [db, JSON.parse(readFileSync("coverage/controls-" + db + "/assessment.json", "utf8"))]));
   summary.runs = pairedResults(reports, revision, rows.filter(r => r.contract).map(r => r.key));
-  summary.disposition = pending.operations.length || pending.events.length ? "incomplete" : "needs-review";
+  execFileSync(process.execPath, ["scripts/audit-inventory.mjs", "--check"], { stdio: "inherit" });
+  summary.auditReview = assessAudits(audits, origins, reports);
+  summary.disposition = pending.operations.length || summary.auditReview.unlinked.length ? "incomplete" : "needs-review";
 }
 console.log(JSON.stringify(process.argv.includes("--json") ? { summary, rows, audits, sites } : summary, null, 2));

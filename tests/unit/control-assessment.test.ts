@@ -176,3 +176,51 @@ it.each([401, 404, 429])("requires the same %i rejection and audit on both datab
   record("postgres", code, "expected");
   expect(pairedAudits(row, code)).toEqual([{ file: "file", title: "case", event: "expected" }]);
 });
+
+const { assessAudits, checks, verifyInternal } =
+  await import(pathToFileURL(resolve("scripts/internal-audits.mjs")).href);
+
+it("requires matching internal audit results on both databases and preserves unlinked names", () => {
+  const names: string[] = [...new Set<string>(checks.flatMap((row: [string, string, string[]]) => row[2]))].sort();
+  const internal = names.map(event => ({ event, operations: [] }));
+  const rows = [...internal, { event: "linked", operations: ["POST"] }, { event: "new", operations: [] }];
+  const origins = rows.map(({ event }) => ({ event, purpose: "audit" }));
+  const db = { internalAudits: names };
+  expect(assessAudits(rows, origins).pairedInternal).toBeNull();
+  expect(assessAudits(rows, origins, { sqlite: db, postgres: db })).toMatchObject({
+    linked: 1, internal: 16, pairedInternal: 16, unlinked: ["new"],
+  });
+  expect(() => assessAudits(rows, origins, { sqlite: db })).toThrow("postgres");
+  expect(() => assessAudits(rows, origins, { sqlite: { internalAudits: names.slice(1) }, postgres: db }))
+    .toThrow("sqlite");
+  expect(() => assessAudits(rows, origins.slice(1))).toThrow("inventory");
+  expect(() => assessAudits(rows, origins.map(r => r.event === "new" ? { ...r, purpose: "unclassified" } : r)))
+    .toThrow("purpose");
+  expect(() => assessAudits(rows.map(r => ({ ...r, operations: ["post"] })), origins))
+    .toThrow("internal audit classification");
+});
+
+it("rejects missing, skipped and ambiguous supplementary cases", () => {
+  const [name, title] = checks[0];
+  for (const statuses of [[], ["skipped"], ["passed", "passed"]]) {
+    const suite = { name: "/tests/contracts/" + name + ".test.ts",
+      assertionResults: statuses.map(status => ({ title, status })) };
+    expect(() => verifyInternal({ success: true, numFailedTests: 0, testResults: [suite] }, []))
+      .toThrow("Missing passing test: " + title);
+  }
+});
+
+it("keeps declarations, delivery, display, realtime and expressions outside the audit denominator", () => {
+  const names = new Set<string>(checks.flatMap((row: [string, string, string[]]) => row[2]));
+  const origins = [...names].map(event => ({ event, purpose: "audit" }));
+  for (const purpose of ["declaration", "delivery", "display", "realtime", "expression"]) {
+    origins.push({ event: "example-" + purpose, purpose });
+  }
+  const rows = origins.map(({ event }) => ({ event, operations: [] }));
+  expect(assessAudits(rows, origins)).toMatchObject({
+    total: 16, linked: 0, internal: 16, unlinked: [],
+    separate: { declaration: 1, delivery: 1, display: 1, realtime: 1, expression: 1 },
+  });
+  expect(() => assessAudits(rows.map(r => r.event === "example-display" ? { ...r, operations: ["get"] } : r), origins))
+    .toThrow("purpose");
+});
