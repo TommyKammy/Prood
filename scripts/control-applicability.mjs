@@ -40,7 +40,7 @@ function retry(key, marked, mutation) {
   return key.startsWith("MCP ") ? "MCPキー" : "HTTPキー";
 }
 
-export function writeScope() {
+export function writeScope({ phases } = {}) {
   const { rows } = joinContracts(inventory(), contracts);
   const plan = rejectionPlan(contracts, cohorts, sessionWrites);
   const mutations = new Map();
@@ -58,7 +58,7 @@ export function writeScope() {
     const { key, contract, mutation, category } = row;
     const entry = mutations.get(key);
     if (!entry || entry.check !== mutation) throw Error("Reconcile " + key);
-    const checks = plan.filter(c => c.key === key);
+    const checks = plan.filter(c => c.key === key && (!phases || phases.includes(c.phase)));
     const specific = checks.filter(c => c.event !== "auth.failed");
     const comparison = !checks.length ? "個別照合" : !specific.length ? "認証のみ"
       : specific.some(c => [403, 404].includes(c.code)) ? "403/404あり" : "他の拒否";

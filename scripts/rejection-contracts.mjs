@@ -96,4 +96,15 @@ export const cohorts = {
     ["POST /api/v1/workspaces/:workspaceId/ai/search-assist", "ai.execution.denied", 429],
     ["GET /api/v1/projects/:projectId/tasks", "project.tasks.read.denied", 404, "returns a uniform 404 for unreadable"],
   ],
+  // These events use outcome=denied, without a .denied suffix.
+  "5N-10": [
+    ["PATCH /api/v1/workspaces/:workspaceId/portfolios/:portfolioId", "portfolio.update", 403],
+    ["PUT /api/v1/workspaces/:workspaceId/portfolios/:portfolioId/projects", "portfolio.projects.update", 403],
+    ["DELETE /api/v1/workspaces/:workspaceId/portfolios/:portfolioId", "portfolio.delete", 403],
+    ["POST /api/v1/projects/:projectId/custom-fields", "project.custom_field.create", 403],
+    ["PATCH /api/v1/projects/:projectId/custom-fields/:fieldId", "project.custom_field.update", 403],
+    ["DELETE /api/v1/projects/:projectId/custom-fields/:fieldId", "project.custom_field.delete", 403],
+    ["POST /api/v1/projects/:projectId/custom-fields/:fieldId/restore", "project.custom_field.restore", 403],
+    ["PUT /api/v1/projects/:projectId/custom-fields/reorder", "project.custom_field.reorder", 403],
+  ],
 };

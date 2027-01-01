@@ -62,3 +62,15 @@ it("renders an operation even when there is no paired response", async () => {
     group: "要個別確認", common: [] }]);
   expect(output).toContain("| `MCP example` | — | 要個別確認 | — | — | [登録先](../tests/contracts/example.test.ts)");
 });
+
+it("registers every reviewed 5N-9 denial with its exact event even without a .denied suffix", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { cohorts } = await import(pathToFileURL(resolve("scripts/rejection-contracts.mjs")).href);
+  const table = readFileSync("docs/issue199-5n9-operations.md", "utf8");
+  const checked = table.split("\n").filter(line => line.includes("| 無変更＋監査 |")).map(line => {
+    const [, key, , , event] = line.split("|").map(cell => cell.trim());
+    return [key!.slice(1, -1), event, 403];
+  });
+  expect(checked).toHaveLength(8);
+  expect(cohorts["5N-10"]).toEqual(expect.arrayContaining(checked));
+});

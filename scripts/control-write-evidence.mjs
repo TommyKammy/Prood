@@ -7,7 +7,8 @@ import { normalizedCase } from "./control-results.mjs";
 
 export function remainingWrites() {
   const priority = new Set(replayChecks.map(c => c.key));
-  return writeScope().filter(row => ["個別照合", "認証のみ"].includes(row.comparison) && !priority.has(row.key));
+  // Reproduce the original 5N-9 review even after its findings enter the live ledger.
+  return writeScope({ phases: ["5C", "5E", "5F", "5N"] }).filter(row => ["個別照合", "認証のみ"].includes(row.comparison) && !priority.has(row.key));
 }
 
 function identity(code, file, title, db, audit) {
