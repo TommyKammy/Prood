@@ -919,7 +919,11 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     const human = await api<TaskResponse>(h, admin.jar, "POST", "/api/v1/projects/" + projectId + "/tasks",
       { title: "Personal" });
     expect((await read(human.data.task.id)).status).toBe(404);
+    const grants = async () => (await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "business_app.access.allowed" && e.targetId === app.id && e.outcome === "succeeded");
+    const beforeRead = await grants();
     expect((await read(id)).status).toBe(200);
+    expect(await grants()).toHaveLength(beforeRead.length + 1);
     expect((await work.manageBusinessApps(actor, workspaceId, { kind: "update", id: app.id,
       input: { expectedVersion: 2, projectIds: [] } })).ok).toBe(true);
     expect((await read(id)).status).toBe(404);
@@ -2204,6 +2208,9 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       {},
     );
     expect(viewerClone.status).toBe(403);
+    expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "project.clone.denied" && e.targetId === src.id))
+      .toEqual([expect.objectContaining({ actorUserId: viewer.userId, outcome: "denied" })]);
 
     const clonedRes = await api<ProjectResponse>(
       h,

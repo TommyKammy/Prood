@@ -1258,6 +1258,9 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
       method: "PUT", body: { expectedTaskVersion: sub1.version, values: { [fText.id]: "changed after preview" } },
     });
     expect(childEdit.status).toBe(200);
+    expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "task.custom_fields.updated" && e.targetId === sub1.id))
+      .toEqual([expect.objectContaining({ actorUserId: admin.userId, outcome: "succeeded" })]);
     const recheck = await checkMove(impact.confirmation);
     expect(recheck.status).toBe(409);
     expect(recheck.data.error.details.confirmation).not.toBe(impact.confirmation);
@@ -1279,6 +1282,9 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
     expect(moved.status).toBe(200);
     expect(moved.data.task.effectiveProjectId).toBe(projectB);
     expect(moved.data.task.customFields).toBeUndefined();
+    expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "task.moved" && e.targetId === t1.id))
+      .toEqual([expect.objectContaining({ actorUserId: admin.userId, outcome: "succeeded" })]);
     const movedSub = await reqJson<TaskResponse>(
       h.app,
       admin.jar,

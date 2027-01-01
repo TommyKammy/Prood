@@ -1273,6 +1273,9 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       { name: "SSE board renamed", expectedVersion: sseFirst.version },
     );
     expect(sseUpdated.status).toBe(200);
+    expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "project.view_tab.updated" && e.targetId === sseFirst.id))
+      .toEqual([expect.objectContaining({ actorUserId: admin.userId, outcome: "succeeded" })]);
     await memberSse.waitForFrame(
       (frame) => {
         const data = frame.data as { eventType?: string; projectId?: string };
@@ -1313,6 +1316,9 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       `/api/v1/projects/${sseProject}/views/${sseCreated.tab.id}?expectedVersion=${sseCreated.tab.version}`,
     );
     expect(sseDeleted.status).toBe(200);
+    expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "project.view_tab.deleted" && e.targetId === sseCreated.tab.id))
+      .toEqual([expect.objectContaining({ actorUserId: admin.userId, outcome: "succeeded" })]);
     await memberSse.waitForFrame(
       (frame) => {
         const data = frame.data as { eventType?: string; projectId?: string };

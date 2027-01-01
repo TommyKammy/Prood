@@ -1380,6 +1380,15 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
 
       expect((await server.webJson(memberPath + "?expectedMembershipVersion=" + encodeURIComponent(current),
         adminJar, { method: "DELETE" })).status).toBe(200);
+      const changes = await db.uow.run(r => r.outbox.listAll());
+      for (const [eventType, targetId, actorUserId] of [
+        ["workspace.invitation.accepted", memberInvitation.data.invitation.id, memberUserId],
+        ["workspace.member.added", allowedUserId, bootstrapBody.user.id],
+        ["workspace.member.removed", allowedUserId, bootstrapBody.user.id],
+      ]) {
+        expect(changes.filter(e => e.eventType === eventType && e.workspaceId === workspaceId &&
+          e.targetId === targetId), eventType).toEqual([expect.objectContaining({ actorUserId, outcome: "succeeded" })]);
+      }
     },
     60_000,
   );

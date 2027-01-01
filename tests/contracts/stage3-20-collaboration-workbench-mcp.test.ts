@@ -1857,6 +1857,9 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       `/api/v1/workspaces/${ws}/trash/task/${parent.id}/restore`,
     );
     expect(restoreParent.status).toBe(200);
+    expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "task.restored" && e.targetId === parent.id))
+      .toEqual([expect.objectContaining({ actorUserId: admin.userId, outcome: "succeeded" })]);
     const afterRestore = await api<TrashListResponse>(
       h,
       admin.jar,
@@ -1905,6 +1908,9 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       `/api/v1/workspaces/${ws}/trash/note/${noteDeleted.id}`,
     );
     expect(purgeNote.status).toBe(200);
+    expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "note.purged" && e.targetId === noteDeleted.id))
+      .toEqual([expect.objectContaining({ actorUserId: admin.userId, outcome: "succeeded" })]);
     expect(await snapshots(noteDeleted.id)).toEqual([]);
     const restorePurgedNote = await api<ApiErrorResponse>(
       h,

@@ -674,6 +674,9 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
       },
     );
     expect(adminPatch.status).toBe(200);
+    expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "ai.settings.updated" && e.targetId === h.workspaceId))
+      .toEqual([expect.objectContaining({ actorUserId: h.adminId, outcome: "succeeded" })]);
     const adminJson = (await adminPatch.json()) as WorkspaceAiSettingsResponse;
     expect(adminJson.settings?.cloud?.last4).toEqual({openai:"1234",opencode:"5678"});
     expect(JSON.stringify(adminJson)).not.toContain("test-cloud");

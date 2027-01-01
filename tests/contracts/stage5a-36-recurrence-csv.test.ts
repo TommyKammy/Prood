@@ -1295,6 +1295,9 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
     expect(okRes.status).toBe(201);
     const okBody = (await okRes.json()) as ImportTasksCsvResponse;
     expect(okBody.importedCount).toBe(2);
+    expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "task.csv_imported" && e.targetId === project.id))
+      .toEqual([expect.objectContaining({ actorUserId: admin.userId, outcome: "succeeded" })]);
     expect(okBody.tasks[0]?.sectionId).toBe(section.id);
     expect(okBody.tasks[1]?.taskKind).toBe("milestone");
   });

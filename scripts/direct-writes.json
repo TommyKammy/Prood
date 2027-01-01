@@ -992,6 +992,10 @@
     "1 <module> fs:writeFileSync",
     "1 copy fs:cpSync"
   ],
+  "scripts/check-internal-audits.mjs": [
+    "1 <module> fs:mkdirSync",
+    "1 <module> fs:rmSync"
+  ],
   "scripts/run-control-tests.mjs": [
     "1 <module> fs:mkdirSync",
     "2 <module> fs:rmSync",
