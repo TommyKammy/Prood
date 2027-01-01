@@ -123,7 +123,9 @@ it("checks member HTTP denial receipts independently of nonmember responses", as
   expect(response.status).toBe(403);
   await verify();
 
-  const denied: [string, string, string, string, object?][] = [
+  const denied: [string, string, string, string, object?, string?][] = [
+    ["project.lead.update", project.id, "PATCH", pr + "/lead", { leadId: salesId, expectedRevision: 1 }, "project.updated"],
+    ["project.status.created", project.id, "POST", pr + "/statuses", { name: "Pending", category: "todo", position: 4 }, "project.status.created"],
     ["workspace.invitation.revoke", workspaceId, "DELETE", ws + "/invitations/" + await id("workspace_invitations")],
     ["user.disable", workspaceId, "POST", ws + "/members/" + salesId + "/disable"],
     ["task.follower.remove", task.id, "DELETE", t + "/followers/" + adminId],
@@ -138,7 +140,7 @@ it("checks member HTTP denial receipts independently of nonmember responses", as
     ["workspace.custom_field.create", workspaceId, "POST", ws + "/custom-fields", { name: "Time", fieldType: "number" }],
     ["user.enable", workspaceId, "POST", ws + "/members/" + salesId + "/enable"],
   ];
-  for (const [action, target, method, path, body] of denied) {
+  for (const [action, target, method, path, body, event] of denied) {
     if (action === "user.enable") await seed(ws + "/members/" + salesId + "/disable", {});
     const revocations = f.sessionRevocations();
     const check = await guardRejectedWrite(f.db, [
@@ -147,7 +149,7 @@ it("checks member HTTP denial receipts independently of nonmember responses", as
       "task_comments", "task_reactions", "task_comment_reactions", "approval_delegations",
     ], {
       workspace_id: workspaceId, actor_user_id: userId, channel: "web", target_id: target,
-      event_type: action + ".denied", reason_code: "FORBIDDEN",
+      event_type: event ?? action + ".denied", reason_code: "FORBIDDEN",
     }, action);
     expect((await send(method, path, body)).status, action).toBe(403);
     expect(f.sessionRevocations()).toBe(revocations);

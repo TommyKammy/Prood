@@ -76,15 +76,18 @@ async function verifyMinimalReceipt(
     .where("event_id", "=", eventId).executeTakeFirstOrThrow();
   const workspaceOnly = expected.target_id === expected.workspace_id;
   expect(receipt.action).toBe(minimalAction);
-  const projectOnly = !workspaceOnly && (minimalAction === "automation.decide" || minimalAction.startsWith("project."));
-  expect(receipt.target_type).toBe(workspaceOnly ? "workspace" : projectOnly ? "project" : "task");
+  const projectOnly = !workspaceOnly && (minimalAction === "automation.decide" || minimalAction.startsWith("project.") || minimalAction === "task.triage.decide");
+  const portfolio = !workspaceOnly && minimalAction === "portfolio.projects.update";
+  expect(receipt.target_type).toBe(workspaceOnly ? "workspace" : projectOnly ? "project" : portfolio ? "portfolio" : "task");
   if (projectOnly) expect(receipt.project_id).toBe(expected.target_id);
-  if (workspaceOnly) expect(receipt.project_id).toBeNull();
+  if (workspaceOnly || portfolio) expect(receipt.project_id).toBeNull();
   // Compare only a digest on failure, so assertion output cannot disclose the submitted body.
   const allowed: Record<string, unknown> = {
     schemaVersion: 1, actorUserId: expected.actor_user_id,
     workspaceId: expected.workspace_id, projectId: receipt.project_id,
   };
+  if (portfolio) allowed.portfolioId = expected.target_id;
+  if (minimalAction.startsWith("task_recurrence.")) allowed.taskId = expected.target_id;
   const payload = JSON.parse(receipt.payload_json);
   expect(fingerprint([Object.entries(payload).sort()])).toEqual(fingerprint([
     Object.entries(allowed).filter(([key]) => Object.hasOwn(payload, key)).sort(),

@@ -897,12 +897,13 @@ describe(`Stage 5C PR 42b — Official MCP SDK Production Contracts & OTel Telem
           ["upsert_task_recurrence", { ...recurrenceArgs, frequency: "daily", interval: 2 }, 404],
           ["upsert_user_capacity", { workspaceId, userId: admin.userId, weeklyCapacityTasks: 8, weeklyCapacityHours: 40 }, 404],
         ];
+        const denialTargets = [
+          ...fieldTargets, ...approvalTargets, "projects", "project_memberships", "project_sections", "project_cycles",
+          "task_comments", "task_comment_reactions", "portfolios", "portfolio_projects", "user_capacities",
+          "project_templates", "project_template_versions", "issue_key_counters",
+        ] as const;
         for (const [name, args, status, event, target] of deniedWrites) {
-          const verify = await guardRejectedWrite(srv.db, [
-            ...fieldTargets, ...approvalTargets, "projects", "project_memberships", "project_sections", "project_cycles",
-            "task_comments", "task_comment_reactions", "portfolios", "portfolio_projects", "user_capacities",
-            "project_templates", "project_template_versions", "issue_key_counters",
-          ], event ? {
+          const verify = await guardRejectedWrite(srv.db, denialTargets, event ? {
             workspace_id: wsId, actor_user_id: outsider.userId, channel: "mcp",
             target_id: target!, reason_code: "FORBIDDEN", event_type: event,
           } : null);
@@ -913,17 +914,21 @@ describe(`Stage 5C PR 42b — Official MCP SDK Production Contracts & OTel Telem
         }
 
         const memberDenials: [string, string, string, string][] = [
+          ["restore_trash_item", "task.restore.denied", "task.restore", discarded.id],
+          ["complete_project_cycle", "project.cycle.complete.denied", "project.cycle.complete", projectId],
+          ["create_portfolio", "portfolio.create", "portfolio.create", wsId],
+          ["create_project_cycle", "project.cycle.create.denied", "project.cycle.create", projectId],
+          ["decide_triage_task", "task.triage.decide.denied", "task.triage.decide", projectId],
+          ["delete_task_recurrence", "task_recurrence.denied", "task_recurrence.delete", taskRef],
+          ["set_portfolio_projects", "portfolio.projects.update", "portfolio.projects.update", portfolio.id],
+          ["upsert_task_recurrence", "task_recurrence.denied", "task_recurrence.upsert", taskRef],
           ["apply_project_template", "project.create.denied", "project.create", wsId],
           ["update_custom_field", "project.custom_field.update", "project.custom_field.update", projectId],
           ["upsert_user_capacity", "user_capacity.update", "user_capacity.update", wsId],
         ];
         for (const [name, event, action, target] of memberDenials) {
           const [, args] = deniedWrites.find(([operation]) => operation === name)!;
-          const verify = await guardRejectedWrite(srv.db, [
-            ...fieldTargets, ...approvalTargets, "projects", "project_memberships", "project_sections", "project_cycles",
-            "task_comments", "task_comment_reactions", "portfolios", "portfolio_projects", "user_capacities",
-            "project_templates", "project_template_versions", "issue_key_counters",
-          ], {
+          const verify = await guardRejectedWrite(srv.db, denialTargets, {
             workspace_id: wsId, actor_user_id: viewer.userId, channel: "mcp",
             target_id: target, reason_code: "FORBIDDEN", event_type: event,
           }, action);

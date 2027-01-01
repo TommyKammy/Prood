@@ -149,3 +149,25 @@ it("keeps all 35 nonmember checks distinct from the member audit requirements", 
     expect(rows.filter(r => r.inside === kind)).toHaveLength(count);
   }
 });
+
+it("links the 27 member audit requirements without replacing any nonmember comparisons", async () => {
+  const { permissionChecks } = await import(pathToFileURL(resolve("scripts/control-permission-checks.mjs")).href);
+  type Check = { phase: string; key: string; code: number; audit: string | false; condition?: string };
+  const checks = permissionChecks as Check[];
+  const rows = readFileSync("docs/issue199-5n16-audit.md", "utf8").split("\n")
+    .filter(line => line.startsWith("| `"));
+  const members = checks.filter(check => check.condition === "member");
+  expect(members).toHaveLength(27);
+  for (const line of rows) {
+    const key = line.split("`")[1]!;
+    const group = line.split("|")[4]!.trim();
+    const found = members.filter(check => check.key === key);
+    expect(checks.some(c => c.key === key && !c.condition && c.audit === false), key).toBe(true);
+    if (group === "対象外") {
+      expect(found, key).toHaveLength(0);
+      continue;
+    }
+    const phase = group === "既存" ? "5N-19" : group === "追加" ? "5N-18" : "5N-17";
+    expect(found, key).toEqual([expect.objectContaining({ phase, code: 403, audit: expect.any(String) })]);
+  }
+});

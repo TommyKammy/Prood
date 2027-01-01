@@ -128,6 +128,16 @@ const memberCases = [
   ["5N-18", "PATCH /api/v1/workspaces/:workspaceId/custom-fields/:libraryFieldId", "workspace.custom_field.update.denied"],
   ["5N-18", "POST /api/v1/workspaces/:workspaceId/custom-fields", "workspace.custom_field.create.denied"],
   ["5N-18", "POST /api/v1/workspaces/:workspaceId/members/:userId/enable", "user.enable.denied"],
+  ["5N-19", "MCP restore_trash_item", "task.restore.denied"],
+  ["5N-19", "MCP complete_project_cycle", "project.cycle.complete.denied"],
+  ["5N-19", "MCP create_portfolio", "portfolio.create"],
+  ["5N-19", "MCP create_project_cycle", "project.cycle.create.denied"],
+  ["5N-19", "MCP decide_triage_task", "task.triage.decide.denied"],
+  ["5N-19", "MCP delete_task_recurrence", "task_recurrence.denied"],
+  ["5N-19", "MCP set_portfolio_projects", "portfolio.projects.update"],
+  ["5N-19", "MCP upsert_task_recurrence", "task_recurrence.denied"],
+  ["5N-19", "PATCH /api/v1/projects/:projectId/lead", "project.updated"],
+  ["5N-19", "POST /api/v1/projects/:projectId/statuses", "project.status.created"],
 ];
 for (const [phase, key, audit] of memberCases) {
   const prior = permissionChecks.find(c => c.key === key && c.audit === false);
