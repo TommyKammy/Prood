@@ -60,3 +60,5 @@ node scripts/check-rejection-evidence.mjs "$dir" --success --replays --permissio
 ## 第5N-15f　資格交換と類似タスク検索
 
 [資格交換](../tests/contracts/phase37-b-ai-workers.test.ts)で再発行前の資格・Cookie併用・異種資格が401になり、資格とトークンを含む業務表に変更がなく、同一分の主体不明拒否が1行3回となることを確認した。新資格による正常発行も維持。[類似検索](../tests/contracts/control-permissions.test.ts)では管理者で候補が存在することと、同じ検索が所属外では候補・件数を含まない404になることを確認。SQLite・PostgreSQL 18の2件の照合に不足なし。
+
+第5N-15a〜15fの結果と残課題は[第5N-15gの横断判定](issue199-5n15g-acceptance.md)にまとめた。

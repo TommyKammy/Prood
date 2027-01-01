@@ -259,3 +259,20 @@ it.each([
   expect(observe(handshake, call, ["POST /mcp", 500, ...test])).toBeUndefined();
   expect(observe(handshake, envelope, call)).toBeUndefined();
 });
+
+it("requires the permission fixture even for explicit zero-event comparisons", () => {
+  const key = "POST /api/v1/projects/:projectId/similar-tasks";
+  const sample = () => ({ rows: [{ key }], events: [] });
+  const contracts = [[key, "contracts/example", "primary", []]];
+  const primaryOnly = () => "primary";
+  expect(() => joinContracts(sample(), contracts, primaryOnly)).toThrow(/permission test/);
+  const title = "checks signed-in HTTP denials against existing workspace resources";
+  const { rows } = joinContracts(sample(), contracts, () => "primary " + title);
+  const run = (...statuses: string[]) => verifyRuns({ success: true, testResults: [
+    { name: "/tests/contracts/example.test.ts", assertionResults: [{ title: "primary", status: "passed" }] },
+    { name: "/tests/contracts/control-permissions.test.ts", assertionResults: statuses.map(status => ({ title, status })) },
+  ] }, rows);
+  expect(() => run()).toThrow(/permission test/);
+  expect(() => run("passed", "pending")).toThrow(/permission test/);
+  expect(() => run("passed")).not.toThrow();
+});
