@@ -925,6 +925,16 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
         )
       ).status,
     ).toBe(404);
+    const sectionEvents = await h.db.uow.run(r => r.outbox.listAll());
+    for (const [eventType, actorUserId, targetId] of [
+      ["project.section.read.denied", outsider.userId, projectId],
+      ["project.section.update.denied", viewer.userId, sec1],
+      ["project.section.reorder.denied", viewer.userId, sec3],
+    ]) {
+      expect(sectionEvents.filter(e => e.eventType === eventType && e.actorUserId === actorUserId &&
+        e.targetId === targetId), eventType).toEqual([expect.objectContaining({ outcome: "denied", reasonCode: "FORBIDDEN" })]);
+    }
+
     expect(
       (
         await api(

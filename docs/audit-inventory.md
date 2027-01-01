@@ -193,7 +193,6 @@ scripts/audit-inventory.mjs で生成。eventType を持つオブジェクトを
 | `project.view_tab.reordered` | 監査 | [ui-preferences-use-cases.ts](../packages/application/src/work/ui-preferences-use-cases.ts) |
 | `project.view_tab.updated` | 監査 | [custom-fields-use-cases.ts](../packages/application/src/work/custom-fields-use-cases.ts) [ui-preferences-use-cases.ts](../packages/application/src/work/ui-preferences-use-cases.ts) |
 | `project.view_tab.write.denied` | 監査 | [ui-preferences-use-cases.ts](../packages/application/src/work/ui-preferences-use-cases.ts) |
-| `project.write.denied` | 監査 | [dev-flow-use-cases.ts](../packages/application/src/work/dev-flow-use-cases.ts) |
 | `project_template.applied` | 監査 | [templates-use-cases.ts](../packages/application/src/work/templates-use-cases.ts) |
 | `project_template.created` | 監査 | [templates-use-cases.ts](../packages/application/src/work/templates-use-cases.ts) |
 | `project_template.deleted` | 監査 | [templates-use-cases.ts](../packages/application/src/work/templates-use-cases.ts) |

@@ -993,6 +993,11 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
     expect(deliverPair.map(r => r.status).sort()).toEqual([200, 409]);
     const s3Res = deliverPair.find(r => r.status === 200)!;
     expect(s3Res.status).toBe(200);
+    const csvEvents = await h.db.uow.run(r => r.outbox.listAll());
+    for (const eventType of ["csv_export.started", "csv_export.generated", "csv_export.delivered"]) {
+      expect(csvEvents.filter(e => e.eventType === eventType && e.targetId === s1.data.exportJob.id), eventType)
+        .toEqual([expect.objectContaining({ actorUserId: reader.userId, outcome: "succeeded" })]);
+    }
     expect(s3Res.headers.get("content-type")).toContain("text/csv");
     expect(s3Res.headers.get("content-disposition")).toContain("attachment");
     expect(s3Res.headers.get("x-content-type-options")).toBe("nosniff");
@@ -1153,6 +1158,10 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
       },
     );
     expect(viewerRes.status).toBe(403);
+    expect(await h.db.uow.run(r => r.outbox.listAll())).toContainEqual(expect.objectContaining({
+      eventType: "task.csv_import.denied", actorUserId: viewer.userId, targetId: project.id,
+      outcome: "denied", reasonCode: "FORBIDDEN",
+    }));
 
     // Oversized stream with forged small Content-Length -> 413 PAYLOAD_TOO_LARGE
     const overBytes = new Uint8Array(CSV_IMPORT_MAX_BYTES + 2048);

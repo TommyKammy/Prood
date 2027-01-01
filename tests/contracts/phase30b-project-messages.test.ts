@@ -343,6 +343,9 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
       json: { expectedVersion: msg1.version, body: "Hey @alice updated_snippet" },
     });
     expect(editRes.status).toBe(200);
+    expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "project.message.updated" && e.targetId === msg1.id))
+      .toEqual([expect.objectContaining({ actorUserId: admin.userId, outcome: "succeeded" })]);
     const msg1Updated = ((await editRes.json()) as ProjectMessageResponse).message;
     const inboxAfterEdit = (await (await req(h.app, `/api/v1/workspaces/${wsId}/inbox`, { jar: member.jar })).json()) as InboxListResponse;
     expect(inboxAfterEdit.items.find((i) => i.id === mentionItem!.id)?.bodyPreview).toContain("updated_snippet");
@@ -659,6 +662,11 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
     expect((await removeReply("?expectedVersion=" + bobReply.version)).status).toBe(409);
     await verifyReply();
     expect((await removeReply("?expectedVersion=" + updated.version)).status).toBe(200);
+    const replyEvents = await h.db.uow.run(r => r.outbox.listAll());
+    for (const eventType of ["project.message.reply.updated", "project.message.reply.deleted"]) {
+      expect(replyEvents.filter(e => e.eventType === eventType && e.targetId === newerMsg.id))
+        .toEqual([expect.objectContaining({ actorUserId: bob.userId, outcome: "succeeded" })]);
+    }
 
     // T6: viewer gets 403 on reply, reaction, and convert
     expect(

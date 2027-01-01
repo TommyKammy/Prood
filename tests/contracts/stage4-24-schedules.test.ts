@@ -470,6 +470,9 @@ describe(`Stage 4 PR 24 scheduled jobs & schedule trigger engine (${targetDb})`,
     if (skipRuns.ok) {
       expect(skipRuns.data.runs).toHaveLength(1);
       expect(skipRuns.data.runs[0]!.status).toBe("skipped");
+      expect((await db.uow.run(r => r.outbox.listAll())).filter(e =>
+        e.eventType === "schedule.job.skipped" && e.targetId === skipJob.data.job.id))
+        .toEqual([expect.objectContaining({ outcome: "succeeded", reasonCode: "misfire_skip" })]);
     }
 
     // Both jobs advanced next_run_at to 05:00:00Z
@@ -889,6 +892,11 @@ describe(`Stage 4 PR 24 scheduled jobs & schedule trigger engine (${targetDb})`,
       },
     );
     expect(okPatch.status).toBe(200);
+    const jobEvents = await db.uow.run(r => r.outbox.listAll());
+    for (const eventType of ["schedule.job.created", "schedule.job.updated"]) {
+      expect(jobEvents.filter(e => e.eventType === eventType && e.targetId === createdJob.id))
+        .toEqual([expect.objectContaining({ actorUserId: httpAdmin.userId, outcome: "succeeded" })]);
+    }
 
     const runsRes = await app.request(
       `/api/v1/projects/${fx.projectId}/schedules/${createdJob.id}/runs`,

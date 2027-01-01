@@ -634,17 +634,18 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     expect(memberProjDepsBody.dependencies).toHaveLength(2); // A->B and B->C only
 
     // Delete requires the selected edge and the anchor version. Failed requests do not reserve a key.
-    const remove = (expectedVersion?: number) => h.app.request(
+    const remove = (expectedVersion?: number, jar = admin.jar) => h.app.request(
       `http://prood.test/api/v1/tasks/${taskA.id}/dependencies/${depABBody.dependency.id}`,
       {
         method: "DELETE",
         headers: {
-          origin: "http://prood.test", cookie: admin.jar.toHeader(),
+          origin: "http://prood.test", cookie: jar.toHeader(),
           "content-type": "application/json", "Idempotency-Key": "dep-del-1",
         },
         body: JSON.stringify({ expectedVersion }),
       },
     );
+    expect((await remove(updatedA.version, viewer.jar)).status).toBe(403);
     const verifyBeforeDelete = await guardRejectedWrite(h.db, taskTargets);
     expect((await remove()).status).toBe(400);
     await verifyBeforeDelete();
@@ -656,6 +657,16 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     await verifyBeforeDelete();
     const delRes = await remove(updatedA.version);
     expect(delRes.status).toBe(200);
+    const dependencyEvents = await h.db.uow.run(r => r.outbox.listAll());
+    for (const [eventType, targetId, actorUserId, outcome] of [
+      ["task.dependency.create.denied", taskA.id, viewer.userId, "denied"],
+      ["task.dependency.created", depABBody.dependency.id, admin.userId, "succeeded"],
+      ["task.dependency.delete.denied", depABBody.dependency.id, viewer.userId, "denied"],
+      ["task.dependency.deleted", depABBody.dependency.id, admin.userId, "succeeded"],
+    ] as const) {
+      expect(dependencyEvents.filter(e => e.eventType === eventType && e.targetId === targetId &&
+        e.actorUserId === actorUserId), eventType).toEqual([expect.objectContaining({ outcome })]);
+    }
     const delBody = (await delRes.json()) as DeleteTaskDependencyResponse;
     expect(delBody.deletedDependencyId).toBe(depABBody.dependency.id);
     const verifyAfterDelete = await guardRejectedWrite(h.db, taskTargets);

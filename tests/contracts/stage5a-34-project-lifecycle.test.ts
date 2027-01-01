@@ -1757,6 +1757,11 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     const outsider = await signUpUser(h, "outside-lifecycle@example.com", "Outsider");
     const projectsPath = `/api/v1/workspaces/${wsId}/projects`;
     expect((await api(h, outsider.jar, "GET", projectsPath)).status).toBe(403);
+    expect((await api(h, outsider.jar, "GET",
+      `/api/v1/workspaces/${wsId}/tasks/search?q=Alpha`)).status).toBe(403);
+    expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "task.search.denied" && e.actorUserId === outsider.userId))
+      .toEqual([expect.objectContaining({ targetId: wsId, outcome: "denied", reasonCode: "FORBIDDEN" })]);
     expect((await api(h, viewer.jar, "POST", projectsPath, { name: "Denied" })).status).toBe(403);
     const created = await api<ProjectResponse>(
       h,

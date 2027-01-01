@@ -639,6 +639,9 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
       { enabled: true, baseUrl: "http://127.0.0.1:4000" },
     );
     expect(memberPatch.status).toBe(403);
+    expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "ai.settings.update.denied" && e.actorUserId === h.memberId))
+      .toEqual([expect.objectContaining({ targetId: h.workspaceId, outcome: "denied", reasonCode: "FORBIDDEN" })]);
 
     const outsiderGet = await h.reqAs(
       "outsider",

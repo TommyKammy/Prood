@@ -323,6 +323,12 @@ describe(`Phase 26 project templates & reuse contracts (${targetDb})`, () => {
       expect(rules).toHaveLength(1);
       expect(rules[0]!.enabled).toBe(false);
       expect(rules[0]!.delegation).toBe(0);
+      expect((await repos.outbox.listByWorkspace(h.workspaceId)).filter(e =>
+        e.eventType === "automation.rule.cloned_paused" && e.projectId === cloned.id))
+        .toEqual([expect.objectContaining({
+          actorUserId: h.adminId, outcome: "succeeded",
+          payload: expect.objectContaining({ rule: "auto_done", enabled: false, requiresReapproval: true }),
+        })]);
       const def = rules[0]!.definition as unknown as Record<string, unknown>;
       expect((def.httpRequest as Record<string, unknown>)?.credentialRef).toBeUndefined();
       expect((def.action as Record<string, unknown>)?.value).toBeNull();

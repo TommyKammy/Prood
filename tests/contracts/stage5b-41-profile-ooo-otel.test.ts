@@ -602,6 +602,9 @@ describe(`Stage 5B PR 41 Profile / OOO & OpenTelemetry (${driver})`, () => {
       },
     );
     expect(oooRes.status).toBe(200);
+    expect((await harness.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "user.out_of_office.updated" && e.actorUserId === alice.userId))
+      .toEqual([expect.objectContaining({ targetId: alice.userId, outcome: "succeeded" })]);
     expect(oooRes.data.delegatedToUserId).toBe(bob.userId);
     expect(oooRes.data.delegationId).toBeTruthy();
     const oooDelegationId = oooRes.data.delegationId!;

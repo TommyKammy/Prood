@@ -872,6 +872,16 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
     ).data.task;
 
     // Triage accept with status transition + assignment -> fires Draflow & enqueues task_assigned email
+    const observer = await signUp(h, "tr-observer@example.com", "Observer");
+    await addWorkspaceMember(h, ws.id, observer.userId, "viewer");
+    const verifyDeniedTriage = await guardRejectedWrite(h.db, cycleTargets, {
+      workspace_id: ws.id, actor_user_id: observer.userId, event_type: "task.triage.decide.denied",
+      target_id: pubPrj.id, reason_code: "FORBIDDEN", channel: "web",
+    });
+    expect((await httpJson(h.app, observer.jar, "POST",
+      `/api/v1/projects/${pubPrj.id}/triage/${tPending.id}/decide`,
+      { expectedVersion: tPending.version, decision: "accept" })).status).toBe(403);
+    await verifyDeniedTriage();
     const verifyTriage = await guardRejectedWrite(h.db, cycleTargets);
     expect((await httpJson(h.app, admin.jar, "POST",
       `/api/v1/projects/${pubPrj.id}/triage/${tPending.id}/decide`,
@@ -1145,6 +1155,8 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
       body: prOpenPayload,
     });
     expect(badSigRes.status).toBe(401);
+    expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e => e.eventType === "github.webhook.signature_invalid"))
+      .toEqual([expect.objectContaining({ targetId: dbWh!.id, outcome: "denied", reasonCode: "INVALID_SIGNATURE" })]);
 
     // Oversized body (> 256 KiB) -> 413
     const hugeBody = "x".repeat(270_000);

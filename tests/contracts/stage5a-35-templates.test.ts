@@ -551,6 +551,14 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
     );
     expect(delRes.status).toBe(200);
     expect(delRes.data.deleted).toBe(true);
+    const taskAudits = await h.db.uow.run(repos => repos.outbox.listByWorkspace(wsId));
+    for (const [eventType, actorUserId] of [
+      ["task_template.created", member.userId], ["task_template.updated", member.userId],
+      ["task_template.applied", admin.userId], ["task_template.deleted", admin.userId],
+    ] as const) {
+      expect(taskAudits.filter(e => e.targetId === tpl.id && e.eventType === eventType), eventType)
+        .toEqual([expect.objectContaining({ actorUserId, outcome: "succeeded", targetType: "task_template" })]);
+    }
 
     // Moving a template-applied task into a private project blocks idempotent replay for a non-member
     const privMemberTpl = (
@@ -751,15 +759,29 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
     expect(staleDelPt.status).toBe(409);
     await verifyProject();
 
+    const renamed = await api<ProjectTemplateResponse>(h, admin.jar, "PATCH", templatePath,
+      { name: "Updated snapshot", expectedVersion: pt.version });
+    expect(renamed.status).toBe(200);
+    expect(renamed.data.template).toMatchObject({ id: pt.id, name: "Updated snapshot", version: pt.version + 1 });
+
     const delPt = await api<DeleteProjectTemplateResponse>(
       h,
       admin.jar,
       "DELETE",
       `/api/v1/project-templates/${pt.id}`,
-      { expectedVersion: 1 },
+      { expectedVersion: renamed.data.template.version },
     );
     expect(delPt.status).toBe(200);
     expect(delPt.data.deleted).toBe(true);
+    const projectAudits = await h.db.uow.run(repos => repos.outbox.listByWorkspace(wsId));
+    for (const eventType of [
+      "project_template.created", "project_template.updated", "project_template.applied", "project_template.deleted",
+    ]) {
+      expect(projectAudits.filter(e => e.targetId === pt.id && e.eventType === eventType), eventType)
+        .toEqual([expect.objectContaining({
+          actorUserId: admin.userId, outcome: "succeeded", targetType: "project_template",
+        })]);
+    }
 
     // Oversized subtask snapshot (>30 subtasks under 1 parent) must reject with 400 rather than truncating
     for (let i = 0; i < 30; i += 1) {

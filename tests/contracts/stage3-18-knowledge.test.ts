@@ -447,6 +447,19 @@ describe(`Stage 3 PR 18 Knowledge contracts (${process.env.PROOD_TEST_DB})`, () 
         { id: "b_img", type: "image", text: [], props: { src: att.url }, children: [] },
       ],
     });
+    const viewerEdit = await harness.app.request(`http://prood.test/api/v1/notes/${created.id}`, {
+      method: "PATCH",
+      headers: { origin: "http://prood.test", cookie: env.viewer.jar.toHeader(), "content-type": "application/json" },
+      body: JSON.stringify({ title: "Restricted edit", expectedVersion: 1 }),
+    });
+    expect(viewerEdit.status).toBe(403);
+    const viewerEvents = (await harness.db.uow.run(r => r.outbox.listAll()))
+      .filter(e => e.actorUserId === env.viewer.userId);
+    for (const [eventType, targetId] of [["note.create.denied", null], ["note.update.denied", created.id]]) {
+      expect(viewerEvents.filter(e => e.eventType === eventType)).toEqual([
+        expect.objectContaining({ targetId, reasonCode: "FORBIDDEN", outcome: "denied" }),
+      ]);
+    }
     const upA = await harness.app.request(`http://prood.test/api/v1/notes/${created.id}`, {
       method: "PATCH",
       headers: {
