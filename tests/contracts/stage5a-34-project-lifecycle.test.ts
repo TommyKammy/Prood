@@ -1,7 +1,7 @@
 import { fixtureWrite } from "../fixture-submission.js";
 import { deliverOne } from "../../apps/worker/src/task-notifications.js";
 import { checkIntegrationResponse } from "../integration-task-schema.js";
-import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
+import { guardRejectedWrite, taskTargets, mutationState } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, statSync, existsSync } from "node:fs";
@@ -942,7 +942,13 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect((await work.manageBusinessApps(actor, workspaceId, { kind: "update", id: app.id,
       input: { expectedVersion: 2, projectIds: [] } })).ok).toBe(true);
     expect((await read(id)).status).toBe(404);
+    const verifyReplay = await guardRejectedWrite(h.db, [...taskTargets, "task_source_links",
+      "business_app_requests", "issue_key_counters"], {
+      workspace_id: workspaceId, event_type: "business_app.access.denied", channel: "api",
+      actor_user_id: null, target_id: projectId, reason_code: "FORBIDDEN",
+    });
     expect((await integration(h, app.token, body)).status).toBe(404);
+    await verifyReplay();
     h.clock.advanceMs(60_000);
     for (let i = 0; i < 60; i++) expect((await read(id)).status).toBe(404);
     expect((await read(id)).status).toBe(429);
@@ -1021,7 +1027,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
   });
 
   it("orders integration source notifications without completing tasks or repeating activity", async () => {
-    const { h, register, projectId } = await businessAppFixture();
+    const { h, register, projectId, workspaceId } = await businessAppFixture();
     const own = await register("CRM", ["task.create", "task.source-state"]);
     const other = await register("Other", ["task.source-state"]);
     const { id } = await (await integration(h, own.token, { projectId, title: "Review", source })).json();
@@ -1034,11 +1040,35 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     const missing = await guard();
     expect((await notify(own.token, 0)).status).toBe(400);
     await missing();
-    for (const response of [await notify(own.token, 2), await notify(own.token, 2),
-      await notify(own.token, 4, "deleted"), await notify(own.token, 3)]) {
+    const snapshot = async () => {
+      const { outbox_events, ...effects } = await mutationState(h.db, [...taskTargets, "task_source_links"]);
+      const events = await h.db.kysely.selectFrom("outbox_events")
+        .select(["event_id", "event_type", "target_id", "action", "outcome"]).orderBy("event_id").execute();
+      return { effects, events };
+    };
+    for (const [version, state, unchanged] of [
+      [2, "resolved", false], [2, "resolved", true], [4, "deleted", false], [3, "resolved", true],
+    ] as const) {
+      const before = unchanged ? await snapshot() : undefined;
+      const response = await notify(own.token, version, state);
+      expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ accepted: true });
+      if (before) {
+        // Accepted duplicates and older versions still record the access decision.
+        const after = await snapshot();
+        expect(after.effects).toEqual(before.effects);
+        const ids = new Set(before.events.map(e => e.event_id));
+        expect(after.events.filter(e => ids.has(e.event_id))).toEqual(before.events);
+        expect(after.events.filter(e => !ids.has(e.event_id))).toEqual([{
+          event_id: expect.any(String), event_type: "business_app.access.allowed", target_id: own.id,
+          action: "task.source-state", outcome: "succeeded",
+        }]);
+      }
     }
-    const conflicting = await guard();
+    const conflicting = await guardRejectedWrite(h.db, [...taskTargets, "task_source_links"], {
+      workspace_id: workspaceId, channel: "api", actor_user_id: null, target_id: own.id,
+      event_type: "business_app.access.denied", reason_code: "VERSION_CONFLICT",
+    });
     expect((await notify(own.token, 4, "resolved")).status).toBe(409);
     await conflicting();
     const race = await Promise.all([notify(own.token, 5), notify(own.token, 5, "deleted")]);

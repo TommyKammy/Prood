@@ -168,7 +168,7 @@ scripts/audit-inventory.mjs で生成。eventType を持つオブジェクトを
 | `project.message.reply.updated` | 監査 | [project-messages-use-cases.ts](../packages/application/src/work/project-messages-use-cases.ts) |
 | `project.message.updated` | 監査 | [project-messages-use-cases.ts](../packages/application/src/work/project-messages-use-cases.ts) |
 | `project.placements.changed` | 監査 | [task-placements.ts](../packages/application/src/work/task-placements.ts) |
-| `project.read.denied` | 監査 | [projects-use-cases.ts](../packages/application/src/work/projects-use-cases.ts) [templates-use-cases.ts](../packages/application/src/work/templates-use-cases.ts) |
+| `project.read.denied` | 監査 | [projects-use-cases.ts](../packages/application/src/work/projects-use-cases.ts) [templates-use-cases.ts](../packages/application/src/work/templates-use-cases.ts) [ui-preferences-use-cases.ts](../packages/application/src/work/ui-preferences-use-cases.ts) |
 | `project.restore.denied` | 監査 | [projects-use-cases.ts](../packages/application/src/work/projects-use-cases.ts) |
 | `project.restored` | 監査 | [projects-use-cases.ts](../packages/application/src/work/projects-use-cases.ts) |
 | `project.section.create.denied` | 監査 | [sections-use-cases.ts](../packages/application/src/work/sections-use-cases.ts) |

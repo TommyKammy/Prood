@@ -1013,6 +1013,10 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       .where("project_id", "=", prj.id)
       .where("user_id", "=", actorUser.userId)
       .execute();
+    const verifyRemoved = await guardRejectedWrite(h.db, taskTargets, {
+      workspace_id: wsId, event_type: "task.bulk_edit.denied", channel: "web",
+      actor_user_id: actorUser.userId, target_id: prj.id, reason_code: "FORBIDDEN",
+    });
     const removedReplay = await api<ApiErrorResponse>(
       h,
       actorUser.jar,
@@ -1025,6 +1029,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       },
     );
     expect(removedReplay.status).toBe(404);
+    await verifyRemoved();
 
     // Concurrent bulk setSection vs deleteSection serializes cleanly with no dangling section_id.
     await Promise.all([

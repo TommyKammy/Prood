@@ -507,6 +507,13 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
       legacyAllowed: canReadProject(role) && role !== null,
     });
     if (!readAuthz.allowed || role === null) {
+      await appendOutbox(repos, {
+        workspaceId: project.workspaceId, projectId: project.id,
+        eventType: "project.read.denied", action: "project.read", outcome: "denied",
+        actor, targetType: "project", targetId: project.id,
+        reasonCode: readAuthz.deniedByDualEnforcement ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN",
+        payload: { projectId: project.id },
+      });
       return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
     }
     return { ok: true, project, role };

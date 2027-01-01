@@ -454,6 +454,15 @@ describe(`H2-P1 user-facing REST API contracts (${targetDb})`, () => {
       },
     });
     expect(closedMove.status).toBe(409);
+    const revoked = await app.db.kysely.deleteFrom("workspace_memberships")
+      .where("workspace_id", "=", app.scene.tenantId).where("user_id", "=", admin).executeTakeFirst();
+    expect(Number(revoked.numDeletedRows)).toBe(1);
+    const verifyRevoked = await guardRejectedWrite(app.db, approvalTargets, {
+      workspace_id: app.scene.tenantId, actor_user_id: admin, channel: "api",
+      event_type: "approval.reassign.denied", target_id: requestId, reason_code: "FORBIDDEN",
+    });
+    expect((await move()).status).toBe(403);
+    await verifyRevoked();
   });
 
   it("supports approval delegation CRUD, delegated pending list/detail/answer, and revocation over HTTP", async () => {
@@ -723,6 +732,15 @@ describe(`H2-P1 user-facing REST API contracts (${targetDb})`, () => {
     expect((await grant(versioned)).status).toBe(200);
     expect(fresh.status).toBe(201);
     expect(((await fresh.json()) as CreateApprovalDelegationResponse).delegation.id).not.toBe(created.delegation.id);
+    const revoked = await app.db.kysely.deleteFrom("workspace_memberships")
+      .where("workspace_id", "=", app.scene.tenantId).where("user_id", "=", app.scene.approver).executeTakeFirst();
+    expect(Number(revoked.numDeletedRows)).toBe(1);
+    const verifyRevoked = await guardRejectedWrite(app.db, approvalTargets, {
+      workspace_id: app.scene.tenantId, actor_user_id: app.scene.approver, channel: "api",
+      event_type: "approval.delegate.denied", target_id: app.scene.member, reason_code: "FORBIDDEN",
+    });
+    expect((await submitOnce()).status).toBe(403);
+    await verifyRevoked();
   });
 });
 

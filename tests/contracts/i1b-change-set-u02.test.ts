@@ -987,6 +987,16 @@ describe(`I1b-04 Agent Change Set & U-02 Contracts (${targetDb})`, () => {
     expect(JSON.parse(denied[0]!.payload_json)).toEqual({
       schemaVersion: 1, workspaceId: wsId, actorUserId: outsider.userId, operationId: opId,
     });
+    const revoked = await db.kysely.deleteFrom("workspace_memberships")
+      .where("workspace_id", "=", wsId).where("user_id", "=", requester.userId).executeTakeFirst();
+    expect(Number(revoked.numDeletedRows)).toBe(1);
+    const verifyRevoked = await guardRejectedWrite(db, approvalTargets, {
+      workspace_id: wsId, event_type: "changeSet.request.denied", channel: "api",
+      actor_user_id: requester.userId, target_id: tasks[0]!.id, reason_code: "FORBIDDEN",
+    });
+    const rejected = await writeMcp.callTool({ name: "request_task_change_set", arguments: callArgs });
+    expect(rejected.isError).toBe(true);
+    await verifyRevoked();
   });
 
   it.each(["assignee", "due date", "due date reverted", "membership"] as const)("refuses the entire approved change set after a change to %s", async (change) => {

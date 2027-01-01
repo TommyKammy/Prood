@@ -408,6 +408,43 @@ async function setupWorkspaceProjectAndTask(harness: TestHarness) {
 }
 
 describe(`Stage 3 PR 17 attachments contracts (${process.env.PROOD_TEST_DB})`, () => {
+  it.each(["upload", "delete", "restore"])("rechecks attachment %s on replay after membership removal", async action => {
+    const harness = await createHarness();
+    const { workspaceId, member, taskId } = await setupWorkspaceProjectAndTask(harness);
+    const upload = () => uploadViaHttp(harness.app, member.jar, {
+      workspaceId, ownerType: "task", ownerId: taskId, idempotencyKey: "receipt-upload",
+      filename: "receipt.png", mimeType: "image/png", bytes: VALID_PNG,
+    });
+    const initial = await upload();
+    expect(initial.status).toBe(201);
+    const { id } = ((await initial.json()) as UploadAttachmentResponse).attachment;
+    const mutate = (restore: boolean) => harness.app.request(
+      "http://prood.test/api/v1/attachments/" + id + (restore ? "/restore" : ""), {
+        method: restore ? "POST" : "DELETE",
+        headers: { origin: "http://prood.test", cookie: member.jar.toHeader(), "content-type": "application/json",
+          "Idempotency-Key": restore ? "receipt-restore" : "receipt-delete" },
+        body: JSON.stringify({ expectedVersion: restore ? 2 : 1 }),
+      });
+    if (action !== "upload") expect((await mutate(false)).status).toBe(200);
+    if (action === "restore") expect((await mutate(true)).status).toBe(200);
+    const send = () => action === "upload" ? upload() : mutate(action === "restore");
+    const receipt = await send();
+    expect(receipt.status).toBe(200);
+    expect(await receipt.json()).toMatchObject({ idempotentReplay: true });
+    const revoked = await harness.db.kysely.deleteFrom("workspace_memberships")
+      .where("workspace_id", "=", workspaceId).where("user_id", "=", member.userId).executeTakeFirst();
+    expect(Number(revoked.numDeletedRows)).toBe(1);
+    const verify = await guardRejectedWrite(harness.db, ["attachments", ...taskTargets], {
+      workspace_id: action === "upload" ? null : workspaceId, actor_user_id: member.userId, channel: "web",
+      event_type: "attachment." + action + ".denied", target_id: action === "upload" ? null : id,
+      reason_code: "NOT_FOUND",
+    });
+    const denied = await send();
+    expect(denied.status).toBe(404);
+    expect(await denied.json()).not.toHaveProperty("attachment");
+    await verify();
+  });
+
   it("verifies attachment deletion and restoration audits and unchanged rows on viewer denial", async () => {
     const harness = await createHarness();
     const ctx = await setupWorkspaceProjectAndTask(harness);

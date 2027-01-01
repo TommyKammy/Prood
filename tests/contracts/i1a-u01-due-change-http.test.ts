@@ -315,6 +315,15 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
         rows => rows.slice(1), rows => expect(rows).toEqual([
           expect.objectContaining({ actor_user_id: requester, target_id: operationId }),
         ]));
+      const revoked = await app.db.kysely.deleteFrom("workspace_memberships")
+        .where("workspace_id", "=", app.scene.tenantId).where("user_id", "=", requester).executeTakeFirst();
+      expect(Number(revoked.numDeletedRows)).toBe(1);
+      const verifyRevoked = await guardRejectedWrite(app.db, approvalTargets, {
+        workspace_id: app.scene.tenantId, actor_user_id: requester, channel: "api",
+        event_type: "dueChange.withdraw.denied", target_id: operationId, reason_code: "FORBIDDEN",
+      });
+      expect((await withdraw(requester)).status).toBe(404);
+      await verifyRevoked();
     });
 
     it("distinguishes task visibility from approval authority", async () => {
@@ -672,6 +681,17 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
       replayed: true,
     });
     expect(await workflowState(app)).toEqual(committed);
+    const revoked = await app.db.kysely.deleteFrom("workspace_memberships")
+      .where("workspace_id", "=", app.scene.tenantId).where("user_id", "=", app.scene.approver).executeTakeFirst();
+    expect(Number(revoked.numDeletedRows)).toBe(1);
+    const verifyRevoked = await guardRejectedWrite(app.db, approvalTargets, {
+      workspace_id: app.scene.tenantId, actor_user_id: app.scene.approver, channel: "api",
+      event_type: "approval.answer.denied", target_id: requestId, reason_code: "FORBIDDEN",
+    });
+    expect((await authedFetch(app, app.scene.approver, answerPath, {
+      method: "POST", headers: { "idempotency-key": "rk-header-only" }, body: { answer: "approve" },
+    })).status).toBe(403);
+    await verifyRevoked();
   });
 
   it("reports all 7 statuses and calendar reflection states accurately", async () => {

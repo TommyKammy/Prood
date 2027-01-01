@@ -1001,6 +1001,89 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
   }
 
   it.each([
+    "create_note", "update_note", "delete_note", "create_task_comment", "request_task_approval",
+    "create_project_section", "create_task_dependency", "delete_task_dependency",
+    "create_project_view", "create_task", "MCP create_project_view", "MCP create_task",
+  ])("revalidates stored %s receipts after membership removal", async operation => {
+    const { h, admin, projId, wsId, post, invoke } = await appendFixture();
+    const tool = operation.replace(/^MCP /, "");
+    const key = "receipt-" + tool;
+    const project = "projects/" + projId;
+    const task = async (title: string) => {
+      const result = await post(project + "/tasks", { title }, title);
+      expect(result.status).toBe(201);
+      return result.data.task as { id: string; version: number };
+    };
+    const prepare = async () => {
+      if (tool.endsWith("_note")) {
+        const path = "workspaces/" + wsId + "/notes";
+        const body = { title: "Original", projectId: projId };
+        if (tool === "create_note") return { path, body };
+        const created = await post(path, body, "original");
+        expect(created.status).toBe(201);
+        const note = created.data.note as { id: string; version: number };
+        return { path: "notes/" + note.id, target: note.id, method: tool === "update_note" ? "PATCH" : "DELETE",
+          body: { expectedVersion: note.version, ...(tool === "update_note" ? { title: "Edited" } : {}) } };
+      }
+      if (tool === "create_project_section") return { path: project + "/sections", body: { name: "Review" } };
+      if (tool === "create_project_view") return { path: project + "/views", body: { name: "Review", viewKind: "board" } };
+      if (tool === "create_task") return { path: project + "/tasks", body: { title: "Review" } };
+      const { id: target, version: expectedVersion } = await task("Source");
+      const base = "tasks/" + target;
+      if (tool === "request_task_approval") return { target, path: base + "/approvals", body: { approverUserId: admin.userId, note: "Review" } };
+      if (tool === "create_task_comment") return { target, path: base + "/comments", body: { body: "Review" } };
+      const path = base + "/dependencies";
+      const body = { expectedVersion, targetTaskId: (await task("Target")).id, type: "blocks" };
+      if (tool === "create_task_dependency") return { path, target, body };
+      const edge = await post(path, body, "edge");
+      expect(edge.status).toBe(201);
+      return { path: path + "/" + (edge.data.dependency as { id: string }).id, method: "DELETE", target, body: { expectedVersion } };
+    };
+    const request = await prepare();
+    const mcp = operation.startsWith("MCP ");
+    const send = async () => {
+      if (mcp) {
+        const result = await invoke(tool, { ...request.body, idempotencyKey: key,
+          ...(tool === "create_task" ? { projectRef: projId } : { projectId: projId }) });
+        return { status: result.isError ? (result.payload.error as { status: number }).status : 200, data: result.payload };
+      }
+      const res = await h.app.request("http://prood.test/api/v1/" + request.path, {
+        method: request.method ?? "POST", headers: { cookie: admin.jar.toHeader(), origin: "http://prood.test",
+          "content-type": "application/json", "Idempotency-Key": key },
+        body: JSON.stringify(request.body),
+      });
+      return { status: res.status, data: await res.json() as Record<string, unknown> };
+    };
+    const first = await send();
+    expect([200, 201]).toContain(first.status);
+    const receipt = await send();
+    expect([200, 201]).toContain(receipt.status);
+    const identity = (data: Record<string, unknown>) =>
+      Object.fromEntries(Object.entries(data).filter(([k]) => k !== "idempotentReplay"));
+    expect(identity(receipt.data)).toEqual(identity(first.data));
+    const revoked = await h.db.kysely.deleteFrom("workspace_memberships").where("workspace_id", "=", wsId)
+      .where("user_id", "=", admin.userId).executeTakeFirst();
+    expect(Number(revoked.numDeletedRows)).toBe(1);
+    const events: Record<string, string> = {
+      create_note: "note.read.denied", update_note: "note.read.denied", delete_note: "note.read.denied",
+      create_task_dependency: "task.read.denied", delete_task_dependency: "task.read.denied",
+      create_project_section: "project.section.create.denied", create_task_comment: "task.comment.create.denied",
+      request_task_approval: "task.approval.request.denied", create_project_view: "project.read.denied",
+      create_task: "task.read.denied",
+    };
+    const verify = await guardRejectedWrite(h.db, [...approvalTargets, ...noteTargets, "project_sections",
+      "task_comments", "project_view_tabs", "project_tab_settings", "issue_key_counters"], {
+      workspace_id: wsId, actor_user_id: admin.userId, channel: mcp ? "mcp" : "web",
+      event_type: events[tool]!, reason_code: "FORBIDDEN",
+      target_id: tool === "create_task" ? (first.data.task as { id: string }).id :
+        tool === "create_note" ? (first.data.note as { id: string }).id : request.target ?? projId,
+    });
+    const denied = await send();
+    expect(denied.status).toBe(404);
+    await verify();
+  });
+
+  it.each([
     "create_note", "update_note", "restore_note_revision", "delete_note",
     "create_task_comment", "request_task_approval", "create_project_section",
     "apply_task_template", "create_task_dependency", "delete_task_dependency",
