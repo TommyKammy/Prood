@@ -30,7 +30,7 @@ it("does not treat a scope test, session failure or unrelated rejection as busin
   expect(rows.filter(row => row.comparison === "他の拒否").map(row => row.key).sort()).toEqual([
     "POST /api/v1/workspaces/:workspaceId/business-apps",
   ]);
-  expect(rows.filter(row => row.comparison === "個別照合")).toHaveLength(45);
+  expect(rows.filter(row => row.comparison === "個別照合")).toHaveLength(23);
   expect(rows.filter(row => !row.audits.length)).toHaveLength(80);
 });
 
@@ -80,6 +80,7 @@ it("requires paired state and explicit audit checks for all 57 response-only ope
     .toEqual(original.sort());
   expect(historical).toHaveLength(50);
   expect(checks.filter(c => c.phase === "5N-15d")).toHaveLength(28);
+  expect(checks.filter(c => c.phase === "5N-15e")).toHaveLength(22);
   // 5N-13: only the 14 hidden-target cases and three dedicated worker
   // receipts may omit a denial outbox record. Keep the historical 5N-9 list intact.
   expect(historical.filter(c => c.code === 404 && c.audit === false)).toHaveLength(14);

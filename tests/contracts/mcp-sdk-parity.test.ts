@@ -1,5 +1,5 @@
 import { scopeWrites } from "./control-mcp-scope.js";
-import { fieldTargets, noteTargets, guardRejectedWrite, taskTargets } from "./rejected-write.js";
+import { approvalTargets, fieldTargets, noteTargets, guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -827,6 +827,90 @@ describe(`Stage 5C PR 42b — Official MCP SDK Production Contracts & OTel Telem
           "MCP error -32602: Input validation error: Invalid arguments for tool list_project_views:",
         );
         expect(invalidDetail).toContain("unexpectedUnknownField");
+
+        // 5N-15e: valid write scope, existing records, no workspace membership.
+        const projectId = pubPrj.id;
+        const workspaceId = wsId;
+        const sql = srv.db.kysely;
+        const seed = async (path: string, body: object, method = "POST") => {
+          const res = await fetch(srv.baseURL + "/api/v1" + path, {
+            method, headers: { "content-type": "application/json", origin: srv.baseURL, cookie: admin.jar.toHeader() },
+            body: JSON.stringify(body),
+          });
+          expect(res.status, path).toBeLessThan(300);
+          return res.json();
+        };
+        const seedTask = async (title: string, extra = {}) =>
+          ((await seed("/projects/" + projectId + "/tasks", { title, idempotencyKey: "seed-" + title, ...extra })) as { task: { id: string; version: number } }).task;
+        const pending = await seedTask("Pending", { triageState: "pending" });
+        const approvalTask = await seedTask("Approval", { assigneeId: viewer.userId });
+        const discarded = await seedTask("Trash");
+        await seed("/tasks/" + discarded.id + "?expectedVersion=" + discarded.version, {}, "DELETE");
+        await seed("/workspaces/" + wsId + "/project-templates", { name: "Template", sourceProjectId: projectId, includeTasks: false });
+        const prepare = async (name: string, args: Record<string, unknown>) => {
+          const res = await adminClient.callTool({ name, arguments: args });
+          expect(res.isError, name).not.toBe(true);
+        };
+        const taskRef = createdTask.id;
+        await prepare("create_project_section", { projectId, name: "First", idempotencyKey: "section-a" });
+        await prepare("create_project_section", { projectId, name: "Second", idempotencyKey: "section-b" });
+        await prepare("create_project_cycle", { projectId, name: "Cycle", startsOn: "2026-12-01", endsOn: "2026-12-14", status: "active" });
+        await prepare("create_portfolio", { workspaceId, name: "Test" });
+        await prepare("request_task_approval", { taskRef: approvalTask.id, approverUserId: admin.userId, idempotencyKey: "approval-a" });
+        await prepare("upsert_task_recurrence", { taskRef, frequency: "daily" });
+        const template = await sql.selectFrom("project_templates").select("id").executeTakeFirstOrThrow();
+        const cycle = await sql.selectFrom("project_cycles").selectAll().executeTakeFirstOrThrow();
+        const section = await sql.selectFrom("project_sections").selectAll().where("name", "=", "First").executeTakeFirstOrThrow();
+        const anchor = await sql.selectFrom("project_sections").selectAll().where("name", "=", "Second").executeTakeFirstOrThrow();
+        const portfolio = await sql.selectFrom("portfolios").selectAll().executeTakeFirstOrThrow();
+        const approval = await sql.selectFrom("task_approvals").selectAll().executeTakeFirstOrThrow();
+        const inbox = await sql.selectFrom("inbox_items").select("id").executeTakeFirstOrThrow();
+        const recurrence = await sql.selectFrom("task_recurrences").selectAll().executeTakeFirstOrThrow();
+        const commentRow = await sql.selectFrom("task_comments").selectAll().where("task_id", "=", taskRef).executeTakeFirstOrThrow();
+        const taskRow = await sql.selectFrom("tasks").select("version").where("id", "=", taskRef).executeTakeFirstOrThrow();
+        const projectRow = await sql.selectFrom("projects").select("version").where("id", "=", projectId).executeTakeFirstOrThrow();
+        const field = await sql.selectFrom("custom_field_definitions").select("version").where("id", "=", cfId).executeTakeFirstOrThrow();
+        const sectionArgs = { projectId, sectionId: section.id, expectedVersion: section.version };
+        const commentArgs = { taskRef, commentId: commentRow.id, expectedVersion: commentRow.version };
+        const recurrenceArgs = { taskRef, expectedRecurrenceId: recurrence.id, expectedVersion: recurrence.version };
+        const deniedWrites: [string, Record<string, unknown>, number, string?, string?][] = [
+          ["apply_project_template", { workspaceId, templateId: template.id, name: "Copy" }, 403],
+          ["complete_project_cycle", { projectId, cycleId: cycle.id, expectedVersion: cycle.version }, 404],
+          ["complete_task", { taskRef, expectedVersion: taskRow.version }, 404, "task.update.denied", taskRef],
+          ["create_portfolio", { workspaceId, name: "Another" }, 404],
+          ["create_project_cycle", { projectId, name: "Next", startsOn: "2027-01-01", endsOn: "2027-01-14" }, 404],
+          ["decide_task_approval", { taskRef: approvalTask.id, approvalId: approval.id, expectedVersion: approval.version, decision: "approved" }, 404, "task.approval.decide.denied", approvalTask.id],
+          ["decide_triage_task", { projectId, taskId: pending.id, expectedVersion: pending.version, decision: "accept" }, 404],
+          ["delete_project_section", sectionArgs, 404, "project.section.delete.denied", section.id],
+          ["delete_task_comment", commentArgs, 404, "task.comment.delete.denied", taskRef],
+          ["delete_task_recurrence", recurrenceArgs, 404],
+          ["mark_inbox_read", { workspaceId, inboxItemId: inbox.id }, 403],
+          ["move_task", { taskRef, projectId, expectedVersion: taskRow.version }, 404, "task.update.denied", taskRef],
+          ["reorder_project_section", { ...sectionArgs, afterSectionId: anchor.id, expectedAfterVersion: anchor.version }, 404, "project.section.reorder.denied", section.id],
+          ["restore_trash_item", { workspaceId, itemType: "task", itemId: discarded.id }, 403],
+          ["set_portfolio_projects", { workspaceId, portfolioId: portfolio.id, expectedVersion: portfolio.version, projectIds: [projectId] }, 404],
+          ["update_custom_field", { projectId, fieldId: cfId, expectedVersion: field.version, name: "Label" }, 404],
+          ["update_project", { projectId, expectedVersion: projectRow.version, name: "Other" }, 404, "project.update.denied", projectId],
+          ["update_project_section", { ...sectionArgs, name: "Other" }, 404, "project.section.update.denied", section.id],
+          ["update_task", { taskId: taskRef, expectedVersion: taskRow.version, description: "Other" }, 404, "task.update.denied", taskRef],
+          ["update_task_comment", { ...commentArgs, body: "Other" }, 404, "task.comment.update.denied", taskRef],
+          ["upsert_task_recurrence", { ...recurrenceArgs, frequency: "daily", interval: 2 }, 404],
+          ["upsert_user_capacity", { workspaceId, userId: admin.userId, weeklyCapacityTasks: 8, weeklyCapacityHours: 40 }, 404],
+        ];
+        for (const [name, args, status, event, target] of deniedWrites) {
+          const verify = await guardRejectedWrite(srv.db, [
+            ...fieldTargets, ...approvalTargets, "projects", "project_memberships", "project_sections", "project_cycles",
+            "task_comments", "task_comment_reactions", "portfolios", "portfolio_projects", "user_capacities",
+            "project_templates", "project_template_versions", "issue_key_counters",
+          ], event ? {
+            workspace_id: wsId, actor_user_id: outsider.userId, channel: "mcp",
+            target_id: target!, reason_code: "FORBIDDEN", event_type: event,
+          } : null);
+          const result = await outsiderClient.callTool({ name, arguments: args });
+          expect(result.isError, name).toBe(true);
+          expect(parseToolText<McpToolErrorPayload>(result as never).error.status, name).toBe(status);
+          await verify();
+        }
 
         // 4. Disabled user rejected at /mcp boundary (401 invalid_token)
         const disableRes = await fetch(

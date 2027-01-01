@@ -149,6 +149,16 @@ it.each(["http", "mcp"])("keeps only the known %s fixture envelope around one au
   const wrapper = [http ? "POST /api/auth/*" : "POST /mcp", 200, ...test];
   const call = [key, 403, ...test];
   const pair = http ? [wrapper, call] : [call, wrapper];
+  if (!http) {
+    const probe = { ...row, sqlite: {} };
+    const trace = (audit?: boolean) => attributeObservations([
+      start, ...pair, ["guard:verified", "g", ...test, audit],
+    ], passed, new Map([[key, probe]]), "sqlite");
+    trace();
+    expect(probe.sqlite).not.toHaveProperty("403.comparisons");
+    trace(false);
+    expect(probe.sqlite).toHaveProperty("403.comparisons.0.audit", false);
+  }
   attributeObservations([start, ...pair, end], passed, lookup, "sqlite");
   for (const invalid of [[...pair, call], [...pair].reverse(), pair.map(r => r === wrapper ? [r[0], 401, ...test] : r)]) {
     attributeObservations([start, ...invalid, end], passed, lookup, "postgres");

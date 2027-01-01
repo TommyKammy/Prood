@@ -83,12 +83,13 @@ export function attributeObservations(records, passed, lookup, db, onCall) {
       // Match only these exact pairs and only after an explicit audit check.
       const [first, second] = guard.calls;
       let call = guard.calls.length === 1 ? first : undefined;
-      if (auditType && guard.calls.length === 2) {
-        if (file === "tests/contracts/i1a-u01-due-change-http.test.ts" &&
+      if (guard.calls.length === 2) {
+        if (auditType && file === "tests/contracts/i1a-u01-due-change-http.test.ts" &&
             first.key === "POST /api/auth/*" && first.code === 200 &&
             (lookup.get(second.key)?.category === "http-write" ||
               (second.key === "GET /api/v1/tasks/:taskRef/due-change-requests" && second.code === 404))) call = second;
-        if (file === "tests/contracts/mcp-sdk-parity.test.ts" &&
+        // false is an explicit zero-event comparison; undefined is unverified.
+        if ((auditType || auditType === false) && file === "tests/contracts/mcp-sdk-parity.test.ts" &&
             lookup.get(first.key)?.category === "mcp-write" &&
             second.key === "POST /mcp" && second.code === 200) call = first;
       }

@@ -52,3 +52,7 @@ node scripts/check-rejection-evidence.mjs "$dir" --success --replays --permissio
 ## 第5N-15d　HTTP 28操作
 
 [HTTP試験](../tests/contracts/control-permissions.test.ts)で有効な別利用者セッションと所属外の実在データを使った。SQLite・PostgreSQL 18の要求別比較は28/28。移動・並べ替え・着手は拒否Outbox、AI管理3操作は worker_audit、残る22操作は拒否Outboxの追加なしを確認した。これは現状の観測であり、監査不要の一律承認ではない。特に403の管理操作の監査方針と、所属内での役割差や複数対象の部分反映は別の確認事項。
+
+## 第5N-15e　MCP 22操作
+
+[公式SDK試験](../tests/contracts/mcp-sdk-parity.test.ts)は書込スコープを持つ所属外の利用者で実在対象を指定した。両DBで22/22件の比較が一致。拒否Outboxは10件、追加なしは12件。成功したHTTP通信に包まれたMCP拒否で、明示的な監査追加なしの検査も比較に含めるようにした。未検査の場合は加算しない。所属内の役割別条件や承認者本人の条件とは分けて扱う。
