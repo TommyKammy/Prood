@@ -35,6 +35,17 @@ it("checks signed-in HTTP denials against existing workspace resources", async (
     (await sql.selectFrom(table).select("id").executeTakeFirstOrThrow()).id;
   const tpl = "/project-templates/" + await id("project_templates");
   const lib = ws + "/custom-fields/" + await id("workspace_custom_fields");
+  const search = pr + "/similar-tasks";
+  const query = { title: "Task", scope: "workspace" };
+  const visible = await send("POST", search, query, "session=valid");
+  expect(visible.status).toBe(200);
+  expect(JSON.stringify(await visible.json())).toContain(task.id);
+  const noSearchEffects = await guardRejectedWrite(f.db, [...fieldTargets, "projects"], null);
+  const hidden = await send("POST", search, query);
+  expect(hidden.status).toBe(404);
+  expect(await hidden.json()).toEqual({ contractVersion: 1, error: { code: "NOT_FOUND", messageKey: "error.notFound" } });
+  await noSearchEffects();
+
   const cases: [number, string, string, object?][] = [
     [403, "DELETE", ws + "/invitations/" + await id("workspace_invitations")],
     [404, "PATCH", pr + "/lead", { leadId: salesId, expectedRevision: 1 }],

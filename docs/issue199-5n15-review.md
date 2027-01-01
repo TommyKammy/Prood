@@ -56,3 +56,7 @@ node scripts/check-rejection-evidence.mjs "$dir" --success --replays --permissio
 ## 第5N-15e　MCP 22操作
 
 [公式SDK試験](../tests/contracts/mcp-sdk-parity.test.ts)は書込スコープを持つ所属外の利用者で実在対象を指定した。両DBで22/22件の比較が一致。拒否Outboxは10件、追加なしは12件。成功したHTTP通信に包まれたMCP拒否で、明示的な監査追加なしの検査も比較に含めるようにした。未検査の場合は加算しない。所属内の役割別条件や承認者本人の条件とは分けて扱う。
+
+## 第5N-15f　資格交換と類似タスク検索
+
+[資格交換](../tests/contracts/phase37-b-ai-workers.test.ts)で再発行前の資格・Cookie併用・異種資格が401になり、資格とトークンを含む業務表に変更がなく、同一分の主体不明拒否が1行3回となることを確認した。新資格による正常発行も維持。[類似検索](../tests/contracts/control-permissions.test.ts)では管理者で候補が存在することと、同じ検索が所属外では候補・件数を含まない404になることを確認。SQLite・PostgreSQL 18の2件の照合に不足なし。

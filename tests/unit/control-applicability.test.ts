@@ -26,11 +26,12 @@ it("separates dedicated submission identifiers from ordinary retries and source 
 
 it("does not treat a scope test, session failure or unrelated rejection as business permission evidence", () => {
   expect(rows.filter(row => row.scopeTest)).toHaveLength(35);
-  expect(rows.filter(row => row.comparison === "認証のみ")).toHaveLength(3);
+  expect(rows.filter(row => row.comparison === "認証のみ")).toHaveLength(2);
   expect(rows.filter(row => row.comparison === "他の拒否").map(row => row.key).sort()).toEqual([
     "POST /api/v1/workspaces/:workspaceId/business-apps",
+    "POST /api/worker/oauth/token",
   ]);
-  expect(rows.filter(row => row.comparison === "個別照合")).toHaveLength(23);
+  expect(rows.filter(row => row.comparison === "個別照合")).toHaveLength(22);
   expect(rows.filter(row => !row.audits.length)).toHaveLength(80);
 });
 
@@ -90,7 +91,8 @@ it("requires paired state and explicit audit checks for all 57 response-only ope
     "POST /api/v1/workspaces/:workspaceId/workers/register",
   ]);
   for (const check of checks) {
-    expect([403, 404]).toContain(check.code);
+    if (check.key === "POST /api/worker/oauth/token") expect(check.code).toBe(401);
+    else expect([403, 404]).toContain(check.code);
     expect(check.audit === false || Boolean(check.audit)).toBe(true);
     const assertion = { file: "tests/" + check.file + ".test.ts", title: check.title, audit: check.audit };
     const status = { [check.code]: { comparisons: [assertion] } };

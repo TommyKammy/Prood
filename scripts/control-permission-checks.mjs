@@ -103,6 +103,8 @@ export const permissionChecks = [
   ["MCP update_task_comment", 404, "task.comment.update.denied", "contracts/mcp-sdk-parity", "executes work, knowledge, custom-field, profile/OOO flows and enforces authz/validation denials", null, "5N-15e"],
   ["MCP upsert_task_recurrence", 404, false, "contracts/mcp-sdk-parity", "executes work, knowledge, custom-field, profile/OOO flows and enforces authz/validation denials", null, "5N-15e"],
   ["MCP upsert_user_capacity", 404, false, "contracts/mcp-sdk-parity", "executes work, knowledge, custom-field, profile/OOO flows and enforces authz/validation denials", null, "5N-15e"],
+  ["POST /api/worker/oauth/token", 401, false, "contracts/phase37-b-ai-workers", "2/3: isolates HTTP audiences even alongside a valid session, hides out-of-scope projects", "worker_audit", "5N-15f"],
+  ["POST /api/v1/projects/:projectId/similar-tasks", 404, false, "contracts/control-permissions", "checks signed-in HTTP denials against existing workspace resources", null, "5N-15f"],
 ].map(([key, code, audit, file, title, dedicated, phase = "5N-12b"]) => ({
   phase, key, code, audit, file, title, event: dedicated ?? (audit || "拒否Outbox追加なし"),
 }));

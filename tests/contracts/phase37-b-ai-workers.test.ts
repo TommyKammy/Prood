@@ -1,4 +1,4 @@
-import { guardWorkerDenial } from "./rejected-write.js";
+import { guardRejectedWrite, guardWorkerDenial } from "./rejected-write.js";
 import { describe, expect, it } from "vitest";
 import { createAuditBackpressureGuard, resolveAuditBackpressurePolicyFromEnv } from "@prood/application";
 import { createWorkerService } from "@prood/persistence-common";
@@ -367,9 +367,29 @@ describe("37-B AI worker identity and authority (#263)", () => {
     });
     expect((await adminGrant({ ...grantBody, cli: true })).status).toBe(400);
     expect((await adminGrant(grantBody)).status).toBe(200);
-    const { credential } = await service.issue({ ...f.admin, dutyId: f.draft });
-    expect((await exchange(credential, { cookie })).status).toBe(401);
-    expect((await exchange(rotated.data.clientSecret)).status).toBe(401);
+    const issue = () => service.issue({ ...f.admin, dutyId: f.draft });
+    const old = await issue();
+    const { credential } = await issue();
+    const rejected = async (secret: string, code: string, headers?: Record<string, string>) => {
+      const verify = await guardRejectedWrite(db, [
+        "worker_tokens", "worker_credentials", "worker_grants", "worker_duties", "ai_workers",
+        "worker_assignments", "worker_operations", "worker_results", "worker_limits",
+      ], null);
+      const response = await exchange(secret, headers);
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({ code, retryable: false });
+      await verify();
+    };
+    const before = await f.audits();
+    await rejected(old.credential, "INVALID_CREDENTIAL");
+    const added = async () => (await f.audits()).filter(row => !before.some(prior => prior.id === row.id));
+    const [receipt] = await added();
+    expect(receipt).toMatchObject({ operation: "exchange", attempts: 1, workspace_id: null, worker_id: null });
+    expect(JSON.parse(receipt!.details_json)).toEqual({ actor: "unknown", outcome: "denied", code: "INVALID_CREDENTIAL" });
+    // Anonymous refusals share the first receipt in this minute, even across entry points.
+    await rejected(credential, "INVALID_WORKER_AUTH", { cookie });
+    await rejected(rotated.data.clientSecret, "INVALID_CREDENTIAL");
+    expect(await added()).toEqual([{ ...receipt, attempts: 3 }]);
     const tokenResponse = await exchange(credential);
     expect(tokenResponse.status).toBe(200);
     const { access_token: token } = await tokenResponse.json();
