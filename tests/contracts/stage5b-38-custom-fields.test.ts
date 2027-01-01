@@ -1665,6 +1665,10 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
     expect((await reqJson(h.app, admin.jar, `/api/v1/projects/${projectId}/custom-fields/${cf.id}`,
       { method: "DELETE" })).status).toBe(403);
 
+    const verifyDeniedCustomFieldsPut = await guardRejectedWrite(h.db, [...fieldTargets], {
+      workspace_id: ws.data.workspace.id, event_type: "task.custom_fields.update", channel: "web",
+      actor_user_id: admin.userId, target_id: task.id, reason_code: "ACCESSKIT_DUAL_DENY",
+    });
     const deniedTaskWrite = await reqJson(
       h.app,
       admin.jar,
@@ -1672,6 +1676,7 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
       { method: "PUT", body: { expectedTaskVersion: task.version, values: { [cf.id]: "blocked" } } },
     );
     expect(deniedTaskWrite.status).toBe(403);
+    await verifyDeniedCustomFieldsPut();
     const retained = await reqJson<TaskResponse>(h.app, admin.jar, `/api/v1/tasks/${task.id}`);
     expect(retained.data.task.version).toBe(task.version);
     expect(retained.data.task.customFields?.[cf.id]).toBeUndefined();

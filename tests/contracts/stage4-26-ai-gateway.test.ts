@@ -42,6 +42,10 @@ import {
 import { createSqliteDatabase } from "@prood/persistence-sqlite";
 import { createApp } from "@prood/server";
 
+const aiDenialTargets = [
+  "workspace_ai_settings", "ai_proposals", "ai_execution_logs", "notes", "note_revisions", "tasks", "automation_rules",
+] as const;
+
 const targetDb = process.env.PROOD_TEST_DB as DbDriverKind | undefined;
 if (targetDb !== "sqlite" && targetDb !== "postgres") {
   throw new Error(
@@ -616,7 +620,9 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
     expect(data.availability.configuredPurposes).toEqual(["task_summary"]);
     const body={expectedUpdatedAt:data.settings?.updatedAt,provider:"openai"};
     const path=root+"connection-test";
+    const verifyDeniedConnectionTestPost = await guardRejectedWrite(h.db, aiDenialTargets, null);
     expect((await h.reqAs("member","POST",path,body)).status).toBe(403);
+    await verifyDeniedConnectionTestPost();
     expect((await h.reqAs("admin","POST",path,{...body,expectedUpdatedAt:"old"})).status).toBe(409);
     for(const provider of ["openai","opencode"]){
       const response=await h.reqAs("admin","POST",path,{...body,provider});
@@ -930,6 +936,7 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
 
     // 4) Automation rule draft -> validated against parseRule + Draflow compiler, NEVER writes automation_rules!
     // Non-manager member gets 403
+    const verifyDeniedAutomationRuleDraftPost = await guardRejectedWrite(h.db, aiDenialTargets, null);
     const memberRuleRes = await h.reqAs(
       "member",
       "POST",
@@ -940,6 +947,7 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
       },
     );
     expect(memberRuleRes.status).toBe(403);
+    await verifyDeniedAutomationRuleDraftPost();
 
     // Admin gets validated uncommitted draft
     mockLlm.customResponse = () =>
@@ -1236,6 +1244,7 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
       { prompt: "draft", sourceNoteIds: [deletedNoteId], saveAsNewNote: false },
       { prompt: "draft", sourceNoteIds: [otherWsNoteId], saveAsNewNote: false },
     ]) {
+      const verifyDeniedNoteDraftPost = await guardRejectedWrite(h.db, aiDenialTargets, null);
       const res = await h.reqAs(
         "member",
         "POST",
@@ -1243,9 +1252,11 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
         badPayload,
       );
       expect(res.status).toBe(404);
+      await verifyDeniedNoteDraftPost();
     }
 
     // Viewer with saveAsNewNote=true MUST fail 403 BEFORE calling LLM!
+    const verifyDeniedTaskSummaryPost = await guardRejectedWrite(h.db, aiDenialTargets, null);
     const viewerWriteRes = await h.reqAs(
       "viewer",
       "POST",
@@ -1253,6 +1264,7 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
       { taskId: publicTaskId, saveAsNewNote: true },
     );
     expect(viewerWriteRes.status).toBe(403);
+    await verifyDeniedTaskSummaryPost();
     expect(mockLlm.captured).toHaveLength(0);
 
     // Viewer with saveAsNewNote=false succeeds as read-only proposal without leaking attachment!

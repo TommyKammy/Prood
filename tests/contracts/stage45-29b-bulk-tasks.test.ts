@@ -776,9 +776,14 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       .where("actor_user_id", "=", member.userId).where("action", "=", "task.move").execute();
     for (const prefix of ["/api/v1", "/api/v1/workspaces/" + wsId]) {
       const before = await moves();
+      const verifyPrivateMove = await guardRejectedWrite(h.db, [...taskTargets, "project_sections"], {
+        workspace_id: wsId, event_type: "task.move.denied", channel: "web",
+        actor_user_id: member.userId, target_id: prjPriv.id, reason_code: "FORBIDDEN",
+      });
       const rejected = await api<ApiErrorResponse>(h, member.jar, "PATCH", prefix + "/tasks/" + a1.id,
         { title: "private-value", projectId: prjPriv.id, expectedVersion: a1.version });
       expect(rejected.status).toBe(404);
+      await verifyPrivateMove();
       expect(JSON.stringify(rejected.data)).not.toContain("private-value");
       const added = (await moves()).filter(row => !before.some(previous => previous.id === row.id));
       expect(added).toEqual([expect.objectContaining({

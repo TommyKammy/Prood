@@ -1,3 +1,4 @@
+import { guardWorkerDenial } from "./rejected-write.js";
 import { describe, expect, it } from "vitest";
 import { createAuditBackpressureGuard, resolveAuditBackpressurePolicyFromEnv } from "@prood/application";
 import { createWorkerService } from "@prood/persistence-common";
@@ -353,12 +354,14 @@ describe("37-B AI worker identity and authority (#263)", () => {
     expect((await request(management, { cookie })).status).toBe(200);
     expect((await request("/mcp", bearer("mcp-fixture"))).status).toBe(200);
     const { workspaceId: _workspaceId, userId: _userId, ...grantBody } = grant;
+    const verifyDeniedExtendPost = await guardWorkerDenial(db, "extend", workspaceId, adminId, f.worker.id);
     const adminExtension = await app.request(origin + management + "/extend", {
       method: "POST", headers: { cookie, origin, "content-type": "application/json" },
       body: JSON.stringify({ workerId: f.worker.id, ownerId: f.approverId, expectedVersion: 1,
         expiresAt: new Date(f.clock.now().getTime() + 360_000).toISOString() }),
     });
     expect(adminExtension.status).toBe(403);
+    await verifyDeniedExtendPost();
     const adminGrant = (body: object) => app.request(origin + management + "/grant", {
       method: "POST", headers: { cookie, origin, "content-type": "application/json" }, body: JSON.stringify(body),
     });

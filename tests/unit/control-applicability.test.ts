@@ -26,13 +26,13 @@ it("separates dedicated submission identifiers from ordinary retries and source 
 
 it("does not treat a scope test, session failure or unrelated rejection as business permission evidence", () => {
   expect(rows.filter(row => row.scopeTest)).toHaveLength(35);
-  expect(rows.filter(row => row.comparison === "認証のみ")).toHaveLength(37);
+  expect(rows.filter(row => row.comparison === "認証のみ")).toHaveLength(36);
   expect(rows.filter(row => row.comparison === "他の拒否").map(row => row.key).sort()).toEqual([
     "POST /api/v1/projects/:projectId/automation/:rule",
     "POST /api/v1/workspaces/:workspaceId/ai/search-assist",
     "POST /api/v1/workspaces/:workspaceId/business-apps",
   ]);
-  expect(rows.filter(row => row.comparison === "個別照合")).toHaveLength(101);
+  expect(rows.filter(row => row.comparison === "個別照合")).toHaveLength(45);
   expect(rows.filter(row => !row.audits.length)).toHaveLength(81);
 });
 
@@ -61,4 +61,30 @@ it("requires both databases to compare the priority replay cases in their design
   records.delete(first!.key);
   records.get(second!.key)!.postgres[second!.code]!.comparisons[0]!.title = "unrelated";
   expect(missingReplays(records)).toEqual([first, second]);
+});
+
+it("requires paired state and explicit audit checks for all 57 response-only operations", async () => {
+  const load = (name: string) => import(pathToFileURL(resolve("scripts", name + ".mjs")).href);
+  const { cohorts } = await load("rejection-contracts");
+  const { permissionChecks } = await load("control-permission-checks");
+  const { missingComparisons } = await load("control-replay-checks");
+  type Check = { key: string; file: string; title: string; code: number; audit: string | false };
+  const checks: Check[] = permissionChecks;
+  const original = readFileSync("docs/issue199-5n9-operations.md", "utf8").split("\n")
+    .filter(line => line.includes("| 応答のみ |")).map(line => line.split("`")[1]);
+  expect(original).toHaveLength(57);
+  expect([...cohorts["5N-12a"].map(([key]: string[]) => key), ...checks.map(c => c.key)].sort())
+    .toEqual(original.sort());
+  expect(checks).toHaveLength(50);
+  for (const check of checks) {
+    expect([403, 404]).toContain(check.code);
+    expect(check.audit === false || Boolean(check.audit)).toBe(true);
+    const assertion = { file: "tests/" + check.file + ".test.ts", title: check.title, audit: check.audit };
+    const status = { [check.code]: { comparisons: [assertion] } };
+    const pair = (other: unknown) => new Map([[check.key, { sqlite: status, postgres: other }]]);
+    expect(missingComparisons(pair(status), [check])).toEqual([]);
+    expect(missingComparisons(pair({}), [check])).toEqual([check]);
+    const unverified = { [check.code]: { comparisons: [{ ...assertion, audit: undefined }] } };
+    expect(missingComparisons(pair(unverified), [check])).toEqual([check]);
+  }
 });

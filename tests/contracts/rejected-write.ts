@@ -91,3 +91,32 @@ export async function guardRejectedWrite(
     }
   };
 }
+
+// Worker operations record denials in worker_audit, separately from the outbox.
+// Each fixture uses a fresh principal/operation pair in the current minute.
+export async function guardWorkerDenial(
+  db: KyselyBackedDatabaseClient, operation: "assign" | "extend" | "register",
+  workspaceId: string, userId: string, targetId?: string,
+) {
+  const verify = await guardRejectedWrite(db, [
+    "ai_workers", "worker_duties", "worker_grants", "worker_tokens", "worker_credentials",
+    "worker_assignments", "worker_results", "worker_operations", ...taskTargets,
+  ], null);
+  const read = () => db.kysely.selectFrom("worker_audit").selectAll().execute();
+  const before = await read();
+  const ids = new Set(before.map(row => row.id));
+  return async () => {
+    await verify();
+    const after = await read();
+    expect(fingerprint(after.filter(row => ids.has(row.id)))).toEqual(fingerprint(before));
+    const added = after.filter(row => !ids.has(row.id));
+    expect(added).toHaveLength(1);
+    const row = added[0]!;
+    expect(row).toMatchObject({ operation, attempts: 1, workspace_id: workspaceId });
+    if (operation === "extend") expect(row.worker_id).toBe(targetId);
+    expect(JSON.parse(row.details_json)).toMatchObject({
+      actor: "human", userId, workspaceId, outcome: "denied", code: "WORKER_FORBIDDEN",
+      ...(operation === "assign" ? { taskId: targetId } : {}),
+    });
+  };
+}

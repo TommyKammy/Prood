@@ -906,6 +906,10 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
     expect(copyDenied.status).toBe(403);
     await verifyCopy();
 
+    const verifyDeniedReorderPost = await guardRejectedWrite(h.db, [...taskTargets, "project_sections"], {
+      workspace_id: wsId, event_type: "task.update.denied", channel: "web",
+      actor_user_id: admin.userId, target_id: task1Id, reason_code: "ACCESSKIT_DUAL_DENY",
+    });
     const reorderDenied = await httpJson<ApiErrorResponse>(
       h.app,
       admin.jar,
@@ -914,6 +918,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       { ...taskReorderPreconditions(t1.data.task, null, t2.data.task), afterTaskId: task2Id },
     );
     expect(reorderDenied.status).toBe(403);
+    await verifyDeniedReorderPost();
 
     const verifyStart = await guardRejectedWrite(h.db, taskTargets, {
       workspace_id: wsId, event_type: "task.start.denied", channel: "web",
@@ -1152,6 +1157,10 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
     ];
     activeDenies = denyTaskExport;
 
+    const verifyDeniedCsvExportsPost = await guardRejectedWrite(h.db, ["csv_export_jobs"], {
+      workspace_id: wsId, event_type: "csv_export.denied", channel: "web",
+      actor_user_id: admin.userId, target_id: prjId, reason_code: "ACCESSKIT_DUAL_DENY",
+    });
     const exportStartDenied = await httpJson<ApiErrorResponse>(
       h.app,
       admin.jar,
@@ -1160,6 +1169,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       { format: "csv" },
     );
     expect(exportStartDenied.status).toBe(404);
+    await verifyDeniedCsvExportsPost();
 
     const exportGenerateDenied = await httpJson<ApiErrorResponse>(
       h.app,
@@ -1181,6 +1191,10 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
     expect(exportGenerateOk.status).toBe(200);
 
     activeDenies = denyTaskExport;
+    const verifyDeniedDownloadPost = await guardRejectedWrite(h.db, ["csv_export_jobs"], {
+      workspace_id: wsId, event_type: "csv_export.denied", channel: "web",
+      actor_user_id: admin.userId, target_id: exportId, reason_code: "ACCESSKIT_DUAL_DENY",
+    });
     const exportDownloadDenied = await httpJson<ApiErrorResponse>(
       h.app,
       admin.jar,
@@ -1189,6 +1203,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       { downloadToken },
     );
     expect(exportDownloadDenied.status).toBe(403);
+    await verifyDeniedDownloadPost();
 
     const csvOutboxDenied = await h.db.kysely
       .selectFrom("outbox_events")
@@ -2706,6 +2721,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
     );
     expect(tplNoTasks.status).toBe(201);
 
+    const verifyDeniedProjectTemplatesPost = await guardRejectedWrite(h.db, ["project_templates", "project_template_versions", "projects", "project_sections", "project_memberships", ...taskTargets], null);
     const tplWithTasksDenied = await httpJson<ApiErrorResponse>(
       h.app,
       member.jar,
@@ -2718,6 +2734,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       },
     );
     expect(tplWithTasksDenied.status).toBe(404);
+    await verifyDeniedProjectTemplatesPost();
 
     // 4. DELETE /api/v1/notes/:noteId enforces note:delete separately from note:write
     activeDenies = [];
@@ -4066,6 +4083,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
     );
     expect(tplPatched.status).toBe(200);
 
+    const verifyTemplateRemoval = await guardRejectedWrite(h.db, ["task_templates"], null);
     const tplDeleteDenied = await httpJson<ApiErrorResponse>(
       h.app,
       prjAdmin.jar,
@@ -4073,6 +4091,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       `/api/v1/task-templates/${tplId}`,
     );
     expect(tplDeleteDenied.status).toBe(403);
+    await verifyTemplateRemoval();
 
     activeDenies = [
       {
@@ -4221,6 +4240,10 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
         conditions: [],
       },
     ];
+    const verifyDeniedMembersPost = await guardRejectedWrite(h.db, ["project_memberships", "projects"], {
+      workspace_id: wsId, event_type: "project.member.updated", channel: "web",
+      actor_user_id: prjAdmin.userId, target_id: prjId, reason_code: "ACCESSKIT_DUAL_DENY",
+    });
     expect(
       (
         await httpJson<ApiErrorResponse>(
@@ -4232,6 +4255,11 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
         )
       ).status,
     ).toBe(403);
+    await verifyDeniedMembersPost();
+    const verifyRoleChange = await guardRejectedWrite(h.db, ["project_memberships", "projects"], {
+      workspace_id: wsId, event_type: "project.member.updated", channel: "web",
+      actor_user_id: prjAdmin.userId, target_id: prjId, reason_code: "ACCESSKIT_DUAL_DENY",
+    });
     expect(
       (
         await httpJson<ApiErrorResponse>(
@@ -4243,6 +4271,11 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
         )
       ).status,
     ).toBe(403);
+    await verifyRoleChange();
+    const verifyMemberRemoval = await guardRejectedWrite(h.db, ["project_memberships", "projects"], {
+      workspace_id: wsId, event_type: "project.member.updated", channel: "web",
+      actor_user_id: prjAdmin.userId, target_id: prjId, reason_code: "ACCESSKIT_DUAL_DENY",
+    });
     expect(
       (
         await httpJson<ApiErrorResponse>(
@@ -4253,6 +4286,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
         )
       ).status,
     ).toBe(403);
+    await verifyMemberRemoval();
 
     const memberOutbox = await h.db.kysely
       .selectFrom("outbox_events")
@@ -4462,6 +4496,10 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
     );
     expect(putAllowed.status).toBe(200);
 
+    const verifyDeniedRecurrenceDelete = await guardRejectedWrite(h.db, [...taskTargets, "project_sections"], {
+      workspace_id: wsId, event_type: "task_recurrence.denied", channel: "web",
+      actor_user_id: member.userId, target_id: taskId, reason_code: "ACCESSKIT_DUAL_DENY",
+    });
     const delDenied = await httpJson<ApiErrorResponse>(
       h.app,
       member.jar,
@@ -4469,6 +4507,7 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       `/api/v1/tasks/${taskId}/recurrence`,
     );
     expect(delDenied.status).toBe(403);
+    await verifyDeniedRecurrenceDelete();
     const recOutbox = await h.db.kysely
       .selectFrom("outbox_events")
       .select(["event_type", "reason_code", "target_id"])

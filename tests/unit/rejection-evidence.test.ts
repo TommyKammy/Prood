@@ -10,7 +10,7 @@ const { cohorts } = await script("rejection-contracts");
 
 it("retains each historical cohort and both publication outcomes", () => {
   const plan = rejectionPlan(contracts, cohorts, sessionWrites) as { phase: string; event: string; code: number }[];
-  for (const [phase, size] of Object.entries({ "5C": 84, "5E": 4, "5F": 6, "5N": 56, "5N-10": 8, "5N-11": 6 }))
+  for (const [phase, size] of Object.entries({ "5C": 84, "5E": 4, "5F": 6, "5N": 56, "5N-10": 8, "5N-11": 6, "5N-12a": 7 }))
     expect(plan.filter(c => c.phase === phase)).toHaveLength(size);
   expect(plan.filter(c => c.event === "automation.rule.publish.denied").map(c => c.code).sort()).toEqual([409, 422]);
 });

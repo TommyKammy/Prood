@@ -1,7 +1,7 @@
 import { fixtureWrite } from "../fixture-submission.js";
 import { deliverOne } from "../../apps/worker/src/task-notifications.js";
 import { checkIntegrationResponse } from "../integration-task-schema.js";
-import { guardRejectedWrite, taskTargets, mutationState } from "./rejected-write.js";
+import { guardWorkerDenial, guardRejectedWrite, taskTargets, mutationState } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, statSync, existsSync } from "node:fs";
@@ -1034,7 +1034,12 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     const notify = (token: string, sourceVersion: number, sourceState = "resolved", purpose = source.purpose) =>
       integration(h, token, { recordId: source.recordId, recordType: source.recordType, purpose, sourceVersion,
         sourceState }, "notice", "/" + id + "/source-state");
+    const verifyDeniedSourceStatePost = await guardRejectedWrite(h.db, ["tasks", "task_source_links", "task_source_aliases", "business_app_requests"], {
+      workspace_id: workspaceId, event_type: "business_app.access.denied", channel: "api",
+      actor_user_id: null, target_id: other.id, reason_code: "FORBIDDEN",
+    });
     expect((await notify(other.token, 9)).status).toBe(404);
+    await verifyDeniedSourceStatePost();
     expect((await notify(own.token, 9, "resolved", "other")).status).toBe(404);
     const guard = () => guardRejectedWrite(h.db, [...taskTargets, "task_source_links"]);
     const missing = await guard();
@@ -1485,7 +1490,9 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     const body = { displayName: "Assistant", ownerId: admin.userId,
       expiresAt: new Date(h.clock.now().getTime() + 86400000).toISOString(),
       duties: [{ name: "Research", origins: [] }] };
+    const verifyDeniedRegisterPost = await guardWorkerDenial(h.db, "register", workspaceId, other.userId);
     expect((await api(h, other.jar, "POST", path + "/register", body)).status).toBe(403);
+    await verifyDeniedRegisterPost();
     const res = await api<{ id: string; duties: { id: string }[] }>(h, admin.jar, "POST", path + "/register", body);
     expect(res.status).toBe(201);
     const workerId = res.data.id;
@@ -1755,8 +1762,10 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(second.data.apps[0]!.id).not.toBe(id);
     expect((await api(h, admin.jar, "PATCH", secondPath + "/" + id,
       { expectedVersion: 1, status: "deleted" })).status).toBe(404);
+    const verifyForeignAppEdit = await guardRejectedWrite(h.db, ["business_apps", "business_app_credentials", "business_app_tokens", "task_source_links"], null);
     expect((await api(h, other.jar, "PATCH", path + "/" + id,
       { expectedVersion: 1, status: "deleted" })).status).toBe(404);
+    await verifyForeignAppEdit();
     const patch = (body: unknown) => api<Response>(h, admin.jar, "PATCH", path + "/" + id, body);
     const missing = await guardRejectedWrite(h.db, ["business_apps"]);
     expect((await patch({ status: "deleted" })).status).toBe(400);
@@ -2409,7 +2418,9 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     await api(h, owner.jar, "PATCH", `/api/v1/projects/${a}`, { expectedVersion: 1, visibility: "private" });
     await api(h, owner.jar, "POST", `/api/v1/projects/${d}/archive`, { expectedVersion: 1 });
     expect((await read()).sidebarProjectIds).toEqual([b, c, extra]);
+    const verifyDeniedSidebarProjectOrderPost = await guardRejectedWrite(h.db, ["user_sidebar_project_order"], null);
     expect((await move(a, c)).status).toBe(404);
+    await verifyDeniedSidebarProjectOrderPost();
     expect((await move(b, d)).status).toBe(404);
     expect((await move(b, a, { scope: "favorites", expectedOrder: [a, b] })).status).toBe(404);
     expect((await move(extra, b, { expectedOrder: [b, c, extra] })).data.projectIds).toEqual([extra, b, c]);
@@ -2459,6 +2470,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     ).data.task;
 
     // Non-member cannot favorite or record recent on private project (404, no existence leak)
+    const verifyDeniedFavoritesPut = await guardRejectedWrite(h.db, ["user_favorites"], null);
     expect(
       (
         await api<ApiErrorResponse>(
@@ -2470,6 +2482,8 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         )
       ).status,
     ).toBe(404);
+    await verifyDeniedFavoritesPut();
+    const verifyDeniedRecentsPost = await guardRejectedWrite(h.db, ["user_recent_items"], null);
     expect(
       (
         await api<ApiErrorResponse>(
@@ -2481,6 +2495,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         )
       ).status,
     ).toBe(404);
+    await verifyDeniedRecentsPost();
 
     // Member favorites & records recent on open workspace project -> isolated from admin
     const addFavorite = () => api<UserFavoriteResponse>(h, member.jar, "PUT",

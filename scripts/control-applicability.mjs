@@ -1,3 +1,4 @@
+import { permissionChecks } from "./control-permission-checks.mjs";
 // Scope of the write-side acceptance review. Registration is not proof of execution.
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -42,7 +43,10 @@ function retry(key, marked, mutation) {
 
 export function writeScope({ phases } = {}) {
   const { rows } = joinContracts(inventory(), contracts);
-  const plan = rejectionPlan(contracts, cohorts, sessionWrites);
+  const plan = [
+    ...rejectionPlan(contracts, cohorts, sessionWrites),
+    ...permissionChecks,
+  ];
   const mutations = new Map();
   const ledger = readFileSync("docs/mutation-inventory.md", "utf8");
   for (const line of ledger.split("\n")) {

@@ -704,6 +704,9 @@ describe(`Stage 5C PR 42b — Official MCP SDK Production Contracts & OTel Telem
             name === "set_task_custom_fields" ? {
               workspace_id: wsId, event_type: "task.custom_fields.update", actor_user_id: viewer.userId,
               channel: "mcp", target_id: createdTask.id, reason_code: "FORBIDDEN",
+            } : name === "create_custom_field" ? {
+              workspace_id: wsId, event_type: "project.custom_field.create", actor_user_id: viewer.userId,
+              channel: "mcp", target_id: pubPrj.id, reason_code: "FORBIDDEN",
             } : undefined);
           const denied = await viewerClient.callTool({ name, arguments: args });
           expect(denied.isError, name).toBe(true);

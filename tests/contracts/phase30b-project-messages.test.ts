@@ -74,6 +74,25 @@ interface Harness {
   cleanup: () => Promise<void>;
 }
 
+async function guardMessageDenial(
+  h: Harness, workspace_id: string, actor_user_id: string, target_id: string,
+  operation: string, reason_code: "FORBIDDEN" | "NOT_AUTHOR",
+) {
+  const event_type = "project.message.write.denied";
+  const verify = await guardRejectedWrite(h.db, messageTargets, {
+    workspace_id, actor_user_id, channel: "web", event_type, target_id, reason_code,
+  });
+  return async () => {
+    await verify();
+    const events = await h.db.kysely.selectFrom("outbox_events").select("target_type")
+      .where("event_type", "=", event_type).where("target_id", "=", target_id)
+      .where("action", "=", "project.message." + operation).execute();
+    const target_type = reason_code === "FORBIDDEN" ? "project"
+      : operation.startsWith("reply.") ? "project_message_reply" : "project_message";
+    expect(events).toEqual([{ target_type }]);
+  };
+}
+
 async function createHarness(): Promise<Harness> {
   const driver = targetDriver();
   const dir = mkdtempSync(join(tmpdir(), "prood-p30b-"));
@@ -252,6 +271,7 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
 
     // Viewer can read (200) but cannot create (403)
     expect((await req(h.app, `/api/v1/projects/${prjId}/messages`, { jar: viewer.jar })).status).toBe(200);
+    const verifyDeniedCreate = await guardMessageDenial(h, wsId, viewer.userId, prjId, "create", "FORBIDDEN");
     expect(
       (await req(h.app, `/api/v1/projects/${prjId}/messages`, {
         method: "POST",
@@ -259,6 +279,7 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
         json: { title: "Nope", body: "Viewer cannot post" },
       })).status,
     ).toBe(403);
+    await verifyDeniedCreate();
 
     // Admin posts message with 100%_special text and mentions @alice
     const c1 = await req(h.app, `/api/v1/projects/${prjId}/messages`, {
@@ -314,6 +335,7 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
     expect(searchRes.items.map((m) => m.id)).toEqual([msg1.id]);
 
     // Member cannot edit or delete admin's message (403)
+    const verifyDeniedUpdate = await guardMessageDenial(h, wsId, member.userId, msg1.id, "update", "NOT_AUTHOR");
     expect(
       (await req(h.app, `/api/v1/projects/${prjId}/messages/${msg1.id}`, {
         method: "PATCH",
@@ -321,12 +343,15 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
         json: { expectedVersion: msg1.version, title: "Hijack" },
       })).status,
     ).toBe(403);
+    await verifyDeniedUpdate();
+    const verifyDeniedDelete = await guardMessageDenial(h, wsId, member.userId, msg1.id, "delete", "NOT_AUTHOR");
     expect(
       (await req(h.app, `/api/v1/projects/${prjId}/messages/${msg1.id}?expectedVersion=${msg1.version}`, {
         method: "DELETE",
         jar: member.jar,
       })).status,
     ).toBe(403);
+    await verifyDeniedDelete();
 
     // Edit syncs inbox body_preview
     for (const [expectedVersion, status] of [[undefined, 400], [msg1.version + 1, 409]] as const) {
@@ -649,6 +674,7 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
     }
 
     // T6: non-author member cannot edit or delete Bob's reply
+    const verifyDeniedReplyUpdate = await guardMessageDenial(h, wsId, alice.userId, bobReply.id, "reply.update", "NOT_AUTHOR");
     expect(
       (await req(h.app, `/api/v1/projects/${prjId}/messages/${newerMsg.id}/replies/${bobReply.id}`, {
         method: "PATCH",
@@ -656,12 +682,15 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
         json: { expectedVersion: bobReply.version, body: "Hijack" },
       })).status,
     ).toBe(403);
+    await verifyDeniedReplyUpdate();
+    const verifyDeniedReplyDelete = await guardMessageDenial(h, wsId, alice.userId, bobReply.id, "reply.delete", "NOT_AUTHOR");
     expect(
       (await req(h.app, `/api/v1/projects/${prjId}/messages/${newerMsg.id}/replies/${bobReply.id}?expectedVersion=${bobReply.version}`, {
         method: "DELETE",
         jar: alice.jar,
       })).status,
     ).toBe(403);
+    await verifyDeniedReplyDelete();
 
     const replyPath = `/api/v1/projects/${prjId}/messages/${newerMsg.id}/replies/${bobReply.id}`;
     const editReply = (expectedVersion?: number) => req(h.app, replyPath, {
@@ -690,6 +719,7 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
     }
 
     // T6: viewer gets 403 on reply, reaction, and convert
+    const verifyDeniedReplyCreate = await guardMessageDenial(h, wsId, viewer.userId, prjId, "reply.create", "FORBIDDEN");
     expect(
       (await req(h.app, `/api/v1/projects/${prjId}/messages/${newerMsg.id}/replies`, {
         method: "POST",
@@ -697,6 +727,8 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
         json: { body: "Viewer reply" },
       })).status,
     ).toBe(403);
+    await verifyDeniedReplyCreate();
+    const verifyDeniedReactionAdd = await guardMessageDenial(h, wsId, viewer.userId, prjId, "reaction.add", "FORBIDDEN");
     expect(
       (await req(h.app, `/api/v1/projects/${prjId}/messages/${newerMsg.id}/reactions`, {
         method: "POST",
@@ -704,6 +736,7 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
         json: { emoji: "thumbs_up" },
       })).status,
     ).toBe(403);
+    await verifyDeniedReactionAdd();
     expect(
       (await req(h.app, `/api/v1/projects/${prjId}/messages/${newerMsg.id}/convert-to-task`, {
         method: "POST",

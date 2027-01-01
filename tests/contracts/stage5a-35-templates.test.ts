@@ -299,6 +299,7 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
     ).data.project;
 
     // Viewer cannot create template (403)
+    const verifyDeniedTaskTemplatesPost = await guardRejectedWrite(h.db, ["task_templates"], null);
     const viewerCreate = await api<ApiErrorResponse>(
       h,
       viewer.jar,
@@ -310,6 +311,7 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
       },
     );
     expect(viewerCreate.status).toBe(403);
+    await verifyDeniedTaskTemplatesPost();
 
     // Member creates project-scoped template on devProject
     const createdTplRes = await api<TaskTemplateResponse>(
@@ -351,6 +353,7 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
         )
       ).status,
     ).toBe(403);
+    const verifyForeignTemplateEdit = await guardRejectedWrite(h.db, ["task_templates"], null);
     expect(
       (
         await api<ApiErrorResponse>(
@@ -362,6 +365,7 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
         )
       ).status,
     ).toBe(404);
+    await verifyForeignTemplateEdit();
 
     const verifyEdit = await guardRejectedWrite(h.db, ["task_templates"]);
     expect((await api(h, member.jar, "PATCH", `/api/v1/task-templates/${tpl.id}`,
@@ -686,6 +690,10 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
     expect(pt.payload.tasks[0]!.subtasks[0]!.title).toBe("Review typography");
 
     // Viewer cannot apply project template -> 403 + project.create.denied
+    const verifyDeniedApplyPost = await guardRejectedWrite(h.db, ["project_templates", "project_template_versions", "projects", "project_sections", "project_memberships", ...taskTargets], {
+      workspace_id: wsId, event_type: "project.create.denied", channel: "web",
+      actor_user_id: viewer.userId, target_id: wsId, reason_code: "FORBIDDEN",
+    });
     const viewerApply = await api<ApiErrorResponse>(
       h,
       viewer.jar,
@@ -694,6 +702,7 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
       { name: "Blocked Project" },
     );
     expect(viewerApply.status).toBe(403);
+    await verifyDeniedApplyPost();
 
     // Apply project template with shifted baseDate
     const applied = await api<ApplyProjectTemplateResponse>(

@@ -1,3 +1,4 @@
+import { guardRejectedWrite } from "./rejected-write.js";
 import { raceOneEvent } from "./state-race.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -542,6 +543,7 @@ describe(`Phase 28 PR-B (${targetDb})`, () => {
     const privTaskId = privTaskRes.data.task.id;
 
     // Existence oracle guard: private-project task write returns 404 (never 403)
+    const verifyDeniedReactionsPost = await guardRejectedWrite(h.db, ["tasks", "task_comments", "task_reactions", "task_comment_reactions"], null);
     expect(
       (
         await h.req(
@@ -552,6 +554,7 @@ describe(`Phase 28 PR-B (${targetDb})`, () => {
         )
       ).status,
     ).toBe(404);
+    await verifyDeniedReactionsPost();
     expect(
       (
         await h.req(
@@ -668,6 +671,7 @@ describe(`Phase 28 PR-B (${targetDb})`, () => {
     );
     expect(viewerGet.status).toBe(200);
     expect(viewerGet.data.taskReactions[0]?.reactedByMe).toBe(false);
+    const verifyViewerReactionRemoval = await guardRejectedWrite(h.db, ["tasks", "task_comments", "task_reactions", "task_comment_reactions"], null);
     expect(
       (
         await h.req(
@@ -677,6 +681,7 @@ describe(`Phase 28 PR-B (${targetDb})`, () => {
         )
       ).status,
     ).toBe(403);
+    await verifyViewerReactionRemoval();
 
     // Comment reaction DELETE happy path
     const reactionPath = `/api/v1/tasks/${taskId}/comments/${commentId}/reactions`;

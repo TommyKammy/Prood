@@ -40,7 +40,11 @@ export const replayChecks = [
 // Comparisons are only emitted after an isolated call and successful state
 // assertion. Dedicated worker audit checks are assertions in the named tests.
 export function missingReplays(rows) {
-  return replayChecks.filter(check => {
+  return missingComparisons(rows, replayChecks);
+}
+
+export function missingComparisons(rows, checks) {
+  return checks.filter(check => {
     const row = rows.get(check.key);
     // false means the guard explicitly compared the entire denial ledger
     // and found no change. An omitted audit assertion cannot satisfy it.

@@ -1,3 +1,4 @@
+import { guardRejectedWrite } from "./rejected-write.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -435,10 +436,12 @@ describe(`Draflow R2-P2 Headless Rule Publication API (${targetDb})`, () => {
     const def = makeDecisionTable(ruleId, 1);
 
     for (const caller of [h.member, h.viewer, h.otherWsAdmin]) {
+      const verifyDeniedPublishPost = await guardRejectedWrite(h.db, ["published_rule_revisions"], null);
       const res = await h.postPublish(caller.cookie, h.wsId, {
         definition: def,
       });
       expect(res.status).toBe(403);
+      await verifyDeniedPublishPost();
       const body = (await res.json()) as PublishRuleDefinitionRefusedResponse;
       expect(body.status).toBe("refused");
       expect(body.reasons).toEqual(["forbidden"]);

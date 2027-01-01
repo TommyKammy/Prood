@@ -1841,6 +1841,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     expect(memberTrash.raw).not.toContain("PRIVATE_TRASH_TASK");
     expect(memberTrash.data.items.every((item) => item.id !== privateTask.id)).toBe(true);
 
+    const verifyDeniedRestorePost = await guardRejectedWrite(h.db, [...taskTargets, "task_comments", "attachments", "task_source_links"], null);
     const viewerRestore = await api<ApiErrorResponse>(
       h,
       viewer.jar,
@@ -1848,6 +1849,11 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       `/api/v1/workspaces/${ws}/trash/task/${parent.id}/restore`,
     );
     expect(viewerRestore.status).toBe(403);
+    await verifyDeniedRestorePost();
+    const verifyViewerPurge = await guardRejectedWrite(h.db, [...taskTargets, "task_comments", "attachments", "task_source_links"], {
+      workspace_id: ws, event_type: "task.purge.denied", channel: "web",
+      actor_user_id: viewer.userId, target_id: parent.id, reason_code: "FORBIDDEN",
+    });
     const viewerPurge = await api<ApiErrorResponse>(
       h,
       viewer.jar,
@@ -1855,6 +1861,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       `/api/v1/workspaces/${ws}/trash/task/${parent.id}`,
     );
     expect(viewerPurge.status).toBe(403);
+    await verifyViewerPurge();
 
     const memberPrivateRestore = await api<ApiErrorResponse>(
       h,
@@ -3461,7 +3468,9 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     expect((await list("?archived=true")).items).toEqual([]);
     expect((await detail()).status).toBe(404);
     for (const action of ["read", "unread", "archive", "unarchive"]) {
+      const verifyInboxAction = await guardRejectedWrite(h.db, ["inbox_items"], null);
       expect((await update(action)).status).toBe(404);
+      await verifyInboxAction();
     }
     await api(h, admin.jar, "PATCH", `/api/v1/projects/${projectId}`, { expectedVersion: 2, visibility: "workspace" });
     expect((await update("unarchive")).data).toMatchObject({

@@ -115,4 +115,13 @@ export const cohorts = {
     ["PUT /api/v1/tasks/:taskRef/timeline/bookmark", "task.timeline.bookmark.update.denied", 403],
     ["MCP purge_trash_item", "task.purge.denied", 403],
   ],
+  "5N-12a": [
+    ["DELETE /api/v1/projects/:projectId/messages/:messageId", "project.message.write.denied", 403],
+    ["DELETE /api/v1/projects/:projectId/messages/:messageId/replies/:replyId", "project.message.write.denied", 403],
+    ["PATCH /api/v1/projects/:projectId/messages/:messageId", "project.message.write.denied", 403],
+    ["PATCH /api/v1/projects/:projectId/messages/:messageId/replies/:replyId", "project.message.write.denied", 403],
+    ["POST /api/v1/projects/:projectId/messages", "project.message.write.denied", 403],
+    ["POST /api/v1/projects/:projectId/messages/:messageId/reactions", "project.message.write.denied", 403, "covers T1-T6/T8 regressions"],
+    ["POST /api/v1/projects/:projectId/messages/:messageId/replies", "project.message.write.denied", 403, "covers T1-T6/T8 regressions"],
+  ],
 };

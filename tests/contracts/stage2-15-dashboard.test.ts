@@ -906,6 +906,7 @@ describe(`stage2 15 project dashboard (${targetDb})`, () => {
       },
     ];
     for (const request of foreignRequests) {
+      const verifyForeignDashboard = await guardRejectedWrite(db, ["dashboard_layouts"], null);
       const denied = await server.request<ApiErrorResponse>(
         request.method,
         request.path,
@@ -914,6 +915,7 @@ describe(`stage2 15 project dashboard (${targetDb})`, () => {
       );
       expect(denied.status).toBe(404);
       expect(denied.data.error.code).toBe("NOT_FOUND");
+      await verifyForeignDashboard();
     }
 
     // Workspace admins can see private projects, members without membership cannot.

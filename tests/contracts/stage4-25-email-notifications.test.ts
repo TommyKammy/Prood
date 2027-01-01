@@ -981,6 +981,7 @@ describe(`Stage 4 PR 25: Email notifications (${targetDb})`, () => {
     expect(Array.isArray(deliveriesBody.deliveries)).toBe(true);
 
     // Non-admin member cannot record bounce -> 403
+    const verifyDeniedBouncesPost = await guardRejectedWrite(db, ["email_notifications", "user_notification_preferences"], null);
     const memberBounce = await app.request(
       `/api/v1/workspaces/${workspaceId}/notifications/bounces`,
       {
@@ -999,6 +1000,7 @@ describe(`Stage 4 PR 25: Email notifications (${targetDb})`, () => {
       },
     );
     expect(memberBounce.status).toBe(403);
+    await verifyDeniedBouncesPost();
 
     // Admin records hard bounce -> 200 and deliveryStopped becomes true
     const bounce = () => app.request(
