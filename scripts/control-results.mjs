@@ -51,7 +51,7 @@ export function compareObservations(rows) {
     Object.entries(Object.groupBy(rows, row => row.category)).map(([key, group]) => [key, summarize(group)])) };
 }
 
-export function attributeObservations(records, passed, lookup, db) {
+export function attributeObservations(records, passed, lookup, db, onCall) {
   const active = new Map();
   let observed = 0;
   for (const [key, code, file, title] of records) {
@@ -75,6 +75,7 @@ export function attributeObservations(records, passed, lookup, db) {
       const row = lookup.get(key);
       if (!row || !Number.isInteger(code) || code < 100 || code >= 600) continue;
       row[db][code] ??= { file, title };
+      onCall?.(key, code, db, file, title);
       observed++;
     }
   }

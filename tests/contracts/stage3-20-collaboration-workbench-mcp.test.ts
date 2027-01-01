@@ -2359,6 +2359,17 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       restored: true,
     });
 
+    // A concurrent loser's 404 does not establish the role contract.
+    const viewer = await signUpUser(h.app, "trash-viewer@example.com", "Trash Viewer");
+    await addWorkspaceMember(h, ws, viewer.userId, "viewer");
+    const asViewer = await createCollaborationCaller(h, viewer.userId, "trash-viewer@example.com", "Trash Viewer");
+    const verifyTrash = await guardRejectedWrite(h.db, approvalTargets);
+    const deniedPurge = await asViewer("purge_trash_item", {
+      workspaceId: ws, itemType: "task", itemId: trashTask2.id,
+    });
+    expect(deniedPurge.isError).toBe(true);
+    expect(deniedPurge.payload).toMatchObject({ error: { status: 403, code: "FORBIDDEN" } });
+    await verifyTrash();
     const purgeTaskCall = () => callTool("purge_trash_item", {
       workspaceId: ws,
       itemType: "task",

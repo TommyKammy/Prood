@@ -87,3 +87,15 @@ it("only attributes a state comparison to a single request in a passing test", a
   attributeObservations([start, call, end], passed, lookup, "sqlite");
   expect(compareObservations([row]).total.forbiddenStateCompared).toBe(1);
 });
+
+it("requires separate positive evidence when the primary test only covers denial", () => {
+  const rows = [{ key: "POST /view", contract: { file: "contracts/example", title: "denies", also: ["allows"] } }];
+  const passing = { title: "allows", status: "passed" };
+  const report = (...others: typeof passing[]) => ({ success: true, testResults: [{
+    name: "/tests/contracts/example.test.ts", assertionResults: [{ title: "denies", status: "passed" }, ...others],
+  }] });
+  expect(() => verifyRuns(report(passing), rows)).not.toThrow();
+  expect(() => verifyRuns(report(), rows)).toThrow(/companion/);
+  expect(() => verifyRuns(report({ ...passing, status: "pending" }), rows)).toThrow(/companion/);
+  expect(() => verifyRuns(report(passing, passing), rows)).toThrow(/companion/);
+});

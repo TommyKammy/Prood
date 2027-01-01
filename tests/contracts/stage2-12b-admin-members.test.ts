@@ -1021,6 +1021,14 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         })).status).toBe(status);
         await verifyPolicy();
       }
+      const policyPath = "/api/v1/admin/settings/signup-policy";
+      const policyBefore = await server.webJson<InstanceSignupPolicyResponse>(policyPath, adminJar);
+      const verifyDeniedPolicy = await guardRejectedWrite(db, ["instance_settings"]);
+      expect((await server.webJson(policyPath, invitedSignUp.jar, {
+        method: "PATCH", json: { expectedUpdatedAt: policyBefore.data.policy.updatedAt,
+          signupMode: "allowed_domains", allowedDomains: ["example.com"] },
+      })).status).toBe(403);
+      await verifyDeniedPolicy();
       // allowed_domains permits only matching domains.
       const policyUpdate = await server.webJson<InstanceSignupPolicyResponse>(
         "/api/v1/admin/settings/signup-policy",
@@ -1051,6 +1059,10 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
       );
       expect(allowedMe.status).toBe(200);
       const allowedUserId = allowedMe.data.user.id;
+      const verifyMemberAdd = await guardRejectedWrite(db, membershipTargets);
+      expect((await server.webJson(`/api/v1/workspaces/${workspaceId}/members`, invitedSignUp.jar,
+        { method: "POST", json: { userId: allowedUserId, role: "member" } })).status).toBe(403);
+      await verifyMemberAdd();
       // Workspace member roles: add, promote, demote, then protect the last admin.
       const addedMember = await server.webJson<WorkspaceMemberResponse>(
         `/api/v1/workspaces/${workspaceId}/members`,
@@ -1083,6 +1095,9 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         adminJar, { method: "DELETE" })).status).toBe(409);
       await verifyPromoted();
 
+      const invitations = `/api/v1/workspaces/${workspaceId}/invitations`;
+      const inviteBody = { method: "POST", json: { email: "role-transition@example.com" } };
+      expect((await server.webJson(invitations, allowedSignUp.jar, inviteBody)).status).toBe(201);
       const demoted = await server.webJson<WorkspaceMemberResponse>(
         `/api/v1/workspaces/${workspaceId}/members/${allowedUserId}`,
         adminJar,
@@ -1090,6 +1105,18 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
       );
       expect(demoted.status).toBe(200);
       expect(demoted.data.member.role).toBe("member");
+
+      // The same principal loses invitation rights immediately after demotion.
+      const current = demoted.data.member.membershipVersion!;
+      for (const [path, options] of [
+        [invitations, inviteBody],
+        [memberPath, { method: "PATCH", json: { expectedMembershipVersion: current, role: "viewer" } }],
+        [memberPath + "?expectedMembershipVersion=" + encodeURIComponent(current), { method: "DELETE" }],
+      ] as const) {
+        const verifyDenied = await guardRejectedWrite(db, membershipTargets);
+        expect((await server.webJson(path, allowedSignUp.jar, options)).status, path).toBe(403);
+        await verifyDenied();
+      }
 
       const lastAdminDemote = await server.webJson<ApiErrorResponse>(
         `/api/v1/workspaces/${workspaceId}/members/${bootstrapBody.user.id}`,
@@ -1300,6 +1327,8 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         },
       );
       expect(expiredReset.status).toBe(403);
+      expect((await server.webJson(memberPath + "?expectedMembershipVersion=" + encodeURIComponent(current),
+        adminJar, { method: "DELETE" })).status).toBe(200);
     },
     60_000,
   );

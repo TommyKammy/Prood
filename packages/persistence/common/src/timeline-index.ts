@@ -11,7 +11,7 @@ type Source = Pick<
   | "occurred_at"
   | "event_type"
   | "payload_json"
->;
+> & Partial<Pick<ProodDatabase["outbox_events"], "outcome">>;
 
 // Keep the projection narrow. Use the business snapshot, before audit projection.
 export async function indexTimelineEvents(db: Kysely<ProodDatabase>, events: Source[]) {
@@ -20,6 +20,7 @@ export async function indexTimelineEvents(db: Kysely<ProodDatabase>, events: Sou
     const { workspace_id, event_id, occurred_at, event_type } = event;
     if (
       !workspace_id ||
+      (event_type === "task.custom_fields.update" && event.outcome === "denied") ||
       event_type.endsWith(".denied") ||
       [
         "inbox.created",
@@ -79,6 +80,7 @@ export const timelineIndexMigration: MigrationDefinition = {
           "target_id",
           "occurred_at",
           "event_type",
+          "outcome",
           "payload_json",
         ]);
       if (after !== undefined) query = query.where("event_id", ">", after);

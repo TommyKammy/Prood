@@ -53,6 +53,9 @@ export function joinContracts({ rows, events }, contracts, readTest = read) {
     if (!row || row.contract) throw Error("Unknown or duplicate contract: " + key);
     if (!/^(unit|contracts)\/[\w.-]+$/.test(file) || !title || !readTest("tests/" + file + ".test.ts").includes(title))
       throw Error("Missing test: " + key);
+    for (const other of options?.also ?? []) {
+      if (!other || !readTest("tests/" + file + ".test.ts").includes(other)) throw Error("Missing companion test: " + key);
+    }
     row.contract = { file, title, audits, ...options };
     for (const event of audits) {
       if (!byEvent.has(event)) throw Error("Unknown audit: " + event);
@@ -94,6 +97,10 @@ export function verifyRuns(report, rows) {
     const title = contract.title.replace("%s", contract.parameter ?? "%s");
     const matches = results(contract.file).filter(t => t.title.startsWith(title));
     if (!matches.length || matches.some(t => t.status !== "passed")) throw Error("Missing passing contract: " + key);
+    for (const other of contract.also ?? []) {
+      const companions = results(contract.file).filter(t => t.title.startsWith(other));
+      if (companions.length !== 1 || companions[0].status !== "passed") throw Error("Missing passing companion: " + key);
+    }
     for (const mode of contract.modes ?? []) {
       if (!matches.some(t => t.ancestorTitles.includes("evidence: " + mode) || t.title.endsWith("(" + mode + ")")))
         throw Error("Missing " + mode + " case: " + key);

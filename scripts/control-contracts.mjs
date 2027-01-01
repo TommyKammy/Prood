@@ -3,7 +3,40 @@ const modes = ["off", "shadow", "dual"];
 const due = "contracts/i1a-u01-due-change-http";
 const work = "enforces viewer denial, private-project isolation";
 const mcp = "executes work, knowledge, custom-field, profile/OOO flows";
+const adminFlow = "runs the full bootstrap → workspace → invitations → roles";
+const stoppedWorker = "rechecks worker access on wait, resume and release replays after stop";
+const viewFile = "contracts/stage3-21-preferences-view-tabs";
+const viewHttp = "separates outsider 404s, viewer read-only access";
+const viewSuccess = { also: ["creates, reads, renames, filters, defaults, reorders and deletes view tabs"] };
+const viewMcp = "exposes symmetric MCP view tools and denies viewer writes";
 export const contracts = [
+  ["DELETE /api/v1/projects/:projectId/views/:tabId", viewFile, viewHttp, [], viewSuccess],
+  ["PATCH /api/v1/projects/:projectId/views/:tabId", viewFile, viewHttp, [], viewSuccess],
+  ["POST /api/v1/projects/:projectId/views", viewFile, viewHttp, [], viewSuccess],
+  ["POST /api/v1/projects/:projectId/views/reorder", viewFile, viewHttp, [], viewSuccess],
+  ["MCP create_project_view", viewFile, viewMcp, []],
+  ["MCP delete_project_view", viewFile, viewMcp, []],
+  ["MCP update_project_view", viewFile, viewMcp, []],
+  ["MCP reorder_project_views", viewFile, viewMcp, []],
+  ["MCP purge_trash_item", "contracts/stage3-20-collaboration-workbench-mcp", "exposes symmetric MCP tools for comments", []],
+  ["MCP start_task", "contracts/atomic-start-task", "supports Web HTTP start, general projects", []],
+  ["PUT /api/v1/tasks/:taskRef/timeline/bookmark", "contracts/stage35-task-timeline", "isolates bookmarks", []],
+  ["POST /api/v1/tasks/:taskRef/timeline/comments", "contracts/stage35-task-timeline", "upgrades cleanly from v22 to v23", [],
+    { also: ["commits one timeline comment per submission ID"] }],
+  ["MCP create_task_comment", "contracts/mcp-sdk-parity", mcp, []],
+  ["MCP create_note", "contracts/mcp-sdk-parity", mcp, []],
+  ["MCP create_custom_field", "contracts/mcp-sdk-parity", mcp, []],
+  ["MCP set_task_custom_fields", "contracts/mcp-sdk-parity", mcp, ["task.custom_fields.update"]],
+  ["POST /api/webhooks/github/:webhookId", "contracts/stage5b-40-dev-flow", "enforces GitHub Webhook HMAC-SHA256", []],
+  ["POST /api/worker/oauth/token", "contracts/phase37-b-ai-workers", "2/3: isolates HTTP audiences", []],
+  ["PATCH /api/v1/admin/settings/signup-policy", "contracts/stage2-12b-admin-members", adminFlow, []],
+  ["POST /api/v1/workspaces/:workspaceId/members", "contracts/stage2-12b-admin-members", adminFlow, []],
+  ["POST /api/v1/workspaces/:workspaceId/invitations", "contracts/stage2-12b-admin-members", adminFlow, []],
+  ["PATCH /api/v1/workspaces/:workspaceId/members/:userId", "contracts/stage2-12b-admin-members", adminFlow, []],
+  ["DELETE /api/v1/workspaces/:workspaceId/members/:userId", "contracts/stage2-12b-admin-members", adminFlow, []],
+  ["POST /api/worker/v1/tasks/:id/wait", "contracts/control-http", stoppedWorker, []],
+  ["POST /api/worker/v1/tasks/:id/resume", "contracts/control-http", stoppedWorker, []],
+  ["POST /api/worker/v1/tasks/:id/release", "contracts/control-http", stoppedWorker, []],
   ["GET /api/v1/tasks/:taskRef", "contracts/work-items-outbox", work, ["task.read.denied"]],
   ["POST /api/v1/projects/:projectId/tasks", "contracts/work-items-outbox", work, ["task.create.denied", "task.created"]],
   ["GET /api/v1/projects/:projectId/tasks", "contracts/work-items-outbox", work, ["auth.failed"]],

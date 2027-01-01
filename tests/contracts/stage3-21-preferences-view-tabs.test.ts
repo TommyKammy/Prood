@@ -1164,6 +1164,7 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
         undefined,
       ],
     ] as const) {
+      const verifyDenied = await guardRejectedWrite(h.db, ["project_view_tabs", "project_tab_settings"]);
       const denied = await api<ApiErrorResponse>(
         h,
         viewer.jar,
@@ -1173,6 +1174,7 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       );
       expect(denied.status, `${method} ${path}`).toBe(403);
       expect(denied.data.error.code).toBe("FORBIDDEN");
+      await verifyDenied();
     }
 
     // Outsider (not a private-project member): every operation is a 404.
@@ -1605,6 +1607,7 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
     );
     expect(adminDeleted.isError).toBe(false);
 
+    const verifyViewer = await guardRejectedWrite(h.db, ["project_view_tabs", "project_tab_settings"]);
     const viewerWrite = await mcp.callTool(
       "viewer-token",
       viewerSession,
@@ -1613,6 +1616,8 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       requestId++,
     );
     expect(viewerWrite.isError).toBe(true);
+    expect(viewerWrite.payload).toMatchObject({ error: { status: 403, code: "FORBIDDEN" } });
+    await verifyViewer();
 
     const viewerUpdate = await mcp.callTool(
       "viewer-token",
@@ -1627,6 +1632,8 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       requestId++,
     );
     expect(viewerUpdate.isError).toBe(true);
+    expect(viewerUpdate.payload).toMatchObject({ error: { status: 403, code: "FORBIDDEN" } });
+    await verifyViewer();
 
     const viewerReorder = await mcp.callTool(
       "viewer-token",
@@ -1636,6 +1643,8 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       requestId++,
     );
     expect(viewerReorder.isError).toBe(true);
+    expect(viewerReorder.payload).toMatchObject({ error: { status: 403, code: "FORBIDDEN" } });
+    await verifyViewer();
 
     const viewerDelete = await mcp.callTool(
       "viewer-token",
@@ -1645,6 +1654,8 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       requestId++,
     );
     expect(viewerDelete.isError).toBe(true);
+    expect(viewerDelete.payload).toMatchObject({ error: { status: 403, code: "FORBIDDEN" } });
+    await verifyViewer();
 
     const deleted = await mcp.callTool(
       "member-token",

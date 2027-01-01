@@ -1,4 +1,5 @@
-import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
+import { scopeWrites } from "./control-mcp-scope.js";
+import { fieldTargets, noteTargets, guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -561,6 +562,21 @@ describe(`Stage 5C PR 42b — Official MCP SDK Production Contracts & OTel Telem
           outsiderTok,
         );
 
+        const reader = await connectMcpClient(srv.mcpResource, await issueOAuthAccessToken({
+          db: srv.db, baseURL: srv.baseURL, cookieJar: admin.jar,
+          scope: MCP_READ_SCOPE, resource: srv.mcpResource,
+        }));
+        expect((await reader.callTool({ name: "whoami", arguments: {} })).isError).not.toBe(true);
+        expect(new Set(scopeWrites).size).toBe(35);
+        for (const name of scopeWrites) {
+          const meta = MCP_TOOL_CATALOG.find(tool => tool.name === name);
+          expect(meta?.requiredScopes, name).toContain(MCP_WRITE_SCOPE);
+          // Scope checks precede argument validation and business dispatch.
+          await expect(reader.callTool({ name, arguments: {} }), name).rejects.toMatchObject({
+            code: 403, message: expect.stringContaining("insufficient_scope"),
+          });
+        }
+
         // 1. Positive parity flows
         const whoamiRes = await adminClient.callTool({
           name: "whoami",
@@ -609,15 +625,21 @@ describe(`Stage 5C PR 42b — Official MCP SDK Production Contracts & OTel Telem
           parseToolText<{ branchName: string }>(started as never).branchName,
         ).toContain("prd-1");
 
-        const comment = await adminClient.callTool({
+        const commentCall = {
           name: "create_task_comment",
           arguments: {
             taskRef: createdTask.id,
             body: "Verified via MCP",
             idempotencyKey: "par-cmt-1",
           },
-        });
+        };
+        const comment = await adminClient.callTool(commentCall);
         expect(comment.isError).not.toBe(true);
+        const checkComment = await guardRejectedWrite(srv.db, ["task_comments"]);
+        await expect(reader.callTool(commentCall)).rejects.toMatchObject({
+          code: 403, message: expect.stringContaining("insufficient_scope"),
+        });
+        await checkComment();
 
         const note = await adminClient.callTool({
           name: "create_note",
@@ -670,6 +692,27 @@ describe(`Stage 5C PR 42b — Official MCP SDK Production Contracts & OTel Telem
           },
         });
         expect(setCf.isError).not.toBe(true);
+
+        for (const [name, args] of [
+          ["create_note", { workspaceId: wsId, projectId: pubPrj.id, title: "Parity Note", idempotencyKey: "par-note-1" }],
+          ["create_custom_field", { projectId: pubPrj.id, name: "Component", fieldType: "text" }],
+          ["set_task_custom_fields", { taskRef: createdTask.id,
+            expectedTaskVersion: parseToolText<{ taskVersion: number }>(setCf as never).taskVersion,
+            values: { [cfId]: "mcp-sdk" } }],
+        ] as const) {
+          const checkDenied = await guardRejectedWrite(srv.db, [...fieldTargets, ...noteTargets]);
+          const denied = await viewerClient.callTool({ name, arguments: args });
+          expect(denied.isError, name).toBe(true);
+          expect(parseToolText<McpToolErrorPayload>(denied as never).error.status, name).toBe(403);
+          await checkDenied();
+        }
+
+        const fieldAudit = await srv.db.kysely.selectFrom("outbox_events")
+          .select(["actor_user_id", "target_id", "outcome", "reason_code"])
+          .where("event_type", "=", "task.custom_fields.update").where("channel", "=", "mcp")
+          .where("workspace_id", "=", wsId).execute();
+        expect(fieldAudit).toEqual([{ actor_user_id: viewer.userId, target_id: createdTask.id,
+          outcome: "denied", reason_code: "FORBIDDEN" }]);
 
         const profile = await adminClient.callTool({
           name: "get_my_profile",
